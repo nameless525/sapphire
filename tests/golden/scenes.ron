@@ -122,7 +122,7 @@
 // The arena scenes (M2 O5) pin what the look-dev scenes pin: Desktop-High and ambient occlusion off, and the
 // plain camera (`--arena-shot follow`), so tuning the camera director moves none of them. They alone run
 // `--arena`, so no earlier scene sees its stage. `arena-replay` plays a replay on it, and
-// `arena-fight-telegraph`, `arena-fight-hit`, `arena-fight-cut` and `arena-fight-slash` a fight with the
+// `arena-fight-telegraph`, `arena-fight-hit`, `arena-hit-taken`, `arena-fight-cut` and `arena-fight-slash` a fight with the
 // enemy (M2 G6), side on, so the character isn't in front of what they're there to show. `arena-party-second`
 // and `arena-party-third` play a party's fight (M2 G7), and only they and `game-hud-party-*` run `--party`. `cutscene-gate-*` stand
 // the arena's stage in the Lantern Ward's court for a replay that watches its gate cutscene (M3 Q3), and only
@@ -1321,6 +1321,23 @@
                        "--tier", "desktop-high", "--ao", "off", "--blade", "on", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 47.5, warp: 164.6),
             ),
+            // A blow the player takes (M6 W27), from `arena-fight-still`, its tint at the frame's edge at its
+            // fullest: the corners alone, on the desktop and on a phone, with no lines, ink or pull over the fight.
+            // Metal only, until the line's first CI run bootstraps lavapipe's and WARP's.
+            (
+                name: "arena-hit-taken",
+                ticks: 127,
+                args: ["--lods", "off", "--cues", "--decals", "off", "--distortion", "off", "--arena", "--arena-shot", "follow", "--view", "75,8",
+                       "--replay", "tests/replays/arena-fight-still.sreplay", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--ao", "off", "--blade", "on", "--capture-frames", "32", "--local-air", "off"],
+            ),
+            (
+                name: "arena-hit-taken-mobile-low",
+                ticks: 127,
+                args: ["--lods", "off", "--cues", "--decals", "off", "--distortion", "off", "--arena", "--arena-shot", "follow", "--view", "75,8",
+                       "--replay", "tests/replays/arena-fight-still.sreplay", "--time-of-day", "10",
+                       "--tier", "mobile-low", "--ao", "off", "--blade", "on", "--capture-frames", "32", "--local-air", "off"],
+            ),
             // The player's first cut of `arena-fight-won`, its sword trail mid-arc: a strip that ends on the
             // drawn blade, the crescent narrowing back along what the tip passed.
             (
@@ -1395,8 +1412,8 @@
             ),
             // The player's ultimate (M3 Q3b) on `arena-ultimate`, which presses it on frame 60: 1.1 s into
             // its cinematic, its one shot (since M4 A7's flashes) rising over the character's right shoulder
-            // as the chop lands on the warrior, the flash on the landing and the bloom up, the vignette closed
-            // in, and the warrior held at a fifth of its speed.
+            // as the chop lands on the warrior with the crescent round her (M6 W27), the flash on the landing
+            // and the bloom up, the vignette closed in, and the warrior held at a fifth of its speed.
             (
                 name: "arena-ultimate-chop",
                 ticks: 126,

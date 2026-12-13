@@ -5,9 +5,10 @@
 //! gates what's drawn: the backdrop and the cells, whose meshes, instances and lights the world
 //! activates by distance.
 //!
-//! No upgrades, like every cooked format: a changed layout takes a version bump and recooks from its
-//! document. The simulation's half has a version of its own ([`ZoneSimulation`]'s), which the digest names,
-//! so a change to the presentation's alone moves no replay.
+//! A changed layout takes a version bump and recooks from its document, as every cooked format's does. Versions 8
+//! to the last but one are still read ([`Zone::upgrade`]), so a pack cooked before a bump loads: a version that
+//! changes keeps its frozen layout there. The simulation's half has a version of its own ([`ZoneSimulation`]'s),
+//! which the digest names, so a change to the presentation's alone moves no replay.
 //!
 //! [`Zone::read`] takes bytes that came from a pack, which needn't have come from our cooker: bytecheck
 //! rules out a bad archive, and [`ArchivedZone::validate`] everything the runtime would otherwise have

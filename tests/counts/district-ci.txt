@@ -5250,7 +5250,7 @@ nature-all-desktop-high-dusk | main draws past 32 m | p50 52 p95 84 worst 115 to
 nature-all-desktop-high-dusk | main draws past 64 m | p50 50 p95 83 worst 115 total 57013
 nature-all-desktop-high-dusk | main instances | p50 5123 p95 8793 worst 10276 total 5504410
 nature-all-desktop-high-dusk | main mesh draws | p50 4696 p95 8323 worst 9830 total 5003320
-nature-all-desktop-high-dusk | main triangles | p50 1547306 p95 2712162 worst 2910184 total 1768959532
+nature-all-desktop-high-dusk | main triangles | p50 1553167 p95 2712162 worst 2910184 total 1769719662
 nature-all-desktop-high-dusk | main triangles in cells past 128 m | p50 55947 p95 118939 worst 170151 total 67552353
 nature-all-desktop-high-dusk | main triangles in cells past 32 m | p50 69294 p95 153879 worst 207131 total 89546192
 nature-all-desktop-high-dusk | main triangles in cells past 64 m | p50 67471 p95 148935 worst 207131 total 84653658
@@ -5404,7 +5404,7 @@ nature-all-desktop-high-dusk | texture pool bytes | p50 116020360 p95 116295776 
 nature-all-desktop-high-dusk | texture tail bytes | p50 20863338 p95 20939930 worst 20939930 total 25071821504
 nature-all-desktop-high-dusk | textured sprites | not exercised
 nature-all-desktop-high-dusk | textures in debt | not exercised
-nature-all-desktop-high-dusk | triangles | p50 4554603 p95 5771416 worst 6401488 total 4074427639
+nature-all-desktop-high-dusk | triangles | p50 4554603 p95 5771416 worst 6401488 total 4075650358
 nature-all-desktop-high-dusk | triangles past 64 m | p50 253714 p95 542894 worst 636072 total 307659837
 nature-all-desktop-high-dusk | ui draws | not exercised
 nature-all-desktop-high-dusk | ui quads | not exercised
@@ -5673,7 +5673,7 @@ nature-all-desktop-low-dusk | main draws past 32 m | p50 52 p95 84 worst 115 tot
 nature-all-desktop-low-dusk | main draws past 64 m | p50 50 p95 83 worst 115 total 57013
 nature-all-desktop-low-dusk | main instances | p50 4130 p95 5979 worst 7600 total 3928695
 nature-all-desktop-low-dusk | main mesh draws | p50 3701 p95 5520 worst 7184 total 3443639
-nature-all-desktop-low-dusk | main triangles | p50 1192097 p95 1888223 worst 2142815 total 1255752806
+nature-all-desktop-low-dusk | main triangles | p50 1192695 p95 1888677 worst 2142815 total 1256512936
 nature-all-desktop-low-dusk | main triangles in cells past 128 m | p50 55947 p95 118939 worst 170151 total 67552353
 nature-all-desktop-low-dusk | main triangles in cells past 32 m | p50 69294 p95 153879 worst 207131 total 89546192
 nature-all-desktop-low-dusk | main triangles in cells past 64 m | p50 67471 p95 148935 worst 207131 total 84653658
@@ -5827,7 +5827,7 @@ nature-all-desktop-low-dusk | texture pool bytes | p50 65687848 p95 65963264 wor
 nature-all-desktop-low-dusk | texture tail bytes | p50 4085802 p95 4162394 worst 4162394 total 4938778304
 nature-all-desktop-low-dusk | textured sprites | not exercised
 nature-all-desktop-low-dusk | textures in debt | not exercised
-nature-all-desktop-low-dusk | triangles | p50 3268572 p95 4154929 worst 4837112 total 3016654537
+nature-all-desktop-low-dusk | triangles | p50 3268572 p95 4158744 worst 4837112 total 3018099410
 nature-all-desktop-low-dusk | triangles past 64 m | p50 237488 p95 498969 worst 577320 total 284758613
 nature-all-desktop-low-dusk | ui draws | not exercised
 nature-all-desktop-low-dusk | ui quads | not exercised
@@ -6096,7 +6096,7 @@ nature-all-mobile-high-dusk | main draws past 32 m | p50 27 p95 46 worst 62 tota
 nature-all-mobile-high-dusk | main draws past 64 m | p50 25 p95 43 worst 62 total 30711
 nature-all-mobile-high-dusk | main instances | p50 3709 p95 6986 worst 7744 total 5129435
 nature-all-mobile-high-dusk | main mesh draws | p50 2420 p95 4680 worst 5765 total 2708948
-nature-all-mobile-high-dusk | main triangles | p50 775976 p95 1487108 worst 1684511 total 919758481
+nature-all-mobile-high-dusk | main triangles | p50 775976 p95 1487423 worst 1684511 total 919952875
 nature-all-mobile-high-dusk | main triangles in cells past 128 m | p50 0 p95 22968 worst 51576 total 6667814
 nature-all-mobile-high-dusk | main triangles in cells past 32 m | p50 18257 p95 59179 worst 84093 total 28409843
 nature-all-mobile-high-dusk | main triangles in cells past 64 m | p50 15691 p95 51555 worst 84093 total 23532653
@@ -6250,7 +6250,7 @@ nature-all-mobile-high-dusk | texture pool bytes | p50 44366324 p95 44630028 wor
 nature-all-mobile-high-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23361499584
 nature-all-mobile-high-dusk | textured sprites | not exercised
 nature-all-mobile-high-dusk | textures in debt | not exercised
-nature-all-mobile-high-dusk | triangles | p50 1207074 p95 1612156 worst 1814126 total 1110586457
+nature-all-mobile-high-dusk | triangles | p50 1207074 p95 1612423 worst 1814126 total 1110780851
 nature-all-mobile-high-dusk | triangles past 64 m | p50 48182 p95 115817 worst 130803 total 63199426
 nature-all-mobile-high-dusk | ui draws | not exercised
 nature-all-mobile-high-dusk | ui quads | not exercised
@@ -6519,7 +6519,7 @@ nature-all-mobile-low-dusk | main draws past 32 m | p50 23 p95 41 worst 60 total
 nature-all-mobile-low-dusk | main draws past 64 m | p50 22 p95 39 worst 60 total 27470
 nature-all-mobile-low-dusk | main instances | p50 1895 p95 2464 worst 2767 total 2098543
 nature-all-mobile-low-dusk | main mesh draws | p50 906 p95 1709 worst 2126 total 930114
-nature-all-mobile-low-dusk | main triangles | p50 364919 p95 511906 worst 597448 total 365723835
+nature-all-mobile-low-dusk | main triangles | p50 367238 p95 512662 worst 597448 total 366514689
 nature-all-mobile-low-dusk | main triangles in cells past 128 m | p50 0 p95 22968 worst 51576 total 6667814
 nature-all-mobile-low-dusk | main triangles in cells past 32 m | p50 18257 p95 59179 worst 84093 total 28395714
 nature-all-mobile-low-dusk | main triangles in cells past 64 m | p50 15691 p95 51555 worst 84093 total 23524753
@@ -6673,7 +6673,7 @@ nature-all-mobile-low-dusk | texture pool bytes | p50 44366324 p95 44630028 wors
 nature-all-mobile-low-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23361499584
 nature-all-mobile-low-dusk | textured sprites | not exercised
 nature-all-mobile-low-dusk | textures in debt | not exercised
-nature-all-mobile-low-dusk | triangles | p50 497444 p95 785186 worst 959762 total 518150958
+nature-all-mobile-low-dusk | triangles | p50 497444 p95 791080 worst 967690 total 518941812
 nature-all-mobile-low-dusk | triangles past 64 m | p50 44027 p95 96395 worst 114383 total 54175319
 nature-all-mobile-low-dusk | ui draws | not exercised
 nature-all-mobile-low-dusk | ui quads | not exercised
@@ -6942,7 +6942,7 @@ nature-desktop-high-dusk | main draws past 32 m | p50 74 p95 83 worst 88 total 8
 nature-desktop-high-dusk | main draws past 64 m | p50 71 p95 81 worst 84 total 80357
 nature-desktop-high-dusk | main instances | p50 6660 p95 8065 worst 8606 total 7591144
 nature-desktop-high-dusk | main mesh draws | p50 6122 p95 7583 worst 8144 total 6978371
-nature-desktop-high-dusk | main triangles | p50 2171121 p95 2469403 worst 2631409 total 2462189245
+nature-desktop-high-dusk | main triangles | p50 2171679 p95 2469967 worst 2632659 total 2462839263
 nature-desktop-high-dusk | main triangles in cells past 128 m | p50 96768 p95 129209 worst 137618 total 109995624
 nature-desktop-high-dusk | main triangles in cells past 32 m | p50 125963 p95 151377 worst 161615 total 141431325
 nature-desktop-high-dusk | main triangles in cells past 64 m | p50 119072 p95 145333 worst 157112 total 134252509
@@ -7096,7 +7096,7 @@ nature-desktop-high-dusk | texture pool bytes | p50 115504664 p95 115768368 wors
 nature-desktop-high-dusk | texture tail bytes | p50 20743082 p95 20808698 worst 20808698 total 23665748424
 nature-desktop-high-dusk | textured sprites | not exercised
 nature-desktop-high-dusk | textures in debt | not exercised
-nature-desktop-high-dusk | triangles | p50 4371116 p95 4991172 worst 5368354 total 4962628475
+nature-desktop-high-dusk | triangles | p50 4371096 p95 4989647 worst 5368658 total 4960612208
 nature-desktop-high-dusk | triangles past 64 m | p50 295746 p95 477065 worst 559195 total 346591354
 nature-desktop-high-dusk | ui draws | not exercised
 nature-desktop-high-dusk | ui quads | not exercised
@@ -7365,7 +7365,7 @@ nature-desktop-low-dusk | main draws past 32 m | p50 74 p95 83 worst 88 total 83
 nature-desktop-low-dusk | main draws past 64 m | p50 71 p95 81 worst 84 total 80357
 nature-desktop-low-dusk | main instances | p50 4462 p95 5378 worst 5917 total 5066169
 nature-desktop-low-dusk | main mesh draws | p50 3951 p95 4919 worst 5461 total 4491785
-nature-desktop-low-dusk | main triangles | p50 1473284 p95 1720996 worst 1814984 total 1685358167
+nature-desktop-low-dusk | main triangles | p50 1473917 p95 1722244 worst 1816226 total 1686008445
 nature-desktop-low-dusk | main triangles in cells past 128 m | p50 96768 p95 129209 worst 137618 total 109995624
 nature-desktop-low-dusk | main triangles in cells past 32 m | p50 125963 p95 151377 worst 161615 total 141431325
 nature-desktop-low-dusk | main triangles in cells past 64 m | p50 119072 p95 145333 worst 157112 total 134252509
@@ -7519,7 +7519,7 @@ nature-desktop-low-dusk | texture pool bytes | p50 65172152 p95 65435856 worst 6
 nature-desktop-low-dusk | texture tail bytes | p50 3965546 p95 4031162 worst 4031162 total 4539357384
 nature-desktop-low-dusk | textured sprites | not exercised
 nature-desktop-low-dusk | textures in debt | not exercised
-nature-desktop-low-dusk | triangles | p50 3009085 p95 3487900 worst 3854625 total 3445437264
+nature-desktop-low-dusk | triangles | p50 3008941 p95 3484408 worst 3849969 total 3443635042
 nature-desktop-low-dusk | triangles past 64 m | p50 290287 p95 439606 worst 521665 total 338069281
 nature-desktop-low-dusk | ui draws | not exercised
 nature-desktop-low-dusk | ui quads | not exercised
@@ -7787,7 +7787,7 @@ nature-mobile-high-dusk | main draws past 32 m | p50 33 p95 46 worst 54 total 39
 nature-mobile-high-dusk | main draws past 64 m | p50 30 p95 43 worst 50 total 35758
 nature-mobile-high-dusk | main instances | p50 5817 p95 6684 worst 6952 total 6663568
 nature-mobile-high-dusk | main mesh draws | p50 3265 p95 4107 worst 4509 total 3706409
-nature-mobile-high-dusk | main triangles | p50 1116171 p95 1325681 worst 1419760 total 1275152338
+nature-mobile-high-dusk | main triangles | p50 1116635 p95 1325765 worst 1419844 total 1275001966
 nature-mobile-high-dusk | main triangles in cells past 128 m | p50 7493 p95 29165 worst 35509 total 10080969
 nature-mobile-high-dusk | main triangles in cells past 32 m | p50 33625 p95 61494 worst 75633 total 41270925
 nature-mobile-high-dusk | main triangles in cells past 64 m | p50 28265 p95 59736 worst 75633 total 34092193
@@ -7941,7 +7941,7 @@ nature-mobile-high-dusk | texture pool bytes | p50 43586924 p95 43586924 worst 4
 nature-mobile-high-dusk | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 21978476100
 nature-mobile-high-dusk | textured sprites | not exercised
 nature-mobile-high-dusk | textures in debt | not exercised
-nature-mobile-high-dusk | triangles | p50 1166392 p95 1369299 worst 1481599 total 1329881845
+nature-mobile-high-dusk | triangles | p50 1166354 p95 1369779 worst 1478887 total 1328998563
 nature-mobile-high-dusk | triangles past 64 m | p50 46722 p95 87277 worst 124443 total 56884498
 nature-mobile-high-dusk | ui draws | not exercised
 nature-mobile-high-dusk | ui quads | not exercised
@@ -8209,7 +8209,7 @@ nature-mobile-low-dusk | main draws past 32 m | p50 32 p95 45 worst 54 total 378
 nature-mobile-low-dusk | main draws past 64 m | p50 28 p95 42 worst 50 total 34252
 nature-mobile-low-dusk | main instances | p50 2075 p95 2509 worst 2614 total 2415549
 nature-mobile-low-dusk | main mesh draws | p50 832 p95 1045 worst 1201 total 946330
-nature-mobile-low-dusk | main triangles | p50 383600 p95 442372 worst 477063 total 434891135
+nature-mobile-low-dusk | main triangles | p50 384395 p95 443144 worst 477147 total 435537101
 nature-mobile-low-dusk | main triangles in cells past 128 m | p50 7493 p95 29165 worst 35509 total 10075234
 nature-mobile-low-dusk | main triangles in cells past 32 m | p50 33625 p95 61494 worst 75633 total 41235906
 nature-mobile-low-dusk | main triangles in cells past 64 m | p50 28265 p95 59736 worst 75633 total 34063349
@@ -8363,7 +8363,7 @@ nature-mobile-low-dusk | texture pool bytes | p50 43586924 p95 43586924 worst 43
 nature-mobile-low-dusk | texture tail bytes | p50 19279365 p95 19279365 worst 19279365 total 21978476100
 nature-mobile-low-dusk | textured sprites | not exercised
 nature-mobile-low-dusk | textures in debt | not exercised
-nature-mobile-low-dusk | triangles | p50 426615 p95 500507 worst 571894 total 488568770
+nature-mobile-low-dusk | triangles | p50 426517 p95 500653 worst 570313 total 488474823
 nature-mobile-low-dusk | triangles past 64 m | p50 45971 p95 79720 worst 112405 total 54844824
 nature-mobile-low-dusk | ui draws | not exercised
 nature-mobile-low-dusk | ui quads | not exercised

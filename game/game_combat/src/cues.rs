@@ -1291,11 +1291,12 @@ mod tests {
         let playable = show.playable().expect("the rows and trails play");
         assert!(!playable.has_banded() && !playable.has_stateless(), "no row plays them");
         assert!(playable.find("blade_trail").is_some(), "the trails play");
-        assert!(playable.find("slash_crescent").is_none() && playable.find("drift_motes").is_none());
+        assert!(playable.find("dash_streak").is_none() && playable.find("drift_motes").is_none());
         assert!(
             playable.find("impact_spark").is_some() && playable.find("crit_burst").is_some(),
             "N15's rows"
         );
+        assert!(playable.find("slash_crescent").is_some(), "the ultimate's landing (M6 W27)");
         assert!(playable.has_decals() && playable.has_distortion() && playable.has_meshes(), "the rows' own");
         // Each family past the sprites' own that a fight's inventory declares (`FightShow::declare_pipelines`). Three
         // before combat's effects were redrawn in lines (M6 N15), shards and the ultimate's landing among them since.

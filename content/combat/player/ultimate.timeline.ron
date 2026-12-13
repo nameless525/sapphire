@@ -12,7 +12,11 @@
 //
 // One shot, with no cut: over its right shoulder, easing in as the sword rises and is held there, then rising
 // and following as it bounds and chops, and drawing back to behind it, where the fight's camera takes the view
-// back.
+// back. M6 W27 tried two others and kept this one. A swing round to the character's left, square to the cut,
+// framed the landing far better in the arena, but the ward's walk refused it: the market's, the garden's and the
+// terrace's fights each made seven of a field's transitions in a second, against six. The eye a metre further
+// right and lower cost a transition in three of the ward's ultimates, where the cut-in's panel slides off over
+// the warrior's pale armour rather than its dark body. A better landing shot wants a timeline for the arena alone.
 //
 // Flashes (M4 A7): a cut, or an eye swept past what stands near it, changes much of a field's light at once,
 // and WCAG 2.3.1 counts that as it counts a flash; a cut onto a red awning or a lancer's coat is half a red

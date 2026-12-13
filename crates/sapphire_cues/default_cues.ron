@@ -333,7 +333,11 @@
             (cue: "ultimate_chop", screen: Some((preset: "ultimate_chop", center: Preset, rank: Ultimate))),
             // Where the ultimate's blow lands (M6 N15): a burst of rays, streaks and shards over the hit's own row, on
             // the step it lands, so it opens inside the hitstop. `CueMarks` fires it for any move with a cinematic.
-            (cue: "ultimate_land", effects: [(effect: "crit_burst")]),
+            // With it the crescent of the cut, round who struck it (M6 W27).
+            (
+                cue: "ultimate_land",
+                effects: [(effect: "crit_burst"), (effect: "slash_crescent", at: Striker)],
+            ),
             // The ultimate's close-up (M5 L10) as its cinematic opens: the character's cut-in, `ultimate` in
             // `sapphire_world`'s `default_cutins.ron`, for whoever plays it.
             (cue: "ultimate_cutin", cutin: Some("ultimate")),

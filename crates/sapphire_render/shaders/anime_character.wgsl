@@ -291,6 +291,8 @@
 //   wet film's lift under it.
 // - **The waterline** soaks every point below it (an edge a pixel wide, from the position's
 //   derivatives taken above) and washes the dusting off there.
+// - **The nose line** is drawn, not lit, so the weather leaves it as it leaves the outlines (M6 Z3): the
+//   change is scaled by what the line leaves of the skin under it.
 
 // The control map's shadow bias (`character_maps::ilm`): neutral, and the values at and beyond
 // which a point stays lit or in shadow whatever the light.
@@ -1492,6 +1494,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
             surface.occlusion *= 1.0 - expression.y * (1.0 - always_lit);
         }
     }
+    // How much of the pixel the nose line covers, for the weather, which leaves the line alone (M6 Z3).
+    var line_cover = 0.0;
     // The nose line's edge, a pixel wide, in uniform control flow.
     let nose_line_width = max(0.5 * fwidth(nose_line), MIN_FACE_EDGE);
 
@@ -1798,6 +1802,7 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         let edge = max(materials[material].surface.y, nose_line_width);
         let line = smoothstep(edge - nose_line_width, edge + nose_line_width, nose_line);
         color = mix(color, vec3<h16>(surface.region.outline.rgb), h16(line));
+        line_cover = line;
     }
     if PERMUTATION_EYE && PERMUTATION_TRANSPARENT {
         // A highlight glints (M1 C6): brighter, and its soft edge fills out, so a white one that
@@ -1884,6 +1889,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
                 lift += radiance_in * (CHARACTER_WET_SHEEN * film * sheen);
             }
         }
+        // What the nose line leaves: the line itself is drawn, not lit.
+        lift *= 1.0 - select(line_cover, 0.0, apart);
         color += vec3<h16>(lift);
     }
     let summed = vec3<f32>(color);

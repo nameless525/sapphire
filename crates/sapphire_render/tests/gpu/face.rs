@@ -27,9 +27,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, CharacterSwitches, ColorGrade, DirectionalLight, FaceExpression, FramePacketRing,
-    HeadBasis, InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PipelineInventory,
-    PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
+    CharacterLighting, CharacterSwitches, CharacterWeather, ColorGrade, DirectionalLight, FaceExpression,
+    FramePacketRing, HeadBasis, InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa,
+    PipelineInventory, PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -346,6 +346,12 @@ impl Harness {
     fn bind(&mut self, id: InstanceId, binds: ExpressionBinds) {
         let character = self.characters.iter_mut().find(|character| character.id == id).expect("a character");
         character.drive = MaterialDrive { binds, ..MaterialDrive::NONE };
+    }
+
+    /// Puts `weather` on character `id` from the next frame on (M6 W9).
+    fn weather(&mut self, id: InstanceId, weather: CharacterWeather) {
+        let character = self.characters.iter_mut().find(|character| character.id == id).expect("a character");
+        character.drive = MaterialDrive { weather, ..character.drive };
     }
 
     /// Prepares, records and submits one frame and reads the target back. Fails on any
@@ -1063,4 +1069,51 @@ fn a_dry_character_draws_the_same_with_the_weather_branch_compiled_out() {
         let differing = a.iter().zip(b).filter(|(a, b)| a != b).count();
         assert_eq!(differing, 0, "{what}: {differing} pixels differ with the branch compiled out");
     }
+}
+
+/// The nose line is drawn, not lit, so no weather moves it (M6 Z3): soaked or under snow, a texel the line
+/// covers whole keeps the line's own colour to a code value, where the weather's change to the skin under it
+/// would take a dark line below black. Beside it the same weather still changes the skin.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_weather_leaves_the_nose_line_as_it_was_drawn() {
+    let mut harness = Harness::new();
+    let sdf = harness.sdf(right_lit_longest, never);
+    // The line on the image's right half, the far side from a camera on the head's right.
+    let mask = harness.half_texture(64, Swizzle::IDENTITY, |u, _| [f32::from(u > 0.5), 0.0, 0.0, 1.0]);
+    let face = FaceShading { mask_map: Some(id(MASK)), nose_line: 0.4, ..plain_face() };
+    let mut document = face_material(face);
+    // The look-dev character's line, dark enough for the skin's change to reach below it.
+    document.regions[0].outline_color = [0.16, 0.07, 0.055];
+    let material = harness.material(&document, &[(SDF, &sdf), (MASK, &mask)]);
+    let mesh = harness.mesh(&square(), material);
+    let square = harness.add(mesh, Mat4::IDENTITY);
+    harness.character(square, toward(0.0, 0.0), HeadBasis::REST, FaceExpression::default());
+    // Around to the head's right, the square tilted back so its normal faces the sky enough to hold snow.
+    let tilted = Mat4::from_rotation_x(-50f32.to_radians());
+    harness.view_from(40.0);
+    let (line, skin) = (Vec3::new(0.5, 0.0, 0.0), Vec3::new(-0.6, 0.0, 0.0));
+    let dry = harness.render();
+    assert_near(dry.at(line), [0.16, 0.07, 0.055], "the line, dry");
+    let code = |frame: &Frame, point: Vec3| {
+        let (x, y) = frame.pixel_of(point);
+        frame.pixels[y * SIDE as usize + x]
+    };
+    let holds = |harness: &mut Harness, what: &str, weather: CharacterWeather, dry: &Frame| {
+        harness.weather(square, weather);
+        let frame = harness.render();
+        let (was, now) = (code(dry, line), code(&frame, line));
+        let moved = was.iter().zip(now).map(|(a, b)| a.abs_diff(b)).max();
+        assert!(moved <= Some(1), "{what}: the line went from {was:?} to {now:?}");
+        assert_ne!(code(dry, skin), code(&frame, skin), "{what}: the skin takes the weather");
+    };
+    let soaked = CharacterWeather { wetness: 1.0, ..CharacterWeather::DRY };
+    holds(&mut harness, "soaked", soaked, &dry);
+
+    harness.added.push(MeshInstance { id: square, mesh, transform: tilted });
+    harness.weather(square, CharacterWeather::DRY);
+    let dry = harness.render();
+    assert_near(dry.at(line), [0.16, 0.07, 0.055], "the line, dry and tilted");
+    let dusted = CharacterWeather { dusting: 1.0, ..CharacterWeather::DRY };
+    holds(&mut harness, "under snow", dusted, &dry);
 }

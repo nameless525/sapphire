@@ -35,6 +35,9 @@ NO_FRAME = (
     "clippy.toml",
     "deny.toml",
     "bench/*",
+    # The packaging's files: `game_app`'s build reads `identity.toml` and `patch.toml`, and the sandbox includes
+    # `identity.toml`, but only the bundle's id, name and patch host, which reach no judged frame. The graph test
+    # sees crates only, so this one is held by that reading.
     "platform/*",
     "tests/golden/*",
     "tests/counts/*",

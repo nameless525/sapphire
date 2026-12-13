@@ -1356,7 +1356,9 @@ jobs:
   # Z3: the garden's ultimate failed on `main` from the nightly of 2026-12-12 while every pull request passed). A
   # pull request's lanes are about 350 to 540 runner-minutes; the account runs 20 jobs at once, and replayed under
   # that cap with WARP they added 6 to 14 minutes to a pull request's wall (M6 Z3's review, on lines 45 and 46's
-  # runs). The nightly's lanes come to about 1,070 to 1,190 job-minutes (947 to 951 before the boss fight).
+  # runs). The nightly's lanes come to about 1,070 to 1,190 job-minutes (947 to 951 before the boss fight). Dependabot's
+  # weekly actions group takes them too, and WARP (it touches the workflows and the actions, which can change a
+  # runner): about 620 to 850 runner-minutes a week.
   app-tests-flashes:
     name: App tests (vulkan-lavapipe, flashes ${{ matrix.flashes }}, ${{ matrix.fights }})
     needs: [app-tests-build, pr-gates]
@@ -1446,21 +1448,24 @@ jobs:
         run: cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) with the `ci` district beside it, and the editor's cook.
       - name: Cook the content, the district and the editor's cook
+        id: cook
         run: |
           cargo --locked xtask --locked bench-content --with-content
           cargo --locked xtask --locked content --cook editor
       - name: The editor's cook and viewport
         run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
+      # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
+      # once, not at every step); the long CPU runs after them run whatever happened above.
       # By name what `the-rest` runs on lavapipe, so nothing runs twice.
       - name: The editor's viewport on the stage
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-
           cargo test --package sapphire_editor --locked --test viewport_stage -- --ignored --test-threads=1 --exact
           --skip a_lost_device_takes_the_stage_and_leaves_the_documents --skip a_short_run_leaves_the_documents_alone
           --skip a_still_view_draws_its_textures_whole_from_its_first_frame --skip an_edit_shows_in_the_preview
           --skip a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook
       - name: The sandbox's audio link and look-dev captures (dev)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-
           cargo test --package sapphire_sandbox --features dev --locked --test audio_link --test look_dev --
           --ignored --test-threads=1
@@ -1478,15 +1483,15 @@ jobs:
       # judged by FLIP on Desktop-High, and the whole ward walked to the boss's defeat on Desktop-Low and Mobile-Low on
       # Metal, which `zero_hitches` walks on lavapipe in the App tests lanes.
       - name: The game's photo mode (dev)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: cargo test --package game_app --features dev --locked --test photo_mode -- --ignored
       - name: The ward won (dev)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: cargo test --package game_app --features dev --locked --test wins_the_ward -- --ignored
       # The pipeline's tests that read the cooks above: the asset index, the probe grids' room and the ward cooked
       # from three layers to the same packs (over the cook's cache).
       - name: The pipeline's tests on the cooks
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-
           cargo test --package sapphire_pipeline --locked --test asset_index --test probe_grid_room --test zone_layers
           -- --ignored --test-threads=1

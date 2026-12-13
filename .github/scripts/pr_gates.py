@@ -30,6 +30,9 @@ import sys
 
 import flash_lanes
 
+# The packages WARP's shards test, not everything they link: `sapphire_look`, `sapphire_vfx`, `sapphire_text`,
+# `sapphire_ui` and about 40 more are left out, since lavapipe runs the same suites on every pull request and a
+# D3D12-only break comes from a shader, the renderer, the RHI or wgpu, which are all in. Not a complete list.
 WARP_PATHS = (
     "crates/sapphire_render/*",
     "crates/sapphire_rhi/*",

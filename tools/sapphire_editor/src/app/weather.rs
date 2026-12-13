@@ -24,6 +24,9 @@ use egui::{Color32, RichText, Sense, Stroke, Ui, pos2, vec2};
 use sapphire_assets::AssetId;
 use sapphire_document::zone::edit_with_colliders;
 use sapphire_document::{Document, PropertyPath, Refused};
+use sapphire_render::DebugView;
+use sapphire_render::color_vision::{COLOR_VISION, ColorVision};
+use sapphire_render::debug_view::DEBUG_VIEW;
 use sapphire_render::quality::TierId;
 use sapphire_stage::scene::TownLook;
 use sapphire_tod::weather::{WeatherDocument, WeatherState};
@@ -237,6 +240,8 @@ impl Editor {
                 .to_owned()
         })?;
         adapted_away(view, self.viewport.adaptation())?;
+        let mut args = args;
+        args.extend(view_flags(DEBUG_VIEW.get(), COLOR_VISION.get()));
         if let Some((look, _)) = &scrubbed.over {
             let unsaved = self.documents.ids().any(|id| {
                 self.documents.path(id).is_some_and(|open| normal(open) == *look)
@@ -706,6 +711,20 @@ fn adapted_away(view: &WeatherView, reading: Option<sapphire_render::AdaptationS
     }
 }
 
+/// The sandbox's flags for the process's debug view and colour vision (`r.debug_view`, `r.color_vision`), which every
+/// stage in the editor draws through whichever pane set them (the water pane's [`Command::WaterView`] among them), and
+/// a capture only if it's told: by the names its `--debug-view` and `--color-vision` take. Nothing while they're off.
+fn view_flags(view: DebugView, vision: ColorVision) -> Vec<String> {
+    let mut flags = Vec::new();
+    if view != DebugView::Off {
+        flags.extend(["--debug-view".to_owned(), view.name().to_owned()]);
+    }
+    if vision != ColorVision::Off {
+        flags.extend(["--color-vision".to_owned(), vision.name().to_owned()]);
+    }
+    flags
+}
+
 /// Eye adaptation at the scrub (M6 V4): where the scene's exposure stands against the key, the offset the eye
 /// settles at within its band and the one the stage drew, or that the tier keeps the authored exposure.
 fn adaptation_readout(ui: &mut Ui, stats: Option<sapphire_render::AdaptationStats>) {
@@ -792,5 +811,41 @@ mod tests {
         let settled = sapphire_render::AdaptationStats { offset_milli_ev: 0, ..closed };
         assert_eq!(adapted_away(&on, Some(settled)), Ok(()), "at the authored exposure");
         assert_eq!(adapted_away(&on, None), Ok(()), "no reading (Mobile-Low)");
+    }
+
+    /// Sets the renderer's debug view and colour vision back to off when dropped, an assertion's unwinding too: the
+    /// cvars are the process's.
+    struct ViewOff;
+
+    impl Drop for ViewOff {
+        fn drop(&mut self) {
+            // Off is always a value of each; a panic here, while unwinding, would abort the run.
+            let _ = DEBUG_VIEW.set(DebugView::Off);
+            let _ = COLOR_VISION.set(ColorVision::Off);
+        }
+    }
+
+    /// A debug view or colour vision set for the whole process, as the water pane's `WaterView` sets one, draws on
+    /// the weather pane's stage, so the printed capture names it by the sandbox's flags (Z3's fix); off, it names
+    /// neither.
+    #[test]
+    fn a_process_wide_view_goes_into_the_capture() {
+        let _off = ViewOff;
+        let flags = || view_flags(DEBUG_VIEW.get(), COLOR_VISION.get());
+        assert!(flags().is_empty(), "both off: {:?}", flags());
+        DEBUG_VIEW.set(DebugView::WaterDepth).expect("a view");
+        assert_eq!(flags(), ["--debug-view", "water-depth"]);
+        let deuteranopia = ColorVision::from_name("deuteranopia").expect("a vision");
+        COLOR_VISION.set(deuteranopia).expect("a vision");
+        assert_eq!(flags(), ["--debug-view", "water-depth", "--color-vision", "deuteranopia"]);
+        DEBUG_VIEW.set(DebugView::Off).expect("off");
+        assert_eq!(flags(), ["--color-vision", "deuteranopia"]);
+        // Each name is one the sandbox's flags read back.
+        for view in DebugView::ALL.into_iter().filter(|view| *view != DebugView::Off) {
+            assert_eq!(DebugView::from_name(view.name()), Some(view), "{view:?}");
+        }
+        for vision in ColorVision::ALL {
+            assert_eq!(ColorVision::from_name(vision.name()), Some(vision), "{vision:?}");
+        }
     }
 }

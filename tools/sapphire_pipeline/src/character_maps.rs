@@ -83,6 +83,7 @@ use crate::cook::Cook;
 use crate::import::image::{
     self as image_import, ChannelLayout, ImageImportError, SourceFormat, SourceImage, Transfer,
 };
+use crate::sources::Sources;
 use crate::texture::{self, IlmSettings, MaskSettings, MaxSize, TextureClass, TextureError, TextureSettings};
 
 /// The kinds of map document, each known by its compound extension.
@@ -246,9 +247,14 @@ pub struct GeneratedMap {
     pub class: TextureClass,
 }
 
-/// Reads the map document at `path` (`bytes`) and its inputs, and generates its map.
-pub fn generate(path: &Path, bytes: &[u8], settings: &MapSettings) -> Result<GeneratedMap, MapError> {
-    let inputs = Inputs { document: path };
+/// Reads the map document at `path` (`bytes`) and, through `files`, its inputs, and generates its map.
+pub fn generate(
+    path: &Path,
+    bytes: &[u8],
+    settings: &MapSettings,
+    files: &Sources,
+) -> Result<GeneratedMap, MapError> {
+    let inputs = Inputs { document: path, files };
     let kind = settings.kind();
     match settings {
         MapSettings::FaceSdf(settings) => face_sdf::generate(&read_document(kind, bytes)?, settings, &inputs),
@@ -271,7 +277,7 @@ pub fn face_sheet(
     angles: &[f32],
 ) -> Result<image::RgbImage, MapError> {
     let document = read_document(MapKind::FaceSdf, bytes)?;
-    let inputs = Inputs { document: path };
+    let inputs = Inputs { document: path, files: &Sources::default() };
     let generated = face_sdf::generate(&document, settings, &inputs)?;
     face_sdf::sheet(&document, &generated, angles, &inputs)
 }
@@ -284,8 +290,9 @@ pub fn cook_source(
     settings: &MapSettings,
     max_size: MaxSize,
     cook: Cook,
+    files: &Sources,
 ) -> Result<Vec<u8>, MapError> {
-    let map = generate(path, bytes, settings)?;
+    let map = generate(path, bytes, settings, files)?;
     let cooked = texture::cook(&map.image, &TextureSettings { class: map.class, max_size }, cook)
         .map_err(|error| MapError::Texture(Box::new(error)))?;
     Ok(cooked.to_ktx2())
@@ -380,6 +387,7 @@ fn read_document<T: Versioned + DeserializeOwned + TypePath>(
 /// Reads a document's input images.
 struct Inputs<'a> {
     document: &'a Path,
+    files: &'a Sources,
 }
 
 impl Inputs<'_> {
@@ -395,7 +403,7 @@ impl Inputs<'_> {
         let format =
             SourceFormat::from_path(&path).ok_or_else(|| MapError::UnsupportedInput(path.clone()))?;
         let bytes =
-            std::fs::read(&path).map_err(|source| MapError::ReadInput { path: path.clone(), source })?;
+            self.files.bytes(&path).map_err(|source| MapError::ReadInput { path: path.clone(), source })?;
         let image = image_import::import_slice(&bytes, format, transfer)
             .map_err(|source| MapError::ImportInput { path: path.clone(), source: Box::new(source) })?;
         let size = [image.width, image.height];

@@ -238,7 +238,7 @@ fn a_merged_member_is_held_to_the_regions_of_its_groups_material() {
     };
     let (a, b) = (document("a", one, 1), document("b", three, 3));
     let refs: HashMap<AssetId, &SourceAsset> = sources.iter().map(|(id, source)| (*id, source)).collect();
-    let tree = Tree { sources: &refs, cook: Cook::Desktop };
+    let tree = Tree { sources: &refs, files: &Sources::default(), cook: Cook::Desktop };
     let bindings: BTreeMap<String, AssetId> = [("a".to_owned(), a), ("b".to_owned(), b)].into();
     let settings = |merged: bool| MeshSettings {
         materials: bindings.clone(),
@@ -389,7 +389,7 @@ fn names_are_relative_with_forward_slashes() {
 #[test]
 fn a_folded_material_on_triangles_that_disagree_with_its_map_is_refused() {
     let sources = HashMap::new();
-    let tree = Tree { sources: &sources, cook: Cook::Desktop };
+    let tree = Tree { sources: &sources, files: &Sources::default(), cook: Cook::Desktop };
     let slot = |unfolding: Option<u32>, folds: bool| SlotRecord {
         slot: "body".to_owned(),
         material: None,

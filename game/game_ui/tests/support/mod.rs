@@ -13,6 +13,7 @@ use sapphire_assets::ui::UiDocument;
 use sapphire_loc::StringTable;
 use sapphire_moves::EnemyDocument;
 use sapphire_pipeline::loc::{self, FluentFile};
+use sapphire_pipeline::sources::Sources;
 use sapphire_stage::content::ScreenAssets;
 use sapphire_timeline::TimelineDocument;
 
@@ -36,7 +37,8 @@ pub fn table(locale: &str) -> StringTable {
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
     let document = content().join(format!("loc/{locale}.locale.ron"));
-    let bytes = loc::cook(&document, &std::fs::read(&document).unwrap(), &files).unwrap();
+    let bytes =
+        loc::cook(&document, &std::fs::read(&document).unwrap(), &files, &Sources::default()).unwrap();
     StringTable::read(&bytes).unwrap()
 }
 

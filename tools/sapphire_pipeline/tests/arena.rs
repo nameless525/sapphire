@@ -21,6 +21,7 @@ use sapphire_colliders::{ColliderDocument, ColliderSet};
 use sapphire_pipeline::assembly::{self, Assembly, Detail, Scale};
 use sapphire_pipeline::import::gltf;
 use sapphire_pipeline::meta::{self, ImportSettings, SourceTree};
+use sapphire_pipeline::sources::Sources;
 
 mod support;
 
@@ -80,7 +81,8 @@ fn placements() -> Vec<Placed> {
             let mesh = assembly::assemble(&alone, Detail::Full, &mut |file: &str| {
                 let path = dir.join(file);
                 let bytes = fs::read(&path).expect("the piece");
-                Ok(gltf::import_slice(&bytes, path.parent()).expect("it imports"))
+                Ok(gltf::import_slice(&bytes, gltf::Beside::of(&path, &Sources::default()))
+                    .expect("it imports"))
             })
             .expect("it assembles");
             let (triangles, _) = mesh.indices.as_chunks::<3>();

@@ -39,6 +39,7 @@ use sapphire_document::{Document, PropertyPath, Refused, Step, kinds, registry_o
 use crate::character_maps::ilm::{IlmMap, MaterialIdInput};
 use crate::character_maps::{self, MapError, MapKind};
 use crate::meta::{self, ImportSettings, MetaError};
+use crate::sources::Sources;
 
 /// What [`bind_ilm`] is asked to do: the model and folder as `new-character` was given them, and the slot.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -233,12 +234,14 @@ pub fn bind_ilm(request: &BindIlm) -> Result<BoundIlm, BindError> {
     }
 
     // The map as the cook generates it: what it refuses, and whether its IDs pick more than one region.
-    let map = character_maps::generate(&ilm, ilm_text.as_bytes(), settings).map_err(|error| match error {
-        MapError::InputSize { path, found, expected } if painted.size == Some(expected) => {
-            BindError::SizeLeftIn { slot: slot(), ilm: ilm.clone(), input: path, found, size: expected }
-        }
-        error => BindError::Map { slot: slot(), ilm: ilm.clone(), source: Box::new(error) },
-    })?;
+    let map = character_maps::generate(&ilm, ilm_text.as_bytes(), settings, &Sources::default()).map_err(
+        |error| match error {
+            MapError::InputSize { path, found, expected } if painted.size == Some(expected) => {
+                BindError::SizeLeftIn { slot: slot(), ilm: ilm.clone(), input: path, found, size: expected }
+            }
+            error => BindError::Map { slot: slot(), ilm: ilm.clone(), source: Box::new(error) },
+        },
+    )?;
     // The regions its IDs pick. An ID past the material's regions is refused rather than clamped as the shader
     // clamps it: in a merged body (M6 K4) the shader's regions run on into the other members', so such an ID
     // would draw another member's region.

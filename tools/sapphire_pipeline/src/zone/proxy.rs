@@ -22,8 +22,6 @@
 //!
 //! [`ZonePlan::proxy_palette`]: super::ZonePlan::proxy_palette
 
-use std::fs;
-
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{AlphaMode, AnyMaterialDocument, EnvironmentMaterial};
 use sapphire_assets::texture::AstcBlock;
@@ -31,8 +29,9 @@ use sapphire_assets::texture::AstcBlock;
 use crate::cache::Stage;
 use crate::import::image::{ChannelLayout, SourceImage};
 use crate::material::{self, TextureKind};
-use crate::meta::{ImportSettings, SourceAsset};
+use crate::meta::ImportSettings;
 use crate::procedural::{ProceduralTexture, SurfaceMap};
+use crate::sources::HeldSource;
 use crate::texture::{self, ColorSettings, MaskChannels, MaskSettings, TextureClass, TextureSettings};
 
 /// Merging a cell's proxy and building its chain (`ZonePlan::merge_proxy`, `optimize::optimize_far`), as cache
@@ -149,13 +148,13 @@ pub fn image(entries: &[PaletteEntry], map: PaletteMap) -> SourceImage {
 }
 
 /// Finds a source by its ID.
-pub type Lookup<'a> = dyn Fn(AssetId) -> Option<&'a SourceAsset> + 'a;
+pub type Lookup<'a> = dyn Fn(AssetId) -> Option<HeldSource<'a>> + 'a;
 
 /// The environment material document `id` names, or why a proxy can't draw it.
 pub fn document(id: AssetId, lookup: &Lookup<'_>) -> Result<EnvironmentMaterial, String> {
     let source = lookup(id).filter(|source| matches!(source.meta.importer, ImportSettings::Material(_)));
     let source = source.ok_or_else(|| format!("{id} isn't a material document of this content tree"))?;
-    let bytes = fs::read(&source.path).map_err(|error| format!("{}: {error}", source.path.display()))?;
+    let bytes = source.bytes().map_err(|error| format!("{}: {error}", source.path.display()))?;
     let document = material::read(&bytes).map_err(|error| format!("{}: {error}", source.path.display()))?;
     let AnyMaterialDocument::Environment(document) = document else {
         return Err(format!(
@@ -283,7 +282,7 @@ pub fn entry(document: &EnvironmentMaterial, lookup: &Lookup<'_>) -> Result<Pale
 fn mean(id: AssetId, map: SurfaceMap, lookup: &Lookup<'_>) -> Result<[f32; 4], String> {
     let source = lookup(id).ok_or_else(|| format!("its map {id} isn't a source of this content tree"))?;
     let path = &source.path;
-    let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bytes = source.bytes().map_err(|error| format!("{}: {error}", path.display()))?;
     let image = match &source.meta.importer {
         ImportSettings::Texture(settings) => {
             let image = texture::import(path, &bytes, settings)

@@ -22,7 +22,6 @@
 //!
 //! The document isn't a source of its own: no sidecar, no asset, read only by its source's ragdoll.
 
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -36,6 +35,7 @@ use sapphire_reflect::Versioned;
 
 use crate::cache::Stage;
 use crate::cook::Recipe;
+use crate::sources::Sources;
 
 /// Reading the override document. Bump it whenever the same document changes a profile differently.
 pub const IMPORTER: Stage = Stage { name: "ragdoll override", version: 1 };
@@ -60,8 +60,8 @@ pub fn document_path(source: &Path) -> PathBuf {
 }
 
 /// The override document's text beside `source`, if there is one.
-pub fn read_document(source: &Path) -> io::Result<Option<String>> {
-    match fs::read_to_string(document_path(source)) {
+pub fn read_document(source: &Path, files: &Sources) -> io::Result<Option<String>> {
+    match files.text(&document_path(source)) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),

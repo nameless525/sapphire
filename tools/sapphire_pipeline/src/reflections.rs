@@ -38,6 +38,7 @@ use crate::cook::Cook;
 use crate::probes::bake::BakeError;
 use crate::probes::bake::cubes::{self, CubeProbe};
 use crate::probes::{self, BakeTimeline, PlacedMesh, ProbeCookError, ProbeInput};
+use crate::sources::Sources;
 use crate::zone::ZonePlan;
 use sapphire_math::det;
 
@@ -104,10 +105,11 @@ pub fn timeline(plan: &ZonePlan) -> BakeTimeline {
 pub fn dependencies<'a>(
     plan: &ZonePlan,
     zone: &Path,
+    files: &Sources,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
     let placed = placed_meshes(plan);
-    probes::scene_dependencies(placed.iter().map(|placed| placed.mesh), &timeline(plan), zone, input)
+    probes::scene_dependencies(placed.iter().map(|placed| placed.mesh), &timeline(plan), zone, files, input)
 }
 
 /// Bakes the probes of the zone at `zone` for `cook`: the `.sreflect`'s bytes, read back through the
@@ -116,10 +118,11 @@ pub fn cook<'a>(
     plan: &ZonePlan,
     zone: &Path,
     cook: Cook,
+    files: &Sources,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<u8>, ReflectionCookError> {
     let scene = probes::scene(&placed_meshes(plan), &input)?;
-    let keys = probes::keys(&timeline(plan), zone)?;
+    let keys = probes::keys(&timeline(plan), zone, files)?;
     let document = &plan.document().reflection_probes();
     let size = size(cook);
     let baked = bake(&scene, &keys, document, size, probes::bake::workers())?;

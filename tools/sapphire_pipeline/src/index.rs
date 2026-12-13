@@ -272,12 +272,10 @@ impl From<Cook> for CookName {
 /// An index that couldn't be made or read.
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
-    #[error("indexing {}", path.display())]
-    Cook {
-        path: PathBuf,
-        #[source]
-        source: Box<CookError>,
-    },
+    /// A source was saved since the cook read it, which the index would hold beside the cook's outputs
+    /// ([`crate::sources`]).
+    #[error("{} changed during the cook; cook again", path.display())]
+    SourceChanged { path: PathBuf },
     #[error("indexing the cook")]
     Pack(#[source] Box<PackError>),
     #[error("indexing the cook's check")]
@@ -365,8 +363,6 @@ fn index_text(
     report: &CookReport,
     audit: &CookAudit,
 ) -> Result<(String, Option<check::Work>), IndexError> {
-    let resolved = cook::resolve_tree(source_root)
-        .map_err(|source| IndexError::Cook { path: source_root.to_owned(), source: Box::new(source) })?;
     let cache_dir = cache;
     let cache = cache.map(Cache::new);
     let mut assets: Vec<(AssetId, CacheKey, [u8; blake3::OUT_LEN], String, String)> = report
@@ -384,8 +380,8 @@ fn index_text(
         .collect();
     assets.sort();
     // The check reads every sidecar, and its `budget` is in no cook key.
-    let sidecars: Vec<(String, Vec<u8>)> = resolved
-        .assets
+    let sidecars: Vec<(String, Vec<u8>)> = report
+        .resolved
         .iter()
         .map(|asset| {
             let meta =
@@ -400,7 +396,7 @@ fn index_text(
     {
         return Ok((text, None));
     }
-    let (index, work) = index(source_root, out_root, cook, cache_dir, report, audit, &resolved)?;
+    let (index, work) = index(source_root, out_root, cook, cache_dir, report, audit)?;
     let text = index.to_json(&out_root.join(FILE_NAME))?;
     if let Some(cache) = &cache {
         cache.put(&key, text.as_bytes())?;
@@ -417,16 +413,19 @@ pub fn index(
     cache: Option<&Path>,
     report: &CookReport,
     audit: &CookAudit,
-    resolved: &crate::meta::Resolved,
 ) -> Result<(AssetIndex, check::Work), IndexError> {
     let layout = pack::layout(report, cache).map_err(|error| IndexError::Pack(Box::new(error)))?;
     let store = cache.map(Cache::new);
     let keys: HashMap<AssetId, CacheKey> = report.assets.iter().map(|asset| (asset.id, asset.key)).collect();
     let kept = store.as_ref().map(|cache| check::Kept { cache, cook, keys: &keys });
-    let (checked, work) = check::check_resolved(source_root, resolved, kept)
-        .map_err(|error| IndexError::Check(Box::new(error)))?;
+    let checked = check::check_resolved(source_root, &report.resolved, &report.sources, kept);
+    // Whatever the check made of a source saved since the cook read it: a finding, an error, or nothing.
+    if let Some(path) = report.sources.changed() {
+        return Err(IndexError::SourceChanged { path: path.to_owned() });
+    }
+    let (checked, work) = checked.map_err(|error| IndexError::Check(Box::new(error)))?;
     let own: HashMap<AssetId, &crate::meta::SourceAsset> =
-        resolved.assets.iter().map(|asset| (asset.meta.id, asset)).collect();
+        report.resolved.iter().map(|asset| (asset.meta.id, asset)).collect();
 
     let maps: HashMap<&str, &audit::MapBytes> =
         audit.maps.iter().map(|map| (map.output.as_str(), map)).collect();

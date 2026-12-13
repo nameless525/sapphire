@@ -50,6 +50,7 @@ use sapphire_strings::{
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Stage;
+use crate::sources::Sources;
 
 pub mod check;
 
@@ -172,13 +173,18 @@ pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
 }
 
 /// Cooks a locale: the document at `path`, holding `document`, and its `.ftl` sources.
-pub fn cook(path: &Path, document: &[u8], files: &[FluentFile]) -> Result<Vec<u8>, LocCookError> {
+pub fn cook(
+    path: &Path,
+    document: &[u8],
+    fluent: &[FluentFile],
+    files: &Sources,
+) -> Result<Vec<u8>, LocCookError> {
     let encoding = |path: &Path| LocCookError::Encoding { path: path.to_owned() };
     let document: LocaleDocument = from_ron(std::str::from_utf8(document).map_err(|_| encoding(path))?)?;
     let tag = locale_of_document(path);
-    let mut sources = Vec::with_capacity(files.len());
-    for file in files {
-        let bytes = std::fs::read(&file.path).map_err(|_| encoding(&file.path))?;
+    let mut sources = Vec::with_capacity(fluent.len());
+    for file in fluent {
+        let bytes = files.bytes(&file.path).map_err(|_| encoding(&file.path))?;
         let text = String::from_utf8(bytes).map_err(|_| encoding(&file.path))?;
         sources.push((file.path.clone(), text));
     }

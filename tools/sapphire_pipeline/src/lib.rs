@@ -200,6 +200,7 @@ pub mod scaffold;
 pub mod script;
 pub mod sidecar_edit;
 pub mod skeleton;
+pub mod sources;
 pub mod terrain;
 #[cfg(test)]
 mod test_util;

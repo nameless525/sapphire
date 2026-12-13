@@ -1,6 +1,7 @@
 //! Tests of material merge (M5 L15).
 
 use std::collections::HashMap;
+use std::fs;
 use std::io::Cursor;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ use sapphire_assets::rig::{
 
 use super::*;
 use crate::import::vrm::VrmSettings;
-use crate::meta::AssetMeta;
+use crate::meta::{AssetMeta, SourceAsset};
 use crate::test_util::{TempDir, material as imported_material};
 use crate::texture::{ColorSettings, IlmSettings};
 
@@ -24,12 +25,13 @@ use crate::texture::{ColorSettings, IlmSettings};
 struct Tree {
     dir: TempDir,
     sources: HashMap<AssetId, SourceAsset>,
+    files: Sources,
     next: u8,
 }
 
 impl Tree {
     fn new(name: &str) -> Self {
-        Self { dir: TempDir::new(name), sources: HashMap::new(), next: 0 }
+        Self { dir: TempDir::new(name), sources: HashMap::new(), files: Sources::default(), next: 0 }
     }
 
     fn add(&mut self, name: &str, bytes: &[u8], importer: ImportSettings) -> AssetId {
@@ -65,8 +67,8 @@ impl Tree {
         self.add(&format!("{name}.png"), &png(image.into()), ImportSettings::Texture(settings))
     }
 
-    fn lookup<'a>(&'a self) -> impl Fn(AssetId) -> Option<&'a SourceAsset> + 'a {
-        |id| self.sources.get(&id)
+    fn lookup<'a>(&'a self) -> impl Fn(AssetId) -> Option<HeldSource<'a>> + 'a {
+        |id| self.sources.get(&id).map(|asset| HeldSource { asset, files: &self.files })
     }
 }
 
@@ -163,7 +165,8 @@ fn a_group_s_key_holds_no_path_and_no_budget() {
     };
     let key = |sources: &HashMap<AssetId, SourceAsset>| {
         write_sidecars(sources);
-        let lookup = |id| sources.get(&id);
+        let files = Sources::default();
+        let lookup = |id| sources.get(&id).map(|asset| HeldSource { asset, files: &files });
         let plans = plan(&settings, Cook::Desktop, &lookup).unwrap();
         plans[0].dependencies(&lookup).unwrap()
     };
@@ -851,10 +854,11 @@ fn the_look_dev_character_stays_at_thirteen() {
     let source = root.join("character.vrm");
     let sidecar = meta::read(&meta::sidecar_path(&source)).unwrap();
     let base = sidecar.importer.mesh().unwrap().clone();
-    let resolved = crate::cook::resolve_tree(&root).unwrap();
+    let files = Sources::default();
+    let resolved = crate::cook::resolve_tree(&root, &files).unwrap();
     let sources: HashMap<AssetId, &SourceAsset> =
         resolved.assets.iter().map(|asset| (asset.meta.id, asset)).collect();
-    let lookup = |id| sources.get(&id).copied();
+    let lookup = HeldSource::of(&sources, &files);
     let slots: Vec<String> = base.materials.keys().cloned().collect();
     assert_eq!(slots.len(), 13);
     let mut table = Vec::new();

@@ -971,12 +971,12 @@ fn every_clip_of_a_source_reads_one_import() {
     let (a, b) = (dir.path().join("a.glb"), dir.path().join("b.glb"));
     let bytes = bare_rig_with_clips();
     let settings = clips_of(ClipSettings::default());
-    let sources = ClipSources::default();
-    let first = sources.get(&a, &bytes, &settings).unwrap();
-    let again = sources.get(&a, &bytes, &settings).unwrap();
+    let (sources, files) = (ClipSources::default(), Sources::default());
+    let first = sources.get(&a, &bytes, &settings, &files).unwrap();
+    let again = sources.get(&a, &bytes, &settings, &files).unwrap();
     assert!(Rc::ptr_eq(&first, &again), "the same file: the same import");
     assert_eq!(first.joints.len(), 3);
-    let other = sources.get(&b, &bytes, &settings).unwrap();
+    let other = sources.get(&b, &bytes, &settings, &files).unwrap();
     assert!(!Rc::ptr_eq(&first, &other), "another file: its own");
 }
 
@@ -1050,13 +1050,12 @@ fn kaykits_sidecars_ask_for_what_its_files_have() {
         let asset = SourceAsset { path, meta: meta.clone() };
         let parts = sub_assets(
             &asset,
-            &Cell::new(None),
             &HashMap::new(),
             &HashMap::new(),
             &mut HashMap::new(),
             Path::new("."),
             None,
-            &StatCache::none(),
+            &Sources::default(),
             Cook::Desktop,
             false,
         )

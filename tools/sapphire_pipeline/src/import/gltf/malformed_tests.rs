@@ -1031,7 +1031,7 @@ fn sample_animation_source(bytes: &[u8]) -> Result<usize, crate::clip::ClipCookE
     use crate::clip::{ClipSettings, source::ClipSource};
     let (names, _) = clips::plan(bytes, |_| Ok(Vec::new()))?;
     let settings = crate::meta::ImportSettings::GltfClips(ClipSettings::default());
-    let source = ClipSource::import(Path::new("bad.gltf"), bytes, &settings)?;
+    let source = ClipSource::import(Path::new("bad.gltf"), bytes, &settings, &Sources::default())?;
     for index in 0..names.len() {
         source.sample(index, &ClipSettings::default())?;
     }

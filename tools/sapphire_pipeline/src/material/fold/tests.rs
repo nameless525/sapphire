@@ -1,8 +1,12 @@
+use std::fs;
+
 use sapphire_assets::character_maps::MaterialId;
 use sapphire_assets::material::CharacterRegion;
 
 use super::*;
 use crate::import::image::ChannelLayout;
+use crate::meta::SourceAsset;
+use crate::sources::Sources;
 
 /// A `width` × 1 control map, each texel `texel(x)`.
 fn image(width: u32, texel: impl Fn(u32) -> [f32; 4]) -> SourceImage {
@@ -129,7 +133,9 @@ fn the_warrior_and_the_look_dev_heroine_keep_their_control_maps() {
     ] {
         let (document, control) = (document(material), source(control));
         assert_eq!(document.control_map, Some(control.meta.id), "{material}");
-        let image = source_image(&control).unwrap().expect("an image");
+        let image = source_image(HeldSource { asset: &control, files: &Sources::default() })
+            .unwrap()
+            .expect("an image");
         assert_eq!(verdict(&document, &image), Err(Kept::Varies(vec!["g".to_owned()])), "{material}");
     }
     let mut others = 0;

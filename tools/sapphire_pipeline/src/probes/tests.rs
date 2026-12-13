@@ -541,7 +541,8 @@ fn grids_cook_through_the_cache_and_follow_their_materials() {
     assert_eq!(grid_asset.status, CookStatus::Cooked);
     let bytes = crate::test_util::read_aligned(&out.join("court.sprobe"));
     let grid = ProbeGrid::read(&bytes).expect("a valid grid");
-    let default_day = timeline(&BakeTimeline::DefaultDay, Path::new("")).expect("the default day");
+    let default_day =
+        timeline(&BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).expect("the default day");
     assert_eq!(grid.key_hours().count(), default_day.keys().len(), "a bake per key of the day");
     assert_eq!(grid.visibility_coefficients.to_native(), 9, "L2 on desktop");
     // The red channel's mean bounce over every probe and key.
@@ -598,8 +599,11 @@ fn fog_cards_are_left_out_of_the_bake() {
 fn the_cache_key_follows_the_resolved_keys() {
     // The keys as resolved, by their bits: the same day gives the same hash, and any change to
     // a key's light (here one sky coefficient by a hair) another.
-    let day = keys(&BakeTimeline::DefaultDay, Path::new("")).expect("the default day");
-    assert_eq!(keys_hash(&day), keys_hash(&keys(&BakeTimeline::DefaultDay, Path::new("")).unwrap()));
+    let day = keys(&BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).expect("the default day");
+    assert_eq!(
+        keys_hash(&day),
+        keys_hash(&keys(&BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).unwrap())
+    );
     let mut moved = day.clone();
     moved[2].sky[1][4] = f32::from_bits(moved[2].sky[1][4].to_bits() + 1);
     assert_ne!(keys_hash(&day), keys_hash(&moved));
@@ -615,9 +619,13 @@ fn the_default_day_is_the_runtime_s_document() {
     // The file the runtime compiles in, read where it lies (`sapphire_hot_reload`'s tests hold
     // the file to what `sapphire_world` compiles in): the base timeline, a bake key per key.
     assert!(default_day_path().ends_with("crates/sapphire_world/default_day.ron"));
-    let day = timeline(&BakeTimeline::DefaultDay, Path::new("")).expect("the default day");
+    let day =
+        timeline(&BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).expect("the default day");
     assert!(day.is_complete(), "a base timeline");
-    assert_eq!(keys(&BakeTimeline::DefaultDay, Path::new("")).unwrap().len(), day.keys().len());
+    assert_eq!(
+        keys(&BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).unwrap().len(),
+        day.keys().len()
+    );
 }
 
 /// [`floor_and_wall`]'s floor without the wall, and a 2 m square card 0.5 m over the probe at
@@ -734,7 +742,10 @@ fn a_color_map_reads_as_its_texture_does() {
         let path = scratch.path().join(file);
         fs::write(&path, bytes).unwrap();
         let settings = ImportSettings::Texture(TextureSettings::from(class));
-        let input = |_| Some(ProbeInput { source: &path, settings: &settings, mesh: false, cooked: None });
+        let files = Sources::default();
+        let input = |_| {
+            Some(ProbeInput { source: &path, settings: &settings, mesh: false, cooked: None, files: &files })
+        };
         let read = color_map(Some(AssetId::from_bytes([1; 16])), &input);
         match read {
             Ok(Some(map)) if map.mean(|_| true) == Vec3::splat(expected) => {}
@@ -749,7 +760,9 @@ fn a_color_map_reads_as_its_texture_does() {
     let leaves = ::image::RgbaImage::from_pixel(4, 4, ::image::Rgba([40, 200, 40, 128]));
     leaves.save_with_format(&path, Png).unwrap();
     let settings = ImportSettings::Texture(TextureSettings::from(color()));
-    let input = |_| Some(ProbeInput { source: &path, settings: &settings, mesh: false, cooked: None });
+    let files = Sources::default();
+    let input =
+        |_| Some(ProbeInput { source: &path, settings: &settings, mesh: false, cooked: None, files: &files });
     let map = color_map(Some(AssetId::from_bytes([1; 16])), &input).unwrap().unwrap();
     assert!(map.alpha.iter().all(|&alpha| alpha == 128.0 / 255.0));
     assert_eq!((map.width, map.height), (4, 4));
@@ -859,9 +872,9 @@ fn a_grid_bakes_under_the_day_its_document_names() {
     let content = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
     let grid = content.join("zones/town/no_grid.probes.ron");
     let named = BakeTimeline::Document("../../lookdev/lookdev_day.ron".to_owned());
-    assert!(!keys(&named, &grid).unwrap().is_empty());
+    assert!(!keys(&named, &grid, &Sources::default()).unwrap().is_empty());
     let wrong = BakeTimeline::Document("no_such_day.ron".to_owned());
-    let message = timeline(&wrong, &grid).unwrap_err().to_string();
+    let message = timeline(&wrong, &grid, &Sources::default()).unwrap_err().to_string();
     assert!(message.contains("no_such_day.ron"), "{message}");
 }
 
@@ -875,8 +888,15 @@ fn a_meshs_dependency_is_one_however_often_its_placed_in_the_order_its_text_sort
     let key = |id: AssetId| CacheKey::reach(&blake3::hash(id.to_string().as_bytes()), COOKER);
     let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
     let path = Path::new("placed.glb");
+    let files = Sources::default();
     let input = |id| {
-        Some(ProbeInput { source: path, settings: &settings, mesh: true, cooked: Some((path, key(id))) })
+        Some(ProbeInput {
+            source: path,
+            settings: &settings,
+            mesh: true,
+            cooked: Some((path, key(id))),
+            files: &files,
+        })
     };
     let placed: Vec<AssetId> = (0..900).map(|n| id(n * 7 % 300)).collect();
     let mut sorted: Vec<Dependency> =
@@ -907,6 +927,7 @@ fn a_bake_reads_each_mesh_once_however_often_its_placed() {
     let settings = ImportSettings::Gltf(crate::meta::MeshSettings::default());
     // A mesh is asked for once each time it's read.
     let asked = std::cell::Cell::new(0);
+    let files = Sources::default();
     let input = |id: AssetId| {
         let asset = report.assets.iter().find(|asset| asset.id == id)?;
         asked.set(asked.get() + usize::from(id == court.id));
@@ -915,12 +936,13 @@ fn a_bake_reads_each_mesh_once_however_often_its_placed() {
             settings: &settings,
             mesh: id == court.id,
             cooked: Some((asset.output.as_path(), asset.key)),
+            files: &files,
         })
     };
     let placed = std::iter::repeat_n(court.id, 40);
-    let read = scene_dependencies(placed, &BakeTimeline::DefaultDay, Path::new(""), input).unwrap();
+    let read = scene_dependencies(placed, &BakeTimeline::DefaultDay, Path::new(""), &files, input).unwrap();
     assert_eq!(asked.get(), 1);
-    let day = keys_hash(&keys(&BakeTimeline::DefaultDay, Path::new("")).unwrap());
+    let day = keys_hash(&keys(&BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).unwrap());
     let mut expected = vec![Dependency::File { path: KEYS_DEPENDENCY.to_owned(), hash: day }];
     for asset in [court, by_name("wall.smat"), by_name("floor.smat")] {
         expected.push(Dependency::Asset { id: asset.id, key: asset.key });

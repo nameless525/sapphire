@@ -20,6 +20,7 @@ use crate::cook::{self, Cook};
 use crate::import::vrm::{self, VrmSettings};
 use crate::mesh::{ImportedMesh, SkinWeights};
 use crate::meta::{self, ImportSettings};
+use crate::sources::Sources;
 
 const MOBILE_140: JointCap = JointCap { desktop: None, mobile: NonZeroU16::new(140) };
 
@@ -249,7 +250,7 @@ fn shipped(relative: &str, cap: JointCap, cook: Cook) -> (ImportedMesh, Characte
     let ImportSettings::Vrm(settings) = sidecar.importer else { panic!("a VRM") };
     let importer = ImportSettings::Vrm(VrmSettings { joints: cap, ..settings.clone() });
     let bytes = std::fs::read(&path).unwrap();
-    let mesh = cook::imported_mesh(&path, &bytes, &importer, cook).unwrap();
+    let mesh = cook::imported_mesh(&path, &bytes, &importer, cook, &Sources::default()).unwrap();
     let mut import = vrm::import_rig_with_slots(&bytes, settings.version).unwrap();
     cut(&mut import.joints, None, &mut import.rig, cap, cook).unwrap();
     (mesh, import.rig, path)

@@ -783,7 +783,8 @@ impl Kaykit {
         };
         let (path, meta) = sidecar_of(file);
         let bytes = std::fs::read(&path).unwrap();
-        let source = ClipSource::import(&path, &bytes, &meta.importer).unwrap();
+        let source =
+            ClipSource::import(&path, &bytes, &meta.importer, &crate::sources::Sources::default()).unwrap();
         let skeleton = Skeleton::new(&source.joints);
         let (_, owner) = sidecar_of("General");
         let map = HumanMap::from_names(&owner.importer.clips().unwrap().humanoid, &skeleton).unwrap();
@@ -1127,7 +1128,13 @@ pub(crate) fn warrior() -> (AssetId, Skeleton, HumanMap) {
 fn model_rig(path: &str) -> (AssetId, Skeleton, HumanMap) {
     let path = third_party().join("..").join(path);
     let meta = meta::read(&sidecar_path(&path)).unwrap();
-    let source = ClipSource::import(&path, &std::fs::read(&path).unwrap(), &meta.importer).unwrap();
+    let source = ClipSource::import(
+        &path,
+        &std::fs::read(&path).unwrap(),
+        &meta.importer,
+        &crate::sources::Sources::default(),
+    )
+    .unwrap();
     let skeleton = Skeleton::new(&source.joints);
     let map = HumanMap::from_names(&meta.importer.clips().unwrap().humanoid, &skeleton).unwrap();
     (meta.id, skeleton, map)

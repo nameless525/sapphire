@@ -104,6 +104,7 @@ use crate::character_maps;
 use crate::color::unorm8;
 use crate::import::gltf::{self, GltfImportError};
 use crate::mesh::{ImportedMaterial, ImportedMesh};
+use crate::sources::Sources;
 
 mod coplanar;
 mod shapes;
@@ -431,28 +432,34 @@ fn piece_file<'a>(assembly: &Assembly, piece: &'a str) -> Result<(String, &'a st
     Ok((format!("{}/{model}.glb", dir.trim_end_matches('/')), model))
 }
 
-/// Reads the assembly at `path` (`bytes`) and the pieces it places, and assembles its mesh.
-pub fn import(path: &Path, bytes: &[u8], detail: Detail) -> Result<ImportedMesh, AssemblyError> {
+/// Reads the assembly at `path` (`bytes`) and the pieces it places, through `files`, and assembles its mesh.
+pub fn import(
+    path: &Path,
+    bytes: &[u8],
+    detail: Detail,
+    files: &Sources,
+) -> Result<ImportedMesh, AssemblyError> {
     let assembly = read(bytes)?;
-    assemble(&assembly, detail, &mut |file: &str| import_piece(path, file))
+    assemble(&assembly, detail, &mut |file: &str| import_piece(path, file, files))
 }
 
-/// Assembles `assembly`, read from `path`, with its pieces read from beside it.
+/// Assembles `assembly`, read from `path`, with its pieces read from beside it through `files`.
 pub fn import_parts(
     path: &Path,
     assembly: &Assembly,
     detail: Detail,
+    files: &Sources,
 ) -> Result<AssembledParts, AssemblyError> {
-    assemble_parts(assembly, detail, &mut |file: &str| import_piece(path, file))
+    assemble_parts(assembly, detail, &mut |file: &str| import_piece(path, file, files))
 }
 
 /// The piece file `file` names, from the directory of the assembly at `path`.
-fn import_piece(path: &Path, file: &str) -> Result<ImportedMesh, AssemblyError> {
+fn import_piece(path: &Path, file: &str, files: &Sources) -> Result<ImportedMesh, AssemblyError> {
     let resolved =
         character_maps::resolve_input(path, file).map_err(|_| AssemblyError::PiecePath(file.to_owned()))?;
     let bytes =
-        std::fs::read(&resolved).map_err(|source| AssemblyError::Read { path: resolved.clone(), source })?;
-    gltf::import_slice(&bytes, resolved.parent())
+        files.bytes(&resolved).map_err(|source| AssemblyError::Read { path: resolved.clone(), source })?;
+    gltf::import_slice(&bytes, gltf::Beside::of(&resolved, files))
         .map_err(|source| AssemblyError::Import { path: resolved, source })
 }
 

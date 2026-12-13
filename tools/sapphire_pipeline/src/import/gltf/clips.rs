@@ -43,6 +43,7 @@ use crate::cache::Stage;
 use crate::clip::{self, ClipSettings, JointName, SampledClip};
 use crate::import;
 use crate::import::fbx::FbxImportError;
+use crate::import::gltf::Beside;
 
 /// This importer, as cache keys know it. Bump the version whenever sampling changes output for the
 /// same file.
@@ -189,10 +190,10 @@ pub(crate) fn animated_nodes(document: &Document) -> Vec<usize> {
 /// import: this is the scene [`sample`] reads, for a mesh source that cooks clips.
 pub(crate) fn import_scene(
     bytes: &[u8],
-    base_dir: Option<&std::path::Path>,
+    beside: Option<Beside<'_>>,
 ) -> Result<(Document, Vec<Vec<u8>>, SceneImport), ClipImportError> {
     let Gltf { document, blob } = parse(bytes).map_err(ClipImportError::Parse)?;
-    let buffers = load_buffers(&document, base_dir, blob)?;
+    let buffers = load_buffers(&document, beside, blob)?;
     let scene = super::import_scene(&document, &buffers, &animated_nodes(&document))?;
     Ok((document, buffers, scene))
 }
@@ -231,11 +232,11 @@ pub(crate) struct RigImport {
 /// (a VRMA's humanoid) among its joints.
 pub(crate) fn import_rig(
     bytes: &[u8],
-    base_dir: Option<&std::path::Path>,
+    beside: Option<Beside<'_>>,
     extra_joints: impl FnOnce(&Document) -> Result<Vec<usize>, ClipImportError>,
 ) -> Result<RigImport, ClipImportError> {
     let Gltf { document, blob } = parse(bytes).map_err(ClipImportError::Parse)?;
-    let buffers = load_buffers(&document, base_dir, blob)?;
+    let buffers = load_buffers(&document, beside, blob)?;
     let mut extra = extra_joints(&document)?;
     extra.extend(animated_nodes(&document));
     extra.sort_unstable();

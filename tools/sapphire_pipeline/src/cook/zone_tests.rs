@@ -27,20 +27,20 @@ use crate::meta::{AssetMeta, sidecar_path};
 use crate::pack::pack_cooked;
 use crate::test_util::read_aligned;
 
-const ZONE: AssetId = AssetId::from_bytes([0x20; 16]);
-const CRATE: AssetId = AssetId::from_bytes([0x21; 16]);
-const BLOCK: AssetId = AssetId::from_bytes([0x22; 16]);
-const WOOD: AssetId = AssetId::from_bytes([0x23; 16]);
-const STONE: AssetId = AssetId::from_bytes([0x24; 16]);
+pub(super) const ZONE: AssetId = AssetId::from_bytes([0x20; 16]);
+pub(super) const CRATE: AssetId = AssetId::from_bytes([0x21; 16]);
+pub(super) const BLOCK: AssetId = AssetId::from_bytes([0x22; 16]);
+pub(super) const WOOD: AssetId = AssetId::from_bytes([0x23; 16]);
+pub(super) const STONE: AssetId = AssetId::from_bytes([0x24; 16]);
 const COLLIDERS: AssetId = AssetId::from_bytes([0x25; 16]);
-const LAMP: AssetId = AssetId::from_bytes([0x26; 16]);
+pub(super) const LAMP: AssetId = AssetId::from_bytes([0x26; 16]);
 const GROUND: AssetId = AssetId::from_bytes([0x2f; 16]);
 const GLOW: AssetId = AssetId::from_bytes([0x2a; 16]);
 const DUST: AssetId = AssetId::from_bytes([0x2b; 16]);
 const BAD_AMBIENCE: AssetId = AssetId::from_bytes([0x2c; 16]);
 
 /// A square of two triangles, a unit wide.
-fn piece_glb(height: f32) -> Vec<u8> {
+pub(super) fn piece_glb(height: f32) -> Vec<u8> {
     let mut writer = GltfWriter::default();
     let square = Geometry {
         positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, height, 0.0], [0.0, height, 0.0]],
@@ -54,7 +54,7 @@ fn piece_glb(height: f32) -> Vec<u8> {
 }
 
 /// A prefab's document, with these slots, placing `place`.
-fn assembly_text(slots: &[&str], place: &str) -> String {
+pub(super) fn assembly_text(slots: &[&str], place: &str) -> String {
     let slots: Vec<String> = slots.iter().map(|slot| format!(r##"(name: "{slot}")"##)).collect();
     format!(
         r##"(type: "sapphire::pipeline::Assembly", version: 1, data: (
@@ -68,7 +68,7 @@ fn assembly_text(slots: &[&str], place: &str) -> String {
 }
 
 /// A zone document with 16 m cells.
-fn zone_text(data: &str) -> String {
+pub(super) fn zone_text(data: &str) -> String {
     format!(
         r##"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 16.0), {data}))"##
     )
@@ -76,7 +76,7 @@ fn zone_text(data: &str) -> String {
 
 /// The zone most tests cook: a crate and a block in cell (0, 0), a block in (1, 0), a crate in another
 /// material in (-1, -1), and a block in the backdrop.
-fn placements() -> String {
+pub(super) fn placements() -> String {
     format!(
         r##"placements: [
             (prefab: "{CRATE}", at: (2.0, 0.0, 2.0)),
@@ -89,7 +89,7 @@ fn placements() -> String {
 }
 
 /// A content tree holding the zone's materials and prefabs, ready for a zone document.
-fn tree(name: &str) -> Tree {
+pub(super) fn tree(name: &str) -> Tree {
     let tree = Tree::new(name);
     for (name, id) in [("wood", WOOD), ("stone", STONE)] {
         let text = sapphire_serialize::to_ron(&AnimeCharacterMaterial::default()).unwrap();
@@ -117,19 +117,26 @@ fn tree(name: &str) -> Tree {
     tree
 }
 
-fn uncooked(source: &Path, id: AssetId, importer: ImportSettings) {
+pub(super) fn uncooked(source: &Path, id: AssetId, importer: ImportSettings) {
     let meta = AssetMeta { cook: false, ..AssetMeta::new(id, importer) };
     fs::write(sidecar_path(source), sapphire_serialize::to_ron::<AssetMeta>(&meta).unwrap()).unwrap();
 }
 
 /// Writes a prefab that cooks no mesh of its own, its slots bound as `bindings` says.
-fn prefab(tree: &Tree, name: &str, id: AssetId, slots: &[&str], place: &str, bindings: &[(&str, AssetId)]) {
+pub(super) fn prefab(
+    tree: &Tree,
+    name: &str,
+    id: AssetId,
+    slots: &[&str],
+    place: &str,
+    bindings: &[(&str, AssetId)],
+) {
     let path = tree.write(&format!("prefabs/{name}.assembly.ron"), assembly_text(slots, place).as_bytes());
     let materials = bindings.iter().map(|(slot, id)| ((*slot).to_owned(), *id)).collect();
     uncooked(&path, id, ImportSettings::Assembly(MeshSettings { materials, ..MeshSettings::default() }));
 }
 
-fn write_zone(tree: &Tree, data: &str) -> PathBuf {
+pub(super) fn write_zone(tree: &Tree, data: &str) -> PathBuf {
     let path = tree.write("town.zone.ron", zone_text(data).as_bytes());
     tree.sidecar(&path, ZONE, ImportSettings::Zone(zone::ZoneSettings::default()));
     path
@@ -143,12 +150,12 @@ fn cell(x: i32, z: i32) -> Place {
     Place::Cell(CellCoord { x, z })
 }
 
-fn read_zone(report: &CookReport) -> sapphire_serialize::cooked::AlignedVec {
+pub(super) fn read_zone(report: &CookReport) -> sapphire_serialize::cooked::AlignedVec {
     read_aligned(&by_id(report, ZONE).output)
 }
 
 /// An error and everything under it, as one line.
-fn chain(error: &CookError) -> String {
+pub(super) fn chain(error: &CookError) -> String {
     let mut text = error.to_string();
     let mut source = error.source();
     while let Some(next) = source {
@@ -478,7 +485,7 @@ fn saving_a_day_or_rig_library_recooks_only_the_zone() {
 }
 
 /// A weather document of the states `names`, each naming nothing but itself.
-fn weather_states(names: &[&str]) -> String {
+pub(super) fn weather_states(names: &[&str]) -> String {
     let states: Vec<String> = names.iter().map(|name| format!(r#"(name: "{name}")"#)).collect();
     format!(
         r#"(type: "sapphire::world::WeatherDocument", version: 1, data: (states: [{}]))"#,
@@ -702,7 +709,7 @@ fn the_biome_presets_are_partial_days_in_colour() {
 }
 
 /// A static mesh of its own, for a zone's instances.
-fn add_lamp(tree: &Tree) {
+pub(super) fn add_lamp(tree: &Tree) {
     let lamp = tree.write(
         "lamp.assembly.ron",
         assembly_text(&["stone"], r##"(piece: "#box", at: (0.0, 1.0, 0.0), slot: Some("stone"))"##)
@@ -2096,10 +2103,10 @@ fn the_other_zones_pack_is_in_the_key() {
     assert_eq!(town.simulation.exits[0].pack.as_str(), "zone_bazaar");
 }
 
-const GRID: AssetId = AssetId::from_bytes([0x2b; 16]);
+pub(super) const GRID: AssetId = AssetId::from_bytes([0x2b; 16]);
 
 /// A probe grid around the lamp, small and quick to bake, as `GRID`.
-fn add_probe_grid(tree: &Tree) {
+pub(super) fn add_probe_grid(tree: &Tree) {
     add_lamp(tree);
     let document = probes::ProbeGridDocument {
         bounds: probes::BakeBounds { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] },
@@ -2240,7 +2247,8 @@ fn a_zones_reflection_probes_bake_beside_it_and_ship_with_it() {
     let bytes = read_aligned(&probes.output);
     let read = ReflectionProbes::read(&bytes).unwrap();
     assert_eq!(read.size(), 128, "the desktop cook's");
-    let default_day = probes::keys(&probes::BakeTimeline::DefaultDay, Path::new("")).unwrap();
+    let default_day =
+        probes::keys(&probes::BakeTimeline::DefaultDay, Path::new(""), &Sources::default()).unwrap();
     assert_eq!(
         read.key_hours().collect::<Vec<_>>(),
         default_day.iter().map(|key| key.hours).collect::<Vec<_>>()
@@ -2368,13 +2376,13 @@ fn what_a_zones_ambient_characters_name_is_held_to_its_kind() {
     }
 }
 
-const FOLIAGE: AssetId = AssetId::from_bytes([0x30; 16]);
+pub(super) const FOLIAGE: AssetId = AssetId::from_bytes([0x30; 16]);
 /// The meshes the grove's kinds draw: an oak, a fern and a clump of grass.
 const PLANTS: [AssetId; 3] =
     [AssetId::from_bytes([0x31; 16]), AssetId::from_bytes([0x32; 16]), AssetId::from_bytes([0x33; 16])];
 
 /// The placement tests' grove (`sapphire_zone`'s), its kinds drawing [`PLANTS`].
-fn grove_text() -> String {
+pub(super) fn grove_text() -> String {
     let grove = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
     let ids = [
         "2b0f0d43-6d4e-4b59-9b1f-5f3c6f0b8e21",
@@ -2391,7 +2399,7 @@ fn foliage_zone(data: &str) -> String {
 
 /// A tree with [`NAV_COLLIDERS`]' ground, the grove and its plants' meshes, and [`foliage_zone`] of `data`: the
 /// colliders' and the grove's paths.
-fn foliage_tree(name: &str, data: &str) -> (Tree, PathBuf, PathBuf) {
+pub(super) fn foliage_tree(name: &str, data: &str) -> (Tree, PathBuf, PathBuf) {
     let tree = tree(name);
     let colliders = tree.write("arena.colliders.ron", NAV_COLLIDERS.as_bytes());
     tree.sidecar(&colliders, COLLIDERS, ImportSettings::Colliders(Default::default()));
@@ -2928,10 +2936,10 @@ fn a_zones_plants_keep_off_its_spline_placements_and_water() {
 }
 
 /// What a zone's sets all read, the foliage document and the prefabs they keep off with their pieces among it, is
-/// read once for every set's key (M6 C11b), and again for the key made after a set cooks, which is how a save made
-/// meanwhile is seen. A stroked cell's key still holds its own tile alone.
+/// read once for every set's key (M6 C11b), the cook holding the files from then on
+/// (M6 Z3). A stroked cell's key still holds its own tile alone.
 #[test]
-fn a_zones_sets_read_what_they_share_once_and_again_after_each_cooks() {
+fn a_zones_sets_read_what_they_share_once() {
     let ferns = "avoid: [\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
     let keeping =
         "avoid: [Placements(distance: 3.0),\n                    Kinds(kinds: [\"oak\"], distance: 1.5),";
@@ -2941,9 +2949,8 @@ fn a_zones_sets_read_what_they_share_once_and_again_after_each_cooks() {
     tree.write_at(&foliage, stroked_grove().replace(ferns, keeping).as_bytes());
     let readings = || ZONE_READINGS.replace(0);
     readings();
-    let sets = grove_cells().len();
     assert_eq!(tree.cook().count(CookStatus::UpToDate), 0);
-    assert_eq!(readings(), 1 + sets, "for the first key, and after each set cooks");
+    assert_eq!(readings(), 1, "for the first key");
     let again = tree.cook();
     assert_eq!(again.count(CookStatus::UpToDate), again.assets.len());
     assert_eq!(readings(), 1);
@@ -3000,7 +3007,7 @@ fn a_piece_saved_before_the_first_set_is_keyed_fails_the_cook() {
 
 /// A flat square `side` metres a side from the origin along +X and +Z, as a glTF: a mesh whose cooked bounds
 /// have a footprint.
-fn slab_glb(side: f32) -> Vec<u8> {
+pub(super) fn slab_glb(side: f32) -> Vec<u8> {
     let mut writer = GltfWriter::default();
     let square = Geometry {
         positions: vec![[0.0, 0.0, 0.0], [0.0, 0.0, side], [side, 0.0, side], [side, 0.0, 0.0]],
@@ -3680,7 +3687,7 @@ fn a_zones_layers_are_refused_by_the_field_naming_them() {
 
 /// A zone of [`placements`] that asks for shelter, with the lamp at `lamp_x` in cell (2, 0) and a light beside it
 /// of `intensity` (M6 W6).
-fn sheltered(lamp_x: f32, intensity: f32) -> String {
+pub(super) fn sheltered(lamp_x: f32, intensity: f32) -> String {
     format!(
         r##"{} instances: [(mesh: "{LAMP}", at: ({lamp_x:?}, 0.0, 8.0))],
            lights: [(position: (40.0, 3.0, 8.0), color: (1.0, 1.0, 1.0), intensity: {intensity:?}, range: 1.0)],

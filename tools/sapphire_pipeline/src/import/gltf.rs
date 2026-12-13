@@ -140,6 +140,7 @@ use crate::import::{self, DEFAULT_SLOT};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
+use crate::sources::Sources;
 
 pub use self::accessors::AccessorFault;
 
@@ -322,14 +323,28 @@ pub enum GltfImportError {
 pub fn import(path: &Path) -> Result<ImportedMesh, GltfImportError> {
     let bytes =
         std::fs::read(path).map_err(|source| GltfImportError::Io { path: path.to_owned(), source })?;
-    import_slice(&bytes, path.parent())
+    import_slice(&bytes, Beside::of(path, &Sources::default()))
 }
 
-/// Imports glTF or GLB bytes. `base_dir` resolves relative buffer URIs; with `None`, only
+/// Where the files a glTF names are, and what reads them.
+#[derive(Clone, Copy, Debug)]
+pub struct Beside<'a> {
+    pub dir: &'a Path,
+    pub files: &'a Sources,
+}
+
+impl<'a> Beside<'a> {
+    /// What stands beside the file at `path`.
+    pub fn of(path: &'a Path, files: &'a Sources) -> Option<Self> {
+        path.parent().map(|dir| Self { dir, files })
+    }
+}
+
+/// Imports glTF or GLB bytes. `beside` resolves relative buffer URIs; with `None`, only
 /// self-contained files (GLB, or `data:` URIs) load.
-pub fn import_slice(bytes: &[u8], base_dir: Option<&Path>) -> Result<ImportedMesh, GltfImportError> {
+pub fn import_slice(bytes: &[u8], beside: Option<Beside<'_>>) -> Result<ImportedMesh, GltfImportError> {
     let Gltf { document, blob } = parse(bytes).map_err(GltfImportError::Parse)?;
-    let buffers = load_buffers(&document, base_dir, blob)?;
+    let buffers = load_buffers(&document, beside, blob)?;
     import_scene(&document, &buffers, &[]).map(|scene| scene.mesh)
 }
 
@@ -823,11 +838,11 @@ fn inverse_bind_matrices(
 }
 
 /// Loads every buffer of `document`: the GLB binary chunk, base64 `data:` URIs, or files
-/// relative to `base_dir`. This is `gltf::import_buffers`, whose `import` feature would also
+/// `beside` it. This is `gltf::import_buffers`, whose `import` feature would also
 /// build an image decoder (`image`) the pipeline doesn't use until textures arrive in M1.
 pub(crate) fn load_buffers(
     document: &Document,
-    base_dir: Option<&Path>,
+    beside: Option<Beside<'_>>,
     mut blob: Option<Vec<u8>>,
 ) -> Result<Vec<Vec<u8>>, GltfImportError> {
     let problem = |index, problem: String| GltfImportError::Buffer { index, problem };
@@ -843,14 +858,14 @@ pub(crate) fn load_buffers(
                     Some(data_uri) => decode_data_uri(data_uri)
                         .ok_or_else(|| problem(index, "has a malformed base64 data URI".into()))?,
                     None => {
-                        let base = base_dir.ok_or_else(|| {
+                        let beside = beside.ok_or_else(|| {
                             problem(
                                 index,
                                 format!("is the external file {uri:?}, but there is no base directory"),
                             )
                         })?;
-                        let path = base.join(external_file(index, uri)?);
-                        std::fs::read(&path).map_err(|source| GltfImportError::Io { path, source })?
+                        let path = beside.dir.join(external_file(index, uri)?);
+                        beside.files.bytes(&path).map_err(|source| GltfImportError::Io { path, source })?
                     }
                 },
             };

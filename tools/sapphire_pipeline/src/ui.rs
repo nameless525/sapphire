@@ -41,6 +41,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::{Dependency, Stage};
 use crate::font::{self, FontCookError};
+use crate::sources::Sources;
 
 /// The UI document importer as cache keys know it.
 pub const IMPORTER: Stage = Stage { name: "UI document", version: 3 };
@@ -132,26 +133,29 @@ pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
 }
 
 /// The model a document names, read from beside the document at `path`.
-fn read_model(path: &Path, name: &str) -> Result<(PathBuf, Vec<u8>), UiCookError> {
-    let full = path.parent().unwrap_or(Path::new("")).join(name);
-    let bytes = std::fs::read(&full)
-        .map_err(|source| UiCookError::Model { path: full.clone(), source: Box::new(source) })?;
-    Ok((full, bytes))
+fn model_path(path: &Path, name: &str) -> PathBuf {
+    path.parent().unwrap_or(Path::new("")).join(name)
 }
 
 /// What a document reads besides itself: the model it names.
-pub fn dependencies(path: &Path, bytes: &[u8]) -> Result<Vec<Dependency>, UiCookError> {
+pub fn dependencies(path: &Path, bytes: &[u8], files: &Sources) -> Result<Vec<Dependency>, UiCookError> {
     let document = UiDocument::from_document(std::str::from_utf8(bytes)?)?;
     let Some(name) = document.model else { return Ok(Vec::new()) };
-    let (_, model) = read_model(path, &name)?;
-    Ok(vec![Dependency::File { path: name, hash: blake3::hash(&model) }])
+    let full = model_path(path, &name);
+    match files.hash(&full).and_then(|hash| hash.ok_or(std::io::ErrorKind::NotFound.into())) {
+        Ok(hash) => Ok(vec![Dependency::File { path: name, hash }]),
+        Err(source) => Err(UiCookError::Model { path: full, source: Box::new(source) }),
+    }
 }
 
 /// The bytes of a document's cooked file, read back through the runtime's check.
-pub fn cook(path: &Path, bytes: &[u8]) -> Result<Vec<u8>, UiCookError> {
+pub fn cook(path: &Path, bytes: &[u8], files: &Sources) -> Result<Vec<u8>, UiCookError> {
     let document = UiDocument::from_document(std::str::from_utf8(bytes)?)?;
     if let Some(name) = &document.model {
-        let (full, model) = read_model(path, name)?;
+        let full = model_path(path, name);
+        let model = files
+            .bytes(&full)
+            .map_err(|source| UiCookError::Model { path: full.clone(), source: Box::new(source) })?;
         let model = match std::str::from_utf8(&model) {
             Ok(text) => UiModel::from_document(text)
                 .map_err(|source| UiCookError::Model { path: full, source: Box::new(source) })?,

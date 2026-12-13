@@ -221,6 +221,7 @@ mod tests {
 
     use super::*;
     use crate::color::{linear_to_srgb, unorm8};
+    use crate::sources::Sources;
 
     fn color(text: &str) -> SrgbColor {
         text.parse().unwrap()
@@ -236,7 +237,11 @@ mod tests {
 
     /// Bakes a document that names no images.
     fn bake(map: &RampMap, settings: &RampBakeSettings) -> Result<GeneratedMap, MapError> {
-        generate(map, settings, &Inputs { document: std::path::Path::new("stops.ramp.ron") })
+        generate(
+            map,
+            settings,
+            &Inputs { document: std::path::Path::new("stops.ramp.ron"), files: &Sources::default() },
+        )
     }
 
     /// 8-bit sRGB of a linear color, as the cook stores it.

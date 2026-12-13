@@ -24,6 +24,7 @@ use sapphire_pipeline::index::{self, AssetIndex};
 use sapphire_pipeline::meta::{self, ImportSettings};
 use sapphire_pipeline::probes::bake::margin::reach;
 use sapphire_pipeline::probes::{self, PlacedMesh, ProbeInput};
+use sapphire_pipeline::sources::Sources;
 
 fn workspace(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
@@ -73,9 +74,11 @@ fn rooms(sources: &Path, loose: &Path, cook: Cook) -> Option<BTreeMap<String, Ro
         .collect();
     // The bake reads a mesh's cooked file, never its key.
     let key = CacheKey::parsed(&blake3::hash(b""), Stage { name: "probe grid room", version: 1 });
+    let files = Sources::default();
     let input = |id: AssetId| {
         known.get(&id).map(|known| ProbeInput {
             source: &known.source,
+            files: &files,
             settings: &known.settings,
             mesh: known.mesh,
             cooked: Some((known.cooked.as_path(), key)),

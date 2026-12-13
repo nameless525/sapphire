@@ -314,7 +314,7 @@ pub struct Cache {
 /// What every [`Cache`] of one directory in a process shares: one cook's view of it.
 #[derive(Debug)]
 struct Store {
-    stats: StatCache,
+    stats: Arc<StatCache>,
     /// Every key this cook read or wrote: [`Cache::prune`] never removes one.
     used: Mutex<HashSet<CacheKey>>,
     /// When the store was opened, in seconds since 1970: what a hit's entry is touched to.
@@ -360,7 +360,7 @@ impl Cache {
         let store = stores.get(&absolute).and_then(Weak::upgrade).unwrap_or_else(|| {
             let opened = sapphire_time::calendar_seconds();
             let store = Arc::new(Store {
-                stats: StatCache::open(&root, opened),
+                stats: Arc::new(StatCache::open(&root, opened)),
                 used: Mutex::new(HashSet::new()),
                 opened,
             });
@@ -371,7 +371,7 @@ impl Cache {
     }
 
     /// Its stat cache.
-    pub fn stats(&self) -> &StatCache {
+    pub fn stats(&self) -> &Arc<StatCache> {
         &self.store.stats
     }
 

@@ -45,10 +45,10 @@ use serde::Serialize;
 
 use super::ZoneCookError;
 use crate::cache::Stage;
-use crate::cache::StatCache;
 use crate::cook::Cook;
 use crate::meta::{ImportSettings, SourceAsset};
 use crate::nav::Ground;
+use crate::sources::Sources;
 
 /// A terrain's field as a navmesh's ground heights ([`sapphire_nav::GroundHeights`]): the bake's seeds and the
 /// cook's patrol checks find a character over the ground as the runtime does (M6 W12c).
@@ -85,6 +85,8 @@ pub struct TerrainPlan {
     cell_size: f32,
     /// Each cell's tile, by ascending `[x, z]`.
     tiles: Vec<(CellCoord, ReadFile)>,
+    /// The reads of the cook that planned it, which a tile is read through again when it cooks.
+    files: Sources,
     /// What keys the navmesh of its zone: [`TerrainPlan::navigation_recipe`].
     navigation: blake3::Hash,
     /// What keys its zone's water: [`TerrainPlan::bed_recipe`].
@@ -110,7 +112,7 @@ impl TerrainPlan {
         id: AssetId,
         zone: &ZoneDocument,
         sources: &HashMap<AssetId, S>,
-        files: &StatCache,
+        files: &Sources,
     ) -> Result<Self, ZoneCookError> {
         let find = |id: AssetId, field: &str, what: &str, is: fn(&ImportSettings) -> bool| {
             let source = sources
@@ -173,6 +175,7 @@ impl TerrainPlan {
             cell_size: zone.grid.cell_size,
             terrain,
             tiles,
+            files: files.clone(),
             navigation: navigation.finalize(),
             bed: bed.finalize(),
         })
@@ -236,12 +239,7 @@ impl TerrainPlan {
     /// Reads a cell's tile as the plan read it and checks it.
     fn tile(&self, cell: CellCoord) -> Result<TileFile, ZoneCookError> {
         let file = self.tile_file(cell);
-        let bytes = std::fs::read(&file.path)
-            .map_err(|source| ZoneCookError::Read { path: file.path.clone(), source })?;
-        // What's cooked is the tile the plan read: a save since then cooks again from the top.
-        if blake3::hash(&bytes) != file.hash {
-            return Err(ZoneCookError::SourceChanged { path: file.path.clone() });
-        }
+        let (bytes, _) = super::read_hashed(&file.path, &self.files)?;
         let error = |source| ZoneCookError::Tile { path: file.path.clone(), cell: [cell.x, cell.z], source };
         let tile = TileFile::read(&bytes).map_err(error)?;
         tile.check(self.side, self.cell_size, self.layer_names.len()).map_err(error)?;

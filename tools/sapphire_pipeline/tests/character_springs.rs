@@ -24,6 +24,7 @@ use sapphire_pipeline::import::gltf::clips;
 use sapphire_pipeline::import::vrm;
 use sapphire_pipeline::keypose;
 use sapphire_pipeline::meta::{self, sidecar_path};
+use sapphire_pipeline::sources::Sources;
 use sapphire_serialize::cooked::AlignedVec;
 
 /// What a character in a fight runs on.
@@ -100,7 +101,8 @@ impl Character {
             meta::read(&sidecar_path(&folder.join("Rig_Medium_General.glb"))).expect("the rig's sidecar");
         let sidecar = meta::read(&sidecar_path(&path)).expect("its sidecar");
         let bytes = std::fs::read(&path).expect("the file");
-        let source = ClipSource::import(&path, &bytes, &sidecar.importer).expect("it imports");
+        let source =
+            ClipSource::import(&path, &bytes, &sidecar.importer, &Sources::default()).expect("it imports");
         let settings = sidecar.importer.clips().expect("it has clips");
         let index = clips::names(&bytes).expect("names").iter().position(|n| n == name).expect(name);
         let sampled = source.sample(index, settings).expect("it samples");

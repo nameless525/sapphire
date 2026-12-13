@@ -882,7 +882,7 @@ fn pack_group(
         .collect::<Result<Vec<_>, PackError>>()?;
     packing.sort_by_key(|packing| packing.asset.id);
     let kept_nowhere = StatCache::none();
-    let files = cache.map_or(&kept_nowhere, Cache::stats);
+    let files = cache.map_or(&kept_nowhere, |cache| cache.stats());
     check_unchanged(&packing, workers, files)?;
     let keys: Vec<(AssetId, CacheKey)> =
         packing.iter().map(|packing| (packing.asset.id, packing.key)).collect();

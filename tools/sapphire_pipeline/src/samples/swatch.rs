@@ -237,6 +237,7 @@ mod tests {
 
     use super::*;
     use crate::character_maps::{MapKind, generate};
+    use crate::sources::Sources;
     use crate::test_util::TempDir;
 
     #[test]
@@ -249,8 +250,13 @@ mod tests {
             std::fs::write(dir.path().join(name), bytes).unwrap();
         }
         let ilm_path = dir.path().join(ILM_FILE_NAME);
-        let ilm_map =
-            generate(&ilm_path, ilm_document().as_bytes(), &MapKind::Ilm.default_settings()).unwrap();
+        let ilm_map = generate(
+            &ilm_path,
+            ilm_document().as_bytes(),
+            &MapKind::Ilm.default_settings(),
+            &Sources::default(),
+        )
+        .unwrap();
         let texel = |u: f32, v: f32| {
             let (x, y) = ((u * SIZE as f32) as u32, (v * SIZE as f32) as u32);
             ilm_map.image.pixels[(y * SIZE + x) as usize]
@@ -268,8 +274,13 @@ mod tests {
         assert_eq!(bias(0.08, 0.4), 1.0, "always lit");
 
         let ramp_path = Path::new("swatch.ramp.ron");
-        let ramp_map =
-            generate(ramp_path, ramp_document().as_bytes(), &MapKind::Ramp.default_settings()).unwrap();
+        let ramp_map = generate(
+            ramp_path,
+            ramp_document().as_bytes(),
+            &MapKind::Ramp.default_settings(),
+            &Sources::default(),
+        )
+        .unwrap();
         assert_eq!(ramp_map.image.height % rows::ROWS, 0, "whole rows");
     }
 

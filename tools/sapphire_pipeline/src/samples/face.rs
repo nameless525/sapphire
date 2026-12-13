@@ -1540,6 +1540,7 @@ mod tests {
     use crate::character_maps::{MapKind, generate};
     use crate::generators::made;
     use crate::gltf_writer::MorphGeometry;
+    use crate::sources::Sources;
     use crate::test_util::TempDir;
 
     #[test]
@@ -1552,7 +1553,8 @@ mod tests {
         }
         let document = dir.path().join(DIR).join(SDF_FILE_NAME);
         let text = std::fs::read(&document).unwrap();
-        let map = generate(&document, &text, &MapKind::FaceSdf.default_settings()).expect("monotonic masks");
+        let map = generate(&document, &text, &MapKind::FaceSdf.default_settings(), &Sources::default())
+            .expect("monotonic masks");
         assert_eq!((map.image.width, map.image.height), (SIZE, SIZE));
         let texel = |u: f32, v: f32| {
             let (x, y) = ((u * SIZE as f32) as u32, (v * SIZE as f32) as u32);

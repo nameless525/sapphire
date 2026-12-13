@@ -4,8 +4,9 @@
 //! A cook hashes every source to key it, every file a key reads besides (a glTF's buffers, a map's images, a
 //! zone's prefabs), and every cooked output to see whether it holds what the store does. Through a
 //! [`StatCache`] a file whose size and modification time, to the nanosecond, are those recorded beside its
-//! path is a hit for [`StatCache::hash`], and its recorded hash stands without a read. **A file read through
-//! it ([`StatCache::read`]) is always hashed:** what is derived from bytes (a parse, an answer, a cook) is
+//! path is a hit for [`StatCache::hash`], and its recorded hash stands without a read. **A file read is hashed
+//! ([`StatCache::read`]),** the first time a cook reads it and whenever something kept is made of it
+//! ([`crate::sources`] says when a second look may go by the stat): what is derived from bytes (a parse, an answer, a cook) is
 //! kept under those bytes' own hash, never a stat's. So only a file the cook doesn't read is known by its
 //! stat: a file a key needs only the hash of (a glTF's buffers, a map's images, a zone's prefabs), a cooked
 //! output, a pack. A source planning reads (an image for its header, a glTF for its skeleton) is hashed.
@@ -24,8 +25,8 @@
 //!   server's clock, while the cook's start is the local one, so skew between them moves the racy window.
 //!   Such a file's key is the old one, so its old output is served; but nothing wrong is stored, since
 //!   what's parsed or cooked is from bytes hashed as they were read, and a cook that reads bytes other than
-//!   its key's fails. For either, delete [`STAT_FILE`] and the next cook hashes everything: that is the
-//!   whole remedy.
+//!   its key's fails, and records what it read, so the next knows it. Where nothing reads the file, delete
+//!   [`STAT_FILE`] and the next cook hashes everything: that is the whole remedy.
 //! - **It is local:** the stat file lives in the cache directory and never leaves its machine (a shared cache
 //!   holds outputs by key, never this).
 //! - **It keeps what it knows** of every file that still exists, seen this cook or not, so a store that
@@ -213,9 +214,35 @@ impl StatCache {
         let mut bytes = Vec::with_capacity(before.map_or(0, |stat| stat.size as usize));
         file.read_to_end(&mut bytes)?;
         let after = Stat::of(&file.metadata()?);
+        let hash = self.hash_bytes(&bytes, role);
+        self.learn(path, before, after, hash, false);
+        Ok((bytes, hash))
+    }
+
+    /// The hash of `bytes`, counted with the files'.
+    pub fn hash_bytes(&self, bytes: &[u8], role: Role) -> blake3::Hash {
         let watch = Stopwatch::start();
-        let hash = blake3::hash(&bytes);
+        let hash = blake3::hash(bytes);
         self.hashed(role, bytes.len() as u64, &watch);
+        hash
+    }
+
+    /// The file at `path`, and its hash as [`Self::hash`] knows it: by its stat if that's recorded. A replacement
+    /// keeping size and time fools it as it fools a lookup, so nothing kept is made from the bytes until they're hashed.
+    pub fn look(&self, path: &Path, role: Role) -> io::Result<(Vec<u8>, blake3::Hash)> {
+        let path = absolute(path)?;
+        let mut file = fs::File::open(&path)?;
+        let before = Stat::of(&file.metadata()?);
+        let mut bytes = Vec::with_capacity(before.map_or(0, |stat| stat.size as usize));
+        file.read_to_end(&mut bytes)?;
+        let after = Stat::of(&file.metadata()?);
+        if before == after
+            && let Some(hash) = self.lookup(&path, before)
+        {
+            self.counters(role).by_stat.fetch_add(1, Ordering::Relaxed);
+            return Ok((bytes, hash));
+        }
+        let hash = self.hash_bytes(&bytes, role);
         self.learn(path, before, after, hash, false);
         Ok((bytes, hash))
     }

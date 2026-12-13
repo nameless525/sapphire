@@ -109,6 +109,7 @@ use crate::import::vrm::{self, ImageFormat, VrmImport, VrmImportError};
 use crate::material::{MaterialSettings, TextureKind};
 use crate::mesh::ImportedMesh;
 use crate::meta::{self, AssetMeta, IdSource, ImportSettings, MetaError};
+use crate::sources::Sources;
 use crate::texture::{
     ColorSettings, IlmSettings, MaskSettings, MaxSize, NormalSettings, TextureClass, TextureSettings,
 };
@@ -309,7 +310,7 @@ pub(crate) fn extract<E: From<ExtractError>>(
     };
     let (slots, mesh, import) = match &asset.importer {
         ImportSettings::Gltf(_) => {
-            let mesh = gltf::import_slice(&bytes, source.parent())
+            let mesh = gltf::import_slice(&bytes, gltf::Beside::of(source, &Sources::default()))
                 .map_err(|error| ExtractError::Gltf { path: source.to_owned(), source: error })?;
             let slots = mesh
                 .materials

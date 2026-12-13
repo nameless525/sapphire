@@ -64,7 +64,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -83,7 +82,8 @@ use crate::cook::Cook;
 use crate::import::image::{self, ChannelLayout, SourceFormat, SourceImage};
 use crate::material::{self, MaterialCookError, TextureKind, fold};
 use crate::mesh::ImportedMesh;
-use crate::meta::{self, ImportSettings, MeshSettings, SourceAsset};
+use crate::meta::{self, ImportSettings, MeshSettings};
+use crate::sources::{HeldSource, Sources};
 use crate::texture::{self, CookedTexture, MaxSize, TextureClass, TextureError, TextureSettings};
 
 #[cfg(test)]
@@ -400,7 +400,7 @@ fn refusals_text(refusals: &[Refusal]) -> String {
 }
 
 /// What a merge reads of the content tree: a source by its sidecar's ID.
-pub type Lookup<'a> = dyn Fn(AssetId) -> Option<&'a SourceAsset> + 'a;
+pub type Lookup<'a> = dyn Fn(AssetId) -> Option<HeldSource<'a>> + 'a;
 
 /// A group as planned from the sidecar and its members' documents.
 #[derive(Clone, Debug)]
@@ -544,8 +544,8 @@ fn load_member(
     else {
         return Ok(Err(Reason::NotAMaterial));
     };
-    let bytes = read_file(group, &source.path)?;
-    read.push((id, blake3::hash(&bytes)));
+    let (bytes, hash) = read_file(group, &source.path, source.files)?;
+    read.push((id, hash));
     Ok(match material::read(&bytes) {
         Ok(AnyMaterialDocument::AnimeCharacter(document)) => {
             Ok(Member { slot: slot.to_owned(), material: id, document })
@@ -555,8 +555,8 @@ fn load_member(
     })
 }
 
-fn read_file(group: &str, path: &Path) -> Result<Vec<u8>, MergeError> {
-    fs::read(path).map_err(|source| MergeError::Read {
+fn read_file(group: &str, path: &Path, files: &Sources) -> Result<(Vec<u8>, blake3::Hash), MergeError> {
+    files.read(path).map_err(|source| MergeError::Read {
         group: group.to_owned(),
         path: path.to_owned(),
         source,
@@ -749,7 +749,7 @@ impl GroupPlan {
     }
 
     /// Member `member`'s `map` source.
-    fn map_source<'a>(&self, member: usize, map: AtlasMap, lookup: &Lookup<'a>) -> Option<&'a SourceAsset> {
+    fn map_source<'a>(&self, member: usize, map: AtlasMap, lookup: &Lookup<'a>) -> Option<HeldSource<'a>> {
         map.get(&self.members[member].document).and_then(lookup)
     }
 
@@ -914,8 +914,8 @@ impl GroupPlan {
     }
 
     /// A map source's level 0, as the texture cook takes it.
-    fn source_image(&self, source: &SourceAsset) -> Result<SourceImage, MergeError> {
-        let bytes = read_file(&self.name, &source.path)?;
+    fn source_image(&self, source: HeldSource<'_>) -> Result<SourceImage, MergeError> {
+        let (bytes, _) = read_file(&self.name, &source.path, source.files)?;
         match &source.meta.importer {
             ImportSettings::Texture(settings) => {
                 texture::import(&source.path, &bytes, settings).map_err(|error| MergeError::Texture {
@@ -925,13 +925,13 @@ impl GroupPlan {
                 })
             }
             ImportSettings::CharacterMap(settings, _) => {
-                character_maps::generate(&source.path, &bytes, settings).map(|map| map.image).map_err(
-                    |error| MergeError::Map {
+                character_maps::generate(&source.path, &bytes, settings, source.files)
+                    .map(|map| map.image)
+                    .map_err(|error| MergeError::Map {
                         group: self.name.clone(),
                         path: source.path.clone(),
                         source: Box::new(error),
-                    },
-                )
+                    })
             }
             _ => unreachable!("only images and map documents are read: `map_image`"),
         }
@@ -1033,8 +1033,14 @@ impl GroupPlan {
                 }
                 let Some(source) = lookup(id) else { continue };
                 let file = |name: String, path: &Path| -> Result<Dependency, MergeError> {
-                    let bytes = read_file(&self.name, path)?;
-                    Ok(Dependency::File { path: name, hash: blake3::hash(&bytes) })
+                    let hash =
+                        source.files.hash(path).and_then(|hash| hash.ok_or(io::ErrorKind::NotFound.into()));
+                    let hash = hash.map_err(|source| MergeError::Read {
+                        group: self.name.clone(),
+                        path: path.to_owned(),
+                        source,
+                    })?;
+                    Ok(Dependency::File { path: name, hash })
                 };
                 dependencies.push(file(format!("#merge source {id}"), &source.path)?);
                 let settings = sapphire_serialize::postcard::to_allocvec(&source.meta.importer)
@@ -1048,7 +1054,11 @@ impl GroupPlan {
                     let importer = kind.importer();
                     dependencies
                         .push(marker(format!("#merge importer {} {}", importer.name, importer.version)));
-                    let bytes = read_file(&self.name, &source.path)?;
+                    let (bytes, _) = source.files.look(&source.path).map_err(|error| MergeError::Read {
+                        group: self.name.clone(),
+                        path: source.path.clone(),
+                        source: error,
+                    })?;
                     let map_error = |error| MergeError::Map {
                         group: self.name.clone(),
                         path: source.path.clone(),
@@ -1138,13 +1148,13 @@ fn copy_tile(atlas: &mut CookedTexture, own: &CookedTexture, layout: &Layout, me
 
 /// A map source's size at level 0, from its header (or, for a map document, its inputs'), without
 /// decoding it.
-fn source_size(group: &str, source: &SourceAsset) -> Result<(u32, u32), MergeError> {
+fn source_size(group: &str, source: HeldSource<'_>) -> Result<(u32, u32), MergeError> {
     let unreadable = || MergeError::Read {
         group: group.to_owned(),
         path: source.path.clone(),
         source: io::Error::new(io::ErrorKind::InvalidData, "its size doesn't read"),
     };
-    let bytes = read_file(group, &source.path)?;
+    let (bytes, _) = read_file(group, &source.path, source.files)?;
     let header = |path: &Path, bytes: &[u8]| {
         SourceFormat::from_path(path).and_then(|format| image::header_size(bytes, format))
     };
@@ -1159,11 +1169,12 @@ fn source_size(group: &str, source: &SourceAsset) -> Result<(u32, u32), MergeErr
             match inputs.first() {
                 Some(input) => {
                     let path = character_maps::resolve_input(&source.path, input).map_err(map_error)?;
-                    let input = read_file(group, &path)?;
+                    let (input, _) = read_file(group, &path, source.files)?;
                     header(&path, &input).ok_or_else(unreadable)
                 }
                 None => {
-                    let map = character_maps::generate(&source.path, &bytes, settings).map_err(map_error)?;
+                    let map = character_maps::generate(&source.path, &bytes, settings, source.files)
+                        .map_err(map_error)?;
                     Ok((map.image.width, map.image.height))
                 }
             }

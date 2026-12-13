@@ -91,7 +91,13 @@ pub(crate) fn lower_arm(writer: &mut GltfWriter) {
 
 fn imported(bytes: &[u8]) -> ClipSource {
     let settings = ImportSettings::Vrma(ClipSettings::default());
-    ClipSource::import(std::path::Path::new("test.vrma"), bytes, &settings).unwrap()
+    ClipSource::import(
+        std::path::Path::new("test.vrma"),
+        bytes,
+        &settings,
+        &crate::sources::Sources::default(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -181,7 +187,12 @@ fn a_bad_extension_is_an_error() {
         }
         let bytes = crate::gltf_writer::glb(&document, writer.bin());
         let settings = ImportSettings::Vrma(ClipSettings::default());
-        match ClipSource::import(std::path::Path::new("bad.vrma"), &bytes, &settings) {
+        match ClipSource::import(
+            std::path::Path::new("bad.vrma"),
+            &bytes,
+            &settings,
+            &crate::sources::Sources::default(),
+        ) {
             Ok(_) => failures.push(format!("{name}: imported")),
             Err(error) => {
                 let text = error.to_string();
@@ -202,6 +213,13 @@ fn a_bone_outside_the_scene_is_an_error() {
     document["extensions"][VRMC_VRM_ANIMATION]["humanoid"]["humanBones"]["jaw"] = json!({ "node": stray });
     let bytes = crate::gltf_writer::glb(&document, writer.bin());
     let settings = ImportSettings::Vrma(ClipSettings::default());
-    let error = ClipSource::import(std::path::Path::new("bad.vrma"), &bytes, &settings).err().unwrap();
+    let error = ClipSource::import(
+        std::path::Path::new("bad.vrma"),
+        &bytes,
+        &settings,
+        &crate::sources::Sources::default(),
+    )
+    .err()
+    .unwrap();
     assert!(error.to_string().contains("isn't in the scene"), "{error}");
 }

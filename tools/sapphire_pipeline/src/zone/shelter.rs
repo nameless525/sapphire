@@ -18,8 +18,9 @@
 //! A tile's key holds its cell, the grid, the cook's texel, where each of the zone's instances stands (its mesh,
 //! place, turn, rotation and scale, as the reflection probes' key holds them) and this writer's version, with each
 //! mesh it reads a dependency by its key: a save to a light, a spawner or the weather leaves every tile alone, and
-//! a moved placement or instance recooks them all. Whether a zone has tiles at all is its document's and its
-//! weather's to say, which the `.szone`'s key holds.
+//! a moved placement or instance recooks them all. Whether a zone has tiles at all, and for which
+//! cells, is its document's and its weather's states' to say: the `.szone`'s key holds the cells and this writer's
+//! version, and the cook holds the states it planned by to the ones it writes ([`crate::sources`]).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};

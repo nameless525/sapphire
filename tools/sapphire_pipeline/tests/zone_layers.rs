@@ -16,10 +16,10 @@ use std::{env, fs, process};
 use sapphire_colliders::ColliderDocument;
 use sapphire_document::Kind;
 use sapphire_document::merge::{How, merge};
-use sapphire_pipeline::cache::StatCache;
 use sapphire_pipeline::cook::{Cook, CookOptions, cook_dir};
 use sapphire_pipeline::meta::{self, SourceAsset, SourceTree};
 use sapphire_pipeline::pack::pack_cooked;
+use sapphire_pipeline::sources::Sources;
 use sapphire_pipeline::zone::{self, WholeZone, ZonePlan};
 use sapphire_zone::ZoneDocument;
 
@@ -248,7 +248,7 @@ fn two_branches_dressing_different_layers_merge_with_no_conflict_and_plan() {
     let sources: HashMap<_, _> = assets.iter().map(|asset| (asset.meta.id, asset.clone())).collect();
     let id =
         meta::read(&meta::sidecar_path(&repository("content").join(WARD))).expect("the ward's sidecar").id;
-    let plan = ZonePlan::new(id, read, &prefabs, &sources, &StatCache::none())
+    let plan = ZonePlan::new(id, read, &prefabs, &sources, &Sources::default())
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     assert!(plan.places().count() > 5);
     // And its placements and instances still hold to the colliders they claim, as the cook holds them.

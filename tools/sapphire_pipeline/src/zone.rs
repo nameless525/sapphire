@@ -273,7 +273,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assembly::{self, Assembly, AssemblyError, Detail, matches_pattern};
 use crate::bake::OutlineSettings;
-use crate::cache::{Cache, CacheError, CacheKey, Role, Stage, StatCache};
+use crate::cache::{Cache, CacheError, CacheKey, Stage};
 use crate::character_maps;
 use crate::cook::Cook;
 use crate::foliage;
@@ -282,6 +282,7 @@ use crate::meta::{ImportSettings, SourceAsset};
 use crate::nav::{self, BakeSettings, NavBakeError, Seed};
 use crate::optimize::{self, LodSettings};
 use crate::probes::bake::BakeScene;
+use crate::sources::Sources;
 
 pub mod claims;
 pub mod faces;
@@ -474,9 +475,6 @@ pub enum ZoneCookError {
         #[source]
         source: sapphire_zone::terrain::TileError,
     },
-    /// A source the plan read was saved since: the cook starts again from the top.
-    #[error("{} changed during the cook", path.display())]
-    SourceChanged { path: PathBuf },
     /// Spawners, checkpoints, seeds and patrol points the navmesh doesn't hold (M6 T11): every one the cook found,
     /// said as the first is.
     #[error(transparent)]
@@ -696,6 +694,8 @@ struct Prefab {
     assembly: Assembly,
     /// Its sidecar's materials, by slot.
     bindings: BTreeMap<String, AssetId>,
+    /// The reads of the cook that planned it: its pieces', once a cell asks.
+    files: Sources,
     /// What an import made of it, once a cell has asked: every cell that places it shares one import.
     geometry: Mutex<[Option<Arc<PrefabGeometry>>; 2]>,
 }
@@ -937,7 +937,7 @@ impl ZonePlan {
         whole: WholeZone,
         prefabs: &HashMap<AssetId, SourceAsset>,
         sources: &HashMap<AssetId, SourceAsset>,
-        files: &StatCache,
+        files: &Sources,
     ) -> Result<Self, ZoneCookError> {
         let WholeZone { document, origins } = whole;
         let found = origins.clone();
@@ -950,7 +950,7 @@ impl ZonePlan {
         origins: Origins,
         prefabs: &HashMap<AssetId, SourceAsset>,
         sources: &HashMap<AssetId, SourceAsset>,
-        files: &StatCache,
+        files: &Sources,
     ) -> Result<Self, ZoneCookError> {
         let mut read = BTreeMap::new();
         let mut materials = Vec::with_capacity(document.placements.len());
@@ -1172,10 +1172,10 @@ impl ZonePlan {
     /// Plans a shelter tile for each cell its `.szone` lists if a state its weather plan names lets rain or snow
     /// fall, or its document asks for them (`shelter`) (M6 W6, [`shelter`]), reading the plan's states from beside
     /// the zone at `zone`. The bench district, which names no weather, plans none.
-    pub fn plan_shelter(&mut self, zone: &Path) -> Result<(), ZoneCookError> {
+    pub fn plan_shelter(&mut self, zone: &Path, files: &Sources) -> Result<(), ZoneCookError> {
         let falls = match self.document.weather_plan.as_ref() {
             Some(weather) => {
-                let (_, bytes) = read_document(zone, "weather_plan.states", &weather.states)?;
+                let (_, bytes) = read_document(zone, "weather_plan.states", &weather.states, files)?;
                 let text = weather_text(bytes, weather)?;
                 let states = WeatherDocument::from_ron(&text).map_err(|error| {
                     ZoneCookError::invalid("weather_plan.states", format!("it doesn't read: {error}"))
@@ -1333,16 +1333,6 @@ impl ZonePlan {
             .flat_map(|place| self.places[place].pieces.iter())
             .map(|piece| self.document.placements[piece.placement].prefab)
             .collect();
-        ids.into_iter().map(|id| (id, self.prefabs[&id].path.as_path(), self.prefabs[&id].hash)).collect()
-    }
-
-    /// Each prefab whose placement or instance names colliders, once, for a key made again: what [`claims::check`]
-    /// holds those to.
-    pub fn claimed_prefab_files(&self) -> Vec<(AssetId, &Path, blake3::Hash)> {
-        let placements = self.document.placements.iter().map(|of| (of.prefab, &of.colliders));
-        let instances = self.document.instances.iter().map(|of| (of.mesh, &of.colliders));
-        let claiming = placements.chain(instances).filter(|(_, claims)| !claims.is_empty());
-        let ids: BTreeSet<AssetId> = claiming.map(|(id, _)| id).collect();
         ids.into_iter().map(|id| (id, self.prefabs[&id].path.as_path(), self.prefabs[&id].hash)).collect()
     }
 
@@ -1753,7 +1743,7 @@ impl ZonePlan {
         mut self,
         settings: &ZoneSettings,
         prefabs: &HashMap<AssetId, SourceAsset>,
-        files: &StatCache,
+        files: &Sources,
     ) -> Result<Self, ZoneCookError> {
         if settings.proxies.is_none() {
             return Ok(self);
@@ -1843,16 +1833,7 @@ impl ZonePlan {
     pub fn proxy_recipe(&self, cell: CellCoord) -> blake3::Hash {
         let place = self.places.get(&Place::Cell(cell)).map(|plan| *plan.recipe.as_bytes());
         let instances: Vec<InstanceRecipe> = (self.instances_in(cell))
-            .map(|index| {
-                let instance = &self.document.instances[index];
-                InstanceRecipe {
-                    mesh: instance.mesh,
-                    at: instance.at,
-                    turn: instance.turn,
-                    rotation: instance.rotation,
-                    scale: instance.scale,
-                }
-            })
+            .map(|index| InstanceRecipe::of(&self.document.instances[index]))
             .collect();
         // Where each of its materials' tiles lies is the palette's whole order.
         let palette = self.proxy_palette();
@@ -2161,7 +2142,7 @@ fn read_ambience(
     field: &str,
     id: AssetId,
     sources: &HashMap<AssetId, SourceAsset>,
-    files: &StatCache,
+    files: &Sources,
 ) -> Result<AmbienceFile, ZoneCookError> {
     let source = sources
         .get(&id)
@@ -2187,7 +2168,7 @@ impl FoliagePlan {
         id: AssetId,
         plan: &ZonePlan,
         sources: &HashMap<AssetId, SourceAsset>,
-        files: &StatCache,
+        files: &Sources,
     ) -> Result<Self, ZoneCookError> {
         let source = sources
             .get(&id)
@@ -2247,7 +2228,7 @@ impl FoliagePlan {
         path: &Path,
         grid: Grid,
         sources: &HashMap<AssetId, SourceAsset>,
-        files: &StatCache,
+        files: &Sources,
     ) -> Result<BTreeMap<CellCoord, StrokeFile>, ZoneCookError> {
         let mut strokes = BTreeMap::new();
         for (index, entry) in document.strokes.iter().enumerate() {
@@ -2285,7 +2266,7 @@ impl FoliagePlan {
 }
 
 impl Prefab {
-    fn read(source: &SourceAsset, field: &str, files: &StatCache) -> Result<Self, ZoneCookError> {
+    fn read(source: &SourceAsset, field: &str, files: &Sources) -> Result<Self, ZoneCookError> {
         let path = source.path.clone();
         let (bytes, hash) = read_hashed(&path, files)?;
         let assembly = assembly::read(&bytes).map_err(|source| ZoneCookError::Prefab {
@@ -2308,6 +2289,7 @@ impl Prefab {
             path,
             assembly,
             bindings,
+            files: files.clone(),
             geometry: Mutex::new([None, None]),
         })
     }
@@ -2316,8 +2298,8 @@ impl Prefab {
         self.assembly.slots.iter().any(|spec| spec.name == slot)
     }
 
-    /// What it's made of, imported by whichever cell asks first while the others wait, and kept for the whole cook:
-    /// whatever reads it must refuse a piece saved since, as `cook`'s `KitFiles` does for a key that holds them.
+    /// What it's made of, imported by whichever cell asks first while the others wait, and kept for the whole cook,
+    /// which holds each piece to the version its keys hold ([`crate::sources`]).
     fn geometry(&self, detail: Detail) -> Result<Arc<PrefabGeometry>, AssemblyError> {
         let mut geometry = self.geometry.lock().unwrap_or_else(PoisonError::into_inner);
         let geometry = &mut geometry[match detail {
@@ -2327,7 +2309,7 @@ impl Prefab {
         if let Some(geometry) = geometry {
             return Ok(Arc::clone(geometry));
         }
-        let parts = assembly::import_parts(&self.path, &self.assembly, detail)?;
+        let parts = assembly::import_parts(&self.path, &self.assembly, detail, &self.files)?;
         let imported = Arc::new(PrefabGeometry::new(parts.mesh, &parts.owners, self.assembly.place.len()));
         *geometry = Some(Arc::clone(&imported));
         Ok(imported)
@@ -2477,7 +2459,7 @@ pub fn read_whole(
     root: &Path,
     cache: Option<&Cache>,
 ) -> Result<WholeZone, ZoneCookError> {
-    read_whole_as(path, bytes, blake3::hash(bytes), root, cache, &StatCache::none())
+    read_whole_as(path, bytes, blake3::hash(bytes), root, cache, &Sources::default())
 }
 
 /// [`read_whole`] of `bytes`, which hash to `hash`, reading its layers through `files` (M6 C11).
@@ -2487,7 +2469,7 @@ pub fn read_whole_as(
     hash: blake3::Hash,
     root: &Path,
     cache: Option<&Cache>,
-    files: &StatCache,
+    files: &Sources,
 ) -> Result<WholeZone, ZoneCookError> {
     let document = parse_document(bytes, hash, cache)?;
     if document.layers.is_empty() {
@@ -2550,7 +2532,7 @@ fn layer_files<'a>(
     path: &Path,
     document: &'a ZoneDocument,
     root: &Path,
-    hashes: &StatCache,
+    hashes: &Sources,
 ) -> Result<Vec<LayerFile<'a>>, ZoneCookError> {
     fn inside(path: &Path) -> Vec<Component<'_>> {
         path.components().filter(|part| !matches!(part, Component::CurDir)).collect()
@@ -2567,7 +2549,7 @@ fn layer_files<'a>(
             let problem = format!("{named:?} is outside the content tree, which a zone's layers are in");
             return Err(ZoneCookError::invalid(field, problem));
         }
-        let (bytes, hash) = hashes.read(&file, Role::Source).map_err(|error| {
+        let (bytes, hash) = hashes.read(&file).map_err(|error| {
             ZoneCookError::invalid(field.clone(), format!("{named:?} can't be read: {error}"))
         })?;
         let resolved = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
@@ -2618,9 +2600,9 @@ fn miscased(zone: &Path, named: &str) -> Option<String> {
     None
 }
 
-/// The file at `path` and its hash, through the stat cache `files` (M6 C11).
-pub(crate) fn read_hashed(path: &Path, files: &StatCache) -> Result<(Vec<u8>, blake3::Hash), ZoneCookError> {
-    files.read(path, Role::Source).map_err(|source| ZoneCookError::Read { path: path.to_owned(), source })
+/// The file at `path` and its hash, held to the version the cook first met ([`crate::sources`]).
+pub(crate) fn read_hashed(path: &Path, files: &Sources) -> Result<(Vec<u8>, blake3::Hash), ZoneCookError> {
+    files.read(path).map_err(|source| ZoneCookError::Read { path: path.to_owned(), source })
 }
 
 /// Where the document `relative` that the zone at `zone` names in `field` is, refused by that field if it can't be
@@ -2631,9 +2613,14 @@ pub fn document_path(zone: &Path, field: &str, relative: &str) -> Result<PathBuf
 }
 
 /// Reads the file a zone's `day` or `rigs` names, from the document's directory.
-pub fn read_document(zone: &Path, field: &str, relative: &str) -> Result<(PathBuf, Vec<u8>), ZoneCookError> {
+pub fn read_document(
+    zone: &Path,
+    field: &str,
+    relative: &str,
+    files: &Sources,
+) -> Result<(PathBuf, Vec<u8>), ZoneCookError> {
     let path = document_path(zone, field, relative)?;
-    let bytes = std::fs::read(&path).map_err(|source| ZoneCookError::Read { path: path.clone(), source })?;
+    let (bytes, _) = read_hashed(&path, files)?;
     Ok((path, bytes))
 }
 
@@ -2653,17 +2640,21 @@ fn day_text(bytes: Vec<u8>) -> Result<String, ZoneCookError> {
 /// The text of each look a zone's atmosphere volumes name (M6 V1), in [`ZoneDocument::volume_looks`]' order, each
 /// read from the document's directory once and checked as the runtime will read it, a refusal naming the first
 /// volume that names it.
-pub fn volume_looks(zone: &Path, document: &ZoneDocument) -> Result<Vec<String>, ZoneCookError> {
+pub fn volume_looks(
+    zone: &Path,
+    document: &ZoneDocument,
+    files: &Sources,
+) -> Result<Vec<String>, ZoneCookError> {
     look_fields(document)
         .into_iter()
-        .map(|(field, look)| read_look(zone, &field, look).and_then(|bytes| look_text(&field, bytes)))
+        .map(|(field, look)| read_look(zone, &field, look, files).and_then(|bytes| look_text(&field, bytes)))
         .collect()
 }
 
 /// The bytes of the look `look` a zone's volume names at `field`, from the zone's directory: a look that isn't
 /// there is refused by the field, as a look that doesn't read is.
-pub fn read_look(zone: &Path, field: &str, look: &str) -> Result<Vec<u8>, ZoneCookError> {
-    match read_document(zone, field, look) {
+pub fn read_look(zone: &Path, field: &str, look: &str, files: &Sources) -> Result<Vec<u8>, ZoneCookError> {
+    match read_document(zone, field, look, files) {
         Ok((_, bytes)) => Ok(bytes),
         Err(ZoneCookError::Read { source, .. }) => {
             Err(ZoneCookError::invalid(field, format!("{look:?} can't be read: {source}")))
@@ -2897,6 +2888,10 @@ pub struct CookedPlace {
 
 /// Cooks a zone document on `cook`, from what its places' and its instances' meshes turned out to be, its rivers'
 /// readings ([`ZonePlan::cook_rivers`]) and its terrain's tiles: the bytes of its `.szone`, read back through the runtime's checks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a plan, what its parts turned out to be, and the cook's reads"
+)]
 pub fn cook(
     plan: &ZonePlan,
     zone: &Path,
@@ -2905,6 +2900,7 @@ pub fn cook(
     exit_packs: Vec<String>,
     rivers: BTreeMap<String, sapphire_zone::CookedRiver>,
     cook: Cook,
+    files: &Sources,
 ) -> Result<Vec<u8>, ZoneCookError> {
     let document = plan.document();
     for warning in document.warnings() {
@@ -2921,22 +2917,22 @@ pub fn cook(
     let day = document
         .day
         .as_deref()
-        .map(|day| read_document(zone, "day", day).and_then(|(_, bytes)| day_text(bytes)))
+        .map(|day| read_document(zone, "day", day, files).and_then(|(_, bytes)| day_text(bytes)))
         .transpose()?;
     let rigs = document
         .rigs
         .as_deref()
-        .map(|rigs| read_document(zone, "rigs", rigs).and_then(|(_, bytes)| rigs_text(bytes)))
+        .map(|rigs| read_document(zone, "rigs", rigs, files).and_then(|(_, bytes)| rigs_text(bytes)))
         .transpose()?;
     let weather = document
         .weather_plan
         .as_ref()
         .map(|weather| {
-            read_document(zone, "weather_plan.states", &weather.states)
+            read_document(zone, "weather_plan.states", &weather.states, files)
                 .and_then(|(_, bytes)| weather_text(bytes, weather))
         })
         .transpose()?;
-    let volume_looks = volume_looks(zone, document)?;
+    let volume_looks = volume_looks(zone, document, files)?;
     let meshes = places.into_iter().map(|place| (place.place, (place.id, place.bounds))).collect();
     let navigation = plan.navigation_id();
     let reflections = plan.reflections_id();
@@ -3085,7 +3081,7 @@ mod tests {
     fn a_document_replaced_keeping_its_stat_is_parsed_for_what_it_holds() {
         let scratch = crate::test_util::TempDir::new("zone_parse_same_stat");
         let (cache, path) = (Cache::new(scratch.path().join("cache")), scratch.path().join("zone.ron"));
-        let files = StatCache::open(&scratch.path().join("stats"), u64::MAX);
+        let stats = Arc::new(crate::cache::StatCache::open(&scratch.path().join("stats"), u64::MAX));
         let save = |cell: &str| {
             let text = format!(
                 r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: {cell})))"#
@@ -3100,13 +3096,20 @@ mod tests {
         };
 
         save("32.0");
+        let files = Sources::new(&stats);
         let (bytes, old) = read_hashed(&path, &files).unwrap();
-        assert_eq!(files.hash(&path, Role::Source).unwrap(), Some(old), "known by its stat");
+        assert_eq!(files.hash(&path).unwrap(), Some(old), "known by its stat");
         let whole = read_whole_as(&path, &bytes, old, scratch.path(), Some(&cache), &files).unwrap();
         assert_eq!(whole.document.grid.cell_size, 32.0);
 
         save("64.0");
-        assert_eq!(files.hash(&path, Role::Source).unwrap(), Some(old), "which can't see the replacement");
+        assert_eq!(files.hash(&path).unwrap(), Some(old), "which can't see the replacement");
+        let refused = read_hashed(&path, &files).expect_err("the cook that hashed the old one");
+        let refused = crate::refusal::chain(&refused);
+        assert!(refused.contains("cook again"), "{refused}");
+        assert_eq!(files.changed(), Some(path.as_path()));
+        // The next cook.
+        let files = Sources::new(&stats);
         let (bytes, new) = read_hashed(&path, &files).unwrap();
         assert_eq!(new, blake3::hash(&bytes), "but a read is hashed");
         let whole = read_whole_as(&path, &bytes, new, scratch.path(), Some(&cache), &files).unwrap();
@@ -3128,6 +3131,7 @@ mod tests {
                 document_bytes: document.len() as u64,
                 assembly: assembly::read(document).unwrap(),
                 bindings: BTreeMap::new(),
+                files: Sources::default(),
                 geometry: Mutex::new([None, None]),
             };
             let first = prefab.geometry(order[0]).unwrap();

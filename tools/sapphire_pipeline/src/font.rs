@@ -53,6 +53,7 @@
 //! the pages as any other text does.
 
 use std::collections::BTreeSet;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use bevy_reflect::TypePath;
@@ -68,6 +69,7 @@ use crate::cache::{Dependency, Stage};
 use crate::font_field;
 use crate::font_subset::{self, FontSubsetError};
 use crate::pack;
+use crate::sources::Sources;
 use crate::ui::ScreenCharacters;
 
 /// The font importer as cache keys know it. Its name carries the subsetter's version, which a test
@@ -142,7 +144,7 @@ pub enum FontCookError {
     Read {
         path: PathBuf,
         #[source]
-        source: std::io::Error,
+        source: io::Error,
     },
     #[error("the character set {}: {problem}", path.display())]
     Characters { path: PathBuf, problem: String },
@@ -303,6 +305,7 @@ pub fn dependencies(
     settings: &FontSettings,
     subset: usize,
     screens: &ScreenCharacters,
+    files: &Sources,
 ) -> Result<Vec<Dependency>, FontCookError> {
     let dir = path.parent().unwrap_or(Path::new(""));
     let entry = settings.subsets.get(subset).ok_or(FontCookError::NoSubsets)?;
@@ -312,8 +315,9 @@ pub fn dependencies(
         .chain(display)
         .map(|file| {
             let full = dir.join(file);
-            let bytes = std::fs::read(&full).map_err(|source| FontCookError::Read { path: full, source })?;
-            Ok(Dependency::File { path: file.to_owned(), hash: blake3::hash(&bytes) })
+            let hash = files.hash(&full).and_then(|hash| hash.ok_or(io::ErrorKind::NotFound.into()));
+            let hash = hash.map_err(|source| FontCookError::Read { path: full, source })?;
+            Ok(Dependency::File { path: file.to_owned(), hash })
         })
         .collect::<Result<Vec<_>, FontCookError>>()?;
     if let Some(shown) = shown_by_screens(entry, bytes, screens)? {
@@ -346,13 +350,14 @@ pub fn cook(
     settings: &FontSettings,
     subset: usize,
     screens: &ScreenCharacters,
+    files: &Sources,
 ) -> Result<Vec<u8>, FontCookError> {
     check_settings(settings)?;
     let dir = path.parent().unwrap_or(Path::new(""));
     let entry = settings.subsets.get(subset).ok_or(FontCookError::NoSubsets)?;
     let read = |file: &str| {
         let full = dir.join(file);
-        std::fs::read_to_string(&full).map_err(|source| FontCookError::Read { path: full, source })
+        files.text(&full).map_err(|source| FontCookError::Read { path: full, source })
     };
     let license = read(&settings.license)?;
     let mut characters = Characters::from_document(&read(&entry.characters)?)

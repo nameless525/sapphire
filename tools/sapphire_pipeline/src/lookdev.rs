@@ -1096,8 +1096,20 @@ mod tests {
     fn the_town_assembles_in_its_own_slots() {
         let path = lookdev_dir().join("town/town.assembly.ron");
         let bytes = std::fs::read(&path).unwrap();
-        let mesh = crate::assembly::import(&path, &bytes, crate::assembly::Detail::Full).unwrap();
-        let light = crate::assembly::import(&path, &bytes, crate::assembly::Detail::Light).unwrap();
+        let mesh = crate::assembly::import(
+            &path,
+            &bytes,
+            crate::assembly::Detail::Full,
+            &crate::sources::Sources::default(),
+        )
+        .unwrap();
+        let light = crate::assembly::import(
+            &path,
+            &bytes,
+            crate::assembly::Detail::Light,
+            &crate::sources::Sources::default(),
+        )
+        .unwrap();
         let triangles = mesh.indices.len() / 3;
         let slots = mesh.lods[0].submeshes.len();
         assert_eq!(slots, mesh.materials.len(), "every slot draws");

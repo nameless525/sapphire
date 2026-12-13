@@ -477,7 +477,7 @@ fn ilm_channels_pack_in_order_with_defaults() {
     let tree = Tree::new("maps_ilm");
     let path = tree.source().join("body/body.ilm.ron");
     let bytes = fs::read(&path).unwrap();
-    let map = generate(&path, &bytes, &MapKind::Ilm.default_settings()).unwrap();
+    let map = generate(&path, &bytes, &MapKind::Ilm.default_settings(), &Sources::default()).unwrap();
     assert_eq!(map.class, TextureClass::Ilm(IlmSettings::default()));
     let pixel = |x: u32| map.image.pixels[x as usize];
     for x in [0, 7, 8, 15] {
@@ -495,13 +495,24 @@ fn ilm_channels_pack_in_order_with_defaults() {
     let constant = tree.source().join("flat.ilm.ron");
     let empty = r#"(type: "sapphire::pipeline::IlmMap", version: 1, data: ())"#;
     tree.write_document(&constant, &IlmMap { size: Some([8, 4]), ..from_ron::<IlmMap>(empty).unwrap() });
-    let map = generate(&constant, &fs::read(&constant).unwrap(), &MapKind::Ilm.default_settings()).unwrap();
+    let map = generate(
+        &constant,
+        &fs::read(&constant).unwrap(),
+        &MapKind::Ilm.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap();
     assert_eq!((map.image.width, map.image.height), (8, 4));
     assert!(map.image.pixels.iter().all(|pixel| *pixel == ilm_layout::NEUTRAL));
     let sizeless = tree.source().join("sizeless.ilm.ron");
     fs::write(&sizeless, empty).unwrap();
-    let error =
-        generate(&sizeless, &fs::read(&sizeless).unwrap(), &MapKind::Ilm.default_settings()).unwrap_err();
+    let error = generate(
+        &sizeless,
+        &fs::read(&sizeless).unwrap(),
+        &MapKind::Ilm.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap_err();
     assert!(matches!(error, MapError::Ilm(IlmError::NoSize)), "{error:?}");
 }
 
@@ -531,7 +542,13 @@ fn layer_masks_pack_in_order_unpainted_at_one_and_decode_srgb_inputs() {
         stocking: ChannelInput::Constant(0.25),
     };
     tree.write_document(&path, &document);
-    let map = generate(&path, &fs::read(&path).unwrap(), &MapKind::LayerMask.default_settings()).unwrap();
+    let map = generate(
+        &path,
+        &fs::read(&path).unwrap(),
+        &MapKind::LayerMask.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap();
     assert_eq!(map.class, TextureClass::Mask(MaskSettings::default()));
     assert_eq!((map.image.width, map.image.height), (16, 8));
     for x in [0, 5, 15] {
@@ -566,16 +583,32 @@ fn layer_masks_pack_in_order_unpainted_at_one_and_decode_srgb_inputs() {
         ..document
     };
     tree.write_document(&path, &mismatched);
-    let error =
-        generate(&path, &fs::read(&path).unwrap(), &MapKind::LayerMask.default_settings()).unwrap_err();
+    let error = generate(
+        &path,
+        &fs::read(&path).unwrap(),
+        &MapKind::LayerMask.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap_err();
     assert!(matches!(error, MapError::InputSize { found: [8, 8], expected: [16, 8], .. }), "{error:?}");
     let empty = r#"(type: "sapphire::pipeline::LayerMaskMap", version: 1, data: ())"#;
     fs::write(&path, empty).unwrap();
-    let error =
-        generate(&path, &fs::read(&path).unwrap(), &MapKind::LayerMask.default_settings()).unwrap_err();
+    let error = generate(
+        &path,
+        &fs::read(&path).unwrap(),
+        &MapKind::LayerMask.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap_err();
     assert!(matches!(error, MapError::LayerMask(LayerMaskError::NoSize)), "{error:?}");
     tree.write_document(&path, &LayerMaskMap { size: Some([4, 4]), ..from_ron(empty).unwrap() });
-    let map = generate(&path, &fs::read(&path).unwrap(), &MapKind::LayerMask.default_settings()).unwrap();
+    let map = generate(
+        &path,
+        &fs::read(&path).unwrap(),
+        &MapKind::LayerMask.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap();
     assert!(map.image.pixels.iter().all(|pixel| *pixel == [1.0; 4]), "unpainted everywhere");
 }
 
@@ -752,7 +785,8 @@ fn previews_are_pngs_of_the_generated_values() {
         [("face/face.facesdf.ron", MapKind::FaceSdf), ("body/body.ramp.ron", MapKind::Ramp)]
     {
         let path = tree.source().join(relative);
-        let map = generate(&path, &fs::read(&path).unwrap(), &kind.default_settings()).unwrap();
+        let map = generate(&path, &fs::read(&path).unwrap(), &kind.default_settings(), &Sources::default())
+            .unwrap();
         let png = image::load_from_memory(&to_png(&map).unwrap()).unwrap();
         assert_eq!((png.width(), png.height()), (map.image.width, map.image.height));
         match kind {
@@ -826,7 +860,9 @@ fn cooked_rows(document: &RampMap, width: u32, count: usize) -> Vec<Vec<[u8; 4]>
     let path = painted_strip_path().with_file_name("painted.ramp.ron");
     let settings = MapSettings::Ramp(RampBakeSettings { width, row_height: 1, mips: false });
     let bytes = to_ron(document).unwrap();
-    let cooked = cook_source(&path, bytes.as_bytes(), &settings, MaxSize::NONE, Cook::Desktop).unwrap();
+    let cooked =
+        cook_source(&path, bytes.as_bytes(), &settings, MaxSize::NONE, Cook::Desktop, &Sources::default())
+            .unwrap();
     let texture = Texture::from_ktx2(&cooked).unwrap();
     assert_eq!(texture.desc.format, TextureFormat::Rgba8UnormSrgb);
     let texels = texture.levels[0].as_chunks::<4>().0.to_vec();
@@ -932,7 +968,7 @@ fn a_version_1_document_bakes_as_its_version_2_rewrite() {
     assert!(old.contains("version: 1") && !old.contains("Stops("), "{old}");
     assert_eq!(from_ron::<RampMap>(&old).unwrap(), current);
     let settings = MapKind::Ramp.default_settings();
-    let bake = |text: &str| generate(&path, text.as_bytes(), &settings).unwrap();
+    let bake = |text: &str| generate(&path, text.as_bytes(), &settings, &Sources::default()).unwrap();
     assert_eq!(bake(&old), bake(&rewritten));
 }
 
@@ -988,7 +1024,9 @@ fn a_ramps_painted_strip_is_its_input() {
     let ramp_error = |document: &RampMap, settings: RampBakeSettings| {
         tree.write_document(&ramp_path, document);
         let bytes = fs::read(&ramp_path).unwrap();
-        generate(&ramp_path, &bytes, &MapSettings::Ramp(settings)).unwrap_err().to_string()
+        generate(&ramp_path, &bytes, &MapSettings::Ramp(settings), &Sources::default())
+            .unwrap_err()
+            .to_string()
     };
     let mut missing = document.clone();
     missing.materials[1].night = Some(image(4));
@@ -1058,14 +1096,18 @@ fn anti_aliased_edges_recook_the_map_and_keep_every_mask_at_its_angle() {
     assert_ne!(key(&report), binary, "the edges are in the document, so in the key");
     let values = read();
     let document = fs::read(face.join("face.facesdf.ron")).unwrap();
-    let generated: Vec<f32> =
-        generate(&face.join("face.facesdf.ron"), &document, &MapKind::FaceSdf.default_settings())
-            .unwrap()
-            .image
-            .pixels
-            .iter()
-            .map(|pixel| pixel[0])
-            .collect();
+    let generated: Vec<f32> = generate(
+        &face.join("face.facesdf.ron"),
+        &document,
+        &MapKind::FaceSdf.default_settings(),
+        &Sources::default(),
+    )
+    .unwrap()
+    .image
+    .pixels
+    .iter()
+    .map(|pixel| pixel[0])
+    .collect();
     // As generated, the same texels light at each mask's angle: the masks binarized. Cooked,
     // binary's do too, while an anti-aliased texel can turn at its mask's angle only where the
     // edge runs through it, gray in its mask.

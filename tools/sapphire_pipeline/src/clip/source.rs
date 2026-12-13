@@ -14,9 +14,11 @@ use super::retarget::HumanMap;
 use super::{ClipCookError, ClipSettings, SampledClip};
 use crate::import::bvh::Capture;
 use crate::import::fbx::clips::FbxClips;
+use crate::import::gltf::Beside;
 use crate::import::gltf::clips::{self as gltf_clips, ClipImportError, ClipScene};
 use crate::import::vrma;
 use crate::meta::ImportSettings;
+use crate::sources::Sources;
 
 /// How far a shared skeleton's rest may be from a source's before they aren't one rig: well over
 /// an exporter's rounding, well under anything a pose would show.
@@ -49,11 +51,16 @@ struct GltfAnimations {
 impl ClipSource {
     /// Imports the file at `path`, whose contents are `bytes`, as `importer` reads it. A mesh
     /// source imports its mesh too, since its targets are clips' to drive; an animation source reads
-    /// no geometry.
-    pub fn import(path: &Path, bytes: &[u8], importer: &ImportSettings) -> Result<Self, ClipCookError> {
+    /// no geometry. What it names beside it is read through `files`.
+    pub fn import(
+        path: &Path,
+        bytes: &[u8],
+        importer: &ImportSettings,
+        files: &Sources,
+    ) -> Result<Self, ClipCookError> {
         match importer {
             ImportSettings::Gltf(_) => {
-                let (document, buffers, scene) = gltf_clips::import_scene(bytes, path.parent())?;
+                let (document, buffers, scene) = gltf_clips::import_scene(bytes, Beside::of(path, files))?;
                 let morph_defaults =
                     scene.mesh.morph_targets.iter().map(|target| target.default_weight).collect();
                 let joints = scene.mesh.skin.map(|skin| skin.joints).unwrap_or_default();
@@ -71,7 +78,7 @@ impl ClipSource {
             }
             ImportSettings::GltfClips(_) | ImportSettings::Vrma(_) => {
                 let is_vrma = matches!(importer, ImportSettings::Vrma(_));
-                let rig = gltf_clips::import_rig(bytes, path.parent(), |document| {
+                let rig = gltf_clips::import_rig(bytes, Beside::of(path, files), |document| {
                     if is_vrma { vrma::humanoid_nodes(document) } else { Ok(Vec::new()) }
                 })?;
                 let map =
@@ -137,19 +144,21 @@ pub(crate) struct ClipSources {
 }
 
 impl ClipSources {
-    /// The import of the file at `path`.
+    /// The import of the file at `path`. Its buffers are held to this import for the cook ([`crate::sources`]), so
+    /// every clip sampled from it is of the files its key hashed.
     pub fn get(
         &self,
         path: &Path,
         bytes: &[u8],
         importer: &ImportSettings,
+        files: &Sources,
     ) -> Result<Rc<ClipSource>, ClipCookError> {
         if let Some((last, source)) = &*self.last.borrow()
             && last == path
         {
             return Ok(Rc::clone(source));
         }
-        let source = Rc::new(ClipSource::import(path, bytes, importer)?);
+        let source = Rc::new(ClipSource::import(path, bytes, importer, files)?);
         *self.last.borrow_mut() = Some((path.to_owned(), Rc::clone(&source)));
         Ok(source)
     }

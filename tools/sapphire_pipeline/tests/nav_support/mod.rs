@@ -11,6 +11,7 @@ use sapphire_pipeline::import::gltf;
 use sapphire_pipeline::nav::{
     BakeSettings, Baked, IslandStats, Seed, Triangle, bake_colliders, colliders_to_triangles, solid_groups,
 };
+use sapphire_pipeline::sources::Sources;
 use sapphire_zone::ZoneDocument;
 
 pub fn content() -> PathBuf {
@@ -60,7 +61,7 @@ pub fn town_triangles() -> Vec<Triangle> {
     let mesh = assembly::assemble(&town, Detail::Full, &mut |file: &str| {
         let path = dir.join(file);
         let bytes = fs::read(&path).expect("the piece");
-        Ok(gltf::import_slice(&bytes, path.parent()).expect("it imports"))
+        Ok(gltf::import_slice(&bytes, gltf::Beside::of(&path, &Sources::default())).expect("it imports"))
     })
     .expect("it assembles");
     let (corners, _) = mesh.indices.as_chunks::<3>();
@@ -73,7 +74,7 @@ pub fn town_part_digests() -> Vec<(String, u32, blake3::Hash)> {
     let dir = content().join("lookdev/town");
     let path = dir.join("town.assembly.ron");
     let town = assembly::read(&fs::read(&path).expect("the town's document")).expect("it reads");
-    let parts = assembly::import_parts(&path, &town, Detail::Full).expect("it imports");
+    let parts = assembly::import_parts(&path, &town, Detail::Full, &Sources::default()).expect("it imports");
     let (corners, _) = parts.mesh.indices.as_chunks::<3>();
     let mut hashes: Vec<(blake3::Hasher, u32)> =
         std::iter::repeat_with(|| (blake3::Hasher::new(), 0)).take(town.place.len()).collect();

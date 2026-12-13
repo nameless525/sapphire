@@ -106,6 +106,7 @@ use crate::bake::foliage::impostor::{Frame, ImpostorMap, ImpostorMaterial, Impos
 use crate::cache::{CacheKey, Dependency, Stage};
 use crate::cook::Cook;
 use crate::meta::ImportSettings;
+use crate::sources::Sources;
 use crate::texture::{self, TextureError};
 use bake::margin::Growth;
 use bake::{BakeError, BakeKey, BakeMaterial, BakeScene, BakeSettings, BakeTriangle, Cutout};
@@ -180,6 +181,8 @@ pub struct ProbeInput<'a> {
     pub mesh: bool,
     /// Its cooked file and key, once cooked.
     pub cooked: Option<(&'a Path, CacheKey)>,
+    /// What reads its source: a bake reads its materials' documents and their maps long after they've cooked.
+    pub files: &'a Sources,
 }
 
 /// Errors from cooking a probe grid.
@@ -254,9 +257,16 @@ pub fn read(bytes: &[u8]) -> Result<ProbeGridDocument, ProbeCookError> {
 pub fn dependencies<'a>(
     document: &ProbeGridDocument,
     source: &Path,
+    files: &Sources,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
-    scene_dependencies(document.meshes.iter().map(|placed| placed.mesh), &document.timeline, source, input)
+    scene_dependencies(
+        document.meshes.iter().map(|placed| placed.mesh),
+        &document.timeline,
+        source,
+        files,
+        input,
+    )
 }
 
 /// What a reading of `meshes`' shapes alone reads (M6 W6, a zone's shelter): each mesh once, by its key, in their
@@ -302,6 +312,7 @@ pub fn scene_dependencies<'a>(
     meshes: impl Iterator<Item = AssetId>,
     timeline: &BakeTimeline,
     source: &Path,
+    files: &Sources,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
     let mut cooked = BTreeMap::new();
@@ -321,7 +332,7 @@ pub fn scene_dependencies<'a>(
     let mut dependencies = by_key(cooked);
     dependencies.push(Dependency::File {
         path: KEYS_DEPENDENCY.to_owned(),
-        hash: keys_hash(&keys(timeline, source)?),
+        hash: keys_hash(&keys(timeline, source, files)?),
     });
     Ok(dependencies)
 }
@@ -332,11 +343,12 @@ pub fn cook<'a>(
     document: &ProbeGridDocument,
     source: &Path,
     cook: Cook,
+    files: &Sources,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<(Vec<u8>, Growth), ProbeCookError> {
     let placed: Vec<PlacedMesh> = document.meshes.iter().map(PlacedMesh::from).collect();
     let scene = scene(&placed, &input)?;
-    let keys = keys(&document.timeline, source)?;
+    let keys = keys(&document.timeline, source, files)?;
     let settings = settings(document, cook);
     let (grid, growth) = bake::bake(&scene, &keys, &settings)?;
     let bytes = grid.to_cooked().map_err(ProbeGridError::Cooked)?;
@@ -378,19 +390,22 @@ fn keys_hash(keys: &[BakeKey]) -> blake3::Hash {
 }
 
 /// The timeline a grid is baked under, read from its document, the file at `grid`.
-pub fn timeline(timeline: &BakeTimeline, grid: &Path) -> Result<TodTimeline, ProbeCookError> {
+pub fn timeline(
+    timeline: &BakeTimeline,
+    grid: &Path,
+    files: &Sources,
+) -> Result<TodTimeline, ProbeCookError> {
     let path = match timeline {
         BakeTimeline::DefaultDay => default_day_path().to_owned(),
         BakeTimeline::Document(relative) => grid.parent().unwrap_or(Path::new("")).join(relative),
     };
-    let text = std::fs::read_to_string(&path)
-        .map_err(|source| ProbeCookError::Read { path: path.clone(), source })?;
+    let text = files.text(&path).map_err(|source| ProbeCookError::Read { path: path.clone(), source })?;
     TodTimeline::from_ron(&text).map_err(|source| ProbeCookError::Timeline { path, source: Box::new(source) })
 }
 
 /// Every key of the timeline, lit as time of day lights it.
-pub fn keys(timeline: &BakeTimeline, grid: &Path) -> Result<Vec<BakeKey>, ProbeCookError> {
-    let timeline = self::timeline(timeline, grid)?;
+pub fn keys(timeline: &BakeTimeline, grid: &Path, files: &Sources) -> Result<Vec<BakeKey>, ProbeCookError> {
+    let timeline = self::timeline(timeline, grid, files)?;
     Ok(timeline
         .keys()
         .iter()
@@ -524,10 +539,12 @@ fn bake_material<'a>(
     id: AssetId,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Option<(BakeMaterial, Option<Cutout>)>, ProbeCookError> {
-    let Some(source) = input(id).map(|input| input.source) else {
+    let Some(source) = input(id) else {
         return Ok(Some((BakeMaterial::default(), None)));
     };
-    let bytes = std::fs::read(source)
+    let (files, source) = (source.files, source.source);
+    let bytes = files
+        .bytes(source)
         .map_err(|error| ProbeCookError::Read { path: source.to_owned(), source: error })?;
     let text = String::from_utf8_lossy(&bytes);
     let document = AnyMaterialDocument::from_ron(&text)
@@ -678,8 +695,10 @@ fn foliage_document<'a>(
     id: AssetId,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Option<FoliageMaterial>, ProbeCookError> {
-    let Some(source) = input(id).map(|input| input.source) else { return Ok(None) };
-    let bytes = std::fs::read(source)
+    let Some(source) = input(id) else { return Ok(None) };
+    let (files, source) = (source.files, source.source);
+    let bytes = files
+        .bytes(source)
         .map_err(|error| ProbeCookError::Read { path: source.to_owned(), source: error })?;
     let text = String::from_utf8_lossy(&bytes);
     let document = AnyMaterialDocument::from_ron(&text)
@@ -757,8 +776,8 @@ fn color_map<'a>(
         return Ok(None);
     };
     let path = texture.source;
-    let bytes =
-        std::fs::read(path).map_err(|source| ProbeCookError::Read { path: path.to_owned(), source })?;
+    let bytes = (texture.files.bytes(path))
+        .map_err(|source| ProbeCookError::Read { path: path.to_owned(), source })?;
     let image = texture::import(path, &bytes, settings)
         .map_err(|source| ProbeCookError::Image { path: path.to_owned(), source: Box::new(source) })?;
     let peak = settings.class.peak();

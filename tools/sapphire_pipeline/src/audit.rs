@@ -65,6 +65,7 @@ use crate::merge;
 use crate::mesh::ImportedMesh;
 use crate::meta::{ImportSettings, SourceAsset};
 use crate::optimize::{self, ChainAudit};
+use crate::sources::{HeldSource, Sources};
 use crate::{bake, bake::foliage};
 
 /// The report's file name, beside a cook's cooked files.
@@ -371,6 +372,10 @@ pub enum AuditError {
     },
     #[error("auditing {}: {why}", path.display())]
     Invalid { path: PathBuf, why: String },
+    /// A source was saved since the cook read it, which a record of the audit would hold under the cook's key
+    /// ([`crate::sources`]).
+    #[error("{} changed during the cook; cook again", path.display())]
+    SourceChanged { path: PathBuf },
     #[error(transparent)]
     Cache(#[from] CacheError),
     #[error("writing {}", path.display())]
@@ -461,7 +466,9 @@ fn whole(
     {
         return Ok(kept);
     }
-    let made = audit(source_root, out_root, cook, cache, report)?;
+    let made = audit(source_root, out_root, cook, cache, report);
+    unchanged(&report.sources)?;
+    let made = made?;
     if let Some(cache) = cache {
         let text = made.to_ron().map_err(|error| AuditError::Invalid {
             path: out_root.join(FILE_NAME),
@@ -470,6 +477,14 @@ fn whole(
         cache.put(&key, text.as_bytes())?;
     }
     Ok(made)
+}
+
+/// Refuses to keep anything once a source was found changed since the cook read it, whatever its reader made of that.
+fn unchanged(files: &Sources) -> Result<(), AuditError> {
+    match files.changed() {
+        Some(path) => Err(AuditError::SourceChanged { path: path.to_owned() }),
+        None => Ok(()),
+    }
 }
 
 /// Relative names, with `/` between their parts on every host.
@@ -504,13 +519,12 @@ pub fn audit(
     report: &CookReport,
 ) -> Result<CookAudit, AuditError> {
     let names = Names { source_root, out_root };
-    let resolved = cook::resolve_tree(source_root)
-        .map_err(|source| AuditError::Cook { path: source_root.to_owned(), source: Box::new(source) })?;
+    let files = &report.sources;
     let sources: HashMap<AssetId, &SourceAsset> =
-        resolved.assets.iter().map(|asset| (asset.meta.id, asset)).collect();
+        report.resolved.iter().map(|asset| (asset.meta.id, asset)).collect();
     let cooked: HashMap<AssetId, &CookedAsset> =
         report.assets.iter().map(|asset| (asset.id, asset)).collect();
-    let tree = Tree { sources: &sources, cook };
+    let tree = Tree { sources: &sources, files, cook };
 
     let (textures, maps) = map_bytes(report, &names)?;
 
@@ -523,7 +537,7 @@ pub fn audit(
         })
         .collect();
     let material_records = on_workers(&material_assets, |&(asset, source)| {
-        cached(cache, CacheKey::audit(AUDITOR, "material", &asset.key), || {
+        cached(cache, files, CacheKey::audit(AUDITOR, "material", &asset.key), || {
             material_record(asset, source, &tree)
         })
     })?;
@@ -546,7 +560,7 @@ pub fn audit(
             .unwrap_or_default();
         materials.sort();
         let key = CacheKey::audit(AUDITOR, "mesh", &(asset.key, materials));
-        cached(cache, key, || mesh_record(asset, source, &tree))
+        cached(cache, files, key, || mesh_record(asset, source, &tree))
     })?;
 
     let name_of = |id: AssetId| sources.get(&id).map(|source| names.source(&source.path));
@@ -612,10 +626,17 @@ pub fn audit(
     Ok(CookAudit { cook: cook.name().to_owned(), textures, alpha, maps, materials, meshes, tiling })
 }
 
-/// What the audit reads beside each asset: every source by ID, and the cook.
+/// What the audit reads beside each asset: every source by ID, the cook's reads of them, and the cook.
 struct Tree<'a> {
     sources: &'a HashMap<AssetId, &'a SourceAsset>,
+    files: &'a Sources,
     cook: Cook,
+}
+
+impl<'a> Tree<'a> {
+    fn source(&self, id: AssetId) -> Option<HeldSource<'a>> {
+        self.sources.get(&id).map(|asset| HeldSource { asset, files: self.files })
+    }
 }
 
 fn has_extension(path: &Path, kind: AssetKind) -> bool {
@@ -739,6 +760,7 @@ fn on_workers<T: Sync, R: Send>(
 /// The record `key` holds in `cache`, or `make`'s, kept there.
 fn cached<R: Serialize + DeserializeOwned>(
     cache: Option<&Cache>,
+    files: &Sources,
     key: CacheKey,
     make: impl FnOnce() -> Result<R, AuditError>,
 ) -> Result<R, AuditError> {
@@ -749,6 +771,7 @@ fn cached<R: Serialize + DeserializeOwned>(
         return Ok(record);
     }
     let record = make()?;
+    unchanged(files)?;
     if let Some(cache) = cache {
         let bytes =
             sapphire_serialize::postcard::to_allocvec(&record).expect("an audit record always encodes");
@@ -802,7 +825,8 @@ fn material_record(
     tree: &Tree<'_>,
 ) -> Result<MaterialRecord, AuditError> {
     let path = &source.path;
-    let bytes = fs::read(path).map_err(|error| AuditError::Read { path: path.clone(), source: error })?;
+    let bytes =
+        tree.files.bytes(path).map_err(|error| AuditError::Read { path: path.clone(), source: error })?;
     let document = material::read(&bytes)
         .map_err(|error| AuditError::Invalid { path: path.clone(), why: error.to_string() })?;
     let cooked = cook::read_cooked(asset)
@@ -857,7 +881,7 @@ fn character_record(
 /// The image the texture `id` cooks from, as its source makes it ([`fold::source_image`]): `None` for an
 /// asset that isn't a texture source of this tree.
 fn source_image(id: AssetId, tree: &Tree<'_>) -> Result<Option<SourceImage>, AuditError> {
-    let Some(source) = tree.sources.get(&id) else { return Ok(None) };
+    let Some(source) = tree.source(id) else { return Ok(None) };
     fold::source_image(source).map_err(|why| AuditError::Invalid { path: source.path.clone(), why })
 }
 
@@ -959,9 +983,10 @@ fn mesh_record(
     let path = &source.path;
     let settings = source.meta.importer.mesh().expect("filtered on mesh importers");
     let cook_error = |error| AuditError::Cook { path: path.clone(), source: Box::new(error) };
-    let bytes = fs::read(path).map_err(|error| AuditError::Read { path: path.clone(), source: error })?;
+    let bytes =
+        tree.files.bytes(path).map_err(|error| AuditError::Read { path: path.clone(), source: error })?;
     let mut mesh = cook::guarded(path, || {
-        let mut mesh = cook::imported_mesh(path, &bytes, &source.meta.importer, tree.cook)?;
+        let mut mesh = cook::imported_mesh(path, &bytes, &source.meta.importer, tree.cook, tree.files)?;
         cook::validate_mesh_inputs(path, &mesh)?;
         Ok(mesh_as_optimized(&mut mesh, settings, path).map(|()| mesh))
     })
@@ -1077,9 +1102,10 @@ fn slot_records(
     let mut records = Vec::with_capacity(mesh.materials.len());
     for (index, slot) in mesh.materials.iter().enumerate() {
         let material = bindings.get(&slot.name).copied();
-        let document = match material.and_then(|id| tree.sources.get(&id)) {
+        let document = match material.and_then(|id| tree.source(id)) {
             Some(source) if matches!(source.meta.importer, ImportSettings::Material(_)) => {
-                let bytes = fs::read(&source.path)
+                let bytes = source
+                    .bytes()
                     .map_err(|error| AuditError::Read { path: source.path.clone(), source: error })?;
                 match material::read(&bytes) {
                     Ok(AnyMaterialDocument::AnimeCharacter(character)) => Some(character),
@@ -1205,7 +1231,7 @@ fn merge_groups(
         return Ok(Vec::new());
     }
     let invalid = |why: String| AuditError::Invalid { path: path.to_owned(), why };
-    let lookup = |id| tree.sources.get(&id).copied();
+    let lookup = |id| tree.source(id);
     let plans = merge::plan(settings, tree.cook, &lookup).map_err(|error| invalid(error.to_string()))?;
     plans
         .into_iter()

@@ -388,8 +388,7 @@ fn a_clips_source_saved_before_a_move_bakes_fails_rather_than_leave_stale_tables
         })
         .map(|_| "it cooked")
         .unwrap_err();
-    let source = tree.content().join("moves/fighter.moves.ron");
-    assert!(matches!(&error, CookError::SourceChanged { path } if *path == source), "{error:?}");
+    assert!(matches!(&error, CookError::SourceChanged { path } if *path == document), "{error:?}");
 
     tree.write_at(&document, SWING.as_bytes());
     let report = tree.cook();

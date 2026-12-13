@@ -34,6 +34,7 @@ use sapphire_pipeline::import::gltf;
 use sapphire_pipeline::meta::{self, ImportSettings, SourceTree};
 use sapphire_pipeline::nav::{BakeSettings, Seed, bake_colliders};
 use sapphire_pipeline::probes;
+use sapphire_pipeline::sources::Sources;
 use sapphire_serialize::cooked::AlignedVec;
 use sapphire_zone::ZoneDocument;
 
@@ -292,7 +293,8 @@ impl Prefabs {
             let mesh = assembly::assemble(&document, Detail::Full, &mut |file: &str| {
                 let path = dir.join(file);
                 let bytes = fs::read(&path).expect("the piece");
-                Ok(gltf::import_slice(&bytes, path.parent()).expect("it imports"))
+                Ok(gltf::import_slice(&bytes, gltf::Beside::of(&path, &Sources::default()))
+                    .expect("it imports"))
             })
             .expect("it assembles");
             let (corners, _) = mesh.indices.as_chunks::<3>();

@@ -113,7 +113,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
@@ -127,7 +126,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::audio;
-use crate::cache::{Cache, CacheError, CacheKey, Dependency, Stage, StatCache};
+use crate::cache::{Cache, CacheError, CacheKey, Dependency, Stage};
 use crate::cook::{self, Cook, CookError};
 use crate::effect_sheet::EffectSheetDocument;
 use crate::effects;
@@ -136,7 +135,8 @@ use crate::import::gltf;
 use crate::import::image::{SourceFormat, header_size};
 use crate::import::vrm::{self, vroid_eye_layer, vroid_region_gi};
 use crate::material;
-use crate::meta::{ImportSettings, Resolved, SourceAsset};
+use crate::meta::{ImportSettings, SourceAsset};
+use crate::sources::{HeldSource, Sources};
 use crate::terrain;
 use crate::texture::{self, TextureClass, TextureSettings};
 use crate::variant;
@@ -565,24 +565,27 @@ pub enum CheckError {
 /// Checks the source tree under `root`, as a locked cook resolves it, by every rule: see the
 /// [module docs](self). It reads the tree's files alone, and writes and caches nothing.
 pub fn check(root: &Path) -> Result<Report, CheckError> {
-    let resolved = cook::resolve_tree(root)
+    let files = Sources::default();
+    let resolved = cook::resolve_tree(root, &files)
         .map_err(|source| CheckError::Cook { path: root.to_owned(), source: Box::new(source) })?;
-    check_resolved(root, &resolved, None).map(|(report, _)| report)
+    check_resolved(root, &resolved.assets, &files, None).map(|(report, _)| report)
 }
 
-/// [`check()`], of the tree under `root` as `resolved` already says it resolves: what a cook's asset index
-/// records ([`crate::index`]). Beside a cook (`kept`), what it measures of each source is kept in the cache
+/// [`check()`], of the tree under `root` as `resolved` already says it resolves, read through `files`: what a cook's
+/// asset index records ([`crate::index`]). Beside a cook (`kept`), what it measures of each source is kept in the cache
 /// under that source's cook key, and taken from it ([module docs](self)); [`Work`] says which.
 pub fn check_resolved(
     root: &Path,
-    resolved: &Resolved,
+    resolved: &[SourceAsset],
+    files: &Sources,
     kept: Option<Kept<'_>>,
 ) -> Result<(Report, Work), CheckError> {
-    let assets: Vec<&SourceAsset> = resolved.assets.iter().filter(|asset| asset.meta.cook).collect();
+    let assets: Vec<&SourceAsset> = resolved.iter().filter(|asset| asset.meta.cook).collect();
     let by_id: HashMap<AssetId, &SourceAsset> = assets.iter().map(|asset| (asset.meta.id, *asset)).collect();
     let mut check = Checker {
         root,
         by_id: &by_id,
+        files,
         kept,
         maps: HashMap::new(),
         facts: HashMap::new(),
@@ -603,7 +606,7 @@ pub fn check_resolved(
         .collect();
     let bases: HashSet<AssetId> = variants
         .iter()
-        .filter_map(|asset| read(asset).ok().and_then(|bytes| variant::read(&bytes).ok()))
+        .filter_map(|asset| read(asset, files).ok().and_then(|bytes| variant::read(&bytes).ok()))
         .map(|document| document.base)
         .collect();
     let mut role_meshes: HashMap<AssetId, ([MeshFacts; 2], Judged)> = HashMap::new();
@@ -808,6 +811,8 @@ impl MapShape {
 struct Checker<'a> {
     root: &'a Path,
     by_id: &'a HashMap<AssetId, &'a SourceAsset>,
+    /// The cook's reads, or the check's own.
+    files: &'a Sources,
     kept: Option<Kept<'a>>,
     maps: HashMap<AssetId, Option<MapShape>>,
     /// Each mesh's facts on a cook once measured, by its ID and the cook: a variants' shared attachment (M6 C9)
@@ -876,7 +881,9 @@ impl<'a> Checker<'a> {
     fn map_shape(&mut self, source: &SourceAsset) -> Result<Option<MapShape>, CheckError> {
         let path = &source.path;
         let invalid = |why: String| CheckError::Invalid { path: path.clone(), why };
-        let read = || fs::read(path).map_err(|error| CheckError::Read { path: path.clone(), source: error });
+        let files = self.files;
+        let read =
+            || files.bytes(path).map_err(|error| CheckError::Read { path: path.clone(), source: error });
         let shape = match &source.meta.importer {
             ImportSettings::Texture(settings) => {
                 let format =
@@ -893,7 +900,7 @@ impl<'a> Checker<'a> {
             ImportSettings::CharacterMap(map, max_size) => {
                 let key = self.key(source, "map", &());
                 let Generated { width, height, class } = kept(key, &mut self.work.maps, || {
-                    let generated = character_maps::generate(path, &read()?, map)
+                    let generated = character_maps::generate(path, &read()?, map, files)
                         .map_err(|error| invalid(error.to_string()))?;
                     let image = &generated.image;
                     Ok(Generated { width: image.width, height: image.height, class: generated.class })
@@ -911,7 +918,7 @@ impl<'a> Checker<'a> {
         let mut maps: Vec<AssetId> = Vec::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Material(_)))
         {
-            let document = read_material(asset)?;
+            let document = read_material(asset, self.files)?;
             if let AnyMaterialDocument::AnimeCharacter(_) = document {
                 for id in document.textures().into_iter().flatten() {
                     if !maps.contains(&id) {
@@ -948,7 +955,7 @@ impl<'a> Checker<'a> {
         for asset in
             assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::EffectSheet(_)))
         {
-            let document = match EffectSheetDocument::read(&read(asset)?) {
+            let document = match EffectSheetDocument::read(&read(asset, self.files)?) {
                 Ok(document) => document,
                 Err(error) => {
                     self.find(asset, Rule::Sheet, None, error.to_string());
@@ -956,8 +963,11 @@ impl<'a> Checker<'a> {
                 }
             };
             let image = document.image_path(&asset.path);
-            let size =
-                fs::read(&image).ok().and_then(|bytes| header_size(&bytes, SourceFormat::from_path(&image)?));
+            let size = self
+                .files
+                .bytes(&image)
+                .ok()
+                .and_then(|bytes| header_size(&bytes, SourceFormat::from_path(&image)?));
             let grid = (document.columns * LAYER_SIZE, document.rows * LAYER_SIZE);
             match size {
                 None => {
@@ -977,7 +987,7 @@ impl<'a> Checker<'a> {
             }
         }
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Effects(_))) {
-            let library = match effects::read(&read(asset)?) {
+            let library = match effects::read(&read(asset, self.files)?) {
                 Ok(library) => library,
                 Err(error) => {
                     let message =
@@ -1041,7 +1051,8 @@ impl<'a> Checker<'a> {
     /// [`Self::cook`] the first time a run asks for `asset` on `cook`.
     fn measure(&mut self, asset: &SourceAsset, cook: Cook) -> Result<MeshFacts, CheckError> {
         let by_id = self.by_id;
-        let lookup = |id| by_id.get(&id).copied();
+        let files = self.files;
+        let lookup = |id| by_id.get(&id).map(|asset| HeldSource { asset, files });
         let cook_error = |source| CheckError::Cook { path: asset.path.clone(), source: Box::new(source) };
         let settings = asset.meta.importer.mesh().expect("the check cooks mesh sources alone");
         let mut merged = Vec::new();
@@ -1055,7 +1066,7 @@ impl<'a> Checker<'a> {
         let merged: Vec<Input<'_>> = merged.iter().map(Input::from).collect();
         let key = self.key(asset, "mesh", &(cook.name(), merged));
         kept(key, &mut self.work.meshes, || {
-            let mesh = cook::cook_mesh_of(asset, &lookup, cook).map_err(cook_error)?;
+            let mesh = cook::cook_mesh_of(asset, &lookup, cook, files).map_err(cook_error)?;
             Ok(MeshFacts::of(&mesh))
         })
     }
@@ -1072,7 +1083,7 @@ impl<'a> Checker<'a> {
             if !matches!(material.meta.importer, ImportSettings::Material(_)) {
                 continue;
             }
-            for map in read_material(material)?.textures().into_iter().flatten() {
+            for map in read_material(material, self.files)?.textures().into_iter().flatten() {
                 if !maps.contains(&map) {
                     maps.push(map);
                 }
@@ -1149,7 +1160,7 @@ impl<'a> Checker<'a> {
         asset: &SourceAsset,
         role_meshes: &HashMap<AssetId, ([MeshFacts; 2], Judged)>,
     ) -> Result<Option<Judged>, CheckError> {
-        let document = match variant::read(&read(asset)?) {
+        let document = match variant::read(&read(asset, self.files)?) {
             Ok(document) => document,
             Err(error) => {
                 self.find(asset, Rule::Variant, None, format!("the variant doesn't read: {error}"));
@@ -1263,6 +1274,8 @@ impl<'a> Checker<'a> {
     /// with the reason.
     fn addon_mark(&mut self, asset: &SourceAsset) {
         let export = gltf::read_json(&asset.path).and_then(|json| gltf::addon_export(&json));
+        // Read in part, so held apart: a changed file is in the record, which the index asks before it's kept.
+        let _ = self.files.hash(&asset.path);
         let message = match export {
             Ok(export) if export.outline_normals && export.version.is_none() => {
                 "it authors `_OUTLINE_NORMAL` but carries no mark of the Sapphire Blender add-on (0.3.1 or later). \
@@ -1325,8 +1338,9 @@ impl<'a> Checker<'a> {
     ) -> Result<(), CheckError> {
         let path = &asset.path;
         // Each name more than one chain has, with how many have it.
+        let files = self.files;
         let shared: Vec<(String, u32)> = kept(self.key(asset, "springs", &()), &mut self.work.rigs, || {
-            let bytes = fs::read(path).map_err(|source| CheckError::Read { path: path.clone(), source })?;
+            let bytes = read(asset, files)?;
             let rig = vrm::import_rig(&bytes, version)
                 .map_err(|error| CheckError::Invalid { path: path.clone(), why: error.to_string() })?;
             let mut chains: BTreeMap<String, u32> = BTreeMap::new();
@@ -1354,7 +1368,7 @@ impl<'a> Checker<'a> {
         let mut first: HashMap<blake3::Hash, PathBuf> = HashMap::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Texture(_))) {
             let path = &asset.path;
-            let bytes = fs::read(path).map_err(|source| CheckError::Read { path: path.clone(), source })?;
+            let bytes = read(asset, self.files)?;
             match first.get(&blake3::hash(&bytes)) {
                 Some(original) => {
                     let original = self.name(original);
@@ -1383,7 +1397,7 @@ impl<'a> Checker<'a> {
         let mut named: BTreeMap<AssetId, PathBuf> = BTreeMap::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Foliage(_))) {
             let path = &asset.path;
-            let bytes = fs::read(path).map_err(|source| CheckError::Read { path: path.clone(), source })?;
+            let bytes = read(asset, self.files)?;
             let document = match foliage::read(&bytes) {
                 Ok(document) => document,
                 Err(error) => {
@@ -1395,7 +1409,7 @@ impl<'a> Checker<'a> {
                 let id = kind.model.mesh();
                 // The cook's own test, so a skinned model is refused here as it is there.
                 let is_static = match self.by_id.get(&id) {
-                    Some(source) => cook::is_static_mesh_source(source).map_err(|source| {
+                    Some(source) => cook::is_static_mesh_source(source, self.files).map_err(|source| {
                         CheckError::Cook { path: path.clone(), source: Box::new(source) }
                     })?,
                     None => false,
@@ -1425,8 +1439,7 @@ impl<'a> Checker<'a> {
                         Some(format!("`{field}`: {} isn't a foliage tile of this content tree", entry.tile))
                     }
                     Some(tile) => {
-                        let bytes = fs::read(&tile.path)
-                            .map_err(|source| CheckError::Read { path: tile.path.clone(), source })?;
+                        let bytes = read(tile, self.files)?;
                         match sapphire_zone::foliage::StrokeTile::read(&bytes) {
                             Err(error) => Some(format!("`{field}`: {}: {error}", self.name(&tile.path))),
                             Ok(read) if [read.cell().x, read.cell().z] != entry.cell => {
@@ -1460,12 +1473,14 @@ impl<'a> Checker<'a> {
     fn zone_documents(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
             let path = &asset.path;
-            let bytes = fs::read(path).map_err(|source| CheckError::Read { path: path.clone(), source })?;
+            let bytes = read(asset, self.files)?;
             // The zone whole, its layers read and appended as a cook does (M6 T8b).
-            let read = zone::read_whole(path, &bytes, self.root, None)
+            let read = zone::read_whole_as(path, &bytes, blake3::hash(&bytes), self.root, None, self.files)
                 .map_err(|error| chain(&error).replace('\n', ": "));
             let looks = read.and_then(|whole| {
-                zone::volume_looks(path, whole.document()).map(drop).map_err(|error| error.to_string())
+                zone::volume_looks(path, whole.document(), self.files)
+                    .map(drop)
+                    .map_err(|error| error.to_string())
             });
             if let Err(message) = looks {
                 self.find(asset, Rule::ZoneDocument, None, message);
@@ -1484,7 +1499,7 @@ impl<'a> Checker<'a> {
         };
         let mut found = Vec::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Terrain(_))) {
-            let document = match terrain::read_document(&read(asset)?) {
+            let document = match terrain::read_document(&read(asset, self.files)?) {
                 Ok(document) => document,
                 Err(error) => {
                     found.push((*asset, error.to_string()));
@@ -1497,7 +1512,7 @@ impl<'a> Checker<'a> {
                     format!("`layers`: {} isn't a terrain layer table of this content tree", document.layers),
                 )),
                 Some(layers) => {
-                    if let Err(error) = terrain::read_layers(&read(layers)?) {
+                    if let Err(error) = terrain::read_layers(&read(layers, self.files)?) {
                         found.push((
                             *asset,
                             format!("`layers`: {}: {}", layers.path.display(), chain(&error)),
@@ -1513,7 +1528,7 @@ impl<'a> Checker<'a> {
                         format!("`{field}`: {} isn't a terrain tile of this content tree", entry.tile),
                     )),
                     Some(tile) => {
-                        if let Err(error) = sapphire_zone::terrain::TileFile::read(&read(tile)?) {
+                        if let Err(error) = sapphire_zone::terrain::TileFile::read(&read(tile, self.files)?) {
                             found.push((*asset, format!("`{field}`: {}: {error}", tile.path.display())));
                         }
                     }
@@ -1522,14 +1537,14 @@ impl<'a> Checker<'a> {
         }
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
             // A zone that doesn't read is `zone-document`'s to say.
-            let Ok(document) = std::str::from_utf8(&read(asset)?)
+            let Ok(document) = std::str::from_utf8(&read(asset, self.files)?)
                 .map_err(drop)
                 .and_then(|text| sapphire_zone::ZoneDocument::from_ron(text).map_err(drop))
             else {
                 continue;
             };
             let Some(id) = document.terrain else { continue };
-            let checked = zone::terrain::TerrainPlan::read(id, &document, self.by_id, &StatCache::none())
+            let checked = zone::terrain::TerrainPlan::read(id, &document, self.by_id, self.files)
                 .and_then(|plan| plan.cook_halves(asset.meta.id, Cook::Desktop).map(drop));
             if let Err(error) = checked {
                 found.push((*asset, chain(&error)));
@@ -1546,17 +1561,22 @@ impl<'a> Checker<'a> {
     fn wall_vines(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
         let mut found = Vec::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Zone(_))) {
-            let Ok(whole) = zone::read_whole(&asset.path, &read(asset)?, self.root, None) else { continue };
+            let bytes = read(asset, self.files)?;
+            let Ok(whole) =
+                zone::read_whole_as(&asset.path, &bytes, blake3::hash(&bytes), self.root, None, self.files)
+            else {
+                continue;
+            };
             let document = whole.document();
             let Some(foliage) = document.foliage.and_then(|id| self.by_id.get(&id).copied()) else {
                 continue;
             };
-            let Ok(plants) = foliage::read(&read(foliage)?) else { continue };
+            let Ok(plants) = foliage::read(&read(foliage, self.files)?) else { continue };
             if plants.walls.is_empty() {
                 continue;
             }
             let colliders = match document.colliders.and_then(|id| self.by_id.get(&id).copied()) {
-                Some(source) => match crate::colliders::cook(&read(source)?) {
+                Some(source) => match crate::colliders::cook(&read(source, self.files)?) {
                     Ok(cooked) => Some(cooked),
                     Err(_) => continue,
                 },
@@ -1564,7 +1584,7 @@ impl<'a> Checker<'a> {
             };
             let terrain = match document.terrain {
                 Some(id) => {
-                    let plan = zone::terrain::TerrainPlan::read(id, document, self.by_id, &StatCache::none());
+                    let plan = zone::terrain::TerrainPlan::read(id, document, self.by_id, self.files);
                     match plan.and_then(|plan| plan.field()) {
                         Ok(field) => Some(field),
                         Err(_) => continue,
@@ -1598,12 +1618,12 @@ impl<'a> Checker<'a> {
     fn cue_groups(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
         let mut groups: Vec<String> = Vec::new();
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Mix(_))) {
-            if let Ok(mix) = audio::read_mix(&read(asset)?) {
+            if let Ok(mix) = audio::read_mix(&read(asset, self.files)?) {
                 groups.extend(mix.groups.into_iter().map(|group| group.name));
             }
         }
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Cue(_))) {
-            let Ok(cue) = audio::read_cue(&read(asset)?) else { continue };
+            let Ok(cue) = audio::read_cue(&read(asset, self.files)?) else { continue };
             if let Some(group) = cue.group.filter(|group| !groups.contains(group)) {
                 let known = if groups.is_empty() { "none".to_owned() } else { groups.join(", ") };
                 let message = format!(
@@ -1629,13 +1649,13 @@ fn chain(error: &dyn std::error::Error) -> String {
 }
 
 /// A source's bytes.
-fn read(asset: &SourceAsset) -> Result<Vec<u8>, CheckError> {
-    fs::read(&asset.path).map_err(|source| CheckError::Read { path: asset.path.clone(), source })
+fn read(asset: &SourceAsset, files: &Sources) -> Result<Vec<u8>, CheckError> {
+    files.bytes(&asset.path).map_err(|source| CheckError::Read { path: asset.path.clone(), source })
 }
 
-fn read_material(asset: &SourceAsset) -> Result<AnyMaterialDocument, CheckError> {
+fn read_material(asset: &SourceAsset, files: &Sources) -> Result<AnyMaterialDocument, CheckError> {
     let path = &asset.path;
-    let bytes = read(asset)?;
+    let bytes = read(asset, files)?;
     material::read(&bytes).map_err(|error| CheckError::Invalid { path: path.clone(), why: error.to_string() })
 }
 

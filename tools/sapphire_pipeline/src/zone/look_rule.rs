@@ -40,6 +40,7 @@ use sapphire_tod::TodTimeline;
 use sapphire_zone::ZoneDocument;
 
 use super::{day_text, read_document};
+use crate::sources::Sources;
 
 /// The hours whose far fog the rule holds. Outside them the sky is dark, and the fog may leave it.
 pub const DAY: RangeInclusive<f32> = 6.0..=18.0;
@@ -150,9 +151,9 @@ fn saturation(color: [f32; 3]) -> f32 {
 
 /// The cook's warning for the zone `document` at `zone`: what its day breaks, by the day's file. None for a day
 /// that doesn't read, which is the cook's to refuse.
-pub(crate) fn zone_warning(zone: &Path, document: &ZoneDocument) -> Option<String> {
+pub(crate) fn zone_warning(zone: &Path, document: &ZoneDocument, files: &Sources) -> Option<String> {
     let named = document.day.as_deref()?;
-    let (_, bytes) = read_document(zone, "day", named).ok()?;
+    let (_, bytes) = read_document(zone, "day", named, files).ok()?;
     let timeline = TodTimeline::from_ron(&day_text(bytes).ok()?).ok()?;
     warning(&format!("its day {named:?}"), &day(&timeline))
 }

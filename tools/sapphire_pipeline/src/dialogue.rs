@@ -19,6 +19,7 @@ use sapphire_strings::{StringTable, key_shows};
 use serde::{Deserialize, Serialize};
 
 use crate::cache::Stage;
+use crate::sources::Sources;
 
 /// Reads and checks the document. Bump the version whenever that changes output for the same document.
 pub const IMPORTER: Stage = Stage { name: "dialogue document", version: 1 };
@@ -79,9 +80,9 @@ pub struct Registry {
 
 impl Registry {
     /// Reads `source_root`'s registry, if it has one, and checks it.
-    pub fn read(source_root: &Path) -> Result<Self, RegistryError> {
+    pub fn read(source_root: &Path, files: &Sources) -> Result<Self, RegistryError> {
         let path = source_root.join(REGISTRY);
-        let bytes = match std::fs::read(&path) {
+        let bytes = match files.bytes(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(error) => return Err(RegistryError { path, source: Box::new(error) }),
@@ -218,7 +219,10 @@ mod tests {
     fn a_registry_past_the_simulations_table_is_refused_naming_the_file() {
         let scratch = std::env::temp_dir().join(format!("sapphire-q2-registry-{}", std::process::id()));
         std::fs::create_dir_all(&scratch).unwrap();
-        assert!(Registry::read(&scratch).unwrap().bytes.is_none(), "no registry is an empty one");
+        assert!(
+            Registry::read(&scratch, &Sources::default()).unwrap().bytes.is_none(),
+            "no registry is an empty one"
+        );
         let flags: Vec<String> =
             (0..=sapphire_dialogue::MAX_FLAGS).map(|index| format!("\"flag_{index}\"")).collect();
         let text = format!(
@@ -226,7 +230,7 @@ mod tests {
             flags.join(", ")
         );
         std::fs::write(scratch.join(REGISTRY), text).unwrap();
-        let error = Registry::read(&scratch).unwrap_err();
+        let error = Registry::read(&scratch, &Sources::default()).unwrap_err();
         let shown = format!("{error}: {}", error.source);
         assert!(shown.contains(REGISTRY) && shown.contains("257 flags"), "{shown}");
         std::fs::remove_dir_all(&scratch).unwrap();

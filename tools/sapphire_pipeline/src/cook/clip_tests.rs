@@ -84,7 +84,7 @@ impl Tree {
     }
 }
 
-fn id_of(source: &Path) -> AssetId {
+pub(super) fn id_of(source: &Path) -> AssetId {
     meta::read(&sidecar_path(source)).unwrap().id
 }
 
@@ -118,14 +118,14 @@ pub(super) fn turn_arm<'a>() -> Track<'a> {
 }
 
 /// The skinned figure with a walk and a hit.
-fn animated_figure() -> Vec<u8> {
+pub(super) fn animated_figure() -> Vec<u8> {
     let mut writer: GltfWriter = figure();
     animate(&mut writer, Some("Walk"), &[move_hips()]);
     animate(&mut writer, Some("Hit"), &[turn_arm()]);
     writer.to_glb()
 }
 
-fn clips_on(clips: ClipSettings) -> ImportSettings {
+pub(super) fn clips_on(clips: ClipSettings) -> ImportSettings {
     ImportSettings::Gltf(MeshSettings { clips: Some(clips), ..MeshSettings::default() })
 }
 

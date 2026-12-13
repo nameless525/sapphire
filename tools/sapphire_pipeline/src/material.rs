@@ -35,8 +35,8 @@ use serde::{Deserialize, Serialize};
 use crate::cache::{CacheKey, Dependency, Stage};
 use crate::character_maps::MapKind;
 use crate::meta::ImportSettings;
-use crate::meta::SourceAsset;
 use crate::procedural::SurfaceMap;
+use crate::sources::HeldSource;
 use crate::texture::TextureClass;
 
 pub mod fold;
@@ -197,7 +197,7 @@ pub struct Referenced<'a> {
     pub cooked: Option<(&'a Path, CacheKey)>,
     /// The source whose importer makes the map, which the control fold reads ([`fold::source_image`]);
     /// `None` for a merge group's atlas, which folds by its members' own maps.
-    pub map: Option<&'a SourceAsset>,
+    pub map: Option<HeldSource<'a>>,
 }
 
 /// Errors from cooking a material.

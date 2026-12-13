@@ -15,10 +15,9 @@
 //!   members draw, since the merged material has one set of regions ([`together`]).
 //!
 //! Maps are read as their sources make them, at full size, before a cook's size cap or block compression, as
-//! the audit reads them. The fold reads nothing the material's cache key doesn't hold: the control map is one
-//! of its dependencies, by the map's own key, which covers its source and inputs.
-
-use std::fs;
+//! the audit reads them. The fold reads the map's source, long after the map has cooked from it, while the
+//! material's cache key holds the map's own key, which covers that source and its inputs as they were then: the cook
+//! holds both reads to one version of each file ([`crate::sources`]).
 
 use sapphire_assets::character_maps::ilm;
 use sapphire_assets::material::AnimeCharacterMaterial;
@@ -26,8 +25,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::character_maps;
 use crate::import::image::SourceImage;
-use crate::meta::{ImportSettings, SourceAsset};
+use crate::meta::ImportSettings;
 use crate::procedural::ProceduralTexture;
+use crate::sources::HeldSource;
 use crate::texture;
 
 /// How far a channel's values may spread and still count as one value: half an 8-bit step, finer than any
@@ -134,16 +134,18 @@ pub fn folded(material: &AnimeCharacterMaterial, values: &Values) -> AnimeCharac
 /// The image the map `source` cooks from, as its source makes it at full size: a texture's decoded source, a
 /// map document's generated image or a procedural texture's raster; `None` for an asset that isn't a map. An
 /// error says why the source doesn't make one.
-pub fn source_image(source: &SourceAsset) -> Result<Option<SourceImage>, String> {
+pub fn source_image(source: HeldSource<'_>) -> Result<Option<SourceImage>, String> {
     let path = &source.path;
-    let read = || fs::read(path).map_err(|error| format!("failed to read it: {error}"));
+    let read = || source.bytes().map_err(|error| format!("failed to read it: {error}"));
     Ok(match &source.meta.importer {
         ImportSettings::Texture(settings) => {
             Some(texture::import(path, &read()?, settings).map_err(|error| error.to_string())?)
         }
-        ImportSettings::CharacterMap(settings, _) => {
-            Some(character_maps::generate(path, &read()?, settings).map_err(|error| error.to_string())?.image)
-        }
+        ImportSettings::CharacterMap(settings, _) => Some(
+            character_maps::generate(path, &read()?, settings, source.files)
+                .map_err(|error| error.to_string())?
+                .image,
+        ),
         ImportSettings::ProceduralTexture(settings) => Some(
             ProceduralTexture::read(&read()?).map_err(|error| error.to_string())?.rasterize(settings.map),
         ),

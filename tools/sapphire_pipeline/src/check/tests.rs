@@ -1,3 +1,4 @@
+use std::fs;
 use std::num::NonZeroU32;
 
 use sapphire_assets::effect_sheet::SheetTiming;
@@ -1203,8 +1204,9 @@ fn variants_sharing_an_attachment_measure_it_once_a_cook() {
     let cape = tree.source("enemy/cape.glb", &plate(2), ImportSettings::Gltf(MeshSettings::default()), None);
     costume(&tree, "enemy/one.variant.ron", base, &[], &[cape], None);
     costume(&tree, "enemy/two.variant.ron", base, &["slot1"], &[cape], None);
-    let resolved = cook::resolve_tree(tree.root()).unwrap();
-    let (report, work) = check_resolved(tree.root(), &resolved, None).unwrap();
+    let files = Sources::default();
+    let resolved = cook::resolve_tree(tree.root(), &files).unwrap();
+    let (report, work) = check_resolved(tree.root(), &resolved.assets, &files, None).unwrap();
     assert_eq!(report.meshes.len(), 3, "{report}");
     assert_eq!(work.meshes, Counted { anew: 4, kept: 0 });
 }

@@ -39,6 +39,7 @@ use sapphire_pipeline::release::{self, ReleaseOptions};
 use sapphire_pipeline::samples::{self, Existing, Generated, write_files};
 use sapphire_pipeline::scaffold::{self, BindIlm, NewCharacter, NewVariant};
 use sapphire_pipeline::sidecar_edit::{self, Edited};
+use sapphire_pipeline::sources::Sources;
 use sapphire_pipeline::timing::{self, Phase, Slowest};
 use sapphire_pipeline::vo;
 use sapphire_time::Stopwatch;
@@ -666,10 +667,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             if let Some(file) = refusal {
                 let written = match &cooked {
                     Ok(()) => Refusal::clear(&file),
-                    Err(error) => match error.downcast_ref::<CookError>() {
-                        Some(error) => Refusal::of_cook(error).write(&file),
-                        None => Refusal::of_other(error.as_ref()).write(&file),
-                    },
+                    Err(error) => refusal_of(error).write(&file),
                 };
                 let written = written.with_context(|| format!("writing {}", file.display()));
                 // A refusal that can't be written never hides the cook's own error: that's what's reported, with
@@ -861,7 +859,7 @@ fn bake_map(input: &Path, output: &Path) -> anyhow::Result<()> {
             .default_settings()
     };
     let bytes = std::fs::read(input).with_context(|| format!("failed to read {}", input.display()))?;
-    let map = character_maps::generate(input, &bytes, &settings)
+    let map = character_maps::generate(input, &bytes, &settings, &Sources::default())
         .with_context(|| format!("failed to generate the map {} describes", input.display()))?;
     let png = character_maps::to_png(&map).context("failed to encode the PNG")?;
     write_png(output, &png)
@@ -937,6 +935,21 @@ struct Hygiene {
     cache_max: Option<Size>,
     /// Recook a sample of the hits from their sources ([`cook::cook_dir_verifying`]).
     verify: Option<VerifyHits>,
+}
+
+/// Why [`cook_all`] failed, as `--refusal` writes it: a source saved between the cook and what reads it after is named
+/// as the cook names one.
+fn refusal_of(error: &anyhow::Error) -> Refusal {
+    if let Some(error) = error.downcast_ref::<CookError>() {
+        return Refusal::of_cook(error);
+    }
+    let mut refusal = Refusal::of_other(error.as_ref());
+    refusal.source = match (error.downcast_ref(), error.downcast_ref()) {
+        (Some(audit::AuditError::SourceChanged { path }), _)
+        | (_, Some(index::IndexError::SourceChanged { path })) => Some(path.clone()),
+        _ => None,
+    };
+    refusal
 }
 
 /// Cooks `source` into `out` as `options` says, then writes its audit and index beside it and, with `packs`, packs
@@ -1653,6 +1666,21 @@ mod tests {
         assert_eq!(refusal, Some("why.ron".into()), "where a failed cook says why");
         assert_eq!(parse(&["cook", "--help"]).unwrap(), Command::Help);
         assert_eq!(parse(&["-V"]).unwrap(), Command::Version);
+    }
+
+    #[test]
+    fn a_source_saved_after_the_cook_is_the_refusals_source() {
+        let path = || PathBuf::from("content/body.png");
+        for error in [
+            anyhow!(CookError::SourceChanged { path: path() }),
+            anyhow!(audit::AuditError::SourceChanged { path: path() }),
+            anyhow!(index::IndexError::SourceChanged { path: path() }),
+        ] {
+            let refusal = refusal_of(&error);
+            assert_eq!(refusal.source, Some(path()), "{error:?}");
+            assert!(refusal.message.contains("body.png changed") && refusal.message.contains("cook again"));
+        }
+        assert_eq!(refusal_of(&anyhow!("the disk is full")).source, None);
     }
 
     #[test]

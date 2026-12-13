@@ -81,7 +81,7 @@
 //! slot, at most [`MAX_BOUND_SLOTS`]: each slot is resolved here to the material its mesh draws it
 //! with (the mesh of the instance whose listing made the entry), whose index in the anime character
 //! blocks is what a draw carries, so the shader finds a draw's binds by its material
-//! (`material_bind` in `anime_character.wgsl`). The entries are rebuilt every frame, so a mesh
+//! (`material_bind` in `shaders/materials.wgsl`). The entries are rebuilt every frame, so a mesh
 //! reloaded with other materials is followed. A slot the mesh doesn't have, or one drawn with
 //! another family's material, binds nothing. Since a draw finds its bind by its material, two slots
 //! drawing one material share the first bind on it (a second is never read): give each bound slot
@@ -344,7 +344,7 @@ pub(crate) struct GpuCharacterFade {
 }
 
 /// The character shading follow-ups' per-character values as the shaders read them (WGSL
-/// `CharacterStyle`, M1 C8). 16 bytes.
+/// `CharacterStyle`, M1 C8). 32 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuCharacterStyle {

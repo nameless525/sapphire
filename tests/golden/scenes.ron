@@ -6773,13 +6773,25 @@
             // end filling back in under the falling snow. The press is made only on drawn frames, so the walk plays
             // its 430 ticks before the capture, one frame a tick, one in ten drawn (a lost frame's sweep carries over
             // to the next drawn frame, so the trench runs unbroken). Desktop-Low draws the desktops' press; Mobile-High
-            // its own at 256 texels with one read of it a pixel, no relief; Mobile-Low has none, its snow flat, as
-            // `footprints-snow-mobile-low` holds.
+            // its own at 256 texels with one relief read at the pressed depth (two reads a pressed pixel); Mobile-Low
+            // has none, its snow flat, as `footprints-snow-mobile-low` holds. `deform-trench-noon` is the same walk at
+            // 13:00 on Desktop-High, the sun high and no wall turned from it: there the floor's own cool shade draws
+            // the furrow.
             (
                 name: "deform-trench",
                 ticks: 440,
                 args: ["--zone", "nature", "--caustics", "off",
                        "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "16.5",
+                       "--tier", "desktop-high", "--capture-frames", "430", "--capture-step", "1", "--draw-every", "10",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--weather-state",
+                       "snow", "--weather", "0.1,0,0.8,0,0.2", "--foliage-weather", "off", "--footprints", "off"],
+                dev: true,
+            ),
+            (
+                name: "deform-trench-noon",
+                ticks: 440,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "13",
                        "--tier", "desktop-high", "--capture-frames", "430", "--capture-step", "1", "--draw-every", "10",
                        "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--weather-state",
                        "snow", "--weather", "0.1,0,0.8,0,0.2", "--foliage-weather", "off", "--footprints", "off"],

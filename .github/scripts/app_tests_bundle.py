@@ -322,7 +322,8 @@ def judged(status: int, output: str, arguments: list[str]) -> tuple[int, str | N
     names = filters(arguments)
     if ran == 0:
         return 1, f"ran no test: no test matches {' '.join(names) or 'the arguments'}"
-    if "--exact" in arguments and ran != len(names):
+    # With only skips there is no name to count: every test but those runs.
+    if "--exact" in arguments and names and ran != len(names):
         return 1, f"ran {ran} test(s) for the {len(names)} name(s) it was given with --exact: {' '.join(names)}"
     return status, None
 

@@ -184,6 +184,8 @@ class AppTestsBundleTests(unittest.TestCase):
         # A `--skip`'s value is no name to run; a filter without `--exact` may match many.
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--exact", "a", "--skip", "b"]), 0)
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "a"]), 0)
+        # `--exact` with only skips names nothing to count: every test but those runs.
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--exact", "--skip", "b"]), 0)
 
     @unittest.skipIf(os.name == "nt", "the lanes run on Linux")
     def test_a_failing_run_keeps_its_status_and_a_harness_of_its_own_answers_for_itself(self):

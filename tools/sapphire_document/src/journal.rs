@@ -285,14 +285,21 @@ impl JournalEntry {
         ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default()).expect("an entry is plain data")
     }
 
-    /// The bytes its edits were made over, got back from its text and its steps, if they agree with the hash
-    /// it holds, and the text with its own hash if it holds one.
-    pub fn base(&self) -> Result<String, String> {
-        if let Some(hash) = &self.text_hash
-            && *hash != hash_of(self.text.as_bytes())
-        {
-            return Err("its text doesn't have the hash it holds".to_owned());
+    /// Whether its text has its own hash, if it holds one (from version 2).
+    pub fn check_text(&self) -> Result<(), String> {
+        match &self.text_hash {
+            Some(hash) if *hash != hash_of(self.text.as_bytes()) => {
+                Err("its text doesn't have the hash it holds".to_owned())
+            }
+            _ => Ok(()),
         }
+    }
+
+    /// The bytes its edits were made over, got back from its text and its steps, if they agree with the hash
+    /// it holds, and the text with its own hash if it holds one ([`Self::check_text`]). Text made over a file that
+    /// isn't UTF-8 text has none to give: [`Unsaved::Over`] keeps those bytes only as a lossy text.
+    pub fn base(&self) -> Result<String, String> {
+        self.check_text()?;
         let base = match &self.unsaved {
             Unsaved::Steps(steps) => {
                 let mut text = self.text.clone();

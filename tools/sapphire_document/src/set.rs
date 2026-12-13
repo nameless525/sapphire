@@ -543,6 +543,10 @@ struct OpenFile {
     /// What the file held when it changed on disk while there were edits here, or changed to something that
     /// can't be taken.
     conflict: Option<Vec<u8>>,
+    /// Taken back from a journal whose entry couldn't say what its edits began on, from a file that had moved on
+    /// or gone: the document's `disk` is no bytes the file held, so whatever the file holds is a conflict until it
+    /// holds the document's own bytes or a person settles it ([`settle`]). An empty file is one too.
+    base_unknown: bool,
     /// Whether [`Noticed::Gone`] has been said, so it's said once.
     gone: bool,
     /// The same of [`Noticed::Duplicated`].
@@ -827,6 +831,7 @@ impl DocumentSet {
             importer,
             document,
             conflict: None,
+            base_unknown: false,
             gone: false,
             duplicated: false,
         };
@@ -1039,6 +1044,7 @@ impl DocumentSet {
         {
             replacement.replace(&target).map_err(io_error)?;
             file.document.mark_saved();
+            file.base_unknown = false;
             file.gone = false;
         }
         Ok(())
@@ -1080,7 +1086,10 @@ impl DocumentSet {
             "took the file's bytes from disk"
         };
         match file.document.take_disk(label, on_disk) {
-            Ok(()) => true,
+            Ok(()) => {
+                file.base_unknown = false;
+                true
+            }
             Err(on_disk) => {
                 file.conflict = Some(on_disk);
                 false
@@ -1093,6 +1102,7 @@ impl DocumentSet {
         let Some(file) = self.files.get_mut(&id) else { return false };
         let Some(on_disk) = file.conflict.take() else { return false };
         file.document.keep_mine(on_disk);
+        file.base_unknown = false;
         true
     }
 
@@ -1106,7 +1116,10 @@ impl DocumentSet {
         let on_disk = file.conflict.take()?;
         let document = file.document.as_text_mut().expect("a text, just now");
         match String::from_utf8(on_disk) {
-            Ok(on_disk) => Some(document.rebase_on_disk(on_disk)),
+            Ok(on_disk) => {
+                file.base_unknown = false;
+                Some(document.rebase_on_disk(on_disk))
+            }
             Err(error) => {
                 file.conflict = Some(error.into_bytes());
                 None
@@ -1129,7 +1142,18 @@ impl DocumentSet {
     where
         T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
     {
-        let base = entry.base().map_err(|why| SetError::Journal { path: entry.path.clone(), why })?;
+        let refuse = |why: String| SetError::Journal { path: entry.path.clone(), why };
+        // Text kept over a file that isn't UTF-8 text (`keep_mine` over `Conflict::NotText`) holds what its edits
+        // were made over only as a lossy text, whose hash is never the file's: that base is unknown, as a binary
+        // document's is once its file moved on, and the file's bytes stand for it below if they're still those.
+        let base = match (entry.base(), &entry.unsaved) {
+            (Ok(base), _) => Some(base.into_bytes()),
+            (Err(_), Unsaved::Over(_)) => {
+                entry.check_text().map_err(refuse)?;
+                None
+            }
+            (Err(why), _) => return Err(refuse(why)),
+        };
         let id = entry.id;
         if let Some(open) = self.files.get(&id)
             && open.document.is_dirty()
@@ -1145,15 +1169,17 @@ impl DocumentSet {
             Unsaved::Steps(steps) => Some(steps.clone()),
             Unsaved::Over(_) => None,
             Unsaved::Bytes(_) => {
-                return Err(SetError::Journal {
-                    path: entry.path.clone(),
-                    why: "it's a binary document's entry, not a text's".to_owned(),
-                });
+                return Err(refuse("it's a binary document's entry, not a text's".to_owned()));
             }
         };
-        let document = Document::recovered(entry.text.clone(), schema, registry, base.into_bytes(), steps);
+        // An unknown base is the file's bytes if it still holds what the entry's edits began on: then the text
+        // comes back unsaved over them. Otherwise it stays unknown, and whatever the file holds is a conflict.
+        let base = base.or_else(|| began_on(&path, entry));
+        let known = base.is_some();
+        let document =
+            Document::recovered(entry.text.clone(), schema, registry, base.unwrap_or_default(), steps);
         self.insert_file(id, &path, schema.importer, Box::new(document));
-        Ok(self.settle_recovered(id, noticed))
+        Ok(self.settle_recovered(id, noticed, known))
     }
 
     /// Opens a journal's entry of a binary document as the document it was (M6 T13a), from `bytes`, the entry's,
@@ -1191,16 +1217,20 @@ impl DocumentSet {
             Some(open) => open.path.clone(),
             None => self.whereabouts(id, &entry.path, &mut noticed),
         };
-        // What its edits began on is the file's bytes, if the file still holds them; otherwise those are gone.
-        let base = fs::read(&path).ok().filter(|on_disk| journal::hash_of(on_disk) == entry.disk);
+        // What its edits began on is the file's bytes, if the file still holds them; otherwise those are gone, and
+        // whatever the file holds is a conflict.
+        let base = began_on(&path, entry);
+        let known = base.is_some();
         let document = BinaryDocument::recovered(kind, bytes, base);
         self.insert_file(id, &path, kind.importer, Box::new(document));
-        Ok(self.settle_recovered(id, noticed))
+        Ok(self.settle_recovered(id, noticed, known))
     }
 
-    /// Looks at a recovered document's file, as [`Self::refresh`] looks.
-    fn settle_recovered(&mut self, id: AssetId, mut noticed: Vec<Noticed>) -> Vec<Noticed> {
+    /// Looks at a recovered document's file, as [`Self::refresh`] looks. `known`: whether its `disk` is what the
+    /// entry's edits began on ([`OpenFile::base_unknown`]).
+    fn settle_recovered(&mut self, id: AssetId, mut noticed: Vec<Noticed>, known: bool) -> Vec<Noticed> {
         let file = self.files.get_mut(&id).expect("it's just gone in");
+        file.base_unknown = !known;
         match fs::read(&file.path) {
             Ok(on_disk) => settle(id, file, on_disk, Some(&mut noticed)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -1240,10 +1270,17 @@ impl DocumentSet {
             return None;
         }
         let path = file.path.clone();
-        Some(match document.as_text() {
+        let mut entry = match document.as_text() {
             Some(text) => JournalEntry::new(id, path, text.disk(), text.text().to_owned(), text.unsaved()),
             None => JournalEntry::binary(id, path, document.disk(), document.bytes()),
-        })
+        };
+        // What its edits began on is still unknown: its `disk` is no bytes the file held, so the entry names no
+        // hash, which no file has, and the next recovery takes it as unknown again, a conflict with whatever the
+        // file then holds.
+        if file.base_unknown {
+            entry.disk = String::new();
+        }
+        Some(entry)
     }
 
     /// Moves a document and its sidecar together, so it keeps its ID, and leaves what's being edited alone. It
@@ -1333,11 +1370,12 @@ fn move_pair(
 /// holds, since they were saved elsewhere; a conflict if there's something here to lose; and otherwise an edit
 /// undo can take back. `noticed` is `None` for a save, which reports by failing.
 fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&mut Vec<Noticed>>) {
-    if on_disk == file.document.disk() {
+    if on_disk == file.document.disk() && !file.base_unknown {
         file.conflict = None;
     } else if on_disk == file.document.bytes() {
         file.document.mark_saved();
         file.conflict = None;
+        file.base_unknown = false;
     } else if file.document.is_dirty() {
         let new = file.conflict.as_deref() != Some(on_disk.as_slice());
         file.conflict = Some(on_disk);
@@ -1348,6 +1386,7 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
         match file.document.take_disk("the file changed on disk", on_disk) {
             Ok(()) => {
                 file.conflict = None;
+                file.base_unknown = false;
                 if let Some(noticed) = noticed {
                     noticed.push(Noticed::Taken { id });
                 }
@@ -1355,6 +1394,11 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
             Err(on_disk) => file.conflict = Some(on_disk),
         }
     }
+}
+
+/// The file's bytes, if they're still what a journal's entry's edits began on.
+fn began_on(path: &Path, entry: &JournalEntry) -> Option<Vec<u8>> {
+    fs::read(path).ok().filter(|on_disk| journal::hash_of(on_disk) == entry.disk)
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

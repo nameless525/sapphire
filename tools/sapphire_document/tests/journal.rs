@@ -819,6 +819,98 @@ fn a_binary_file_that_moved_on_comes_back_as_a_conflict_settled_whole() {
     }
 }
 
+/// A file emptied since a stroke began isn't what it began on, though an unknown beginning holds no bytes either: it
+/// comes back as a conflict that a look keeps, and a save writes nothing until a person keeps the stroke's bytes.
+#[test]
+fn a_binary_file_emptied_since_comes_back_as_a_conflict() {
+    let dir = TestDir::new("binary_emptied");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 3);
+    stamp(&mut set, id, 8);
+    let unsaved = tile_bytes(&set, id);
+    let mut first = dir.journal();
+    assert!(first.write(&set).is_empty());
+    drop(first);
+    fs::write(&path, b"").expect("emptied");
+
+    let next = dir.journal();
+    let offer = next.offer(&path).expect("offered").clone();
+    let mut again = dir.set();
+    let noticed =
+        again.recover_binary(&offer.entry, offer.bytes().expect("its bytes"), &tile::TILE).expect("taken");
+    assert_eq!(noticed, [Noticed::Conflict { id }]);
+    assert!(again.refresh().is_empty());
+    assert!(again.conflict(id).is_some(), "a look keeps it");
+    assert!(matches!(again.save(id), Err(SetError::ChangedOnDisk { .. })));
+    assert_eq!(fs::read(&path).expect("the file"), b"", "nothing written");
+    assert!(again.keep_mine(id));
+    again.save(id).expect("told to");
+    assert_eq!(fs::read(&path).expect("the file"), unsaved);
+    assert!(!again.is_dirty(id));
+}
+
+/// A document taken back over a file emptied since, whose beginning is unknown, is journaled as having an unknown
+/// beginning still: after a second crash, the emptied file is a conflict again, and a save is refused, where an
+/// entry naming the empty bytes it held meanwhile read as a known, empty beginning, and a save overwrote the file.
+/// `recover` takes each crash's offer back; the first session's entry goes once the second's journal holds it.
+fn a_second_crash_keeps_it_unknown(
+    dir: &TestDir,
+    path: &Path,
+    id: AssetId,
+    recover: impl Fn(&mut DocumentSet, &Journal) -> Vec<Noticed>,
+) {
+    fs::write(path, b"").expect("emptied");
+    let mut second = dir.journal();
+    let mut again = dir.set();
+    assert_eq!(recover(&mut again, &second), [Noticed::Conflict { id }], "the first crash's");
+    assert!(second.write(&again).is_empty());
+    assert!(second.forget(path).expect("let go"));
+    // Stopped as a kill would stop it, a second time.
+    drop(second);
+    drop(again);
+
+    let third = dir.journal();
+    let mut last = dir.set();
+    assert_eq!(recover(&mut last, &third), [Noticed::Conflict { id }], "the second crash's");
+    assert!(matches!(last.save(id), Err(SetError::ChangedOnDisk { .. })));
+    assert_eq!(fs::read(path).expect("the file"), b"", "nothing written");
+}
+
+#[test]
+fn a_binary_beginning_unknown_stays_unknown_after_a_second_crash() {
+    let dir = TestDir::new("binary_second_crash");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 4);
+    stamp(&mut set, id, 8);
+    let mut first = dir.journal();
+    assert!(first.write(&set).is_empty());
+    drop(first);
+    drop(set);
+    a_second_crash_keeps_it_unknown(&dir, &path, id, |set, journal| {
+        let offer = journal.offer(&path).expect("offered");
+        set.recover_binary(&offer.entry, offer.bytes().expect("its bytes"), &tile::TILE).expect("taken")
+    });
+}
+
+#[test]
+fn a_text_beginning_unknown_stays_unknown_after_a_second_crash() {
+    let dir = TestDir::new("text_second_crash");
+    let path = dir.write("player.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path);
+    bump(&mut set, id, "startup");
+    // Kept over bytes that aren't text, so the entry holds its beginning only as a lossy text.
+    fs::write(&path, [0xff, 0xfe, b'\n']).expect("rewritten as bytes");
+    assert!(matches!(set.save(id), Err(SetError::ChangedOnDisk { .. })), "a save finds it");
+    assert!(set.keep_mine(id));
+    bump(&mut set, id, "active");
+    let mut first = dir.journal();
+    assert!(first.write(&set).is_empty());
+    drop(first);
+    drop(set);
+    a_second_crash_keeps_it_unknown(&dir, &path, id, |set, journal| {
+        Kind::Moves.recover(set, &journal.offer(&path).expect("offered").entry).expect("taken")
+    });
+}
+
 /// A binary document's entry is held to itself: bytes without the hash it names, an entry of version 2 that says
 /// it's binary, or one with a text, don't read or aren't taken. A saved document leaves neither file behind.
 #[test]

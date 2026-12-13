@@ -577,3 +577,64 @@ fn a_stroke_not_saved_comes_back_byte_for_byte() {
     }
     editor.close_journal();
 }
+
+/// What [`kept_over_bytes`] rewrites its file as.
+const NOT_TEXT: [u8; 3] = [0xff, 0xfe, b'\n'];
+
+/// A text kept over a file someone rewrote as bytes that aren't text (`KeepMine`, the only answer to that
+/// conflict), edited again and not saved, by an editor stopped as a crash stops it: the file and the text.
+fn kept_over_bytes(dir: &TestDir) -> (PathBuf, String) {
+    let path = dir.0.join("wall.material.ron");
+    fs::write(&path, WALL).expect("a material");
+    let mut first = editor(&dir.0, Some(path.clone()));
+    let set = |value: &str| Command::SetProperty { path: "roughness".to_owned(), value: value.to_owned() };
+    first.run(set("0.5")).expect("set");
+    fs::write(&path, NOT_TEXT).expect("rewritten as bytes");
+    first.run(Command::Save).expect_err("refused: the file moved on");
+    first.run(Command::KeepMine).expect("kept");
+    first.run(set("0.4")).expect("set again");
+    let text = first.current().expect("the material").text().to_owned();
+    assert_eq!(text, WALL.replacen("roughness: 0.9,", "roughness: 0.4,", 1));
+    // Stopped as a crash stops it: the journal's session is left.
+    drop(first);
+    (path, text)
+}
+
+/// Such a text comes back from its journal byte for byte and unsaved, though the entry keeps those bytes only as a
+/// lossy text whose hash isn't theirs; and a save writes it.
+#[test]
+fn a_text_kept_over_a_file_that_isnt_text_comes_back_from_its_journal() {
+    let dir = TestDir::new("kept_over_bytes");
+    let (path, text) = kept_over_bytes(&dir);
+    let mut editor = editor(&dir.0, None);
+    editor.run(Command::Recover(path.clone())).expect("taken back");
+    let current = editor.current().expect("the material");
+    assert_eq!(current.text(), text, "byte for byte");
+    assert!(current.is_dirty(), "unsaved");
+    assert_eq!(fs::read(&path).expect("the file"), NOT_TEXT, "nothing written");
+    editor.run(Command::Save).expect("saved");
+    assert_eq!(fs::read_to_string(&path).expect("written"), text);
+    editor.close_journal();
+}
+
+/// What such a text was made over is unknown once its file has moved on: whatever the file holds after the crash,
+/// other text or nothing at all, the text comes back in conflict with it, and a save is refused and writes nothing.
+#[test]
+fn a_text_kept_over_bytes_whose_file_moved_on_comes_back_in_conflict() {
+    let other = WALL.replacen("roughness: 0.9,", "roughness: 0.7,", 1);
+    for (name, after) in [("other_text", other.as_bytes()), ("emptied", b"" as &[u8])] {
+        let dir = TestDir::new(&format!("kept_over_bytes_{name}"));
+        let (path, text) = kept_over_bytes(&dir);
+        fs::write(&path, after).expect("the file moves on");
+        let mut editor = editor(&dir.0, None);
+        editor.run(Command::Recover(path.clone())).expect("taken back");
+        let current = editor.current().expect("the material");
+        assert_eq!(current.text(), text, "{name}: byte for byte");
+        assert!(current.conflict().is_some(), "{name}: in conflict");
+        editor.poll(1.0e6);
+        assert!(editor.current().expect("the material").conflict().is_some(), "{name}: a look keeps it");
+        editor.run(Command::Save).expect_err("refused: the file moved on");
+        assert_eq!(fs::read(&path).expect("the file"), after, "{name}: nothing written");
+        editor.close_journal();
+    }
+}

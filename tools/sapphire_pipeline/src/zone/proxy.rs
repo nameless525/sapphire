@@ -26,6 +26,7 @@ use sapphire_assets::AssetId;
 use sapphire_assets::material::{AlphaMode, AnyMaterialDocument, EnvironmentMaterial};
 use sapphire_assets::texture::AstcBlock;
 
+use crate::assembly;
 use crate::cache::Stage;
 use crate::import::image::{ChannelLayout, SourceImage};
 use crate::material::{self, TextureKind};
@@ -35,8 +36,12 @@ use crate::sources::HeldSource;
 use crate::texture::{self, ColorSettings, MaskChannels, MaskSettings, TextureClass, TextureSettings};
 
 /// Merging a cell's proxy and building its chain (`ZonePlan::merge_proxy`, `optimize::optimize_far`), as cache
-/// keys know it. Bump the version whenever its output changes for the same inputs.
-pub const PROXY_IMPORTER: Stage = Stage { name: "zone proxy", version: 7 };
+/// keys know it. Bump the version whenever its output changes for the same inputs. The assembly importer's version is in
+/// it, as in a cell's (`CELL_IMPORTER`): a proxy is made of its triangles, whichever importer a source names.
+pub const PROXY_IMPORTER: Stage =
+    Stage { name: "zone proxy", version: (8 << 28) | assembly::IMPORTER.version };
+// Past 15 the top bits would fall off, and 16 be 0 again: make room below them first.
+const _: () = assert!(PROXY_IMPORTER.version >> 28 == 8 && assembly::IMPORTER.version < 1 << 28);
 
 /// Making a palette from its materials' documents and maps, as cache keys know it. Bump the version whenever its
 /// texels change for the same inputs.

@@ -6,12 +6,13 @@ use std::cell::Cell;
 
 use sapphire_assets::character_maps::{MaterialId, ilm};
 use sapphire_assets::material::{AnimeCharacterMaterial, CharacterRegion, EnvironmentMaterial};
+use sapphire_assets::pack::PackReader;
 use sapphire_assets::variant::CharacterVariant;
 
-use super::clip_tests::{Tree, clips_on, move_hips};
+use super::clip_tests::{Tree, by_id, clips_on, move_hips};
 use super::zone_tests::{
-    FOLIAGE, GRID, STONE, add_probe_grid, foliage_tree, piece_glb, placements, read_zone, tree,
-    weather_states, write_zone,
+    FOLIAGE, GRID, LAMP, STONE, WOOD, ZONE, add_probe_grid, foliage_tree, piece_glb, placements, prefab,
+    read_zone, tree, weather_states, write_zone,
 };
 use super::*;
 use crate::audit;
@@ -21,10 +22,12 @@ use crate::import::gltf::clips::tests::{Track, animate, figure};
 use crate::import::vrm::samples;
 use crate::material::MaterialSettings;
 use crate::meta::{AssetMeta, sidecar_path};
+use crate::pack::pack_cooked;
 use crate::skeleton::JointCap;
 use crate::texture::{ColorSettings, IlmSettings, TextureClass, TextureSettings};
 
 const IMAGE: AssetId = AssetId::from_bytes([0x41; 16]);
+const COPY: AssetId = AssetId::from_bytes([0x42; 16]);
 const BODY: AssetId = AssetId::from_bytes([0x43; 16]);
 const VARIANT: AssetId = AssetId::from_bytes([0x44; 16]);
 
@@ -163,6 +166,111 @@ fn weather_states_saved_once_a_zone_is_planned_fail_the_cook() {
         let report = tree.cook();
         let shelter = Zone::read(&read_zone(&report)).unwrap().presentation.shelter.is_some();
         assert_eq!(shelter, sheltered, "{name}: as its states say");
+        cooks_as_uncached(&tree);
+    }
+}
+
+/// Finding 3: a far proxy draws each instance through its assembly's sidecar, so swapping two slots' materials, which
+/// leaves the palette, the document and its pieces as they were, recooks it.
+#[test]
+fn swapping_an_instanced_assemblys_materials_recooks_its_proxy() {
+    let tree = far_lamp("held-proxy-bindings");
+    let proxy = ZONE.sub_asset(&zone::proxy_name(CellCoord { x: 2, z: 0 }));
+    let before = fs::read(&by_id(&tree.cook(), proxy).output).unwrap();
+
+    bind_lamp(&tree, [("post", WOOD), ("glass", STONE)]);
+    let after = fs::read(&by_id(&tree.cook(), proxy).output).unwrap();
+    assert!(before != after, "its two boxes trade colours");
+    cooks_as_uncached(&tree);
+}
+
+/// A zone with far proxies, of its cells and of a lamp it instances.
+fn far_lamp(name: &str) -> Tree {
+    let tree = tree(name);
+    let environment = |name: &str, base_color: [f32; 4]| {
+        let text =
+            sapphire_serialize::to_ron(&EnvironmentMaterial { base_color, ..Default::default() }).unwrap();
+        tree.write(&format!("materials/{name}.material.ron"), text.as_bytes());
+    };
+    environment("wood", [0.5, 0.25, 0.125, 1.0]);
+    environment("stone", [0.25, 0.25, 0.25, 1.0]);
+    bind_lamp(&tree, [("post", STONE), ("glass", WOOD)]);
+    let instanced = format!(r##"{} instances: [(mesh: "{LAMP}", at: (40.0, 0.0, 8.0))],"##, placements());
+    let path = write_zone(&tree, &instanced);
+    let level = optimize::LodLevel { triangle_ratio: 0.5, max_error: 0.2 };
+    let proxies = Some(optimize::LodSettings::new(vec![level], 0).unwrap());
+    tree.sidecar(&path, ZONE, ImportSettings::Zone(zone::ZoneSettings { proxies, ..Default::default() }));
+    tree
+}
+
+/// Writes the lamp [`far_lamp`]'s zone instances, its slots bound to `bindings`.
+fn bind_lamp(tree: &Tree, bindings: [(&str, AssetId); 2]) {
+    let place = r##"(piece: "#box", at: (0.0, 1.0, 0.0), slot: Some("post")),
+        (piece: "#box", at: (0.0, 3.0, 0.0), slot: Some("glass"))"##;
+    prefab(tree, "lamp", LAMP, &["post", "glass"], place, &bindings);
+    // It cooks a mesh of its own, so a zone may instance it.
+    let path = tree.content().join("prefabs/lamp.assembly.ron");
+    let meta = meta::read(&sidecar_path(&path)).unwrap();
+    tree.sidecar(&path, LAMP, meta.importer);
+}
+
+/// Finding 4: an impostor atlas's level names its texture, whose ID is its document's, so a copy of the document
+/// doesn't take the first's levels.
+#[test]
+fn a_copied_foliage_documents_impostor_levels_name_their_own_textures() {
+    let (tree, _, foliage) = foliage_tree("held-impostor-copy", &placements());
+    tree.cook();
+    let copy = tree.write("copy.foliage.ron", &fs::read(&foliage).unwrap());
+    tree.sidecar(&copy, COPY, ImportSettings::Foliage(Default::default()));
+    let names_its_own = |report: &CookReport| {
+        for id in [FOLIAGE, COPY] {
+            let oak = sapphire_zone::foliage::ImpostorAtlas::of(id, "oak");
+            for texture in [oak.albedo, oak.surface] {
+                let Some(level) = report.assets.iter().find(|asset| asset.id == TextureLevel::id(texture, 0))
+                else {
+                    continue;
+                };
+                let bytes = crate::test_util::read_aligned(&level.output);
+                assert_eq!(
+                    TextureLevel::read(&bytes).unwrap().texture(),
+                    texture,
+                    "{}",
+                    level.output.display()
+                );
+            }
+        }
+    };
+    names_its_own(&tree.cook());
+
+    // The first gone, the copy alone packs.
+    for file in [foliage.clone(), sidecar_path(&foliage), tree.content().join("town.zone.ron")] {
+        fs::remove_file(file).unwrap();
+    }
+    fs::remove_file(sidecar_path(&tree.content().join("town.zone.ron"))).unwrap();
+    let report = tree.cook();
+    names_its_own(&report);
+    let packed = pack_cooked(&report, &tree.dir.path().join("packs"), None).unwrap();
+    let oak = sapphire_zone::foliage::ImpostorAtlas::of(COPY, "oak");
+    let held = packed.packs.iter().any(|pack| {
+        let bytes = fs::read(&pack.path).unwrap();
+        PackReader::new(&bytes).unwrap().toc().entries().iter().any(|entry| entry.id == oak.albedo)
+    });
+    assert!(held, "its atlas ships");
+}
+
+/// A `.szone` names its parts by IDs made from the zone's, so a copy of its document doesn't take the first one's:
+/// where the key holds that ID through nothing else (a light and shelter tiles), and with plants and trunks.
+#[test]
+fn a_copied_zones_szone_names_its_own_parts() {
+    let light = r##"shelter: true, lights: [(position: (40.0, 3.0, 8.0), color: (1.0, 1.0, 1.0), intensity: 1.0, range: 1.0)],"##;
+    let lit = tree("held-zone-copy");
+    write_zone(&lit, light);
+    let (planted, _, _) = foliage_tree("held-zone-copy-planted", &placements());
+    for tree in [lit, planted] {
+        tree.cook();
+        let zone = fs::read(tree.content().join("town.zone.ron")).unwrap();
+        let copy = tree.write("village.zone.ron", &zone);
+        tree.sidecar(&copy, COPY, ImportSettings::Zone(Default::default()));
         cooks_as_uncached(&tree);
     }
 }
@@ -319,6 +427,142 @@ fn a_source_saved_between_a_cook_and_its_audit_leaves_no_record() {
         let kept = audited(&report, Some(&cache)).unwrap().audit;
         assert_eq!(kept, audited(&report, None).unwrap().audit, "{file}: what a fresh audit finds");
     }
+}
+
+/// Finding 6: a proxy is made of the assembly importer's triangles, as its cell is.
+#[test]
+fn a_proxys_stage_carries_the_assembly_importers_version() {
+    let carried = zone::proxy::PROXY_IMPORTER.version & ((1 << 28) - 1);
+    assert_eq!(carried, assembly::IMPORTER.version);
+}
+
+/// What `tree`'s zone `town.zone.ron` cooks to besides its `.szone`, with its plan left in `zones`.
+fn plan_zone(
+    tree: &Tree,
+    sources: &[SourceAsset],
+    zones: &mut HashMap<PathBuf, ZonePlan>,
+) -> Vec<PlannedPart> {
+    let zone = sources.iter().find(|asset| asset.path.ends_with("town.zone.ron")).unwrap();
+    let by_id = sources.iter().map(|asset| (asset.meta.id, asset.clone())).collect();
+    let (prefabs, root) = (zone::prefab_sources(sources.iter()), tree.content());
+    let files = Sources::default();
+    sub_assets(zone, &prefabs, &by_id, zones, &root, None, &files, Cook::Desktop, false).unwrap()
+}
+
+fn planned_parts(tree: &Tree) -> Vec<Part> {
+    let sources = resolve_tree(&tree.content(), &Sources::default()).unwrap().assets;
+    plan_zone(tree, &sources, &mut HashMap::new()).into_iter().map(|planned| planned.part).collect()
+}
+
+/// What the key of `part` of `tree`'s zone holds besides its document, the tree cooked.
+fn zone_key_holds(tree: &Tree, part: &Part) -> Vec<Dependency> {
+    let report = tree.cook();
+    let files = Sources::default();
+    let sources = resolve_tree(&tree.content(), &files).unwrap().assets;
+    let mut zones = HashMap::new();
+    let parts = plan_zone(tree, &sources, &mut zones);
+    let zone = sources.iter().find(|asset| asset.path.ends_with("town.zone.ron")).unwrap();
+    let own = sources.iter().map(|asset| {
+        let recipe = Recipe::for_settings(&asset.meta.importer);
+        (asset, PlannedPart { id: asset.meta.id, part: Part::Own, recipe })
+    });
+    let plan: Vec<Planned> = own
+        .chain(parts.into_iter().map(|part| (zone, part)))
+        .map(|(asset, PlannedPart { id, part, recipe })| Planned {
+            asset: asset.clone(),
+            id,
+            part,
+            skeleton: None,
+            recipe,
+            output: PathBuf::new(),
+        })
+        .collect();
+    let by_id: HashMap<AssetId, usize> =
+        plan.iter().enumerate().map(|(index, planned)| (planned.id, index)).collect();
+    let cooked: Vec<Option<CookedAsset>> = (plan.iter())
+        .map(|planned| report.assets.iter().find(|asset| asset.id == planned.id).cloned())
+        .collect();
+    let tree = PlannedTree {
+        plan: &plan,
+        by_id: &by_id,
+        sources: &sources.iter().map(|asset| (asset.meta.id, asset)).collect(),
+        zones: &zones,
+        cache: None,
+        files: &files,
+        cook: Cook::Desktop,
+        memory: &CookMemory::new(COOK_MEMORY),
+        fluent: &FluentFiles::new(),
+        flags: &Registry::default(),
+        screens: &OnceLock::new(),
+        clocks: &AssetClocks::new(plan.len()),
+    };
+    zone_dependencies(&zone.path, part, &tree.assets(&cooked, &Remembered::default())).unwrap()
+}
+
+/// Holds the key of `part` of `tree`'s zone to having `dependency`.
+fn holds(tree: &Tree, part: &Part, dependency: &Dependency) {
+    let held = zone_key_holds(tree, part);
+    assert!(held.contains(dependency), "{part:?}: {dependency:?} isn't in {held:?}");
+}
+
+fn hash(dependency: Dependency) -> blake3::Hash {
+    match dependency {
+        Dependency::File { hash, .. } => hash,
+        Dependency::Asset { .. } => panic!("a file's"),
+    }
+}
+
+fn bumped(stage: Stage) -> Stage {
+    Stage { version: stage.version + 1, ..stage }
+}
+
+/// Finding 7: a palette's key holds each stage that reads its maps, and a bump to any of them moves it.
+#[test]
+fn a_bump_to_a_stage_that_reads_a_palettes_maps_moves_its_key() {
+    let stages = [procedural::IMPORTER, image::IMPORTER, texture::COOKER];
+    let far = far_lamp("held-palette-key");
+    for map in zone::proxy::PaletteMap::ALL {
+        holds(&far, &Part::ProxyMap(map), &palette_stages(stages));
+    }
+    let as_is = hash(palette_stages(stages));
+    for index in 0..stages.len() {
+        let mut moved = stages;
+        moved[index] = bumped(moved[index]);
+        assert_ne!(hash(palette_stages(moved)), as_is, "{}", stages[index].name);
+    }
+}
+
+/// A `.szone`'s key holds its zone's ID and what its terrain's and its shelter's cookers make of its tiles, which its
+/// bytes hold: a bump to either moves it.
+#[test]
+fn a_bump_to_a_tile_cooker_moves_its_szones_key() {
+    // The hills under cells (0, 0) to (1, 1), and a light in cell (2, 0) that has a shelter tile.
+    let hills = sapphire_zone::terrain::CellRange { min: [0, 0], max: [1, 1] };
+    let files = terrain::generate("hills", sapphire_zone::grid::Grid { cell_size: 16.0 }, hills).unwrap();
+    let ground = files.iter().find(|file| file.path.ends_with(".terrain.ron")).unwrap().sidecar.0;
+    let data = format!(
+        r##"terrain: Some("{ground}"), shelter: true,
+            lights: [(position: (40.0, 3.0, 8.0), color: (1.0, 1.0, 1.0), intensity: 1.0, range: 1.0)],"##
+    );
+    let (tiled, _, _) = foliage_tree("held-tiles-key", &data);
+    terrain::write(&tiled.content().join("ground"), &files).unwrap();
+    let cells = |part: fn(&Part) -> Option<CellCoord>| -> Vec<CellCoord> {
+        planned_parts(&tiled).iter().filter_map(part).collect()
+    };
+    let grounds = cells(|part| if let Part::Terrain(cell) = part { Some(*cell) } else { None });
+    let sheltered = cells(|part| if let Part::Shelter(cell) = part { Some(*cell) } else { None });
+    assert!(grounds.len() == 4 && !sheltered.is_empty(), "{grounds:?}, {sheltered:?}");
+    let cookers = [
+        ("terrain", zone::terrain::TERRAIN_COOKER, grounds),
+        ("shelter", zone::shelter::SHELTER_COOKER, sheltered),
+    ];
+    for (kind, cooker, cells) in cookers {
+        let written = |cooker, cells: &[CellCoord]| tiles_written(kind, cooker, cells.iter().copied());
+        holds(&tiled, &Part::Own, &written(cooker, &cells));
+        assert_ne!(hash(written(cooker, &cells)), hash(written(bumped(cooker), &cells)), "{kind}");
+        assert_ne!(hash(written(cooker, &cells)), hash(written(cooker, &cells[1..])), "{kind}: a tile gone");
+    }
+    holds(&tiled, &Part::Own, &zone_marker(ZONE));
 }
 
 /// An enemy is compiled from its moves document, which its key reads too: one saved between the two, keeping its size

@@ -79,8 +79,8 @@
 //! refused, since there is nothing to merge. **Within the budget:** the zone's proxies together hold at most
 //! [`PROXY_SHARE`] of the cook's meshes pool (`AssetBudgets`), since a far cell's proxy is resident with it,
 //! or the zone's cook is refused with the numbers. A proxy's key holds its cell's recipe, where its
-//! instances stand and what they draw, the palette's materials, and its prefabs' documents; a zone whose
-//! sidecar doesn't ask cooks what it did but for the cooked version (22).
+//! instances stand, the material each slot of their assemblies is bound to, the palette's materials, and its
+//! prefabs' documents; a zone whose sidecar doesn't ask cooks what it did but for the cooked version (22).
 //!
 //! # Keys
 //!
@@ -309,6 +309,8 @@ pub const COOKER: Stage = Stage { name: "szone", version: 2 };
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels
 /// change output for the same pieces (2: a cell's levels lock its border and the grid's lines, M5 D6).
 pub const CELL_IMPORTER: Stage = Stage { name: "zone cell", version: (2 << 28) | assembly::IMPORTER.version };
+// As `proxy::PROXY_IMPORTER`'s: past 15 the top bits would fall off.
+const _: () = assert!(CELL_IMPORTER.version >> 28 == 2 && assembly::IMPORTER.version < 1 << 28);
 
 /// How near a line of the grid a vertex of a cell's mesh is locked at every level, in metres: well
 /// above a coordinate's rounding at the district's scale, and well below a piece's own detail.
@@ -1828,17 +1830,22 @@ impl ZonePlan {
             .collect()
     }
 
-    /// What a proxy's key holds in place of the document's hash: its cell's recipe and where its instances
-    /// stand, and what they draw.
+    /// What a proxy's key holds in place of the document's hash: its cell's recipe, where its instances stand, and
+    /// the material each slot of their assemblies is bound to, which their sidecars say and no other key does: the
+    /// assemblies' documents are its dependencies, and they name slots alone.
     pub fn proxy_recipe(&self, cell: CellCoord) -> blake3::Hash {
         let place = self.places.get(&Place::Cell(cell)).map(|plan| *plan.recipe.as_bytes());
         let instances: Vec<InstanceRecipe> = (self.instances_in(cell))
             .map(|index| InstanceRecipe::of(&self.document.instances[index]))
             .collect();
+        let bindings: BTreeMap<AssetId, &BTreeMap<String, AssetId>> =
+            (self.instance_prefabs_in(cell).into_iter())
+                .map(|id| (id, &self.prefabs[&id].bindings))
+                .collect();
         // Where each of its materials' tiles lies is the palette's whole order.
         let palette = self.proxy_palette();
-        let encoded =
-            postcard::to_allocvec(&(place, instances, palette)).expect("a proxy's recipe always encodes");
+        let encoded = postcard::to_allocvec(&(place, instances, bindings, palette))
+            .expect("a proxy's recipe always encodes");
         blake3::hash(&encoded)
     }
 

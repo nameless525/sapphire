@@ -3749,8 +3749,9 @@ fn part_dependencies(
     if let Part::Impostor { kind, map, .. } = part {
         dependencies.push(marker(format!("#impostor {kind} {}", map.name())));
     }
-    if let Part::ImpostorLevel { kind, map, level, .. } = part {
-        dependencies.push(marker(format!("#impostor {kind} {} level {level}", map.name())));
+    // A level holds its texture's ID, as a texture's does, so another document with the same bytes has its own.
+    if let Part::ImpostorLevel { kind, map, texture, level, .. } = part {
+        dependencies.push(marker(format!("#impostor {kind} {} level {level} of {texture}", map.name())));
     }
     // A zone's proxies' palettes share its sidecar and their materials, and differ by their map (M6 J7b).
     if let Part::ProxyMap(map) = part {
@@ -5759,12 +5760,7 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
                 dependencies.push(Dependency::File { path: format!("#palette meta {id}"), hash });
             }
         }
-        // And what reads it: the procedural generator and the texture decoder a mean is taken through.
-        let stages = format!("{:?} {:?}", procedural::IMPORTER, texture::COOKER);
-        dependencies.push(Dependency::File {
-            path: "#palette stages".to_owned(),
-            hash: blake3::hash(stages.as_bytes()),
-        });
+        dependencies.push(palette_stages([procedural::IMPORTER, image::IMPORTER, texture::COOKER]));
         if *part == Part::ProxyMaterial {
             let document = proxy_material_document(path, assets)?;
             let cooked = material::dependencies(&document, |id| assets.referenced(id))
@@ -6040,13 +6036,41 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         for file in [&terrain.document, &terrain.layers].into_iter().chain(terrain.tile_files()) {
             dependencies.push(Dependency::File { path: format!("#terrain {}", file.id), hash: file.hash });
         }
+        dependencies.push(tiles_written("terrain", zone::terrain::TERRAIN_COOKER, terrain.cells()));
     }
+    if !plan.shelter_cells().is_empty() {
+        let cells = plan.shelter_cells().iter().copied();
+        dependencies.push(tiles_written("shelter", zone::shelter::SHELTER_COOKER, cells));
+    }
+    // It names its parts by IDs made from its own, so a copy of its document has a `.szone` of its own.
+    dependencies.push(zone_marker(plan.id()));
     for exit in &document.exits {
         let (other, _) = exit_target(path, exit, assets)?;
         let hash = blake3::hash(zone::stem(other).as_bytes());
         dependencies.push(Dependency::File { path: format!("#exit {}", exit.name), hash });
     }
     Ok(dependencies)
+}
+
+/// What a `.szone`'s key holds of the zone's own ID, `zone`.
+fn zone_marker(zone: AssetId) -> Dependency {
+    Dependency::File { path: format!("#zone {zone}"), hash: blake3::hash(b"") }
+}
+
+/// What a `.szone`'s key holds of the tiles it names and describes: which `cells` have one, and the version of
+/// `cooker`, which makes what the `.szone` itself holds of them: the terrain's halves, and the shelter's texel.
+fn tiles_written(kind: &str, cooker: Stage, cells: impl Iterator<Item = CellCoord>) -> Dependency {
+    let cells: Vec<[i32; 2]> = cells.map(|cell| [cell.x, cell.z]).collect();
+    let tiles = format!("{cooker:?} {cells:?}");
+    Dependency::File { path: format!("#{kind} tiles"), hash: blake3::hash(tiles.as_bytes()) }
+}
+
+/// What reads a palette's maps for the means it's made of: the procedural generator, the image decoder, and the
+/// texture cooker, whose sampling a mean is taken through. A version bumped in one recooks every palette.
+fn palette_stages(stages: [Stage; 3]) -> Dependency {
+    let [generator, decoder, cooker] = stages;
+    let stages = format!("{generator:?} {decoder:?} {cooker:?}");
+    Dependency::File { path: "#palette stages".to_owned(), hash: blake3::hash(stages.as_bytes()) }
 }
 
 /// Holds an encounter a zone lists to the zone's own triggers and spawners. The zone's bytes don't hold the

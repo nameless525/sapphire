@@ -2553,7 +2553,12 @@
             // draws` and `field draws over the cap` are the main view's, `gpu prepasses` the scene prepass's
             // (it cuts as the main pass does). The kill line (G2c's row): the crossfade over 0.1 ms of
             // Desktop-High's `gpu main` or 0.05 ms of Mobile-Low's, or more `field draws over the cap` than
-            // `pop` on a tier; it then ships off on that tier, and the switch pops.
+            // `pop` on a tier; it then ships off on that tier, and the switch pops. Since G2f the phones'
+            // `crossfade` arm can't price a fade: a frame over the cap with a tree kind that draws impostors
+            // ends its fades before the cut (`field fades over the cap` counts those too), and their walk is
+            // over the cap on every frame, so on the phones the arm reads as `pop` and its cap row says
+            // nothing of fades (the phones' verdict, pop, was taken before G2f). The desktops never pass their
+            // cap on this walk, so their arms and the kill line read as before.
             (
                 name: "field-crossfade",
                 about: "the forest walk with the foliage field's level switches crossfaded by dither against popping",
@@ -4187,6 +4192,36 @@
                     (row: "precipitation drops", arm: Some("rain"), least: 420),
                     (row: "effect sprites", arm: Some("effects"), least: 45),
                 ],
+            ),
+            // G2f: the forest's far trees on Mobile-Low, whose field cap of 40 draws is full all the way into the forest
+            // block: `on` (the tiers') keeps the impostor draws and has a tree whose level finds no room join its
+            // kind's impostors, `off` (`--cap-impostors off`, `dev` builds alone) leaves the coarsest out first,
+            // impostors included, as before G2f, so past 100 m the forest's trees were mostly not drawn. Both arms
+            // make at most 40 field draws; `on` draws more impostors (six vertices a tree) and fewer coarse levels.
+            // The walk is `forest:16` (the assembly's): 1,500 frames at Mobile-Low's two ticks a frame walk 800 m of
+            // the rail's 834. Seen: `field impostors for the cap`, at least 1 on `on`, read on
+            // the arm's own rounds (G2f's As built gives its p50 6; `field impostors drawn` counted 11 at 640x360, a
+            // frame in two drawn, the rail's first 640 m, where `off` read 0).
+            (
+                name: "mobile-low-far-trees",
+                about: "the forest walk on Mobile-Low with the trees its field cap has no room for drawn as impostors, against left out",
+                args: [
+                    "--zone", "nature", "--zone-walk", "forest:16", "--time-of-day", "10", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["mobile-low"],
+                frames: Count(1500),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--cap-impostors", "on"]),
+                    (name: "off", args: ["--cap-impostors", "off"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "main draws", "field draws", "field impostors drawn",
+                    "field impostors for the cap",
+                ],
+                settles: ["G2f"],
+                seen: [(row: "field impostors for the cap", arm: Some("on"), least: 1)],
             ),
         ],
     ),

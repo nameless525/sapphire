@@ -50,7 +50,7 @@ impl Scratch {
     fn hold(&self, relative: &str) -> File {
         let path = self.path(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let file = File::options().create(true).append(true).open(path).unwrap();
+        let file = File::options().create(true).truncate(false).write(true).open(path).unwrap();
         file.try_lock().expect("nothing holds it yet");
         file
     }

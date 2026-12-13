@@ -46,7 +46,12 @@ fn refused(tree: &Tree, relative: &str, bytes: &[u8], when: impl Fn(CookStage) -
         Err(error @ CookError::SourceChanged { path }) if path.ends_with(relative) => error.to_string(),
         _ => panic!("{relative}: {:?}", result.map(|_| "it cooked")),
     };
-    assert!(text.contains(relative) && text.contains("cook again"), "{text}");
+    assert!(names(&text, relative) && text.contains("cook again"), "{text}");
+}
+
+/// Whether a refusal's `text` names the file at `relative` (written with `/`), whichever separator the OS gave it.
+fn names(text: &str, relative: &str) -> bool {
+    text.replace('\\', "/").contains(relative)
 }
 
 /// The bytes of `tree`'s every asset, cooked into another folder from nothing kept.
@@ -421,7 +426,7 @@ fn a_source_saved_between_a_cook_and_its_audit_leaves_no_record() {
         tree.write(file, &saved);
         let refused = audited(&report, Some(&cache)).map(|_| "it audited").expect_err(file);
         let text = refused.to_string();
-        assert!(text.contains(file) && text.contains("cook again"), "{text}");
+        assert!(names(&text, file) && text.contains("cook again"), "{text}");
         tree.write(file, &as_cooked);
         let report = tree.cook();
         let kept = audited(&report, Some(&cache)).unwrap().audit;

@@ -515,7 +515,8 @@ pub(crate) struct Counted {
     /// desktop frame with a surface drawn.
     pub water_refraction_copies: u32,
     pub water_refraction_bytes: u64,
-    /// The dive's caustics (M6 H4, `WaterStats::dive_passes`): 1 on a desktop frame under water by day.
+    /// The dive's caustics (M6 H4, `WaterStats::dive_passes`): 1 on a desktop frame under water by day, not under
+    /// ice (M6 Z3).
     pub water_dive_passes: u32,
     /// 1 on a frame the camera is under water (M6 W4, `FogStats::underwater`).
     pub under_water: u32,

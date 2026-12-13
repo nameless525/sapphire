@@ -691,7 +691,8 @@ impl Collisions {
         self.bodies.iter().any(|body| body.id == id)
     }
 
-    /// The ground that stops a floater from the next frame: the zone's statics, presentation's copy, or none.
+    /// The ground that stops a floater from the next frame: the zone's statics, presentation's copy, or none
+    /// (`Scene::stand_on`, a trip's, and `Scene::ik_on`, a fight's stand's since M6 Z3).
     pub(crate) fn stand_on(&mut self, ground: Option<Arc<PhysicsWorld>>) {
         self.ground = ground;
         self.stamp = self.stamp.wrapping_add(1);

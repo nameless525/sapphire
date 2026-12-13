@@ -2336,7 +2336,7 @@ fn going_under_water_builds_no_pipeline_on_any_tier() {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
     let lake = Lake::new(OPEN, 4);
-    let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 };
+    let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4, frozen: false };
     for tier in TierTable::shipped().tiers() {
         let mut harness = Harness::on(gpu.clone(), tier.render_settings(), AMBIENT);
         // A load that declares water builds the fogged pipelines with the water's fog compiled in.
@@ -2381,7 +2381,7 @@ fn a_tier_change_carries_the_waters_fog_and_adds_none_to_a_dry_load() {
     let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
     let tiers = TierTable::shipped();
     let (from, to) = (tiers.tiers()[0].render_settings(), tiers.tiers()[2].render_settings());
-    let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 };
+    let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4, frozen: false };
     let lake = Lake::new(OPEN, 4);
     for declared in [true, false] {
         let mut harness = Harness::on(gpu.clone(), from, AMBIENT);

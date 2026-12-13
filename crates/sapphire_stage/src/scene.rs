@@ -1409,11 +1409,14 @@ impl Scene {
     /// moves that isn't swimming or diving (those are [`Self::follow_afloat`]'s), by an id of its own drawn entity
     /// ([`Entity::to_bits`]); the stage follows its own character itself where no show followed it. Water the stage
     /// doesn't draw counts as none. A body with its feet under the surface pushes floaters off its place (M6 H5b),
-    /// the water drawn or not. Allocates nothing.
+    /// the water drawn or not, but not on ice (M6 Z3). Allocates nothing.
     ///
     /// [`wakes::WADE_LEAST`]: crate::wakes::WADE_LEAST
     pub fn follow_wader(&mut self, id: u64, feet: Vec3, surface: Option<f32>) {
-        let in_water = surface.is_some_and(|surface| surface > feet.y);
+        // Not on ice (M6 Z3): a body standing on it pushes no floater frozen in it.
+        let place = feet + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
+        let in_water =
+            surface.is_some_and(|surface| surface > feet.y) && self.water_twin.open_water(place.x, place.z);
         self.floaters.collisions.follow(id, in_water.then_some(feet));
         let surface = surface.filter(|_| self.draws_water_at(feet));
         let effects = self.world_effects_on.then_some(&mut *self.world_effects);
@@ -1460,7 +1463,7 @@ impl Scene {
     }
 
     /// The floor the water twin reads under its bodies' surfaces for the camera (Z3's F1): the ground the stage
-    /// stands on, which its floaters stop at too, or none.
+    /// stands on, which its floaters stop at too, or none. The frame's packet reads the same, by hand.
     #[cfg(all(test, feature = "dev"))]
     pub(crate) fn water_floor(&self) -> GroundFloor<'_> {
         GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground))
@@ -2300,7 +2303,11 @@ impl Scene {
 
     /// IK for the character, with `pose` a pose of it, casting in `ground`, looking at `look` for a
     /// character standing at its height: what [`Self::start_ik`] does, for a stage with a ground of its
-    /// own. Give it to what plays the character.
+    /// own. Give it to what plays the character. The floaters stop at `ground` from here and the water twin's floor
+    /// is it, as [`Self::stand_on`] gives them (Z3's S3: a fight stood in its first zone hands its ground here
+    /// alone), and both read it in the zone's space: hand it the zone's statics there, or a ground where the stage
+    /// has no water or floaters. [`Self::start_ik`]'s rig is at the stage's origin, so in a zone stood elsewhere
+    /// with water it would be wrong there; the look-dev town has neither.
     pub fn ik_on(
         &mut self,
         ground: Arc<PhysicsWorld>,
@@ -2312,6 +2319,7 @@ impl Scene {
         let (motion, body) = (content.character_motion_of(kind), content.body_tuning());
         let rig = lookdev::ik_rig(content, kind, pose)?;
         let driver = IkDriver::new(rig, ground.clone(), IkControls::of(motion), motion, body);
+        self.floaters.collisions.stand_on(Some(Arc::clone(&ground)));
         self.ik_ground = Some(ground);
         self.ik_look = look;
         Ok(driver)
@@ -4284,6 +4292,7 @@ impl Scene {
         let (fog, weather, sea, still_water, frost) =
             (self.fog, self.weather, self.sea, self.still_water, self.frost);
         let water_twin = &self.water_twin;
+        // `Self::water_floor`'s, which this frame's split borrows can't call: keep the two alike.
         let water_floor = GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground));
         let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
@@ -4440,6 +4449,7 @@ impl Scene {
                     surface_y: under.surface_y - zone_stand.y,
                     tint: under.look.tint,
                     density: under.look.density,
+                    frozen: under.frozen,
                 });
             // The rings on the water (M6 W5): the live ones, the tier's that show most.
             wakes.write(eye, &mut packet.ring_events);
@@ -4458,8 +4468,9 @@ impl Scene {
                 world_effects.append_frame(&mut packet.vfx, alpha);
             }
             // Under water the picture wobbles (M6 H4), by the eye's depth under the surface: a bend among the effects,
-            // which the settings just below scale or take out, or the drawn camera's sway.
-            if let Some(under) = packet.underwater.filter(|_| caustics_on)
+            // which the settings just below scale or take out, or the drawn camera's sway. Not under ice (M6 Z3),
+            // which no caustics light.
+            if let Some(under) = packet.underwater.filter(|under| caustics_on && !under.frozen)
                 && let Some(view) = packet.views.first_mut()
             {
                 let share = under_water::share(under.surface_y, view.camera.position.y);

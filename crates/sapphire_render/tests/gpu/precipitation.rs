@@ -604,7 +604,7 @@ fn a_drop_ends_at_the_waters_surface_where_the_load_declared_water() {
 #[test]
 #[ignore = "needs a GPU"]
 fn none_falls_with_the_camera_under_the_water() {
-    let below = Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.1 };
+    let below = Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.1, frozen: false };
     let over = Underwater { surface_y: -0.2, ..below };
     for (path, settings) in paths() {
         let sheets = storm(settings, PrecipitationKinds::All, 3);

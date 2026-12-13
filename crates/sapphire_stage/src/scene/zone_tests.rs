@@ -580,6 +580,8 @@ struct RoomLook {
     water: bool,
     /// Its pond is frozen (M6 V6): it draws as ice.
     frozen: bool,
+    /// In place of a pond, a river with a fall ([`falls`], Z3's Q7): its surface drawn as the pond's.
+    falls: bool,
     /// Its pond names a water material its pack doesn't hold (M6 H7's review): a layout with its water fails to
     /// mount partway.
     lost_material: bool,
@@ -711,7 +713,7 @@ impl RoomLook {
                 .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
         }
         let frozen = self.frozen;
-        let pond = self.water.then(|| pond(frozen));
+        let pond = if self.falls { Some(falls()) } else { self.water.then(|| pond(frozen)) };
         if let Some((_, mesh)) = &pond {
             let bytes = mesh.to_cooked().expect("a water mesh").into_vec();
             let id = Self::water_id(room);
@@ -918,6 +920,49 @@ fn pond(frozen: bool) -> (sapphire_zone::CookedWaterVolume, sapphire_zone::Water
             height: 2,
             flow_scale: 0.0,
             texels: vec![sapphire_zone::water::drawn::texel(1.0, -32.0, [0.0; 2]); 4],
+        },
+    };
+    (volume, mesh)
+}
+
+/// A river along z = 8 with a fall at x = 28 to 29, 5 m down from its upper reach to its lower, at 0 m, and its
+/// drawn surface: one triangle over its lower reach (Z3's Q7). The stage's twin's `falls` shape, moved into the room.
+fn falls() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
+    use sapphire_zone::water::{InfoTexture, RiverPoint, WaterVertex};
+    let point = |x: f32, y: f32, speed| RiverPoint { at: [x, y, 8.0], width: 4.0, speed };
+    let shape = sapphire_zone::WaterShape::River {
+        points: vec![
+            point(8.0, 5.0, 1.0),
+            point(28.0, 5.0, 2.0),
+            point(29.0, 0.0, 2.0),
+            point(40.0, 0.0, 1.0),
+        ],
+    };
+    let (bounds_min, bounds_max) = shape.bounds();
+    let volume = sapphire_zone::CookedWaterVolume {
+        id: sapphire_core::Name::new("falls").as_u64(),
+        name: "falls".to_owned(),
+        shape,
+        surface: sapphire_zone::WaterSurface::Liquid,
+        swim: true,
+        bounds_min,
+        bounds_max,
+    };
+    let vertex = |x: f32, z: f32| WaterVertex { position: [x, 0.0, z], uv: [x, z] };
+    let mesh = sapphire_zone::WaterMesh {
+        body: volume.id,
+        kind: sapphire_zone::WaterKind::River,
+        vertices: vec![vertex(28.0, 6.0), vertex(40.0, 6.0), vertex(40.0, 10.0)],
+        indices: vec![0, 1, 2],
+        bounds_min: [28.0, 0.0, 6.0],
+        bounds_max: [40.0, 0.0, 10.0],
+        info: InfoTexture {
+            origin: [28.0, 4.0],
+            texel: 4.0,
+            width: 3,
+            height: 2,
+            flow_scale: 0.0,
+            texels: vec![sapphire_zone::water::drawn::texel(1.0, -32.0, [0.0; 2]); 6],
         },
     };
     (volume, mesh)
@@ -1993,6 +2038,7 @@ fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
             surface_y: twin.surface_y - stand.y,
             tint: twin.look.tint,
             density: twin.look.density,
+            frozen: twin.frozen,
         });
         assert_eq!(packet.underwater, wanted, "at {y}");
         if let Some(water) = packet.underwater {
@@ -2032,6 +2078,76 @@ fn a_camera_going_under_a_ponds_surface_draws_the_water_and_builds_nothing() {
     assert_eq!(drawn(&mut walk), (false, false, 0), "off on a phone");
     walk.scene.set_world_tier(TierId::DesktopLow);
     assert_eq!(drawn(&mut walk), (false, false, 0), "off on a desktop");
+}
+
+/// A camera at a fall and under ice (Z3's Q7 and S4), at exact points rather than a sandbox's run: behind the fall's
+/// curtain, over the pool's reach, it's in no water, so no fog and no dive; in the fall's sheet it's in the river at
+/// the sheet's surface, and in the pool under the fall at the foot's, each with the water's fog and, by day on
+/// Desktop-Low, the dive's caustics. Under a frozen pond it's in the pond's water, its fog drawn, but no sun's
+/// caustics reach through the ice: no dive pass and no wobble.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_camera_at_a_fall_and_under_ice_dives_where_the_water_holds_it_and_the_sun_reaches() {
+    let settings = small_settings();
+    let looks = [
+        RoomLook { water: true, falls: true, ..RoomLook::default() },
+        RoomLook { water: true, frozen: true, ..RoomLook::default() },
+    ];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    // Desktop-Low's renderer, which dives (M6 H4).
+    let tiers = TierTable::shipped();
+    let tier = tiers.tiers().iter().find(|tier| tier.id == TierId::DesktopLow).expect("a tier");
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, tier.render_settings()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+    walk.scene.set_world_tier(tier.id);
+    walk.scene.set_day(12.0, None);
+    walk.look_from(Vec3::new(28.5, 2.0, 8.0));
+    // Near the lip the river's surface is at 4.5 m and the sheet reaches 2.04 m under it; halfway down the fall
+    // its surface is at 2.5 m, the sheet's under it to 0.46 m; the foot is at 0 m (the twin's own test's).
+    let fall = [
+        (Vec3::new(28.1, 1.5, 8.0), None),
+        (Vec3::new(28.5, 1.5, 8.0), Some(2.5)),
+        (Vec3::new(28.5, -1.0, 8.0), Some(0.0)),
+    ];
+    let pond = [(Vec3::new(8.0, 0.2, 8.0), Some(0.5))];
+    for (to, eyes, frozen) in [(0, &fall[..], false), (1, &pond[..], true)] {
+        walk.trip(to, settings);
+        walk.holds();
+        walk.frame();
+        walk.frame();
+        let stand = walk.scene.zone.as_ref().expect("a zone").stand;
+        for &(at, surface) in eyes {
+            let eye = at - stand;
+            walk.scene.camera_mut().set_view(eye, Vec3::new(1.0, 0.0, 0.2), 0.75);
+            let mut seen = None;
+            walk.frame_seeing(|packet| seen = Some(packet.clone()));
+            let packet = seen.expect("a packet");
+            let seconds = shader_time(packet.time_seconds);
+            let camera = packet.main_view().expect("a view").camera;
+            let twin =
+                walk.scene.water_twin().under(camera.position + stand, seconds, walk.scene.water_floor());
+            // To a millimetre: the room's river is the twin's test's moved 20 m along, its curve's sums rounded so.
+            let near = |got: Option<f32>| match (got, surface) {
+                (Some(got), Some(surface)) => (got - surface).abs() < 1e-3,
+                (got, surface) => got.is_none() && surface.is_none(),
+            };
+            let twin = twin.map(|twin| twin.surface_y);
+            assert!(near(twin), "the twin at {at}: {twin:?}, not {surface:?}");
+            let water = packet.underwater;
+            let packet_surface = water.map(|water| water.surface_y + stand.y);
+            assert!(near(packet_surface), "the packet at {at}: {packet_surface:?}, not {surface:?}");
+            assert!(water.is_none_or(|water| water.frozen == frozen), "at {at}: {water:?}");
+            let stats = walk.renderer.stats();
+            let (under, dives) = (surface.is_some(), surface.is_some() && !frozen);
+            assert_eq!(stats.fog.underwater, under, "at {at}: the water's fog");
+            assert_eq!(stats.water.dive_passes, u32::from(dives), "at {at}: the sun's caustics");
+            let bends = packet.vfx.distortions.len();
+            assert_eq!(bends, usize::from(dives && at.y < surface.unwrap_or(0.0)), "at {at}: the wobble");
+        }
+    }
 }
 
 /// A trip brings the look of the zone it arrives in (M5 M6): its probe grid on the renderer in place of the

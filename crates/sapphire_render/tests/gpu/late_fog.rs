@@ -299,7 +299,7 @@ fn surfaces_agree(settings: RenderSettings, what: &str, air: impl Fn(&mut FrameP
 
 /// The view wholly under a surface 10 m up.
 fn water(density: f32) -> Underwater {
-    Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density }
+    Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density, frozen: false }
 }
 
 /// Under water a beam's light comes through the water by its extinction, pixel by pixel, and rain in water nothing

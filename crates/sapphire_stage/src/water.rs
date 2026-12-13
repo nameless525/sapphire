@@ -8,10 +8,16 @@
 //!   names no material is flat, as it draws.
 //! - **The zone's own bodies:** each is its volume's shape, W2's, which the swim reads too, from the zone's bytes
 //!   (`Content::water_bodies`), so a body is there whether its surface draws, failed to upload or was freed; where
-//!   two overlap, the first in the zone's order answers, but a sea (M6 H1b) answers after every other body
-//!   wherever it is listed, as the swim keeps a swimmer in a lake over the sea's column. A river's fall is W2b's
-//!   (Z3's F1): over its foot's level only its sheet holds water, so a column over it ([`WaterTwin::column`]) is
-//!   its foot's, the plunge pool standing on its floor under the sheet and behind it, which floaters and waders ride.
+//!   two overlap, the readers given no eye height ([`WaterTwin::height`], [`WaterTwin::surface`],
+//!   [`WaterTwin::column`], [`WaterTwin::open_water`]) take the first in the zone's order, a sea (M6 H1b) after
+//!   every other body wherever it is listed, as the swim keeps a swimmer in a lake over the sea's column; while
+//!   [`WaterTwin::under`] takes the highest surface over the eye, as the simulation does (Z3's F1), a sea after the
+//!   others only on a tie, so a lake in a basin under the sea's level with no floor between reads as the sea to the
+//!   camera and as the lake to the rest. So an aqueduct listed over a lake gives a wader and a floater under it the
+//!   aqueduct's water, and a frozen pond listed before a lake it overlaps keeps marks off the lake there: no shipped
+//!   zone has any of these. A river's fall is W2b's (Z3's F1): over its foot's level only its sheet holds water,
+//!   so a column over it ([`WaterTwin::column`]) is its foot's, the plunge pool standing on its floor under the
+//!   sheet and behind it, which floaters and waders ride.
 //! - **The sea's count (M6 H1b):** a sea sums the tier's count where its grid draws waves and none where the
 //!   tier's sea lies flat (`OceanSettings::waves`, Mobile-Low's), so a swimmer never bobs on a flat sea.
 //!   It doesn't fade the waves with distance as the grid does (whole to `cells / 16` wavelengths from the eye,
@@ -35,10 +41,12 @@
 //!   eye is in its sheet, in no water behind the curtain, or at or under its foot's level in the pool; where bodies
 //!   overlap, the highest surface over the eye answers first, past one whose floor stands over the eye or whose
 //!   surface lies under ground, by the stage's ground's rays ([`GroundFloor`]: the zone's statics the stage stands
-//!   on). A body's look from inside is its material's ([`UnderLook`]). With no ground on the stage (a capture's
-//!   walk) it reads the bodies' shapes alone: a camera in a cellar under a lake's column would read as in the
-//!   lake, and a sea covers every column, so ground lower than a zone's sea away from its coast would read as under
-//!   it. No zone has either: the nature zone's sea lies under every low but the coast's.
+//!   on, which a trip hands it, or IK's ground, as a fight's stand gives it). A body's look from inside is its
+//!   material's ([`UnderLook`]), and whether it's ice, under which the renderer takes no dive pass and the picture
+//!   doesn't wobble (Z3's S4). With no ground on the stage (a capture's walk) it reads the bodies' shapes alone: a
+//!   camera in a cellar under a lake's column would read as in the lake, and a sea covers every column, so ground
+//!   lower than a zone's sea away from its coast would read as under it. No zone has either: the nature zone's sea
+//!   lies under every low but the coast's.
 //! - **Presentation only:** nothing the simulation steps reads it, so no checksum moves.
 
 use std::sync::Arc;
@@ -119,6 +127,8 @@ pub struct UnderSample {
     /// The surface over the eye's column at the time asked, its waves included, metres in the zone.
     pub surface_y: f32,
     pub look: UnderLook,
+    /// It's a frozen body's (M6 V6): the eye is under ice, where no sun's caustics reach (Z3's S4).
+    pub frozen: bool,
 }
 
 impl TwinBody {
@@ -134,19 +144,22 @@ impl TwinBody {
     }
 }
 
-/// The stage's ground as the twin's floor (Z3's F1): the zone's statics the stage stands on (`Scene::stand_on`,
-/// presentation's copy), asked with the simulation's rays (`PhysicsWorld::floor_below` and `ground_over`), or none,
-/// which finds no floor under any surface and no ground over one.
+/// The stage's ground as the twin's floor (Z3's F1): the zone's statics the stage stands on (`Scene::stand_on` and
+/// `Scene::ik_on`, presentation's copy), asked with the simulation's rays (`PhysicsWorld::floor_below` and
+/// `ground_over`), or none, which finds no floor under any surface and no ground over one.
 #[derive(Clone, Copy, Debug)]
 pub struct GroundFloor<'a>(pub Option<&'a PhysicsWorld>);
 
 impl Floor for GroundFloor<'_> {
+    /// Kept out of the ground's own counters, as the floaters' queries are: presentation's, between fixed steps.
     fn below(&self, x: f32, from_y: f32, z: f32, reach: f32) -> Option<f32> {
-        self.0?.floor_below(Vec3::new(x, from_y, z), reach)
+        let at = Vec3::new(x, from_y, z);
+        self.0?.uncounted_for_presentation(|ground| ground.floor_below(at, reach))
     }
 
     fn ground_over(&self, x: f32, y: f32, z: f32, reach: f32) -> bool {
-        self.0.is_some_and(|ground| ground.ground_over(Vec3::new(x, y, z), reach))
+        let at = Vec3::new(x, y, z);
+        self.0.is_some_and(|ground| ground.uncounted_for_presentation(|ground| ground.ground_over(at, reach)))
     }
 }
 
@@ -322,9 +335,14 @@ impl WaterTwin {
         let mut count = 0;
         for body in self.bodies.iter().take(MAX_BODIES) {
             let Some(WaterColumn { surface_y, sheet, .. }) = body.column(ground) else { continue };
-            let rise = self.rise(body, ground, seconds);
             // Nothing reaches through ice from over it.
             let reach = if body.frozen { 0.0 } else { UNDER_REACH };
+            // Over the most its surface rises and the reach (the sheet's top is the column's highest water): no
+            // wave to sum.
+            if eye.y > surface_y + self.most_rise(body) + reach {
+                continue;
+            }
+            let rise = self.rise(body, ground, seconds);
             // Over a fall: under the foot's surface, the pool; in the sheet, the sheet; under the reach over the pool
             // (behind the curtain), the pool; else the dry air behind the curtain.
             let rest = match sheet {
@@ -350,7 +368,7 @@ impl WaterTwin {
         over[..count].iter().flatten().find_map(|&(rest, surface_y, body)| {
             let floored = floor.below(eye.x, rest, eye.z, FLOOR_REACH).is_some_and(|floor| eye.y < floor);
             let buried = !floored && floor.ground_over(eye.x, rest, eye.z, FLOOR_REACH);
-            (!floored && !buried).then_some(UnderSample { surface_y, look: body.under })
+            (!floored && !buried).then_some(UnderSample { surface_y, look: body.under, frozen: body.frozen })
         })
     }
 
@@ -396,11 +414,13 @@ impl WaterTwin {
     /// too (M6 H2).
     #[must_use]
     pub fn max_amplitude(&self) -> f32 {
-        let rise = |body| {
-            let breakers = self.coast_of(body).map_or(0.0, |(_, train)| train.max_rise());
-            self.waves(body).max_amplitude() + breakers
-        };
-        self.bodies.iter().map(rise).fold(0.0, f32::max)
+        self.bodies.iter().map(|body| self.most_rise(body)).fold(0.0, f32::max)
+    }
+
+    /// The most `body`'s surface rises or falls from rest this frame, metres: its waves' and its coast's breakers.
+    fn most_rise(&self, body: &TwinBody) -> f32 {
+        let breakers = self.coast_of(body).map_or(0.0, |(_, train)| train.max_rise());
+        self.waves(body).max_amplitude() + breakers
     }
 
     /// The evaluations since the last take, which starts the count again (the frame's stats take them).
@@ -681,7 +701,7 @@ mod tests {
         assert_eq!(at(crest, 1.0 + crest.2 + UNDER_REACH + 0.01), None, "over the crest's reach");
         // Over the rest surface but under the crest: in it, its surface the crest's.
         let under_crest = at(crest, 1.0 + 0.5 * crest.2).expect("under the crest");
-        assert_eq!(under_crest, UnderSample { surface_y: 1.0 + crest.2, look });
+        assert_eq!(under_crest, UnderSample { surface_y: 1.0 + crest.2, look, frozen: false });
         // Within the reach over it: in reach, the renderer's near plane settling where the waterline falls.
         assert!(at(crest, 1.0 + crest.2 + 0.5 * UNDER_REACH).is_some(), "in reach over the crest");
         // Under the rest surface but over a trough: in reach, the surface the trough's.
@@ -692,7 +712,7 @@ mod tests {
         assert_eq!(at(crest, -3.0).map(|under| under.look), Some(look));
         // Past the lake, the sea's, flat at its height.
         let out = twin.under(Vec3::new(30.0, -20.0, 0.0), seconds, GroundFloor(None)).expect("in the sea");
-        assert_eq!(out, UnderSample { surface_y: -14.0, look: UnderLook::default() });
+        assert_eq!(out, UnderSample { surface_y: -14.0, look: UnderLook::default(), frozen: false });
         assert_eq!(twin.under(Vec3::new(30.0, -13.0, 0.0), seconds, GroundFloor(None)), None, "over the sea");
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
     }
@@ -782,7 +802,7 @@ mod tests {
         let diver = twin.under(eye(0.5), seconds, GroundFloor(None));
         assert_eq!(
             diver,
-            Some(UnderSample { surface_y: 1.0, look: UnderLook::default() }),
+            Some(UnderSample { surface_y: 1.0, look: UnderLook::default(), frozen: true }),
             "a diver under it"
         );
 

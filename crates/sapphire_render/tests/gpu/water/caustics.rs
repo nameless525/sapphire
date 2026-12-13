@@ -14,7 +14,8 @@ const SUN: Light =
     Light { ambient: 0.0, sky: Vec3::splat(0.2), key: 1.0, key_direction: Vec3::new(0.0, -0.8, -0.6) };
 
 /// Clear water: its surface at height 0, its fog thin.
-const CLEAR: Underwater = Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.02 };
+const CLEAR: Underwater =
+    Underwater { surface_y: 0.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.02, frozen: false };
 
 fn context() -> Arc<GpuContext> {
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");

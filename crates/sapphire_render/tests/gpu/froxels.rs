@@ -150,7 +150,7 @@ fn a_frame_under_water_lights_no_grid() {
     let mut harness = Harness::new(froxel_settings());
     harness.add_wall(-5.0, WALL);
     let light = lamp(Vec3::new(0.0, 0.3, -3.0), 3.0);
-    let water = Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 };
+    let water = Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4, frozen: false };
     for _ in 0..3 {
         harness.render(|packet| {
             foggy(true)(packet);

@@ -6764,6 +6764,22 @@ mod tests {
             .collect()
     }
 
+    /// IK on a ground stands the stage on it (Z3's S3): a fight stood in its first zone hands its ground to
+    /// `Scene::ik_on` alone, and the floaters and the water twin's floor stand on it too, as a trip's
+    /// `Scene::stand_on` stands them.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn ik_on_a_ground_stands_the_stage_on_it() {
+        let mut stage = Stage::new();
+        stage.content.load_clip(SWING, &mut stage.renderer, &stage.gpu).expect("the clip");
+        let player = lookdev::player(&stage.content, KIND).expect("a player");
+        assert!(stage.scene.water_floor().0.is_none(), "no ground yet");
+        let ground = Arc::new(crate::ik::IkGround::Flat.world());
+        stage.scene.ik_on(Arc::clone(&ground), None, &stage.content, player.pose()).expect("IK");
+        let floor = stage.scene.water_floor().0.expect("the twin's floor");
+        assert!(std::ptr::eq(floor, &*ground), "the ground IK casts in");
+    }
+
     /// A party's swap between two kinds on skeletons of their own, both with springs, back and forth (M5 C8),
     /// as between the heroine and Aster: each swap makes the character's springs and IK again for the new
     /// skeleton, with nothing of the old one's joints, and they come up settled on the pose, with no motion

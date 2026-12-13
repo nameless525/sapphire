@@ -935,6 +935,10 @@ pub struct Underwater {
     pub tint: Vec3,
     /// How fast it thickens with distance: its extinction per metre.
     pub density: f32,
+    /// It's a frozen body's (M6 V6): the camera is under ice, which scatters the sun's focused caustics, so the frame
+    /// takes no dive pass and the picture doesn't wobble (M6 Z3). The water's fog draws as under any water and keeps
+    /// the sun's share on purpose: ice passes diffuse light.
+    pub frozen: bool,
 }
 
 /// The water the main view's camera is in as the shaders read it (WGSL `UnderwaterUniforms`, `FrameUniforms`'
@@ -1276,7 +1280,8 @@ mod tests {
     /// band's width a share of the near plane's height.
     #[test]
     fn the_waters_uniforms_follow_the_near_planes_reach() {
-        let water = Underwater { surface_y: 2.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2 };
+        let water =
+            Underwater { surface_y: 2.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2, frozen: false };
         assert!(!GpuUnderwater::new(None, &level_camera(Vec3::ZERO)).on());
         // The near plane's corners lie within about 0.06 m of the eye.
         assert!(
@@ -1309,7 +1314,8 @@ mod tests {
     /// a ray from under the surface takes the water until it rises out through it, its light toward the water's.
     #[test]
     fn the_water_fogs_the_rays_that_leave_the_near_plane_under_its_surface() {
-        let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2 };
+        let water =
+            Underwater { surface_y: 0.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2, frozen: false };
         // The sky's ambient light and the key's share of a sun at a quarter of its light on level ground.
         let down = Vec3::splat(0.15) + Vec3::splat(0.25) * UNDER_WATER_KEY;
         let air = FogRay { transmittance: 0.9, light: Vec3::splat(0.6), sun: Vec3::splat(0.1) };

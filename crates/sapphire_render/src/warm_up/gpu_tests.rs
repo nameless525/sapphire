@@ -279,7 +279,8 @@ fn in_fog(packet: &mut FramePacket) {
 
 /// The view under water no load declared.
 fn under_water(packet: &mut FramePacket) {
-    packet.underwater = Some(Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 });
+    packet.underwater =
+        Some(Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4, frozen: false });
 }
 
 /// Holds a warm-up of `load` while frames of `fill` draw, the first of which gives the fogged pipelines constants the

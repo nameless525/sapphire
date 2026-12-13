@@ -571,7 +571,8 @@ pub struct WaterStats {
     pub refraction_copies: u32,
     /// Bytes of that copy: a half-sized `Rgba16Float`.
     pub refraction_bytes: u64,
-    /// Dive passes this frame (M6 H4): 1 with the camera under water by day on a tier that dives, else 0.
+    /// Dive passes this frame (M6 H4): 1 with the camera under water by day, not under ice (M6 Z3), on a tier that
+    /// dives, else 0.
     pub dive_passes: u32,
     /// The rain's ring layers the drawn water walked this frame (M6 H6): the tier's, at most the frame's, while
     /// rain rings and a body draws; 0 otherwise.
@@ -1757,8 +1758,8 @@ impl Water {
         self.dive.is_some()
     }
 
-    /// Takes the dive pass this frame (M6 H4) where `lit`, the camera under water by day, the tier dives and its
-    /// pipeline is built; after [`Self::prepare`].
+    /// Takes the dive pass this frame (M6 H4) where `lit`, the camera under water by day and not under ice (M6 Z3),
+    /// the tier dives and its pipeline is built; after [`Self::prepare`].
     pub(crate) fn set_dive(&mut self, lit: bool) {
         self.stats.dive_passes = u32::from(lit && self.pipelines.dive.is_some());
     }

@@ -1423,7 +1423,8 @@ struct LateFog {
 #[derive(Debug)]
 struct PreparedFrame {
     camera: CameraData,
-    /// The camera is under water while the sun gathers into caustics (M6 H4): the frame may take the dive pass.
+    /// The camera is under water, not under ice (M6 Z3), while the sun gathers into caustics (M6 H4): the frame may
+    /// take the dive pass.
     dives: bool,
     constants: FrameUniforms,
     /// How hard the packet's wind field pushes foliage, which grows its bounds for culling.
@@ -4744,7 +4745,10 @@ impl Renderer {
         self.prepared =
             main_view.zip(fog.as_ref()).zip(volumes).map(|((view, fog), volumes)| PreparedFrame {
                 camera: view.camera,
-                dives: underwater.on() && crate::water::sun_gathers(packet) > 0.0,
+                // Not under ice (M6 Z3): no sun's caustics reach through it.
+                dives: underwater.on()
+                    && !packet.underwater.is_some_and(|water| water.frozen)
+                    && crate::water::sun_gathers(packet) > 0.0,
                 constants: FrameUniforms::new(packet, lights, self.outline_distance, fog.uniforms)
                     .with_fog_volumes(volumes)
                     .with_rain(rain, place)

@@ -421,3 +421,89 @@ fn a_small_tiers_play_fires_some_of_its_emitters() {
     assert_eq!([0, 1, 2].map(|hash| firing(2, 3, hash)), [0b011, 0b110, 0b101]);
     assert_eq!(firing(3, 3, 1), 0b111);
 }
+
+/// A chunk in view goes before a nearer one out of it on every tier, and on a tier whose cap cuts its rate the one
+/// out of view gives it its rate: a crown 23.5 m before the eye takes the whole cap from one 1.5 m behind it.
+#[test]
+fn a_chunk_in_view_goes_before_one_out_of_it() {
+    for tier in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+        let trees = [(0, -3.0, 0.0), (0, 25.0, 0.0)];
+        let (mut shedding, mut effects) = laid(tier, &kinds(16.0, 0), &trees);
+        shedding.set_view(Some(EYE), Vec3::X);
+        shedding.step(&mut effects, &calm(), 0, 4.0);
+        assert_eq!(shedding.stats().leaves, leaf_cap(tier), "{tier:?}");
+        assert!(fallen_from(&shedding, &trees).iter().all(|&tree| tree == 1), "{tier:?}: the one in view");
+    }
+}
+
+/// On Mobile-Low the chunks out of view shed nothing while one is in view, and the leaves a minute sheds stay about
+/// as many as with no view; on Desktop-High, whose cap doesn't cut its rate, they stay exactly as many.
+#[test]
+fn the_leaves_out_of_view_fall_in_it_as_many() {
+    let trees = [(0, -6.0, 0.0), (0, 0.0, -8.0), (0, 0.0, 8.0), (0, 10.0, 0.0)];
+    for tier in [TierId::MobileLow, TierId::DesktopHigh] {
+        let shed = |forward: Option<Vec3>| {
+            let (mut shedding, mut effects) = laid(tier, &kinds(0.5, 0), &trees);
+            if let Some(forward) = forward {
+                shedding.set_view(Some(EYE), forward);
+            }
+            let mut from = Vec::new();
+            for tick in 0..3600 {
+                shedding.step(&mut effects, &calm(), tick, TICK);
+                effects.step(TICK);
+                from.extend(fallen_from(&shedding, &trees));
+            }
+            from.sort_unstable();
+            from.dedup();
+            (shedding.stats().shed, from)
+        };
+        let (blind, _) = shed(None);
+        let (seeing, from) = shed(Some(Vec3::X));
+        if tier == TierId::MobileLow {
+            assert_eq!(from, vec![3], "only the tree in view sheds");
+            let ratio = seeing as f32 / blind as f32;
+            assert!((0.6..=1.4).contains(&ratio), "{seeing} shed against {blind} with no view");
+        } else {
+            assert_eq!(seeing, blind, "Desktop-High sheds as many");
+        }
+    }
+}
+
+/// A turn of a degree moves no leaf: a ring of crowns 15 m about the eye, every 30°, sheds the same leaves from the
+/// same trees looking along x and a degree off it, all from the three in view.
+#[test]
+fn a_degrees_turn_moves_no_leaf() {
+    let trees: Vec<(u32, f32, f32)> = (0..12)
+        .map(|step| {
+            let angle = (step as f32 * 30.0).to_radians();
+            (0, 15.0 * angle.cos(), 15.0 * angle.sin())
+        })
+        .collect();
+    let fallen = |forward: Vec3| {
+        let (mut shedding, mut effects) = laid(TierId::MobileLow, &kinds(0.3, 0), &trees);
+        shedding.set_view(Some(EYE), forward);
+        let mut leaves = Vec::new();
+        for tick in 0..1800 {
+            shedding.step(&mut effects, &calm(), tick, TICK);
+            effects.step(TICK);
+            leaves.extend(shedding.fallen().map(|(at, tick)| (tick, at.to_array().map(f32::to_bits))));
+        }
+        leaves.sort_unstable();
+        leaves.dedup();
+        (leaves, shedding.stats())
+    };
+    let (along, stats) = fallen(Vec3::X);
+    let (turned, _) = fallen(Quat::from_rotation_y(1f32.to_radians()) * Vec3::X);
+    assert!(along.len() > 4, "the ring sheds: {stats:?}");
+    assert!(stats.leaves < leaf_cap(TierId::MobileLow), "under the cap: {stats:?}");
+    assert_eq!(along, turned, "a degree's turn sheds the same leaves");
+    let from: Vec<usize> = along
+        .iter()
+        .map(|&(_, at)| {
+            let [x, _, z] = at.map(f32::from_bits);
+            let across = |&(_, tx, tz): &(u32, f32, f32)| (tx - x).powi(2) + (tz - z).powi(2);
+            (0..trees.len()).min_by(|&a, &b| across(&trees[a]).total_cmp(&across(&trees[b]))).expect("trees")
+        })
+        .collect();
+    assert!(from.iter().all(|tree| [0, 1, 11].contains(tree)), "only the three in view: {from:?}");
+}

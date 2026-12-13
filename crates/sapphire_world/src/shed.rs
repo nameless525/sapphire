@@ -5,6 +5,13 @@
 //!   (`sapphire_zone::foliage::Shed`, a tree's) and whose canopies come within [`SHED_REACH`] (30 m) of the eye,
 //!   nearest first, as near is measured from [`LOOK_AHEAD`] metres before the eye along its view
 //!   ([`Shedding::set_view`]): a chunk before the eye goes before one as near behind it, where its leaves are seen.
+//!   A chunk in view (its canopies within [`VIEW_HALF_ANGLE`] of the way the eye looks, a margin past the widest
+//!   view, so a turn of a degree or two changes nothing) goes before every one out of it.
+//! - **In view first** (M6 N16): on a tier whose rate its cap cuts ([`LeafBudget::in_view`], all but Desktop-High),
+//!   the chunks out of view give their rate to those in it, each in view taking a share of the rest by its own, at
+//!   most [`MAX_VIEW_SHARE`] times its own; with none in view, each sheds its own. The leaves a step owes stay as
+//!   many, so the cost is the same, and they fall where they're seen rather than behind the eye. A leaf falling
+//!   falls on whichever way the eye turns, and nothing is remembered from a step to the next.
 //! - **How often:** each such chunk at its kind's rate a second, times the tier's share of it
 //!   ([`LeafBudget::rate_scale`]), times the gusts' share at its canopies' middle (Y1's
 //!   [`WindState::gust`](sapphire_look::wind::WindState::gust), 1 in an even wind, from 1 − gustiness to
@@ -65,6 +72,15 @@ pub const LET_GO_REACH: f32 = SHED_REACH + 5.0;
 /// leaves the eye sees first.
 pub const LOOK_AHEAD: f32 = 10.0;
 
+/// How far from the way the eye looks a chunk's canopies may be and be in view, in radians (45°): past the widest
+/// half-view (about 35° across a 16:9 view at the orbit camera's 43° high), by a margin so a chunk at the view's
+/// edge doesn't come and go as the eye turns a degree or two.
+pub const VIEW_HALF_ANGLE: f32 = 45.0 * std::f32::consts::PI / 180.0;
+
+/// The most a chunk in view sheds over its own rate when the chunks out of view give it theirs
+/// ([`LeafBudget::in_view`]): so one sapling alone in view doesn't take a whole forest's leaves.
+pub const MAX_VIEW_SHARE: f32 = 4.0;
+
 /// The most blows a step shakes canopies by: more in one step are let go.
 pub const MAX_BLOWS: usize = 8;
 
@@ -103,6 +119,9 @@ pub struct LeafBudget {
     /// The share of each kind's rate a chunk sheds at: its cap over Desktop-High's (1, 0.67, 0.5 and 0.25), so the
     /// leaves falling sit at the same share of every tier's cap, with the same room over them for a gust or a blow.
     pub rate_scale: f32,
+    /// Whether the chunks out of view give their rate to those in it (M6 N16): on a tier whose cap cuts its rate,
+    /// all but Desktop-High, whose few leaves would otherwise fall mostly where they aren't seen.
+    pub in_view: bool,
 }
 
 /// A tier's [`LeafBudget`]: its cap, which counts plays; the leaves a play puts out, three but on Mobile-Low, where
@@ -112,7 +131,8 @@ pub struct LeafBudget {
 pub fn leaf_budget(tier: TierId) -> LeafBudget {
     let cap = leaf_cap(tier);
     let leaves = if tier == TierId::MobileLow { 1 } else { 3 };
-    LeafBudget { cap, leaves, rate_scale: cap as f32 / leaf_cap(TierId::DesktopHigh) as f32 }
+    let rate_scale = cap as f32 / leaf_cap(TierId::DesktopHigh) as f32;
+    LeafBudget { cap, leaves, rate_scale, in_view: rate_scale < 1.0 }
 }
 
 /// One of a zone's foliage kinds as shedding reads it, in the zone's kinds' order.
@@ -153,6 +173,19 @@ struct Leaf {
     at: Vec3,
     #[cfg_attr(not(test), expect(dead_code, reason = "the determinism tests read when each leaf fell"))]
     tick: u64,
+}
+
+/// A chunk within reach at a step.
+#[derive(Clone, Copy, Debug)]
+struct Near {
+    /// Its canopies' distance from [`Shedding::ahead`].
+    ahead: f32,
+    /// Its place in [`Shedding::chunks`].
+    index: u32,
+    /// Whether its canopies are in view ([`Shedding::in_view`]).
+    seen: bool,
+    /// The leaves its own rate owes this step, in the gusts over it.
+    owed: f32,
 }
 
 /// A chunk of plants of a kind that sheds.
@@ -199,8 +232,10 @@ pub struct Shedding {
     eye: Option<Vec3>,
     /// Where nearness is measured from: [`LOOK_AHEAD`] metres before the eye along its view, or the eye.
     ahead: Vec3,
-    /// This step's chunks within reach, by their distance from the eye.
-    near: Vec<(f32, u32)>,
+    /// Which way the eye looks, of unit length, or zero for no way, where every chunk is in view.
+    forward: Vec3,
+    /// This step's chunks within reach: in view first, then by their distance from [`Self::ahead`].
+    near: Vec<Near>,
     blows: [Vec3; MAX_BLOWS],
     blow_count: usize,
     stats: ShedStats,
@@ -233,6 +268,24 @@ impl Shedding {
         self.eye = eye.filter(|eye| eye.is_finite());
         let forward = if forward.is_finite() { forward.normalize_or_zero() } else { Vec3::ZERO };
         self.ahead = self.eye.map_or(Vec3::ZERO, |eye| eye + forward * LOOK_AHEAD);
+        self.forward = forward;
+    }
+
+    /// Whether a chunk's `canopies` are in view of the eye at `eye`: within [`VIEW_HALF_ANGLE`] of the way it looks,
+    /// as their box's bounding sphere is seen, or about the eye.
+    fn in_view(&self, eye: Vec3, canopies: [Vec3; 2]) -> bool {
+        if self.forward == Vec3::ZERO {
+            return true;
+        }
+        let middle = (canopies[0] + canopies[1]) * 0.5;
+        let radius = (canopies[1] - canopies[0]).length() * 0.5;
+        let to = middle - eye;
+        let distance = to.length();
+        if distance <= radius {
+            return true;
+        }
+        let off = self.forward.dot(to / distance).clamp(-1.0, 1.0).acos();
+        off - (radius / distance).asin() <= VIEW_HALF_ANGLE
     }
 
     /// Takes the zone's `kinds` and the field's `chunks` (each a [`CellChunk`] and the plants of its cell it
@@ -342,19 +395,39 @@ impl Shedding {
         });
         let blows = std::mem::take(&mut self.blow_count);
         self.near.clear();
+        let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        let (mut owed_all, mut owed_seen) = (0.0, 0.0);
         if let Some(eye) = self.eye {
             for (index, chunk) in self.chunks.iter().enumerate() {
-                let sheds = matches!(&self.kinds[chunk.kind as usize], Some(Kind { effect: Some(_), .. }));
+                let Some(Kind { effect: Some(_), per_second, .. }) = &self.kinds[chunk.kind as usize] else {
+                    continue;
+                };
                 let distance = eye.distance(eye.clamp(chunk.canopies[0], chunk.canopies[1]));
-                if sheds && distance <= SHED_REACH {
+                if distance <= SHED_REACH {
                     let ahead = self.ahead.distance(self.ahead.clamp(chunk.canopies[0], chunk.canopies[1]));
-                    self.near.push((ahead, index as u32));
+                    let seen = self.in_view(eye, chunk.canopies);
+                    let middle = (chunk.canopies[0] + chunk.canopies[1]) * 0.5;
+                    let owed =
+                        per_second * self.budget.rate_scale * wind.state.gust(middle).max(0.0) * seconds;
+                    owed_all += owed;
+                    if seen {
+                        owed_seen += owed;
+                    }
+                    self.near.push(Near { ahead, index: index as u32, seen, owed });
                 }
             }
         }
-        // The chunks are in their keys' order, so a tie goes the same way however they were laid.
-        self.near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let seconds = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
+        // In view first, then nearest; the chunks are in their keys' order, so a tie goes the same way however they
+        // were laid.
+        self.near.sort_unstable_by(|a, b| {
+            b.seen.cmp(&a.seen).then(a.ahead.total_cmp(&b.ahead)).then(a.index.cmp(&b.index))
+        });
+        // The chunks out of view give their rate to those in it, where the tier says so and any is in view.
+        let share = if self.budget.in_view && owed_seen > 0.0 {
+            Some((owed_all / owed_seen).clamp(1.0, MAX_VIEW_SHARE))
+        } else {
+            None
+        };
         let mut room = true;
         for blow in 0..blows {
             let place = self.blows[blow];
@@ -384,14 +457,13 @@ impl Shedding {
             if !room {
                 break;
             }
-            let index = self.near[near].1;
-            let chunk = &self.chunks[index as usize];
-            let Some(per_second) = self.kinds[chunk.kind as usize].as_ref().map(|kind| kind.per_second)
-            else {
-                continue;
+            let Near { index, seen, owed, .. } = self.near[near];
+            let owed = match share {
+                Some(share) if seen => owed * share,
+                Some(_) => 0.0,
+                None => owed,
             };
-            let middle = (chunk.canopies[0] + chunk.canopies[1]) * 0.5;
-            let owed = per_second * self.budget.rate_scale * wind.state.gust(middle).max(0.0) * seconds;
+            let chunk = &self.chunks[index as usize];
             let key = mix(chunk.key, tick);
             let count = owed.floor() as u32 + u32::from(unit(key) < owed.fract());
             let (first, span) =
@@ -418,7 +490,7 @@ impl Shedding {
             (x - place.x).powi(2) + (z - place.z).powi(2)
         };
         let mut struck: Option<(u32, usize)> = None;
-        for &(_, index) in &self.near {
+        for &Near { index, .. } in &self.near {
             let chunk = &self.chunks[index as usize];
             if !inside(chunk.whole) {
                 continue;

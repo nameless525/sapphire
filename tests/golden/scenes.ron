@@ -4898,6 +4898,17 @@
                        "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 65.6, warp: 50.2),
             ),
+            // A scale cue at walking distance (M6 W22b): down the valley walk, the broken wall in the rock
+            // ground's stone about 25 m off beside its third leg, turned so its moon window faces the approach,
+            // at mid-morning on Desktop-High. Pinned as the terrain's scenes are.
+            (
+                name: "cues-ruin-wall",
+                ticks: 780,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley:20", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // Terrain's look up close (M6 W13b): north along an edge where the control map blends two grounds, so
             // the edge shows the material's height threshold and noise. Desktop-High walks the forest's east edge,
             // the meadow against the forest floor; Mobile-Low the coast's west edge, the meadow against the sand

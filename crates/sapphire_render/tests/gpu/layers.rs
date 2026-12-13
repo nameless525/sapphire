@@ -1065,19 +1065,87 @@ fn alpha_tested_cutouts_stay_out_of_the_character_prepass() {
     assert_eq!(frame.at(Vec3::new(-0.8, 0.0, 0.6)), [0.0; 3], "and nothing of the card is drawn");
 }
 
+/// The rim leaves a character as it starts to fade or dissolve, and comes back as it ends, over the cut's first
+/// eighth (`RIM_CUT`, M6 Z3), never whole in a frame: its depth step would read the character's own holes.
 #[test]
 #[ignore = "needs a GPU adapter"]
-fn a_fading_character_takes_no_rim() {
+fn the_rim_eases_out_as_a_fade_or_a_dissolve_starts() {
     let mut harness = Harness::new();
     let (_, character) = ball(&mut harness, &rimmed());
-    let rim_point = rim_point();
-    let lit = harness.render().at(rim_point);
-    assert!(lit[0] > 0.2, "the rim: {lit:?}");
-    // Faded by less than any threshold reaches: every pixel kept, the rim gone.
-    harness.opacity(character, 0.99);
-    let faded = harness.render();
-    assert_near(faded.at(rim_point), [0.0; 3], "no rim while fading");
-    assert_eq!(coverage(&faded, 2), 0.0, "black everywhere else too");
+    // The brightest of a few points down the silhouette, so a pixel the dither cuts is no answer.
+    let rim = |harness: &mut Harness| {
+        let frame = harness.render();
+        let points = [-0.2f32, -0.1, 0.0, 0.1, 0.2]
+            .map(|y| frame.at(on_sphere(0.5, Vec3::new(-0.9, y, (0.19 - y * y).sqrt())))[0]);
+        points.into_iter().fold(0.0, f32::max)
+    };
+    let whole = rim(&mut harness);
+    assert!(whole > 0.2, "the rim: {whole}");
+    for (what, cut) in [("faded", true), ("dissolved", false)] {
+        let mut at = |amount: f32| {
+            harness.opacity(character, if cut { 1.0 - amount } else { 1.0 });
+            harness.drive(character, if cut { MaterialDrive::NONE } else { dissolved(amount) });
+            rim(&mut harness)
+        };
+        let first = at(0.001);
+        assert!((first - whole).abs() < 0.01, "{what} on its first frame: {first} of {whole}");
+        let mut last = whole;
+        for step in 1..=13 {
+            let now = at(step as f32 * 0.01);
+            assert!(now < last + 0.01 && last - now < 0.2 * whole, "{what} {step}%: {now} after {last}");
+            last = now;
+        }
+        assert!(last < 0.01, "{what}: no rim past the first eighth, {last}");
+        assert!((at(0.0) - whole).abs() < 0.005, "{what}: back whole");
+    }
+
+    // With a shipped body's rim, gated to where N·V is under a half and a few pixels wide: on a fade's or a
+    // dissolve's first frames, where the rim is still drawn, nothing is lit inside the silhouette away from the
+    // rim's own width, though the depth step's offset may land on a hole the cut left. The step is taken at two
+    // offsets two pixels apart then, so a hole just inside the silhouette may still widen the rim by those two. The
+    // rim's light is what the ball draws over the same ball without one, so a dissolve's own glow isn't counted.
+    let shipped =
+        AnimeCharacterMaterial { rim: Rim { width: 4.0, fresnel: 0.5, ..rimmed().rim }, ..rimmed() };
+    let bare = AnimeCharacterMaterial { rim: Rim { strength: 0.0, ..shipped.rim }, ..shipped.clone() };
+    let mut harness = Harness::new();
+    let (_, character) = ball(&mut harness, &shipped);
+    let mut without = Harness::new();
+    let (_, plain) = ball(&mut without, &bare);
+    let mut lit = |fade: f32, dissolve: f32| {
+        for (harness, character) in [(&mut harness, character), (&mut without, plain)] {
+            harness.opacity(character, 1.0 - fade);
+            harness.drive(character, dissolved(dissolve));
+        }
+        let (frame, under) = (harness.render(), without.render());
+        let (cx, cy) = frame.pixel_of(Vec3::ZERO);
+        let mut lit = Vec::new();
+        for y in cy - 80..=cy + 80 {
+            for x in cx - 80..=cx + 80 {
+                if frame.linear(x, y)[0] - under.linear(x, y)[0] > 0.01 {
+                    lit.push((x as f32 - cx as f32).hypot(y as f32 - cy as f32));
+                }
+            }
+        }
+        lit
+    };
+    let whole = lit(0.0, 0.0);
+    let inner = whole.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(whole.len() > 100 && inner > 40.0, "the rim's ring: {} pixels from {inner}", whole.len());
+    for (what, fade, dissolve) in [
+        ("faded 3%", 0.03, 0.0),
+        ("faded 6%", 0.06, 0.0),
+        ("dissolved 3%", 0.0, 0.03),
+        ("dissolved 6%", 0.0, 0.06),
+    ] {
+        let lit = lit(fade, dissolve);
+        let inside = lit.iter().filter(|&&r| r < inner - 3.0).count();
+        let most = if fade > 0.0 { 0 } else { lit.len() / 20 };
+        assert!(
+            !lit.is_empty() && inside <= most,
+            "{what}: {inside} pixels lit inside the rim, of {}",
+            lit.len()
+        );
+    }
 }
 
 #[test]

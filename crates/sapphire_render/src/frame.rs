@@ -845,8 +845,9 @@ pub struct CharacterInstance {
     /// clamped to that range. Below 1 a screen-space dither keeps that share of its pixels in
     /// every pass that draws it (surfaces, outlines, eyes through hair, the prepasses), which
     /// temporal AA resolves into a blend and MSAA into a share of each pixel's samples, and the
-    /// character takes no rim. The world resolves it from the camera's distance to the body
-    /// (`sapphire_world::ProximityFade`), so the camera never clips into a character. Its shadow
+    /// character's rim eases out over the fade's first eighth. The world resolves it from the
+    /// camera's distance to the body (`sapphire_world::ProximityFade`), so the camera never clips
+    /// into a character. Its shadow
     /// stays whole while any of it draws; at 0 it casts nothing, nor capsule AO.
     pub opacity: f32,
     /// What the game drives on its anime character materials this frame (M5 L11): how far it has

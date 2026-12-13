@@ -236,7 +236,11 @@
 // opaque draws go through the alpha-tested variants, which, with the transparent ones, discard
 // the pixels its dither leaves out (`faded_out`); under MSAA the alpha-tested variants' covered
 // entry points write the dither's sample mask instead. Its outlines and eyes through hair keep
-// the same pixels, and it takes no rim, whose depth step would read the character's own holes.
+// the same pixels, and it takes no rim, whose depth step would read the character's own holes: the rim
+// eases out over the fade's first share (`RIM_CUT`, M6 Z3), while its
+// holes are few, and back in as it ends, so the line never leaves the silhouette in one frame;
+// meanwhile it takes its depth step at two offsets, so a hole lights nothing inside the
+// silhouette (`rim_mask`).
 //
 // Driven materials and see-through regions (M5 L11; spec §5.12, "As built (M5 L11)"), as branches
 // in every variant, no permutation of their own:
@@ -246,7 +250,7 @@
 // - **The dissolve** (`dissolve_noise`, materials.wgsl): value noise over the surface's UVs from
 //   an integer hash, no texture, cuts away every point below how far the character has dissolved,
 //   which routes its draws as a fade does; the points just above the cut glow in the material's
-//   edge color, unlit, blooming as the world's light, and it takes no rim.
+//   edge color, unlit, blooming as the world's light, and its rim eases out as a fade's does.
 // - **The flash** (`CharacterDrive::flash`): a color added over the shaded surface, unlit, while
 //   the game flashes the character; outlines keep their line.
 //
@@ -441,6 +445,8 @@ const WEAVE_FADE: vec2<f32> = vec2<f32>(0.25, 0.5);
 const BREATH_PHASE_STEP: f32 = 0.618034;
 // `SpecularModel::MIN_GGX_ROUGHNESS`.
 const MIN_GGX_ROUGHNESS: f32 = 0.02;
+// How far a character has faded or dissolved by the time its rim is gone (M6 Z3).
+const RIM_CUT: f32 = 0.125;
 // The camera rim's light gate edge (M1 C8): half its width in N·L.
 const CAMERA_RIM_EDGE: f32 = 0.15;
 
@@ -935,7 +941,10 @@ struct CharacterRim {
 
 // The depth-offset rim's mask at `pixel` (framebuffer coordinates) of a point at `position` of
 // character `character`, in region `region`, whose Fresnel term's edge is `fresnel_width` wide
-// (taken in uniform control flow): see the top of this file.
+// (taken in uniform control flow): see the top of this file. While the character's prepass is `cut`
+// (a fade or dissolve has holes in it, M6 Z3) the step is taken again two pixels further out and the
+// lesser kept: one of the fade's holes never lies in both samples' footprints while it leaves out
+// one pixel in sixteen (they are four apart), so a hole doesn't light the rim inside the silhouette.
 fn rim_mask(
     surface: CharacterSurface,
     material: u32,
@@ -944,6 +953,7 @@ fn rim_mask(
     pixel: vec2<f32>,
     position: vec3<f32>,
     fresnel_width: f32,
+    cut: bool,
 ) -> f32 {
     let rim = materials[material].rim;
     let scales = materials[material].rim_regions[region];
@@ -959,7 +969,11 @@ fn rim_mask(
     let at = pixel + direction * pixels;
     // 1 where what lies there is the threshold farther away or no character is, filtered.
     let reference = depth_at_distance(distance + rim.x);
-    let step = textureSampleCompareLevel(character_depth, shadow_sampler, at * view.viewport.zw, reference);
+    var step = textureSampleCompareLevel(character_depth, shadow_sampler, at * view.viewport.zw, reference);
+    if cut {
+        let beyond = (at + 2.0 * direction) * view.viewport.zw;
+        step = min(step, textureSampleCompareLevel(character_depth, shadow_sampler, beyond, reference));
+    }
     // The character overlapping itself takes the region's overlap.
     let texel = clamp(vec2<i32>(floor(at)), vec2<i32>(0), vec2<i32>(view.viewport.xy) - 1);
     let id = textureLoad(character_ids, texel, 0).r;
@@ -1645,6 +1659,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     }
     var fade = 0.0;
     var dissolve = 0.0;
+    // How much of its rim the character keeps: all of it but as it fades or dissolves.
+    var rim_kept = 1.0;
     // How brightly the pixel glows at the dissolve's edge.
     var edge = 0.0;
     if PERMUTATION_ALPHA_TEST || PERMUTATION_TRANSPARENT {
@@ -1656,6 +1672,9 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
             kept = kept && dissolve_keeps(noise, dissolve);
             edge = dissolve_glow(material, noise, dissolve);
         }
+        // Eased out over the cut's start; a see-through region, cut whatever the character does, has none.
+        let whole = character_fade(in.character);
+        rim_kept = select(1.0 - smoothstep(0.0, RIM_CUT, max(whole, dissolve)), 0.0, fade > whole);
         if !quad_any(kept) {
             discard;
         }
@@ -1733,15 +1752,20 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     }
 
     // The depth-offset rim (M1 C5): characters' bodies, faces and hair, opaque or alpha-tested.
-    // A fading or dissolving character takes none (M1 C7, M5 L11), nor a see-through region.
+    // A fading or dissolving character's eases out (M1 C7, M5 L11, M6 Z3); a see-through region has none.
     var rim: CharacterRim;
     rim.settings = materials[material].rim;
     rim.tint = mix(surface.albedo, vec3<f32>(1.0), 0.5) * surface.region.rim.rgb
         * (materials[material].edges.y * rig.key_direction.w);
     if !PERMUTATION_EYE && !PERMUTATION_TRANSPARENT && in.character != 0u && materials[material].edges.y > 0.0
-        && fade == 0.0 && dissolve == 0.0 && !MEASURE_NO_RIM {
+        && rim_kept > 0.0 && !MEASURE_NO_RIM {
         let pixel = in.clip_position.xy;
-        rim.mask = rim_mask(surface, material, region, in.character, pixel, in.world_position, fresnel_width);
+        let cut = PERMUTATION_ALPHA_TEST && rim_kept < 1.0;
+        let position = in.world_position;
+        rim.mask = rim_mask(surface, material, region, in.character, pixel, position, fresnel_width, cut);
+        if PERMUTATION_ALPHA_TEST {
+            rim.mask *= rim_kept;
+        }
     }
 
     surface.shade = surface.albedo * shade_tint(surface, material, x, width);

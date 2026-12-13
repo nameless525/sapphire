@@ -217,7 +217,8 @@ fn transitions_run_in_world_seconds() {
         (index(&document, "clear"), index(&document, "rain"), index(&document, "storm"));
     for day in [86_400.0, 60.0] {
         let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
-        let at = |seconds: f64| WeatherClock { hours: 10.0, ..clock(seconds, day) };
+        // The hour held at 10:00 on one day, as a tool holds it, while the world's seconds run: never a jump.
+        let at = |seconds: f64| WeatherClock { day: 0, hours: 10.0, ..clock(seconds, day) };
         system.resolve(at(100.0), Vec3::ZERO, None);
         assert_eq!(system.blend(), Some(WeatherBlend::settled(clear)), "the first frame arrives settled");
         system.set_override(Some(WeatherOverride { state: rain, seconds: None })).expect("a state");
@@ -707,6 +708,108 @@ fn the_shares_follow_the_reference_through_a_scripted_day_and_a_rewarm_lands_on_
     assert!(crossed && froze && melted && washed, "{crossed} {froze} {melted} {washed}: every coupling ran");
     assert_eq!(played.stats().rewarms, 1, "the played day re-warmed once, at its start");
     assert_eq!(played.stats().shares, played.shares());
+}
+
+/// Z3 (Y2's re-warm): a jump of time of day in play (photo mode's hour, a debug jump), the hour moving where the
+/// world's seconds didn't take it, shows the hour's weather at once and re-warms the shares, as a load at that
+/// hour does; the day running on re-warms nothing, and neither does time of day standing still.
+#[test]
+fn a_jump_of_the_hour_shows_its_weather_and_rewarms_the_shares() {
+    let document = default_weather();
+    let plan = scripted_day(&document);
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(plan.clone()));
+    for frame in 0..60 {
+        system.resolve(clock(f64::from(frame) * FRAME, DAY_SECONDS), Vec3::ZERO, None);
+    }
+    assert_eq!(system.stats().rewarms, 1, "the day running on");
+    let hours = 10.0;
+    let jumped = WeatherClock { seconds: 60.0 * FRAME, ..clock(hours * DAY_SECONDS / 24.0, DAY_SECONDS) };
+    system.resolve(jumped, Vec3::ZERO, None);
+    let mut loaded = WeatherSystem::new(Arc::clone(&document), Some(plan));
+    loaded.resolve(jumped, Vec3::ZERO, None);
+    assert_eq!(system.stats().rewarms, 2, "the jump re-warmed");
+    assert_eq!(system.shares(), loaded.shares(), "as a load at the hour");
+    assert_eq!(system.blend(), loaded.blend(), "the hour's weather at once");
+    let held = WeatherClock { day_length: None, ..jumped };
+    for frame in 61..120 {
+        system.resolve(WeatherClock { seconds: f64::from(frame) * FRAME, ..held }, Vec3::ZERO, None);
+    }
+    assert_eq!(system.stats().rewarms, 2, "time of day standing still");
+}
+
+/// A preview that moves the hour and puts it back, as photo mode does (M6 Z3, the weather fixes' review S3), keeps
+/// the world's weather with `hold` and puts it back with `restore`: a change in flight runs on, and the blend and
+/// the shares a frame on are a system's that never jumped. Without, the way back is a jump too.
+#[test]
+fn a_preview_of_another_hour_puts_the_weather_back_as_it_found_it() {
+    let document = default_weather();
+    let (clear, rain) = (index(&document, "clear"), index(&document, "rain"));
+    let start = |system: &mut WeatherSystem| {
+        system.resolve(clock(0.0, DAY_SECONDS), Vec3::ZERO, None);
+        system.set_override(Some(WeatherOverride { state: rain, seconds: Some(60.0) })).expect("a state");
+        for frame in 0..=600 {
+            system.resolve(clock(f64::from(frame) * FRAME, DAY_SECONDS), Vec3::ZERO, None);
+        }
+    };
+    let started = || {
+        let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
+        start(&mut system);
+        system
+    };
+    let (mut never, mut held, mut jumped) = (started(), started(), started());
+    let at = clock(600.0 * FRAME, DAY_SECONDS);
+    let blend = never.blend().expect("a blend");
+    assert!(blend.weight > 0.0 && blend.weight < 1.0, "mid-transition: {blend:?}");
+    // Photo mode: the world's clock stands while the hour steps to night and back.
+    let night = WeatherClock { hours: 22.0, ..at };
+    let kept = held.hold();
+    for system in [&mut held, &mut jumped] {
+        system.resolve(night, Vec3::ZERO, None);
+        system.resolve(night, Vec3::ZERO, None);
+    }
+    held.restore(&kept);
+    let on = clock(601.0 * FRAME, DAY_SECONDS);
+    for system in [&mut never, &mut held, &mut jumped] {
+        system.resolve(at, Vec3::ZERO, None);
+        system.resolve(on, Vec3::ZERO, None);
+    }
+    assert_eq!((held.blend(), held.shares()), (never.blend(), never.shares()), "as if it never jumped");
+    // The step to night re-warmed (the preview shows that hour's weather); the way back is no jump.
+    assert_eq!(held.stats().rewarms, never.stats().rewarms + 1, "the step to night alone");
+    assert_eq!(jumped.stats().rewarms, never.stats().rewarms + 2, "without, the way back snaps too");
+    assert_ne!(jumped.shares(), never.shares(), "and re-warms the shares");
+}
+
+/// A plan laid while a preview holds the weather, as a trip's arrival lays one under photo mode (M6 Z3, the stage
+/// and game review's S1), is kept when the preview puts the weather back: the new zone arrives in its own weather,
+/// re-warmed at the hour, as a fresh system with its plan does, whether a frame drew between or none did.
+#[test]
+fn a_restore_after_a_new_plan_keeps_the_arrival() {
+    let document = default_weather();
+    let (clear, rain, snow) = (index(&document, "clear"), index(&document, "rain"), index(&document, "snow"));
+    let at = clock(600.0 * FRAME, DAY_SECONDS);
+    for previewed in [0, 2] {
+        // Clear to rain, 30 s into 60, as photo mode opens.
+        let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
+        system.resolve(clock(0.0, DAY_SECONDS), Vec3::ZERO, None);
+        system.set_override(Some(WeatherOverride { state: rain, seconds: Some(60.0) })).expect("a state");
+        for frame in 0..=600 {
+            system.resolve(clock(f64::from(frame) * FRAME, DAY_SECONDS), Vec3::ZERO, None);
+        }
+        let kept = system.hold();
+        // The trip arrives in a snowy zone with no story beat, drawn at photo mode's night, or not yet drawn.
+        system.set_plan(Arc::clone(&document), Some(WeatherPlan::always(snow)));
+        system.set_override(None).expect("none");
+        for _ in 0..previewed {
+            system.resolve(WeatherClock { hours: 22.0, ..at }, Vec3::ZERO, None);
+        }
+        system.restore(&kept);
+        system.resolve(at, Vec3::ZERO, None);
+        let mut fresh = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(snow)));
+        fresh.resolve(at, Vec3::ZERO, None);
+        assert_eq!(system.blend(), fresh.blend(), "{previewed} frames: the new zone's weather");
+        assert_eq!(system.shares(), fresh.shares(), "{previewed} frames: re-warmed as it arrives");
+    }
 }
 
 /// Every rate is in world seconds: a world clock running twice as fast reaches the same shares in half

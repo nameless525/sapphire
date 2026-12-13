@@ -41,6 +41,7 @@ use sapphire_stage::scene::Scene;
 use sapphire_stage::{FrameHooks, Readback, Stage};
 use sapphire_tod::weather::WeatherBlend;
 use sapphire_world::tod::TodClock;
+use sapphire_world::weather::WeatherHold;
 
 use crate::LOG_TARGET;
 use crate::show::GameShow;
@@ -231,7 +232,10 @@ fn shows(state: Option<&str>, has: impl Fn(&str) -> bool) -> bool {
 #[derive(Clone, Debug)]
 struct Found {
     clock: TodClock,
-    tool: Option<WeatherBlend>,
+    /// The world's weather (M6 Z3): a change in flight and the surfaces' shares, which a preview of another hour
+    /// would otherwise end and re-warm, each step of the hour being a jump of time of day; and the weather's tool,
+    /// by its states' names, so a trip's new document finds it again or drops it.
+    weather: WeatherHold,
 }
 
 /// What came of the last picture.
@@ -275,7 +279,8 @@ pub struct PhotoMode {
 impl PhotoMode {
     /// Photo mode over `scene` as it stands, the camera starting where the frame's camera looks from.
     fn open(scene: &Scene, head: Option<Vec3>) -> Self {
-        let found = Found { clock: scene.time_of_day().clock().clone(), tool: scene.weather_system().tool() };
+        let found =
+            Found { clock: scene.time_of_day().clock().clone(), weather: scene.weather_system().hold() };
         let (mut yaw, mut pitch) = (0.0, 0.25);
         if let Some(aim) = head.map(aim_at) {
             let from = scene.camera().eye() - aim;
@@ -493,21 +498,24 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
 /// Does what stepping `ask` on chose: the hour, the weather or the face.
 fn apply(photo: &PhotoMode, ask: PhotoAsk, scene: &mut Scene, fight: &mut game_combat::fight::FightShow) {
     match ask {
-        PhotoAsk::Hour => {
-            let mut time_of_day = scene.time_of_day_mut();
-            let clock = time_of_day.clock_mut();
-            match HOURS[photo.choices.hour].1 {
-                Some(hours) => clock.set_hours(hours),
-                None => *clock = photo.found.clock.clone(),
+        PhotoAsk::Hour => match HOURS[photo.choices.hour].1 {
+            Some(hours) => scene.time_of_day_mut().clock_mut().set_hours(hours),
+            None => {
+                // The world as found (M6 Z3): its hour, and its weather as it stood, so the way back isn't a jump;
+                // then the weather row's choice over it again.
+                *scene.time_of_day_mut().clock_mut() = photo.found.clock.clone();
+                scene.weather_system_mut().restore_world(&photo.found.weather);
+                apply(photo, PhotoAsk::Weather, scene, fight);
             }
-        }
+        },
         PhotoAsk::Weather => {
-            let state = WEATHERS[photo.choices.weather].1;
-            let blend = match state {
-                Some(name) => scene.weather_system().document().state(name).map(WeatherBlend::settled),
-                None => photo.found.tool,
+            let Some(state) = WEATHERS[photo.choices.weather].1 else {
+                // The world's own: the tool photo mode found, by its states' names.
+                scene.weather_system_mut().restore_tool(&photo.found.weather);
+                return;
             };
-            if state.is_some() && blend.is_none() {
+            let blend = scene.weather_system().document().state(state).map(WeatherBlend::settled);
+            if blend.is_none() {
                 tracing::info!(target: LOG_TARGET, ?state, "the weather has no such state: it's left as it is");
             } else if let Err(error) = scene.set_weather_state(blend) {
                 tracing::warn!(target: LOG_TARGET, %error, "photo mode's weather isn't shown");
@@ -521,12 +529,12 @@ fn apply(photo: &PhotoMode, ask: PhotoAsk, scene: &mut Scene, fight: &mut game_c
     }
 }
 
-/// Puts back what photo mode found on `scene`: the hour, as its clock had it, and the weather's tool.
+/// Puts back what photo mode found on `scene`: the hour, as its clock had it, the weather's tool by its states'
+/// names, and the world's weather as it stood, so the way back to the hour isn't a jump (M6 Z3). A zone a trip
+/// arrived in meanwhile keeps the weather it arrived in (`WeatherSystem::restore`).
 fn leave(photo: &PhotoMode, scene: &mut Scene) {
     *scene.time_of_day_mut().clock_mut() = photo.found.clock.clone();
-    if let Err(error) = scene.set_weather_state(photo.found.tool) {
-        tracing::warn!(target: LOG_TARGET, %error, "the weather's tool isn't put back");
-    }
+    scene.weather_system_mut().restore(&photo.found.weather);
 }
 
 /// A picture: tightly packed RGBA8 rows, sRGB.
@@ -688,7 +696,11 @@ mod tests {
             pitch: 0.0,
             found: Found {
                 clock: TodClock::new(sapphire_time::ScaledClock::new().new_local_clock(), 9.0),
-                tool: None,
+                weather: sapphire_world::weather::WeatherSystem::new(
+                    sapphire_world::weather::default_weather(),
+                    None,
+                )
+                .hold(),
             },
             saved: Saved::None,
             subject: 1.0,
@@ -775,5 +787,114 @@ mod tests {
             assert!(inside >= 0.5, "{window:?}: {inside}");
         }
         assert_eq!(picture_render_scale((5120, 2880), picture_budget(Os::MacOs, 0)), 0.75, "5K at its size");
+    }
+
+    /// A trip goes on while the game is paused, so it may arrive under photo mode (M6 Z3, the stage and game
+    /// review's S1). The new zone's weather plan, laid as an arrival lays one (`set_plan`, here through the tool's
+    /// plan, since a zone's cooked look needs content), is the weather once photo mode leaves: the new zone's
+    /// settled state at the found hour and its shares re-warmed there, never the last zone's put back over it.
+    #[test]
+    fn a_trip_that_arrives_under_photo_mode_keeps_its_weather_when_it_leaves() {
+        use std::sync::Arc;
+
+        use sapphire_render::MeshHandle;
+        use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem, default_weather};
+
+        let document = default_weather();
+        let state = |name: &str| document.state(name).expect("a shipped state");
+        let laid = |name: &str| {
+            Some(WeatherSetup { document: Arc::clone(&document), plan: WeatherPlan::always(state(name)) })
+        };
+        let mut scene =
+            Scene::with_character(MeshHandle::from_raw(0), [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+        let mut fight = game_combat::fight::FightShow::default();
+        let frame = |scene: &mut Scene, fight: &mut game_combat::fight::FightShow| {
+            scene.frame_packet(1.0, Some((64, 36)), fight);
+            scene.end_frame();
+        };
+        // A rainy zone, the game paused in it.
+        scene.set_tool_weather_plan(laid("rain"));
+        for _ in 0..3 {
+            frame(&mut scene, &mut fight);
+        }
+        let mut photo = PhotoMode::open(&scene, None);
+        photo.choices.step(PhotoAsk::Hour, |_| true);
+        apply(&photo, PhotoAsk::Hour, &mut scene, &mut fight);
+        frame(&mut scene, &mut fight);
+        // The trip arrives in a snowy one, drawn under photo mode's hour.
+        scene.set_tool_weather_plan(laid("snow"));
+        frame(&mut scene, &mut fight);
+        leave(&photo, &mut scene);
+        frame(&mut scene, &mut fight);
+        let mut fresh = WeatherSystem::new(Arc::clone(&document), WeatherPlan::always(state("snow")).into());
+        let found = scene.weather_system().clock().expect("resolved");
+        fresh.resolve(found, Vec3::ZERO, None);
+        assert_eq!(
+            scene.weather_system().blend(),
+            Some(WeatherBlend::settled(state("snow"))),
+            "the new zone's"
+        );
+        assert_eq!(scene.weather_system().shares(), fresh.shares(), "re-warmed as it arrived");
+    }
+
+    /// The hour row stepped away and round to "now" shows the world as photo mode found it (M6 Z3, the weather
+    /// fixes' second review S1): a change in flight and the shares as they were, as a scene that never opened
+    /// photo mode draws them, not the found hour arrived at again as a jump.
+    #[test]
+    fn the_hour_round_to_now_shows_the_weather_as_found() {
+        use std::sync::Arc;
+
+        use sapphire_render::MeshHandle;
+        use sapphire_world::weather::{WeatherOverride, WeatherPlan, WeatherSetup, default_weather};
+
+        let document = default_weather();
+        let state = |name: &str| document.state(name).expect("a shipped state");
+        let frame = |scene: &mut Scene, fight: &mut game_combat::fight::FightShow| {
+            scene.frame_packet(1.0, Some((64, 36)), fight);
+            scene.end_frame();
+        };
+        // A clear zone, then rain asked for over 60 s, 30 s of it played before the pause.
+        let paused = |fight: &mut game_combat::fight::FightShow| {
+            let mut scene =
+                Scene::with_character(MeshHandle::from_raw(0), [[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+            let plan = WeatherPlan::always(state("clear"));
+            scene.set_tool_weather_plan(Some(WeatherSetup { document: Arc::clone(&document), plan }));
+            for _ in 0..3 {
+                frame(&mut scene, fight);
+            }
+            let rain = WeatherOverride { state: state("rain"), seconds: Some(60.0) };
+            scene.weather_system_mut().set_override(Some(rain)).expect("a state");
+            for tick in 0..1_800 {
+                scene.step();
+                if tick % 6 == 5 {
+                    frame(&mut scene, fight);
+                }
+            }
+            scene
+        };
+        let mut fight = game_combat::fight::FightShow::default();
+        let mut never = paused(&mut fight);
+        let mut scene = paused(&mut fight);
+        let blend = scene.weather_system().blend().expect("a blend");
+        assert!(blend.weight > 0.0 && blend.weight < 1.0, "a change in flight: {blend:?}");
+        let mut photo = PhotoMode::open(&scene, None);
+        photo.choices.step(PhotoAsk::Hour, |_| true);
+        apply(&photo, PhotoAsk::Hour, &mut scene, &mut fight);
+        frame(&mut scene, &mut fight);
+        for _ in 1..HOURS.len() {
+            photo.choices.step(PhotoAsk::Hour, |_| true);
+        }
+        assert_eq!(HOURS[photo.choices.hour].1, None, "round to now");
+        apply(&photo, PhotoAsk::Hour, &mut scene, &mut fight);
+        frame(&mut scene, &mut fight);
+        for _ in 0..2 {
+            frame(&mut never, &mut fight);
+        }
+        assert_eq!(scene.weather_system().blend(), never.weather_system().blend(), "the change as it was");
+        assert_eq!(
+            scene.weather_system().shares(),
+            never.weather_system().shares(),
+            "the shares as they were"
+        );
     }
 }

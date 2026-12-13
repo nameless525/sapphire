@@ -64,10 +64,12 @@
 //! the shares re-warm (a story beat its flag asked again, or one set by hand) warms them straight to its
 //! own targets ([`HELD_SECONDS`], M6 Y6). Beats persist, and a load is most often of a beat long held, so
 //! its streets show it whole; the rarer beat begun a minute before the save shows it early, the lesser
-//! error. A jump of time of day in play neither
-//! snaps nor re-warms the shares (still owed). The editor's weather pane (M6 Y8) doesn't jump: at each point
-//! of its scrub it takes the blend a played day shows there ([`WeatherPlan::played`]) and re-warms the shares
-//! as an arrival at that hour does ([`rewarm`]).
+//! error. **A jump of time of day in play** (photo mode's hour, a debug or a cutscene's jump: the day's hour
+//! moving, and by more than [`JUMP_HOURS`] other than the world's seconds took it, or moving while time of day
+//! stands still) is an arrival at the new hour (M6 Z3): the world shows the hour's state at once and the shares
+//! re-warm there, as a load at that hour does. The editor's weather pane (M6 Y8) takes the same at each point
+//! of its scrub: the blend a played day shows there ([`WeatherPlan::played`]) and the shares an arrival at that
+//! hour re-warms ([`rewarm`]).
 //!
 //! # Never the simulation
 //!
@@ -323,6 +325,10 @@ pub const REWARM_HOURS: f32 = 6.0;
 pub const HELD_SECONDS: f64 = 64.0 * sapphire_tod::weather::MAX_RISE as f64;
 /// The steps it walks them in, each split where the dominant state changes inside it.
 pub const REWARM_STEPS: u32 = 120;
+/// How far, in game hours, the day's hour may move other than the world's seconds took it before a resolve takes
+/// it for a jump of time of day and arrives at the new hour (M6 Z3): three game minutes, far past the rounding of
+/// the clock's hours and the frame's interpolation, and short of any jump a person makes.
+pub const JUMP_HOURS: f64 = 0.05;
 
 /// The shares the world's weather under `plan` of `document` leaves at `clock`, seen from `probe`, from
 /// a dry world [`REWARM_HOURS`] earlier (see the [module docs](self)): exact wherever each change of state
@@ -625,11 +631,59 @@ pub struct WeatherSystem {
     frame: WeatherFrame,
     /// The world's surfaces' shares (M6 Y2), re-warmed whenever the world's state snaps.
     shares: Accumulated,
+    /// The last resolve's clock, against which a jump of time of day shows (M6 Z3, [`JUMP_HOURS`]).
+    clock: Option<WeatherClock>,
+    /// How many plans [`Self::set_plan`] has laid: a [`WeatherHold`] from under another plan puts none of the
+    /// world's weather back (M6 Z3).
+    plans: u64,
     stats: WeatherStats,
+}
+
+/// The world's weather as it stood, kept by [`WeatherSystem::hold`] to put back with [`WeatherSystem::restore`]
+/// (M6 Z3): its state's transition, its surfaces' shares and the clock it last resolved at, the plan they were
+/// the world's under, and the tool by its states' names. A preview that moves the hour and puts it back, as photo
+/// mode does, keeps one, so the round trip isn't read as a jump of the hour.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeatherHold {
+    world: Option<Transition>,
+    snap: bool,
+    shares: Accumulated,
+    clock: Option<WeatherClock>,
+    /// [`WeatherSystem`]'s count of plans laid, when held.
+    plans: u64,
+    tool: Option<(WeatherBlend, Option<String>, String)>,
+}
+
+/// A tool's blend held by its states' names, found again in `document`, or none if it hasn't them.
+fn named_in(
+    document: &WeatherDocument,
+    (blend, from_name, to_name): (WeatherBlend, Option<String>, String),
+) -> Option<(WeatherBlend, Option<String>, String)> {
+    let from = match &from_name {
+        Some(name) => Some(document.state(name)?),
+        None => None,
+    };
+    let to = document.state(&to_name)?;
+    Some((WeatherBlend { from, to, ..blend }, from_name, to_name))
 }
 
 /// How many times faster than its own a transition finishes when the world wants a third state.
 const TAIL_RATE: f32 = 4.0;
+
+/// Whether time of day jumped between two resolves' clocks (M6 Z3): its hour moved, and by more than [`JUMP_HOURS`]
+/// other than the world's seconds took it (none while it stands still), either way. An hour that holds while the
+/// seconds run, as a tool's or a test's pinned hour, or a clock set back, never jumps.
+fn jumped(last: WeatherClock, clock: WeatherClock) -> bool {
+    let hours = |clock: WeatherClock| clock.day as f64 * f64::from(DAY_HOURS) + f64::from(clock.hours);
+    let ran = match clock.day_length {
+        Some(length) if length > 0.0 => {
+            (clock.seconds - last.seconds) * f64::from(DAY_HOURS) / f64::from(length)
+        }
+        _ => 0.0,
+    };
+    let moved = hours(clock) - hours(last);
+    moved.is_finite() && ran.is_finite() && moved.abs() > JUMP_HOURS && (moved - ran).abs() > JUMP_HOURS
+}
 
 /// The world's state changing from `from` to `to` (either none: no state, the day as it is), from
 /// `start` over `seconds`, eased slow at both ends; then, if the world wants a third state, toward `then`.
@@ -695,6 +749,8 @@ impl WeatherSystem {
             shot: None,
             frame: WeatherFrame::default(),
             shares: Accumulated::default(),
+            clock: None,
+            plans: 0,
             stats: WeatherStats::default(),
         }
     }
@@ -718,18 +774,12 @@ impl WeatherSystem {
             let state = document.state(&name)?;
             Some((WeatherOverride { state, ..request }, name))
         });
-        self.tool = self.tool.take().and_then(|(blend, from_name, to_name)| {
-            let from = match &from_name {
-                Some(name) => Some(document.state(name)?),
-                None => None,
-            };
-            let to = document.state(&to_name)?;
-            Some((WeatherBlend { from, to, ..blend }, from_name, to_name))
-        });
+        self.tool = self.tool.take().and_then(|tool| named_in(&document, tool));
         self.document = document;
         self.plan = plan;
         self.world = None;
         self.snap = true;
+        self.plans = self.plans.wrapping_add(1);
     }
 
     /// Starts the world's weather over where it stands (a game's run started over, Z3 area 15): the plan's state
@@ -785,6 +835,44 @@ impl WeatherSystem {
         self.tool.as_ref().map(|(blend, ..)| *blend)
     }
 
+    /// The world's weather as it stands (M6 Z3, [`WeatherHold`]), for [`Self::restore`].
+    #[must_use]
+    pub fn hold(&self) -> WeatherHold {
+        WeatherHold {
+            world: self.world,
+            snap: self.snap,
+            shares: self.shares,
+            clock: self.clock,
+            plans: self.plans,
+            tool: self.tool.clone(),
+        }
+    }
+
+    /// Puts back the world's weather as [`Self::hold`] kept it: the tool, by its states' names
+    /// ([`Self::restore_tool`]), and, under the plan it was held under, the world's weather: a transition in flight
+    /// runs on, the shares are where they were, and a resolve at the clock it kept is no jump. If a plan was laid
+    /// since, as a trip's arrival lays one, that plan's weather is left as its arrival made it: the hold's state
+    /// numbers and shares are another zone's, and a resolve at an hour other than the last one's arrives there,
+    /// a jump of the hour. The plan and the override are left as they are.
+    pub fn restore(&mut self, hold: &WeatherHold) {
+        self.restore_tool(hold);
+        self.restore_world(hold);
+    }
+
+    /// [`Self::restore`] without the tool: the world's weather as `hold` kept it, if no plan was laid since.
+    pub fn restore_world(&mut self, hold: &WeatherHold) {
+        if hold.plans == self.plans {
+            let WeatherHold { world, snap, shares, clock, .. } = *hold;
+            (self.world, self.snap, self.shares, self.clock) = (world, snap, shares, clock);
+        }
+    }
+
+    /// Lays the tool `hold` kept again, its states found by name in the document as it is: one it hasn't is no
+    /// tool (M6 Z3).
+    pub fn restore_tool(&mut self, hold: &WeatherHold) {
+        self.tool = hold.tool.clone().and_then(|tool| named_in(&self.document, tool));
+    }
+
     /// Chooses and blends the weather for a frame at `clock`, seen from `probe`, with a playing cutscene's
     /// state and weight (`TimeOfDay::cutscene_weather`): see the [module docs](self). Allocates nothing.
     pub fn resolve(
@@ -804,6 +892,8 @@ impl WeatherSystem {
             None => (None, None),
         };
         let wanted = self.request.as_ref().map(|(request, _)| request.state).or(planned);
+        // A jump of time of day arrives at its hour, as a load there does (M6 Z3).
+        self.snap |= self.clock.replace(clock).is_some_and(|last| jumped(last, clock));
         let world = match self.world.filter(|_| !self.snap) {
             Some(world) => {
                 let world = self.go_on(world, now);
@@ -881,6 +971,12 @@ impl WeatherSystem {
             *shares =
                 Accumulated { from: shares.now, since: now, toward: dominant, now: shares.now, at: now };
         }
+    }
+
+    /// The clock of the last resolve, if there was one (M6 Z3).
+    #[must_use]
+    pub fn clock(&self) -> Option<WeatherClock> {
+        self.clock
     }
 
     /// The world's surfaces' shares after the last resolve (M6 Y2; see the [module docs](self)): what the

@@ -511,7 +511,7 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
     );
     fs::write(&edited, text.replace(EDIT_FROM, EDIT_TO))?;
     let cook2 = out.join("cook2");
-    content::cook_copy(&source, &out.join("loose2"), &cook2, Cook::Desktop)?;
+    content::cook_copy(&source, &out.join("loose2"), &cook2, Cook::Desktop, false)?;
     let second = release(2, Some(host_dir.join("manifests/1.smanifest")));
     release::publish_with_test_seeds(&cook2, &host_dir, &second, TEST_SEED)?;
     let untrusted = release(2, Some(untrusted_dir.join("manifests/1.smanifest")));
@@ -777,7 +777,7 @@ fn sizes(out: &Path, cook: Cook, edits: &[Edit]) -> anyhow::Result<()> {
         let host_dir = out.join(format!("host-{name}"));
         workspace::copy_dir(&host1, &host_dir)?;
         let cook2 = out.join(format!("cook-{name}"));
-        content::cook_copy(&edit.source, &out.join(format!("loose-{name}")), &cook2, cook)?;
+        content::cook_copy(&edit.source, &out.join(format!("loose-{name}")), &cook2, cook, false)?;
         let second = release(2, Some(host_dir.join("manifests/1.smanifest")));
         release::publish_with_test_seeds(&cook2, &host_dir, &second, TEST_SEED)?;
         let host = Host::start(&host_dir, 0, None, false)?;

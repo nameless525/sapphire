@@ -157,6 +157,7 @@ mod color;
 pub mod combat;
 pub mod content_check;
 pub mod cook;
+pub mod cook_lock;
 pub mod dialogue;
 pub mod documents;
 pub mod effect_sheet;

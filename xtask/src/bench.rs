@@ -200,6 +200,7 @@ pub fn cook_with(preset: Preset, cook: Cook, cells: CellLevels) -> anyhow::Resul
         cache: &cache_dir(),
         code: None,
         locked: true,
+        lock_held: true,
         report: false,
         cache_max: None,
     };
@@ -298,7 +299,7 @@ pub fn cook_kinds(preset: Preset, cook: Cook) -> anyhow::Result<KindsCooked> {
     let lock = workspace::lock_file(&out.with_extension("lock"))?;
     let waiting = format!("to finish with the {} kinds' {cook} cook", preset.name());
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, &waiting)?;
-    content::cook_copy(&source, &dir.join("loose").join(cook.name()), &out, cook)?;
+    content::cook_copy(&source, &dir.join("loose").join(cook.name()), &out, cook, true)?;
     lock.unlock()?;
     workspace::wait_for_lock(&lock, File::try_lock_shared, File::lock_shared, &waiting)?;
     Ok(KindsCooked { dir: out, _lock: lock, _source: source_lock })

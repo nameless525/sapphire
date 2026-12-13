@@ -200,7 +200,8 @@ impl CookPlan {
         self.packs.with_extension("cook.log")
     }
 
-    /// The pipeline's command line for it: `cargo xtask content`'s, with the refusal's file.
+    /// The pipeline's command line for it: `cargo xtask content`'s, with the refusal's file. The editor holds the
+    /// packs' lock ([`Self::lock`]) while it runs, so the pipeline is told not to wait for that one.
     #[must_use]
     pub fn command(&self) -> Command {
         let mut command = Command::new(&self.pipeline);
@@ -221,7 +222,7 @@ impl CookPlan {
         if self.editor {
             command.arg("--editor");
         }
-        command.arg("--refusal").arg(self.refusal());
+        command.arg("--lock-held").arg("--refusal").arg(self.refusal());
         command
     }
 }
@@ -509,11 +510,23 @@ impl Running for PipelineCook {
         Some(Err(refusal.unwrap_or_else(|| {
             // It stopped before it could say why: what it printed last is all there is.
             let log = fs::read_to_string(self.plan.log()).unwrap_or_default();
-            let tail: Vec<&str> = log.lines().rev().take(6).collect();
-            let tail: Vec<&str> = tail.into_iter().rev().collect();
-            CookRefusal::general(format!("the cooker stopped ({status}):\n{}", tail.join("\n")))
+            CookRefusal::general(stopped(&self.plan.pipeline, &status.to_string(), &log))
         })))
     }
+}
+
+/// Why the cooker at `pipeline` ended as `status` with no refusal written, from what it printed.
+fn stopped(pipeline: &Path, status: &str, log: &str) -> String {
+    // One built before an argument this editor gives refuses it, then prints its whole help.
+    if let Some(line) = log.lines().find(|line| line.starts_with("error: unexpected argument")) {
+        return format!(
+            "the cooker at {} is older than this editor ({line}): rebuild it, as `cargo xtask content` does",
+            pipeline.display()
+        );
+    }
+    let tail: Vec<&str> = log.lines().rev().take(6).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    format!("the cooker stopped ({status}):\n{}", tail.join("\n"))
 }
 
 impl Drop for PipelineCook {
@@ -735,6 +748,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_older_cooker_is_said_to_need_a_rebuild() {
+        let log = "error: unexpected argument `--lock-held`\n\nSapphire asset pipeline\n1\n2\n3\n4\n5\n6\n";
+        let said = stopped(Path::new("target/tools/sapphire_pipeline"), "exit status: 2", log);
+        assert!(said.contains("rebuild it") && said.contains("--lock-held"), "{said}");
+        assert!(said.contains("target/tools/sapphire_pipeline"), "{said}");
+        let panicked = stopped(Path::new("cooker"), "exit status: 101", "a\nb\n");
+        assert_eq!(panicked, "the cooker stopped (exit status: 101):\na\nb");
+    }
+
     /// A cook that ends without writing a refusal is never read as the last cook's: the refusal left from before
     /// goes when the next starts, and what the cooker printed is the reason.
     #[cfg(unix)]
@@ -829,6 +852,7 @@ mod tests {
                 "--code".to_owned(),
                 path(&dir),
                 "--editor".to_owned(),
+                "--lock-held".to_owned(),
                 "--refusal".to_owned(),
                 path(&dir.join("target").join("content").join("editor.refusal.ron")),
             ]

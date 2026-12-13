@@ -21,6 +21,7 @@ use sapphire_pipeline::code_names;
 use sapphire_pipeline::combat;
 use sapphire_pipeline::content_check;
 use sapphire_pipeline::cook::{self, Cook, CookError, CookOptions, CookReport, CookStatus, VerifyHits};
+use sapphire_pipeline::cook_lock::CookLocks;
 use sapphire_pipeline::documents;
 use sapphire_pipeline::effect_sheet;
 use sapphire_pipeline::extract::{self, ExtractOptions};
@@ -158,7 +159,7 @@ Usage:
       the document's mask at that angle, if any, red where the map doesn't reproduce it.
   sapphire_pipeline cook --source <DIR> --out <DIR> --cook <COOK> [--packs <DIR>]
                          [--cache <DIR> [--cache-max <SIZE>] [--verify-hits <N> [--verify-seed <S>]]]
-                         [--locked] [--editor] [--report] [--refusal <FILE>]
+                         [--locked] [--lock-held] [--editor] [--report] [--refusal <FILE>]
       Cook every source asset under --source (skipping hidden entries, and sources whose
       sidecars say `cook: false`) into mirrored paths under --out, creating missing .meta
       sidecars next to the sources, then pack the cooked
@@ -170,7 +171,10 @@ Usage:
       With --report, it then prints how long each phase took and the slowest stages and assets, which no
       file it writes holds. With --refusal, a cook that fails also writes why to FILE as RON (the source,
       the field of its document where the refusal knows one, and the message), and one that succeeds
-      takes an old FILE away: what the editor reads of a cook it ran. With --cache-max, the cache is
+      takes an old FILE away: what the editor reads of a cook it ran. It waits for any other cook into
+      the same folders, by a lock in --out (.cook.lock) and one beside --packs (<packs>.lock, the one cargo
+      xtask content and the editor hold); --lock-held says the caller holds the second, and the cook takes
+      the first all the same. With --cache-max, the cache is
       pruned to SIZE after the cook, least recently used first, keeping whatever the cook used; with
       --verify-hits, N of the cook's hits, picked by S (0 unless given), are cooked again from their sources
       and the cook fails if one isn't what the cache held: a stage whose output changed without its version.
@@ -364,6 +368,8 @@ enum Command {
         cook: Cook,
         cache: Option<PathBuf>,
         locked: bool,
+        /// The caller holds the packs' lock.
+        lock_held: bool,
         editor: bool,
         /// Print the cook's times.
         report: bool,
@@ -655,6 +661,7 @@ fn run(command: Command) -> anyhow::Result<()> {
             cook,
             cache,
             locked,
+            lock_held,
             editor,
             report: show,
             refusal,
@@ -663,6 +670,7 @@ fn run(command: Command) -> anyhow::Result<()> {
         } => {
             let options = CookOptions { cook, cache: cache.as_deref(), locked, editor };
             let hygiene = Hygiene { cache_max, verify };
+            let _locks = CookLocks::take(&out, packs.as_deref(), lock_held);
             let cooked = cook_all(&source, &out, packs.as_deref(), code.as_deref(), &options, hygiene, show);
             if let Some(file) = refusal {
                 let written = match &cooked {
@@ -1289,6 +1297,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Command> {
                 cook: options.required("--cook")?,
                 cache,
                 locked: options.flag("--locked"),
+                lock_held: options.flag("--lock-held"),
                 editor: options.flag("--editor"),
                 report: options.flag("--report"),
                 refusal: options.value("--refusal")?,
@@ -1631,6 +1640,7 @@ mod tests {
                 cook: Cook::Desktop,
                 cache: None,
                 locked: true,
+                lock_held: false,
                 editor: false,
                 report: false,
                 refusal: None,
@@ -1664,6 +1674,8 @@ mod tests {
         assert_eq!((cache, locked, packs), (Some("target/cache".into()), false, Some("p".into())));
         assert!(report, "the cook's times printed");
         assert_eq!(refusal, Some("why.ron".into()), "where a failed cook says why");
+        let held = parse(&["cook", "--source=a", "--out=b", "--cook=mobile", "--locked", "--lock-held"]);
+        assert!(matches!(held.unwrap(), Command::Cook { lock_held: true, locked: true, .. }));
         assert_eq!(parse(&["cook", "--help"]).unwrap(), Command::Help);
         assert_eq!(parse(&["-V"]).unwrap(), Command::Version);
     }

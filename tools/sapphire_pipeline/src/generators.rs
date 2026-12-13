@@ -94,7 +94,8 @@ pub fn generate_missing(
     generators: &[Generator],
     locked: bool,
 ) -> Result<Vec<(&'static str, Generated)>, GenerateError> {
-    let _lock = take_lock(lock).map_err(|source| GenerateError::Lock { path: lock.to_owned(), source })?;
+    let _lock = take_lock(lock, "waiting for another run to finish generating sources...")
+        .map_err(|source| GenerateError::Lock { path: lock.to_owned(), source })?;
     let missing_of = |generator: &Generator| -> Vec<PathBuf> {
         let dir = source.join(generator.dir);
         (generator.outputs)(&dir)
@@ -132,8 +133,13 @@ pub fn generate_missing(
     Ok(ran)
 }
 
-/// The lock on the file at `path`, created if it isn't there: released when the file's dropped.
-fn take_lock(path: &Path) -> io::Result<File> {
+/// The lock on the file at `path`, created if it isn't there: released when the file's dropped. Says `waiting` if
+/// another process holds it.
+///
+/// # Errors
+///
+/// If the file can't be made or locked.
+pub(crate) fn take_lock(path: &Path, waiting: &str) -> io::Result<File> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -141,7 +147,7 @@ fn take_lock(path: &Path) -> io::Result<File> {
     match file.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
-            eprintln!("waiting for another run to finish generating sources...");
+            eprintln!("{waiting}");
             file.lock()?;
         }
         Err(TryLockError::Error(error)) => return Err(error),

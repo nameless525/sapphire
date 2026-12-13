@@ -169,7 +169,7 @@ fn cook_alone(
         File::lock,
         &format!("to finish with the {cook} content"),
     )?;
-    run_cook(pipeline, source, &loose_dir(cook), &out, cook, flags)?;
+    run_cook(pipeline, source, &loose_dir(cook), &out, cook, true, flags)?;
     Ok((out, lock))
 }
 
@@ -192,10 +192,16 @@ pub fn generate(pipeline: &Path) -> anyhow::Result<()> {
 }
 
 /// Cooks `source`, a copy of `content/` with its generated sources, for `cook` into `loose` and `packs`, through
-/// the shared cache: what `cargo xtask patch rehearse` cooks its edited release from (M4 P4). Nothing else
-/// cooks into `packs`, so it takes no lock.
-pub fn cook_copy(source: &Path, loose: &Path, packs: &Path, cook: Cook) -> anyhow::Result<()> {
-    run_cook(&pipeline()?, source, loose, packs, cook, CookFlags::default())
+/// the shared cache: what `cargo xtask patch rehearse` cooks its edited release from (M4 P4). `lock_held` is
+/// [`CookRun::lock_held`].
+pub fn cook_copy(
+    source: &Path,
+    loose: &Path,
+    packs: &Path,
+    cook: Cook,
+    lock_held: bool,
+) -> anyhow::Result<()> {
+    run_cook(&pipeline()?, source, loose, packs, cook, lock_held, CookFlags::default())
 }
 
 /// Runs the pipeline's cook of `source` into `loose` and `packs`, as `flags` say.
@@ -205,6 +211,7 @@ fn run_cook(
     loose: &Path,
     packs: &Path,
     cook: Cook,
+    lock_held: bool,
     flags: CookFlags<'_>,
 ) -> anyhow::Result<()> {
     let code = workspace::root();
@@ -216,6 +223,7 @@ fn run_cook(
         cache: &cache_dir(),
         code: Some(&code),
         locked: workspace::locked(),
+        lock_held,
         report: flags.report,
         cache_max: flags.cache_max,
     };
@@ -233,6 +241,9 @@ pub struct CookRun<'a> {
     pub code: Option<&'a Path>,
     /// Fail on a source without a sidecar.
     pub locked: bool,
+    /// The caller holds the packs' lock (`<packs>.lock`) for longer than the cook, so the cook must not wait for
+    /// it: without this the pipeline takes it for itself.
+    pub lock_held: bool,
     /// Print how long the cook's phases, stages and slowest assets took.
     pub report: bool,
     /// Prune the cache to this size after the cook (`--cache-max`, M6 C11).
@@ -258,6 +269,9 @@ pub fn run_pipeline_cook(pipeline: &Path, run: &CookRun<'_>) -> anyhow::Result<(
     }
     if run.locked {
         command.arg("--locked");
+    }
+    if run.lock_held {
+        command.arg("--lock-held");
     }
     if run.cook == Cook::Editor {
         command.arg("--editor");

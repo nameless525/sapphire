@@ -16,9 +16,18 @@
 //! # The zone-resident kinds
 //!
 //! The kinds a zone keeps resident for as long as it's on stage, whatever streams: its trees
-//! ([`FoliageModel::Tree`](sapphire_zone::foliage::FoliageModel)), which W16's far layer draws past the
-//! activation radius as impostors. Until the far layer lands nothing draws them there; the set is held and counted
-//! ([`FieldCellStats::resident_kinds`]), and the host keeps their meshes loaded with the zone's foliage.
+//! ([`FoliageModel::Tree`](sapphire_zone::foliage::FoliageModel)), counted ([`FieldCellStats::resident_kinds`]);
+//! the host keeps their meshes loaded with the zone's foliage.
+//!
+//! # Far trees (M6 W16c)
+//!
+//! A zone's far trees ([`FieldCells::place_far`]: its trees of kinds with an impostor atlas, every cell's, as the
+//! cook gathered them from the sets, `ScatterSet::far_trees`) are held for as long as the zone is, each cell's apart,
+//! a chunk a kind ([`CellChunk::far`]), its plants in the order its own set lays them. A cell goes to the field
+//! with its set's plants where it holds its set, and with its far trees in their place where it doesn't, so a set
+//! placed or let go of swaps the two at one flush, with nothing between: what streams in by distance is handed over
+//! by what's held ([`FieldCells::holds_set`]), never by a distance of its own. The field draws a far chunk as its
+//! kind's impostors, and casts none.
 //!
 //! Presentation only: nothing here reaches the simulation.
 
@@ -40,6 +49,9 @@ pub struct CellChunk {
     pub roots_max: [f32; 3],
     /// Its plants in [`FieldChange::Place`]'s `plants`.
     pub plants: Range<usize>,
+    /// It's its cell's far trees of its kind (the [module docs](self#far-trees-m6-w16c)): the field draws it as
+    /// impostors, and casts none.
+    pub far: bool,
 }
 
 /// What [`FieldCells::flush`] hands on: a cell's chunks to place in the field, replacing what it held, or a
@@ -85,6 +97,9 @@ pub struct FieldCellStats {
     pub grass_late: u32,
     /// The zone-resident kinds (the [module docs](self#the-zone-resident-kinds)).
     pub resident_kinds: u32,
+    /// The zone's far trees held (M6 W16c), and of their cells those whose set isn't held, which send them.
+    pub far_trees: u32,
+    pub far_cells: u32,
 }
 
 /// A kind's plants of one chunk, in a list of its own.
@@ -94,11 +109,25 @@ struct Part {
     plants: Vec<ScatterInstance>,
 }
 
-/// A cell held: its set's plants, if it's placed, and the ring's grass chunks in its square, by chunk.
+/// A cell held: its set's plants, if it's placed, its far trees, if the zone has any there (M6 W16c), and the
+/// ring's grass chunks in its square, by chunk.
 #[derive(Debug, Default)]
 struct HeldCell {
     set: Option<Part>,
+    far: Option<Part>,
     grass: BTreeMap<[i32; 2], Part>,
+}
+
+impl HeldCell {
+    /// What of it goes to the field: its set, else its far trees, then its grass.
+    fn sent(&self) -> impl Iterator<Item = &Part> {
+        self.set.iter().chain(self.far.iter().filter(|_| self.set.is_none())).chain(self.grass.values())
+    }
+
+    /// Whether it holds nothing.
+    fn is_empty(&self) -> bool {
+        self.set.is_none() && self.far.is_none() && self.grass.is_empty()
+    }
 }
 
 /// A zone's placed cells and grass, on their way to the field: see the [module docs](self).
@@ -159,6 +188,7 @@ impl FieldCells {
                     roots_min: moved(chunk.roots_min.each_ref().map(|value| value.to_native())),
                     roots_max: moved(chunk.roots_max.each_ref().map(|value| value.to_native())),
                     plants: start..part.plants.len(),
+                    far: false,
                 });
             }
         }
@@ -167,8 +197,55 @@ impl FieldCells {
         self.changed(coord);
     }
 
-    /// Lets go of cell `coord`'s set: its plants leave the field at the next flush, and the cell with them if
-    /// it holds no grass.
+    /// Holds the zone's far trees from `set` (M6 W16c, the [module docs](self#far-trees-m6-w16c)), in the zone's space
+    /// moved by `offset` into the world's, on its grid of `cell_size` metres, replacing any it held: each cell's
+    /// plants of a kind one chunk, in the set's order. Every cell whose far trees change is sent at the next flush.
+    pub fn place_far(&mut self, set: &ArchivedScatterSet, cell_size: f32, offset: [f32; 3]) {
+        let moved = |point: [f32; 3]| [point[0] + offset[0], point[1] + offset[1], point[2] + offset[2]];
+        let mut far: BTreeMap<[i32; 2], Part> = BTreeMap::new();
+        for plant in set.plants() {
+            // The cell it stands in, as the cook's grid says (`Grid::cell_of`), in the zone's own space.
+            let at = plant.instance.position;
+            let cell = [at[0], at[2]].map(|value| (value / cell_size).floor() as i32);
+            let part = far.entry(cell).or_default();
+            let position = moved(at);
+            let index = part.plants.len();
+            part.plants.push(ScatterInstance { position, ..plant.instance });
+            match part.chunks.last_mut().filter(|chunk| chunk.kind == plant.kind) {
+                Some(chunk) => {
+                    chunk.roots_min = std::array::from_fn(|axis| chunk.roots_min[axis].min(position[axis]));
+                    chunk.roots_max = std::array::from_fn(|axis| chunk.roots_max[axis].max(position[axis]));
+                    chunk.plants.end = index + 1;
+                }
+                None => part.chunks.push(CellChunk {
+                    kind: plant.kind,
+                    roots_min: position,
+                    roots_max: position,
+                    plants: index..index + 1,
+                    far: true,
+                }),
+            }
+        }
+        self.clear_far();
+        for (coord, part) in far {
+            self.cells.entry(coord).or_default().far = Some(part);
+            self.changed(coord);
+        }
+    }
+
+    /// Lets go of the zone's far trees (M6 W16c): each cell's leave the field at the next flush, and a cell that
+    /// held nothing else with them.
+    pub fn clear_far(&mut self) {
+        let held: Vec<[i32; 2]> =
+            (self.cells.iter()).filter(|(_, cell)| cell.far.is_some()).map(|(coord, _)| *coord).collect();
+        for coord in held {
+            self.cells.get_mut(&coord).expect("held").far = None;
+            self.changed(coord);
+        }
+    }
+
+    /// Lets go of cell `coord`'s set: its plants leave the field at the next flush, its far trees taking their
+    /// place, and the cell with them if it holds neither far trees nor grass.
     pub fn remove(&mut self, coord: [i32; 2]) {
         if let Some(cell) = self.cells.get_mut(&coord)
             && cell.set.take().is_some()
@@ -223,6 +300,7 @@ impl FieldCells {
                     roots_min: plant.position,
                     roots_max: plant.position,
                     plants: start..start + 1,
+                    far: false,
                 }),
             }
         }
@@ -271,7 +349,7 @@ impl FieldCells {
         }
         for coord in self.pending.drain(..) {
             let Some(cell) = self.cells.get(&coord) else { continue };
-            if cell.set.is_none() && cell.grass.is_empty() {
+            if cell.is_empty() {
                 self.cells.remove(&coord);
                 removed += 1;
                 send(FieldChange::Remove { coord });
@@ -280,7 +358,7 @@ impl FieldCells {
             let sending = &mut self.sending;
             sending.chunks.clear();
             sending.plants.clear();
-            for part in cell.set.iter().chain(cell.grass.values()) {
+            for part in cell.sent() {
                 let base = sending.plants.len();
                 sending.plants.extend_from_slice(&part.plants);
                 sending.chunks.extend(part.chunks.iter().map(|chunk| CellChunk {
@@ -291,7 +369,9 @@ impl FieldCells {
             placed += 1;
             send(FieldChange::Place { coord, chunks: &sending.chunks, plants: &sending.plants });
         }
-        let parts = || self.cells.values().flat_map(|cell| cell.set.iter().chain(cell.grass.values()));
+        let parts = || self.cells.values().flat_map(HeldCell::sent);
+        let far =
+            || self.cells.values().filter_map(|cell| cell.far.as_ref().map(|far| (far, cell.set.is_none())));
         let plants: usize = parts().map(|part| part.plants.len()).sum();
         let grass = || self.cells.values().flat_map(|cell| cell.grass.values());
         self.stats = FieldCellStats {
@@ -305,6 +385,8 @@ impl FieldCells {
             grass_chunks: grass().count() as u32,
             grass_plants: grass().map(|part| part.plants.len() as u32).sum(),
             resident_kinds: self.resident_kinds,
+            far_trees: far().map(|(far, _)| far.plants.len() as u32).sum(),
+            far_cells: far().filter(|(_, sent)| *sent).count() as u32,
             ..FieldCellStats::default()
         };
     }

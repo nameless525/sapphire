@@ -154,3 +154,93 @@ fn kinds_set_again_send_every_cell_and_a_clear_takes_them_out() {
     assert_eq!(flush(&mut cells), [('-', [0, 0], vec![], 0), ('-', [2, 0], vec![], 0)]);
     assert!(cells.settled());
 }
+
+/// Cell `coord`'s set on a 64 m grid with three trees in two chunks, the first chunk's two out of their IDs' order,
+/// and a clump of cover, which no far list holds.
+fn grove(coord: [i32; 2]) -> AlignedVec {
+    let corner = coord.map(|value| value as f32 * 64.0);
+    let at = |x: f32, z: f32, yaw| ScatterInstance::new([corner[0] + x, 1.0, corner[1] + z], yaw, 7, 9, 0);
+    let placed = vec![
+        Placed { kind: 0, id: 30, instance: at(40.0, 2.0, 3) },
+        Placed { kind: 0, id: 20, instance: at(2.0, 3.0, 2) },
+        Placed { kind: 0, id: 10, instance: at(5.0, 1.0, 1) },
+        Placed { kind: 1, id: 40, instance: at(6.0, 6.0, 4) },
+    ];
+    ScatterSet::from_placed(coord, placed).to_cooked().unwrap()
+}
+
+/// What a flush sent a cell: its chunks, with whether each is far, and its plants; `None` where it took it out.
+type Sent = Option<(Vec<CellChunk>, Vec<ScatterInstance>)>;
+
+/// What one flush sent each cell.
+fn sent(cells: &mut FieldCells) -> BTreeMap<[i32; 2], Sent> {
+    let mut sent = BTreeMap::new();
+    cells.flush(|change| match change {
+        FieldChange::Place { coord, chunks, plants } => {
+            sent.insert(coord, Some((chunks.to_vec(), plants.to_vec())));
+        }
+        FieldChange::Remove { coord } => {
+            sent.insert(coord, None);
+        }
+    });
+    sent
+}
+
+/// A zone's far trees (M6 W16c) go to the field in each cell's place while its set isn't held, a chunk a kind of
+/// the trees its set holds of a kind with an atlas, in the set's order; the set placed takes over at one flush, and
+/// let go of, gives them back; a clear takes them out with the rest.
+#[test]
+fn a_cells_far_trees_stand_in_for_its_set_until_it_comes_and_after_it_goes() {
+    let mut cells = FieldCells::default();
+    let kinds = foliage();
+    cells.set_kinds(Some(Foliage::read(&kinds).unwrap()));
+    let (near, far) = (grove([0, 0]), grove([1, 0]));
+    let sets = [ScatterSet::read(&near).unwrap(), ScatterSet::read(&far).unwrap()];
+    let list = ScatterSet::far_trees(sets, |kind| kind == 0).unwrap().to_cooked().unwrap();
+    let offset = [100.0, 0.0, -50.0];
+    cells.place_far(ScatterSet::read(&list).unwrap(), 64.0, offset);
+    let first = sent(&mut cells);
+    assert_eq!(first.keys().copied().collect::<Vec<_>>(), [[0, 0], [1, 0]]);
+    let (chunks, plants) = first[&[0, 0]].clone().expect("placed");
+    assert_eq!(chunks.len(), 1, "one chunk a kind");
+    assert!(chunks[0].far && chunks[0].kind == 0 && chunks[0].plants == (0..3));
+    assert_eq!(cells.stats().far_trees, 6);
+    assert_eq!(cells.stats().far_cells, 2);
+    // The set takes over: its trees are the far chunk's, byte for byte and in order, and its cover comes too.
+    cells.place([0, 0], ScatterSet::read(&near).unwrap(), offset);
+    assert!(cells.holds_set([0, 0]));
+    let over = sent(&mut cells);
+    assert_eq!(over.keys().copied().collect::<Vec<_>>(), [[0, 0]], "only the cell that changed");
+    let (own, own_plants) = over[&[0, 0]].clone().expect("placed");
+    assert!(own.iter().all(|chunk| !chunk.far));
+    let trees: Vec<ScatterInstance> = (own.iter().filter(|chunk| chunk.kind == 0))
+        .flat_map(|chunk| own_plants[chunk.plants.clone()].iter().copied())
+        .collect();
+    assert_eq!(trees, plants);
+    assert_eq!(cells.stats().far_cells, 1);
+    // Let go of, it gives them back.
+    cells.remove([0, 0]);
+    let back = sent(&mut cells);
+    assert_eq!(back[&[0, 0]], Some((chunks, plants)));
+    cells.clear();
+    let gone = sent(&mut cells);
+    assert_eq!(gone, BTreeMap::from([([0, 0], None), ([1, 0], None)]));
+    assert_eq!(cells.stats().far_trees, 0);
+}
+
+/// Far trees placed again replace the last: a cell that no longer has any is taken out, unless it holds its set.
+#[test]
+fn far_trees_placed_again_replace_the_last() {
+    let mut cells = FieldCells::default();
+    let (near, far) = (grove([0, 0]), grove([1, 0]));
+    let both = [ScatterSet::read(&near).unwrap(), ScatterSet::read(&far).unwrap()];
+    let list = ScatterSet::far_trees(both, |kind| kind == 0).unwrap().to_cooked().unwrap();
+    cells.place_far(ScatterSet::read(&list).unwrap(), 64.0, [0.0; 3]);
+    sent(&mut cells);
+    let one = ScatterSet::far_trees([ScatterSet::read(&near).unwrap()], |kind| kind == 0).unwrap();
+    let one = one.to_cooked().unwrap();
+    cells.place_far(ScatterSet::read(&one).unwrap(), 64.0, [0.0; 3]);
+    let again = sent(&mut cells);
+    assert_eq!(again[&[1, 0]], None, "its far trees gone, the cell goes");
+    assert!(again[&[0, 0]].as_ref().is_some_and(|(chunks, _)| chunks.iter().all(|chunk| chunk.far)));
+}

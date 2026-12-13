@@ -225,6 +225,7 @@ fn shedding_steps_allocating_nothing() {
             roots_min: plants[square].position,
             roots_max: plants[square].position,
             plants: square..square + 1,
+            far: false,
         })
         .collect();
     let mut shedding = Shedding::new(leaf_budget(TierId::DesktopHigh));

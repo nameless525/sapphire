@@ -45,6 +45,7 @@ fn stands(stands: &[(u32, Vec<[f32; 2]>)]) -> (Vec<CellChunk>, Vec<ScatterInstan
             roots_min: [low[0], 0.0, low[1]],
             roots_max: [high[0], 0.0, high[1]],
             plants: start..plants.len(),
+            far: false,
         });
     }
     (chunks, plants)

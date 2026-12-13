@@ -1,8 +1,15 @@
-# The GPU tests on WARP, Windows' CPU rasterizer, once a change is on main. CI's `GPU tests
-# (vulkan-lavapipe)` runs the same suites on lavapipe for every PR, built and sharded the same way, in
-# two shards (2026-11-16). WARP takes longer than all of a PR's other checks together, so it isn't a PR
-# check: this catches what only D3D12 shows soon after landing,
-# and a PR changing this file or the scripts it runs runs it, so they are tested before they land.
+# The GPU tests on WARP, Windows' CPU rasterizer, once a change is on main, and on a pull request whose change against
+# main touches what they test (M6 Z3): ci.yml's `pr-gates` job chooses (`pr_gates.py`'s `WARP_PATHS`: the packages
+# the shards run, any shader, the workspace's manifests and lock file, where wgpu is pinned, and this file and its
+# scripts) and calls this workflow (`workflow_call`). It reads the change against main, not against the pull
+# request's base, so a stacked line's top, whose own diff is often counts and goldens, takes it for the line under
+# it. CI's `GPU tests (vulkan-lavapipe)` runs the same suites on lavapipe for every PR, built and sharded the same
+# way, in two shards (2026-11-16). On main it took 274 to 315 runner-minutes, its longest shard 49 to 58 of them,
+# and 100 to 108 minutes from the build's start to the last shard's end (runs 48983811911, 49051334589). A PR's CI
+# took 150 to 170 minutes of wall (M6 lines 45 and 46), but the account runs 20 jobs at once and those runs held all
+# 20 from their 30th minute to their 80th: replayed under that cap with their `needs`, adding WARP's nine jobs and
+# the pull request's flash lanes took 6 to 14 minutes more of wall (M6 Z3's review). So a D3D12 break is seen before
+# it lands rather than after, for those minutes on a pull request that changes what WARP tests.
 #
 # One job builds the tests and eight shards run them (four from 2026-11-15, eight since 2026-11-16): as one
 # job they had outgrown its 90 minutes, and a failure in the first suite skipped the second.
@@ -20,11 +27,8 @@ on:
   push:
     branches: [main]
     paths-ignore: ['docs/**', '**/*.md']
-  pull_request:
-    paths:
-      - '.github/workflows/gpu-tests-warp.yml'
-      - '.github/scripts/gpu_test_shards.py'
-      - '.github/scripts/app_tests_bundle.py'
+  # A pull request's run, from ci.yml's `gpu-tests-warp` job when `pr-gates` chooses it.
+  workflow_call:
   workflow_dispatch:
 
 permissions:

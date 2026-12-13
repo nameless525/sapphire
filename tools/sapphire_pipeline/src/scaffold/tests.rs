@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use sapphire_assets::material::{BandDiffuse, CharacterRegion, EyeShading};
 
 use super::*;
+use crate::import::vrm::samples;
 use crate::meta::AssetMeta;
 use crate::test_util::TempDir;
 
@@ -166,6 +167,36 @@ fn the_test_character_scaffolds_every_slot_by_its_part() {
     let cloth = document("Cloth");
     assert_eq!((cloth.surface.clone(), cloth.control_map), (CharacterSurface::Body, None));
     assert!(dir.path().join("test_character/shading/Cloth.ilm.ron").is_file(), "written, to paint");
+}
+
+/// A character scaffolded from a preset that casts it in no role (C5 makes `budget` optional) meets `check` as
+/// made: `uncapped-map` holds every map a character material names to 1K on mobile, whatever its role, so its
+/// maps start capped there (M6 Z3).
+#[test]
+fn a_character_in_no_role_meets_uncapped_map_as_made() {
+    let dir = TempDir::new("scaffold_no_role");
+    let mut sample = samples::vrm1();
+    let albedo = sample.add_png_texture("albedo_2k", &samples::png(2048, |_, _| [200, 150, 120, 255]));
+    sample.document["materials"][samples::material::SKIN]["pbrMetallicRoughness"]["baseColorTexture"]["index"] =
+        albedo.into();
+    let character = dir.path().join("content/sample.vrm");
+    fs::create_dir_all(character.parent().unwrap()).unwrap();
+    fs::write(&character, sample.to_glb()).unwrap();
+    let shipped = include_str!("../../presets/vrm-character.preset.ron");
+    let no_role = shipped.replace("        budget: (\n            role: Hero,\n        ),\n", "");
+    assert_ne!(no_role, shipped, "the shipped preset casts a hero");
+    let preset = dir.path().join("no_role.preset.ron");
+    fs::write(&preset, no_role).unwrap();
+
+    let request = NewCharacter { model: character, preset: Some(preset), ..NewCharacter::default() };
+    new_character(&request, &mut IdSource::seeded(1)).unwrap();
+    let report = check::check(&dir.path().join("content")).unwrap();
+    assert!(report.meshes.is_empty() && report.character_maps > 0, "{report}");
+    let uncapped: Vec<&str> = (report.findings.iter())
+        .filter(|finding| finding.rule == check::Rule::UncappedMap)
+        .map(|finding| finding.source.as_str())
+        .collect();
+    assert!(uncapped.is_empty(), "{uncapped:?}: {report}");
 }
 
 #[test]

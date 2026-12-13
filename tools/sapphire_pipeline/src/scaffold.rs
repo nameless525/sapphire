@@ -30,8 +30,8 @@
 //! compares the two looks. The maps are there to paint.
 //!
 //! Every texture and map sidecar it makes starts capped at the role's row (`max_size`, its `map`
-//! side on each cook, and at most 1K on mobile), so `check`'s `map-size` and `uncapped-map` hold as
-//! made: a cap at or over a map's size changes nothing.
+//! side on each cook, and at most 1K on mobile), or with no role at 1K on mobile alone, so `check`'s
+//! `map-size` and `uncapped-map` hold as made: a cap at or over a map's size changes nothing.
 //!
 //! # Parts
 //!
@@ -439,11 +439,14 @@ pub fn new_character(request: &NewCharacter, ids: &mut IdSource) -> Result<Scaff
     };
     // Every texture and map starts capped at its role's row, so the maps meet `check` as made.
     let role = planned.budget.as_ref().and_then(|budget| budget.role);
-    // A character's maps stay within `uncapped-map`'s 1K on mobile whatever its row says.
-    let max_size = role.map_or(MaxSize::NONE, |role| MaxSize {
-        desktop: NonZeroU32::new(role.limits(Cook::Desktop).map),
-        mobile: NonZeroU32::new(role.limits(Cook::Mobile).map.min(check::MOBILE_MAP)),
-    });
+    // A character's maps stay within `uncapped-map`'s 1K on mobile whatever its row says, and with no row.
+    let max_size = match role {
+        Some(role) => MaxSize {
+            desktop: NonZeroU32::new(role.limits(Cook::Desktop).map),
+            mobile: NonZeroU32::new(role.limits(Cook::Mobile).map.min(check::MOBILE_MAP)),
+        },
+        None => MaxSize { desktop: None, mobile: NonZeroU32::new(check::MOBILE_MAP) },
+    };
     let options = ExtractOptions { all: true, max_size };
     let plan = Plan { sidecar: &planned, bytes: &bytes };
     slots(&model, &options, &mut IdSource::seeded(0), Some(plan), request)?;

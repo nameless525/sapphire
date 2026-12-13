@@ -1,0 +1,33 @@
+# Where each #[ignore]d test runs that no CI lane finds by itself (M6 Z3): `.github/scripts/test_ignored_tests.py`
+# reads the workflows for the GPU tests' shards, the App tests' steps and each step's own `cargo test -- --ignored`,
+# and every ignored test they don't run must have a line here. A line is `<file>[::<test>|::*] <where> [<what>]`:
+#
+#   workflow <file>  a workflow (a nightly lane) names the test or runs its target with --ignored
+#   runbook <doc>    the document names it, as a step a person runs
+#   prints           it prints a measurement for a person to read and asserts little; its #[ignore] says so
+#   by-hand          a person runs it to change the tree (it writes fixtures), never a lane; its #[ignore] says so
+#
+# A line that places nothing fails, so a renamed or removed test takes its line with it.
+
+# Measurements: each prints what something costs, for a person on a quiet machine, often in release.
+crates/sapphire_anim/tests/cost.rs::* prints
+crates/sapphire_audio/tests/costs.rs::* prints
+crates/sapphire_audio/tests/music.rs::the_ward_stems_first_fill prints
+crates/sapphire_core/tests/debug_draw.rs::* prints
+crates/sapphire_loc/tests/costs.rs::costs prints
+crates/sapphire_platform/src/thermal.rs::reads_this_os prints
+crates/sapphire_text/tests/costs.rs::* prints
+crates/sapphire_ui/tests/tree_costs.rs::* prints
+game/game_ui/tests/menu_costs.rs::costs prints
+tools/sapphire_editor/tests/foliage_grass.rs::what_the_densest_cells_grass_costs prints
+tools/sapphire_editor/tests/node_canvas.rs::a_500_node_canvas_draws_at_rest_in_under_2_ms prints
+tools/sapphire_pipeline/src/cook/zone_tests.rs::* prints
+tools/sapphire_pipeline/src/skeleton/tests.rs::what_a_held_clearance_strays_from_a_solve_every_tick prints
+tools/sapphire_pipeline/src/texture/kernels/tests.rs::prints_this_machines_bc7_encodings prints
+tools/sapphire_pipeline/tests/character_springs.rs::what_the_characters_springs_cost prints
+tools/sapphire_pipeline/tests/feet_fit.rs::print_her_landing_and_move_tracks prints
+tools/sapphire_pipeline/tests/party_springs.rs::what_a_partys_springs_cost prints
+
+# Steps a person runs.
+crates/sapphire_save/tests/migrations.rs::write_fixtures by-hand
+tools/sapphire_editor/tests/zone_from_nothing.rs::the_kept_recording_reaches_the_committed_checksums runbook docs/m6-exit-run.md

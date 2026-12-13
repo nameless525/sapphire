@@ -1510,7 +1510,7 @@ fn a_warm_frame_at_rest_draws_and_allocates_what_a_small_graph_in_the_same_view_
 }
 
 #[test]
-#[ignore = "timed: an estimate on this machine, in whatever build it's run in (docs/m6-plan.md, T17a's row)"]
+#[ignore = "measures a time: an estimate on this machine, in whatever build it's run in (docs/m6-plan.md, T17a's row)"]
 fn a_500_node_canvas_draws_at_rest_in_under_2_ms() {
     let graph = five_hundred();
     let looking = |origin: Pos2, zoom: f32| {

@@ -54,7 +54,7 @@ fn push(pool: &mut String, text: &str) -> Span {
 }
 
 #[test]
-#[ignore = "a time, for a release build on a quiet machine"]
+#[ignore = "prints a time, for a release build on a quiet machine"]
 fn costs() {
     println!("loc-costs entries nanoseconds per call, the best of {ROUNDS} rounds of {CALLS}");
     for extra in [0usize, 1_000, 10_000] {

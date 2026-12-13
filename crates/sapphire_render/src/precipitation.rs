@@ -476,7 +476,8 @@ pub(crate) struct GpuLayer {
     color: [f32; 4],
     shelter: [f32; 4],
     storm: [f32; 4],
-    /// The far sheets' phases ([`SheetPhase::at`]): the fall and the first carry's weight.
+    /// The phases ([`SheetPhase::at`]): the far sheets' fall and their first carry's weight, and the drops'
+    /// cycles.
     phases: [f32; 4],
     /// The far sheets' two carries ([`SheetPhase::at`]).
     carries: [f32; 4],
@@ -1146,7 +1147,8 @@ fn pack(
         let mut gpu = GpuLayer::new(layer, &look, (drops, sheets), frame.settings.splashes, frame.place);
         let drift = gpu.motion[1];
         let carry = [frame.air[0] * drift, frame.air[1] * drift];
-        (gpu.phases, gpu.carries) = phases[look.kind as usize].at(frame.time, gpu.motion[0], carry);
+        let fall = (gpu.motion[0], 2.0 * gpu.shape[1]);
+        (gpu.phases, gpu.carries) = phases[kind_place(layer.kind)].at(frame.time, fall, carry);
         *packed = Some((gpu, drops, sheets));
     }
     packed
@@ -1168,12 +1170,18 @@ pub(crate) struct FrameLayers<'a> {
 /// billow size (14, its second octave 7) both divide it.
 const SHEET_FALL_PERIOD: f64 = 14.0;
 
+/// How many cycles a drop's slot runs through before its places repeat: `precipitation.wgsl` hashes a slot's
+/// cycle modulo 256, so the drops' phase wraps by whole periods of it and no drop moves at the wrap (M6 Z3).
+const DROP_CYCLES: f64 = 256.0;
+
 /// How far the wind carries a far sheet's pattern on one carry, meters, from one setting back to the next: the
 /// carry in full view is within a quarter of it, so at the nearest sheet (30 m) its columns stay within 10% of
 /// their spacing however long the wind blows.
 const SHEET_CARRY_SPAN: f64 = 12.0;
 
-/// A layer's far sheets' phases (M6 Y5): how far their pattern has fallen, and two carries by the wind.
+/// A layer's phases (M6 Y5): how far its far sheets' pattern has fallen, and two carries by the wind; and, from
+/// the same fall, how many boxes' heights its drops have fallen (M6 Z3), so a blend of speed moves no drop and
+/// the shaders' clock wrapping at an hour jumps none.
 ///
 /// Each phase is its rate times the frame's time plus an offset, the offset moved when the rate changes so the
 /// phase carries on from where it stood: steady weather gives the closed form at any frame rate (to rounding: a
@@ -1194,9 +1202,10 @@ struct SheetPhase {
 }
 
 impl SheetPhase {
-    /// The phases at `time` for a fall of `fall` m/s and a carry of `carry` m/s: the fall, wrapped to
-    /// [`SHEET_FALL_PERIOD`], and the first carry's weight; and the two carries, meters.
-    fn at(&mut self, time: f64, fall: f32, carry: [f32; 2]) -> ([f32; 4], [f32; 4]) {
+    /// The phases at `time` for a fall of `fall` m/s through a box `height` meters tall and a carry of `carry`
+    /// m/s: the fall, wrapped to [`SHEET_FALL_PERIOD`], the first carry's weight, and the drops' cycles, the fall
+    /// in boxes' heights wrapped to [`DROP_CYCLES`]; and the two carries, meters.
+    fn at(&mut self, time: f64, (fall, height): (f32, f32), carry: [f32; 2]) -> ([f32; 4], [f32; 4]) {
         let (x, z) = (f64::from(carry[0]), f64::from(carry[1]));
         let speed = x.hypot(z);
         let rates = [f64::from(fall), x, z, speed];
@@ -1228,7 +1237,8 @@ impl SheetPhase {
                 weight = 1.0 - (2.0 * share - 1.0).abs();
             }
         }
-        ([fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, 0.0, 0.0], carries)
+        let cycles = (fall / f64::from(height)).rem_euclid(DROP_CYCLES);
+        ([fall.rem_euclid(SHEET_FALL_PERIOD) as f32, weight as f32, cycles as f32, 0.0], carries)
     }
 }
 
@@ -1457,13 +1467,13 @@ mod tests {
         let (mut sixty, mut thirty) = (SheetPhase::default(), SheetPhase::default());
         for frame in 0..600 {
             let time = f64::from(frame) / 60.0;
-            let a = sixty.at(time, 8.0, [1.5, -0.5]);
+            let a = sixty.at(time, (8.0, 20.0), [1.5, -0.5]);
             if frame % 2 == 0 {
-                let b = thirty.at(time, 8.0, [1.5, -0.5]);
+                let b = thirty.at(time, (8.0, 20.0), [1.5, -0.5]);
                 assert!(near(a.0, b.0) && near(a.1, b.1), "at {time}: {a:?} and {b:?}");
             }
         }
-        let (steady, carries) = SheetPhase::default().at(10.0, 8.0, [1.5, -0.5]);
+        let (steady, carries) = SheetPhase::default().at(10.0, (8.0, 20.0), [1.5, -0.5]);
         assert_eq!(steady[0], (80.0_f64.rem_euclid(SHEET_FALL_PERIOD)) as f32);
         // 15.8 m of wind: the first carry 3.8 m past its setting back, the second 9.8 m past.
         let travelled = 10.0 * 1.5_f32.hypot(0.5);
@@ -1472,8 +1482,8 @@ mod tests {
         assert!((steady[1] - (1.0 - (2.0 * travelled.rem_euclid(12.0) / 12.0 - 1.0).abs())).abs() < 1e-5);
 
         let mut phase = SheetPhase::default();
-        let (before, held) = phase.at(1_800.0, 8.0, [1.0, 0.0]);
-        let (after, carried) = phase.at(1_800.0 + 1.0 / 60.0, 10.4, [2.8, 0.0]);
+        let (before, held) = phase.at(1_800.0, (8.0, 20.0), [1.0, 0.0]);
+        let (after, carried) = phase.at(1_800.0 + 1.0 / 60.0, (10.4, 20.0), [2.8, 0.0]);
         let moved = |a: f32, b: f32, period: f32| (b - a).rem_euclid(period);
         assert!(moved(before[0], after[0], 14.0) < 0.2, "{before:?} to {after:?}");
         assert!((after[1] - before[1]).abs() < 0.01, "{before:?} to {after:?}");
@@ -1502,7 +1512,7 @@ mod tests {
         // The carry in fuller view's columns a radian, between `fewest` and `most` times the design.
         let holds = |phase: &mut SheetPhase, frame: u32, wind: [f32; 2], (fewest, most): (f32, f32)| {
             let time = f64::from(frame) / 60.0;
-            let ([_, weight, ..], carries) = phase.at(time, 8.0, wind);
+            let ([_, weight, ..], carries) = phase.at(time, (8.0, 20.0), wind);
             let index = usize::from(weight < 0.5);
             let (narrowest, widest) = spacing([carries[2 * index], carries[2 * index + 1]], 30.0);
             assert!(
@@ -1580,6 +1590,57 @@ mod tests {
         let turned = packed_by_kind(&[("rain", "snow", 0.75), ("snow", "rain", 0.25)], 1_800.0);
         assert_eq!(onward[1], turned[1], "a change turned back moves no layer");
         assert!(onward[1][0].is_some() && onward[1][SNOW].is_some());
+    }
+
+    /// The shaders' clock, which wraps at an hour (`FrameUniforms::time`).
+    const SHADER_CLOCK: f64 = sapphire_assets::material::SHADER_TIME_PERIOD;
+
+    /// A drop's cycle and its age in it, seconds, as `vs_precipitation` reckons them for a slot whose phase is
+    /// `unit`: from the layer's phases, whatever the shaders' clock reads.
+    fn drop_cycle(gpu: &GpuLayer, unit: f32) -> (f32, f32) {
+        let period = 2.0 * gpu.shape[1] / gpu.motion[0];
+        let cycles = gpu.phases[2] + unit;
+        let cycle = cycles.floor();
+        (cycle, (cycles - cycle) * period)
+    }
+
+    /// Z3 1b: a drop's place is its slot's cycle and its age in it, whose rate a change of speed moves and never
+    /// the place. Through two seconds of drizzle easing toward rain at 60 Hz, half an hour on, every slot steps at
+    /// most one cycle a frame and ages by the frame's time within 5% within one; and so it does across the
+    /// shaders' clock's wrap.
+    #[test]
+    fn a_drops_cycle_runs_on_through_a_change_of_speed_and_the_clocks_wrap() {
+        let units: Vec<f32> = (0..64).map(|slot| (slot as f32 + 0.5) / 64.0).collect();
+        let run = |start: f64, speed: &dyn Fn(f64) -> f32| {
+            let mut phases = [SheetPhase::default(); KIND_COUNT];
+            let mut last: Option<Vec<(f32, f32)>> = None;
+            for frame in 0..120 {
+                let time = start + f64::from(frame) / 60.0;
+                let rain = Layer { speed: speed(time), ..layer(PrecipitationKind::Rain, 1.0) };
+                let layers = [Some(rain), None, None];
+                let settings = PrecipitationSettings::default();
+                let frame_layers =
+                    FrameLayers { layers: &layers, time, air: [0.0; 2], settings, place: [0.0; 4] };
+                let (gpu, ..) = pack(&mut phases, &frame_layers)[0].expect("rain falls");
+                let drops: Vec<_> = units.iter().map(|&unit| drop_cycle(&gpu, unit)).collect();
+                for (slot, ((cycle, age), (was, aged))) in drops.iter().zip(last.iter().flatten()).enumerate()
+                {
+                    let step = (cycle - was).rem_euclid(256.0);
+                    assert!(step == 0.0 || step == 1.0, "at {time} s slot {slot} stepped {step} cycles");
+                    if step == 0.0 {
+                        let rate = (age - aged) * 60.0;
+                        assert!(
+                            (rate - 1.0).abs() < 0.05,
+                            "at {time} s slot {slot} aged at {rate}× the clock"
+                        );
+                    }
+                }
+                last = Some(drops);
+            }
+        };
+        // A minute's drizzle to rain, 0.8 to 1.0 of the kind's speed.
+        run(1_800.0, &|time| 0.8 + 0.2 * ((time - 1_800.0) / 60.0) as f32);
+        run(SHADER_CLOCK - 1.0, &|_| 1.0);
     }
 
     #[test]

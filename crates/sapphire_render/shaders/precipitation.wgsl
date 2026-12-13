@@ -93,7 +93,8 @@ struct PrecipitationLayer {
     storm: vec4<f32>,
     // M6 Y5, the far sheets' phases, summed on the CPU a frame so a change of speed or wind never
     // jumps them. x: how far the pattern has fallen, m, wrapped to whole periods; y: the first carry's
-    // weight, the second's its rest.
+    // weight, the second's its rest. z (M6 Z3): the drops' cycles, the same fall in the box's heights,
+    // wrapped to whole periods of the hash's 256, so a blend of speed and the clock's wrap move no drop.
     phases: vec4<f32>,
     // M6 Y5: the wind's two carries of the sheets' pattern, m (xy the first, zw the second), each
     // bounded and set back while its weight is nought.
@@ -221,10 +222,12 @@ fn vs_precipitation(
     let half = vec3<f32>(layer.shape.x, layer.shape.y, layer.shape.x);
     let center = view.position.xyz + vec3<f32>(0.0, layer.shape.z, 0.0);
 
-    // Its slot's cycle: one fall through the box's height, from a phase of its own.
+    // Its slot's cycle: one fall through the box's height, from a phase of its own. The layer's falls
+    // are summed on the CPU (`layer.phases.z`), never the clock times the speed, so a change of speed
+    // changes how fast the drops fall, never where they are (M6 Z3).
     let slot = particles_hash(index ^ layer.counts.w);
     let period = 2.0 * half.y / fall;
-    let cycles = frame.time.x / period + particles_unit(slot, PRECIPITATION_DRAW_PHASE);
+    let cycles = layer.phases.z + particles_unit(slot, PRECIPITATION_DRAW_PHASE);
     let cycle = floor(cycles);
     let share = cycles - cycle;
     let age = share * period;

@@ -353,6 +353,39 @@ fn tiles_edited_in_place_draw_as_the_terrain_given_anew_with_them() {
     assert_eq!(tile, &edit[1].1, "the renderer's tile is the edit's");
 }
 
+/// Terrain given or edited is drawn again into the kept shadow cascades (M6 W14c's review): a still view's cached
+/// cascades, kept as they were drawn, held the shadows of the tiles before, so an edit draws each again on its turn,
+/// and so does a terrain given anew or taken away.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_edit_or_a_new_terrain_draws_the_kept_cascades_again() {
+    let settings = TierTable::shipped().get(TierId::DesktopHigh).render_settings();
+    let cascades = settings.shadows.expect("Desktop-High casts shadows").cascades;
+    let mut harness = Harness::new(settings);
+    harness.renderer.set_terrain(Some(terrain())).expect("draws");
+    let drawn = |harness: &mut Harness, frames: usize| -> u32 {
+        (0..frames)
+            .map(|_| {
+                harness.render(view);
+                harness.renderer.stats().shadows.cascades_drawn
+            })
+            .sum()
+    };
+    drawn(&mut harness, 8);
+    let still = drawn(&mut harness, 4);
+    assert!(still < 4 * cascades, "a still view keeps its cached cascades: {still} in 4 frames");
+    harness.renderer.edit_terrain(mounded()).expect("the brush's tiles");
+    let edited = drawn(&mut harness, 4);
+    assert!(
+        edited >= still + cascades - 2,
+        "an edit draws the kept cascades again: {edited} against {still}"
+    );
+    drawn(&mut harness, 8);
+    harness.renderer.set_terrain(Some(terrain())).expect("draws");
+    let given = drawn(&mut harness, 4);
+    assert!(given >= still + cascades - 2, "a terrain given anew draws them again: {given} against {still}");
+}
+
 /// [`terrain`] in six layers, the first column's cells naming layer 5, red, whose stand-in is layer 1, green.
 fn six_layers() -> TerrainTiles {
     let mut tiles = terrain();

@@ -4195,10 +4195,14 @@ impl Renderer {
     /// Draws a zone's terrain from the next frame on (M6 W13a, the [`terrain`](crate::terrain) module), replacing
     /// the terrain the renderer had, or draws none (`None`). Makes its textures on this thread, and takes its
     /// pipelines from a warm-up that declared [`PipelineInventory::terrain`], else builds them here, as first
-    /// uses; a renderer never given terrain builds none. Refused, keeping what it had, when a tile isn't its
-    /// side's, the layers don't fit, or the tier's pages or the device's textures can't hold it.
+    /// uses; a renderer never given terrain builds none. Kept shadow cascades are drawn again, each on its turn.
+    /// Refused, keeping what it had, when a tile isn't its side's, the layers don't fit, or the tier's pages or the
+    /// device's textures can't hold it.
     pub fn set_terrain(&mut self, tiles: Option<TerrainTiles>) -> Result<(), TerrainError> {
         let Some(tiles) = tiles else {
+            if self.terrain.is_some() {
+                self.shadows.forget_maps();
+            }
             self.terrain = None;
             self.stats.terrain = TerrainStats::default();
             self.stats.terrain_pipelines = 0;
@@ -4208,6 +4212,8 @@ impl Renderer {
         let gpu = TerrainGpu::new(&self.device, &self.queue, &frame, &self.terrain_layout)?;
         let (pipelines, built) = self.terrain_pipelines();
         self.terrain = Some(Box::new(TerrainDraw { frame, gpu, pipelines, built, casts: Vec::new() }));
+        // Kept cascades cast the terrain they last drew: each is drawn again on its turn.
+        self.shadows.forget_maps();
         self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
         tracing::debug!(target: LOG_TARGET, "terrain set");
         Ok(())
@@ -4222,7 +4228,8 @@ impl Renderer {
     /// Takes new versions of some of its terrain's tiles (M6 W14b: a brush's strokes, pushed live), each by its cell
     /// `[x, z]`, never through [`Self::set_terrain`] anew: each tile's rectangle of the coarse map and its page, if one
     /// holds it, are written alone, from the next frame on, and its quadtree spans and holes' bounds worked out
-    /// again; nothing else is built or written. Refused whole, keeping what it had, with no terrain, for a cell
+    /// again; nothing else is built or written, and kept shadow cascades are drawn again, each on its turn (M6 W14c's
+    /// review: they held the old tiles' shadows). Refused whole, keeping what it had, with no terrain, for a cell
     /// outside it or a tile not its side's. Returns how many tiles it took, which the next frame counts
     /// ([`TerrainStats::tiles_edited`]).
     pub fn edit_terrain(&mut self, tiles: Vec<([i32; 2], TerrainTile)>) -> Result<u32, TerrainError> {
@@ -4234,6 +4241,8 @@ impl Renderer {
             cells.push((cell, tile));
         }
         let (taken, texels) = terrain.replace_tiles(&self.queue, cells)?;
+        // Kept cascades cast the tiles as they were (W14c's review): each is drawn again on its turn.
+        self.shadows.forget_maps();
         tracing::debug!(target: LOG_TARGET, tiles = taken, texels, "terrain tiles taken again");
         Ok(taken)
     }

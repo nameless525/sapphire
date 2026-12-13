@@ -68,6 +68,7 @@
 //! is made from what the editor holds, which is the documents. `tests/viewport.rs` and
 //! `tests/viewport_stage.rs` hold what makes it right, on a real GPU and with no window.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -117,6 +118,7 @@ use crate::overlay::{OverlayDrawn, ZoneOverlay};
 use crate::play::{PlayRequest, Snapshot};
 use crate::screen::{ScreenShown, StandIn, model_of};
 use crate::sequence::View;
+use crate::terrain::OpenTile;
 use sapphire_render::FieldPreview;
 
 /// The format a viewport draws in: an sRGB target, which encodes what post returns (`post.wgsl`).
@@ -770,6 +772,9 @@ pub fn stand_zone_stage(host: &Host, gpu: &Arc<GpuContext>) -> Result<Stage<View
     // The gizmo is debug lines, whose pass is built here rather than on the frame the first one shows.
     renderer.prewarm(&PipelineInventory { debug_draw: true, ..PipelineInventory::default() });
     sapphire_core::debug_draw::set_enabled(true);
+    // A zone's grass (M6 W14c) is placed whole before the frame that shows it, whatever the jobs pool's timing, as a
+    // capture's is.
+    stage.content.set_grass_waits(true);
     Ok(with_whole_textures(stage))
 }
 
@@ -848,6 +853,12 @@ pub struct ZoneShown<'a> {
     pub marks: Option<ZoneMarks>,
     /// What the zone pane's toggles have on over them (M6 T11).
     pub overlay: ZoneOverlay,
+    /// Its terrain's tiles the editor holds open (M6 W14c), laid on the stage's terrain as they change, so a stroke
+    /// shows as it goes, as a push shows on a game's.
+    pub tiles: Vec<OpenTile<'a>>,
+    /// Whether the brush's stroke is under way (M6 W14c): its tiles are laid as they change, and the zone is laid
+    /// out again once it ends.
+    pub stroking: bool,
 }
 
 /// A zone's objects as the viewport marks them, through the stage's debug draws (M6 T9a): made once a revision of
@@ -1288,6 +1299,15 @@ pub struct StageView {
     zoned: bool,
     /// The zone laid out on it, as it was laid out.
     zone: Option<(AssetId, Option<u64>, Vec<LaidOut>)>,
+    /// The revision of each of its terrain's open tiles laid on the stage's terrain since the zone was laid out, by
+    /// cell (M6 W14c), and whether a stroke under way laid any.
+    tiles_laid: BTreeMap<[i32; 2], u64>,
+    stroked: bool,
+    /// Its layout was taken down (a cook landing, a stroke's end): the next frame lays it out again, whatever it
+    /// placed.
+    taken_down: bool,
+    /// Its last layout failed: no tile is laid until one is laid out, so the pane keeps saying why.
+    layout_failed: bool,
     /// The stage stood is a foliage document's cell's (M6 G2c).
     fielded: bool,
     /// The foliage document, cell and cook it draws the plants of.
@@ -1512,7 +1532,12 @@ impl StageView {
         if self.run.is_none() {
             match (screen, zone, foliage, timeline) {
                 (Some(screen), ..) => self.follow_screen(&screen, pane),
-                (None, Some(zone), ..) => self.follow_zone(zone, pane),
+                (None, Some(zone), ..) => {
+                    let (tiles, stroking) = (zone.tiles.clone(), zone.stroking);
+                    self.lay_out_after_stroke(zone.id, &tiles, stroking);
+                    self.follow_zone(zone, pane);
+                    self.follow_tiles(&tiles, stroking, pane);
+                }
                 (None, None, Some(foliage), _) => self.follow_field(foliage, field_view, pane),
                 (None, None, None, Some(timeline)) => {
                     self.follow_timeline(gpu, content, timeline, size, pane);
@@ -1723,6 +1748,10 @@ impl StageView {
             stage.scene.close_layout();
             *revision = None;
             laid.clear();
+            self.taken_down = true;
+            // Laid out again, the zone's terrain is the new cook's: every open tile is laid on it again.
+            self.tiles_laid.clear();
+            self.stroked = false;
         }
         self.settling = SETTLING_FRAMES;
         true
@@ -1771,6 +1800,10 @@ impl StageView {
             self.settling = SETTLING_FRAMES;
         }
         let first = self.zone.as_ref().is_none_or(|(id, _, _)| *id != zone.id);
+        if first {
+            self.tiles_laid.clear();
+            self.stroked = false;
+        }
         // The revision laid out lays out the same, so a frame at rest lays out nothing (M6 T12).
         if !first
             && self
@@ -1781,13 +1814,18 @@ impl StageView {
             return;
         }
         let laid = zone.laid_out();
-        if !first && let Some((_, revision, _)) = self.zone.as_mut().filter(|(_, _, was)| *was == laid) {
+        if !first
+            && !self.taken_down
+            && let Some((_, revision, _)) = self.zone.as_mut().filter(|(_, _, was)| *was == laid)
+        {
             *revision = zone.revision;
             return;
         }
         let pack = sapphire_zone::pack_name(zone.stem);
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
-        match scene.lay_out_zone_with_water(content, &pack, &laid, renderer, gpu) {
+        let layout = scene.lay_out_whole_zone(content, &pack, &laid, renderer, gpu);
+        self.layout_failed = layout.is_err();
+        match layout {
             Ok(layout) if layout.missing.is_empty() => pane.note = None,
             Ok(layout) if zone.document.has_split() => {
                 pane.note = Some(format!(
@@ -1807,6 +1845,60 @@ impl StageView {
             show.outside = Some(OutsideView::of_zone(zone.document));
         }
         self.zone = Some((zone.id, zone.revision, laid));
+        self.taken_down = false;
+        self.settling = SETTLING_FRAMES;
+    }
+
+    /// Takes the zone `zone`'s layout down for [`Self::follow_zone`] to lay out again from nothing, as a cook landing
+    /// does, once its open tiles have changed with no stroke under way (a stroke's end, an undo, a script's stroke
+    /// between two frames) on a layout they were laid on, or a stroke that laid them has ended (M6 W14c). Then
+    /// [`Self::follow_tiles`] lays every open tile on the cook's terrain again before a frame draws, and the frames
+    /// the pane settles on are a capture's of the zone's cook once the tiles are saved and cooked: a stroke's pushes
+    /// keep the plants of the grass they place again a frame, as a game's do, which a layout from nothing never
+    /// draws.
+    fn lay_out_after_stroke(&mut self, zone: AssetId, tiles: &[OpenTile<'_>], stroking: bool) {
+        let Some(stage) = &mut self.stage else { return };
+        let Some((id, revision, laid)) = &mut self.zone else { return };
+        if *id != zone || stroking {
+            return;
+        }
+        // Each frame lays what's changed, so a tile changed now was laid on this layout, or opened since; a tile laid
+        // and no longer open (its document closed, its edits discarded) leaves the cook's to draw.
+        let changed = tiles.iter().any(|tile| self.tiles_laid.get(&tile.cell) != Some(&tile.revision))
+            || self.tiles_laid.keys().any(|cell| tiles.iter().all(|tile| tile.cell != *cell));
+        if !(self.stroked || changed) {
+            return;
+        }
+        stage.scene.close_layout();
+        *revision = None;
+        laid.clear();
+        self.taken_down = true;
+        self.tiles_laid.clear();
+        self.stroked = false;
+    }
+
+    /// Lays the zone's open terrain tiles on the stage's terrain where they've changed since it was given them (M6
+    /// W14c, [`Content::lay_layout_terrain`]): a stroke's tiles reach the pane a frame at a time, as a push reaches a
+    /// game's, its grass placed again on them. A refusal is said in the pane, and laid again only once the tiles
+    /// change.
+    fn follow_tiles(&mut self, tiles: &[OpenTile<'_>], stroking: bool, pane: &mut ViewportPane) {
+        let Some(stage) = &mut self.stage else { return };
+        if self.layout_failed {
+            return;
+        }
+        let changed: Vec<([i32; 2], &[u8])> = (tiles.iter())
+            .filter(|tile| self.tiles_laid.get(&tile.cell) != Some(&tile.revision))
+            .map(|tile| (tile.cell, tile.bytes))
+            .collect();
+        if changed.is_empty() {
+            return;
+        }
+        self.tiles_laid.extend(tiles.iter().map(|tile| (tile.cell, tile.revision)));
+        self.stroked |= stroking;
+        let Stage { content, renderer, .. } = stage;
+        if let Err(error) = content.lay_layout_terrain(&changed, renderer) {
+            pane.note = Some(format!("The zone's terrain as edited isn't drawn: {error}"));
+        }
         self.settling = SETTLING_FRAMES;
     }
 

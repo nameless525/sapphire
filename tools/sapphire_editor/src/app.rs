@@ -1248,8 +1248,14 @@ impl Editor {
         let moves = self.moves.and_then(|id| self.documents.path(id)).and_then(Path::file_name);
         let current = self.current;
         let camera = self.viewport.camera();
-        let mut zone = zone::zone_shown(&self.documents, &self.zone, current, &self.selection, camera)
-            .map(|shown| crate::viewport::ZoneShown { brush: self.brush.disc().cloned(), ..shown });
+        let mut zone =
+            zone::zone_shown(&self.documents, &self.zone, current, &self.selection, camera).map(|shown| {
+                crate::viewport::ZoneShown {
+                    brush: self.brush.disc().cloned(),
+                    stroking: self.brush.stroking(),
+                    ..shown
+                }
+            });
         if let Some(zone) = &mut zone {
             zone.overlay.rivers = rivers;
         }

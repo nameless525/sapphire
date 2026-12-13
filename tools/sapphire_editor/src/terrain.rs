@@ -289,6 +289,29 @@ pub fn tile_bytes(documents: &DocumentSet, terrain: AssetId, cell: CellCoord) ->
     documents.binary(id).map(|document| document.bytes())
 }
 
+/// An open tile of a zone's terrain, as the viewport lays it on the zone pane's stage (M6 W14c): its cell, its
+/// document's revision and its bytes, the source file's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenTile<'a> {
+    pub cell: [i32; 2],
+    pub revision: u64,
+    pub bytes: &'a [u8],
+}
+
+/// Each open tile of terrain `terrain`, by its document's last text that read, in its cells' order: none while it
+/// isn't open. What the editor holds of the terrain beyond the cook: a stroke's tiles are opened as it reaches them.
+#[must_use]
+pub fn open_tiles_shown(documents: &DocumentSet, terrain: AssetId) -> Vec<OpenTile<'_>> {
+    let Some(document) = documents.get::<TerrainDocument>(terrain).and_then(Document::last_good) else {
+        return Vec::new();
+    };
+    let tiles = document.tiles_by_cell().into_iter().filter_map(|(cell, id)| {
+        let tile = documents.binary(id)?;
+        Some(OpenTile { cell: [cell.x, cell.z], revision: tile.revision(), bytes: tile.bytes() })
+    });
+    tiles.collect()
+}
+
 /// The tiles of terrain `terrain` at `cells` whole, each its body from the header's end in runs ([`whole_runs`]), as
 /// their documents hold them now (M6 W14b: what makes a game's live copy of a tile the editor's again, at a stroke's
 /// first dab on it and after a cancel, an undo or a redo). A cell with no open tile that reads is passed over.

@@ -1433,11 +1433,41 @@ fn capture_zone(
 ) -> (Stage<ViewShow>, Image) {
     let mut stage = stand_zone_stage(&Host::with_content_at(cook), gpu).expect("stands");
     stage.show.outside = outside;
+    capture_zone_rounds(stage, zone, size, rounds, false)
+}
+
+/// [`capture_zone`] on a stage of `cook`'s, its last round laid out anew, as the viewport lays a zone out again after a
+/// cook lands: a layout anew is a cut (M6 W14c), so the last round's frames keep nothing of the rounds before.
+fn capture_zone_after_cook(
+    gpu: &Arc<GpuContext>,
+    cook: &Path,
+    zone: &str,
+    size: (u32, u32),
+    outside: Option<OutsideView>,
+    rounds: &[ZoneRound],
+) -> (Stage<ViewShow>, Image) {
+    let mut stage = stand_zone_stage(&Host::with_content_at(cook), gpu).expect("stands");
+    stage.show.outside = outside;
+    capture_zone_rounds(stage, zone, size, rounds, true)
+}
+
+/// Draws `rounds` of `zone` on `stage` in turn, the last laid out anew if `anew`, and reads the last back.
+fn capture_zone_rounds(
+    mut stage: Stage<ViewShow>,
+    zone: &str,
+    size: (u32, u32),
+    rounds: &[ZoneRound],
+    anew: bool,
+) -> (Stage<ViewShow>, Image) {
     let pack = sapphire_zone::pack_name(zone);
+    let last = rounds.len() - 1;
     let frame = capture(&mut stage, &vec![size; rounds.len()], |stage, round| {
         let (laid, gizmo, marks) = &rounds[round];
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
-        let layout = scene.lay_out_zone_with_water(content, &pack, laid, renderer, gpu).expect("laid out");
+        if anew && round == last {
+            scene.close_layout();
+        }
+        let layout = scene.lay_out_whole_zone(content, &pack, laid, renderer, gpu).expect("laid out");
         assert!(layout.missing.is_empty(), "{layout:?}");
         show.gizmo = gizmo.clone();
         show.marks.clone_from(marks);
@@ -1585,7 +1615,7 @@ fn capture_water(
         let (laid, gizmo, marks) = shown;
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
         let layout = if water {
-            scene.lay_out_zone_with_water(content, &pack, laid, renderer, gpu)
+            scene.lay_out_whole_zone(content, &pack, laid, renderer, gpu)
         } else {
             scene.lay_out_zone(content, &pack, laid, renderer, gpu)
         };
@@ -1597,7 +1627,7 @@ fn capture_water(
 }
 
 /// The water views on the pane (M6 H7): the viewport stands the water garden's pond and brook as a zone's load does
-/// (`Scene::lay_out_zone_with_water`), and each of `water-depth`, `water-shore` and `water-flow`, set as a script
+/// (`Scene::lay_out_whole_zone`), and each of `water-depth`, `water-shore` and `water-flow`, set as a script
 /// sets it, draws on them: over 20,000 pixels above its legend differ from the same view of the garden laid out
 /// without its water. The pane is 0 pixels from a capture of the same layout through the same views, its rivers'
 /// marks on too. A zone laid out next that mounts nothing (one never cooked) leaves none of the garden's water.
@@ -1995,7 +2025,8 @@ fn a_prefab_never_cooked_draws_once_its_placement_is_saved() {
     assert!(changed > 100, "the beacon shows where the pillar stood: {changed} pixels differ");
     let outside = view.stage().expect("stood").show.outside;
     let shown = zone_as_shown(&mut harness);
-    let (_, frame) = capture_zone(&gpu, &plan.packs, "proving_ground", pixels, outside, &[opened, shown]);
+    let (_, frame) =
+        capture_zone_after_cook(&gpu, &plan.packs, "proving_ground", pixels, outside, &[opened, shown]);
     // The zone with nothing selected has fewer colours than `is_a_picture` asks of a gizmo's frames: 1,589 here.
     let mut colours: Vec<&[u8]> = frame.pixels.chunks(4).collect();
     colours.sort_unstable();
@@ -2004,9 +2035,10 @@ fn a_prefab_never_cooked_draws_once_its_placement_is_saved() {
     keep(&frame, "zone_beacon");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
     println!("after the cook: {count} of {all} pixels differ from a capture on it, by at most {most}");
-    // Not to the pixel, as a capture of the same rounds is: the pane drew the frames of a cook's wait, the beacon
-    // missing, which temporal AA's history keeps and a capture can't play (7,394 pixels by at most 29 of 226,200
-    // here, on an Apple M5). That the beacon is drawn is the note gone and the pane's own change above.
+    // Not to the pixel, as a capture of the same rounds is: the cook's layout anew is a cut, as the capture's last
+    // round is, but the pane drew the frames of a cook's wait first, so temporal AA's jitter stands elsewhere in its
+    // turn (4,856 pixels by at most 18 of 226,200 here, on an Apple M5; 7,394 by 29 before a layout was a cut, its
+    // history kept). That the beacon is drawn is the note gone and the pane's own change above.
     assert!(
         most <= 40 && count < all / 20,
         "after the cook: {count} of {all} pixels differ, by up to {most}"
@@ -3811,11 +3843,11 @@ fn a_scripted_placement_from_the_browser_draws_after_its_cook() {
     let outside = view.stage().expect("stood").show.outside;
     let shown = zone_as_shown(&mut harness);
     assert_eq!(shown.0.len(), opened.0.len() + 1, "one more laid out");
-    let (_, frame) = capture_zone(&gpu, &plan.packs, "proving_ground", pixels, outside, &[opened, shown]);
+    let (_, frame) =
+        capture_zone_after_cook(&gpu, &plan.packs, "proving_ground", pixels, outside, &[opened, shown]);
     keep(&frame, "zone_placed_beacon");
     let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
-    // As the beacon's other test: the pane drew the cook's wait, the beacon missing, which temporal AA's history
-    // keeps.
+    // As the beacon's other test: the pane drew the cook's wait, so temporal AA's jitter stands elsewhere.
     assert!(
         most <= 40 && count < all / 20,
         "after the cook: {count} of {all} pixels differ, by up to {most}"
@@ -5130,4 +5162,303 @@ fn a_foliage_cell_shows_what_a_capture_of_its_field_does() {
     // The cook's copy is large: gone once it has proved what it's for.
     drop(harness);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cooks the grove into `cook` as its zone's pack, `zone_grove`, which the zone pane lays out by the zone's stem, and
+/// names it in the cook's release.
+fn cook_grove_zone(grove: &foliage_cook::Grove, cook: &Path) {
+    cook_grove_zone_with(grove, cook, None);
+}
+
+/// [`cook_grove_zone`], with `sets` in place of the grove's own if given: plants where an older cook stood them.
+fn cook_grove_zone_with(
+    grove: &foliage_cook::Grove,
+    cook: &Path,
+    sets: Option<std::collections::BTreeMap<sapphire_zone::grid::CellCoord, Vec<u8>>>,
+) {
+    let grove_there = foliage_cook::Grove { cook: cook.to_owned(), ..grove.clone() };
+    match sets {
+        Some(sets) => grove_there.cook_with_sets(sets),
+        None => grove_there.cook(),
+    };
+    let pack = sapphire_zone::pack_name("grove");
+    let file = |name: &str| cook.join(sapphire_assets::pack::file_name(name));
+    std::fs::rename(file("grove"), file(&pack)).expect("named as the zone's pack");
+    release_too(cook, &pack);
+}
+
+/// The editor's cooker for the grove's zone: each cook it asks for (a save's) is [`cook_grove_zone`] of the files as
+/// saved, landed at once.
+#[derive(Debug)]
+struct GroveZoneCook(foliage_cook::Grove);
+
+impl Runner for GroveZoneCook {
+    fn reads(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn start(&mut self, _: bool) -> Result<Option<Box<dyn Running>>, CookRefusal> {
+        cook_grove_zone(&self.0, &self.0.cook);
+        Ok(Some(Box::new(GroveZoneCooked)))
+    }
+}
+
+/// [`GroveZoneCook`]'s cook, landed.
+#[derive(Debug)]
+struct GroveZoneCooked;
+
+impl Running for GroveZoneCooked {
+    fn finish(&mut self, _: bool) -> Option<Result<Cooked, CookRefusal>> {
+        Some(Ok(Cooked { packs: vec![sapphire_zone::pack_name("grove")], files: Vec::new() }))
+    }
+}
+
+/// An editor on the grove's zone (`foliage_cook`'s grove on its terrain), as `--run` starts one, its cook the grove's
+/// and its roots the grove's content, the viewport's tab in front.
+fn grove_zone_editor(grove: &foliage_cook::Grove) -> Editor {
+    let mut editor = Editor::new(Options {
+        file: Some(grove.foliage.with_file_name("grove.zone.ron")),
+        content: Some(grove.cook.clone()),
+        link: None,
+        pipeline: None,
+        game: None,
+    });
+    editor.documents_mut().set_roots(vec![grove.root.clone()]);
+    editor.documents_mut().rescan().expect("a look");
+    editor.shell_mut().open(Pane::Viewport);
+    editor
+}
+
+/// The zone pane draws the zone's terrain, foliage and grass (M6 W14c), and a brush's stroke on the terrain as it
+/// goes, before any cook: what a capture stage draws of the same zone laid out from a cook of the stroke's tiles once
+/// they're saved, from the same camera, at the same tier and hour, through the same history (the zone as cooked
+/// before the stroke, then the cook after it, taken as the viewport takes a cook that lands), but for the plants: a
+/// cook stands them on the new heights, the pane where the last cook stood them, until a cook lands in the viewport,
+/// which lays the zone out again and draws what a fresh stage stood on that cook draws.
+///
+/// The zone is the grove on its terrain (`foliage_cook`, a scratch zone the test cooks with its stand-in: 4 by 4
+/// cells of 32 m, flat, its plants cooked on its tiles' heights, its meadow's cover growing the grass clumps), its
+/// kinds the shipped foliage samples' meshes, beside a copy of the desktop cook, whose character every zone stage
+/// holds. The stroke raises the ground about the zone's origin, under the view, by up to 2 m: its tiles reach the
+/// pane's stage as the editor's documents hold them (`Content::lay_layout_terrain`), and the grass the ring placed
+/// there stands again on the raised ground. A script's stroke runs between two frames, so the pane takes it as a
+/// stroke's end: the zone laid out again, its tiles laid on it. A second stroke, held over a settle, shows as it
+/// goes, and its end's cook lands in the viewport.
+#[test]
+#[ignore = "needs a GPU and a cook"]
+fn a_stroke_on_the_zone_pane_draws_what_a_capture_of_its_cook_does() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("zone_stroke");
+    let _ = std::fs::remove_dir_all(&dir);
+    let grove = foliage_cook::Grove::on_terrain_with(&dir, &sampled_grove());
+    copy_folder(&cook(), &grove.cook);
+    cook_grove_zone(&grove, &grove.cook);
+    let sets_before = grove.sets();
+    let gpu = device();
+    let painter = Painter::new(&gpu, PLAIN);
+    let mut harness = harness_on(&painter, grove_zone_editor(&grove), (1200.0, 700.0), 1.0);
+    let mut view = StageView::default();
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the zone is laid out whole");
+    let stage = view.stage().expect("stood");
+    assert!(stage.renderer.has_terrain(), "the zone's terrain is on the stage");
+    let field = stage.renderer.stats().foliage_field;
+    let cells = stage.content.zone_field_stats();
+    println!("the field: {field:?}; its cells: {cells:?}");
+    assert!(
+        field.kinds == 3 && field.plants > 0 && field.draws > 0,
+        "the field drew the zone's plants: {field:?}"
+    );
+    assert!(cells.grass_chunks > 0, "the grass ring placed the meadow's grass about the camera: {cells:?}");
+    let outside = stage.show.outside;
+    assert!(outside.is_some(), "a zone's view is from outside");
+    let rect = harness.state_mut().viewport().rect().expect("shown");
+    let (_, pixels) = on_pixels(rect, 1.0);
+    let before = painter.paint(&gpu, &harness);
+
+    let stroke = r#"(version: 1, commands: [
+        Brush(Some((paints: Terrain(Raise(2.0)), radius: 4.0, strength: 1.0, falloff: 0.5))),
+        BrushDown(from: (-3.0, 50.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0),
+        BrushTo(from: (0.0, 50.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0),
+        BrushTo(from: (3.0, 50.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0),
+        BrushUp])"#;
+    harness.state_mut().run_script(&Script::parse(stroke).expect("a script")).expect("stroked");
+    assert_eq!(harness.state().cooks_landed(), 0, "no cook: the pane draws the stroke from the documents");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the stroke's tiles are drawn");
+    let shell = painter.paint(&gpu, &harness);
+    let drawn = read_texture(&gpu, view.frame().expect("drawn"));
+    assert_eq!(differences(&drawn, &shell, rect, 1.0, 0).1, 0, "the pane is its frame");
+    let (_, raised, _) = differences(&before, &shell, egui::Rect::ZERO, 1.0, 0);
+    println!("the stroke moves {raised} pixels of the pane");
+    assert!(raised > 5000, "the stroke shows on the pane: {raised} pixels");
+    let tile = grove.tile(sapphire_zone::grid::CellCoord { x: -1, z: -1 });
+    assert!(tile.heights.iter().any(|&height| height > 0), "the stroke's end saved its tiles");
+
+    // A capture: a zone stage of its own laying the zone out whole from the cook before the stroke, then from a
+    // cook of the stroke as saved, taken as a cook landing in the viewport is: with `sets`, the plants stand where
+    // the cook before the stroke stood them, as the pane's do.
+    // Its rounds draw as many frames as the pane has, a settle each, so temporal AA's jitter is at the pane's.
+    let pack = sapphire_zone::pack_name("grove");
+    let rounds = |view: &StageView| {
+        let frames = view.frames();
+        assert_eq!(frames % u64::from(SETTLING_FRAMES), 0, "the pane drew whole settles: {frames} frames");
+        println!("the pane has drawn {frames} frames");
+        vec![pixels; (frames / u64::from(SETTLING_FRAMES)) as usize]
+    };
+    let sizes = rounds(&view);
+    let capture_with = |name: &str, whole: bool, sets: Option<&std::collections::BTreeMap<_, _>>| {
+        let cook_dir = dir.join(name);
+        let _ = std::fs::remove_dir_all(&cook_dir);
+        copy_folder(&grove.cook, &cook_dir);
+        let mut stage = stand_zone_stage(&Host::with_content_at(&cook_dir), &gpu).expect("stands");
+        stage.show.outside = outside;
+        capture(&mut stage, &sizes, |stage, round| {
+            let Stage { scene, content, renderer, gpu, .. } = stage;
+            if round == 1 {
+                cook_grove_zone_with(&grove, &cook_dir, sets.cloned());
+                let release = sapphire_assets::manifest::Manifest::read(
+                    &std::fs::read(cook_dir.join("release.smanifest")).expect("the release"),
+                )
+                .expect("it reads");
+                let taken = content.take_cook(&release);
+                assert!(taken.refused.is_empty(), "the stroke's cook is taken");
+                scene.close_layout();
+            }
+            let layout = if whole {
+                scene.lay_out_whole_zone(content, &pack, &[], renderer, gpu)
+            } else {
+                scene.lay_out_zone(content, &pack, &[], renderer, gpu)
+            };
+            assert!(layout.expect("laid out").missing.is_empty());
+        })
+    };
+    let frame = capture_with("capture", true, Some(&sets_before));
+    is_a_picture(&frame, "zone_stroke");
+    keep(&shell, "zone_stroke_pane");
+    let (most, count, all) = differences(&frame, &shell, rect, 1.0, 0);
+    println!("after a stroke: {count} of {all} pixels differ from a capture of its cook, by at most {most}");
+    assert_runs_agree(most, count, "after a stroke");
+    // The stroke's own cook stands the plants on the raised ground, which the pane doesn't until a cook lands.
+    let cooked = capture_with("capture_cooked", true, None);
+    let (_, moved_plants, _) = differences(&cooked, &shell, rect, 1.0, 0);
+    println!("the stroke's cook moves {moved_plants} pixels of plants");
+    assert!(moved_plants > 4, "the stroke's cook stands plants on the raised ground: {moved_plants} pixels");
+    // Without its world, the zone's layout is the sky and nothing: the terrain, the plants and the grass were drawn.
+    let bare = capture_with("capture_bare", false, None);
+    let (_, ground, _) = differences(&bare, &shell, rect, 1.0, 0);
+    println!("the zone's world is {ground} pixels");
+    assert!(ground > all / 2, "the terrain and its plants fill the view: {ground} of {all} pixels");
+
+    // A stroke under way shows as it goes, its tiles written into the terrain a frame at a time. Its end is saved
+    // and cooked, and the cook lands in the viewport, which lays the zone (no placements) out again on it.
+    let held = r#"(version: 1, commands: [
+        BrushDown(from: (-3.0, 50.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0),
+        BrushTo(from: (3.0, 50.0, 0.0), toward: (0.0, -1.0, 0.0), pressure: 1.0)])"#;
+    harness.state_mut().run_script(&Script::parse(held).expect("a script")).expect("held");
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the stroke's tiles are drawn as it goes");
+    let going = painter.paint(&gpu, &harness);
+    let (_, moved, _) = differences(&shell, &going, egui::Rect::ZERO, 1.0, 0);
+    println!("a stroke under way moves {moved} pixels of the pane");
+    assert!(moved > 1000, "the stroke shows as it goes: {moved} pixels");
+    harness.state_mut().cook_with(Box::new(GroveZoneCook(grove.clone())));
+    let up = "(version: 1, commands: [BrushUp])";
+    harness.state_mut().run_script(&Script::parse(up).expect("a script")).expect("up");
+    land_cooks(&mut harness, &mut view, &gpu, &painter, 1);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    assert_eq!(harness.state_mut().viewport().note(), None, "the cook is laid out");
+    let stage = view.stage().expect("stood");
+    assert!(stage.renderer.has_terrain(), "the zone is laid out again on the cook that landed");
+    let landed = painter.paint(&gpu, &harness);
+    // A fresh stage stood on that cook, drawing as many frames as the pane has.
+    let fresh_dir = dir.join("capture_fresh");
+    let _ = std::fs::remove_dir_all(&fresh_dir);
+    copy_folder(&grove.cook, &fresh_dir);
+    let mut fresh = stand_zone_stage(&Host::with_content_at(&fresh_dir), &gpu).expect("stands");
+    fresh.show.outside = outside;
+    let sizes = rounds(&view);
+    let last = sizes.len() - 1;
+    let frame = capture(&mut fresh, &sizes, |stage, round| {
+        let Stage { scene, content, renderer, gpu, .. } = stage;
+        // Laid out again for the last settle, as the pane's last one was: a layout is a cut, so its frames from
+        // there are a fresh layout's.
+        if round == last {
+            scene.close_layout();
+        }
+        let layout = scene.lay_out_whole_zone(content, &pack, &[], renderer, gpu);
+        assert!(layout.expect("laid out").missing.is_empty());
+    });
+    let (most, count, all) = differences(&frame, &landed, rect, 1.0, 0);
+    println!(
+        "after a cook lands: {count} of {all} pixels differ from a fresh stage on it, by at most {most}"
+    );
+    assert_runs_agree(most, count, "after a cook lands");
+    drop(harness);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the zone pane's layout of a whole zone does again, as a stroke's end and a landed cook lay it out (M6 W14c's
+/// review), on the benchmark's nature zone (`cargo xtask bench-content --preset ci --with-content`): the zone laid
+/// out whole, then taken down and laid out again from nothing three times, each settled. Counted for each: the bytes
+/// the asset server read and decoded, the cells' sets and plants the field took, the terrain's tiles given and the
+/// grass chunks the ring placed. A layout again reads nothing: it takes the sets the last one held, as loaded, and
+/// the rest is still resident. With `--nocapture` it
+/// prints each layout's stand and settle times too, which only a quiet window's run reads (the orchestrator's).
+#[test]
+#[ignore = "needs a GPU and the benchmark's cook with content"]
+fn a_whole_layout_of_the_nature_zone_again_reads_nothing_again() {
+    let dir = root().join("target/bench/ci/with-content/desktop");
+    assert!(
+        dir.join(sapphire_assets::pack::file_name("zone_nature")).exists(),
+        "no benchmark cook: `cargo xtask bench-content --preset ci --with-content` makes it"
+    );
+    let gpu = device();
+    let mut stage = stand_zone_stage(&Host::with_content_at(&dir), &gpu).expect("stands");
+    let mut read = Vec::new();
+    // What the stage stood with before any zone: its character and sky, which the zone's water then builds again with
+    // its constant (`FOG_UNDER_WATER`), as a trip to a zone bringing a constant does (M6 Z1c).
+    let stood = stage.renderer.built_pipelines().len();
+    for round in 0..4 {
+        let admitted = stage.content.stats().admitted_total;
+        let stopwatch = Stopwatch::start();
+        stage.scene.close_layout();
+        let Stage { scene, content, renderer, gpu, .. } = &mut stage;
+        let layout = scene.lay_out_whole_zone(content, "zone_nature", &[], renderer, gpu).expect("laid out");
+        assert!(layout.missing.is_empty());
+        let stood = stopwatch.elapsed();
+        let settled = Stopwatch::start();
+        let _ = capture(&mut stage, &[(320, 180)], |_, _| {});
+        let settled = settled.elapsed();
+        let bytes = stage.content.stats().admitted_total - admitted;
+        let shape = stage.renderer.terrain_shape().expect("the nature zone's terrain");
+        let field = stage.renderer.stats().foliage_field;
+        let cells = stage.content.zone_field_stats();
+        println!(
+            "layout {round}: {bytes} bytes read; {} tiles given; field {} cells, {} plants; grass {} chunks, {} \
+             clumps; stood in {stood:?}, settled in {settled:?} (16 frames)",
+            shape.cells[0] * shape.cells[1],
+            field.cells,
+            field.plants,
+            cells.grass_chunks,
+            cells.grass_plants,
+        );
+        assert!(
+            field.plants > 0 && cells.grass_chunks > 0,
+            "the zone's plants and grass: {field:?} {cells:?}"
+        );
+        read.push(bytes);
+    }
+    assert!(
+        read[0] > 0 && read[1..].iter().all(|&bytes| bytes == 0),
+        "a layout again reads nothing: {read:?}"
+    );
+    // The layouts build what they draw once, through the pipelines the first declared (exit test 7's "built once"):
+    // the grass trail's constant among them, or the field's every piece is built again (M6 W14c's line review).
+    let built = stage.renderer.built_pipelines();
+    let twice = sapphire_render::built_twice(&built[stood..]);
+    assert!(
+        twice.is_empty(),
+        "built again: {}",
+        twice.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
+    );
 }

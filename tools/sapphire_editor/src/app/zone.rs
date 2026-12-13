@@ -705,7 +705,23 @@ pub(super) fn zone_shown<'a>(
         Some(cache) => (cache.whole(documents)?, cache.whole.is_none().then(|| file.revision())),
         None => (file.last_good()?, Some(file.revision())),
     };
-    Some(ZoneShown { id, stem, document, revision, gizmo, brush: None, marks, overlay: panel.overlay(id) })
+    // Its terrain's open tiles, which a stroke opens as it reaches them (M6 W14c).
+    let tiles = document
+        .terrain
+        .map_or_else(Vec::new, |terrain| crate::terrain::open_tiles_shown(documents, terrain));
+    let overlay = panel.overlay(id);
+    Some(ZoneShown {
+        id,
+        stem,
+        document,
+        revision,
+        gizmo,
+        brush: None,
+        marks,
+        overlay,
+        tiles,
+        stroking: false,
+    })
 }
 
 impl ZonePanel {

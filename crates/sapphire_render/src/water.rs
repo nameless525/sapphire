@@ -51,8 +51,17 @@
 //!   above 0) draws its ripples riding it along the ribbon's `v` at the current's speed, in two phases half a
 //!   cycle apart with a noise moving each point's start ([`WaterSettings::flow_phases`]: one on Mobile-Low),
 //!   foam where it runs fast and shallow by the shore or a rock, and each of its falls ([`WaterFall`], the river
-//!   cook's, at most [`MAX_FALLS`] a body) streaks down its face and foam bands at its lip and foot. A still
-//!   body's pixels take none of it, as they were. The material holds the terms (`WaterMaterial::flow`).
+//!   cook's, at most [`MAX_FALLS`] a body) draws its sheet and the foam where it lands. A still body's pixels take
+//!   none of it, as they were. The material holds the terms (`WaterMaterial::flow`).
+//! - **A fall's look** (M6 H8b, under `WATER_LOOK`): the cook curves the sheet over its lip; its face takes its slope
+//!   from the drawn triangles (the world position's screen derivatives), so a vertex carries no normal. From a
+//!   lip band before its lip to its foot, the face draws a sheet over the water: two thin layers of threads riding
+//!   down at the current's speed and faster (the second where the tier rides two ripple layers: not Mobile-Low), with
+//!   gaps in its cover that widen toward the foot so the cliff shows through, sides wandering on noise, the water's
+//!   teal where it pours thick over the lip and white once thrown, lit on its own slope. Where it lands, a core of
+//!   whole foam and a ring broken by the current's noise spread over the pool. Far off, the sheet's cover fades to
+//!   its expected share and the foam's pattern to its mean, the foam's edges softening by the pixel's width, so a
+//!   far sheet keeps its gaps' share and the foot the same pale ring. No pass, binding or pipeline: the same pixels, behind the look's override.
 //! - **The coast** (M6 H2, `sapphire_look::water`'s coast model): the sea's info texture is its cooked band along the
 //!   zone's coast, ringed by land on its landward side (or one texel of open sea where it has none), which its grid's
 //!   vertex stage reads too (outside the band, its nearest edge texel, so the sea rests under the land past it, as do
@@ -3358,6 +3367,132 @@ mod tests {
         assert!(shown.windows(2).all(|pair| pair[1] <= pair[0] + 1e-5), "it only falls: {shown:?}");
         assert!(shown[4] > 0.999, "whole at a fifth of a cell: {shown:?}");
         assert!(shown[15..].iter().all(|&shown| shown == 0.0), "none past three quarters: {shown:?}");
+    }
+
+    /// A fall's foot keeps its foam at a distance (M6 H8b): over the ring where it lands, the foam a pixel 0.2, 0.5, 1
+    /// and 2 m wide sees (200 m off at 1080 rows and a 60° view, and the low goldens' and a grazing pool's) has the
+    /// mean a pixel 5 mm wide sees (5 m off) within a tenth (three twentieths at 2 m, where the softened edges' area
+    /// tells), its broken pattern fading to its mean rather than to
+    /// nothing, its spread falling as it does; the core whole close and at 0.2 m; and up close the pattern breaks the
+    /// ring.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_falls_foot_keeps_its_foams_mean_from_close_to_far() {
+        let source = look_functions(&[
+            "water_step",
+            "water_octave",
+            "water_hash",
+            "water_value_noise",
+            "water_foot_foam",
+        ]);
+        let foam = |footprint: f32| {
+            // The foot 10 m wide, its foam reaching 3 m downstream: 12 m across by 4.6 m along, the noise read at eight
+            // places a ring apart so its own mean is the noise's.
+            let inputs: Vec<[f32; 4]> = (0..8 * 120 * 46)
+                .map(|at| {
+                    let (place, x, y) = (at / (120 * 46), at % 120, at / 120 % 46);
+                    [
+                        -6.0 + x as f32 * 0.1 + 0.05,
+                        -0.6 + y as f32 * 0.1 + 0.05,
+                        footprint,
+                        place as f32 * 13.7,
+                    ]
+                })
+                .collect();
+            let found = shaders::evaluate_on_gpu(
+                &source,
+                None,
+                "vec4<f32>(water_foot_foam(input.xy, 5.0, 3.0, \
+                 water_value_noise((input.xy + vec2<f32>(input.w, 0.0)) * vec2<f32>(0.9, 0.35), 17u), input.z), \
+                 0.0, 0.0, 0.0)",
+                &inputs,
+            );
+            let count = found.len() as f32;
+            let mean = found.iter().map(|at| at[0]).sum::<f32>() / count;
+            let spread = (found.iter().map(|at| (at[0] - mean).powi(2)).sum::<f32>() / count).sqrt();
+            let r =
+                |input: &[f32; 4]| (input[0] / 5.0).hypot(input[1] / if input[1] > 0.0 { 3.0 } else { 0.6 });
+            let core =
+                found.iter().zip(&inputs).filter(|(_, input)| r(input) < 0.25).all(|(at, _)| at[0] > 0.99);
+            (mean, spread, core)
+        };
+        let (close, close_spread, close_core) = foam(0.005);
+        let (_, _, far_core) = foam(0.2);
+        assert!(close > 0.1 && close_core && far_core, "foam {close}, its core whole near and at 0.2 m");
+        let mut spread = close_spread;
+        // Within a tenth to a metre; at 2 m within three twentieths, the softened edges' area growing with their
+        // radius (0.18 to 0.2).
+        for (footprint, within) in [(0.2, 0.1), (0.5, 0.1), (1.0, 0.1), (2.0, 0.15)] {
+            let (far, far_spread, _) = foam(footprint);
+            assert!(
+                (far - close).abs() <= within * close,
+                "its mean {close} near, {far} at a {footprint} m pixel"
+            );
+            assert!(far_spread <= spread + 1e-3, "its spread grows at a {footprint} m pixel: {far_spread}");
+            spread = far_spread;
+        }
+        assert!(close_spread > spread * 1.5, "broken near: {close_spread} against {spread} at 2 m");
+    }
+
+    /// A fall's sheet keeps its cover at a distance (M6 H8b): where its gaps open below 0.08, 0.35 and 0.62 of its
+    /// threads' noise (the lip, the middle, the foot), the share pixels 5 mm and 7 cm wide cover (up close, and where
+    /// the fine layer has faded and the coarse still shows) is within a tenth of the share a pixel 1 m wide covers, so
+    /// a far sheet neither turns solid at the top nor empty at the foot. The threads are `water_sheet_threads`', as
+    /// the sheet reads them: one layer and two, at a phase's peak (weights 1 and 0) and at the even crossfade, each
+    /// layer's noise the phases' weighted mean, its spread `water_phases_spread`'s, as `water_ridden_spread` takes it.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_falls_sheet_keeps_its_cover_from_close_to_far() {
+        let source = look_functions(&[
+            "water_step",
+            "water_octave",
+            "water_hash",
+            "water_value_noise",
+            "water_sheet_threads",
+            "water_sheet_cover",
+            "water_phases_spread",
+        ]) + "
+fn ride(at: vec2<f32>, salt: u32, weights: vec2<f32>) -> vec2<f32> {
+    let noise = weights.x * water_value_noise(at, salt) + weights.y * water_value_noise(at + vec2<f32>(17.3, 5.9), salt + 1u);
+    return water_phases_spread(noise, weights.x + weights.y, dot(weights, weights));
+}
+";
+        let cover = |gaps: f32, footprint: f32, layers: u32, weights: [f32; 2]| {
+            let inputs: Vec<[f32; 4]> = (0..200 * 200)
+                .map(|at| {
+                    [(at % 200) as f32 * 0.093 + 0.01, (at / 200) as f32 * 0.271 + 0.02, gaps, footprint]
+                })
+                .collect();
+            let w = format!("vec2<f32>({:?}, {:?})", weights[0], weights[1]);
+            let found = shaders::evaluate_on_gpu(
+                &source,
+                None,
+                &format!(
+                    "vec4<f32>(water_sheet_cover(water_sheet_threads(ride(input.xy * WATER_SHEET_THREADS.xy, 41u, {w}), \
+                     ride(input.xy * WATER_SHEET_THREADS.zw, 43u, {w}), water_octave(input.w * WATER_SHEET_THREADS.z), \
+                     {layers}u), input.z, water_octave(input.w * WATER_SHEET_THREADS.x)), 0.0, 0.0, 0.0)"
+                ),
+                &inputs,
+            );
+            found.iter().map(|at| at[0]).sum::<f32>() / found.len() as f32
+        };
+        let mut found = Vec::new();
+        for layers in [1, 2] {
+            for weights in [[1.0, 0.0], [0.5, 0.5]] {
+                for gaps in [0.08, 0.35, 0.62] {
+                    let far = cover(gaps, 1.0, layers, weights);
+                    let near = [0.005, 0.07].map(|footprint| cover(gaps, footprint, layers, weights));
+                    found.push((layers, weights, gaps, near, far));
+                }
+            }
+        }
+        for &(layers, weights, gaps, near, far) in &found {
+            assert!(
+                near.iter().all(|close| (far - close).abs() <= 0.1),
+                "{layers} layers, weights {weights:?}, gaps at {gaps}: cover {near:?} near, {far} far; all {found:?}"
+            );
+            assert!(near[0] < 1.0 || gaps < 0.1, "gaps at {gaps} open up close: {near:?}");
+        }
     }
 
     /// Slow running water never pops (M6 H3b): at every speed up to a running river's, from at rest through the

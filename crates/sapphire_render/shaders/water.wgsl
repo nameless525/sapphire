@@ -53,9 +53,16 @@
 //   the lake, or past a fall's foam at its mouth on into it (`flow.zw`), and the phases close on one pattern over
 //   at least `WATER_CLOSE_LEAST` metres ending where the rest ends, so the ripples meet the lake's still ones.
 //   Foam gathers where it runs fast and shallow near the shore or a rock, by the river cook's thresholds
-//   (`water_rapids`), and each fall (`water_body.falls`, the cook's lip and foot along the river) draws streaks
-//   riding down its face and foam bands at its lip and its foot. Still water takes none of it: a lake's pixels
-//   are as they were.
+//   (`water_rapids`), and each fall (`water_body.falls`, the cook's lip and foot along the river) draws its sheet and
+//   the foam where it lands. Still water takes none of it: a lake's pixels are as they were.
+// - **A fall** (M6 H8b, under `WATER_LOOK`): the cook curves its sheet down from the lip; the face takes its slope
+//   from the drawn triangles (the world position's screen derivatives), so a vertex carries no normal. Its face
+//   draws a sheet over the water (`water_fall_sheet`): thin threads riding down in two layers (one where the tier
+//   rides one ripple layer), gaps that widen toward the foot, ragged sides, teal where it pours thick over the lip
+//   and white once thrown, lit on its drawn slope. Where it lands, whole foam and a broken ring spreading over the
+//   pool (`water_foot_foam`). As a pixel outgrows the threads their cover fades to its expected share
+//   (`water_sheet_cover`) and the foam's pattern to its mean, so far off it is a veil keeping its gaps' share over
+//   the cliff and a pale ring, never a glitter, a solid block or nothing.
 // - **Light:** the bands lit by the key light (its cascades' shadow, tinted) and the frame's ambient; the sun's
 //   highlight; **sparkles**, footprint-sized glints of the sun, one a world cell where its hash passes the
 //   threshold, their edges filtered over the pixel's footprint so a turn of the camera moves their light little
@@ -169,6 +176,33 @@ const WATER_PHASE_JUMP: vec2<f32> = vec2<f32>(1.37, 2.61);
 const WATER_LIP_BAND: f32 = 0.6;
 const WATER_FOOT_BAND: f32 = 2.5;
 const WATER_FOOT_SHARE: f32 = 0.3;
+// A fall's sheet (M6 H8b): its threads' cells a metre across and along the ribbon's `v`, the coarser layer's then the
+// finer's, which rides faster by `WATER_SHEET_FAST` (Mobile-Low, one ripple layer, draws the coarser alone).
+const WATER_SHEET_THREADS: vec4<f32> = vec4<f32>(2.5, 0.35, 6.0, 0.7);
+const WATER_SHEET_FAST: f32 = 1.6;
+// How far its edges wander in or out, metres, on a noise of this many cells a metre along: no straight side.
+const WATER_SHEET_RAG: f32 = 0.6;
+const WATER_SHEET_RAG_CELLS: f32 = 0.8;
+// Below what share of its threads' noise the sheet opens, at the lip and at the foot, so its gaps widen as it falls
+// and the cliff shows through; and how soft a thread's edge is, of that noise.
+const WATER_SHEET_GAPS: vec2<f32> = vec2<f32>(0.08, 0.62);
+const WATER_SHEET_SOFT: f32 = 0.12;
+// The share of the threads' value noise above a threshold, for a threshold a share of it below the middle: 0.5 at the
+// middle, a line through the noise's measured shares at 0.35 (0.70) and 0.62 (0.34).
+const WATER_SHEET_SHARE: f32 = 1.35;
+// How white the sheet is where it pours thick over the lip, the water's own teal showing, and once it has fallen
+// a share of the way.
+const WATER_SHEET_WHITE: vec2<f32> = vec2<f32>(0.3, 1.0);
+const WATER_SHEET_THROWN: f32 = 0.4;
+// How far the key light wraps round the sheet: a falling sheet is lit through and scatters, so a face turned from the
+// sun still reads bright, never a grey slab.
+const WATER_SHEET_WRAP: f32 = 0.7;
+// The foam where a fall lands (M6 H8b, `water_foot_foam`): its whole core's radius and its broken ring's outer and
+// inner, shares of the foot's half width across and its foam's reach along; and the broken pattern's contrast about
+// its mean.
+const WATER_FOOT_CORE: f32 = 0.35;
+const WATER_FOOT_RING: vec2<f32> = vec2<f32>(0.55, 1.0);
+const WATER_FOOT_CONTRAST: f32 = 2.5;
 // The water debug views' values (M6 H7, `fs_water_debug`; `debug_view.wgsl`'s `DEBUG_DRAWN_WATER` and
 // `DEBUG_DRAWN_WATER_ARROW`): what drew the pixel, water or one of the flow's arrows over it.
 const WATER_DEBUG_DRAWN: f32 = 4.0;
@@ -720,9 +754,18 @@ fn water_rapids(speed: f32, depth: f32, shore: f32) -> f32 {
 // its ride has carried it, blended as the ripples are; the second phase's own noise closes on the first's with
 // `close`, as its jump does.
 fn water_ridden_noise(uv: vec2<f32>, speed: f32, start: f32, close: f32, scale: vec2<f32>, salt: u32) -> f32 {
+    return water_ridden_spread(uv, speed, start, close, scale, salt).x;
+}
+
+// `water_ridden_noise` and its spread about its mean as a share of one value noise's (M6 H8b): the phases' weighted
+// mean of noises read apart is narrower than one, `sqrt(Σ w²) / Σ w` of it (a half at an even crossfade), taken as
+// independent, as they are while the water runs (not quite in a river's closing reach before a lake, where `close`
+// draws the second phase toward the first's noise).
+fn water_ridden_spread(uv: vec2<f32>, speed: f32, start: f32, close: f32, scale: vec2<f32>, salt: u32) -> vec2<f32> {
     let rate = water_body.params.flow.y;
     var noise = 0.0;
     var weights = 0.0;
+    var squares = 0.0;
     for (var phase = 0u; phase < WATER_FLOW_PHASES; phase++) {
         let ride = water_ride(frame.time.x, rate, speed, start, phase);
         let weight = water_phase_weight(ride);
@@ -733,8 +776,16 @@ fn water_ridden_noise(uv: vec2<f32>, speed: f32, start: f32, close: f32, scale: 
         }
         noise += weight * value;
         weights += weight;
+        squares += weight * weight;
     }
-    return noise / max(weights, 1e-4);
+    return water_phases_spread(noise, weights, squares);
+}
+
+// The phases' weighted mean, from the sum of their weighted noises, of their weights and of their weights' squares,
+// and its spread as a share of one noise's: `sqrt(Σ w²) / Σ w` (M6 H8b). The sheet's cover test reads it too.
+fn water_phases_spread(noise: f32, weights: f32, squares: f32) -> vec2<f32> {
+    let total = max(weights, 1e-4);
+    return vec2<f32>(noise / total, sqrt(squares) / total);
 }
 
 // Running water's streaks at a pixel (M6 H8a), 0 to 1: pale threads drawn out along the current, riding it, so a river
@@ -753,11 +804,117 @@ fn water_band_at(v: f32, at: f32, before: f32, after: f32) -> f32 {
     return water_step(at - before - 0.5, at - before, v) * (1.0 - water_step(at + after, at + after + 0.5, v));
 }
 
-// The foam running water gathers at a pixel (M6 H3b), 0 to 1: its rapids' and its falls' (the streaks down a
-// fall's face, the bands at its lip and its foot), riding the current. `uv` is the ribbon's (across, along);
-// `current` the current's speed, `start` the ride's start noise, `close` how far its phases stand apart. Each
-// noise is read only where it shows.
-fn water_running_foam(info: WaterInfo, uv: vec2<f32>, current: f32, start: f32, close: f32) -> f32 {
+// A noise's value `value`, 0 to 1 about a mean of a half, as a pixel covering `cells` of its cells shows it (M6 H8b):
+// itself where the pixel is small, its mean where it would glitter, so what it draws keeps its mean at every distance.
+fn water_toward_mean(value: f32, cells: f32) -> f32 {
+    return mix(0.5, value, water_octave(cells));
+}
+
+// A fall's sheet at a pixel (M6 H8b).
+struct WaterSheet {
+    // How much the pixel is a fall's face, 0 to 1: from a lip band before its lip to its foot.
+    face: f32,
+    // How much of what's behind the face the sheet hides: its threads, its gaps and its ragged edges.
+    cover: f32,
+    // How white it is: the water's teal where it pours thick over the lip, white once thrown.
+    white: f32,
+}
+
+// The sheet a body's falls draw at `uv`, the ribbon's (across, along) (M6 H8b): two thin layers of threads riding down
+// at the current's `speed` and faster (`WATER_SHEET_THREADS`; one on Mobile-Low), opening in gaps that widen toward the
+// foot so the cliff shows through, its sides wandering on noise, and every noise fading to its mean where the pixel,
+// `footprint` metres wide, outgrows it, so a far fall is a paler veil, never a glitter or nothing. `start` and `close`
+// are the ride's (`water_running`).
+fn water_fall_sheet(uv: vec2<f32>, speed: f32, start: f32, close: f32, footprint: f32) -> WaterSheet {
+    var sheet = WaterSheet(0.0, 0.0, 0.0);
+    let count = min(u32(water_body.flow.y), WATER_MAX_FALLS);
+    for (var index = 0u; index < count; index++) {
+        let fall = water_body.falls[index];
+        let span = max(fall.y - fall.x, 1e-3);
+        let face = water_band_at(uv.y, fall.x, WATER_LIP_BAND, span);
+        if face <= 0.0 {
+            continue;
+        }
+        let t = saturate((uv.y - fall.x) / span);
+        // Each side wanders on a noise of its own, read beside the river.
+        let side = vec2<f32>(select(-8.0, 8.0, uv.x > 0.0), uv.y);
+        let rag = water_ridden_noise(side, speed, start, close, vec2<f32>(1.0, WATER_SHEET_RAG_CELLS), 47u);
+        let wander = 2.0 * water_toward_mean(rag, footprint * WATER_SHEET_RAG_CELLS) - 1.0;
+        let edge = 0.5 * mix(fall.z, fall.w, t) + WATER_SHEET_RAG * wander;
+        let across = 1.0 - water_step(edge - 0.4 - footprint, edge + footprint, abs(uv.x));
+        if across <= 0.0 {
+            sheet.face = max(sheet.face, face);
+            continue;
+        }
+        // The coarse threads drawn as they are while they show; the finer, which fade first, toward their mean; the
+        // two at one noise's contrast.
+        let coarse = water_ridden_spread(uv, speed, start, close, WATER_SHEET_THREADS.xy, 41u);
+        var fine = vec2<f32>(0.5, 1.0);
+        if WATER_RIPPLE_LAYERS > 1u {
+            fine = water_ridden_spread(uv, speed * WATER_SHEET_FAST, start, close, WATER_SHEET_THREADS.zw, 43u);
+        }
+        var threads = water_sheet_threads(
+            coarse, fine, water_octave(footprint * WATER_SHEET_THREADS.z), WATER_RIPPLE_LAYERS
+        );
+        let shown = water_octave(footprint * WATER_SHEET_THREADS.x);
+        let gaps = mix(WATER_SHEET_GAPS.x, WATER_SHEET_GAPS.y, water_step(0.1, 1.0, t));
+        let cover = water_sheet_cover(threads, gaps, shown);
+        threads = mix(0.5, saturate(threads), shown);
+        let white = mix(WATER_SHEET_WHITE.x, WATER_SHEET_WHITE.y, water_step(0.0, WATER_SHEET_THROWN, t));
+        sheet.face = max(sheet.face, face);
+        sheet.cover = max(sheet.cover, face * across * cover);
+        sheet.white = max(sheet.white, white * (0.8 + 0.4 * (threads - 0.5)));
+    }
+    return sheet;
+}
+
+// A fall's threads' noise at a pixel (M6 H8b), about a mean of a half at one value noise's contrast: the coarse
+// layer's `coarse` (its value and its spread, `water_ridden_spread`'s) and, with two `layers`, 0.6 of it and 0.4 of
+// the fine layer's `fine`, that shown by `fine_shown` (fading toward its mean as a pixel outgrows it), rescaled about
+// the half by the mix's spread. So the share passing any threshold is one noise's, `WATER_SHEET_SHARE`'s, at one
+// layer or two, at a phase's peak or the crossfade, near or between the layers' fades.
+fn water_sheet_threads(coarse: vec2<f32>, fine: vec2<f32>, fine_shown: f32, layers: u32) -> f32 {
+    var off = coarse.x - 0.5;
+    var spread = coarse.y;
+    if layers > 1u {
+        off = 0.6 * off + 0.4 * fine_shown * (fine.x - 0.5);
+        spread = length(vec2<f32>(0.6 * coarse.y, 0.4 * fine_shown * fine.y));
+    }
+    return 0.5 + off / max(spread, 1e-3);
+}
+
+// The share of a fall's sheet a pixel covers (M6 H8b), 0 to 1: where its threads' noise, `threads`, passes `gaps`,
+// softly; and as the pixel outgrows the threads (`shown` falling from 1 to 0, `water_octave`'s), the share the noise
+// passes `gaps` by on average (`WATER_SHEET_SHARE`), so a far sheet keeps its gaps' share instead of turning solid
+// where they are narrow and empty where they are wide.
+fn water_sheet_cover(threads: f32, gaps: f32, shown: f32) -> f32 {
+    let drawn = water_step(gaps - WATER_SHEET_SOFT, gaps + WATER_SHEET_SOFT, threads);
+    let expected = saturate(0.5 + (0.5 - gaps) * WATER_SHEET_SHARE);
+    return mix(expected, drawn, shown);
+}
+
+// The foam where a fall lands (M6 H8b), 0 to 1, at `at`: metres across from the river's middle and along past its foot.
+// The foot is `half` metres wide either side and its foam reaches `reach` metres downstream (a lip band upstream,
+// under the sheet): whole foam where the sheet lands and a ring about it broken by `broken`, the noise riding the
+// current, so it spreads and breaks up over the pool. Its edges soften by the pixel's `footprint` metres either way
+// alike and its broken pattern fades to its mean as the pixel outgrows it, so from across the valley it is the same
+// pale ring, never nothing.
+fn water_foot_foam(at: vec2<f32>, half: f32, reach: f32, broken: f32, footprint: f32) -> f32 {
+    let along = at.y / select(WATER_LIP_BAND, reach, at.y > 0.0);
+    let r = length(vec2<f32>(at.x / max(half, 1e-3), along));
+    let soft = footprint / max(min(half, reach), 1e-3);
+    let core = 1.0 - water_step(WATER_FOOT_CORE - soft, WATER_FOOT_CORE + soft, r);
+    let ring = 1.0 - water_step(WATER_FOOT_RING.x - soft, WATER_FOOT_RING.y + soft, r);
+    let shown = water_octave(footprint * 0.9);
+    let pattern = saturate(0.5 + (broken - 0.5) * WATER_FOOT_CONTRAST * shown);
+    return max(core, ring * pattern);
+}
+
+// The foam running water gathers at a pixel (M6 H3b), 0 to 1: its rapids' and where its falls land (M6 H8b), riding
+// the current. `uv` is the ribbon's (across, along); `current` the current's speed, `start` the ride's start noise,
+// `close` how far its phases stand apart; `footprint` the pixel's width, metres. Each noise is read only where it
+// shows.
+fn water_running_foam(info: WaterInfo, uv: vec2<f32>, current: f32, start: f32, close: f32, footprint: f32) -> f32 {
     let params = water_body.params;
     let speed = current * params.flow.x;
     // Rapids: the cook's score, ramping in from half what it keeps, broken by foam riding the current.
@@ -769,31 +926,19 @@ fn water_running_foam(info: WaterInfo, uv: vec2<f32>, current: f32, start: f32, 
         let kept = water_step(0.5 * WATER_RAPIDS_KEPT, 2.0 * WATER_RAPIDS_KEPT, score);
         foam = params.flow.z * kept * water_step(0.3, 0.6, broken + score * 0.5);
     }
-    // Falls: streaks down each face at the current's speed, a band at its lip and a broken one at its foot.
+    // Falls (M6 H8b): the foam where each lands, its sheet drawn by `water_fall_sheet`.
     let count = min(u32(water_body.flow.y), WATER_MAX_FALLS);
-    var streaks = -1.0;
     for (var index = 0u; index < count; index++) {
         let fall = water_body.falls[index];
-        let width = max(mix(fall.z, fall.w, saturate((uv.y - fall.x) / max(fall.y - fall.x, 1e-3))), 1e-3);
-        let across = 1.0 - water_step(0.5 * width - 0.5, 0.5 * width + 0.25, abs(uv.x));
-        let face = water_band_at(uv.y, 0.5 * (fall.x + fall.y), 0.5 * (fall.y - fall.x), 0.5 * (fall.y - fall.x));
-        let lip = water_band_at(uv.y, fall.x, WATER_LIP_BAND, WATER_LIP_BAND);
         let reach = max(WATER_FOOT_BAND, WATER_FOOT_SHARE * fall.w);
-        let foot_band = water_band_at(uv.y, fall.y, WATER_LIP_BAND, reach);
-        if across <= 0.0 || max(max(face, lip), foot_band) <= 0.0 {
+        let at = vec2<f32>(uv.x, uv.y - fall.y);
+        if at.y < -WATER_LIP_BAND - footprint || at.y > reach + footprint || abs(at.x) > 0.5 * fall.w + footprint {
             continue;
         }
-        // One streak pattern for every fall, read the first time a face shows.
-        if face > 0.0 && streaks < 0.0 {
-            streaks = water_ridden_noise(uv, speed, start, close, vec2<f32>(2.5, 0.25), 19u);
-        }
-        if foot_band > 0.0 && score <= 0.5 * WATER_RAPIDS_KEPT {
+        if score <= 0.5 * WATER_RAPIDS_KEPT {
             broken = water_ridden_noise(uv, speed, start, close, vec2<f32>(0.9, 0.35), 17u);
         }
-        let fade = 1.0 - saturate((uv.y - fall.y) / reach);
-        let foot = foot_band * water_step(0.15, 0.45, broken * fade + 0.25 * fade);
-        let fall_foam = max(max(face * water_step(0.35, 0.7, max(streaks, 0.0)), lip), foot);
-        foam = max(foam, params.flow.w * fall_foam * across);
+        foam = max(foam, params.flow.w * water_foot_foam(at, 0.5 * fall.w, reach, broken, footprint));
     }
     return saturate(foam);
 }
@@ -1335,7 +1480,7 @@ fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
             let streaks = WATER_STREAK_PALE * water_streaks(in.uv, info.shore, running, footprint);
             band = mix(band, params.foam.rgb, streaks);
         }
-        foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z));
+        foam = max(foam, water_running_foam(info, in.uv, running.x, running.y, running.z, footprint));
     }
     // Where the sea gives way to its breakers (M6 H2), so do its whitecaps (M6 H6): the coast's read, once.
     var give_way = 1.0;
@@ -1433,7 +1578,23 @@ fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
     // Foam lies on the water, over the film.
     film *= 1.0 - foam;
     let alpha = 1.0 - (1.0 - water_cover) * (1.0 - film) * (1.0 - gloss);
-    var color = water_fogged(vec4<f32>(rgb * (1.0 - film) + env * gloss, alpha), in.world_position);
+    var surface_color = vec4<f32>(rgb * (1.0 - film) + env * gloss, alpha);
+    if WATER_LOOK && water_body.flow.y > 0.0 {
+        // A fall's face (M6 H8b) draws its sheet over the water, lit on its own curve: the drawn triangle's face,
+        // turned to the eye, leaning downstream where it bends over and falls, so it is white where it catches the
+        // sun.
+        let sheet = water_fall_sheet(in.uv, running.x * params.flow.x, running.y, running.z, footprint);
+        if sheet.face > 0.0 {
+            let drawn = cross(along_x, along_y);
+            let face = select(vec3<f32>(0.0, 1.0, 0.0), normalize(drawn), dot(drawn, drawn) > 1e-20);
+            let lean = select(face, -face, dot(face, dir) > 0.0);
+            let wrapped = saturate((dot(lean, l) + WATER_SHEET_WRAP) / (1.0 + WATER_SHEET_WRAP));
+            let light = sun * wrapped + ambient_light(lean);
+            let tint = mix(params.middle.rgb, params.foam.rgb, sheet.white) * light;
+            surface_color = mix(surface_color, vec4<f32>(tint * sheet.cover, sheet.cover), sheet.face);
+        }
+    }
+    var color = water_fogged(surface_color, in.world_position);
     if WATER_REFRACTION {
         color = water_refracted(color, in.clip_position, in.world_position, n, depth);
     }

@@ -1786,8 +1786,9 @@ fn the_seas_rings_leave_no_pinhole_at_a_grazing_angle() {
 
 /// Running water (M6 H3b): over a shallow bed a metre from the shore, a current of 3.5 m/s foams by the river
 /// cook's rapids rule and its foam rides on with the clock, while the same body still (no current, or the frame's
-/// `still_water`) draws as still water to the byte and never moves; a fall's lip band draws only where the water
-/// runs. The material draws no shore foam, no ripples and no reflection, so foam is all that's added.
+/// `still_water`) draws as still water to the byte and never moves; a fall's sheet and the foam where it lands
+/// (M6 H8b) draw only where the water runs. The material draws no shore foam, no ripples and no reflection, so foam
+/// is all that's added.
 #[test]
 #[ignore = "needs a GPU"]
 fn running_water_foams_by_its_rapids_and_rides_the_clock() {
@@ -1830,11 +1831,15 @@ fn running_water_foams_by_its_rapids_and_rides_the_clock() {
     // A slow current over the same bed foams nowhere: under the rapids' least speed.
     let slow = draw(&Lake::new(strips, 4).running(1.4), &[], 1.0, false);
     assert_eq!(green(&slow), 0, "a slow current draws no rapids");
-    // A fall over the lake's middle (its `v` runs 0 to 1 across it) draws its lip's band there, and none on
-    // still water.
+    // A fall over the lake's middle (its `v` runs 0 to 1 across it) draws its sheet there and its foam past it, and
+    // none on still water.
     let fall = WaterFall { along: [0.45, 0.55], width: [20.0, 20.0] };
     let falling = draw(&Lake::new(strips, 4).running(1.4), &[fall], 1.0, false);
-    assert!(green(&falling) > falling.pixels.len() / 20, "a fall's bands: {} pixels", green(&falling));
+    assert!(
+        green(&falling) > falling.pixels.len() / 20,
+        "a fall's sheet and foam: {} pixels",
+        green(&falling)
+    );
     let still_fall = draw(&still_lake, &[fall], 1.0, false);
     assert!(still_fall.pixels == still.pixels, "still water draws no fall");
 }

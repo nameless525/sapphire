@@ -1507,12 +1507,14 @@ fn count_row(log: &str, row: &str, field: &str) -> u64 {
 /// as a game's next zone comes, then walks), **rain starting** (the zone's plan turns to rain at 19:00, frame
 /// [`RAIN_FRAME`], and the trip must have arrived before it, so the zone came dry), and **the camera going under
 /// water** at the coast (the rail's end, down the beach under the sea). Every frame steps, prepares and records,
-/// one in 25 drawn, and the run's row reads no first use, no pipeline built on the frame's thread, no frame that
-/// waited and none rebuilt; and it met each event: the trip arrived before the rain (`zone trip step`), rain fell on
-/// some drawn frames, and some drawn frames were under water, as some were in the valley's mist and the cave's
-/// dark. The bench runs 11,000 frames where the arrival and the rail take about 8,560 on Metal (a trip of 118
-/// frames, the rail's 8,306), so a cold trip on a slow GPU, which keeps 60 frames a second while it comes, still
-/// reaches the sea. Mobile-Low reads the desktop cook, as the encounter's does (lavapipe has no ASTC).
+/// one in 25 drawn (a frame not drawn misses no pipeline a drawn one would build: see
+/// [`the_exit_runs_day_plays_with_no_hitch_cold_and_warm_on_desktop_high`], M6 Z3), and the run's row reads no
+/// first use, no pipeline built on the frame's thread, no frame that waited and none rebuilt; and it met each
+/// event: the trip arrived before the rain (`zone trip step`), rain fell on some drawn frames, and some drawn frames
+/// were under water, as some were in the valley's mist and the cave's dark. The bench runs 11,000 frames where the
+/// arrival and the rail take about 8,560 on Metal (a trip of 118 frames, the rail's 8,306), so a cold trip on a slow
+/// GPU, which keeps 60 frames a second while it comes, still reaches the sea. Mobile-Low reads the desktop cook, as
+/// the encounter's does (lavapipe has no ASTC).
 /// The every-feature walk's frame the weather plan's rain starts at: 19:00, 15 minutes of the day after 18:45, at
 /// 60x and 60 steps a second.
 #[cfg(feature = "dev")]
@@ -1565,13 +1567,24 @@ fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm() {
 }
 
 /// Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): the zone's `day` rail at 600x under
-/// `bench/nature/day.weather_plan.ron`, from 07:00 through a storm starting, the first strike, a cave entered, the
-/// blizzard, a snow region entered and an aurora night, counted cold and then warm on Desktop-High and Mobile-Low.
+/// `bench/nature/day.weather_plan.ron`, from 07:00 through a storm starting, a cave entered, the blizzard, a snow
+/// region entered and an aurora night, counted cold and then warm on Desktop-High and Mobile-Low.
 /// Each run's row reads no first use, nothing built on the frame's thread, no wait and nothing rebuilt; and its count
-/// rows show precipitation fell, the snow covered and the cave's dark drew. The storm's first strike and the aurora
-/// have no count row: they're met by their hours falling within the walk. One in seven drawn, as Y9's walk: the
-/// shortest of them, the lightning's flash, lives 33 frames. A test a tier, each a CI lane of its own: the four walks
-/// in one outran the lane's 75 minutes on lavapipe (M6 line 45's CI, 2026-12-12).
+/// rows show precipitation fell, the snow covered, the cave's dark drew and the sky's optics drew (M6 Z3: the
+/// aurora, from 21:30). The strike isn't held: `world events` counts the world's effects' own events, and the
+/// strike's bolt is a spawned effect with none, which no row counts as spawned either (`world effects spawned` is
+/// the zone's placed effects); and `lightning flash`, the frames a strike's flash lit, reads not exercised on this
+/// walk's drawn frames at the plan's seed (M6 Z3, on Metal), so no strike in view falls on one. **This walk meets
+/// no strike yet:** exit test 15's first strike is owed by Y9 and W8b (a `--strike` in the walk's storm, and the
+/// bolt's pipelines prewarmed at a trip, which W8b left unbuilt).
+///
+/// One in seven drawn, as Y9's walk: the shortest of them, the lightning's flash, lives 33 frames. A frame not drawn
+/// misses no pipeline (M6 Z3): it steps, prepares and records as a drawn one does, and only skips executing the graph
+/// (`sapphire_stage`'s `frame.rs`, `lose_frames`). Every pipeline is built at warm-up, in `prepare`, or in
+/// `Renderer::record`'s own body (water's debug pipeline, the one built lazily, is asked for there), never in a pass's
+/// record closure, so a lost frame builds and counts every pipeline a drawn one would; an effect's variant its
+/// library didn't declare isn't built or drawn on any frame, drawn or lost. A test a tier, each a CI lane of its own:
+/// the four walks in one outran the lane's 75 minutes on lavapipe (M6 line 45's CI, 2026-12-12).
 #[cfg(feature = "dev")]
 #[test]
 #[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
@@ -1612,7 +1625,7 @@ fn exit_runs_day(tier: &str) {
             plan.to_str().expect("UTF-8"),
         ];
         let log = walked_with_no_hitch(&content, &what, tier, &args);
-        for row in ["precipitation drops", "cover snow", "dark fog volumes drawn"] {
+        for row in ["precipitation drops", "cover snow", "dark fog volumes drawn", "sky optics"] {
             assert!(count_row(&log, row, "total") > 0, "{what}: no {row}");
         }
     }

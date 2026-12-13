@@ -385,6 +385,10 @@ pub(crate) struct Counted {
     /// The sky's optics (M6 V11, `SkyStats`): how many drew on the frame, of the rainbow, the halo, the aurora and
     /// a moon in a phase other than full (the sky's pipelines grow by four for the plainest sky with them).
     pub sky_optics: u32,
+    /// 1 on a frame a lightning flash lit (M6 W8b, Z3; `LightningStats::flash`): what shows the weather struck, since
+    /// a strike's bolt is a spawned effect that `world effects spawned` (placed effects) and `world events` (the
+    /// effects' own events) don't count.
+    pub lightning_flash: u32,
     /// Light beams (M6 V10, `RenderStats::beams`): those the frame offered and those it drew, the nearest and
     /// brightest in the tier's cap of slots of view (about the cap, more while beams straddle the view's edge or
     /// stand near a tie, at most 16); their pass after the resolve (1, or 0 in the main pass or with none); and
@@ -659,6 +663,7 @@ impl Counted {
             ragdolls_powered_refused: anim.ragdolls_powered_refused,
             ragdolls_powered_late: anim.ragdolls_powered_late,
             ragdolls_powered_forced: anim.ragdolls_powered_forced,
+            lightning_flash: u32::from(scene.lightning_stats().flash > 0.0),
             ..self
         }
     }
@@ -1091,7 +1096,7 @@ const GROUPS: [&str; 26] = [
 /// to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a) with its
 /// light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7), the glare's
 /// (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 412] = [
+pub(crate) static COUNT_ROWS: [CountRow; 413] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1487,6 +1492,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 412] = [
     row(SKY, "storm cells", |c| u64::from(c.storm_cells)),
     row(SKY, "sky pipelines", |c| u64::from(c.sky_pipelines)),
     row(SKY, "sky optics", |c| u64::from(c.sky_optics)),
+    // The weather's lightning (M6 W8b, Z3): the frames a strike's flash lit. Exit test 15's day meets none yet
+    // (owed by Y9 and W8b), so every walk reads it not exercised.
+    row(SKY, "lightning flash", |c| u64::from(c.lightning_flash)),
     // The storm deck's shadow on the world (M6 V12): the frames whose receivers took it, which the `cloud-shadows`
     // probe reads.
     row(SKY, "cloud shadows", |c| u64::from(c.cloud_shadows)),

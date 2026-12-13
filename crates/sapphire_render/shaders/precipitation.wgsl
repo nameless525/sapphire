@@ -45,11 +45,13 @@ const PRECIPITATION_CYCLE_FADE: f32 = 0.1;
 const PRECIPITATION_EDGE_FADE: f32 = 0.15;
 // The narrowest a drop draws, in output pixels: thinner, it would shimmer between pixels.
 const PRECIPITATION_MIN_PIXELS: f32 = 0.6;
+// The least share of its opacity a far streak keeps as it thins to the narrowest a pixel holds (M6 N16).
+const PRECIPITATION_FAR_RAIN: f32 = 0.35;
 // How far a drop may lie behind a surface and still show, in meters of view depth.
 const PRECIPITATION_SOFT: f32 = 0.1;
-// How much of the key light a drop gives back, and of the sky's light: a raindrop's water passes most
-// of it on, where a snowflake's ice scatters it back white, brighter than the sky behind it.
-const PRECIPITATION_RAIN_LIGHT: vec2<f32> = vec2<f32>(1.0, 0.1);
+// How much of the sky's light a drop gives back, and of the key light: a streak of rain reads paler than
+// what stands behind it (M6 N16), and a snowflake's ice scatters the light back whiter still.
+const PRECIPITATION_RAIN_LIGHT: vec2<f32> = vec2<f32>(2.4, 0.2);
 const PRECIPITATION_SNOW_LIGHT: vec2<f32> = vec2<f32>(1.6, 0.4);
 // Hail is ice, bright as snow in the key light; dust is matte, the sky's and the sun's light alike.
 const PRECIPITATION_HAIL_LIGHT: vec2<f32> = vec2<f32>(1.5, 0.6);
@@ -364,7 +366,13 @@ fn vs_precipitation(
     // After the resolve it draws at the output's size, `view.lines.x` times the scene's.
     let rows = select(view.viewport.y, view.viewport.y * view.lines.x, PRECIPITATION_AFTER_RESOLVE);
     let pixel = 2.0 * distance / (view.clip_from_view[1][1] * rows);
-    half_size.x = max(half_size.x, PRECIPITATION_MIN_PIXELS * pixel);
+    let drawn = max(half_size.x, PRECIPITATION_MIN_PIXELS * pixel);
+    if kind == PRECIPITATION_RAIN {
+        // A streak drawn wider than it is thins, so the rain fades with distance (M6 N16): by the square root of
+        // how much wider, and never below a share, so the far rain over the sky still reads (the fresh review).
+        opacity *= max(sqrt(half_size.x / drawn), PRECIPITATION_FAR_RAIN);
+    }
+    half_size.x = drawn;
     if PRECIPITATION_STORM && shape == PRECIPITATION_PELLET {
         // A hailstone stays a pellet at any distance: at least as long as it is wide.
         half_size.y = max(half_size.y, half_size.x);

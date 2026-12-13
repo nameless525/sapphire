@@ -12,7 +12,9 @@ For --face, it writes threshold masks for the SDF face map: masks/h_*.png for a 
 turning from head-forward toward head-right, masks/v_*.png (with --vertical) for one rising
 toward overhead, and face.facesdf.ron listing them. For each --body object, it bakes ambient
 occlusion and material IDs and writes <name>_ao.png, <name>_ids.png and <name>.ilm.ron.
-docs/blender-mask-bake.md describes the whole recipe.
+Each document gets the sidecar a cook would make for it, with a fresh ID, unless it has one
+already, so a bake into a content tree leaves nothing a locked check or cook refuses; the masks
+are their documents' inputs and get none. docs/blender-mask-bake.md describes the whole recipe.
 
 Masks come from the shading normals (custom normals and modifiers included) baked in object
 space and turned into world space; head-forward and head-up are world directions, by default
@@ -24,6 +26,7 @@ import argparse
 import math
 import os
 import tempfile
+import uuid
 
 import bpy
 import numpy as np
@@ -33,6 +36,32 @@ from . import pipeline
 
 # Levels of material IDs in the ILM map's alpha (sapphire_assets::character_maps).
 MATERIAL_IDS = 8
+
+# The sidecars an unlocked cook writes beside a new face map and a new ILM document, but for their
+# IDs (`sapphire_pipeline::preset::for_cook`): a test of the pipeline's holds these to the cook's.
+FACE_SDF_SIDECAR = """(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "{id}",
+        importer: CharacterMap(FaceSdf((
+            mips: true,
+            precision: Unorm16,
+        ))),
+    ),
+)
+"""
+ILM_SIDECAR = """(
+    type: "sapphire::assets::AssetMeta",
+    version: 1,
+    data: (
+        id: "{id}",
+        importer: CharacterMap(Ilm((
+            mips: true,
+        ))),
+    ),
+)
+"""
 
 
 class BakeError(Exception):
@@ -257,6 +286,33 @@ def world_normals(session, obj, args):
     return world / np.maximum(length, 1e-12)
 
 
+# The first line of every document a bake writes: a bake replaces a document that starts with it, and refuses
+# any other, so it never writes over one `new-character` or a person wrote.
+MARK = "// Written by Sapphire's mask bake (tools/blender/sapphire/bake.py)"
+
+
+def check_documents(paths):
+    """Stops before anything is baked if a document would replace one the bake didn't write, or one whose name
+    differs only in case, which a file system that ignores case (macOS's, Windows') takes for the same file."""
+    for path in paths:
+        folder, name = os.path.split(path)
+        if os.path.isdir(folder):
+            for other in os.listdir(folder):
+                if other != name and other.casefold() == name.casefold():
+                    raise BakeError(
+                        f"{os.path.join(folder, other)} is there, named as {name} but for case: the bake won't "
+                        "write over a document it didn't bake, so bake into a folder of its own"
+                    )
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as file:
+                first = file.readline().rstrip("\n")
+            if not first.startswith(MARK):
+                raise BakeError(
+                    f"{path} is a document the bake didn't write (its first line isn't the bake's mark): the "
+                    "bake won't write over it, so bake into a folder of its own"
+                )
+
+
 def check_outputs(paths, overwrite):
     """Stops before anything is baked if an output exists and may not be replaced."""
     existing = [path for path in paths if os.path.exists(path)]
@@ -302,6 +358,19 @@ def save_document(path, text):
     print(f"wrote {path}")
 
 
+def save_sidecar(document, template):
+    """Writes `document`'s sidecar from `template` with a fresh ID, unless it has one: a bake again keeps
+    the ID whatever names it."""
+    path = document + ".meta"
+    try:
+        with open(path, "x", encoding="utf-8", newline="\n") as file:
+            file.write(template.format(id=uuid.uuid4()))
+    except FileExistsError:
+        print(f"kept {path}")
+        return
+    print(f"wrote {path}")
+
+
 def mask_name(prefix, angle):
     return f"masks/{prefix}_{angle:06.2f}.png"
 
@@ -342,7 +411,7 @@ def bake_face(session, args):
 
     sides = {"horizontal": right, "vertical": up}
     lines = [
-        "// Written by Sapphire's mask bake (tools/blender/sapphire/bake.py) from the shading normals",
+        f"{MARK} from the shading normals",
         f"// of {obj.name!r}. Paint over the masks, keeping each inside the one before it, then cook.",
         "(",
         '    type: "sapphire::pipeline::FaceSdfMap",',
@@ -364,7 +433,9 @@ def bake_face(session, args):
         lines.append("        ],")
     lines += ["    ),", ")", ""]
     document = "\n".join(lines)
-    save_document(os.path.join(args.out, "face.facesdf.ron"), document)
+    path = os.path.join(args.out, "face.facesdf.ron")
+    save_document(path, document)
+    save_sidecar(path, FACE_SDF_SIDECAR)
 
 
 def material_ids(obj, text):
@@ -399,7 +470,7 @@ def bake_body(session, args, name):
     save_png(os.path.join(args.out, f"{stem}_ao.png"), ao, args.size)
     save_png(os.path.join(args.out, f"{stem}_ids.png"), gray, args.size)
     document = (
-        "// Written by Sapphire's mask bake (tools/blender/sapphire/bake.py). AO darkens the shadow\n"
+        f"{MARK}. AO darkens the shadow\n"
         "// bias (0.5 is neutral); paint a specular mask and add `specular_mask: Image(path: ...)`.\n"
         "(\n"
         '    type: "sapphire::pipeline::IlmMap",\n'
@@ -409,7 +480,9 @@ def bake_body(session, args, name):
         f'        material_id: Image(path: "{stem}_ids.png"),\n'
         "    ),\n)\n"
     )
-    save_document(os.path.join(args.out, f"{stem}.ilm.ron"), document)
+    path = os.path.join(args.out, f"{stem}.ilm.ron")
+    save_document(path, document)
+    save_sidecar(path, ILM_SIDECAR)
 
 
 def run(args):
@@ -420,6 +493,7 @@ def run(args):
     for name in args.body:
         outputs += body_outputs(args, name)
     check_outputs(outputs, args.overwrite)
+    check_documents([path for path in outputs if path.endswith(".ron")])
     if args.face:
         remove_stale_masks(args.out, set(outputs))
     with Session() as session:

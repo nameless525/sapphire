@@ -463,6 +463,50 @@ fn a_bind_refuses_an_ilm_the_cook_would_refuse_picks_one_region_or_paints_past_t
     );
 }
 
+/// "An authored character", step 4, with baked masks (M6 Z3): the face's document pointed at masks baked into
+/// `shading/bake/`, and the scaffold's own masks deleted, as the step says, checks clean; left, they are named
+/// by nothing, so the locked check stops on them. A second scaffold doesn't write them back.
+#[test]
+fn a_face_pointed_at_baked_masks_checks_once_the_scaffold_s_are_deleted() {
+    let dir = TempDir::new("scaffold_baked_face");
+    new_character(&request(dir.path()), &mut IdSource::seeded(1)).unwrap();
+    assert!(check::check(dir.path()).unwrap().passes(), "as scaffolded");
+    let shading = dir.path().join("test_character/shading");
+    let masks = shading.join("bake/masks");
+    fs::create_dir_all(&masks).unwrap();
+    let scaffolded: Vec<PathBuf> = fs::read_dir(&shading)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.file_name().unwrap().to_str().unwrap().starts_with("Face_threshold_"))
+        .collect();
+    assert_eq!(scaffolded.len(), 13);
+    for mask in &scaffolded {
+        let angle =
+            mask.file_name().unwrap().to_str().unwrap().trim_start_matches("Face_threshold_").to_owned();
+        fs::copy(mask, masks.join(format!("h_{angle}"))).unwrap();
+    }
+    let document = shading.join("Face.facesdf.ron");
+    let text = fs::read_to_string(&document).unwrap();
+    fs::write(&document, text.replace("path: \"Face_threshold_", "path: \"bake/masks/h_")).unwrap();
+
+    let error = check::check(dir.path()).unwrap_err();
+    let mut chain = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(next) = source {
+        chain = format!("{chain}: {next}");
+        source = next.source();
+    }
+    assert!(chain.contains("Face_threshold_000.png"), "{chain}");
+    for mask in &scaffolded {
+        fs::remove_file(mask).unwrap();
+    }
+    let report = check::check(dir.path()).unwrap();
+    assert!(report.passes(), "{report}");
+    new_character(&request(dir.path()), &mut IdSource::seeded(2)).unwrap();
+    assert!(!scaffolded[0].exists(), "a second scaffold writes no mask back");
+    assert!(check::check(dir.path()).unwrap().passes());
+}
+
 /// A one-region slot, whose ILM the scaffold bound, painted with its one ID: it needs no bind, and binding it is
 /// no refusal, since it has no second region to paint (M6 Z3).
 #[test]

@@ -66,6 +66,8 @@ For each `--body`:
 - `<name>_ids.png`: each material slot's ID as the gray level the ILM map stores, `ID / 7`.
 - `<name>.ilm.ron`: the shadow bias from the AO, mapped onto `0.0`–`0.5` (unoccluded is the neutral 0.5; occlusion pulls toward 0, always in shadow), and the material IDs. The specular mask and specular threshold take their neutral values until you add them.
 
+Each document gets the sidecar a cook would make for it, `<document>.meta` with a fresh ID, unless it has one already, which a bake again keeps (M6 Z3): baked into a content tree, `sapphire_pipeline check` and a locked cook take it at once. It is an asset of its own, bound to no material: point a material's map at its ID, or point the document a material names at the baked masks. Bake into a folder of its own (`shading/bake/`, say): a bake refuses to write over a document it didn't bake (whose first line isn't its mark), or one named as its own but for case, which a file system that ignores case (macOS's, Windows') takes for the same file, so it never replaces a document `new-character` wrote. Once you point a scaffolded document at the baked masks, delete the masks it named before: named by nothing, they are sources with no sidecar, and `check` stops on them.
+
 ## 4. Paint
 
 Open the masks in any editor that keeps 8-bit grayscale PNGs (Krita, Photoshop, Blender's texture paint), and draw the shadow shapes the character should have: the cheek line, a nose shadow that appears past some angle, hard shapes rather than the normals' soft sweep.

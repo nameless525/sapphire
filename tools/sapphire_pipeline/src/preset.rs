@@ -174,6 +174,23 @@ mod tests {
 
     const ID: &str = "4f6b2c1e-8a3d-4e5f-9b7c-0d1e2f3a4b5c";
 
+    /// The Blender add-on's mask bakes write their documents' sidecars from templates of their own (M6 Z3), so a
+    /// bake into a content tree checks and cooks locked at once: each is the sidecar a cook makes for a new
+    /// document of its kind, byte for byte, but for its ID.
+    #[test]
+    fn the_add_on_s_bakes_write_the_sidecars_a_cook_would() {
+        const BAKE: &str = include_str!("../../blender/sapphire/bake.py");
+        let template = |name: &str| {
+            let start = BAKE.find(&format!("{name} = \"\"\"")).expect("the template") + name.len() + 6;
+            let length = BAKE[start..].find("\"\"\"").expect("its end");
+            BAKE[start..start + length].replace("{id}", ID)
+        };
+        for (name, document) in [("FACE_SDF_SIDECAR", "face.facesdf.ron"), ("ILM_SIDECAR", "body.ilm.ron")] {
+            let meta = for_cook(Path::new(document), ID.parse().unwrap()).expect("a map document");
+            assert_eq!(template(name), sapphire_serialize::to_ron(&meta).unwrap(), "{name}");
+        }
+    }
+
     #[test]
     fn the_built_in_presets_are_characters_with_the_cooks_mesh_settings() {
         for (name, _) in BUILT_IN {

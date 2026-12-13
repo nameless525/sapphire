@@ -97,7 +97,7 @@ A cook that fails (a file the importer refuses, say) prints why, and the watch w
 
 ## Masks
 
-**Bake Face Masks** bakes the active face mesh's threshold masks and its face SDF document; **Bake Body Masks** bakes each selected mesh's AO and material IDs and its ILM document; **Face Sheet** draws a face SDF document's map lit at the angles you give beside its masks, through the pipeline, and opens it as an image. [blender-mask-bake.md](blender-mask-bake.md) is the whole recipe: preparing the face, every option, painting the masks.
+**Bake Face Masks** bakes the active face mesh's threshold masks and its face SDF document; **Bake Body Masks** bakes each selected mesh's AO and material IDs and its ILM document; each document with the sidecar a cook would make, so a check takes it at once (M6 Z3); **Face Sheet** draws a face SDF document's map lit at the angles you give beside its masks, through the pipeline, and opens it as an image. [blender-mask-bake.md](blender-mask-bake.md) is the whole recipe: preparing the face, every option, painting the masks.
 
 ## Check
 

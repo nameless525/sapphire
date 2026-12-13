@@ -618,7 +618,7 @@ fn claims_past_the_budget_fail_before_anything_is_read() {
 fn import_within(file: &File, budget: MeshBudget) -> Result<ImportedMesh, GltfImportError> {
     let Gltf { document, blob } = parse(&file.bytes()).map_err(GltfImportError::Parse)?;
     let buffers = load_buffers(&document, None, blob)?;
-    import_scene_within(&document, &buffers, &[], budget).map(|scene| scene.mesh)
+    import_scene_within(&document, &buffers, &[], budget, Levels::All).map(|scene| scene.mesh)
 }
 
 /// The figure's budget, exactly what it holds: 3 skinned vertices and 3 static, 6 indices, 3 morph

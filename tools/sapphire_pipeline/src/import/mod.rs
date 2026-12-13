@@ -58,3 +58,50 @@ pub(crate) fn slot_names(names: &[Option<&str>]) -> Vec<String> {
         }
     }
 }
+
+/// Which of a source's mesh nodes an import reads (M6 C14): all of them, as every import always has, or one
+/// authored level's ([`crate::authored_levels`]), a node's level being what [`level_suffix`] or an FBX level group
+/// gives it, or its parent's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Levels {
+    All,
+    Only(u32),
+}
+
+/// The level a node's name gives (M6 C14): `n` for a name ending in `_LOD<n>`, `n` in decimal digits. `None` for any
+/// other name, `Body_lod1` and `Body_LOD` among them.
+pub fn level_suffix(name: &str) -> Option<u32> {
+    let (_, digits) = name.rsplit_once("_LOD")?;
+    (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then(|| digits.parse().ok())?
+}
+
+/// Whether `name` looks like a level's but isn't one: `_lod<n>` or `_Lod<n>`, which [`level_suffix`] reads as
+/// no level (it wants capitals), so the node is LOD0's.
+pub fn level_near_miss(name: &str) -> bool {
+    let Some(at) = name.to_ascii_lowercase().rfind("_lod") else { return false };
+    let digits = &name[at + 4..];
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) && level_suffix(name).is_none()
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::{level_near_miss, level_suffix};
+
+    #[test]
+    fn a_near_miss_is_a_levels_name_in_the_wrong_case() {
+        assert!(level_near_miss("Body_lod1") && level_near_miss("Body_Lod12"));
+        assert!(!level_near_miss("Body_LOD1") && !level_near_miss("Body_lod") && !level_near_miss("Body"));
+    }
+
+    #[test]
+    fn a_level_is_the_names_last_lod_suffix() {
+        assert_eq!(level_suffix("Body_LOD1"), Some(1));
+        assert_eq!(level_suffix("Body_LOD0"), Some(0));
+        assert_eq!(level_suffix("Hair_LOD_LOD12"), Some(12));
+        for name in
+            ["Body", "Body_LOD", "Body_lod1", "Body_LOD1a", "Body_LOD-1", "LOD1", "Body_LOD99999999999"]
+        {
+            assert_eq!(level_suffix(name), None, "{name}");
+        }
+    }
+}

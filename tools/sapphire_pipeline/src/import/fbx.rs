@@ -130,13 +130,14 @@ use sapphire_assets::skeleton::{Joint, JointTransform};
 use crate::cache::Stage;
 use crate::color::unorm8;
 use crate::import::gltf::{MORPH_NORMAL_EPSILON, MORPH_POSITION_EPSILON};
-use crate::import::{DEFAULT_SLOT, slot_names};
+use crate::import::{DEFAULT_SLOT, Levels, slot_names};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
 
 pub mod clips;
 pub mod curves;
+mod levels;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -206,7 +207,19 @@ pub enum FbxImportError {
     NoGeometry,
     #[error("the scene has more than u32::MAX vertices or indices")]
     TooLarge,
+    #[error(
+        "node {node} is level {group} of its level group but named for level {named}: name it `_LOD{group}`, or \
+         move it to place {named} among the group's children"
+    )]
+    LevelConflict { node: String, group: u32, named: u32 },
+    #[error(
+        "level group {group} is inside level group {outer}: a level group's children are levels, so a group inside \
+         one has no one level; take it out of {outer}, or make its children {outer}'s"
+    )]
+    NestedLevelGroup { group: String, outer: String },
 }
+
+pub use self::levels::{import_level, level_near_misses, mesh_levels};
 
 /// Imports a `.fbx` file.
 pub fn import(path: &Path) -> Result<ImportedMesh, FbxImportError> {
@@ -409,8 +422,18 @@ fn import_scene(scene: &ufbx::Scene) -> Result<FbxImport, FbxImportError> {
 /// [`import_scene`], with the nodes in `extra_joints`, by ufbx's typed ID, among the skeleton's
 /// joints whether a skin uses them or not.
 fn import_scene_with(scene: &ufbx::Scene, extra_joints: &[u32]) -> Result<FbxImport, FbxImportError> {
+    import_scene_selecting(scene, extra_joints, Levels::All)
+}
+
+/// [`import_scene_with`], reading the meshes `select` picks ([`levels::selected_meshes`]).
+fn import_scene_selecting(
+    scene: &ufbx::Scene,
+    extra_joints: &[u32],
+    select: Levels,
+) -> Result<FbxImport, FbxImportError> {
     let nodes = flatten(scene);
-    let skeleton = Skeleton::build(&nodes, extra_joints)?;
+    let meshes = levels::selected_meshes(&nodes, select)?;
+    let skeleton = Skeleton::build_for(&nodes, &meshes, extra_joints)?;
     let names: Vec<Option<&str>> = scene
         .materials
         .iter()
@@ -425,7 +448,7 @@ fn import_scene_with(scene: &ufbx::Scene, extra_joints: &[u32]) -> Result<FbxImp
         targets: HashMap::new(),
         mirror: scene.metadata.mirror_axis,
     };
-    for visit in 0..nodes.len() {
+    for visit in (0..nodes.len()).filter(|&visit| meshes[visit]) {
         builder.add_instance(&nodes, visit)?;
     }
     builder.finish()
@@ -469,6 +492,15 @@ impl Skeleton {
     /// The skeleton of every skin a mesh instance uses and of `extra_joints` (by ufbx's typed ID,
     /// those in the scene), or `None` if no mesh is skinned and there are no extra joints.
     fn build(nodes: &[SceneNode<'_>], extra_joints: &[u32]) -> Result<Option<Self>, FbxImportError> {
+        Self::build_for(nodes, &vec![true; nodes.len()], extra_joints)
+    }
+
+    /// [`Self::build`], over the mesh instances that are read (`meshes`, by visit) alone (M6 C14).
+    fn build_for(
+        nodes: &[SceneNode<'_>],
+        meshes: &[bool],
+        extra_joints: &[u32],
+    ) -> Result<Option<Self>, FbxImportError> {
         let visit_of: HashMap<u32, usize> = nodes
             .iter()
             .enumerate()
@@ -476,7 +508,9 @@ impl Skeleton {
             .collect();
         let mut included = vec![false; nodes.len()];
         let mut skinned = false;
-        for scene_node in nodes {
+        for scene_node in
+            nodes.iter().zip(meshes).filter(|(_, read)| **read).map(|(scene_node, _)| scene_node)
+        {
             let Some(skin) = scene_node.node.mesh.as_deref().and_then(skin_of) else { continue };
             for cluster in &skin.clusters {
                 skinned = true;

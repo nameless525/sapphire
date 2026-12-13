@@ -136,7 +136,7 @@ use serde::{Deserialize, Deserializer};
 
 use crate::cache::Stage;
 use crate::color::unorm8;
-use crate::import::{self, DEFAULT_SLOT};
+use crate::import::{self, DEFAULT_SLOT, Levels, level_near_miss, level_suffix};
 use crate::mesh::{
     ImportedDelta, ImportedMaterial, ImportedMesh, ImportedMorphTarget, ImportedSkin, SkinWeights,
 };
@@ -511,15 +511,77 @@ pub(crate) fn import_scene(
     buffers: &[Vec<u8>],
     extra_joints: &[usize],
 ) -> Result<SceneImport, GltfImportError> {
-    import_scene_within(document, buffers, extra_joints, SOURCE_BUDGET)
+    import_scene_within(document, buffers, extra_joints, SOURCE_BUDGET, Levels::All)
 }
 
-/// [`import_scene`], within `budget`.
+/// One authored level of glTF or GLB bytes (M6 C14, [`crate::authored_levels`]): the mesh of the scene's nodes
+/// at `level` alone, a node's level being its name's `_LOD<n>` ([`level_suffix`]) or its parent's, else 0. Its
+/// skeleton is the one those nodes' skins make.
+pub fn import_level(
+    bytes: &[u8],
+    beside: Option<Beside<'_>>,
+    level: u32,
+) -> Result<ImportedMesh, GltfImportError> {
+    let Gltf { document, blob } = parse(bytes).map_err(GltfImportError::Parse)?;
+    let buffers = load_buffers(&document, beside, blob)?;
+    import_scene_within(&document, &buffers, &[], SOURCE_BUDGET, Levels::Only(level)).map(|scene| scene.mesh)
+}
+
+/// The authored levels of the default scene's nodes with a mesh (M6 C14), as [`import_level`] reads them,
+/// increasing: `[0]` for a scene with no node named `_LOD<n>`. Reads the JSON alone.
+pub fn mesh_levels(bytes: &[u8]) -> Result<Vec<u32>, GltfImportError> {
+    let Gltf { document, .. } = parse(bytes).map_err(GltfImportError::Parse)?;
+    let scene =
+        document.default_scene().or_else(|| document.scenes().next()).ok_or(GltfImportError::NoScene)?;
+    let nodes = flatten(&document, &scene)?;
+    let levels = node_levels(&document, &nodes);
+    let mut found: Vec<u32> = (nodes.iter().zip(&levels))
+        .filter(|(visit, _)| document.nodes().nth(visit.node).is_some_and(|node| node.mesh().is_some()))
+        .map(|(_, &level)| level)
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    Ok(found)
+}
+
+/// Each visit's authored level (M6 C14): its name's `_LOD<n>`, else its parent's, else 0.
+fn node_levels(document: &Document, nodes: &[SceneNode]) -> Vec<u32> {
+    let mut levels: Vec<u32> = Vec::with_capacity(nodes.len());
+    for visit in nodes {
+        let node = document.nodes().nth(visit.node).expect("flattened from this document");
+        let named = node.name().and_then(level_suffix);
+        levels.push(named.or_else(|| visit.parent.map(|parent| levels[parent])).unwrap_or(0));
+    }
+    levels
+}
+
+/// The scene's node names that look like a level's but aren't ([`level_near_miss`]), in scene order.
+pub fn level_near_misses(bytes: &[u8]) -> Result<Vec<String>, GltfImportError> {
+    let Gltf { document, .. } = parse(bytes).map_err(GltfImportError::Parse)?;
+    let scene =
+        document.default_scene().or_else(|| document.scenes().next()).ok_or(GltfImportError::NoScene)?;
+    let nodes = flatten(&document, &scene)?;
+    Ok((nodes.iter())
+        .filter_map(|visit| document.nodes().nth(visit.node).and_then(|node| node.name().map(str::to_owned)))
+        .filter(|name| level_near_miss(name))
+        .collect())
+}
+
+/// Whether each visit's mesh is read under `select`: every one, or those at its level ([`node_levels`]).
+fn selected_meshes(document: &Document, nodes: &[SceneNode], select: Levels) -> Vec<bool> {
+    match select {
+        Levels::All => vec![true; nodes.len()],
+        Levels::Only(level) => node_levels(document, nodes).into_iter().map(|at| at == level).collect(),
+    }
+}
+
+/// [`import_scene`], within `budget`, reading the meshes `select` picks.
 fn import_scene_within(
     document: &Document,
     buffers: &[Vec<u8>],
     extra_joints: &[usize],
     budget: MeshBudget,
+    select: Levels,
 ) -> Result<SceneImport, GltfImportError> {
     // Blender always writes `scene`; fall back to the first scene for files that don't.
     let scene =
@@ -533,7 +595,8 @@ fn import_scene_within(
     // facing +Z, and so is engine object space (as is VRM 1.0). Blender's exporter already
     // converts from its +Z-up space, so source coordinates pass through unchanged.
     let nodes = flatten(document, &scene)?;
-    let skeleton = Skeleton::build(document, &nodes, buffers, extra_joints)?;
+    let meshes = selected_meshes(document, &nodes, select);
+    let skeleton = Skeleton::build(document, &nodes, &meshes, buffers, extra_joints)?;
     let mut selected_nodes = vec![false; document.nodes().len()];
     for visit in &nodes {
         selected_nodes[visit.node] = true;
@@ -558,9 +621,9 @@ fn import_scene_within(
         slot_names: slot_names(document),
         skeleton,
         targets: HashMap::new(),
-        reserved_targets: nodes
-            .iter()
-            .filter_map(|visit| document.nodes().nth(visit.node)?.mesh())
+        reserved_targets: (nodes.iter().zip(&meshes))
+            .filter(|(_, selected)| **selected)
+            .filter_map(|(visit, _)| document.nodes().nth(visit.node)?.mesh())
             .flat_map(|mesh| {
                 let names = morph_target_names(&mesh);
                 let count = mesh.primitives().map(|p| p.morph_targets().len()).max().unwrap_or(0);
@@ -573,7 +636,7 @@ fn import_scene_within(
         budget,
         morph_deltas: 0,
     };
-    for (instance, scene_node) in nodes.iter().enumerate() {
+    for (instance, scene_node) in nodes.iter().enumerate().filter(|&(instance, _)| meshes[instance]) {
         let node = document.nodes().nth(scene_node.node).expect("flattened from this document");
         if let Some(mesh) = node.mesh() {
             for primitive in mesh.primitives() {
@@ -617,7 +680,7 @@ pub(crate) fn scene_joints(
     let scene =
         document.default_scene().or_else(|| document.scenes().next()).ok_or(GltfImportError::NoScene)?;
     let nodes = flatten(document, &scene)?;
-    let skeleton = Skeleton::joints(document, &nodes, extra_joints)?;
+    let skeleton = Skeleton::joints(document, &nodes, &vec![true; nodes.len()], extra_joints)?;
     Ok(skeleton.map(|(skeleton, _)| (skeleton.joints, skeleton.joint_of)))
 }
 
@@ -680,15 +743,16 @@ struct Skeleton {
 }
 
 impl Skeleton {
-    /// The skeleton of every skin a scene node uses and of `extra_joints` (those in the scene),
-    /// or `None` if no node is skinned and there are no extra joints.
+    /// The skeleton of every skin a scene node whose mesh is read (`meshes`, by visit) uses and of
+    /// `extra_joints` (those in the scene), or `None` if no such node is skinned and there are no extra joints.
     fn build(
         document: &Document,
         nodes: &[SceneNode],
+        meshes: &[bool],
         buffers: &[Vec<u8>],
         extra_joints: &[usize],
     ) -> Result<Option<Self>, GltfImportError> {
-        let Some((mut skeleton, skins)) = Self::joints(document, nodes, extra_joints)? else {
+        let Some((mut skeleton, skins)) = Self::joints(document, nodes, meshes, extra_joints)? else {
             return Ok(None);
         };
         for skin in &skins {
@@ -709,11 +773,14 @@ impl Skeleton {
     fn joints<'a>(
         document: &'a Document,
         nodes: &[SceneNode],
+        meshes: &[bool],
         extra_joints: &[usize],
     ) -> Result<Option<(Self, Vec<::gltf::Skin<'a>>)>, GltfImportError> {
         let gltf_node = |index: usize| document.nodes().nth(index).expect("flattened from this document");
         let mut skins: Vec<::gltf::Skin<'_>> = Vec::new();
-        for scene_node in nodes {
+        for scene_node in
+            nodes.iter().zip(meshes).filter(|(_, read)| **read).map(|(scene_node, _)| scene_node)
+        {
             let node = gltf_node(scene_node.node);
             if let (Some(_), Some(skin)) = (node.mesh(), node.skin())
                 && !skins.iter().any(|known| known.index() == skin.index())

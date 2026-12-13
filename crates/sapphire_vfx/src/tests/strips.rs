@@ -199,8 +199,8 @@ fn a_stepped_beam_holds_its_drawing() {
     assert_ne!(early, late, "unstepped, it writhes");
 }
 
-/// The strips share the frame's cap on ribbon points with the trails: a ribbon over it keeps its newest points, a
-/// beam that doesn't fit whole draws none, and what's left out is counted.
+/// The strips share the frame's cap on ribbon points with the trails: a ribbon or a beam that doesn't fit whole draws
+/// none (M6 W27, Z3's R4), and what's left out is counted.
 #[test]
 fn strips_share_the_ribbon_cap_and_count_what_doesnt_fit() {
     let budget = VfxBudget { max_ribbon_points: 10, ..VfxBudget::DESKTOP_HIGH };
@@ -214,12 +214,9 @@ fn strips_share_the_ribbon_cap_and_count_what_doesnt_fit() {
     }
     let live = world.stats().particles as u64 - 1;
     let frame = frame_of(&mut world);
-    assert_eq!(frame.ribbon_points.len(), 10);
-    assert_eq!(frame.stats.strips, 1, "the ribbon, cut; the beam doesn't fit");
-    assert_eq!(frame.stats.dropped_ribbon_points, live - 10 + 17);
-    // The newest kept: the head, nearest the source, ends the strip.
-    let head = frame.ribbon_points.last().expect("points");
-    assert!(head.ends && head.base.x < 0.05, "{head:?}");
+    assert!(frame.ribbon_points.is_empty(), "{}", frame.ribbon_points.len());
+    assert_eq!(frame.stats.strips, 0, "neither the ribbon nor the beam fits whole");
+    assert_eq!(frame.stats.dropped_ribbon_points, live + 17);
     // A trail before them takes its room first.
     let mut world = world_of(vec![trail(32), strip(ribbon(RibbonUv::Segment))], budget);
     let blade = world.spawn(EffectId(0), OwnerId(1), Placement::default()).expect("spawned");
@@ -288,4 +285,54 @@ fn a_banded_strip_moves_nothing_and_an_older_library_plays_as_before() {
     let five = play(EffectLibrary::from_ron(&text.replacen("version: 4,", "version: 5,", 1)).expect("reads"));
     assert!(four.iter().any(|frame| !frame.sprites.is_empty()), "its sprites are compared");
     assert_eq!(four, five);
+}
+
+/// A filled ribbon cap (M6 W27, Z3's R4): within a world the effects nearest the eye draw first, each ribbon whole or
+/// not at all, so a far ribbon started first never takes a near one's room and none is cut short; and combat's world,
+/// which writes first, keeps every point of its own whatever the world's after it hold.
+#[test]
+fn a_filled_ribbon_cap_keeps_combats_and_never_cuts_a_ribbon() {
+    let lone = |at: Vec3| {
+        let mut world = world_of(vec![strip(ribbon(RibbonUv::Segment))], VfxBudget::DESKTOP_HIGH);
+        world.spawn(EffectId(0), OwnerId(1), Placement::at(at)).expect("spawned");
+        for _ in 0..50 {
+            world.advance(&ALL_RUN);
+        }
+        frame_of(&mut world).ribbon_points
+    };
+    let (far, near) = (Vec3::new(0.0, 0.0, 20.0), Vec3::new(0.0, 0.0, 2.0));
+    let one = lone(near).len();
+    assert!(one > 4, "{one}");
+    // Room for one ribbon and a little: the far one, started first, is left out whole, the near one drawn whole.
+    let budget = VfxBudget { max_ribbon_points: (one + one / 2) as u32, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(vec![strip(ribbon(RibbonUv::Segment))], budget);
+    for at in [far, near] {
+        world.spawn(EffectId(0), OwnerId(1), Placement::at(at)).expect("spawned");
+    }
+    for _ in 0..50 {
+        world.advance(&ALL_RUN);
+    }
+    let frame = frame_of(&mut world);
+    assert_eq!(frame.stats.strips, 1);
+    assert_eq!(frame.ribbon_points, lone(near), "the near ribbon, whole");
+    assert_eq!(frame.stats.dropped_ribbon_points, lone(far).len() as u64, "the far one, whole");
+    // Combat's ribbon, then the world's past its cap: combat's points stand first and whole.
+    let mut combat = world_of(vec![strip(ribbon(RibbonUv::Segment))], VfxBudget::DESKTOP_HIGH);
+    combat.spawn(EffectId(0), OwnerId(1), Placement::at(far)).expect("spawned");
+    let tight = VfxBudget { max_ribbon_points: 3, ..VfxBudget::DESKTOP_HIGH };
+    let mut ambient = world_of(vec![strip(ribbon(RibbonUv::Segment))], tight);
+    ambient.spawn(EffectId(0), OwnerId(1), Placement::at(near)).expect("spawned");
+    for _ in 0..50 {
+        combat.advance(&ALL_RUN);
+        ambient.advance(&ALL_RUN);
+    }
+    let mut frame = VfxFrame::default();
+    combat.write_frame(&mut frame, 1.0);
+    let combats = frame.ribbon_points.clone();
+    ambient.append_frame(&mut frame, 1.0);
+    assert_eq!(combats, lone(far));
+    assert_eq!(
+        frame.ribbon_points, combats,
+        "the world's ribbon doesn't fit whole, and takes none of combat's"
+    );
 }

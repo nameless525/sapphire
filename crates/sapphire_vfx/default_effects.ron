@@ -415,15 +415,17 @@
                 // can't): a white line off the tip with a narrow glow hugging it, over the blade's last third alone
                 // (M6 N15). The glow is written near white and takes its owner's element (`VfxWorld::set_tint`); the
                 // core stays white. It starts whole, because a strike's arc lasts four ticks and `start_fade` would eat
-                // three, holds, and goes fast, thinning to the tip's line.
+                // three. Its age is on twos (M6 W27): whole as it's swung and for the drawing after, eaten from its tail
+                // to the tip's line in the next, and gone in the one after.
                 name: "blade_trail",
                 trail: Some((
-                    lifetime: 0.18,
+                    lifetime: 0.15,
                     max_samples: 48,
-                    width: [(0.0, 0.34), (0.5, 0.28), (1.0, 0.04)],
+                    step: Some(Twos),
+                    width: [(0.0, 0.34), (0.4, 0.3), (1.0, 0.04)],
                     anchor: 1.0,
                     color: [(0.0, (1.5, 1.5, 1.5)), (1.0, (0.9, 0.9, 0.9))],
-                    alpha: [(0.0, 1.0), (0.55, 0.9), (1.0, 0.0)],
+                    alpha: [(0.0, 1.0), (0.7, 0.9), (1.0, 0.0)],
                     core: (
                         position: 0.93,
                         half_width: 0.022,
@@ -435,11 +437,13 @@
             ),
             (
                 // An enemy's blade on its slower swings: the same line, its core a warm white and its glow dimmer, as a
-                // warning rather than a flourish. Whose blade it is reads by its owner's element.
+                // warning rather than a flourish. Whose blade it is reads by its owner's element. On twos as well (M6
+                // W27), a drawing longer than the player's.
                 name: "warrior_trail",
                 trail: Some((
                     lifetime: 0.2,
                     max_samples: 48,
+                    step: Some(Twos),
                     width: [(0.0, 0.36), (0.5, 0.28), (1.0, 0.04)],
                     anchor: 1.0,
                     color: [(0.0, (1.1, 1.1, 1.1)), (1.0, (0.6, 0.6, 0.6))],

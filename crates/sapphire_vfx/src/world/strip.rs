@@ -60,8 +60,9 @@ impl Strip<'_> {
         seen(particle, self.emitter, (self.slot.age, self.unplayed * self.slot.step), floor)
     }
 
-    /// The ribbon `particles` join, oldest first, its newest the head: as many of the newest as there's room for,
-    /// counting the rest dropped. One particle is no strip. Says whether it drew.
+    /// The ribbon `particles` join, oldest first, its newest the head: whole, or not at all if the cap's room is short,
+    /// counted dropped (M6 W27, Z3's R4: a ribbon cut short reads as a different stroke). One particle is no strip.
+    /// Says whether it drew.
     fn ribbon<'p>(
         &mut self,
         particles: impl ExactSizeIterator<Item = &'p Particle> + Clone,
@@ -80,13 +81,11 @@ impl Strip<'_> {
             }
             return false;
         }
-        let kept = count.min(self.room);
-        if kept < 2 {
+        if count > self.room {
             *self.dropped += count as u64;
             return false;
         }
-        *self.dropped += (count - kept) as u64;
-        let particles = particles.skip(count - kept);
+        let kept = count;
         // Its length from each point to the head, for a tiled one: the whole first, less each stretch passed.
         let mut to_head = match uv {
             RibbonUv::Tile(_) => length(particles.clone().map(|particle| self.seen(particle).position)),

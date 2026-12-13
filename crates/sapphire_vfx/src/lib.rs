@@ -61,8 +61,9 @@
 //!   emitter's live particles in the order they were born (a particle's serial), one strip an effect playing; a
 //!   beam runs from each particle to its end ([`BeamEnd`]: a point in the effect's space, or the owner's target,
 //!   [`Placement::target`]) in segments jittered by curl noise on the effect's clock, held on twos under `step`.
-//!   Both write ribbon points, after the trails, under the same [`VfxBudget::max_ribbon_points`]: a ribbon over it
-//!   keeps its newest points, a beam that doesn't fit whole draws none, and what's left out is counted.
+//!   Both write ribbon points, after the trails, under the same [`VfxBudget::max_ribbon_points`], their effects
+//!   nearest the eye first: a ribbon or a beam draws whole or not at all, and what's left out is counted. Combat's
+//!   world writes first and the world's after, each under its own cap (M6 W27, Z3's R4).
 //! - **Mesh particles** (M6 N7, [`Render::Mesh`]): an emitter whose particles each draw as a generated shape, an
 //!   effect mesh's or a small solid's ([`MeshShape`]), at twice its size, tumbling about an axis of its own or
 //!   pointing along its velocity ([`MeshAlign`]), unlit or banded. Its particles draw from streams of their own, so

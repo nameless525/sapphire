@@ -457,6 +457,8 @@ const KEPT_LIGHT_MARGIN: f32 = 1.25;
 /// fewer are alive), then its place among the particles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct StripEntry {
+    /// Its effect's squared distance from where the frame is seen from, as ordered bits: the nearest first.
+    near: u32,
     drawn: u16,
     emitter: u8,
     /// `u32::MAX` less the births since its own: the oldest first.
@@ -1165,17 +1167,21 @@ impl VfxWorld {
             let index = usize::from(trail);
             let start = index * MAX_TRAIL_SAMPLES;
             let ring = &mut self.rings[index];
+            // A stepped strip keeps what its drawing shows until the next one, and a frame may still show the step
+            // before, so it's that step's drawing it lets go by.
+            let age = match desc.step {
+                Some(_) => desc.shown_age(slot.age - slot.step),
+                None => slot.age,
+            };
             while ring.len > 1 {
                 let next = (ring.oldest + 1) % ring.capacity;
-                if slot.age - self.samples[start + usize::from(next)].time < desc.lifetime {
+                if age - self.samples[start + usize::from(next)].time < desc.lifetime {
                     break;
                 }
                 ring.oldest = next;
                 ring.len -= 1;
             }
-            if ring.len == 1
-                && slot.age - self.samples[start + usize::from(ring.oldest)].time >= desc.lifetime
-            {
+            if ring.len == 1 && age - self.samples[start + usize::from(ring.oldest)].time >= desc.lifetime {
                 ring.len = 0;
             }
         }
@@ -1666,11 +1672,13 @@ impl VfxWorld {
         }
     }
 
-    /// The live effects' strips (M6 N6), after their trails, in the order their effects started: each ribbon emitter's
-    /// particles joined in the order they were born, and each of a beam emitter's particles a beam, as
-    /// [`crate::Render`] says, under the budget's cap on ribbon points past `first`, where this world's begin, which the trails share.
-    /// A ribbon over it keeps its newest points and loses its oldest, as a trail does; a beam draws whole or not at
-    /// all. What doesn't fit is counted in `dropped_ribbon_points`. A stopped effect's strips draw nothing, as its
+    /// The live effects' strips (M6 N6), after their trails, their effects nearest the eye first
+    /// ([`Self::set_wrap_center`]; M6 W27, Z3's R4, the stateless cap's rule), then in the order they started: each
+    /// ribbon emitter's particles joined in the order they were born, and each of a beam emitter's particles a beam, as
+    /// [`crate::Render`] says, under the budget's cap on ribbon points past `first`, where this world's begin, which
+    /// the trails share. A ribbon and a beam each draw whole or not at all, so a far one never takes a near one's
+    /// room and none is cut short. Combat's world writes first and the world's after, each under its own cap, so
+    /// the world's never take combat's. What doesn't fit is counted in `dropped_ribbon_points`. A stopped effect's strips draw nothing, as its
     /// quads don't (M6 N10), only growing what it reaches; a thinned one's join the particles it fired. Returns the
     /// strips drawn and their points; allocates nothing once the frame has held as many.
     fn write_strips(&mut self, frame: &mut VfxFrame, unplayed: f32, first: usize) -> (u32, u32) {
@@ -1684,14 +1692,27 @@ impl VfxWorld {
         if !self.has_strips || !self.by_age.iter().any(has) {
             return (0, 0);
         }
-        let Self { particles, slots, library, strips, strip_order, budget, dropped_ribbon_points, .. } = self;
+        let Self {
+            particles,
+            slots,
+            library,
+            strips,
+            strip_order,
+            budget,
+            dropped_ribbon_points,
+            wrap_center,
+            ..
+        } = self;
         strip_order.clear();
         for (index, particle) in particles.iter().enumerate() {
             let slot = &slots[usize::from(particle.slot)];
             if marked(strips, slot.effect, particle.emitter) {
                 let younger = u32::MAX - slot.births.wrapping_sub(particle.serial);
                 let (drawn, emitter) = (slot.drawn, particle.emitter);
-                strip_order.push(StripEntry { drawn, emitter, younger, index: index as u32 });
+                // A squared distance is never negative, so its bits order as it does; one not finite goes last.
+                let distance = slot.placement.position.distance_squared(*wrap_center);
+                let near = if distance.is_finite() { distance.to_bits() } else { u32::MAX };
+                strip_order.push(StripEntry { near, drawn, emitter, younger, index: index as u32 });
             }
         }
         strip_order.sort_unstable();
@@ -2710,8 +2731,9 @@ fn write_ribbon(
     *dropped += (wanted - drawn) as u64;
     points.reserve(drawn);
     let core_half_width = desc.core.half_width;
+    let aged = desc.shown_age(age);
     let point = |base: Vec3, tip: Vec3, time: f32, ends: bool| {
-        let t = ((age - time) / desc.lifetime).clamp(0.0, 1.0);
+        let t = ((aged - time) / desc.lifetime).clamp(0.0, 1.0);
         let start = if desc.start_fade > 0.0 {
             let share = (time / desc.start_fade).clamp(0.0, 1.0);
             share * share * (3.0 - 2.0 * share)

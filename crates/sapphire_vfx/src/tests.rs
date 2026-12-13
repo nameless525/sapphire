@@ -80,6 +80,7 @@ fn trail(max_samples: u32) -> Effect {
             core: TrailCore { position: 0.9, half_width: 0.05, color: Curve(vec![(0.0, [4.0; 3])]) },
             glow_reach: 0.8,
             start_fade: 0.0,
+            step: None,
             additive: 0.8,
             soft: 0.02,
         }),
@@ -126,6 +127,41 @@ fn a_trails_start_grows_from_nothing() {
     // Further than the fade's reach, the curves alone say what it is.
     assert!(width(last) > 0.9, "{}", width(last));
     assert!(last.alpha > 0.9, "{}", last.alpha);
+}
+
+/// A trail on twos (M6 W27): the strip follows the blade on every step, its points as young as its drawing says, so
+/// it's whole through its first drawing, eaten at the next, held, and gone.
+#[test]
+fn a_stepped_trail_is_eaten_a_drawing_at_a_time() {
+    let mut effect = trail(48);
+    let desc = effect.trail.as_mut().unwrap();
+    (desc.lifetime, desc.step) = (0.1, Some(crate::Stepping::Twos));
+    let mut world = world_of(vec![effect], VfxBudget::DESKTOP_HIGH);
+    let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    let mut drawn = Vec::new();
+    for tick in 1..=16 {
+        world.advance(&ALL_RUN);
+        if tick <= 4 {
+            let x = tick as f32 * 0.1;
+            world.sample_trail(handle, Vec3::new(x, 0.0, 0.0), Vec3::new(x, 1.0, 0.0), 0.0);
+        }
+        let points = frame_of(&mut world).ribbon_points;
+        drawn.push(points.iter().map(|point| point.alpha).collect::<Vec<_>>());
+    }
+    // Five ticks to a drawing on twos, from the effect's start.
+    assert!(drawn[1..4].iter().flatten().all(|&alpha| alpha == 1.0), "whole as it's swung: {drawn:?}");
+    assert!(drawn[2].len() > drawn[1].len() && drawn[3].len() > drawn[2].len(), "following the blade");
+    let eaten = &drawn[4];
+    assert!(
+        eaten[0] < 0.5 && eaten.is_sorted() && eaten[eaten.len() - 1] > eaten[0],
+        "from its tail: {eaten:?}"
+    );
+    for held in &drawn[5..9] {
+        assert_eq!(held, eaten, "one drawing");
+    }
+    for gone in &drawn[10..] {
+        assert!(gone.iter().all(|&alpha| alpha == 0.0), "{gone:?}");
+    }
 }
 
 #[test]

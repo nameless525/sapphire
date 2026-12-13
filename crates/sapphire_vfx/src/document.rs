@@ -640,6 +640,18 @@ pub struct TrailDesc {
     /// its age hasn't faded it yet. 0 starts it whole.
     #[serde(default)]
     pub start_fade: f32,
+    /// Holds each drawing of how far its points have aged, as an emitter's `step` holds its look (M6 W27): the strip
+    /// still follows the blade on every frame, and is eaten from its tail a drawing at a time, so a short cut's is
+    /// whole from its first frame, held, and gone in a drawing or two. `None` ages it smoothly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<Stepping>,
+}
+
+impl TrailDesc {
+    /// The age of the strip its points are read at, `age` seconds into the effect: the drawing's, where it's stepped.
+    pub(crate) fn shown_age(&self, age: f32) -> f32 {
+        self.step.map_or(age, |step| sapphire_look::drawing_time(age, step.frames()))
+    }
 }
 
 /// A named effect: what a spawn plays.
@@ -1589,6 +1601,7 @@ mod tests {
             core: TrailCore { position: 0.9, half_width: 0.05, color: Curve(vec![(0.0, [4.0, 4.0, 4.0])]) },
             glow_reach: 0.8,
             start_fade: 0.0,
+            step: None,
             additive: 0.8,
             soft: 0.02,
         }

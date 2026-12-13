@@ -25,7 +25,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use kira::clock::ClockTime;
@@ -354,7 +354,15 @@ pub(crate) struct VoiceHandle {
     set: CommandWriter<Set>,
     freeze: CommandWriter<Freeze>,
     stop: CommandWriter<Duration>,
-    state: Arc<AtomicU8>,
+    shared: Arc<Shared>,
+}
+
+/// What the audio thread tells the calling thread of a voice, in the one allocation (a start's count stays as it was).
+struct Shared {
+    /// Its [`State`], as it last set it.
+    state: AtomicU8,
+    /// The nanoseconds it has sat out holding its place (M6 Z3), which it adds to, one writer.
+    sat_out: AtomicU64,
 }
 
 impl VoiceHandle {
@@ -376,7 +384,13 @@ impl VoiceHandle {
 
     /// Whether the voice has played out or stopped, as the mixer last said.
     pub(crate) fn finished(&self) -> bool {
-        self.state.load(Ordering::Acquire) == State::Stopped as u8
+        self.shared.state.load(Ordering::Acquire) == State::Stopped as u8
+    }
+
+    /// How long the voice has sat out, all told, holding its place for want of a stream's frames (M6 Z3): its first
+    /// frames' wait and every underrun of a voice started now, the real time its sound didn't play.
+    pub(crate) fn sat_out(&self) -> Duration {
+        Duration::from_nanos(self.shared.sat_out.load(Ordering::Relaxed))
     }
 }
 
@@ -550,7 +564,8 @@ struct VoiceSound {
     /// How far the fade moves in a second, toward where `state` takes it.
     fade_rate: f32,
     state: State,
-    shared: Arc<AtomicU8>,
+    /// Its state and the time it has sat out, for the calling thread (M6 Z3: its playhead holds back by that time).
+    shared: Arc<Shared>,
     set: CommandReader<Set>,
     freeze: CommandReader<Freeze>,
     stop: CommandReader<Duration>,
@@ -566,7 +581,7 @@ impl SoundData for Voice {
         let (freeze_writer, freeze) = command_writer_and_reader();
         let (stop_writer, stop) = command_writer_and_reader();
         let state = if settings.frozen { State::Paused } else { State::Playing };
-        let shared = Arc::new(AtomicU8::new(state as u8));
+        let shared = Arc::new(Shared { state: AtomicU8::new(state as u8), sat_out: AtomicU64::new(0) });
         let looped = LoopRegion::within(settings.looped, source.frames());
         let params = settings.params;
         let fixed = |value: f32| Parameter::new(Value::Fixed(value), value);
@@ -599,7 +614,7 @@ impl SoundData for Voice {
             freeze,
             stop,
         };
-        let handle = VoiceHandle { set: set_writer, freeze: freeze_writer, stop: stop_writer, state: shared };
+        let handle = VoiceHandle { set: set_writer, freeze: freeze_writer, stop: stop_writer, shared };
         Ok((Box::new(sound), handle))
     }
 }
@@ -619,7 +634,7 @@ fn fade_rate(fade: Duration) -> f32 {
 impl VoiceSound {
     fn set_state(&mut self, state: State) {
         self.state = state;
-        self.shared.store(state as u8, Ordering::Release);
+        self.shared.state.store(state as u8, Ordering::Release);
         // Ended, it reads its ring no more.
         if state == State::Stopped
             && let Source::Streamed { stream, .. } = &self.source
@@ -753,6 +768,11 @@ impl Sound for VoiceSound {
         let sitting_out = self.sits_out(out.len(), from.step.max(to.step));
         if let Some(how @ (SitOut::Broken | SitOut::Hold)) = sitting_out {
             out.fill(Frame::ZERO);
+            if how == SitOut::Hold {
+                // The calling thread holds its playhead back by as much (M6 Z3): one writer, a plain atomic add.
+                let nanos = (out.len() as f64 * dt * 1e9) as u64;
+                self.shared.sat_out.fetch_add(nanos, Ordering::Relaxed);
+            }
             // Holding its place, a fade to a pause or a stop is there at once; a stream that can't go on ends.
             match self.state {
                 _ if how == SitOut::Broken => self.set_state(State::Stopped),

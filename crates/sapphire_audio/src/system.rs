@@ -612,6 +612,12 @@ struct Voice {
     playing_out: f32,
     /// Held by its speech's caller ([`SpeechRequest::held`]), whatever hitstop says.
     held: bool,
+    /// What its slot's voice has sat out, holding its place for want of a stream's frames, as the backend said at the
+    /// last update (M6 Z3): its sound didn't play then, so neither does its playhead.
+    sat_out: Duration,
+    /// Of what it sat out, the seconds its playhead is yet to hold back by: a buffer sat out can run ahead of the
+    /// frame's seconds.
+    sat_out_owed: f64,
     /// The beat of the music's clock it waits for while its playhead is short of its start (M6 U9): a transition's
     /// stinger, its playhead set back by the wait.
     beat: Option<u64>,
@@ -1707,7 +1713,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// Moves every voice's playhead on by the real seconds since the last update, as fast as it plays, unless it
-    /// waits: frozen or held, on a paused bus, or the output not running. A voice told to wait plays on through
+    /// waits: frozen or held, on a paused bus, the output not running, or its stream short of frames (M6 Z3). A voice told to wait plays on through
     /// the fade to its stop, the freeze's or its bus's pause's, and its playhead counts that much of the wait
     /// (fixed after M6 U2's review: it fell behind what was heard by the fade, each pause and each freeze). A
     /// virtual one-shot whose playhead has passed its end has ended unheard; a virtual loop goes round.
@@ -1729,7 +1735,16 @@ impl<B: AudioBackend> AudioSystem<B> {
                 continue;
             }
             match voice.mode {
-                Mode::Real(_) => voice.seconds += f64::from(played) * f64::from(voice.sent.pitch),
+                Mode::Real(slot) => {
+                    // A stream short of frames holds its place (M6 Z3), and its playhead, which its mouth reads
+                    // (`speaking`), holds with it. A bark's caption runs on its take's length (`heard_lines`).
+                    let sat_out = self.backend.voice_sat_out(slot);
+                    voice.sat_out_owed += sat_out.saturating_sub(voice.sat_out).as_secs_f64();
+                    voice.sat_out = sat_out;
+                    let held_back = voice.sat_out_owed.min(f64::from(played));
+                    voice.sat_out_owed -= held_back;
+                    voice.seconds += (f64::from(played) - held_back) * f64::from(voice.sent.pitch);
+                }
                 Mode::Virtual => {
                     voice.seconds += f64::from(played) * f64::from(voice.params.pitch);
                     if voice.looped && voice.length > 0.0 {
@@ -1995,6 +2010,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             frozen: false,
             playing_out: 0.0,
             held: speech.unwrap_or(false),
+            sat_out: Duration::ZERO,
+            sat_out_owed: 0.0,
             beat: None,
         };
         let limit = cue.limit;
@@ -2353,6 +2370,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         match result {
             Ok(slot) => {
                 self.voices[index].mode = Mode::Real(slot);
+                // The slot's voice is new: it has sat nothing out.
+                (self.voices[index].sat_out, self.voices[index].sat_out_owed) = (Duration::ZERO, 0.0);
                 self.voices[index].sent = voice.params;
                 self.voices[index].bent = self.bends(&voice);
                 if revived {

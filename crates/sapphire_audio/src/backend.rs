@@ -263,6 +263,10 @@ pub trait AudioBackend {
     /// Whether the voice in `slot` has played out, which frees the slot.
     fn voice_finished(&mut self, slot: VoiceSlot) -> bool;
 
+    /// How long the voice in `slot` has sat out, all told, holding its place for want of a stream's frames (M6 Z3):
+    /// the real time its sound didn't play, which its playhead doesn't count. Zero for one held whole.
+    fn voice_sat_out(&mut self, slot: VoiceSlot) -> Duration;
+
     /// Moves a bus's snapshot filter, smoothly enough not to click. A bus no snapshot filters has none, and
     /// ignores it.
     fn set_bus(&mut self, bus: BusId, params: BusParams);

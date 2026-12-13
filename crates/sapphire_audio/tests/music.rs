@@ -467,6 +467,46 @@ fn a_line_past_the_rings_two_scores_and_eight_lines_hold_is_counted_and_captione
     assert_eq!((stats.streams.underruns, stats.streams.skipped), (0, 0));
 }
 
+/// M6 Z3's open question: a streamed line starved of frames holds its place, and its playhead, which its mouth
+/// reads, holds with it. With the worker held for over a second, past what its ring holds, the line sits
+/// buffers out; once let go, it reads behind the same line never starved by what it sat out, within two buffers.
+#[test]
+fn a_starved_lines_playhead_holds_with_its_sound() {
+    let take = cooked("vo/en/guide_greet.ogg");
+    assert_eq!(Holding::of(&take, SoundUse::Line), Holding::Streamed, "the game streams it");
+    let run = |starved: std::ops::Range<usize>| {
+        let mut system = AudioSystem::new(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+        system.add_streamed_sound(LINE, Arc::clone(&take));
+        system.add_cue(LINE, line_cue(LINE));
+        let lines = vec![VoiceLine { key: "greet".to_owned(), cue: LINE }];
+        system.add_voice_lines(&VoiceLines { locale: "en".to_owned(), lines }).unwrap();
+        assert!(system.set_voice_language("en"));
+        let talk =
+            SpeechRequest { line: LineKey::of("greet"), serial: 1, target: CueTarget::Flat, held: false };
+        let mut out = Vec::new();
+        for frame in 0..130 {
+            system.backend_mut().hold_streams(starved.contains(&frame));
+            play_frame_speaking(&mut system, None, &[], Some(talk), &mut out);
+        }
+        let speaking = system.speaking().expect("it speaks on");
+        (speaking.seconds, system.stats().streams.underruns)
+    };
+    let (fed, none) = run(0..0);
+    assert_eq!(none, 0);
+    let (starved, underruns) = run(20..90);
+    // A game frame renders in kira's buffers, the last of them short (800 frames: six of 128 and one of 32), and each
+    // buffer sat out is one underrun: so a buffer sat out is a frame's share of its buffers.
+    let per_buffer = GAME_FRAME as f32 / GAME_FRAME.div_ceil(BUFFER) as f32;
+    let sat_out = underruns as f32 * per_buffer / RATE as f32;
+    assert!(sat_out > 0.2, "it sat {underruns} buffers out");
+    let behind = fed - starved;
+    let buffer = BUFFER as f32 / RATE as f32;
+    assert!(
+        (behind - sat_out).abs() <= 2.0 * buffer,
+        "the playhead is {behind:.4} s behind a fed line's where the sound sat {sat_out:.4} s out"
+    );
+}
+
 /// A score of four-bar segments of `segments`' stems, fading two beats (M6 U8b): the first, `main`, played whole by
 /// `running`, and each after it, `s{k}`, by its own phase, `moved{k}` (M6 U9), moving to it on the bar.
 fn streamed_score(segments: Vec<Vec<Stem>>) -> Score {

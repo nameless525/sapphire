@@ -601,6 +601,10 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
         finished
     }
 
+    fn voice_sat_out(&mut self, slot: VoiceSlot) -> Duration {
+        self.voice(slot).map_or(Duration::ZERO, |voice| voice.sat_out())
+    }
+
     fn set_bus(&mut self, bus: BusId, params: BusParams) {
         let Some(bus) = self.bus(bus) else { return };
         let Some(filter) = &mut bus.filter else { return };

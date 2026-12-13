@@ -252,6 +252,11 @@ impl AudioBackend for MockBackend {
         self.finished.contains(&slot)
     }
 
+    /// The mock streams nothing, so no voice sits out.
+    fn voice_sat_out(&mut self, _: VoiceSlot) -> Duration {
+        Duration::ZERO
+    }
+
     fn set_bus(&mut self, bus: BusId, params: BusParams) {
         self.calls.push(MockCall::SetBus { bus, params });
     }

@@ -1901,6 +1901,7 @@ mod tests {
                                 || arg == "--cutin-filter"
                                 || arg.starts_with("--vfx-mesh-particles")
                                 || arg == "--rain-on-water"
+                                || arg == "--rain-meets-water"
                                 || arg == "--floaters"
                                 || arg == "--floater-collisions"
                                 || arg == "--wakes"

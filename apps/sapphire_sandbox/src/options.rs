@@ -174,6 +174,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --water-look on|off            The water's calming ripples, moving foam, streaks and wet bank, or none of them
   --water-refraction on|off      The bed bent through the water from a half-sized copy, or not (the tier's)
   --rain-on-water on|off         Rain's rings and the storm's whitecaps on water, or neither (the tier's: on)
+  --rain-meets-water on|off      Rain ending at the water's surface and none under it, or falling through (on)
   --ssr on|off                   Screen-space reflections, or none (the desktop tiers': on)
   --planar-reflection on|off     Characters mirrored in water, or none (Mobile-High's: on)
 
@@ -1069,6 +1070,10 @@ pub(crate) struct Options {
     /// (M6 H6, `WaterSettings::rain_rings` at 0 and `whitecaps` off), the arm the `rain-on-water` probe prices the
     /// tier's two override constants against; `on` is the tier's, the default.
     pub rain_on_water_off: bool,
+    /// `--rain-meets-water on|off` (`dev` builds): `off` lets drops fall through the water and draws them with the
+    /// camera under it, as before M6 H6b (`PrecipitationSettings::water` off), the arm the `rain-meets-water` probe
+    /// prices drops ending at the surface against; `on` is every tier's, the default.
+    pub rain_meets_water_off: bool,
     /// `--ssr on|off` (`dev` builds): `off` traces no screen-space reflections (M6 W10,
     /// `RenderSettings::screen_reflections` off), the arm the `ssr` probe prices the desktop tiers' trace against;
     /// `on` is the tier's, the default, and gives a tier without them none.
@@ -1895,6 +1900,7 @@ impl Options {
             precipitation: PrecipitationSettings {
                 far_sheets: if self.far_sheets_off { 0 } else { tier.precipitation.far_sheets },
                 kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
+                water: tier.precipitation.water && !self.rain_meets_water_off,
                 ..tier.precipitation
             },
             fog_volumes: FogVolumeSettings {
@@ -3196,6 +3202,19 @@ impl Options {
                         ));
                     }
                     options.rain_on_water_off = match value(name)?.as_str() {
+                        "on" => false,
+                        "off" => true,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
+                "--rain-meets-water" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices rain ending at the water's surface against rain falling through it, which \
+                             only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.rain_meets_water_off = match value(name)?.as_str() {
                         "on" => false,
                         "off" => true,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -5472,6 +5491,21 @@ mod tests {
         assert_eq!(WaterSettings { rain_rings: tier.water.rain_rings, whitecaps: true, ..water }, tier.water);
         let (on, _) = parse(&["--rain-on-water", "on"]).unwrap();
         assert_eq!(on.render_settings(tier).water, tier.water);
+    }
+
+    /// `--rain-meets-water off` lets the rain fall through the water and leaves the rest of the tier's precipitation;
+    /// `on` is the tier's (M6 H6b).
+    #[cfg(feature = "dev")]
+    #[test]
+    fn rain_meets_water_off_lets_the_rain_fall_through_the_water() {
+        let tier = RenderSettings::default();
+        assert!(tier.precipitation.water, "every tier ends drops at the water");
+        let (off, _) = parse(&["--rain-meets-water", "off"]).unwrap();
+        let precipitation = off.render_settings(tier).precipitation;
+        assert!(!precipitation.water);
+        assert_eq!(PrecipitationSettings { water: true, ..precipitation }, tier.precipitation);
+        let (on, _) = parse(&["--rain-meets-water", "on"]).unwrap();
+        assert_eq!(on.render_settings(tier).precipitation, tier.precipitation);
     }
 
     #[test]
@@ -7999,13 +8033,13 @@ mod tests {
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
     /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H8a's
     /// `--water-look`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`,
-    /// W5's `--wakes`, H6b's `--wading`, W11's
+    /// W5's `--wakes`, H6b's `--wading` and `--rain-meets-water`, W11's
     /// `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow
     /// switches and `--shadow-classify`) sets its one switch in a dev build, the default is the shipping pixel, and a
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 73] = [
+        let flags: [&[&str]; 74] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8076,6 +8110,7 @@ mod tests {
             &["--water-refraction", "off"],
             &["--water-look", "off"],
             &["--rain-on-water", "off"],
+            &["--rain-meets-water", "off"],
             &["--ssr", "off"],
             &["--floaters", "off"],
             &["--floater-collisions", "off"],
@@ -8152,6 +8187,7 @@ mod tests {
                 && !plain.water_refraction_off
                 && !plain.water_look_off
                 && !plain.rain_on_water_off
+                && !plain.rain_meets_water_off
                 && !plain.ssr_off
                 && !plain.floaters_still
                 && !plain.floater_collisions_off
@@ -8227,6 +8263,7 @@ mod tests {
                 + usize::from(options.water_refraction_off)
                 + usize::from(options.water_look_off)
                 + usize::from(options.rain_on_water_off)
+                + usize::from(options.rain_meets_water_off)
                 + usize::from(options.ssr_off)
                 + usize::from(options.floaters_still)
                 + usize::from(options.floater_collisions_off)

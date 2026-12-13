@@ -99,8 +99,11 @@ const HOT_FRAMES: u32 = 60;
 const MOST_CLIMB_FRAMES: u32 = 4 * 60 * 60;
 /// Longer than a tier's renderer takes to build off the frame, even on lavapipe.
 const MOST_CHANGE: Duration = Duration::from_secs(600);
-/// Longer than the show's sounds take to decode off the frame, even on CI's runners.
+/// The title's frames the sounds and its play's waits are given at least, for a runner whose frames are slow.
 const MOST_SOUND_FRAMES: u32 = 30 * 60;
+/// Longer than the title's waits take: the show's sounds decoding off the frame, and the fades and character
+/// pipelines the boot left to the title building off it, seconds where the shader cache is cold (M6 Z3).
+const MOST_TITLE_WAIT: Duration = Duration::from_secs(120);
 /// Longer than a win takes to go back to the title under its wipe.
 const MOST_RETURN_FRAMES: u32 = 30 * 60;
 /// Frames a second where a tier has no rate of its own.
@@ -828,8 +831,20 @@ fn walk_the_ward(
     // The title holds a new game until the fades the boot left to warm there are built (M4 C7): a player at it
     // presses once they are, as here, or has the press held until then.
     let mut fades_in = None;
+    let waited = Stopwatch::start();
     while frame < TITLE_FRAMES || decoded.is_none() || walk.stage.show.play_waits() {
-        assert!(frame < MOST_SOUND_FRAMES, "the sounds never decoded");
+        // A frame count alone runs out in a second or two where frames are cheap, before a cold shader cache
+        // has built the character pipelines the title's play waits for (M6 Z3): the time bounds it, the
+        // count only ensures a slow runner its frames.
+        let out = frame >= MOST_SOUND_FRAMES && waited.elapsed() >= MOST_TITLE_WAIT;
+        let waited_for =
+            |what: &str| format!("{what} after {frame} frames and {:.1} s", waited.elapsed().as_secs_f64());
+        assert!(!out || decoded.is_some(), "{}", waited_for("the sounds never decoded"));
+        assert!(
+            !out,
+            "{}",
+            waited_for("the title's play still waited for the fades and pipelines the boot left to it")
+        );
         walk.play()?;
         frame += 1;
         if frame >= TITLE_FRAMES && !walk.stage.show.play_waits() {

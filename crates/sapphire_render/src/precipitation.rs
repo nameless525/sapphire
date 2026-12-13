@@ -34,7 +34,11 @@
 //! How much a tier draws is `tiers.ron`'s ([`PrecipitationSettings`]): drops a layer at its full density
 //! (8,000, 6,000, 3,000 and 1,200, Mobile-Low without splashes or hops), of which a layer draws its density's
 //! share; far sheets a layer (3, 3, 2 and 1); and whether drops curl (all but Mobile-Low). The
-//! [`PrecipitationKinds::RainSnow`] arm is W6's draw to the instruction: no hail, dust, sheets or curl.
+//! [`PrecipitationKinds::RainSnow`] arm is W6's draw but for M6 Z3's fixes: no hail, dust, sheets or curl. Since
+//! Z3 (review 11) a layer's seed and its [`SheetPhase`] go by its kind, never its slot, so a change of kinds
+//! ending or turned back moves no layer; a drop's fall is a phase the CPU sums in `f64` over whole cycles, so a
+//! change of speed changes its rate and never its place; and the tier's splashes are the pipeline constant
+//! `PRECIPITATION_SPLASHES` (pillar 15), so a layer packs the same on every tier.
 //!
 //! # Where it draws
 //!
@@ -98,10 +102,13 @@ pub const PASS: &str = "precipitation";
 
 /// The pipeline constant that has it draw after temporal AA's resolve.
 const AFTER_RESOLVE_CONSTANT: &str = "PRECIPITATION_AFTER_RESOLVE";
-/// The pipeline constant that draws hail, dust and the far sheets (M6 Y5): off, W6's draw exactly.
+/// The pipeline constant that draws hail, dust and the far sheets (M6 Y5): off, W6's draw (with Z3's fixes).
 const STORM_CONSTANT: &str = "PRECIPITATION_STORM";
 /// The pipeline constant that curls drops in N8a's flow (M6 Y5, the tier's [`PrecipitationSettings::curl`]).
 const CURL_CONSTANT: &str = "PRECIP_CURL";
+/// The pipeline constant that splashes rain and hops hail on what they land on (the tier's
+/// [`PrecipitationSettings::splashes`]): a pipeline constant, never the uniform (M6 Z3, pillar 15).
+const SPLASHES_CONSTANT: &str = "PRECIPITATION_SPLASHES";
 
 /// The most layers a frame draws: the weather frame's (`WeatherFrame::precipitation`).
 pub const MAX_LAYERS: usize = 3;
@@ -151,7 +158,7 @@ pub enum PrecipitationKinds {
     /// Rain, snow, hail and dust, with the tier's far sheets and curl.
     #[default]
     All,
-    /// W6's draw to the instruction: rain and snow alone, no far sheets and no curl, Y5's code compiled out. The
+    /// W6's draw (with M6 Z3's fixes): rain and snow alone, no far sheets and no curl, Y5's code compiled out. The
     /// golden scenes from before Y5 pin it.
     RainSnow,
 }
@@ -173,7 +180,7 @@ pub const SHELTER_OPEN: u16 = 0;
 pub struct PrecipitationSettings {
     /// Drops a layer draws at its full density, at most [`MAX_DROPS`].
     pub drops: u32,
-    /// Whether rain splashes and hail hops on what it lands on.
+    /// Whether rain splashes and hail hops on what it lands on: the pipeline constant `PRECIPITATION_SPLASHES`.
     pub splashes: bool,
     /// Far sheets a layer draws behind its box, at most [`MAX_FAR_SHEETS`] (M6 Y5).
     pub far_sheets: u32,
@@ -227,14 +234,19 @@ impl PrecipitationSettings {
         }
     }
 
-    /// The pipeline's constants beyond where it draws: none under `RainSnow`, so its pipeline is W6's, and
-    /// otherwise Y5's kinds and sheets, the tier's curl and the GPU's wind volumes.
+    /// The pipeline's constants beyond where it draws: the tier's splashes, alone under `RainSnow`, so its pipeline
+    /// is W6's, and otherwise with Y5's kinds and sheets, the tier's curl and the GPU's wind volumes. A tier's
+    /// difference is one of these, never the uniform (M6 Z3, pillar 15).
     fn constants(&self, wind: &WindSettings) -> Vec<(&'static str, f64)> {
+        let splashes = (SPLASHES_CONSTANT, f64::from(u8::from(self.splashes)));
         match self.kinds {
-            PrecipitationKinds::RainSnow => Vec::new(),
-            PrecipitationKinds::All => {
-                vec![(STORM_CONSTANT, 1.0), (CURL_CONSTANT, f64::from(u8::from(self.curl))), wind.constant()]
-            }
+            PrecipitationKinds::RainSnow => vec![splashes],
+            PrecipitationKinds::All => vec![
+                splashes,
+                (STORM_CONSTANT, 1.0),
+                (CURL_CONSTANT, f64::from(u8::from(self.curl))),
+                wind.constant(),
+            ],
         }
     }
 }
@@ -487,13 +499,7 @@ const _: () = assert!(size_of::<GpuLayer>() as u64 <= LAYER_STRIDE);
 
 impl GpuLayer {
     /// A layer of a frame, drawing `sheets` and `drops` over them, under the shelter at `place`.
-    fn new(
-        layer: &Layer,
-        look: &KindLook,
-        (drops, sheets): (u32, u32),
-        splashes: bool,
-        place: [f32; 4],
-    ) -> Self {
+    fn new(layer: &Layer, look: &KindLook, (drops, sheets): (u32, u32), place: [f32; 4]) -> Self {
         let positive = |value: f32| if value.is_finite() { value.clamp(0.05, 8.0) } else { 1.0 };
         let (size, speed) = (positive(layer.size), positive(layer.speed));
         let density = layer.density.clamp(0.0, 1.0);
@@ -503,7 +509,7 @@ impl GpuLayer {
             // A seed of its own a kind, never its place in the frame's list (M6 Z3): a change of kinds ending, or
             // turned back, reorders the list, and moves no drop. Two layers are never of one kind
             // (`WeatherDocument::frame_of` merges them), so two kinds never fall as one.
-            counts: [look.kind, drops, u32::from(splashes), 0x9E37_79B9_u32.wrapping_mul(look.kind + 1)],
+            counts: [look.kind, drops, 0, 0x9E37_79B9_u32.wrapping_mul(look.kind + 1)],
             motion: [fall, look.drift, look.half_width * size, look.streak],
             shape: [
                 look.half_box[0],
@@ -1144,7 +1150,7 @@ fn pack(
             continue;
         }
         let sheets = frame.settings.sheets(layer);
-        let mut gpu = GpuLayer::new(layer, &look, (drops, sheets), frame.settings.splashes, frame.place);
+        let mut gpu = GpuLayer::new(layer, &look, (drops, sheets), frame.place);
         let drift = gpu.motion[1];
         let carry = [frame.air[0] * drift, frame.air[1] * drift];
         let fall = (gpu.motion[0], 2.0 * gpu.shape[1]);
@@ -1363,7 +1369,7 @@ mod tests {
     }
 
     /// M6 Y5: 3, 3, 2 and 1 far sheets a layer by tier, curl on all but Mobile-Low; a layer draws them from a
-    /// density past a quarter, none under the `RainSnow` arm, whose pipeline takes no constant beyond W6's.
+    /// density past a quarter, none under the `RainSnow` arm, whose pipeline takes no constant but the tier's splashes (M6 Z3).
     #[test]
     fn the_far_sheets_and_the_curl_go_by_tier_and_density() {
         let tiers: Vec<_> = crate::quality::TierTable::shipped()
@@ -1393,13 +1399,22 @@ mod tests {
         let w6 = PrecipitationSettings { kinds: PrecipitationKinds::RainSnow, ..settings };
         assert_eq!(w6.sheets(&layer(PrecipitationKind::Rain, 1.0)), 0);
         let wind = WindSettings { volumes: 4, cpu_volumes: 4 };
-        assert_eq!(w6.constants(&wind), [], "W6's pipeline");
+        assert_eq!(
+            w6.constants(&wind),
+            [("PRECIPITATION_SPLASHES", 1.0)],
+            "W6's pipeline, the tier's splashes"
+        );
         assert_eq!(
             settings.constants(&wind),
-            [("PRECIPITATION_STORM", 1.0), ("PRECIP_CURL", 1.0), ("WIND_VOLUMES", 4.0)]
+            [
+                ("PRECIPITATION_SPLASHES", 1.0),
+                ("PRECIPITATION_STORM", 1.0),
+                ("PRECIP_CURL", 1.0),
+                ("WIND_VOLUMES", 4.0)
+            ]
         );
         let flat = PrecipitationSettings { curl: false, ..settings };
-        assert_eq!(flat.constants(&wind)[1], ("PRECIP_CURL", 0.0));
+        assert_eq!(flat.constants(&wind)[2], ("PRECIP_CURL", 0.0));
     }
 
     /// M6 Y5: hail hops once, a short hop off what it lands on (its speed off it a share of its fall); no other
@@ -1407,7 +1422,7 @@ mod tests {
     #[test]
     fn hail_hops_short_and_snow_and_dust_curl_most() {
         let looks = KINDS.map(KindLook::of);
-        let hail = GpuLayer::new(&layer(PrecipitationKind::Hail, 1.0), &looks[2], (100, 3), true, [0.0; 4]);
+        let hail = GpuLayer::new(&layer(PrecipitationKind::Hail, 1.0), &looks[2], (100, 3), [0.0; 4]);
         let speed = hail.storm[3];
         let (height, lasts) = (speed * speed / (2.0 * 9.81), 2.0 * speed / 9.81);
         assert!((0.15..0.5).contains(&height) && (0.2..0.7).contains(&lasts), "{height} m over {lasts} s");
@@ -1416,7 +1431,7 @@ mod tests {
         // And a stone is a pellet, its half length at most three half widths.
         for speed in [1.0, 1.2, 1.5] {
             let stones = Layer { speed, ..layer(PrecipitationKind::Hail, 1.0) };
-            let gpu = GpuLayer::new(&stones, &looks[2], (100, 3), true, [0.0; 4]);
+            let gpu = GpuLayer::new(&stones, &looks[2], (100, 3), [0.0; 4]);
             let (fall, hop, half_height) = (gpu.motion[0], gpu.storm[3], gpu.shape[1]);
             let (lasts, period) = (2.0 * hop / 9.81, 2.0 * half_height / fall);
             assert!(lasts < period, "at {speed}: a hop of {lasts} s in a fall of {period} s");
@@ -1424,7 +1439,7 @@ mod tests {
             assert!(half_length <= 3.0 * gpu.motion[2], "at {speed}: {half_length} m long");
         }
         for (look, kind) in looks.iter().zip(KINDS) {
-            let gpu = GpuLayer::new(&layer(kind, 1.0), look, (100, 3), true, [0.0; 4]);
+            let gpu = GpuLayer::new(&layer(kind, 1.0), look, (100, 3), [0.0; 4]);
             assert_eq!(gpu.storm[3] > 0.0, kind == PrecipitationKind::Hail, "{kind:?} hops");
         }
         let [rain, snow, hail, dust] = looks;
@@ -1643,33 +1658,59 @@ mod tests {
         run(SHADER_CLOCK - 1.0, &|_| 1.0);
     }
 
+    /// Z3 2a (pillar 15): a tier's difference is a pipeline constant, never the uniform: a layer packs the same
+    /// on every tier, drawing as many drops and sheets.
+    #[test]
+    fn a_layer_packs_the_same_on_every_tier() {
+        let layers = [Some(layer(PrecipitationKind::Rain, 1.0)), None, None];
+        let packed: Vec<_> = (crate::quality::TierTable::shipped().tiers().iter())
+            .map(|tier| {
+                let settings = PrecipitationSettings {
+                    drops: 1_000,
+                    far_sheets: 2,
+                    ..tier.render_settings().precipitation
+                };
+                let frame =
+                    FrameLayers { layers: &layers, time: 10.0, air: [1.0, 0.5], settings, place: [0.0; 4] };
+                pack(&mut [SheetPhase::default(); KIND_COUNT], &frame)[0].expect("rain falls").0
+            })
+            .collect();
+        assert!(packed.windows(2).all(|pair| pair[0] == pair[1]), "{packed:#?}");
+        let wind = WindSettings::default();
+        for kinds in [PrecipitationKinds::All, PrecipitationKinds::RainSnow] {
+            for splashes in [false, true] {
+                let settings = PrecipitationSettings { splashes, kinds, ..PrecipitationSettings::default() };
+                let constant = (SPLASHES_CONSTANT, f64::from(u8::from(splashes)));
+                assert_eq!(settings.constants(&wind)[0], constant, "{kinds:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_layer_packs_as_the_shader_reads_it() {
         assert_eq!(size_of::<GpuLayer>(), 128);
         let rain = layer(PrecipitationKind::Rain, 0.5);
         let look = KindLook::RAIN;
-        let gpu = GpuLayer::new(&rain, &look, (4_000, 3), true, [1.0, 2.0, 2.0, 64.0]);
-        assert_eq!(gpu.counts[..3], [0, 4_000, 1]);
+        let gpu = GpuLayer::new(&rain, &look, (4_000, 3), [1.0, 2.0, 2.0, 64.0]);
+        assert_eq!(gpu.counts[..3], [0, 4_000, 0], "splashes are the pipeline's");
         assert_eq!(gpu.motion[0], KindLook::RAIN.fall);
         assert_eq!(gpu.shelter, [1.0, 2.0, 2.0, 64.0]);
         // W6's opacity, to the bit: half the kind's at no density, all of it at full.
         assert_eq!(gpu.shape[3], look.opacity * (0.5 + 0.5 * 0.5));
         assert_eq!(gpu.storm, [look.curl, 3.0, look.sheet * sheet_share(0.5), 0.0]);
-        let snow =
-            GpuLayer::new(&layer(PrecipitationKind::Snow, 0.5), &KindLook::SNOW, (4_000, 0), true, [0.0; 4]);
+        let snow = GpuLayer::new(&layer(PrecipitationKind::Snow, 0.5), &KindLook::SNOW, (4_000, 0), [0.0; 4]);
         assert_ne!(gpu.counts[3], snow.counts[3], "each kind its own seed");
         // Each kind as `precipitation.wgsl` numbers it, its fall at the layer's speed; dust builds its opacity
         // with its density from a little of it.
         for (index, kind) in KINDS.into_iter().enumerate() {
             let look = KindLook::of(kind);
             let fast = Layer { speed: 1.5, ..layer(kind, 1.0) };
-            let gpu = GpuLayer::new(&fast, &look, (10, 1), false, [0.0; 4]);
+            let gpu = GpuLayer::new(&fast, &look, (10, 1), [0.0; 4]);
             assert_eq!((gpu.counts[0], gpu.counts[2]), (index as u32, 0), "{kind:?}");
             assert_eq!(gpu.motion[0], look.fall * 1.5, "{kind:?}");
             assert_eq!(gpu.shape[3], look.opacity, "{kind:?} at full density");
         }
-        let thin =
-            GpuLayer::new(&layer(PrecipitationKind::Dust, 0.0), &KindLook::DUST, (1, 0), true, [0.0; 4]);
+        let thin = GpuLayer::new(&layer(PrecipitationKind::Dust, 0.0), &KindLook::DUST, (1, 0), [0.0; 4]);
         assert!(thin.shape[3] < 0.2 * KindLook::DUST.opacity && thin.storm[2] == 0.0);
     }
 }

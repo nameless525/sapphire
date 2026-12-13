@@ -19,6 +19,9 @@ override PRECIPITATION_STORM: bool = false;
 // `precipitation::CURL_CONSTANT` (M6 Y5, the tier's): a drop's drift takes its kind's share of the
 // stateless include's ABC flow, by the field's turbulence. Off on Mobile-Low.
 override PRECIP_CURL: bool = false;
+// `precipitation::SPLASHES_CONSTANT` (the tier's, M6 Z3): rain splashes and hail hops on what it lands
+// on. Off on Mobile-Low, where the drops beneath the shelter's top collapse and nothing compiles in.
+override PRECIPITATION_SPLASHES: bool = true;
 
 // A layer's kind (`PrecipitationKind`'s order).
 const PRECIPITATION_RAIN: u32 = 0u;
@@ -77,7 +80,7 @@ const PRECIPITATION_SHEET_CHURN: f32 = 0.04;
 
 // One layer (`precipitation::GpuLayer`, 128 bytes at a 256-byte stride): the draw's uniform.
 struct PrecipitationLayer {
-    // x: the kind; y: its drops; z: 1 with splashes; w: its seed.
+    // x: the kind; y: its drops; z: 0 (splashes are `PRECIPITATION_SPLASHES`, M6 Z3); w: its kind's seed.
     counts: vec4<u32>,
     // x: fall speed, m/s; y: meters a second of drift a unit of wind; z: a drop's half width, m;
     // w: a streak's length in seconds of its fall.
@@ -297,7 +300,7 @@ fn vs_precipitation(
     let above = shelter_height(precipitation_shelter, layer.shelter, position.xz);
     var back = position.xz - step * max(above - low, 0.0);
     var roof = shelter_height(precipitation_shelter, layer.shelter, back);
-    if hail && fell_through && low >= roof && layer.counts.z != 0u {
+    if hail && fell_through && low >= roof && PRECIPITATION_SPLASHES {
         // A hailstone that fell through the box's floor this cycle came back in at its top: while the hop
         // it would have made, had it fallen on a box's height lower, lasts (and it landed this cycle, above
         // the box floor's fade, so the hop shows in full), the hop draws in its place; otherwise, and on a tier with
@@ -324,7 +327,7 @@ fn vs_precipitation(
             let hop = layer.storm.w;
             let lasts = 2.0 * hop / PRECIPITATION_GRAVITY;
             // A hop is of a landing this cycle: a slot born under the shelter shows none.
-            if layer.counts.z == 0u || past >= lasts || past > age {
+            if !PRECIPITATION_SPLASHES || past >= lasts || past > age {
                 return precipitation_none();
             }
             let rise = past * (hop - 0.5 * PRECIPITATION_GRAVITY * past);
@@ -340,7 +343,7 @@ fn vs_precipitation(
             opacity = layer.shape.w * min(min(hopped.x, hopped.y), hopped.z) * born
                 * saturate((lasts - past) / (0.3 * lasts));
         } else {
-            let splashing = kind == PRECIPITATION_RAIN && layer.counts.z != 0u && past < layer.color.a;
+            let splashing = kind == PRECIPITATION_RAIN && PRECIPITATION_SPLASHES && past < layer.color.a;
             if !splashing {
                 return precipitation_none();
             }

@@ -18,8 +18,8 @@ use glam::Vec2;
 use sapphire_rhi::{GpuContext, wgpu};
 use wgpu::util::DeviceExt;
 
-use super::{SkySettings, SkyUniforms};
-use crate::{MAX_STORM_CELLS, StormSky};
+use super::SkyUniforms;
+use crate::StormSky;
 
 /// Texels along each edge of the noise's largest level.
 pub(crate) const NOISE_SIZE: u32 = 128;
@@ -252,9 +252,10 @@ pub(crate) fn over_camera(base: f32, height: f32) -> f32 {
     if over.is_finite() { over.max(BASE.0) } else { BASE.0 }
 }
 
-/// The storm's part of the sky's uniforms for `storm` on a tier with `settings`, every other field zero: none
-/// without a cover, and every value made safe for the shader to branch on.
-pub(crate) fn uniforms(storm: &StormSky, settings: SkySettings) -> SkyUniforms {
+/// The storm's part of the sky's uniforms for `storm`, every other field zero: none without a cover, and every
+/// value made safe for the shader to branch on. The same on every tier: how many cells a tier draws and whether
+/// its deck takes its detail are `SKY_STORM_CELLS` and `SKY_STORM_DETAIL` (M6 Z3, pillar 15).
+pub(crate) fn uniforms(storm: &StormSky) -> SkyUniforms {
     let mut uniforms = SkyUniforms::zeroed();
     let deck = storm.deck;
     let cover = if deck.cover.is_finite() { deck.cover.clamp(0.0, 1.0) } else { 0.0 };
@@ -263,9 +264,8 @@ pub(crate) fn uniforms(storm: &StormSky, settings: SkySettings) -> SkyUniforms {
     }
     let base = deck_base(deck.base);
     let darkness = if deck.darkness.is_finite() { deck.darkness.clamp(0.0, 1.0) } else { 0.0 };
-    uniforms.storm = [cover, darkness, base, if settings.storm_detail { 1.0 } else { 0.0 }];
-    let cells = settings.storm_cells.min(MAX_STORM_CELLS as u32);
-    uniforms.storm_drift = [0.0, 0.0, TILES_PER_METRE, cells as f32];
+    uniforms.storm = [cover, darkness, base, 0.0];
+    uniforms.storm_drift = [0.0, 0.0, TILES_PER_METRE, 0.0];
     let toward = storm.flash_toward.normalize_or_zero();
     if storm.flash.is_finite() && storm.flash > 0.0 && toward != glam::Vec3::ZERO {
         uniforms.storm_flash = toward.extend(storm.flash).to_array();
@@ -312,10 +312,11 @@ mod tests {
         assert_eq!(make_noise(), levels, "the same every time");
     }
 
-    /// No cover, no storm; values the shader branches on are made safe; the tier says how many cells.
+    /// No cover, no storm; values the shader branches on are made safe. The tier's cells and detail are the
+    /// pipeline's constants (M6 Z3, pillar 15): the uniforms carry every cell and no tier.
     #[test]
-    fn the_storms_uniforms_are_safe_and_follow_the_tier() {
-        let calm = uniforms(&StormSky::default(), SkySettings::default());
+    fn the_storms_uniforms_are_safe_and_carry_no_tier() {
+        let calm = uniforms(&StormSky::default());
         assert_eq!((calm.storm, calm.storm_drift, calm.storm_cells), ([0.0; 4], [0.0; 4], [[0.0; 4]; 4]));
         let cell = StormCell { azimuth: 7.0, half_width: 0.05, height: 0.1, glow: 0.3 };
         let storm = StormSky {
@@ -325,18 +326,13 @@ mod tests {
             cells: [cell, StormCell { height: f32::NAN, ..cell }, StormCell::default(), cell],
             ..StormSky::default()
         };
-        let low = SkySettings { storm_cells: 0, storm_detail: false, ..SkySettings::default() };
-        let drawn = uniforms(&storm, low);
-        assert_eq!(
-            drawn.storm,
-            [1.0, 0.0, 100.0, 0.0],
-            "cover clamped, base held, NaN darkness none, no detail"
-        );
+        let drawn = uniforms(&storm);
+        assert_eq!(drawn.storm, [1.0, 0.0, 100.0, 0.0], "cover clamped, base held, NaN darkness none");
         assert_eq!(drawn.storm_drift[2..], [TILES_PER_METRE, 0.0]);
         assert_eq!(drawn.storm_flash, [0.0, 1.0, 0.0, 0.5]);
         assert!((drawn.storm_cells[0][0] - (7.0 - std::f32::consts::TAU)).abs() < 1e-6);
         assert_eq!(drawn.storm_cells[1], [0.0; 4], "a cell that isn't finite stands nowhere");
-        assert_eq!(uniforms(&storm, SkySettings::default()).storm_drift[3], 4.0);
+        assert!(drawn.storm_cells[3][2] > 0.0, "every cell packed, whatever the tier draws");
     }
 
     /// The drift moves upwind by the wind's metres in tiles, holds across a long step and while off, and

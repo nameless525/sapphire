@@ -41,9 +41,9 @@ pub(crate) const HALO_RISE: f32 = 0.05;
 /// draw a pixel: the face's phase is set from there.
 pub(crate) const PHASE_MARGIN: f32 = 0.01;
 
-/// Folds `packet`'s optics and the day's moon phase into `uniforms`, on a tier with `settings`. Values that
-/// aren't finite draw nothing.
-pub(crate) fn apply(uniforms: &mut SkyUniforms, packet: &FramePacket, settings: SkySettings) {
+/// Folds `packet`'s optics and the day's moon phase into `uniforms`, the same on every tier: how many of the
+/// aurora's bands a tier draws is `SKY_AURORA_BANDS` (M6 Z3, pillar 15). Values that aren't finite draw nothing.
+pub(crate) fn apply(uniforms: &mut SkyUniforms, packet: &FramePacket) {
     let optics = &packet.sky_optics;
     let bow = optics.rainbow;
     // `try_normalize` refuses a point that isn't finite.
@@ -75,11 +75,9 @@ pub(crate) fn apply(uniforms: &mut SkyUniforms, packet: &FramePacket, settings: 
         uniforms.halo_color = ring.min(Vec3::splat(HALO_MOST)).extend(0.0).to_array();
     }
     let aurora = unit(optics.aurora);
-    let bands = settings.aurora_bands.min(MAX_AURORA_BANDS);
-    if aurora > 0.0 && bands > 0 {
+    if aurora > 0.0 {
         let seconds = packet.time_seconds;
-        uniforms.aurora =
-            [aurora, drift(AURORA_DRIFT, seconds), drift(AURORA_SHIMMER, seconds), bands as f32];
+        uniforms.aurora = [aurora, drift(AURORA_DRIFT, seconds), drift(AURORA_SHIMMER, seconds), 0.0];
     }
     if !phase.is_full() {
         // Its glow is the lit part's, wherever it stands; its face takes the optics' variants only while its
@@ -98,10 +96,10 @@ pub(crate) fn apply(uniforms: &mut SkyUniforms, packet: &FramePacket, settings: 
 }
 
 /// Whether `uniforms` draw any optic, and so through the optics' variants.
-pub(crate) fn draws(uniforms: &SkyUniforms) -> bool {
+pub(crate) fn draws(uniforms: &SkyUniforms, settings: SkySettings) -> bool {
     uniforms.rainbow[3] > 0.0
         || uniforms.halo[3] > 0.0
-        || uniforms.aurora[0] > 0.0
+        || (uniforms.aurora[0] > 0.0 && settings.aurora_bands > 0)
         || uniforms.moon_phase[3] > 0.0
 }
 
@@ -113,10 +111,15 @@ mod tests {
     use super::*;
     use crate::{MoonPhase, Rainbow, SkyOptics};
 
-    fn uniforms(packet: &FramePacket, settings: SkySettings) -> SkyUniforms {
+    fn uniforms(packet: &FramePacket) -> SkyUniforms {
         let params =
             SkyMaterial::default().gpu_params(&[Swizzle::IDENTITY; SkyMaterial::TEXTURE_SLOTS.len()]);
-        SkyUniforms::new(packet, &params, settings)
+        SkyUniforms::new(packet, &params)
+    }
+
+    /// Whether `uniforms` take the optics' variants on the default tier.
+    fn shows(uniforms: &SkyUniforms) -> bool {
+        draws(uniforms, SkySettings::default())
     }
 
     fn lit(color: Vec3, intensity: f32) -> SkyDisc {
@@ -129,10 +132,10 @@ mod tests {
         let mut packet = FramePacket::default();
         packet.celestial.moon.direction = Vec3::new(0.0, -0.5, 1.0).normalize();
         packet.sky_layers.moon = lit(Vec3::ONE, 2.0);
-        let plain = uniforms(&packet, SkySettings::default());
-        assert!(!draws(&plain));
+        let plain = uniforms(&packet);
+        assert!(!shows(&plain));
         packet.sky_layers.moon_phase = MoonPhase::FULL;
-        assert_eq!(uniforms(&packet, SkySettings::default()), plain);
+        assert_eq!(uniforms(&packet), plain);
     }
 
     /// A phase lights the face from its side and dims the glow by the share lit; the halo rings the sun while it
@@ -146,8 +149,8 @@ mod tests {
         packet.sky_layers.moon = lit(Vec3::ONE, 2.0);
         packet.sky_layers.moon_phase = MoonPhase(0.75);
         packet.sky_optics = SkyOptics { halo: 0.5, aurora: 0.7, ..SkyOptics::default() };
-        let drawn = uniforms(&packet, SkySettings::default());
-        assert!(draws(&drawn));
+        let drawn = uniforms(&packet);
+        assert!(shows(&drawn));
         assert!(
             (Vec3::from_slice(&drawn.moon_phase) - Vec3::X).length() < 1e-6 && drawn.moon_phase[3] == 1.0
         );
@@ -161,18 +164,23 @@ mod tests {
             "the sun's"
         );
         assert_eq!(drawn.halo_color[..3], [0.2, 0.2, 0.2], "the sun's light, held");
-        assert_eq!((drawn.aurora[0], drawn.aurora[3]), (0.7, 3.0));
+        assert_eq!(drawn.aurora[0], 0.7);
+        assert_eq!(drawn.aurora[3], 0.0, "the bands are the tier's constant, never the uniform's");
         packet.celestial.sun.direction = -packet.celestial.sun.direction;
-        let night = uniforms(&packet, SkySettings::default());
+        let night = uniforms(&packet);
         assert!((Vec3::from_slice(&night.halo) - Vec3::new(0.0, 0.5, -1.0).normalize()).length() < 1e-6);
         assert!((night.halo_color[0] - 0.02).abs() < 1e-6, "the moon's, faint, by the half of it lit");
         let low = SkySettings { aurora_bands: 0, ..SkySettings::default() };
-        assert_eq!(uniforms(&packet, low).aurora, [0.0; 4]);
+        let aurora_only = SkyUniforms { aurora: drawn.aurora, ..bytemuck::Zeroable::zeroed() };
+        assert!(
+            draws(&aurora_only, SkySettings::default()) && !draws(&aurora_only, low),
+            "none on a tier with none"
+        );
         // A rainbow at its strength about its point; a bad point draws none.
         packet.sky_optics.rainbow = Rainbow { strength: 0.6, antisolar: Vec3::new(0.0, 0.0, -2.0) };
-        assert_eq!(uniforms(&packet, SkySettings::default()).rainbow, [0.0, 0.0, -1.0, 0.6]);
+        assert_eq!(uniforms(&packet).rainbow, [0.0, 0.0, -1.0, 0.6]);
         packet.sky_optics.rainbow.antisolar = Vec3::NAN;
-        assert_eq!(uniforms(&packet, SkySettings::default()).rainbow, [0.0; 4]);
+        assert_eq!(uniforms(&packet).rainbow, [0.0; 4]);
     }
 
     /// The halo rings the body whose light reaches it: a sun keyed dark just above the horizon gives way to the
@@ -187,7 +195,7 @@ mod tests {
         packet.sky_layers.moon = lit(Vec3::ONE, 2.0);
         packet.sky_optics = SkyOptics { halo: 0.5, ..SkyOptics::default() };
         let moon = Vec3::new(0.0, 0.5, -1.0).normalize();
-        let full = uniforms(&packet, SkySettings::default());
+        let full = uniforms(&packet);
         assert!(
             (Vec3::from_slice(&full.halo) - moon).length() < 1e-6,
             "the dark sun's gives way to the moon's"
@@ -196,24 +204,24 @@ mod tests {
         let mut params =
             SkyMaterial::default().gpu_params(&[Swizzle::IDENTITY; SkyMaterial::TEXTURE_SLOTS.len()]);
         params.discs[2] = 0.0;
-        let sized_0 = SkyUniforms::new(&packet, &params, SkySettings::default());
+        let sized_0 = SkyUniforms::new(&packet, &params);
         assert!(
             sized_0.moon[3] == 0.0 && sized_0.halo == full.halo,
             "a disc sized 0 still rings by its light"
         );
         for (phase, lit) in [(0.25, 0.5), (0.4, MoonPhase(0.4).lit())] {
             packet.sky_layers.moon_phase = MoonPhase(phase);
-            let ringed = uniforms(&packet, SkySettings::default());
+            let ringed = uniforms(&packet);
             assert!((ringed.halo_color[0] - 0.04 * lit).abs() < 1e-6, "{phase}: by the share lit");
             assert_eq!(ringed.halo[3], 0.5);
         }
         packet.sky_layers.moon_phase = MoonPhase(0.5);
-        let new = uniforms(&packet, SkySettings::default());
+        let new = uniforms(&packet);
         assert_eq!((new.halo, new.halo_color), ([0.0; 4], [0.0; 4]), "a new moon rings nothing");
         // A sun with its light rings again.
         packet.sky_layers.sun.intensity = 30.0;
         let sun = Vec3::new(0.0, 0.05, 1.0).normalize();
-        assert!((Vec3::from_slice(&uniforms(&packet, SkySettings::default()).halo) - sun).length() < 1e-6);
+        assert!((Vec3::from_slice(&uniforms(&packet).halo) - sun).length() < 1e-6);
     }
 
     /// The moon's phase takes the optics' variants only while its disc shows above the horizon; below it the glow
@@ -224,26 +232,26 @@ mod tests {
         packet.celestial.moon.direction = Vec3::new(0.0, 0.5, 1.0).normalize();
         packet.sky_layers.moon = lit(Vec3::ONE, 2.0);
         packet.sky_layers.moon_phase = MoonPhase(0.25);
-        let set = uniforms(&packet, SkySettings::default());
+        let set = uniforms(&packet);
         assert_eq!(set.moon_phase, [0.0; 4]);
         assert!((set.moon_glow[0] - 0.15).abs() < 1e-6, "half lit, half the glow");
-        assert!(!draws(&set), "the plain variants");
+        assert!(!shows(&set), "the plain variants");
         // Its disc's top just above the horizon shows its phase.
         let radius = set.moon[3];
         assert!(radius > 0.0);
         packet.celestial.moon.direction = Vec3::new(0.0, (radius * 0.5).sin(), 1.0).normalize();
-        assert!(draws(&uniforms(&packet, SkySettings::default())));
+        assert!(shows(&uniforms(&packet)));
         // Its soft edge's fringe, the disc's center below the horizon by its radius and a quarter of its edge.
         let edge = set.moon_disc[3];
         assert!(edge > 0.0);
         let below = |depth: f32| Vec3::new(0.0, depth.sin(), 1.0).normalize();
         packet.celestial.moon.direction = below(radius + 0.25 * edge);
-        assert!(uniforms(&packet, SkySettings::default()).moon_phase[3] > 0.0, "its fringe takes the phase");
+        assert!(uniforms(&packet).moon_phase[3] > 0.0, "its fringe takes the phase");
         packet.celestial.moon.direction = below(radius + edge + 2.0 * PHASE_MARGIN);
-        assert!(!draws(&uniforms(&packet, SkySettings::default())), "wholly under the horizon");
+        assert!(!shows(&uniforms(&packet)), "wholly under the horizon");
         packet.celestial.moon.direction = below(-radius * 0.5);
         packet.sky_layers.moon.intensity = 0.0;
-        assert!(!draws(&uniforms(&packet, SkySettings::default())), "a dark moon shows no face");
+        assert!(!shows(&uniforms(&packet)), "a dark moon shows no face");
     }
 
     /// Which body a frame's halo rings, if any.
@@ -272,7 +280,7 @@ mod tests {
                 sky_optics: SkyOptics { halo: 1.0, ..SkyOptics::default() },
                 ..FramePacket::default()
             };
-            let drawn = uniforms(&packet, SkySettings::default());
+            let drawn = uniforms(&packet);
             let toward = Vec3::from_slice(&drawn.halo);
             let about =
                 |light: &sapphire_look::DirectionalLight| toward.dot(-light.direction.normalize()) > 0.999;

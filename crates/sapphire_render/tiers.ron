@@ -15,7 +15,9 @@
 //   tiers (`storm_cells`), two on Mobile-High and none on Mobile-Low, and the deck's finer detail
 //   (`storm_detail`, a second read of its noise) everywhere but Mobile-Low. The aurora (M6 V11):
 //   three bands of curtains on the desktops, two on Mobile-High and one on Mobile-Low
-//   (`aurora_bands`), by spec §3.3's row (0.15, 0.15, 0.12 and 0.05 ms).
+//   (`aurora_bands`), by spec §3.3's row (0.15, 0.15, 0.12 and 0.05 ms). The cirrus, the cells,
+//   the detail and the bands are the sky pipelines' constants (`SKY_CIRRUS`, `SKY_STORM_CELLS`,
+//   `SKY_STORM_DETAIL`, `SKY_AURORA_BANDS`; M6 Z3), never uniforms: a tier's sky packs as any other's.
 // - `environment` (M1 W4): the environment shader's specular model. Desktop tiers take the full
 //   GGX (distribution, height-correlated Smith visibility, Schlick Fresnel); Mobile-High a
 //   cheaper GGX that folds visibility and Fresnel into one term; Mobile-Low none, where the world
@@ -43,7 +45,7 @@
 //   CPU readers take 4.
 // - `precipitation` (M6 W6): the drops of rain or snow a layer of the weather draws at its full
 //   density, 8,000, 6,000, 3,000 and 1,200, and whether rain splashes on what it lands on, all but
-//   Mobile-Low. The row's kill line halves Mobile-Low's count, not the feature. Since M6 Y5, the far
+//   Mobile-Low (the pipeline constant `PRECIPITATION_SPLASHES` since M6 Z3). The row's kill line halves Mobile-Low's count, not the feature. Since M6 Y5, the far
 //   sheets a layer draws behind them, 3, 3, 2 and 1, and whether drops curl in the flow (`PRECIP_CURL`),
 //   all but Mobile-Low.
 // - `beams` (M6 V10, `sapphire_render::beams`): the light beams' slots of view, soft cones of a lamp's or a
@@ -284,7 +286,8 @@
 //   half the distance; what it saves in time is unmeasured, and grows when cells get levels in D6, and
 //   its pops show less than a halved frame rate), then a 30 fps cap, and last the class's lower
 //   tier, which the game takes at a pause or a wipe. Every shed is in place, so no rung builds a
-//   pipeline; the cirrus and the wind levels can't be (they are pipeline constants) and T0 measured
+//   pipeline; the cirrus and the wind levels can't be (they are pipeline constants, as the storm's cells
+//   and detail, the aurora's bands and the splashes are since M6 Z3) and T0 measured
 //   no saving from either. Mobile-Low is the device floor: it already runs at 30 fps and has no
 //   lower tier.
 // - `texture_pool_mib` (M5 M2): §3.4's zone texture pool, which the stage gives the asset server as

@@ -28,7 +28,9 @@
 //!    setting sun's warmth along it.
 //! 4. **The sun and moon discs**, in HDR so they bloom, cut by the horizon, the moon with an
 //!    optional face map (whose alpha can paint a crescent). The moon hides the stars behind it.
-//! 5. **Cirrus**, a high layer on a plane over the camera, scrolled by the wind.
+//! 5. **Cirrus**, a high layer on a plane over the camera, drifting at the sky material's own speeds
+//!    (`cirrus[2..4]`; only the storm's deck reads the wind's field). A tier without it compiles it out
+//!    (`SKY_CIRRUS`, M6 Z3).
 //! 6. **Card clouds**, a band of cumulus cards around the horizon that drifts around it, as tall
 //!    as its map: the sandbox's clouds stand on the horizon, the look-dev stage's band reaches 58°.
 //! 7. **The storm** (M6 Y4, the [`storm`] module), while the weather gives its deck a cover
@@ -190,18 +192,20 @@ pub struct SkySettings {
     /// Frames between face updates, 1..=60: 1 draws a face every frame, so the whole cube every
     /// six.
     pub cube_interval: u32,
-    /// The high cirrus layer: one more texture sample per sky pixel.
+    /// The high cirrus layer: one more texture sample per sky pixel. The pipelines' constant `SKY_CIRRUS` (M6 Z3).
     pub cirrus: bool,
     /// The storm cells drawn on the horizon (M6 Y4), 0 to [`MAX_STORM_CELLS`]: each a few more
-    /// instructions on the pixels near the horizon. A table without it draws them all.
+    /// instructions on the pixels near the horizon. A table without it draws them all. The pipelines' constant
+    /// `SKY_STORM_CELLS` (M6 Z3, pillar 15), never a uniform.
     #[serde(default = "every_cell")]
     pub storm_cells: u32,
     /// The storm deck's detail (M6 Y4): a second, finer read of its noise per pixel under it. A
-    /// table without it draws it.
+    /// table without it draws it. The pipelines' constant `SKY_STORM_DETAIL` (M6 Z3).
     #[serde(default = "detail")]
     pub storm_detail: bool,
     /// The aurora's bands of curtains (M6 V11), 0 to 3: each a few more hashes per
-    /// pixel of the night sky toward it. A table without it draws them all.
+    /// pixel of the night sky toward it. A table without it draws them all. The pipelines' constant
+    /// `SKY_AURORA_BANDS` (M6 Z3).
     #[serde(default = "every_band")]
     pub aurora_bands: u32,
 }
@@ -314,7 +318,7 @@ pub(crate) struct SkyUniforms {
     pub stars: [f32; 4],
     /// rgb: the clouds' lit tone; w: card cloud coverage (0 skips the layer).
     pub cloud_lit: [f32; 4],
-    /// rgb: their shade tone; w: cirrus coverage (0 skips the layer).
+    /// rgb: their shade tone; w: cirrus coverage (0 skips the layer, as `SKY_CIRRUS` off does).
     pub cloud_shade: [f32; 4],
     /// rgb: their rim.
     pub cloud_rim: [f32; 4],
@@ -337,10 +341,10 @@ pub(crate) struct SkyUniforms {
     pub nebula_wisps: [f32; 4],
     pub nebula_accents: [f32; 4],
     /// The storm (M6 Y4). x: the deck's cover (0 skips it and the cells); y: its darkness; z: its
-    /// base over the camera, in metres; w: 1 for its detail.
+    /// base over the camera, in metres; w: 0 (its detail is `SKY_STORM_DETAIL`, M6 Z3).
     pub storm: [f32; 4],
     /// xy: the deck's drift, in noise tiles (0 to 1, set by [`Sky::prepare`]); z: noise tiles a
-    /// metre; w: the cells drawn.
+    /// metre; w: 0 (the cells drawn are `SKY_STORM_CELLS`).
     pub storm_drift: [f32; 4],
     /// xyz: toward the brightest flash under the deck; w: its weight (0: none).
     pub storm_flash: [f32; 4],
@@ -353,7 +357,8 @@ pub(crate) struct SkyUniforms {
     pub halo: [f32; 4],
     /// rgb: the halo's light.
     pub halo_color: [f32; 4],
-    /// The aurora: x its strength (0: none); y, z its curtains' and rays' drift (0 to 1); w the bands drawn.
+    /// The aurora: x its strength (0: none); y, z its curtains' and rays' drift (0 to 1); w: 0 (the bands drawn
+    /// are `SKY_AURORA_BANDS`, M6 Z3).
     pub aurora: [f32; 4],
     /// The moon's phase: xyz the sunlight on its face in the face's frame (x right, y up, z toward the
     /// viewer); w 1 to light the face by it (0: full, the face as it always drew).
@@ -560,20 +565,21 @@ impl Layers {
     /// Variants into the cube, by [`Self::cube_index`].
     const CUBE_VARIANTS: usize = 8;
 
-    /// The layers `uniforms` draw with a material that has `features`.
-    fn of(uniforms: &SkyUniforms, features: Features) -> Self {
+    /// The layers `uniforms` draw with a material that has `features` on a tier with `settings`: the cirrus only
+    /// where the tier draws it, and an aurora only where it draws a band.
+    fn of(uniforms: &SkyUniforms, features: Features, settings: SkySettings) -> Self {
         // The nebula's colors are black without its map (`SkyUniforms::new`).
         let nebula = [uniforms.nebula_clouds, uniforms.nebula_wisps, uniforms.nebula_accents]
             .iter()
             .any(|color| color[..3].iter().any(|&c| c > 0.0));
-        let clouds = uniforms.cloud_lit[3] > 0.0 || uniforms.cloud_shade[3] > 0.0;
+        let clouds = uniforms.cloud_lit[3] > 0.0 || cirrus_drawn(uniforms, settings);
         Self {
             stars: uniforms.stars[0] > 0.0 || nebula,
             clouds,
             nebula,
             lit_clouds: clouds && features.lit_clouds,
             storm: uniforms.storm[0] > 0.0,
-            optics: optics::draws(uniforms),
+            optics: optics::draws(uniforms, settings),
         }
     }
 
@@ -651,6 +657,20 @@ struct Builder {
     /// take once the renderer draws volumes: the cube's faces, drawn from the world's origin, take the layers
     /// alone.
     fog_volumes: Vec<(&'static str, f64)>,
+    /// The tier's sky ([`SkySettings`]): its cirrus, storm cells, deck detail and aurora bands are pipeline
+    /// constants in every variant, never uniforms (M6 Z3, pillar 15).
+    tier: SkySettings,
+}
+
+/// The pipeline constants of a tier's `settings`, which every sky variant takes (M6 Z3, pillar 15).
+fn tier_constants(settings: SkySettings) -> [(&'static str, f64); 4] {
+    let switch = |on: bool| if on { 1.0 } else { 0.0 };
+    [
+        (CIRRUS_CONSTANT, switch(settings.cirrus)),
+        (STORM_CELLS_CONSTANT, f64::from(settings.storm_cells.min(MAX_STORM_CELLS as u32))),
+        (STORM_DETAIL_CONSTANT, switch(settings.storm_detail)),
+        (AURORA_BANDS_CONSTANT, f64::from(settings.aurora_bands.min(optics::MAX_AURORA_BANDS))),
+    ]
 }
 
 impl Builder {
@@ -668,6 +688,7 @@ impl Builder {
             (STORM_CONSTANT, switch(layers.storm)),
             (OPTICS_CONSTANT, switch(layers.optics && !cube)),
         ];
+        constants.extend(tier_constants(self.tier));
         if !cube {
             constants.extend(self.fog_volumes.iter().copied());
         }
@@ -1051,6 +1072,7 @@ impl Sky {
             cube_format: cube.format(),
             builds: builds.clone(),
             fog_volumes: Vec::new(),
+            tier: settings,
         };
         // The plainest material's variants now, behind the load, so night falling never
         // compiles a pipeline mid-game; a material with more builds its own when it arrives.
@@ -1300,9 +1322,9 @@ impl Sky {
             materials.params(material).expect("a sky material's block is in its family's mirror"),
         );
         let features = Features::of(&params);
-        let mut uniforms = SkyUniforms::new(packet, &params, self.settings);
+        let mut uniforms = SkyUniforms::new(packet, &params);
         let storm = uniforms.storm[0] > 0.0;
-        let optics = optics::draws(&uniforms);
+        let optics = optics::draws(&uniforms, self.settings);
         // A storm or optics no load declared build their variants now, as first uses.
         let first = if storm { STORM_READY } else { 0 } | if optics { OPTICS_READY } else { 0 };
         self.build_for(features.bit() | first, on);
@@ -1313,18 +1335,18 @@ impl Sky {
         if storm {
             uniforms.storm[2] = storm::over_camera(uniforms.storm[2], camera.y);
         }
-        let layers = Layers::of(&uniforms, features);
+        let layers = Layers::of(&uniforms, features, self.settings);
         self.stats.stars = uniforms.stars[0] > 0.0;
         self.stats.nebula = layers.nebula;
         self.stats.clouds = uniforms.cloud_lit[3] > 0.0;
         self.stats.lit_clouds = self.stats.clouds && features.lit_clouds;
-        self.stats.cirrus = uniforms.cloud_shade[3] > 0.0;
+        self.stats.cirrus = cirrus_drawn(&uniforms, self.settings);
         self.stats.storm = storm;
         self.stats.storm_cells =
             if storm { packet.storm.cells_drawn(self.settings.storm_cells as usize) as u32 } else { 0 };
         self.stats.rainbow = uniforms.rainbow[3] > 0.0;
         self.stats.halo = uniforms.halo[3] > 0.0;
-        self.stats.aurora = uniforms.aurora[0] > 0.0;
+        self.stats.aurora = uniforms.aurora[0] > 0.0 && self.settings.aurora_bands > 0;
         self.stats.moon_phase = uniforms.moon_phase[3] > 0.0;
         let look = SkyLook::new(packet, &uniforms, material);
         self.prepared = Some(PreparedSky { uniforms, material, layers, deck: drift, look });
@@ -1447,6 +1469,12 @@ pub(crate) const NEBULA_CONSTANT: &str = "SKY_NEBULA";
 pub(crate) const LIT_CLOUDS_CONSTANT: &str = "SKY_LIT_CLOUDS";
 pub(crate) const STORM_CONSTANT: &str = "SKY_STORM";
 pub(crate) const OPTICS_CONSTANT: &str = "SKY_OPTICS";
+/// The tier's sky (M6 Z3, pillar 15; [`SkySettings`]): the cirrus, how many storm cells, the deck's detail and
+/// how many aurora bands, `sky.wgsl`'s constants in every variant.
+pub(crate) const CIRRUS_CONSTANT: &str = "SKY_CIRRUS";
+pub(crate) const STORM_CELLS_CONSTANT: &str = "SKY_STORM_CELLS";
+pub(crate) const STORM_DETAIL_CONSTANT: &str = "SKY_STORM_DETAIL";
+pub(crate) const AURORA_BANDS_CONSTANT: &str = "SKY_AURORA_BANDS";
 
 /// Faces of the sky cube, each with a view of its own after the main view's in the view buffer.
 pub(crate) const CUBE_FACES: u32 = 6;
@@ -1551,10 +1579,16 @@ fn drift(speed: f32, seconds: f64) -> f32 {
     if repeats.is_finite() { repeats.rem_euclid(1.0) as f32 } else { 0.0 }
 }
 
+/// Whether `uniforms` draw the cirrus on a tier with `settings`: it has a share, and the tier draws it.
+fn cirrus_drawn(uniforms: &SkyUniforms, settings: SkySettings) -> bool {
+    settings.cirrus && uniforms.cloud_shade[3] > 0.0
+}
+
 impl SkyUniforms {
-    /// The block for `packet`'s sky drawn with `params` (a sky material's block) on a tier with
-    /// `settings`, its storm's ([`storm::uniforms`]) and its optics' ([`optics::apply`]) included.
-    pub(crate) fn new(packet: &FramePacket, params: &SkyParams, settings: SkySettings) -> Self {
+    /// The block for `packet`'s sky drawn with `params` (a sky material's block), its storm's
+    /// ([`storm::uniforms`]) and its optics' ([`optics::apply`]) included: the same on every tier, whose
+    /// differences are the pipelines' constants (M6 Z3, pillar 15).
+    pub(crate) fn new(packet: &FramePacket, params: &SkyParams) -> Self {
         let layers = &packet.sky_layers;
         let toward = |light: &DirectionalLight| (-light.direction).try_normalize().unwrap_or(Vec3::Y);
         let (sun, moon) = (toward(&packet.celestial.sun), toward(&packet.celestial.moon));
@@ -1588,7 +1622,7 @@ impl SkyUniforms {
         let seconds = packet.time_seconds;
         let clouds = &layers.clouds;
         let coverage = if bound(SkyMaterial::CLOUDS) { unit(clouds.coverage) } else { 0.0 };
-        let cirrus = if bound(SkyMaterial::CIRRUS) && settings.cirrus { unit(clouds.cirrus) } else { 0.0 };
+        let cirrus = if bound(SkyMaterial::CIRRUS) { unit(clouds.cirrus) } else { 0.0 };
         let color = |rgb: Vec3, w: f32| {
             let rgb = rgb.max(Vec3::ZERO);
             (if rgb.is_finite() { rgb } else { Vec3::ZERO }).extend(w).to_array()
@@ -1629,9 +1663,9 @@ impl SkyUniforms {
             nebula_clouds: color(nebula.clouds, 0.0),
             nebula_wisps: color(nebula.wisps, 0.0),
             nebula_accents: color(nebula.accents, 0.0),
-            ..storm::uniforms(&packet.storm, settings)
+            ..storm::uniforms(&packet.storm)
         };
-        optics::apply(&mut uniforms, packet, settings);
+        optics::apply(&mut uniforms, packet);
         uniforms
     }
 }
@@ -1665,17 +1699,54 @@ mod tests {
 
     #[test]
     fn the_default_packet_draws_the_gradient_alone() {
-        let uniforms = SkyUniforms::new(
-            &FramePacket::default(),
-            &params(&SkyMaterial::default()),
-            SkySettings::default(),
-        );
+        let uniforms = SkyUniforms::new(&FramePacket::default(), &params(&SkyMaterial::default()));
         assert_eq!(uniforms.sun_disc[..3], [0.0; 3]);
         assert_eq!(uniforms.moon_disc[..3], [0.0; 3]);
         assert_eq!((uniforms.sun[3], uniforms.moon[3]), (0.0, 0.0), "dark discs are skipped");
         assert_eq!((uniforms.sun_glow[3], uniforms.moon_glow[3]), (0.0, 0.0));
         assert_eq!(uniforms.stars[0], 0.0);
         assert_eq!((uniforms.cloud_lit[3], uniforms.cloud_shade[3]), (0.0, 0.0));
+    }
+
+    /// Z3 2a (pillar 15): a tier's difference is a pipeline constant, never a uniform: a frame with the cirrus,
+    /// a storm's deck and cells and an aurora packs one block, whatever the tier, with no tier's lane in it; each
+    /// tier's cirrus, cells, detail and bands are its pipelines' constants, and its cirrus picks its variants.
+    #[test]
+    fn every_tier_packs_the_same_uniforms() {
+        let mut material = SkyMaterial::default();
+        let map = Some(sapphire_assets::AssetId::from_text("00000000-0000-0000-0000-000000000001"));
+        material.clouds.map = map;
+        material.cirrus.map = map;
+        let cell = crate::StormCell { azimuth: 1.0, half_width: 0.1, height: 0.1, glow: 0.5 };
+        let packet = FramePacket {
+            sky_layers: SkyLayers {
+                clouds: CloudLight { coverage: 0.5, cirrus: 0.8, ..CloudLight::default() },
+                ..SkyLayers::default()
+            },
+            storm: crate::StormSky {
+                deck: crate::StormDeck { cover: 0.7, base: 600.0, darkness: 0.5, drift: 1.0 },
+                cells: [cell; 4],
+                ..crate::StormSky::default()
+            },
+            sky_optics: crate::SkyOptics { aurora: 0.7, ..crate::SkyOptics::default() },
+            ..FramePacket::default()
+        };
+        let uniforms = SkyUniforms::new(&packet, &params(&material));
+        assert!(uniforms.cloud_shade[3] > 0.0 && uniforms.storm[0] > 0.0 && uniforms.aurora[0] > 0.0);
+        assert_eq!((uniforms.storm[3], uniforms.storm_drift[3], uniforms.aurora[3]), (0.0, 0.0, 0.0));
+        let switch = |on: bool| if on { 1.0 } else { 0.0 };
+        for tier in crate::quality::TierTable::shipped().tiers() {
+            let sky = tier.render_settings().sky;
+            let expected = [
+                (CIRRUS_CONSTANT, switch(sky.cirrus)),
+                (STORM_CELLS_CONSTANT, f64::from(sky.storm_cells)),
+                (STORM_DETAIL_CONSTANT, switch(sky.storm_detail)),
+                (AURORA_BANDS_CONSTANT, f64::from(sky.aurora_bands)),
+            ];
+            assert_eq!(tier_constants(sky), expected, "{:?}", tier.id);
+            let layers = Layers::of(&uniforms, Features::default(), sky);
+            assert_eq!(layers.clouds, sky.cirrus || uniforms.cloud_lit[3] > 0.0, "{:?}", tier.id);
+        }
     }
 
     #[test]
@@ -1685,18 +1756,21 @@ mod tests {
             sky_layers: SkyLayers { clouds, ..SkyLayers::default() },
             ..FramePacket::default()
         };
-        let bare = SkyUniforms::new(&packet, &params(&SkyMaterial::default()), SkySettings::default());
+        let bare = SkyUniforms::new(&packet, &params(&SkyMaterial::default()));
         assert_eq!((bare.cloud_lit[3], bare.cloud_shade[3]), (0.0, 0.0), "no maps, no clouds");
         let mut material = SkyMaterial::default();
         let map = Some(sapphire_assets::AssetId::from_text("00000000-0000-0000-0000-000000000001"));
         material.clouds.map = map;
         material.cirrus.map = map;
-        let drawn = SkyUniforms::new(&packet, &params(&material), SkySettings::default());
+        let drawn = SkyUniforms::new(&packet, &params(&material));
         assert_eq!((drawn.cloud_lit[3], drawn.cloud_shade[3]), (0.7, 1.0), "coverage is clamped to 1");
         let low = SkySettings { cirrus: false, ..SkySettings::default() };
-        assert_eq!(SkyUniforms::new(&packet, &params(&material), low).cloud_shade[3], 0.0);
+        assert!(
+            cirrus_drawn(&drawn, SkySettings::default()) && !cirrus_drawn(&drawn, low),
+            "the tier's cirrus"
+        );
         packet.sky_layers.clouds.coverage = f32::NAN;
-        assert_eq!(SkyUniforms::new(&packet, &params(&material), low).cloud_lit[3], 0.0, "NaN is no cover");
+        assert_eq!(SkyUniforms::new(&packet, &params(&material)).cloud_lit[3], 0.0, "NaN is no cover");
     }
 
     #[test]
@@ -1723,26 +1797,30 @@ mod tests {
         assert_eq!(indices, [0, 1, 2, 3], "the plainest sky's four variants, as before the nebula");
         let cube: Vec<usize> = Layers::drawable(plain, false, false).map(Layers::cube_index).collect();
         assert_eq!(cube, [0, 0, 1, 1], "and the cube's two");
-        let mut uniforms = SkyUniforms::new(
-            &FramePacket::default(),
-            &params(&SkyMaterial::default()),
-            SkySettings::default(),
-        );
+        let mut uniforms = SkyUniforms::new(&FramePacket::default(), &params(&SkyMaterial::default()));
         let layers = |stars, clouds| Layers { stars, clouds, ..Layers::default() };
-        assert_eq!(Layers::of(&uniforms, plain), Layers::default(), "the gradient alone");
+        assert_eq!(
+            Layers::of(&uniforms, plain, SkySettings::default()),
+            Layers::default(),
+            "the gradient alone"
+        );
         uniforms.cloud_shade[3] = 0.4;
-        assert_eq!(Layers::of(&uniforms, plain), layers(false, true), "cirrus alone draws clouds");
+        assert_eq!(
+            Layers::of(&uniforms, plain, SkySettings::default()),
+            layers(false, true),
+            "cirrus alone draws clouds"
+        );
         uniforms.stars[0] = 0.1;
-        assert_eq!(Layers::of(&uniforms, plain), layers(true, true));
+        assert_eq!(Layers::of(&uniforms, plain, SkySettings::default()), layers(true, true));
         // A material with a nebula and lit clouds: lit clouds whenever clouds draw, and the
         // nebula, which brings the night sky's variant, while it has a color.
         let both = Features { nebula: true, lit_clouds: true };
-        let lit = Layers::of(&uniforms, both);
+        let lit = Layers::of(&uniforms, both, SkySettings::default());
         let only = Layers { stars: true, clouds: true, lit_clouds: true, ..Layers::default() };
         assert_eq!(lit, only);
         uniforms.stars[0] = 0.0;
         uniforms.nebula_wisps = [0.0, 0.2, 0.3, 0.0];
-        let nebula = Layers::of(&uniforms, both);
+        let nebula = Layers::of(&uniforms, both, SkySettings::default());
         assert_eq!(nebula, Layers { nebula: true, ..only });
         // Its frames draw only variants built for it: five more than the plainest sky's six.
         let drawable: Vec<Layers> = Layers::drawable(both, false, false).collect();
@@ -1768,12 +1846,12 @@ mod tests {
         assert_eq!(count(plain.bit() | STORM_READY), 12);
         assert_eq!(count(plain.bit() | both.bit() | STORM_READY), 22);
         uniforms.storm[0] = 0.5;
-        assert!(Layers::of(&uniforms, both).storm);
+        assert!(Layers::of(&uniforms, both, SkySettings::default()).storm);
         // The optics (M6 V11): each main-pass variant again, the cube drawing none: four more for the plainest
         // sky, with the storm's eight more; any optic picks them.
         assert_eq!(count(plain.bit() | OPTICS_READY), 10);
         assert_eq!(count(plain.bit() | STORM_READY | OPTICS_READY), 20);
-        assert!(!Layers::of(&uniforms, both).optics);
+        assert!(!Layers::of(&uniforms, both, SkySettings::default()).optics);
         for lane in [
             &mut uniforms.rainbow[3],
             &mut uniforms.halo[3],
@@ -1782,7 +1860,7 @@ mod tests {
         ] {
             *lane = 1.0;
         }
-        assert!(Layers::of(&uniforms, both).optics);
+        assert!(Layers::of(&uniforms, both, SkySettings::default()).optics);
     }
 
     #[test]
@@ -1791,7 +1869,7 @@ mod tests {
         packet.sky_layers.nebula.clouds = Vec3::new(0.1, 0.3, 0.4);
         packet.sky_layers.nebula.accents = Vec3::new(f32::NAN, 1.0, -2.0);
         let mut material = SkyMaterial::default();
-        let bare = SkyUniforms::new(&packet, &params(&material), SkySettings::default());
+        let bare = SkyUniforms::new(&packet, &params(&material));
         assert_eq!(bare.nebula_clouds, [0.0; 4], "no map, no nebula");
         assert_eq!(Features::of(&params(&material)), Features::default());
         let map = Some(sapphire_assets::AssetId::from_text("00000000-0000-0000-0000-000000000003"));
@@ -1804,7 +1882,7 @@ mod tests {
         );
         material.clouds.map = map;
         assert_eq!(Features::of(&params(&material)), Features { nebula: true, lit_clouds: true });
-        let drawn = SkyUniforms::new(&packet, &params(&material), SkySettings::default());
+        let drawn = SkyUniforms::new(&packet, &params(&material));
         assert_eq!(drawn.nebula_clouds, [0.1, 0.3, 0.4, 0.0]);
         assert_eq!(
             drawn.nebula_accents,
@@ -1844,7 +1922,7 @@ mod tests {
         packet.sky_layers.sun =
             SkyDisc { color: Vec3::ONE, intensity: 20.0, glow: Vec3::splat(0.5), glow_radius: 0.4 };
         let material = SkyMaterial::default();
-        let uniforms = SkyUniforms::new(&packet, &params(&material), SkySettings::default());
+        let uniforms = SkyUniforms::new(&packet, &params(&material));
         let sun = Vec3::from_slice(&uniforms.sun[..3]);
         assert!(sun.abs_diff_eq(Vec3::new(0.0, 1.0, 1.0).normalize(), 1e-6), "toward the sun");
         assert!((uniforms.sun[3] - material.sun.size.to_radians() * 0.5).abs() < 1e-7, "the disc's radius");

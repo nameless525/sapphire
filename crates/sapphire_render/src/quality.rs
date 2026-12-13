@@ -1296,8 +1296,8 @@ impl OptionalPass {
 
     /// Whether [`Renderer::set_shed`](crate::Renderer::set_shed) sheds it in place, building nothing:
     /// GTAO, the sky's face rate, a bloom level and light shafts (M5 L13), the passes the thermal ladder takes. The cirrus
-    /// and the wind levels aren't rungs (M4 plan §3), and only a new renderer sheds them: the wind
-    /// levels are pipeline constants.
+    /// and the wind levels aren't rungs (M4 plan §3), and only a new renderer sheds them: both are
+    /// pipeline constants (the cirrus `SKY_CIRRUS` since M6 Z3).
     pub fn in_place(self) -> bool {
         matches!(self, Self::Gtao | Self::SkyFaceRate | Self::BloomLevel | Self::Shafts)
     }

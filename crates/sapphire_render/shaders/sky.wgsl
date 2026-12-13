@@ -40,7 +40,7 @@ struct SkyUniforms {
     stars: vec4<f32>,
     // rgb: the clouds' lit tone; w: card cloud coverage (0 skips the layer).
     cloud_lit: vec4<f32>,
-    // rgb: their shade tone; w: cirrus coverage (0 skips the layer).
+    // rgb: their shade tone; w: cirrus coverage (0 skips the layer, as `SKY_CIRRUS` off does).
     cloud_shade: vec4<f32>,
     // rgb: their rim.
     cloud_rim: vec4<f32>,
@@ -60,9 +60,10 @@ struct SkyUniforms {
     nebula_wisps: vec4<f32>,
     nebula_accents: vec4<f32>,
     // The storm (M6 Y4). x: the deck's cover (0 skips it and the cells); y: its darkness; z: its
-    // base over the camera, in metres; w: 1 for its detail, a second read of the noise.
+    // base over the camera, in metres; w: 0 (its detail is `SKY_STORM_DETAIL`, M6 Z3).
     storm: vec4<f32>,
-    // xy: the deck's drift, in noise tiles (0 to 1); z: noise tiles a metre; w: the cells drawn.
+    // xy: the deck's drift, in noise tiles (0 to 1); z: noise tiles a metre; w: 0 (the cells drawn are
+    // `SKY_STORM_CELLS`).
     storm_drift: vec4<f32>,
     // xyz: toward the brightest flash under the deck; w: its weight (0: none).
     storm_flash: vec4<f32>,
@@ -75,7 +76,7 @@ struct SkyUniforms {
     halo: vec4<f32>,
     halo_color: vec4<f32>,
     // The aurora: x its strength (0: none); y, z its curtains' and rays' drift, in turns of their noise's
-    // period (0 to 1); w the bands drawn.
+    // period (0 to 1); w: 0 (the bands drawn are `SKY_AURORA_BANDS`, M6 Z3).
     aurora: vec4<f32>,
     // The moon's phase: xyz the sunlight on its face in the face's frame (x right, y up, z toward the
     // viewer); w 1 to light the face by it.
@@ -125,6 +126,13 @@ override SKY_STORM: bool = true;
 // The optics (M6 V11), while the frame has a rainbow, a halo, an aurora or a moon that isn't full: built
 // only for a load whose weather or day may show one. Never in the cube, which they would only light.
 override SKY_OPTICS: bool = true;
+// The tier's sky (`SkySettings`, M6 Z3: a tier's difference is a constant, never a uniform), in every
+// variant: the cirrus (M1 W2), how many storm cells stand on the horizon and whether the deck takes its
+// finer detail (M6 Y4), and how many bands of curtains the aurora draws (M6 V11).
+override SKY_CIRRUS: bool = true;
+override SKY_STORM_CELLS: u32 = 4u;
+override SKY_STORM_DETAIL: bool = true;
+override SKY_AURORA_BANDS: u32 = 3u;
 
 const SKY_PI: f32 = 3.14159265;
 const SKY_TAU: f32 = 6.28318531;
@@ -347,7 +355,7 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
     if SKY_OPTICS && sky.halo.w > 0.0 {
         color = halo_layer(color, dir, footprint, above);
     }
-    if clouds && sky.cloud_shade.w > 0.0 {
+    if clouds && SKY_CIRRUS && sky.cloud_shade.w > 0.0 {
         color = cirrus_layer(color, dir, ddx, ddy);
     }
     if clouds && sky.cloud_lit.w > 0.0 {
@@ -753,7 +761,8 @@ fn lit_cloud(texel: vec4<f32>, dir: vec3<f32>, edge: f32, threshold: f32) -> vec
     return mix(color, frame.sky_horizon.rgb, CLOUD_HAZE * saturate(1.0 - dir.y / 0.15));
 }
 
-// The cirrus: a high layer on a plane over the camera, scrolled by the wind, its directions
+// The cirrus: a high layer on a plane over the camera, drifting at the material's own speeds (never the
+// wind's field, which only the storm's deck reads), its directions
 // lifted a little so the plane recedes smoothly to the horizon, where it fades out before its
 // texels shrink below a pixel. Its wisps are too thin for a rim, which would only outline them.
 // Called in control flow uniform per quad, like the card clouds.
@@ -786,7 +795,7 @@ fn storm_cells(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> 
     let azimuth = sky_atan2(dir.x, -dir.z);
     let darkness = sky.storm.y;
     let tower = mix(sky.cloud_shade.rgb * (1.0 - 0.6 * darkness), frame.sky_horizon.rgb, CELL_HAZE);
-    let count = min(u32(sky.storm_drift.w), 4u);
+    let count = min(SKY_STORM_CELLS, 4u);
     for (var index = 0u; index < count; index += 1u) {
         let cell = sky.storm_cells[index];
         // Its bearing from the pixel's, wrapped to within half a turn.
@@ -833,7 +842,7 @@ fn storm_deck(color: vec3<f32>, dir: vec3<f32>, ddx: vec3<f32>, ddy: vec3<f32>) 
     let gx = (ddx.xz * lift - dir.xz * ddx.y) * (scale / (lift * lift));
     let gy = (ddy.xz * lift - dir.xz * ddy.y) * (scale / (lift * lift));
     var density = textureSampleGrad(storm_noise, storm_sampler, uv, gx, gy).r;
-    if sky.storm.w > 0.0 {
+    if SKY_STORM_DETAIL {
         let detail = textureSampleGrad(storm_noise, storm_sampler, uv * DECK_DETAIL + vec2<f32>(0.31, 0.67), gx * DECK_DETAIL, gy * DECK_DETAIL).g;
         density += DECK_DETAIL_AMOUNT * (detail - 0.5);
     }
@@ -976,7 +985,7 @@ fn aurora_light(dir: vec3<f32>, footprint: f32) -> vec3<f32> {
     // A pixel's size there: d(place) grows with 1 / lift.
     let pixel = footprint / (lift * lift);
     var light = vec3<f32>(0.0);
-    let bands = min(u32(sky.aurora.w), 3u);
+    let bands = min(SKY_AURORA_BANDS, 3u);
     for (var band = 0u; band < bands; band += 1u) {
         let along = place.x * AURORA_CELLS + f32(band) * 17.3;
         let wander = sky.aurora.y * AURORA_PERIOD;

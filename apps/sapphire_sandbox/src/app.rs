@@ -246,6 +246,7 @@ impl App for SandboxApp {
         scene.set_caustics(options.caustics != Some(false));
         scene.set_precipitation(options.precipitation != Some(false));
         scene.set_stateless_motes(options.stateless_motes);
+        scene.set_walk_camps(options.walk_camps);
         scene.set_storm_sky(options.storm_sky != Some(false));
         scene.set_wet_characters(options.wet_characters != Some(false));
         scene.set_river_flow(!options.river_still);

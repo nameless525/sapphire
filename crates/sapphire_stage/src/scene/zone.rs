@@ -1173,6 +1173,48 @@ pub(super) struct ZoneWalk {
     next_footfall: usize,
 }
 
+/// Lamps with beams and camps' embers along a zone walk (M6 V17, the sandbox's `--walk-camps on`): the nature zone's
+/// walk lamps and embers (M6 V10, N10) as a stated dev placement on any walk, for draws after the resolve where a zone
+/// places none.
+#[derive(Debug, Default)]
+pub(super) struct WalkCamps {
+    /// Each camp's place and its embers while it burns, once laid.
+    embers: Vec<(Vec3, Option<sapphire_vfx::EffectHandle>)>,
+}
+
+impl WalkCamps {
+    /// How far apart they stand along the rail, how far to its left a lamp hangs and how high, and how far to its
+    /// right a camp burns, in metres.
+    const SPACING: f32 = 20.0;
+    const LAMP_SIDE: f32 = 2.0;
+    const LAMP_HEIGHT: f32 = 4.5;
+    const CAMP_SIDE: f32 = 2.5;
+    /// The lamps' outer angle, their beams' too.
+    const OUTER_DEGREES: f32 = 40.0;
+    /// How near the walker a camp burns, in metres: the next two ahead and the last two passed, so a tier's few world
+    /// particles are in view rather than shared out along the whole rail (Mobile-Low has 256).
+    const BURNS_WITHIN: f32 = 45.0;
+
+    /// Each lamp's light and each camp's place along a rail's `points`, from its start.
+    fn along(points: &[Vec3]) -> impl Iterator<Item = (Vec3, Vec3)> {
+        // How far along the leg in hand the next one stands.
+        let mut next = 0.0;
+        points.windows(2).flat_map(move |leg| {
+            let (length, from) = (leg[0].distance(leg[1]), next);
+            let count = if length > from { ((length - from) / Self::SPACING).ceil() as u32 } else { 0 };
+            next = from + count as f32 * Self::SPACING - length;
+            let along = (leg[1] - leg[0]).normalize_or_zero();
+            let left = Vec3::Y.cross(along).normalize_or_zero();
+            let start = leg[0];
+            (0..count).map(move |at| {
+                let on_rail = start + along * (from + at as f32 * Self::SPACING);
+                let lamp = on_rail + left * Self::LAMP_SIDE + Vec3::Y * Self::LAMP_HEIGHT;
+                (lamp, on_rail - left * Self::CAMP_SIDE)
+            })
+        })
+    }
+}
+
 impl ZoneWalk {
     fn new(points: Vec<Vec3>, metres_per_step: f32, footfalls: Vec<(f32, Footfall)>) -> Self {
         Self { points, leg: 0, along: 0.0, metres_per_step, footfalls, next_footfall: 0 }
@@ -1430,6 +1472,56 @@ impl Scene {
         let mut camera = world.resource_mut::<OrbitCamera>();
         camera.set_target(place + Vec3::new(0.0, ZONE_CAMERA_HEIGHT, 0.0));
         camera.look_from(yaw + PI, ZONE_CAMERA_PITCH.to_radians());
+    }
+
+    /// Keeps the walk's dev camps ([`Scene::set_walk_camps`]): lays them on the first step of a walk, burns
+    /// those near the walker alone, and starts again any of theirs that ended (a tier's change ends them).
+    pub(super) fn keep_walk_camps(&mut self) {
+        let (Some(camps), Some(walk)) = (self.walk_camps.as_mut(), self.zone_walk.as_ref()) else { return };
+        if camps.embers.is_empty() {
+            let world = self.ecs.world_mut();
+            for (at, (lamp, camp)) in WalkCamps::along(&walk.points).enumerate() {
+                let position = lamp;
+                let kind = LightKind::Spot {
+                    direction: Vec3::NEG_Y,
+                    inner_angle: 26.0_f32.to_radians(),
+                    outer_angle: WalkCamps::OUTER_DEGREES.to_radians(),
+                    shadow: false,
+                };
+                let color = Vec3::new(1.0, 0.72, 0.42);
+                let light = LocalLight { position, color, intensity: 8.0, range: 12.0, kind };
+                let entity = spawn_light(world, RenderLight(light), true, None);
+                // Two of every three, as along the nature zone's own walk.
+                if at % 3 != 2 {
+                    world.entity_mut(entity).insert(RenderBeam {
+                        direction: Vec3::NEG_Y,
+                        half_angle: WalkCamps::OUTER_DEGREES.to_radians(),
+                        radius: 0.15,
+                        length: 4.0,
+                        softness: 0.6,
+                        strength: 1.0,
+                    });
+                }
+                camps.embers.push((camp, None));
+            }
+        }
+        let effects = &mut self.world_effects;
+        let Some(id) = effects.find("ember_drift") else { return };
+        let walker = self.ecs.world().get::<RenderTransform>(self.character);
+        let walker = walker.map_or(Vec3::ZERO, |transform| transform.0.w_axis.truncate());
+        for (place, handle) in &mut camps.embers {
+            let burning = handle.filter(|embers| effects.is_playing(*embers));
+            *handle = match (place.distance(walker) <= WalkCamps::BURNS_WITHIN, burning) {
+                (true, None) => effects.spawn(id, sapphire_vfx::Placement::at(*place)),
+                (true, burning) => burning,
+                (false, burning) => {
+                    if let Some(embers) = burning {
+                        effects.end(embers);
+                    }
+                    None
+                }
+            };
+        }
     }
 
     /// Opens the look-dev town's zone around where the character stands in it: all of the town's cells
@@ -2302,6 +2394,21 @@ mod tests {
         assert_eq!(declared(&banded, "arc_beam"), (true, false, true));
         assert_eq!(declared(&shipped, "dust_puff"), (true, false, false));
         assert_eq!(declared(&shipped, "arc_beam"), (true, false, false));
+    }
+
+    /// The dev camps stand every spacing along a rail, round its corner, each lamp over its left and each camp on its
+    /// right (M6 V17).
+    #[test]
+    fn the_walk_camps_stand_along_the_rail_round_its_corners() {
+        let rail = [Vec3::ZERO, Vec3::new(0.0, 0.0, -50.0), Vec3::new(30.0, 0.0, -50.0)];
+        let camps: Vec<(Vec3, Vec3)> = WalkCamps::along(&rail).collect();
+        assert_eq!(camps.len(), 4, "at 0, 20, 40 and 60 of 80 metres: {camps:?}");
+        let (lamp, camp) = camps[1];
+        assert!(lamp.abs_diff_eq(Vec3::new(-2.0, 4.5, -20.0), 1e-4), "left of the first leg: {lamp}");
+        assert!(camp.abs_diff_eq(Vec3::new(2.5, 0.0, -20.0), 1e-4), "right of it: {camp}");
+        let (lamp, camp) = camps[3];
+        assert!(lamp.abs_diff_eq(Vec3::new(10.0, 4.5, -52.0), 1e-4), "left of the second: {lamp}");
+        assert!(camp.abs_diff_eq(Vec3::new(10.0, 0.0, -47.5), 1e-4), "right of it: {camp}");
     }
 
     /// The zone stage's walk goes the rail's length at its speed, faces along each leg, carries over a corner

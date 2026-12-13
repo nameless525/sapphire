@@ -1804,6 +1804,7 @@ mod tests {
                                 || arg.starts_with("--draw-list")
                                 || arg.starts_with("--effect-terms")
                                 || arg.starts_with("--fog-volumes")
+                                || arg == "--late-fog-volumes"
                                 || arg.starts_with("--temporal-upscaler")
                                 || arg == "metal-fx"
                                 || arg == "--ripples"
@@ -1843,6 +1844,7 @@ mod tests {
                                 || arg == "--terrain-object-lights"
                                 || arg == "--terrain-wet"
                                 || arg.starts_with("--stateless")
+                                || arg == "--walk-camps"
                                 || arg.starts_with("--effects-heavy")
                                 || arg.starts_with("--vfx-ribbons")
                                 || arg.starts_with("--strip-bands")

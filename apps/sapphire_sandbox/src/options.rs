@@ -11,13 +11,14 @@ use sapphire_render::quality::{
     OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
 };
 use sapphire_render::{
-    CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings, CullPose,
-    CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE, FieldSettings,
-    FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings,
-    InsetSettings, LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth,
-    MaterialDrive, MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds,
-    PrecipitationSettings, RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings,
-    ShadowSwitches, SnowPressSettings, Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    BeamFogVolumes, CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings,
+    CullPose, CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE,
+    FieldSettings, FogVolumeSettings, FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision,
+    HullShadow, IceSurfaceSettings, InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch,
+    LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings,
+    PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings,
+    ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings, Supersample, TemporalUpscaler,
+    Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -161,6 +162,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
+  --late-fog-volumes all|off|<families>  The draws after the resolve that take them: effects,rain,beams (or beams-dim)
   --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
   --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
@@ -1027,10 +1029,20 @@ pub(crate) struct Options {
     /// zone places none has stateless particles to draw: the `stateless` probe's on against off. `off`, the
     /// default, lays none.
     pub stateless_motes: bool,
+    /// `--walk-camps on|off` (`dev` builds): `on` stands lamps with beams and camps' embers along the zone walk (M6
+    /// V17, `Scene::set_walk_camps`), a stated dev placement, so a walk through fog volumes draws them where the zone
+    /// places neither: the `late-fog-volumes` probe's and the `fog-volume-effects` goldens'. `off`, the default, lays
+    /// none.
+    pub walk_camps: bool,
     /// `--fog-volumes 0|4|most` (`dev` builds): how many of a zone's fog volumes a frame takes, under the tier's
     /// count (M6 V2's measure, on the nature zone's `valley` walk): `most` is the tier's own, as `None`, the
     /// default, is; 0 draws none, though the fogged programs keep the constants a zone with volumes declared.
     pub fog_volumes: Option<usize>,
+    /// `--late-fog-volumes all|off|<families>` (`dev` builds): which of the draws after the resolve take the fog
+    /// volumes (M6 V17, `FogVolumeSettings::after_resolve`), `<families>` any of `effects`, `rain` and one of `beams`
+    /// and `beams-dim` (dimmed, not thickened), by commas: the arms the `late-fog-volumes` probe prices; the tier's
+    /// when unsaid.
+    pub late_fog_volumes: Option<LateFogVolumes>,
     /// `--ripples on|off` (`dev` builds): `off` rings no puddle in the rain (M6 W7, `RainSurfaceSettings::ripples`
     /// at 0), the arm the `ripples` probe prices the tier's rings against; `on` is the tier's, the default.
     pub ripples_off: bool,
@@ -1817,6 +1829,10 @@ impl Options {
                 far_sheets: if self.far_sheets_off { 0 } else { tier.precipitation.far_sheets },
                 kinds: self.precipitation_kinds.unwrap_or(tier.precipitation.kinds),
                 ..tier.precipitation
+            },
+            fog_volumes: FogVolumeSettings {
+                after_resolve: self.late_fog_volumes.unwrap_or(tier.fog_volumes.after_resolve),
+                ..tier.fog_volumes
             },
             cover_surfaces: CoverSurfaceSettings {
                 cover: tier.cover_surfaces.cover && !self.cover_off,
@@ -3195,6 +3211,19 @@ impl Options {
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     };
                 }
+                "--walk-camps" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} stands lamps and embers along a zone walk for the draws after the resolve to \
+                             measure, which only `dev` builds take (`--features dev`)"
+                        ));
+                    }
+                    options.walk_camps = match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    };
+                }
                 "--effects-heavy" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -3339,6 +3368,21 @@ impl Options {
                         "most" => None,
                         other => return Err(format!("{name} expects 0, 4 or most, got {other:?}")),
                     };
+                }
+                "--late-fog-volumes" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices fog volumes on the draws after the resolve against none, which only \
+                             `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    let families = value(name)?;
+                    options.late_fog_volumes = Some(late_fog_volumes(&families).ok_or_else(|| {
+                        format!(
+                            "{name} expects all, off, or a list of effects, rain, and beams or beams-dim, got \
+                             {families:?}"
+                        )
+                    })?);
                 }
                 "--darkness" => {
                     if cfg!(not(feature = "dev")) {
@@ -4532,6 +4576,9 @@ impl Options {
                 "--reflection-reshow needs {BENCH_FLAG}: it shows probes again by the bench's frames"
             ));
         }
+        if options.walk_camps && options.zone_walk.is_none() {
+            return Err("--walk-camps needs --zone-walk, whose rail they stand along".to_owned());
+        }
         if options.zone_walk.is_some() && options.zone.is_none() {
             return Err("--zone-walk needs --zone".to_owned());
         }
@@ -4813,6 +4860,30 @@ fn plays_a_sequence(
         keep.frames(count, None)?;
     }
     Ok(keep)
+}
+
+/// `--late-fog-volumes`' draws: `all`, `off`, or each family named once by commas, `beams-dim` the beams dimmed alone.
+fn late_fog_volumes(raw: &str) -> Option<LateFogVolumes> {
+    match raw {
+        "all" => return Some(LateFogVolumes::ALL),
+        "off" => return Some(LateFogVolumes::OFF),
+        _ => {}
+    }
+    let mut taken = LateFogVolumes::OFF;
+    for family in raw.split(',') {
+        let before = taken;
+        match family {
+            "effects" => taken.effects = true,
+            "rain" => taken.precipitation = true,
+            "beams" if taken.beams == BeamFogVolumes::Off => taken.beams = BeamFogVolumes::Full,
+            "beams-dim" if taken.beams == BeamFogVolumes::Off => taken.beams = BeamFogVolumes::Dim,
+            _ => return None,
+        }
+        if taken == before {
+            return None;
+        }
+    }
+    Some(taken)
 }
 
 /// `<first>-<last>`: a fight's ticks, both counted, the first no later than the last.
@@ -7806,7 +7877,8 @@ mod tests {
     /// W24's `--terrain-wet`,
     /// W13d's `--terrain-object-lights`, E4's `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`,
     /// G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's `--far-proxies`, N4b's
-    /// `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, W7's `--ripples`, N10's
+    /// `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's `--late-fog-volumes` and
+    /// `--walk-camps`, W7's `--ripples`, N10's
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
     /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H6's
     /// `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`, W5's `--wakes`, H6b's
@@ -7816,7 +7888,7 @@ mod tests {
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 69] = [
+        let flags: [&[&str]; 71] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7869,7 +7941,9 @@ mod tests {
                 "--cues",
             ],
             &["--stateless", "on"],
+            &["--walk-camps", "on", "--zone", "nature", "--zone-walk", "valley", "--capture", "x.png"],
             &["--fog-volumes", "4"],
+            &["--late-fog-volumes", "off"],
             &["--ripples", "off"],
             &["--effects-heavy", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--vfx-ribbons", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
@@ -7941,7 +8015,9 @@ mod tests {
                 && !plain.draw_list_rebuild
                 && !plain.effect_terms
                 && !plain.stateless_motes
+                && !plain.walk_camps
                 && plain.fog_volumes.is_none()
+                && plain.late_fog_volumes.is_none()
                 && !plain.ripples_off
                 && !plain.effects_heavy
                 && !plain.vfx_ribbons
@@ -8012,7 +8088,9 @@ mod tests {
                 + usize::from(options.draw_list_rebuild)
                 + usize::from(options.effect_terms)
                 + usize::from(options.stateless_motes)
+                + usize::from(options.walk_camps)
                 + usize::from(options.fog_volumes.is_some())
+                + usize::from(options.late_fog_volumes.is_some())
                 + usize::from(options.ripples_off)
                 + usize::from(options.effects_heavy)
                 + usize::from(options.vfx_ribbons)
@@ -8075,6 +8153,31 @@ mod tests {
             assert_eq!(parse(&["--fog-volumes", "most"]).expect("most").0.fog_volumes, None);
             assert_eq!(parse(&["--fog-volumes", "0"]).expect("none").0.fog_volumes, Some(0));
             assert!(parse(&["--fog-volumes", "6"]).unwrap_err().contains("0, 4 or most"));
+            // M6 V17: every draw after the resolve takes them on every tier; an arm changes that alone.
+            let late = |args: &[&str]| {
+                parse(args).expect("late").0.render_settings_quietly(RenderSettings::default()).fog_volumes
+            };
+            assert_eq!(late(&[]).after_resolve, LateFogVolumes::ALL);
+            for (families, after_resolve) in [
+                ("all", LateFogVolumes::ALL),
+                ("off", LateFogVolumes::OFF),
+                ("effects", LateFogVolumes { effects: true, ..LateFogVolumes::OFF }),
+                ("rain", LateFogVolumes { precipitation: true, ..LateFogVolumes::OFF }),
+                ("beams", LateFogVolumes { beams: BeamFogVolumes::Full, ..LateFogVolumes::OFF }),
+                (
+                    "effects,rain,beams-dim",
+                    LateFogVolumes { beams: BeamFogVolumes::Dim, ..LateFogVolumes::ALL },
+                ),
+            ] {
+                let taken = late(&["--late-fog-volumes", families]);
+                assert_eq!(taken, FogVolumeSettings { after_resolve, ..late(&[]) }, "{families}");
+            }
+            // The camps stand along a zone walk's rail.
+            assert!(parse(&["--walk-camps", "on"]).unwrap_err().contains("--walk-camps needs --zone-walk"));
+            for wrong in ["some", "effects,", "rain,rain", "beams,beams-dim"] {
+                let error = parse(&["--late-fog-volumes", wrong]).unwrap_err();
+                assert!(error.contains("a list of effects, rain"), "{wrong}: {error}");
+            }
             // M6 V3: darkness is on, as no flag is.
             assert!(!parse(&["--darkness", "on"]).expect("on").0.darkness_off);
             assert!(parse(&["--darkness", "dim"]).unwrap_err().contains("on or off"));

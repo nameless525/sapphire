@@ -856,6 +856,8 @@ pub struct Scene {
     /// change ends them). A stated dev placement for the measure, never a zone's.
     stateless_motes: bool,
     motes: Vec<sapphire_vfx::EffectHandle>,
+    /// The lamps and embers a dev arm stands along the zone walk (`--walk-camps on`, M6 V17); `None` without it.
+    walk_camps: Option<zone::WalkCamps>,
     /// The tier's stateless particles drawn at most (M6 N8b), from the renderer's settings: what the motes' arm
     /// fills. Zero until a stage follows them, when the arm lays one copy.
     stateless_particles: u32,
@@ -1126,6 +1128,7 @@ impl Scene {
             shelter: shelter::ShelterWindow::default(),
             stateless_motes: false,
             motes: Vec::new(),
+            walk_camps: None,
             stateless_particles: 0,
             wet_characters_on: true,
             soaking: soaking::Soaking::default(),
@@ -3648,6 +3651,7 @@ impl Scene {
         if self.stateless_motes {
             self.lay_motes();
         }
+        self.keep_walk_camps();
         self.world_effects.step(seconds);
         if self.shedding_on {
             self.shedding.step(&mut self.world_effects, &wind, tick, seconds);
@@ -3899,6 +3903,14 @@ impl Scene {
                 self.world_effects.stop(motes);
             }
         }
+    }
+
+    /// Stands lamps with beams and camps' embers along the zone's walk (M6 V17, a dev sandbox's `--walk-camps on`),
+    /// laid at the next step of a walk: the beams' and the effects' measure where a zone places neither, as in the
+    /// nature zone's valley and its mist. Set before the walk starts. The beams' pipeline is the zone's to declare.
+    #[doc(hidden)]
+    pub fn set_walk_camps(&mut self, on: bool) {
+        self.walk_camps = on.then(zone::WalkCamps::default);
     }
 
     /// Draws the weather's storm sky, or none (`--storm-sky off`, M6 Y4): off, the frame carries no deck and

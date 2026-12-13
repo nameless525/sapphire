@@ -3645,6 +3645,85 @@
                 rows: ["gpu frame", "gpu main", "cpu frame", "main draws", "field draws"],
                 settles: ["G11"],
             ),
+            // V17: fog volumes on the draws after the resolve, on V2's valley walk at dusk in the plan's rain, with
+            // V10's lamps and N10's embers stood along its rail (`--walk-camps on`) and N8b's motes about the camera
+            // (`--stateless on`), both stated dev placements, since the valley places neither. Every arm draws the
+            // tier's most volumes but `none`, which keeps the programs and draws none. `off` leaves every family on
+            // the layers' fog, as before V17; `effects`, `rain`, `beams` and `beams-dim` each give them to one family
+            // alone (the beams in full, or dimmed and no thicker), so each against `off` is that family's cost; `all`
+            // is all three in full, whatever the tiers ship. The kill line (V17's row) holds the three together, the
+            // tier's shipping setting against `off`: over +0.03 ms on Desktop-High (`gpu effects`, `gpu
+            // precipitation` and `gpu beams` together), or +0.02 ms of `gpu main` on Mobile-Low, whose families draw
+            // in the main pass; then the family that costs the most steps down, the beams to `beams-dim` and then
+            // off. Dim isn't free of loss: it looks like Full in the plan's rain, whose own fog holds a beam's
+            // thickening at its cap, and loses it in clear weather (`fog-volume-beams-clear`). The walk goes at
+            // 11 m/s, 367 m of the valley's 398, through its densest mist, so a round's seven arms fit one sitting:
+            // 2,000 frames, and 1,000 on Mobile-Low, the 30 Hz tier, which steps the walk twice a frame and so has a
+            // run of its own (`late-fog-volumes-mobile-low`); over 2,000 it would stand at the rail's end for half of
+            // them, with no beam and no ember in view.
+            //
+            // The count rows say what each family put on screen, so a cost of nothing reads as free only where there
+            // was something to draw. The medians counted in `all`, and the least a round should show for its figures to
+            // count (what M6 Z3's `seen` field takes), on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low:
+            // - `beams drawn`: 8, 8, 4 and 2; at least 4, 4, 2 and 1.
+            // - `effect sprites`: 202, 202, 168 and 93; at least 100, 100, 80 and 45.
+            // - `precipitation drops`: 5600, 4200, 2100 and 840; at least the same.
+            // - `fog volumes drawn`: 8, 8, 6 and 4; at least the same.
+            // On Mobile-Low the embers are small (about 250 effect pixels at the median) and an effect's fog is per
+            // vertex, so its `effects` arm prices its 3,000 motes' vertices: a 0 there says those are free, and
+            // nothing of large effects.
+            (
+                name: "late-fog-volumes",
+                about: "the valley walked at dusk in rain past lamps and embers, the draws after the resolve taking its fog volumes or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "valley:11", "--time-of-day", "19.75", "--walk-camps", "on",
+                    "--stateless", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(2000),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "all", args: ["--late-fog-volumes", "all"]),
+                    (name: "off", args: ["--late-fog-volumes", "off"]),
+                    (name: "effects", args: ["--late-fog-volumes", "effects"]),
+                    (name: "rain", args: ["--late-fog-volumes", "rain"]),
+                    (name: "beams", args: ["--late-fog-volumes", "beams"]),
+                    (name: "beams-dim", args: ["--late-fog-volumes", "beams-dim"]),
+                    (name: "none", args: ["--fog-volumes", "0"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu effects", "gpu precipitation", "gpu beams", "fog volumes drawn",
+                    "beams drawn", "effect pixels", "effect sprites", "stateless particles", "precipitation drops",
+                    "precipitation sheets",
+                ],
+                settles: ["V17"],
+            ),
+            (
+                name: "late-fog-volumes-mobile-low",
+                about: "`late-fog-volumes` on the 30 Hz tier, two steps a frame: the valley walked at dusk in rain past lamps and embers, the draws after the resolve taking its fog volumes or not",
+                args: [
+                    "--zone", "nature", "--zone-walk", "valley:11", "--time-of-day", "19.75", "--walk-camps", "on",
+                    "--stateless", "on", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["mobile-low"],
+                frames: Count(1000),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "all", args: ["--late-fog-volumes", "all"]),
+                    (name: "off", args: ["--late-fog-volumes", "off"]),
+                    (name: "effects", args: ["--late-fog-volumes", "effects"]),
+                    (name: "rain", args: ["--late-fog-volumes", "rain"]),
+                    (name: "beams", args: ["--late-fog-volumes", "beams"]),
+                    (name: "beams-dim", args: ["--late-fog-volumes", "beams-dim"]),
+                    (name: "none", args: ["--fog-volumes", "0"]),
+                ],
+                rows: [
+                    "gpu frame", "gpu main", "gpu effects", "gpu precipitation", "gpu beams", "fog volumes drawn",
+                    "beams drawn", "effect pixels", "effect sprites", "stateless particles", "precipitation drops",
+                    "precipitation sheets",
+                ],
+                settles: ["V17"],
+            ),
         ],
     ),
 )

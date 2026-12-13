@@ -198,7 +198,7 @@ use crate::swatches::{self, SWATCHES};
 use crate::turntable::{self, Turntable};
 use crate::vfx::{EffectAt, EffectPlayer, VfxPlayer, VfxShow};
 use crate::wakes::{WakeStats, Wakes, WaterMark};
-use crate::water::{WaterTwin, WaterTwinStats};
+use crate::water::{GroundFloor, WaterTwin, WaterTwinStats};
 
 /// World slow motion while toggled, in per-mille (perfect-dodge style, spec §4.5).
 const SLOW_MOTION: u32 = 200;
@@ -1457,6 +1457,13 @@ impl Scene {
             .map(|(rest, _)| rest - stand.y)
             .filter(|surface| surface - feet.y < profile.swim_depth * profile.height);
         self.follow_wader(id, feet, surface);
+    }
+
+    /// The floor the water twin reads under its bodies' surfaces for the camera (Z3's F1): the ground the stage
+    /// stands on, which its floaters stop at too, or none.
+    #[cfg(all(test, feature = "dev"))]
+    pub(crate) fn water_floor(&self) -> GroundFloor<'_> {
+        GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground))
     }
 
     /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand), and
@@ -4277,6 +4284,7 @@ impl Scene {
         let (fog, weather, sea, still_water, frost) =
             (self.fog, self.weather, self.sea, self.still_water, self.frost);
         let water_twin = &self.water_twin;
+        let water_floor = GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground));
         let wakes = &mut self.wakes;
         let (plain_post, sharpening, wind) = (self.plain_post, self.sharpening, self.wind);
         let (focus, shafts) = (self.focus, self.shafts);
@@ -4425,13 +4433,14 @@ impl Scene {
             packet.still_water = still_water;
             water_twin.follow(packet.sea, water_twin.limit(), water_twin.sea_limit());
             // The water the camera is in (M6 W4): the twin's surface over the eye's column at this share, on the
-            // shaders' clock, in the world.
+            // shaders' clock, in the world, with the floor of the ground the stage stands on (Z3's F1).
             let seconds = shader_time(packet.time_seconds);
-            packet.underwater = water_twin.under(eye + zone_stand, seconds).map(|under| Underwater {
-                surface_y: under.surface_y - zone_stand.y,
-                tint: under.look.tint,
-                density: under.look.density,
-            });
+            packet.underwater =
+                water_twin.under(eye + zone_stand, seconds, water_floor).map(|under| Underwater {
+                    surface_y: under.surface_y - zone_stand.y,
+                    tint: under.look.tint,
+                    density: under.look.density,
+                });
             // The rings on the water (M6 W5): the live ones, the tier's that show most.
             wakes.write(eye, &mut packet.ring_events);
             packet.wind = WindField::new(wind);

@@ -697,8 +697,7 @@ impl Collisions {
         self.stamp = self.stamp.wrapping_add(1);
     }
 
-    /// The ground that stops a floater.
-    #[cfg(feature = "dev")]
+    /// The ground that stops a floater, which the water twin's camera reads its bodies' floors in too (Z3's F1).
     pub(crate) fn ground(&self) -> Option<&Arc<PhysicsWorld>> {
         self.ground.as_ref()
     }

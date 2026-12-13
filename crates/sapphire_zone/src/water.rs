@@ -261,20 +261,29 @@ impl WaterShape {
     }
 
     /// The rest surface over `(x, z)` and the current there, if it covers that column: the surface and current
-    /// [`ArchivedCookedWaterVolume::column`] answers of the same shape cooked, by the same arithmetic.
+    /// [`ArchivedCookedWaterVolume::column`] answers of the same shape cooked, by the same arithmetic. Over a river's
+    /// fall that is its sloped surface, the sheet's top: [`Self::water_column`] has the sheet and its foot.
     #[must_use]
     pub fn column(&self, x: f32, z: f32) -> Option<(f32, [f32; 2])> {
+        self.water_column(x, z).map(|column| (column.surface_y, column.flow))
+    }
+
+    /// What it holds over `(x, z)`, if it covers that column: the rest surface, the current and, over a river's fall,
+    /// its sheet and foot (M6 W2b), all [`ArchivedCookedWaterVolume::column`] answers of the same shape cooked, by the
+    /// same arithmetic. Presentation reads a body's water through it (the stage's water twin, M6 Z3), so a fall's
+    /// sheet is the same there as in [`WaterVolumes::at`].
+    #[must_use]
+    pub fn water_column(&self, x: f32, z: f32) -> Option<WaterColumn> {
         let (min, max) = self.bounds();
         if !(min[0] <= x && x <= max[0] && min[1] <= z && z <= max[1]) {
             return None;
         }
         match self {
             Self::Lake { outline, height } => {
-                inside(outline.len(), |index| outline[index], x, z).then_some((*height, [0.0; 2]))
+                inside(outline.len(), |index| outline[index], x, z).then_some(WaterColumn::still(*height))
             }
-            Self::River { points } => river_column(points.len(), |index| points[index], x, z)
-                .map(|column| (column.surface_y, column.flow)),
-            Self::Ocean { height } => Some((*height, [0.0; 2])),
+            Self::River { points } => river_column(points.len(), |index| points[index], x, z),
+            Self::Ocean { height } => Some(WaterColumn::still(*height)),
         }
     }
 

@@ -9,7 +9,9 @@
 //! - **The zone's own bodies:** each is its volume's shape, W2's, which the swim reads too, from the zone's bytes
 //!   (`Content::water_bodies`), so a body is there whether its surface draws, failed to upload or was freed; where
 //!   two overlap, the first in the zone's order answers, but a sea (M6 H1b) answers after every other body
-//!   wherever it is listed, as the swim keeps a swimmer in a lake over the sea's column.
+//!   wherever it is listed, as the swim keeps a swimmer in a lake over the sea's column. A river's fall is W2b's
+//!   (Z3's F1): over its foot's level only its sheet holds water, so a column over it ([`WaterTwin::column`]) is
+//!   its foot's, the plunge pool standing on its floor under the sheet and behind it, which floaters and waders ride.
 //! - **The sea's count (M6 H1b):** a sea sums the tier's count where its grid draws waves and none where the
 //!   tier's sea lies flat (`OceanSettings::waves`, Mobile-Low's), so a swimmer never bobs on a flat sea.
 //!   It doesn't fade the waves with distance as the grid does (whole to `cells / 16` wavelengths from the eye,
@@ -23,13 +25,17 @@
 //! - **Shared state:** the share, the tier's count and the evaluations live behind one `Arc`, so a copy handed
 //!   to the arena follows the scene's frame without being handed again. Its bodies change only with the zone's
 //!   water ([`WaterTwin::same_bodies`] says when to hand a new one).
-//! - **Under water** (M6 W4, [`WaterTwin::under`]): the body whose column holds the eye, and its surface there
-//!   with the frame's waves, so a crest crossing the lens counts, while the eye stands under it or within the
-//!   near plane's reach over it; the scene hands it to the renderer as `FramePacket::underwater`, whose fog draws
-//!   the water around the camera. A body's look from inside is its material's ([`UnderLook`]). Like the swim's
-//!   bob, it reads the bodies' shapes alone, never a floor: a camera in a cellar under a lake's column would
-//!   read as in the lake, and a sea covers every column, so ground lower than a zone's sea away from its coast
-//!   would read as under it. No zone has either: the nature zone's sea lies under every low but the coast's.
+//! - **Under water** (M6 W4, [`WaterTwin::under`]): the body whose water holds the eye by the simulation's rule
+//!   (`WaterVolumes::at`, Z3's F1), and its surface there with the frame's waves, so a crest crossing the lens
+//!   counts, while the eye stands under it or within the near plane's reach over it; the scene hands it to the
+//!   renderer as `FramePacket::underwater`, whose fog draws the water around the camera. Over a river's fall the
+//!   eye is in its sheet, in no water behind the curtain, or at or under its foot's level in the pool; where bodies
+//!   overlap, the highest surface over the eye answers first, past one whose floor stands over the eye or whose
+//!   surface lies under ground, by the stage's ground's rays ([`GroundFloor`]: the zone's statics the stage stands
+//!   on). A body's look from inside is its material's ([`UnderLook`]). With no ground on the stage (a capture's
+//!   walk) it reads the bodies' shapes alone: a camera in a cellar under a lake's column would read as in the
+//!   lake, and a sea covers every column, so ground lower than a zone's sea away from its coast would read as under
+//!   it. No zone has either: the nature zone's sea lies under every low but the coast's.
 //! - **Presentation only:** nothing the simulation steps reads it, so no checksum moves.
 
 use std::sync::Arc;
@@ -38,7 +44,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use sapphire_assets::material::{WaterMaterial, WaterParams};
 use sapphire_look::water::{MAX_WAVES, ResolvedWaves, SeaState, ShoreMap, ShoreTrain};
 use sapphire_math::{Vec2, Vec3};
-use sapphire_zone::water::WaterShape;
+use sapphire_physics::PhysicsWorld;
+use sapphire_zone::water::{FLOOR_REACH, Floor, MAX_BODIES, WaterColumn, WaterShape};
 
 /// A water body as the twin reads it: its shape, W2's, which the swim reads too (the zone's own volume), its
 /// waves at a storm's share, a sea's coast's info texture (M6 H2), none for a lake or a river, and its look from
@@ -108,9 +115,31 @@ pub struct UnderSample {
 }
 
 impl TwinBody {
+    /// What the body holds over `ground` (X and Z), as the swim asks it: its rest surface, its current and, over a
+    /// river's fall, its sheet and foot (M6 W2b).
+    fn column(&self, ground: Vec2) -> Option<WaterColumn> {
+        self.shape.water_column(ground.x, ground.y)
+    }
+
     /// Whether `ground` (X and Z) lies over the body's rest surface, as the swim asks it.
     fn holds(&self, ground: Vec2) -> bool {
-        self.shape.column(ground.x, ground.y).is_some()
+        self.column(ground).is_some()
+    }
+}
+
+/// The stage's ground as the twin's floor (Z3's F1): the zone's statics the stage stands on (`Scene::stand_on`,
+/// presentation's copy), asked with the simulation's rays (`PhysicsWorld::floor_below` and `ground_over`), or none,
+/// which finds no floor under any surface and no ground over one.
+#[derive(Clone, Copy, Debug)]
+pub struct GroundFloor<'a>(pub Option<&'a PhysicsWorld>);
+
+impl Floor for GroundFloor<'_> {
+    fn below(&self, x: f32, from_y: f32, z: f32, reach: f32) -> Option<f32> {
+        self.0?.floor_below(Vec3::new(x, from_y, z), reach)
+    }
+
+    fn ground_over(&self, x: f32, y: f32, z: f32, reach: f32) -> bool {
+        self.0.is_some_and(|ground| ground.ground_over(Vec3::new(x, y, z), reach))
     }
 }
 
@@ -256,17 +285,55 @@ impl WaterTwin {
         }
     }
 
-    /// The water the eye at `eye` (the zone's space) is in at `seconds` on the shaders' clock (M6 W4): the first body
-    /// whose shape holds its column, as [`Self::height`] answers, while the eye stands under its surface there, waves
-    /// and all, or at most [`UNDER_REACH`] over it. The camera's own: not among [`WaterTwinStats::evaluations`],
-    /// which count what animation and presentation ask of the surface.
+    /// The water the eye at `eye` (the zone's space) is in at `seconds` on the shaders' clock (M6 W4), by the
+    /// simulation's rule (`WaterVolumes::at`, Z3's F1), each body's surface with its waves there and with
+    /// [`UNDER_REACH`] over it:
+    /// - over a river's fall (M6 W2b), at or under its foot's level the eye is in the river at its foot's surface
+    ///   (the plunge pool, behind the curtain as past it); over that, within the sheet it is in the river at the
+    ///   sheet's surface, and behind the curtain in no water but within the reach over the pool;
+    /// - where bodies overlap, the highest rest surface over the eye first, the twin's order on a tie, and the first
+    ///   whose floor (a ray down `floor` from its rest surface) doesn't stand over the eye and whose rest surface
+    ///   isn't under ground (a ray up) answers.
+    ///
+    /// The camera's own: not among [`WaterTwinStats::evaluations`], which count what animation and presentation ask
+    /// of the surface. Allocates nothing.
     #[must_use]
-    pub fn under(&self, eye: Vec3, seconds: f32) -> Option<UnderSample> {
+    pub fn under(&self, eye: Vec3, seconds: f32, floor: impl Floor) -> Option<UnderSample> {
         let ground = Vec2::new(eye.x, eye.z);
-        let body = self.bodies.iter().find(|body| body.holds(ground))?;
-        let (rest, _) = body.shape.column(ground.x, ground.y)?;
-        let surface_y = rest + self.rise(body, ground, seconds);
-        (eye.y <= surface_y + UNDER_REACH).then_some(UnderSample { surface_y, look: body.under })
+        // The bodies whose water holds the eye, highest rest surface first, each with that and its surface with the
+        // frame's waves: a zone holds at most `MAX_BODIES`.
+        let mut over: [Option<(f32, f32, &TwinBody)>; MAX_BODIES] = [None; MAX_BODIES];
+        let mut count = 0;
+        for body in self.bodies.iter().take(MAX_BODIES) {
+            let Some(WaterColumn { surface_y, sheet, .. }) = body.column(ground) else { continue };
+            let rise = self.rise(body, ground, seconds);
+            // Over a fall: under the foot's surface, the pool; in the sheet, the sheet; under the reach over the pool
+            // (behind the curtain), the pool; else the dry air behind the curtain.
+            let rest = match sheet {
+                Some(fall) if eye.y <= fall.foot_y + rise => fall.foot_y,
+                Some(fall) if eye.y >= surface_y - fall.reach => surface_y,
+                Some(fall) if eye.y <= fall.foot_y + rise + UNDER_REACH => fall.foot_y,
+                Some(_) => continue,
+                None => surface_y,
+            };
+            // Not under its surface's reach, or not a point at all.
+            if eye.y.is_nan() || eye.y > rest + rise + UNDER_REACH {
+                continue;
+            }
+            // After every one at or over it, so a tie keeps the twin's order.
+            let mut at = count;
+            while at > 0 && over[at - 1].is_some_and(|(higher, ..)| higher < rest) {
+                over[at] = over[at - 1];
+                at -= 1;
+            }
+            over[at] = Some((rest, rest + rise, body));
+            count += 1;
+        }
+        over[..count].iter().flatten().find_map(|&(rest, surface_y, body)| {
+            let floored = floor.below(eye.x, rest, eye.z, FLOOR_REACH).is_some_and(|floor| eye.y < floor);
+            let buried = !floored && floor.ground_over(eye.x, rest, eye.z, FLOOR_REACH);
+            (!floored && !buried).then_some(UnderSample { surface_y, look: body.under })
+        })
     }
 
     /// The surface at `x`, `z` (metres, in the world) at `seconds` on the shaders' clock (M6 H5): its height, as
@@ -285,13 +352,16 @@ impl WaterTwin {
         Some(TwinSurface { height, slope })
     }
 
-    /// The column at `x`, `z` (M6 H5): its body's rest surface there (metres, in the world; a river's falls along
-    /// its stretches) and the current over it (metres a second along X and Z, zero over a lake or the sea); `None`
-    /// where no body's shape holds the point. No evaluation: it sums no wave.
+    /// The column at `x`, `z` (M6 H5): its body's water standing on its floor there (metres, in the world; a river's
+    /// slopes along its stretches) and the current over it (metres a second along X and Z, zero over a lake or the
+    /// sea); `None` where no body's shape holds the point. Over a river's fall (M6 W2b) it is the fall's foot's, the
+    /// pool under the sheet and behind it, at the foot's current, as the simulation holds it there (Z3's F1): nothing
+    /// rides or wades in a falling sheet. No evaluation: it sums no wave.
     #[must_use]
     pub fn column(&self, x: f32, z: f32) -> Option<(f32, Vec2)> {
         self.bodies.iter().find_map(|body| {
-            let (rest, flow) = body.shape.column(x, z)?;
+            let WaterColumn { surface_y, flow, sheet } = body.column(Vec2::new(x, z))?;
+            let (rest, flow) = sheet.map_or((surface_y, flow), |fall| (fall.foot_y, fall.foot_flow));
             Some((rest, Vec2::from(flow)))
         })
     }
@@ -355,7 +425,7 @@ pub struct WaterTwinStats {
 mod tests {
     use super::*;
     use sapphire_look::water::{Wave, WaveSet};
-    use sapphire_zone::water::drawn;
+    use sapphire_zone::water::{CookedWaterVolume, RiverPoint, WaterSurface, WaterVolumes, drawn};
 
     fn storm() -> ResolvedWaves {
         let wave = |direction, wavelength, amplitude| Wave {
@@ -568,7 +638,8 @@ mod tests {
         assert!(crest.2 > 0.2 && trough.2 < -0.2, "a storm's crest and trough: {crest:?} {trough:?}");
         twin.take_evaluations();
 
-        let at = |(x, z, _): (f32, f32, f32), y: f32| twin.under(Vec3::new(x, y, z), seconds);
+        let at =
+            |(x, z, _): (f32, f32, f32), y: f32| twin.under(Vec3::new(x, y, z), seconds, GroundFloor(None));
         // Above the crest by more than the reach: out of the water.
         assert_eq!(at(crest, 1.0 + crest.2 + UNDER_REACH + 0.01), None, "over the crest's reach");
         // Over the rest surface but under the crest: in it, its surface the crest's.
@@ -583,9 +654,9 @@ mod tests {
         // Deep under: in it.
         assert_eq!(at(crest, -3.0).map(|under| under.look), Some(look));
         // Past the lake, the sea's, flat at its height.
-        let out = twin.under(Vec3::new(30.0, -20.0, 0.0), seconds).expect("in the sea");
+        let out = twin.under(Vec3::new(30.0, -20.0, 0.0), seconds, GroundFloor(None)).expect("in the sea");
         assert_eq!(out, UnderSample { surface_y: -14.0, look: UnderLook::default() });
-        assert_eq!(twin.under(Vec3::new(30.0, -13.0, 0.0), seconds), None, "over the sea");
+        assert_eq!(twin.under(Vec3::new(30.0, -13.0, 0.0), seconds, GroundFloor(None)), None, "over the sea");
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
     }
 
@@ -622,14 +693,145 @@ mod tests {
         let eye = |(x, z): (f32, f32), y: f32| Vec3::new(x, y, z);
         let in_breaker = eye(surf, swell_at(surf) + UNDER_REACH + 0.5 * breaker);
         let over_shallows = eye(land, -14.0 + UNDER_REACH + 0.5 * crest);
-        let under = twin.under(in_breaker, seconds).expect("under the breaker");
+        let under = twin.under(in_breaker, seconds, GroundFloor(None)).expect("under the breaker");
         let wanted = -14.0 + twin.height(surf.0, surf.1, seconds);
         assert_eq!(under.surface_y, wanted);
-        assert_eq!(twin.under(over_shallows, seconds), None, "over the shallows at rest");
+        assert_eq!(twin.under(over_shallows, seconds, GroundFloor(None)), None, "over the shallows at rest");
         twin.take_evaluations();
         twin.follow_coast(false);
-        assert_eq!(twin.under(in_breaker, seconds), None, "over the open swell's reach");
-        assert!(twin.under(over_shallows, seconds).is_some(), "under the open swell's crest");
+        assert_eq!(twin.under(in_breaker, seconds, GroundFloor(None)), None, "over the open swell's reach");
+        assert!(
+            twin.under(over_shallows, seconds, GroundFloor(None)).is_some(),
+            "under the open swell's crest"
+        );
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
+    }
+
+    /// A calm body of `shape` with the renderer's own look, liquid.
+    fn calm(shape: WaterShape) -> TwinBody {
+        TwinBody { shape, storm: ResolvedWaves::default(), coast: None, under: UnderLook::default() }
+    }
+
+    /// `shapes` as the simulation keeps them, liquid and swum in, bounded by their shapes.
+    fn kept(shapes: &[WaterShape]) -> Vec<CookedWaterVolume> {
+        let kept = |(id, shape): (usize, &WaterShape)| {
+            let (bounds_min, bounds_max) = shape.bounds();
+            CookedWaterVolume {
+                id: id as u64,
+                name: format!("body {id}"),
+                shape: shape.clone(),
+                surface: WaterSurface::Liquid,
+                swim: true,
+                bounds_min,
+                bounds_max,
+            }
+        };
+        shapes.iter().enumerate().map(kept).collect()
+    }
+
+    /// W2b's fall in the middle of one river (`sapphire_zone`'s `a_fall_mid_river_keeps_its_plunge_pool`): level at
+    /// 5 m to its lip at x = 0, falling 5 m over 1 m to its foot at x = 1, level at 0 m on to x = 12, 4 m wide.
+    fn falls() -> WaterShape {
+        let point = |x, y, speed| RiverPoint { at: [x, y, 0.0], width: 4.0, speed };
+        WaterShape::River {
+            points: vec![
+                point(-20.0, 5.0, 1.0),
+                point(0.0, 5.0, 2.0),
+                point(1.0, 0.0, 2.0),
+                point(12.0, 0.0, 1.0),
+            ],
+        }
+    }
+
+    /// The twin answers a fall as the simulation does (M6 W2b; Z3's F1): behind its curtain, over its foot's level,
+    /// the eye is in no water; in its sheet, in the river at the sheet's surface; under its foot's level, behind the
+    /// curtain as past it, in the plunge pool at the foot's height. Wherever the simulation finds water the twin
+    /// answers the same surface, and wherever the twin answers past it the eye is within the reach over that surface.
+    /// A column over the fall is the pool's, standing on its floor at the foot, as a floater or a wader rides it.
+    #[test]
+    fn a_falls_curtain_is_dry_behind_and_its_sheet_and_pool_are_water() {
+        let shape = falls();
+        let twin = WaterTwin::new(vec![calm(shape.clone())]);
+        let kept = kept(&[shape]);
+        let volumes = WaterVolumes::over(&kept, |_: f32, _: f32, _: f32, _: f32| None::<f32>);
+        let under = |x: f32, y: f32| {
+            twin.under(Vec3::new(x, y, 0.0), 0.0, GroundFloor(None)).map(|under| under.surface_y)
+        };
+        // Near the lip the surface is at 4.5 m and the sheet reaches 0.4 × √26 = 2.04 m under it, to 2.46 m.
+        assert_eq!(under(0.1, 1.5), None, "behind the curtain, over the foot");
+        assert_eq!(under(0.1, 3.0), Some(4.5), "in the sheet near the lip");
+        assert_eq!(under(0.5, 1.5), Some(2.5), "in the sheet halfway down");
+        assert_eq!(under(0.5, -1.0), Some(0.0), "in the plunge pool under the fall");
+        assert_eq!(under(0.1, 0.3), Some(0.0), "in reach over the pool behind the curtain");
+        let pool = volumes.at(0.5, -1.0, 0.0).expect("the pool");
+        assert_eq!(twin.column(0.5, 0.0), Some((pool.surface_y, Vec2::from(pool.flow))), "the pool's column");
+        let sheet = volumes.at(0.5, 1.5, 0.0).expect("the sheet");
+        assert_eq!(sheet.surface_y, 2.5);
+        for i in -12..=60 {
+            for j in -20..=56 {
+                let (x, y) = (i as f32 * 0.05, j as f32 * 0.125);
+                let sample = volumes.at(x, y, 0.0).map(|sample| sample.surface_y);
+                match (sample, under(x, y)) {
+                    (Some(wanted), got) => assert_eq!(got, Some(wanted), "in the water at ({x}, {y})"),
+                    (None, Some(surface)) => {
+                        assert!(y <= surface + UNDER_REACH, "in reach at ({x}, {y}): {surface}");
+                        let at = volumes.at(x, surface, 0.0).map(|sample| sample.surface_y);
+                        assert_eq!(at, Some(surface), "a surface the simulation holds at ({x}, {y})");
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+    }
+
+    /// Where bodies overlap, the eye is in the one the simulation answers (Z3's F1): the highest surface over it
+    /// first, whatever the zone's order, unless the eye is under that body's floor (an aqueduct's bed over a lake).
+    #[test]
+    fn overlapping_bodies_answer_the_highest_surface_first() {
+        let square = |height| WaterShape::Lake {
+            outline: vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]],
+            height,
+        };
+        let (lake, aqueduct) = (square(0.0), square(5.0));
+        let twin = WaterTwin::new(vec![calm(lake.clone()), calm(aqueduct.clone())]);
+        let kept = kept(&[lake, aqueduct]);
+        let volumes = WaterVolumes::over(&kept, |_: f32, _: f32, _: f32, _: f32| None::<f32>);
+        for y in [3.0, -1.0] {
+            let wanted = volumes.at(0.0, y, 0.0).map(|sample| sample.surface_y);
+            assert_eq!(wanted, Some(5.0), "the simulation's at {y}");
+            let got = twin.under(Vec3::new(0.0, y, 0.0), 0.0, GroundFloor(None)).map(|under| under.surface_y);
+            assert_eq!(got, wanted, "the twin's at {y}");
+        }
+        // The aqueduct's bed 1 m under its surface, the lake's 3 m under its own: under the bed, the lake or none.
+        let bed = |_: f32, from_y: f32, _: f32, _: f32| {
+            Some(if from_y > 1.0 { from_y - 1.0 } else { from_y - 3.0 })
+        };
+        let volumes = WaterVolumes::over(&kept, bed);
+        for (y, wanted) in [(4.5, Some(5.0)), (3.0, None), (0.3, Some(0.0)), (-1.0, Some(0.0))] {
+            // The simulation's own where the eye isn't merely within the reach over a surface.
+            if y != 0.3 {
+                assert_eq!(
+                    volumes.at(0.0, y, 0.0).map(|sample| sample.surface_y),
+                    wanted,
+                    "the simulation's at {y}"
+                );
+            }
+            let got = twin.under(Vec3::new(0.0, y, 0.0), 0.0, bed).map(|under| under.surface_y);
+            assert_eq!(got, wanted, "the twin's at {y}, the floor read");
+        }
+        // Ground over the aqueduct's surface (a lid): its water is buried, so the lake's answers under it.
+        struct Lid;
+        impl Floor for Lid {
+            fn below(&self, _: f32, _: f32, _: f32, _: f32) -> Option<f32> {
+                None
+            }
+
+            fn ground_over(&self, _: f32, y: f32, _: f32, _: f32) -> bool {
+                y > 1.0
+            }
+        }
+        let got = twin.under(Vec3::new(0.0, -1.0, 0.0), 0.0, Lid).map(|under| under.surface_y);
+        assert_eq!(got, WaterVolumes::over(&kept, Lid).at(0.0, -1.0, 0.0).map(|sample| sample.surface_y));
+        assert_eq!(got, Some(0.0), "the lake's, under the buried aqueduct");
     }
 }

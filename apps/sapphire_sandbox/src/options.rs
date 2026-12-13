@@ -155,6 +155,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --grass on|off                 A zone's grass placed about the camera (the tier's ring), or none
   --field-spot-casters on|off    Field plants cast into spot lights' shadows (the tier's), or not
   --tree-impostors on|off        Far field trees drawn as impostors (the tier's), or at their coarsest level
+  --cap-impostors on|off         Trees past the field's draw cap drawn as impostors (the tier's), or left out
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
   --grass-edge on|off            Ring grass takes the ground's colour toward the ring's edge (on), or not
@@ -998,6 +999,10 @@ pub(crate) struct Options {
     /// its coarsest level's place (M6 W16, `FieldSettings::impostors`), the `tree-impostors` probe's two arms.
     /// `None`, the default, is the tier's (on).
     pub tree_impostors: Option<bool>,
+    /// `--cap-impostors on|off` (`dev` builds): whether the field's cap draws a tree it has no room for as its
+    /// impostors (M6 G2f, `FieldSettings::cap_impostors`), the `mobile-low-far-trees` probe's two arms. `None`, the
+    /// default, is the tier's (on).
+    pub cap_impostors: Option<bool>,
     /// `--field-crossfade on|off` (`dev` builds): whether a field chunk's level switch crossfades by dither
     /// (M6 G2c, `FieldSettings::crossfade`), the `field-crossfade` probe's two arms. `None`, the default, is
     /// the tier's: on on the desktops, off on the phones.
@@ -1858,6 +1863,7 @@ impl Options {
                 grass_ring: if self.grass == Some(false) { 0 } else { tier.foliage_field.grass_ring },
                 spot_casters: self.field_spot_casters.unwrap_or(tier.foliage_field.spot_casters),
                 impostors: self.tree_impostors.unwrap_or(tier.foliage_field.impostors),
+                cap_impostors: self.cap_impostors.unwrap_or(tier.foliage_field.cap_impostors),
                 crossfade: self.field_crossfade.unwrap_or(tier.foliage_field.crossfade),
                 vines: self.vines.unwrap_or(tier.foliage_field.vines),
                 grass_edge: self.grass_edge.unwrap_or(tier.foliage_field.grass_edge),
@@ -3703,6 +3709,19 @@ impl Options {
                         ));
                     }
                     options.tree_impostors = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--cap-impostors" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices far trees drawn as impostors past the foliage field's cap against trees \
+                             left out, which only `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.cap_impostors = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -7925,9 +7944,9 @@ mod tests {
     /// G2a's `--foliage-field`, W13a's `--terrain`, W13c's `--terrain-broad`, W21's `--terrain-broad-slope`,
     /// W24's `--terrain-wet`,
     /// W13d's `--terrain-object-lights`, E4's `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`,
-    /// G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's `--far-proxies`, N4b's
-    /// `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's `--late-fog-volumes` and
-    /// `--walk-camps`, W7's `--ripples`, N10's
+    /// G2f's `--cap-impostors`, G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's
+    /// `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's
+    /// `--late-fog-volumes` and `--walk-camps`, W7's `--ripples`, N10's
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
     /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H6's
     /// `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`, W5's `--wakes`, H6b's
@@ -7937,7 +7956,7 @@ mod tests {
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 71] = [
+        let flags: [&[&str]; 72] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -7973,6 +7992,7 @@ mod tests {
             &["--grass", "off"],
             &["--field-spot-casters", "off"],
             &["--tree-impostors", "off"],
+            &["--cap-impostors", "off"],
             &["--field-crossfade", "off"],
             &["--vines", "off"],
             &["--foliage-weather", "off"],
@@ -8057,6 +8077,7 @@ mod tests {
                 && plain.grass.is_none()
                 && plain.field_spot_casters.is_none()
                 && plain.tree_impostors.is_none()
+                && plain.cap_impostors.is_none()
                 && plain.field_crossfade.is_none()
                 && plain.vines.is_none()
                 && plain.foliage_weather.is_none()
@@ -8130,6 +8151,7 @@ mod tests {
                 + usize::from(options.grass.is_some())
                 + usize::from(options.field_spot_casters.is_some())
                 + usize::from(options.tree_impostors.is_some())
+                + usize::from(options.cap_impostors.is_some())
                 + usize::from(options.field_crossfade.is_some())
                 + usize::from(options.vines.is_some())
                 + usize::from(options.foliage_weather.is_some())

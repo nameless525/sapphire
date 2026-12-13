@@ -5900,6 +5900,57 @@
                        "--tier", "mobile-low", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 122.1, warp: 95.8),
             ),
+            // Fog volumes on the draws after the resolve (M6 V17): the valley's mist from inside, 78 m down its walk in
+            // the dense layer along its stream (`stream_north`), at night in the plan's rain, by a lamp with a beam and
+            // a camp's embers (`--walk-camps on`, a dev placement: the valley places neither). They dim and take the
+            // mist's light as the ground beside them does, by at most 17 codes here against the layers' fog alone
+            // (`--late-fog-volumes off`), so it's `late_fog::`'s GPU tests that hold how much. The four tiers, the
+            // phones drawing them in the main pass; Mobile-Low's four volumes have one density throughout. Metal only.
+            (
+                name: "fog-volume-effects-desktop-high",
+                ticks: 240,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
+                       "--tier", "desktop-high", "--walk-camps", "on", "--capture-frames", "32"],
+                dev: true,
+            ),
+            (
+                name: "fog-volume-effects-desktop-low",
+                ticks: 240,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
+                       "--tier", "desktop-low", "--walk-camps", "on", "--capture-frames", "32"],
+                dev: true,
+            ),
+            (
+                name: "fog-volume-effects-mobile-high",
+                ticks: 240,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
+                       "--tier", "mobile-high", "--walk-camps", "on", "--capture-frames", "32"],
+                dev: true,
+            ),
+            (
+                name: "fog-volume-effects-mobile-low",
+                ticks: 240,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
+                       "--tier", "mobile-low", "--walk-camps", "on", "--capture-frames", "32"],
+                dev: true,
+            ),
+            // The same view in clear weather on Desktop-High, where the mist thickens the beam that crosses it
+            // (`BeamFogVolumes::Full`): up to 29 codes brighter than dimmed alone (`Dim`, `--late-fog-volumes
+            // beams-dim` against `beams`), 17,652 pixels by more than 8. The four above can't tell the two apart,
+            // since the plan's rain has a fog that holds a beam's thickening at its cap already. Metal only.
+            (
+                name: "fog-volume-beams-clear",
+                ticks: 240,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
+                       "--tier", "desktop-high", "--walk-camps", "on", "--weather-state", "clear",
+                       "--capture-frames", "32"],
+                dev: true,
+            ),
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
             // walls, and the floor under the roof stays dry, its shelter tile keeping the water off. Its character

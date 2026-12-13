@@ -29,13 +29,17 @@ use sapphire_zone::terrain::tile::channel_offsets;
 
 /// How long a sandbox has to stand the zone and give the renderer its terrain, slowly on a CPU rasterizer.
 const STARTUP: Duration = Duration::from_secs(300);
+/// How long the zone has to finish streaming in once its terrain is drawn, and stand still
+/// ([`App::stands_still`]): about 25 frames on Metal, many more seconds on a CPU rasterizer, so the bound is wide; it
+/// costs nothing when the zone settles, and something that never stops moving still fails at it.
+const SETTLE: Duration = Duration::from_secs(180);
 /// The tint the edit paints over the cell: a strong red, which the layers' colour is multiplied by.
 const RED: [u8; 4] = [255, 24, 24, 255];
 /// The capture's size: small, so a CPU rasterizer draws a frame quickly.
 const SIZE: (u32, u32) = (320, 180);
 /// The most pixels two frames of the still zone differ by with nothing pushed, past the one-code flicker
-/// ([`changed`]): a few far-off ones flicker between green and yellow (up to 4 a pair on Metal, of 57,600; a tinted
-/// cell changes some 17,000).
+/// ([`changed`]): none in seven pairs on Metal with the world's own effects off, whose ambient motes flickered a few
+/// far-off pixels between green and yellow (up to 8 a pair, of 57,600, at line 47; a tinted cell changes some 17,000).
 const FLICKER: usize = 12;
 
 fn workspace() -> PathBuf {
@@ -119,7 +123,8 @@ impl App {
         };
         let file = fs::File::create(&log).expect("a log");
         // As still as the zone stands: the hour pinned, no wind, no temporal antialiasing, a sky with no clouds,
-        // and the passes the `terrain-nature-*` goldens pin off.
+        // none of the world's own effects (the ambient life's motes fly about the eye, M6 V9), and the passes the
+        // `terrain-nature-*` goldens pin off.
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
             .args(["--offscreen", "--size", &format!("{}x{}", SIZE.0, SIZE.1), "--frames", "72000"])
             .args(["--no-hot-reload", "--live-link", &address.to_string(), "--zone", "nature"])
@@ -133,6 +138,8 @@ impl App {
                 "--wind",
                 "0",
                 "--ao",
+                "off",
+                "--world-effects",
                 "off",
             ])
             .args(["--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--plain-sky"])
@@ -187,6 +194,36 @@ impl App {
             self.assert_running();
             assert!(started.elapsed() < STARTUP, "the terrain never came:\n{}", self.log());
             std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Waits until the zone stands still, and gives the last of three frames a moment apart each differing from the
+    /// one before by [`FLICKER`] pixels at most. The zone goes on streaming in after its terrain is drawn: the grass
+    /// ring places its chunks nearest first, at most 8 started a frame, and the meadow's farthest (M6 G11) lie in a
+    /// band across the frame's middle, in by about the 25th frame on Metal and later on a CPU rasterizer; two still
+    /// pairs in a row, so a moment that placed only chunks out of view doesn't pass for the end. Something that moves
+    /// with nothing pushed never stands still, and fails here.
+    fn stands_still(&mut self, client: &mut Client) -> Vec<[u8; 4]> {
+        let started = Stopwatch::start();
+        let mut before = pixels(&client.capture().expect("a capture"));
+        assert_eq!(before.len(), (SIZE.0 * SIZE.1) as usize);
+        let mut still_pairs = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(300));
+            let still = pixels(&client.capture().expect("a capture"));
+            let moving = changed(&before, &still);
+            still_pairs = if moving.len() <= FLICKER { still_pairs + 1 } else { 0 };
+            if still_pairs == 2 {
+                return still;
+            }
+            self.assert_running();
+            assert!(
+                started.elapsed() < SETTLE,
+                "{} pixels moved with nothing pushed, {} s on: {moving:?}",
+                moving.len(),
+                SETTLE.as_secs()
+            );
+            before = still;
         }
     }
 }
@@ -270,13 +307,8 @@ fn a_terrain_push_draws_its_cell_and_refusals_change_nothing() {
     let mut client = app.connect();
     app.terrain_drawn(&mut client, &nature);
 
-    // The zone stands all but still: two frames a moment apart differ by a few pixels at most, far off.
-    let before = pixels(&client.capture().expect("a capture"));
-    std::thread::sleep(Duration::from_millis(300));
-    let still = pixels(&client.capture().expect("a capture"));
-    assert_eq!(before.len(), (SIZE.0 * SIZE.1) as usize);
-    let moving = changed(&before, &still);
-    assert!(moving.len() <= FLICKER, "{} pixels moved with nothing pushed: {moving:?}", moving.len());
+    // The zone comes to stand all but still: two frames a moment apart differ by a few pixels at most, far off.
+    let still = app.stands_still(&mut client);
 
     // Refused whole, changing nothing: another zone, and tiles of another side than the cook's.
     let mut elsewhere = tint_inside(&nature);

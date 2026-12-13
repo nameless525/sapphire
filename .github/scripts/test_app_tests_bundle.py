@@ -158,6 +158,41 @@ class AppTestsBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No app test named"):
             app_tests_bundle.run(self.consumer, "wins_the_wards", [])
 
+    def stub(self, output, status=0):
+        """Makes the unpacked bundle's `replays` a script that prints `output` and exits with `status`."""
+        if not (self.consumer / "target").exists():
+            self.fixture()
+            app_tests_bundle.unpack(self.consumer, self.archive, self.commit)
+        script = self.consumer / "target/debug/deps/replays-4567ef01"
+        script.write_text(f"#!{sys.executable}\nimport sys\nsys.stdout.write({output!r})\nsys.exit({status})\n")
+
+    @unittest.skipIf(os.name == "nt", "the lanes run on Linux")
+    def test_a_run_whose_filter_matches_no_test_fails(self):
+        # libtest exits 0 when `--exact <name>` matches nothing: a renamed test left its step passing (M6 Z3, CI1).
+        self.stub("running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out; "
+                  "finished in 0.00s\n")
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--exact", "a_renamed_test"]), 1)
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--skip", "every_test"]), 1)
+
+    @unittest.skipIf(os.name == "nt", "the lanes run on Linux")
+    def test_an_exact_run_must_run_a_test_for_each_name(self):
+        ran_one = "test a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out\n"
+        self.stub(ran_one)
+        exact = ["--ignored", "--test-threads=1", "--exact", "a", "b_renamed"]
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", exact), 1)
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--exact", "a"]), 0)
+        # A `--skip`'s value is no name to run; a filter without `--exact` may match many.
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--exact", "a", "--skip", "b"]), 0)
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "a"]), 0)
+
+    @unittest.skipIf(os.name == "nt", "the lanes run on Linux")
+    def test_a_failing_run_keeps_its_status_and_a_harness_of_its_own_answers_for_itself(self):
+        self.stub("test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n", status=101)
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--exact", "a"]), 101)
+        # `harness = false`: no libtest line, so its status is the verdict.
+        self.stub("walked the ward with no hitch\n")
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored"]), 0)
+
     def fixture_tests_only(self):
         """The GPU tests' bundle: an integration test and a library's unit tests, with no sandbox or cook."""
         self.fixture()

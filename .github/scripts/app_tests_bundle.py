@@ -291,16 +291,64 @@ def unpack(workspace: Path, archive: Path, commit: str) -> dict:
     return manifest
 
 
+# libtest's last line, which a harness of the test's own (`harness = false`) doesn't print.
+RESULT = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; \d+ ignored; \d+ measured; \d+ filtered out", re.M)
+# libtest's options that take the next argument as their value: what follows them isn't a filter.
+VALUED = {"--skip", "--format", "--color", "--logfile", "--test-threads", "--shuffle-seed", "-Z"}
+
+
+def filters(arguments: list[str]) -> list[str]:
+    """The filters among libtest's arguments: the names a run with `--exact` must each run one test of."""
+    names, skip = [], False
+    for argument in arguments:
+        if skip:
+            skip = False
+        elif argument in VALUED:
+            skip = True
+        elif not argument.startswith("-"):
+            names.append(argument)
+    return names
+
+
+def judged(status: int, output: str, arguments: list[str]) -> tuple[int, str | None]:
+    """The run's status, and why a run that exited 0 still fails: libtest exits 0 when its filters match nothing,
+    so a test renamed or removed would leave its step passing with nothing run (M6 Z3). A run that printed
+    libtest's result must have run a test, and with `--exact` one for each name it was given. A test with its own
+    harness prints no such line and answers for itself by its status."""
+    results = RESULT.findall(output)
+    if status != 0 or not results:
+        return status, None
+    ran = sum(int(passed) + int(failed) for passed, failed in results)
+    names = filters(arguments)
+    if ran == 0:
+        return 1, f"ran no test: no test matches {' '.join(names) or 'the arguments'}"
+    if "--exact" in arguments and ran != len(names):
+        return 1, f"ran {ran} test(s) for the {len(names)} name(s) it was given with --exact: {' '.join(names)}"
+    return status, None
+
+
 def run(workspace: Path, name: str, arguments: list[str]) -> int:
-    """Runs the unpacked test `name` from its package's directory, as `cargo test` does, and returns its status."""
+    """Runs the unpacked test `name` from its package's directory, as `cargo test` does, echoing its output, and
+    returns its status, or a failure if it ran fewer tests than it was asked to ([`judged`])."""
     tests = json.loads((workspace / MANIFEST).read_text())["tests"]
     if name not in tests:
         raise ValueError(f"No app test named {name}; the inputs hold {', '.join(sorted(tests))}")
     test = tests[name]
     print(f"Running {test['path']} from {test['package']} {' '.join(arguments)}", flush=True)
-    status = subprocess.run([workspace / test["path"], *arguments], cwd=workspace / test["package"]).returncode
+    with subprocess.Popen(
+        [workspace / test["path"], *arguments], cwd=workspace / test["package"], stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
+    ) as process:
+        lines = []
+        for line in process.stdout:
+            lines.append(line)
+            print(line, end="", flush=True)
+    status = process.returncode
     # A test killed by a signal fails as a shell reports it.
-    return 128 - status if status < 0 else status
+    status, why = judged(128 - status if status < 0 else status, "".join(lines), arguments)
+    if why:
+        print(f"::error::{name} {why}", flush=True)
+    return status
 
 
 def main() -> int:

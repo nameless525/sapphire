@@ -333,6 +333,8 @@ fn build(
         next.read_trail(on);
     }
     next.pipelines.build_shape(&next.device, &held.mesh, on);
+    // What its making left for those constants (M6 Z1c).
+    next.start();
     for format in held.mesh.formats() {
         next.shadows.prepare_format(&next.device, format, &next.shaders);
     }

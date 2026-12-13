@@ -23,12 +23,17 @@
 //! pipeline (`every_pipeline_goes_through_the_route`), and the GPU tests compare the ledger with what wgpu says
 //! it holds, so a build on some path the scan can't read shows too.
 //!
+//! Each build but an edit's is kept in order too ([`Renderer::built_pipelines`](crate::Renderer::built_pipelines),
+//! [`BuiltPipeline`]), so a load can be held to building each pipeline once (M6 Z1c, exit test 7): a constant a
+//! load sets late (its fog volumes', the storm deck's shadow) builds every pipeline that takes it again, which
+//! costs a load as much as a new one does.
+//!
 //! The ledger is one renderer's. A new tier's or a recovered device's renderer starts its own.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sapphire_assets::PipelineKey;
@@ -181,6 +186,75 @@ impl fmt::Display for FirstUseBuild {
         write!(f, "{}: {}", self.family, self.pipeline)
     }
 }
+
+/// A pipeline a renderer has built, edits' aside, in the order it built them
+/// ([`Renderer::built_pipelines`](crate::Renderer::built_pipelines)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltPipeline {
+    pub family: PipelineFamily,
+    /// Its label, the constants that make it what it is, and its position format, as a first use is named.
+    pub pipeline: String,
+    /// What else sets it apart from one of the same name: its entry points, its depth and stencil, the faces it culls,
+    /// what it writes and its samples.
+    pub state: String,
+}
+
+impl BuiltPipeline {
+    /// What it is without the constants a load decides ([`LOAD_CONSTANTS`]): two pipelines of one load alike in this
+    /// are one built twice, the first before a constant it takes was known.
+    #[must_use]
+    pub fn without_load_constants(&self) -> Self {
+        let loads = |word: &str| word.split_once('=').is_some_and(|(name, _)| LOAD_CONSTANTS.contains(&name));
+        let kept: Vec<&str> = self.pipeline.split(' ').filter(|word| !loads(word)).collect();
+        Self { pipeline: kept.join(" "), ..self.clone() }
+    }
+}
+
+/// Whether a pipeline built from here on is labelled with its whole key ([`label_pipelines_by_key`]).
+static KEY_LABELS: AtomicBool = AtomicBool::new(false);
+
+/// Labels each pipeline built from here on, in every renderer of the process, with its whole key, its name and its
+/// state as [`BuiltPipeline`] has them, in place of its name, so a GPU trace's `set_pipeline` lines tell one variant
+/// of a name from another (M6 Z1c): what a build for tools turns on (the sandbox's `dev`). Off, the labels are the
+/// names alone.
+pub fn label_pipelines_by_key(on: bool) {
+    KEY_LABELS.store(on, Ordering::Relaxed);
+}
+
+/// Those of `built`, a load's builds in order ([`Renderer::built_pipelines`](crate::Renderer::built_pipelines)), that
+/// it built again later: the same pipeline, or the same but for a constant the load decided after it
+/// ([`LOAD_CONSTANTS`]). A load that knows its constants before it builds has none (M6 Z1c, exit test 7).
+#[must_use]
+pub fn built_twice(built: &[BuiltPipeline]) -> Vec<&BuiltPipeline> {
+    let keys: Vec<BuiltPipeline> = built.iter().map(BuiltPipeline::without_load_constants).collect();
+    let again = |index: &usize| keys[index + 1..].contains(&keys[*index]);
+    (0..built.len()).filter(again).map(|index| &built[index]).collect()
+}
+
+impl fmt::Display for BuiltPipeline {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {} ({})", self.family, self.pipeline, self.state)
+    }
+}
+
+/// The constants a load decides, which every pipeline that takes one is built with once the renderer knows them and
+/// keeps from then on: the zone's fog volumes' (M6 V2), the beams' own of them (V17) and its water's fog (W4), its
+/// probe grid's (M3 C1) and reflection probes' (M5 L3), the storm deck's shadow (V12), and grass's interaction buffer
+/// and ring (W15b, G4b). One that a load builds both with and without (the wet and covered surfaces', the sky's storm)
+/// isn't here.
+pub const LOAD_CONSTANTS: [&str; 11] = [
+    crate::fog::override_constant::VOLUMES,
+    crate::fog::override_constant::VOLUME_FALLOFF,
+    crate::fog::override_constant::UNDER_WATER,
+    crate::fog::override_constant::BEAM_VOLUMES,
+    crate::ambient::override_constant::PROBES,
+    crate::ambient::override_constant::PROBES_PER_VERTEX,
+    crate::ambient::override_constant::CELL_CLASSES,
+    crate::ambient::override_constant::REFLECTION_PROBES,
+    crate::shadows::override_constant::CLOUDS,
+    crate::grass_trail::TRAIL_CONSTANT,
+    crate::foliage::override_constant::GRASS_EDGE,
+];
 
 /// Every first-use build a renderer has made, and the mesh keys they were for, which no prewarm had listed; and
 /// every build a frame stalled on after the first ([`PipelineStats::frame_thread_builds`]).
@@ -548,6 +622,7 @@ struct Ledger {
     /// hitch.
     frames: AtomicU32,
     report: Mutex<FirstUseReport>,
+    built: Mutex<Vec<BuiltPipeline>>,
 }
 
 thread_local! {
@@ -667,7 +742,39 @@ impl PipelineBuilds {
         family: PipelineFamily,
         desc: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
-        self.count(family, || {
+        let state = || {
+            let depth = desc.depth_stencil.as_ref().map_or("none".to_owned(), |depth| {
+                let test = depth.depth_compare.map_or("-".to_owned(), |test| format!("{test:?}"));
+                let writes = if depth.depth_write_enabled == Some(true) { " written" } else { "" };
+                let stencil = match depth.stencil == wgpu::StencilState::default() {
+                    true => String::new(),
+                    false => format!(" stencil {:?}", depth.stencil),
+                };
+                format!("{test}{writes}{stencil}")
+            });
+            let targets = desc.fragment.as_ref().map_or(&[][..], |state| state.targets);
+            let targets: Vec<String> = targets
+                .iter()
+                .flatten()
+                .map(|target| {
+                    let blend = if target.blend.is_some() { " blended" } else { "" };
+                    let writes = match target.write_mask == wgpu::ColorWrites::ALL {
+                        true => String::new(),
+                        false => format!(" {:?}", target.write_mask),
+                    };
+                    format!("{:?}{blend}{writes}", target.format)
+                })
+                .collect();
+            format!(
+                "{} {} depth {depth} cull {} into {} x{}",
+                desc.vertex.entry_point.unwrap_or("-"),
+                desc.fragment.as_ref().and_then(|state| state.entry_point).unwrap_or("-"),
+                desc.primitive.cull_mode.map_or("-".to_owned(), |face| format!("{face:?}")),
+                if targets.is_empty() { "depth alone".to_owned() } else { targets.join(" + ") },
+                desc.multisample.count,
+            )
+        };
+        let name = || {
             let fragment =
                 desc.fragment.as_ref().map_or(&[][..], |state| state.compilation_options.constants);
             // A mesh's positions are the first per-vertex buffer's first attribute: its draw data is per instance.
@@ -677,7 +784,17 @@ impl PipelineBuilds {
             let format =
                 positions.and_then(|buffer| buffer.attributes.first()).map(|attribute| attribute.format);
             name_of(desc.label, [desc.vertex.compilation_options.constants, fragment], format)
-        });
+        };
+        let keyed = KEY_LABELS.load(Ordering::Relaxed).then(|| format!("{} ({})", name(), state()));
+        let labelled;
+        let desc = match &keyed {
+            Some(label) => {
+                labelled = wgpu::RenderPipelineDescriptor { label: Some(label), ..desc.clone() };
+                &labelled
+            }
+            None => desc,
+        };
+        self.count(family, state, name);
         let _building = self.building();
         device.create_render_pipeline(desc)
     }
@@ -689,7 +806,18 @@ impl PipelineBuilds {
         family: PipelineFamily,
         desc: &wgpu::ComputePipelineDescriptor<'_>,
     ) -> wgpu::ComputePipeline {
-        self.count(family, || name_of(desc.label, [desc.compilation_options.constants, &[]], None));
+        let state = || desc.entry_point.unwrap_or("-").to_owned();
+        let name = || name_of(desc.label, [desc.compilation_options.constants, &[]], None);
+        let keyed = KEY_LABELS.load(Ordering::Relaxed).then(|| format!("{} ({})", name(), state()));
+        let labelled;
+        let desc = match &keyed {
+            Some(label) => {
+                labelled = wgpu::ComputePipelineDescriptor { label: Some(label), ..desc.clone() };
+                &labelled
+            }
+            None => desc,
+        };
+        self.count(family, state, name);
         let _building = self.building();
         device.create_compute_pipeline(desc)
     }
@@ -703,34 +831,39 @@ impl PipelineBuilds {
         })
     }
 
-    fn count(&self, family: PipelineFamily, name: impl FnOnce() -> String) {
+    /// Counts a build of the pipeline `name` names, which `state` sets apart from others so named.
+    fn count(&self, family: PipelineFamily, state: impl FnOnce() -> String, name: impl FnOnce() -> String) {
         let ledger = &self.ledger;
         // On the warm-up's threads, no frame waits.
         let off_frame = sapphire_jobs::on_warm_up_thread();
         let rebuilding = REBUILDING.get();
-        let mut name = Some(name);
-        let mut named = None;
         if rebuilding {
             ledger.rebuilt.fetch_add(1, Ordering::Relaxed);
-        } else if off_frame || ledger.warming.load(Ordering::Relaxed) > 0 {
+            if off_frame {
+                ledger.warmed_off_frame.fetch_add(1, Ordering::Relaxed);
+            }
+            return;
+        }
+        let pipeline = name();
+        let built = BuiltPipeline { family, pipeline: pipeline.clone(), state: state() };
+        tracing::debug!(target: LOG_TARGET, %family, pipeline = %built.pipeline, state = %built.state, off_frame, "a pipeline builds");
+        ledger.built.lock().unwrap_or_else(PoisonError::into_inner).push(built);
+        if off_frame || ledger.warming.load(Ordering::Relaxed) > 0 {
             ledger.prewarmed.fetch_add(1, Ordering::Relaxed);
         } else {
             ledger.first_use_builds.fetch_add(1, Ordering::Relaxed);
-            let pipeline = name.take().expect("named once")();
             tracing::warn!(
                 target: LOG_TARGET,
                 %family,
                 %pipeline,
                 "a pipeline built on first use, stalling what wanted it: list it in the load's inventory"
             );
-            named = Some(pipeline.clone());
-            self.report().builds.push(FirstUseBuild { family, pipeline });
+            self.report().builds.push(FirstUseBuild { family, pipeline: pipeline.clone() });
         }
         if off_frame {
             ledger.warmed_off_frame.fetch_add(1, Ordering::Relaxed);
-        } else if !rebuilding && ledger.frames.load(Ordering::Relaxed) > 1 {
+        } else if ledger.frames.load(Ordering::Relaxed) > 1 {
             ledger.frame_thread_builds.fetch_add(1, Ordering::Relaxed);
-            let pipeline = named.or_else(|| name.map(|name| name())).expect("named once");
             tracing::warn!(
                 target: LOG_TARGET,
                 %family,
@@ -781,6 +914,10 @@ impl PipelineBuilds {
 
     pub(crate) fn first_use_report(&self) -> FirstUseReport {
         self.report().clone()
+    }
+
+    pub(crate) fn built(&self) -> Vec<BuiltPipeline> {
+        self.ledger.built.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn report(&self) -> std::sync::MutexGuard<'_, FirstUseReport> {
@@ -847,6 +984,11 @@ mod tests {
         "tools/sapphire_editor/tests/viewport.rs",
     ];
 
+    /// Counts a build named `name`.
+    fn count(builds: &PipelineBuilds, family: PipelineFamily, name: &str) {
+        builds.count(family, String::new, || name.to_owned());
+    }
+
     fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).expect("a source directory") {
             let path = entry.expect("an entry").path();
@@ -895,14 +1037,38 @@ mod tests {
         assert_eq!(name_of(None, [&[], &[]], None), "unlabeled");
     }
 
+    /// A pipeline built before a constant its load decides was known is the same but for that constant; a wet
+    /// frame's surface is another, kept beside the dry one's.
+    #[test]
+    fn a_pipeline_built_again_is_itself_but_for_the_loads_constants() {
+        let built = |pipeline: &str| {
+            let state = "vs fs depth Greater cull Back into Rgba16Float".to_owned();
+            BuiltPipeline { family: PipelineFamily::Mesh, pipeline: pipeline.to_owned(), state }
+        };
+        let early = built("environment SHADOWS=1 Unorm16x4");
+        let late = built("environment FOG_VOLUMES=8 SHADOWS=1 CLOUD_SHADOWS=1 AMBIENT_PROBES=1 Unorm16x4");
+        let wet = built("environment FOG_VOLUMES=8 SHADOWS=1 WET_SURFACES=1 Unorm16x4");
+        assert_ne!(early, late);
+        assert_eq!(early.without_load_constants(), late.without_load_constants());
+        assert_ne!(late.without_load_constants(), wet.without_load_constants());
+        let builds = PipelineBuilds::new(None);
+        count(&builds, PipelineFamily::Sky, "sky");
+        {
+            let _rebuilding = Rebuilding::begin();
+            count(&builds, PipelineFamily::Sky, "an edit's");
+        }
+        let names: Vec<String> = builds.built().into_iter().map(|built| built.pipeline).collect();
+        assert_eq!(names, ["sky"], "in order, but for an edit's");
+    }
+
     #[test]
     fn a_rebuild_on_its_thread_isnt_a_first_use_on_another() {
         let builds = PipelineBuilds::new(None);
         {
             let _rebuilding = Rebuilding::begin();
-            builds.count(PipelineFamily::Post, || panic!("a rebuild needs no name"));
+            count(&builds, PipelineFamily::Post, "a rebuild");
             std::thread::scope(|scope| {
-                scope.spawn(|| builds.count(PipelineFamily::Sky, || "sky".to_owned()));
+                scope.spawn(|| count(&builds, PipelineFamily::Sky, "sky"));
             });
         }
         let stats = builds.stats();
@@ -919,13 +1085,13 @@ mod tests {
         let warming = builds.warming();
         let nested = builds.warming();
         drop(nested);
-        builds.count(PipelineFamily::Post, || panic!("no name"));
+        count(&builds, PipelineFamily::Post, "no name");
         std::thread::scope(|scope| {
-            scope.spawn(|| builds.count(PipelineFamily::Post, || panic!("no name")));
+            scope.spawn(|| count(&builds, PipelineFamily::Post, "no name"));
         });
         drop(warming);
         assert_eq!(builds.stats(), PipelineStats { prewarmed: 2, ..PipelineStats::default() });
-        builds.count(PipelineFamily::Ui, || "ui".to_owned());
+        count(&builds, PipelineFamily::Ui, "ui");
         assert_eq!(
             builds.stats(),
             PipelineStats { prewarmed: 2, first_use_builds: 1, ..PipelineStats::default() }
@@ -1019,20 +1185,20 @@ mod tests {
         let builds = PipelineBuilds::new(None);
         let warming = builds.warming();
         builds.frame_started();
-        builds.count(PipelineFamily::Post, || panic!("the first frame's builds are no hitch"));
+        count(&builds, PipelineFamily::Post, "the first frame's builds are no hitch");
         builds.frame_waits();
         builds.frame_started();
-        builds.count(PipelineFamily::Sky, || "sky".to_owned());
+        count(&builds, PipelineFamily::Sky, "sky");
         let (sender, receiver) = std::sync::mpsc::channel();
         let off = builds.clone();
         sapphire_jobs::spawn_warm_up(move || {
-            off.count(PipelineFamily::Mesh, || panic!("a warm-up's build is no hitch"));
+            count(&off, PipelineFamily::Mesh, "a warm-up's build is no hitch");
             sender.send(()).expect("the test waits");
         });
         receiver.recv().expect("the warm-up ran");
         {
             let _rebuilding = Rebuilding::begin();
-            builds.count(PipelineFamily::Post, || panic!("an edit's rebuild is no hitch"));
+            count(&builds, PipelineFamily::Post, "an edit's rebuild is no hitch");
         }
         builds.frame_waits();
         drop(warming);

@@ -14,11 +14,11 @@ use glam::Vec3;
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
 use crate::graph::{FrameGraph, GraphExecutor};
-use crate::pipeline_builds::PipelineInventory;
+use crate::pipeline_builds::{PipelineInventory, built_twice};
 use crate::shader_builds::Gate;
 use crate::{
-    CameraData, FogVolume, FogVolumeShape, FramePacket, FramePacketRing, Msaa, PostVariants, RenderSettings,
-    Renderer, ShaderFile, ShaderSources, SkyGradient, Underwater, ViewData, WarmUpRequest,
+    BuiltPipeline, CameraData, FogVolume, FogVolumeShape, FramePacket, FramePacketRing, Msaa, PostVariants,
+    RenderSettings, Renderer, ShaderFile, ShaderSources, SkyGradient, Underwater, ViewData, WarmUpRequest,
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -51,7 +51,7 @@ impl Harness {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let mut harness =
@@ -110,6 +110,31 @@ impl Harness {
             std::thread::sleep(Duration::from_millis(1));
         }
         panic!("never warm: {:?}", self.renderer.stats().warm_up);
+    }
+
+    /// The last frame's pixels.
+    fn pixels(&self) -> Vec<u8> {
+        let device = self.gpu.device();
+        let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * SIZE),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let layout =
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+        encoder.copy_texture_to_buffer(
+            self.target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buffer, layout },
+            wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        );
+        self.gpu.queue().submit([encoder.finish()]);
+        buffer.slice(..).map_async(wgpu::MapMode::Read, |mapped| mapped.expect("it maps"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let bytes = buffer.slice(..).get_mapped_range().expect("mapped");
+        bytes.chunks(row as usize).flat_map(|row| row[..(SIZE * 4) as usize].to_vec()).collect()
     }
 }
 
@@ -308,4 +333,172 @@ fn the_rains_lookup_warmed_past_the_first_undeclared_fog_takes_it() {
         let load = PipelineInventory { precipitation: true, froxels: true, ..PipelineInventory::default() };
         warmed_past(&mut harness, &load, fill, what);
     }
+}
+
+/// A bank of fog before the camera: a frame's first volume, which no load declared.
+fn banked(packet: &mut FramePacket) {
+    packet.fog_volumes.push(FogVolume {
+        center: Vec3::new(0.0, 0.0, -20.0),
+        shape: FogVolumeShape::Box { half_extents: Vec3::new(60.0, 60.0, 15.0) },
+        yaw: 0.0,
+        density: 0.12,
+        color: Some(Vec3::new(0.2, 0.55, 0.9)),
+        falloff: 0.0,
+        edge: 0.0,
+        darkness: 0.0,
+    });
+}
+
+/// The last of four frames `draw` fills, on a renderer that warmed `inventory` up while the first frame with a
+/// volume came (`raced`), undeclared, or prewarmed it after that frame, its constants known.
+fn past_the_first_volume(
+    inventory: &PipelineInventory,
+    raced: bool,
+    prepare: impl FnOnce(&mut Renderer),
+    draw: impl Fn(&mut FramePacket),
+) -> Vec<u8> {
+    let mut harness = Harness::new();
+    if raced {
+        let gate = harness.hold();
+        let request = harness.renderer.warm(inventory);
+        harness.render_with(banked);
+        gate.open();
+        harness.until_warm(request);
+    } else {
+        harness.render_with(banked);
+        harness.renderer.prewarm(inventory);
+    }
+    prepare(&mut harness.renderer);
+    for _ in 0..4 {
+        harness.render_with(&draw);
+    }
+    harness.pixels()
+}
+
+/// What a warm-up built of the sky without the fog volumes' constants is let go where an undeclared frame brought
+/// them while it built (M6 Z1c, from V17's review): taken in, a storm's sky drew clear through the bank for good,
+/// since the sky's constants said it held them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sky_warmed_past_the_first_volume_draws_the_storm_through_it() {
+    let deck = sapphire_look::StormDeck { cover: 1.0, base: 400.0, darkness: 0.5, drift: 0.0 };
+    let deck = sapphire_look::StormSky::new(deck, 7, 12.0, Vec3::ZERO);
+    let storm = PipelineInventory { storm_sky: true, ..PipelineInventory::default() };
+    let stormy = |packet: &mut FramePacket| {
+        banked(packet);
+        packet.storm = deck;
+    };
+    let [raced, known] = [true, false].map(|raced| past_the_first_volume(&storm, raced, |_| {}, stormy));
+    assert!(raced == known, "the bank lies over the storm's sky either way");
+    let clear = past_the_first_volume(&storm, false, |_| {}, |packet| packet.storm = deck);
+    assert!(clear != known, "and it's seen there");
+}
+
+/// The water's pairs, as the sky's variants: a warm-up's built without the volumes' constants are let go.
+#[test]
+#[ignore = "needs a GPU"]
+fn water_warmed_past_the_first_volume_takes_the_fog() {
+    let ocean = PipelineInventory { ocean: true, ..PipelineInventory::default() };
+    let sea = |renderer: &mut Renderer| {
+        let look = crate::WaterLook { shown: true, ..crate::WaterLook::default() };
+        renderer.upload_sea(-2.0, None, look).expect("a sea");
+    };
+    let [raced, known] = [true, false].map(|raced| past_the_first_volume(&ocean, raced, sea, banked));
+    assert!(raced == known, "the bank lies over the sea either way");
+    let clear = past_the_first_volume(&ocean, false, sea, |_| {});
+    let dry = past_the_first_volume(&ocean, false, |_| {}, |_| {});
+    assert!(clear != known && clear != dry, "and both are seen there");
+}
+
+/// A renderer's making builds nothing that takes a constant a load decides (M6 Z1c): its load's one warm-up builds
+/// it with them, so nothing is built twice, and one given no load builds it at its first frame, as prewarmed.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_takes_a_loads_constants_is_built_once_with_them() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+    let shadows = crate::ShadowSettings { clouds: true, ..crate::ShadowSettings::default() };
+    let settings = RenderSettings { shadows: Some(shadows), ..RenderSettings::default() };
+    let mut renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+    let made = renderer.built_pipelines();
+    let load = PipelineInventory {
+        fog_volumes: true,
+        ocean: true,
+        storm_sky: true,
+        probe_grid: true,
+        precipitation: true,
+        beams: true,
+        ..PipelineInventory::default()
+    };
+    renderer.prewarm(&load);
+    let built = renderer.built_pipelines();
+    assert_eq!(built_twice(&built), Vec::<&BuiltPipeline>::new());
+    assert_eq!(renderer.prewarm(&load), 0, "declared again, it builds nothing");
+    let fogged = |built: &[BuiltPipeline]| {
+        built.iter().filter(|built| built.pipeline.contains(crate::fog::override_constant::VOLUMES)).count()
+    };
+    assert_eq!(fogged(&made), 0, "a renderer's making leaves them");
+    assert!(fogged(&built) > 0, "the load builds them");
+
+    // None declared: what's left is the first frame's, as the making's, so no first use.
+    let harness = Harness::new();
+    let stats = harness.renderer.stats().pipelines;
+    assert_eq!(stats.first_use_builds, 0, "{}", harness.renderer.first_use_report());
+    assert_eq!(built_twice(&harness.renderer.built_pipelines()), Vec::<&BuiltPipeline>::new());
+}
+
+/// An undeclared frame that's the first to draw a beam and a volume at once (M6 Z1c): it takes the
+/// constants before it builds what it's the first to draw, so each of those is built once, as a first use.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_frame_first_to_draw_a_beam_and_a_volume_builds_the_beams_once() {
+    let mut harness = Harness::new();
+    let before = harness.renderer.built_pipelines().len();
+    harness.render_with(|packet| {
+        banked(packet);
+        packet.beams.push(crate::Beam {
+            position: Vec3::new(0.0, 1.5, -4.0),
+            direction: Vec3::NEG_Y,
+            half_angle: 0.5,
+            radius: 0.1,
+            length: 3.0,
+            softness: 0.6,
+            light: Vec3::splat(8.0),
+        });
+    });
+    let built = harness.renderer.built_pipelines();
+    let beams: Vec<&BuiltPipeline> =
+        built[before..].iter().filter(|built| built.pipeline.contains("beam")).collect();
+    assert_eq!(beams.len(), 1, "{beams:?}");
+    assert!(beams[0].pipeline.contains(crate::fog::override_constant::BEAM_VOLUMES), "{beams:?}");
+}
+
+/// A fog change during a warm-up leaves each key one key (M6 Z1c): what the first undeclared volume has built again
+/// differs from its first build by a load's constants alone, the beams' own of them too, so the inventory counted by
+/// row is the one a load that knew them builds.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fog_change_during_a_warm_up_adds_no_key() {
+    let load =
+        PipelineInventory { precipitation: true, beams: true, ocean: true, ..PipelineInventory::default() };
+    let keys = |raced: bool| {
+        let mut harness = Harness::new();
+        if raced {
+            let gate = harness.hold();
+            let request = harness.renderer.warm(&load);
+            harness.render_with(banked);
+            gate.open();
+            harness.until_warm(request);
+        } else {
+            harness.renderer.prewarm(&PipelineInventory { fog_volumes: true, ..load.clone() });
+        }
+        harness.render_with(banked);
+        let built = harness.renderer.built_pipelines();
+        let mut keys: Vec<String> =
+            built.iter().map(|built| built.without_load_constants().to_string()).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys
+    };
+    assert_eq!(keys(true), keys(false));
 }

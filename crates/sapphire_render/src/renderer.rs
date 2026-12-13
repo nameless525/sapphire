@@ -3380,6 +3380,35 @@ impl Renderer {
         tracing::debug!(target: LOG_TARGET, wet, covered, built, "the environment's surfaces follow the weather");
     }
 
+    /// Takes the constants `packet` is the first to need, where no load declared them, and builds every pipeline
+    /// built so far that takes one again, as first uses: the fog volumes' (M6 V2), the water's fog on the first frame
+    /// under water (M6 W4) and the storm deck's shadow (M6 V12). Before the frame builds anything else, so that what
+    /// it's also the first to draw (light beams, rain, a wet surface) is built once, with them (M6 Z1c). Builds
+    /// nothing once the pipelines take them.
+    fn take_look_constants(&mut self, packet: &FramePacket) {
+        let Some(view) = packet.main_view() else { return };
+        let volumes = !packet.fog_volumes.is_empty() && !self.pipelines.fog_volumes();
+        let under_water = !self.pipelines.under_water()
+            && GpuUnderwater::new(packet.underwater.as_ref(), &view.camera).on();
+        let clouds = packet.storm.deck.cover > 0.0 && !self.shadows.casts_clouds();
+        if !volumes && !under_water && !clouds {
+            return;
+        }
+        self.checked_build(|renderer| {
+            let on = BuildOn::sources(renderer.edited_shaders);
+            let fog = (volumes || under_water).then(|| renderer.fog_constants(volumes, under_water));
+            let clouds = clouds && renderer.settings.shadows.is_some_and(|shadows| shadows.clouds);
+            // The mesh families' at once, as a warm-up takes them.
+            renderer.pipelines.set_look_constants(&renderer.device, None, fog.clone(), clouds, on);
+            if let Some(constants) = fog {
+                renderer.fog_volumes_past_the_meshes(constants, on);
+            }
+            if clouds {
+                renderer.clouds_past_the_meshes(on);
+            }
+        });
+    }
+
     /// Runs `build`, which may build pipelines from the current shader sources. Edited sources
     /// were checked against the pipelines built when they were applied, not against those built
     /// later (another permutation, f32 positions, the skinning pass): if wgpu refuses one of
@@ -4010,6 +4039,7 @@ impl Renderer {
             if clouds {
                 renderer.clouds_past_the_meshes(on);
             }
+            renderer.start();
             // Foliage's read of grass's interaction buffer (M6 W15b): built already where the warm-up was taken in.
             // The grass ring's edge goes with it (M6 G4b). Neither is turned off by a declaration without grass: a
             // load declares its inventory in parts, and one without grass would clear what another set, building
@@ -4307,11 +4337,12 @@ impl Renderer {
         {
             return (pipelines.clone(), stamp);
         }
-        // Built bare from the same constants, and now covered (M6 V5): the covered pipelines alone, the rest kept.
-        let bare = (stamp.0, &stamp.1, &stamp.2, false);
+        // Built bare from the same constants, the storm deck's shadow's among them (M6 Z1c: a blizzard's first frame
+        // brings a cover and a deck at once), and now covered (M6 V5): the covered pipelines alone, the rest kept.
+        let bare = (stamp.0, &stamp.1, &stamp.2, false, stamp.4);
         if let Some((pipelines, built)) = &self.terrain_built
             && stamp.3
-            && (built.0, &built.1, &built.2, built.3) == bare
+            && (built.0, &built.1, &built.2, built.3, built.4) == bare
         {
             let mut pipelines = pipelines.clone();
             pipelines.covered = Some(self.checked_build(|renderer| {
@@ -4372,6 +4403,12 @@ impl Renderer {
                 pipelines.terrain(&device, &layouts, (&layout, &module), constants, (casts, stamp.3), &look);
             (built, stamp)
         }))
+    }
+
+    /// Every pipeline this renderer has built, an edit's rebuilds aside, in the order it built them (M6 Z1c): what a
+    /// load is held to building each of once by, and what lists an inventory's keys.
+    pub fn built_pipelines(&self) -> Vec<crate::BuiltPipeline> {
+        self.pipeline_builds.built()
     }
 
     /// Every pipeline built on first use so far, by name (M3 K1): what [`PipelineStats::first_use_builds`]
@@ -4444,6 +4481,10 @@ impl Renderer {
         self.stats.shader_builds = self.builds.stats();
         // And a finished warm-up is taken in, after it: one built from sources just replaced starts again.
         self.poll_warm_ups();
+        // Then the constants the frame is the first to need, and what no load built (M6 Z1c), before the weather's
+        // surfaces and everything else built below, so that each is built once.
+        self.take_look_constants(packet);
+        self.start();
         // Then the weather's surfaces, before anything reads a pipeline (M5 L4).
         let covered = self.settings.cover_surfaces.covers(&packet.weather, packet.frost);
         self.follow_weather(SurfaceWeather { wet: packet.weather.is_wet(), covered });
@@ -4637,12 +4678,6 @@ impl Renderer {
             tracing::warn!(target: LOG_TARGET, reason, "unsupported GPU fog profile draws clear");
         }
         self.stats.fog.unsupported_profile = profile_issue.is_some();
-        // The first frame with fog volumes builds the fogged pipelines with their constants, unless a load did.
-        if main_view.is_some() && !packet.fog_volumes.is_empty() && !self.pipelines.fog_volumes() {
-            self.checked_build(|renderer| {
-                renderer.draw_fog_constants(BuildOn::sources(renderer.edited_shaders), true, false)
-            });
-        }
         // None where the programs don't take them (a tier that draws none).
         let drawn = if self.pipelines.fog_volumes() {
             self.settings.fog_volumes
@@ -4666,13 +4701,6 @@ impl Renderer {
             GpuUnderwater::new(packet.underwater.as_ref(), &view.camera)
         });
         self.stats.fog.underwater = underwater.on();
-        // The first frame under water builds the fogged pipelines with the water's fog compiled in, unless a load
-        // that declared water did (M6 W4).
-        if underwater.on() && !self.pipelines.under_water() {
-            self.checked_build(|renderer| {
-                renderer.draw_fog_constants(BuildOn::sources(renderer.edited_shaders), false, true)
-            });
-        }
         self.pending_cut |= main_view.is_some_and(|view| view.cut);
         self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
@@ -4705,11 +4733,7 @@ impl Renderer {
             let on = BuildOn::sources(renderer.edited_shaders);
             renderer.sky.prepare(packet, &renderer.materials, on);
         });
-        // The storm deck's shadow on the world (M6 V12), its noise drifted as the sky just drew it. A deck no load
-        // declared makes the receivers cast it now, as first uses.
-        if packet.storm.deck.cover > 0.0 && !self.shadows.casts_clouds() {
-            self.checked_build(|renderer| renderer.cast_clouds(BuildOn::sources(renderer.edited_shaders)));
-        }
+        // The storm deck's shadow on the world (M6 V12), its noise drifted as the sky just drew it.
         self.shadows.cover(&packet.storm, self.sky.deck_drift(), -packet.sun.direction);
         // The lens flares follow the sun's and the moon's discs as the main view sees them (M6 V10b). A variant
         // nothing built ahead builds now, from the current shader sources.
@@ -6926,9 +6950,28 @@ impl Renderer {
         None
     }
 
+    /// Builds what every renderer starts with and its making left for a load's constants (M6 Z1c): the opaque anime
+    /// character's main-pass pipelines, the plainest sky's and, on a tier that casts the storm deck's shadow, the
+    /// face pass's. The first warm-up builds them with the constants its load declares; this, at the first upload or
+    /// frame of a renderer given none, as the part of its making they are: prewarmed, not first uses.
+    pub(super) fn start(&mut self) {
+        if !self.pipelines.owes_start() && !self.sky.owes_start() && !self.shadows.owes_start() {
+            return;
+        }
+        profiling::scope!("Renderer::start");
+        let _warming = (!sapphire_jobs::on_warm_up_thread()).then(|| self.pipeline_builds.warming());
+        self.checked_build(|renderer| {
+            let on = BuildOn::sources(renderer.edited_shaders);
+            renderer.pipelines.prepare_format(&renderer.device, PositionFormat::Unorm16, on);
+            renderer.sky.start(on);
+            renderer.shadows.start(&renderer.device, &renderer.shaders);
+        });
+    }
+
     /// Builds what submeshes with `keys`, all in `format`, draw through and isn't built: the one way from a
     /// key to its pipelines, for an upload and a prewarm alike, so they can't disagree.
     fn prepare_keys(&mut self, format: PositionFormat, keys: &[PipelineKey]) {
+        self.start();
         let on = BuildOn::sources(self.edited_shaders);
         self.pipelines.prepare_format(&self.device, format, on);
         self.shadows.prepare_format(&self.device, format, &self.shaders);

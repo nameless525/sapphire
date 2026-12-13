@@ -17,7 +17,8 @@ use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
     CameraData, DebugView, DirectionalLight, FramePacket, LightKind, LightPath, LocalLight, MainDepth, Msaa,
-    PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShelterMap, ViewData,
+    PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShadowSettings, ShelterMap, StormDeck,
+    StormSky, ViewData,
 };
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
@@ -1427,6 +1428,50 @@ fn a_cover_declared_after_the_terrain_warms_it_covered() {
         "nor one taken in after the terrain came"
     );
     assert_eq!(harness.renderer.stats().terrain_pipelines, plain + 2);
+}
+
+/// The frame of [`view`] under a storm deck (M6 V12), its shadow on the ground.
+fn decked(packet: &mut FramePacket) {
+    view(packet);
+    let deck = StormDeck { cover: 0.6, base: 650.0, darkness: 0.8, drift: 1.2 };
+    packet.storm = StormSky { deck, ..StormSky::default() };
+}
+
+/// A cover and a storm deck both first drawn on one frame no load declared, as a blizzard's (M6 Z1c): terrain built
+/// bare and unshadowed is built again whole, not given its covered pair alone, so that bare ground under a deck after
+/// it is shadowed as a load that declared both draws it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_blizzards_first_frame_leaves_bare_terrain_casting_the_decks_shadow() {
+    let shadows = ShadowSettings { clouds: true, ..ShadowSettings::default() };
+    let settings = RenderSettings { shadows: Some(shadows), ..flat_settings() };
+    let ground = |declared: bool| {
+        let mut harness = Harness::new(settings);
+        harness.render(view);
+        if declared {
+            harness.renderer.prewarm(&PipelineInventory {
+                terrain: true,
+                cover_surfaces: true,
+                storm_sky: true,
+                ..PipelineInventory::default()
+            });
+        }
+        harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+        harness.render(view);
+        harness.render(|packet: &mut FramePacket| {
+            snowed(packet);
+            let weather = packet.weather;
+            decked(packet);
+            packet.weather = weather;
+        });
+        harness.render(decked)
+    };
+    let (undeclared, declared) = (ground(false), ground(true));
+    assert!(undeclared.pixels == declared.pixels, "the deck's shadow lies on bare ground either way");
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    harness.render(view);
+    assert!(harness.render(decked).pixels != declared.pixels, "and it's seen there");
 }
 
 /// The lamp of [`ground_by_a_lamp`]: warm, 8 m of range, 2 m over the ground's middle.

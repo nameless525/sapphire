@@ -1092,8 +1092,8 @@ pub use measure::{
 pub use memory_ledger::{LEDGER_ROWS, LedgerRow, MemoryLedger};
 pub use mesh_pool::{MeshHandle, MeshPoolStats, VariantSlot};
 pub use pipeline_builds::{
-    FirstUseBuild, FirstUseReport, PipelineFamily, PipelineInventory, PipelineStats, PipelineWarmup,
-    WarmUpBuilds, warm_up_builds,
+    BuiltPipeline, FirstUseBuild, FirstUseReport, LOAD_CONSTANTS, PipelineFamily, PipelineInventory,
+    PipelineStats, PipelineWarmup, WarmUpBuilds, built_twice, label_pipelines_by_key, warm_up_builds,
 };
 pub use planar_reflection::PlanarReflectionStats;
 pub use post::{

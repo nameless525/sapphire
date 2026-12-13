@@ -161,7 +161,12 @@ fn a_cooks_keys_build_exactly_what_its_uploads_draw_through() {
 
         let before = alive(&gpu);
         let mut warmed = renderer(&gpu);
-        let at_start = warmed.stats().pipelines.prewarmed;
+        let made = warmed.stats().pipelines.prewarmed;
+        // What every renderer starts with and its making leaves to the first warm-up, for the constants its load
+        // declares (M6 Z1c).
+        let started = warmed.prewarm(&PipelineInventory::default());
+        assert!(started > 0);
+        let at_start = made + started;
         let inventory = PipelineInventory { meshes: keys, skinning: true, ..PipelineInventory::default() };
         let built = warmed.prewarm(&inventory);
         assert!(built > 0);
@@ -173,7 +178,7 @@ fn a_cooks_keys_build_exactly_what_its_uploads_draw_through() {
         // Every one built on the warm-up's threads (M4 H1): the prewarm's take-in built none.
         let expected = PipelineStats {
             prewarmed: at_start + built,
-            warmed_off_frame: built,
+            warmed_off_frame: started + built,
             ..PipelineStats::default()
         };
         assert_eq!(stats, expected);
@@ -190,7 +195,7 @@ fn a_cooks_keys_build_exactly_what_its_uploads_draw_through() {
             "uploads build what the keys say: {}",
             cold.first_use_report()
         );
-        assert_eq!(stats.prewarmed, at_start);
+        assert_eq!(stats.prewarmed, at_start, "the first upload starts it, as prewarmed");
         assert!(alive(&gpu) - before <= stats.built() as usize, "wgpu holds one the ledger didn't count");
     }
 }

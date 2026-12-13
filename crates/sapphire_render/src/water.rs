@@ -817,6 +817,8 @@ struct Sides {
 /// refraction copy's (M6 W4), and where it dives, the dive pass's (M6 H4).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WaterPipelines {
+    /// The constants the pairs were built with, the builder's then: what [`Water::adopt`] takes a warm-up's by.
+    constants: Vec<(&'static str, f64)>,
     bodies: Option<Sides>,
     sea: Option<Sides>,
     copy: Option<wgpu::RenderPipeline>,
@@ -861,7 +863,7 @@ impl WaterPipelines {
         let sea = pair(parts.sea, true);
         let copy = copy.map(|_| built.next().expect("the copy built"));
         let dive = dive.map(|_| built.next().expect("the dive built"));
-        Self { bodies, sea, copy, dive }
+        Self { constants: builder.constants.clone(), bodies, sea, copy, dive }
     }
 
     /// The pairs it holds.
@@ -888,6 +890,7 @@ impl WaterPipelines {
 
     /// Takes each pair of `built` these lack, and its copy's and dive's.
     fn fill(&mut self, built: Self) {
+        self.constants = built.constants;
         if self.bodies.is_none() {
             self.bodies = built.bodies;
         }
@@ -1776,7 +1779,15 @@ impl Water {
         sources: &ShaderSources,
         on: BuildOn,
     ) {
-        match self.builder.expecting(fog_volumes.as_deref(), clouds) {
+        let expecting = self.builder.expecting(fog_volumes.as_deref(), clouds);
+        // One built with other constants than these then take: the first frame with volumes, under water or with a
+        // deck came while it built, undeclared. Its pairs would draw without them for good, so they're let go, and
+        // what they were for is built here, by the load's own prewarm (M6 Z1c).
+        let built = match built.constants == expecting.as_ref().unwrap_or(&self.builder).constants {
+            true => built,
+            false => WaterPipelines::default(),
+        };
+        match expecting {
             Some(builder) => {
                 self.builder = builder;
                 let held = self.pipelines.parts();
@@ -1789,7 +1800,8 @@ impl Water {
                     self.pipelines.fill(WaterPipelines::build(&self.builder, sources, on, lacking));
                 }
             }
-            None => self.pipelines.fill(built),
+            None if built.parts().any() => self.pipelines.fill(built),
+            None => {}
         }
         self.debug = None;
         self.stats.pipelines = self.pipelines.count();
@@ -1841,7 +1853,7 @@ impl Water {
 
     /// Replaces the pairs it holds with a rebuild's.
     pub(crate) fn set_pipelines(&mut self, pipelines: WaterPipelines) {
-        let WaterPipelines { bodies, sea, copy, dive } = pipelines;
+        let WaterPipelines { bodies, sea, copy, dive, .. } = pipelines;
         if self.pipelines.bodies.is_some() && bodies.is_some() {
             self.pipelines.bodies = bodies;
         }

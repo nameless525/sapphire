@@ -1692,6 +1692,19 @@ impl BuiltPiece {
 }
 
 impl Piece {
+    /// Whether it draws in the main pass, through constants a load may decide after the renderer is made: the fog's
+    /// and the storm deck's shadow's ([`Pipelines::set_look_constants`]).
+    fn takes_look(self) -> bool {
+        matches!(
+            self,
+            Self::Surface(_)
+                | Self::EqualSurface(_)
+                | Self::Outline(_)
+                | Self::EqualOutline(_)
+                | Self::ThroughHair(_)
+        )
+    }
+
     fn build(
         self,
         device: &wgpu::Device,
@@ -3508,8 +3521,21 @@ impl Pipelines {
             other_weather,
             character_depth,
         };
-        pipelines.prepare_format(device, PositionFormat::Unorm16, BuildOn::Jobs);
+        // The rest of what every renderer starts with takes constants a load decides: it waits for them
+        // ([`Self::owes_start`]).
+        let format = PositionFormat::Unorm16;
+        let mut pieces = pipelines.format_pieces();
+        pieces.retain(|piece| !piece.takes_look());
+        pipelines.build_format(device, format, &pieces, BuildOn::Jobs);
         pipelines
+    }
+
+    /// Whether the opaque anime character's main-pass pipelines, which every renderer starts with, are still to be
+    /// built (M6 Z1c): they take constants a load decides (its fog volumes', the water's fog, the storm deck's
+    /// shadow), so a renderer's making leaves them to its first warm-up, or to the first upload or frame without
+    /// one ([`Self::prepare_format`] builds them), rather than build them twice.
+    pub(crate) fn owes_start(&self) -> bool {
+        self.mesh(PositionFormat::Unorm16).is_none_or(|mesh| mesh.surface(SurfaceVariant::OPAQUE).is_none())
     }
 
     /// [`Self::rebuilt`] as a step a worker runs (`shader_builds`), from a clone of these.
@@ -3536,6 +3562,8 @@ impl Pipelines {
             if kept != SurfaceWeather::default() {
                 pipelines.keep_weathers(&device, kept, on);
             }
+            // What every renderer starts with, where this is its first (M6 Z1c).
+            pipelines.prepare_format(&device, PositionFormat::Unorm16, on);
             for format in PositionFormat::ALL {
                 let keys = warm.keys.iter().filter(|key| key.format == format);
                 let draws: Vec<Drawn> = keys.clone().copied().filter_map(Drawn::of_key).collect();
@@ -3564,6 +3592,7 @@ impl Pipelines {
             || (warm.wet_surfaces && !self.other_weather.kept.wet)
             || (warm.cover_surfaces && !self.other_weather.kept.covered)
             || (warm.clouds && self.lacks_clouds())
+            || self.owes_start()
         {
             return true;
         }
@@ -3854,9 +3883,19 @@ impl Pipelines {
     /// the opaque anime character surfaces and their outlines, and if something reads it the scene
     /// prepass.
     pub(crate) fn prepare_format(&mut self, device: &wgpu::Device, format: PositionFormat, on: BuildOn) {
-        if self.mesh[format_index(format)].is_some() {
-            return;
+        match &self.mesh[format_index(format)] {
+            None => self.build_format(device, format, &self.format_pieces(), on),
+            // Begun by `Self::new` without its main pass's ([`Self::owes_start`]).
+            Some(mesh) if mesh.surface(SurfaceVariant::OPAQUE).is_none() => {
+                let draw = Drawn { variant: SurfaceVariant::OPAQUE, surface: true, through_hair: false };
+                self.prepare_draws(device, format, &[draw], on);
+            }
+            Some(_) => {}
         }
+    }
+
+    /// What [`Self::prepare_format`] builds for a format, the character prepass's two first.
+    fn format_pieces(&self) -> Vec<Piece> {
         let opaque = SurfaceVariant::OPAQUE;
         let mut pieces = vec![
             Piece::CharacterPrepass { hair: false },
@@ -3875,6 +3914,11 @@ impl Pipelines {
         if self.target.equal_depth {
             pieces.extend([Piece::EqualSurface(opaque), Piece::EqualOutline(opaque.coverage)]);
         }
+        pieces
+    }
+
+    /// Begins `format`'s mesh pipelines with `pieces`, the character prepass's two first, built where `on` says.
+    fn build_format(&mut self, device: &wgpu::Device, format: PositionFormat, pieces: &[Piece], on: BuildOn) {
         let (target, modules) = (&self.target, &self.modules);
         let builds =
             pieces.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
@@ -4057,8 +4101,7 @@ impl Pipelines {
                     || clouded
                     || (lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
             }
-            Piece::Outline(_) | Piece::EqualOutline(_) | Piece::ThroughHair(_) => fogged || clouded,
-            _ => false,
+            piece => piece.takes_look() && (fogged || clouded),
         };
         let mut built = 0;
         for format in PositionFormat::ALL {

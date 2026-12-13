@@ -965,7 +965,9 @@ impl Default for ShadowUniforms {
 pub(crate) struct ShadowPipelines {
     /// Per [`PositionFormat::ALL`] entry, built with the first mesh drawn in the format.
     casters: [Option<wgpu::RenderPipeline>; 2],
-    face: wgpu::ComputePipeline,
+    /// The face pass's: where the tier casts the storm deck's shadow, built by the first warm-up, or the first
+    /// upload or frame without one, since a load decides whether it casts it ([`Shadows::owes_start`], M6 Z1c).
+    face: Option<wgpu::ComputePipeline>,
     /// Clears one spot tile to the farthest depth (M5 L16): built where spots cast.
     clear: Option<wgpu::RenderPipeline>,
     /// The cascades' squares and bounds (M6 S3): built where receivers classify.
@@ -975,7 +977,8 @@ pub(crate) struct ShadowPipelines {
 impl ShadowPipelines {
     /// How many there are, for [`Renderer::set_shader_sources`](crate::Renderer::set_shader_sources)'s count.
     pub(crate) fn count(&self) -> u32 {
-        1 + self.casters.iter().flatten().count() as u32
+        u32::from(self.face.is_some())
+            + self.casters.iter().flatten().count() as u32
             + u32::from(self.clear.is_some())
             + if self.bounds.is_some() { 2 } else { 0 }
     }
@@ -1051,7 +1054,8 @@ pub(crate) struct Shadows {
 /// the storm deck's shadow where the load turns it on (M6 V12).
 pub(crate) struct WarmedShadows {
     casters: Vec<(PositionFormat, wgpu::RenderPipeline)>,
-    face: Option<wgpu::ComputePipeline>,
+    /// And whether it casts the storm deck's shadow.
+    face: Option<(wgpu::ComputePipeline, bool)>,
 }
 
 /// What the shadow pipelines are built with besides their module: the casters' layout, the face
@@ -1076,13 +1080,14 @@ impl ShadowBuilder {
         device: &wgpu::Device,
         sources: &ShaderSources,
         formats: &[PositionFormat],
+        face: bool,
     ) -> ShadowPipelines {
         let module = shaders::module(device, Program::Shadows, sources);
         let mut casters = [None, None];
         for &format in formats {
             casters[format_index(format)] = Some(self.build_caster(device, &module, format));
         }
-        let face = self.build_face(device, &module);
+        let face = face.then(|| self.build_face(device, &module));
         let clear = self.clear_layout.as_ref().map(|layout| self.build_clear(device, &module, layout));
         let bounds = self.bounds_layouts.as_ref().map(|layouts| self.build_bounds(device, &module, layouts));
         ShadowPipelines { casters, face, clear, bounds }
@@ -1346,7 +1351,9 @@ impl Shadows {
             plan: ShadowPlan::default(),
         };
         if settings.is_some() {
-            let pipelines = shadows.builder.build_pipelines(device, sources, &[PositionFormat::Unorm16]);
+            let decided = shadows.builder.clouds || !settings.is_some_and(|settings| settings.clouds);
+            let formats = [PositionFormat::Unorm16];
+            let pipelines = shadows.builder.build_pipelines(device, sources, &formats, decided);
             shadows.pipelines = Some(pipelines);
         }
         shadows
@@ -1359,6 +1366,20 @@ impl Shadows {
             let maps = if settings.character_shadow { MAX_CHARACTER_MAPS as u32 } else { 0 };
             settings.cascades + maps + settings.spot_count() as u32
         })
+    }
+
+    /// Whether the face pass's pipeline is still to be built (M6 Z1c): a load decides whether it casts the storm
+    /// deck's shadow, so a renderer's making leaves it to the first warm-up ([`Self::warm`]), else [`Self::start`].
+    pub(crate) fn owes_start(&self) -> bool {
+        self.pipelines.as_ref().is_some_and(|pipelines| pipelines.face.is_none())
+    }
+
+    /// Builds what [`Self::owes_start`] says is still to be built.
+    pub(crate) fn start(&mut self, device: &wgpu::Device, sources: &ShaderSources) {
+        if let Some(pipelines) = self.pipelines.as_mut().filter(|pipelines| pipelines.face.is_none()) {
+            let module = shaders::module(device, Program::Shadows, sources);
+            pipelines.face = Some(self.builder.build_face(device, &module));
+        }
     }
 
     /// Builds the caster pipeline for meshes in `format` unless it exists (shadows on only).
@@ -1394,19 +1415,21 @@ impl Shadows {
             .into_iter()
             .filter(|format| formats.contains(format) && pipelines.casters[format_index(*format)].is_none())
             .collect();
-        let face = clouds && !self.builder.clouds && self.settings.is_some_and(|settings| settings.clouds);
+        let casts = clouds && !self.builder.clouds && self.settings.is_some_and(|settings| settings.clouds);
+        let face = casts || pipelines.face.is_none();
         if missing.is_empty() && !face {
             return None;
         }
         let (mut builder, device) = (self.builder.clone(), device.clone());
-        builder.clouds |= face;
+        builder.clouds |= casts;
         Some(Box::new(move |sources, _| {
             let module = shaders::module(&device, Program::Shadows, sources);
             let casters = missing
                 .into_iter()
                 .map(|format| (format, builder.build_caster(&device, &module, format)))
                 .collect();
-            WarmedShadows { casters, face: face.then(|| builder.build_face(&device, &module)) }
+            let face = face.then(|| (builder.build_face(&device, &module), builder.clouds));
+            WarmedShadows { casters, face }
         }))
     }
 
@@ -1417,17 +1440,19 @@ impl Shadows {
             for (format, caster) in warmed.casters {
                 pipelines.casters[format_index(format)].get_or_insert(caster);
             }
-            if let Some(face) = warmed.face
-                && !self.builder.clouds
+            // One that casts in place of one that doesn't, and one as these are only where there's none.
+            if let Some((face, clouds)) = warmed.face
+                && ((clouds && !self.builder.clouds)
+                    || (clouds == self.builder.clouds && pipelines.face.is_none()))
             {
-                pipelines.face = face;
-                self.builder.clouds = true;
+                pipelines.face = Some(face);
+                self.builder.clouds = clouds;
             }
         }
     }
 
     /// Its pipelines, to build again from new sources (hot reload, off the frame thread:
-    /// `shader_builds`) on the layouts they had: the face pass's and every caster built so far.
+    /// `shader_builds`) on the layouts they had: the face pass's, if it's built, and every caster built so far.
     /// `None` while shadows are off.
     pub(crate) fn rebuild(&self, device: &wgpu::Device) -> Option<Step<ShadowPipelines>> {
         let pipelines = self.pipelines.as_ref()?;
@@ -1435,8 +1460,8 @@ impl Shadows {
             .into_iter()
             .filter(|&format| pipelines.casters[format_index(format)].is_some())
             .collect();
-        let (builder, device) = (self.builder.clone(), device.clone());
-        Some(Box::new(move |sources, _| builder.build_pipelines(&device, sources, &formats)))
+        let (builder, device, face) = (self.builder.clone(), device.clone(), pipelines.face.is_some());
+        Some(Box::new(move |sources, _| builder.build_pipelines(&device, sources, &formats, face)))
     }
 
     /// The pipelines built so far, which a build off the frame thread checks it rebuilt all of
@@ -1692,7 +1717,7 @@ impl Shadows {
         self.builder.clouds = true;
         let Some(pipelines) = &mut self.pipelines else { return 0 };
         let module = shaders::module(device, Program::Shadows, sources);
-        pipelines.face = self.builder.build_face(device, &module);
+        pipelines.face = Some(self.builder.build_face(device, &module));
         1
     }
 
@@ -1961,7 +1986,7 @@ impl Shadows {
         self.record_spots(graph, draws, counts, view_group, casters, offset, labels);
         if let Some(entries) = self.face_entries.as_ref().filter(|_| self.entries > 0 && self.head_readers) {
             let workgroups = self.entries.div_ceil(FACE_WORKGROUP);
-            let face = &pipelines.face;
+            let face = pipelines.face.as_ref().expect("the first frame builds what a load left");
             let maps = &self.face_maps;
             graph.add_pass(FACE_PASS).side_effect().record(move |ctx| {
                 let timestamp_writes = ctx.compute_timestamp_writes();

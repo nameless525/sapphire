@@ -28,8 +28,8 @@ use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, CharacterSwitches, ColorGrade, DirectionalLight, FaceExpression, FramePacketRing,
-    HeadBasis, InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams,
-    RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
+    HeadBasis, InstanceId, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PipelineInventory,
+    PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -469,6 +469,8 @@ fn the_face_permutation_draws_faces_and_only_faces() {
     let textures = [(SDF, &sdf)];
     let stats = |harness: &Harness| harness.renderer.stats();
     let body = AnimeCharacterMaterial { surface: CharacterSurface::Body, ..face_material(plain_face()) };
+    // The opaque surface and outline every renderer starts with, which its first warm-up builds.
+    harness.renderer.prewarm(&PipelineInventory::default());
     let face = harness.material(&face_material(plain_face()), &textures);
     assert_eq!(stats(&harness).character_pipelines, 2, "a material alone builds nothing");
     let mesh = harness.mesh(&square(), face);

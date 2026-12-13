@@ -23,8 +23,8 @@ use sapphire_render::texture::{GpuTexture, check_format};
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterGi, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, FramePacketRing, InstanceId, LightKind, LocalLight,
-    MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PostParams, RenderError, RenderSettings,
-    Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
+    MaterialDrive, MaterialHandle, MeshHandle, MeshInstance, Msaa, PipelineInventory, PostParams,
+    RenderError, RenderSettings, Renderer, SkyGradient, ToneCurve, ViewData, Vignette,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -927,6 +927,9 @@ fn permutations_choose_pipelines_and_passes() {
     // The counts below hold the scene prepass's too.
     harness.renderer.keep_scene_prepass();
     let stats = |harness: &Harness| harness.renderer.stats();
+    // They take constants a load decides, so a renderer's making leaves them to its first warm-up (M6 Z1c).
+    assert_eq!(stats(&harness).character_pipelines, 0);
+    harness.renderer.prewarm(&PipelineInventory::default());
     assert_eq!(stats(&harness).character_pipelines, 2, "opaque surface and outline, quantized meshes");
     let outlined =
         AnimeCharacterMaterial { outline: Outline { width: 4.0, ..Outline::default() }, ..plain() };

@@ -95,7 +95,9 @@ impl Harness {
 
     fn with_settings(size: (u32, u32), settings: RenderSettings) -> Self {
         let gpu = gpu();
-        let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+        let mut renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
+        // What every renderer starts with, built here so the counts below hold the interface's alone.
+        renderer.prewarm(&PipelineInventory::default());
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },

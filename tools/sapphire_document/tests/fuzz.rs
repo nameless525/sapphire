@@ -490,6 +490,17 @@ fn every_property_of_a_terrain_document_undoes_or_is_refused() {
     );
 }
 
+/// A ground a particle lands on, walked whole: its `fade` is left out of the file at 0, so `-0.0`, which the
+/// fuzz offers every float, writes as it was. The stride over the whole library walked past it until M6 W27's
+/// fields moved it, and then it landed as an edit that changed no byte.
+#[test]
+fn every_property_of_an_effects_ground_undoes_or_is_refused() {
+    let path = "crates/sapphire_vfx/default_effects.ron";
+    let under = r#"effects["swim_splash_enter"].emitters["drops"].collide"#;
+    let each = every_property(open(path, kinds::effects()), true, Some(under));
+    assert!(each.edits >= 4, "the ground's bounce, friction, dies and fade: {}", each.edits);
+}
+
 /// The library checks everything as it reads, so many values are refused here, each with the text as it
 /// was, and that's its rule at work.
 #[test]

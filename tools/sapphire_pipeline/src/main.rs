@@ -72,7 +72,8 @@ Usage:
       Write one plant's sources (its models, atlas and materials, each with its sidecar) from its species'
       spec, a <name>.tree.ron or <name>.cover.ron, into the folder <name>/ of DIR, a folder of a content
       tree, and print each model's ID, which a foliage document's kinds name. --atlas is the side of the
-      atlas it paints (default 1024 for a tree, 512 for ground cover). A file there that differs is kept,
+      atlas it paints (default 1024 for a tree, 512 for ground cover); a larger one is stored at that side
+      on desktop, its sidecar's max_size, as the check's rows ask. A file there that differs is kept,
       and it says so: pass --force after a change to the spec, which replaces changes made by hand too.
       Refused where <name>/ holds a tree and the spec is a cover, or the other way about.
   sapphire_pipeline gen-bench --bench <DIR> --preset <PRESET> [--cook <COOK>] [--cell-levels on|off]

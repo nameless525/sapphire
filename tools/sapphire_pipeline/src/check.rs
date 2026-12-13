@@ -114,6 +114,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
@@ -257,6 +258,13 @@ impl Role {
             Cook::Desktop => desktop,
             Cook::Mobile => mobile,
         }
+    }
+
+    /// The `max_size` a map `side` texels a side takes to meet the role's row on each cook (`map-size`): its
+    /// row's side on a cook it's over, and none on a cook it fits, so a map within the row keeps its sidecar.
+    pub fn map_cap(self, side: u32) -> MaxSize {
+        let cap = |cook| NonZeroU32::new(self.limits(cook).map).filter(|cap| side > cap.get());
+        MaxSize { desktop: cap(Cook::Desktop), mobile: cap(Cook::Mobile) }
     }
 }
 

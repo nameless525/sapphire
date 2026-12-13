@@ -8,13 +8,12 @@
 //! | File (in `<species>/`) | What |
 //! |---|---|
 //! | `<species>_<variant>.glb` | A variant's model, cast as ground cover (`budget: (role: Cover)`) so `sapphire_pipeline check` holds it to the cover row; its sidecar binds its materials and, for a plant, bakes its foliage |
-//! | `leaves.png`, `stone.png` | A plant's painted atlas, capped to the cover row's 256 a side on the phones, or a rock's swatches; a grass clump has none |
+//! | `leaves.png`, `stone.png` | A plant's painted atlas, capped to the cover row's 512 a side on desktop and 256 on the phones where it's over them, or a rock's swatches; a grass clump has none |
 //! | `<slot>.material.ron` | The materials its slots draw with: foliage for a plant, the environment family for a rock |
 //!
 //! A model is found by its path's ID, [`super::asset_id`]`("cover", "<species>/<species>_<variant>.glb")`, as
 //! any part names another's assets.
 
-use std::num::NonZeroU32;
 use std::path::Path;
 
 use bevy_reflect::TypePath;
@@ -29,7 +28,7 @@ use crate::cook::Cook;
 use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
 use crate::optimize::LodSettings;
-use crate::texture::{ColorSettings, MaxSize, TextureClass, TextureSettings};
+use crate::texture::{ColorSettings, TextureClass, TextureSettings};
 use crate::tree::cover::{self, CoverMaterial, CoverSpecies};
 
 /// This part's folder, under `bench/` and in the output.
@@ -56,9 +55,6 @@ pub struct CoverScale {
     /// The plants' atlases' side: a power of two from 64 to 1024.
     pub atlas: u32,
 }
-
-/// The longest side the cover row lets a phone's map store: an atlas over it is capped there.
-const PHONE_ATLAS: u32 = 256;
 
 /// A species' folder's path to its file `name`.
 fn path(species: &CoverSpecies, name: &str) -> String {
@@ -143,16 +139,13 @@ pub(crate) fn species_sources_as(
         sources.push(model.with_budget(Budget { role: Some(Role::Cover), waive: Vec::new() }));
     }
     if let Some(painted) = painted {
-        let max_size = MaxSize {
-            desktop: None,
-            mobile: NonZeroU32::new(PHONE_ATLAS).filter(|cap| painted.side > cap.get()),
-        };
+        // Painted as asked, and stored on each cook at most at the cover row's side.
         sources.push(Source::asset(
             path(species, painted.name),
             painted.png,
             ImportSettings::Texture(TextureSettings {
                 class: TextureClass::Color(ColorSettings::default()),
-                max_size,
+                max_size: Role::Cover.map_cap(painted.side),
             }),
         ));
     }

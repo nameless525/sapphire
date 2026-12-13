@@ -59,7 +59,8 @@ impl Plant {
 }
 
 /// Writes the plant the spec at `spec` describes into `<out>/<name>/`, its atlas `atlas` a side (else the size its
-/// role's budget allows: 1,024 for a tree, 512 for ground cover), as `existing` says of a file there that differs.
+/// role's budget allows: 1,024 for a tree, 512 for ground cover, which a larger atlas is stored at on desktop, as its
+/// row's smaller side is on the phones), as `existing` says of a file there that differs.
 /// Refused, with nothing written, for a file that isn't a species' spec, a spec that doesn't hold, one whose file
 /// isn't named for it, an atlas that isn't a power of two from 64 to 2,048 (1,024 for ground cover), or a folder that
 /// holds a plant of the other form.
@@ -128,10 +129,12 @@ fn alone(folder: &Path, form: Role) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cook::Cook;
     use crate::test_util::TempDir;
 
     const GRASS: &str = include_str!("../../../bench/cover/species/meadow_grass.cover.ron");
     const TREE: &str = include_str!("../../../bench/trees/species/broadleaf.tree.ron");
+    const BUSH: &str = include_str!("../../../bench/cover/species/bush.cover.ron");
 
     #[test]
     fn a_plants_sources_keep_their_ids_and_a_hand_edit() {
@@ -155,6 +158,31 @@ mod tests {
         assert_eq!(fs::read_to_string(&material).expect("there"), "mine");
         write(&spec, None, &out, Existing::Replace).expect("writes");
         assert_ne!(fs::read_to_string(&material).expect("there"), "mine");
+    }
+
+    /// A plant at the largest atlas `gen-plant` takes meets its role's row in `check` as made, a tree and a cover
+    /// alike: the atlas is painted as asked and stored on each cook at its row's side (M6 Z3).
+    #[test]
+    fn a_plant_at_the_largest_atlas_meets_its_row() {
+        let dir = TempDir::new("gen-plant-largest");
+        let out = dir.path().join("content");
+        for (file, text, atlas) in [("broadleaf.tree.ron", TREE, 2048), ("bush.cover.ron", BUSH, 1024)] {
+            let spec = dir.path().join(file);
+            fs::write(&spec, text).expect("written");
+            write(&spec, Some(atlas), &out, Existing::Keep).expect("writes");
+        }
+        let report = crate::check::check(&out).expect("checks");
+        let sizes: Vec<(&str, Option<Cook>)> = (report.findings.iter())
+            .filter(|finding| finding.rule == crate::check::Rule::MapSize)
+            .map(|finding| (finding.source.as_str(), finding.cook))
+            .collect();
+        assert!(sizes.is_empty(), "{sizes:?}: {report}");
+        let maps: Vec<(Role, [u32; 2])> =
+            (report.meshes.iter()).map(|mesh| (mesh.role, [mesh.cooks[0].map, mesh.cooks[1].map])).collect();
+        assert!(
+            maps.contains(&(Role::Tree, [1024, 512])) && maps.contains(&(Role::Cover, [512, 256])),
+            "{maps:?}"
+        );
     }
 
     #[test]

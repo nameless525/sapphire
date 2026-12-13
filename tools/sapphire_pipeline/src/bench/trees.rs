@@ -8,13 +8,12 @@
 //! | File (in `<species>/`) | What |
 //! |---|---|
 //! | `<species>_<age>.glb` | An age's model ([`crate::tree::mesh`]), cast as a tree (`budget: (role: Tree)`) so `sapphire_pipeline check` holds it to the tree row; its sidecar binds the two materials and bakes its leaves' normals from its clumps |
-//! | `leaves.png` | The leaf atlas ([`crate::tree::atlas`]), capped to the tree row's 512 a side on the phones |
+//! | `leaves.png` | The leaf atlas ([`crate::tree::atlas`]), capped to the tree row's 1024 a side on desktop and 512 on the phones where it's over them |
 //! | `bark.material.ron`, `leaves.material.ron` | The foliage materials every age draws with |
 //!
 //! A tree is found by its path's ID, [`super::asset_id`]`("trees", "<species>/<species>_<age>.glb")`, as
 //! any part names another's assets.
 
-use std::num::NonZeroU32;
 use std::path::Path;
 
 use bevy_reflect::TypePath;
@@ -29,7 +28,7 @@ use crate::cook::Cook;
 use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
 use crate::optimize::LodSettings;
-use crate::texture::{ColorSettings, MaxSize, TextureClass, TextureSettings};
+use crate::texture::{ColorSettings, TextureClass, TextureSettings};
 use crate::tree::{self, BARK_SLOT, LEAVES_SLOT, TreeSpecies};
 
 /// This part's folder, under `bench/` and in the output.
@@ -56,9 +55,6 @@ pub struct TreeScale {
     /// The leaf atlases' side: a power of two from 64 to 2048.
     pub atlas: u32,
 }
-
-/// The longest side the tree row lets a phone's map store: an atlas over it is capped there.
-const PHONE_ATLAS: u32 = 512;
 
 /// A species' folder's path to its file `name`.
 fn path(species: &TreeSpecies, name: &str) -> String {
@@ -142,14 +138,13 @@ pub(crate) fn species_sources_as(
         );
         sources.push(model.with_budget(Budget { role: Some(Role::Tree), waive: Vec::new() }));
     }
-    let max_size =
-        MaxSize { desktop: None, mobile: NonZeroU32::new(PHONE_ATLAS).filter(|cap| atlas > cap.get()) };
+    // Painted as asked, and stored on each cook at most at the tree row's side.
     sources.push(Source::asset(
         path(species, "leaves.png"),
         tree::atlas::atlas_png(species, atlas)?,
         ImportSettings::Texture(TextureSettings {
             class: TextureClass::Color(ColorSettings::default()),
-            max_size,
+            max_size: Role::Tree.map_cap(atlas),
         }),
     ));
     for (name, material) in [

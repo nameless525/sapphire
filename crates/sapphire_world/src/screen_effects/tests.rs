@@ -1,5 +1,5 @@
 use sapphire_math::{Vec2, Vec3};
-use sapphire_render::{EffectCoverage, PostEffects, PostVariants};
+use sapphire_render::{EffectCoverage, PostEffects, PostVariants, VignetteTint};
 use sapphire_serialize::DocumentError;
 use sapphire_time::{ScaleSource, ScaledClock, TICK_HZ};
 
@@ -87,6 +87,10 @@ fn the_sample_presets_load_and_round_trip() {
             "ultimate_raise",
             "ultimate_chop",
             "phase_shift",
+            "hurt_light",
+            "hurt_medium",
+            "hurt_heavy",
+            "member_down",
         ]
     );
     let kinds = |name: &str| -> Vec<EffectKind> {
@@ -133,6 +137,7 @@ fn presets_say_which_post_variants_they_draw_through() {
         "ultimate_chop",
         "phase_shift",
         "perfect_dodge",
+        "member_down",
     ] {
         // The effects pack (M5 L9) is all in the color variant, so no pipeline is new.
         let lens_too = name == "perfect_dodge";
@@ -140,7 +145,13 @@ fn presets_say_which_post_variants_they_draw_through() {
         assert_eq!(variants(name), want, "{name}");
     }
     assert_eq!(variants("impact_frame"), PostVariants::SCREEN_EFFECTS);
-    assert_eq!(library.post_variants(), PostVariants::SCREEN_EFFECTS);
+    // A tint at the edge is the vignette's (M6 W27), through the compositing layers every renderer builds.
+    let layers = PostVariants { layers: true, ..PostVariants::NONE };
+    for name in ["hurt_light", "hurt_medium", "hurt_heavy"] {
+        assert_eq!(variants(name), layers, "{name}");
+    }
+    assert!(PostVariants::COMPOSITING.contains(layers));
+    assert_eq!(library.post_variants(), PostVariants::SCREEN_EFFECTS | layers);
     // Each layer counts alone: a later layer of the same kind drawing nothing hides nothing, and a
     // preset whose layers draw nothing needs no variant.
     let still = blur(0.0, [0.5, 0.5], pulse(0.0, 0.1, 0.1));
@@ -816,18 +827,15 @@ fn sustained_layers_wait_for_their_release_and_handles_stop_and_hold() {
 /// (M5 L9) a flash, a glitch or a desaturation, for as long as its last one lasts after its delay. Blurs,
 /// splits and lines aren't, nor are the halftone and the CRT, looks that fade in.
 #[test]
-fn a_flash_is_an_inversion_a_duotone_a_flash_a_glitch_or_a_desaturation_for_as_long_as_its_last() {
+fn a_flash_is_what_changes_the_whole_frame_for_as_long_as_its_last() {
     let library = EffectLibrary::default_effects();
     let seconds = |name: &str| library.preset(library.find(name).expect(name)).expect(name).flash_seconds();
     for quiet in [
         "radial_blur",
         "chromatic_aberration",
-        "speed_lines",
         "light_hit",
         "medium_hit",
-        "heavy_hit",
-        "poise_break",
-        "skill_flash",
+        "hurt_heavy",
         "halftone",
         "crt",
         "ultimate_raise",
@@ -842,6 +850,14 @@ fn a_flash_is_an_inversion_a_duotone_a_flash_a_glitch_or_a_desaturation_for_as_l
     assert!(close(seconds("phase_shift").expect("a flash"), 0.2), "its glitch, not its CRT's fade");
     assert!(close(seconds("perfect_dodge").expect("a flash"), 0.75), "its reds turn grey: a red flash");
     assert!(close(seconds("desaturation").expect("a flash"), 0.85));
+    assert!(close(seconds("speed_lines").expect("a flash"), 0.9), "lines count since M6 W27");
+    // Lines are one length (M6 W27's review): a skill's start, a heavy blow and a guard giving way, so lines never
+    // rise over lines through `sapphire_cues`' rate, and a finish isn't held as a third behind two of them. An
+    // ultimate's chop and the last blow are longer.
+    let lines = ["skill_flash", "heavy_hit", "poise_break"].map(|name| seconds(name).expect(name));
+    assert!(lines.iter().all(|length| close(*length, 0.18)), "{lines:?}");
+    let rising = ["heavy_hit", "ultimate_chop", "finish"].map(|name| seconds(name).expect(name));
+    assert!(rising.is_sorted_by(|a, b| a < b), "{rising:?}");
 
     let invert = |delay, envelope| EffectLayer {
         effect: ScreenEffect::Inversion(InversionEffect::default()),
@@ -876,4 +892,129 @@ fn only_a_finish_takes_the_world_to_ink_or_splits_its_colours() {
     let grid = preset("phase_shift").layers.iter().find(|layer| layer.effect.kind() == EffectKind::Crt);
     let seconds = grid.expect("its grid").envelope.end(None);
     assert!(seconds <= 0.3 + 1e-4, "{seconds}");
+}
+
+/// A blow taken (M6 W27): the corners alone, up in two frames and gone within a quarter of a second, stronger and
+/// longer the heavier it is, and never saturated red. Drawn over each shipped day's vignette (`shown_vignette`, which
+/// moves where it starts inward by the tint's share), with flashes reduced it leaves three quarters of a corner field,
+/// the flash analyser's 10° field, within a tenth of its light on every shape from an upright phone to 21:9. At full
+/// it can change more of a corner field on a pale frame, so it's a flash there, held to once a second by its own rate.
+/// It moves a corner's chromaticity well under the analyser's 0.2 either way.
+#[test]
+fn a_blow_taken_changes_a_corner_field_by_a_flash_at_most_and_none_with_flashes_reduced() {
+    use sapphire_render::{EffectScale, PostParams, Vignette};
+    // The shipped days' vignettes: the default day, the ward's, the nature zone's, the district's and the hub's.
+    let days = [
+        (0.18, 0.45, Vec3::ZERO),
+        (0.2, 0.45, Vec3::ZERO),
+        (0.1933, 0.45, Vec3::ZERO),
+        (0.22, 0.42, Vec3::new(0.1, 0.05, 0.12)),
+        (0.22, 0.45, Vec3::new(0.12, 0.04, 0.1)),
+        (0.2314, 0.4286, Vec3::new(0.001_574, 0.002_362, 0.009_446)),
+        (0.26, 0.42, Vec3::new(0.05, 0.05, 0.16)),
+        (0.26, 0.42, Vec3::new(0.08, 0.04, 0.16)),
+        (0.3, 0.4, Vec3::new(0.02, 0.03, 0.12)),
+    ];
+    // `post.wgsl`'s `vignette_reach` and `tinted_vignette`, as luminance.
+    let luma = |color: Vec3| color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let reach = |vignette: &Vignette, radius: f32| {
+        let t = ((radius - vignette.start) / (1.0 - vignette.start)).clamp(0.0, 1.0);
+        vignette.intensity * t * t * (3.0 - 2.0 * t)
+    };
+    let tinted =
+        |vignette: &Vignette, radius: f32| Vec3::ONE - (Vec3::ONE - vignette.color) * reach(vignette, radius);
+    // u'v' of linear sRGB.
+    let chroma = |rgb: Vec3| {
+        let x = rgb.dot(Vec3::new(0.4124, 0.3576, 0.1805));
+        let y = rgb.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let z = rgb.dot(Vec3::new(0.0193, 0.1192, 0.9505));
+        let d = x + 15.0 * y + 3.0 * z;
+        Vec2::new(4.0 * x / d, 9.0 * y / d)
+    };
+    let library = EffectLibrary::default_effects();
+    let mut last = (0.0, 0.0);
+    for name in ["hurt_light", "hurt_medium", "hurt_heavy"] {
+        let preset = library.preset(library.find(name).expect(name)).expect(name);
+        let [EffectLayer { effect: ScreenEffect::Vignette(tint), envelope, delay, clock }] =
+            preset.layers[..]
+        else {
+            panic!("{name}: a vignette's tint alone");
+        };
+        assert_eq!((delay, clock), (0.0, EffectClock::Real), "{name}");
+        assert!(close(envelope.weight(2.0 / 60.0, None), 1.0), "{name}: full in two frames");
+        let seconds = preset.tint_seconds().expect(name);
+        assert!(seconds <= 0.25 + 1e-4 && preset.flash_seconds().is_none(), "{name}: {seconds}");
+        assert!(tint.amount > last.0 && seconds > last.1, "{name}: more than a lighter one");
+        last = (tint.amount, seconds);
+        // WCAG 2.3.1's saturated red: R / (R + G + B) of 0.8 or more.
+        let [r, g, b] = tint.color;
+        assert!(r / (r + g + b) < 0.75, "{name}: {:?}", tint.color);
+
+        let mut effects = PostEffects::NONE;
+        preset.layers[0].effect.blend_over(&mut effects, 1.0, 0);
+        // At full, with flashes reduced, and held by the flashes' limiter, drawn at `UNDER_FLASH_TINT` (Z3's R1).
+        for (reduced, under) in [(false, false), (true, false), (false, true)] {
+            let reduce = EffectScale { flash_swing: EffectScale::SAFE_FLASH_SWING, motion: 1.0 };
+            let mut effects = if reduced { effects.scaled(reduce) } else { effects };
+            if under {
+                effects.vignette.amount = effects.vignette.amount.min(UNDER_FLASH_TINT);
+            }
+            for &(intensity, start, color) in &days {
+                let params = PostParams {
+                    vignette: Vignette { intensity, start, color },
+                    effects,
+                    ..PostParams::default()
+                };
+                let (day, shown) = (params.vignette, params.shown_vignette());
+                // A corner a white or a blue-grey street stands in, at the full corner.
+                for street in [Vec3::ONE, Vec3::new(0.14, 0.145, 0.165)] {
+                    let moved =
+                        chroma(street * tinted(&day, 1.0)).distance(chroma(street * tinted(&shown, 1.0)));
+                    assert!(moved < 0.12, "{name} over {day:?}: u'v' {moved}");
+                }
+                for (width, height) in
+                    [(16.0, 9.0), (16.0, 10.0), (4.0, 3.0), (19.5, 9.0), (9.0, 19.5), (21.0_f32, 9.0_f32)]
+                {
+                    // The analyser's 10° field (`sapphire_testkit::flashes`): a third of the height tall, WCAG's
+                    // 341:256 across, in a corner, on white, where the multiplier's change is the light's.
+                    let size = Vec2::new(width, height);
+                    let field = Vec2::new((height / 3.0 * 341.0 / 256.0).min(width), height / 3.0);
+                    let cells = 120;
+                    let moved = (0..cells * cells).filter(|cell| {
+                        let at = Vec2::new((cell % cells) as f32 + 0.5, (cell / cells) as f32 + 0.5) * field
+                            / cells as f32;
+                        let radius = (at - 0.5 * size).length() / (0.5 * size).length();
+                        (luma(tinted(&day, radius)) - luma(tinted(&shown, radius))).abs() >= 0.1
+                    });
+                    let share = moved.count() as f32 / (cells * cells) as f32;
+                    // At full it can be a field's transition on a pale frame (a heavy blow over the darkest night's
+                    // vignette at 21:9 moves some 66% of a corner field), which its own once-a-second rate bounds; with
+                    // flashes reduced it never is.
+                    let most = if reduced || under { 0.25 } else { 0.75 };
+                    assert!(
+                        share < most,
+                        "{name} (reduced {reduced}, under {under}) over {day:?} at {width}:{height}: {share}"
+                    );
+                }
+            }
+        }
+    }
+    let error = error(&document(
+        "(vignette: (amount: 0.5, start: 0.4), envelope: Pulse(attack: 0.0, hold: 0.1, release: 0.0))",
+    ));
+    assert!(error.contains("vignette.start"), "{error}");
+}
+
+/// With nothing playing the frame has no tint at all, and one playing over another mixes as every kind does.
+#[test]
+fn a_tint_leaves_nothing_behind() {
+    let library = EffectLibrary::default_effects();
+    let heavy = library.preset(library.find("hurt_heavy").expect("shipped")).expect("there");
+    let (mut world, mut stack) = stack();
+    assert_eq!(stack.resolve(1.0).vignette, VignetteTint::NONE);
+    stack.push(heavy);
+    run(&mut world, &mut stack, 3);
+    assert!(stack.resolve(1.0).vignette.amount > 0.55);
+    run(&mut world, &mut stack, 14);
+    assert_eq!(stack.resolve(1.0), PostEffects::NONE, "gone in a quarter of a second");
 }

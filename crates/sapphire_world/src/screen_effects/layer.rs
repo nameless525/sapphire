@@ -4,7 +4,7 @@ use sapphire_math::color::mix_oklab;
 use sapphire_math::{Vec2, Vec3};
 use sapphire_render::{
     ChromaticAberration, Crt, Desaturation, Duotone, EffectCoverage, Flash, Glitch, Halftone, Inversion,
-    PostEffects, RadialBlur, SpeedLines,
+    PostEffects, RadialBlur, SpeedLines, VignetteTint,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,7 @@ pub enum ScreenEffect {
     Flash(FlashEffect),
     Glitch(GlitchEffect),
     Crt(CrtEffect),
+    Vignette(VignetteEffect),
 }
 
 /// What [`ScreenEffect`] is, for stats and the overlay.
@@ -40,6 +41,7 @@ pub enum EffectKind {
     Flash,
     Glitch,
     Crt,
+    Vignette,
 }
 
 impl EffectKind {
@@ -55,16 +57,28 @@ impl EffectKind {
             Self::Flash => "flash",
             Self::Glitch => "glitch",
             Self::Crt => "CRT",
+            Self::Vignette => "vignette",
         }
     }
 
     /// Whether it changes the whole frame at once, which the cue dispatcher counts as a full-screen flash (M4
-    /// A3): an inversion, a duotone, and the effects pack's (M5 L9) flash, glitch and desaturation. The
-    /// desaturation keeps the light, but it turns a saturated red grey, which is WCAG 2.3.1's red flash, so
+    /// A3): an inversion, a duotone, speed lines (M6 W27: pale ones over a dark street are a flash by every measure,
+    /// and a fight with a blow landing on every foe at once would draw a set for each), and the effects pack's (M5
+    /// L9) flash, glitch and desaturation. The desaturation keeps the light, but it turns a saturated red grey, which is WCAG 2.3.1's red flash, so
     /// it counts too (without it the ward's walk read a red flash at default). The halftone and the CRT
-    /// darken the frame as looks that fade in over tenths of a second; post's held swing covers them all.
+    /// darken the frame as looks that fade in over tenths of a second; post's held swing covers them all. A
+    /// vignette's tint leaves the middle of the frame alone ([`MIN_TINT_START`]); the cue dispatcher counts one over
+    /// [`UNDER_FLASH_TINT`] into the flashes' limiter.
     pub fn flashes(self) -> bool {
-        matches!(self, Self::Inversion | Self::Duotone | Self::Flash | Self::Glitch | Self::Desaturation)
+        matches!(
+            self,
+            Self::Inversion
+                | Self::Duotone
+                | Self::SpeedLines
+                | Self::Flash
+                | Self::Glitch
+                | Self::Desaturation
+        )
     }
 }
 
@@ -81,6 +95,7 @@ impl ScreenEffect {
             Self::Flash(_) => EffectKind::Flash,
             Self::Glitch(_) => EffectKind::Glitch,
             Self::Crt(_) => EffectKind::Crt,
+            Self::Vignette(_) => EffectKind::Vignette,
         }
     }
 
@@ -98,7 +113,8 @@ impl ScreenEffect {
             | Self::Halftone(_)
             | Self::Flash(_)
             | Self::Glitch(_)
-            | Self::Crt(_) => {}
+            | Self::Crt(_)
+            | Self::Vignette(_) => {}
         }
         self
     }
@@ -230,6 +246,17 @@ impl ScreenEffect {
                     return Err(("crt.corner", "must be within 0..=0.5 frame heights"));
                 }
             }
+            Self::Vignette(vignette) => {
+                if !unit(vignette.amount) {
+                    return Err(("vignette.amount", "must be within 0..=1"));
+                }
+                if !color(vignette.color) {
+                    return Err(("vignette.color", "must be finite and not negative"));
+                }
+                if !(MIN_TINT_START..=0.99).contains(&vignette.start) {
+                    return Err(("vignette.start", "must be within 0.75..=0.99 of the way to a corner"));
+                }
+            }
         }
         Ok(())
     }
@@ -347,6 +374,15 @@ impl ScreenEffect {
                     depth: lerp(base.depth, crt.depth, t),
                     grille: lerp(base.grille, crt.grille, t),
                     corner: lerp(base.corner, crt.corner, t),
+                };
+            }
+            Self::Vignette(vignette) => {
+                let base = effects.vignette;
+                let (amount, t) = shares(base.amount, vignette.amount, weight);
+                effects.vignette = VignetteTint {
+                    amount,
+                    start: lerp(base.start, vignette.start, t),
+                    color: mix_oklab(base.color, Vec3::from(vignette.color), t),
                 };
             }
         }
@@ -583,6 +619,36 @@ impl Default for CrtEffect {
     }
 }
 
+/// The nearest a vignette's tint may start to the middle of the frame, as a share of the way to a corner. Drawn over a
+/// day's vignette it starts further in, by its share (`PostParams::shown_vignette`). WCAG 2.3.1 counts a flash by the
+/// quarter of a field it covers: with flashes reduced the shipped tints leave three quarters of a corner field within a
+/// tenth of its light; at full one over [`UNDER_FLASH_TINT`] can be a flash on a pale frame, so the cue dispatcher counts
+/// it into the flashes' limiter.
+pub const MIN_TINT_START: f32 = 0.75;
+
+/// The most a vignette's tint may be and still be no flash anywhere (M6 W27, Z3's R1): drawn over every shipped day's
+/// vignette, a tint this strong leaves three quarters of a corner field, the flash analyser's 10° field, within a tenth
+/// of its light, from an upright phone to 21:9 (the screen effects' tests measure it). A stronger one can be a flash on
+/// a pale frame, so the cue dispatcher counts it into the flashes' limiter, and draws one the limiter holds at this.
+pub const UNDER_FLASH_TINT: f32 = 0.3;
+
+/// A tint at the frame's corners over the day's vignette ([`VignetteTint`], M6 W27): the color is linear RGB.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VignetteEffect {
+    pub amount: f32,
+    pub color: Rgb,
+    /// Where it starts, as a share of the way from the middle to a corner, [`MIN_TINT_START`] to 0.99.
+    pub start: f32,
+}
+
+impl Default for VignetteEffect {
+    /// The corners darkened.
+    fn default() -> Self {
+        Self { amount: 1.0, color: [0.0; 3], start: MIN_TINT_START }
+    }
+}
+
 /// Which clock an effect plays on (the screen effects module's docs, "Clocks").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectClock {
@@ -652,6 +718,8 @@ struct LayerDocument {
     glitch: Option<GlitchEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     crt: Option<CrtEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vignette: Option<VignetteEffect>,
     envelope: Option<Envelope>,
     #[serde(default, skip_serializing_if = "is_zero")]
     delay: f32,
@@ -672,7 +740,7 @@ fn is_world(clock: &EffectClock) -> bool {
 pub enum LayerError {
     #[error(
         "a layer sets exactly one effect: radial_blur, chromatic_aberration, inversion, duotone, speed_lines, \
-         desaturation, halftone, flash, glitch or crt"
+         desaturation, halftone, flash, glitch, crt or vignette"
     )]
     EffectCount,
     #[error("a layer needs an envelope")]
@@ -694,6 +762,7 @@ impl TryFrom<LayerDocument> for EffectLayer {
             flash,
             glitch,
             crt,
+            vignette,
             envelope,
             delay,
             clock,
@@ -709,6 +778,7 @@ impl TryFrom<LayerDocument> for EffectLayer {
             flash.map(ScreenEffect::Flash),
             glitch.map(ScreenEffect::Glitch),
             crt.map(ScreenEffect::Crt),
+            vignette.map(ScreenEffect::Vignette),
         ];
         let mut set = effects.into_iter().flatten();
         let (Some(effect), None) = (set.next(), set.next()) else { return Err(LayerError::EffectCount) };
@@ -736,6 +806,7 @@ impl From<EffectLayer> for LayerDocument {
             ScreenEffect::Flash(effect) => document.flash = Some(effect),
             ScreenEffect::Glitch(effect) => document.glitch = Some(effect),
             ScreenEffect::Crt(effect) => document.crt = Some(effect),
+            ScreenEffect::Vignette(effect) => document.vignette = Some(effect),
         }
         document
     }

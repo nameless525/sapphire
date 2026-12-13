@@ -1105,7 +1105,8 @@ pub use post::{
     MAX_BLOOM_LEVELS, MAX_GRADIENT_LAYERS, MAX_RADIAL_BLUR_TAPS, MAX_SHAFT_LENGTH, MAX_SHAFT_TAPS,
     MIN_SHAFT_TAPS, PostEffectSettings, PostEffects, PostParams, PostStats, PostVariants, RadialBlur,
     SHAFT_MARCH_PASS, SHAFT_MASK_PASS, SHAFT_PASSES, ShaftSource, SpeedLines, ToneCurve, UPSCALE_PASSES,
-    Upscaler, Vignette, adaptation_step, adaptation_wanted, flare_eased, flare_share, shaft_taps,
+    Upscaler, Vignette, VignetteTint, adaptation_step, adaptation_wanted, flare_eased, flare_share,
+    shaft_taps,
 };
 pub use precipitation::{
     PrecipitationFrame, PrecipitationKinds, PrecipitationSettings, PrecipitationStats, ShelterMap,

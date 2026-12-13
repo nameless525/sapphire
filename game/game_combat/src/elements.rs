@@ -5,6 +5,7 @@
 //! reads as its striker's at a glance, and as a line of light before that. Presentation only: the simulation has no
 //! element, and nothing here reaches it.
 
+use sapphire_cues::Side;
 use sapphire_gameplay::replay::PLAYERS;
 use sapphire_gameplay::{ActorId, Faction, Simulation};
 use sapphire_math::Vec3;
@@ -60,6 +61,16 @@ impl Elements<'_> {
         }
         let kind = self.kinds.iter().find(|kind| Some(kind.set) == view.moves.set);
         of_kind(kind.map(|kind| kind.name.as_str()), kind.is_some_and(|kind| kind.boss), WARRIOR)
+    }
+
+    /// Whose side `actor` is on, which chooses among a cue's rows (M6 W27, [`sapphire_cues::Side`]): none in a fight
+    /// with no sides, where nobody's is the player's to take a blow for.
+    pub(crate) fn side(sim: &Simulation, actor: ActorId) -> Option<Side> {
+        let faction = sim.actor(actor)?.fighter.faction();
+        match faction == Faction::NONE {
+            true => None,
+            false => Some(if is_ours(faction) { Side::Ours } else { Side::Theirs }),
+        }
     }
 
     /// Whether `actor` is on the player's side, a party's member on the field or off it among them.

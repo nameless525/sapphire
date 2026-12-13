@@ -82,7 +82,7 @@ pub use post::{
     BloomParams, CharacterBloom, ChromaticAberration, ColorGrade, Crt, Desaturation, Diffusion, Duotone,
     EffectCoverage, EffectScale, Flash, Focus, Glitch, GradientBlend, GradientLayer, GradientShape, Halftone,
     Inversion, LensFlare, LightShafts, MAX_FOCUS_BLUR, MAX_GRADIENT_LAYERS, MAX_SHAFT_LENGTH,
-    MIN_FOCUS_GROWTH, PostEffects, PostParams, RadialBlur, SpeedLines, ToneCurve, Vignette,
+    MIN_FOCUS_GROWTH, PostEffects, PostParams, RadialBlur, SpeedLines, ToneCurve, Vignette, VignetteTint,
 };
 pub use sky::{CloudLight, Nebula, SkyDisc, SkyGradient, SkyLayers};
 pub use storm::{MAX_STORM_CELLS, StormCell, StormSky};

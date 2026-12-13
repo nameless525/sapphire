@@ -7,7 +7,7 @@
 //!
 //! - **[`ScreenEffect`]**: one effect at full weight: a radial blur, chromatic aberration, an
 //!   inversion, a duotone or speed lines, or the effects pack's (M5 L9) desaturation, halftone,
-//!   flash, glitch or CRT, each with its parameters (the renderer's
+//!   flash, glitch or CRT, or a tint at the frame's edge over the day's vignette (M6 W27), each with its parameters (the renderer's
 //!   [`PostEffects`](sapphire_render::PostEffects) as authored), and for those drawn over the
 //!   frame an [`EffectMask`]: everywhere, the world alone (an impact frame that keeps characters
 //!   colored, lines behind characters), or characters alone.
@@ -115,7 +115,7 @@ pub use envelope::{Envelope, EnvelopeError, EnvelopeKeys, MAX_ENVELOPE_KEYS, MAX
 pub use layer::{
     ChromaticAberrationEffect, CrtEffect, DesaturationEffect, DuotoneEffect, EffectClock, EffectKind,
     EffectLayer, EffectMask, FlashEffect, GlitchEffect, HalftoneEffect, InversionEffect, LayerError,
-    RadialBlurEffect, ScreenEffect, SpeedLinesEffect,
+    MIN_TINT_START, RadialBlurEffect, ScreenEffect, SpeedLinesEffect, UNDER_FLASH_TINT, VignetteEffect,
 };
 pub use library::{EffectLibrary, EffectLibraryError, EffectPreset, EffectPresetId, MAX_PRESET_LAYERS};
 pub use stack::{

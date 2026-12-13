@@ -475,7 +475,7 @@ impl Variant {
 impl Layers {
     /// The layers of `params`, clamped to working ranges so no input can produce NaN.
     pub(crate) fn new(params: &PostParams, aspect: f32) -> Self {
-        let vignette = finite_color(params.vignette.color);
+        let vignette = finite_color(params.shown_vignette().color);
         let tinted = vignette != Vec3::ZERO;
         let character = character_bloom(&params.character_bloom, params);
         let Diffusion { intensity, threshold, color } = params.diffusion;

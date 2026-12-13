@@ -91,7 +91,7 @@
 //!   cuts, throws none. **The moon's flare** (M6 V10b) is the same lens along the axis from the
 //!   moon, at the key's [`LensFlare::moon`] intensity in the flare's color, by the same step: so a
 //!   face map's dark seas and a crescent's unlit side read as covered.
-//! - **The vignette's tint** ([`Vignette::color`]): the corners multiply toward a color rather
+//! - **The vignette's tint** ([`Vignette::color`], and [`VignetteTint`], a screen effect's over it, M6 W27): the corners multiply toward a color rather
 //!   than black.
 //! - **Sharpening** ([`PostParams::sharpening`], the player's): RCAS (FSR 1's robust
 //!   contrast-adaptive sharpening) on exposed light compressed by its luma, five taps a pixel
@@ -379,7 +379,7 @@ pub use sapphire_look::post::{
     BloomParams, CharacterBloom, ChromaticAberration, ColorGrade, Crt, Desaturation, Diffusion, Duotone,
     EffectCoverage, EffectScale, Flash, Focus, Glitch, GradientBlend, GradientLayer, GradientShape, Halftone,
     Inversion, LensFlare, LightShafts, MAX_GRADIENT_LAYERS, MAX_SHAFT_LENGTH, PostEffects, PostParams,
-    RadialBlur, SpeedLines, ToneCurve, Vignette,
+    RadialBlur, SpeedLines, ToneCurve, Vignette, VignetteTint,
 };
 pub use shafts::{
     MARCH_PASS as SHAFT_MARCH_PASS, MASK_PASS as SHAFT_MASK_PASS, MAX_TAPS as MAX_SHAFT_TAPS,
@@ -515,7 +515,8 @@ impl PostUniforms {
         let bloom = &params.bloom;
         let threshold = clamp(bloom.threshold, 0.0, lut::SHAPER_MAX, 1.0);
         let knee = threshold * clamp(bloom.knee, 0.0, 1.0, 0.0);
-        let start = clamp(params.vignette.start, 0.0, 0.99, 0.5);
+        let vignette = params.shown_vignette();
+        let start = clamp(vignette.start, 0.0, 0.99, 0.5);
         let size = LUT_SIZE as f32;
         Self {
             composite: [
@@ -526,7 +527,7 @@ impl PostUniforms {
             ],
             bloom: [threshold, knee, 1.0 / (4.0 * knee + 1e-5), clamp(bloom.scatter, 0.0, 1.0, 0.5)],
             lut: [1.0 / lut::SHAPER_EPSILON, 1.0 / lut::shaper_range(), (size - 1.0) / size, 0.5 / size],
-            vignette: [clamp(params.vignette.intensity, 0.0, 1.0, 0.0), start, 1.0 / (1.0 - start), 0.0],
+            vignette: [clamp(vignette.intensity, 0.0, 1.0, 0.0), start, 1.0 / (1.0 - start), 0.0],
             vignette_color: layers.vignette_color,
             character_bloom: layers.character_bloom,
             diffusion: layers.diffusion,

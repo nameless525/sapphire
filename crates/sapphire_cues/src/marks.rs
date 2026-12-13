@@ -25,7 +25,7 @@ use sapphire_math::Vec3;
 use sapphire_moves::Shape;
 use sapphire_vfx::Placement;
 
-use crate::{CueDispatcher, CueStep};
+use crate::{CueDispatcher, CueStep, Side};
 
 /// The cue [`CueMarks`] fires on the foe whose strike a dodge pressed now would perfectly meet.
 pub const DODGE_WINDOW: &str = "dodge_window";
@@ -70,6 +70,10 @@ pub struct Stand {
     /// How high over its feet the top of its hair is, for a character whose face a blow mustn't cover (M6 N15,
     /// [`Self::with_face`]): `None`, as for a foe, leaves a blow's effects where it lands.
     pub face: Option<f32>,
+    /// Whose side it's on (M6 W27, [`Self::on_side`]), which chooses among a cue's rows. The simulation's factions say
+    /// who may strike whom and not which the player's is, so the game says it: `None` in a fight with no sides, where
+    /// a cue's rows with no side fire.
+    pub side: Option<Side>,
 }
 
 /// How far down from the top of a character's hair its chin is, in metres, and how far over the hair a blow that
@@ -118,6 +122,7 @@ impl Stand {
             floor,
             tint: Vec3::ONE,
             face: None,
+            side: None,
         })
     }
 
@@ -131,6 +136,12 @@ impl Stand {
     #[must_use]
     pub fn with_face(self, top: f32) -> Self {
         Self { face: Some(top), ..self }
+    }
+
+    /// The same stand, on `side` (M6 W27).
+    #[must_use]
+    pub fn on_side(self, side: Option<Side>) -> Self {
+        Self { side, ..self }
     }
 
     /// Where a blow placed at `at`, its +Y the blow's normal, draws on this one (M6 N15): there, but for a face to
@@ -163,6 +174,7 @@ impl Stand {
             floor: Some(feet.y),
             tint: Vec3::ONE,
             face: None,
+            side: None,
         }
     }
 

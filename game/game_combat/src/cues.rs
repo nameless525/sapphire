@@ -1111,7 +1111,8 @@ impl CueShow {
 
 /// Where `actor` stands for its cues, and the face a blow's light keeps clear of (M6 N15). On one character's stage,
 /// at `stand`, everyone stands where the character does, as tall as they are, with the character's face. In a fight the
-/// player's side has faces, each as high as its own body; a foe takes a blow where it lands.
+/// player's side has faces, each as high as its own body; a foe takes a blow where it lands. Only there has anyone a
+/// side (M6 W27): the one character shows every blow, landed or taken, so it plays the rows that name none.
 fn standing(sim: &Simulation, actor: ActorId, stand: Option<Vec3>) -> Option<Stand> {
     let at = Stand::of(sim, actor);
     match stand {
@@ -1119,9 +1120,12 @@ fn standing(sim: &Simulation, actor: ActorId, stand: Option<Vec3>) -> Option<Sta
             let at = at.map_or(Stand::standing(feet, 0.0, 0.0), |at| at.moved_to(feet));
             Some(at.with_face(CHARACTER_TOP))
         }
-        None => at.map(|at| match Elements::ours(sim, actor) {
-            true => at.with_face(at.crown.y - at.feet.y),
-            false => at,
+        None => at.map(|at| {
+            let at = at.on_side(Elements::side(sim, actor));
+            match Elements::ours(sim, actor) {
+                true => at.with_face(at.crown.y - at.feet.y),
+                false => at,
+            }
         }),
     }
 }
@@ -1167,9 +1171,11 @@ fn lay_on(
 
 #[cfg(test)]
 mod tests {
+    use sapphire_cues::Side;
     use sapphire_gameplay::{ActorId, HitCue, HitOutcome};
     use sapphire_moves::Weight;
     use sapphire_time::{SimDuration, SimTime};
+    use sapphire_world::screen_effects::EffectKind;
 
     use super::*;
 
@@ -1962,6 +1968,57 @@ mod tests {
             }
         }
         assert!(seen.len() >= 3, "the player's and two kinds of foe's: {seen:?}");
+    }
+
+    /// Whose blow it is, in a recorded fight (M6 W27). Played to the player's fall with a foe's blows alone landing:
+    /// every one tints the frame's edge or is held, none draws lines, ink or a split, and the fall drains the world's
+    /// colour and no more. Played to the player's win: the finish still takes the world to ink.
+    #[test]
+    fn a_blow_taken_and_a_fall_never_play_the_ink_and_a_finish_does() {
+        use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+
+        let presets = ScreenLibrary::default_effects();
+        // The kinds that played, by whose hit or fall was the step's, and whether our side and theirs fell.
+        let play = |bytes: &[u8]| {
+            let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+            let mut show = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+            let mut player =
+                Player::new(Replay::decode(bytes).expect("reads"), &SCENARIOS).expect("recorded");
+            let (mut kinds, mut fell) = ([Vec::new(), Vec::new()], [false; 2]);
+            while player.step() {
+                let sim = player.simulation();
+                let stage = CueStage::Actors {
+                    director: None,
+                    fighters: &[],
+                    player_blade: false,
+                    elements: Elements::default(),
+                };
+                screen.clear();
+                show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
+                let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+                let mut on = [false; 2];
+                for cue in sim.cues() {
+                    let subject = cue.hit.map_or(cue.actor, |hit| hit.target);
+                    let theirs = usize::from(Elements::side(sim, subject) != Some(Side::Ours));
+                    on[theirs] |= cue.hit.is_some();
+                    fell[theirs] |= cue.cue == Name::new("defeated");
+                }
+                // A step with both sides hit tells nothing apart.
+                if on[0] != on[1] {
+                    kinds[usize::from(on[1])].extend(screen.playing().map(|layer| layer.kind));
+                }
+            }
+            (kinds, fell)
+        };
+        let edge = [EffectKind::Vignette, EffectKind::Desaturation];
+        let ([ours, _], fell) = play(include_bytes!("../../../tests/replays/arena-fight-still.sreplay"));
+        assert!(ours.contains(&EffectKind::Vignette), "{ours:?}");
+        assert!(ours.iter().all(|kind| edge.contains(kind)), "{ours:?}");
+        assert!(!fell[0] || ours.contains(&EffectKind::Desaturation), "{ours:?}");
+        let ([ours, theirs], fell) = play(include_bytes!("../../../tests/replays/arena-fight-won.sreplay"));
+        assert!(fell[1] && theirs.contains(&EffectKind::Duotone), "{fell:?} {theirs:?}");
+        assert!(!theirs.contains(&EffectKind::Vignette), "{theirs:?}");
+        assert!(ours.iter().all(|kind| edge.contains(kind)), "{ours:?}");
     }
 
     /// A new fight, in the frame's second step, say: the sounds the last one's first step asked for go

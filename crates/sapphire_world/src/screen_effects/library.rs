@@ -10,7 +10,7 @@ use sapphire_serialize::DocumentError;
 use serde::{Deserialize, Serialize};
 
 use super::envelope::Envelope;
-use super::layer::EffectLayer;
+use super::layer::{EffectKind, EffectLayer, ScreenEffect};
 
 /// The shipped presets (see [`EffectLibrary::default_effects`]).
 const DEFAULT_EFFECTS: &str = include_str!("../../default_screen_effects.ron");
@@ -40,13 +40,35 @@ impl EffectPreset {
     }
 
     /// How long a push of it changes the whole frame's light, in its layers' seconds, if it does (M4 A3): what
-    /// a full-screen flash is, an inversion, a duotone, a flash, a glitch or a desaturation
-    /// ([`EffectKind::flashes`](super::EffectKind::flashes)), to the last one's end after its delay. A
+    /// a full-screen flash is, an inversion, a duotone, speed lines, a flash, a glitch or a desaturation
+    /// ([`EffectKind::flashes`]), to the last one's end after its delay. A
     /// sustained one counts its attack and release, the most of it that's known at a push.
     #[must_use]
     pub fn flash_seconds(&self) -> Option<f32> {
-        let flashes = self.layers.iter().filter(|layer| layer.effect.kind().flashes());
-        flashes
+        self.seconds_of(EffectKind::flashes)
+    }
+
+    /// How long a push of it tints the frame's edge, as [`Self::flash_seconds`], if it does (M6 W27).
+    #[must_use]
+    pub fn tint_seconds(&self) -> Option<f32> {
+        self.seconds_of(|kind| kind == EffectKind::Vignette)
+    }
+
+    /// The strongest tint at the frame's edge it plays, if it plays one (M6 W27).
+    pub fn tint_amount(&self) -> Option<f32> {
+        self.layers
+            .iter()
+            .filter_map(|layer| match layer.effect {
+                ScreenEffect::Vignette(tint) => Some(tint.amount),
+                _ => None,
+            })
+            .reduce(f32::max)
+    }
+
+    /// The seconds to the end of its last layer of a kind `of` takes, if it has one.
+    fn seconds_of(&self, of: impl Fn(EffectKind) -> bool) -> Option<f32> {
+        let layers = self.layers.iter().filter(|layer| of(layer.effect.kind()));
+        layers
             .map(|layer| {
                 let length = match layer.envelope {
                     Envelope::Sustain { attack, release } => attack + release,
@@ -150,7 +172,8 @@ impl EffectLibrary {
     /// `heavy_hit`, `poise_break`, `finish`, `perfect_dodge` and `skill_flash`; then the effects pack's
     /// (M5 L9), one per effect (`desaturation`, `halftone`, `flash`, `glitch`, `crt`) and the game's:
     /// `ultimate_raise` and `ultimate_chop`, which the ultimate's timeline fires, and `phase_shift`, a boss
-    /// crossing a named phase.
+    /// crossing a named phase; and a blow the player's side takes (M6 W27): `hurt_light`, `hurt_medium` and
+    /// `hurt_heavy`, a tint at the frame's edge, and `member_down`.
     pub fn default_effects() -> Self {
         Self::from_ron(DEFAULT_EFFECTS).expect("the shipped presets are checked by this module's tests")
     }

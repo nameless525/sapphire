@@ -57,6 +57,8 @@ pub enum EffectPlace {
     /// Where the subject stands, turned the way it faces, so the effect's +Z is its front: a swing's arc round
     /// its body (M5 L5).
     Facing,
+    /// As `Facing`, where the cue's own actor stands: who struck the blow, where `Facing` is who took it (M6 W27).
+    Striker,
     /// On the ground where the subject stands, its +Y the ground's normal there and its +Z the subject's front
     /// (M5 L7): a decal's place. On the subject's own clock (`clock: Actor` on its own cue), an effect here
     /// also learns when the subject's running move next strikes, which a telegraph's decal fills until.
@@ -156,6 +158,18 @@ pub struct ScreenFire {
     pub rank: FlashRank,
 }
 
+/// Whose side the fighter a cue is about is on, as the player sees it (M6 W27): a hit's target, or the actor whose
+/// cue it is. Only the game knows it, and says so with where the fighter stands (`sapphire_cues::Stand`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::cues"]
+#[reflect(Serialize, Deserialize)]
+pub enum Side {
+    /// The player's: a party's member.
+    Ours,
+    /// Anyone else's.
+    Theirs,
+}
+
 /// What one cue fires.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::cues"]
@@ -166,6 +180,10 @@ pub struct CueRow {
     /// Only for a hit of this weight. A row with a weight wins over one without.
     #[serde(default)]
     pub weight: Option<Weight>,
+    /// Only about a fighter on this side (M6 W27): a blow the player takes isn't dressed as one they land. The most
+    /// exact row fires: the side's and the weight's, then the side's, then the weight's, then the name's alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<Side>,
     #[serde(default)]
     pub effects: Vec<EffectFire>,
     /// `sapphire_audio` cues, by their documents' IDs: `Cue` documents in `audio.spack`.
@@ -188,12 +206,14 @@ pub struct CueRow {
 }
 
 impl CueRow {
-    /// The row's name in messages: its cue, and its weight if it has one.
+    /// The row's name in messages: its cue, and its weight and its side if it has them.
     #[must_use]
     pub fn label(&self) -> String {
-        match self.weight {
-            Some(weight) => format!("{} ({weight:?})", self.cue),
-            None => self.cue.clone(),
+        match (self.weight, self.on) {
+            (Some(weight), Some(side)) => format!("{} ({weight:?}, {side:?})", self.cue),
+            (Some(weight), None) => format!("{} ({weight:?})", self.cue),
+            (None, Some(side)) => format!("{} ({side:?})", self.cue),
+            (None, None) => self.cue.clone(),
         }
     }
 
@@ -308,8 +328,8 @@ pub enum CueTableError {
     UnloadedSound { row: String, sound: AssetId },
 }
 
-/// What each gameplay cue fires (a `CueTable` document, schema 1): one row per cue, or per cue and hit
-/// weight. A cue with no row fires nothing and is counted (`sapphire_cues::CueStats::unmatched`); a row that
+/// What each gameplay cue fires (a `CueTable` document, schema 1): one row per cue, or per cue, hit
+/// weight and side. A cue with no row fires nothing and is counted (`sapphire_cues::CueStats::unmatched`); a row that
 /// fires nothing says so on purpose. With the rows, the fight's score and its voice lines' tables
 /// (M3 A1), which the rows' lines and the fight's phase play.
 ///
@@ -383,7 +403,7 @@ impl CueTable {
             if row.cue.is_empty() {
                 return Err(CueTableError::EmptyName(index));
             }
-            if !names.insert((row.cue.as_str(), row.weight)) {
+            if !names.insert((row.cue.as_str(), row.weight, row.on)) {
                 return Err(CueTableError::Duplicate(row.label()));
             }
             row.validate(index)?;
@@ -513,6 +533,7 @@ mod tests {
         CueRow {
             cue: cue.to_owned(),
             weight: None,
+            on: None,
             effects: Vec::new(),
             sounds: Vec::new(),
             shake: None,
@@ -618,6 +639,28 @@ mod tests {
             Err(CueTableError::Duplicate("hit".to_owned()))
         );
         assert_eq!(CueTable::new(vec![row("")]), Err(CueTableError::EmptyName(0)));
+    }
+
+    /// A cue has a row for each side as well (M6 W27), and a table with none writes none, so one written before sides
+    /// reads and writes as it did.
+    #[test]
+    fn a_cue_may_have_a_row_per_side_but_not_two_of_one() {
+        let sided = |weight, on| CueRow { weight, on, ..row("hit") };
+        let (heavy, ours) = (Some(Weight::Heavy), Some(Side::Ours));
+        let rows = vec![row("hit"), sided(heavy, None), sided(None, ours), sided(heavy, ours)];
+        let table = CueTable::new([rows, vec![sided(heavy, Some(Side::Theirs))]].concat()).expect("valid");
+        let text = table.to_ron().expect("writes");
+        assert_eq!(CueTable::from_ron(&text).expect("reads back"), table);
+        assert_eq!(
+            CueTable::new(vec![sided(heavy, ours), sided(heavy, ours)]),
+            Err(CueTableError::Duplicate("hit (Heavy, Ours)".to_owned()))
+        );
+        assert_eq!(
+            CueTable::new(vec![sided(None, ours), sided(None, ours)]),
+            Err(CueTableError::Duplicate("hit (Ours)".to_owned()))
+        );
+        let plain = CueTable::new(vec![row("hit")]).expect("valid").to_ron().expect("writes");
+        assert!(!plain.contains(" on:"), "{plain}");
     }
 
     /// A mistake names the row and the field.

@@ -210,10 +210,13 @@ fn a_new_fight_shows_nothing_the_last_one_set_going() {
     let director = scene.show.fight.show.arena_mut().expect("built").director().expect("this shot has one");
     let finish = director.tuning().shake_id("finish").expect("a shipped preset");
     director.fire_shake(finish, 1.0);
-    let ((_, empty, effects), numbers) = frame(&mut scene);
+    let ((_, empty, _), numbers) = frame(&mut scene);
     assert!(!empty, "the spark's up");
-    assert_ne!(effects, sapphire_render::PostEffects::NONE, "the screen effect's up");
     assert!(numbers > 0, "the number's up");
+    // This script's first hit is a foe's blow on the player, which tints the frame's edge (M6 W27, `hurt_heavy`): its
+    // envelope rises from nothing on the effects' own clock, which a still frame doesn't move, so it's read playing.
+    let up = scene.scene.with_screen_effects(|stack, _| stack.playing().next().is_some());
+    assert!(up, "the screen effect's up");
     let most = (0..6).map(|_| frame(&mut scene).0.0).fold(0.0_f32, f32::max);
     assert!(most > 1e-3, "the shake's up: {most}");
 
@@ -223,6 +226,9 @@ fn a_new_fight_shows_nothing_the_last_one_set_going() {
     let ((tilt, empty, effects), numbers) = frame(&mut scene);
     assert!(empty, "no spark of the last fight");
     assert_eq!(effects, sapphire_render::PostEffects::NONE, "no screen effect of the last fight");
+    // The packet's effects are NONE either way on a still frame (above), so the stack itself is what a restart clears.
+    let gone = scene.scene.with_screen_effects(|stack, _| stack.playing().next().is_none());
+    assert!(gone, "no screen effect of the last fight still playing");
     assert!(tilt < 1e-5, "no shake of the last fight: {tilt}");
     assert_eq!(numbers, 0, "no number of the last fight");
 }

@@ -1,13 +1,19 @@
 // Sapphire's cue table (M2 E3), compiled into `sapphire_cues`: what each of the simulation's cues
 // fires, `sapphire_cues::default_table`. A row is a cue's name, as a move or resolve publishes it, and
-// optionally a hit's weight; a row with the weight wins over one without. A cue with no row fires
-// nothing and is counted, so a row that fires nothing says so on purpose.
+// optionally a hit's weight and whose side its subject is on; the most exact row fires. A cue with no row
+// fires nothing and is counted, so a row that fires nothing says so on purpose.
+//
+// - `on`: `Some(Ours)` for a hit the player's side takes, or a cue one of it publishes, and `Some(Theirs)` for
+//   anyone else's (M6 W27); left out, whoever it's about. With a `weight` too it wins over every other row, and a
+//   row with the side alone over one with the weight alone, so a cue with an `on` row for one weight wants one for
+//   each, or one for none.
 //
 // - `effects`: effects of the table's library by name: `sapphire_vfx`'s compiled-in `default_effects.ron`
 //   here, since this table names no library of its own (a game's names its cooked `.effects.ron` by its
 //   sidecar's ID in `effect_library` beside `mix`, M6 N1). `at: Hit` (the default) is the hit's
 //   point with the effect's +Y out of the surface, `Feet` where its subject stands, `Crown` over its
-//   head, where a cue mark goes, `Facing` at its feet turned the way it faces (M5 L5). `clock: World`
+//   head, where a cue mark goes, `Facing` at its feet turned the way it faces (M5 L5), `Striker` the same for who
+//   struck the blow (M6 W27). `clock: World`
 //   (the default) burns through hitstop; `Subject` and `Actor` freeze with one of the fighters.
 // - `sounds`: `Cue` documents by their sidecars' IDs, in `content/audio/`.
 // - `shake`: a preset of `default_camera.ron`, and a `strength` on top of it.
@@ -68,6 +74,42 @@
                 screen: Some((preset: "heavy_hit")),
                 rumble: Some((low: 0.75, high: 0.5, seconds: 0.16)),
             ),
+            // The same for a hit the player's side takes (M6 W27): the spark at the point, the sound, the shake and
+            // the rumble of its weight, and in place of the pull and the lines, which are for a blow landed, a tint
+            // at the frame's edge.
+            (
+                cue: "hit_landed",
+                weight: Some(Light),
+                on: Some(Ours),
+                effects: [(effect: "cut_spark")],
+                sounds: ["98d07b04-6a90-4fe5-a5c1-81415c71242d"], // hit_light
+                shake: Some((preset: "hit_light")),
+                screen: Some((preset: "hurt_light")),
+                rumble: Some((low: 0.12, high: 0.4, seconds: 0.07)),
+            ),
+            (
+                cue: "hit_landed",
+                weight: Some(Medium),
+                on: Some(Ours),
+                effects: [(effect: "impact_spark")],
+                sounds: ["f330373e-0979-47c3-bef2-3d150fd62eff"], // hit_medium
+                shake: Some((preset: "hit_light", strength: 1.8)),
+                screen: Some((preset: "hurt_medium")),
+                rumble: Some((low: 0.35, high: 0.5, seconds: 0.11)),
+            ),
+            (
+                cue: "hit_landed",
+                weight: Some(Heavy),
+                on: Some(Ours),
+                effects: [(effect: "heavy_spark")],
+                sounds: [
+                    "9aff2070-6b20-4a57-acc4-0bdeaad19cf3", // hit_heavy
+                    "16e787b3-260f-4873-a443-40c8c52ef5c2", // hit
+                ],
+                shake: Some((preset: "hit_heavy")),
+                screen: Some((preset: "hurt_heavy")),
+                rumble: Some((low: 0.75, high: 0.5, seconds: 0.16)),
+            ),
             // The moves that name their own cue.
             (
                 cue: "hit_heavy",
@@ -81,10 +123,31 @@
                 rumble: Some((low: 0.75, high: 0.5, seconds: 0.16)),
             ),
             (
+                cue: "hit_heavy",
+                on: Some(Ours),
+                effects: [(effect: "heavy_spark")],
+                sounds: [
+                    "9aff2070-6b20-4a57-acc4-0bdeaad19cf3", // hit_heavy
+                    "16e787b3-260f-4873-a443-40c8c52ef5c2", // hit
+                ],
+                shake: Some((preset: "hit_heavy")),
+                screen: Some((preset: "hurt_heavy")),
+                rumble: Some((low: 0.75, high: 0.5, seconds: 0.16)),
+            ),
+            (
                 cue: "hit_spin",
                 effects: [(effect: "cut_spark")],
                 sounds: ["98d07b04-6a90-4fe5-a5c1-81415c71242d"], // hit_light
                 shake: Some((preset: "hit_light", strength: 0.7)),
+                rumble: Some((low: 0.1, high: 0.3, seconds: 0.05)),
+            ),
+            (
+                cue: "hit_spin",
+                on: Some(Ours),
+                effects: [(effect: "cut_spark")],
+                sounds: ["98d07b04-6a90-4fe5-a5c1-81415c71242d"], // hit_light
+                shake: Some((preset: "hit_light", strength: 0.7)),
+                screen: Some((preset: "hurt_light")),
                 rumble: Some((low: 0.1, high: 0.3, seconds: 0.05)),
             ),
             // What a hit broke or ended, on top of the hit's own row: both fire, in that order. Their
@@ -98,11 +161,32 @@
                 rumble: Some((low: 0.85, high: 0.65, seconds: 0.22)),
             ),
             (
+                // The player's own guard broken (M6 W27): the ring and the shake, no lines.
+                cue: "poise_broken",
+                on: Some(Ours),
+                effects: [(effect: "break_ring"), (effect: "dust_puff", at: Feet)],
+                sounds: ["88ffc1b9-2961-4f2a-91c3-dd22c453310d"], // poise_break
+                shake: Some((preset: "hit_heavy", strength: 1.3)),
+                screen: Some((preset: "hurt_heavy")),
+                rumble: Some((low: 0.85, high: 0.65, seconds: 0.22)),
+            ),
+            (
                 cue: "defeated",
                 effects: [(effect: "finish_burst"), (effect: "dust_puff", at: Feet)],
                 sounds: ["b6bef59d-261b-4a26-aaf8-72a05ee24133"], // finish
                 shake: Some((preset: "finish")),
                 screen: Some((preset: "finish", rank: Finish)),
+                rumble: Some((low: 1.0, high: 0.8, seconds: 0.45)),
+            ),
+            (
+                // One of the player's party going down (M6 W27): a slow sway and the world's color draining, not
+                // the ink and the burst of the player's own last blow.
+                cue: "defeated",
+                on: Some(Ours),
+                effects: [(effect: "dust_puff", at: Feet)],
+                sounds: ["b6bef59d-261b-4a26-aaf8-72a05ee24133"], // finish
+                shake: Some((preset: "member_down")),
+                screen: Some((preset: "member_down", center: Preset)),
                 rumble: Some((low: 1.0, high: 0.8, seconds: 0.45)),
             ),
             // M2 G4 publishes this one, with slow motion of its own on the simulation's side.

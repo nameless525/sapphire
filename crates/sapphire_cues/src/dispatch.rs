@@ -15,7 +15,7 @@ use sapphire_vfx::{
     Effect, EffectId, EffectLibrary as VfxLibrary, OwnerId, OwnerSteps, Placement, VfxWorld, on_ground,
 };
 use sapphire_world::screen_effects::{
-    EffectLibrary as ScreenLibrary, EffectPreset, EffectPresetId, EffectStack,
+    EffectLibrary as ScreenLibrary, EffectPreset, EffectPresetId, EffectStack, UNDER_FLASH_TINT,
 };
 
 use crate::contacts::Contact;
@@ -23,7 +23,7 @@ use crate::marks::{CROWN_CLEARANCE, Stand};
 use crate::rumble::{RumbleMixer, RumbleSink};
 use crate::{
     CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,
-    MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter,
+    MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter, Side,
 };
 
 /// The most sounds a frame can ask for: as many voices as the mixer keeps live, real and virtual, so up to 320 a
@@ -132,7 +132,8 @@ pub struct CueStats {
     pub lines_dropped: u64,
     pub shakes: u64,
     pub screens: u64,
-    /// Full-screen flashes held back (M4 A3): within a second of the last one shown.
+    /// Full-screen flashes held back (M4 A3) by the limiter's rule, and tints at the frame's edge held or drawn under the
+    /// flash threshold (M6 W27).
     pub flashes_held: u64,
     pub rumbles: u64,
     /// Cut-ins asked for (M5 L10), and those past [`MAX_FRAME_CUTINS`] in a frame.
@@ -172,6 +173,7 @@ struct RowLine {
 struct Row {
     cue: Name,
     weight: Option<Weight>,
+    on: Option<Side>,
     effects: [Option<RowEffect>; MAX_ROW_EFFECTS],
     sounds: [Option<AssetId>; MAX_ROW_SOUNDS],
     line: Option<RowLine>,
@@ -183,6 +185,9 @@ struct Row {
     flash: Option<f32>,
     /// What that flash is to the limiter (M6 N15).
     rank: FlashRank,
+    /// How long it tints the frame's edge, if it's no flash and does, and whether the tint is strong enough to be a
+    /// flash on a pale frame (M6 W27).
+    tint: Option<RowTint>,
     rumble: Option<Rumble>,
 }
 
@@ -207,6 +212,7 @@ impl Row {
         let mut resolved = Self {
             cue: Name::intern(&row.cue),
             weight: row.weight,
+            on: row.on,
             effects: [None; MAX_ROW_EFFECTS],
             sounds: [None; MAX_ROW_SOUNDS],
             line,
@@ -215,6 +221,7 @@ impl Row {
             screen: None,
             flash: None,
             rank: FlashRank::Ordinary,
+            tint: None,
             rumble: row.rumble,
         };
         for (slot, EffectFire { effect, at, clock }) in resolved.effects.iter_mut().zip(&row.effects) {
@@ -245,6 +252,11 @@ impl Row {
             resolved.screen = Some((id, screen.center));
             resolved.flash = presets.preset(id).and_then(EffectPreset::flash_seconds);
             resolved.rank = screen.rank;
+            resolved.tint = presets.preset(id).and_then(|preset| {
+                let length = preset.tint_seconds()?;
+                let flashes = preset.tint_amount().is_some_and(|amount| amount > UNDER_FLASH_TINT);
+                Some(RowTint { length, flashes })
+            });
         }
         Ok(resolved)
     }
@@ -309,6 +321,11 @@ pub struct CueDispatcher {
     owners: Vec<(OwnerId, f32)>,
     /// The full-screen flashes let through of late (M4 A3).
     flashes: FlashRate,
+    /// When the last tint at the frame's edge started, in real seconds (M6 W27): tints come once a second at most. One
+    /// strong enough to be a flash on a pale frame (over [`UNDER_FLASH_TINT`]; it can change most of a corner field)
+    /// also counts into [`Self::flashes`] as an ordinary flash, and one the flashes hold is drawn at
+    /// [`UNDER_FLASH_TINT`] rather than dropped, so a blow taken still reads (Z3's R1).
+    last_tint: Option<f64>,
     /// Real seconds since it was made, from [`Self::end_frame`]'s.
     seconds: f64,
     stats: CueStats,
@@ -336,6 +353,7 @@ impl CueDispatcher {
             read_tick: None,
             owners: Vec::new(),
             flashes: FlashRate::default(),
+            last_tint: None,
             seconds: 0.0,
             stats: CueStats::default(),
         };
@@ -355,6 +373,7 @@ impl CueDispatcher {
     pub fn start_over(&mut self) {
         self.read_tick = None;
         self.flashes = FlashRate::default();
+        self.last_tint = None;
         self.owners.clear();
         self.sounds.clear();
         self.mixer.release();
@@ -434,7 +453,15 @@ impl CueDispatcher {
         self.stats.cues += 1;
         let hit = site.hit();
         let weight = hit.map(|hit| hit.weight);
-        let Some(row) = find_row(&self.rows, cue, weight).copied() else {
+        // Whose side its subject is on (M6 W27), asked only for a cue whose rows tell.
+        let sided = self.rows.iter().any(|row| row.cue == cue && row.on.is_some());
+        let side = match site {
+            Site::Actor { actor, hit } if sided => {
+                (step.stand_of)(hit.map_or(actor, |hit| hit.target)).and_then(|stand| stand.side)
+            }
+            _ => None,
+        };
+        let Some(row) = find_row(&self.rows, cue, weight, side).copied() else {
             self.stats.unmatched += 1;
             return;
         };
@@ -471,14 +498,31 @@ impl CueDispatcher {
             && let Some(preset) = step.presets.preset(id)
         {
             // A full-screen flash near others shows nothing, at every setting, by `FlashRate`'s rule; the rest of
-            // its row still fires.
-            let held = row.flash.is_some_and(|length| !self.flashes.admit(self.seconds, length, row.rank));
-            if held {
+            // its row still fires. A tint at the frame's edge comes once a second at most, and one that can be a
+            // flash counts into the flashes' limiter: held there, it's drawn under the flash threshold (M6 W27).
+            let shown = match (row.flash, row.tint) {
+                (Some(length), _) => Shown::admitted(self.flashes.admit(self.seconds, length, row.rank)),
+                (None, Some(tint)) => {
+                    if self.last_tint.is_some_and(|last| self.seconds - last < 1.0) {
+                        Shown::Held
+                    } else {
+                        self.last_tint = Some(self.seconds);
+                        let full = !tint.flashes
+                            || self.flashes.admit(self.seconds, tint.length, FlashRank::Ordinary);
+                        if full { Shown::Full } else { Shown::UnderFlash }
+                    }
+                }
+                (None, None) => Shown::Full,
+            };
+            if shown != Shown::Full {
                 self.stats.flashes_held += 1;
-            } else {
-                match center_of(center, hit, step.view_projection) {
-                    Some(center) => step.screen.push_at(preset, center),
-                    None => step.screen.push(preset),
+            }
+            if shown != Shown::Held {
+                let center = center_of(center, hit, step.view_projection);
+                match (shown, center) {
+                    (Shown::UnderFlash, center) => step.screen.push_under_flash(preset, center),
+                    (_, Some(center)) => step.screen.push_at(preset, center),
+                    (_, None) => step.screen.push(preset),
                 };
                 self.stats.screens += 1;
             }
@@ -494,6 +538,11 @@ impl CueDispatcher {
             Site::Actor { actor, hit } => {
                 let subject = hit.map_or(actor, |hit| hit.target);
                 let stand = (step.stand_of)(subject);
+                // Whose blow it is.
+                let striker = if subject == actor { stand } else { (step.stand_of)(actor) };
+                let facing = |stand: Stand| {
+                    Placement::turned(stand.feet, sapphire_math::det::quat_from_rotation_y(stand.yaw))
+                };
                 let placement = match (effect.at, hit) {
                     (EffectPlace::Hit, Some(hit)) => {
                         let at = along_normal(&hit);
@@ -502,9 +551,8 @@ impl CueDispatcher {
                     (EffectPlace::Crown, _) => {
                         stand.map(|stand| Placement::at(stand.crown + Vec3::Y * CROWN_CLEARANCE))
                     }
-                    (EffectPlace::Facing, _) => stand.map(|stand| {
-                        Placement::turned(stand.feet, sapphire_math::det::quat_from_rotation_y(stand.yaw))
-                    }),
+                    (EffectPlace::Facing, _) => stand.map(facing),
+                    (EffectPlace::Striker, _) => striker.map(facing),
                     (EffectPlace::Ground, _) => {
                         stand.map(|stand| on_ground(stand.feet, stand.yaw, stand.ground))
                     }
@@ -530,9 +578,10 @@ impl CueDispatcher {
                     .and_then(|stand| stand.strike)
                     .filter(|_| effect.at == EffectPlace::Ground && on_its_clock);
                 // Whose colour it is (M6 N15): the one the cue is about, a blow's striker, wherever it plays.
-                let striker = if subject == actor { stand } else { (step.stand_of)(actor) };
                 let tint = striker.map_or(Vec3::ONE, |stand| stand.tint);
-                (placement, owner, strike, stand.and_then(|stand| stand.floor), tint)
+                // Its floor is where it stands: the striker's for one at the striker.
+                let floor = if effect.at == EffectPlace::Striker { striker } else { stand };
+                (placement, owner, strike, floor.and_then(|stand| stand.floor), tint)
             }
             Site::Place(place) => (Some(Placement::at(place)), OwnerId::WORLD, None, None, Vec3::ONE),
         };
@@ -787,12 +836,38 @@ impl CueDispatcher {
 ///   (line 47's re-review). An ultimate's within the second of its cut-in ([`CueDispatcher::note_cutin`]), whose
 ///   panel already changed the frame, is held.
 ///
-/// A heavy hit's and a guard break's speed lines aren't flashes (M6 N15), so nothing holds those.
+/// Speed lines are flashes (M6 W27), a heavy hit's and a guard break's as well: a fight with a blow landing on
+/// every foe at once draws one set of them a second. The three lines (a skill's, a heavy hit's, a guard break's) are
+/// one length, so none rises over another, and a finish after them is never a third.
 #[derive(Clone, Copy, Debug, Default)]
 struct FlashRate {
     last: [Option<Flash>; 2],
     /// When the last cut-in's panel started, in real seconds.
     cutin: Option<f64>,
+}
+
+/// A row's tint at the frame's edge (M6 W27).
+#[derive(Clone, Copy, Debug)]
+struct RowTint {
+    /// Seconds it tints.
+    length: f32,
+    /// Strong enough to be a flash on a pale frame (over [`UNDER_FLASH_TINT`]).
+    flashes: bool,
+}
+
+/// How a row's screen effect shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    Full,
+    /// A tint the flashes' limiter held, drawn under the flash threshold.
+    UnderFlash,
+    Held,
+}
+
+impl Shown {
+    fn admitted(admitted: bool) -> Self {
+        if admitted { Self::Full } else { Self::Held }
+    }
 }
 
 /// A flash [`FlashRate`] let through.
@@ -847,12 +922,17 @@ impl FlashRate {
     }
 }
 
-/// A row with the weight wins over a row with none. Rows are few, and a frame's cues fewer.
-fn find_row(rows: &[Row], cue: Name, weight: Option<Weight>) -> Option<&Row> {
-    let named = || rows.iter().filter(|row| row.cue == cue);
-    weight
-        .and_then(|weight| named().find(|row| row.weight == Some(weight)))
-        .or_else(|| named().find(|row| row.weight.is_none()))
+/// The most exact row of `cue`'s for a hit of `weight` about a fighter on `side`: one with both, then one with the side
+/// (M6 W27), then one with the weight, then one with neither. A row never fires for a weight or a side it doesn't say.
+/// Two rows never tie: `CueTable::new` refuses a second row of one cue, weight and side, and the dispatcher reads
+/// only tables it made. Rows are few, and a frame's cues fewer.
+fn find_row(rows: &[Row], cue: Name, weight: Option<Weight>, side: Option<Side>) -> Option<&Row> {
+    let takes = |row: &&Row| {
+        row.cue == cue
+            && (row.weight.is_none() || row.weight == weight)
+            && (row.on.is_none() || row.on == side)
+    };
+    rows.iter().filter(takes).max_by_key(|row| (row.on.is_some(), row.weight.is_some()))
 }
 
 /// A hit's effect, at its point and with +Y out of the surface. A normal with no direction leaves it upright.
@@ -888,6 +968,7 @@ mod tests {
     use sapphire_math::Vec4;
     use sapphire_time::{ScaledClock, SimDuration, SimTime};
     use sapphire_vfx::{EmitterDesc, Spawn, VfxBudget};
+    use sapphire_world::screen_effects::EffectKind;
 
     use super::*;
     use crate::{ScreenFire, ShakeFire};
@@ -962,6 +1043,7 @@ mod tests {
         CueRow {
             cue: cue.to_owned(),
             weight: None,
+            on: None,
             effects: Vec::new(),
             sounds: Vec::new(),
             shake: None,
@@ -1056,6 +1138,247 @@ mod tests {
         assert_eq!(strength_of(&sinks.shakes), Some(1.0), "the row with none");
         sinks.read(&mut dispatcher, 3, &[event("hit", None)]);
         assert_eq!(strength_of(&sinks.shakes), Some(1.0), "a cue with no hit has no weight");
+    }
+
+    /// The most exact row fires (M6 W27): the side's and the weight's, then the side's, then the weight's, then the
+    /// name's. A cue whose rows name no side never has its subject looked up, and fires as it did before sides.
+    #[test]
+    fn a_row_for_a_side_takes_the_hits_on_it() {
+        use Side::{Ours, Theirs};
+        let shaking = |weight, on, strength| CueRow {
+            weight,
+            on,
+            shake: Some(ShakeFire { preset: "hit_light".to_owned(), strength }),
+            ..row("hit")
+        };
+        let heavy = Some(Weight::Heavy);
+        let mut rows = vec![shaking(None, None, 1.0), shaking(heavy, None, 2.0)];
+        // Which row fires for a hit of `weight` on a fighter on `side`.
+        let fired = |rows: &[CueRow], weight, side: Option<Side>, hits: bool| {
+            let mut dispatcher = dispatcher(rows.to_vec());
+            let mut sinks = Sinks::new();
+            let asked = std::cell::Cell::new(0);
+            let stand_of = |actor| {
+                asked.set(asked.get() + 1);
+                // The striker's side is the other one's, which chooses nothing.
+                let side = if actor == TARGET || !hits { side } else { side.map(|_| Theirs) };
+                Some(Stand::standing(Vec3::ZERO, 1.0, 0.0).on_side(side))
+            };
+            let mut step = CueStep {
+                vfx: &mut sinks.vfx,
+                screen: &mut sinks.screen,
+                presets: &sinks.presets,
+                shakes: &mut sinks.shakes,
+                view_projection: Mat4::IDENTITY,
+                stand_of: &stand_of,
+            };
+            let cue = event("hit", hits.then(|| hit(weight)));
+            dispatcher.read_step(1, [cue], &mut step);
+            (sinks.shakes.0.last().map(|shake| shake.1), asked.get())
+        };
+        for side in [None, Some(Ours), Some(Theirs)] {
+            assert_eq!(fired(&rows, Weight::Heavy, side, true), (Some(2.0), 0), "{side:?}: as before sides");
+            assert_eq!(fired(&rows, Weight::Light, side, true), (Some(1.0), 0), "{side:?}");
+        }
+        rows.extend([shaking(None, Some(Ours), 3.0), shaking(heavy, Some(Ours), 4.0)]);
+        let row = |weight, side| fired(&rows, weight, side, true).0;
+        assert_eq!(row(Weight::Heavy, Some(Ours)), Some(4.0), "both");
+        assert_eq!(row(Weight::Light, Some(Ours)), Some(3.0), "the side's");
+        assert_eq!(row(Weight::Heavy, Some(Theirs)), Some(2.0), "the weight's");
+        assert_eq!(row(Weight::Light, Some(Theirs)), Some(1.0), "the name's");
+        assert_eq!(row(Weight::Heavy, None), Some(2.0), "a fight with no sides");
+        assert_eq!(fired(&rows, Weight::Heavy, Some(Ours), false).0, Some(3.0), "a cue of its own actor's");
+        let only = [shaking(heavy, Some(Theirs), 3.5)];
+        assert_eq!(fired(&only, Weight::Heavy, Some(Ours), true).0, None, "a row takes no side but its own");
+    }
+
+    /// The shipped table's rows for a blow the player's side takes (M6 W27): at each weight the shake, the sounds, the
+    /// rumble and the effects of the one it lands, with a tint at the frame's edge alone for its screen; and a member
+    /// down has none of the last blow's ink or burst.
+    #[test]
+    fn a_blow_taken_sounds_as_one_landed_and_shows_at_the_edge() {
+        let (table, presets) = (crate::default_table(), ScreenLibrary::default_effects());
+        let find = |cue: &str, weight, on| {
+            let mut rows = table.rows().iter();
+            rows.find(|row| row.cue == cue && row.weight == weight && row.on == on).expect("a row")
+        };
+        let kinds = |row: &CueRow| -> Vec<EffectKind> {
+            let name = &row.screen.as_ref().expect("a screen effect").preset;
+            let preset = presets.preset(presets.find(name).expect(name)).expect("there");
+            preset.layers.iter().map(|layer| layer.effect.kind()).collect()
+        };
+        let mut blows = vec![("hit_heavy", None), ("hit_spin", None), ("poise_broken", None)];
+        blows.extend(
+            [Weight::Light, Weight::Medium, Weight::Heavy].map(|weight| ("hit_landed", Some(weight))),
+        );
+        for (cue, weight) in blows {
+            let (landed, taken) = (find(cue, weight, None), find(cue, weight, Some(Side::Ours)));
+            let same = CueRow { on: None, screen: landed.screen.clone(), ..taken.clone() };
+            assert_eq!(&same, landed, "{cue} {weight:?}");
+            assert_eq!(kinds(taken), [EffectKind::Vignette], "{cue} {weight:?}");
+        }
+        assert!(kinds(find("defeated", None, None)).contains(&EffectKind::Duotone), "the player's finish");
+        let down = find("defeated", None, Some(Side::Ours));
+        assert_eq!(kinds(down), [EffectKind::Desaturation]);
+        assert!(down.effects.iter().all(|fire| fire.effect != "finish_burst"));
+    }
+
+    /// M6 W27: every kind of blow whose screen is lines is under the flashes' rate, so a heavy blow on each of fifteen
+    /// foes over a second and a half draws one set of them a second; and a run of them each landing in the last one's
+    /// tail isn't let through whole. A guard broken by a heavy hit is longer, so it still shows its own.
+    #[test]
+    fn the_busiest_second_draws_one_set_of_lines() {
+        let mut dispatcher = CueDispatcher::new(
+            &crate::default_table(),
+            &VfxLibrary::default_effects(),
+            &ScreenLibrary::default_effects(),
+            &CameraTuning::default_tuning(),
+        )
+        .expect("resolves");
+        let mut sinks = Sinks::new();
+        let mut tick = 0;
+        let mut beat = |dispatcher: &mut CueDispatcher, cues: &[&str], frames: u32| {
+            tick += 1;
+            let cues: Vec<CueEvent> = cues.iter().map(|cue| event(cue, Some(hit(Weight::Heavy)))).collect();
+            sinks.read(dispatcher, tick, &cues);
+            for _ in 0..frames {
+                dispatcher.end_frame(TICK, &mut ());
+            }
+        };
+        // Ten frames apart: each starts while the one before would still show, 0.18 s long.
+        for _ in 0..6 {
+            beat(&mut dispatcher, &["hit_landed"], 10);
+        }
+        let stats = dispatcher.stats();
+        assert_eq!((stats.screens, stats.flashes_held), (2, 4), "the first, and one that blends into it");
+        for _ in 0..60 {
+            dispatcher.end_frame(TICK, &mut ());
+        }
+        beat(&mut dispatcher, &["hit_landed"], 20);
+        beat(&mut dispatcher, &["hit_landed", "poise_broken"], 20);
+        beat(&mut dispatcher, &["hit_landed", "poise_broken"], 20);
+        let stats = dispatcher.stats();
+        assert_eq!((stats.screens, stats.flashes_held), (3, 8), "the hit alone: lines never rise over lines");
+    }
+
+    /// The flash ladder (M6 W27's review): a skill, a heavy blow, a guard giving way, a foe down and a perfect dodge,
+    /// one every 12 frames, on the shipped table. At most two full-screen flashes show in that second, by line 47's
+    /// rule in [`FlashRate`], and the finish is one of them: the three lines are one length, so none rises over
+    /// another and the finish never comes third.
+    #[test]
+    fn a_mixed_ladder_shows_at_most_two_flashes_a_second_and_the_finish() {
+        let mut dispatcher = CueDispatcher::new(
+            &crate::default_table(),
+            &VfxLibrary::default_effects(),
+            &ScreenLibrary::default_effects(),
+            &CameraTuning::default_tuning(),
+        )
+        .expect("resolves");
+        let mut sinks = Sinks::new();
+        let ladder = [
+            ("skill_flash", None),
+            ("hit_landed", Some(Weight::Heavy)),
+            ("poise_broken", Some(Weight::Heavy)),
+            ("defeated", Some(Weight::Heavy)),
+            ("perfect_dodge", None),
+        ];
+        let mut shown = Vec::new();
+        for (tick, (cue, weight)) in ladder.into_iter().enumerate() {
+            let before = dispatcher.stats().screens;
+            sinks.read(&mut dispatcher, 1 + tick as u64, &[event(cue, weight.map(hit))]);
+            shown.push((cue, dispatcher.stats().screens > before));
+            for _ in 0..12 {
+                dispatcher.end_frame(TICK, &mut ());
+            }
+        }
+        let flashes = shown.iter().filter(|(_, shown)| *shown).count();
+        assert!(flashes <= 2, "{shown:?}");
+        assert!(shown.contains(&("defeated", true)), "the finish: {shown:?}");
+    }
+
+    /// Flashes and tints at the frame's edge together never make a third flash in a second (M6 W27, Z3's R1): a heavy
+    /// hit's lines and a finish, then a light blow taken and a heavy one, all within a second. A tint shown at full can
+    /// be a flash on a pale frame, so it counts into the flashes' limiter; one the limiter holds is drawn under the
+    /// flash threshold instead, so the blow still reads, and tints come once a second at most. The dispatcher holds
+    /// alike at every setting (reduced flashes only halve what post draws, `PostEffects::scaled`), so this covers
+    /// Normal and Reduced.
+    #[test]
+    fn flashes_and_tints_together_never_make_a_third_flash_in_a_second() {
+        let pushing = |cue: &str, rank: FlashRank| CueRow {
+            screen: Some(ScreenFire { preset: cue.to_owned(), center: ScreenCenter::Preset, rank }),
+            ..row(cue)
+        };
+        let rows = vec![
+            pushing("heavy_hit", FlashRank::Ordinary),
+            pushing("finish", FlashRank::Finish),
+            pushing("hurt_light", FlashRank::Ordinary),
+            pushing("hurt_heavy", FlashRank::Ordinary),
+        ];
+        let mut dispatcher = dispatcher(rows);
+        let mut sinks = Sinks::new();
+        // Beats 12 frames apart, then the heavy blow taken 32 frames after the light one: 0.93 s in all.
+        let beats = [("heavy_hit", 12), ("finish", 12), ("hurt_light", 32), ("hurt_heavy", 12)];
+        let mut full = Vec::new();
+        for (tick, (cue, frames)) in beats.into_iter().enumerate() {
+            let before = dispatcher.stats();
+            sinks.read(&mut dispatcher, 1 + tick as u64, &[event(cue, None)]);
+            let after = dispatcher.stats();
+            // Drawn, and not held as a flash: shown at full.
+            if after.screens > before.screens && after.flashes_held == before.flashes_held {
+                full.push(cue);
+            }
+            for _ in 0..frames {
+                dispatcher.end_frame(TICK, &mut ());
+            }
+        }
+        assert!(full.len() <= 2, "{full:?} at full within a second");
+        assert_eq!(full, ["heavy_hit", "finish"]);
+    }
+
+    /// A tint at the frame's edge comes once a second at most (M6 W27, Z3's R1): a string of blows taken a quarter of a
+    /// second apart shows the first and the one a second on, a heavier one between them included. A tint that can be a
+    /// flash counts into the flashes' limiter, so a blow landed just after one draws no lines of its own.
+    #[test]
+    fn a_string_of_blows_taken_tints_the_edge_once_a_second() {
+        let pushing = |cue: &str, preset: &str| CueRow {
+            screen: Some(ScreenFire {
+                preset: preset.to_owned(),
+                center: ScreenCenter::Hit,
+                rank: FlashRank::Ordinary,
+            }),
+            ..row(cue)
+        };
+        let rows = ["hurt_light", "hurt_heavy", "heavy_hit"].map(|preset| pushing(preset, preset));
+        let mut dispatcher = dispatcher(rows.to_vec());
+        let mut sinks = Sinks::new();
+        let cues = ["hurt_light", "hurt_light", "hurt_heavy", "heavy_hit", "hurt_light", "hurt_heavy"];
+        let mut shown = Vec::new();
+        for (tick, cue) in cues.into_iter().enumerate() {
+            let before = dispatcher.stats().screens;
+            sinks.read(&mut dispatcher, 1 + tick as u64, &[event(cue, None)]);
+            shown.push(dispatcher.stats().screens > before);
+            for _ in 0..16 {
+                dispatcher.end_frame(TICK, &mut ());
+            }
+        }
+        assert_eq!(shown, [true, false, false, false, true, false]);
+        assert_eq!(dispatcher.stats().flashes_held, 4);
+    }
+
+    /// An effect at the striker stands at who struck, turned as they are, where `Facing` is who was hit (M6 W27).
+    #[test]
+    fn an_effect_at_the_striker_stands_where_the_blow_came_from() {
+        let mut dispatcher = dispatcher(vec![with_effect("cut", EffectPlace::Striker, EffectOwner::World)]);
+        let mut sinks = Sinks::new();
+        sinks.read(&mut dispatcher, 1, &[event("cut", Some(hit(Weight::Heavy)))]);
+        sinks.vfx.advance(&OwnerSteps { world: TICK, owners: &[] });
+        let mut frame = VfxFrame::default();
+        sinks.vfx.write_frame(&mut frame, 1.0);
+        let (striker, target) = (Vec3::new(0.0, 0.0, -1.0), Vec3::new(0.0, 0.0, 1.0));
+        assert!(!frame.sprites.is_empty());
+        for sprite in &frame.sprites {
+            assert!(sprite.position.distance(striker) < sprite.position.distance(target));
+        }
     }
 
     #[test]
@@ -1782,7 +2105,12 @@ mod tests {
         let presets = ScreenLibrary::default_effects();
         let table = crate::default_table();
         let flash_of = |cue: &str, weight: Option<Weight>| {
-            let row = table.rows().iter().find(|row| row.cue == cue && row.weight == weight).expect(cue);
+            // The row for a blow on the other side: the player's own side's take a tint (M6 W27).
+            let row = table
+                .rows()
+                .iter()
+                .find(|row| row.cue == cue && row.weight == weight && row.on.is_none())
+                .expect(cue);
             let screen = row.screen.as_ref()?;
             let preset =
                 presets.preset(presets.find(&screen.preset).expect("shipped")).expect("in the library");

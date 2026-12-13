@@ -98,6 +98,25 @@ impl Default for PostParams {
 }
 
 impl PostParams {
+    /// The vignette the frame draws: the day's, with the screen effects' tint over it (M6 W27). The corners go as far
+    /// as both together, and the color and where it starts mix by each one's share of that. With no tint it's the
+    /// day's exactly.
+    #[must_use]
+    pub fn shown_vignette(&self) -> Vignette {
+        let (day, tint) = (self.vignette, self.effects.vignette);
+        if !tint.drawn() {
+            return day;
+        }
+        let over = tint.amount.min(1.0);
+        let under = day.intensity.clamp(0.0, 1.0) * (1.0 - over);
+        let share = over / (under + over);
+        Vignette {
+            intensity: under + over,
+            start: day.start + (tint.start - day.start) * share,
+            color: day.color.lerp(tint.color, share),
+        }
+    }
+
     /// These parameters without the compositing layers (M1 P2): no diffusion glow, characters
     /// blooming as the world does, no gradient layers or lens flare, a black vignette and no
     /// sharpening. Without effects, post draws them exactly as it did before the layers existed,
@@ -330,6 +349,28 @@ pub struct Vignette {
     pub color: Vec3,
 }
 
+/// A color laid at the frame's corners over the day's vignette (M6 W27): what a blow the player takes shows, in place
+/// of the lines and the pull of one they land. The same curve as [`Vignette`]'s, so no pass or pipeline of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VignetteTint {
+    /// 0 is none, the day's vignette as it was, and 1 the corners in `color` alone.
+    pub amount: f32,
+    /// Where it starts, as a fraction of the distance from the center to a corner.
+    pub start: f32,
+    /// Linear RGB the corners are multiplied toward.
+    pub color: Vec3,
+}
+
+impl VignetteTint {
+    pub const NONE: Self = Self { amount: 0.0, start: 0.75, color: Vec3::ZERO };
+
+    /// Whether it draws anything.
+    #[must_use]
+    pub fn drawn(&self) -> bool {
+        self.amount > 0.0
+    }
+}
+
 impl Default for Vignette {
     fn default() -> Self {
         Self { intensity: 0.18, start: 0.45, color: Vec3::ZERO }
@@ -515,6 +556,10 @@ pub struct PostEffects {
     pub flash: Flash,
     pub glitch: Glitch,
     pub crt: Crt,
+    /// A tint at the frame's edge, laid over the day's own vignette (M6 W27, [`PostParams::shown_vignette`]). It's
+    /// the vignette's to draw, before the tone curve, so post's hold on the rest ([`Self::swing`]) doesn't reach it:
+    /// [`Self::scaled`] halves it instead.
+    pub vignette: VignetteTint,
     /// The most these effects together may move a pixel's relative luminance from the frame without them
     /// (M4 A3): post holds each pixel within it, so with it under WCAG 2.3.1's general flash threshold none
     /// of them can flash ([`EffectScale::flash_swing`]). 1, [`Self::NONE`]'s, holds nothing, since relative
@@ -535,6 +580,7 @@ impl PostEffects {
         flash: Flash::NONE,
         glitch: Glitch::NONE,
         crt: Crt::NONE,
+        vignette: VignetteTint::NONE,
         swing: 1.0,
     };
 }
@@ -547,8 +593,9 @@ impl Default for PostEffects {
 
 impl PostEffects {
     /// These effects as `scale` lets them show (M4 A2, A3): the lens effects' strengths times motion's share,
-    /// and all of them held within the flashes' swing, everything else as it was. [`EffectScale::FULL`] gives
-    /// them back exactly.
+    /// and all of them held within the flashes' swing, everything else as it was. The tint at the frame's edge,
+    /// which the swing doesn't reach, is halved where flashes are reduced at all (M6 W27).
+    /// [`EffectScale::FULL`] gives them back exactly.
     #[must_use]
     pub fn scaled(mut self, scale: EffectScale) -> Self {
         // Not a number reads as none.
@@ -556,7 +603,11 @@ impl PostEffects {
         let motion = share(scale.motion);
         self.radial_blur.strength *= motion;
         self.chromatic_aberration.strength *= motion;
-        self.swing = self.swing.min(share(scale.flash_swing));
+        let swing = share(scale.flash_swing);
+        self.swing = self.swing.min(swing);
+        if swing < 1.0 {
+            self.vignette.amount *= 0.5;
+        }
         self
     }
 }
@@ -842,8 +893,29 @@ mod tests {
             speed_lines: SpeedLines { opacity: 0.6, seed: 7, ..SpeedLines::NONE },
             flash: Flash { amount: 0.8, ..Flash::NONE },
             glitch: Glitch { amount: 1.0, seed: 3, ..Glitch::NONE },
+            vignette: VignetteTint { amount: 0.6, start: 0.75, color: Vec3::new(0.4, 0.1, 0.1) },
             ..PostEffects::NONE
         }
+    }
+
+    /// With no tint playing the frame draws the day's vignette to the bit; a whole one takes the corners alone; and
+    /// between, they go further than either.
+    #[test]
+    fn a_tint_lies_over_the_days_vignette() {
+        let day = Vignette { intensity: 0.22, start: 0.43, color: Vec3::new(0.02, 0.01, 0.06) };
+        let red = VignetteTint { amount: 1.0, start: 0.75, color: Vec3::new(0.4, 0.1, 0.1) };
+        let shown = |amount| {
+            let effects = PostEffects { vignette: VignetteTint { amount, ..red }, ..PostEffects::NONE };
+            PostParams { vignette: day, effects, ..PostParams::default() }.shown_vignette()
+        };
+        assert_eq!(shown(0.0), day);
+        assert_eq!(shown(1.0), Vignette { intensity: 1.0, start: red.start, color: red.color });
+        let half = shown(0.5);
+        assert!(half.intensity > 0.5 && half.intensity < 1.0, "{half:?}");
+        assert!(half.start > day.start && half.start < red.start, "{half:?}");
+        assert_eq!(shown(f32::NAN), day, "not a number is none");
+        let dark = PostParams { vignette: Vignette { intensity: 0.0, ..day }, ..PostParams::default() };
+        assert_eq!(dark.shown_vignette(), dark.vignette, "and none over none");
     }
 
     #[test]
@@ -860,7 +932,12 @@ mod tests {
         let all = every_effect();
         let reduced = EffectScale { flash_swing: EffectScale::SAFE_FLASH_SWING, motion: 1.0 };
         let flashes = all.scaled(reduced);
-        assert_eq!(flashes, PostEffects { swing: 0.08, ..all });
+        let halved = VignetteTint { amount: 0.3, ..all.vignette };
+        assert_eq!(
+            flashes,
+            PostEffects { swing: 0.08, vignette: halved, ..all },
+            "a tint at the edge halves"
+        );
         let again = flashes.scaled(EffectScale { flash_swing: 0.5, motion: 1.0 });
         assert_eq!(again.swing, 0.08, "the tighter hold stands");
 

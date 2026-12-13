@@ -35,6 +35,7 @@ fn row(cue: &str, sound: AssetId) -> CueRow {
     CueRow {
         cue: cue.to_owned(),
         weight: None,
+        on: None,
         effects: Vec::new(),
         sounds: vec![sound],
         shake: None,

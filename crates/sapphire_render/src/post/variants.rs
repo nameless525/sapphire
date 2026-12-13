@@ -73,7 +73,9 @@ impl PostVariants {
     /// through. An effect that draws nothing (no strength, no coverage) turns none on.
     pub fn of_effects(effects: &PostEffects) -> Self {
         let (_, drawn) = GpuEffects::new(effects);
-        Self { lens_effects: drawn.lens(), color_effects: drawn.color(), ..Self::NONE }
+        // A tint at the frame's edge is the vignette's to draw (M6 W27), through the compositing layers.
+        let layers = effects.vignette.drawn();
+        Self { layers, lens_effects: drawn.lens(), color_effects: drawn.color(), ..Self::NONE }
     }
 
     /// The switches either set turns on.

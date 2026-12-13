@@ -10,7 +10,7 @@
 //! # Owns
 //!
 //! - **The table** ([`CueTable`], a `CueTable` document, schema 1): a cue's name, optionally a hit's
-//!   weight, and what fires: `sapphire_vfx` effects, `sapphire_audio` cues, a camera shake, a screen
+//!   weight and whose side its subject is on ([`Side`], M6 W27), and what fires: `sapphire_vfx` effects, `sapphire_audio` cues, a camera shake, a screen
 //!   effect preset, a [`Rumble`] and a voice line by its key (M3 A1), as `sapphire_assets::cue_table` reads
 //!   it, below the renderer so the editor opens it (M6 T19). [`default_table`] is
 //!   `default_cues.ron`, compiled in like the presets it names, so a capture needs no pack mounted to
@@ -18,9 +18,10 @@
 //!   its voice lines' tables, for the app to load.
 //! - **The dispatcher** ([`CueDispatcher`]): resolves those names once, at load and after a reload, then
 //!   fires rows with no allocation. [`CueStep`] is what a step fires into. At every setting (M4 A3) it
-//!   lets one full-screen flash (a preset with an inversion, a duotone, a flash, a glitch or a desaturation) start in any
-//!   second, two of WCAG 2.3.1's six transitions, more only as a run of ever longer ones (a finish after a
-//!   heavy hit), and holds the rest's screen effect alone: the row's sound, shake and effects still fire.
+//!   lets one full-screen flash (a preset with an inversion, a duotone, speed lines, a flash, a glitch or a
+//!   desaturation) start in any second, two of WCAG 2.3.1's six transitions, more only as a run of ever longer ones
+//!   (a finish after a heavy hit), and holds the rest's screen effect alone: the row's sound, shake and effects still
+//!   fire. A tint at the frame's edge, a blow the player takes, keeps a rate of its own by the same rule (M6 W27).
 //! - **Clip events** (M6 A6, [`Contact`], [`contacts_of`], [`CueDispatcher::fire_contact`]): what a character's graph
 //!   sends from the pose presentation shows (`footstep`, from a foot's contact marker), at the foot, with the ground
 //!   under it: the table's `events` rows say what each fires, a footstep's sound switching on the kind of ground a
@@ -143,6 +144,6 @@ pub use marks::{
 pub use rumble::{MAX_RUMBLES, RumbleMixer, RumbleSink};
 pub use sapphire_assets::cue_table::{
     CueRow, CueTable, CueTableError, EffectFire, EffectOwner, EffectPlace, EventRow, FlashRank,
-    MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter, ScreenFire, ShakeFire,
+    MAX_ROW_EFFECTS, MAX_ROW_SOUNDS, Rumble, ScreenCenter, ScreenFire, ShakeFire, Side,
 };
 pub use table::default_table;

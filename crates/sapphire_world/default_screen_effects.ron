@@ -3,11 +3,12 @@
 // One per effect, and `impact_frame`, all of them at once as a heavy hit lands; then combat's own
 // (M2 E3), which `sapphire_cues`' table pushes: `light_hit`, `medium_hit`, `heavy_hit`, `poise_break`,
 // `finish` and `perfect_dodge`; then the effects pack's (M5 L9), one per effect and the game's
-// `ultimate_raise`, `ultimate_chop` and `phase_shift`. Packs (A4) will carry presets as content.
+// `ultimate_raise`, `ultimate_chop` and `phase_shift`; then a blow the player's side takes (M6 W27): `hurt_light`,
+// `hurt_medium`, `hurt_heavy` and `member_down`. Packs (A4) will carry presets as content.
 //
 // - A layer sets exactly one effect: `radial_blur`, `chromatic_aberration`, `inversion`,
-//   `duotone`, `speed_lines`, `desaturation`, `halftone`, `flash`, `glitch` or `crt`. Fields it leaves
-//   out take the effect's defaults.
+//   `duotone`, `speed_lines`, `desaturation`, `halftone`, `flash`, `glitch`, `crt` or `vignette`. Fields it
+//   leaves out take the effect's defaults.
 // - Envelopes are in seconds: `Pulse(attack, hold, release)`, `Sustain(attack, release)` held
 //   until gameplay releases it, or `Keys([(seconds, weight), ...])`, linear between keys, where
 //   two keys at one time cut. A layer may start after a `delay`.
@@ -204,7 +205,7 @@
                             rate: 20.0,
                             mask: World,
                         ),
-                        envelope: Pulse(hold: 0.12, release: 0.14),
+                        envelope: Pulse(hold: 0.08, release: 0.1),
                         clock: Real,
                     ),
                     (
@@ -293,7 +294,8 @@
             ),
             (
                 // A skill beginning, before anything lands: a quick pull inward and thin lines, gone
-                // before the blow, so the ink stays the hit's own.
+                // before the blow, so the ink stays the hit's own. Its lines are a flash, and shorter than a heavy
+                // hit's: a blow within a second of it still draws its own (M6 W27, `FlashRate`).
                 name: "skill_flash",
                 layers: [
                     (
@@ -307,7 +309,7 @@
                             rate: 14.0,
                             mask: World,
                         ),
-                        envelope: Pulse(attack: 0.017, hold: 0.05, release: 0.12),
+                        envelope: Pulse(attack: 0.017, hold: 0.063, release: 0.1),
                     ),
                     (
                         radial_blur: (center: (0.5, 0.5), strength: 0.012),
@@ -317,7 +319,7 @@
             ),
             // The effects pack (M5 L9): a sample of each, then the game's. A flash, a glitch and a
             // desaturation (whose reds turn grey) are full-screen flashes to the cue dispatcher, as an
-            // inversion and a duotone are; the halftone and the CRT are looks, which fade in over tenths
+            // inversion, a duotone and speed lines are; the halftone and the CRT are looks, which fade in over tenths
             // of a second.
             (
                 // The world in grey behind characters kept in their colors.
@@ -423,6 +425,58 @@
                     (
                         crt: (lines: 240.0, depth: 0.4, grille: 0.2, corner: 0.05),
                         envelope: Pulse(attack: 0.03, hold: 0.17, release: 0.1),
+                        clock: Real,
+                    ),
+                ],
+            ),
+            // A blow the player's side takes (M6 W27), told apart from one they land: no lines, ink, pull or split,
+            // only the frame's corners going a deep, muted red, up in two frames and gone within a quarter of a
+            // second. The red is short of saturated (a red share of 0.73 against WCAG's 0.8), so it's no red flash,
+            // and with flashes reduced it leaves three quarters of a corner field within a tenth of its light; at full
+            // one over `UNDER_FLASH_TINT` can be a flash on a pale frame, so the cue dispatcher counts it into the
+            // flashes' limiter, draws one held there at that strength, and holds tints to once a second. A heavier
+            // blow's is stronger and longer.
+            (
+                // A light blow taken.
+                name: "hurt_light",
+                layers: [
+                    (
+                        vignette: (amount: 0.4, color: (0.55, 0.11, 0.09), start: 0.75),
+                        envelope: Pulse(attack: 0.033, hold: 0.033, release: 0.114),
+                        clock: Real,
+                    ),
+                ],
+            ),
+            (
+                // A medium one.
+                name: "hurt_medium",
+                layers: [
+                    (
+                        vignette: (amount: 0.55, color: (0.55, 0.11, 0.09), start: 0.75),
+                        envelope: Pulse(attack: 0.033, hold: 0.05, release: 0.127),
+                        clock: Real,
+                    ),
+                ],
+            ),
+            (
+                // A heavy one, or the guard broken by one.
+                name: "hurt_heavy",
+                layers: [
+                    (
+                        vignette: (amount: 0.6, color: (0.55, 0.11, 0.09), start: 0.75),
+                        envelope: Pulse(attack: 0.033, hold: 0.067, release: 0.15),
+                        clock: Real,
+                    ),
+                ],
+            ),
+            (
+                // One of the player's party going down: the world drained of most of its color for half a second,
+                // behind characters kept in theirs. No ink, lines or split: those are the player's own last blow.
+                name: "member_down",
+                layers: [
+                    (
+                        desaturation: (amount: 0.75, tint: (0.8, 0.86, 1.0), mask: World),
+                        envelope: Pulse(attack: 0.083, hold: 0.217, release: 0.2),
                         clock: Real,
                     ),
                 ],

@@ -9,7 +9,7 @@ use crate::quality::{TierId, TierTable};
 use crate::{
     ChromaticAberration, Crt, Desaturation, Duotone, EffectCoverage, Flash, Glitch, Halftone, Inversion,
     Msaa, PostEffectSettings, PostEffects, PostParams, PostVariants, RadialBlur, RenderSettings, SkyGradient,
-    SpeedLines, Upscaler,
+    SpeedLines, Upscaler, VignetteTint,
 };
 
 fn grey_sky(value: f32) -> SkyGradient {
@@ -56,6 +56,8 @@ fn no_effects_draw_exactly_the_frame_from_before_effects() {
         flash: Flash { amount: 0.0, color: Vec3::Y, coverage: EffectCoverage::CHARACTERS },
         glitch: Glitch { amount: 0.0, share: 1.0, shift: 0.3, split: 0.05, seed: 9, ..Glitch::NONE },
         crt: Crt { amount: 0.0, depth: 1.0, grille: 1.0, corner: 0.3, ..Crt::NONE },
+        // The tint at the frame's edge (M6 W27) at 0, its colour and start far from the day's.
+        vignette: VignetteTint { amount: 0.0, start: 0.9, color: Vec3::X },
         swing: 1.0,
     };
     let inverted =

@@ -8045,13 +8045,16 @@ mod tests {
     fn the_scene_asks_for_the_effect_variants_it_may_push() {
         // The overlay fires any preset in `dev` builds; otherwise only `--post-effect` pushes.
         let mut scene = scene();
-        let every = if cfg!(feature = "dev") { PostVariants::SCREEN_EFFECTS } else { PostVariants::NONE };
+        // Among them the layers a tint at the edge draws through (M6 W27).
+        let layers = PostVariants { layers: true, ..PostVariants::NONE };
+        let every =
+            if cfg!(feature = "dev") { PostVariants::SCREEN_EFFECTS | layers } else { PostVariants::NONE };
         assert_eq!(scene.effect_variants(), every);
         scene.push_effect("radial_blur", None).expect("a sample preset");
         let lens = PostVariants { lens_effects: true, ..PostVariants::NONE };
         assert_eq!(scene.effect_variants(), every | lens);
         scene.push_effect("inversion", Some(0.0)).expect("a sample preset");
-        assert_eq!(scene.effect_variants(), PostVariants::SCREEN_EFFECTS);
+        assert_eq!(scene.effect_variants(), every | PostVariants::SCREEN_EFFECTS);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use sapphire_render::PostEffects;
 use sapphire_time::{LocalClock, SUBTICKS_PER_TICK, ScaledClock, SimDuration, TICK_HZ, TICK_SECONDS};
 
 use super::envelope::Envelope;
-use super::layer::{EffectClock, EffectKind, EffectLayer};
+use super::layer::{EffectClock, EffectKind, EffectLayer, ScreenEffect, UNDER_FLASH_TINT};
 use super::library::EffectPreset;
 
 /// The most layers playing at once (see the module docs, "The stack"): four impact frames.
@@ -138,22 +138,31 @@ impl EffectStack {
     /// sustained layers that weren't released have all the time in the world, and so does a layer
     /// still owed its frame ([`Self::resolve`]), which counts as a layer until then.
     pub fn push(&mut self, preset: &EffectPreset) -> EffectHandle {
-        self.start(preset, None)
+        self.start(preset, None, None)
     }
 
     /// [`Self::push`], with the preset's radial blur, chromatic aberration and speed lines
     /// centered on `center` (texture coordinates): where a hit landed on screen.
     pub fn push_at(&mut self, preset: &EffectPreset, center: Vec2) -> EffectHandle {
-        self.start(preset, Some(center))
+        self.start(preset, Some(center), None)
     }
 
-    fn start(&mut self, preset: &EffectPreset, center: Option<Vec2>) -> EffectHandle {
+    /// [`Self::push`], or [`Self::push_at`] with a `center`, with its tints at the frame's edge no stronger than
+    /// [`UNDER_FLASH_TINT`] (M6 W27): a blow taken the flashes' limiter holds still reads, and makes no flash.
+    pub fn push_under_flash(&mut self, preset: &EffectPreset, center: Option<Vec2>) -> EffectHandle {
+        self.start(preset, center, Some(UNDER_FLASH_TINT))
+    }
+
+    fn start(&mut self, preset: &EffectPreset, center: Option<Vec2>, tint_most: Option<f32>) -> EffectHandle {
         let push = EffectHandle(self.next_push);
         self.next_push = self.next_push.wrapping_add(1);
         for (index, layer) in preset.layers.iter().enumerate() {
             let mut layer = *layer;
             if let Some(center) = center {
                 layer.effect = layer.effect.centered(center);
+            }
+            if let (Some(most), ScreenEffect::Vignette(tint)) = (tint_most, &mut layer.effect) {
+                tint.amount = tint.amount.min(most);
             }
             // Push identities continue across resets; only the run's seeded sequence starts over.
             // Subtraction is modulo u32, like the existing push and redraw seed sequences.
@@ -375,8 +384,8 @@ impl EffectStack {
 /// layer: the layer's own time on its clock, so the drawing follows the presentation and nothing else.
 fn redraws(layer: &EffectLayer, time: f32) -> u32 {
     let rate = match layer.effect {
-        super::layer::ScreenEffect::SpeedLines(lines) => lines.rate,
-        super::layer::ScreenEffect::Glitch(glitch) => glitch.rate,
+        ScreenEffect::SpeedLines(lines) => lines.rate,
+        ScreenEffect::Glitch(glitch) => glitch.rate,
         _ => 0.0,
     };
     if rate > 0.0 { (time.max(0.0) * rate) as u32 } else { 0 }

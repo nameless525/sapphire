@@ -19,11 +19,20 @@
 //! 2. **Cap:** of the rest, the `max_lights` nearest the camera are kept (spec §3.4 budgets 64
 //!    on desktop and 8 on mobile), in packet order. The packet's first
 //!    [`priority_lights`](crate::FramePacket::priority_lights) come before any other however far (M6 V3: the
-//!    party's carried light, which a phone's eight never drop).
-//! 3. **Pack** into the GPU layout (`LocalLight` in `shaders/lights.wgsl`). The light buffer is
-//!    uploaded only when that changed.
+//!    party's carried light, which a phone's eight never drop). Nearest is by rank: the camera's distance
+//!    past a light's range, and behind every light present in the view as the light's range sphere nears the
+//!    view's edge ([`VIEW_BAND`]) or an effect's light fades ([`FAINT`]). Over the last [`CAP_BAND`] of rank
+//!    before the nearest light left out a kept one fades to nothing (M6 Z3), so two lights that change places
+//!    at the cap do it dark, as the camera moves or turns, or an effect's light comes and goes. That reads
+//!    this frame alone: nothing is remembered, and a light well inside the cap draws whole. Lights near the
+//!    cap all fade by their own gap, so a still frame there draws them dimmer, the more where they stand
+//!    equally far.
+//! 3. **Pack** into the GPU layout (`LocalLight` in `shaders/lights.wgsl`), each at its share. The light
+//!    buffer is uploaded only when that changed: every frame the camera moves or turns while a kept light is
+//!    in the band, at most a phone's eight lights of 64 bytes.
 //! 4. **List:** the cluster pass, or per-object lists chosen for the instances that changed and,
-//!    when the lights changed, for every instance.
+//!    when the lights changed, for every instance. They're chosen by the lights whole, so a light fading
+//!    at the cap as the camera moves chooses none again.
 //!
 //! A frame without lights runs neither: the anime character shader skips local lights on a
 //! uniform branch, so it costs nothing beyond the frame constants.
@@ -197,6 +206,14 @@ impl GpuLight {
             cone,
         })
     }
+
+    /// The light at `share` of its strength, itself to the bit at 1.
+    fn at(mut self, share: f32) -> Self {
+        for channel in &mut self.radiance[..3] {
+            *channel *= share;
+        }
+        self
+    }
 }
 
 /// Rec. 709 luminance of linear RGB (`LUMINANCE` in `frame.wgsl`).
@@ -226,8 +243,11 @@ pub(crate) struct LightUniforms {
 struct Candidate {
     /// Among the packet's priority lights, which the cap keeps first.
     priority: bool,
-    /// From the camera to the light's range sphere.
-    distance: f32,
+    /// From the camera to the light's range sphere, below 0 inside it, and behind every light the cap can keep
+    /// as the light leaves the view or fades out ([`presence`]).
+    rank: f32,
+    /// How much of it ranks by its distance alone ([`presence`]).
+    present: f32,
     /// In the packet.
     index: u32,
     light: GpuLight,
@@ -244,11 +264,16 @@ pub(crate) struct Lights {
     stride: u32,
     /// The lights the last frame with a view draws, and the frame before's (kept to tell
     /// whether they changed).
+    /// The frame's lights whole, which the lists are chosen by, and the frame's before.
     packed: Vec<GpuLight>,
     previous: Vec<GpuLight>,
+    /// Beside `packed`: the share of its light each draws, below 1 near the cap (M6 Z3).
+    shares: Vec<f32>,
+    /// `packed` at its shares, as the light buffer holds it or will.
+    sent: Vec<GpuLight>,
     /// Scratch for culling and capping.
     candidates: Vec<Candidate>,
-    /// `packed` differs from what the light buffer holds.
+    /// `sent` differs from what the light buffer holds.
     unsent: bool,
     /// Holds `max_lights` lights (at least one, as bindings can't be empty).
     light_buffer: wgpu::Buffer,
@@ -473,6 +498,8 @@ impl Lights {
             stride,
             packed: Vec::new(),
             previous: Vec::new(),
+            shares: Vec::new(),
+            sent: Vec::new(),
             candidates: Vec::new(),
             unsent: false,
             light_buffer,
@@ -552,9 +579,15 @@ impl Lights {
         let camera = &view.camera;
         std::mem::swap(&mut self.packed, &mut self.previous);
         let effects = packet.vfx.lights.iter().map(effect_light);
-        let lights = (packet.lights.iter().copied().chain(effects), packet.priority_lights);
-        let Gathered { culled, dropped, farthest, priority } =
-            gather(lights, camera, self.max_lights, &mut self.candidates, &mut self.packed);
+        let from = u32::try_from(packet.lights.len()).unwrap_or(u32::MAX);
+        let lights = (packet.lights.iter().copied().chain(effects), packet.priority_lights, from);
+        let Gathered { culled, dropped, farthest, priority } = gather(
+            lights,
+            camera,
+            self.max_lights,
+            &mut self.candidates,
+            (&mut self.packed, &mut self.shares),
+        );
         // Packed in the candidates' order, each one's index beside it.
         for &(index, tile) in spot_tiles {
             let at = self.candidates.iter().position(|candidate| candidate.index == index);
@@ -575,8 +608,13 @@ impl Lights {
             }
         }
         let changed = self.packed != self.previous;
-        self.unsent |= changed;
         self.changed = changed;
+        let shared = self.packed.iter().zip(&self.shares).map(|(light, &share)| light.at(share));
+        if !shared.clone().eq(self.sent.iter().copied()) {
+            self.sent.clear();
+            self.sent.extend(shared);
+            self.unsent = true;
+        }
 
         let drawn = self.packed.len() as u32;
         let (mut replaced, mut lists_over_limit) = (false, 0);
@@ -745,7 +783,7 @@ impl Lights {
         counts.map(move |count| if listed { count.min(capacity) } else { 0 })
     }
 
-    /// The lights the last frame with a view draws, as packed for the GPU.
+    /// The lights the last frame with a view draws, packed and whole: before the shares near the cap.
     #[cfg(test)]
     pub(crate) fn packed(&self) -> &[GpuLight] {
         &self.packed
@@ -755,7 +793,7 @@ impl Lights {
     /// the cluster pass, if it runs this frame, bins the drawn lights (the count beside it).
     pub(crate) fn split_for_record(&mut self) -> (LightUpload<'_>, Option<(&ClusterPass, u32)>) {
         let Self {
-            ref packed,
+            ref sent,
             ref mut unsent,
             ref light_buffer,
             ref lists,
@@ -767,15 +805,15 @@ impl Lights {
             ..
         } = *self;
         let upload =
-            LightUpload { packed, unsent, light_buffer, lists: lists.buffer(), objects, capsule_bins, room };
-        let drawn = packed.len() as u32;
+            LightUpload { sent, unsent, light_buffer, lists: lists.buffer(), objects, capsule_bins, room };
+        let drawn = sent.len() as u32;
         (upload, cluster_pass.as_ref().filter(|_| bin).map(|pass| (pass, drawn)))
     }
 }
 
 /// The lights' share of a frame's uploads pass.
 pub(crate) struct LightUpload<'a> {
-    packed: &'a [GpuLight],
+    sent: &'a [GpuLight],
     unsent: &'a mut bool,
     light_buffer: &'a wgpu::Buffer,
     lists: &'a wgpu::Buffer,
@@ -788,10 +826,10 @@ impl LightUpload<'_> {
     /// Writes the lights if they changed, the per-object lists that did, and the capsules' masks
     /// on a frame that reads them, through `belt`.
     pub(crate) fn write(self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder) {
-        let Self { packed, unsent, light_buffer, lists, objects, capsule_bins, room } = self;
+        let Self { sent, unsent, light_buffer, lists, objects, capsule_bins, room } = self;
         capsule_bins.upload(belt, encoder);
         if std::mem::take(unsent) {
-            buffer::stage(belt, encoder, light_buffer, 0, bytemuck::cast_slice(packed));
+            buffer::stage(belt, encoder, light_buffer, 0, bytemuck::cast_slice(sent));
         }
         objects.flush(|first, written| {
             buffer::stage(belt, encoder, lists, u64::from(first) * LIST_BYTES, bytemuck::cast_slice(written));
@@ -827,46 +865,115 @@ fn effect_light(light: &VfxPointLight) -> LocalLight {
     }
 }
 
-/// Culls `lights` to `camera`'s view, keeps the `max` nearest it (ties to the lower index), the first `priority`
-/// of them before any other, and packs those into `packed`, in packet order. `candidates` is scratch.
+/// How far, in meters, before the nearest light the cap leaves out a kept one starts to fade (M6 Z3): about a
+/// quarter of a second of a run.
+const CAP_BAND: f32 = 2.0;
+
+/// How far inside the view's edge, in radians as the camera sees it, a light's range sphere reaches before it
+/// ranks by its distance alone (M6 Z3): nearer the edge it ranks behind the lights the cap keeps, so one that a
+/// turning camera brings in comes in through [`CAP_BAND`] and one it takes out leaves through it.
+const VIEW_BAND: f32 = 0.3;
+
+/// The luminance below which an effect's light (M6 N13) ranks behind the lights the cap keeps, the same way:
+/// about a street lamp's, so a burst's light fading in or out does it through [`CAP_BAND`].
+const FAINT: f32 = 1.0;
+
+/// A rank past any a light in the world has, finite so ranks still subtract.
+const BEYOND: f32 = 1.0e6;
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The share of its light a kept light ranked `rank` (a [`Candidate`]'s) draws, the nearest light the cap leaves
+/// out ranked `left_out`: 1 from [`CAP_BAND`] nearer, 0 where they change places.
+fn cap_share(rank: f32, left_out: f32) -> f32 {
+    smooth((left_out - rank) / CAP_BAND)
+}
+
+/// How much of a light ranks by its distance (M6 Z3), from 1 to 0 as its range sphere goes from [`VIEW_BAND`]
+/// inside the view's side planes to their edge (`planes`' first four), and for an effect's light as it goes
+/// from [`FAINT`] to nothing: linear, so its rank moves no faster near either end.
+fn presence(planes: &[Vec4; 5], eye: Vec3, light: &LocalLight, effect: bool) -> f32 {
+    let reach = planes[..4]
+        .iter()
+        .map(|plane| plane.truncate().dot(light.position) + plane.w + light.range)
+        .fold(f32::INFINITY, f32::min);
+    let seen = (reach / (light.position.distance(eye).max(light.range) * VIEW_BAND)).clamp(0.0, 1.0);
+    let strength = luminance(light.color.max(Vec3::ZERO) * light.intensity);
+    if effect { seen * (strength / FAINT).clamp(0.0, 1.0) } else { seen }
+}
+
+/// Culls `lights` to `camera`'s view, keeps the `max` nearest it by rank ([`Candidate::rank`]; ties to the lower
+/// index), the first `priority` of them before any other, and packs those into `packed`, in packet order, with the
+/// share of its light each draws beside it ([`cap_share`]; a light kept by its priority fades for no light without
+/// one). The lights from `effects` on are effects'. `candidates` is scratch.
 fn gather(
-    (lights, priority): (impl IntoIterator<Item = LocalLight>, u32),
+    (lights, priority, effects): (impl IntoIterator<Item = LocalLight>, u32, u32),
     camera: &CameraData,
     max: u32,
     candidates: &mut Vec<Candidate>,
-    packed: &mut Vec<GpuLight>,
+    (packed, shares): (&mut Vec<GpuLight>, &mut Vec<f32>),
 ) -> Gathered {
     let planes = frustum_planes(camera.proj * camera.view);
     candidates.clear();
     let mut culled = 0;
+    let distance = |light: &GpuLight| {
+        let [x, y, z, range] = light.position;
+        Vec3::new(x, y, z).distance(camera.position) - range
+    };
     for (index, light) in lights.into_iter().enumerate() {
         let visible = GpuLight::new(&light).filter(|_| sphere_visible(&planes, light.position, light.range));
         let Some(gpu) = visible else {
             culled += 1;
             continue;
         };
-        let distance = (light.position.distance(camera.position) - light.range).max(0.0);
         let index = index as u32;
-        candidates.push(Candidate { priority: index < priority, distance, index, light: gpu });
+        let present = presence(&planes, camera.position, &light, index >= effects);
+        candidates.push(Candidate { priority: index < priority, rank: 0.0, present, index, light: gpu });
     }
     let keep = max as usize;
+    if candidates.len() > keep {
+        // Where the cap falls, by each light's distance over the root of its presence: no nearer than any it
+        // leaves out ranks (a light ranked below is `present` of its way from its distance to `edge + CAP_BAND`,
+        // so the first `keep + 1` by this no further), moved by none coming in, which stands past every other,
+        // and by the root, slowly by one partly in.
+        for candidate in candidates.iter_mut() {
+            let away = distance(&candidate.light).max(0.0);
+            candidate.rank = if candidate.present > 0.0 { away / candidate.present.sqrt() } else { BEYOND };
+        }
+        let by_edge = |a: &Candidate, b: &Candidate| a.rank.total_cmp(&b.rank);
+        let edge = candidates.select_nth_unstable_by(keep, by_edge).1.rank.min(BEYOND);
+        for candidate in candidates.iter_mut() {
+            let distance = distance(&candidate.light);
+            candidate.rank = distance + (edge + CAP_BAND - distance).max(0.0) * (1.0 - candidate.present);
+        }
+    } else {
+        for candidate in candidates.iter_mut() {
+            candidate.rank = distance(&candidate.light);
+        }
+    }
     let dropped = candidates.len().saturating_sub(keep);
+    let mut left_out = None;
     if dropped > 0 {
         if keep > 0 {
             let nearest = |a: &Candidate, b: &Candidate| {
-                (b.priority.cmp(&a.priority))
-                    .then(a.distance.total_cmp(&b.distance))
-                    .then(a.index.cmp(&b.index))
+                (b.priority.cmp(&a.priority)).then(a.rank.total_cmp(&b.rank)).then(a.index.cmp(&b.index))
             };
-            candidates.select_nth_unstable_by(keep - 1, nearest);
+            let (_, &mut first, _) = candidates.select_nth_unstable_by(keep, nearest);
+            left_out = Some(first);
         }
         candidates.truncate(keep);
         candidates.sort_unstable_by_key(|candidate| candidate.index);
     }
     packed.clear();
+    shares.clear();
     let mut farthest = 0.0f32;
     for candidate in candidates.iter() {
         packed.push(candidate.light);
+        let nearer = left_out.filter(|first| first.priority == candidate.priority);
+        shares.push(nearer.map_or(1.0, |first| cap_share(candidate.rank, first.rank)));
         let [x, y, z, range] = candidate.light.position;
         let depth = -camera.view.transform_point3(Vec3::new(x, y, z)).z;
         farthest = farthest.max(depth + range);
@@ -1162,7 +1269,8 @@ mod tests {
 
     fn run(lights: &[LocalLight], max: u32) -> (Gathered, Vec<GpuLight>) {
         let mut packed = Vec::new();
-        let gathered = gather((lights.iter().copied(), 0), &camera(), max, &mut Vec::new(), &mut packed);
+        let into = (&mut packed, &mut Vec::new());
+        let gathered = gather((lights.iter().copied(), 0, u32::MAX), &camera(), max, &mut Vec::new(), into);
         (gathered, packed)
     }
 
@@ -1233,17 +1341,130 @@ mod tests {
         let mut lights: Vec<LocalLight> =
             depths.iter().map(|&depth| point(Vec3::new(depth * 0.1, 1.0, 5.0 - depth), 0.5)).collect();
         let mut packed = Vec::new();
-        let gathered = gather((lights.iter().copied(), 1), &camera(), 3, &mut Vec::new(), &mut packed);
+        let into = (&mut packed, &mut Vec::new());
+        let gathered = gather((lights.iter().copied(), 1, u32::MAX), &camera(), 3, &mut Vec::new(), into);
         let x = |depth: f32| depth * 0.1;
         assert_eq!(kept(&packed), [x(9.0), x(1.0), x(2.0)], "the far first light, then the two nearest");
         assert_eq!((gathered.priority, gathered.dropped), (1, 3));
         // Two priority lights over a cap of one: the nearer of them.
-        let gathered = gather((lights.iter().copied(), 2), &camera(), 1, &mut Vec::new(), &mut packed);
+        let into = (&mut packed, &mut Vec::new());
+        let gathered = gather((lights.iter().copied(), 2, u32::MAX), &camera(), 1, &mut Vec::new(), into);
         assert_eq!((kept(&packed), gathered.priority), (vec![x(9.0)], 1));
         // Behind the camera, out of reach: culled, priority or not.
         lights[0] = point(Vec3::new(0.0, 1.0, 50.0), 0.5);
-        let gathered = gather((lights.iter().copied(), 1), &camera(), 3, &mut Vec::new(), &mut packed);
+        let into = (&mut packed, &mut Vec::new());
+        let gathered = gather((lights.iter().copied(), 1, u32::MAX), &camera(), 3, &mut Vec::new(), into);
         assert_eq!((kept(&packed), gathered.priority, gathered.culled), (vec![x(1.0), x(2.0), x(3.0)], 0, 1));
+    }
+
+    /// Two lights change places at a cap of eight dark (M6 Z3): along a street of lamps in front of a camera walking
+    /// back and forth past them, inside some and outside others, what any of them gives changes by a little a
+    /// step, whichever the cap keeps; with two fewer than the cap, every one is whole to the bit.
+    #[test]
+    fn lights_change_places_at_the_cap_dark() {
+        let street: Vec<LocalLight> =
+            (0..12).map(|i| point(Vec3::new(i as f32 * 3.0, 3.0, -4.0 - (i % 3) as f32), 5.0)).collect();
+        let shares = |lights: &[LocalLight], x: f32| {
+            let eye = Vec3::new(x, 1.6, 12.0);
+            let camera = CameraData::look_at(eye, eye - Vec3::Z, Vec3::Y, 1.2, 3.0, 0.1);
+            let (mut candidates, mut packed, mut shares) = (Vec::new(), Vec::new(), Vec::new());
+            let into = (&mut packed, &mut shares);
+            let gathered = gather((lights.iter().copied(), 0, u32::MAX), &camera, 8, &mut candidates, into);
+            let mut all = vec![0.0; lights.len()];
+            for (candidate, &share) in candidates.iter().zip(&shares) {
+                all[candidate.index as usize] = share;
+            }
+            assert_eq!(gathered.culled, 0, "at {x}: the whole street is in view");
+            (all, gathered.dropped)
+        };
+        // 1 cm a step: a run at 60 frames a second is about 8.
+        let walk = || (0..1200).map(|step| 11.0 + step as f32 * 0.01);
+        let mut before = shares(&street, 11.0).0;
+        let (mut most, mut swaps) = (0.0f32, 0);
+        for x in walk() {
+            let (now, dropped) = shares(&street, x);
+            assert_eq!(dropped, 4);
+            assert!(now.iter().filter(|&&share| share == 1.0).count() >= 1, "at {x}: {now:?}");
+            for (was, is) in before.iter().zip(&now) {
+                most = most.max((is - was).abs());
+                swaps += u32::from(*was == 0.0 && *is > 0.0);
+            }
+            before = now;
+        }
+        assert!(swaps >= 2, "the walk changes which are kept: {swaps}");
+        assert!(most < 0.02, "a light changes by {most} in a step of 1 cm");
+        for x in walk().step_by(50) {
+            let (now, dropped) = shares(&street[3..9], x);
+            assert_eq!((now, dropped), (vec![1.0; 6], 0), "at {x}");
+        }
+        let light = GpuLight::new(&street[0]).expect("valid");
+        assert_eq!(light.at(1.0), light);
+        assert_eq!(light.at(0.0).radiance, [0.0, 0.0, 0.0, light.radiance[3]], "its reach stays");
+    }
+
+    /// The shares a cap of eight gives `lights` (by index, 0 for a light not kept) for a camera at `eye` facing
+    /// `yaw` radians round from -z, and how many it left out.
+    fn shares_facing(lights: &[LocalLight], effects: u32, eye: Vec3, yaw: f32) -> (Vec<f32>, u32) {
+        let ahead = Vec3::new(-yaw.sin(), -0.1, -yaw.cos());
+        let camera = CameraData::look_at(eye, eye + ahead, Vec3::Y, 1.0, 16.0 / 9.0, 0.1);
+        let (mut candidates, mut packed, mut shares) = (Vec::new(), Vec::new(), Vec::new());
+        let into = (&mut packed, &mut shares);
+        let gathered = gather((lights.iter().copied(), 0, effects), &camera, 8, &mut candidates, into);
+        let mut all = vec![0.0; lights.len()];
+        for (candidate, &share) in candidates.iter().zip(&shares) {
+            all[candidate.index as usize] = share;
+        }
+        (all, gathered.dropped)
+    }
+
+    /// A camera turning on the spot in a square of lamps, a tenth of a degree a frame, brings lamps into the view
+    /// and takes others out of it while the cap of eight binds throughout (M6 Z3): no light's share, kept or not,
+    /// changes by more than about a third in a frame, where a lamp coming into view pushed the eighth out whole.
+    #[test]
+    fn a_turning_camera_changes_the_lights_at_the_cap_dark() {
+        let mut rng = Rng(0x5A93);
+        let mut lamps = Vec::new();
+        for i in -5..=5 {
+            for j in -5..=5 {
+                let at =
+                    Vec3::new(i as f32 * 9.0 + rng.range(-2.0, 2.0), rng.range(2.5, 4.0), j as f32 * 9.0);
+                lamps.push(point(at + Vec3::Z * rng.range(-2.0, 2.0), rng.range(4.0, 8.0)));
+            }
+        }
+        let eye = Vec3::new(0.3, 1.6, 0.2);
+        let steps = 3600;
+        let yaw = |step: u32| (step as f32 * 0.1).to_radians();
+        let mut before = shares_facing(&lamps, u32::MAX, eye, yaw(0)).0;
+        let (mut most, mut swaps) = (0.0f32, 0);
+        for step in 1..=steps {
+            let (now, dropped) = shares_facing(&lamps, u32::MAX, eye, yaw(step));
+            assert!(dropped >= 4, "at step {step}: the cap binds");
+            for (was, is) in before.iter().zip(&now) {
+                most = most.max((is - was).abs());
+                swaps += u32::from(*was == 0.0 && *is > 0.0);
+            }
+            before = now;
+        }
+        assert!(swaps >= 20, "the turn changes which are kept: {swaps}");
+        assert!(most < 0.35, "a light changes by {most} in a tenth of a degree");
+
+        // An effect's light beside the camera brightening from nothing to a lamp's strength over a second and a
+        // half, and back, takes the eighth's place and gives it back as gently.
+        let effect = lamps.len();
+        lamps.push(LocalLight { intensity: 0.0, ..point(eye + Vec3::new(0.5, 0.0, -2.0), 4.0) });
+        let (mut most, mut kept) = (0.0f32, false);
+        let mut before = shares_facing(&lamps, effect as u32, eye, 0.0).0;
+        for frame in 1..=180 {
+            lamps[effect].intensity = 1.0 - (frame as f32 / 90.0 - 1.0).abs();
+            let (now, _) = shares_facing(&lamps, effect as u32, eye, 0.0);
+            for (was, is) in before.iter().zip(&now) {
+                most = most.max((is - was).abs());
+            }
+            kept |= now[effect] == 1.0;
+            before = now;
+        }
+        assert!(kept, "the effect's light is whole at its brightest");
+        assert!(most < 0.35, "a light changes by {most} in a frame of the effect's");
     }
 
     #[test]

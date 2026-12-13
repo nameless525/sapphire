@@ -593,6 +593,11 @@ impl SnowPress {
         self.marks.frame_lost();
     }
 
+    /// The last frame prepared ran: its trenches' marks are kept, whatever a later frame that prepared nothing does.
+    pub(crate) fn frame_ran(&mut self) {
+        self.marks.frame_ran();
+    }
+
     fn write(&mut self, queue: &wgpu::Queue, uniforms: PressUniforms) {
         if uniforms != self.written {
             queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
@@ -875,10 +880,13 @@ mod tests {
         let eye = Vec3::new(0.0, 1.6, -3.0);
         // Along the lane, at 3 m/s: a push of 0.6 + 0.4 * 3 / 6 = 0.8, times 0.3 / 0.4 of the full press.
         let lane = (0.8 * 0.3 / FULL_PRESS_RADIUS * f32::from(PRESS_UNITS)) as u16;
-        // The footprint softens from a quarter of its radius out, so a texel's centre off the lane's middle reads less.
+        // The footprint softens from a quarter of its radius out, so the texel holding z = 0, whose centre is half a
+        // texel off the lane's middle, holds the profile there.
+        let off = 0.5 * GRID.texel_metres();
+        let lane = (f32::from(lane) * (1.0 - smoothstep(0.25 * 0.3, 1.1 * 0.3, off))) as u16;
         for x in [-1.5, -0.5, 0.0, 0.7, 1.4] {
             let pressed = twin.at(eye, x, 0.0);
-            assert!(pressed.abs_diff(lane) <= 5_000, "({x}, 0): {pressed} against {lane}");
+            assert!(pressed.abs_diff(lane) <= 2_000, "({x}, 0): {pressed} against {lane}");
         }
         // Beside it and before its start the snow is untouched.
         for (x, z) in [(0.0, 1.0), (0.0, -0.8), (-3.0, 0.0), (4.0, 0.0)] {

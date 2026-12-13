@@ -5012,6 +5012,8 @@ impl Renderer {
         }
         self.hold.settle(ran);
         if ran {
+            // Deep snow's trenches keep what the frame that ran pressed, whatever a later held frame does (M6 V8b).
+            self.field.trail_frame_ran();
             self.pending_cut = false;
             self.pending_settle = false;
             return;

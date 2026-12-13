@@ -43,16 +43,19 @@ const TRENCH_FADE: f32 = 2.0;
 const TRENCH_DEPTH: f32 = 0.3;
 // The press under which its edge is a rim, and how high the rim stands, in shares of the snow's depth.
 const TRENCH_RIM: f32 = 0.3;
-const TRENCH_RIM_LIFT: f32 = 0.16;
+const TRENCH_RIM_LIFT: f32 = 0.1;
+// The slope a metre over which the rim comes in: a fresh wall (about 2 a metre) keeps it whole, a filling trench's
+// shallow wall little of it, a trench's middle (no slope) none, so a trench never stands above the snow.
+const TRENCH_RIM_SLOPE: f32 = 0.5;
 // The presses between which the floor comes in, what pressed snow is to the snow about it, and how much brighter the
 // rim's loose snow.
-const TRENCH_FLOOR: vec2<f32> = vec2<f32>(0.2, 0.55);
+const TRENCH_FLOOR: vec2<f32> = vec2<f32>(0.08, 0.4);
 const TRENCH_FLOOR_TINT: vec3<f32> = vec3<f32>(0.8, 0.86, 0.95);
-const TRENCH_RIM_TINT: f32 = 0.06;
+const TRENCH_RIM_TINT: f32 = 0.02;
 // How much of the key light the floor loses, so it takes snow's own cool shade, and how much of the sky's light the
 // trench loses at its floor (it sees less of the sky).
-const TRENCH_FLOOR_SHADE: f32 = 0.8;
-const TRENCH_FLOOR_SKY: f32 = 0.5;
+const TRENCH_FLOOR_SHADE: f32 = 0.6;
+const TRENCH_FLOOR_SKY: f32 = 0.35;
 // The least the sight falls, as a share of its length, for the relief's reach: lower sights reach no farther.
 const TRENCH_GRAZING: f32 = 0.2;
 
@@ -107,19 +110,21 @@ fn trench_press(ground: vec2<f32>) -> vec3<f32> {
     return fade * vec3<f32>(dot(sums, along), slope);
 }
 
-// How high the rim stands at press `press`, 0 to 1: none where nothing is pressed or past TRENCH_RIM.
-fn trench_rim(press: f32) -> f32 {
+// How high the rim stands at press `press` whose slope is `slope` a metre, 0 to 1: none where nothing is pressed or
+// past TRENCH_RIM, and only on a wall (TRENCH_RIM_SLOPE), never on a trench's middle.
+fn trench_rim(press: f32, slope: vec2<f32>) -> f32 {
     let t = saturate(press / TRENCH_RIM);
     let side = 4.0 * t * (1.0 - t);
-    return side * side;
+    return side * side * saturate(length(slope) * TRENCH_RIM_SLOPE);
 }
 
-// The snow's surface over the untouched snow's at press `press`, in shares of the snow's depth (x), and how that
-// changes with the press (y).
-fn trench_lift(press: f32) -> vec2<f32> {
+// The snow's surface over the untouched snow's at press `press` whose slope is `slope` a metre, in shares of the
+// snow's depth (x), and how that changes with the press (y; the rim's gate taken as constant).
+fn trench_lift(press: f32, slope: vec2<f32>) -> vec2<f32> {
     let t = saturate(press / TRENCH_RIM);
+    let gate = saturate(length(slope) * TRENCH_RIM_SLOPE);
     let rising = 32.0 * t * (1.0 - t) * (1.0 - 2.0 * t) / TRENCH_RIM;
-    return vec2<f32>(TRENCH_RIM_LIFT * trench_rim(press) - press, TRENCH_RIM_LIFT * rising - 1.0);
+    return vec2<f32>(TRENCH_RIM_LIFT * trench_rim(press, slope) - press, TRENCH_RIM_LIFT * rising * gate - 1.0);
 }
 
 // The trench a pixel at `position`, seen along `view_dir` (toward the camera), shows where snow `snow` of a share
@@ -167,7 +172,7 @@ fn trench_snow(snow: f32, share: f32, trench: Trench) -> f32 {
 // What a trench in snow `snow` makes of the snow's albedo: its floor pressed, its rim loose.
 fn trench_tint(snow: f32, trench: Trench) -> vec3<f32> {
     let floor_tint = mix(vec3<f32>(1.0), TRENCH_FLOOR_TINT, trench_floor(trench) * snow);
-    return floor_tint * (1.0 + TRENCH_RIM_TINT * trench_rim(trench.press) * snow);
+    return floor_tint * (1.0 + TRENCH_RIM_TINT * trench_rim(trench.press, trench.slope) * snow);
 }
 
 // What a trench leaves of the key light (x) and the sky's (y) where it was pressed into snow `snow` (the share before
@@ -179,7 +184,7 @@ fn trench_light(snow: f32, trench: Trench) -> vec2<f32> {
 
 // `normal` over a trench's walls: the ground's, leaned by the snow's slope.
 fn trench_normal(normal: vec3<f32>, trench: Trench) -> vec3<f32> {
-    let lean = trench_lift(trench.press).y * trench.depth * trench.slope;
+    let lean = trench_lift(trench.press, trench.slope).y * trench.depth * trench.slope;
     return normalize(normal - normal.y * vec3<f32>(lean.x, 0.0, lean.y));
 }
 

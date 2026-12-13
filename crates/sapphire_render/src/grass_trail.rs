@@ -764,6 +764,11 @@ impl GrassTrail {
         self.press.frame_lost();
     }
 
+    /// The last frame prepared ran: deep snow's trenches keep what it pressed (M6 V8b).
+    pub(crate) fn frame_ran(&mut self) {
+        self.press.frame_ran();
+    }
+
     /// Starts over at a zone's load (its field's kinds set or cleared, or the renderer's
     /// [`reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer) on any zone's change): the next
     /// frame clears the buffer, deep snow's press with it, and reads every body as standing, so a trip that lands

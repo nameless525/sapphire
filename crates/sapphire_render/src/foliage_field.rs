@@ -2261,6 +2261,11 @@ impl FoliageField {
         self.trail.frame_lost();
     }
 
+    /// The last frame prepared ran (the renderer's `settle_last_frame`).
+    pub(crate) fn trail_frame_ran(&mut self) {
+        self.trail.frame_ran();
+    }
+
     /// Whether the last prepared frame draws the field in the main view.
     pub(crate) fn draws_main(&self) -> bool {
         !self.lists.main.is_empty()

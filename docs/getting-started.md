@@ -134,7 +134,7 @@ The sandbox has offscreen modes that never open a window or take focus, so they'
 
 | Mode | What it does |
 |---|---|
-| `--capture <png> [--capture-ticks N] [--capture-frames F]` | Simulates N fixed ticks, draws F frames (TAA builds its history over several) and writes the last. The golden images run on it. |
+| `--capture <png> [--capture-ticks N] [--capture-frames F]` | Simulates N fixed ticks, draws F frames (TAA builds its history over several) and writes the last. The golden images run on it. With `--capture-every E` it also writes a sequence (below). |
 | `--bench <frames>` | Runs the per-frame CPU path that many times, and logs CPU time and allocations per frame. |
 | `--offscreen` (`dev` builds) | Draws at 60 frames a second until stopped, with hot reload and live link: what a phone runs, without a window. |
 
@@ -143,6 +143,20 @@ They render at `--size WxH` (1920x1080 by default). `--tier` picks a quality tie
 ```bash
 cargo xtask run --platform desktop --release -- --look-dev hero --time-of-day 18 --tier desktop-high --capture-ticks 90 --capture-frames 32 --capture hero.png --size 2560x1440
 ```
+
+To judge motion (shimmer, ghosting, pops), `--capture-every <ticks>` also writes one frame in `<ticks>` beside the PNG, as `<name>-NNNNN.png`, numbered by tick. `--capture-frames` says how many frames play, at the tier's own rate: a tick apart at 60 frames a second, two on Mobile-Low, which runs at 30. `--capture-step` picks another, and `<ticks>` must be a multiple of it. This writes a fight's first ten seconds at ten frames a second, the last the same frame as `fight.png`:
+
+```bash
+cargo xtask run --platform desktop --release -- --capture fight.png --size 1280x720 --capture-ticks 600 --capture-frames 600 --capture-every 6 --arena --replay tests/replays/arena-fight-won.sreplay --cues --blade on --tier desktop-high
+```
+
+What a sequence shows and doesn't:
+
+- **Streaming:** a zone's streaming settles between frames, so nothing comes in late, as it can on a slow disk. A place still appears whole, in one tick, as it comes within the tier's reach: that pop is the game's. Textures are whole from the first frame, as in every capture, unless `--texture-streaming on`.
+- **Two runs:** with `--aa msaa` they match byte for byte. With TAA they can differ: on Metal by a code value in a few pixels, and by more through a zone trip.
+- **A folder in use:** it stops rather than mix with another sequence's frames of the same name, and never deletes any. A run that stops partway leaves the frames it had written.
+
+It isn't for `--game` or `--draw-every`, and a replay that travels between zones needs `--capture-through-trips`.
 
 ```bash
 cargo xtask run --platform desktop --release -- --bench 600

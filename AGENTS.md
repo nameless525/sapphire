@@ -131,7 +131,7 @@ cargo xtask golden --scene <name>      # one golden image, rendered offscreen on
 cargo test -p sapphire_render --test gpu --locked -- --ignored --test-threads=1   # renderer GPU tests
 ```
 
-The sandbox runs headless with `--capture <png>`, `--bench <frames>` or `--offscreen` (a dev build). Without one of them it opens a window.
+The sandbox runs headless with `--capture <png>`, `--bench <frames>` or `--offscreen` (a dev build). Without one of them it opens a window. `--capture-every <ticks>` writes a capture as a sequence of frames too, to judge motion by ([getting-started.md](docs/getting-started.md#without-a-window)).
 
 **Before review, all of these pass** (CI's Lint and Test jobs):
 

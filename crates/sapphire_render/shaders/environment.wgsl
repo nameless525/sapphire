@@ -137,9 +137,11 @@
 // faces up past 0.55, sand past 0.75 and frost on every face but the undersides, each by the frame's share, in
 // world-space patches as snow and sand come in, and none under the shelter; flat cover colors, snow flattening
 // the normal map and taking a cool shade, and a covered metal shedding its sheen; sparse flat-topped glints in snow
-// and frost where a facet turns the key light toward the camera, on the tiers with them (`COVER_GLINTS`). All of
-// it is in the pipelines built for a frame with a cover (`COVER_SURFACES`), which the renderer swaps in while the
-// frame's snow, sand or frost is above 0, so a bare frame, dry or wet, draws exactly as before.
+// and frost where a facet turns the key light toward the camera, on the tiers with them (`COVER_GLINTS`).
+// Bodies press trenches into the snow (M6 V8b, trench.wgsl's functions) on the tiers with a press
+// (`COVER_TRENCHES`).
+// All of it is in the pipelines built for a frame with a cover (`COVER_SURFACES`), which the renderer swaps in while
+// the frame's snow, sand or frost is above 0, so a bare frame, dry or wet, draws exactly as before.
 // Ice (M6 V6, `sapphire_render::ice_surfaces`, ice.wgsl's functions): a frozen body's sheet, its cooked water mesh
 // drawn through `vs_ice` (and `vs_ice_equal`, its `Equal` twin's) in the pipelines built with `ICE_SURFACES`, with
 // the ice material the renderer makes from its water's. The sheet is the material's lighting over ice.wgsl's albedo: a pale glossy top in cloudy and clear
@@ -780,6 +782,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     let cover_frame = COVER_SURFACES;
     var cover: Cover;
     var covered = 0.0;
+    var trench: Trench;
     if cover_frame {
         let geometric = safe_normalize(in.world_normal);
         let level = cover_level(in.world_position.xz);
@@ -787,12 +790,21 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         let up = cover_up(geometric, surface.normal);
         let exposure = cover_exposure(shelter_map, frame.shelter, in.world_position, geometric);
         cover = surface_cover(shares, up, level, fwidth(level), exposure);
+        // Trenches in deep snow (M6 V8b).
+        if COVER_TRENCHES > 0u && cover.snow > 0.0 {
+            trench = trench_at(in.world_position, surface.view_dir, cover.snow, shares.x);
+            cover.snow = trench_snow(cover.snow, shares.x, trench);
+        }
         covered = cover_hides(cover);
         // Where nothing lies, the surface keeps its albedo, normal and roughness as they were.
         if covered > 0.0 {
             base = vec4<f32>(cover_albedo(base.rgb, cover), base.a);
             surface.normal = cover_normal(surface.normal, geometric, cover);
             surface.roughness = max(cover_roughness(surface.roughness, cover), MIN_ROUGHNESS);
+        }
+        if COVER_TRENCHES > 0u && trench.press > 0.0 {
+            base = vec4<f32>(base.rgb * trench_tint(cover.snow, trench), base.a);
+            surface.normal = trench_normal(surface.normal, trench);
         }
     }
     // Ice (M6 V6): only in the ice pipelines, whose material's albedo is the ice's tint. The sheet's albedo and its
@@ -904,7 +916,8 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
                 footprint,
                 frame.cover.y,
             );
-            color += key_radiance * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost));
+            color += key_radiance
+                * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost) * (1.0 - trench_floor(trench)));
         }
     }
     // The ice's glints on its top in the key light (M6 V6), on the tiers with them.

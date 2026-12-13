@@ -20,7 +20,8 @@
 // the ground by its facing and the frame's shares, none under the shelter, with snow's cool shade and its glints,
 // as the environment's surfaces take them, its patches feathered wider than theirs (M6 W21, `terrain_cover`). Only in
 // the main pass's covered pipelines (`COVER_SURFACES`, `TerrainPipelines::covered`), which a frame with a cover
-// draws through, so a bare frame draws as before.
+// draws through, so a bare frame draws as before. Bodies press trenches into its snow (M6 V8b, trench.wgsl's
+// functions) on the tiers with a press (`COVER_TRENCHES`).
 //
 // The weather's wet (M6 W24), in the same pipelines, which a wet frame draws through too on every tier but
 // Mobile-Low (`TERRAIN_WET`): under any cover, the ground darker by the frame's wetness where the sky reaches it, as
@@ -591,6 +592,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let cover_frame = COVER_SURFACES;
     var cover: Cover;
     var covered = 0.0;
+    var trench: Trench;
     if cover_frame {
         let level = cover_level(in.world_position.xz);
         let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
@@ -601,10 +603,19 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
             ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * soak;
         }
         cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, fwidth(level), exposure);
+        // Trenches in deep snow (M6 V8b).
+        if COVER_TRENCHES > 0u && cover.snow > 0.0 {
+            trench = trench_at(in.world_position, v, cover.snow, shares.x);
+            cover.snow = trench_snow(cover.snow, shares.x, trench);
+        }
         covered = cover_hides(cover);
         if covered > 0.0 {
             ground.albedo = cover_albedo(ground.albedo, cover);
             ground.normal = cover_normal(ground.normal, geometric, cover);
+        }
+        if COVER_TRENCHES > 0u && trench.press > 0.0 {
+            ground.albedo *= trench_tint(cover.snow, trench);
+            ground.normal = trench_normal(ground.normal, trench);
         }
     }
     let n = ground.normal;
@@ -640,7 +651,8 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         if COVER_GLINTS {
             let footprint = max(length(position_dx), length(position_dy));
             let glint = cover_glint(in.world_position, geometric, v, l, footprint, frame.cover.y);
-            color += frame.sun_radiance.rgb * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost));
+            color += frame.sun_radiance.rgb
+                * (GLINT_INTENSITY * glint * lit * saturate(cover.snow + cover.frost) * (1.0 - trench_floor(trench)));
         }
     }
     // The ground's final colour, with the frame's fog over it, as every world pass's.

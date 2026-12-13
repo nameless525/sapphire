@@ -395,6 +395,7 @@
 //! | 0 frame | 23: `u32` texture | fragment | the shelter map (M6 W6), the roof heights about the camera the world's wet surfaces read (M6 W7); the world's frame group alone | when the camera's shelter moves |
 //! | 0 frame | 25: texture | fragment | the traced reflections (M6 W10, `screen_reflections`), colour × confidence and confidence at half or a quarter of the scene's size, which the environment's wet surfaces, the water and the anime characters' reflection add read on a renderer that traces; the world's and the characters' frame groups (the sky's leaves it out); on Mobile-High, which traces nothing, the characters mirrored in water (M6 W11, `planar_reflection`) at half the scene's size, colour × coverage and coverage, which the water reads; a transparent 1 × 1 stand-in where neither is drawn, in every inset and in the mirror's own view | the screen reflections' pass, on a frame where something asks; the planar reflection's pass, on a frame that mirrors |
 //! | 0 unpack | 24: `u32` texture | fragment | the scene prepass's `character values` (M6 F4), the only binding of the layout the character section's unpacking triangle binds (`Layouts::character_depth`); 24 is reserved for it, so group 0's own numbering never takes it | the scene prepass's character section |
+//! | 0 frame | 26: storage | fragment | deep snow's press (M6 V8b, `trenches`): where its square lies, then its texels, which the weather's cover and the footprints' stamps read; the world's frame group alone | the `grass trail` pass, after a refill of the press |
 //! | 1 view | uniform, dynamic offset | vertex, fragment, compute | matrices (this frame's and the last drawn one's view-projection), camera, viewport | `record` |
 //! | 2 scene | 0: storage | vertex | instance transforms (current and last drawn) and character entries, by slot | `prepare`, changed instances only, and once more when they come to rest |
 //! | 2 scene | 1: storage | vertex, fragment | the drawn family's material blocks, by slot: a scene group per family meshes draw with, each its own layout | the uploads pass, changed slots only |
@@ -405,20 +406,21 @@
 //! pipeline layout's bindings by visibility, not by what its shaders read. The characters' (the
 //! anime character family's surfaces, outlines and eyes through hair, and the scene and outline
 //! prepasses) leaves out the probe atlas, the brick table, GTAO, the reflection probes' cells and
-//! uniforms, the shelter map and the traced reflections (12, 13, 15, 18, 19, 23, 25); the world's (the environment, foliage,
+//! uniforms, the shelter map and the traced reflections (12, 13, 15, 18, 19, 23, 25) and deep
+//! snow's press (26); the world's (the environment, foliage,
 //! fog cards, terrain, the effects and the debug views' passes over the frame) leaves out the
 //! characters' entries and the character prepass's depth and IDs (3, 8, 9). A renderer whose scene prepass draws the characters first (M6 F4) makes a third,
 //! `FrameGroup::Prepass`, which that pass binds: the characters' without the character prepass's
 //! depth and IDs (8, 9), which the triangle after it writes. The sky and its cube's faces bind a
-//! fourth, `FrameGroup::Sky`: the world's without the shelter map and the traced reflections (23, 25), which no
+//! fourth, `FrameGroup::Sky`: the world's without the shelter map and the traced reflections (23, 25) and deep snow's press (26), which no
 //! sky reads, so the
 //! sky's own group 2 keeps its storm noise (M6 Y4) within the fragment stage's 16 textures.
 //! The frame makes a bind group of each, and the main pass binds a draw's family's as it binds
 //! its scene group. At the device's floor of 16 sampled textures and 4 storage buffers a stage,
 //! the anime character family's fragment stage has 1 texture free and no storage buffer, the
-//! environment's none and 1, fog cards' and foliage's 3 and 1, since both groups bind the capsules
+//! environment's none and none, fog cards' and foliage's 3 and none, since both groups bind the capsules
 //! by cluster (22, M5 L18) and the world's the shelter map (23, M6 W7) and the traced reflections (25,
-//! M6 W10); the sky's, with its group
+//! M6 W10) and, as a storage buffer, deep snow's press (26, M6 V8b); the sky's, with its group
 //! 2, has no texture free and 2 storage buffers
 //! (`pipelines::tests::each_family_counts_the_binding_slots_it_leaves_free`).
 //!
@@ -1039,6 +1041,7 @@ pub mod snow_press;
 pub mod temporal;
 pub mod terrain;
 pub mod texture;
+pub mod trenches;
 mod ui;
 mod unseen;
 pub mod vfx;

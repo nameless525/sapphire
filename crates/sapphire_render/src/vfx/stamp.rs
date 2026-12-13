@@ -19,7 +19,8 @@
 //!   the environment's cover surfaces read them), toward the cover's own cool shade, so a print in snow reads as a
 //!   shadowed hollow, never a stain; the whole pixel scaled by the key light's bend over the depth's slope (ambient
 //!   too), the wall facing the light lit and the far one shaded; the rim a little lifted. The fog in front scales the
-//!   whole fogged pixel, as a darkening decal's. Scene color's alpha is never written.
+//!   whole fogged pixel, as a darkening decal's. Scene color's alpha is never written. In a trench pressed into the
+//!   snow (M6 V8b, [`trenches`](crate::trenches)) a print takes the darker of its shade and the trench's floor's.
 //! - **Where they lie:** 2 cm over the ground along its normal (the shader's `STAMP_LIFT`), so a quad laid flat on
 //!   a terrain's triangles, which a coarser level may draw a centimetre higher, still passes the depth test.
 //! - **What they can't do:** a stamp is flat, not projected, so it doesn't wrap over a step's edge; its bend
@@ -110,6 +111,8 @@ pub(super) struct StampBuilder {
     layout: wgpu::PipelineLayout,
     samples: u32,
     depth_format: wgpu::TextureFormat,
+    /// The trenches' constant (M6 V8b, `SnowPressSettings::trench_constant`).
+    trenches: Option<(&'static str, f64)>,
     builds: PipelineBuilds,
 }
 
@@ -127,7 +130,8 @@ impl StampBuilder {
     /// The stamps' pipeline of the main pass, as a decal's: its samples and depth, testing and never writing it,
     /// pulled toward the eye; a strip of four corners per instance; the color alone written, multiplied.
     fn pipeline(&self, module: &wgpu::ShaderModule) -> wgpu::RenderPipeline {
-        let constants = [(PULL_CONSTANT, f64::from(PULL))];
+        let mut constants = vec![(PULL_CONSTANT, f64::from(PULL))];
+        constants.extend(self.trenches);
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         self.builds.render(
@@ -231,6 +235,7 @@ fn builder(maker: &VfxMaker) -> (StampBuilder, wgpu::BindGroupLayout) {
         layout,
         samples: maker.samples,
         depth_format: maker.depth_format,
+        trenches: maker.trenches,
         builds: maker.builds.clone(),
     };
     (builder, buffers)

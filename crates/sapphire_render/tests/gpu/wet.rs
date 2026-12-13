@@ -31,8 +31,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, ColorGrade, DirectionalLight, EnvironmentSettings,
-    EnvironmentSpecular, FramePacketRing, InstanceId, MaterialHandle, MeshInstance, Msaa, PipelineInventory,
+    AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
+    CharacterLighting, ColorGrade, DirectionalLight, EnvironmentSettings, EnvironmentSpecular,
+    FramePacketRing, InstanceId, MaterialDrive, MaterialHandle, MeshInstance, Msaa, PipelineInventory,
     PostParams, PrecipitationFrame, PrecipitationSettings, ProbeKeys, ProbeLookup, RainSurfaceSettings,
     RainSurfaceStats, ReflectionSettings, RenderSettings, RenderStats, Renderer, ShelterMap, SkyGradient,
     ToneCurve, VfxStamp, ViewData, Vignette, Weather,
@@ -215,6 +216,8 @@ struct Harness {
     stamps: Vec<VfxStamp>,
     /// The frame's frost (M6 V5), every frame.
     frost: f32,
+    /// Characters' bodies, which press the snow (M6 V8b); nothing of them draws.
+    bodies: Vec<CharacterBody>,
 }
 
 impl Harness {
@@ -253,6 +256,7 @@ impl Harness {
             time: 0.0,
             stamps: Vec::new(),
             frost: 0.0,
+            bodies: Vec::new(),
         }
     }
 
@@ -310,6 +314,17 @@ impl Harness {
         packet.instances.changed.append(&mut self.added);
         packet.stamps.clone_from(&self.stamps);
         packet.frost = self.frost;
+        let sun = packet.sun;
+        for (id, &body) in self.bodies.iter().enumerate() {
+            packet.characters.push(CharacterInstance {
+                id: InstanceId(1_000_000 + id as u64),
+                lighting: CharacterLighting::unstyled(sun),
+                face: CharacterFace::default(),
+                body,
+                opacity: 1.0,
+                drive: MaterialDrive::NONE,
+            });
+        }
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
         let mut graph = FrameGraph::new();

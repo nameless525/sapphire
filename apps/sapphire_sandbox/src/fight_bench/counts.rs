@@ -1096,7 +1096,7 @@ const GROUPS: [&str; 26] = [
 /// to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a) with its
 /// light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7), the glare's
 /// (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 413] = [
+pub(crate) static COUNT_ROWS: [CountRow; 415] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1722,12 +1722,14 @@ pub(crate) static COUNT_ROWS: [CountRow; 413] = [
     row(FOLIAGE_FIELD, "grass trail refills", |c| u64::from(c.grass_trail.refills)),
     row(FOLIAGE_FIELD, "grass trail texels brought in", |c| u64::from(c.grass_trail.texels_brought_in)),
     // M6 V8a: deep snow's press in that buffer: the bodies pressing, the texels its draw wrote (none a frame with no
-    // body, no snowfall and nothing brought in), its refills and its two textures' bytes (none where the load lays no
-    // cover).
+    // body, no snowfall and nothing brought in), its refills and the bytes it holds (none where the load lays no
+    // cover); and M6 V8b's, the bytes copied for its trenches and the square metres of ground with one in view.
     row(FOLIAGE_FIELD, "snow press bodies", |c| u64::from(c.grass_trail.press.bodies)),
     row(FOLIAGE_FIELD, "snow press texels", |c| u64::from(c.grass_trail.press.texels)),
     row(FOLIAGE_FIELD, "snow press refills", |c| u64::from(c.grass_trail.press.refills)),
     row(FOLIAGE_FIELD, "snow press bytes", |c| c.grass_trail.press.bytes),
+    row(FOLIAGE_FIELD, "snow press copied bytes", |c| c.grass_trail.press.copied),
+    row(FOLIAGE_FIELD, "snow trenches in view", |c| u64::from(c.grass_trail.press.trenches)),
     // The frames each started over, every texel at rest: the first, and the first after a zone's change (M6 V8a).
     row(FOLIAGE_FIELD, "grass trail starts", |c| u64::from(c.grass_trail.started)),
     row(FOLIAGE_FIELD, "snow press starts", |c| u64::from(c.grass_trail.press.started)),

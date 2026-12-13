@@ -560,8 +560,8 @@ pub(crate) struct Options {
     /// default, is the tier's (on).
     pub grass_trail: Option<bool>,
     /// `--snow-press on|off`: whether bodies press deep snow (M6 V8a, `RenderSettings::snow_press`, made only where
-    /// the load may lay a cover), the `snow-press` probe's two arms; any build. `None`, the default, is the tier's
-    /// (on but on Mobile-Low).
+    /// the load may lay a cover) and the snow draws their trenches (V8b), the `snow-press` probe's two arms; any
+    /// build. `None`, the default, is the tier's (on but on Mobile-Low).
     pub snow_press: Option<bool>,
     /// `--probes`: the courtyard with its arcade, lit by the ambient probe grid baked for both
     /// (M1 W5). Implies `--environment`.

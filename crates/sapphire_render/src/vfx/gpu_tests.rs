@@ -13,7 +13,7 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
     let builds = PipelineBuilds::new(None);
     let sources = ShaderSources::compiled_in();
     let frame = layouts.frame(crate::pipelines::FrameGroup::World);
-    let off = DistortionResolution::Off;
+    let off = (DistortionResolution::Off, None);
     let mut vfx = Vfx::new(
         &gpu,
         [frame, &layouts.view],
@@ -117,7 +117,7 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
             [frame, &layouts.view],
             (1, DEPTH_FORMAT),
             after_resolve,
-            DistortionResolution::Off,
+            (DistortionResolution::Off, None),
             FogVolumeSettings::default(),
             &builds,
         );
@@ -146,7 +146,7 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
         [frame, &layouts.view],
         (1, DEPTH_FORMAT),
         true,
-        DistortionResolution::Off,
+        (DistortionResolution::Off, None),
         FogVolumeSettings::default(),
         &builds,
     );

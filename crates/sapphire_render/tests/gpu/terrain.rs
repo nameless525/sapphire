@@ -16,9 +16,10 @@ use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::terrain::{TerrainLook, TerrainShape, TerrainTile, TerrainTiles};
 use sapphire_render::{
-    CameraData, DebugView, DirectionalLight, FramePacket, LightKind, LightPath, LocalLight, MainDepth, Msaa,
-    PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShaderFile, ShaderSources,
-    ShadowSettings, ShelterMap, StormDeck, StormSky, ViewData,
+    CameraData, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting, DebugView,
+    DirectionalLight, FramePacket, InstanceId, LightKind, LightPath, LocalLight, MainDepth, MaterialDrive,
+    Msaa, PipelineInventory, PrecipitationFrame, RenderSettings, RenderStats, ShaderFile, ShaderSources,
+    ShadowSettings, ShelterMap, SnowPressSettings, StormDeck, StormSky, ViewData,
 };
 
 use super::vfx::{GREY, Harness, SIDE, flat_settings, temporal_settings};
@@ -1420,6 +1421,70 @@ fn rain_darkens_terrain_where_the_sky_reaches_it_and_a_dry_frame_draws_as_before
     assert!(dark * 20 > seen * 19, "the rain darkens the ground: {dark} of {seen}");
     let roofed = open.render(sheltered);
     assert!(each().all(|pixel| roofed.linear(pixel) == soaked.linear(pixel)), "no shelter read");
+}
+
+/// Trenches on terrain (M6 V8b): a body's walk through the snow darkens the ground along its path and leaves the rest
+/// as the snow without a press draws it, to the byte.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walk_leaves_a_trench_in_terrains_snow_and_nothing_beside_it() {
+    let camera = looking_down([0.0, 0.0], 3.0);
+    let level = metres(raw_height(0.0));
+    let walked = |settings: RenderSettings| {
+        let mut harness = Harness::new(settings);
+        let cover = PipelineInventory { terrain: true, cover_surfaces: true, ..PipelineInventory::default() };
+        harness.renderer.prewarm(&cover);
+        harness.renderer.set_terrain(Some(painted(&BLEND_LAYERS, |_| 0.0, |_| 0))).expect("draws");
+        let built = harness.renderer.stats().pipelines.first_use_builds;
+        let mut draw = |step: u32, walks: bool| {
+            harness.render(|packet| {
+                seen_from(camera)(packet);
+                // Dim enough that the snow isn't white past the display's top.
+                packet.sun.intensity = 0.5;
+                packet.weather = sapphire_render::Weather { snow: 1.0, ..sapphire_render::Weather::DRY };
+                packet.time_seconds = 1.0 + f64::from(step) / 30.0;
+                if walks {
+                    let place = Vec3::new(-1.5 + 0.15 * step as f32, level, 0.0);
+                    packet.characters.push(CharacterInstance {
+                        id: InstanceId(1),
+                        lighting: CharacterLighting::unstyled(packet.sun),
+                        face: CharacterFace::default(),
+                        body: CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3),
+                        opacity: 1.0,
+                        drive: MaterialDrive::NONE,
+                    });
+                }
+            })
+        };
+        for step in 0..=20 {
+            draw(step, true);
+        }
+        let frame = draw(21, false);
+        let stats = harness.renderer.stats();
+        assert_eq!(stats.pipelines.first_use_builds, built, "declared, trenches build nothing as they come");
+        (frame, stats.grass_trail.press)
+    };
+    let (trench, stats) = walked(flat_settings());
+    if stats.bytes == 0 {
+        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
+        return;
+    }
+    let (smooth, none) = walked(RenderSettings { snow_press: SnowPressSettings::OFF, ..flat_settings() });
+    assert_eq!(none.bytes, 0);
+    let (mut darker, mut lane) = (0, 0);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let [ground_x, ground_z] = ground_under(&camera, (x as f32 + 0.5, y as f32 + 0.5), level);
+            let (after, before) = (trench.linear((x, y)), smooth.linear((x, y)));
+            if ground_z.abs() > 0.5 || ground_x.abs() > 2.1 {
+                assert_eq!(after, before, "untouched at ({ground_x}, {ground_z})");
+            } else if ground_z.abs() < 0.12 && ground_x.abs() < 1.4 {
+                lane += 1;
+                darker += u32::from(after.element_sum() < 0.95 * before.element_sum());
+            }
+        }
+    }
+    assert!(lane > 50 && darker == lane, "{darker} of the lane's {lane} pixels are darker");
 }
 
 /// Terrain in the wireframe view (M6 W13c): its quarters' edges in the environment's tone, a line along every

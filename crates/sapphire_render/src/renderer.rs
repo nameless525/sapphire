@@ -1581,7 +1581,7 @@ impl Renderer {
                             layouts_ref,
                             SCENE_COLOR_FORMAT,
                             samples,
-                            (settings.environment, settings.cover_surfaces),
+                            (settings.environment, settings.cover_surfaces, settings.snow_press),
                             (settings.foliage, settings.wind),
                             builds,
                             shaders_ref,
@@ -1676,7 +1676,7 @@ impl Renderer {
             [layouts.frame(FrameGroup::World), &layouts.view],
             (settings.msaa.sample_count(), depth_format),
             settings.temporal,
-            settings.distortion,
+            (settings.distortion, settings.snow_press.trench_constant()),
             settings.fog_volumes,
             builds,
         );
@@ -1732,6 +1732,10 @@ impl Renderer {
         ambient.set_character_buffer(characters.buffer());
         let shelter = ShelterTexture::new(&device, gpu.queue());
         let no_screen_reflections = crate::screen_reflections::stand_in(&device);
+        // Deep snow's press only where the device renders its format as a target (M6 V8a): the 16-bit norm feature
+        // alone promises sampling, not a render attachment (Vulkan turns it on without one).
+        let press_renders = gpu.format_support(crate::snow_press::PRESS_FORMAT).renderable;
+        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts, press_renders));
         let frame_bind_groups = create_frame_bind_groups(
             &device,
             &layouts,
@@ -1743,6 +1747,7 @@ impl Renderer {
                 character_prepass: &character_prepass,
                 ambient: &ambient,
                 shelter: shelter.view(),
+                snow_trenches: field.trail().press().trenches(),
                 inset: false,
                 screen_reflections: &no_screen_reflections,
             },
@@ -1756,6 +1761,7 @@ impl Renderer {
                 character_prepass: &character_prepass,
                 ambient: &ambient,
                 shelter: shelter.view(),
+                snow_trenches: field.trail().press().trenches(),
                 inset: false,
                 screen_reflections: &no_screen_reflections,
             };
@@ -1763,10 +1769,6 @@ impl Renderer {
         });
         let scene = Box::new(GpuScene::new(&device));
         let wind = GpuWind::new(&device);
-        // Deep snow's press only where the device renders its format as a target (M6 V8a): the 16-bit norm feature
-        // alone promises sampling, not a render attachment (Vulkan turns it on without one).
-        let press_renders = gpu.format_support(crate::snow_press::PRESS_FORMAT).renderable;
-        let field = Box::new(FoliageField::new(&device, gpu.queue(), &layouts, press_renders));
         let scene_bind_groups =
             create_scene_bind_groups(&device, &layouts, &scene, &materials, &fog_cards, &wind, field.trail());
         let skinning = Skinning::new(&device);
@@ -2334,6 +2336,13 @@ impl Renderer {
     #[doc(hidden)]
     pub fn snow_press_texels(&self) -> Option<(u32, Vec<u16>)> {
         self.field.trail().press().read(&self.device, &self.queue)
+    }
+
+    /// What the cover's trenches read of deep snow's press (M6 V8b, the [`trenches`](crate::trenches) module): its
+    /// texels as the last refill submitted left them in their buffer, row by row. For tests.
+    #[doc(hidden)]
+    pub fn snow_trench_texels(&self) -> Option<Vec<u16>> {
+        self.field.trail().press().read_trenches(&self.device, &self.queue)
     }
 
     /// Each shadow cascade's bounds as the last frame left them (M6 S3), where the shadows classify: per
@@ -4776,6 +4785,7 @@ impl Renderer {
                     character_prepass: &self.character_prepass,
                     ambient: &self.ambient,
                     shelter: self.shelter.view(),
+                    snow_trenches: self.field.trail().press().trenches(),
                     inset: false,
                     screen_reflections: &self.no_screen_reflections,
                 },
@@ -7208,13 +7218,19 @@ impl Renderer {
                 declared: self.press_declared,
                 time: packet.time_seconds,
                 snowfall: crate::snow_press::snowfall(&packet.precipitation),
+                trenches_in: view
+                    .filter(|_| self.settings.cover_surfaces.cover && packet.weather.snow > 0.0)
+                    .map(|view| {
+                        sapphire_math::Frustum::from_view_proj(&(view.camera.proj * view.camera.view))
+                    }),
             },
         };
         let read = self.pipelines.trail();
         self.field.prepare_trail(device, queue, &trail, read);
         // Entity foliage reads it through foliage's scene group, made again when the trail's textures are.
         let generation = self.field.trail().bindings().generation;
-        if generation != self.scene_trail {
+        let remade = generation != self.scene_trail;
+        if remade {
             self.scene_trail = generation;
             self.scene_bind_groups = create_scene_bind_groups(
                 device,
@@ -7229,6 +7245,10 @@ impl Renderer {
         self.field.prepare(device, queue, &inputs);
         // Its chunks' light lists on the per-object path (M6 G2d), after the instances'.
         self.lights.set_field_lists(self.field.light_lists());
+        // The world's frame group binds the press (M6 V8b).
+        if remade {
+            self.rebuild_frame_bind_groups();
+        }
     }
 
     /// Settles eye adaptation (M6 V4) at once on the next frame that runs, at the offset that frame wants, as a
@@ -7675,6 +7695,7 @@ impl Renderer {
             character_prepass,
             ambient,
             shelter,
+            field,
             no_screen_reflections,
             planar_reflection,
             post,
@@ -7690,6 +7711,7 @@ impl Renderer {
             character_prepass,
             ambient,
             shelter: shelter.view(),
+            snow_trenches: field.trail().press().trenches(),
             inset: false,
             screen_reflections: no_screen_reflections,
         };
@@ -7711,6 +7733,7 @@ impl Renderer {
             character_prepass: &self.character_prepass,
             ambient: &self.ambient,
             shelter: self.shelter.view(),
+            snow_trenches: self.field.trail().press().trenches(),
             inset: false,
             screen_reflections: self
                 .screen_reflections
@@ -8391,6 +8414,8 @@ pub(crate) struct FrameBindings<'a> {
     pub ambient: &'a Ambient,
     /// The shelter map (M6 W6's `ShelterTexture`), which the world's wet surfaces read (M6 W7).
     pub shelter: &'a wgpu::TextureView,
+    /// Deep snow's press as the cover's pipelines read it (M6 V8b, the [`trenches`](crate::trenches) module).
+    pub snow_trenches: &'a wgpu::Buffer,
     /// Whether an inset's view binds these (M6 V12): its receivers take no storm deck's shadow.
     pub inset: bool,
     /// The traced reflections (M6 W10), which the world's wet surfaces read on a renderer that traces them: the
@@ -8422,6 +8447,7 @@ pub(crate) fn create_frame_bind_groups(
         character_prepass,
         ambient,
         shelter,
+        snow_trenches,
         inset,
         screen_reflections,
     } = bindings;
@@ -8470,6 +8496,10 @@ pub(crate) fn create_frame_bind_groups(
         wgpu::BindGroupEntry {
             binding: frame_binding::SCREEN_REFLECTIONS,
             resource: wgpu::BindingResource::TextureView(screen_reflections),
+        },
+        wgpu::BindGroupEntry {
+            binding: frame_binding::SNOW_TRENCHES,
+            resource: snow_trenches.as_entire_binding(),
         },
     ];
     FrameBindGroups(FrameGroup::ALL.map(|group| {

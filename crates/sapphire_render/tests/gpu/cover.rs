@@ -1,14 +1,15 @@
 //! The weather's cover (M6 V5), on wet surfaces' floor and harness (a child of `wet`): snow whitens the floor and
 //! a bare frame after it draws to the byte as before; a declared cover builds nothing as it comes, an undeclared
 //! one its pipelines as first uses, and a tier that draws no cover none; no snow or frost lies under the shelter;
-//! and snow glints on the desktops, on none on Mobile-Low; and a footprint takes snow's shade only where the cover
-//! draws (M6 V7). Run with
+//! and snow glints on the desktops, on none on Mobile-Low; a footprint takes snow's shade only where the cover
+//! draws (M6 V7); and a body leaves a trench in the snow along its path and nowhere else, whose floor a print
+//! doesn't darken twice (M6 V8b). Run with
 //! `cargo test -p sapphire_render --test gpu cover:: -- --ignored --test-threads=1`.
 //!
 //! The cover's thresholds are held to a CPU model by the library's own GPU test
 //! (`cover_surfaces::tests::the_include_s_cover_matches_the_cpu_model`).
 
-use sapphire_render::{CoverSurfaceSettings, CoverSurfaceStats, Glints};
+use sapphire_render::{CoverSurfaceSettings, CoverSurfaceStats, Glints, SnowPressSettings};
 
 use super::*;
 
@@ -202,4 +203,148 @@ fn snow_glints_on_the_desktops_and_not_on_mobile_low() {
     assert!(changed(&low_glinting, &low_plain) > 0, "glints show under Mobile-Low's specular");
     assert_eq!(low.differs_from(&low_plain), 0, "Mobile-Low draws no glint");
     assert_eq!(low.stats.cover_surfaces.glints, 0);
+}
+
+/// Where a walk ends and how long it is: a body from x = −1.5 m to 1.5 m along z = 0.
+const WALK: u32 = 20;
+
+/// A floor under `weather` after a body walked over it ([`WALK`] frames at 30 a second, at about 4.5 m/s), the body
+/// gone, with the snow's press declared as a load that may lay a cover does.
+fn walked(
+    settings: RenderSettings,
+    weather: Weather,
+    change: impl Fn(&mut Harness),
+) -> (Frame, sapphire_render::SnowPressStats) {
+    let light = Light { key_direction: Vec3::new(0.0, -0.6, -0.8), ..KEY_ONLY };
+    let mut harness = Harness::new(without_drops(settings), &surface(0.3, 0.9, 0.0, Some(0.0)), 3.0, light);
+    change(&mut harness);
+    harness.renderer.prewarm(&PipelineInventory { cover_surfaces: true, ..PipelineInventory::default() });
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.weather = weather;
+    for step in 0..=WALK {
+        let place = Vec3::new(-1.5 + 3.0 * step as f32 / WALK as f32, 0.0, 0.0);
+        harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+        harness.time += 1.0 / 30.0;
+        harness.draw();
+    }
+    let pressed = harness.renderer.stats().grass_trail.press;
+    harness.bodies.clear();
+    harness.time += 1.0 / 30.0;
+    let frame = harness.settle(weather, 1);
+    let after = harness.renderer.stats();
+    if harness.stamps.is_empty() {
+        assert_eq!(
+            after.pipelines.first_use_builds, built,
+            "a declared cover's trenches build nothing as they come"
+        );
+    }
+    assert_eq!(
+        (after.grass_trail.press.copied, after.grass_trail.press.refills),
+        (0, 0),
+        "a still frame copies nothing"
+    );
+    (frame, pressed)
+}
+
+/// Whether the device makes a press at all (it renders `R16Unorm` as a target).
+fn pressed_at_all(stats: &sapphire_render::SnowPressStats) -> bool {
+    if stats.bytes == 0 {
+        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
+    }
+    stats.bytes > 0
+}
+
+/// Trenches on the environment's family (M6 V8b): a body's walk through the snow darkens the floor along its path, the
+/// side toward the light darker than the side that faces it, and leaves every pixel off its path as the snow without
+/// a press draws it, to the byte, relief or none; on bare ground and under a roof the press changes nothing; and
+/// Mobile-Low, which has none, draws the walk as the untouched snow.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
+    let full = settings(EnvironmentSpecular::Full);
+    let off = RenderSettings { snow_press: SnowPressSettings::OFF, ..full };
+    let (smooth, none) = walked(off, SNOW, |_| {});
+    assert_eq!(none, sapphire_render::SnowPressStats::default());
+    for relief in [0, 1, 4] {
+        let on = RenderSettings { snow_press: SnowPressSettings { relief, ..full.snow_press }, ..full };
+        let (trench, stats) = walked(on, SNOW, |_| {});
+        if !pressed_at_all(&stats) {
+            return;
+        }
+        assert_eq!(stats.copied, 2 * 512 * 512, "{stats:?}");
+        assert!(stats.trenches >= 2, "the walk's metres in view: {stats:?}");
+        for step in 0..9 {
+            let x = -1.2 + 0.3 * step as f32;
+            let at = |z: f32| Vec3::new(x, 0.0, z);
+            let (floor, snow) = (trench.at(at(0.0)), smooth.at(at(0.0)));
+            // Darker in all (the floor is cooler, so blue holds nearly as it was).
+            let sum = |color: Vec3| color.x + color.y + color.z;
+            assert!(sum(floor) < 0.95 * sum(snow), "relief {relief}, x {x}: {floor} in {snow}");
+            for z in [-0.8, 0.8, 1.2] {
+                assert_eq!(trench.at(at(z)), smooth.at(at(z)), "relief {relief}: untouched at ({x}, {z})");
+            }
+            // The light comes from +Z: the wall on that side leans away from it, the far one faces it.
+            let (near, far) = (trench.at(at(0.24)), trench.at(at(-0.24)));
+            assert!(
+                near.y < 0.9 * far.y,
+                "relief {relief}, x {x}: the near wall {near} against the far {far}"
+            );
+        }
+    }
+
+    let (bare, _) = walked(full, Weather::DRY, |_| {});
+    let (unpressed, _) = walked(off, Weather::DRY, |_| {});
+    assert_eq!(bare.differs_from(&unpressed), 0, "no snow, no trench");
+
+    let roofed = |harness: &mut Harness| {
+        harness.precipitation = PrecipitationFrame {
+            shelter: Some(Arc::new(roof(|x, _| x < 0.0))),
+            ..PrecipitationFrame::default()
+        };
+    };
+    let (half, _) = walked(full, SNOW, roofed);
+    let (open, under) = (Vec3::new(0.9, 0.0, 0.0), Vec3::new(-0.9, 0.0, 0.0));
+    assert_eq!(half.at(under), bare.at(under), "bare under the roof, walked or not");
+    let sum = |color: Vec3| color.x + color.y + color.z;
+    assert!(sum(half.at(open)) < 0.95 * sum(smooth.at(open)), "a trench in the open");
+
+    let low = TierTable::shipped().get(TierId::MobileLow).render_settings();
+    let (low_walked, stats) = walked(low.clone(), SNOW, |_| {});
+    assert_eq!(stats, sapphire_render::SnowPressStats::default(), "Mobile-Low has no press");
+    let middle = Vec3::ZERO;
+    assert_eq!(low_walked.at(middle), low_walked.at(Vec3::new(0.0, 0.0, 0.8)), "one flat white");
+}
+
+/// A print trodden into a trench (M6 V8b) takes the darker of its shade and the trench floor's: no lighter than the
+/// floor without it, and lighter than both shades one over the other.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_print_in_a_trench_is_not_shaded_twice() {
+    let print = VfxStamp {
+        position: Vec3::ZERO,
+        rotation: glam::Quat::IDENTITY,
+        size: glam::Vec2::splat(0.5),
+        shape: sapphire_look::StampShape::Disc.layer(),
+        shade: Vec3::new(0.9, 0.3, 0.3),
+        depth: 1.0,
+    };
+    let full = settings(EnvironmentSpecular::Full);
+    let off = RenderSettings { snow_press: SnowPressSettings::OFF, ..full };
+    let printed = |harness: &mut Harness| harness.stamps = vec![print];
+    let (trench, stats) = walked(full, SNOW, |_| {});
+    if !pressed_at_all(&stats) {
+        return;
+    }
+    let (both, _) = walked(full, SNOW, printed);
+    let (alone, _) = walked(off, SNOW, printed);
+    let (smooth, _) = walked(off, SNOW, |_| {});
+    let middle = |frame: &Frame| frame.at(Vec3::ZERO);
+    let twice = middle(&trench) * middle(&alone) / middle(&smooth);
+    assert!(
+        (middle(&both) - 0.01).cmple(middle(&trench)).all(),
+        "{} over {}",
+        middle(&both),
+        middle(&trench)
+    );
+    assert!(middle(&both).x > 1.05 * twice.x, "{} against twice {twice}", middle(&both));
 }

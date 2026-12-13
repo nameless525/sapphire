@@ -1116,6 +1116,7 @@ struct VfxMaker {
     after_resolve: bool,
     /// The fog's constants the sprites', the meshes' and the stateless particles' builders take (M6 V17).
     fog: FogConstants,
+    trenches: Option<(&'static str, f64)>,
     builds: PipelineBuilds,
 }
 
@@ -1556,6 +1557,8 @@ pub(crate) struct Vfx {
     /// volumes' ([`FogVolumeSettings::after_resolve`]).
     fog: FogConstants,
     takes_volumes: bool,
+    /// The footprints' stamps' trenches constant (M6 V8b, `SnowPressSettings::trench_constant`).
+    trenches: Option<(&'static str, f64)>,
     builds: PipelineBuilds,
     gpu: Option<Box<VfxGpu>>,
     /// The meshes' part (M5 L5), with its own resources, made only for a mesh.
@@ -1617,13 +1620,14 @@ pub(crate) struct Vfx {
 impl Vfx {
     /// Holds what later frames need to make its resources, and makes none of them: a renderer that
     /// never draws an effect never pays for one.
-    /// `frame_layout` is the world's frame group's ([`FrameGroup::World`](crate::pipelines::FrameGroup::World)).
+    /// `frame_layout` is the world's frame group's ([`FrameGroup::World`](crate::pipelines::FrameGroup::World)), and
+    /// `trenches` the constant its footprints' stamps read the snow's trenches by (M6 V8b).
     pub(crate) fn new(
         gpu: &sapphire_rhi::GpuContext,
         [frame_layout, view_layout]: [&wgpu::BindGroupLayout; 2],
         (samples, depth_format): (u32, wgpu::TextureFormat),
         after_resolve: bool,
-        distortion: DistortionResolution,
+        (distortion, trenches): (DistortionResolution, Option<(&'static str, f64)>),
         fog_volumes: FogVolumeSettings,
         builds: &PipelineBuilds,
     ) -> Self {
@@ -1637,6 +1641,7 @@ impl Vfx {
             after_resolve,
             fog: FogConstants::new(),
             takes_volumes: fog_volumes.after_resolve.effects,
+            trenches,
             builds: builds.clone(),
             gpu: None,
             meshes: VfxMeshes::default(),
@@ -1987,6 +1992,7 @@ impl Vfx {
             depth_format: self.depth_format,
             after_resolve: self.after_resolve,
             fog: self.fog.clone(),
+            trenches: self.trenches,
             builds: self.builds.clone(),
         }
     }

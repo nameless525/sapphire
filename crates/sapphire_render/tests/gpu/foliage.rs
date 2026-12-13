@@ -3280,6 +3280,10 @@ fn impostor_switch_cuts(weather: Weather) {
     assert!((0.4..=0.6).contains(&share(over_sky)), "the incoming impostor cuts: {over_sky:?}");
 }
 
+/// What the desktops' press holds: two R16 squares of 512 texels, and the trenches' copy of it after its header (M6
+/// V8b).
+const PRESS_BYTES: u64 = 3 * 2 * 512 * 512 + 512;
+
 /// What [`press_walk`] gives back: the GPU's press (its side and texels), none without one; the twin's texels; the
 /// last frame drawn; and the counters.
 type PressWalk = (Option<(u32, Vec<u16>)>, Vec<u16>, Frame, sapphire_render::RenderStats);
@@ -3353,13 +3357,15 @@ fn press_walk(
         last = Some(harness.render());
     }
     let press = harness.renderer.snow_press_texels();
+    // The trenches' copy (M6 V8b) is the press the last refill that ran left, a frame lost on the way or not.
+    assert!(harness.renderer.snow_trench_texels().as_ref() == press.as_ref().map(|(_, texels)| texels));
     (press, texels, last.expect("a frame drawn"), harness.renderer.stats())
 }
 
 /// M6 V8a: deep snow's press after a body's walk, a frame lost on the way, matches its CPU twin to within one unit
 /// at every texel, the lane pressed and the rest untouched; a frame after it with no body and no snow falling draws
-/// nothing and leaves the press as it was; and the press moves no pixel, since nothing reads it yet (V8b's
-/// trenches will).
+/// nothing and leaves the press as it was; and the press moves no pixel of a frame with no snow on the ground, whose
+/// cover alone draws it (M6 V8b).
 #[test]
 #[ignore = "needs a GPU"]
 fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
@@ -3377,7 +3383,7 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     let made = stats.grass_trail.press;
     assert_eq!(
         (made.refills, made.texels, made.bodies, made.bytes, made.pipelines),
-        (1, 512 * 512, 1, 1 << 20, 1),
+        (1, 512 * 512, 1, PRESS_BYTES, 1),
         "{made:?}"
     );
     let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
@@ -3393,7 +3399,7 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     let (after, _, _, stats) = press_walk(settings, true, &still, Some(3), None, None);
     assert_eq!((stats.grass_trail.press.refills, stats.grass_trail.press.texels), (0, 0));
     assert_eq!(after.expect("a press").1, press, "a still frame leaves the press as it was");
-    // Nothing reads the press: the same walk without it draws the same pixels.
+    // No snow lies: the same walk without the press draws the same pixels.
     let (none, _, unpressed, stats) = press_walk(settings, false, &walk, Some(3), None, None);
     assert!(none.is_none());
     assert_eq!((stats.grass_trail.press.bytes, stats.grass_trail.press.pipelines), (0, 0));
@@ -3453,7 +3459,7 @@ fn falling_snow_fills_the_press_back_as_its_twin_does() {
 }
 
 /// M6 V8a: a renderer that starts on Mobile-Low (no press) under a load that may lay a cover builds the press at a
-/// rise to Desktop-High, and its first frame there makes it: 512 texels, 1 MiB, its pipeline, no first use.
+/// rise to Desktop-High, and its first frame there makes it: 512 texels, its bytes, its pipeline, no first use.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_rise_from_mobile_low_makes_the_press() {
@@ -3488,7 +3494,7 @@ fn a_rise_from_mobile_low_makes_the_press() {
         return;
     }
     let made = stats.grass_trail.press;
-    assert_eq!((made.bytes, made.pipelines, made.refills), (1 << 20, 1, 1), "{made:?}");
+    assert_eq!((made.bytes, made.pipelines, made.refills), (PRESS_BYTES, 1, 1), "{made:?}");
     assert_eq!(stats.pipelines.first_use_builds, builds, "the new tier's first frame builds nothing");
 }
 

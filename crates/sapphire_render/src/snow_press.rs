@@ -54,23 +54,26 @@
 //!
 //! # Who reads it
 //!
-//! Nothing yet: V8b's trenches read it on the cover and terrain. The foliage field's group 2 binds it after the
-//! trail (whose bindings are 6 to 8): the press at 9 and its uniforms at 10 (`group_entries`), to the vertex
-//! stages as the trail is, so foliage's scene group does too; neither takes a slot in a frame group, which V8b's
-//! terrain and cover reads need of their own. A reader finds a texel as the refill does: the cell
-//! `floor(p / grid.x)` inside the square from `origin.xy`, at texel `cell mod counts.x`, read as
-//! `round(r * 65535)` units; a square of no texels (a 1 × 1 stand-in at rest) reads no press.
+//! The weather's cover draws it as trenches (M6 V8b, the [`trenches`](crate::trenches) module): the environment's and
+//! terrain's cover pipelines and the footprints' stamps, from a storage buffer in the world's frame group that a
+//! refill's texels are copied into, since no fragment stage there has a texture slot left. The foliage field's group 2
+//! binds the texture after the trail (whose bindings are 6 to 8): the press at 9 and its uniforms at 10
+//! (`group_entries`), to the vertex stages as the trail is, so foliage's scene group does too; nothing reads those
+//! yet. A reader finds a texel as the refill does: the cell `floor(p / grid.x)` inside the square from `origin.xy`, at
+//! texel `cell mod counts.x`, read as `round(r * 65535)` units; a square of no texels (a 1 × 1 stand-in at rest) reads
+//! no press.
 //!
 //! # Counters (R9)
 //!
 //! [`SnowPressStats`], in [`GrassTrailStats::press`](crate::GrassTrailStats): the bodies pressed, the texels the
-//! refill wrote and the refills drawn this frame, the texels brought in, the bytes (the memory ledger's
-//! `snow press`) and its pipeline.
+//! refill wrote and the refills drawn this frame, the bytes copied for the trenches, the texels brought in, the
+//! trenches in view, the bytes (the memory ledger's `snow press`) and its pipeline.
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use sapphire_look::{PrecipitationKind, WindField};
+use sapphire_math::Frustum;
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
@@ -81,6 +84,7 @@ use crate::grass_trail::{
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::precipitation::PrecipitationFrame;
 use crate::shaders::{self, Program, ShaderSources};
+use crate::trenches::{self, TrenchBuffer, TrenchMarks};
 
 /// The press's format: how far the snow is pressed.
 pub const PRESS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Unorm;
@@ -98,25 +102,31 @@ const LABEL: &str = "snow press";
 #[type_path = "sapphire::render"]
 #[serde(default, deny_unknown_fields)]
 pub struct SnowPressSettings {
-    /// Texels a side of the press over the trail's extent, a power of two from 16 to 1024; 0 for none.
+    /// Texels a side of the press over the trail's extent, a power of two from 128 to 1024; 0 for none.
     pub texels: u32,
+    /// Further reads of the press a trench's pixel takes along the sight (M6 V8b, the
+    /// [`trenches`](crate::trenches) module), so a trench hides its near wall: up to 4, 0 for none.
+    pub relief: u32,
 }
 
 impl Default for SnowPressSettings {
-    /// The desktops': 512 texels.
+    /// The desktops': 512 texels, and trenches with 4 reads of relief.
     fn default() -> Self {
-        Self { texels: 512 }
+        Self { texels: 512, relief: 4 }
     }
 }
 
 impl SnowPressSettings {
     /// No press: the sandbox's `--snow-press off`, and Mobile-Low.
-    pub const OFF: Self = Self { texels: 0 };
+    pub const OFF: Self = Self { texels: 0, relief: 0 };
 
     /// Checks every knob is in its range, returning the field and what is wrong.
     pub fn validate(&self) -> Result<(), (&'static str, &'static str)> {
-        if self.texels != 0 && !(self.texels.is_power_of_two() && (16..=1024).contains(&self.texels)) {
-            return Err(("snow_press.texels", "must be 0 or a power of two from 16 to 1024"));
+        if self.texels != 0 && !(self.texels.is_power_of_two() && (128..=1024).contains(&self.texels)) {
+            return Err(("snow_press.texels", "must be 0 or a power of two from 128 to 1024"));
+        }
+        if self.relief > 4 {
+            return Err(("snow_press.relief", "must be 4 at most"));
         }
         Ok(())
     }
@@ -127,9 +137,15 @@ impl SnowPressSettings {
         GrassTrailSettings { texels: self.texels, extent: trail.extent, near_bodies: 0 }
     }
 
-    /// The press's bytes: the press and last frame's copy.
+    /// The press's bytes: the press, last frame's copy and the trenches' buffer (M6 V8b).
     pub fn bytes(&self) -> u64 {
-        2 * 2 * u64::from(self.texels) * u64::from(self.texels)
+        2 * 2 * u64::from(self.texels) * u64::from(self.texels) + TrenchBuffer::bytes(self.texels)
+    }
+
+    /// The cover pipelines' trenches constant (M6 V8b): the most reads of the press a pixel takes. None on a tier
+    /// without a press, whose pipelines are the shaders as they were before trenches.
+    pub(crate) fn trench_constant(&self) -> Option<(&'static str, f64)> {
+        (self.texels > 0).then(|| (trenches::CONSTANT, f64::from(1 + self.relief)))
     }
 }
 
@@ -148,7 +164,12 @@ pub struct SnowPressStats {
     /// change ([`Renderer::reset_interaction_buffer`](crate::Renderer::reset_interaction_buffer)), a tier's or a
     /// frame that couldn't draw it.
     pub started: u32,
-    /// The press's bytes, both textures; 0 without one.
+    /// Bytes copied from the press for the trenches (M6 V8b): the whole press on a frame that draws it.
+    pub copied: u64,
+    /// Square metres of ground with a trench in them that the main view looks at (M6 V8b), while the weather's snow
+    /// lies: counted on the CPU from the bodies that pressed them, whatever stands before them or over them.
+    pub trenches: u32,
+    /// The press's bytes, both textures and the trenches' buffer; 0 without one.
     pub bytes: u64,
     /// Pipelines built: the refill's.
     pub pipelines: u32,
@@ -387,6 +408,8 @@ pub(crate) struct PressInputs {
     pub time: f64,
     /// How much snow falls, 0 to 1 ([`snowfall`]).
     pub snowfall: f32,
+    /// What the main view looks at while the weather's snow lies (M6 V8b), to count the trenches in it.
+    pub trenches_in: Option<Frustum>,
 }
 
 /// What the field's groups bind of the press.
@@ -409,7 +432,10 @@ pub(crate) struct SnowPress {
     current: wgpu::Texture,
     previous: wgpu::Texture,
     current_view: wgpu::TextureView,
-    /// Turned when the textures are made again, so the field's group is made again.
+    /// The press as the cover's pipelines read it (M6 V8b), and the ground it holds trenches in.
+    trenches: TrenchBuffer,
+    marks: TrenchMarks,
+    /// Turned when the textures are made again, so the field's group and the world's frame group are made again.
     generation: u64,
     refill_layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
@@ -450,6 +476,8 @@ impl SnowPress {
             current,
             previous,
             current_view,
+            trenches: TrenchBuffer::new(device, 0),
+            marks: TrenchMarks::default(),
             generation: 0,
             refill_layout,
             pipeline_layout,
@@ -464,6 +492,11 @@ impl SnowPress {
     /// What the field's groups bind.
     pub(crate) fn bindings(&self) -> PressBindings<'_> {
         PressBindings { current: &self.current_view, uniforms: &self.uniforms }
+    }
+
+    /// What the world's frame group binds of it (M6 V8b).
+    pub(crate) fn trenches(&self) -> &wgpu::Buffer {
+        self.trenches.buffer()
     }
 
     /// Turned when the textures are made again.
@@ -521,6 +554,7 @@ impl SnowPress {
         let bytes = self.bytes();
         let Some(eye) = eye.filter(|_| self.grid.texels > 0) else {
             self.frames.reset();
+            self.marks.clear();
             // Whatever reads the press reads rest: a square of no texels.
             if self.grid.texels == 0 {
                 self.write(queue, PressUniforms::default());
@@ -533,6 +567,7 @@ impl SnowPress {
         if self.draws || frame.uniforms.origin != self.written.origin {
             self.write(queue, frame.uniforms);
         }
+        self.marks.frame(&frame.uniforms, &self.grid);
         let draws = u32::from(self.draws);
         self.stats = SnowPressStats {
             bodies: frame.uniforms.counts[1],
@@ -540,6 +575,8 @@ impl SnowPress {
             refills: draws,
             texels_brought_in: frame.brought_in,
             started: draws * frame.uniforms.counts[2],
+            copied: u64::from(draws) * self.trenches.copied(),
+            trenches: inputs.trenches_in.map_or(0, |frustum| self.marks.in_view(&frustum)),
             bytes,
             pipelines,
         };
@@ -553,6 +590,7 @@ impl SnowPress {
     fn write(&mut self, queue: &wgpu::Queue, uniforms: PressUniforms) {
         if uniforms != self.written {
             queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+            self.trenches.place(queue, &uniforms);
             self.written = uniforms;
         }
     }
@@ -564,7 +602,7 @@ impl SnowPress {
     }
 
     fn bytes(&self) -> u64 {
-        SnowPressSettings { texels: self.grid.texels }.bytes()
+        SnowPressSettings { texels: self.grid.texels, relief: 0 }.bytes()
     }
 
     /// Makes the textures for the square: the press's two, or the stand-ins, every texel at rest.
@@ -585,6 +623,9 @@ impl SnowPress {
         self.refill_group = refill_group(device, &self.refill_layout, &self.uniforms, &previous);
         self.current = current;
         self.previous = previous;
+        // At rest too, and no square until the frame's uniforms are written: what was written was the last buffer's.
+        self.trenches = TrenchBuffer::new(device, texels);
+        self.trenches.place(queue, &self.written);
         self.generation += 1;
     }
 
@@ -593,7 +634,8 @@ impl SnowPress {
         self.draws
     }
 
-    /// The press's part of the trail's pass: the press copied aside, then its refill over it.
+    /// The press's part of the trail's pass: the press copied aside, its refill over it, then what the refill left
+    /// copied for the trenches (M6 V8b).
     pub(crate) fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -624,10 +666,17 @@ impl SnowPress {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.refill_group, &[]);
         pass.draw(0..3, 0..1);
+        drop(pass);
+        self.trenches.record(encoder, &self.current);
     }
 
     pub(crate) fn stats(&self) -> SnowPressStats {
         self.stats
+    }
+
+    /// What the trenches read of the press as the work submitted left it, row by row. For tests.
+    pub(crate) fn read_trenches(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Vec<u16>> {
+        (self.grid.texels > 0).then(|| self.trenches.read(device, queue))
     }
 
     /// The press as the work submitted left it, texel by texel, row by row, and its side; none without a press.
@@ -948,10 +997,21 @@ mod tests {
     fn settings_validate_and_size_the_press() {
         let desktop = SnowPressSettings::default();
         assert!(desktop.validate().is_ok());
-        assert_eq!(desktop.bytes(), 1024 * 1024, "two R16 targets of 512²");
-        assert_eq!(SnowPressSettings { texels: 256 }.bytes(), 256 * 1024);
+        assert_eq!(
+            desktop.bytes(),
+            1536 * 1024 + 512,
+            "two R16 targets of 512² and the trenches' copy after its header"
+        );
+        assert_eq!(SnowPressSettings { texels: 256, relief: 1 }.bytes(), 384 * 1024 + 512);
         assert_eq!(SnowPressSettings::OFF.bytes(), 0);
-        assert!(SnowPressSettings { texels: 300 }.validate().is_err());
+        assert!(SnowPressSettings { texels: 300, ..desktop }.validate().is_err());
+        assert!(
+            SnowPressSettings { texels: 64, ..desktop }.validate().is_err(),
+            "a row under a copy's 256 bytes"
+        );
+        assert!(SnowPressSettings { relief: 5, ..desktop }.validate().is_err());
+        assert_eq!(desktop.trench_constant(), Some((trenches::CONSTANT, 5.0)));
+        assert_eq!(SnowPressSettings::OFF.trench_constant(), None);
         let grid = desktop.grid(&GrassTrailSettings::default());
         assert_eq!((grid.texels, grid.extent, grid.texel_metres()), (512, 32, 0.0625));
     }

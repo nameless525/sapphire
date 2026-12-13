@@ -3301,10 +3301,10 @@
             // `nature-rain`'s snow arm by its exact arguments (the snow's look and fall, its shares laid by the tool's
             // `--weather`), on Desktop-High (512 texels) and Mobile-High (256): Desktop-Low draws the desktops' press
             // and Mobile-Low none. It draws in the trail's pass, so `gpu grass trail` is the trail and the press
-            // together; nothing reads the press until V8b, so `gpu main` should not move. With V8b it settles V8's row
-            // (spec §3.3's deformation row: over 0.12 ms on Desktop-High or 0.10 on Mobile-High). `Q_COUNTS=1` walks
-            // read `snow press texels` (what its draw wrote), `snow press refills`, `snow press bodies` and `snow press
-            // bytes`.
+            // together, with the copy after it; `gpu main` is what the trenches (V8b) read of it on the snowy ground.
+            // Both settle V8's row (spec §3.3's deformation row: over 0.12 ms on Desktop-High or 0.10 on Mobile-High).
+            // `Q_COUNTS=1` walks read `snow press texels` (what its draw wrote), `snow press refills`, `snow press
+            // bodies`, `snow press bytes`, `snow press copied bytes` and `snow trenches in view`.
             (
                 name: "snow-press",
                 about: "the nature walk's first half in the snow, bodies pressing it or not",
@@ -3319,7 +3319,10 @@
                     (name: "on", args: ["--snow-press", "on"]),
                     (name: "off", args: ["--snow-press", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu grass trail", "snow press texels", "snow press refills"],
+                rows: [
+                    "gpu frame", "gpu main", "gpu grass trail", "snow press texels", "snow press refills",
+                    "snow trenches in view",
+                ],
                 seen: [(row: "snow press texels", arm: Some("on"), least: 32000)],
             ),
             // G10: the vines two wall strokes hang on the forest's marker stone, drawn against none, from 7 m off the

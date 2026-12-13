@@ -30,6 +30,7 @@ use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::shader_builds::{Cancel, Step};
 use crate::shaders::{self, BuildOn, Precision, ProbeRead, Program, ShaderSources};
 use crate::shadows::{self as shadow, ShadowSettings, ShadowUniforms};
+use crate::snow_press::SnowPressSettings;
 use crate::wind::{WindBuffer, WindSettings};
 
 /// Reverse-Z depth: cleared to 0, tested with `Greater`. 32-bit float keeps precision all
@@ -1081,6 +1082,9 @@ pub(crate) mod frame_binding {
     /// The traced reflections (M6 W10), which the environment's wet surfaces, water and the anime character's
     /// reflection add read on a renderer that traces them: the world's and the characters' groups, not the sky's.
     pub const SCREEN_REFLECTIONS: u32 = crate::screen_reflections::FRAME_BINDING;
+    /// Deep snow's press (M6 V8b, [`trenches`](crate::trenches)), which the world's cover and the footprints' stamps
+    /// read: the world's group alone.
+    pub const SNOW_TRENCHES: u32 = crate::trenches::FRAME_BINDING;
 }
 
 /// Which of group 0's layouts a pipeline binds (M5 L1): a frame group per family, so each
@@ -1147,6 +1151,7 @@ impl FrameGroup {
                     | ambient::frame_binding::PROBE_CELLS
                     | ambient::frame_binding::PROBE_UNIFORMS
                     | frame_binding::SHELTER
+                    | frame_binding::SNOW_TRENCHES
             ),
             Self::World => !matches!(
                 binding,
@@ -1158,7 +1163,12 @@ impl FrameGroup {
             }
             Self::Sky => {
                 Self::World.binds(binding)
-                    && !matches!(binding, frame_binding::SHELTER | frame_binding::SCREEN_REFLECTIONS)
+                    && !matches!(
+                        binding,
+                        frame_binding::SHELTER
+                            | frame_binding::SCREEN_REFLECTIONS
+                            | frame_binding::SNOW_TRENCHES
+                    )
             }
         }
     }
@@ -1338,6 +1348,8 @@ fn frame_entries(group: FrameGroup, read: ProbeRead) -> Vec<wgpu::BindGroupLayou
             },
             count: None,
         },
+        // Deep snow's press (M6 V8b), a buffer: the world's fragment stage has no texture left for it.
+        buffer_entry(frame_binding::SNOW_TRENCHES, S::FRAGMENT, STORAGE, crate::trenches::MIN_BYTES as usize),
     ];
     frame
         .into_iter()
@@ -2675,6 +2687,9 @@ struct PipelineTarget {
     weather: SurfaceWeather,
     /// The cover pipelines glint (M6 V5, `cover_surfaces::GLINTS_CONSTANT`): the tier's glints have a strength.
     glints: bool,
+    /// The cover pipelines' trenches constant (M6 V8b, `SnowPressSettings::trench_constant`): none on a tier without
+    /// a press.
+    trenches: Option<(&'static str, f64)>,
     /// The renderer traces reflections (M6 W10, `screen_reflections::traces`): the outline mask's target
     /// takes the reflection ask, which the plain scene prepass writes, and the environment's wet surfaces
     /// read the trace. Off, both are as they were without it.
@@ -3209,13 +3224,15 @@ impl Pipelines {
         crate::ice_surfaces::IcePipelines { main, twin, prepass }
     }
 
-    /// `constants` with the weather's cover on (M6 V5), and its glints where the tier glints.
+    /// `constants` with the weather's cover on (M6 V5), its glints where the tier glints and its trenches where the
+    /// tier presses snow (M6 V8b).
     fn covered_terrain(&self, constants: &[(&'static str, f64)]) -> Vec<(&'static str, f64)> {
         let mut covered = constants.to_vec();
         covered.push((crate::cover_surfaces::COVER_CONSTANT, 1.0));
         if self.target.glints {
             covered.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
         }
+        covered.extend(self.target.trenches);
         covered
     }
 
@@ -3366,7 +3383,7 @@ impl Pipelines {
         layouts: &Layouts,
         color_format: wgpu::TextureFormat,
         sample_count: u32,
-        (environment, cover): (EnvironmentSettings, CoverSurfaceSettings),
+        (environment, cover, press): (EnvironmentSettings, CoverSurfaceSettings, SnowPressSettings),
         (foliage, wind): (FoliageSettings, WindSettings),
         builds: &PipelineBuilds,
         sources: &ShaderSources,
@@ -3476,6 +3493,7 @@ impl Pipelines {
             equal_depth,
             weather: SurfaceWeather::default(),
             glints: cover.glints(),
+            trenches: press.trench_constant(),
             screen_reflections,
             cover: cover.cover,
             character_switches: character_switches.constants(),
@@ -4550,6 +4568,8 @@ fn build_surface(
                 if target.glints {
                     constants.push((crate::cover_surfaces::GLINTS_CONSTANT, 1.0));
                 }
+                // And the trenches pressed in the snow, on a tier with a press (M6 V8b).
+                constants.extend(target.trenches);
             }
             "environment"
         }
@@ -5522,9 +5542,9 @@ mod tests {
             ]
         );
         // M6 W7's shelter map took one of the world's, and W10's traced reflections (binding 25) the world's next,
-        // the environment's last, and the anime character's last: V8b's trail needs a group of its own or a slot
-        // freed (m6-plan §5).
-        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(0, 0), (0, 1), (3, 1), (3, 1)]);
+        // the environment's last, and the anime character's last (m6-plan §5). M6 V8b's trenches read deep snow's
+        // press as a storage buffer (binding 26), the environment's last and each other world family's.
+        assert_eq!(MESH_FAMILIES.map(|family| free(family, S::FRAGMENT)), [(0, 0), (0, 0), (3, 0), (3, 0)]);
         // M6 W15b's interaction buffer took two of foliage's vertex textures (the trail and last frame's copy), and
         // V8a's press in it a third.
         assert_eq!(MESH_FAMILIES.map(|family| free(family, S::VERTEX)), [(16, 2), (14, 2), (14, 2), (11, 2)]);
@@ -5546,8 +5566,8 @@ mod tests {
             "the sky's fragment stage"
         );
         // Water binds the world's frame group, the view, its body's group 2 (the ring events at points its storage
-        // buffer, M6 W5) and its material's: every texture of the stage and three of the four storage buffers. H6b
-        // and H4 build on that group.
+        // buffer, M6 W5) and its material's: every texture of the stage and, with M6 V8b's trenches in the world's
+        // group, every storage buffer. H6b and H4 build on that group.
         let water = [
             frame_entries(FrameGroup::World, ProbeRead::Faces),
             vec![view_entry()],
@@ -5560,7 +5580,7 @@ mod tests {
                 limits.max_sampled_textures_per_shader_stage - textures,
                 limits.max_storage_buffers_per_shader_stage - buffers
             ),
-            (0, 1),
+            (0, 0),
             "water's fragment stage"
         );
     }

@@ -1,0 +1,182 @@
+// Trenches in deep snow (M6 V8b, `sapphire_render::trenches`): deep snow's press (M6 V8a, `snow_press.wgsl`) read where
+// the weather's snow lies, for the surfaces that take its cover: the environment's and terrain's cover pipelines, and
+// footprints' stamps, so a print in a trench isn't shaded twice. It follows frame.wgsl and cover.wgsl, whose `Cover` it
+// reads, and binds the press as a buffer, since no family has a texture slot left.
+//
+// - **The press** (`trench_press`): how far bodies pressed the snow at a point of the ground's plane, 0 to 1, and its
+//   slope a metre, by a 3 x 3 quadratic B-spline of the texels, so their steps don't show. It fades to nothing over
+//   TRENCH_FADE inside the square's edge. Where nothing is pressed it is exactly 0, and every function here gives back
+//   what it was given.
+// - **The shape** (`trench_lift`): the snow's surface over the untouched snow's, in shares of its depth: down by the
+//   press, but for a rim pushed up along the trench's edge where the press is light. Its slope bends the normal
+//   (`trench_normal`), so the light's own terminator draws a lit side and a shaded side.
+// - **The relief** (`trench_at`): the eye's sight carried down into the trench over the rest of COVER_TRENCHES' reads
+//   of the press, so a trench hides its near wall at a low camera.
+// - **The floor** (`trench_floor`): pressed snow, darker and cooler, its glints gone, and worn through where the snow
+//   is thin.
+
+// The most reads of the press a pixel may take: 0 where nothing reads it (the tier has no press), 1 without relief.
+override COVER_TRENCHES: u32 = 0u;
+
+// The press as the fragment stage reads it (`trenches::TrenchHeader`, then the texels): what its last refill left,
+// copied after it.
+struct SnowTrench {
+    // The square's first cell (x, z).
+    origin: vec2<i32>,
+    // Metres a texel, and texels a side, a power of two: 0 for no press.
+    texel: f32,
+    texels: u32,
+    // To the copy's alignment.
+    unused: array<vec4<u32>, 31>,
+    // Two texels a word, the first in the low half, row by row: each 0 (untouched) to 65535 (pressed to the ground).
+    words: array<u32>,
+}
+
+@group(0) @binding(26) var<storage, read> snow_trench: SnowTrench;
+
+// Metres inside the square's edge over which the press fades to nothing.
+const TRENCH_FADE: f32 = 2.0;
+// How deep the weather's whole snow lies, metres: what a full press takes down.
+const TRENCH_DEPTH: f32 = 0.2;
+// The press under which its edge is a rim, and how high the rim stands, in shares of the snow's depth.
+const TRENCH_RIM: f32 = 0.3;
+const TRENCH_RIM_LIFT: f32 = 0.16;
+// The presses between which the floor comes in, what pressed snow is to the snow about it, and how much brighter the
+// rim's loose snow.
+const TRENCH_FLOOR: vec2<f32> = vec2<f32>(0.2, 0.55);
+const TRENCH_FLOOR_TINT: vec3<f32> = vec3<f32>(0.64, 0.73, 0.9);
+const TRENCH_RIM_TINT: f32 = 0.06;
+// The least the sight falls, as a share of its length, for the relief's reach: lower sights reach no farther.
+const TRENCH_GRAZING: f32 = 0.2;
+
+// A trench at a pixel: the press there (0 for none), its slope a metre, and how deep the snow lies, metres.
+struct Trench {
+    press: f32,
+    slope: vec2<f32>,
+    depth: f32,
+}
+
+// Three texels of row `row` from column `first`, wrapped across the square, 0 to 1 each: two words.
+fn trench_row(row: u32, first: u32) -> vec3<f32> {
+    let words = snow_trench.texels >> 1u;
+    let at = first >> 1u;
+    let low = snow_trench.words[row * words + at];
+    let high = snow_trench.words[row * words + ((at + 1u) & (words - 1u))];
+    let even = vec3<u32>(low & 0xffffu, low >> 16u, high & 0xffffu);
+    let odd = vec3<u32>(low >> 16u, high & 0xffffu, high >> 16u);
+    return vec3<f32>(select(even, odd, (first & 1u) == 1u)) / 65535.0;
+}
+
+// The press at `ground` (world x, z) and its slope a metre (see the top).
+fn trench_press(ground: vec2<f32>) -> vec3<f32> {
+    if snow_trench.texels == 0u {
+        return vec3<f32>(0.0);
+    }
+    let at = ground / snow_trench.texel;
+    let inside = at - vec2<f32>(snow_trench.origin);
+    let edge = min(min(inside.x, inside.y), f32(snow_trench.texels) - max(inside.x, inside.y));
+    // Nothing two texels inside the edge, so no read wraps to the far side.
+    let fade = saturate((edge - 2.0) * snow_trench.texel / TRENCH_FADE);
+    if fade <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    let cell = floor(at);
+    let t = at - cell - 0.5;
+    let wrap = vec2<i32>(i32(snow_trench.texels) - 1);
+    let first = vec2<u32>((vec2<i32>(cell) - 1) & wrap);
+    let rows = array<vec3<f32>, 3>(
+        trench_row(first.y, first.x),
+        trench_row((first.y + 1u) & u32(wrap.y), first.x),
+        trench_row((first.y + 2u) & u32(wrap.y), first.x),
+    );
+    // The spline's weights and their slopes, across and along.
+    let across = vec3<f32>(0.5 * (0.5 - t.x) * (0.5 - t.x), 0.75 - t.x * t.x, 0.5 * (0.5 + t.x) * (0.5 + t.x));
+    let along = vec3<f32>(0.5 * (0.5 - t.y) * (0.5 - t.y), 0.75 - t.y * t.y, 0.5 * (0.5 + t.y) * (0.5 + t.y));
+    let across_slope = vec3<f32>(t.x - 0.5, -2.0 * t.x, t.x + 0.5);
+    let along_slope = vec3<f32>(t.y - 0.5, -2.0 * t.y, t.y + 0.5);
+    let sums = vec3<f32>(dot(rows[0], across), dot(rows[1], across), dot(rows[2], across));
+    let slopes = vec3<f32>(dot(rows[0], across_slope), dot(rows[1], across_slope), dot(rows[2], across_slope));
+    let slope = vec2<f32>(dot(slopes, along), dot(sums, along_slope)) / snow_trench.texel;
+    return fade * vec3<f32>(dot(sums, along), slope);
+}
+
+// How high the rim stands at press `press`, 0 to 1: none where nothing is pressed or past TRENCH_RIM.
+fn trench_rim(press: f32) -> f32 {
+    let t = saturate(press / TRENCH_RIM);
+    let side = 4.0 * t * (1.0 - t);
+    return side * side;
+}
+
+// The snow's surface over the untouched snow's at press `press`, in shares of the snow's depth (x), and how that
+// changes with the press (y).
+fn trench_lift(press: f32) -> vec2<f32> {
+    let t = saturate(press / TRENCH_RIM);
+    let rising = 32.0 * t * (1.0 - t) * (1.0 - 2.0 * t) / TRENCH_RIM;
+    return vec2<f32>(TRENCH_RIM_LIFT * trench_rim(press) - press, TRENCH_RIM_LIFT * rising - 1.0);
+}
+
+// The trench a pixel at `position`, seen along `view_dir` (toward the camera), shows where snow `snow` of a share
+// `share` lies: the press there, or with relief where the sight meets the trench's floor or far wall.
+fn trench_at(position: vec3<f32>, view_dir: vec3<f32>, snow: f32, share: f32) -> Trench {
+    var trench: Trench;
+    trench.depth = TRENCH_DEPTH * share * snow;
+    var seen = trench_press(position.xz);
+    if seen.x > 0.0 && COVER_TRENCHES > 1u {
+        // The ground the sight crosses while it falls through the whole snow.
+        let across = -view_dir.xz * (trench.depth / max(view_dir.y, TRENCH_GRAZING));
+        // One more read looks where the snow pressed here would put it; more walk the whole depth.
+        let reach = select(1.0, seen.x, COVER_TRENCHES == 2u);
+        let pace = reach / (f32(COVER_TRENCHES) - 1.0);
+        var above = 0.0;
+        var last = seen;
+        for (var read = 1u; read < COVER_TRENCHES; read++) {
+            let fallen = pace * f32(read);
+            seen = trench_press(position.xz + across * fallen);
+            if fallen >= seen.x {
+                // Met between the two reads.
+                let before = last.x - above;
+                seen = mix(last, seen, before / max(before + fallen - seen.x, 1e-6));
+                break;
+            }
+            above = fallen;
+            last = seen;
+        }
+    }
+    trench.press = seen.x;
+    trench.slope = seen.yz;
+    return trench;
+}
+
+// How much of a trench is its floor, 0 to 1.
+fn trench_floor(trench: Trench) -> f32 {
+    return smoothstep(TRENCH_FLOOR.x, TRENCH_FLOOR.y, trench.press);
+}
+
+// The snow left on the ground in a trench: worn through where it's thin.
+fn trench_snow(snow: f32, share: f32, trench: Trench) -> f32 {
+    return snow * (1.0 - trench_floor(trench) * (1.0 - share * snow));
+}
+
+// What a trench in snow `snow` makes of the snow's albedo: its floor pressed, its rim loose.
+fn trench_tint(snow: f32, trench: Trench) -> vec3<f32> {
+    let floor_tint = mix(vec3<f32>(1.0), TRENCH_FLOOR_TINT, trench_floor(trench) * snow);
+    return floor_tint * (1.0 + TRENCH_RIM_TINT * trench_rim(trench.press) * snow);
+}
+
+// `normal` over a trench's walls: the ground's, leaned by the snow's slope.
+fn trench_normal(normal: vec3<f32>, trench: Trench) -> vec3<f32> {
+    let lean = trench_lift(trench.press).y * trench.depth * trench.slope;
+    return normalize(normal - normal.y * vec3<f32>(lean.x, 0.0, lean.y));
+}
+
+// What a print whose shade is `shade` multiplies the ground at `ground` by where snow `snow` lies, trodden into a
+// trench: the darker of the print's shade and the floor's, over the floor already drawn.
+fn trench_print(shade: vec3<f32>, ground: vec2<f32>, snow: f32) -> vec3<f32> {
+    var trench: Trench;
+    trench.press = trench_press(ground).x;
+    if trench.press <= 0.0 {
+        return shade;
+    }
+    let drawn = mix(vec3<f32>(1.0), TRENCH_FLOOR_TINT, trench_floor(trench) * snow);
+    return select(min(shade / drawn, vec3<f32>(1.0)), shade, shade > vec3<f32>(1.0));
+}

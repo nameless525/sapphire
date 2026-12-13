@@ -146,6 +146,9 @@ pub enum ShaderFile {
     /// Ice (M6 V6): a frozen body's sheet, its parallax layers of cracks and bubbles and its glints, pure functions the
     /// environment's ice pipelines call.
     Ice,
+    /// Trenches in deep snow (M6 V8b): the press read where the cover lies, after `cover.wgsl`, in the environment's
+    /// program, terrain's and the decals' (footprints' stamps).
+    Trench,
     /// The waves on water (M6 H1a), the one wave model's sums, which the water surface reads after materials.wgsl.
     Waves,
     /// Grass's interaction buffer (M6 W15b): its refill and what the foliage field's vertex stages read, in
@@ -177,7 +180,7 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 57] = [
+    pub const ALL: [Self; 58] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -223,6 +226,7 @@ impl ShaderFile {
         Self::Rings,
         Self::Cover,
         Self::Ice,
+        Self::Trench,
         Self::Waves,
         Self::GrassTrail,
         Self::OceanGrid,
@@ -285,6 +289,7 @@ impl ShaderFile {
             Self::Rings => "rings.wgsl",
             Self::Cover => "cover.wgsl",
             Self::Ice => "ice.wgsl",
+            Self::Trench => "trench.wgsl",
             Self::Waves => "waves.wgsl",
             Self::GrassTrail => "grass_trail.wgsl",
             Self::OceanGrid => "ocean_grid.wgsl",
@@ -380,6 +385,7 @@ impl ShaderFile {
             Self::Rings => include_str!("../shaders/rings.wgsl"),
             Self::Cover => include_str!("../shaders/cover.wgsl"),
             Self::Ice => include_str!("../shaders/ice.wgsl"),
+            Self::Trench => include_str!("../shaders/trench.wgsl"),
             Self::Waves => include_str!("../shaders/waves.wgsl"),
             Self::GrassTrail => include_str!("../shaders/grass_trail.wgsl"),
             Self::OceanGrid => include_str!("../shaders/ocean_grid.wgsl"),
@@ -515,6 +521,7 @@ impl Program {
                 F::Reflections,
                 F::Rings,
                 F::Cover,
+                F::Trench,
                 F::Ice,
                 F::Environment,
             ],
@@ -553,7 +560,7 @@ impl Program {
             Self::DebugDraw => &[F::DebugDraw],
             Self::Vfx => &[F::Frame, F::Materials, F::Vfx],
             Self::VfxMesh => &[F::Frame, F::Materials, F::VfxMesh],
-            Self::VfxDecal => &[F::Frame, F::Materials, F::Cover, F::VfxDecal],
+            Self::VfxDecal => &[F::Frame, F::Materials, F::Cover, F::Trench, F::VfxDecal],
             Self::VfxDistortion => &[F::VfxDistortion],
             Self::Ui => &[F::Ui],
             Self::Measure => &[F::Measure],
@@ -583,6 +590,7 @@ impl Program {
                 F::Terrain,
                 F::TerrainFetch,
                 F::Cover,
+                F::Trench,
                 F::TerrainDraw,
             ],
             Self::VfxStateless => &[F::Frame, F::Materials, F::Vfx, F::ProceduralParticles, F::VfxStateless],
@@ -615,6 +623,7 @@ impl Program {
                 F::Reflections,
                 F::Rings,
                 F::Cover,
+                F::Trench,
                 F::Ice,
                 F::Environment,
             ],
@@ -2121,6 +2130,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 "ScreenReflectionUniforms",
                 size_of::<crate::screen_reflections::ScreenReflectionUniforms>(),
             ),
+            (Program::Environment, "SnowTrench", crate::trenches::MIN_BYTES as usize),
             (Program::SnowPress, "PressBody", size_of::<crate::grass_trail::TrailBody>()),
             (Program::SnowPress, "SnowPressUniforms", size_of::<crate::snow_press::PressUniforms>()),
             (Program::Froxels, "FrameUniforms", size_of::<FrameUniforms>()),
@@ -2646,6 +2656,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 ambient::REFLECTION_PROBES,
                 // `rings.wgsl`'s (M6 W7), included before the environment's own.
                 crate::rain_surfaces::RAIN_RINGS,
+                // `trench.wgsl`'s (M6 V8b), included before the environment's own.
+                crate::trenches::CONSTANT,
                 "PERMUTATION_ALPHA_TEST",
                 "PERMUTATION_TRANSPARENT",
                 crate::environment::SPECULAR_CONSTANT,

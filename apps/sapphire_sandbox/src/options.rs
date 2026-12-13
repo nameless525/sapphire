@@ -97,7 +97,7 @@ Common options:
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
   --shedding on|off         Whether the zone's trees shed leaves and petals (on), the frame before them with off
   --caustics on|off         The sun's caustics on and under water, and the wobble there (the tier's: on), or neither
-  --precipitation on|off    Whether the weather's precipitation falls (on), the frame before it with off
+  --precipitation on|off    Whether the weather's precipitation falls (on), or nothing falls with off (roofs kept)
   --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
   --storm-sky on|off        Whether the weather's storm sky draws (on), the plain sky with off
   --wet-characters on|off   Whether the weather wets and dusts the characters (on), or every one dry (off)
@@ -697,8 +697,8 @@ pub(crate) struct Options {
     pub caustics: Option<bool>,
     /// `--precipitation on|off`: whether the weather's precipitation falls, every kind (M6 W6 and Y5,
     /// `Scene::set_precipitation`).
-    /// On unless it says off: off is the frame before them exactly, which older scenes that rain pin and the
-    /// `precipitation` probe prices them against.
+    /// On unless it says off: off takes what falls (the drops, the characters' share and the prints' fill) and
+    /// keeps the shelter, which older scenes that rain pin and the `precipitation` probe prices them against.
     pub precipitation: Option<bool>,
     /// `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5, `PrecipitationSettings::kinds`).
     /// `all`, the default, draws hail and dust, the tier's far sheets and its curl; `rain-snow` is W6's draw to the

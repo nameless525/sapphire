@@ -828,8 +828,9 @@ pub struct Scene {
     sways: bool,
     /// The zone's foliage's count of changes the shedding was last laid at.
     shed_generation: u64,
-    /// Whether the weather's rain and snow fall (`--precipitation`, M6 W6): off, none draw and the frame is the
-    /// path before them, which older scenes that rain pin and a probe prices them against.
+    /// Whether the weather's rain and snow fall (`--precipitation`, M6 W6): off takes what falls (the drops, the
+    /// characters' share and the prints' fill) and keeps the shelter, which older scenes that rain pin and a probe
+    /// prices them against.
     precipitation_on: bool,
     /// Whether the weather's storm sky draws (`--storm-sky`, M6 Y4, dev builds): off, its deck and cells don't,
     /// the frame drawing through the sky's plain variants, the arm a probe prices them against.
@@ -3780,7 +3781,9 @@ impl Scene {
 
     /// Lets the weather's precipitation fall, every kind (rain, snow, hail, a blizzard's snow and a sandstorm's
     /// dust), or none (`--precipitation off`, M6 W6 and Y5): off, the frame carries no layer and declares no
-    /// pipeline, the path before them exactly.
+    /// pipeline, and nothing falls on the characters or fills a footprint. The zone's shelter still reaches the
+    /// frame, for the wet surfaces, the cover and the characters' weather that read it beside the drops: off takes
+    /// the drops, not the roofs (Z3 area 15's L1).
     pub fn set_precipitation(&mut self, on: bool) {
         self.precipitation_on = on;
     }
@@ -4373,11 +4376,13 @@ impl Scene {
             } else {
                 packet.sky_layers.moon_phase = MoonPhase::FULL;
             }
+            // The shelter about the eye (M6 W6), whatever falls: the wet surfaces (W7), the cover (V5), foliage's
+            // snow (G4) and water's rings (H6) read it too (Z3 area 15's L1).
+            packet.precipitation.shelter = shelter;
             // What falls (M6 W6): the weather's layers as resolved, and how much the rain rings puddles (M6 W7),
             // none with them off.
             if precipitation_on {
                 packet.precipitation.layers = weather_frame.precipitation;
-                packet.precipitation.shelter = shelter;
                 packet.precipitation.rings = weather_frame.environment.rings;
                 falling = soaking::Falling::of(&weather_frame.precipitation, weather_frame.temperature);
                 fills = footprints::Fills::of(&weather_frame.precipitation, weather_frame.temperature);

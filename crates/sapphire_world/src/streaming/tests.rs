@@ -796,25 +796,20 @@ fn sheltered_pack(cells: &[[i32; 2]]) -> Vec<u8> {
         .expect("packs")
 }
 
-fn sheltered_streamer(cells: &[[i32; 2]], shelters: bool) -> (AssetServer, Streamer<u32>) {
+fn sheltered_streamer(cells: &[[i32; 2]]) -> (AssetServer, Streamer<u32>) {
     let source = Arc::new(MemoryPackSource::new());
     source.insert(PACK, sheltered_pack(cells));
     let mut server = AssetServer::new(source, unlimited());
     server.mount_now(PACK).unwrap();
     let zone: Handle<Zone> = server.load(SyntheticZone::room_id(0)).unwrap();
     server.finish(&zone, accept).unwrap();
-    let mut streamer = Streamer::new(zone, settings());
-    if !shelters {
-        streamer.without_shelter();
-    }
-    (server, streamer)
+    (server, Streamer::new(zone, settings()))
 }
 
-/// A cell's shelter tile comes in with its meshes and goes with them; a cell without one has none, and a
-/// streamer told not to stream shelter asks for none.
+/// A cell's shelter tile comes in with its meshes and goes with them; a cell without one has none.
 #[test]
 fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
-    let (mut server, mut streamer) = sheltered_streamer(&[[0, 0], [1, 0], [7, 7]], true);
+    let (mut server, mut streamer) = sheltered_streamer(&[[0, 0], [1, 0], [7, 7]]);
     let mut host = Ledger::default();
     settle(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
     let tile = streamer.shelter_tile([0, 0], &server).expect("near the focus: in");
@@ -828,8 +823,4 @@ fn a_cells_shelter_tile_comes_and_goes_with_its_meshes() {
     settle(&mut streamer, [7.5 * 32.0, 0.0, 7.5 * 32.0], &mut server, &mut host);
     assert!(streamer.shelter_tile([0, 0], &server).is_none(), "let go with its cell");
     assert!(streamer.shelter_tile([7, 7], &server).is_some());
-
-    let (mut server, mut streamer) = sheltered_streamer(&[[0, 0]], false);
-    settle(&mut streamer, [16.0, 0.0, 16.0], &mut server, &mut host);
-    assert!(streamer.shelter_tile([0, 0], &server).is_none(), "without shelter, none asked for");
 }

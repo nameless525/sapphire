@@ -33,7 +33,7 @@ impl ShelterWindow {
         self.map.as_ref()
     }
 
-    /// Lays nothing: a scene with no zone, or one whose rain and snow are off.
+    /// Lays nothing: a scene with no zone.
     pub(super) fn clear(&mut self) {
         self.laid = None;
         self.map = None;

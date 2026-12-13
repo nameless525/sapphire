@@ -303,7 +303,7 @@ struct StreamPlace<P> {
     effects: std::ops::Range<usize>,
     /// Its proxy, if the settings place proxies and its zone cooked it one (M6 J7b).
     proxy: Option<AssetId>,
-    /// Its cell's shelter tile (M6 W6), if the zone has one for it and the streamer streams shelter.
+    /// Its cell's shelter tile (M6 W6), if the zone has one for it.
     shelter: Option<AssetId>,
     /// The tile, while its meshes are asked for or held.
     shelter_handle: Option<Handle<ShelterTile>>,
@@ -448,8 +448,6 @@ pub struct Streamer<P> {
     caught_up: bool,
     stats: StreamStats,
     stats_dirty: bool,
-    /// Whether it streams the zone's shelter tiles (M6 W6): off, none is asked for.
-    shelters: bool,
     /// Each cell's place by its `[x, z]`, for the cells that have a shelter tile.
     shelter_places: Vec<([i32; 2], u32)>,
 }
@@ -472,14 +470,8 @@ impl<P> Streamer<P> {
             caught_up: false,
             stats: StreamStats::default(),
             stats_dirty: true,
-            shelters: true,
             shelter_places: Vec::new(),
         }
-    }
-
-    /// Streams none of the zone's shelter tiles (`--precipitation off`, M6 W6), from the next time it builds.
-    pub fn without_shelter(&mut self) {
-        self.shelters = false;
     }
 
     /// The shelter tile of the cell at `coord` (in the zone's grid), if it has one and it's in (M6 W6): asked for
@@ -818,7 +810,7 @@ impl<P> Streamer<P> {
         self.places = backdrop.into_iter().chain(cells).collect();
         // Each cell's shelter tile (M6 W6), by its cell.
         self.shelter_places.clear();
-        if let Some(shelter) = zone.shelter.as_ref().filter(|_| self.shelters) {
+        if let Some(shelter) = zone.shelter.as_ref() {
             for (index, place) in self.places.iter_mut().enumerate() {
                 if place.index == BACKDROP {
                     continue;

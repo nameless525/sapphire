@@ -339,7 +339,8 @@
 //!   everything there, and the picture's wobble there: the tier's by default (M6 H4). Off, the frame before them:
 //!   older scenes that show water pin it, and it's the `water-caustics` probes' arm.
 //! - `--precipitation on|off`: whether the weather's precipitation (every kind) falls, on by default (M6 W6).
-//!   Off, the frame before it exactly: older scenes whose weather rains pin it, and the `precipitation` probe's arm.
+//!   Off takes what falls (the drops, the characters' share and the prints' fill) and keeps the shelter: older
+//!   scenes whose weather rains pin it, and the `precipitation` probe's arm.
 //! - `--precipitation-kinds all|rain-snow`: which kinds fall and how (M6 Y5). `all`, the default, draws hail and
 //!   dust, the tier's far sheets and its curl; `rain-snow` is W6's draw to the instruction: older scenes that rain
 //!   or snow pin it, and the `storm-precipitation` probe's arm. `--far-sheets off` (`dev` builds) draws no sheet.

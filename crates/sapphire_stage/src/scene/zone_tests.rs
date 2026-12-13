@@ -574,7 +574,12 @@ struct RoomLook {
     prints: bool,
     /// Its air lit in froxels (M6 V14a).
     froxels: Option<ZoneFroxels>,
+    /// A roof [`ROOF_HEIGHT`] up over the −X half of its first cell, in its shelter tiles of 1 m texels (M6 W6).
+    roof: bool,
 }
+
+/// How high a room's [`RoomLook::roof`] stands.
+const ROOF_HEIGHT: f32 = 3.0;
 
 /// The rooms' reflection probes' size, texels a side: the least a cook makes.
 const REFLECTION_SIZE: u32 = sapphire_assets::reflections::MIN_SIZE;
@@ -744,9 +749,23 @@ impl RoomLook {
             };
             (drawn, field)
         });
+        let roof = self.roof.then(|| {
+            use sapphire_zone::shelter::{CookedShelterCell, CookedZoneShelter, ShelterTile, shelter_part};
+            let cell = CellCoord { x: 0, z: 0 };
+            let grid = sapphire_zone::Grid { cell_size: SMALL.cell_size };
+            let half = f64::from(SMALL.cell_size) / 2.0;
+            let tile =
+                ShelterTile::rasterize(grid, cell, 1.0, |x, _| (x < half).then_some(f64::from(ROOF_HEIGHT)));
+            let id = SyntheticZone::room_id(room).sub_asset(&shelter_part(cell));
+            let bytes = tile.to_cooked().expect("a tile");
+            assets
+                .push(PackAsset::encode(id, AssetKind::Shelter, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
+            CookedZoneShelter { texel: 1.0, cells: vec![CookedShelterCell { coord: [0, 0], tile: id }] }
+        });
         let look = self.clone();
         let dress = move |zone: &mut Zone| {
             zone.presentation.foliage = foliage;
+            zone.presentation.shelter = roof;
             if let Some((drawn, field)) = terrain {
                 zone.simulation.terrain = Some(field);
                 zone.presentation.terrain = Some(drawn);
@@ -2071,6 +2090,34 @@ fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
     walk.frame();
     assert!(walk.scene.tool_weather_plan().is_none());
     assert_eq!(walk.scene.weather_system().stats().state, mist, "the zone's own plan, back at once");
+}
+
+/// `--precipitation off` takes only what falls (Z3 area 15's L1): a trip into a roofed zone in the snow, with the
+/// rain and snow off on the content and the scene, still lays the zone's shelter in the frame, which the wet
+/// surfaces, the cover and the characters' weather read, so the snow lying in the open leaves the roofed ground
+/// bare; and nothing falls.
+#[test]
+#[ignore = "needs a GPU"]
+fn precipitation_off_keeps_the_roofs_shelter() {
+    let looks = [RoomLook { roof: true, ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    let shipped = sapphire_world::weather::default_weather();
+    let snow = WeatherPlan::always(shipped.state("snow").expect("shipped"));
+    walk.scene.set_tool_weather_plan(Some(WeatherSetup { document: shipped, plan: snow }));
+    walk.content.without_precipitation();
+    walk.scene.set_precipitation(false);
+    walk.trip(0, small_settings());
+    walk.frame();
+    let mut seen = None;
+    walk.frame_seeing(|packet| seen = Some(packet.clone()));
+    let packet = seen.expect("a packet");
+    assert!(packet.weather.snow > 0.5, "the snow lies: {:?}", packet.weather);
+    assert!(packet.precipitation.layers.iter().all(Option::is_none), "nothing falls");
+    let shelter = packet.precipitation.shelter.as_ref().expect("the zone's shelter, though nothing falls");
+    let roofed = shelter.height_at(8.0, 16.0).expect("under the roof");
+    assert!((roofed - ROOF_HEIGHT).abs() < 0.05, "the roof's height: {roofed}");
+    assert_eq!(shelter.height_at(24.0, 16.0), None, "open sky past its edge");
 }
 
 /// A trip into a zone with no weather of its own declares the wet surfaces (M6 Y2) when the weather it keeps may

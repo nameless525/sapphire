@@ -389,7 +389,6 @@ impl NextZone {
                     Err(TryRecvError::Disconnected) => Err("its read stopped".to_owned()),
                 };
                 let (reflects, grids) = (content.reflects_probes(), content.uses_probe_grids());
-                let falls = content.uses_precipitation();
                 let draws_water = content.draws_water();
                 let draws_fog_volumes = content.draws_fog_volumes();
                 let content_sea = content.sea_draw().filter(|_| draws_water);
@@ -434,10 +433,7 @@ impl NextZone {
                 }) {
                     Ok(look) => {
                         self.look = look;
-                        let mut streamer = Streamer::new(zone.clone(), content.paced(self.settings));
-                        if !falls {
-                            streamer.without_shelter();
-                        }
+                        let streamer = Streamer::new(zone.clone(), content.paced(self.settings));
                         Coming::Near(Box::new(streamer))
                     }
                     Err(error) => Coming::Failed(error),
@@ -2097,7 +2093,6 @@ impl Scene {
 
     /// Runs this frame's streaming, after the content's update. Allocates nothing while nothing changes.
     pub(super) fn stream_zone(&mut self, content: &mut Content) {
-        let sheltered = self.precipitation_on && content.uses_precipitation();
         if let Some(zone) = &mut self.zone {
             let eye = self.ecs.world().resource::<OrbitCamera>().eye();
             let focus = zone.held_focus.unwrap_or((eye + zone.stand).to_array());
@@ -2120,9 +2115,10 @@ impl Scene {
                 zone.streamer.clear(&mut host);
             }
             zone.streamer.update_ahead(focus, &ahead[..*count], server, &mut host);
-            // The shelter about the eye, from the tiles in (M6 W6).
+            // The shelter about the eye, from the tiles in (M6 W6), whatever falls: the wet surfaces, the cover and the
+            // characters' weather read it too.
             let presentation = server.get(zone.streamer.zone()).map(|zone| &zone.presentation);
-            match presentation.filter(|_| sheltered) {
+            match presentation {
                 Some(presentation) => {
                     let id = zone.streamer.zone().id();
                     self.shelter.follow(

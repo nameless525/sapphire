@@ -1409,8 +1409,8 @@ pub struct Content {
     /// Zones' probe grids are asked for; off, none is loaded and the environment keeps the hemisphere
     /// (`--no-probe-grid`, M6 B4: what the benchmark's district drew before it had one).
     probe_grids: bool,
-    /// The weather's rain and snow fall; off, no zone declares their pipeline or streams its shelter
-    /// (`--precipitation off`, M6 W6, with `Scene::set_precipitation`).
+    /// The weather's rain and snow fall; off, no zone declares their pipeline, though its shelter still streams for
+    /// the other readers (`--precipitation off`, M6 W6, with `Scene::set_precipitation`).
     precipitation: bool,
     /// How zones' streamers pace their frames, and with [`StreamPace::Steps`] every load in flight lands before an
     /// update: a counting walk's ([`Self::set_stream_pace`]).
@@ -1793,14 +1793,10 @@ impl Content {
     }
 
     /// Lets no rain or snow fall from here on (`--precipitation off`, M6 W6, beside
-    /// `Scene::set_precipitation`): no zone declares their pipeline or streams its shelter.
+    /// `Scene::set_precipitation`): no zone declares their pipeline. Its shelter still streams: the wet surfaces,
+    /// the cover and the characters' weather read it (Z3 area 15's L1).
     pub fn without_precipitation(&mut self) {
         self.precipitation = false;
-    }
-
-    /// Whether rain and snow fall ([`Self::without_precipitation`]).
-    pub(crate) fn uses_precipitation(&self) -> bool {
-        self.precipitation
     }
 
     /// Paces the zones opened or coming from here on by `pace` (M6 fix): [`StreamPace::Clock`], the default, for
@@ -3420,9 +3416,6 @@ impl Content {
     ) -> Streamer<P> {
         let mut streamer = Streamer::new(zone, self.paced(settings));
         let assets = &mut self.gpu;
-        if !self.precipitation {
-            streamer.without_shelter();
-        }
         streamer.preload(focus, &mut self.server, |upload| assets.upload(upload, renderer, gpu));
         streamer
     }

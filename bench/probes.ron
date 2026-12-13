@@ -1438,7 +1438,10 @@
                 settles: ["N4"],
                 seen: [(row: "textured sprites", arm: Some("on"), least: 24, at: P95)],
             ),
-            // W6: the rain's price (`--precipitation on|off`; off is the frame before it exactly), on every tier.
+            // W6: the rain's price (`--precipitation on|off`; off takes what falls, the drops, the characters' share
+            // and the prints' fill, and keeps the shelter), on every tier. Since Z3 area 15's fix both arms read the
+            // shelter (the wet surfaces under the trees stay dry in either), so on less off prices the drops alone,
+            // not the drops and the wet surfaces' shelter reads as before: exit test 11's phone line reads that.
             // `precipitation` walks the batch's `nature-rain` half lap under the nature plan's own rain, whose
             // zone cooks a shelter tile a cell; `precipitation-night` the batch's `night-weather` lap with the
             // tool's rain (`--weather-state rain`: that run's `--weather` sets the wet shares alone, which no drop
@@ -2322,8 +2325,8 @@
             // the tier's far sheets (3, 3, 2 and 1) and its curl; `rain-snow` (`--precipitation-kinds rain-snow`) is
             // W6's draw to the instruction, so the blizzard falls as W6's snow and the sandstorm draws nothing;
             // `sheets-off` (`--far-sheets off`, dev builds) is `all` without the sheets; the blizzard's `off`
-            // (`--precipitation off`) draws nothing at all, and also turns off the shelter map and W9's snow on the
-            // characters, so the phones' blizzard figure is an upper bound on Y5's cost. Under temporal AA the drops and sheets draw in a pass of
+            // (`--precipitation off`) draws nothing at all, and also turns off W9's snow on the characters (the shelter map
+            // stays, since Z3 area 15's fix), so the phones' blizzard figure is an upper bound on Y5's cost. Under temporal AA the drops and sheets draw in a pass of
             // their own (`gpu precipitation`, the whole cost, read in `all`); on the phones in the main pass, so the
             // whole cost is a difference of `gpu main`: the blizzard's `all` less its `off`, the sandstorm's `all`
             // less its `rain-snow`. The kill line (Y5's row): any tier's whole cost over 1.5 times its precipitation
@@ -2333,7 +2336,7 @@
             // drops`, `precipitation sheets`, `precipitation layers` and `precipitation pipelines`.
             (
                 name: "storm-precipitation-blizzard",
-                about: "the nature walk's first half in the blizzard, Y5's draw against W6's, without its sheets and without any (off also drops the shelter and W9's snow: an upper bound)",
+                about: "the nature walk's first half in the blizzard, Y5's draw against W6's, without its sheets and without any (off also drops W9's snow on the characters: an upper bound)",
                 args: [
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "blizzard",

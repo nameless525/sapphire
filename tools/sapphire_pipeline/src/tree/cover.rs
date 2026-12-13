@@ -19,7 +19,7 @@
 //!
 //! **Grass is blades, not cards.** §3 of the plan draws grass as opaque blades that cast no shadow on any
 //! tier: an alpha-tested card costs a tiler its hidden-surface removal, and a clump of blades is one mesh
-//! the field instances as it does every other kind, the shape the nature zone's tuft already has. A clump's
+//! the field instances as it does every other kind, the shape W1's tufts had. A clump's
 //! value steps are its blades' tones, three flat levels of vertex occlusion, darker toward its middle, under
 //! the material's gradient from root to tip. The no-shadow half is the field's rule, not these models': no
 //! material holds a shadow flag, so the field keeps grass out of its shadow views.
@@ -656,6 +656,9 @@ fn blades_material(root: [f32; 3], tip: [f32; 3], wind: TreeWind) -> FoliageMate
         translucency: Translucency { strength: 0.0, ..Translucency::default() },
         gradient: FoliageGradient { root, tip },
         wind: wind.into(),
+        // Lit as the ground it stands on, whose own falloff is soft: a crown's is crisper ([`super::painted`]).
+        wrap: 0.5,
+        terminator_width: 0.16,
         ..super::painted()
     }
 }

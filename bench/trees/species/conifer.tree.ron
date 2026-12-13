@@ -1,15 +1,15 @@
-// A conifer (M6 G6a): a straight leader to the top and tiers of drooping branches in a cone, their
-// fronds lying along the twigs. Deep blue-green needles, lighter where the light catches them.
+// A conifer (M6 G6a): a straight leader to the top and whorls of drooping branches stepping up a cone (M6
+// G11), their fronds lying along the twigs. Deep blue-green needles, lighter where the light catches them.
 //
 // Heights in metres; the crown and the growth in fractions of the height and in growth steps
 // (`sapphire_pipeline::tree`).
 (
     type: "sapphire::pipeline::TreeSpecies",
-    version: 1,
+    version: 3,
     data: (
         name: "conifer",
         seed: 3307,
-        crown: (shape: Cone, base: 0.14, radius: 0.26, shell: 0.3),
+        crown: (shape: Cone, base: 0.12, radius: 0.28, shell: 0.45, whorls: 6),
         growth: (steps: 44, influence: 5.0, kill: 1.4, leader: 0.97, tropism: -0.25, lean: 0.015),
         wood: (
             tip: 0.012,
@@ -27,7 +27,7 @@
             light: "#6fb88a",
             shade: "#1e5054",
             accent: "#4a3a30",
-            inner: "#5a6e9a",
+            inner: "#4c6296",
             translucency: "#a8d890",
         ),
         wind: (sway: 0.06, bend: 0.07, flutter: 0.02, flutter_frequency: 1.8),
@@ -36,5 +36,7 @@
             (name: "mature", height: 11.0, points: 900, card: 1.4, clumps: 12),
             (name: "old", height: 18.0, points: 1700, card: 1.9, clumps: 20),
         ],
+        // A varied wood (M6 G11): crowns a little warmer, cooler or lighter, which a zone's kind may name.
+        palettes: [(name: "varied", tints: ["#ffffff", "#f4f0c0", "#c8dcf0", "#e0f4d0"])],
     ),
 )

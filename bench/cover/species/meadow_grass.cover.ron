@@ -1,6 +1,6 @@
-// Meadow grass (M6 G6b): a short dense clump of soft blades, blue-green at the roots and warm yellow-green at
-// the tips, in three flat tones, darker toward its middle. Opaque blades, no cards: the field draws them as the
-// nature zone's grass, lit as the ground.
+// Meadow grass (M6 G6b, M6 G11): a knee-high clump of broad soft blades leaning over one another, deep blue-green at
+// the roots and light yellow-green at the tips, in three flat tones, darker toward its middle. Opaque blades, no
+// cards: the field draws them as the nature zone's grass, lit as the ground.
 //
 // Sizes in metres (a variant's size is its tallest blade); the rest as shares (`sapphire_pipeline::tree::cover`).
 (
@@ -10,18 +10,18 @@
         name: "meadow_grass",
         seed: 6511,
         form: Grass((
-            blades: 56,
-            radius: 0.35,
-            shortest: 0.55,
-            width: 0.045,
-            lean: 0.35,
+            blades: 40,
+            radius: 0.95,
+            shortest: 0.6,
+            width: 0.11,
+            lean: 0.6,
             segments: 3,
-            root: "#3f7a4e",
-            tip: "#b6d978",
+            root: "#1f5a4a",
+            tip: "#c4e07a",
             wind: (sway: 0.05, bend: 0.25, flutter: 0.08, flutter_frequency: 2.4),
         )),
-        variants: [(name: "clump", size: 0.35)],
+        variants: [(name: "clump", size: 0.72)],
         // A varied meadow (M6 G4b): clumps a little warmer, cooler or drier, which a zone's kind may name.
-        palettes: [(name: "varied", tints: ["#ffffff", "#fff2b8", "#d4ecd8", "#f4dca0", "#e4f4c0"])],
+        palettes: [(name: "varied", tints: ["#ffffff", "#fff2b8", "#d4ecd8", "#f6e6b4", "#e4f4c0"])],
     ),
 )

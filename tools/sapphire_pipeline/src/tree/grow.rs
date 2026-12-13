@@ -217,6 +217,21 @@ fn smooth(nodes: &mut [Node], children: &[Vec<u32>]) {
     }
 }
 
+/// How much narrower a whorl is at its top than the cone about it: the step under the next one's skirt.
+const WHORL_DRAW: f32 = 0.6;
+
+/// A cone's width at `up` of its height, as a share of its base's: straight to its point, or in `whorls` (M6 G11), each
+/// as wide as the cone at its foot and drawn in by [`WHORL_DRAW`] of that at its top.
+fn cone_width(whorls: u32, up: f32) -> f32 {
+    if whorls == 0 {
+        return 1.0 - up;
+    }
+    let along = up.clamp(0.0, 1.0) * whorls as f32;
+    let whorl = along.floor().min(whorls as f32 - 1.0);
+    let foot = 1.0 - whorl / whorls as f32;
+    foot * (1.0 - WHORL_DRAW * (along - whorl))
+}
+
 /// The crown's attraction points for `species` at `age`, and the crown's middle.
 fn crown_points(species: &TreeSpecies, age: usize, rng: &mut Rng) -> (Vec<Vec3>, Vec3) {
     let height = species.ages[age].height;
@@ -240,7 +255,7 @@ fn crown_points(species: &TreeSpecies, age: usize, rng: &mut Rng) -> (Vec<Vec3>,
                 if p.y < bottom || p.y > top {
                     return 2.0;
                 }
-                let width = radius * (top - p.y) / (top - bottom);
+                let width = radius * cone_width(crown.whorls, (p.y - bottom) / (top - bottom));
                 if width <= 0.0 { 2.0 } else { Vec2::new(p.x, p.z).length() / width }
             }
         }

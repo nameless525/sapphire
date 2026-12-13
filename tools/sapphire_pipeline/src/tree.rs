@@ -68,6 +68,8 @@ pub const LEAVES_SLOT: &str = "Leaves";
 
 /// The most ages a species has.
 pub const MAX_AGES: usize = 4;
+/// The most whorls a cone has ([`Crown::whorls`]).
+pub const MAX_WHORLS: u32 = 16;
 /// The most attraction points an age's crown holds.
 pub const MAX_POINTS: u32 = 4000;
 
@@ -111,12 +113,13 @@ pub struct TreeSpecies {
 }
 
 impl Versioned for TreeSpecies {
-    /// 1: M6 G6a. 2: its `palettes` (M6 G4b), which a version 1 species has none of.
-    const VERSION: u32 = 2;
+    /// 1: M6 G6a. 2: its `palettes` (M6 G4b), which a version 1 species has none of. 3: its crown's `whorls` (M6
+    /// G11), which an earlier one has none of.
+    const VERSION: u32 = 3;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode::<Self>().map_err(VersionError::Decode),
+            1 | 2 => data.decode::<Self>().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -185,6 +188,14 @@ pub struct Crown {
     /// How far its points crowd toward its surface: 0 fills it evenly, 1 puts them all on it, so the
     /// branches reach out to a canopy of clumps rather than filling it.
     pub shell: f32,
+    /// How many whorls stand up a cone (M6 G11): each a skirt widest at its foot and drawn in to its top, so the
+    /// crown steps as a tiered pine's. 0, the default, is the plain cone.
+    #[serde(default, skip_serializing_if = "no_whorls")]
+    pub whorls: u32,
+}
+
+fn no_whorls(whorls: &u32) -> bool {
+    *whorls == 0
 }
 
 /// A crown's shape, from its base to the tree's top.
@@ -359,10 +370,14 @@ impl TreeSpecies {
         if !plain_name(&self.name) {
             return Err(format!("name {:?}: lower-case ASCII letters, digits and `_`", self.name));
         }
-        let Crown { base, radius, shell, .. } = self.crown;
+        let Crown { shape, base, radius, shell, whorls } = self.crown;
         within("crown.base", base, 0.0, 0.9)?;
         within("crown.radius", radius, 0.05, 1.0)?;
         within("crown.shell", shell, 0.0, 1.0)?;
+        within("crown.whorls", whorls as f32, 0.0, MAX_WHORLS as f32)?;
+        if whorls > 0 && shape != CrownShape::Cone {
+            return Err("crown.whorls is for a cone".to_owned());
+        }
         let Growth { steps, influence, kill, leader, tropism, lean } = self.growth;
         within("growth.steps", steps as f32, 8.0, 200.0)?;
         within("growth.influence", influence, 1.0, 30.0)?;
@@ -466,7 +481,6 @@ fn wood_material(root: [f32; 3], top: [f32; 3], wind: Wind) -> FoliageMaterial {
         base_color: [1.0; 4],
         alpha_cutoff: 0.0,
         wrap: 0.35,
-        terminator_width: 0.08,
         canopy_occlusion: 0.0,
         translucency: Translucency { strength: 0.0, ..Translucency::default() },
         gradient: FoliageGradient { root, tip: top },
@@ -490,12 +504,13 @@ fn card_material(atlas: AssetId, inner: [f32; 3], translucency: [f32; 3], wind: 
     }
 }
 
-/// What every tree material shares, as the foliage samples' do: a soft painted falloff, a terminator that
-/// softens far away under a lavender shade, and distant colour fading a little ([`DESATURATION`]).
+/// What every tree material shares: a painted falloff that turns a little past the side (M6 G11: a crown's top in
+/// the light and its underside in a cool shade, with a crisp edge between, where G6a's wider wrap lit it flat), a
+/// terminator that softens far away under a lavender shade, and distant colour fading a little ([`DESATURATION`]).
 fn painted() -> FoliageMaterial {
     FoliageMaterial {
-        wrap: 0.5,
-        terminator_width: 0.16,
+        wrap: 0.3,
+        terminator_width: 0.08,
         terminator_growth: 0.006,
         shadow_tint: [0.95, 0.95, 1.08],
         distance: DistanceStylization { start: 15.0, end: 140.0, desaturation: DESATURATION },

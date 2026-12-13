@@ -61,20 +61,20 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cast/enemy_00", "ebbd68bc1694cba4cd88ed102a59daf2735ecb5926cec53629b857ac68c60b16"),
         ("cast/hero_00", "c7ac29eb798c5e3a44bf192a515c76c32d8985b7441f26d7e8a31a540b416d6d"),
         ("course", "f7118b494967a64162033f769992748acc340b12f12b2f44469bd3c85fb6b66d"),
-        ("cover/bush", "111afde2f30a3fb1391cba6e4ae9cd190187b3afdefd3f0b24c92a5466bfd594"),
-        ("cover/daisy", "156cbd46ec4ff464c26acc35b744fcc73e9884ad2ae88db18b50e6a67fbcdbbc"),
-        ("cover/fern", "c3002d7306f91ec0afdbbedcb971197bbdf09701eb3b7497a48c9b78e7e363b5"),
-        ("cover/meadow_grass", "434811ebbaf172386fc9185a00d291ae4d27ee763ef5b380f6a2b7acda5c1d95"),
+        ("cover/bush", "be5476eac91f4580fe8d766685160b5f5411a3b87a02182e6a23f5c23e91d629"),
+        ("cover/daisy", "42ba6a2e0e922ca7f5a12b3ecacfd57e8b2dec424b1a764f1a8cab76d2ed8724"),
+        ("cover/fern", "7ad725465fbc6f6b35f07af8f0ecdd23dc0c8da18ec62166eab00cc09dc08af4"),
+        ("cover/meadow_grass", "18a7139698ff6683c3409e992c3705fb6d02d8e088945b7a3ecb9bb081f70772"),
         ("cover/rock", "b926d4be6a58915818dd5e533a95f17cc61d690d340938b5a46f6cb619dc9260"),
-        ("cover/starflower", "071d578d556054f09d749db5dcb1e95c49a5d1c1bf33abe57d74338adf42ff19"),
-        ("cover/tall_grass", "dd359147eb364665a1c13745dfffaa4df4d3b8f7fd0a11311650adecb594ba1b"),
-        ("cover/vine", "464a407ad3cc0a43d002515b9592e83f2b94967363eca8706ab73b6609998c00"),
+        ("cover/starflower", "be4ecd392c57afba158531d0c8054b9e885bd243a5a529a8ecd0a359adea4550"),
+        ("cover/tall_grass", "1f0b91a2b3516d1dd2b5285e388bcc8a1be7f37dadd2a81c7b45dcba9b6acd17"),
+        ("cover/vine", "7ff32853695f208c5862396dd744c261bf9bb33d97e6309b1514fbea0c9efa2a"),
         ("district", "34ebc871b8ce26c375498bfbfc94269870b648285bfe6fed401daa234a691b44"),
         ("district/buildings", "0575b459c177bfd94b694449ec8bc21709637d67415af940d34389e2e01b42b6"),
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "6b69e82a01554b7fc8721eb1825907c6216b16a9aa98bc2677a93d996d7d2c76"),
+        ("nature", "08da35dba644a52a717fe61422b6e58a233304f50275be3547c843c787241fae"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/grass", "18987e483e2b684e82caa7239a5bbae87d798a00bf88413ada493422485aff57"),
@@ -84,10 +84,10 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("nature/terrain", "1e4789b5cc631aa1dd3c05bdb4c529cc12a3a50515f7f6c1fa194d02e31e8d06"),
         ("nature/textures", "41e66b0ba694bf5a7e9dbebe8d61a65cd055dd7b234b5d6d9edd533979e45c43"),
         ("nature/water", "094c015e88144f78bc8e2c9b9483f5217e53ce722ef51f4e8507342ce58152ac"),
-        ("trees/blossom", "dc9b72fbe72cd8fcdfef753622671a59453c920f86595d5addae544212cb3512"),
-        ("trees/broadleaf", "2061a22dc5480733d9827333810c44b9b8a9d70950f632c253476819e4eba4ed"),
-        ("trees/conifer", "e88bd48175f37b648e57547413e376b9657b409db49f68779be86b1b9e87dd34"),
-        ("trees/willow", "85bde460be3e7d2b59cbf3e8fc07cdb32b3b17a33f18ad819920951c06158a89"),
+        ("trees/blossom", "bbb2385f6b8e1409d0fe479b01a473e2a5b739147f652f0484e8f0d83da9bacc"),
+        ("trees/broadleaf", "f9c3eb01e6c8092c895dd4229b60782822726303f967db213f74a88f44e6e4b9"),
+        ("trees/conifer", "c8759cc52dc43015ea04e65ad94ea8fed885c0bc52dfa088d097a3ff301cd4b7"),
+        ("trees/willow", "ed9ae508e9b0405e741bb2a155299099d3e41f659e9e96071403166716f1478d"),
     ];
     let dir = TempDir::new("bench_pinned");
     generate(&bench_dir(), Preset::Ci, Cook::Desktop, dir.path()).unwrap();
@@ -121,13 +121,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "815df770b054b8955140323e7e5cb3df266156fdd440839aba964e1b9c83e7dd \
-             29a4759edee3a0993a162d444574f4a957d350c9c9f2142c7ac8870fafc46acf",
+            "524aaee7ce0ac312a1834a7175ed821dab00be7ef7e2247cba23da654690b80e \
+             f327950972863092acf83f1fe07bcd96de6de5a853245f053d56d6098be47386",
         ),
         (
             Preset::Budget,
-            "aecab47e44985d20ffe9a5af84a9a52270ba8ad670f1211150a017d15138c734 \
-             0ca85728c81755c913133b0c2bb184a7dd6de62f2fb9ee393a6fc8c4cb756c96",
+            "070f2837bf2e2bc94ec1b419f6c4eefd214c94278f82621aabc7a1631b98b671 \
+             3be6c84fae005413261cade147f3e341fe09f4fa0ed783cc4c14a35a77aa583a",
         ),
     ];
     let dir = TempDir::new("bench_nature");

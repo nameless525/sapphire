@@ -28,7 +28,7 @@
                 light: "#a8d46a",
                 shade: "#2f6a56",
                 accent: "#4a3a2e",
-                inner: "#6a7ea0",
+                inner: "#4c6496",
                 translucency: "#cfe870",
             ),
             wind: (sway: 0.03, bend: 0.05, flutter: 0.03, flutter_frequency: 2.6),

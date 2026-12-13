@@ -8,7 +8,7 @@
     data: (
         species: ["broadleaf", "blossom", "conifer", "willow"],
         presets: (
-            ci: (atlas: 256),
+            ci: (atlas: 512),
             // The tree row's map (`sapphire_pipeline check`): 1024 a side, capped to 512 on the phones.
             budget: (atlas: 1024),
         ),

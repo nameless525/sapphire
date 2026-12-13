@@ -93,6 +93,20 @@ impl Stroke {
         }
     }
 
+    /// A thin stroke along this one's lit edge (M6 G11): the light rim that cuts a leaf or a clump out from what
+    /// lies behind it.
+    pub(super) fn rim(&self) -> Self {
+        let across = Vec2::new(-self.direction.y, self.direction.x);
+        let side = if across.dot(LIGHT) >= 0.0 { across } else { -across };
+        Self {
+            start: self.start + self.direction * (0.08 * self.length) + side * (self.width * 0.34),
+            length: self.length * 0.8,
+            width: self.width * 0.34,
+            seed: self.seed ^ 0x5a5a,
+            ..*self
+        }
+    }
+
     /// How much of the point `p` this stroke covers, 0 to 1, a texel `texel` wide.
     fn coverage(&self, p: Vec2, texel: f32) -> f32 {
         let offset = p - self.start;
@@ -382,10 +396,15 @@ pub(super) fn tone(palette: &Palette, out: f32, rng: &mut Rng) -> Vec3 {
     palette.shade.lerp(palette.fill, out.clamp(0.0, 1.0)) * rng.range(0.93, 1.07)
 }
 
-/// A broadleaf's sprig: a twig, then pointed leaves around the middle, the inner ones first and in the
-/// shade, each with its lit side.
+/// A broadleaf's sprig (M6 G11): a twig, then rounded clusters of pointed leaves, the ones behind in the shade and
+/// the ones before them in the light, the last in the middle. A cluster's leaves lie about its own middle, those
+/// toward the light lighter and rimmed along their lit edges, those away from it in the shade, so each reads as a
+/// small round mass with a bright edge against the next.
 pub(super) fn sprig(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
+    const CLUSTERS: u32 = 7;
+    const LEAVES: u32 = 11;
     let middle = Vec2::splat(0.5);
+    let light = LIGHT.normalize();
     let twig = Stroke::new(
         Vec2::new(0.5, 0.97),
         Vec2::new(rng.range(-0.15, 0.15), -1.0),
@@ -395,27 +414,38 @@ pub(super) fn sprig(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
         rng.0,
     );
     cell.paint(&twig, palette.accent);
-    let count = 26;
-    let mut leaves: Vec<(f32, Stroke)> = (0..count)
-        .map(|i| {
-            let turns = i as f32 * 0.618_034 + rng.range(-0.05, 0.05);
-            let out = det::vec2_from_angle(turns * TAU);
-            let reach = rng.range(0.0, 0.2);
-            let direction = det::vec2_from_angle(turns * TAU + rng.range(-0.45, 0.45));
-            let length = rng.range(0.2, 0.27);
-            let width = rng.range(0.1, 0.14);
-            (reach, Stroke::new(middle + out * reach, direction, length, width, Profile::Leaf, rng.0))
-        })
-        .collect();
-    leaves.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (reach, leaf) in &leaves {
-        cell.paint(leaf, tone(palette, 0.3 + reach * 4.0, rng));
-        cell.paint_on(&leaf.lit_side(0.15, 0.7, 0.45), leaf, palette.light);
+    let first = rng.range(0.0, 1.0);
+    for cluster in 0..CLUSTERS {
+        // How far forward it stands: 0 the farthest behind, 1 the last, in the middle.
+        let forward = cluster as f32 / (CLUSTERS - 1) as f32;
+        let out = det::vec2_from_angle((first + cluster as f32 * 0.618_034) * TAU);
+        let reach = if cluster + 1 == CLUSTERS { 0.04 } else { rng.range(0.19, 0.25) };
+        let at = middle + out * reach;
+        let turn = rng.range(0.0, 1.0);
+        let mut leaves: Vec<(f32, Stroke)> = (0..LEAVES)
+            .map(|leaf| {
+                let turns = turn + leaf as f32 * 0.618_034;
+                let way = det::vec2_from_angle(turns * TAU);
+                let direction = det::vec2_from_angle(turns * TAU + rng.range(-0.3, 0.3));
+                let from = at + way * rng.range(0.0, 0.05);
+                let (length, width) = (rng.range(0.13, 0.18), rng.range(0.08, 0.105));
+                // How far it faces the light: 1 toward it, -1 away.
+                (way.dot(light), Stroke::new(from, direction, length, width, Profile::Leaf, rng.0))
+            })
+            .collect();
+        leaves.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (lit, leaf) in &leaves {
+            cell.paint(leaf, tone(palette, 0.3 + 0.4 * forward + 0.4 * lit, rng));
+            if *lit > -0.25 {
+                let rim = palette.fill.lerp(palette.light, (0.45 + 0.55 * forward).min(1.0));
+                cell.paint_on(&leaf.rim(), leaf, rim);
+            }
+        }
     }
 }
 
 /// A blossom's puff: five-petalled flowers crowded about the middle, the inner ones in the shade, each
-/// petal with its lit side and each flower a dab of the accent at its heart.
+/// petal toward the light rimmed along its lit edge (M6 G11) and each flower a dab of the accent at its heart.
 fn blossoms(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
     let middle = Vec2::splat(0.5);
     let mut flowers: Vec<(f32, Vec2, f32, f32)> = (0..11)
@@ -432,8 +462,11 @@ fn blossoms(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
         for petal in 0..5 {
             let direction = det::vec2_from_angle(turn + petal as f32 * TAU / 5.0);
             let stroke = Stroke::new(at, direction, radius, radius * 0.95, Profile::Petal, rng.0);
-            cell.paint(&stroke, base);
-            cell.paint_on(&stroke.lit_side(0.3, 0.6, 0.45), &stroke, palette.light);
+            let lit = direction.dot(LIGHT.normalize());
+            cell.paint(&stroke, base.lerp(palette.light, 0.25 * (lit + 1.0)));
+            if lit > -0.4 {
+                cell.paint_on(&stroke.rim(), &stroke, palette.light);
+            }
         }
         let heart = Stroke::new(
             at - Vec2::X * (radius * 0.14),
@@ -448,7 +481,8 @@ fn blossoms(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
 }
 
 /// A conifer's frond: a stem up the cell (its tip at the top, where the card's twig ends), needles both
-/// sides of it pointing up and out, shorter toward the tip, the lower ones in the shade.
+/// sides of it pointing up and out, shorter toward the tip, the lower ones in the shade, each on the lit side rimmed
+/// along its upper edge (M6 G11).
 fn frond(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
     let lean = rng.range(-0.08, 0.08);
     let (base, tip) = (Vec2::new(0.5 - lean, 0.96), Vec2::new(0.5 + lean, 0.06));
@@ -473,14 +507,14 @@ fn frond(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
             );
             cell.paint(&needle, tone(palette, 0.25 + 0.75 * t, rng));
             if side * LIGHT.x < 0.0 || rng.next() < 0.35 {
-                cell.paint_on(&needle.lit_side(0.1, 0.6, 0.4), &needle, palette.light);
+                cell.paint_on(&needle.rim(), &needle, palette.light);
             }
         }
     }
 }
 
 /// A willow's strands: two or three stems hanging from the cell's top, narrow leaves along them pointing
-/// down and out, the ones nearer the top in the shade.
+/// down and out, the ones nearer the top in the shade, each rimmed along its lit edge (M6 G11).
 fn strands(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
     let bottom = STRAND_ASPECT;
     let count = 2 + (rng.next() * 2.0) as u32;
@@ -501,7 +535,7 @@ fn strands(cell: &mut Cell, palette: &Palette, rng: &mut Rng) {
             let leaf =
                 Stroke::new(at, direction, rng.range(0.26, 0.36), rng.range(0.1, 0.13), Profile::Leaf, rng.0);
             cell.paint(&leaf, tone(palette, 0.2 + 0.8 * t, rng));
-            cell.paint_on(&leaf.lit_side(0.15, 0.65, 0.4), &leaf, palette.light);
+            cell.paint_on(&leaf.rim(), &leaf, palette.light);
         }
     }
 }

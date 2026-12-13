@@ -90,7 +90,7 @@ const PLACEMENT_CLEAR: f32 = 1.0;
 /// willow shed nothing.
 fn shed(species: &str) -> Option<Shed> {
     let (effect, per_second, burst, fill) = match species {
-        "broadleaf" => ("falling_leaf", 1.5, 8, 0x6f_a8_4e),
+        "broadleaf" => ("falling_leaf", 1.5, 8, 0x80_b4_5e),
         "blossom" => ("petal", 1.5, 10, 0xf4_b6_c8),
         _ => return None,
     };

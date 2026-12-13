@@ -7,7 +7,7 @@
 // (`sapphire_pipeline::tree`). A strand's card is its length.
 (
     type: "sapphire::pipeline::TreeSpecies",
-    version: 1,
+    version: 2,
     data: (
         name: "willow",
         seed: 4409,
@@ -24,19 +24,21 @@
         ),
         leaves: (
             brush: Strand,
-            cards: 2,
+            cards: 3,
             fill: "#8cbc5a",
             light: "#d0ec8a",
             shade: "#4e8a5e",
             accent: "#6a7a44",
-            inner: "#7a90a0",
+            inner: "#64829e",
             translucency: "#e0f090",
         ),
         wind: (sway: 0.1, bend: 0.18, flutter: 0.06, flutter_frequency: 1.6, hang: 0.3),
         ages: [
-            (name: "young", height: 4.0, points: 240, card: 1.4, clumps: 6),
-            (name: "mature", height: 7.5, points: 650, card: 2.4, clumps: 12),
-            (name: "old", height: 11.0, points: 1200, card: 3.2, clumps: 18),
+            (name: "young", height: 4.0, points: 240, card: 1.55, clumps: 6),
+            (name: "mature", height: 7.5, points: 650, card: 2.75, clumps: 12),
+            (name: "old", height: 11.0, points: 1200, card: 4.1, clumps: 18),
         ],
+        // A varied bank (M6 G11): curtains a little warmer, cooler or paler, which a zone's kind may name.
+        palettes: [(name: "varied", tints: ["#ffffff", "#fff0b8", "#d0ecdc", "#f0f4c8"])],
     ),
 )

@@ -11,7 +11,7 @@
     data: (
         species: ["bush", "fern", "daisy", "starflower", "meadow_grass", "tall_grass", "rock", "vine"],
         presets: (
-            ci: (atlas: 128),
+            ci: (atlas: 256),
             // The cover row's map (`sapphire_pipeline check`): 512 a side, capped to 256 on the phones.
             budget: (atlas: 512),
         ),

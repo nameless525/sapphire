@@ -122,8 +122,8 @@
 //!
 //! - FBX and VRMA clips, retargeting by humanoid map, and baked per-tick tables: N1's second part
 //!   (M2).
-//! - FBX: authored outline normals; in-between blend
-//!   shapes; second UV and color sets once a material reads them.
+//! - FBX and glTF: a second UV set's cooked stream, once a material reads one (M6 C13 reads FBX's
+//!   anime data by set name and ignores further sets, as glTF's `TEXCOORD_1` is).
 //! - VRM: as the anime character family gains what MToon still has and it lacks (a rim mask, a
 //!   shade map, UV animation, a cull mode, a GI flattening per material), the MToon mapping
 //!   fills it, and extraction binds the textures it already writes.

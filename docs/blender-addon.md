@@ -36,6 +36,31 @@ Use a **float** color attribute for the data color: Blender converts byte colors
 
 Add an extra to set it; remove it to keep the engine's default.
 
+### The same data in an FBX (Maya)
+
+An `.fbx` imports to the same mesh as a glTF does, and carries the anime data under these names (M6 C13). A set is found by its exact name, wherever it stands in the mesh's list of sets; any other set is read as before (the first UV set and the first colour set) or not at all. These are Maya's terms. **3ds Max is unverified:** its FBX exporter may write a single vertex-colour channel, so the two named colour sets may be out of its reach, and its material custom attributes may not arrive as FBX user properties. Try one export through `check` before relying on it.
+
+| Data | In the FBX | Beside the glTF name |
+|---|---|---|
+| Material ID (0 to 7) | A colour set named `_MATERIAL_ID`, the ID in sevenths in its red channel, **exported linear**: ID *k* is *k*/7, as bytes 0, 36, 73, 109, 146, 182, 219, 255. Paint it per face (on face corners), so a triangle's three corners share one ID. Missing: ID 0 | `_MATERIAL_ID` |
+| The data color | A colour set named `sapphire_data`, RGB, linear, alpha ignored. Missing: the first colour set that isn't `_MATERIAL_ID`, else 1 for each | `COLOR_0` |
+| Outline normals | A UV set named `_OUTLINE_NORMAL`: each corner's outline normal, in the space of the mesh's normals, octahedrally encoded in −1 to 1 (U, V as stored, not flipped; the encoding is below). Missing: the cook welds the shading normals | `_OUTLINE_NORMAL` |
+| Texture coordinates | The first UV set that isn't `_OUTLINE_NORMAL` (Maya's `map1`). Any further set (a lightmap's `map2`) is ignored, as glTF's `TEXCOORD_1` is: cooked meshes carry one UV set | `TEXCOORD_0` |
+| The material's look | User properties on the material (Maya's extra attributes) named as the extras above, and only those: a colour or a vector of three as an array of three, a number as a number, a string holding a JSON array (`[0.05, 0.03, 0.4, 5.0]`) as that array. FBX properties don't nest, so the rim's settings are `rim_width`, `rim_strength`, `rim_threshold`, `rim_fresnel`, `rim_light_gate` and `rim_back_light`. Any other user property is left unread | The material's extras |
+| In-between shapes | A blend shape channel's in-between targets (Maya's, at a weight below 100) each become a morph target of their own, named after their shape (`<channel>@<percent>` if it has no name, the percentage to two decimals), beside the channel's full shape. At rest and in an FBX clip, each takes the weight FBX gives its shape at the channel's weight, so the channel plays there as it does in the tool. Elsewhere it doesn't: see below | glTF has none |
+
+**Export the colour sets linear.** Exporters convert colours to sRGB unless told otherwise, and the data bends. Most converted IDs land off the sevenths and fail the import, but **IDs 2 and 5 become 4 and 6 with no error**: 2/7 converts to 0.571, which is 3.997 sevenths, and 5/7 to 0.862, 6.034 sevenths, nearer the wrong ID than 8-bit rounding is to the right one. Check warns (`fbx-srgb-ids`) of a mesh whose IDs are all among 0, 4, 6 and 7 with a 4 or a 6; if you painted 2 or 5 there, export again linear. Look at the IDs in look-dev either way.
+
+An ID that isn't within 0.05 of an ID (*k*/7 ± 0.007 in the colour), a triangle whose corners hold two IDs, and an `_OUTLINE_NORMAL` value outside −1 to 1 are import errors that name the mesh and the fix. Check warns (`fbx-set-name`) of a set whose name is near one of these but not it (`Sapphire_Data`, `material_id`), or one of these names on the wrong kind of set (a colour set named `_OUTLINE_NORMAL`).
+
+**The outline normals' encoding,** for a script that writes the set: take each corner's outline direction `(x, y, z)` as a unit vector in the mesh's normal space (+Z is the pole), with `L = |x| + |y| + |z|`. Then `u = x / L` and `v = y / L`; where `z < 0`, fold it: `(u, v) = ((1 − |v|) · sgn u, (1 − |u|) · sgn v)`, using the old `u` and `v` on both sides and `sgn 0 = +1`. Straight down −Z is (1, 1).
+
+**A user property that can't be read** keeps its setting's default and doesn't fail the import; check names it (`fbx-material-property`), with the material and the fix. Blender's own FBX export is the usual cause: it writes a property group (`rim`) and an array of arrays (`rim_regions`) as Python's text, not JSON. Export glTF for those settings, or write each as JSON (`rim_width` and so on for the rim, and `rim_regions` as a string such as `[[1, 1, 1], [1.5, 0.8, 0.5]]`).
+
+**In-betweens drive as one channel only at rest and in FBX clips.** An expression preset, a key pose, or code setting a morph weight by name treats each target on its own, so `smile` at 0.5 there is half the full shape and none of the in-between. To show the channel at a weight *w* there, set each target to its share: for an in-between at 50%, up to *w* = 0.5 the in-between alone at 2*w*; above it the in-between at 2(1 − *w*) and the full shape at 2*w* − 1 (`channel_split` in the importer gives the share for any keys).
+
+`tools/sapphire_pipeline/fixtures/fbx/test_character.fbx` is the test character written this way, and imports to the same mesh as its glTF.
+
 ### The hull preview
 
 **Show hull** draws the inverted hull the engine draws around the mesh: a copy pushed out along the outline normals by the material's outline width times the data color's G, faces flipped, in a dark one-sided material. The engine's width is in pixels; the preview turns it into meters at the outline curve's middle distance, 3 m from the camera, where a 1080-row frame spans about 2.5 m (**Pixel**, 2.3 mm). Press it again after changing a material's width (**Refresh**). The preview is a modifier the export never writes.

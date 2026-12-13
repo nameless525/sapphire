@@ -53,6 +53,16 @@
 //! many: an added light takes the fog's transmittance alone, as what's behind it has its fog
 //! already, and whatever covers what's behind brings the fog's own light for that share.
 //!
+//! **The fog volumes, and the water's fog (M6 V17).** The sprites', the ribbons', the meshes' and the stateless
+//! particles' colour pipelines take the fogged pipelines' own constants (`Renderer::fog_constants`), so mist on the
+//! way to a spark dims it, and smoke in mist takes its colour, as a tree there does. They take them when the fogged
+//! pipelines do (`Vfx::set_fog`): at a load that declares fog volumes or water, whose warm-up builds them so, or at
+//! the first frame with either, which builds again those built; a tier change and a shader reload keep them. A
+//! renderer that takes none builds what it did, and no pipeline is added: the constants are a pipeline's, never its
+//! key's. The masks write coverage and no fog, so they take none. A tier may leave the volumes out
+//! ([`FogVolumeSettings::after_resolve`]). The ground decals and footprints (`decal`, `stamp`) draw in the main
+//! pass through builders of their own and still take the layers' fog alone (owed).
+//!
 //! # Order
 //!
 //! Instances are `sprites + ribbon points`, sprites back to front, sorted here each frame (premultiplied
@@ -128,8 +138,8 @@
 //! included, so the sprites and ribbons draw through the **lookups variant**: a twin of each colour pipeline, its
 //! vertex stage `vs_vfx_froxels`, which adds the light the grid gathered to each vertex's depth to the fog's own light
 //! in front of it, for the share the quad covers. Light that adds to what's behind needs nothing: the light in front of
-//! it is in the frame already, and its own is dimmed by the analytic fog's transmittance, equal to the grid's medium's
-//! where no fog volume draws (a volume's is V17's). Its group 2 adds the grid's gathered texture (binding 4) and lets
+//! it is in the frame already, and its own is dimmed by the analytic fog's transmittance, equal to the grid's medium's,
+//! a fog volume's included (M6 V17). Its group 2 adds the grid's gathered texture (binding 4) and lets
 //! the vertex stage read the shapes' sampler. Built after the resolve alone, where a load declares froxels or a frame
 //! first lights the grid; every other frame draws through the plain twins, whose pixels are as they were. The effect
 //! meshes and the stateless particles keep the analytic fog alone (owed).
@@ -169,6 +179,7 @@ use crate::CameraData;
 use crate::bind_cache::CachedBindGroup;
 use crate::buffer::{self, GrowableBuffer};
 use crate::counts::PassCounts;
+use crate::fog::{FogVolumeSettings, late_constants};
 use crate::graph::{PassContext, TextureId};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{DEPTH_FORMAT, SCENE_COLOR_FORMAT};
@@ -676,7 +687,7 @@ fn generate_map(size: u32) -> Vec<Vec<Vec<u8>>> {
         .to_vec()
 }
 
-/// What pipelines are built with: fixed for a renderer's life.
+/// What pipelines are built with: fixed for a renderer's life but for the fog's constants ([`Vfx::set_fog`]).
 #[derive(Clone, Debug)]
 struct Builder {
     device: wgpu::Device,
@@ -694,7 +705,21 @@ struct Builder {
     depth_format: wgpu::TextureFormat,
     /// Effects draw after temporal AA's resolve.
     after_resolve: bool,
+    /// The fog's constants its colour pipelines take (M6 V17, the module docs' "Fog").
+    fog: FogConstants,
     builds: PipelineBuilds,
+}
+
+/// The fog's constants the fogged pipelines take (`Renderer::fog_constants`): the fog volumes' and the water's.
+type FogConstants = Vec<(&'static str, f64)>;
+
+/// The constants of `fog` a pipeline writing `write_mask` takes (M6 V17): all of them where it draws colour, and none
+/// for a mask's, which writes coverage alone and no fog.
+fn fog_of(
+    fog: &FogConstants,
+    write_mask: wgpu::ColorWrites,
+) -> impl Iterator<Item = (&'static str, f64)> + '_ {
+    fog.iter().copied().filter(move |_| write_mask.intersects(wgpu::ColorWrites::COLOR))
 }
 
 /// What blends premultiplied light over what's behind, and writes the color alone: its source alpha
@@ -749,6 +774,7 @@ impl Builder {
             [(SHEETS_CONSTANT, sheets), (BANDED_CONSTANT, banded), (STRIP_BANDS_CONSTANT, banded && strips)];
         let constants: Vec<(&str, f64)> = std::iter::once(resolve)
             .chain(variants.into_iter().filter(|&(_, on)| on).map(|(name, _)| (name, 1.0)))
+            .chain(fog_of(&self.fog, write_mask))
             .collect();
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
@@ -1021,12 +1047,13 @@ impl SpritePipelines {
         parts.wanted().all(|(which, lookups)| self.get(which, lookups).is_some())
     }
 
-    /// Builds the color pipeline and, with `mask`, the mask's, with `sheets` their textured variants (M6 N4b), and
-    /// with `banded` the banded colour pipelines (M6 N5), and with `strip_bands` their ribbon path's (M6 N6b), and
-    /// with `lookups` each colour pipeline's twin over froxel fog's grid (M6 V14b), unless built, where `on` says.
-    fn build_missing(&mut self, builder: &Builder, parts: SpriteParts, on: BuildOn) {
+    /// Builds each of `wanted` ([`SpriteParts::wanted`]: the color pipeline and, with `mask`, the mask's, with
+    /// `sheets` their textured variants (M6 N4b), and with `banded` the banded colour pipelines (M6 N5), and with
+    /// `strip_bands` their ribbon path's (M6 N6b), and with `lookups` each colour pipeline's twin over froxel fog's
+    /// grid (M6 V14b)), unless built, where `on` says.
+    fn build_missing(&mut self, builder: &Builder, wanted: impl Iterator<Item = (Which, bool)>, on: BuildOn) {
         let missing: Vec<(Which, bool)> =
-            parts.wanted().filter(|&(which, lookups)| self.get(which, lookups).is_none()).collect();
+            wanted.filter(|&(which, lookups)| self.get(which, lookups).is_none()).collect();
         if missing.is_empty() {
             return;
         }
@@ -1037,6 +1064,26 @@ impl SpritePipelines {
         for ((which, lookups), pipeline) in missing.into_iter().zip(built) {
             *self.slot(which, lookups) = Some(pipeline);
         }
+    }
+
+    /// Drops every colour pipeline, over froxel fog's grid or not, and returns which: what to build again once the
+    /// fog's constants change (M6 V17). The masks take none, so they stay.
+    fn drop_colours(&mut self) -> Vec<(Which, bool)> {
+        let colours: Vec<_> = self.built().into_iter().filter(|(which, _)| which.colours()).collect();
+        for &(which, lookups) in &colours {
+            *self.slot(which, lookups) = None;
+        }
+        colours
+    }
+
+    /// Its colour pipelines again with `builder`'s fog constants: `ahead`'s where a warm-up built them, and the rest
+    /// where `on` says.
+    fn refog(&mut self, builder: &Builder, ahead: Option<Self>, on: BuildOn) {
+        let colours = self.drop_colours();
+        if let Some(ahead) = ahead {
+            self.adopt(ahead);
+        }
+        self.build_missing(builder, colours.into_iter(), on);
     }
 
     /// Takes `warmed`'s pipelines where its own are missing.
@@ -1060,6 +1107,8 @@ struct VfxMaker {
     samples: u32,
     depth_format: wgpu::TextureFormat,
     after_resolve: bool,
+    /// The fog's constants the sprites', the meshes' and the stateless particles' builders take (M6 V17).
+    fog: FogConstants,
     builds: PipelineBuilds,
 }
 
@@ -1109,6 +1158,7 @@ impl VfxMaker {
             samples: self.samples,
             depth_format: self.depth_format,
             after_resolve: self.after_resolve,
+            fog: self.fog.clone(),
             builds: self.builds.clone(),
         };
         (builder, layouts)
@@ -1118,6 +1168,8 @@ impl VfxMaker {
 /// What a warm-up made of effects' first frame ([`Vfx::warm`]): the sprites' part and the meshes'.
 #[derive(Debug)]
 pub(crate) struct WarmedVfx {
+    /// The fog's constants they were built with (M6 V17).
+    fog: FogConstants,
     sprites: Option<WarmedSprites>,
     meshes: Option<WarmedMeshes>,
     decals: Option<Box<DecalGpu>>,
@@ -1178,6 +1230,15 @@ impl VfxParts {
 pub(crate) enum WarmedSprites {
     Made(Box<VfxGpu>),
     Pipelines(SpritePipelines),
+}
+
+impl WarmedSprites {
+    fn pipelines(self) -> SpritePipelines {
+        match self {
+            Self::Made(made) => made.pipelines,
+            Self::Pipelines(pipelines) => pipelines,
+        }
+    }
 }
 
 /// Everything effects make when they're first drawn.
@@ -1484,6 +1545,10 @@ pub(crate) struct Vfx {
     /// The main pass's depth format (`pipelines::scene_depth_format`).
     depth_format: wgpu::TextureFormat,
     after_resolve: bool,
+    /// The fog's constants the parts' colour pipelines take (M6 V17), and whether the tier lets them take the fog
+    /// volumes' ([`FogVolumeSettings::after_resolve`]).
+    fog: FogConstants,
+    takes_volumes: bool,
     builds: PipelineBuilds,
     gpu: Option<Box<VfxGpu>>,
     /// The meshes' part (M5 L5), with its own resources, made only for a mesh.
@@ -1545,11 +1610,11 @@ impl Vfx {
     /// `frame_layout` is the world's frame group's ([`FrameGroup::World`](crate::pipelines::FrameGroup::World)).
     pub(crate) fn new(
         gpu: &sapphire_rhi::GpuContext,
-        frame_layout: &wgpu::BindGroupLayout,
-        view_layout: &wgpu::BindGroupLayout,
+        [frame_layout, view_layout]: [&wgpu::BindGroupLayout; 2],
         (samples, depth_format): (u32, wgpu::TextureFormat),
         after_resolve: bool,
         distortion: DistortionResolution,
+        fog_volumes: FogVolumeSettings,
         builds: &PipelineBuilds,
     ) -> Self {
         Self {
@@ -1560,6 +1625,8 @@ impl Vfx {
             samples,
             depth_format,
             after_resolve,
+            fog: FogConstants::new(),
+            takes_volumes: fog_volumes.after_resolve.effects,
             builds: builds.clone(),
             gpu: None,
             meshes: VfxMeshes::default(),
@@ -1604,7 +1671,7 @@ impl Vfx {
                     Some(Box::new(VfxGpu::new(&self.device, &self.queue, builder, pipelines, layouts)));
             }
             let gpu = self.gpu.as_mut().expect("made above");
-            gpu.pipelines.build_missing(&gpu.builder, parts.sprite_parts(), on);
+            gpu.pipelines.build_missing(&gpu.builder, parts.sprite_parts().wanted(), on);
         }
         if parts.meshes {
             self.meshes.build(&self.maker(), &self.queue, sources, (parts.mask, parts.mesh_bands), on);
@@ -1622,6 +1689,34 @@ impl Vfx {
             self.stateless.build(&self.maker(), &self.queue, sources, parts.stateless_sheets, on);
         }
         self.count_pipelines();
+    }
+
+    /// Takes the fogged pipelines' fog `constants` (M6 V17: the first frame with fog volumes or under water, or a
+    /// load that declared either) from now on, and builds every colour pipeline built so far again with them, the
+    /// sprites', the meshes' and the stateless particles', where `on` says. Builds nothing once they have them.
+    pub(crate) fn set_fog(&mut self, constants: &[(&'static str, f64)], on: BuildOn) {
+        let fog = late_constants(constants, self.takes_volumes);
+        if self.fog != fog {
+            self.refog(fog, (None, None, None), on);
+            self.count_pipelines();
+        }
+    }
+
+    /// Every part's colour pipelines built so far again with `fog`: those a warm-up built `ahead`, and the rest where
+    /// `on` says.
+    fn refog(
+        &mut self,
+        fog: FogConstants,
+        ahead: (Option<SpritePipelines>, Option<MeshPipelines>, Option<StatelessPipelines>),
+        on: BuildOn,
+    ) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.builder.fog.clone_from(&fog);
+            gpu.pipelines.refog(&gpu.builder, ahead.0, on);
+        }
+        self.meshes.refog(&fog, ahead.1, on);
+        self.stateless.refog(&fog, ahead.2, on);
+        self.fog = fog;
     }
 
     fn count_pipelines(&mut self) {
@@ -1757,20 +1852,26 @@ impl Vfx {
     }
 
     /// A warm-up's step (`warm_up`): what [`Self::build`] would make and build of `parts`, where `on` says,
-    /// for [`Self::adopt`]. `None` when it's built.
-    pub(crate) fn warm(&self, parts: VfxParts, on: BuildOn) -> Option<Step<WarmedVfx>> {
-        let sprites = parts.sprites.then(|| self.warm_sprites(parts.sprite_parts(), on)).flatten();
-        let mesh_parts = (parts.mask, parts.mesh_bands);
-        let meshes =
-            parts.meshes.then(|| self.meshes.warm(self.maker(), &self.queue, mesh_parts, on)).flatten();
+    /// for [`Self::adopt`]; and with `fog`, the fog's constants a load brings (M6 V17), what [`Self::set_fog`] would
+    /// build again first. `None` when it's built.
+    pub(crate) fn warm(
+        &self,
+        parts: VfxParts,
+        fog: Option<&[(&'static str, f64)]>,
+        on: BuildOn,
+    ) -> Option<Step<WarmedVfx>> {
+        let fog =
+            fog.map_or_else(|| self.fog.clone(), |constants| late_constants(constants, self.takes_volumes));
+        let maker = || VfxMaker { fog: fog.clone(), ..self.maker() };
+        let sprites = self.warm_sprites(maker(), parts.sprites.then(|| parts.sprite_parts()), on);
+        let mesh_parts = parts.meshes.then_some((parts.mask, parts.mesh_bands));
+        let meshes = self.meshes.warm(maker(), &self.queue, mesh_parts, on);
         let decals = parts.decals.then(|| self.decals.warm(self.maker(), on)).flatten();
         let stamps = parts.stamps.then(|| self.stamps.warm(self.maker(), &self.queue, on)).flatten();
         let distortion =
             parts.distortion.then(|| self.distortions.warm(self.maker(), &self.queue, on)).flatten();
-        let stateless = parts
-            .stateless
-            .then(|| self.stateless.warm(self.maker(), &self.queue, parts.stateless_sheets, on))
-            .flatten();
+        let stateless_sheets = parts.stateless.then_some(parts.stateless_sheets);
+        let stateless = self.stateless.warm(maker(), &self.queue, stateless_sheets, on);
         if sprites.is_none()
             && meshes.is_none()
             && decals.is_none()
@@ -1781,6 +1882,7 @@ impl Vfx {
             return None;
         }
         Some(Box::new(move |sources, cancel| WarmedVfx {
+            fog,
             sprites: sprites.map(|step| step(sources, cancel)),
             meshes: meshes.map(|step| step(sources, cancel)),
             decals: decals.map(|step| step(sources, cancel)),
@@ -1790,33 +1892,61 @@ impl Vfx {
         }))
     }
 
-    fn warm_sprites(&self, parts: SpriteParts, on: BuildOn) -> Option<Step<WarmedSprites>> {
+    /// The sprites' step: `parts`, where the load wants sprites, and those built so far again where `maker`'s fog
+    /// constants are new to them.
+    fn warm_sprites(
+        &self,
+        maker: VfxMaker,
+        parts: Option<SpriteParts>,
+        on: BuildOn,
+    ) -> Option<Step<WarmedSprites>> {
         if let Some(gpu) = &self.gpu {
-            if gpu.pipelines.holds(parts) {
+            let refog = gpu.builder.fog != maker.fog;
+            if !refog && parts.is_none_or(|parts| gpu.pipelines.holds(parts)) {
                 return None;
             }
-            let (builder, mut pipelines) = (gpu.builder.clone(), gpu.pipelines.clone());
+            let builder = Builder { fog: maker.fog, ..gpu.builder.clone() };
+            let mut pipelines = gpu.pipelines.clone();
             return Some(Box::new(move |_, _| {
-                pipelines.build_missing(&builder, parts, on);
+                let mut wanted = if refog { pipelines.drop_colours() } else { Vec::new() };
+                for pipeline in parts.into_iter().flat_map(SpriteParts::wanted) {
+                    if !wanted.contains(&pipeline) {
+                        wanted.push(pipeline);
+                    }
+                }
+                pipelines.build_missing(&builder, wanted.into_iter(), on);
                 WarmedSprites::Pipelines(pipelines)
             }));
         }
-        let (maker, queue) = (self.maker(), self.queue.clone());
+        let (parts, queue) = (parts?, self.queue.clone());
         Some(Box::new(move |sources, _| {
             let (builder, layouts) = maker.builder();
             let module = shaders::module(&maker.device, Program::Vfx, sources);
             let mut pipelines = SpritePipelines::new(module);
-            pipelines.build_missing(&builder, parts, on);
+            pipelines.build_missing(&builder, parts.wanted(), on);
             WarmedSprites::Made(Box::new(VfxGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
         }))
     }
 
-    /// Takes in what a warm-up made or built, where it's still missing. What it made is dropped if the first
-    /// effect made its own meanwhile: what that lacks, the prewarm that follows builds.
-    pub(crate) fn adopt(&mut self, warmed: WarmedVfx) {
+    /// Takes in what a warm-up made or built, where it's still missing: its pipelines alone where the first effect
+    /// made the rest meanwhile. Where its load brought fog constants (M6 V17), they replace those built without them,
+    /// and what a frame built meanwhile is built again, where `on` says. One built with fewer than the frames have
+    /// come to take is dropped: what's missing, the prewarm that follows builds.
+    pub(crate) fn adopt(&mut self, mut warmed: WarmedVfx, on: BuildOn) {
+        if !self.fog.iter().all(|constant| warmed.fog.contains(constant)) {
+            (warmed.sprites, warmed.meshes, warmed.stateless) = (None, None, None);
+        } else if warmed.fog != self.fog {
+            // Each part's own, where it has one to build again.
+            let sprites = self.gpu.as_ref().and_then(|_| warmed.sprites.take()).map(WarmedSprites::pipelines);
+            let meshes = self.meshes.made().then(|| warmed.meshes.take()).flatten();
+            let stateless = self.stateless.made().then(|| warmed.stateless.take()).flatten();
+            let ahead =
+                (sprites, meshes.map(WarmedMeshes::pipelines), stateless.map(WarmedStateless::pipelines));
+            self.refog(warmed.fog, ahead, on);
+        }
         match (warmed.sprites, &mut self.gpu) {
             (Some(WarmedSprites::Made(made)), None) => self.gpu = Some(made),
-            (Some(WarmedSprites::Pipelines(warmed)), Some(gpu)) => gpu.pipelines.adopt(warmed),
+            (Some(warmed), Some(gpu)) => gpu.pipelines.adopt(warmed.pipelines()),
             _ => {}
         }
         if let Some(meshes) = warmed.meshes {
@@ -1845,6 +1975,7 @@ impl Vfx {
             samples: self.samples,
             depth_format: self.depth_format,
             after_resolve: self.after_resolve,
+            fog: self.fog.clone(),
             builds: self.builds.clone(),
         }
     }

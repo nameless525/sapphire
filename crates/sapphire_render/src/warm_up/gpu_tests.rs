@@ -17,8 +17,8 @@ use crate::graph::{FrameGraph, GraphExecutor};
 use crate::pipeline_builds::PipelineInventory;
 use crate::shader_builds::Gate;
 use crate::{
-    CameraData, FramePacketRing, PostVariants, RenderSettings, Renderer, ShaderFile, ShaderSources,
-    SkyGradient, ViewData, WarmUpRequest,
+    CameraData, FogVolume, FogVolumeShape, FramePacket, FramePacketRing, Msaa, PostVariants, RenderSettings,
+    Renderer, ShaderFile, ShaderSources, SkyGradient, Underwater, ViewData, WarmUpRequest,
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -36,9 +36,14 @@ struct Harness {
 impl Harness {
     /// A renderer past its first frame: from here on a frame's build is a hitch.
     fn new() -> Self {
+        Self::on(RenderSettings::default())
+    }
+
+    /// [`Self::new`], of a renderer with `settings`.
+    fn on(settings: RenderSettings) -> Self {
         let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
         let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
-        let renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");
+        let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
         let target = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
@@ -71,6 +76,11 @@ impl Harness {
 
     /// Draws one frame of sky.
     fn render(&mut self) {
+        self.render_with(|_| {});
+    }
+
+    /// Draws one frame of sky and what `fill` adds.
+    fn render_with(&mut self, fill: impl FnOnce(&mut FramePacket)) {
         let packet = self.packets.begin();
         let camera = CameraData::look_at(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y, 1.2, 1.0, 0.05);
         packet.views.push(ViewData::new(camera));
@@ -79,6 +89,7 @@ impl Harness {
             horizon: Vec3::new(0.6, 0.3, 0.1),
             ground: Vec3::new(0.1, 0.4, 0.1),
         };
+        fill(packet);
         let scope = self.gpu.device().push_error_scope(wgpu::ErrorFilter::Validation);
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
@@ -225,4 +236,76 @@ fn dropping_the_renderer_stops_its_warm_up() {
     harness.render();
     assert!(!harness.renderer.is_warm(request));
     drop(harness);
+}
+
+/// A bank of fog ahead, which no load declared.
+fn in_fog(packet: &mut FramePacket) {
+    packet.fog_volumes.push(FogVolume {
+        center: Vec3::new(0.0, 0.0, -20.0),
+        shape: FogVolumeShape::Box { half_extents: Vec3::new(60.0, 60.0, 15.0) },
+        yaw: 0.0,
+        density: 0.12,
+        color: None,
+        falloff: 0.0,
+        edge: 0.0,
+        darkness: 0.0,
+    });
+}
+
+/// The view under water no load declared.
+fn under_water(packet: &mut FramePacket) {
+    packet.underwater = Some(Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.4 });
+}
+
+/// Holds a warm-up of `load` while frames of `fill` draw, the first of which gives the fogged pipelines constants the
+/// warm-up was made without, then takes it in: each family after the resolve has them as the meshes do (M6 V17),
+/// and the next frame builds nothing.
+fn warmed_past(harness: &mut Harness, load: &PipelineInventory, fill: fn(&mut FramePacket), what: &str) {
+    let gate = harness.hold();
+    let request = harness.renderer.warm(load);
+    harness.render_with(fill);
+    harness.render_with(fill);
+    gate.open();
+    harness.until_warm(request);
+    harness.render_with(fill);
+    let built = harness.renderer.stats().pipelines.first_use_builds;
+    harness.render_with(fill);
+    assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built, "{what}: a later frame");
+    let [meshes, rain, lookups, beams] = harness.renderer.fogs_taken();
+    let meshes = meshes.expect("always made");
+    assert!(!meshes.is_empty(), "{what}: the fogged pipelines have the constants");
+    assert_eq!(rain.as_ref(), Some(&meshes), "{what}: the rain");
+    assert_eq!(lookups.is_some(), load.froxels, "{what}: the rain over the grid is built");
+    assert!(lookups.is_none_or(|lookups| lookups == meshes), "{what}: the rain over the grid");
+    if load.beams {
+        let full = crate::fog::beam_constants(&meshes, crate::BeamFogVolumes::Full);
+        assert_eq!(beams, Some(full), "{what}: the beams");
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_and_beams_warmed_past_the_first_undeclared_fog_take_it() {
+    let load = PipelineInventory { precipitation: true, beams: true, ..PipelineInventory::default() };
+    for (what, fill) in [("a volume", in_fog as fn(&mut FramePacket)), ("a dive", under_water)] {
+        warmed_past(&mut Harness::new(), &load, fill, what);
+        // Where the load declares the one and the frames show the other.
+        let declared = PipelineInventory { fog_volumes: true, ..load.clone() };
+        warmed_past(&mut Harness::new(), &declared, fill, &format!("{what}, in a load with volumes"));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_rains_lookup_warmed_past_the_first_undeclared_fog_takes_it() {
+    let settings =
+        RenderSettings { msaa: Msaa::Off, temporal: true, froxels: true, ..RenderSettings::default() };
+    for (what, fill) in [("a volume", in_fog as fn(&mut FramePacket)), ("a dive", under_water)] {
+        let mut harness = Harness::on(settings);
+        // The pass is made before the load that brings the grid, so the warm-up builds its lookup alone.
+        harness.renderer.prewarm(&PipelineInventory { precipitation: true, ..PipelineInventory::default() });
+        harness.render();
+        let load = PipelineInventory { precipitation: true, froxels: true, ..PipelineInventory::default() };
+        warmed_past(&mut harness, &load, fill, what);
+    }
 }

@@ -104,7 +104,10 @@
 //!   its depth to the layers', its colour to their light by that depth. Every pipeline that calls
 //!   `fog_ray` and is built with the volumes' constants takes them: surfaces (characters at their
 //!   share), outlines, eyes through hair, fog cards, terrain, the water and the sky, so a valley's mist
-//!   lies on its floor and meets the sky behind it without a seam.
+//!   lies on its floor and meets the sky behind it without a seam; and what draws after the resolve (M6
+//!   V17): the effects, the rain and snow, and the light beams, on the phones too, where they draw in the
+//!   main pass. The beams walk the volumes themselves, once for both what dims them and what thickens them
+//!   (`beams`' "Fog volumes"). [`FogVolumeSettings::after_resolve`] says which of those families take them.
 //! - **Exactly nothing without them.** The loop is behind an override constant
 //!   (`FOG_VOLUMES`, the tier's count, 0 compiling it out), so a renderer that never drew a volume runs
 //!   the shaders as they were. The first frame with volumes builds the fogged pipelines again with the
@@ -115,9 +118,8 @@
 //!   builds nothing on the frame's thread. Mobile-Low's volumes are its cheapest: four, each one
 //!   density throughout (its [`FogVolumeSettings::falloff`] off drops a volume's two exponentials, and
 //!   the frame hands its shader a falloff of 0, so `Fog::ray_through` reads what it draws).
-//! - **What doesn't take them:** the sky cube's faces (reflections see the layers alone), the rain
-//!   and snow (M6 W6), and the particle effects and decals, whose pipelines aren't built with the
-//!   constants; they take the layers as before.
+//! - **What doesn't take them:** the sky cube's faces (reflections see the layers alone), and the ground
+//!   decals and footprints, whose pipelines aren't built with the constants; they take the layers as before.
 //! - **Colours are held to the HDR target's room** over the sun's scatter, never to the layers' light,
 //!   so a bright volume keeps its colour; the fog cards' admission bound rises to the drawn volumes'
 //!   colours (`FogAdmission::volumes`), so a tinted card never goes past the HDR range; densities to
@@ -256,6 +258,78 @@ pub(crate) mod override_constant {
     pub const VOLUME_FALLOFF: &str = "FOG_VOLUME_FALLOFF";
     /// Whether the water's fog under a surface is compiled in (M6 W4, the module docs' "Under water").
     pub const UNDER_WATER: &str = "FOG_UNDER_WATER";
+    /// How light beams take the volumes, in `beams.wgsl` alone ([`super::beam_constants`]).
+    pub const BEAM_VOLUMES: &str = "BEAM_VOLUMES";
+}
+
+/// Which of the draws after temporal AA's resolve (in the main pass on a tier without it) take the fog volumes (M6
+/// V17, the module docs' "Fog volumes"), over the global fog each always takes: each family on its own, since each
+/// has its own cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default, deny_unknown_fields)]
+pub struct LateFogVolumes {
+    /// The effects: sprites, ribbons, meshes and stateless particles.
+    pub effects: bool,
+    /// Rain, snow and the other falling weather.
+    pub precipitation: bool,
+    /// The light beams, which cost the most: a pixel walks the volumes for each beam over it.
+    pub beams: BeamFogVolumes,
+}
+
+/// How light beams take the fog volumes (M6 V17).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+pub enum BeamFogVolumes {
+    /// Not at all: the layers' fog alone.
+    Off,
+    /// Dimmed by the volumes in front, and no thicker inside one.
+    Dim,
+    /// Dimmed by the volumes in front, and thickened by those they cross.
+    #[default]
+    Full,
+}
+
+impl LateFogVolumes {
+    /// Every family, the beams in full.
+    pub const ALL: Self = Self { effects: true, precipitation: true, beams: BeamFogVolumes::Full };
+    /// None of them.
+    pub const OFF: Self = Self { effects: false, precipitation: false, beams: BeamFogVolumes::Off };
+}
+
+impl Default for LateFogVolumes {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// The fogged pipelines' `constants`, with the fog volumes' only where `volumes`: what a draw that may be left on the
+/// global fog takes of them ([`LateFogVolumes`]).
+pub(crate) fn late_constants(constants: &[(&'static str, f64)], volumes: bool) -> Vec<(&'static str, f64)> {
+    let of_volumes = [override_constant::VOLUMES, override_constant::VOLUME_FALLOFF];
+    constants.iter().copied().filter(|(name, _)| volumes || !of_volumes.contains(name)).collect()
+}
+
+/// The fogged pipelines' `constants` as light beams take them (M6 V17): `beams.wgsl` walks the volumes itself, once for
+/// what dims a beam and what thickens it, so its [`override_constant::BEAM_VOLUMES`] stands where `fog_ray`'s count
+/// does, 1 to dim and 2 to thicken too.
+pub(crate) fn beam_constants(
+    constants: &[(&'static str, f64)],
+    volumes: BeamFogVolumes,
+) -> Vec<(&'static str, f64)> {
+    let level = match volumes {
+        BeamFogVolumes::Off => return late_constants(constants, false),
+        BeamFogVolumes::Dim => 1.0,
+        BeamFogVolumes::Full => 2.0,
+    };
+    let own = |(name, value)| {
+        if name == override_constant::VOLUMES {
+            (override_constant::BEAM_VOLUMES, level)
+        } else {
+            (name, value)
+        }
+    };
+    constants.iter().copied().map(own).collect()
 }
 
 /// How many fog volumes a tier draws and how (M6 V2, `tiers.ron`; the module docs' "Fog volumes").
@@ -272,12 +346,19 @@ pub struct FogVolumeSettings {
     /// the world chooses the nearest this many, the carried light always among them. Not a constant: a frame
     /// with no dark volume reads none.
     pub lifts: u32,
+    /// Which of the draws after the resolve take them (M6 V17), each family on its own.
+    pub after_resolve: LateFogVolumes,
 }
 
 impl Default for FogVolumeSettings {
-    /// The desktop tiers': every slot, thinning with height, and every lift.
+    /// The desktop tiers': every slot, thinning with height, and every lift, on every draw.
     fn default() -> Self {
-        Self { volumes: FOG_VOLUME_SLOTS as u32, falloff: true, lifts: FOG_LIFT_SLOTS as u32 }
+        Self {
+            volumes: FOG_VOLUME_SLOTS as u32,
+            falloff: true,
+            lifts: FOG_LIFT_SLOTS as u32,
+            after_resolve: LateFogVolumes::ALL,
+        }
     }
 }
 
@@ -1105,7 +1186,11 @@ mod tests {
         // Mobile-Low's: four, none thinning with height, as its shader draws them (`FOG_VOLUME_FALLOFF` off), so
         // the model reads what's drawn on every tier.
         let low = admission
-            .volumes((&volumes, &[]), &fog, FogVolumeSettings { volumes: 4, falloff: false, lifts: 2 })
+            .volumes(
+                (&volumes, &[]),
+                &fog,
+                FogVolumeSettings { volumes: 4, falloff: false, lifts: 2, ..FogVolumeSettings::default() },
+            )
             .volumes();
         assert!(low.iter().all(|volume| volume.falloff == 0.0), "{low:?}");
         let clear = Fog { near: FogLayer { color: Vec3::ONE, density: f32::MAX, start: 0.0 }, ..fog };

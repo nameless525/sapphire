@@ -45,6 +45,12 @@
 //! **Without it** (the phones, and `--aa msaa`), at the end of the main pass after the effects, against its
 //! depth. Each renderer builds the one of the two its antialiasing draws through.
 //!
+//! **Fog volumes (M6 V17).** A drop takes the fog at its own depth per vertex, the frame's fog volumes and the water's
+//! fog included: both its pipelines take the fogged pipelines' constants when those do
+//! (`PrecipitationDraw::set_fog`), so rain in mist pales into it with the trees. A far sheet takes the fog at its four
+//! corners alone, far off the screen, with or without volumes: against the fog at each pixel it is up to 7 codes off
+//! in rain, 13 in snow and 23 in dust in a bank, where without one it was already 6, 9 and 31.
+//!
 //! **Over froxel fog's grid (M6 V14b),** on a frame that lights it, a drop covers what's behind it, and so the
 //! share of the light the grid's composite added in front of it: it draws through a second pipeline, whose
 //! `fs_precipitation_froxels` adds the light the grid gathered in front of each pixel to the drop's own depth for the
@@ -615,6 +621,8 @@ pub(crate) struct PrecipitationLookups {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
+    /// The fog's constants its pipeline takes (M6 V17): a warm-up's may be from before the pass's changed.
+    fog: Vec<(&'static str, f64)>,
     bound: Mutex<Option<(wgpu::TextureView, wgpu::BindGroup)>>,
 }
 
@@ -639,17 +647,20 @@ pub(crate) struct PipelineKey {
     pub after_resolve: bool,
     /// The tier's constants beyond that ([`PrecipitationSettings`]'s, with the GPU's wind volumes).
     pub constants: Vec<(&'static str, f64)>,
+    /// The fog's constants, as the fogged pipelines take them (M6 V17).
+    pub fog: Vec<(&'static str, f64)>,
 }
 
 impl PipelineKey {
-    /// For a renderer drawing `settings` with the GPU's `wind` volumes.
+    /// For a renderer drawing `settings` with the GPU's `wind` volumes, through `fog`'s constants.
     pub(crate) fn new(
         target: (u32, wgpu::TextureFormat),
         after_resolve: bool,
         settings: &PrecipitationSettings,
         wind: &WindSettings,
+        fog: Vec<(&'static str, f64)>,
     ) -> Self {
-        Self { target, after_resolve, constants: settings.constants(wind) }
+        Self { target, after_resolve, constants: settings.constants(wind), fog }
     }
 }
 
@@ -829,18 +840,69 @@ impl PrecipitationDraw {
             });
             let pipeline =
                 build_pipeline(&device, (&pipeline_layout, Entry::Lookups), &key, sources, &builds);
-            PrecipitationLookups { layout, pipeline_layout, pipeline, bound: Mutex::new(None) }
+            PrecipitationLookups { layout, pipeline_layout, pipeline, fog: key.fog, bound: Mutex::new(None) }
         }))
     }
 
-    /// Its pipeline over froxel fog's grid, given up for another pass of the same renderer to adopt.
-    pub(crate) fn take_lookups(&mut self) -> Option<PrecipitationLookups> {
-        self.lookups.take()
+    /// The fog's constants its pipelines take (M6 V17).
+    pub(crate) fn fog(&self) -> &[(&'static str, f64)] {
+        &self.key.fog
     }
 
-    /// Takes in what [`Self::lookups_step`] built, unless one was built meanwhile.
-    pub(crate) fn adopt_lookups(&mut self, lookups: PrecipitationLookups) {
-        self.lookups.get_or_insert(lookups);
+    /// Takes the fog's constants `fog` (M6 V17) and builds its pipelines again with them from `sources` on this
+    /// thread, unless they have them.
+    pub(crate) fn set_fog(&mut self, fog: Vec<(&'static str, f64)>, sources: &ShaderSources) {
+        if self.key.fog != fog {
+            self.key.fog = fog;
+            let pipelines = self.rebuild()(sources, &crate::shader_builds::Cancel::default());
+            self.set_pipelines(pipelines);
+            if let Some(lookups) = &mut self.lookups {
+                lookups.fog.clone_from(&self.key.fog);
+            }
+        }
+    }
+
+    /// Takes in a pass a warm-up made for the same renderer, where a frame or a load before made this one: the
+    /// pipelines this one lacks, and all of them where the load brought fog constants (M6 V17) it was built without.
+    /// One it built meanwhile over froxel fog's grid is built again from `sources`. A warm-up's from before the
+    /// constants this one takes is dropped.
+    pub(crate) fn adopt(&mut self, warmed: Self, sources: &ShaderSources) {
+        if self.key.fog == warmed.key.fog {
+            if let Some(lookups) = warmed.lookups {
+                self.adopt_lookups(lookups, sources);
+            }
+        } else if self.key.fog.iter().all(|constant| warmed.key.fog.contains(constant)) {
+            (self.key, self.pipeline) = (warmed.key, warmed.pipeline);
+            match (&mut self.lookups, warmed.lookups) {
+                (Some(held), None) => {
+                    let layout = (&held.pipeline_layout, Entry::Lookups);
+                    held.pipeline = build_pipeline(&self.device, layout, &self.key, sources, &self.builds);
+                    held.fog.clone_from(&self.key.fog);
+                }
+                (held, lookups) => *held = lookups,
+            }
+        }
+    }
+
+    /// Takes in what [`Self::lookups_step`] built, unless one was built meanwhile: built again from `sources` on this
+    /// thread where the fog's constants changed since the step was made (M6 V17), which [`Self::set_fog`] couldn't
+    /// reach.
+    pub(crate) fn adopt_lookups(&mut self, mut lookups: PrecipitationLookups, sources: &ShaderSources) {
+        if self.lookups.is_some() {
+            return;
+        }
+        if lookups.fog != self.key.fog {
+            let layout = (&lookups.pipeline_layout, Entry::Lookups);
+            lookups.pipeline = build_pipeline(&self.device, layout, &self.key, sources, &self.builds);
+            lookups.fog.clone_from(&self.key.fog);
+        }
+        self.lookups = Some(lookups);
+    }
+
+    /// The fog's constants its pipeline over froxel fog's grid takes, where it has one.
+    #[cfg(test)]
+    pub(crate) fn lookups_fog(&self) -> Option<&[(&'static str, f64)]> {
+        self.lookups.as_ref().map(|lookups| &lookups.fog[..])
     }
 
     /// Whether its pipeline over froxel fog's grid is built (M6 V14b).
@@ -1169,6 +1231,7 @@ fn build_pipeline(
     let ((samples, depth_format), after_resolve) = (key.target, key.after_resolve);
     let mut constants = vec![(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
     constants.extend_from_slice(&key.constants);
+    constants.extend_from_slice(&key.fog);
     let compilation_options =
         wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
     let depth_stencil = (!after_resolve).then(|| wgpu::DepthStencilState {

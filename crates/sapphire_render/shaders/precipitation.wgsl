@@ -510,6 +510,8 @@ fn fs_precipitation_froxels(in: PrecipitationVaryings) -> @location(0) vec4<f32>
     let own = view.clip_from_view[3][2] / in.clip_position.z;
     let in_front = froxel_in_front(precipitation_froxels, precipitation_froxel_sampler, uv, own);
     let drop = precipitation_resolved(in);
-    // Never below none: the grid takes back a fog volume's shadowed lobe, which the drop doesn't hold (V17's).
+    // Never below none: the grid takes back a shadowed fog volume's light, which the drop holds too (M6 V17),
+    // so this holds the grid's steps alone, where all the sun's share is in shadow, but on a tier that leaves the
+    // volumes out of the rain (`FogVolumeSettings::after_resolve`).
     return vec4<f32>(max(drop.rgb + in_front * drop.a, vec3<f32>(0.0)), drop.a);
 }

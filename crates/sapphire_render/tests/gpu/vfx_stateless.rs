@@ -55,6 +55,13 @@ fn frame_of(emitter: StatelessEmitter, instances: &[StatelessInstance]) -> VfxFr
     frame
 }
 
+/// Adds the burst to `frame`, as it stands half a second in: what [`late_fog`](super::late_fog) draws of the family.
+pub(super) fn burst(frame: &mut VfxFrame) {
+    let one = frame_of(emitter(), &[StatelessInstance::new(PLACE, Quat::IDENTITY, 0.5, 0x5EED_0001, 0)]);
+    frame.stateless_emitters.extend(one.stateless_emitters);
+    frame.stateless.extend(one.stateless);
+}
+
 /// The pixel `point` projects into through the harness's camera, if it's on the frame.
 fn pixel_of(camera: &CameraData, point: Vec3) -> Option<(u32, u32)> {
     let ndc = (camera.proj * camera.view).project_point3(point);

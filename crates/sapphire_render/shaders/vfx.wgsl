@@ -296,7 +296,9 @@ fn vs_vfx_froxels(@builtin(vertex_index) vertex: u32, @builtin(instance_index) i
         out = vfx_ribbon_vertex(instance - vfx.sprite_count, corner);
     }
     let in_front = froxel_in_front_of_clip(vfx_froxels, vfx_sampler, out.clip_position);
-    // Never below none: the grid takes back a fog volume's shadowed lobe, which `air` doesn't hold (V17's).
+    // Never below none: the grid takes back a shadowed fog volume's light, which `air` holds too (M6 V17), so
+    // this holds the grid's steps alone, where all the sun's share is in shadow, but on a tier that leaves the volumes
+    // out of the effects (`FogVolumeSettings::after_resolve`).
     out.air = vec4<f32>(max(out.air.rgb + in_front * out.core.a, vec3<f32>(0.0)), out.air.a);
     return out;
 }

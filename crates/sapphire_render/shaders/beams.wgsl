@@ -5,8 +5,8 @@
 // the round cone in `BEAM_TAPS` steps, between where the ray enters and leaves it, found analytically
 // (never before the near plane), or the scene's surface after temporal AA's resolve: the light it gathers is
 // the beam's light times its density (soft at its edge by its softness, fading along its length),
-// thickened where the frame's fog is dense and dimmed by the fog in front. It adds light and keeps
-// scene color's alpha (post's character mask). The program is frame.wgsl, then this file.
+// thickened where the frame's fog is dense, its fog volumes' too (M6 V17), and dimmed by the fog in front. It adds
+// light and keeps scene color's alpha (post's character mask). The program is frame.wgsl, then this file.
 
 // `beams::AFTER_RESOLVE_CONSTANT`: this pipeline draws over temporal AA's resolved frame, at the
 // output's size, unjittered, testing depth by hand against the scene prepass's; otherwise at the end
@@ -14,6 +14,10 @@
 // pixel wherever the eye is; in the main pass, whose depth test would hide a back face behind anything
 // inside the hull, its front faces from outside and its back faces from inside or near it.
 override BEAMS_AFTER_RESOLVE: bool = false;
+// `fog::override_constant::BEAM_VOLUMES` (M6 V17): how a beam takes the frame's fog volumes. 0, which the pipeline is
+// built with until a frame or a load has volumes, compiles them out; 1 dims it by those in front; 2 thickens it by
+// those it crosses too. This pipeline never takes `FOG_VOLUMES`: `fog_ray` gives it the layers and the water alone.
+override BEAM_VOLUMES: u32 = 0u;
 
 // The sides of a beam's hull, and its vertices: a quad a side, and a triangle a side at each end.
 const BEAM_SIDES: u32 = 24u;
@@ -37,7 +41,8 @@ struct GpuBeam {
     axis: vec4<f32>,
     // x: the tangent of its half angle; y: its softness; z: how far behind the light its cone's tip is.
     cone: vec4<f32>,
-    // rgb: its light (its light's colour × intensity × its strength).
+    // rgb: its light (its light's colour × intensity × its strength); a: the frame's fog volumes that may stand in
+    // front of it or over it (M6 V17), a bit each (`beams::named`).
     color: vec4<f32>,
 }
 
@@ -202,6 +207,86 @@ fn beam_fog(p: vec3<f32>) -> f32 {
     return frame.fog.near.a + frame.fog.height.a * height;
 }
 
+// A fog volume's share of its density at the point `at`, in its own frame where it is the unit shape: its edge's
+// softness there, as `fog_volume_path` softens a path by its middle.
+fn beam_volume_soft(volume: FogVolumeUniforms, at: vec3<f32>) -> f32 {
+    let extents = volume.extents.xyz;
+    var inset = (1.0 - length(at)) * min(min(extents.x, extents.y), extents.z);
+    if volume.turn.z > 0.5 {
+        let room = (vec3<f32>(1.0) - abs(at)) * extents;
+        inset = min(min(room.x, room.y), room.z);
+    }
+    return select(1.0, saturate(inset / volume.extents.w), volume.extents.w > 0.0);
+}
+
+// The frame's fog volumes over the beam's ray (M6 V17), in one walk of those the beam names: x, their depth from the
+// eye to the march's `middle` (`fog_volume_path`'s, by one intersection); y, with `BEAM_VOLUMES` 2, their mean
+// extinction per metre over the march from `start` to `end`, each volume's density at the middle of its stretch of the
+// march by that stretch's share of it, so a beam half in a volume thickens by half of it and crossing an edge steps
+// nowhere. A volume the ray misses costs its intersection alone.
+fn beam_volumes(named: u32, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32) -> vec2<f32> {
+    let middle = 0.5 * (start + end);
+    var depth = 0.0;
+    var inside = 0.0;
+    var rest = named;
+    let count = countOneBits(named);
+    for (var i = 0u; i < count; i += 1u) {
+        let index = firstTrailingBit(rest);
+        rest &= rest - 1u;
+        let volume = frame.fog_volumes.volumes[index];
+        // The ray in the volume's own frame, where it is the unit sphere or cube.
+        let c = volume.turn.x;
+        let s = volume.turn.y;
+        let offset = eye - volume.center.xyz;
+        let origin = vec3<f32>(c * offset.x - s * offset.z, offset.y, s * offset.x + c * offset.z) / volume.extents.xyz;
+        let step = vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z) / volume.extents.xyz;
+        var span = vec2<f32>(0.0);
+        if volume.turn.z > 0.5 {
+            let least = vec3<f32>(FOG_VOLUME_LEAST_COMPONENT);
+            let safe = select(step, least, abs(step) < least);
+            let low = (vec3<f32>(-1.0) - origin) / safe;
+            let high = (vec3<f32>(1.0) - origin) / safe;
+            let near = min(low, high);
+            let far = max(low, high);
+            span = vec2<f32>(max(max(near.x, near.y), near.z), min(min(far.x, far.y), far.z));
+        } else {
+            let a = dot(step, step);
+            let b = dot(origin, step);
+            let discriminant = b * b - a * (dot(origin, origin) - 1.0);
+            let root = sqrt(max(discriminant, 0.0));
+            span = select(vec2<f32>(0.0), vec2<f32>(-b - root, -b + root) / a, discriminant > 0.0);
+        }
+        let falloff = volume.color.a;
+        let enter = max(span.x, 0.0);
+        let path = min(span.y, middle) - enter;
+        if path > 0.0 {
+            var thinned = path;
+            if FOG_VOLUME_FALLOFF {
+                let x = falloff * dir.y * path;
+                var ratio = 1.0 - 0.5 * x;
+                if abs(x) >= FOG_SERIES_BELOW {
+                    ratio = (1.0 - exp(min(-x, FOG_MAX_EXPONENT))) / x;
+                }
+                thinned = path * ratio * exp(min(-falloff * (offset.y + dir.y * enter), FOG_MAX_EXPONENT));
+            }
+            depth += volume.center.w * thinned * beam_volume_soft(volume, origin + step * (enter + 0.5 * path));
+        }
+        if BEAM_VOLUMES > 1u {
+            let first = max(span.x, start);
+            let stretch = min(span.y, end) - first;
+            if stretch > 0.0 {
+                let at = first + 0.5 * stretch;
+                var density = volume.center.w * beam_volume_soft(volume, origin + step * at);
+                if FOG_VOLUME_FALLOFF {
+                    density *= exp(min(-falloff * (offset.y + dir.y * at), FOG_MAX_EXPONENT));
+                }
+                inside += density * stretch;
+            }
+        }
+    }
+    return vec2<f32>(depth, inside / max(end - start, 1e-4));
+}
+
 // The light the beam gathers along the ray from `eye` along `dir` from `start` to `end` metres.
 fn beam_light(beam: GpuBeam, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32) -> vec3<f32> {
     let span = max(end - start, 0.0);
@@ -211,11 +296,25 @@ fn beam_light(beam: GpuBeam, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f3
         gathered += beam_density(beam, eye + dir * (start + (f32(tap) + 0.5) * step));
     }
     let middle = eye + dir * (0.5 * (start + end));
-    let scatter = BEAM_SCATTER * (1.0 + min(BEAM_FOG_GAIN * beam_fog(middle), BEAM_FOG_MAX));
+    var fog = beam_fog(middle);
+    // Compiled out, and then a flat branch, so a beam no volume reaches draws as it did.
+    var volumes = vec2<f32>(0.0);
+    if BEAM_VOLUMES > 0u {
+        if beam.color.a > 0.0 {
+            volumes = beam_volumes(u32(beam.color.a), eye, dir, start, end);
+            fog += volumes.y;
+        }
+    }
+    let scatter = BEAM_SCATTER * (1.0 + min(BEAM_FOG_GAIN * fog, BEAM_FOG_MAX));
     var light = beam.color.rgb * (gathered * step * scatter);
     if fog_on() {
         let distance = 0.5 * (start + end);
         light *= fog_ray(eye, dir, distance, 1.0).transmittance;
+    }
+    if BEAM_VOLUMES > 0u {
+        if beam.color.a > 0.0 {
+            light *= exp(-volumes.x);
+        }
     }
     return light;
 }

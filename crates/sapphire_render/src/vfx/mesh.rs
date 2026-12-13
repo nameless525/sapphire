@@ -39,7 +39,7 @@ use sapphire_look::vfx::mesh::PATTERN_SIZE;
 use sapphire_look::{VfxMesh, VfxMeshParticle, VfxMeshShape, VfxMeshVertex, VfxPattern};
 use sapphire_rhi::wgpu;
 
-use super::{COLOR_BLEND, COLOR_MAX, MASK_BLEND, VfxMaker, sane, sane_color};
+use super::{COLOR_BLEND, COLOR_MAX, FogConstants, MASK_BLEND, VfxMaker, fog_of, sane, sane_color};
 use crate::CameraData;
 use crate::bind_cache::CachedBindGroup;
 use crate::buffer::{self, GrowableBuffer};
@@ -323,6 +323,8 @@ pub(super) struct MeshBuilder {
     samples: u32,
     depth_format: wgpu::TextureFormat,
     after_resolve: bool,
+    /// The fog's constants its colour pipelines take (M6 V17), as the sprites'.
+    fog: FogConstants,
     builds: PipelineBuilds,
 }
 
@@ -341,7 +343,9 @@ impl MeshBuilder {
         write_mask: wgpu::ColorWrites,
         after_resolve: bool,
     ) -> wgpu::RenderPipeline {
-        let constants = [(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
+        let resolve = (AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 });
+        let constants: Vec<(&str, f64)> =
+            std::iter::once(resolve).chain(fog_of(&self.fog, write_mask)).collect();
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let depth = (!after_resolve).then(|| wgpu::DepthStencilState {
@@ -463,13 +467,37 @@ impl MeshPipelines {
         }
     }
 
-    fn build_missing(&mut self, builder: &MeshBuilder, (mask, banded): (bool, bool), on: BuildOn) {
+    /// The pipelines a frame or a load wants: the colour one, the mask's with `mask` and the banded with `banded`.
+    fn wanted((mask, banded): (bool, bool)) -> Vec<Which> {
         let wanted = [(Which::Color, true), (Which::Mask, mask), (Which::Banded, banded)];
-        let missing: Vec<Which> = wanted
-            .into_iter()
-            .filter(|&(which, wanted)| wanted && self.slot(which).is_none())
-            .map(|(which, _)| which)
-            .collect();
+        wanted.into_iter().filter(|&(_, wanted)| wanted).map(|(which, _)| which).collect()
+    }
+
+    /// Drops the colour pipelines and returns which, as the sprites' `drop_colours`: the mask's takes no fog.
+    fn drop_colours(&mut self) -> Vec<Which> {
+        [Which::Color, Which::Banded].into_iter().filter(|&which| self.slot(which).take().is_some()).collect()
+    }
+
+    /// As the sprites' `refog` (M6 V17).
+    fn refog(&mut self, builder: &MeshBuilder, ahead: Option<Self>, on: BuildOn) {
+        let colours = self.drop_colours();
+        if let Some(ahead) = ahead {
+            self.adopt(ahead);
+        }
+        self.build_missing(builder, &colours, on);
+    }
+
+    /// Takes `warmed`'s pipelines where its own are missing.
+    fn adopt(&mut self, warmed: Self) {
+        self.color = self.color.take().or(warmed.color);
+        self.mask = self.mask.take().or(warmed.mask);
+        self.banded = self.banded.take().or(warmed.banded);
+    }
+
+    /// Builds each of `wanted`, unless built, where `on` says.
+    fn build_missing(&mut self, builder: &MeshBuilder, wanted: &[Which], on: BuildOn) {
+        let missing: Vec<Which> =
+            wanted.iter().copied().filter(|&which| self.slot(which).is_none()).collect();
         if missing.is_empty() {
             return;
         }
@@ -569,6 +597,7 @@ fn builder(maker: &VfxMaker) -> (MeshBuilder, MeshLayouts) {
         samples: maker.samples,
         depth_format: maker.depth_format,
         after_resolve: maker.after_resolve,
+        fog: maker.fog.clone(),
         builds: maker.builds.clone(),
     };
     (builder, layouts)
@@ -579,6 +608,15 @@ fn builder(maker: &VfxMaker) -> (MeshBuilder, MeshLayouts) {
 pub(crate) enum WarmedMeshes {
     Made(Box<MeshGpu>),
     Pipelines(MeshPipelines),
+}
+
+impl WarmedMeshes {
+    pub(super) fn pipelines(self) -> MeshPipelines {
+        match self {
+            Self::Made(made) => made.pipelines,
+            Self::Pipelines(pipelines) => pipelines,
+        }
+    }
 }
 
 /// Everything the meshes make when they're first drawn.
@@ -722,7 +760,20 @@ impl VfxMeshes {
             self.gpu = Some(Box::new(MeshGpu::new(&maker.device, queue, builder, pipelines, layouts)));
         }
         let gpu = self.gpu.as_mut().expect("made above");
-        gpu.pipelines.build_missing(&gpu.builder, (mask, banded), on);
+        gpu.pipelines.build_missing(&gpu.builder, &MeshPipelines::wanted((mask, banded)), on);
+    }
+
+    /// Whether a mesh or a load made its part.
+    pub(super) fn made(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Takes the fog's constants (M6 V17), building its colour pipelines again: `ahead`'s, and the rest where `on` says.
+    pub(super) fn refog(&mut self, fog: &FogConstants, ahead: Option<MeshPipelines>, on: BuildOn) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.builder.fog.clone_from(fog);
+            gpu.pipelines.refog(&gpu.builder, ahead, on);
+        }
     }
 
     /// Whether the color pipeline is built, and then whether the mask's is and the banded variant (M6 N7).
@@ -733,29 +784,40 @@ impl VfxMeshes {
             .map(|gpu| (gpu.pipelines.mask.is_some(), gpu.pipelines.banded.is_some()))
     }
 
+    /// A warm-up's step: the mask's and the banded variant's `parts`, where the load wants meshes, and those built so
+    /// far again where `maker`'s fog constants are new to them.
     pub(super) fn warm(
         &self,
         maker: VfxMaker,
         queue: &wgpu::Queue,
-        wanted: (bool, bool),
+        parts: Option<(bool, bool)>,
         on: BuildOn,
     ) -> Option<Step<WarmedMeshes>> {
         if let Some(gpu) = &self.gpu {
-            if gpu.pipelines.holds(wanted.0, wanted.1) {
+            let refog = gpu.builder.fog != maker.fog;
+            if !refog && parts.is_none_or(|(mask, banded)| gpu.pipelines.holds(mask, banded)) {
                 return None;
             }
-            let (builder, mut pipelines) = (gpu.builder.clone(), gpu.pipelines.clone());
+            let builder = MeshBuilder { fog: maker.fog, ..gpu.builder.clone() };
+            let mut pipelines = gpu.pipelines.clone();
             return Some(Box::new(move |_, _| {
-                pipelines.build_missing(&builder, wanted, on);
+                let mut wanted = parts.map(MeshPipelines::wanted).unwrap_or_default();
+                if refog {
+                    let colours = pipelines.drop_colours();
+                    wanted.extend(
+                        colours.into_iter().filter(|which| !wanted.contains(which)).collect::<Vec<_>>(),
+                    );
+                }
+                pipelines.build_missing(&builder, &wanted, on);
                 WarmedMeshes::Pipelines(pipelines)
             }));
         }
-        let queue = queue.clone();
+        let (parts, queue) = (parts?, queue.clone());
         Some(Box::new(move |sources, _| {
             let (builder, layouts) = builder(&maker);
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
             let mut pipelines = MeshPipelines::new(module);
-            pipelines.build_missing(&builder, wanted, on);
+            pipelines.build_missing(&builder, &MeshPipelines::wanted(parts), on);
             WarmedMeshes::Made(Box::new(MeshGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
         }))
     }
@@ -763,12 +825,8 @@ impl VfxMeshes {
     pub(super) fn adopt(&mut self, warmed: WarmedMeshes) {
         match (warmed, &mut self.gpu) {
             (WarmedMeshes::Made(made), None) => self.gpu = Some(made),
-            (WarmedMeshes::Pipelines(warmed), Some(gpu)) => {
-                gpu.pipelines.color = gpu.pipelines.color.take().or(warmed.color);
-                gpu.pipelines.mask = gpu.pipelines.mask.take().or(warmed.mask);
-                gpu.pipelines.banded = gpu.pipelines.banded.take().or(warmed.banded);
-            }
-            _ => {}
+            (warmed, Some(gpu)) => gpu.pipelines.adopt(warmed.pipelines()),
+            (WarmedMeshes::Pipelines(_), None) => {}
         }
     }
 

@@ -153,6 +153,10 @@
 //   drops a volume's two exponentials). `lifts` (M6 V3): the most lights that lift a dark volume's darkness
 //   a frame, the carried light among them: 4 on the first three tiers, 2 on Mobile-Low. Not a constant: a
 //   frame without a dark volume reads none.
+//   `after_resolve` (M6 V17): which of the draws after the resolve take them, the `effects`, the
+//   `precipitation` and the `beams` (`Full`, `Dim` or `Off`) each on its own; every tier takes all, in full, so
+//   none states it. Its kill line (over 0.03 ms on Desktop-High or 0.02 on Mobile-Low, probe
+//   `late-fog-volumes`) steps down the family that costs the most, the beams first.
 // - `rain_surfaces` (M6 W7): the ring layers a puddle walks while rain falls, 3 on the desktop tiers and 2 on
 //   Mobile-High, and whether walls streak; Mobile-Low, which has no puddles, neither: its wet surfaces darken
 //   by the shelter alone. The row's kill line (ripples over 0.1 ms on Desktop-Low) takes Desktop-Low's rings.

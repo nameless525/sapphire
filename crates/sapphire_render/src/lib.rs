@@ -1062,8 +1062,8 @@ pub use debug_view::{CullPose, DebugView, DebugViewStats, StreamedTops};
 pub use draw::{DrawRuns, RunStats};
 pub use environment::{EnvironmentSettings, EnvironmentSpecular, ProbeLookup};
 pub use fog::{
-    FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings, MAX_UNDERWATER_DENSITY, Underwater,
-    WATERLINE_BAND,
+    BeamFogVolumes, FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings, LateFogVolumes,
+    MAX_UNDERWATER_DENSITY, Underwater, WATERLINE_BAND,
 };
 pub use foliage::{FoliageSettings, FoliageWeather, FoliageWeatherStats, LocalAir};
 pub use foliage_field::{

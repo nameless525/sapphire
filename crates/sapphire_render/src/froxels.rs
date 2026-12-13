@@ -76,17 +76,16 @@
 //! What draws after the composite (the effects, the rain, the beams) draws over the light it added, which is the
 //! light in front of what lies behind them. Light that adds to the frame (a spark, a glow, a beam) needs nothing:
 //! the air's light in front of it is in the frame already, and its own is dimmed by the analytic fog's transmittance,
-//! equal to the grid's medium's where no fog volume draws (V2's volumes and V3's darkness on the draws after the
-//! resolve are V17's to take). A quad that covers what's behind it hides its share of that light, the light in front
-//! of it too, so it adds back what the grid gathered in front of its own depth, for the share it covers:
-//! `froxel_in_front` in `shaders/froxel_lookup.wgsl`, the composite's own read (trilinear, at the slice's far edge,
+//! equal to the grid's medium's, the fog volumes' included (M6 V17: the draws after the resolve take them, where the
+//! tier lets them). A quad that covers what's behind it hides its share of that light, the light in front of it too,
+//! so it adds back what the grid gathered in front of its own depth, for the share it covers: `froxel_in_front` in `shaders/froxel_lookup.wgsl`, the composite's own read (trilinear, at the slice's far edge,
 //! scaled down through the first slice) at any view depth. The effects' sprites and ribbons read it per vertex
 //! (`vs_vfx_froxels`, the `vfx` module's "Over froxel fog's grid") and the rain and snow per pixel
 //! (`fs_precipitation_froxels`, the `precipitation` module's docs), each through a pipeline of its own, on a layout
 //! whose own group carries the gathered texture (`FroxelDraw::lookup`); the plain pipelines draw as they did, so a
 //! frame without the grid draws byte-identically. They're built where the froxel pipelines are: a load that declares
 //! froxels, or the first frame that lights the grid. The beams take the analytic transmittance already, which is the
-//! grid's where no fog volume draws (a volume's is V17's), so they're left as they are.
+//! grid's, so they're left as they are.
 //!
 //! # One glow a lamp
 //!
@@ -126,16 +125,16 @@
 //!   is the fix.
 //! - **Local lights cast no shadow** in the air, and spot shadows' tiles aren't read.
 //! - **A beamed lamp has no halo past its cone:** the grid leaves a lamp whose beam draws to the beam alone, so its
-//!   light lifts no air outside the authored cone. Which lights are left goes by position (a beam stands at its light's): a beamless light at the very
-//!   spot of a beamed one is left with it.
+//!   light lifts no air outside the authored cone. Which lights are left goes by position (a beam stands at its
+//!   light's): a beamless light at the very spot of a beamed one is left with it.
 //! - **Characters' share is linear:** the gathered light is scaled by it, where `fogged` scales optical depth.
 //! - **Water stops it only where reflections trace:** with screen-space reflections off (`--ssr off`) there's no
 //!   rest depth, and a lake takes the air's light to its bed; the sea's plane stops it on every tier with the grid.
 //! - **The effect meshes and the stateless particles don't look it up,** and a sprite's lookup is per vertex, so a
 //!   large covering quad across a lamp's halo takes the halo's light at its corners only.
-//! - **A fog volume's shadowed air:** the grid takes back the volume's lobe where the cascades shadow it, which a
-//!   draw after the resolve doesn't hold (its fog has no volumes until V17), so a covering quad's light plus the
-//!   lookup could go below none there: it's held at none.
+//! - **A fog volume's shadowed air on a tier that leaves the volumes out of the draws after the resolve** (none
+//!   shipped, `FogVolumeSettings::after_resolve`): the grid takes back the volume's light where the cascades shadow
+//!   it, which such a draw doesn't hold, so a covering quad's light plus the lookup is held at none.
 //! - **The rest depth is point-sampled at the trace's size** (half per axis on Desktop-High, a quarter on
 //!   Desktop-Low) and never resolved, so along water's far edge (against the far shore or the sky) the composite's
 //!   depth can snap in 2×2 or 4×4 blocks that crawl with the jitter; small at the lake golden's distances, unlooked

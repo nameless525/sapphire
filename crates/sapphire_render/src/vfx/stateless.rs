@@ -40,7 +40,7 @@ use sapphire_look::{VfxAtlasId, VfxSheet, VfxSheetTiming, VfxStatelessEmitter};
 use sapphire_rhi::wgpu;
 
 use super::atlas::Atlases;
-use super::{COLOR_BLEND, GpuVfxUniforms, SHEET, SHEET_LAYER_SHIFT, VfxMaker};
+use super::{COLOR_BLEND, FogConstants, GpuVfxUniforms, SHEET, SHEET_LAYER_SHIFT, VfxMaker};
 use crate::CameraData;
 use crate::bind_cache::CachedBindGroup;
 use crate::buffer::{self, GrowableBuffer};
@@ -141,6 +141,8 @@ pub(super) struct StatelessBuilder {
     samples: u32,
     depth_format: wgpu::TextureFormat,
     after_resolve: bool,
+    /// The fog's constants its pipelines take (M6 V17), as the sprites'.
+    fog: FogConstants,
     builds: PipelineBuilds,
 }
 
@@ -148,7 +150,8 @@ impl StatelessBuilder {
     /// The sprite pipeline, or with `sheets` its sheet variant: over the resolved frame if effects draw after the
     /// resolve (one sample, no depth), otherwise in the main pass, at its sample count against its depth.
     fn build(&self, module: &wgpu::ShaderModule, sheets: bool) -> wgpu::RenderPipeline {
-        let constants = [(AFTER_RESOLVE_CONSTANT, if self.after_resolve { 1.0 } else { 0.0 })];
+        let resolve = (AFTER_RESOLVE_CONSTANT, if self.after_resolve { 1.0 } else { 0.0 });
+        let constants: Vec<(&str, f64)> = std::iter::once(resolve).chain(self.fog.iter().copied()).collect();
         let compilation_options =
             wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
         let (label, fragment, layout) = if sheets {
@@ -220,12 +223,27 @@ impl StatelessPipelines {
         self.plain.is_some() && (!sheets || self.sheets.is_some())
     }
 
-    /// Builds the sprite pipeline and, with `sheets`, its sheet variant, unless built, where `on` says.
-    fn build_missing(&mut self, builder: &StatelessBuilder, sheets: bool, on: BuildOn) {
-        let missing: Vec<bool> = [(false, self.plain.is_none()), (true, sheets && self.sheets.is_none())]
-            .into_iter()
-            .filter_map(|(variant, missing)| missing.then_some(variant))
-            .collect();
+    /// Drops its pipelines and returns whether each was built, the sprite one and its sheet variant.
+    fn drop_built(&mut self) -> (bool, bool) {
+        (self.plain.take().is_some(), self.sheets.take().is_some())
+    }
+
+    /// As the sprites' `refog` (M6 V17).
+    fn refog(&mut self, builder: &StatelessBuilder, ahead: Option<Self>, on: BuildOn) {
+        let built = self.drop_built();
+        if let Some(ahead) = ahead {
+            self.adopt(ahead);
+        }
+        self.build_missing(builder, built, on);
+    }
+
+    /// Builds the sprite pipeline with `plain` and its sheet variant with `sheets`, unless built, where `on` says.
+    fn build_missing(&mut self, builder: &StatelessBuilder, (plain, sheets): (bool, bool), on: BuildOn) {
+        let missing: Vec<bool> =
+            [(false, plain && self.plain.is_none()), (true, sheets && self.sheets.is_none())]
+                .into_iter()
+                .filter_map(|(variant, missing)| missing.then_some(variant))
+                .collect();
         if missing.is_empty() {
             return;
         }
@@ -300,6 +318,7 @@ fn builder(maker: &VfxMaker) -> (StatelessBuilder, StatelessLayouts) {
         samples: maker.samples,
         depth_format: maker.depth_format,
         after_resolve: maker.after_resolve,
+        fog: maker.fog.clone(),
         builds: maker.builds.clone(),
     };
     (builder, layouts)
@@ -310,6 +329,15 @@ fn builder(maker: &VfxMaker) -> (StatelessBuilder, StatelessLayouts) {
 pub(crate) enum WarmedStateless {
     Made(Box<StatelessGpu>),
     Pipelines(StatelessPipelines),
+}
+
+impl WarmedStateless {
+    pub(super) fn pipelines(self) -> StatelessPipelines {
+        match self {
+            Self::Made(made) => made.pipelines,
+            Self::Pipelines(pipelines) => pipelines,
+        }
+    }
 }
 
 /// Everything the stateless particles make when they're first drawn.
@@ -472,7 +500,20 @@ impl VfxStateless {
             self.gpu = Some(Box::new(StatelessGpu::new(&maker.device, queue, builder, pipelines, layouts)));
         }
         let gpu = self.gpu.as_mut().expect("made above");
-        gpu.pipelines.build_missing(&gpu.builder, sheets, on);
+        gpu.pipelines.build_missing(&gpu.builder, (true, sheets), on);
+    }
+
+    /// Whether an instance or a load made its part.
+    pub(super) fn made(&self) -> bool {
+        self.gpu.is_some()
+    }
+
+    /// Takes the fog's constants (M6 V17), building its pipelines again: `ahead`'s, and the rest where `on` says.
+    pub(super) fn refog(&mut self, fog: &FogConstants, ahead: Option<StatelessPipelines>, on: BuildOn) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.builder.fog.clone_from(fog);
+            gpu.pipelines.refog(&gpu.builder, ahead, on);
+        }
     }
 
     /// Whether the sprite pipeline is built, and its sheet variant.
@@ -483,29 +524,35 @@ impl VfxStateless {
             .map(|gpu| gpu.pipelines.sheets.is_some())
     }
 
+    /// A warm-up's step: with the sheet variant or not (`sheets`), where the load wants stateless particles, and those
+    /// built so far again where `maker`'s fog constants are new to them.
     pub(super) fn warm(
         &self,
         maker: VfxMaker,
         queue: &wgpu::Queue,
-        sheets: bool,
+        sheets: Option<bool>,
         on: BuildOn,
     ) -> Option<Step<WarmedStateless>> {
         if let Some(gpu) = &self.gpu {
-            if gpu.pipelines.holds(sheets) {
+            let refog = gpu.builder.fog != maker.fog;
+            if !refog && sheets.is_none_or(|sheets| gpu.pipelines.holds(sheets)) {
                 return None;
             }
-            let (builder, mut pipelines) = (gpu.builder.clone(), gpu.pipelines.clone());
+            let builder = StatelessBuilder { fog: maker.fog, ..gpu.builder.clone() };
+            let mut pipelines = gpu.pipelines.clone();
             return Some(Box::new(move |_, _| {
-                pipelines.build_missing(&builder, sheets, on);
+                let built = if refog { pipelines.drop_built() } else { (false, false) };
+                let wanted = (built.0 || sheets.is_some(), built.1 || sheets == Some(true));
+                pipelines.build_missing(&builder, wanted, on);
                 WarmedStateless::Pipelines(pipelines)
             }));
         }
-        let queue = queue.clone();
+        let (sheets, queue) = (sheets?, queue.clone());
         Some(Box::new(move |sources, _| {
             let (builder, layouts) = builder(&maker);
             let module = shaders::module(&maker.device, Program::VfxStateless, sources);
             let mut pipelines = StatelessPipelines::new(module);
-            pipelines.build_missing(&builder, sheets, on);
+            pipelines.build_missing(&builder, (true, sheets), on);
             WarmedStateless::Made(Box::new(StatelessGpu::new(
                 &maker.device,
                 &queue,
@@ -519,8 +566,8 @@ impl VfxStateless {
     pub(super) fn adopt(&mut self, warmed: WarmedStateless) {
         match (warmed, &mut self.gpu) {
             (WarmedStateless::Made(made), None) => self.gpu = Some(made),
-            (WarmedStateless::Pipelines(warmed), Some(gpu)) => gpu.pipelines.adopt(warmed),
-            _ => {}
+            (warmed, Some(gpu)) => gpu.pipelines.adopt(warmed.pipelines()),
+            (WarmedStateless::Pipelines(_), None) => {}
         }
     }
 

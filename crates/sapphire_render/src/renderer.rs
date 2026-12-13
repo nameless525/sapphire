@@ -28,7 +28,7 @@ use crate::ambient::reflection_probes::ProbeMode;
 use crate::ambient::{
     Ambient, AmbientOcclusion, AmbientStats, GtaoInputs, ReflectionProbesHandle, ReflectionSettings,
 };
-use crate::beams::{BeamDraw, BeamSettings, BeamStats};
+use crate::beams::{BeamDraw, BeamSettings, BeamStats, PipelineKey as BeamKey};
 use crate::buffer;
 use crate::character_prepass::{CharacterPrepassStats, CharacterPrepassTargets};
 use crate::characters::Characters;
@@ -44,7 +44,10 @@ use crate::draw::{
     DrawRef, DrawRuns, DrawSet, MeshDraws, Pick, RunRecords, RunStats, Source, ViewLists, ViewTests, Walk,
 };
 use crate::environment::EnvironmentSettings;
-use crate::fog::{FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, GpuUnderwater};
+use crate::fog::{
+    FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, GpuUnderwater, beam_constants,
+    late_constants,
+};
 use crate::foliage::{self, FoliageSettings, FoliageWeatherStats, WindPush};
 use crate::foliage_field::{
     FieldChunk, FieldError, FieldFrameInputs, FieldImpostor, FieldKind, FieldPreview, FieldSettings,
@@ -1407,6 +1410,13 @@ struct Shared {
     clouds: bool,
 }
 
+/// The fog's constants each family of draws after the resolve with a pass of its own takes (M6 V17,
+/// [`Renderer::late_fog_of`]).
+struct LateFog {
+    rain: Vec<(&'static str, f64)>,
+    beams: Vec<(&'static str, f64)>,
+}
+
 #[derive(Debug)]
 struct PreparedFrame {
     camera: CameraData,
@@ -1663,11 +1673,11 @@ impl Renderer {
         let fog_cards = FogCards::new(&device, settings.temporal);
         let mut vfx = Vfx::new(
             gpu,
-            layouts.frame(FrameGroup::World),
-            &layouts.view,
+            [layouts.frame(FrameGroup::World), &layouts.view],
             (settings.msaa.sample_count(), depth_format),
             settings.temporal,
             settings.distortion,
+            settings.fog_volumes,
             builds,
         );
         let water = Water::new(WaterMaker {
@@ -3624,16 +3634,27 @@ impl Renderer {
                 Box::new(move |sources, _| DebugDraw::new(&device, color_format, sources, &builds));
             step
         });
-        // With its pipeline over froxel fog's grid where the load declares that too (M6 V14b).
-        let precipitation = (inventory.precipitation && self.precipitation.is_none())
-            .then(|| self.precipitation_step(inventory.froxels));
+        // With its pipeline over froxel fog's grid where the load declares that too (M6 V14b); and the pass made already
+        // made again where the load brings fog constants (M6 V17).
+        let late_fog = self.late_fog(inventory);
+        let refog = |held: Option<&[(&'static str, f64)]>, fog: &[(&'static str, f64)]| {
+            held.is_some_and(|held| held != fog)
+        };
+        let rain = self.precipitation.as_deref();
+        let held_lookups = rain.is_some_and(PrecipitationDraw::has_lookups);
+        let precipitation = ((inventory.precipitation && rain.is_none())
+            || refog(rain.map(PrecipitationDraw::fog), &late_fog.rain))
+        .then(|| self.precipitation_step(inventory.froxels || held_lookups, late_fog.rain));
         // Or just that pipeline, where the pass is made already without it (a rainy zone without the grid before).
         let precipitation_lookups = self
             .precipitation
             .as_deref()
             .filter(|_| inventory.precipitation && inventory.froxels && self.froxels_drawn())
+            .filter(|_| precipitation.is_none())
             .and_then(|draw| draw.lookups_step((self.layouts.frame(FrameGroup::World), &self.layouts.view)));
-        let beams = (inventory.beams && self.beams.is_none()).then(|| self.beams_step());
+        let beams = ((inventory.beams && self.beams.is_none())
+            || refog(self.beams.as_deref().map(BeamDraw::fog), &late_fog.beams))
+        .then(|| self.beams_step(late_fog.beams));
         // Deep snow's press (M6 V8a), where the load may lay a cover.
         let press_lacking = !self.field.trail().press().has_pipeline();
         let snow_press =
@@ -3672,6 +3693,7 @@ impl Renderer {
                     // Over froxel fog's grid (M6 V14b), where the load declares it and the renderer draws it.
                     lookups: inventory.froxels && self.froxels_drawn(),
                 },
+                self.expected_fog_volumes(inventory).as_deref(),
                 on,
             ),
             ui: inventory.ui.then(|| self.ui.warm()).flatten(),
@@ -3764,6 +3786,57 @@ impl Renderer {
         inventory.distortion || ((inventory.water || inventory.ocean) && self.water.has_dive())
     }
 
+    /// The fog's constants falling weather and light beams take (M6 V17): what the fogged pipelines do once a load
+    /// that declares `inventory` is in, as [`Self::late_fog_of`] gives them.
+    fn late_fog(&self, inventory: &PipelineInventory) -> LateFog {
+        self.late_fog_of(&self.fog_constants(inventory.fog_volumes, inventory.water || inventory.ocean))
+    }
+
+    /// The fogged pipelines' `constants` as falling weather and light beams take them (M6 V17), each without the fog
+    /// volumes' where the tier leaves it out ([`FogVolumeSettings::after_resolve`]).
+    fn late_fog_of(&self, constants: &[(&'static str, f64)]) -> LateFog {
+        let take = self.settings.fog_volumes.after_resolve;
+        LateFog {
+            rain: late_constants(constants, take.precipitation),
+            beams: beam_constants(constants, take.beams),
+        }
+    }
+
+    /// The fog's constants the fogged pipelines, falling weather, its pipeline over froxel fog's grid and light beams
+    /// take, those that are made.
+    #[cfg(test)]
+    pub(crate) fn fogs_taken(&self) -> [Option<Vec<(&'static str, f64)>>; 4] {
+        let rain = self.precipitation.as_deref();
+        [
+            Some(self.pipelines.fog_volume_constants()),
+            rain.map(PrecipitationDraw::fog),
+            rain.and_then(PrecipitationDraw::lookups_fog),
+            self.beams.as_deref().map(BeamDraw::fog),
+        ]
+        .map(|fog| fog.map(<[_]>::to_vec))
+    }
+
+    /// Has falling weather and light beams take every fog constant the fogged pipelines have (M6 V17), building
+    /// those that lack one again on this thread: a warm-up made before the first frame with a volume, or under water,
+    /// builds theirs without, and no later frame would, since the fogged pipelines have them by then. Builds nothing
+    /// where the load declared what its frames show.
+    fn refog_late_draws(&mut self) {
+        let live = self.late_fog_of(self.pipelines.fog_volume_constants());
+        let lacks = |held: &[(&'static str, f64)], live: &[(&'static str, f64)]| {
+            live.iter().any(|constant| !held.contains(constant))
+        };
+        self.checked_build(|renderer| {
+            if let Some(draw) =
+                renderer.precipitation.as_deref_mut().filter(|draw| lacks(draw.fog(), &live.rain))
+            {
+                draw.set_fog(live.rain, &renderer.shaders);
+            }
+            if let Some(draw) = renderer.beams.as_deref_mut().filter(|draw| lacks(draw.fog(), &live.beams)) {
+                draw.set_fog(live.beams, &renderer.shaders);
+            }
+        });
+    }
+
     /// Whether a load that declares `inventory` makes the receivers cast the storm deck's shadow (M6 V12): it may
     /// storm (`PipelineInventory::storm_sky`) on a tier that casts it. What a warm-up builds the receivers with, and
     /// what taking it in finds they were built with; they keep it from then on (`Pipelines::casts_clouds`).
@@ -3842,7 +3915,7 @@ impl Renderer {
             self.post.adopt(pipelines);
         }
         if let Some(warmed) = vfx {
-            self.vfx.adopt(warmed);
+            self.vfx.adopt(warmed, BuildOn::sources(self.edited_shaders));
         }
         if let Some(warmed) = ui {
             self.ui.adopt(warmed);
@@ -3853,23 +3926,23 @@ impl Renderer {
         if let Some(draw) = debug_draw {
             self.debug_draw.get_or_insert_with(|| Box::new(draw));
         }
-        if let Some(mut draw) = precipitation {
+        if let Some(draw) = precipitation {
             match self.precipitation.as_deref_mut() {
-                // A frame with drops made the pass meanwhile: it's kept, with the warmed one's pipeline over froxel
-                // fog's grid (M6 V14b), built from the same layouts and key, so `warm_in` builds nothing.
-                Some(kept) => {
-                    if let Some(lookups) = draw.take_lookups() {
-                        kept.adopt_lookups(lookups);
-                    }
-                }
+                // A frame with drops made the pass meanwhile, or the load brought fog constants (M6 V17) to one made
+                // before: it's kept, with the warmed one's pipeline over froxel fog's grid (M6 V14b) and the
+                // pipelines it was built without, from the same layouts, so `warm_in` builds nothing.
+                Some(kept) => kept.adopt(draw, &self.shaders),
                 None => self.precipitation = Some(Box::new(draw)),
             }
         }
         if let (Some(lookups), Some(draw)) = (precipitation_lookups, self.precipitation.as_deref_mut()) {
-            draw.adopt_lookups(lookups);
+            draw.adopt_lookups(lookups, &self.shaders);
         }
         if let Some(draw) = beams {
-            self.beams.get_or_insert_with(|| Box::new(draw));
+            match self.beams.as_deref_mut() {
+                Some(kept) => kept.adopt(draw),
+                None => self.beams = Some(Box::new(draw)),
+            }
         }
         if let Some(draw) = froxels.filter(|_| self.froxels.is_none()) {
             self.adopt_froxels(draw);
@@ -3877,6 +3950,7 @@ impl Renderer {
         // The mesh set is taken whole, or not at all if something was built into it meanwhile.
         if let Some(pipelines) = warmed_mesh.filter(|pipelines| pipelines.fingerprint() != mesh) {
             if self.pipelines.fingerprint() != mesh {
+                self.refog_late_draws();
                 return self.restart_warm_up(request, inventory);
             }
             self.pipelines = pipelines;
@@ -3890,6 +3964,7 @@ impl Renderer {
             self.field.adopt(field, &self.pipelines);
         }
         self.warm_in(&inventory);
+        self.refog_late_draws();
         self.warm_ups.answer(request);
         self.start_waiting_warm_up();
     }
@@ -4431,7 +4506,7 @@ impl Renderer {
             let pad = view_cull::PAD_PIXELS + 1.0;
             let frustum = view_cull::Frustum::new(camera.proj * camera.view, self.stats.scene_size, pad);
             let draw = self.beams.as_mut().expect("made above");
-            draw.prepare(&self.queue, &packet.beams, camera.position, &frustum, cap);
+            draw.prepare(&packet.beams, camera.position, &frustum, cap);
         } else if let Some(draw) = &mut self.beams {
             draw.skip();
         }
@@ -4576,6 +4651,10 @@ impl Renderer {
         };
         let offered = (&packet.fog_volumes[..], &packet.fog_lifts[..]);
         let volumes = fog.as_mut().map(|fog| fog.volumes(offered, &packet.fog, drawn));
+        // The beams' uniforms, each with the volumes it walks (M6 V17).
+        if let Some((draw, view)) = self.beams.as_deref().zip(main_view) {
+            draw.write(&self.queue, view.camera.position, &volumes.unwrap_or_default());
+        }
         self.stats.fog.volumes_offered = packet.fog_volumes.len() as u32;
         self.stats.fog.volumes_drawn = volumes.map_or(0, |volumes| volumes.count());
         self.stats.fog.dark_volumes = volumes.map_or(0, |volumes| volumes.dark());
@@ -4965,7 +5044,8 @@ impl Renderer {
     /// Makes falling weather's pass state (M6 W6), with its pipeline, unless it's made.
     fn make_precipitation(&mut self) {
         if self.precipitation.is_none() {
-            let draw = self.precipitation_step(false)(&self.shaders, &Cancel::default());
+            let fog = self.late_fog(&PipelineInventory::default());
+            let draw = self.precipitation_step(false, fog.rain)(&self.shaders, &Cancel::default());
             self.precipitation = Some(Box::new(draw));
         }
     }
@@ -4984,8 +5064,8 @@ impl Renderer {
 
     /// What builds falling weather's pass state from a frame's sources: after temporal AA's resolve where the
     /// renderer has it, at the end of the main pass otherwise; with `lookups`, its pipeline over froxel fog's grid
-    /// too, where the renderer draws the grid (M6 V14b).
-    fn precipitation_step(&self, lookups: bool) -> Step<PrecipitationDraw> {
+    /// too, where the renderer draws the grid (M6 V14b). Through `fog`'s constants ([`Self::late_fog`]).
+    fn precipitation_step(&self, lookups: bool, fog: Vec<(&'static str, f64)>) -> Step<PrecipitationDraw> {
         let lookups = lookups && self.froxels_drawn();
         let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
         let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
@@ -4994,6 +5074,7 @@ impl Renderer {
             self.settings.temporal,
             &self.settings.precipitation,
             &self.settings.wind,
+            fog,
         );
         Box::new(move |sources, _| {
             let mut draw =
@@ -5036,7 +5117,8 @@ impl Renderer {
     /// Makes light beams' pass state (M6 V10), with its pipeline, unless it's made.
     fn make_beams(&mut self) {
         if self.beams.is_none() {
-            let draw = self.beams_step()(&self.shaders, &Cancel::default());
+            let fog = self.late_fog(&PipelineInventory::default());
+            let draw = self.beams_step(fog.beams)(&self.shaders, &Cancel::default());
             self.beams = Some(Box::new(draw));
         }
     }
@@ -5088,14 +5170,18 @@ impl Renderer {
     }
 
     /// What builds light beams' pass state from a frame's sources: after temporal AA's resolve where the renderer
-    /// has it, at the end of the main pass otherwise, as falling weather's.
-    fn beams_step(&self) -> Step<BeamDraw> {
+    /// has it, at the end of the main pass otherwise, as falling weather's, through `fog`'s constants
+    /// ([`Self::late_fog`]).
+    fn beams_step(&self, fog: Vec<(&'static str, f64)>) -> Step<BeamDraw> {
         let (device, builds) = (self.device.clone(), self.pipeline_builds.clone());
         let layouts = (self.layouts.frame(FrameGroup::World).clone(), self.layouts.view.clone());
-        let target = (self.settings.msaa.sample_count(), self.pipelines.depth_format());
-        let after_resolve = self.settings.temporal;
+        let key = BeamKey {
+            target: (self.settings.msaa.sample_count(), self.pipelines.depth_format()),
+            after_resolve: self.settings.temporal,
+            fog,
+        };
         Box::new(move |sources, _| {
-            BeamDraw::new(&device, (&layouts.0, &layouts.1), target, after_resolve, sources, &builds)
+            BeamDraw::new(&device, (&layouts.0, &layouts.1), key.clone(), sources, &builds)
         })
     }
 
@@ -7437,11 +7523,21 @@ impl Renderer {
     /// [`Self::draw_fog_constants`] past the mesh families: the sky's main variants, the water's pairs (each a surface
     /// and an underside: the bodies' and the sea's grid's, M6 H1b), terrain's main pass and its twin, and the ice's
     /// (M6 V6), taken again by their stamp, which holds the mesh pipelines' constants (a warm-up's, if it built them
-    /// so), where `on` says. Builds nothing once they have them, or a warm-up built them with them.
+    /// so); and what draws after the resolve (M6 V17), the effects' parts, falling weather and light beams, with the
+    /// constants the tier gives them; where `on` says. Builds nothing once they have them, or a warm-up built them
+    /// with them.
     fn fog_volumes_past_the_meshes(&mut self, constants: Vec<(&'static str, f64)>, on: BuildOn) {
         self.sky.set_fog_volumes(constants.clone(), on);
         self.water.set_fog_volumes(&constants, &self.shaders, on);
         self.terrain_again();
+        self.vfx.set_fog(&constants, on);
+        let late = self.late_fog_of(&constants);
+        if let Some(draw) = self.precipitation.as_deref_mut() {
+            draw.set_fog(late.rain, &self.shaders);
+        }
+        if let Some(draw) = self.beams.as_deref_mut() {
+            draw.set_fog(late.beams, &self.shaders);
+        }
     }
 
     /// Takes terrain's pipelines again where what they're built from changed ([`Self::terrain_stamp`]).

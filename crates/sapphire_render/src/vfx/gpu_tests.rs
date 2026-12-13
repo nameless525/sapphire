@@ -14,7 +14,15 @@ fn dormant_effects_release_depth_bindings_and_active_effects_reuse_them() {
     let sources = ShaderSources::compiled_in();
     let frame = layouts.frame(crate::pipelines::FrameGroup::World);
     let off = DistortionResolution::Off;
-    let mut vfx = Vfx::new(&gpu, frame, &layouts.view, (1, DEPTH_FORMAT), true, off, &builds);
+    let mut vfx = Vfx::new(
+        &gpu,
+        [frame, &layouts.view],
+        (1, DEPTH_FORMAT),
+        true,
+        off,
+        FogVolumeSettings::default(),
+        &builds,
+    );
     let camera = CameraData::look_at(Vec3::Z * 5.0, Vec3::ZERO, Vec3::Y, 1.0, 1.0, 0.1);
     let active = VfxFrame {
         sprites: vec![VfxSprite {
@@ -106,11 +114,11 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
     for (after_resolve, pixels) in [(true, 200), (false, 50)] {
         let mut vfx = Vfx::new(
             &gpu,
-            frame,
-            &layouts.view,
+            [frame, &layouts.view],
             (1, DEPTH_FORMAT),
             after_resolve,
             DistortionResolution::Off,
+            FogVolumeSettings::default(),
             &builds,
         );
         vfx.prepare(&active, (&[], true), Some(&camera), (1.0, false), false, &sources, BuildOn::ThisThread);
@@ -133,8 +141,15 @@ fn the_effects_pixels_are_counted_at_the_size_they_draw_at() {
     two.effects = vec![crate::VfxBound::EMPTY; 2];
     two.owners.sprites = vec![0, 1];
     two.appended_from = Some(1);
-    let mut vfx =
-        Vfx::new(&gpu, frame, &layouts.view, (1, DEPTH_FORMAT), true, DistortionResolution::Off, &builds);
+    let mut vfx = Vfx::new(
+        &gpu,
+        [frame, &layouts.view],
+        (1, DEPTH_FORMAT),
+        true,
+        DistortionResolution::Off,
+        FogVolumeSettings::default(),
+        &builds,
+    );
     vfx.prepare(&two, (&[], true), Some(&camera), (1.0, false), false, &sources, BuildOn::ThisThread);
     assert!(vfx.split_for_record((100, 100), (50, 50), None).is_some());
     assert_eq!((vfx.stats().pixels, vfx.stats().world_pixels), (400, 200));

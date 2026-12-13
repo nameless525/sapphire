@@ -26,6 +26,7 @@ mod held;
 mod hot_reload;
 mod ice;
 mod inventory;
+mod late_fog;
 mod layers;
 mod look_tiers;
 mod merge;

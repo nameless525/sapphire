@@ -1149,7 +1149,10 @@ fn fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge(
 #[ignore = "needs a GPU"]
 fn dark_fog_volumes_take_the_model_s_darkness_and_lifts() {
     volumes_against_the_model(FogVolumeSettings::default(), true);
-    volumes_against_the_model(FogVolumeSettings { volumes: 4, falloff: false, lifts: 2 }, true);
+    volumes_against_the_model(
+        FogVolumeSettings { volumes: 4, falloff: false, lifts: 2, ..FogVolumeSettings::default() },
+        true,
+    );
 }
 
 /// `fog_volumes_take_the_model_s_depth_inside_outside_straddling_and_at_the_edge` on Mobile-Low's volumes: four,
@@ -1158,7 +1161,10 @@ fn dark_fog_volumes_take_the_model_s_darkness_and_lifts() {
 #[test]
 #[ignore = "needs a GPU"]
 fn mobile_low_s_fog_volumes_take_the_model_s_depth_without_falloff() {
-    volumes_against_the_model(FogVolumeSettings { volumes: 4, falloff: false, lifts: 2 }, false);
+    volumes_against_the_model(
+        FogVolumeSettings { volumes: 4, falloff: false, lifts: 2, ..FogVolumeSettings::default() },
+        false,
+    );
 }
 
 /// The lights lifting the dark test scene (M6 V3): one beside the eye, one deep in the box, and one far off that a

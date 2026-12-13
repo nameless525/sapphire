@@ -38,9 +38,9 @@
 //! along its pixels' whole ray, the part in front of it too; from outside, the light behind it is added over it;
 //! and its pixels jump between the two as the eye crosses the margin. The light gathered is the beam's light × its
 //! density (soft toward its edge by its softness and fading along its length) × the air's scatter, which the
-//! frame's fog thickens where it is dense (its near layer's and its height layer's extinction there, never editing
-//! `fogged`), and dimmed by the fog in front. It adds light, keeping scene color's alpha (post's character mask), so
-//! it blooms as a lantern's light does.
+//! frame's fog thickens where it is dense (its near layer's and its height layer's extinction at the march's middle,
+//! and its fog volumes' mean over the march, never editing `fogged`), and dimmed by the fog in front. It adds light,
+//! keeping scene color's alpha (post's character mask), so it blooms as a lantern's light does.
 //!
 //! **Under temporal AA, after the resolve,** beside the effects and the rain, never in the history, unjittered:
 //! the renderer's one predicate for drawing there holds on a frame with beams. It tests the scene prepass's depth
@@ -48,6 +48,24 @@
 //! end of the main pass after the rain, against its depth, its march to the cone's far side. Each renderer builds
 //! the one of the two its antialiasing draws through, and only when a load declares beams (a zone that has them)
 //! or a frame first has one: a zone without beams builds and draws nothing new.
+//!
+//! # Fog volumes (M6 V17)
+//!
+//! The frame's fog volumes in front of a beam dim it, as they dim what stands beside it, and those it crosses thicken
+//! it. A pixel pays for that once for each beam over it, so beams are the costly one of the draws after the resolve,
+//! and walk the volumes themselves rather than through `fog_ray`:
+//!
+//! - **One walk for both** (`beam_volumes` in `beams.wgsl`): each volume is met once, and its one crossing gives its
+//!   depth from the eye to the march's middle, `fog_volume_path`'s, and its density over the march, taken at the middle
+//!   of its stretch of it.
+//! - **Only the volumes a beam names.** Each beam carries a bit for every drawn volume that reaches the hull of the eye
+//!   and its cone (`named`); a beam with none skips the walk, and draws as without volumes, to the bit.
+//! - **How much a tier takes** is [`BeamFogVolumes`](crate::BeamFogVolumes): off, dimmed alone, or thickened too.
+//!
+//! Darkness (M6 V3) takes the fog's light and no light through it, so a lantern's beam in a cave's dark reads as the
+//! lantern does. The pipeline is built with the constants where a load declares volumes, otherwise again on the first
+//! frame with one (`BeamDraw::set_fog`); without them it draws as it did. The same constants bring the water's fog
+//! (`FOG_UNDER_WATER`), so a beam seen from under water dims as the world does.
 //!
 //! # Counters (R9)
 //!
@@ -65,6 +83,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bounds::Sphere;
 use crate::counts::PassCounts;
+use crate::fog::GpuFogVolumes;
 use crate::graph::PassContext;
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
@@ -200,7 +219,8 @@ pub(crate) struct GpuBeam {
 }
 
 impl GpuBeam {
-    fn new(beam: &Beam) -> Self {
+    /// `beam`, with the fog volumes it walks, a bit each ([`named`]).
+    fn new(beam: &Beam, volumes: u32) -> Self {
         let axis = beam.direction.normalize();
         let tan = beam.half_angle.tan();
         let radius = beam.radius.max(0.0);
@@ -208,7 +228,8 @@ impl GpuBeam {
             apex: beam.position.extend(radius).to_array(),
             axis: axis.extend(beam.length).to_array(),
             cone: [tan, beam.softness.clamp(0.0, 1.0), radius / tan, 0.0],
-            color: beam.light.max(Vec3::ZERO).extend(0.0).to_array(),
+            // A count the float holds exactly: at most `FOG_VOLUME_SLOTS` bits.
+            color: beam.light.max(Vec3::ZERO).extend(volumes as f32).to_array(),
         }
     }
 }
@@ -315,6 +336,54 @@ fn share_out(kept: &mut [Kept], cap: usize) {
     }
 }
 
+/// The drawn fog `volumes` that may stand in front of `beam` or over it as seen from `eye` (M6 V17), a bit for each
+/// slot: those that reach the hull of the eye and the sphere that holds its cone. Never leaves out one that does: in a
+/// volume's own frame that hull lies within the sphere's radius of the segment from the eye to its middle, so a box
+/// grown by the radius, and an ellipsoid grown by the radius's share of its least extent, miss the segment only where
+/// the volume misses the hull.
+pub(crate) fn named(volumes: &GpuFogVolumes, beam: &Beam, eye: Vec3) -> u32 {
+    let bound = beam.bound();
+    let reaches = |slot: &usize| {
+        let volume = &volumes.volumes[*slot];
+        let extents = Vec3::from_slice(&volume.extents[..3]);
+        let [cos, sin, is_box, _] = volume.turn;
+        let own = |point: Vec3| {
+            let v = point - Vec3::from_slice(&volume.center[..3]);
+            Vec3::new(cos * v.x - sin * v.z, v.y, sin * v.x + cos * v.z)
+        };
+        let (from, to) = (own(eye), own(bound.center));
+        let grown = extents + bound.radius;
+        if !segment_meets_box(from / grown, to / grown) {
+            return false;
+        }
+        is_box > 0.5 || {
+            // The segment's nearest point to the centre, where the ellipsoid is the unit sphere.
+            let (from, to) = (from / extents, to / extents);
+            let along = to - from;
+            let at = (-from.dot(along) / along.length_squared().max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
+            (from + along * at).length() <= 1.0 + bound.radius / extents.min_element()
+        }
+    };
+    (0..volumes.count() as usize).filter(reaches).fold(0, |bits, slot| bits | 1 << slot)
+}
+
+/// Whether the segment between two points meets the cube from -1 to 1.
+fn segment_meets_box(from: Vec3, to: Vec3) -> bool {
+    let along = to - from;
+    let (mut enter, mut leave) = (0.0_f32, 1.0_f32);
+    for axis in 0..3 {
+        if along[axis].abs() < f32::MIN_POSITIVE {
+            if from[axis].abs() > 1.0 {
+                return false;
+            }
+            continue;
+        }
+        let (a, b) = ((-1.0 - from[axis]) / along[axis], (1.0 - from[axis]) / along[axis]);
+        (enter, leave) = (enter.max(a.min(b)), leave.min(a.max(b)));
+    }
+    enter <= leave
+}
+
 /// The pass's pipeline and the beams' uniforms, made when a load declares beams or the first frame with one.
 #[derive(Debug)]
 pub(crate) struct BeamDraw {
@@ -323,31 +392,43 @@ pub(crate) struct BeamDraw {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     pipeline: wgpu::RenderPipeline,
-    /// The main pass's sample count and depth format, which it draws against without temporal AA.
-    target: (u32, wgpu::TextureFormat),
-    after_resolve: bool,
+    /// What its pipeline is built for, kept for a rebuild.
+    key: PipelineKey,
     uniforms: wgpu::Buffer,
     /// The frame's beams: how many draw, and how many the packet offered.
     drawn: u32,
     offered: u32,
     /// What [`choose`] keeps, held so a frame allocates nothing: room for two zones' worth of beams during a trip.
     kept: Vec<Kept>,
+    /// Those beams, each at its share of its light, until [`Self::write`].
+    beams: Vec<Beam>,
     /// The group its draws last read and the depth view it was made with, made again only when that changes.
     bound: Mutex<Option<(Option<wgpu::TextureView>, wgpu::BindGroup)>>,
 }
 
+/// What the pass's one pipeline is built for (see the [module docs](self#how-it-draws)).
+#[derive(Clone, Debug)]
+pub(crate) struct PipelineKey {
+    /// The main pass's sample count and depth format, which it draws against without temporal AA.
+    pub target: (u32, wgpu::TextureFormat),
+    /// Whether it draws after temporal AA's resolve.
+    pub after_resolve: bool,
+    /// The fog's constants, as [`beam_constants`](crate::fog::beam_constants) gives them (M6 V17).
+    pub fog: Vec<(&'static str, f64)>,
+}
+
 impl BeamDraw {
-    /// Builds its pipeline from `sources` on this thread: after temporal AA's resolve if `after_resolve`, at the
-    /// end of the main pass of `target`'s samples and depth otherwise. `frame_layout` and `view_layout` are the
+    /// Builds its pipeline from `sources` on this thread, for `key`: after temporal AA's resolve if it says so, at the
+    /// end of the main pass of its target's samples and depth otherwise. `frame_layout` and `view_layout` are the
     /// world's frame group's and the view's.
     pub(crate) fn new(
         device: &wgpu::Device,
         (frame_layout, view_layout): (&wgpu::BindGroupLayout, &wgpu::BindGroupLayout),
-        target: (u32, wgpu::TextureFormat),
-        after_resolve: bool,
+        key: PipelineKey,
         sources: &ShaderSources,
         builds: &PipelineBuilds,
     ) -> Self {
+        let after_resolve = key.after_resolve;
         let mut entries = vec![wgpu::BindGroupLayoutEntry {
             binding: 8,
             visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
@@ -379,7 +460,7 @@ impl BeamDraw {
             bind_group_layouts: &[Some(frame_layout), Some(view_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = build_pipeline(device, &pipeline_layout, target, after_resolve, sources, builds);
+        let pipeline = build_pipeline(device, &pipeline_layout, &key, sources, builds);
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(PASS),
             size: UNIFORM_BYTES,
@@ -392,36 +473,39 @@ impl BeamDraw {
             layout,
             pipeline_layout,
             pipeline,
-            target,
-            after_resolve,
+            key,
             uniforms,
             drawn: 0,
             offered: 0,
             kept: Vec::with_capacity(KEPT_ROOM),
+            beams: Vec::with_capacity(DRAWN_ROOM),
             bound: Mutex::new(None),
         }
     }
 
-    /// Takes the frame's beams: chooses those it draws and writes their uniforms.
-    pub(crate) fn prepare(
-        &mut self,
-        queue: &wgpu::Queue,
-        beams: &[Beam],
-        eye: Vec3,
-        frustum: &Frustum,
-        cap: u32,
-    ) {
+    /// Takes the frame's beams: chooses those it draws, for [`Self::write`] to write.
+    pub(crate) fn prepare(&mut self, beams: &[Beam], eye: Vec3, frustum: &Frustum, cap: u32) {
         profiling::scope!("BeamDraw::prepare");
         self.offered = choose(beams, eye, frustum, cap as usize, &mut self.kept);
-        let mut gpu = [GpuBeam::default(); DRAWN_ROOM];
-        for (slot, kept) in gpu.iter_mut().zip(&self.kept) {
-            let beam = &beams[kept.index];
-            *slot = GpuBeam::new(&Beam { light: beam.light * kept.share, ..*beam });
-        }
+        self.beams.clear();
+        self.beams.extend(self.kept.iter().map(|kept| {
+            let beam = beams[kept.index];
+            Beam { light: beam.light * kept.share, ..beam }
+        }));
         self.drawn = self.kept.len() as u32;
-        if self.drawn > 0 {
-            queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&gpu[..self.drawn as usize]));
+    }
+
+    /// Writes the uniforms of the beams [`Self::prepare`] chose, each with those of the frame's drawn fog `volumes` it
+    /// walks ([`named`]), once the frame has them; nothing on a frame that draws none.
+    pub(crate) fn write(&self, queue: &wgpu::Queue, eye: Vec3, volumes: &GpuFogVolumes) {
+        if self.drawn == 0 {
+            return;
         }
+        let mut gpu = [GpuBeam::default(); DRAWN_ROOM];
+        for (slot, beam) in gpu.iter_mut().zip(&self.beams) {
+            *slot = GpuBeam::new(beam, named(volumes, beam, eye));
+        }
+        queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&gpu[..self.drawn as usize]));
     }
 
     /// Has the frame draw nothing.
@@ -444,7 +528,7 @@ impl BeamDraw {
 
     /// Whether it draws after temporal AA's resolve.
     pub(crate) fn after_resolve(&self) -> bool {
-        self.after_resolve
+        self.key.after_resolve
     }
 
     /// The frame's counters.
@@ -452,7 +536,7 @@ impl BeamDraw {
         BeamStats {
             offered: self.offered,
             drawn: self.drawn,
-            passes: u32::from(self.after_resolve && self.has_beams()),
+            passes: u32::from(self.key.after_resolve && self.has_beams()),
             pipelines: 1,
         }
     }
@@ -462,8 +546,30 @@ impl BeamDraw {
     pub(crate) fn rebuild(&self) -> Step<wgpu::RenderPipeline> {
         let (device, layout, builds) =
             (self.device.clone(), self.pipeline_layout.clone(), self.builds.clone());
-        let (target, after_resolve) = (self.target, self.after_resolve);
-        Box::new(move |sources, _| build_pipeline(&device, &layout, target, after_resolve, sources, &builds))
+        let key = self.key.clone();
+        Box::new(move |sources, _| build_pipeline(&device, &layout, &key, sources, &builds))
+    }
+
+    /// The fog's constants its pipeline takes (M6 V17).
+    pub(crate) fn fog(&self) -> &[(&'static str, f64)] {
+        &self.key.fog
+    }
+
+    /// Takes the fog's constants `fog` (M6 V17) and builds its pipeline again with them from `sources` on this thread,
+    /// unless it has them.
+    pub(crate) fn set_fog(&mut self, fog: Vec<(&'static str, f64)>, sources: &ShaderSources) {
+        if self.key.fog != fog {
+            self.key.fog = fog;
+            self.pipeline = self.rebuild()(sources, &crate::shader_builds::Cancel::default());
+        }
+    }
+
+    /// Takes in a pass a warm-up made for the same renderer, where this one was made before: its pipeline, where the
+    /// load brought fog constants (M6 V17) this one's was built without.
+    pub(crate) fn adopt(&mut self, warmed: Self) {
+        if self.key.fog.iter().all(|constant| warmed.key.fog.contains(constant)) {
+            (self.key, self.pipeline) = (warmed.key, warmed.pipeline);
+        }
     }
 
     pub(crate) fn set_pipeline(&mut self, pipeline: wgpu::RenderPipeline) {
@@ -504,7 +610,7 @@ impl BeamDraw {
 
     /// Draws at the end of the main pass, its view group bound as group 1: without temporal AA.
     pub(crate) fn draw_main(&self, pass: &mut wgpu::RenderPass<'_>, frame: &wgpu::BindGroup) -> PassCounts {
-        if self.after_resolve || !self.has_beams() {
+        if self.key.after_resolve || !self.has_beams() {
             return PassCounts::default();
         }
         let group = self.bind(None);
@@ -561,13 +667,14 @@ const BLEND: wgpu::BlendState = wgpu::BlendState {
 fn build_pipeline(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
-    (samples, depth_format): (u32, wgpu::TextureFormat),
-    after_resolve: bool,
+    key: &PipelineKey,
     sources: &ShaderSources,
     builds: &PipelineBuilds,
 ) -> wgpu::RenderPipeline {
     let module = shaders::module(device, Program::Beams, sources);
-    let constants = [(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
+    let ((samples, depth_format), after_resolve) = (key.target, key.after_resolve);
+    let mut constants = vec![(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
+    constants.extend_from_slice(&key.fog);
     let compilation_options =
         wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
     let depth_stencil = (!after_resolve).then(|| wgpu::DepthStencilState {
@@ -635,6 +742,76 @@ mod tests {
     fn wide_view() -> Frustum {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.5, 1.0, 0.1);
         Frustum::new(proj * Mat4::IDENTITY, (100, 100), 0.0)
+    }
+
+    /// Every volume with any depth between the eye and a point of a beam's cone is named, over boxes, ellipsoids, yaws
+    /// and eyes of every kind (M6 V17); and those well clear of the hull of the two aren't, so the naming saves what it
+    /// is for.
+    #[test]
+    fn a_beam_names_every_volume_its_rays_reach_and_few_more() {
+        use crate::Fog;
+        use crate::fog::{FogVolume, FogVolumeSettings, FogVolumeShape, GpuFogVolumes};
+        // A fixed sequence (SplitMix64), so a failure comes back.
+        let mut state = 17_u64;
+        let mut unit = || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = state;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 40) as f32 / (1 << 24) as f32
+        };
+        let (mut reached, mut named_total, mut offered) = (0, 0, 0);
+        for _ in 0..400 {
+            let mut within = |half: f32| Vec3::new(unit(), unit(), unit()) * (2.0 * half) - half;
+            let (eye, position) = (within(20.0), within(20.0));
+            let direction = within(1.0) + Vec3::new(0.0, -0.01, 0.0);
+            let places: [(Vec3, Vec3); 8] = std::array::from_fn(|_| (within(18.0), within(8.0).abs() + 0.5));
+            let beam = Beam {
+                position,
+                direction,
+                half_angle: 0.1 + unit(),
+                radius: unit(),
+                length: 0.5 + 8.0 * unit(),
+                ..lamp(0.0, 1.0)
+            };
+            let volumes = places.map(|(center, extents)| FogVolume {
+                center,
+                shape: if unit() > 0.5 {
+                    FogVolumeShape::Box { half_extents: extents }
+                } else {
+                    FogVolumeShape::Ellipsoid { radii: extents }
+                },
+                yaw: 6.0 * unit(),
+                density: 0.1,
+                color: None,
+                falloff: 0.0,
+                edge: 0.0,
+                darkness: 0.0,
+            });
+            let drawn = FogVolumeSettings::default();
+            let gpu = GpuFogVolumes::new((&volumes, &[]), &Fog::default(), drawn, [1.0; 3]);
+            let bits = named(&gpu, &beam, eye);
+            let (axis, across) = (direction.normalize(), direction.normalize().any_orthonormal_vector());
+            let around = axis.cross(across);
+            for (slot, volume) in volumes.iter().enumerate() {
+                let mut depth = 0.0_f32;
+                for _ in 0..60 {
+                    let (along, out) = (unit() * beam.length, unit().sqrt());
+                    let (sin, cos) = (6.3 * unit()).sin_cos();
+                    let wide = (beam.radius + along * beam.half_angle.tan()) * out;
+                    let point = position + axis * along + (across * cos + around * sin) * wide;
+                    let ray = point - eye;
+                    depth = depth.max(volume.depth(eye, ray.normalize(), ray.length()));
+                }
+                let is_named = bits & (1 << slot) != 0;
+                assert!(is_named || depth == 0.0, "{volume:?} reaches {beam:?} from {eye}: {depth}");
+                reached += u32::from(depth > 0.0);
+                named_total += u32::from(is_named);
+                offered += 1;
+            }
+        }
+        assert!(reached > 200, "the sequence reaches some: {reached} of {offered}");
+        assert!(named_total < 3 * reached, "{named_total} named for {reached} reached of {offered}");
     }
 
     /// The tier's cap keeps the nearest and brightest: weight is luminance over one plus the squared distance, and
@@ -939,12 +1116,12 @@ mod tests {
     #[test]
     fn a_beam_packs_as_the_shader_reads_it() {
         assert_eq!(size_of::<GpuBeam>(), 64);
-        let gpu = GpuBeam::new(&Beam { direction: Vec3::new(0.0, -2.0, 0.0), ..lamp(1.0, 2.0) });
+        let gpu = GpuBeam::new(&Beam { direction: Vec3::new(0.0, -2.0, 0.0), ..lamp(1.0, 2.0) }, 0b1010_0001);
         assert_eq!(gpu.apex, [1.0, 3.0, -10.0, 0.1]);
         assert_eq!(gpu.axis, [0.0, -1.0, 0.0, 2.5]);
         let tan = 0.5_f32.tan();
         assert_eq!(gpu.cone, [tan, 0.6, 0.1 / tan, 0.0]);
-        assert_eq!(gpu.color, [2.0, 2.0, 2.0, 0.0]);
+        assert_eq!(gpu.color, [2.0, 2.0, 2.0, 161.0], "its light and the volumes it names");
         assert!(BeamSettings { cap: 9 }.validate().is_err());
         assert!(BeamSettings { cap: 8 }.validate().is_ok());
     }

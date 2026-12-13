@@ -218,6 +218,28 @@ pub fn compare(table: &Table, seen: &BTreeMap<Key, Reading>, walks: &[&str]) -> 
     moved
 }
 
+/// The rows of `walks` an update would lose (M6 Z3): those the table counted and the walk didn't log, and those it
+/// logged as not exercised.
+pub fn lost(table: &Table, seen: &BTreeMap<Key, Reading>, walks: &[&str]) -> Vec<String> {
+    let drew = |expected: &Expected| match expected {
+        Expected::Exact(reading) => reading.total(),
+        Expected::Ceiling { measured, .. } => measured.1,
+    };
+    table
+        .rows
+        .iter()
+        .filter(|((walk, _), expected)| walks.contains(&walk.as_str()) && drew(expected) > 0)
+        .filter_map(|((walk, row), expected)| {
+            let now = match seen.get(&(walk.clone(), row.clone())) {
+                None => "no longer logged",
+                Some(Reading::NotExercised) => "now not exercised",
+                Some(Reading::Counted(_)) => return None,
+            };
+            Some(format!("{walk} | {row}: {now}, where it totalled {}", drew(expected)))
+        })
+        .collect()
+}
+
 /// How `seen` differs from `expected`, stat by stat: `None` if it doesn't.
 fn changes(expected: Reading, seen: Reading) -> Option<String> {
     let direction = |from: u64, to: u64| if to > from { "up" } else { "down" };
@@ -420,6 +442,26 @@ ml | draw calls | p50 5 p95 6 worst 7 total 50
     }
 
     /// An update rewrites the walks it ran and keeps the rest, and sets a ceiling with headroom over what it saw.
+    /// An update names the rows its walks stopped exercising, apart from those that moved (M6 Z3).
+    #[test]
+    fn an_update_names_the_rows_it_would_lose() {
+        let table = Table::parse(TABLE).unwrap();
+        assert!(lost(&table, &seen(), &["dh"]).is_empty());
+        let mut now = seen();
+        now.insert(key("dh", "draw calls"), Reading::NotExercised);
+        now.remove(&key("dh", "bytes admitted"));
+        now.remove(&key("dh", "lod1+ draws"));
+        assert_eq!(
+            lost(&table, &now, &["dh"]),
+            [
+                "dh | bytes admitted: no longer logged, where it totalled 400",
+                "dh | draw calls: now not exercised, where it totalled 100",
+            ],
+            "a row that never counted loses nothing"
+        );
+        assert!(lost(&table, &now, &["dl"]).is_empty(), "another walk's");
+    }
+
     #[test]
     fn an_update_rewrites_the_walks_it_ran() {
         let table = Table::parse(TABLE).unwrap();

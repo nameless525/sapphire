@@ -389,6 +389,21 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
             failures.extend(table::compare(&expected, &seen, &names));
         }
         Mode::Update if failures.is_empty() => {
+            // What the rewrite changes, before it (M6 Z3): in a file of thousands of rows, a subject that stopped
+            // drawing would otherwise go with no word.
+            for line in table::compare(&table, &seen, &names) {
+                eprintln!("moved    {line}");
+            }
+            let lost = table::lost(&table, &seen, &names);
+            if !lost.is_empty() {
+                eprintln!(
+                    "LOST     {} row(s) these walks no longer exercise, each a subject gone unseen:",
+                    lost.len()
+                );
+                for line in lost {
+                    eprintln!("lost     {line}");
+                }
+            }
             let updated = table::update(&table, &seen, &names, header, is_ceiling, HEADROOM);
             fs::write(&paths.table, updated.format())
                 .map_err(|e| format!("failed to write {}: {e}", paths.table.display()))?;

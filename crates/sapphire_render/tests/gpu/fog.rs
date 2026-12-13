@@ -476,6 +476,29 @@ const WALL: Rect = Rect {
 #[test]
 #[ignore = "needs a GPU"]
 fn the_world_and_the_sky_take_the_model_s_fog() {
+    world_and_sky_against_the_model(thick_fog());
+}
+
+/// The same with the height layer's base 2 m over the floor (M6 H6b): the eye, 3 m up, stands over it, and every ray
+/// down to the floor falls through it into the base's density, held below it.
+#[test]
+#[ignore = "needs a GPU"]
+fn rays_falling_through_the_height_fog_s_base_take_the_model_s_fog() {
+    let fog = thick_fog();
+    world_and_sky_against_the_model(Fog { height: HeightFog { base: 2.0, ..fog.height }, ..fog });
+}
+
+/// And with the base 5 m up, over the eye (M6 H6b): the eye in the base's density, the floor under it all, and the
+/// rays to the sky rising out through the base.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_eye_under_the_height_fog_s_base_takes_the_model_s_fog() {
+    let fog = thick_fog();
+    world_and_sky_against_the_model(Fog { height: HeightFog { base: 5.0, ..fog.height }, ..fog });
+}
+
+/// The floor, the wall and the sky, from 3 m up, against `Fog::ray` under `fog`.
+fn world_and_sky_against_the_model(fog: Fog) {
     let mut harness = Harness::exact();
     let (floor_glow, wall_glow) = (Vec3::new(0.1, 0.25, 0.05), Vec3::new(0.3, 0.15, 0.1));
     let floor = harness.material(&glowing(floor_glow));
@@ -487,7 +510,7 @@ fn the_world_and_the_sky_take_the_model_s_fog() {
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 2.0, -20.0), Vec3::Y, 1.2, 1.0, 0.05);
     harness.sun.direction = -Vec3::new(0.2, 0.15, -1.0).normalize();
-    harness.fog = thick_fog();
+    harness.fog = fog;
     let frame = harness.render();
     let (fog, toward_key) = (harness.fog, harness.toward_key());
     let (mut floors, mut walls, mut skies) = (0, 0, 0);

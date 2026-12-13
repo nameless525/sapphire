@@ -201,9 +201,10 @@ fn beam_near(beam: GpuBeam, eye: vec3<f32>, margin: f32) -> bool {
     return along >= -margin && along <= beam.axis.w + margin && across < reach;
 }
 
-// The frame's fog's extinction per metre at `p`: its near layer's and its height layer's there.
+// The frame's fog's extinction per metre at `p`: its near layer's and its height layer's there, the
+// height layer's held at its base's below its base (M6 H6b).
 fn beam_fog(p: vec3<f32>) -> f32 {
-    let height = exp(min(-frame.fog.shape.z * (p.y - frame.fog.shape.w), FOG_MAX_EXPONENT));
+    let height = exp(min(-frame.fog.shape.z * max(p.y - frame.fog.shape.w, 0.0), FOG_MAX_EXPONENT));
     return frame.fog.near.a + frame.fog.height.a * height;
 }
 

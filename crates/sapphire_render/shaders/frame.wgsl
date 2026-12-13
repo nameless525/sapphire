@@ -952,8 +952,12 @@ fn fog_share(character: u32) -> f32 {
 }
 
 // The layers' optical depths (near, far, height) over the first `length` meters of a ray rising
-// `rise` per meter, `start` the height layer's density at the eye over its density at its base.
-fn fog_depths(rise: f32, length: f32, start: f32) -> vec3<f32> {
+// `rise` per meter from `height` meters over the height layer's base, `start` the height layer's
+// density at the eye over its density at its base. Below its base the height layer holds its
+// base's density (M6 H6b): a coast under the base lies in the fog the base has, not in one
+// growing without end, so a ray's height depth is its stretch above the base in closed form plus
+// its stretch below at the base's density.
+fn fog_depths(rise: f32, length: f32, start: f32, height: f32) -> vec3<f32> {
     // The distance layers end where the ray has risen FOG_CEILING above the eye.
     var reach = length;
     // Below this rise, the ceiling is beyond any renderable ray. Guard the division itself.
@@ -962,14 +966,30 @@ fn fog_depths(rise: f32, length: f32, start: f32) -> vec3<f32> {
     }
     let near = frame.fog.near.a * max(reach - frame.fog.shape.x, 0.0);
     let far = frame.fog.far.a * max(reach - frame.fog.shape.y, 0.0);
-    // The height layer: density × ∫ exp(−k (h0 + rise·t)) dt over the ray, which is
-    // density × exp(−k h0) × length × (1 − exp(−x)) / x with x = k · rise · length.
-    let x = frame.fog.shape.z * rise * length;
+    // The ray's stretches above and below the base: all above unless it starts below or falls
+    // through it.
+    var above = length;
+    var below = 0.0;
+    var first = start;
+    if height < 0.0 {
+        below = length;
+        if rise > 0.0 {
+            below = min(-height / rise, length);
+        }
+        above = length - below;
+        first = 1.0;
+    } else if rise < 0.0 && height < -rise * length {
+        above = height / -rise;
+        below = length - above;
+    }
+    // The height layer above: density × ∫ exp(−k (h0 + rise·t)) dt over the stretch, which is
+    // density × exp(−k h0) × above × (1 − exp(−x)) / x with x = k · rise · above.
+    let x = frame.fog.shape.z * rise * above;
     var ratio = 1.0 - 0.5 * x;
     if abs(x) >= FOG_SERIES_BELOW {
         ratio = (1.0 - exp(min(-x, FOG_MAX_EXPONENT))) / x;
     }
-    return vec3<f32>(near, far, frame.fog.height.a * start * length * ratio);
+    return vec3<f32>(near, far, frame.fog.height.a * first * above * ratio + frame.fog.height.a * below);
 }
 
 // The fog over the ray from `eye` along the unit vector `dir` to what lies `distance` meters
@@ -982,8 +1002,11 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
         return FogRay(1.0, vec3<f32>(0.0), vec3<f32>(0.0));
     }
     let rise = dir.y;
-    let start = exp(min(-frame.fog.shape.z * (eye.y - frame.fog.shape.w), FOG_MAX_EXPONENT));
-    let depths = fog_depths(rise, distance, start);
+    // The eye's height over the height layer's base, and the layer's density there, held at the
+    // base's below it (M6 H6b).
+    let height = eye.y - frame.fog.shape.w;
+    let start = exp(min(-frame.fog.shape.z * max(height, 0.0), FOG_MAX_EXPONENT));
+    let depths = fog_depths(rise, distance, start, height);
     let total = depths.x + depths.y + depths.z;
     // The colors mix over the stretch of the ray the camera sees: FOG_MIX_DEPTH at the densities
     // around it, so the sky and distant geometry agree along the horizon.
@@ -992,7 +1015,7 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
     // Shorter rays (all of them in light fog) mix over their whole length: no second walk.
     var mixed = depths;
     if distance > stretch {
-        mixed = fog_depths(rise, stretch, start);
+        mixed = fog_depths(rise, stretch, start, height);
     }
     let horizon = frame.sky_horizon.rgb;
     var ray: FogRay;

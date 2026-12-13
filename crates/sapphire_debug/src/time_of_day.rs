@@ -461,7 +461,7 @@ fn values(ui: &mut Ui, tod: &TimeOfDay, characters: &[CharacterInstance]) {
         ui.end_row();
         ui.label("");
         ui.monospace(format!(
-            "from {:.0} m and {:.0} m; height ×e^(−{:.2}·(y − {:.1} m)); characters {:.0}%",
+            "from {:.0} m and {:.0} m; height ×e^(−{:.2}·(y − {:.1} m)), held below the base; characters {:.0}%",
             fog.near.start,
             fog.far.start,
             fog.height.falloff,

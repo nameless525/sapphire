@@ -16,7 +16,11 @@
 //!   `density × e^(−k·h₀) × d × (1 − e^(−x)) / x` with `x = k · Δy`, its series where `x` is
 //!   near 0 (horizontal rays, no falloff), and exponents held under [`MAX_EXPONENT`] so a camera
 //!   far below the base or a ray plunging down stays finite. A camera inside the layer and one
-//!   above it take the same formula.
+//!   above it take the same formula. **Below its base the layer holds its base's density (M6
+//!   H6b):** a coast lying under the base sits in the fog the base has, not in one growing without
+//!   end. A ray's height depth is its stretch above the base in that closed form plus its stretch
+//!   below at the base's density, split where it crosses; the froxels' and the beams' point
+//!   densities clamp the same way, and `sapphire_look::Fog::ray` is the twin.
 //! - **Colored by the sky.** The layers mix by their optical depths along the ray, and the far
 //!   layer's color is the sky's horizon ([`SkyGradient::horizon`](crate::SkyGradient)) times its
 //!   authored tint: geometry far enough away takes the sky's own color, which is how WuWa's and
@@ -620,7 +624,9 @@ fn fog_light_bound(
     // The main view and the sky cube's origin both consume the same profile.
     for eye in [0.0, f64::from(eye_y)] {
         let delta = eye - base;
-        let exponent = -falloff * delta;
+        // Below its base the layer holds the base's density (M6 H6b), as the shader and `Fog::ray` read it, so an eye
+        // deep under the base starts at the base's density, not one growing without end.
+        let exponent = -falloff * delta.max(0.0);
         let exponent_products = falloff * (eye.abs() + base.abs());
         if delta.abs() > f64::from(f32::MAX) || exponent_products > FOG_ARITHMETIC_LIMIT {
             return Err("height exponent exceeds the scalar fog range");
@@ -1087,6 +1093,20 @@ mod tests {
             assert_eq!(refused.uniforms.layers(), 0);
             assert_eq!(refused.uniforms.light, GpuFog::new(&fog).light);
         }
+    }
+
+    /// An eye far under the height layer's base (a dive, a cave) sits in the base's fog, as the shader draws it, so
+    /// the admission keeps the fog: bounded unclamped, 100 m under a falloff of 0.25 came to e^25 and dropped it whole.
+    #[test]
+    fn an_eye_far_under_the_base_keeps_the_fog() {
+        let fog = Fog {
+            height: HeightFog { color: Vec3::splat(0.6), density: 0.03, falloff: 0.25, base: 0.0 },
+            ..Fog::default()
+        };
+        let admitted = FogAdmission::new(&fog, Vec3::splat(0.3), -100.0, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(admitted.profile_issue, None);
+        assert_eq!(admitted.uniforms, GpuFog::new(&fog));
+        assert!(admitted.light_bound.is_some());
     }
 
     #[test]

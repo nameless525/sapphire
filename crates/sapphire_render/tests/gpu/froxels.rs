@@ -23,7 +23,7 @@ use sapphire_render::{
     LocalLight, PipelineInventory, RenderSettings, ShadowSettings, Underwater, VfxSprite,
 };
 
-use super::vfx::{Harness, temporal_settings};
+use super::vfx::{Frame, Harness, temporal_settings};
 
 const WALL: Vec3 = Vec3::new(0.05, 0.1, 0.05);
 const DENSITY: f32 = 0.03;
@@ -354,9 +354,9 @@ fn a_floor_across_the_grids_far_end_shows_no_step() {
         characters: 1.0,
         ..Fog::default()
     };
-    let air = |froxels: bool| {
+    let air = |froxels: bool, fog: Fog| {
         move |packet: &mut FramePacket| {
-            packet.fog = thin;
+            packet.fog = fog;
             // The key light from ahead, high: the floor's rows look toward it, so the sun share adds light.
             packet.sun = DirectionalLight {
                 direction: Vec3::new(0.0, -1.0, 1.0).normalize(),
@@ -375,9 +375,9 @@ fn a_floor_across_the_grids_far_end_shows_no_step() {
             * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
         harness.add_flat(&corners, vec![0, 1, 2, 0, 2, 3], flat, WALL);
     }
-    let (mut a, mut b) = (off.render(air(false)), on.render(air(true)));
+    let (mut a, mut b) = (off.render(air(false, thin)), on.render(air(true, thin)));
     for _ in 0..3 {
-        (a, b) = (off.render(air(false)), on.render(air(true)));
+        (a, b) = (off.render(air(false, thin)), on.render(air(true, thin)));
     }
     // The floor's row at `distance` metres ahead.
     let camera =
@@ -387,10 +387,11 @@ fn a_floor_across_the_grids_far_end_shows_no_step() {
         let ndc = (camera.proj * camera.view).project_point3(Vec3::new(0.0, -HEIGHT, -distance));
         ((1.0 - ndc.y) * 0.5 * side) as u32
     };
-    let added = |distance: f32| {
+    let added_to = |a: &Frame, b: &Frame, distance: f32| {
         let pixel = (super::vfx::SIDE / 2, row(distance));
         b.linear(pixel) - a.linear(pixel)
     };
+    let added = |distance: f32| added_to(&a, &b, distance);
     let inside = added(100.0);
     assert!(inside.min_element() > 0.02, "the sun share lights the air: {inside}");
     // Past the far end, what it gathered to there, wherever the floor lies.
@@ -403,6 +404,16 @@ fn a_floor_across_the_grids_far_end_shows_no_step() {
         across.abs().max_element() <= inside.abs().max_element() + 0.005,
         "across 120 m {across}, inside {inside}"
     );
+    // The same air thinning with height above its base at the eye (M6 H6b): every froxel the floor's rows look
+    // through lies under the base and holds its density, so the light they gather is the even air's.
+    let thinning = Fog { height: HeightFog { falloff: 0.3, ..thin.height }, ..thin };
+    let (mut c, mut d) = (off.render(air(false, thinning)), on.render(air(true, thinning)));
+    for _ in 0..3 {
+        (c, d) = (off.render(air(false, thinning)), on.render(air(true, thinning)));
+    }
+    for distance in [100.0, 150.0] {
+        super::vfx::assert_near(added_to(&c, &d, distance), added(distance), "under the base");
+    }
 }
 
 /// With a sun share, the key light seen from the side (90° from it), a caster's shadow darkens the air behind it:

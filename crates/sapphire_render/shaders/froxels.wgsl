@@ -143,7 +143,9 @@ fn froxel_medium(p: vec3<f32>) -> FroxelMedium {
     let below = p.y - eye.y < FOG_CEILING;
     let near = select(0.0, frame.fog.near.a, below && distance >= frame.fog.shape.x);
     let far = select(0.0, frame.fog.far.a, below && distance >= frame.fog.shape.y);
-    let height = frame.fog.height.a * exp(min(-frame.fog.shape.z * (p.y - frame.fog.shape.w), FOG_MAX_EXPONENT));
+    // The height layer holds its base's density below its base (M6 H6b).
+    let above = max(p.y - frame.fog.shape.w, 0.0);
+    let height = frame.fog.height.a * exp(min(-frame.fog.shape.z * above, FOG_MAX_EXPONENT));
     var medium = FroxelMedium(
         near + far + height,
         frame.fog.near.rgb * near + frame.fog.far.rgb * frame.sky_horizon.rgb * far + frame.fog.height.rgb * height,

@@ -80,7 +80,9 @@ pub struct FogLayer {
 }
 
 /// Fog that thickens toward the ground: its density is `density × exp(−falloff × (y − base))`
-/// at height `y` (meters, world space), so it lies in valleys and thins over hilltops.
+/// at height `y` (meters, world space) above `base`, so it lies in valleys and thins over hilltops,
+/// and `density` below it (M6 H6b): ground under the base lies in the base's fog, not in one growing
+/// without end.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeightFog {
     /// Linear RGB.
@@ -245,17 +247,21 @@ impl Layers {
     /// Along the ray from `eye` rising `rise` a metre for `distance` metres, through `fog`, which is sanitized.
     fn along(fog: &Fog, eye: Vec3, rise: f32, distance: f32) -> Self {
         let (near, far, height) = (fog.near, fog.far, fog.height);
-        // The height layer's density at the eye, over its density at its base.
-        let start = (-height.falloff * (eye.y - height.base)).min(MAX_EXPONENT).exp();
+        // The eye's height over the height layer's base, and the layer's density there over its density at its
+        // base, held at the base's below it.
+        let above_base = eye.y - height.base;
+        let start = (-height.falloff * above_base.max(0.0)).min(MAX_EXPONENT).exp();
         // The layers' optical depths over the ray's first `length` meters.
         let depths = |length: f32| {
             // The distance layers end where the ray has risen CEILING above the eye.
             let reach = if rise > 0.0 { length.min(CEILING / rise) } else { length };
             let near_depth = near.density * (reach - near.start).max(0.0);
             let far_depth = far.density * (reach - far.start).max(0.0);
-            // density × ∫₀ˡ exp(−k (h₀ + rise·t)) dt.
-            let x = height.falloff * rise * length;
-            Vec3::new(near_depth, far_depth, height.density * start * length * series_ratio(x))
+            // density × ∫ exp(−k (h₀ + rise·t)) dt over the stretch above the base, and density over the one below.
+            let (above, below, first) = base_split(above_base, rise, length, start);
+            let x = height.falloff * rise * above;
+            let depth = height.density * first * above * series_ratio(x) + height.density * below;
+            Vec3::new(near_depth, far_depth, depth)
         };
         let total = depths(distance).element_sum();
         // The colors mix over the stretch the camera sees.
@@ -281,6 +287,21 @@ impl Layers {
 /// whose exponent changes by `x`: its series near 0, and its exponent held under [`MAX_EXPONENT`].
 pub(crate) fn series_ratio(x: f32) -> f32 {
     if x.abs() < SERIES_BELOW { 1.0 - 0.5 * x } else { (1.0 - (-x).min(MAX_EXPONENT).exp()) / x }
+}
+
+/// A ray's stretches above and below the height layer's base (M6 H6b), as the shader's `fog_depths` splits them:
+/// `(above, below, first)` over its first `length` metres from `height` metres over the base rising `rise` a metre,
+/// `first` the layer's density where the stretch above starts over its base's (`start` at the eye, 1 at the base).
+fn base_split(height: f32, rise: f32, length: f32, start: f32) -> (f32, f32, f32) {
+    if height < 0.0 {
+        let below = if rise > 0.0 { (-height / rise).min(length) } else { length };
+        (length - below, below, 1.0)
+    } else if rise < 0.0 && height < -rise * length {
+        let above = height / -rise;
+        (above, length - above, start)
+    } else {
+        (length, 0.0, start)
+    }
 }
 
 // Conservative precision selectors, not authoring limits: every other finite unit-ray input
@@ -324,7 +345,7 @@ fn scalar_ray_inputs(fog: &Fog, eye: Vec3, distance: f32, share: f32, horizon: V
         return false;
     }
     // Input bounds above dominate subtraction/product before the final precision choice.
-    -fog.height.falloff * (eye.y - fog.height.base) >= SCALAR_HEIGHT_EXPONENT_MIN
+    -fog.height.falloff * (eye.y - fog.height.base).max(0.0) >= SCALAR_HEIGHT_EXPONENT_MIN
 }
 
 fn finite_component(value: f64) -> f32 {
@@ -335,13 +356,23 @@ fn finite_component(value: f64) -> f32 {
 // within f64. Eye and ray exponent caps remain separate; an underflowed f64 height start is
 // below final f32 significance even after all later bounded density/distance/HDR factors.
 fn wide_ray(fog: &Fog, eye: Vec3, dir: Vec3, distance: f32, share: f32, horizon: Vec3, key: Vec3) -> FogRay {
-    let start = (-f64::from(fog.height.falloff) * (f64::from(eye.y) - f64::from(fog.height.base)))
-        .min(f64::from(MAX_EXPONENT))
-        .exp();
+    // Held at the base's density below the base (M6 H6b), as `base_split` splits the ray.
+    let above_base = f64::from(eye.y) - f64::from(fog.height.base);
+    let start = (-f64::from(fog.height.falloff) * above_base.max(0.0)).min(f64::from(MAX_EXPONENT)).exp();
     let slope = f64::from(fog.height.falloff) * f64::from(dir.y);
+    let rise = f64::from(dir.y);
     let depths = |length: f64| {
         let reach = if dir.y > 0.0 { length.min(f64::from(CEILING) / f64::from(dir.y)) } else { length };
-        let x = slope * length;
+        let (above, below, first) = if above_base < 0.0 {
+            let below = if rise > 0.0 { (-above_base / rise).min(length) } else { length };
+            (length - below, below, 1.0)
+        } else if rise < 0.0 && above_base < -rise * length {
+            let above = above_base / -rise;
+            (above, length - above, start)
+        } else {
+            (length, 0.0, start)
+        };
+        let x = slope * above;
         let ratio = if x.abs() < f64::from(SERIES_BELOW) {
             1.0 - 0.5 * x
         } else {
@@ -350,7 +381,7 @@ fn wide_ray(fog: &Fog, eye: Vec3, dir: Vec3, distance: f32, share: f32, horizon:
         [
             f64::from(fog.near.density) * (reach - f64::from(fog.near.start)).max(0.0),
             f64::from(fog.far.density) * (reach - f64::from(fog.far.start)).max(0.0),
-            f64::from(fog.height.density) * start * length * ratio,
+            f64::from(fog.height.density) * first * above * ratio + f64::from(fog.height.density) * below,
         ]
     };
     let total = depths(f64::from(distance)).into_iter().sum::<f64>();
@@ -435,7 +466,8 @@ mod tests {
         Fog { height, ..Fog::default() }
     }
 
-    /// The height layer's optical depth along a ray, by the midpoint rule over many steps.
+    /// The height layer's optical depth along a ray, by the midpoint rule over many steps: its density thins
+    /// above its base and holds its base's below it (M6 H6b).
     fn numeric_height_depth(fog: &Fog, eye: Vec3, direction: Vec3, distance: f32) -> f64 {
         const STEPS: u32 = 200_000;
         let h = &fog.height;
@@ -443,7 +475,7 @@ mod tests {
         (0..STEPS)
             .map(|step| {
                 let y = f64::from(eye.y) + f64::from(direction.y) * (f64::from(step) + 0.5) * dt;
-                f64::from(h.density) * (-f64::from(h.falloff) * (y - f64::from(h.base))).exp() * dt
+                f64::from(h.density) * (-f64::from(h.falloff) * (y - f64::from(h.base)).max(0.0)).exp() * dt
             })
             .sum()
     }
@@ -466,6 +498,15 @@ mod tests {
             (Vec3::new(0.0, 30.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 500.0),
             // Below its base, looking up through the densest part.
             (Vec3::new(0.0, -5.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 25.0),
+            // Across the base (M6 H6b): from above, falling through it and ending below it, and ending just
+            // short of it; from below, rising through it and ending short of it; level under it, where it holds
+            // its base's density, and gently falling from under it.
+            (Vec3::new(0.0, 12.0, 0.0), Vec3::new(0.0, -0.2, 1.0).normalize(), 150.0),
+            (Vec3::new(0.0, 12.0, 0.0), Vec3::new(0.0, -0.2, 1.0).normalize(), 49.0),
+            (Vec3::new(0.0, -12.0, 0.0), Vec3::new(0.0, 0.1, 1.0).normalize(), 400.0),
+            (Vec3::new(0.0, -12.0, 0.0), Vec3::new(0.0, 0.1, 1.0).normalize(), 100.0),
+            (Vec3::new(0.0, -12.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 80.0),
+            (Vec3::new(0.0, -12.0, 0.0), Vec3::new(0.0, -0.3, 1.0).normalize(), 60.0),
         ];
         for (eye, direction, distance) in cases {
             let ray = fog.ray(eye, direction, distance, 1.0, HORIZON, Vec3::Y);

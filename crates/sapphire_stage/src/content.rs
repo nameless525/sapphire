@@ -1803,7 +1803,7 @@ impl Content {
         };
         self.zone_twin
             .iter()
-            .map(|(shape, material, surface)| {
+            .map(|&TwinWater { ref shape, material, surface, frozen }| {
                 let params = material.and_then(params_of);
                 let storm = params.map(|params| params.waves).unwrap_or_default();
                 // A body naming no material, or one not loaded, draws with the renderer's own (M6 W4).
@@ -1812,7 +1812,7 @@ impl Content {
                     .then(|| surface.and_then(|id| self.gpu.coasts.get(&id)))
                     .flatten()
                     .map(|held| Arc::clone(&held.object));
-                TwinBody { shape: shape.clone(), storm, coast, under }
+                TwinBody { shape: shape.clone(), storm, coast, under, frozen }
             })
             .collect()
     }
@@ -9454,9 +9454,18 @@ pub(crate) fn drawn_water(zone: &ArchivedZone) -> Vec<DrawnWater> {
         .collect()
 }
 
-/// A water body as the twin reads it (M6 H1a): its shape, the material its surface names, and its `.swater` (the
-/// sea's coast, M6 H2).
-pub(crate) type TwinWater = (WaterShape, Option<AssetId>, Option<AssetId>);
+/// A water body as the twin reads it (M6 H1a).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TwinWater {
+    /// Its volume's shape.
+    pub(crate) shape: WaterShape,
+    /// The material its surface names.
+    pub(crate) material: Option<AssetId>,
+    /// Its `.swater`: the sea's coast (M6 H2).
+    pub(crate) surface: Option<AssetId>,
+    /// Its surface is frozen, as its volume is (M6 V6): the twin reads it as flat ice (Z3's F2).
+    pub(crate) frozen: bool,
+}
 
 /// The water bodies of `zone` the twin reads, in its presentation's order: each surface's volume's shape (the zone's
 /// simulation keeps them by ID) and its material, whether it has a mesh or not.
@@ -9468,11 +9477,12 @@ pub(crate) fn twin_water(zone: &ArchivedZone) -> Vec<TwinWater> {
         .filter_map(|surface| {
             let id = surface.id.to_native();
             let volume = volumes.iter().find(|volume| volume.id.to_native() == id)?;
-            Some((
-                volume.to_native().shape,
-                surface.material.as_ref().copied(),
-                surface.mesh.as_ref().copied(),
-            ))
+            Some(TwinWater {
+                shape: volume.to_native().shape,
+                material: surface.material.as_ref().copied(),
+                surface: surface.mesh.as_ref().copied(),
+                frozen: volume.surface() == ZoneWaterSurface::Frozen,
+            })
         })
         .collect()
 }

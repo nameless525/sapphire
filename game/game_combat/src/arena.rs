@@ -2238,6 +2238,7 @@ mod tests {
             storm,
             coast: None,
             under: sapphire_stage::water::UnderLook::default(),
+            frozen: false,
         }]);
         twin.follow(1.0, 4, 4);
         twin

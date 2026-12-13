@@ -1466,14 +1466,14 @@ impl Scene {
         GroundFloor(self.floaters.collisions.ground().map(|ground| &**ground))
     }
 
-    /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand), and
-    /// the stage draws its water.
+    /// Whether one of the stage's bodies holds `at` (in the world; the zone's own place is `at` and its stand) as
+    /// open water, not ice (Z3's F2), and the stage draws its water.
     pub(crate) fn draws_water_at(&self, at: Vec3) -> bool {
         if !self.wakes.water_drawn {
             return false;
         }
         let place = at + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
-        self.water_twin.column(place.x, place.z).is_some()
+        self.water_twin.open_water(place.x, place.z)
     }
 
     /// What the water's rings and splashes did over the last frame (rule R9, M6 W5).
@@ -5166,6 +5166,7 @@ mod tests {
             storm: ResolvedWaves::default(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         scene.water_twin = scene.water_twin.with_bodies(vec![pool]);
         let wet = scene.declared_pipelines(&());
@@ -5210,6 +5211,49 @@ mod tests {
         assert_eq!(scene.declared_pipelines(&()), bare, "none with the shedding off");
     }
 
+    /// Ice (M6 V6) takes no marks (Z3's F2): a diver's strokes and surfacing under a frozen pond, a swimmer
+    /// followed over it and a body standing on it ring nothing and splash nothing, where the same pond thawed does.
+    #[test]
+    fn nothing_rings_or_splashes_on_ice() {
+        use crate::wakes::WaterMark;
+        use crate::water::{TwinBody, UnderLook};
+        use sapphire_look::water::ResolvedWaves;
+        use sapphire_zone::WaterShape;
+        struct OnThePond;
+        impl SceneShow for OnThePond {
+            fn present(&mut self, scene: &mut Scene, _alpha: f32, _aspect: Option<f32>) {
+                let on = Vec3::new(1.0, 0.0, 2.0);
+                scene.mark_water(WaterMark::Stroke, on, 0.0);
+                scene.mark_water(WaterMark::Surface, on, 0.0);
+                scene.follow_swimmer(7, on);
+                scene.follow_wader(8, Vec3::new(-2.0, -0.4, 1.0), Some(0.0));
+            }
+        }
+        let pond = |frozen| {
+            let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+            let shape = WaterShape::Lake { outline, height: 0.0 };
+            TwinBody {
+                shape,
+                storm: ResolvedWaves::default(),
+                coast: None,
+                under: UnderLook::default(),
+                frozen,
+            }
+        };
+        let mut scene = scene();
+        let frame = |scene: &mut Scene| {
+            let rings = scene.frame_packet(1.0, None, &mut OnThePond).ring_events.len();
+            scene.end_frame();
+            (rings, scene.wake_stats())
+        };
+        scene.water_twin = scene.water_twin.with_bodies(vec![pond(true)]);
+        let (rings, stats) = frame(&mut scene);
+        assert_eq!((rings, stats.marks, stats.splashes), (0, 0, 0), "on ice: {stats:?}");
+        scene.water_twin = scene.water_twin.with_bodies(vec![pond(false)]);
+        let (rings, stats) = frame(&mut scene);
+        assert!(rings > 0 && stats.marks == 2, "on open water: {rings}, {stats:?}");
+    }
+
     /// Waders (M6 H6b): a show's body stepping into a drawn pool rings it and splashes, counted as a wader's; the
     /// stage follows its own character where no show did, and not twice where one did; out of the water, with
     /// `--wading off` or over water not drawn, none wades; and the splashes declared are the swimmers' alone.
@@ -5238,6 +5282,7 @@ mod tests {
             storm: ResolvedWaves::default(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let dry_pool = scene.declared_pipelines(&());
         scene.water_twin = scene.water_twin.with_bodies(vec![pool]);

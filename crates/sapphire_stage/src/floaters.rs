@@ -996,7 +996,7 @@ mod tests {
 
     /// A body of `shape` with `storm`'s waves, and no coast.
     fn body(shape: WaterShape, storm: ResolvedWaves) -> TwinBody {
-        TwinBody { shape, storm, coast: None, under: UnderLook::default() }
+        TwinBody { shape, storm, coast: None, under: UnderLook::default(), frozen: false }
     }
 
     /// One long wave along X over a lake 100 m about the origin, and a river along +Z west of it.
@@ -1029,6 +1029,35 @@ mod tests {
     fn the_zones_rise_is_the_waves_most() {
         assert_eq!(sapphire_zone::floaters::MAX_RISE, (MAX_WAVES + 1) as f32 * MAX_AMPLITUDE);
         assert!((MAX_SLOPE - MAX_TILT_DEGREES.to_radians().tan()).abs() < 1e-6);
+    }
+
+    /// A floater on ice (M6 V6) keeps its placed transform in a storm (Z3's F2): the ice is flat and still, so it
+    /// neither bobs, tilts nor drifts, small or large, tethered or not.
+    #[test]
+    fn a_floater_on_ice_keeps_its_place_in_a_storm() {
+        let wave =
+            Wave { direction: [1.0, 0.0], wavelength: 20.0, amplitude: 0.3, steepness: 0.5, speed: None };
+        let storm = WaveSet::new(&[wave], &[]).expect("valid").resolve();
+        let outline = vec![[-50.0, -50.0], [50.0, -50.0], [50.0, 50.0], [-50.0, 50.0]];
+        let ice = TwinBody { frozen: true, ..body(WaterShape::Lake { outline, height: 0.0 }, storm) };
+        let point = |z: f32| RiverPoint { at: [-100.0, 0.0, z], width: 20.0, speed: 2.0 };
+        let river = TwinBody {
+            frozen: true,
+            ..body(WaterShape::River { points: vec![point(-50.0), point(50.0)] }, storm)
+        };
+        let twin = WaterTwin::new(vec![ice, river]);
+        twin.follow(1.0, MAX_WAVES, MAX_WAVES);
+        let floaters = [
+            floater(Vec3::new(3.0, 0.0, -7.0), 1.0, 0.0),
+            floater(Vec3::new(-4.0, 0.0, 9.0), 4.0, 2.0),
+            floater(Vec3::new(-100.0, 0.0, 0.0), 1.0, 6.0),
+        ];
+        for step in 0..40 {
+            let seconds = step as f32 * 0.37 + 1800.0;
+            for floater in &floaters {
+                assert_eq!(floater.ride(&twin, seconds), Pose::REST, "{floater:?} at {seconds}");
+            }
+        }
     }
 
     /// A small floater's height is the twin's at its anchor at every time, and it tilts down the slope: its up leans

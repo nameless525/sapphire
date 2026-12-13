@@ -129,6 +129,7 @@ mod tests {
                 storm: Default::default(),
                 coast: None,
                 under: UnderLook::default(),
+                frozen: false,
             })
             .collect();
         WaterTwin::default().with_bodies(bodies)

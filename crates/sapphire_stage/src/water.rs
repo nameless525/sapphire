@@ -20,6 +20,9 @@
 //!   its coast's info texture adds its breakers and swash as its grid does, reading the same texels
 //!   ([`ResolvedWaves::height_at_coast`]), so a swimmer bobs on a breaker as it's drawn; open water sums as
 //!   before, byte for byte. Like the waves, it doesn't fade with distance as the grid does.
+//! - **Ice** (M6 V6, Z3's F2): a frozen body draws as flat ice, so the twin reads it flat: no waves, no coast and
+//!   no current, its rest surface the eye is under only beneath it ([`TwinBody::frozen`]); nothing rings or
+//!   splashes on it ([`WaterTwin::open_water`]).
 //! - **One clock:** the caller passes the time, which is the shaders' `frame.time.x`: the scene's `WorldClock`
 //!   presented at the frame's alpha (`FramePacket::time_seconds`), wrapped by `shader_time`.
 //! - **Shared state:** the share, the tier's count and the evaluations live behind one `Arc`, so a copy handed
@@ -56,6 +59,10 @@ pub struct TwinBody {
     pub storm: ResolvedWaves,
     pub coast: Option<Arc<ShoreMap>>,
     pub under: UnderLook,
+    /// Its surface is frozen, as its volume in the zone's simulation is (M6 V6): it draws as flat ice with no waves,
+    /// so the twin sums none of its material's, nor a coast's, carries no current over it, and holds the eye under
+    /// it only beneath its surface, never within [`UNDER_REACH`] over the ice (Z3's F2).
+    pub frozen: bool,
 }
 
 /// How many of a body's clear depths a camera inside it sees through before the water hides what's there (M6 W4):
@@ -205,12 +212,17 @@ impl WaterTwin {
         Arc::ptr_eq(&self.bodies, &other.bodies) && Arc::ptr_eq(&self.state, &other.state)
     }
 
-    /// Whether `other`'s bodies have this twin's shapes, in the same order: all a [`Self::column`] reads, so a twin
-    /// made anew for a water material or a coast map, its shapes kept, rests and flows the same (M6 H5b).
+    /// Whether `other`'s bodies have this twin's shapes, in the same order, each frozen or not alike: all a
+    /// [`Self::column`] reads, so a twin made anew for a water material or a coast map, its shapes kept, rests and
+    /// flows the same (M6 H5b; ice carries nothing, Z3's F2).
     #[must_use]
     pub fn same_shapes(&self, other: &Self) -> bool {
         self.bodies.len() == other.bodies.len()
-            && self.bodies.iter().zip(other.bodies.iter()).all(|(a, b)| a.shape == b.shape)
+            && self
+                .bodies
+                .iter()
+                .zip(other.bodies.iter())
+                .all(|(a, b)| a.shape == b.shape && a.frozen == b.frozen)
     }
 
     #[must_use]
@@ -255,12 +267,15 @@ impl WaterTwin {
 
     /// `body`'s coast and breakers as this frame draws them, if it's a sea with a coast the tier draws.
     fn coast_of<'a>(&self, body: &'a TwinBody) -> Option<(&'a ShoreMap, ShoreTrain)> {
-        let map = body.coast.as_deref().filter(|_| self.coast() && is_sea(&body.shape))?;
+        let map = body.coast.as_deref().filter(|_| self.coast() && is_sea(&body.shape) && !body.frozen)?;
         Some((map, SeaState { storm: body.storm, share: self.share() }.shore()))
     }
 
-    /// `body`'s waves as this frame draws them: a sea's at the sea's count.
+    /// `body`'s waves as this frame draws them: a sea's at the sea's count, none on ice.
     fn waves(&self, body: &TwinBody) -> ResolvedWaves {
+        if body.frozen {
+            return ResolvedWaves::default();
+        }
         let limit = if is_sea(&body.shape) { self.sea_limit() } else { self.limit() };
         SeaState { storm: body.storm, share: self.share() }.waves(limit)
     }
@@ -291,6 +306,7 @@ impl WaterTwin {
     /// - over a river's fall (M6 W2b), at or under its foot's level the eye is in the river at its foot's surface
     ///   (the plunge pool, behind the curtain as past it); over that, within the sheet it is in the river at the
     ///   sheet's surface, and behind the curtain in no water but within the reach over the pool;
+    /// - under ice ([`TwinBody::frozen`]), only beneath its flat surface;
     /// - where bodies overlap, the highest rest surface over the eye first, the twin's order on a tie, and the first
     ///   whose floor (a ray down `floor` from its rest surface) doesn't stand over the eye and whose rest surface
     ///   isn't under ground (a ray up) answers.
@@ -307,17 +323,19 @@ impl WaterTwin {
         for body in self.bodies.iter().take(MAX_BODIES) {
             let Some(WaterColumn { surface_y, sheet, .. }) = body.column(ground) else { continue };
             let rise = self.rise(body, ground, seconds);
+            // Nothing reaches through ice from over it.
+            let reach = if body.frozen { 0.0 } else { UNDER_REACH };
             // Over a fall: under the foot's surface, the pool; in the sheet, the sheet; under the reach over the pool
             // (behind the curtain), the pool; else the dry air behind the curtain.
             let rest = match sheet {
                 Some(fall) if eye.y <= fall.foot_y + rise => fall.foot_y,
                 Some(fall) if eye.y >= surface_y - fall.reach => surface_y,
-                Some(fall) if eye.y <= fall.foot_y + rise + UNDER_REACH => fall.foot_y,
+                Some(fall) if eye.y <= fall.foot_y + rise + reach => fall.foot_y,
                 Some(_) => continue,
                 None => surface_y,
             };
             // Not under its surface's reach, or not a point at all.
-            if eye.y.is_nan() || eye.y > rest + rise + UNDER_REACH {
+            if eye.y.is_nan() || eye.y > rest + rise + reach {
                 continue;
             }
             // After every one at or over it, so a tie keeps the twin's order.
@@ -356,14 +374,22 @@ impl WaterTwin {
     /// slopes along its stretches) and the current over it (metres a second along X and Z, zero over a lake or the
     /// sea); `None` where no body's shape holds the point. Over a river's fall (M6 W2b) it is the fall's foot's, the
     /// pool under the sheet and behind it, at the foot's current, as the simulation holds it there (Z3's F1): nothing
-    /// rides or wades in a falling sheet. No evaluation: it sums no wave.
+    /// rides or wades in a falling sheet. Ice carries nothing (Z3's F2). No evaluation: it sums no wave.
     #[must_use]
     pub fn column(&self, x: f32, z: f32) -> Option<(f32, Vec2)> {
         self.bodies.iter().find_map(|body| {
             let WaterColumn { surface_y, flow, sheet } = body.column(Vec2::new(x, z))?;
             let (rest, flow) = sheet.map_or((surface_y, flow), |fall| (fall.foot_y, fall.foot_flow));
-            Some((rest, Vec2::from(flow)))
+            Some((rest, if body.frozen { Vec2::ZERO } else { Vec2::from(flow) }))
         })
+    }
+
+    /// Whether a body holds the column at `x`, `z` and its surface is open water, not ice (Z3's F2): where a swim's
+    /// marks, a swimmer's wake and a wader's rings and splashes show. The body is [`Self::column`]'s.
+    #[must_use]
+    pub fn open_water(&self, x: f32, z: f32) -> bool {
+        let ground = Vec2::new(x, z);
+        self.bodies.iter().find(|body| body.holds(ground)).is_some_and(|body| !body.frozen)
     }
 
     /// The most any body's surface rises or falls from rest this frame, metres: a sea's coast's breakers and swash
@@ -449,6 +475,7 @@ mod tests {
             storm: storm(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let twin = WaterTwin::new(vec![body.clone()]);
         let copy = twin.clone();
@@ -487,6 +514,7 @@ mod tests {
             storm: ResolvedWaves::default(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let swell = storm();
         let sea = TwinBody {
@@ -494,6 +522,7 @@ mod tests {
             storm: swell,
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let twin = WaterTwin::new(vec![sea.clone(), lake.clone()]);
         assert_eq!(twin.bodies(), [lake.clone(), sea.clone()], "the sea last");
@@ -524,12 +553,14 @@ mod tests {
             storm: storm(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let sea = TwinBody {
             shape: WaterShape::Ocean { height: -14.0 },
             storm: storm(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let twin = WaterTwin::new(vec![lake, sea]);
         twin.follow(1.0, limit, sea_limit);
@@ -563,8 +594,13 @@ mod tests {
         let swell = storm();
         let coast = beach();
         let shape = WaterShape::Ocean { height: -14.0 };
-        let sea =
-            TwinBody { shape, storm: swell, coast: Some(Arc::clone(&coast)), under: UnderLook::default() };
+        let sea = TwinBody {
+            shape,
+            storm: swell,
+            coast: Some(Arc::clone(&coast)),
+            under: UnderLook::default(),
+            frozen: false,
+        };
         let twin = WaterTwin::new(vec![sea]);
         twin.follow(1.0, MAX_WAVES, MAX_WAVES);
         let state = SeaState { storm: swell, share: 1.0 };
@@ -616,12 +652,13 @@ mod tests {
             "5% left at 16 m: {look:?}"
         );
         let shape = WaterShape::Lake { outline, height: 1.0 };
-        let lake = TwinBody { shape, storm: storm(), coast: None, under: look };
+        let lake = TwinBody { shape, storm: storm(), coast: None, under: look, frozen: false };
         let sea = TwinBody {
             shape: WaterShape::Ocean { height: -14.0 },
             storm: ResolvedWaves::default(),
             coast: None,
             under: UnderLook::default(),
+            frozen: false,
         };
         let twin = WaterTwin::new(vec![lake, sea]);
         twin.follow(1.0, MAX_WAVES, MAX_WAVES);
@@ -669,8 +706,13 @@ mod tests {
         let swell = storm();
         let coast = beach();
         let shape = WaterShape::Ocean { height: -14.0 };
-        let sea =
-            TwinBody { shape, storm: swell, coast: Some(Arc::clone(&coast)), under: UnderLook::default() };
+        let sea = TwinBody {
+            shape,
+            storm: swell,
+            coast: Some(Arc::clone(&coast)),
+            under: UnderLook::default(),
+            frozen: false,
+        };
         let twin = WaterTwin::new(vec![sea]);
         twin.follow(1.0, MAX_WAVES, MAX_WAVES);
         let open = SeaState { storm: swell, share: 1.0 }.waves(MAX_WAVES);
@@ -707,9 +749,64 @@ mod tests {
         assert_eq!(twin.take_evaluations(), 0, "the camera's own aren't counted");
     }
 
+    /// A frozen body (M6 V6) draws as flat ice, so the twin reads it flat in a storm (Z3's F2): no height, slope,
+    /// current or amplitude over it, the eye over the ice out of the water however near, and under it in the water at
+    /// the ice's surface; and it isn't open water, where marks show. The same bodies thawed move.
+    #[test]
+    fn a_frozen_body_is_flat_still_ice_in_a_storm() {
+        let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
+        let shape = WaterShape::Lake { outline, height: 1.0 };
+        let point = |z: f32| RiverPoint { at: [30.0, 2.0, z], width: 6.0, speed: 2.0 };
+        let river = WaterShape::River { points: vec![point(-20.0), point(20.0)] };
+        let body = |shape, frozen| TwinBody {
+            shape,
+            storm: storm(),
+            coast: None,
+            under: UnderLook::default(),
+            frozen,
+        };
+        let twin = WaterTwin::new(vec![body(shape.clone(), true), body(river.clone(), true)]);
+        twin.follow(1.0, MAX_WAVES, MAX_WAVES);
+        let seconds = 3.0;
+        assert_eq!(twin.max_amplitude(), 0.0, "no waves on ice");
+        for (x, z) in [(0.0, 0.0), (3.5, -2.0), (-7.0, 6.25)] {
+            assert_eq!(twin.height(x, z, seconds), 0.0, "flat at ({x}, {z})");
+            assert_eq!(twin.surface(x, z, seconds), Some(TwinSurface::default()), "level at ({x}, {z})");
+            assert_eq!(twin.column(x, z), Some((1.0, Vec2::ZERO)));
+            assert!(!twin.open_water(x, z), "ice at ({x}, {z})");
+        }
+        assert_eq!(twin.column(30.0, 0.0), Some((2.0, Vec2::ZERO)), "a frozen river carries nothing");
+        let eye = |y| Vec3::new(1.0, y, 2.0);
+        assert_eq!(twin.under(eye(1.3), seconds, GroundFloor(None)), None, "0.3 m over the ice");
+        assert_eq!(twin.under(eye(1.0 + 1e-3), seconds, GroundFloor(None)), None, "just over the ice");
+        let diver = twin.under(eye(0.5), seconds, GroundFloor(None));
+        assert_eq!(
+            diver,
+            Some(UnderSample { surface_y: 1.0, look: UnderLook::default() }),
+            "a diver under it"
+        );
+
+        let thawed = twin.with_bodies(vec![body(shape, false), body(river, false)]);
+        assert!(thawed.max_amplitude() > 0.1);
+        assert!(thawed.height(3.5, -2.0, seconds).abs() > 1e-3);
+        assert!(thawed.open_water(3.5, -2.0));
+        assert_ne!(thawed.column(30.0, 0.0).map(|(_, flow)| flow), Some(Vec2::ZERO));
+        thawed.follow(0.0, MAX_WAVES, MAX_WAVES);
+        assert!(
+            thawed.under(eye(1.3), seconds, GroundFloor(None)).is_some(),
+            "in reach over calm open water"
+        );
+    }
+
     /// A calm body of `shape` with the renderer's own look, liquid.
     fn calm(shape: WaterShape) -> TwinBody {
-        TwinBody { shape, storm: ResolvedWaves::default(), coast: None, under: UnderLook::default() }
+        TwinBody {
+            shape,
+            storm: ResolvedWaves::default(),
+            coast: None,
+            under: UnderLook::default(),
+            frozen: false,
+        }
     }
 
     /// `shapes` as the simulation keeps them, liquid and swum in, bounded by their shapes.

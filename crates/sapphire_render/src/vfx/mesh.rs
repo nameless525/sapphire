@@ -60,6 +60,10 @@ pub(super) const FLIPBOOK: u32 = 2;
 /// sets neither. Bit 2 is kept for `DISTORTS` (`vfx_mesh.wgsl`).
 pub(super) const BANDED: u32 = 8;
 pub(super) const SOLID: u32 = 16;
+/// A mesh particle (M6 N16): drawn at least `VFX_MESH_PARTICLE_MIN_PIXELS` (3) of the target's pixels long however
+/// far, grown about its middle, so a far leaf on a phone is a fleck rather than nothing (`vfx_mesh.wgsl`). A mesh
+/// layer never is, so a ring growing from nothing isn't a dot at its birth.
+pub(super) const PARTICLE: u32 = 32;
 
 /// Meshes the buffer holds when first made, so it never grows in a fight on any tier: the most a frame draws on the
 /// top one, two worlds' each (the fight's and the world's, M6 N9), each Desktop-High's 32 layers (`VfxBudget`'s
@@ -186,8 +190,9 @@ impl GpuVfxMesh {
             erosion: None,
             flipbook: None,
         })?;
-        packed.flags |=
-            if particle.banded { BANDED } else { 0 } | if particle.shape.is_solid() { SOLID } else { 0 };
+        packed.flags |= PARTICLE
+            | if particle.banded { BANDED } else { 0 }
+            | if particle.shape.is_solid() { SOLID } else { 0 };
         Some(packed)
     }
 }
@@ -1351,12 +1356,12 @@ mod tests {
             banded: true,
         };
         let packed = GpuVfxMesh::particle(&particle).expect("finite");
-        assert_eq!(packed.flags, BANDED | SOLID);
+        assert_eq!(packed.flags, PARTICLE | BANDED | SOLID);
         assert_eq!((packed.pattern, packed.fog, packed.alpha), (VfxPattern::Solid.layer(), 1.0, 0.5));
         assert_eq!(packed.world_from_local[0][0], 0.5);
         assert_eq!(packed.world_from_local[3], [1.0, 2.0, 3.0, 1.0]);
         let petal = VfxMeshParticle { shape: VfxMeshShape::Petal, banded: false, ..particle };
-        assert_eq!(GpuVfxMesh::particle(&petal).expect("finite").flags, 0);
+        assert_eq!(GpuVfxMesh::particle(&petal).expect("finite").flags, PARTICLE, "a particle all the same");
         assert!(GpuVfxMesh::particle(&VfxMeshParticle { position: Vec3::NAN, ..particle }).is_none());
     }
 }

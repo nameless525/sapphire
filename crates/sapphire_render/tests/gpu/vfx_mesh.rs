@@ -537,3 +537,41 @@ fn a_solid_mesh_particle_covers_each_pixel_once() {
         }
     }
 }
+
+/// The rows of the frame's middle columns where it differs from the sky: how tall what it drew there is, in pixels.
+fn rows_drawn(frame: &super::vfx::Frame) -> u32 {
+    let columns = SIDE / 2 - 4..SIDE / 2 + 4;
+    let drawn = |y: u32| {
+        columns.clone().any(|x| (frame.linear((x, y)) - Vec3::splat(GREY)).abs().max_element() > 0.03)
+    };
+    (0..SIDE).filter(|&y| drawn(y)).count() as u32
+}
+
+/// A mesh particle is drawn at least 3 of the target's pixels long however far (M6 N16): a leaf 10 cm long 20 m
+/// off, a third of a pixel at this 90° view, draws three rows or more where it would draw one or none; one 1.6 m
+/// off, about four pixels long, is drawn as it is, the floor never touching it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_mesh_particle_is_drawn_at_least_three_pixels_long() {
+    // On the middle of the pixel just right of and below the frame's middle, so its rows are counted whole: a
+    // leaf one pixel long draws one row, three pixels long three.
+    let at = (SIDE as f32 + 1.0) / SIDE as f32 - 1.0;
+    let leaf = |distance: f32| VfxMeshParticle {
+        shape: VfxMeshShape::Petal,
+        scale: 0.1,
+        ..shard(Vec3::new(at * distance, -at * distance, -distance), false)
+    };
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        for _ in 0..2 {
+            harness.render(|_| {});
+        }
+        let far = (0..4).map(|_| harness.render(|packet| packet.vfx.mesh_particles.push(leaf(20.0)))).last();
+        let far = rows_drawn(&far.expect("drawn"));
+        assert!((3..=4).contains(&far), "{path}: a far leaf is {far} rows tall");
+        let near = (0..4).map(|_| harness.render(|packet| packet.vfx.mesh_particles.push(leaf(1.6)))).last();
+        let near = rows_drawn(&near.expect("drawn"));
+        // 0.1 m at 1.6 m is 4 pixels of 128 at 90°: its own size, its pointed ends covering a row's middle or not.
+        assert!((3..=5).contains(&near), "{path}: a near leaf is {near} rows tall");
+    }
+}

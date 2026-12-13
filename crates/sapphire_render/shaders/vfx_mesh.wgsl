@@ -88,6 +88,32 @@ struct VfxMeshVaryings {
     @location(6) @interpolate(flat) layers: vec3<u32>,
 }
 
+// `vfx::mesh::PARTICLE`: a mesh particle (M6 N16), which the floor below keeps from shrinking to nothing.
+const VFX_MESH_PARTICLE: u32 = 32u;
+// The fewest pixels of the target a mesh particle's length draws across (M6 N16): a far leaf, a unit long at its
+// scale, grows about its middle to it, so it reads as a fleck on a phone rather than vanishing. A near one is as it
+// was, to the bit.
+const VFX_MESH_PARTICLE_MIN_PIXELS: f32 = 3.0;
+
+// `position`, a vertex of `mesh`'s shape, in the world: as its transform places it, and for a mesh particle drawn
+// shorter than `VFX_MESH_PARTICLE_MIN_PIXELS`, moved out from its middle as much as reaches it. Every shape is about
+// a unit long at scale 1, so its length is its scale; the view's vertical focal length turns that into pixels at
+// its distance.
+fn vfx_mesh_world(mesh: VfxMesh, position: vec3<f32>) -> vec3<f32> {
+    let world = (mesh.world_from_local * vec4<f32>(position, 1.0)).xyz;
+    if (mesh.flags & VFX_MESH_PARTICLE) == 0u {
+        return world;
+    }
+    let middle = mesh.world_from_local[3].xyz;
+    let length_now = length(mesh.world_from_local[1].xyz);
+    let distance = max(length(middle - view.position.xyz), 1e-4);
+    let across = length_now * view.clip_from_view[1][1] * vfx_mesh.target_size.y * 0.5 / distance;
+    if across >= VFX_MESH_PARTICLE_MIN_PIXELS {
+        return world;
+    }
+    return middle + (world - middle) * (VFX_MESH_PARTICLE_MIN_PIXELS / max(across, 1e-6));
+}
+
 fn vfx_mesh_clip(world: vec3<f32>) -> vec4<f32> {
     if VFX_MESH_AFTER_RESOLVE {
         return view.unjittered_clip_from_world * vec4<f32>(world, 1.0);
@@ -98,7 +124,7 @@ fn vfx_mesh_clip(world: vec3<f32>) -> vec4<f32> {
 @vertex
 fn vs_vfx_mesh(vertex: VfxMeshVertex, @builtin(instance_index) instance: u32) -> VfxMeshVaryings {
     let mesh = vfx_meshes[instance];
-    let world = (mesh.world_from_local * vec4<f32>(vertex.position, 1.0)).xyz;
+    let world = vfx_mesh_world(mesh, vertex.position);
     var out: VfxMeshVaryings;
     out.clip_position = vfx_mesh_clip(world);
     // A scroll moves the pattern toward +u and +v: along a slash's sweep, from its tail to its head.
@@ -221,7 +247,7 @@ struct VfxMeshBandedVaryings {
 @vertex
 fn vs_vfx_mesh_banded(vertex: VfxMeshVertex, @builtin(instance_index) instance: u32) -> VfxMeshBandedVaryings {
     let mesh = vfx_meshes[instance];
-    let world = (mesh.world_from_local * vec4<f32>(vertex.position, 1.0)).xyz;
+    let world = vfx_mesh_world(mesh, vertex.position);
     var out: VfxMeshBandedVaryings;
     out.clip_position = vfx_mesh_clip(world);
     var transmittance = 1.0;

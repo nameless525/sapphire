@@ -73,7 +73,13 @@
 //! changes nothing, and neither does a cap on the other cook. The level a cap lands on becomes the
 //! texture's top, so it must be whole blocks as any top must; a texture over its cap with no mips
 //! fails its cook, since it has no level to drop to. A capped texture splits into its tail and levels
-//! from its new top. Spec §3.4's budget is 2K a character part on desktop and 1K on mobile, which a
+//! from its new top.
+//!
+//! **Every cook has a cap of its own** ([`stored_limit`], M6 Z3): the longest side every GPU of its
+//! tier loads, 8192 on desktop and 4096 on mobile. A texture with no `max_size`, or one over that, is
+//! capped there as if its sidecar said so, and one with no mips over it fails its cook, so no cook
+//! stores a texture a device of its tier refuses to upload. `check`'s `device-size` names both before
+//! a cook does. Spec §3.4's budget is 2K a character part on desktop and 1K on mobile, which a
 //! content test holds every map a character material binds to ([`cooked_size`] plans the size).
 //!
 //! # Determinism
@@ -133,7 +139,19 @@ use crate::import::image::{
 /// with Intel's kernel (M4 C4). 5: astcenc builds without floating-point contraction on AArch64, as
 /// every C++ dependency there does (M4 C6), which moved AArch64's ASTC blocks and nothing on x86-64.
 /// 6: a large texture's own asset is its tail, and its levels above are assets of their own (M5 M3).
-pub const COOKER: Stage = Stage { name: "ktx2 (ktx2 0.5.0, ctt 0.6.1)", version: 6 };
+/// 7: every cook caps what it stores at [`stored_limit`] (M6 Z3), which moved no texture under it.
+pub const COOKER: Stage = Stage { name: "ktx2 (ktx2 0.5.0, ctt 0.6.1)", version: 7 };
+
+/// The longest side a texture may store on `cook`: what every GPU of the cook's tier samples. Vulkan's floor,
+/// and older phones', is 4096; desktop GPUs take 16384, but past 8192 (wgpu's default) is a sign of a map too
+/// large for one part. Every texture's cook caps there ("Size per cook" in the [module docs](self)), and so does
+/// a merge's atlas ([`crate::merge`]).
+pub fn stored_limit(cook: Cook) -> u32 {
+    match cook {
+        Cook::Desktop => 8192,
+        Cook::Mobile => 4096,
+    }
+}
 
 /// The largest finite half float, the top of BC6H's and RGBA16F's range.
 const HALF_MAX: f32 = 65504.0;
@@ -428,7 +446,12 @@ pub enum TextureError {
     Shape(TextureDesc, #[source] TextureFormatError),
     #[error("{width} × {height} is over the {cook} cook's max_size of {cap}, with no mips to drop to it")]
     OverCap { cook: Cook, cap: u32, width: u32, height: u32 },
-    #[error("the {cook} cook's max_size of {cap} lands on level {level}, which can't be a top")]
+    #[error(
+        "{width} × {height} is over {limit} a side, the most every GPU the {cook} cook is for loads, with no mips \
+         to drop to it: make it at most {limit} a side, or give it mips"
+    )]
+    OverLimit { cook: Cook, limit: u32, width: u32, height: u32 },
+    #[error("the {cook} cook's cap of {cap} lands on level {level}, which can't be a top")]
     CapLevel {
         cook: Cook,
         cap: u32,
@@ -842,8 +865,8 @@ fn sized_shape(
 }
 
 /// The shape a cook of `settings` in `plan` stores for a source of `width × height`, and how many top
-/// levels of the source's chain it drops to meet the cook's [`MaxSize`]: the first level whose longer
-/// side is within the cap, which must be able to be the texture's top.
+/// levels of the source's chain it drops to meet the cook's [`MaxSize`], or its [`stored_limit`] where that is
+/// less: the first level whose longer side is within the cap, which must be able to be the texture's top.
 fn shape(
     plan: &Plan,
     settings: &TextureSettings,
@@ -854,20 +877,22 @@ fn shape(
     let mip_level_count = if settings.class.mips() { full_mip_count(width, height) } else { 1 };
     let desc = TextureDesc { format: plan.format, width, height, mip_level_count, swizzle: plan.swizzle };
     desc.validate().map_err(|error| TextureError::Shape(desc, error))?;
-    let Some(cap) = settings.max_size.of(cook).map(NonZeroU32::get) else {
+    let limit = stored_limit(cook);
+    let asked = settings.max_size.of(cook).map(NonZeroU32::get);
+    if asked.is_none() && width.max(height) <= limit {
         return Ok((desc, 0));
-    };
+    }
+    let cap = asked.map_or(limit, |asked| asked.min(limit));
     let within = |level| {
         let (width, height) = desc.level_extent(level);
         width.max(height) <= cap
     };
     // A chain with mips ends at 1 × 1, within any cap; one without has only its source's size.
-    let dropped = (0..mip_level_count).find(|&level| within(level)).ok_or(TextureError::OverCap {
-        cook,
-        cap,
-        width,
-        height,
-    })?;
+    let over = match asked {
+        Some(asked) if asked <= limit => TextureError::OverCap { cook, cap, width, height },
+        _ => TextureError::OverLimit { cook, limit, width, height },
+    };
+    let dropped = (0..mip_level_count).find(|&level| within(level)).ok_or(over)?;
     let capped = below(&desc, dropped);
     capped.validate().map_err(|source| TextureError::CapLevel { cook, cap, level: dropped, source })?;
     Ok((capped, dropped))
@@ -1735,6 +1760,36 @@ mod tests {
             assert!(refused(error), "{cook} {width}x{height} capped at {cap}: the plan");
             assert_eq!(levels_above(&settings, cook, width, height), 0);
         }
+    }
+
+    /// Every cook caps what it stores at what every device of its tier loads (M6 Z3): an 8192 source with no
+    /// `max_size` stores 4096 on mobile and its whole size on desktop, a cap over the limit is held to it, and a
+    /// texture with no mips over it fails its cook, since nothing smaller is there to store.
+    #[test]
+    fn every_cook_caps_a_texture_at_what_its_devices_load() {
+        let color = settings(TextureClass::Color(ColorSettings::default()));
+        assert_eq!(cooked_size(&color, Cook::Mobile, 8192, 8192).unwrap(), (4096, 4096));
+        assert_eq!(cooked_size(&color, Cook::Desktop, 8192, 8192).unwrap(), (8192, 8192));
+        assert_eq!(cooked_size(&color, Cook::Desktop, 16384, 8192).unwrap(), (8192, 4096));
+        let asked =
+            TextureSettings { max_size: MaxSize { desktop: None, mobile: NonZeroU32::new(8192) }, ..color };
+        assert_eq!(cooked_size(&asked, Cook::Mobile, 8192, 8192).unwrap(), (4096, 4096), "held to the limit");
+        assert_eq!(cooked_size(&color, Cook::Mobile, 4096, 1024).unwrap(), (4096, 1024), "within it");
+
+        // A ramp has no mips: past the limit it can't be stored, and the cook says why.
+        let ramp = settings(TextureClass::Ramp(RampSettings::default()));
+        let wide = gradient(4100, 4);
+        let error = cook(&wide, &ramp, Cook::Mobile).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                TextureError::OverLimit { cook: Cook::Mobile, limit: 4096, width: 4100, height: 4 }
+            ),
+            "{error:?}"
+        );
+        assert!(error.to_string().contains("make it at most 4096 a side"), "{error}");
+        assert!(matches!(cooked_size(&ramp, Cook::Mobile, 4100, 4), Err(TextureError::OverLimit { .. })));
+        assert_eq!(cook(&wide, &ramp, Cook::Desktop).unwrap().desc.width, 4100);
     }
 
     /// Dropping levels is the one way a cook shrinks a texture, so a texture without mips that is over

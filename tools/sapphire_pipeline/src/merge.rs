@@ -42,7 +42,7 @@
 //! wrapped around, on every machine, whatever an encoder makes of a block's surroundings (x86-64's BC7
 //! picks its preset from the whole image). Bilinear reads at a tile's edge find what the repeat would
 //! have. Below that, and in the empty cells, levels come from the composed image and mix neighbours.
-//! The atlas stays within the cook's limit ([`atlas_limit`]) once its cap is met, or the group is
+//! The atlas stays within the cook's limit ([`texture::stored_limit`]) once its cap is met, or the group is
 //! refused. Atlases cook whole: none splits levels above a tail for the streamer.
 //!
 //! # The control fold
@@ -104,16 +104,6 @@ pub const MATERIAL_IMPORTER: Stage = Stage { name: "merge material", version: 2 
 /// tile's place are aligned to the block size times `2^EXACT_LEVELS` (and the levels the cap drops).
 /// 3 keeps a 256 tile exact down to 32 × 32, a few metres off on a phone.
 pub const EXACT_LEVELS: u32 = 3;
-
-/// The longest side an atlas may store on `cook`, once its cap is met: what every GPU of the cook's
-/// tier samples (desktop GPUs take 16384, but a merge that needs more than 8192 is a sign of maps too
-/// large for one part; Vulkan's floor, and older phones', is 4096).
-pub fn atlas_limit(cook: Cook) -> u32 {
-    match cook {
-        Cook::Desktop => 8192,
-        Cook::Mobile => 4096,
-    }
-}
 
 /// A group of a mesh's slots to merge into one (the sidecar's `merge`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -825,8 +815,9 @@ impl GroupPlan {
         }
         for &(map, _) in &self.maps {
             let stored = layout.stored(map);
-            if stored > atlas_limit(cook) {
-                return Err(group_error(GroupError::OverLimit { size: stored, limit: atlas_limit(cook) }));
+            let limit = texture::stored_limit(cook);
+            if stored > limit {
+                return Err(group_error(GroupError::OverLimit { size: stored, limit }));
             }
         }
         Ok(layout)

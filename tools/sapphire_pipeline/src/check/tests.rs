@@ -6,13 +6,14 @@ use sapphire_assets::material::AnimeCharacterMaterial;
 use serde_json::json;
 
 use super::*;
+use crate::character_maps::{MapSettings, RampBakeSettings};
 use crate::cook::{CookOptions, CookReport, CookStatus, cook_dir};
 use crate::effect_sheet::EffectSheetSettings;
 use crate::effects::EffectsSettings;
 use crate::gltf_writer::{Geometry, GltfWriter, InfluenceSet};
 use crate::import::vrm::{VrmSettings, VrmVersion, samples};
 use crate::meta::{self, AssetMeta, MeshSettings};
-use crate::test_util::TempDir;
+use crate::test_util::{TempDir, png_header};
 use crate::texture::{ColorSettings, MaxSize, TextureClass};
 
 /// A source tree being written.
@@ -179,6 +180,44 @@ fn a_figure_over_its_role_s_row_fails_each_row_by_name_on_each_cook() {
     assert!(mobile.triangles < desktop.triangles, "the mobile cook skips LOD0: {mobile:?}");
     assert_eq!((mobile.joints, mobile.slots, mobile.map), (71, 3, 2048));
     assert_eq!(report.character_maps, 1);
+}
+
+/// What a phone can't load (M6 Z3): an 8192 texture with no `max_size` passes, since every cook caps it at
+/// what its devices load; one whose `max_size` asks a cook for more than that is named, by the field and the
+/// limit; and a ramp wider than a phone's 4096, which has no mips to drop to it, is named on mobile.
+#[test]
+fn a_map_past_what_a_cook_s_devices_load_is_named_by_device_size() {
+    let tree = Tree::new("device_size");
+    let color = TextureSettings::from(TextureClass::Color(ColorSettings::default()));
+    tree.source("sky/sky.png", &png_header(8192, 8192), ImportSettings::Texture(color), None);
+    let asked =
+        TextureSettings { max_size: MaxSize { desktop: None, mobile: NonZeroU32::new(8192) }, ..color };
+    tree.source("sky/asked.png", &png_header(8192, 4096), ImportSettings::Texture(asked), None);
+    let ramp = "(type: \"sapphire::pipeline::RampMap\", version: 1, data: (materials: [(day: (stops: [(at: 0.0, \
+                color: \"#808080\"), (at: 1.0, color: \"#ffffff\")]))]))";
+    let wide = MapSettings::Ramp(RampBakeSettings { width: 4100, ..RampBakeSettings::default() });
+    tree.source(
+        "skin/skin.ramp.ron",
+        ramp.as_bytes(),
+        ImportSettings::CharacterMap(wide, MaxSize::NONE),
+        None,
+    );
+
+    let report = tree.check();
+    let mobile = Some(Cook::Mobile);
+    assert_eq!(
+        found(&report),
+        [
+            ("skin/skin.ramp.ron", Rule::DeviceSize, mobile, false),
+            ("sky/asked.png", Rule::DeviceSize, mobile, false)
+        ],
+        "{report}"
+    );
+    let message = |source| report.of(source, Rule::DeviceSize).next().unwrap().message.clone();
+    let asked = message("sky/asked.png");
+    assert!(asked.contains("`max_size` asks the mobile cook for 8192 a side, over 4096"), "{asked}");
+    let wide = message("skin/skin.ramp.ron");
+    assert!(wide.starts_with("4100 × ") && wide.contains("is over 4096 a side"), "{wide}");
 }
 
 #[test]

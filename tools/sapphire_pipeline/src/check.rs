@@ -34,6 +34,7 @@
 //! |---|---|---|
 //! | `triangles`, `joints`, `slots`, `map-size` | error | A role mesh over its row on a cook. |
 //! | `uncapped-map` | error | A map an anime character material names that stores over 1024 a side on mobile: a map over 1K with no mobile cap. The mobile cook alone: on desktop, only a role mesh's maps are held, by `map-size`. |
+//! | `device-size` | error | Any texture, procedural texture or generated map (a ramp's width among them) a cook can't store within what every GPU of its tier loads ([`texture::stored_limit`]: 8192 on desktop, 4096 on mobile), since it has no mips to drop to it; or one whose sidecar's `max_size` asks a cook for more than that, which the cook holds to the limit whatever it says (M6 Z3). A waiver passes `check`, never the cook. |
 //! | `non-ascii-path` | error | A source whose path under the root isn't ASCII: file systems store such names in different forms (macOS decomposes them), so a tree checked out elsewhere can name another file. |
 //! | `misplaced-role` | error | A role on a sidecar that isn't a mesh's. |
 //! | `unbound-slot` | warning | A role mesh's slot no material document is bound to: it draws the material its importer made. |
@@ -136,9 +137,10 @@ use crate::import::image::{SourceFormat, header_size};
 use crate::import::vrm::{self, vroid_eye_layer, vroid_region_gi};
 use crate::material;
 use crate::meta::{ImportSettings, SourceAsset};
+use crate::procedural::ProceduralError;
 use crate::sources::{HeldSource, Sources};
 use crate::terrain;
-use crate::texture::{self, TextureClass, TextureSettings};
+use crate::texture::{self, MaxSize, TextureClass, TextureError, TextureSettings};
 use crate::variant;
 use crate::zone;
 use crate::{audit, character_maps, merge, procedural};
@@ -154,7 +156,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// says a cook's whole chain of reasons, not the document's alone.
 /// 5: M6 G11, the `vine-off-face` rule.
 /// 6: M6 G8, the `idle-strokes` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 6 };
+/// 7: M6 Z3, the `device-size` rule over every map of the tree.
+pub const CHECKER: Stage = Stage { name: "content check", version: 7 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -324,6 +327,7 @@ pub enum Rule {
     Slots,
     MapSize,
     UncappedMap,
+    DeviceSize,
     NonAsciiPath,
     MisplacedRole,
     UnboundSlot,
@@ -354,6 +358,7 @@ impl Rule {
             Self::Slots => "slots",
             Self::MapSize => "map-size",
             Self::UncappedMap => "uncapped-map",
+            Self::DeviceSize => "device-size",
             Self::NonAsciiPath => "non-ascii-path",
             Self::MisplacedRole => "misplaced-role",
             Self::UnboundSlot => "unbound-slot",
@@ -391,6 +396,7 @@ impl Rule {
             | Self::Slots
             | Self::MapSize
             | Self::UncappedMap
+            | Self::DeviceSize
             | Self::NonAsciiPath
             | Self::MisplacedRole
             | Self::Sheet
@@ -597,6 +603,7 @@ pub fn check_resolved(
         check.path(asset);
     }
     let character_maps = check.character_maps(&assets)?;
+    check.device_sizes(&assets)?;
     let mut meshes = Vec::new();
     // The bases some variant names, whose cooks and figures the variants are judged over: kept for those alone.
     let variants: Vec<&SourceAsset> = assets
@@ -765,6 +772,9 @@ impl<'a> From<&'a Dependency> for Input<'a> {
     }
 }
 
+/// A cook's stored size, or the texture cooker's reason it has none.
+type Planned = Result<(u32, u32), TextureError>;
+
 /// The record `key` holds in `cache`, or `make`'s, kept there; `counted` counts which. With no key, `make`'s.
 fn kept<R: Serialize + DeserializeOwned>(
     kept: Option<(&Cache, CacheKey)>,
@@ -794,12 +804,6 @@ fn kept<R: Serialize + DeserializeOwned>(
 struct MapShape([(u32, u32); 2]);
 
 impl MapShape {
-    /// Each cook's size, as `plan` gives it.
-    fn planned<E: fmt::Display>(plan: impl Fn(Cook) -> Result<(u32, u32), E>) -> Result<Self, String> {
-        let size = |cook| plan(cook).map_err(|error| error.to_string());
-        Ok(Self([size(Cook::Desktop)?, size(Cook::Mobile)?]))
-    }
-
     /// The size `cook` stores.
     fn cooked(&self, cook: Cook) -> (u32, u32) {
         self.0[cook as usize]
@@ -877,24 +881,35 @@ impl<'a> Checker<'a> {
     }
 
     /// The shape of the map `source` cooks to, or `None` for a source that isn't a map: a generated map's
-    /// size is kept beside a cook.
+    /// size is kept beside a cook. A cook that can't store it within what its devices load, or whose `max_size`
+    /// asks for more than that, is `device-size`'s; that cook's shape is then the source's own size.
     fn map_shape(&mut self, source: &SourceAsset) -> Result<Option<MapShape>, CheckError> {
         let path = &source.path;
         let invalid = |why: String| CheckError::Invalid { path: path.clone(), why };
         let files = self.files;
         let read =
             || files.bytes(path).map_err(|error| CheckError::Read { path: path.clone(), source: error });
-        let shape = match &source.meta.importer {
+        // Each cook's size, or the texture cooker's reason it has none.
+        let (max_size, planned): (MaxSize, Vec<Planned>) = match &source.meta.importer {
             ImportSettings::Texture(settings) => {
                 let format =
                     SourceFormat::from_path(path).ok_or_else(|| invalid("not an image".to_owned()))?;
                 let (width, height) = header_size(&read()?, format)
                     .ok_or_else(|| invalid("its header doesn't read".to_owned()))?;
-                MapShape::planned(|cook| texture::cooked_size(settings, cook, width, height))
+                let planned = Cook::ALL.map(|cook| texture::cooked_size(settings, cook, width, height));
+                (settings.max_size, planned.into())
             }
             ImportSettings::ProceduralTexture(settings) => {
                 let bytes = read()?;
-                MapShape::planned(|cook| procedural::cooked_size(&bytes, settings, cook))
+                let mut planned = Vec::with_capacity(Cook::ALL.len());
+                for cook in Cook::ALL {
+                    planned.push(match procedural::cooked_size(&bytes, settings, cook) {
+                        Ok(size) => Ok(size),
+                        Err(ProceduralError::Texture(error)) => Err(*error),
+                        Err(error) => return Err(invalid(error.to_string())),
+                    });
+                }
+                (settings.max_size, planned)
             }
             // A generated map is the size of what it's generated from.
             ImportSettings::CharacterMap(map, max_size) => {
@@ -906,11 +921,40 @@ impl<'a> Checker<'a> {
                     Ok(Generated { width: image.width, height: image.height, class: generated.class })
                 })?;
                 let settings = TextureSettings { class, max_size: *max_size };
-                MapShape::planned(|cook| texture::cooked_size(&settings, cook, width, height))
+                let planned = Cook::ALL.map(|cook| texture::cooked_size(&settings, cook, width, height));
+                (*max_size, planned.into())
             }
             _ => return Ok(None),
         };
-        shape.map(Some).map_err(invalid)
+        let mut sizes = [(0, 0); 2];
+        for (cook, planned) in Cook::ALL.into_iter().zip(planned) {
+            let limit = texture::stored_limit(cook);
+            if let Some(cap) = max_size.of(cook).filter(|cap| cap.get() > limit) {
+                let message = format!(
+                    "its sidecar's `max_size` asks the {cook} cook for {cap} a side, over {limit}, the most every GPU \
+                     it's for loads: the cook stores at most {limit} whatever it says, so cap it at {limit} or less"
+                );
+                self.find(source, Rule::DeviceSize, Some(cook), message);
+            }
+            sizes[cook as usize] = match planned {
+                Ok(size) => size,
+                // What it would store, could the cook's devices load it.
+                Err(error @ TextureError::OverLimit { width, height, .. }) => {
+                    self.find(source, Rule::DeviceSize, Some(cook), error.to_string());
+                    (width, height)
+                }
+                Err(error) => return Err(invalid(error.to_string())),
+            };
+        }
+        Ok(Some(MapShape(sizes)))
+    }
+
+    /// `device-size`, over every map of the tree, which [`Self::map_shape`] finds as it reads each.
+    fn device_sizes(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
+        for asset in assets {
+            self.shape(asset.meta.id)?;
+        }
+        Ok(())
     }
 
     /// `uncapped-map`, over every map an anime character material names; returns how many there are.

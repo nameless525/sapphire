@@ -2098,6 +2098,7 @@ impl Scene {
         if content.zone_field_generation() != self.shed_generation {
             self.shed_generation = content.zone_field_generation();
             content.lay_shedding(&mut self.shedding, &self.world_effects);
+            self.take_zone_sheds(content);
         }
         // Whether the stage may lay a cover, for deep snow's press (M6 V8a): its plan's, or a tool's weather.
         content.set_zone_covers(self.may_cover());
@@ -4049,8 +4050,7 @@ impl Scene {
         }
         // What the zone's trees shed (M6 G5), while they may.
         if self.world_effects_on && self.shedding_on {
-            zone::EffectPipelines::of(self.shedding.effects(), self.world_effects.library())
-                .declare(&mut inventory);
+            self.zone_air.sheds.declare(&mut inventory);
         }
         show.declare_pipelines(&mut inventory);
         inventory
@@ -5076,6 +5076,25 @@ mod tests {
         assert_eq!((stats.marks, stats.splashes), (1, 0), "{stats:?}");
     }
 
+    /// What a zone's plants shed is declared as the zone is given to the stage (M6 N16), before any of its foliage is
+    /// laid: leaves are banded mesh particles, whose pipelines nothing else in a zone need ask for. Nor is it while
+    /// nothing may fall.
+    #[test]
+    fn what_a_zones_plants_shed_is_declared_before_a_leaf_falls() {
+        let mut scene = scene();
+        let bare = scene.declared_pipelines(&());
+        let sheds =
+            |scene: &Scene, effect| zone::EffectPipelines::of([effect], scene.world_effects.library());
+        for effect in ["falling_leaf", "petal"] {
+            scene.zone_air.sheds = sheds(&scene, effect);
+            let declared = scene.declared_pipelines(&());
+            assert!(declared.effect_meshes && declared.effect_mesh_bands, "{effect}: {declared:?}");
+            assert_eq!(scene.shed_stats().leaves, 0, "none has fallen");
+        }
+        scene.set_shedding(false);
+        assert_eq!(scene.declared_pipelines(&()), bare, "none with the shedding off");
+    }
+
     /// Waders (M6 H6b): a show's body stepping into a drawn pool rings it and splashes, counted as a wader's; the
     /// stage follows its own character where no show did, and not twice where one did; out of the water, with
     /// `--wading off` or over water not drawn, none wades; and the splashes declared are the swimmers' alone.
@@ -5144,12 +5163,7 @@ mod tests {
     #[test]
     fn an_effect_preview_of_banded_strips_declares_their_ribbon_path() {
         use crate::vfx::{EffectAt, EffectPlace};
-        let all = sapphire_vfx::EffectLibrary::default_effects();
-        let older = all.effects().iter().filter(|effect| {
-            !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
-        });
-        let shipped =
-            sapphire_vfx::EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
+        let shipped = crate::vfx::without_presets(&sapphire_vfx::EffectLibrary::default_effects());
         let mut banded = shipped.clone();
         assert!(crate::vfx::lay_banded_strips(&mut banded) > 0);
         let declared = |library: &sapphire_vfx::EffectLibrary, effect: &str| {

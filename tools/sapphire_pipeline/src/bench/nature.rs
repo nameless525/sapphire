@@ -124,7 +124,7 @@ use sapphire_zone::terrain::{
 };
 use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
-use sapphire_zone::{EffectPlacement, LightBeam};
+use sapphire_zone::{EffectPlacement, Hours, LightBeam};
 use sapphire_zone::{ReflectionProbe, ZoneFog, ZoneFogVolume, ZoneShape, ZoneSurfaces, ZoneWind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -636,11 +636,13 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
 /// The world's effects the zone places (M6 N10, N9's placements), so `nature-storm-effects` measures placements:
 /// embers (`ember_drift`) at a camp beside each of the nature walk's inner bends, [`CAMP_SIDE`] west of the rail (east
 /// where west is water), and at each corner of the clearing's fight, [`BRAZIER_REACH`] out on its flat ground; and the
-/// river's mist on its west bank, [`MIST_SIDE`] east of the walk's second bend (west where east is water), whose
-/// stand-in is the shipped stateless `shore_mist` (wrapping nowhere) until N11's mist preset: `nature-storm-effects`'
-/// walk passes it close enough to draw it whole on every tier, and stops it behind on the three below Desktop-High,
-/// whose 140 m line lies past the unit's end. Each looped, all day, on the ground. No spray stands at a fall: H3b's
-/// sites fire it through the world's effects. Every preset places the same.
+/// river's mist on its west bank, [`MIST_SIDE`] east of the walk's second bend (west where east is water), N11's
+/// `mist_bank` (M6 N16), which wraps nowhere: `nature-storm-effects`' walk passes it close enough to draw it whole on
+/// every tier, and stops it behind on the three below Desktop-High, whose 140 m line lies past the unit's end. Each
+/// looped, all day. The same preset lies over the valley's floor at dawn (M6 N16), a bank either side of the `valley`
+/// rail at each of [`VALLEY_BANKS`], [`VALLEY_SIDE`] off it so a walker passes between them and through none. A bank
+/// stands [`MIST_HEIGHT`] over the ground, lying along the zone's wind. No spray stands at a fall: H3b's sites fire it
+/// through the world's effects. Every preset places the same.
 fn placed_effects(nature: &BenchNature, land: &Land) -> Vec<EffectPlacement> {
     let at = |effect: &str, [x, z]: [f32; 2]| EffectPlacement {
         id: String::new(),
@@ -651,6 +653,14 @@ fn placed_effects(nature: &BenchNature, land: &Land) -> Vec<EffectPlacement> {
         hours: None,
         looped: true,
         backdrop: false,
+    };
+    // A bank lies along its own +X, turned to the zone's wind, so it creeps the way the wind would take it.
+    let wind = nature.wind.as_ref().map_or([1.0, 0.0, 0.0], |wind| wind.direction);
+    let along = sapphire_math::det::atan2(-wind[2], wind[0]).to_degrees();
+    let bank = |site: [f32; 2]| {
+        let on_ground = at(MIST, site);
+        let [x, y, z] = on_ground.position;
+        EffectPlacement { position: [x, y + MIST_HEIGHT, z], turn: along, ..on_ground }
     };
     let walk =
         nature.walks.iter().find(|walk| walk.name == WALK).expect("`check` holds the walk to be there");
@@ -664,17 +674,32 @@ fn placed_effects(nature: &BenchNature, land: &Land) -> Vec<EffectPlacement> {
         .map(|(east, south)| [x + east * BRAZIER_REACH, z + south * BRAZIER_REACH]);
     let mist = bends.get(1).map(|&[x, z]| {
         let east = [x + MIST_SIDE, z];
-        at(MIST, if land.water_reach(east) > WATER_CLEAR { east } else { [x - MIST_SIDE, z] })
+        bank(if land.water_reach(east) > WATER_CLEAR { east } else { [x - MIST_SIDE, z] })
+    });
+    let dawn = VALLEY_BANKS.into_iter().flat_map(|[x, z]| {
+        // The rail runs south-east there, so its sides are north-east and south-west.
+        let side = VALLEY_SIDE * std::f32::consts::FRAC_1_SQRT_2;
+        [[x + side, z + side], [x - side, z - side]]
+            .map(|site| EffectPlacement { hours: Some(DAWN), ..bank(site) })
     });
     let embers = camps.chain(braziers).map(|site| at(EMBERS, site));
-    embers.chain(mist).collect()
+    embers.chain(mist).chain(dawn).collect()
 }
 
 /// The embers the nature zone places (M6 N10): the world's library's.
 const EMBERS: &str = "ember_drift";
-/// The river's mist's stand-in, a stateless emitter of the world's library that wraps nowhere, so it thins and stops
-/// by its distance from the eye as any placement does.
-const MIST: &str = "shore_mist";
+/// The zone's mist (M6 N16), N11's bank: a stateless emitter of the world's library that wraps nowhere, so it thins
+/// and stops by its distance from the eye as any placement does.
+const MIST: &str = "mist_bank";
+/// How far over the ground a bank's middle stands, in metres: its sheets are up to 1.6 m tall and thin toward their
+/// edges, and the phones fade none into the ground, nor hold its height closer than 2 m apart.
+const MIST_HEIGHT: f32 = 0.8;
+/// Where along the `valley` rail the dawn's banks stand, a pair at each, and how far off the rail to each side, in
+/// metres.
+const VALLEY_BANKS: [[f32; 2]; 2] = [[584.0, -424.0], [632.0, -472.0]];
+const VALLEY_SIDE: f32 = 12.0;
+/// The hours the valley's banks lie in: from before dawn until the day has burnt them off.
+const DAWN: Hours = Hours { from: 4.0, to: 9.0 };
 /// How far a camp stands to the side of the walk's rail, in metres.
 const CAMP_SIDE: f32 = 6.0;
 /// How far out from the clearing's middle its braziers stand along X and Z, in metres: inside its flat ground.

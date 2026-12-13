@@ -74,7 +74,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "b1c5d355cea06e6304b4bdf07e0b851f60cf222af45437ff973c1e320e1d34b0"),
+        ("nature", "446b166c9f0722e7c3a1ec167a9e594565080a6ad434db7fc38e72ee0e2e633e"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/ground", "a08758ee3e808f4a1039f1ba8f0d792023f7a8e8522ed9ffe5697b41b2db8baf"),
@@ -111,23 +111,23 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// cover are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. G11's meadow moved them last (its cover, the clearing's
-/// short grass, its grass rules and groves, and W1's tufts gone), after W21's ground look (its surfaces, rock, tint and
-/// layer order), N15's bloom scatter, W24's weather states, G4b's foliage documents (`FoliageDocument` 5), W1b's `all`
-/// rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning key, H5's floaters, V9's ambient life
-/// and V10's lamps along the walk.
+/// orchestrator re-baselines the units the change moves. N16's mist moved them last, after G11's meadow (its cover, the
+/// clearing's short grass, its grass rules and groves, and W1's tufts gone), after W21's ground look (its surfaces,
+/// rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's foliage documents (`FoliageDocument`
+/// 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning key, H5's floaters,
+/// V9's ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "4beb8b8e13bb09ca4c5a3c1649ea81459c236635a81374f4d686ab8718e24141 \
-             2fbb52da383421f2d4277a352e1be6ccd246b78894624f25d787aa64fc9dafa1",
+            "8ab9614d84e54d8d2511105d76e2f77f19447017df4e6f09c9b6b384dbf30245 \
+             583861e066abf034f9947feae76f85300b52d0d0bad94f891f83da8c961688e5",
         ),
         (
             Preset::Budget,
-            "15c747ac6626d74e94c31a275e49ffa3029d6c69a6762d716070b13177be14b2 \
-             f64a169fd13e2f2ecc42f084bf5bb6d70ad1ce08f4dd77309b150c26f1e8be98",
+            "53ed5f36f37e28b297e1b1760681983b55edf13db05d7760d15bd776efc80a90 \
+             07115262c2cbddfbd872a06e7d0f7fd75357a4469684568ed40f24dcbe34ee9a",
         ),
     ];
     let dir = TempDir::new("bench_nature");

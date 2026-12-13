@@ -1730,6 +1730,11 @@ impl Options {
         if self.footprints == Some(false) {
             content.without_footprints();
         }
+        // The scene sheds only with its world effects on (`Scene::set_world_effects`), so their off arm declares no
+        // leaves' pipelines either.
+        if self.shedding == Some(false) || self.world_effects == Some(false) {
+            content.without_shedding();
+        }
         content.set_froxels(self.froxels);
         if self.no_water {
             content.without_water();

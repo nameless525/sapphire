@@ -184,10 +184,7 @@ mod tests {
     #[test]
     fn the_terms_land_on_the_maps_emitters_and_nothing_else() {
         let all = EffectLibrary::default_effects();
-        let older = all.effects().iter().filter(|effect| {
-            !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
-        });
-        let shipped = EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
+        let shipped = crate::vfx::without_presets(&all);
         assert!(
             !shipped.has_banded() && !shipped.has_banded_strips(),
             "the shipped effects the cue rows play take no banded light"
@@ -295,10 +292,7 @@ mod tests {
             );
         }
         // Without the presets' own banded quads (M6 N11), banding the strips bands no quad.
-        let older = shipped.effects().iter().filter(|effect| {
-            !sapphire_vfx::presets::PRESETS.iter().any(|(preset, _)| *preset == effect.name)
-        });
-        let mut older = EffectLibrary::new(older.cloned().collect()).expect("the older effects alone");
+        let mut older = crate::vfx::without_presets(&shipped);
         assert!(lay_banded_strips(&mut older) > 0);
         assert!(older.has_banded_strips() && !older.has_banded(), "strips alone");
         // Every other emitter as it was.

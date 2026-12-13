@@ -71,7 +71,8 @@ use sapphire_vfx::{
 };
 
 use crate::ik::IkGround;
-use library::{LibraryShow, without_presets};
+use library::LibraryShow;
+pub(crate) use library::without_presets;
 
 pub(crate) use preview::EffectPlayer;
 pub use preview::{EffectAt, EffectPlace, MAX_TICKS, TICK_SECONDS};

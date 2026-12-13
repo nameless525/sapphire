@@ -1044,6 +1044,9 @@ pub(super) struct ZoneAir {
     pub(super) fog_volumes: Vec<PlacedFogVolume>,
     /// What its placed effects draw through (M6 N9), which the stage declares.
     pub(super) effects: EffectPipelines,
+    /// What its plants shed draws through (M6 G5), known as the zone is given to the stage, before its foliage is in
+    /// the field and the shedding is laid (M6 N16).
+    pub(super) sheds: EffectPipelines,
     /// Whether any kind of its ground takes a print (M6 V7), so the stage declares the footprints' pipeline.
     pub(super) prints: bool,
     /// The tool's weather plan over any zone's and the stage's own (M6 Y9, [`Scene::set_tool_weather_plan`]), and the
@@ -1296,7 +1299,13 @@ impl Scene {
         // Who was followed where means nothing in another zone (M6 H6b): each starts afresh.
         self.wakes.forget();
         self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
+        self.take_zone_sheds(content);
         Ok(())
+    }
+
+    /// Takes what the zone on stage's plants shed draws through (M6 N16), for [`Self::declared_pipelines`].
+    pub(super) fn take_zone_sheds(&mut self, content: &Content) {
+        self.zone_air.sheds = EffectPipelines::of(content.zone_sheds(), self.world_effects.library());
     }
 
     /// The zone stage: the character held in its pose at one of a zone's spawners, under the zone's day and
@@ -1716,6 +1725,7 @@ impl Scene {
         // Who was followed where means nothing in another zone (M6 H6b): each starts afresh.
         self.wakes.forget();
         self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
+        self.take_zone_sheds(content);
         // The arriving zone's plan is the stage's now: whether it may lay a cover, for the press (M6 V8a).
         content.set_zone_covers(self.may_cover());
         let left = self.close_zone_keeping(content, &ahead);

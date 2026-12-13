@@ -1304,6 +1304,11 @@ mod tests {
             playable.has_distortion(),
         ];
         assert_eq!(families.into_iter().filter(|&declared| declared).count(), 3, "{families:?}");
+        // The fight that ships declares no more families since the world's effects were redrawn (M6 N16): their banded
+        // breath, mesh leaves and stateless mist play in the world, never from a row, so none is playable here and the
+        // three families above are N15's.
+        let world = ["falling_leaf", "petal", "mist_bank", "fall_mist", "breath", "breath_faint"];
+        assert!(world.iter().all(|name| playable.find(name).is_none()), "no row plays the world's effects");
         show.set_heavy(true);
         let heavy = show.playable().expect("the load plays");
         assert!(heavy.has_banded() && heavy.has_banded_meshes() && heavy.has_stateless(), "the presets'");

@@ -5,7 +5,7 @@
 
 use sapphire_math::Vec3;
 use sapphire_vfx::presets::{self, PresetSet};
-use sapphire_vfx::{EffectId, EffectLibrary, Placement, WindSample};
+use sapphire_vfx::{EffectId, EffectLibrary, Light, Placement, WindSample};
 
 /// How often combat's and magic's presets are laid again, in ticks.
 pub(super) const PERIOD: u32 = 120;
@@ -94,7 +94,7 @@ const WORLD: [Laid; 8] = [
     laid("campfire", Vec3::new(-2.4, 0.0, -4.0), 0),
     laid("torch_flame", Vec3::new(1.3, 1.7, -3.4), 0),
     laid("chimney_smoke", Vec3::new(0.9, 2.4, -5.0), 0),
-    laid("mist_bank", Vec3::new(-1.6, 0.0, -6.0), 0),
+    laid("mist_bank", Vec3::new(-1.6, 0.8, -6.0), 0),
     laid("water_splash", Vec3::new(-0.5, 0.0, -3.0), 0),
     laid("petal_drift", Vec3::new(-1.5, 2.6, -2.0), 0),
     // At the character's mouth, out toward the camera.
@@ -111,13 +111,26 @@ pub(super) fn layout(set: PresetSet) -> &'static [Laid; 8] {
     }
 }
 
+/// The world's own effects whose quads take banded light on threes since M6 N16, the presets' look, though no preset:
+/// a character's breath. [`without_presets`] draws them lit and smooth, as they were.
+pub(crate) const BANDED_WORLD: [&str; 2] = ["breath", "breath_faint"];
+
 /// `library` without the preset library: what every older show plays, so what each declares and draws is what it
-/// did before the presets were shipped (they're the library's last effects, so every older ID holds).
-pub(super) fn without_presets(library: &EffectLibrary) -> EffectLibrary {
+/// did before the presets were shipped (they're the library's last effects, so every older ID holds). The breath,
+/// banded on threes since N16 ([`BANDED_WORLD`]), is lit and smooth in it as before, so no older show declares the
+/// bands for it.
+pub(crate) fn without_presets(library: &EffectLibrary) -> EffectLibrary {
     let older = library
         .names()
         .filter(|name| !presets::PRESETS.iter().any(|(preset, _)| preset == name))
         .filter_map(|name| library.find(name).and_then(|id| library.effect(id)).cloned())
+        .map(|mut effect| {
+            if BANDED_WORLD.contains(&effect.name.as_str()) {
+                let banded = effect.emitters.iter_mut().filter(|emitter| emitter.light == Light::Banded);
+                banded.for_each(|emitter| (emitter.light, emitter.step) = (Light::Lit, None));
+            }
+            effect
+        })
         .collect();
     EffectLibrary::new(older).expect("the older effects are valid alone")
 }

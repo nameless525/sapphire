@@ -181,7 +181,7 @@ use sapphire_zone::water::{
 };
 use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, WaterMesh, Zone};
 
-use crate::zone_field::ZoneField;
+use crate::zone_field::{ZoneField, shed_effects};
 
 /// The pack string tables go in.
 const LOC_PACK: &str = "loc";
@@ -1430,6 +1430,9 @@ pub struct Content {
     /// Feet leave prints; off, no zone declares the footprints' pipeline or builds their atlas (`--footprints off`,
     /// M6 V7, with `Scene::set_footprints`).
     footprints: bool,
+    /// A zone's plants shed leaves and petals; off, no zone declares the effect meshes for them
+    /// (`--shedding off`, M6 N16, with `Scene::set_shedding`).
+    shedding: bool,
     /// Froxel fog in every zone (`--froxels on`), in none (`off`) or as each zone says (`None`, M6 V14a, with
     /// `Scene::set_froxels`): what a zone declares their grid and pipelines by.
     froxels: Option<bool>,
@@ -1858,6 +1861,12 @@ impl Content {
         self.footprints = false;
     }
 
+    /// Sheds nothing from a zone's plants from here on (`--shedding off`, M6 N16, beside `Scene::set_shedding`): no
+    /// zone declares the effect meshes for its leaves, so the off arm builds none it won't draw.
+    pub fn without_shedding(&mut self) {
+        self.shedding = false;
+    }
+
     /// Lights froxel fog in every zone (`Some(true)`, `--froxels on`), in none (`Some(false)`) or as each zone's
     /// presentation says (`None`, the default), from here on (M6 V14a, beside `Scene::set_froxels`): what a zone
     /// declares their grid and pipelines by.
@@ -2091,6 +2100,7 @@ impl Content {
             sky_optics: true,
             beams: true,
             footprints: true,
+            shedding: true,
             froxels: None,
             zone_prewarms: Vec::new(),
             zone_prewarm_time: std::time::Duration::ZERO,
@@ -3009,8 +3019,11 @@ impl Content {
         let water = if self.water { drawn_water(zone) } else { Vec::new() };
         let (water, ocean, ice) = water_pipelines(&water, self.sea_to_draw(zone));
         // Foliage reads grass's interaction buffer wherever a zone has plants (M6 W15b): its grass rules are in its
-        // foliage document, which nothing before its load can read.
+        // foliage document, which nothing before its load can read. So are what its plants shed (M6 N16): leaves and
+        // petals are banded mesh particles, declared wherever it has plants and shedding is on, so a trip warms them
+        // with the zone's own constants (a zone whose plants shed nothing builds the two families for nothing).
         let foliage_field = presentation.foliage.is_some();
+        let sheds = foliage_field && self.shedding;
         PipelineInventory {
             meshes: self.server.pipeline_keys_of(pack),
             probe_grid: self.probe_grids && presentation.probes.is_some(),
@@ -3030,6 +3043,8 @@ impl Content {
             foliage_field,
             footprints: self.footprints && scene::takes_prints(presentation),
             grass_trail: foliage_field,
+            effect_meshes: sheds,
+            effect_mesh_bands: sheds,
             ..PipelineInventory::default()
         }
     }
@@ -3833,6 +3848,12 @@ impl Content {
     /// shedding is laid again by ([`Self::lay_shedding`]).
     pub(crate) fn zone_field_generation(&self) -> u64 {
         self.zone_field.cells.generation()
+    }
+
+    /// The effects the zone on stage's plants shed (M6 G5), by name ([`shed_effects`]): none without a foliage.
+    pub(crate) fn zone_sheds(&self) -> impl Iterator<Item = &str> {
+        let foliage = self.zone_field.foliage().map(|(foliage, _)| foliage);
+        foliage.and_then(|foliage| shed_effects(&self.server, foliage)).into_iter().flatten()
     }
 
     /// Lays `shedding` from the zone on stage's foliage (M6 G5): its kinds, each with its canopy's and its mesh's

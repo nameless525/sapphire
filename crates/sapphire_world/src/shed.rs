@@ -13,9 +13,13 @@
 //! - **From where:** a point in the lower half of one of the chunk's plants' canopies, chosen by the same hash (the
 //!   nearest of three it draws, so more fall where they're seen): its
 //!   kind's canopy box ([`ShedKind::canopy`]), turned, scaled and placed as the plant stands. A tall tree's top is
-//!   above the view, and a leaf loosed there would end before it fell into it. Each leaf is one play of its kind's
-//!   effect there, its ground the plant's root, in its kind's leaf colour ([`Shed::color`], else [`LEAF_COLOR`])
+//!   above the view, and a leaf loosed there would end before it fell into it. What falls there is one play of its
+//!   kind's effect, its ground the plant's root, in its kind's leaf colour ([`Shed::color`], else [`LEAF_COLOR`])
 //!   warmed a little toward autumn's by the same hash.
+//! - **A play is a few leaves** (M6 N16): the shipped effects put out three, an emitter each with a share of the
+//!   play's colour of its own, so a crown drops a mix of hues, and they part as they fall. A tier gives a play
+//!   [`LeafBudget::leaves`] of them, three but on Mobile-Low, whose plays are one, whichever of the three the same
+//!   hash chooses. A "leaf" of the rates, the caps and the stats here is a play.
 //! - **In what air:** each leaf is carried by the wind field's air where it was loosed, set on its play at every step
 //!   ([`WorldEffects::set_air`]): the world's other effects drift in the field's air at the eye, which the stage
 //!   sets on them each frame (M6 V9).
@@ -26,7 +30,7 @@
 //!   [`ShedKind::whole`], as it stands) shakes its kind's burst loose from that tree's crown, at the next step, before
 //!   that step's shedding; where boxes overlap, the tree whose trunk is nearest takes it. A hit between trees bursts
 //!   nothing.
-//! - **How many:** at most the tier's [`leaf_cap`] falling at once (48, 32, 24 and 12), within the world's own
+//! - **How many:** at most the tier's [`leaf_cap`] plays falling at once (48, 32, 24 and 12), within the world's own
 //!   budget: nearer chunks take them first, and a world with no room left sheds nothing more that step, counted. The
 //!   tier's rate falls with its cap ([`leaf_budget`]), so a phone's few leaves sit as far under its cap as a
 //!   desktop's many, and a gust or a blow shows on every tier. A blow at a full cap ends the oldest leaves falling,
@@ -72,8 +76,12 @@ pub const LEAF_COLOR: Vec3 = Vec3::new(0.86, 0.62, 0.16);
 const AUTUMN: Vec3 = Vec3::new(1.12, 0.82, 0.5);
 const WARMTH: f32 = 0.6;
 
-/// The most leaves a tier keeps falling at once (M6 G5's row): 48, 32, 24 and 12, under the world's own budget
-/// ([`world_budget`](crate::effects::world_budget)'s 64, 48, 32 and 24 effects), so its placed effects keep room.
+/// The most plays of leaves a tier keeps falling at once (M6 G5's row): 48, 32, 24 and 12, under the world's own
+/// budget ([`world_budget`](crate::effects::world_budget)'s 64, 48, 32 and 24 effects), so its placed effects keep
+/// room. At [`LeafBudget::leaves`] a play they're at most 144, 96, 72 and 12 leaves, within its 256, 192, 96 and 48
+/// mesh particles. On Mobile-High that leaves the rest of the world 24 beside a full forest: a placed burst of more
+/// (`petal_burst`, `ice_shards`, 24 each) is refused whole while it's full, since an effect draws all of its mesh
+/// particles or none. The walks peak at 66 (M6 N16's fresh review).
 #[must_use]
 pub fn leaf_cap(tier: TierId) -> u32 {
     match tier {
@@ -84,22 +92,27 @@ pub fn leaf_cap(tier: TierId) -> u32 {
     }
 }
 
-/// What a tier gives falling leaves: how many at once, and the share of each kind's rate its chunks shed at.
+/// What a tier gives falling leaves: how many plays at once, how many leaves each, and the share of each kind's rate
+/// its chunks shed at.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LeafBudget {
-    /// The most leaves falling at once: [`leaf_cap`]'s.
+    /// The most plays falling at once: [`leaf_cap`]'s.
     pub cap: u32,
+    /// The most leaves a play puts out (M6 N16): how many of its effect's emitters fire.
+    pub leaves: u32,
     /// The share of each kind's rate a chunk sheds at: its cap over Desktop-High's (1, 0.67, 0.5 and 0.25), so the
     /// leaves falling sit at the same share of every tier's cap, with the same room over them for a gust or a blow.
     pub rate_scale: f32,
 }
 
-/// A tier's [`LeafBudget`]: its cap, and its rate scaled from Desktop-High's by it, one from the other so the two
-/// can't drift apart.
+/// A tier's [`LeafBudget`]: its cap, which counts plays; the leaves a play puts out, three but on Mobile-Low, where
+/// it's one; and its rate, which counts plays too, scaled from Desktop-High's by the cap, one from the other so the
+/// two can't drift apart.
 #[must_use]
 pub fn leaf_budget(tier: TierId) -> LeafBudget {
     let cap = leaf_cap(tier);
-    LeafBudget { cap, rate_scale: cap as f32 / leaf_cap(TierId::DesktopHigh) as f32 }
+    let leaves = if tier == TierId::MobileLow { 1 } else { 3 };
+    LeafBudget { cap, leaves, rate_scale: cap as f32 / leaf_cap(TierId::DesktopHigh) as f32 }
 }
 
 /// One of a zone's foliage kinds as shedding reads it, in the zone's kinds' order.
@@ -119,9 +132,9 @@ pub struct ShedKind {
 pub struct ShedStats {
     /// Chunks shedding at the last step: those of a kind that sheds within reach of the eye.
     pub chunks: u32,
-    /// Leaves falling after the last step, against the tier's [`leaf_cap`].
+    /// Plays of leaves falling after the last step, against the tier's [`leaf_cap`], each [`LeafBudget::leaves`].
     pub leaves: u32,
-    /// Leaves shed, blows that burst a canopy (shedding a leaf or more), and leaves the world had no room for,
+    /// Plays shed, blows that burst a canopy (shedding a leaf or more), and leaves the world had no room for,
     /// since it began.
     pub shed: u64,
     pub bursts: u64,
@@ -130,7 +143,7 @@ pub struct ShedStats {
     pub left: u64,
 }
 
-/// A leaf falling.
+/// A play of leaves falling.
 #[derive(Clone, Copy, Debug)]
 struct Leaf {
     handle: EffectHandle,
@@ -160,9 +173,10 @@ struct Chunk {
 /// A kind that sheds, its effect found in the world's library.
 #[derive(Clone, Debug)]
 struct Kind {
-    /// Its effect's name, and the effect, if the world's library has it.
-    name: String,
+    /// Its effect, if the world's library has it.
     effect: Option<EffectId>,
+    /// How many emitters its effect has, a leaf each.
+    emitters: u32,
     per_second: f32,
     burst: u32,
     color: Vec3,
@@ -241,8 +255,10 @@ impl Shedding {
                     tracing::warn!(target: LOG_TARGET, effect, "a tree sheds an effect the world's library hasn't");
                 }
                 Some(Kind {
-                    name: shed.effect.clone(),
                     effect,
+                    emitters: effect
+                        .and_then(|id| effects.library().effect(id))
+                        .map_or(0, |effect| effect.emitters.len() as u32),
                     per_second: shed.per_second,
                     burst: shed.burst,
                     color: shed.color.map_or(LEAF_COLOR, Vec3::from),
@@ -435,7 +451,9 @@ impl Shedding {
         }
         let chunk = &self.chunks[index as usize];
         let (kind, key) = (chunk.kind as usize, chunk.key);
-        let Some(Kind { effect: Some(effect), canopy, color, .. }) = self.kinds[kind] else { return true };
+        let Some(Kind { effect: Some(effect), emitters, canopy, color, .. }) = self.kinds[kind] else {
+            return true;
+        };
         let plant = self.plants[plant];
         // From the crown's lower half: a tall tree's top is above the view, and a leaf loosed there would end before
         // it fell into it.
@@ -447,6 +465,9 @@ impl Shedding {
             Some(handle) => {
                 effects.set_ground(handle, root.y);
                 effects.set_tint(handle, color.lerp(color * AUTUMN, WARMTH * unit(mix(hash, 3))));
+                if self.budget.leaves < emitters {
+                    effects.set_firing(handle, firing(self.budget.leaves, emitters, mix(hash, 4)));
+                }
                 self.leaves.push(Leaf { handle, chunk: key, at, tick });
                 self.stats.shed += 1;
                 true
@@ -456,11 +477,6 @@ impl Shedding {
                 false
             }
         }
-    }
-
-    /// The effects its kinds shed, by name, a kind's each: what a stage declares the pipelines of.
-    pub fn effects(&self) -> impl Iterator<Item = &str> {
-        self.kinds.iter().flatten().map(|kind| kind.name.as_str())
     }
 
     /// Whether any kind laid sheds an effect the world's library has: whether anything can fall.
@@ -480,6 +496,13 @@ impl Shedding {
     fn fallen(&self) -> impl Iterator<Item = (Vec3, u64)> + '_ {
         self.leaves.iter().map(|leaf| (leaf.at, leaf.tick))
     }
+}
+
+/// `leaves` of an effect's `emitters` as a play fires them, a bit each ([`WorldEffects::set_firing`]): as many in a
+/// row from one `hash` chooses, round the list, so a tier whose plays are one leaf drops every hue its effect has.
+fn firing(leaves: u32, emitters: u32, hash: u64) -> u8 {
+    let first = (hash % u64::from(emitters.max(1))) as u32;
+    (0..leaves).fold(0, |bits, leaf| bits | 1 << ((first + leaf) % emitters.max(1)))
 }
 
 /// How many of a chunk's plants a leaf's hash draws, of which the nearest sheds it ([`Shedding::pick`]).

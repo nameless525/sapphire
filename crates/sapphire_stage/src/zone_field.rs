@@ -578,6 +578,17 @@ pub(crate) fn ask_kind_meshes(
     )
 }
 
+/// The effects a foliage's kinds shed (M6 G5), by name, a name as often as a kind has it; `None` until it reads.
+/// What a load and a trip ready the leaves' pipelines by (M6 N16), before the kinds are in the field and the scene's
+/// shedding is laid from them.
+pub(crate) fn shed_effects<'a>(
+    server: &'a AssetServer,
+    foliage: &Handle<Foliage>,
+) -> Option<impl Iterator<Item = &'a str>> {
+    let kinds = &server.get(foliage)?.kinds;
+    Some(kinds.iter().filter_map(|kind| Some(kind.shed.as_ref()?.effect.as_str())))
+}
+
 /// Asks for a foliage's impostor atlases (M6 W16), each a whole texture, once it reads: a zone's load and a
 /// trip's coming look ask for them with the kinds' meshes, once. One that isn't in any pack is warned of and left
 /// out, and its kind alone draws its coarsest level.

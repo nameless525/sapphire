@@ -37,7 +37,8 @@ use sapphire_vfx::{EffectHandle, Placement};
 use sapphire_world::effects::WorldEffects;
 use sapphire_world::weather::Temperature;
 
-/// The world library's breath in freezing air, and the faint one in the cold: N11's presets replace both.
+/// The world library's breath in freezing air, and the faint one in the cold: N11's `cold_breath`'s look, one breath a
+/// play.
 pub(crate) const BREATH: &str = "breath";
 pub(crate) const BREATH_FAINT: &str = "breath_faint";
 /// How near the camera a character's head breathes, in meters.

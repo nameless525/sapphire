@@ -140,7 +140,7 @@ mod tests {
     /// as well as macOS). If it fails everywhere, the shipped library, the effects schema's writer or the
     /// envelope changed on purpose: update it, and bump [`COOKER`] or [`IMPORTER`] if the same document now
     /// cooks otherwise.
-    const SHIPPED_HASH: &str = "9db846eb88246b3fcf7130dcf4390b8c68a53e9fbaca13756b9713aba2dc5601";
+    const SHIPPED_HASH: &str = "1b94595dc92782d2e99c191f333f5eb91d846d7a748c20032df284054551cd48";
 
     /// A cooked library's bytes, aligned as a pack's reader hands them over.
     fn aligned(bytes: &[u8]) -> AlignedVec {

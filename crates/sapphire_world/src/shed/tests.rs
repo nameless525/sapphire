@@ -283,9 +283,9 @@ fn leaves_are_let_go_as_their_chunk_leaves_the_reach() {
     let drawn = |effects: &mut WorldEffects| {
         let mut frame = VfxFrame::default();
         effects.append_frame(&mut frame, 1.0);
-        (frame.effects.len(), frame.sprites.len())
+        (frame.effects.len(), frame.mesh_particles.len())
     };
-    assert_eq!(drawn(&mut effects), (6, 6));
+    assert_eq!(drawn(&mut effects), (6, 18), "three leaves a play");
     shedding.set_eye(Some(Vec3::new(60.0, 1.7, 0.0)));
     run(&mut shedding, &mut effects, &calm(), 2, 2);
     assert_eq!((shedding.stats().leaves, shedding.stats().left), (0, 6), "{:?}", shedding.stats());
@@ -305,9 +305,10 @@ fn only_the_leaves_take_the_wind() {
         run(&mut shedding, &mut effects, wind, 0, 120);
         let mut frame = VfxFrame::default();
         effects.append_frame(&mut frame, 1.0);
-        let (leaves, mist): (Vec<_>, Vec<_>) =
-            frame.sprites.iter().map(|sprite| sprite.position).partition(|at| at.x > 0.0);
-        (leaves, mist)
+        // The leaves are mesh particles (M6 N16), the mist's haze and droplets stateless instances, whose wind
+        // is in each.
+        let leaves: Vec<Vec3> = frame.mesh_particles.iter().map(|leaf| leaf.position).collect();
+        (leaves, frame.stateless.clone())
     };
     let ((blown, misted), (still, calm_mist)) = (drawn(&gale), drawn(&calm()));
     assert!(!misted.is_empty() && misted == calm_mist, "the mist takes no wind");
@@ -373,4 +374,50 @@ fn leaves_end_with_their_lives() {
     assert_eq!(shedding.stats().leaves, 6);
     run(&mut shedding, &mut effects, &calm(), 1, 1200);
     assert_eq!(shedding.stats().leaves, 0, "{:?}", shedding.stats());
+}
+
+/// M6 N16: at a tier's cap of plays, each the tier's leaves, with the library's placed mesh effects playing beside
+/// them, no play of leaves is refused its mesh particles and no tier draws past its own: at most 144, 96, 72 and 12
+/// leaves. Mobile-Low's one leaf a play is each of the effect's three hues by turns.
+#[test]
+fn a_tiers_leaves_draw_whole_within_its_mesh_particles() {
+    for (tier, leaves) in [
+        (TierId::DesktopHigh, 144),
+        (TierId::DesktopLow, 96),
+        (TierId::MobileHigh, 72),
+        (TierId::MobileLow, 12),
+    ] {
+        let (mut shedding, mut effects) = laid(tier, &kinds(16.0, 0), &[(0, 4.0, 0.0)]);
+        // What a zone might place: the one preset of the world's made of mesh particles that fits beside every
+        // tier's leaves.
+        let placed = effects.find("dust_devil").expect("shipped");
+        effects.spawn(placed, Placement::at(Vec3::new(-6.0, 0.0, 0.0))).expect("room");
+        let mut frame = VfxFrame::default();
+        let mut most = 0;
+        let mut hues = std::collections::BTreeSet::new();
+        for tick in 0..900 {
+            shedding.step(&mut effects, &calm(), tick, TICK);
+            effects.step(TICK);
+            frame.clear();
+            effects.append_frame(&mut frame, 1.0);
+            let stats = effects.stats().vfx;
+            assert_eq!(stats.dropped_mesh_particles, 0, "{tier:?} at {tick}: {stats:?}");
+            assert!(stats.mesh_particles <= world_budget(tier).max_mesh_particles, "{tier:?}: {stats:?}");
+            let falling = frame.mesh_particles.iter().filter(|leaf| leaf.position.x > 0.0);
+            most = most.max(falling.clone().count() as u32);
+            // The three hues are told apart by how much green they have to their red.
+            hues.extend(falling.map(|leaf| (leaf.color.y / leaf.color.x * 8.0) as u32));
+        }
+        assert_eq!(shedding.stats().dropped, 0, "{tier:?}: the world had room");
+        assert!(most <= leaves && most * 4 >= leaves * 3, "{tier:?}: {most} leaves of {leaves}");
+        assert!(hues.len() >= 3, "{tier:?}: a mix of hues: {hues:?}");
+    }
+}
+
+/// Which emitters a play fires: as many in a row as the tier gives, from one the hash chooses, round the list.
+#[test]
+fn a_small_tiers_play_fires_some_of_its_emitters() {
+    assert_eq!([0, 1, 2, 3].map(|hash| firing(1, 3, hash)), [0b001, 0b010, 0b100, 0b001]);
+    assert_eq!([0, 1, 2].map(|hash| firing(2, 3, hash)), [0b011, 0b110, 0b101]);
+    assert_eq!(firing(3, 3, 1), 0b111);
 }

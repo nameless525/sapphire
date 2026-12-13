@@ -3228,10 +3228,13 @@
             // G5: falling leaves and petals on `nature-forest`'s walk (its arguments exactly), into the forest block
             // at dusk, where its broadleaf trees shed leaves and its blossoming ones petals within 30 m of the eye at
             // their rates times the wind's gusts (`--shedding on`, as it ships: as many as the tier's 48, 32, 24 and
-            // 12 leaves, nearest first, each one play of a one-particle effect among the world's own) against none
-            // (`off`, the frame before them). The rows: `gpu effects` (the leaves draw through the sprites' pass),
-            // `scene step` (the shedding and the world's effects step in it) and the counts `shedding chunks`,
-            // `leaves live` and `world effects`. The kill line (G5's row): over 0.1 ms on Desktop-High.
+            // 12 leaves, nearest first, each one play of an effect among the world's own) against none
+            // (`off`, the frame before them). Since N16 a leaf is a mesh particle, three a play and one on Mobile-Low, so the
+            // same arms price N7's path in the world. The rows: `gpu effects` (the leaves draw in the effects' pass, on
+            // the phones in `gpu main`), `scene step` (the shedding and the world's effects step in it) and the counts
+            // `shedding chunks`, `leaves live` (plays), `world mesh particles` and `world effects`. A sitting counts
+            // only if its `on` arm drew them: `world mesh particles` at p95 at least 90, 60, 45 and 8, Desktop-High
+            // to Mobile-Low (119, 82, 60 and 11 when N16 landed). The kill line (G5's row, and N16's): over 0.1 ms on Desktop-High.
             (
                 name: "falling-leaves",
                 about: "the forest walk at dusk with its trees shedding leaves and petals against none",
@@ -3243,8 +3246,9 @@
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--shedding", "on"]), (name: "off", args: ["--shedding", "off"])],
-                rows: ["gpu frame", "gpu effects", "scene step", "cpu frame", "shedding chunks", "leaves live", "world effects"],
-                settles: ["G5"],
+                rows: ["gpu frame", "gpu effects", "gpu main", "scene step", "cpu frame", "shedding chunks", "leaves live",
+                       "world mesh particles", "world effects"],
+                settles: ["G5", "N16"],
                 seen: [(row: "leaves live", arm: Some("on"), least: 3)],
             ),
             // W15b: grass that reacts, against grass that doesn't, on `grass-ring-forest`'s walk into the forest block

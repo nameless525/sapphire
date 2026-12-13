@@ -35,10 +35,12 @@ use crate::scale::manifest::{Run, Stated, Unit};
 use crate::scale::reference::{Factor, How, Key, Percentile, Reference};
 use crate::scale::status::Status;
 
-/// The rows M6 added with only a proposal in spec §3.2 and §3.3, which a run's `proposals` holds to it (M6 Z3). On
+/// The rows M6 added with only a proposal in spec §3.2 and §3.3, which a run's `proposals` holds to it (M6 Z3): the
+/// GPU's at that many times their proposal, the CPU's at 1.0, as exit test 11 says ("each within its proposal"). On
 /// the phones rain, snow and light beams draw in the main pass, so there their cost is `gpu main`'s, judged there.
-const NEW_ROWS: [&str; 8] = [
+const NEW_ROWS: [&str; 9] = [
     "physical animation",
+    "water twin",
     "gpu eye adaptation",
     "gpu precipitation",
     "gpu beams",
@@ -82,6 +84,8 @@ enum Verdict {
     Unproven(usize),
     NotMeasured,
     NoFactor,
+    /// A probe's line where its subject didn't draw (`seen`): its time prices nothing, so it fails, whatever it read.
+    NotSeen,
 }
 
 impl Verdict {
@@ -99,6 +103,7 @@ impl Verdict {
             Self::Unproven(_) => "**not judged:** one valid round, and it needs two".to_owned(),
             Self::NotMeasured => "factor not measured".to_owned(),
             Self::NoFactor => "no factor: the MacBook read nothing this row can take".to_owned(),
+            Self::NotSeen => "**fail:** not seen, its subject didn't draw".to_owned(),
         }
     }
 }
@@ -140,10 +145,18 @@ pub(super) fn section(
             }
             let read = |variant| gather(inputs, units, statuses, run_index, tier_index, variant, None);
             let mut judged: Vec<(Option<&str>, Vec<Line>)> = Vec::new();
+            // A probe whose subject didn't draw fails on its lines too (its note says why, and fails the report).
+            let counted = super::companion(inputs, units, statuses, run, tier);
+            let blind;
             if run.variants.is_empty() {
-                judged.push((None, judge(&read(None), reference, run, None, &tier.name)));
+                let rounds = read(None);
+                blind = !super::not_seen(run, tier, &[("", &rounds)], None).is_empty();
+                judged.push((None, judge(&rounds, reference, run, None, &tier.name)));
             } else {
                 let arms: Vec<Rounds> = (0..run.variants.len()).map(|variant| read(Some(variant))).collect();
+                let named: Vec<(&str, &Rounds)> =
+                    run.variants.iter().map(|variant| variant.name.as_str()).zip(&arms).collect();
+                blind = !super::not_seen(run, tier, &named, counted.as_ref()).is_empty();
                 for (variant, rounds) in run.variants.iter().zip(&arms) {
                     let arm = Some(variant.name.as_str());
                     judged.push((arm, judge(rounds, reference, run, arm, &tier.name)));
@@ -153,7 +166,10 @@ pub(super) fn section(
             for (arm, lines) in judged {
                 let unit =
                     arm.map_or_else(|| format!("`{}`", run.name), |arm| format!("`{}` {arm}", run.name));
-                for line in lines {
+                for mut line in lines {
+                    if blind && matches!(line.verdict, Verdict::Pass | Verdict::BelowFloor(_)) {
+                        line.verdict = Verdict::NotSeen;
+                    }
                     tally.count(&line.verdict);
                     print(out, failures, &mut unproven, &tier.name, &unit, &line);
                 }
@@ -162,18 +178,19 @@ pub(super) fn section(
     }
     let _ = writeln!(
         out,
-        "\n**Tally:** {} judged ({} pass, {} over), {} below this Mac's floor, {} an exit test's and unproven, {} \
-         factor not measured, {} no factor.",
+        "\n**Tally:** {} judged ({} pass, {} over), {} below this Mac's floor, {} not seen, {} an exit test's and \
+         unproven, {} factor not measured, {} no factor.",
         tally.pass + tally.over,
         tally.pass,
         tally.over,
         tally.below_floor,
+        tally.not_seen,
         tally.unproven,
         tally.not_measured,
         tally.no_factor
     );
     let _ = writeln!(out);
-    if tally.pass + tally.over + tally.below_floor == 0 {
+    if tally.pass + tally.over + tally.below_floor + tally.not_seen == 0 {
         // Nothing was judged: the one line that says why, never a pass.
         let _ = writeln!(
             out,
@@ -229,6 +246,15 @@ fn print(
             rounds,
             line.stated.as_deref().unwrap_or("its line")
         )),
+        // An exit test's line, or a proposal's, that no measured factor reads is not judged, never passed over (M6
+        // Z3): B0 leaving one row's `studio` out mustn't let a run read 13 ms against 11.4 in silence.
+        Verdict::NotMeasured | Verdict::NoFactor => {
+            if let Some(stated) = &line.stated {
+                let why =
+                    if line.verdict == Verdict::NotMeasured { "factor not measured" } else { "no factor" };
+                unproven.push(format!("{what}: not judged, {why} for {stated}"));
+            }
+        }
         _ => {}
     }
 }
@@ -242,6 +268,7 @@ struct Tally {
     unproven: usize,
     not_measured: usize,
     no_factor: usize,
+    not_seen: usize,
 }
 
 impl Tally {
@@ -253,6 +280,7 @@ impl Tally {
             Verdict::Unproven(_) => &mut self.unproven,
             Verdict::NotMeasured => &mut self.not_measured,
             Verdict::NoFactor => &mut self.no_factor,
+            Verdict::NotSeen => &mut self.not_seen,
         };
         *count += 1;
     }
@@ -294,9 +322,9 @@ fn judge(rounds: &Rounds, reference: &Reference, run: &Run, arm: Option<&str>, t
             .proposals
             .zip(timed.proposed.filter(|proposed| *proposed > 0.0))
             .filter(|_| NEW_ROWS.contains(&row.as_str()))
-            .map(|(times, proposed)| Held {
-                ms: proposed / 1000.0 * times,
-                stated: Some(format!("{times}× its proposal")),
+            .map(|(times, proposed)| {
+                let times = if phase == "cpu" { 1.0 } else { times };
+                Held { ms: proposed / 1000.0 * times, stated: Some(format!("{times}× its proposal")) }
             });
         let budget = || timed.budget.map(|budget| Held { ms: budget / 1000.0, stated: None });
         if let Some(held) = stated(row).or(proposal).or_else(budget) {
@@ -345,7 +373,13 @@ fn judge_differences(arms: &[Rounds], reference: &Reference, run: &Run, tier: &s
         let phase = if stated.row.starts_with("gpu ") { "gpu" } else { "cpu" };
         let quiet = phase == "gpu" && stated.row != "gpu frame" && arm.overlaps();
         let read = |rounds: &Rounds| each_round(rounds, phase, &stated.row, Percentile::P95, quiet);
-        let off = read(less);
+        // A row the arm it's read against never exercised cost nothing in it: a storm with no world effects runs no
+        // effects pass. The arm itself must draw it, or nothing is judged.
+        let idle = less.rounds.iter().filter(|round| {
+            round.valid(phase) && matches!(round.log.timed(phase, &stated.row), Some(Entry::NotExercised))
+        });
+        let off: Vec<(u32, f64)> =
+            read(less).into_iter().chain(idle.map(|round| (round.round, 0.0))).collect();
         let each: Vec<(u32, f64)> = read(arm)
             .into_iter()
             .filter_map(|(round, on)| Some((round, on - off.iter().find(|(r, _)| *r == round)?.1)))
@@ -494,7 +528,7 @@ mod tests {
                 .zip(rounds)
                 .map(|(round, &(gpu, lock))| {
                     let text = format!("{}{}", row("gpu", "gpu frame", gpu, 12_000), reading(lock));
-                    Round { round, log: Log::parse(&text), busy: None, trace: None }
+                    Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None }
                 })
                 .collect(),
         }
@@ -665,7 +699,7 @@ mod tests {
         };
         let round = |round, p95| {
             let text = proposed("gpu precipitation", p95) + &proposed("gpu taa", 900.0) + &reading(0.04);
-            Round { round, log: Log::parse(&text), busy: None, trace: None }
+            Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None }
         };
         let rounds = Rounds { rounds: vec![round(1, 140.0), round(2, 160.0)] };
         let rain = unit("fight", "proposals: Some(1.5)");
@@ -693,9 +727,72 @@ mod tests {
         assert_eq!(over.stated.as_deref(), Some("1.5× its rows, exit test 15"));
         assert!(matches!(over.verdict, Verdict::Over(by) if (by - 0.07).abs() < 1e-9), "{over:?}");
         assert_eq!(judged([4_300.0, 4_500.0]).verdict, Verdict::Pass);
+        // An arm that never ran the row cost nothing to be read against, and the arm judged must have run it.
+        let idle = |arm: usize| {
+            let mut arms = arms([200.0, 300.0]);
+            for round in &mut arms[arm].rounds {
+                for (_, entry) in round.log.timed.iter_mut().filter(|((_, row), _)| row == "gpu frame") {
+                    *entry = Entry::NotExercised;
+                }
+            }
+            judge_differences(&arms, &reference, &day, "desktop-high").remove(0).verdict
+        };
+        assert_eq!(idle(1), Verdict::Pass);
+        assert_eq!(idle(0), Verdict::Unproven(0));
         // The storm's own frame has no stated line: its budget alone is read.
         let own = judge(&arms([4_300.0, 4_500.0])[0], &reference, &day, Some("storm"), "desktop-high");
         assert!(own.iter().all(|line| line.stated.is_none()), "{own:?}");
+    }
+
+    /// An exit test's line that no measured factor reads fails as not judged (M6 Z3): two rounds at 99 ms against
+    /// 11.4 passed in silence where the reference's `studio` was empty or the row had no factor. With the factor
+    /// there, the same rounds are over.
+    #[test]
+    fn a_stated_line_with_no_measured_factor_fails_as_not_judged() {
+        let run = unit("fight", "lines: [(test: 2, row: \"gpu frame\", ms: {\"desktop-high\": 11.4})]");
+        let rounds = fight(&[([90_000.0, 99_000.0, 99_000.0], 0.04), ([90_000.0, 99_000.0, 99_000.0], 0.04)]);
+        let read = |figures: &str| {
+            let lines = judge(&rounds, &reference(figures, ""), &run, None, "desktop-high");
+            let (mut out, mut failures, mut unproven) = (String::new(), Vec::new(), Vec::new());
+            for line in &lines {
+                print(&mut out, &mut failures, &mut unproven, "desktop-high", "`fight`", line);
+            }
+            (lines.into_iter().map(|line| line.verdict).collect::<Vec<_>>(), failures, unproven)
+        };
+        let (verdicts, failures, unproven) = read(&FRAME.replace(", studio: Some(4.0)", ""));
+        assert_eq!(verdicts, [Verdict::NotMeasured]);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(
+            unproven,
+            ["fight gpu frame on desktop-high: not judged, factor not measured for exit test 2"]
+        );
+        let (verdicts, _, unproven) = read("");
+        assert_eq!(verdicts, [Verdict::NoFactor]);
+        assert_eq!(unproven, ["fight gpu frame on desktop-high: not judged, no factor for exit test 2"]);
+        let (verdicts, failures, unproven) = read(FRAME);
+        assert!(matches!(verdicts[..], [Verdict::Over(_)]), "{verdicts:?}");
+        assert_eq!((failures.len(), unproven.len()), (1, 0), "{failures:?}");
+    }
+
+    /// A new CPU row is held to its proposal itself (exit test 11, "each within its proposal"), a GPU row to
+    /// `proposals` times it.
+    #[test]
+    fn a_new_cpu_row_holds_within_its_proposal() {
+        let text = row("cpu", "water twin", [10.0, 45.0, 90.0], 1)
+            .replace("budget_us=Some(1) proposed_us=None", "budget_us=None proposed_us=Some(50)")
+            + &reading(0.04);
+        let rounds = Rounds {
+            rounds: vec![Round { round: 1, log: Log::parse(&text), busy: None, end_load: None, trace: None }],
+        };
+        let frame = FRAME.replace("gpu frame", "cpu frame");
+        let lines = judge(
+            &rounds,
+            &reference(&frame, ""),
+            &unit("fight", "proposals: Some(1.5)"),
+            None,
+            "desktop-high",
+        );
+        assert_eq!((lines[0].line, lines[0].stated.as_deref()), (0.05, Some("1× its proposal")), "{lines:?}");
     }
 
     /// A reference with no Mac Studio figure judges nothing, and the report says so and fails (M6 Z3): it exited 0

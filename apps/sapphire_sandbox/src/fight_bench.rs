@@ -445,7 +445,7 @@ const ROWS: [Row; 60] = [
     ),
     // The zone's floaters on the water's twin (M6 H5), their samples among it: spec §3.2's "Water: the wave twin" row
     // (0.05 ms a tier, proposed), outside the total; only the frames with a floater placed.
-    cpu_row("water twin", |t| t.timed.water_twin, UNBUDGETED),
+    cpu_row("water twin", |t| t.timed.water_twin, UNBUDGETED).proposing_all([50, 50, 50, 50]),
     // Of `render`, the foliage field's cull and listing (M6 G2a), in `prepare`: only the frames it culled.
     cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED),
     // Of `content`, the zone's grass ring (M6 W15a): the jobs pool's time placing the chunks a frame took (summed,
@@ -1282,6 +1282,7 @@ fn report(run: &Run<'_>, options: &Options, (width, height): (u32, u32), rate: u
     for phase in Phase::ALL {
         let frames = || run.trace.iter().filter(move |frame| frame.phase == phase);
         let measured = || frames().filter(|frame| frame.read());
+        counts::log_stood_still(phase.name(), frames().map(|frame| frame.walked));
         let in_flight = uploads_in_flight(&frames().map(Traced::uploaded).collect::<Vec<_>>());
         for row in ROWS.iter().filter(|row| row.gpu == (phase == Phase::Gpu)) {
             // Each value with its frame's place in the phase, which names the worst frame's tick and where a
@@ -1912,19 +1913,44 @@ mod tests {
                         arms += 1;
                     }
                 }
-                // A walk's or a fight's pair reads its rows from `fight row` and `count row` lines, or the GPU
-                // phase's main depth (M6 B9); a plain bench's (one phase) reads its own fields, which aren't held here.
-                let plain =
-                    matches!(key(run, "phases"), Some(Value::Number(phases)) if phases.into_f64() == 1.0);
-                if !plain {
-                    for row in strings(key(run, "rows")) {
-                        assert!(
-                            timed.contains(&row.as_str())
-                                || counted.contains(&row.as_str())
-                                || row == "main_depth_prepass",
-                            "{file} {name}: the bench logs no row {row:?}"
-                        );
-                    }
+                // Which bench the arguments start, as `bench::run` chooses (M6 Z3): a fight and a walk log `fight row`s
+                // over three phases, a walk that draws a frame in N only counts, and everything else is a plain bench
+                // of one phase, with fields of its own, which its source names. Five probes once asked a plain bench for a fight's rows.
+                let mut args = strings(key(run, "args"));
+                if let Some(Value::Seq(variants)) = key(run, "variants") {
+                    args.extend(variants.iter().flat_map(|variant| strings(key(variant, "args"))));
+                }
+                let has = |flag: &str| args.iter().any(|arg| arg == flag);
+                let (combat, walks) = (has("--arena"), has("--zone-walk"));
+                let counting = has("--draw-every");
+                let plain = !combat && !walks;
+                let phases = match key(run, "phases") {
+                    Some(Value::Number(phases)) => phases.into_f64() as u32,
+                    _ => 3,
+                };
+                let listed = |field: &str| match key(run, field) {
+                    Some(Value::Seq(items)) => items.iter().map(|item| text(key(item, "row"))).collect(),
+                    _ => Vec::new(),
+                };
+                for row in strings(key(run, "rows")).into_iter().chain(strings(key(run, "exercised"))) {
+                    let logged = if counted.contains(&row.as_str()) {
+                        true
+                    } else if plain || counting {
+                        include_str!("bench.rs").contains(&format!("        {row} ="))
+                    } else {
+                        phases == 3 && timed.contains(&row.as_str()) || row == "main_depth_prepass"
+                    };
+                    assert!(logged, "{file} {name}: the bench it starts logs no row {row:?}");
+                }
+                assert!(
+                    !(plain || counting) || phases == 1,
+                    "{file} {name}: a bench of one phase asked for {phases}"
+                );
+                for row in listed("seen") {
+                    assert!(
+                        counted.contains(&row.as_str()),
+                        "{file} {name}: its `seen` {row:?} is no count row"
+                    );
                 }
             }
         }
@@ -2415,6 +2441,46 @@ mod tests {
         let flight = uploads_in_flight(&[0, 0, 0, 0, 7, 0, 0, 0, 0]);
         assert_eq!(flight, [false, false, false, true, true, true, true, false, false]);
         assert!(uploads_in_flight(&[]).is_empty());
+    }
+
+    /// What the manifests' test of walks that outlast their rail counts on is what a bench does (M6 Z3): the steps a
+    /// frame takes at each tier's rate, and a walk's own speed.
+    #[test]
+    fn the_manifests_steps_and_walking_speed_are_the_benchs() {
+        use sapphire_render::quality::{TierId, TierTable};
+        use sapphire_testkit::scale::manifest::{ScaleBench, WALK_SPEED};
+        let table = TierTable::shipped();
+        for text in [include_str!("../../../bench/scale.ron"), include_str!("../../../bench/probes.ron")] {
+            for tier in &ScaleBench::parse(text).expect("it parses").tiers {
+                let id = TierId::ALL.into_iter().find(|id| id.key() == tier.name).expect("a tier");
+                assert_eq!(tier.steps, steps_a_frame(table.get(id).frame_rate), "{}", tier.name);
+            }
+        }
+        let speed = f64::from(sapphire_gameplay::arena::profile().run_speed);
+        assert!((speed - WALK_SPEED).abs() < 1e-6, "{speed}");
+    }
+
+    /// The slow frames the lock reads are each pass's over its own 95th percentile, once each, where they ended: what a
+    /// plain bench's 480 timed frames leave enough of (M6 Z3).
+    #[test]
+    fn a_plain_benchs_timed_frames_hold_enough_slow_ones_for_the_lock() {
+        let beat = 1e6 / 60.0;
+        let pass = |slow: usize| -> Vec<(usize, Duration)> {
+            (0..480)
+                .map(|at| {
+                    (at, Duration::from_micros(if at % 20 == slow { 900 } else { 100 + at as u64 % 7 }))
+                })
+                .collect()
+        };
+        let end = |at: usize| Some(Duration::from_secs_f64(5.0 + at as f64 * beat / 1e6));
+        // A slow frame in 20 lands on the percentile itself; one fewer is over it.
+        let (mut taa, mut post) = (pass(3), pass(11));
+        (taa[3].1, post[11].1) = (Duration::from_micros(100), Duration::from_micros(100));
+        let ends = slow_ends(&taa, &post, end);
+        assert_eq!(ends.len(), 46, "23 of each pass, no frame twice");
+        let (lock, _) = display_lock(&ends).expect("enough slow frames");
+        assert!(lock > 0.99, "{lock}");
+        assert!(slow_ends(&taa, &taa, end).len() >= LOCK_FEWEST, "both passes slow in the same frames");
     }
 
     /// The display's lock is near 1 for slow frames ending at one phase of a 60 Hz beat, and near 0 for ends

@@ -371,7 +371,7 @@ pub fn run(
             // first compile beside, as `bench-scale device` allows.
             let deadline = Duration::from_secs(u64::from(unit.seconds) * 4 + 600);
             if let Some(failure) =
-                crate::scale::run_named(out, &unit.name, unit.seconds, command, line, deadline)?
+                crate::scale::run_named(out, &unit.name, unit.seconds, None, command, line, deadline)?
             {
                 failures.push(failure);
             } else if let Ended::Failed(why) = arm_ended(out, &unit.name, rows) {
@@ -412,7 +412,7 @@ pub fn run(
         let deadline = Duration::from_secs(u64::from(seconds) + 600);
         let window = std::thread::scope(|scope| {
             let window =
-                scope.spawn(|| crate::scale::run_named(out, &stem, seconds, command, line, deadline));
+                scope.spawn(|| crate::scale::run_named(out, &stem, seconds, None, command, line, deadline));
             let start = Stopwatch::start();
             for (at, what, when) in &reads {
                 // Bounded by the window's own deadline: a read never outwaits the window it reads.
@@ -984,6 +984,29 @@ mod tests {
         assert!(PhoneSession::parse(&late, &probes).unwrap_err().contains("marks"));
     }
 
+    /// A reading that decides by a time runs an arm that reads one (M6 Z3): the nature zone's, against 13 and 26 ms of
+    /// GPU frame, once ran one phase, the cold one, and printed none.
+    #[test]
+    fn a_reading_that_decides_by_a_time_has_a_timed_row() {
+        let (session, probes) = (session(), probes());
+        for reading in &session.readings {
+            let Step::Probes(names) = &reading.step else { continue };
+            let timed = names.iter().any(|name| {
+                let run = probes.run(name).unwrap();
+                run.phases == 3
+                    && run.rows.iter().any(|row| row.starts_with("gpu ") || row.starts_with("cpu "))
+            });
+            let by_time = [" ms", "time", "frame"].iter().any(|word| reading.decides.contains(word));
+            // The load is the cold warm-up's time, from the process's start.
+            let by_load = names.iter().any(|name| {
+                probes.run(name).unwrap().read.contains(&crate::scale::manifest::Read::Pipelines)
+            });
+            assert!(!by_time || timed || by_load && !reading.decides.contains(" ms"), "{}", reading.name);
+        }
+        // The memory line is a measured walk's, which the cold phase alone isn't.
+        assert_eq!(probes.run("phone-memory").unwrap().phases, 3);
+    }
+
     /// The arms run one round on the phone tiers alone, every variant, named for the device, with no trace and
     /// the device's replays; a sitting runs its minutes, or a minute when quick, ended by the clock.
     #[test]
@@ -1030,6 +1053,7 @@ mod tests {
                 seconds,
                 load: None,
                 load_end: None,
+                opened: true,
                 command: String::new(),
             };
             status.write(&out, stem).unwrap();
@@ -1134,6 +1158,7 @@ mod tests {
                 seconds,
                 load: None,
                 load_end: None,
+                opened: true,
                 command: String::new(),
             };
             status.write(&out, stem).unwrap();

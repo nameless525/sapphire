@@ -350,7 +350,7 @@ fn phone(mut args: Vec<String>) -> Result<Vec<String>, String> {
 #[allow(clippy::print_stdout, reason = "the plan and the report's path are the command's output")]
 fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
     if args.is_empty() {
-        return Err("scale expects `plan`, `run`, `preset` or `report`".into());
+        return Err("scale expects `plan`, `run`, `calibrate`, `preset` or `report`".into());
     }
     let command = args.remove(0);
     // `--launch` takes every argument after it, its program's own.
@@ -419,7 +419,18 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
                 out: out.ok_or("missing --out")?,
             };
             let sitting = value("--sitting")?;
+            let range = value("--sittings")?;
             finish(&args)?;
+            if let Some(range) = range {
+                if sitting.is_some() || counts {
+                    return Err("--sittings takes neither --sitting nor --counts".into());
+                }
+                let numbers =
+                    range.split_once('-').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)));
+                let (first, last) = numbers
+                    .ok_or_else(|| format!("--sittings expects a range of numbers, 13-40, got {range:?}"))?;
+                return scale::run(&manifest, &paths, scale::Select::Sittings(first, last), smoke);
+            }
             let select = match (sitting, counts) {
                 (None, false) => scale::Select::Next,
                 (None, true) => scale::Select::Counts,
@@ -431,6 +442,16 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
                 (Some(_), true) => return Err("--sitting and --counts can't be combined".into()),
             };
             scale::run(&manifest, &paths, select, smoke)
+        }
+        ("calibrate", None) => {
+            let out = out.ok_or("missing --out")?;
+            let mut with = Vec::new();
+            while let Some(unit) = value("--with")? {
+                with.push(unit);
+            }
+            finish(&args)?;
+            eprint!("{}", scale::limits::calibrate(&manifest, &out, smoke, &with)?);
+            Ok(Vec::new())
         }
         ("report", None) => {
             let out = out.ok_or("missing --out")?;

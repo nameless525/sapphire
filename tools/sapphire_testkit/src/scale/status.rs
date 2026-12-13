@@ -19,6 +19,10 @@ pub struct Status {
     /// The machine's one-minute load as it started and as it ended, where the OS says.
     pub load: Option<f64>,
     pub load_end: Option<f64>,
+    /// Whether it was the first unit its runner ran, the one `slot --load 8` let start (M6 Z3): its start is held
+    /// to the manifest's bound, a later unit's to its kind's limit (`super::limits`). A status written before this
+    /// was recorded reads as one that opened, held to the bound.
+    pub opened: bool,
     /// Its command line, for the record.
     pub command: String,
 }
@@ -57,6 +61,7 @@ impl Status {
         let _ = writeln!(text, "seconds={:.1}", self.seconds);
         let _ = writeln!(text, "load={}", number(self.load));
         let _ = writeln!(text, "load_end={}", number(self.load_end));
+        let _ = writeln!(text, "opened={}", self.opened);
         let _ = writeln!(text, "command={}", self.command);
         text
     }
@@ -72,6 +77,7 @@ impl Status {
             seconds: number("seconds")?,
             load: number("load"),
             load_end: number("load_end"),
+            opened: value("opened").is_none_or(|opened| opened == "true"),
             command: value("command").unwrap_or_default(),
         })
     }
@@ -93,6 +99,7 @@ mod tests {
             seconds: 12.5,
             load: Some(3.25),
             load_end: None,
+            opened: false,
             command: "sandbox --bench 200".to_owned(),
         };
         assert_eq!(Status::parse(&status.format()), Some(status.clone()));
@@ -103,5 +110,7 @@ mod tests {
         let late = Status { exit: None, timed_out: true, ..status };
         assert!(!late.complete() && late.describe().starts_with("stopped at its deadline"));
         assert_eq!(Status::parse("exit=0\n"), None, "a status cut short isn't one");
+        let older = Status::parse("exit=0\ntimed_out=false\nseconds=1.0\n").unwrap();
+        assert!(older.opened, "a status from before `opened` is held to the start's bound");
     }
 }

@@ -1654,7 +1654,7 @@ pub(crate) static COUNT_ROWS: [CountRow; 410] = [
     row(FOLIAGE_FIELD, "zone grass chunks sent", |c| u64::from(c.zone_field.grass_sent)),
     row(FOLIAGE_FIELD, "zone grass chunks queued", |c| u64::from(c.zone_field.grass_queued)),
     // M6 W15a: the grass ring's chunks and clumps held, and those it started on the jobs pool and let go of a
-    // frame: `bench/probes.ron`'s `grass-ring`. The pool's time placing them, and the frame thread's wait for
+    // frame: `bench/probes.ron`'s `grass-ring-forest`. The pool's time placing them, and the frame thread's wait for
     // them, are the CPU table's `grass placing` and `grass wait`.
     row(FOLIAGE_FIELD, "zone grass chunks held", |c| u64::from(c.zone_field.grass_chunks)),
     row(FOLIAGE_FIELD, "zone grass clumps held", |c| u64::from(c.zone_field.grass_plants)),
@@ -1936,6 +1936,7 @@ impl DrawnCounts {
             "drawn",
             &budgets,
         );
+        log_stood_still("drawn", self.frames.iter().map(|(_, _, walked)| *walked));
         let by_pass: Vec<String> = PIPELINE_PASSES
             .iter()
             .zip(self.pipelines)
@@ -1948,6 +1949,28 @@ impl DrawnCounts {
             "pipelines set by pass"
         );
     }
+}
+
+/// Logs how many of a phase's frames left its walk where the frame before had it, `walk stood still` (M6 Z3): the
+/// frames past the rail's end, which all draw its last view. `walked` is how far along its rail each frame was.
+/// Nothing without a walk.
+pub(super) fn log_stood_still(phase: &str, walked: impl Iterator<Item = Option<f32>>) {
+    let walked: Vec<f32> = walked.flatten().collect();
+    if walked.is_empty() {
+        return;
+    }
+    tracing::info!(
+        target: LOG_TARGET,
+        phase,
+        frames = walked.len(),
+        stood = stood_still(&walked),
+        "walk stood still"
+    );
+}
+
+/// How many of the frames in `walked` went no further than the frame before.
+fn stood_still(walked: &[f32]) -> usize {
+    walked.windows(2).filter(|pair| pair[1] <= pair[0]).count()
 }
 
 /// `--bench-trace`'s columns from `walked`. The last nine are the pipelines each mesh pass set, in
@@ -2052,6 +2075,14 @@ fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, timed:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A frame stood still where its walk went no further than the frame before: past the rail's end (M6 Z3).
+    #[test]
+    fn a_walk_past_its_rails_end_stood_still() {
+        assert_eq!(stood_still(&[0.1, 0.2, 0.3]), 0);
+        assert_eq!(stood_still(&[0.1, 0.2, 0.2, 0.2]), 2);
+        assert_eq!(stood_still(&[]), 0);
+    }
 
     /// A counting walk's trace line has its header's fields, and the pipelines by pass come last, in
     /// `PIPELINE_PASSES`' order (M5 X4), so the columns before them keep their places.

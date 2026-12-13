@@ -22,10 +22,18 @@ pub struct ScaleBench {
     pub rounds: u32,
     /// The longest a sitting may plan, in seconds, by its units' stated lengths: one whole-machine hold.
     pub sitting_seconds: u32,
-    /// The machine's one-minute load above which, as a timed unit started or as it ended, its round is void: the
+    /// The machine's one-minute load above which, as a sitting's first timed unit started, its round is void: the
     /// machine wasn't quiet. 8 is what a sitting waits for (`slot --load 8`): the 410 timed units recorded for M6
     /// started at 6.5 or under (2.1 at the median, 5.0 at p95), and a machine with a build on it reads 13 or more.
+    /// A bench's own threads lift the load it leaves, so a unit's end, and the start of the unit after it, are held
+    /// to its kind's limit instead, which `bench-scale calibrate` writes into the batch's folder once the
+    /// calibrating sittings have run (M6 Z3, [`super::limits`]).
     pub load_bound: f32,
+    /// The highest end load a calibrating sitting may read for the limit it sets to be trusted (M6 Z3): what a
+    /// machine with a build on it reads. A limit whose highest end is over it is suspect, and the report fails while
+    /// it stands ([`super::limits`]).
+    #[serde(default = "thirteen")]
+    pub load_limit_ceiling: f32,
     /// What the batch can't measure yet, each said once at the top of the report: a run that closes one takes
     /// its line out.
     #[serde(default)]
@@ -73,6 +81,11 @@ pub struct Tier {
     pub cook: Cook,
     /// Frames of a whole lap of the district's tour at this tier's steps a frame: what `Frames::Lap` means.
     pub lap: u32,
+    /// The fixed steps a timed frame takes at the tier's rate: two on Mobile-Low, at 30 frames a second (M6 Z3).
+    /// What a walk covers: a frame there goes twice as far along its rail. A walk that only counts
+    /// (`--draw-every`) takes one a frame on every tier.
+    #[serde(default = "one")]
+    pub steps: u32,
     /// What the bench draws a second on this machine at this tier, for planning only: frames over this give a
     /// unit's stated length.
     pub frames_a_second: u32,
@@ -87,6 +100,15 @@ pub struct Tier {
     #[serde(default)]
     pub crowd: Option<u32>,
 }
+
+/// [`Tier::steps`] of a tier at the simulation's own rate.
+fn one() -> u32 {
+    1
+}
+
+/// The speed a zone walk goes at where its argument gives none, in metres a second: the player's run
+/// (`--zone-walk`, which the sandbox's manifest test holds this to).
+pub const WALK_SPEED: f64 = 6.0;
 
 /// Which cook a tier mounts.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -248,6 +270,15 @@ pub struct Run {
     /// Why no count can prove it, for a probe without one: every probe has `seen` or says why here.
     #[serde(default)]
     pub unseen: Option<String>,
+    /// The frames on a tier whose walk would reach its rail's end before [`Run::frames`] of them, in place of it
+    /// (M6 Z3).
+    #[serde(default)]
+    pub tier_frames: BTreeMap<String, u32>,
+    /// For a walk that ends before its last frame on purpose, why it stands there: at the lake's shore, looking at
+    /// what it measures. Without it the manifest refuses a walk that outlasts its rail, and the report fails one
+    /// whose frames stood still (M6 Z3).
+    #[serde(default)]
+    pub stands: Option<String>,
     /// By tier, the counting run of this manifest that drew this run's frames with a count a timed frame can't carry
     /// (`--measure-pixels`), which `seen`'s rows marked `counted` and [`Run::share`] read. A phone's may be a
     /// desktop's run at the phone's shape, where only the desktops count the row.
@@ -362,6 +393,10 @@ fn three() -> u32 {
     3
 }
 
+fn thirteen() -> f32 {
+    13.0
+}
+
 fn yes() -> bool {
     true
 }
@@ -381,11 +416,39 @@ pub struct Unit {
     pub seconds: u32,
 }
 
-/// A sitting: units in order, each tier's alone, their stated lengths within [`ScaleBench::sitting_seconds`].
+/// A sitting: units in order, each tier's and kind's alone, their stated lengths within
+/// [`ScaleBench::sitting_seconds`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sitting {
     pub tier: usize,
+    pub kind: Kind,
     pub units: Vec<Unit>,
+    /// Whether it is its tier and kind's first, which the plan puts ahead of the rest: the end loads of its units
+    /// set the kind's load limit on its tier (`bench-scale calibrate`, M6 Z3). Its rounds count like any other's.
+    pub calibrates: bool,
+}
+
+/// What kind of load a run puts on the machine (M6 Z3): a fight's simulation and a nature zone's foliage, water and
+/// weather lift the load a unit leaves more than a walk of the district does, so each has its own limit on each
+/// tier ([`super::limits`]), and a sitting holds one kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, Deserialize)]
+pub enum Kind {
+    /// A run that plays a fight: an arena's, or a replay's.
+    Fights,
+    /// A walk or stand in the nature zone.
+    Nature,
+    /// Everything else: the district's walks and stands, the interface, the look-dev stage.
+    Rest,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Fights => "fights",
+            Self::Nature => "nature",
+            Self::Rest => "the rest",
+        }
+    }
 }
 
 impl Sitting {
@@ -416,9 +479,17 @@ impl ScaleBench {
         let name_ok = |name: &str| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         };
-        if self.rounds == 0 || self.sitting_seconds == 0 || self.load_bound.is_nan() || self.load_bound <= 0.0
+        if self.rounds == 0
+            || self.sitting_seconds == 0
+            || self.load_bound.is_nan()
+            || self.load_bound <= 0.0
+            || self.load_limit_ceiling.is_nan()
+            || self.load_limit_ceiling < self.load_bound
         {
-            return Err("rounds, sitting_seconds and load_bound must be above 0".into());
+            return Err(
+                "rounds, sitting_seconds and load_bound must be above 0, and load_limit_ceiling at least load_bound"
+                    .into(),
+            );
         }
         if self.tiers.is_empty() || self.runs.is_empty() {
             return Err("the manifest lists no tier or no run".into());
@@ -493,6 +564,14 @@ impl ScaleBench {
                     "{what}: `proposals` is how many times a proposal a row may read, above 0"
                 ));
             }
+            if let Some(tier) = run.tier_frames.iter().find(|(tier, frames)| !run.on(tier) || **frames == 0) {
+                return Err(format!(
+                    "{what}: `tier_frames` gives {tier:?}: frames above 0, on a tier it is on"
+                ));
+            }
+            if run.stands.as_deref().is_some_and(|why| why.trim().is_empty()) {
+                return Err(format!("{what}: `stands` says why its walk ends before its last frame"));
+            }
             if !run.seen.is_empty() && run.unseen.is_some() {
                 return Err(format!("{what} has `seen` and says why it has none"));
             }
@@ -502,6 +581,15 @@ impl ScaleBench {
             for seen in &run.seen {
                 if !arm(&seen.arm) {
                     return Err(format!("{what}: its `seen` {:?} names an arm it doesn't have", seen.row));
+                }
+                // A run of one arm is read on its own rounds alone, so a counted row would be read nowhere and pass
+                // unseen (M6 Z3's review, R8): only a pair's report reads its counting run.
+                if seen.counted && run.variants.is_empty() {
+                    return Err(format!(
+                        "{what}: its `seen` {:?} is counted, which only a pair reads; a run of one arm proves its \
+                         subject on its own rounds",
+                        seen.row
+                    ));
                 }
                 if seen.least == 0 || seen.tier_least.iter().any(|(tier, least)| !run.on(tier) || *least == 0)
                 {
@@ -722,11 +810,53 @@ impl ScaleBench {
         units
     }
 
+    /// The walks that outlast their rail on a tier without saying why ([`Run::stands`]), each in words (M6 Z3):
+    /// the frames past a rail's end all draw its last view, and the median is that view's. `rails` gives each
+    /// rail's length in metres; a walk on one it doesn't know is named too.
+    pub fn outlasted(&self, rails: &BTreeMap<String, f64>) -> Vec<String> {
+        let mut found = Vec::new();
+        for (run, tier) in self.runs.iter().flat_map(|run| self.tiers.iter().map(move |tier| (run, tier))) {
+            if run.stands.is_some() || !run.on(&tier.name) {
+                continue;
+            }
+            let own = run.tier_args.get(&tier.name).into_iter().flatten();
+            let args: Vec<&String> = run.args.iter().chain(own).collect();
+            let arms: Vec<&[String]> = match run.variants.as_slice() {
+                [] => vec![&[]],
+                variants => variants.iter().map(|variant| variant.args.as_slice()).collect(),
+            };
+            for arm in arms {
+                let all: Vec<&String> = args.iter().copied().chain(arm).collect();
+                let Some(walk) =
+                    all.iter().rposition(|arg| *arg == "--zone-walk").and_then(|at| all.get(at + 1))
+                else {
+                    continue;
+                };
+                let (rail, speed) = walk.split_once(':').map_or((walk.as_str(), None), |(rail, speed)| {
+                    (rail, Some(speed.parse::<f64>().unwrap_or(f64::INFINITY)))
+                });
+                let counts = all.iter().any(|arg| *arg == "--draw-every");
+                let steps = self.frames(run, tier, None) * if counts { 1 } else { tier.steps };
+                let walked = f64::from(steps) * speed.unwrap_or(WALK_SPEED) / 60.0;
+                let length = rails.get(rail).copied().unwrap_or(0.0);
+                if walked > length + 0.01 {
+                    found.push(format!(
+                        "{} on {}: {steps} steps go {walked:.0} m along `{walk}`, {length:.0} m long",
+                        run.name, tier.name
+                    ));
+                }
+            }
+        }
+        found.dedup();
+        found
+    }
+
     /// The frames a run's bench measures on `tier`.
     pub fn frames(&self, run: &Run, tier: &Tier, smoke: Option<Smoke>) -> u32 {
-        let frames = match run.frames {
-            Frames::Lap => tier.lap,
-            Frames::Count(count) => count,
+        let frames = match (run.tier_frames.get(&tier.name), run.frames) {
+            (Some(own), _) => *own,
+            (None, Frames::Lap) => tier.lap,
+            (None, Frames::Count(count)) => count,
         };
         smoke.map_or(frames, |smoke| frames.min(smoke.frames))
     }
@@ -740,36 +870,78 @@ impl ScaleBench {
         u32::try_from(u64::from(tier.startup_seconds) + drawing).unwrap_or(u32::MAX)
     }
 
-    /// The timed units packed into sittings, in order: each sitting one tier's, none past
-    /// [`Self::sitting_seconds`] by its units' stated lengths, and a round's units of a pair in one sitting.
+    /// The timed units packed into sittings, in order: each sitting one tier's and one [`Kind`]'s, none past
+    /// [`Self::sitting_seconds`] by its units' stated lengths, and a round's units of a pair in one sitting. Each
+    /// tier and kind's first sitting goes ahead of the rest (`calibrates`): those set the load limits (M6 Z3), so
+    /// each tier and kind's heaviest run (the longest round by its units' stated lengths) is packed into it. Each run
+    /// an exit test judges ([`Run::judged`]) opens a sitting of its own, a pair's arms together, so it starts
+    /// against the manifest's bound on a quiet machine.
     pub fn sittings(&self, smoke: Option<Smoke>) -> Vec<Sitting> {
-        let units = self.units(smoke);
+        let mut units = self.units(smoke);
+        // Each tier and kind's heaviest run, by a round's stated seconds over its arms.
+        let mut round_seconds: BTreeMap<(usize, Kind, usize), u32> = BTreeMap::new();
+        for unit in units.iter().filter(|unit| unit.round == 1) {
+            *round_seconds.entry((unit.tier, self.runs[unit.run].kind(), unit.run)).or_default() +=
+                unit.seconds;
+        }
+        let mut heaviest: BTreeMap<(usize, Kind), (u32, usize)> = BTreeMap::new();
+        for ((tier, kind, run), seconds) in round_seconds {
+            let entry = heaviest.entry((tier, kind)).or_insert((seconds, run));
+            // The first in the manifest's order among equals.
+            if seconds > entry.0 {
+                *entry = (seconds, run);
+            }
+        }
+        // Within a round and tier, the runs by kind, each kind's in its order, its heaviest first in round 1.
+        units.sort_by_key(|unit| {
+            let kind = self.runs[unit.run].kind();
+            let first =
+                unit.round == 1 && heaviest.get(&(unit.tier, kind)).is_some_and(|(_, run)| *run == unit.run);
+            (unit.round, unit.tier, kind, !first)
+        });
         let mut sittings: Vec<Sitting> = Vec::new();
         let mut index = 0;
         while index < units.len() {
             // A pair's variants for one round go together, so they alternate inside one hold.
             let unit = &units[index];
+            let kind = self.runs[unit.run].kind();
             let group = units[index..]
                 .iter()
                 .take_while(|next| next.run == unit.run && next.tier == unit.tier && next.round == unit.round)
                 .count();
             let block = &units[index..index + group];
             let seconds: u32 = block.iter().map(|unit| unit.seconds).sum();
-            let fits = sittings.last().is_some_and(|sitting| {
-                sitting.tier == unit.tier && sitting.seconds() + seconds <= self.sitting_seconds
-            });
+            // A unit an exit test judges opens a sitting of its own, so it starts against the manifest's bound on a
+            // quiet machine; never two in one sitting.
+            let fits = !self.runs[unit.run].judged()
+                && sittings.last().is_some_and(|sitting| {
+                    sitting.tier == unit.tier
+                        && sitting.kind == kind
+                        && sitting.seconds() + seconds <= self.sitting_seconds
+                });
             if fits {
                 sittings.last_mut().expect("a sitting").units.extend_from_slice(block);
             } else if seconds <= self.sitting_seconds {
-                sittings.push(Sitting { tier: unit.tier, units: block.to_vec() });
+                sittings.push(Sitting { tier: unit.tier, kind, units: block.to_vec(), calibrates: false });
             } else {
                 // A pair too long to share a hold: each variant in a hold of its own, still alternating.
                 for unit in block {
-                    sittings.push(Sitting { tier: unit.tier, units: vec![unit.clone()] });
+                    sittings.push(Sitting {
+                        tier: unit.tier,
+                        kind,
+                        units: vec![unit.clone()],
+                        calibrates: false,
+                    });
                 }
             }
             index += group;
         }
+        let mut seen = BTreeSet::new();
+        for sitting in &mut sittings {
+            sitting.calibrates = seen.insert((sitting.tier, sitting.kind));
+        }
+        // Stable: the calibrating sittings in their order, then the rest in theirs.
+        sittings.sort_by_key(|sitting| !sitting.calibrates);
         sittings
     }
 
@@ -842,6 +1014,35 @@ impl Run {
             && !streams(&self.args)
             && !self.variants.iter().any(|variant| streams(&variant.args))
             && !self.tier_args.values().any(|args| streams(args))
+    }
+
+    /// Whether an exit test judges it on this Mac (M6 Z3): it serves one that isn't a package's pair and stands in
+    /// for nothing, or holds a line of its own (a probe's exit test 11, 14 or 15).
+    pub fn judged(&self) -> bool {
+        let serves = !self.serves.is_empty() && !self.serves.contains(&3) && self.stands_in.is_none();
+        (serves && self.devices.is_empty()) || !self.lines.is_empty()
+    }
+
+    /// What kind of load it puts on the machine ([`Kind`]): a fight where it or any arm or tier plays one
+    /// (`--arena`, `--replay`), else nature where it walks the nature zone (`--zone nature…`), else the rest.
+    pub fn kind(&self) -> Kind {
+        let every = || {
+            let variants = self.variants.iter().map(|variant| variant.args.as_slice());
+            std::iter::once(self.args.as_slice())
+                .chain(self.tier_args.values().map(Vec::as_slice))
+                .chain(variants)
+        };
+        let fights = |args: &[String]| args.iter().any(|arg| arg == "--arena" || arg == "--replay");
+        let nature = |args: &[String]| {
+            args.windows(2).any(|pair| pair[0] == "--zone" && pair[1].starts_with("nature"))
+        };
+        if every().any(fights) {
+            Kind::Fights
+        } else if every().any(nature) {
+            Kind::Nature
+        } else {
+            Kind::Rest
+        }
     }
 
     /// Whether it runs a day along its walk (`--day-length`), whose phases must start at one hour.
@@ -983,9 +1184,80 @@ mod tests {
         );
         assert_eq!(held(&batch, "fight-effects-heavy", 14, "desktop-low").len(), 2);
         assert_eq!(held(&batch, "nature-storm-effects", 14, "desktop-low").len(), 2);
+        // The phones' effects, rain and beams draw in the main pass, so their lines are on what each adds to it.
+        assert_eq!(
+            held(&batch, "fight-effects-heavy", 14, "mobile-low"),
+            [("vfx simulation".to_owned(), 0.6)]
+        );
+        assert_eq!(held(&probes, "phone-effects-heavy", 14, "mobile-low"), [("gpu main".to_owned(), 2.2)]);
+        assert!(
+            held(&batch, "nature-storm-effects", 14, "mobile-high").contains(&("gpu main".to_owned(), 0.3))
+        );
+        let rain = held(&probes, "precipitation", 11, "mobile-high");
+        assert!((rain[0].1 - 0.45).abs() < 1e-9, "{rain:?}");
         let storm = held(&probes, "day-storm", 15, "desktop-high");
         assert!((storm[0].1 - 0.825).abs() < 1e-9, "{storm:?}");
         assert!(held(&probes, "day-snowy-night", 15, "desktop-low").is_empty());
+    }
+
+    /// A probe without what proves its subject drew is refused (M6 Z3): `seen`, or why no count can say it. About
+    /// twenty once pointed the camera where their subject wasn't, and read near nothing whatever it cost.
+    #[test]
+    fn every_probe_says_what_proves_its_subject_drew() {
+        let probes = committed("probes.ron");
+        let bare: Vec<&str> = probes
+            .runs
+            .iter()
+            .filter(|run| run.seen.is_empty() && run.unseen.is_none())
+            .map(|run| run.name.as_str())
+            .collect();
+        assert!(bare.is_empty(), "these probes prove nothing drew and don't say why: {bare:?}");
+    }
+
+    /// The nature zone's rails by their points on the ground, a little under the length the sandbox walks over it.
+    fn rails() -> BTreeMap<String, f64> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../bench/nature/nature.ron");
+        let text = std::fs::read_to_string(path).expect("the nature zone");
+        let code: Vec<&str> = text.lines().map(|line| line.split("//").next().unwrap_or_default()).collect();
+        let code = code.concat();
+        let walks =
+            code.split_once("walks: [").expect("its rails").1.split_once("day: \"").expect("their end").0;
+        let mut rails = BTreeMap::new();
+        for walk in walks.split("name: \"").skip(1) {
+            let (name, rest) = walk.split_once('"').expect("a name");
+            let points =
+                rest.split_once("points: [").expect("points").1.split_once(']').expect("their end").0;
+            let numbers: Vec<f64> =
+                points.split(['(', ')', ',', ' ']).filter_map(|number| number.parse().ok()).collect();
+            let (points, []) = numbers.as_chunks::<2>() else { panic!("{name}'s points are pairs") };
+            let length =
+                points.windows(2).map(|leg| (leg[1][0] - leg[0][0]).hypot(leg[1][1] - leg[0][1])).sum();
+            rails.insert(name.to_owned(), length);
+        }
+        // The district's tour on the `budget` preset, which a lap ends on (756 m, 40 steps under a lap's), and the
+        // water garden's shelf.
+        rails.extend([("tour".to_owned(), 760.0), ("shelf_wade".to_owned(), 13.9)]);
+        rails
+    }
+
+    /// No walk stands still at its rail's end for the rest of its frames without saying why (M6 Z3). Mobile-Low
+    /// steps twice a frame, so a count of frames that fits the other tiers' rail runs out there.
+    #[test]
+    fn no_walk_outlasts_its_rail() {
+        let rails = rails();
+        assert!(rails.len() > 15 && (rails["valley"] - 396.4).abs() < 0.5, "{rails:?}");
+        for name in ["scale.ron", "probes.ron"] {
+            let manifest = committed(name);
+            assert!(manifest.tiers.iter().all(|tier| tier.lap * tier.steps == 7_600), "a lap is one tour");
+            assert_eq!(manifest.outlasted(&rails), Vec::<String>::new(), "{name}");
+        }
+        let mut probes = committed("probes.ron");
+        probes.runs.retain(|run| run.name == "fog-volumes");
+        probes.runs[0].tier_frames.clear();
+        let stood = probes.outlasted(&rails);
+        assert_eq!(stood, ["fog-volumes on mobile-low: 7600 steps go 760 m along `valley`, 396 m long"]);
+        probes.runs[0].stands = Some("it looks at the mist".into());
+        assert!(probes.outlasted(&rails).is_empty());
     }
 
     /// What `seen`, `unseen` and `share` refuse.
@@ -1005,6 +1277,12 @@ mod tests {
         assert!(both.contains("says why it has none"), "{both}");
         let counted = with("seen: [(row: \"draws\", least: 1, counted: true)]");
         assert!(counted.contains("names no counting run for desktop-low"), "{counted}");
+        let single = small().replace(
+            "frames: Lap, read: [Cpu, Gpu, Counts]),",
+            "frames: Lap, read: [Cpu, Gpu, Counts], seen: [(row: \"draws\", least: 1, counted: true)]),",
+        );
+        let single = ScaleBench::parse(&single).map(|_| ()).unwrap_err();
+        assert!(single.contains("only a pair reads"), "{single}");
         let timed = with("counted_by: {\"desktop-low\": \"walk\"}");
         assert!(timed.contains("a counting run of one arm"), "{timed}");
         let share = with("share: Some((of: \"the water\", row: 40, part: \"draws\"))");
@@ -1752,9 +2030,10 @@ mod tests {
     }
 
     /// M6 W1's nature units are named from the start, every one in the nature zone, all after every earlier
-    /// unit: each earlier sitting holds the units it held without them, in their order, at its head, so no M5,
-    /// B4 or B5 unit moves among its own; and the storm, blizzard and sandstorm arms name their states. V4's cave
-    /// mouth comes after W1's, and W1b's every-feature walk last.
+    /// unit in the manifest; and the storm, blizzard and sandstorm arms name their states. V4's cave mouth comes
+    /// after W1's, and W1b's every-feature walk last. Since M6 Z3 a sitting holds one kind of run, its heaviest
+    /// calibrating and its judged units first, so an earlier unit's place moves when they come (`nature-fight` is a
+    /// fight): every earlier unit is still planned once, and none shares a nature sitting.
     #[test]
     fn the_nature_units_come_after_every_earlier_unit() {
         const NATURE: [&str; 11] = [
@@ -1790,15 +2069,14 @@ mod tests {
 
         let mut earlier = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
         earlier.runs.truncate(first);
-        let (before, after) = (earlier.sittings(None), manifest.sittings(None));
-        let name = |unit: &Unit| unit.name.clone();
-        let mut after = after.iter();
-        for sitting in &before {
-            let held: Vec<String> = sitting.units.iter().map(name).collect();
-            let next = after.find(|next| next.units.first().map(name).as_ref() == held.first()).unwrap();
-            let now: Vec<String> = next.units.iter().map(name).collect();
-            assert_eq!(now[..held.len()], held[..], "a sitting of {} keeps its units", held[0]);
-            assert!(now[held.len()..].iter().all(|unit| NATURE.iter().any(|run| unit.starts_with(run))));
+        let after = manifest.sittings(None);
+        for unit in earlier.units(None) {
+            let holding: Vec<&Sitting> = after
+                .iter()
+                .filter(|sitting| sitting.units.iter().any(|other| other.name == unit.name))
+                .collect();
+            assert_eq!(holding.len(), 1, "{} is planned once", unit.name);
+            assert_ne!(holding[0].kind, Kind::Nature, "{} shares no nature sitting", unit.name);
         }
     }
 }

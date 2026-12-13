@@ -40,8 +40,9 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use super::limits::{self, LoadLimits};
 use super::log::{Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column};
-use super::manifest::{Device, Read, Run, ScaleBench, SeenAt, Tier, Unit};
+use super::manifest::{Device, Read, Run, ScaleBench, Seen, SeenAt, Tier, Unit};
 use super::reference::Reference;
 use super::status::Status;
 
@@ -153,9 +154,13 @@ pub struct Inputs<'a> {
 struct Round {
     round: u32,
     log: Log,
-    /// The machine's load, where a timed round read it over the manifest's bound as it started or as it ended (M6
-    /// Z3): nothing timed in it counts.
+    /// The machine's load, where a timed round read it over its bound as it started, or over its kind's limit as
+    /// it ended (M6 Z3, [`super::limits::bounds`]): nothing timed in it counts.
     busy: Option<f64>,
+    /// The load a timed round ended at, where it is over the start's bound and no limit holds for its kind (the
+    /// window isn't calibrated, `load-limits.ron`): said, voiding nothing, since a bench's own threads raise the
+    /// load it leaves.
+    end_load: Option<f64>,
     trace: Option<String>,
 }
 
@@ -461,8 +466,9 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
          prepasses and shadows as one depth-only row and a pass on the frames with no upload in flight (the exit \
          run's rules), a GPU table printing a pass row's figure on those frames, from the round its verdict \
          reads, beside its every frame. Where they don't overlap, every GPU row is judged on every frame, the \
-         prepasses and shadows apart. The display's 60 Hz lock voids a round either way. A unit that started or \
-         ended above a load of {} is void, on the CPU too, and its run says so. Times in ms: p50 / p95 / worst @ metres along the walk, the \
+         prepasses and shadows apart. The display's 60 Hz lock voids a round either way. A sitting's first unit that \
+         started above a load of {}, or a unit that started after another of its sitting or ended above its tier \
+         and kind's limit (`load-limits.ron`), is void, on the CPU too, and its run says so. Times in ms: p50 / p95 / worst @ metres along the walk, the \
          budget in brackets; **bold is over** its budget, and the last column says by how much. A verdict reads \
          a p95 alone, so a bold p50 or worst frame is over its budget without failing anything; a figure no \
          verdict reads is unmarked, in a run's column and its baseline's: a pass row's every-frame figure where \
@@ -479,6 +485,44 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         units.len(),
         manifest.load_bound
     );
+    match LoadLimits::read(inputs.logs) {
+        Some(limits) => {
+            let each: Vec<String> = limits.limits.iter().map(limits::Limit::describe).collect();
+            // A limit whose sitting ended over what a build reads may have come from a busy machine (M6 Z3's
+            // review, R15): it would pass the busy rounds it is meant to void.
+            for limit in limits.limits.iter().filter(|limit| limit.suspect(manifest)) {
+                let why = format!(
+                    "load limit {} is suspect: its highest end is over {}, what a build reads; move sitting {} to \
+                     void/, run it again and calibrate again",
+                    limit.describe(),
+                    manifest.load_limit_ceiling,
+                    limit.sitting
+                );
+                let _ = writeln!(out, "**Fail:** {why}.\n");
+                failures.push(why);
+            }
+            let _ = writeln!(
+                out,
+                "**Load limits** (`{}`, from the calibrating sittings): {}.\n",
+                limits::FILE,
+                each.join(", ")
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "**Not calibrated:** no `{}` in the batch's folder, so every start is held to {} and an end over \
+                 it is only said: run `cargo xtask bench-scale calibrate` once each tier and kind's first sitting \
+                 has run.\n",
+                limits::FILE,
+                manifest.load_bound
+            );
+        }
+    }
+    for why in void_twice_by_its_end(inputs, &units, &statuses) {
+        let _ = writeln!(out, "**Fail:** {why}.\n");
+        failures.push(why);
+    }
     if inputs.baseline.is_some() {
         let _ = writeln!(
             out,
@@ -559,7 +603,8 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
              field the least of the valid rounds; counts p50 / worst. Two arms' cells can come from two rounds, \
              so no cell less another is a cost: the differences under each table are, each arm less the base \
              arm in the same round, over the rounds valid in both, their median beside the base arm's own spread \
-             from round to round, and *beyond the spread* or *within it*. Beside a GPU pass row, \
+             from round to round, and *beyond the spread* or *within it*, and how far the differences themselves \
+             spread, which says how steady the cost is. Beside a GPU pass row, \
              its frames with no upload in flight (no new asset's bytes and no raised texture level from two frames \
              before to one after; a frame's own buffer writes are still in), from the valid round with the least \
              p95 there, a diagnostic: an upload lands in whichever passes are drawing, so arms that upload \
@@ -589,6 +634,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 run.variants.iter().map(|variant| variant.name.as_str()).zip(&variants).collect();
             let counted = companion(inputs, &units, &statuses, run, tier);
             let blind = not_seen(run, tier, &arms, counted.as_ref());
+            seen_floors_note(&mut notes, run, tier, &arms, counted.as_ref());
             for row in &run.rows {
                 // A time of frames the subject wasn't in prices nothing, so none is printed (M6 Z3).
                 let priced = blind.is_empty()
@@ -615,6 +661,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 let what = format!("{} {}", title(&tier.name), variant.name);
                 load_note(&mut notes, manifest, rounds, &what);
                 exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
+                stood_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
             }
         }
@@ -735,11 +782,13 @@ fn section(
     }
     load_note(out, manifest, rounds, "");
     exercised_note(out, failures, run, tier, rounds, "");
+    stood_note(out, failures, run, tier, rounds, "");
     if run.timed {
         rounds_table(out, rounds);
     }
     let beside_name = run.beside.as_deref().unwrap_or("baseline");
     let blind = not_seen(run, tier, &[("", rounds)], None);
+    seen_floors_note(out, run, tier, &[("", rounds)], None);
     if !blind.is_empty() {
         not_seen_note(out, failures, run, tier, &blind);
     }
@@ -808,6 +857,36 @@ fn section(
     }
 }
 
+/// The units voided twice by their end alone, a line each (M6 Z3's review, S9): the round in the folder and the
+/// one moved to `void/` both started within their bound and ended over their kind's limit, so the limit is low for
+/// the unit, not the machine busy, and running it again would loop. Each says to calibrate with it.
+fn void_twice_by_its_end(
+    inputs: &Inputs<'_>,
+    units: &[Unit],
+    statuses: &BTreeMap<&str, Option<Status>>,
+) -> Vec<String> {
+    let manifest = inputs.manifest;
+    let Some(limits) = LoadLimits::read(inputs.logs) else { return Vec::new() };
+    let mut said = Vec::new();
+    for unit in units.iter().filter(|unit| unit.device.is_none() && manifest.runs[unit.run].timed) {
+        if statuses.get(unit.name.as_str()).is_none_or(Option::is_none) {
+            continue;
+        }
+        let limit = limits.limit(&manifest.tiers[unit.tier].name, manifest.runs[unit.run].kind());
+        if let Ok((now, before)) = limits::voided_twice_by_its_end(manifest, limit, inputs.logs, &unit.name) {
+            said.push(format!(
+                "{} was voided twice by its end alone ({before:.1}, then {now:.1}, over its kind's limit of {:.1}, \
+                 each start within its bound): the limit is low for it, not the machine busy; calibrate with it, \
+                 `cargo xtask bench-scale calibrate --with {}`, rather than running it again",
+                unit.name,
+                limit.unwrap_or_default(),
+                unit.name
+            ));
+        }
+    }
+    said
+}
+
 /// The rounds a busy machine voids, each with its load (M6 Z3).
 fn load_note(out: &mut String, manifest: &ScaleBench, rounds: &Rounds, what: &str) {
     let busy: Vec<String> = rounds
@@ -819,10 +898,28 @@ fn load_note(out: &mut String, manifest: &ScaleBench, rounds: &Rounds, what: &st
         let what = if what.is_empty() { String::new() } else { format!("{what}: ") };
         let _ = writeln!(
             out,
-            "{what}**void, the machine busy:** {}, above the load of {} as the round started or ended; its times \
-             count for nothing.\n",
+            "{what}**void, the machine busy:** {}, above the load of {} as a sitting's first round started, or its \
+             kind's limit (`{}`) as a later one started or any ended; its times count for nothing.\n",
             busy.join(", "),
-            manifest.load_bound
+            manifest.load_bound,
+            limits::FILE
+        );
+    }
+    let ended: Vec<String> = rounds
+        .rounds
+        .iter()
+        .filter_map(|round| Some(format!("r{} at {:.1}", round.round, round.end_load?)))
+        .collect();
+    if !ended.is_empty() {
+        let what = if what.is_empty() { String::new() } else { format!("{what}: ") };
+        let _ = writeln!(
+            out,
+            "{what}ended over the start's load of {}: {}. No limit holds for its kind: run \
+             `cargo xtask bench-scale calibrate` once each tier and kind's first sitting has run (`{}`); until \
+             then this voids nothing.\n",
+            manifest.load_bound,
+            ended.join(", "),
+            limits::FILE
         );
     }
 }
@@ -848,6 +945,36 @@ fn unexercised(run: &Run, rounds: &Rounds) -> Vec<String> {
     missed
 }
 
+/// How many of a hundred frames a walk may stand still in: its last steps onto the rail's end.
+const STOOD_PERCENT: u64 = 1;
+
+/// Says a walk stood still at its rail's end ([`Log::stood`](super::log::Log::stood)), and fails the run unless it
+/// gives a reason ([`Run::stands`]): those frames all draw one view, so its median can be that view's (M6 Z3).
+fn stood_note(
+    out: &mut String,
+    failures: &mut Vec<String>,
+    run: &Run,
+    tier: &Tier,
+    rounds: &Rounds,
+    arm: &str,
+) {
+    let phases = rounds.rounds.iter().flat_map(|round| &round.log.stood);
+    let still = phases.filter(|(_, (stood, frames))| stood * 100 > frames * STOOD_PERCENT);
+    let Some((phase, (stood, frames))) =
+        still.max_by_key(|(_, (stood, frames))| stood * 1_000 / frames.max(&1))
+    else {
+        return;
+    };
+    let arm = if arm.is_empty() { String::new() } else { format!(" ({arm})") };
+    let what = format!("its walk stood still in {stood} of {frames} frames ({phase})");
+    if let Some(why) = &run.stands {
+        let _ = writeln!(out, "{}{arm}: {what}, as meant: {why}.\n", title(&tier.name));
+        return;
+    }
+    let _ = writeln!(out, "{}{arm}: **stood still:** {what}.\n", title(&tier.name));
+    failures.push(format!("{}{arm} on {}: {what}", run.name, tier.name));
+}
+
 /// Fails a run whose named rows weren't exercised ([`Run::exercised`]), and says which.
 fn exercised_note(
     out: &mut String,
@@ -861,10 +988,14 @@ fn exercised_note(
     if missed.is_empty() {
         return;
     }
+    let judged = verdict::judges(run, arm);
     let arm = if arm.is_empty() { String::new() } else { format!(" ({arm})") };
     let _ =
         writeln!(out, "{}{arm}: **its subject didn't draw:** {}.\n", title(&tier.name), missed.join(", "));
-    failures.push(format!("{}{arm} on {}: {}", run.name, tier.name, missed.join(", ")));
+    // A run an exit test's verdict reads fails there, once (`verdict::judge`); every other run fails here.
+    if !judged {
+        failures.push(format!("{}{arm} on {}: {}", run.name, tier.name, missed.join(", ")));
+    }
 }
 
 /// The rounds of the counting run that counts for `run` on `tier` ([`Run::counted_by`]), with its name: on the tier
@@ -900,8 +1031,74 @@ fn counted_at(round: &Round, phase: &str, row: &str, at: SeenAt) -> u64 {
     }
 }
 
+/// The rounds a `seen` row is read on: the counting run's for a row only it counts, else the arms it names.
+fn seen_by<'a>(
+    seen: &Seen,
+    arms: &[(&'a str, &'a Rounds)],
+    companion: Option<&'a (&'a str, Rounds)>,
+) -> Vec<(&'a str, &'a Rounds)> {
+    if seen.counted {
+        companion.iter().map(|(name, rounds)| (*name, rounds)).collect()
+    } else {
+        arms.iter()
+            .filter(|(arm, _)| seen.arm.as_deref().is_none_or(|named| named == *arm))
+            .copied()
+            .collect()
+    }
+}
+
+/// A `seen` row's floor for one arm on `tier` (M6 Z3): the larger of the manifest's least, counted on the `ci`
+/// preset, and half the most any of that arm's own rounds counted (the bench's preset, `budget`, is denser), so a
+/// round that saw a quarter of what the same arm saw in another round fails; with the arm's most where that is the
+/// larger. Never across arms: a pair's arms can differ by design (one menu against three), and the busier arm's
+/// count says nothing of what the other must draw.
+fn seen_floor(seen: &Seen, tier: &Tier, rounds: &Rounds) -> (u64, Option<u64>) {
+    let least = seen.least_on(&tier.name);
+    let phase = phase_of_counts(rounds);
+    let most =
+        rounds.rounds.iter().map(|round| counted_at(round, phase, &seen.row, seen.at)).max().unwrap_or(0);
+    if most / 2 > least { (most / 2, Some(most)) } else { (least, None) }
+}
+
+/// Each `seen` row's floor on `tier` and where it came from, one line (M6 Z3).
+fn seen_floors_note(
+    out: &mut String,
+    run: &Run,
+    tier: &Tier,
+    arms: &[(&str, &Rounds)],
+    companion: Option<&(&str, Rounds)>,
+) {
+    if run.seen.is_empty() || arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
+        return;
+    }
+    let floor = |seen: &Seen, rounds: &Rounds| {
+        let (floor, most) = seen_floor(seen, tier, rounds);
+        let from = most.map_or_else(
+            || "the manifest's".to_owned(),
+            |most| format!("half the arm's {}", thousands(most)),
+        );
+        format!("{} ({from})", thousands(floor))
+    };
+    let floors: Vec<String> = run
+        .seen
+        .iter()
+        .map(|seen| {
+            let read_by = seen_by(seen, arms, companion);
+            let each: Vec<String> = match read_by.as_slice() {
+                [(_, rounds)] => vec![floor(seen, rounds)],
+                read_by => {
+                    read_by.iter().map(|(who, rounds)| format!("{who} {}", floor(seen, rounds))).collect()
+                }
+            };
+            format!("`{}` at {} ≥ {}", seen.row, seen.at.name(), each.join(", "))
+        })
+        .collect();
+    let _ = writeln!(out, "{}: seen floors: {}.\n", title(&tier.name), floors.join("; "));
+}
+
 /// What a run's `seen` didn't reach on `tier`, a line each, over the arms (by name) that have a round, or over the
-/// counting run's rounds for a row only it counts (M6 Z3): every round must reach the least.
+/// counting run's rounds for a row only it counts (M6 Z3): every round must reach its own arm's floor
+/// ([`seen_floor`]).
 fn not_seen(
     run: &Run,
     tier: &Tier,
@@ -913,16 +1110,8 @@ fn not_seen(
         return short;
     }
     for seen in &run.seen {
-        let least = seen.least_on(&tier.name);
-        let read_by: Vec<(&str, &Rounds)> = if seen.counted {
-            companion.iter().map(|(name, rounds)| (*name, rounds)).collect()
-        } else {
-            arms.iter()
-                .filter(|(arm, _)| seen.arm.as_deref().is_none_or(|named| named == *arm))
-                .copied()
-                .collect()
-        };
-        for (who, rounds) in read_by {
+        for (who, rounds) in seen_by(seen, arms, companion) {
+            let (least, _) = seen_floor(seen, tier, rounds);
             if seen.counted && rounds.rounds.is_empty() {
                 short.push(format!("`{who}`, which counts its `{}`, hasn't run", seen.row));
             }
@@ -1064,6 +1253,9 @@ struct Difference {
     /// p95; no spread where fewer than two of them are valid. Where the base arm doesn't run the row at all, its
     /// figure is nothing in every round, so the spread is the arm's own.
     at: [(f64, Option<f64>); 2],
+    /// How far the rounds' differences themselves spread at p50 and at p95, in µs: how steady the cost is, beside
+    /// the base arm's drift. None with fewer than two.
+    steady: [Option<f64>; 2],
 }
 
 impl Difference {
@@ -1073,16 +1265,18 @@ impl Difference {
         };
         let (arm, base) = (read(arm), read(base));
         let both: Vec<u32> = arm.keys().filter(|round| base.contains_key(round)).copied().collect();
+        let differences = |pick: fn(&(f64, f64)) -> f64| -> Vec<f64> {
+            both.iter().map(|round| pick(&arm[round]) - pick(&base[round])).collect()
+        };
         let at = |pick: fn(&(f64, f64)) -> f64| {
-            let differences: Vec<f64> =
-                both.iter().map(|round| pick(&arm[round]) - pick(&base[round])).collect();
             let mut values: Vec<f64> = base.values().map(pick).collect();
             if values.iter().all(|value| *value == 0.0) {
                 values = arm.values().map(pick).collect();
             }
-            (median(differences), spread(&values))
+            (median(differences(pick)), spread(&values))
         };
-        Self { at: [at(|read| read.0), at(|read| read.1)], rounds: both }
+        let steady = [spread(&differences(|read| read.0)), spread(&differences(|read| read.1))];
+        Self { at: [at(|read| read.0), at(|read| read.1)], steady, rounds: both }
     }
 
     /// "+0.120 / −0.030": the medians times `factor`.
@@ -1094,13 +1288,16 @@ impl Difference {
         format!("{} / {}", at[0], at[1])
     }
 
-    /// "r1, r2 | +0.040, beyond the spread (0.012) | −0.010, within the spread (0.050)".
+    /// "r1, r2 | +0.040, beyond the spread (0.012), the differences within 0.004 | −0.010, within the spread
+    /// (0.050), the differences within 0.020".
     fn cells(&self) -> String {
         if self.rounds.is_empty() {
             return "**none:** no round is valid in both arms | not judged | not judged".to_owned();
         }
         let rounds: Vec<String> = self.rounds.iter().map(|round| format!("r{round}")).collect();
-        let each = self.at.map(|(difference, spread)| {
+        let each = self.at.iter().zip(self.steady).map(|(&(difference, spread), steady)| {
+            let steady =
+                steady.map_or_else(String::new, |steady| format!(", the differences within {}", ms(steady)));
             let said = match spread {
                 Some(spread) if difference.abs() > spread => {
                     format!("**beyond the spread** ({})", ms(spread))
@@ -1108,8 +1305,9 @@ impl Difference {
                 Some(spread) => format!("within the spread ({})", ms(spread)),
                 None => "one valid round: no spread to read it against".to_owned(),
             };
-            format!("{}, {said}", signed(difference))
+            format!("{}, {said}{steady}", signed(difference))
         });
+        let each: Vec<String> = each.collect();
         format!("{} | {} | {}", rounds.join(", "), each[0], each[1])
     }
 }
@@ -2202,6 +2400,7 @@ fn gather(
     device: Option<usize>,
 ) -> Rounds {
     let mut rounds = Vec::new();
+    let limits = LoadLimits::read(inputs.logs);
     for unit in units.iter().filter(|unit| {
         unit.run == run && unit.tier == tier && unit.variant == variant && unit.device == device
     }) {
@@ -2213,12 +2412,20 @@ fn gather(
             continue;
         };
         let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
-        // A round of counts alone reads no time, so no load voids it.
-        let busy =
-            [status.load, status.load_end].into_iter().flatten().reduce(f64::max).filter(|&load| {
-                inputs.manifest.runs[run].timed && load > f64::from(inputs.manifest.load_bound)
-            });
-        rounds.push(Round { round: unit.round, log: Log::parse(&text), busy, trace });
+        // A round of counts alone reads no time, so no load voids it. A sitting's first unit's start is held to the
+        // manifest's bound; a later one's, and every end, to its kind's limit, which the window's calibrating
+        // sittings set: a bench's threads lift the load it leaves behind (`limits`).
+        let manifest = inputs.manifest;
+        let timed = manifest.runs[run].timed;
+        let kind = manifest.runs[run].kind();
+        let (start, end) =
+            limits::bounds(manifest, limits.as_ref(), &manifest.tiers[tier].name, kind, status.opened);
+        let started = status.load.filter(|&load| load > f64::from(start));
+        let ended = status.load_end.filter(|&load| end.is_some_and(|end| load > f64::from(end)));
+        let busy = [started, ended].into_iter().flatten().reduce(f64::max).filter(|_| timed);
+        let end_load =
+            status.load_end.filter(|&load| timed && end.is_none() && load > f64::from(manifest.load_bound));
+        rounds.push(Round { round: unit.round, log: Log::parse(&text), busy, end_load, trace });
     }
     rounds.sort_by_key(|round| round.round);
     Rounds { rounds }
@@ -2231,7 +2438,7 @@ fn baseline(inputs: &Inputs<'_>, manifest: &ScaleBench, name: &str, tier: &Tier)
         .filter_map(|round| {
             let text =
                 std::fs::read_to_string(folder.join(format!("{name}.{}.r{round}.log", tier.name))).ok()?;
-            Some(Round { round, log: Log::parse(&text), busy: None, trace: None })
+            Some(Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None })
         })
         .collect();
     (!rounds.is_empty()).then_some(Rounds { rounds })
@@ -2323,7 +2530,13 @@ mod tests {
         Rounds {
             rounds: (1..)
                 .zip(logs)
-                .map(|(round, text)| Round { round, log: Log::parse(text), busy: None, trace: None })
+                .map(|(round, text)| Round {
+                    round,
+                    log: Log::parse(text),
+                    busy: None,
+                    end_load: None,
+                    trace: None,
+                })
                 .collect(),
         }
     }
@@ -3008,20 +3221,175 @@ mod tests {
             [(5_300.0, valid), (5_820.0, valid), (6_100.0, valid)],
             [(5_000.0, valid), (5_500.0, valid), (6_000.0, valid)],
         );
-        assert!(drifted.contains("r1, r2, r3 | +0.300, within the spread (1.000)"), "{drifted}");
+        assert!(
+            drifted.contains("r1, r2, r3 | +0.300, within the spread (1.000), the differences within 0.220"),
+            "{drifted}"
+        );
         // The same cost over rounds that agree is beyond it.
         let steady = table(
             [(5_300.0, valid), (5_320.0, valid), (5_310.0, valid)],
             [(5_000.0, valid), (5_010.0, valid), (5_000.0, valid)],
         );
-        assert!(steady.contains("+0.310, **beyond the spread** (0.010)"), "{steady}");
+        assert!(
+            steady.contains("+0.310, **beyond the spread** (0.010), the differences within 0.010"),
+            "{steady}"
+        );
+    }
+
+    /// A `seen` floor is the larger of the manifest's least and half the arm's own most (M6 Z3): the `ci` counts the
+    /// least came from are sparser than the bench's, so a round that saw a fifth of what another saw fails.
+    #[test]
+    fn a_seen_floor_is_half_the_windows_most_where_that_is_more() {
+        let batch = manifest();
+        let mut run = batch.runs.iter().find(|run| run.variants.is_empty()).unwrap().clone();
+        run.seen = vec![Seen {
+            row: "lights".into(),
+            arm: None,
+            least: 100,
+            tier_least: BTreeMap::new(),
+            at: SeenAt::P50,
+            counted: false,
+        }];
+        let tier = &batch.tiers[0];
+        let round = |round, lights| Round {
+            round,
+            log: Log::parse(&count_line("drawn", "lights", [lights, lights, lights], None)),
+            busy: None,
+            end_load: None,
+            trace: None,
+        };
+        let floors = |rounds: &Rounds| {
+            let mut out = String::new();
+            seen_floors_note(&mut out, &run, tier, &[("", rounds)], None);
+            (not_seen(&run, tier, &[("", rounds)], None), out)
+        };
+        let (short, out) = floors(&Rounds { rounds: vec![round(1, 1_000), round(2, 200)] });
+        assert!(short.len() == 1 && short[0].starts_with("r2 read 200 of `lights`"), "{short:?}");
+        assert!(out.contains("`lights` at p50 ≥ 500 (half the arm's 1,000)"), "{out}");
+        let (short, out) = floors(&Rounds { rounds: vec![round(1, 150), round(2, 120)] });
+        assert!(short.is_empty(), "{short:?}");
+        assert!(out.contains("`lights` at p50 ≥ 100 (the manifest's)"), "{out}");
+    }
+
+    /// The rows a unit must exercise fail where no verdict reads them (M6 Z3's review, R13): the trip stands in for
+    /// a trip to another zone, and `judge` returns before its rows, so its own note fails them.
+    #[test]
+    fn a_stand_ins_unexercised_rows_fail_in_its_note() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let tier = &batch.tiers[0];
+        let blank = Rounds { rounds: vec![counted_round(1, "nothing", 1)] };
+        let trip = batch.run("trip").unwrap();
+        assert!(trip.stands_in.is_some() && !trip.exercised.is_empty());
+        assert!(!verdict::judges(trip, ""), "a stand-in is judged on nothing");
+        let (mut out, mut failures) = (String::new(), Vec::new());
+        exercised_note(&mut out, &mut failures, trip, tier, &blank, "");
+        assert!(failures.len() == 1 && failures[0].starts_with("trip on desktop-high:"), "{failures:?}");
+        // A run an exit test's verdict reads fails there, once, and not in its note.
+        let fight = batch.run("district-fight").unwrap();
+        assert!(verdict::judges(fight, "") && !fight.exercised.is_empty());
+        let (mut out, mut failures) = (String::new(), Vec::new());
+        exercised_note(&mut out, &mut failures, fight, tier, &blank, "");
+        assert!(failures.is_empty() && out.contains("its subject didn't draw"), "{failures:?}");
+    }
+
+    /// The crowd's off arm is read against its on arm and judged on nothing by exit test 6 (M6 Z3's review, R13), so
+    /// `crowd-hold`'s off arm, which serves nothing else, fails its unexercised rows in its own note; its on arm,
+    /// and `crowd-tour`'s off arm (exit test 5 reads it), fail in their verdicts.
+    #[test]
+    fn the_crowds_off_arm_fails_its_unexercised_rows_in_its_note() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let tier = &batch.tiers[0];
+        let blank = Rounds { rounds: vec![counted_round(1, "nothing", 1)] };
+        let hold = batch.run("crowd-hold").unwrap();
+        assert!(!verdict::judges(hold, "off") && verdict::judges(hold, "on"));
+        assert!(verdict::judges(batch.run("crowd-tour").unwrap(), "off"));
+        let (mut out, mut failures) = (String::new(), Vec::new());
+        exercised_note(&mut out, &mut failures, hold, tier, &blank, "off");
+        assert!(
+            failures.len() == 1 && failures[0].starts_with("crowd-hold (off) on desktop-high:"),
+            "{failures:?}"
+        );
+        let (mut out, mut failures) = (String::new(), Vec::new());
+        exercised_note(&mut out, &mut failures, hold, tier, &blank, "on");
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    /// One round of `row` counted `count` at every frame.
+    fn counted_round(round: u32, row: &str, count: u64) -> Round {
+        Round {
+            round,
+            log: Log::parse(&count_line("drawn", row, [count, count, count], None)),
+            busy: None,
+            end_load: None,
+            trace: None,
+        }
+    }
+
+    /// A `seen` with no arm judges each arm against its own floor, never the busiest arm's (M6 Z3's review, R11):
+    /// `hold-under-menus` on Mobile-Low draws 8 and 7 interface draws under one menu and 20 and 19 under three, all
+    /// above its least of 3, and half of 20 would fail the one-menu arms.
+    #[test]
+    fn a_seen_floor_is_each_arms_own_and_hold_under_menus_passes() {
+        let batch = manifest();
+        let mut run = batch.runs.iter().find(|run| run.variants.is_empty()).unwrap().clone();
+        run.seen = vec![Seen {
+            row: "ui draws".into(),
+            arm: None,
+            least: 3,
+            tier_least: BTreeMap::new(),
+            at: SeenAt::P50,
+            counted: false,
+        }];
+        let tier = &batch.tiers[0];
+        let arm = |count| Rounds {
+            rounds: vec![counted_round(1, "ui draws", count), counted_round(2, "ui draws", count)],
+        };
+        let [one_on, one_off, three_on, three_off] = [arm(8), arm(7), arm(20), arm(19)];
+        let arms =
+            [("one-on", &one_on), ("one-off", &one_off), ("three-on", &three_on), ("three-off", &three_off)];
+        assert!(not_seen(&run, tier, &arms, None).is_empty(), "{:?}", not_seen(&run, tier, &arms, None));
+        let mut out = String::new();
+        seen_floors_note(&mut out, &run, tier, &arms, None);
+        assert!(
+            out.contains(
+                "one-on 4 (half the arm's 8), one-off 3 (the manifest's), three-on 10 (half the arm's 20)"
+            ),
+            "{out}"
+        );
+        // Within one arm the half-most still bites: a round of the three-menu arm that drew 4 fails, against 10.
+        let short =
+            Rounds { rounds: vec![counted_round(1, "ui draws", 20), counted_round(2, "ui draws", 4)] };
+        let arms = [("one-on", &one_on), ("three-on", &short)];
+        let missed = not_seen(&run, tier, &arms, None);
+        assert!(missed.len() == 1 && missed[0].starts_with("three-on r2 read 4 of `ui draws`"), "{missed:?}");
+    }
+
+    /// Arms that differ by design pass at their own counts (M6 Z3's review, R11): a pair whose `off` arm draws a
+    /// tenth of its `on` arm's lights, both well above the least, is seen in both.
+    #[test]
+    fn arms_that_differ_by_design_each_pass_their_own_floor() {
+        let batch = manifest();
+        let mut run = batch.runs.iter().find(|run| run.variants.is_empty()).unwrap().clone();
+        run.seen = vec![Seen {
+            row: "lights".into(),
+            arm: None,
+            least: 10,
+            tier_least: BTreeMap::new(),
+            at: SeenAt::P50,
+            counted: false,
+        }];
+        let tier = &batch.tiers[0];
+        let off = Rounds { rounds: vec![counted_round(1, "lights", 40), counted_round(2, "lights", 36)] };
+        let on = Rounds { rounds: vec![counted_round(1, "lights", 400), counted_round(2, "lights", 390)] };
+        let arms = [("off", &off), ("on", &on)];
+        assert!(not_seen(&run, tier, &arms, None).is_empty(), "{:?}", not_seen(&run, tier, &arms, None));
     }
 
     /// A probe whose subject isn't in its frames prints "not seen" where its times would be, and fails (M6 Z3): the
     /// lake's reflections walked the meadow, marched 14 pixels of 14,400, and would have read as free.
     #[test]
     fn a_probe_whose_subject_didnt_draw_prints_not_seen() {
-        use super::super::manifest::{Frames, Seen, Share, Variant};
+        use super::super::manifest::{Frames, Share, Variant};
         let mut probes = manifest();
         probes.tiers.retain(|tier| tier.name == "desktop-low");
         let base = probes.runs.iter().find(|run| run.on("desktop-low") && run.variants.is_empty()).unwrap();
@@ -3075,6 +3443,7 @@ mod tests {
                     seconds: 60.0,
                     load: None,
                     load_end: None,
+                    opened: true,
                     command: String::new(),
                 };
                 status.write(&folder, &unit.name).unwrap();
@@ -3130,8 +3499,10 @@ mod tests {
         assert_eq!(pair_cell(&none, "cpu_us_p50"), "0.900");
     }
 
-    /// A machine that got busy as a round ran voids it, its CPU rows too (M6 Z3): the status file's load as the
-    /// round ended was read by nothing.
+    /// A machine that got busy as a round ran voids it, its CPU rows too (M6 Z3), once the window is calibrated
+    /// (`load-limits.ron` in the batch's folder): an end over its kind's limit voids its round, and so does the
+    /// start of a unit after its sitting's first, held to that limit and not to 8, since it starts as the one before
+    /// ended (M6 Z3's review, R12). With no file an end over 8 is only said, and every start is held to 8.
     #[test]
     fn a_round_a_busy_machine_ended_is_void() {
         let folder = std::env::temp_dir().join(format!("testkit_busy_round_{}", std::process::id()));
@@ -3142,40 +3513,152 @@ mod tests {
         batch.tiers.retain(|tier| batch.runs[0].on(&tier.name));
         batch.tiers.truncate(1);
         let units = batch.units(None);
-        for (unit, (cpu, load_end)) in units.iter().zip([(2_000.0, 13.0), (3_000.0, 2.0)]) {
-            let log = fight_round(cpu, [5_000.0, 6_000.0, 7_000.0], Some(("0.04", 100)));
-            std::fs::write(folder.join(format!("{}.log", unit.name)), log).unwrap();
-            let status = Status {
-                exit: Some(0),
-                timed_out: false,
-                seconds: 60.0,
-                load: Some(2.0),
-                load_end: Some(load_end),
-                command: String::new(),
+        assert_eq!(units.len(), 2, "two rounds, one sitting");
+        // r1 opened the sitting, quiet, and ended at 13; r2 started after it, at `start`.
+        let write = |start: f64, end: f64| {
+            for (unit, (cpu, load, load_end, opened)) in
+                units.iter().zip([(2_000.0, 2.0, end, true), (3_000.0, start, 2.0, false)])
+            {
+                let log = fight_round(cpu, [5_000.0, 6_000.0, 7_000.0], Some(("0.04", 100)));
+                std::fs::write(folder.join(format!("{}.log", unit.name)), log).unwrap();
+                let status = Status {
+                    exit: Some(0),
+                    timed_out: false,
+                    seconds: 60.0,
+                    load: Some(load),
+                    load_end: Some(load_end),
+                    opened,
+                    command: String::new(),
+                };
+                status.write(&folder, &unit.name).unwrap();
+            }
+            let statuses: BTreeMap<&str, Option<Status>> =
+                units.iter().map(|unit| (unit.name.as_str(), Status::read(&folder, &unit.name))).collect();
+            let inputs = Inputs {
+                manifest: &batch,
+                logs: &folder,
+                baseline: None,
+                reference: None,
+                commit: "",
+                smoke: false,
             };
-            status.write(&folder, &unit.name).unwrap();
-        }
-        let statuses: BTreeMap<&str, Option<Status>> =
-            units.iter().map(|unit| (unit.name.as_str(), Status::read(&folder, &unit.name))).collect();
-        let inputs = Inputs {
-            manifest: &batch,
-            logs: &folder,
-            baseline: None,
-            reference: None,
-            commit: "",
-            smoke: false,
+            gather(&inputs, &units, &statuses, 0, 0, None, None)
         };
-        let rounds = gather(&inputs, &units, &statuses, 0, 0, None, None);
+        let voids = |rounds: &Rounds| rounds.rounds.iter().map(Round::void).collect::<Vec<_>>();
+
+        // No file: ends only warn; r2's start of 7 is under 8.
+        let unbound = write(7.0, 13.0);
+        assert_eq!(voids(&unbound), [false, false], "no limit voids no end");
+        let mut said = String::new();
+        load_note(&mut said, &batch, &unbound, "");
+        assert!(
+            said.contains("ended over the start's load of 8: r1 at 13.0") && said.contains("calibrate"),
+            "{said}"
+        );
+        // No file, and a later unit starts over 8: held to 8 as before.
+        assert_eq!(voids(&write(11.0, 6.0)), [false, true]);
+
+        // Calibrated at 13 for the run's kind on its tier.
+        let limits = LoadLimits {
+            limits: vec![limits::Limit {
+                tier: batch.tiers[0].name.clone(),
+                kind: batch.runs[0].kind(),
+                highest: 11.0,
+                limit: 13.0,
+                sitting: 1,
+                with: Vec::new(),
+            }],
+        };
+        std::fs::write(folder.join(limits::FILE), sapphire_serialize::to_ron(&limits).unwrap()).unwrap();
+        let rounds = write(11.0, 13.0);
+        assert_eq!(voids(&rounds), [false, false], "a unit 2 starting at 11 under a limit of 13 is valid");
+        assert_eq!(voids(&write(14.0, 13.0)), [false, true], "and at 14 void");
+        let rounds = write(11.0, 13.5);
         std::fs::remove_dir_all(&folder).unwrap();
-        assert_eq!(rounds.rounds.len(), 2);
-        assert!(rounds.rounds[0].void() && !rounds.rounds[1].void());
+        assert_eq!(voids(&rounds), [true, false], "an end over its kind's limit voids its round");
         for (phase, row, p95) in [("cpu", "cpu frame", 3_000.0), ("gpu", "gpu frame", 6_000.0)] {
             let TimedCell::Round(round, timed) = rounds.judged(phase, row) else { panic!("{row} unread") };
             assert_eq!((round, timed.p95), (2, p95), "{row}");
         }
         let mut note = String::new();
         load_note(&mut note, &batch, &rounds, "");
-        assert!(note.contains("**void, the machine busy:** r1 at 13.0"), "{note}");
+        assert!(note.contains("**void, the machine busy:** r1 at 13.5"), "{note}");
+    }
+
+    /// A suspect limit fails the report, which prints each limit with its highest end and sitting (M6 Z3's review,
+    /// R15); a unit voided twice by its end alone, its start within bound, is named with how to calibrate with it
+    /// rather than running it again (S9).
+    #[test]
+    fn a_suspect_limit_and_a_unit_voided_twice_by_its_end_fail_the_report() {
+        let folder = std::env::temp_dir().join(format!("testkit_suspect_limit_{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("void")).unwrap();
+        let mut batch = manifest();
+        batch.runs.retain(|run| run.timed && run.variants.is_empty() && run.devices.is_empty());
+        batch.runs.truncate(1);
+        batch.tiers.retain(|tier| batch.runs[0].on(&tier.name));
+        batch.tiers.truncate(1);
+        let (tier, kind) = (batch.tiers[0].name.clone(), batch.runs[0].kind());
+        let limit = |highest: f32| limits::Limit {
+            tier: tier.clone(),
+            kind,
+            highest,
+            limit: highest + 2.0,
+            sitting: 1,
+            with: Vec::new(),
+        };
+        let write = |limits: &LoadLimits| {
+            std::fs::write(folder.join(limits::FILE), sapphire_serialize::to_ron(limits).unwrap()).unwrap();
+        };
+        let run = |batch: &ScaleBench| {
+            report(&Inputs {
+                manifest: batch,
+                logs: &folder,
+                baseline: None,
+                reference: None,
+                commit: "",
+                smoke: false,
+            })
+        };
+        write(&LoadLimits { limits: vec![limit(20.0)] });
+        let (text, failures) = run(&batch);
+        assert!(text.contains("22.0 (highest end 20.0, sitting 1)"), "{text}");
+        assert!(
+            failures.iter().any(|why| why.contains("is suspect") && why.contains("move sitting 1 to void/")),
+            "{failures:?}"
+        );
+
+        // A quiet limit: no suspect, and r2, which started after r1 within the limit and ended over it, twice.
+        write(&LoadLimits { limits: vec![limit(9.0)] });
+        let (_, failures) = run(&batch);
+        assert!(!failures.iter().any(|why| why.contains("suspect")), "{failures:?}");
+        let unit = batch.units(None).remove(1);
+        let status = |load_end| Status {
+            exit: Some(0),
+            timed_out: false,
+            seconds: 60.0,
+            load: Some(9.0),
+            load_end: Some(load_end),
+            opened: false,
+            command: String::new(),
+        };
+        let log = fight_round(2_000.0, [5_000.0, 6_000.0, 7_000.0], Some(("0.04", 100)));
+        std::fs::write(folder.join(format!("{}.log", unit.name)), &log).unwrap();
+        status(12.0).write(&folder, &unit.name).unwrap();
+        status(11.5).write(&folder.join("void"), &unit.name).unwrap();
+        let (text, failures) = run(&batch);
+        let twice = format!(
+            "{} was voided twice by its end alone (11.5, then 12.0, over its kind's limit of 11.0",
+            unit.name
+        );
+        assert!(
+            text.contains(&twice) && failures.iter().any(|why| why.contains("calibrate --with")),
+            "{failures:?}"
+        );
+        // Once alone is a busy round, run again as any other.
+        std::fs::remove_file(folder.join("void").join(format!("{}.status", unit.name))).unwrap();
+        let (_, failures) = run(&batch);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(!failures.iter().any(|why| why.contains("voided twice")), "{failures:?}");
     }
 
     fn cpu_line(row: &str, [p50, p95, worst]: [f64; 3]) -> String {

@@ -1,4 +1,4 @@
-//! `cargo xtask bench-scale prepare|plan|run|report`: the benches at scale (M5 Z1).
+//! `cargo xtask bench-scale prepare|plan|run|calibrate|report`: the benches at scale (M5 Z1).
 //!
 //! One batch measures every row exit tests 1, 2, 5, 6 and 7 ask for, and the packages' costs on and off beside
 //! exit test 3, on each tier, at any commit, and its report gives a verdict for each exit test and tier. The runs
@@ -19,6 +19,15 @@
 //! - `probes/` (or `probes-smoke/`): the same for M6's probes (M6 B9), `--probes` on `plan`, `run` and
 //!   `report`, whose runs are `bench/probes.ron`'s: they run from the same prepared content, sandbox and replays,
 //!   and their sittings and report stay apart from the batch's.
+//!
+//! `calibrate` (M6 Z3), once each tier and kind's first sitting has run (the plan puts them first), writes the
+//! window's load limits into the logs' folder, `logs/load-limits.ron` (or `probes/`'s): one a tier and kind, the
+//! highest load those sittings' units ended at plus 2, and never under 8. `run` and `report` hold every end, and a
+//! start after the first of its sitting, to its kind's limit. The file is under the commit's folder, never in a
+//! manifest, so writing it moves neither the commit nor the folder; with none, an end over 8 only warns. A tier
+//! and kind whose calibrating sitting started busy stays uncalibrated, and a limit from ends over the manifest's
+//! `load_limit_ceiling` fails the report. `--with <unit>` (repeatable) adds the end of a unit the report says was
+//! voided twice by its end alone.
 //!
 //! `report --reference <file>` (M6 B10) passes the testkit a reference, `bench/reference.ron`, by which its
 //! report judges each line on the Mac Studio, at its line times the row's factor (docs/m6-plan.md §1).
@@ -82,14 +91,16 @@ const PREPARED: &str = "preset";
 
 pub fn run(mut args: Args) -> anyhow::Result<()> {
     let Some(command) = args.command() else {
-        bail!("bench-scale expects `prepare`, `plan`, `run` or `report`");
+        bail!("bench-scale expects `prepare`, `plan`, `run`, `calibrate` or `report`");
     };
     let preset = args.value::<Preset>("--preset")?;
     let smoke = args.flag("--smoke");
     let which = if args.flag("--probes") { Manifest::Probes } else { Manifest::Batch };
     let folder = commit_dir()?;
-    if which == Manifest::Probes && !matches!(command.as_str(), "plan" | "run" | "report") {
-        bail!("--probes goes with `plan`, `run` or `report`: the probes run from the batch's `prepare`");
+    if which == Manifest::Probes && !matches!(command.as_str(), "plan" | "run" | "calibrate" | "report") {
+        bail!(
+            "--probes goes with `plan`, `run`, `calibrate` or `report`: the probes run from the batch's `prepare`"
+        );
     }
     match command.as_str() {
         "prepare" => {
@@ -103,6 +114,7 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
         }
         "run" => {
             let sitting = args.value::<u32>("--sitting")?;
+            let sittings = args.value::<String>("--sittings")?;
             let counts = args.flag("--counts");
             args.finish(false)?;
             let preset = match preset {
@@ -123,8 +135,23 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
             if let Some(sitting) = sitting {
                 testkit.arg("--sitting").arg(sitting.to_string());
             }
+            if let Some(sittings) = sittings {
+                testkit.arg("--sittings").arg(sittings);
+            }
             if counts {
                 testkit.arg("--counts");
+            }
+            workspace::run(&mut testkit)
+        }
+        "calibrate" => {
+            let mut with = Vec::new();
+            while let Some(unit) = args.value::<String>("--with")? {
+                with.push(unit);
+            }
+            args.finish(false)?;
+            let mut testkit = testkit(&folder, which, "calibrate", smoke)?;
+            for unit in with {
+                testkit.arg("--with").arg(unit);
             }
             workspace::run(&mut testkit)
         }
@@ -161,7 +188,11 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
             let app_args = args.finish(true)?;
             platforms::launch_on(platform, &device, &App::load(platforms::SANDBOX)?, &app_args)
         }
-        other => bail!("bench-scale expects `prepare`, `plan`, `run`, `report` or `device`, not `{other}`"),
+        other => {
+            bail!(
+                "bench-scale expects `prepare`, `plan`, `run`, `calibrate`, `report` or `device`, not `{other}`"
+            )
+        }
     }
 }
 
@@ -415,9 +446,34 @@ fn prepared(folder: &Path) -> anyhow::Result<Preset> {
     name.trim().parse()
 }
 
+/// The window's load limits' file, which `calibrate` writes into the logs' folder (M6 Z3, the testkit's
+/// `scale::limits::FILE`).
+#[cfg(test)]
+const LOAD_LIMITS: &str = "load-limits.ron";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Writing the load limits moves neither the commit nor its folder (M6 Z3's review, R12): the file goes in the
+    /// logs' folder under `target/`, which git ignores, so the tree's key is the same after it is written, and
+    /// `run` and `report` find what the window's first sittings left.
+    #[test]
+    fn writing_the_load_limits_keeps_the_batchs_folder() {
+        let key = commit_key().unwrap();
+        let folder = commit_dir().unwrap();
+        assert!(folder.ends_with(&key) && folder.starts_with(workspace::output_dir()));
+        // A folder of its own beside the commit's, so a real batch's limits are never touched.
+        let scratch = workspace::output_dir()
+            .join("bench-scale")
+            .join(format!("{key}-limits-test-{}", std::process::id()));
+        let file = scratch.join(Manifest::Batch.out(false)).join(LOAD_LIMITS);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "(limits: [])").unwrap();
+        let after = commit_key();
+        fs::remove_dir_all(&scratch).unwrap();
+        assert_eq!(after.unwrap(), key, "the limits' file moved the batch's folder");
+    }
 
     /// D6's pair (M5 Z2): the content without the cells' levels sits beside each cook's, its name the cook's with
     /// the suffix a manifest's variant names (`content: Some("no-cell-levels")`).

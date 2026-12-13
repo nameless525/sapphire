@@ -380,6 +380,22 @@ fn short(why: &[String]) -> String {
     text.replace('|', "/")
 }
 
+/// Whether an exit test's verdict here reads `run`'s arm called `arm` (`""` for a run with none) and fails its
+/// unexercised rows, so the run's own note says them without failing again (M6 Z3). It mirrors what [`section`]
+/// and [`judge`] leave out, which the note fails instead (M6 Z3's review, R13): a package's pair, a device's walk,
+/// a stand-in (read beside, judged on nothing), an exit test judged elsewhere, and the crowd's off arm under exit
+/// test 6.
+pub(super) fn judges(run: &Run, arm: &str) -> bool {
+    let crowd_off = run.variants.iter().any(|variant| variant.name == arm && crowd_off(&variant.args));
+    let judged = |test: u32| {
+        TESTS.iter().any(|(judged, here, _)| *judged == test && !here.is_empty()) && !(test == 6 && crowd_off)
+    };
+    !run.serves.contains(&3)
+        && run.devices.is_empty()
+        && run.stands_in.is_none()
+        && run.serves.iter().any(|&test| judged(test))
+}
+
 /// Exit test `test`'s checks on one run's rounds (one variant's) on `tier`.
 pub(super) fn judge(test: u32, run: &Run, name: &str, tier: &Tier, rounds: &Rounds) -> Findings {
     let mut findings = Findings::default();
@@ -894,7 +910,13 @@ mod tests {
         Rounds {
             rounds: (1..)
                 .zip(logs)
-                .map(|(round, text)| Round { round, log: Log::parse(text), busy: None, trace: None })
+                .map(|(round, text)| Round {
+                    round,
+                    log: Log::parse(text),
+                    busy: None,
+                    end_load: None,
+                    trace: None,
+                })
                 .collect(),
         }
     }
@@ -981,6 +1003,37 @@ mod tests {
             + &idle("fight row", "gpu", "gpu effects");
         let findings = judge(1, &fight, "district-fight", &tier, &rounds(&[&log]));
         assert_eq!(findings.failed, ["district-fight \"gpu effects\" not exercised in r1"]);
+    }
+
+    /// A walk that stood at its rail's end for more than its last steps says so and fails, unless its run says why
+    /// it stands there (M6 Z3); the worst round and phase is the one named.
+    #[test]
+    fn a_walk_that_stood_still_says_so_and_fails_without_a_reason() {
+        let manifest = manifest();
+        let tier = tier(&manifest, "desktop-low");
+        let mut run = manifest.run("exit-walk").expect("a run").clone();
+        run.stands = None;
+        let stood = |phase: &str, stood: u32| {
+            format!(
+                "x INFO sapphire::sandbox: walk stood still phase=\"{phase}\" frames=2000 stood={stood}\n"
+            )
+        };
+        let read = |run: &Run, logs: &[&str]| {
+            let (mut out, mut failures) = (String::new(), Vec::new());
+            super::super::stood_note(&mut out, &mut failures, run, &tier, &rounds(logs), "on");
+            (out, failures)
+        };
+        assert_eq!(read(&run, &[&stood("cpu", 1), &stood("gpu", 20)]), (String::new(), Vec::new()));
+        let (out, failures) = read(&run, &[&stood("cpu", 900), &stood("gpu", 915)]);
+        assert!(out.contains("**stood still:**"), "{out}");
+        assert_eq!(
+            failures,
+            ["exit-walk (on) on desktop-low: its walk stood still in 915 of 2000 frames (gpu)"]
+        );
+        run.stands = Some("at the lake's shore".into());
+        let (out, failures) = read(&run, &[&stood("gpu", 915)]);
+        assert!(out.contains("as meant: at the lake's shore"), "{out}");
+        assert!(failures.is_empty(), "{failures:?}");
     }
 
     fn no_upload(row: &str, samples: u32, p95: f64) -> String {
@@ -1461,6 +1514,7 @@ mod tests {
             seconds: 90.0,
             load: None,
             load_end: None,
+            opened: true,
             command: String::new(),
         };
         status.write(&out, unit).unwrap();

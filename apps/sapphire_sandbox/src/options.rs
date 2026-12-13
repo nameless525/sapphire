@@ -987,7 +987,7 @@ pub(crate) struct Options {
     /// default, is the tier's (on).
     pub tree_proxies: Option<bool>,
     /// `--grass on|off` (`dev` builds): whether a zone's grass is placed about the camera, out to the tier's ring
-    /// (M6 W15a, `FieldSettings::grass_ring`), or none, the `grass-ring` probe's two arms. `None`, the default,
+    /// (M6 W15a, `FieldSettings::grass_ring`), or none, the `grass-ring-forest` probe's two arms. `None`, the default,
     /// is the tier's (on).
     pub grass: Option<bool>,
     /// `--field-spot-casters on|off` (`dev` builds): whether the foliage field's plants cast into the spot
@@ -1089,7 +1089,7 @@ pub(crate) struct Options {
     /// probe's arms, differing in the bends alone. None, the default, lays none.
     pub vfx_bends: Option<bool>,
     /// `--river-flow on|off` (`dev` builds): `off` draws every water body still (M6 H3b, `Scene::set_river_flow`):
-    /// no ripples riding a current, no rapids' foam, no falls; the `river-falls` probe's arm against `on`, the
+    /// no ripples riding a current, no rapids' foam, no falls; the `river-falls-close` probe's arm against `on`, the
     /// default, a river running.
     pub river_still: bool,
     /// `--darkness off` (`dev` builds): no fog volume's darkness drawn, no light lifting it and no carried light
@@ -1124,8 +1124,8 @@ pub(crate) struct Options {
     /// the tier's nearest riding the waves.
     pub floaters_still: bool,
     /// `--floater-collisions on|off` (`dev` builds): `off` rides every floater as M6 H5 alone, through each other,
-    /// the ground and bodies in the water (M6 H5b, `Scene::set_floater_collisions`); the `floater-collisions` probe's
-    /// arm against `on`, the default.
+    /// the ground and bodies in the water (M6 H5b, `Scene::set_floater_collisions`), against `on`, the
+    /// default.
     pub floater_collisions_off: bool,
     /// `--wakes on|off` (`dev` builds): `off` leaves the water unmarked by swimmers (M6 W5, `Scene::set_wakes`): no
     /// ring events, no wake and no splash; the `swim-wakes` probe's arm against `on`, the default.

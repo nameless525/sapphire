@@ -223,7 +223,7 @@ Commands:
       differences from it (CI's lavapipe lane: tests/counts/district-ci-vulkan-lavapipe.txt).
       Every walk runs with --compute-threads 3. Walks' logs and what they counted are in
       target/counts/.
-  bench-scale prepare|plan|run|report [--preset ci|budget|double] [--smoke] [--probes] [--sitting <n>]
+  bench-scale prepare|plan|run|calibrate|report [--preset ci|budget|double] [--smoke] [--probes] [--sitting <n>]
       [--counts] [--baseline <dir>] [--reference <file>]
       The benches at scale (M5 Z1): every row exit tests 1, 2, 5, 6 and 7 measure, and the packages'
       costs on and off beside exit test 3, on each tier,
@@ -233,7 +233,8 @@ Commands:
       and without (D6's pair), puts each content and district together, builds the release dev sandbox and records
       the crowds' replays. plan prints the sittings (each at most ten minutes, a pair's sides
       alternating), the minutes by tier and what is left. run runs the next sitting not yet done
-      (--sitting <n> that one, --counts the runs that read counts alone) and is resumable: a timed
+      (--sitting <n> that one, --sittings <a>-<b> those under one hold, waiting before each for a
+      load under 8, --counts the runs that read counts alone) and is resumable: a timed
       sitting only under `slot --all --load 8` on a quiet machine. report writes report.md, each
       tier's rows beside their budgets and beside --baseline's logs (B4's), a verdict for each exit
       test and tier, and fails on a failed verdict or on what is missing or differs between rounds. --smoke runs everything at 200 frames and 320x180 into
@@ -242,6 +243,10 @@ Commands:
       probes/ (probes-smoke/ with --smoke); their report says what each run settles, not verdicts.
       report --reference bench/reference.ron (M6 B10) judges each budgeted row on the Mac Studio
       too, at its line times its factor, and reads factor not measured until B0 fills it.
+      calibrate (M6 Z3), once the plan's calibrating sittings ran (each tier and kind's first, put
+      first), writes logs/load-limits.ron: a load limit a tier and kind, max(8, the highest end + 2),
+      to which run and report hold each unit's end and each later unit's start; without it ends warn.
+      A sitting that started busy stays uncalibrated; --with <unit> adds a unit voided twice by its end.
   bench-scale device --platform ios-sim|android [--tier <name>]... [--smoke] [--dry-run]
       The manifest's runs with `devices` on the iOS Simulator or the Android emulator (M5 Z2):
       bundles the release dev sandbox with the mobile cook and the device's preset's district

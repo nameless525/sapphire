@@ -19,11 +19,15 @@
 //!   ([`run_on_device`]), each unit through a launcher (`cargo xtask bench-scale launch`) on a device
 //!   `cargo xtask bench-scale device` booted, into the same folder as `<run>.<tier>.<device>.r<n>`; its verdicts
 //!   are lines of their own, by counts alone.
+//! - **Load limits** (M6 Z3, [`limits`]): each sitting holds one tier and one kind of run (fights, nature, the
+//!   rest), each tier and kind's first sitting planned first; `calibrate` reads their end loads into the folder's
+//!   `load-limits.ron`, to which the report holds each end, and each start but a sitting's first.
 //! - **The report** ([`report`]) reads a folder's logs into Markdown.
 //!
 //! Nothing here reads a time it then compares: the bench reads its own frames, and the runner's wall clock only
 //! bounds a unit and records how long it took.
 
+pub mod limits;
 pub mod log;
 pub mod manifest;
 pub mod reference;
@@ -65,11 +69,15 @@ pub enum Select {
     Next,
     /// The sitting of this number, from 1.
     Sitting(usize),
+    /// The sittings from the first number to the second, both included, under one whole-machine hold (M6 Z3):
+    /// before each sitting's opening unit the runner waits for the load to fall under the manifest's bound.
+    Sittings(usize, usize),
     /// Every run of counts alone, not timed.
     Counts,
 }
 
-/// The plan as text: each sitting's tier, units, minutes and runs, with what's done, and the minutes by tier.
+/// The plan as text: each sitting's tier, kind, units, minutes and runs, with what's done, the minutes by tier and
+/// whether the window's load limits are calibrated.
 pub fn plan(manifest: &ScaleBench, smoke: Option<Smoke>, paths: Option<&Paths>) -> String {
     let sittings = manifest.sittings(smoke);
     let complete = |unit: &Unit| paths.is_some_and(|paths| done(&paths.out, unit));
@@ -90,12 +98,14 @@ pub fn plan(manifest: &ScaleBench, smoke: Option<Smoke>, paths: Option<&Paths>) 
         runs.dedup();
         let _ = writeln!(
             text,
-            "sitting {:>2} {:<13} {:>4.1} min  {:>2} units: {}{}",
+            "sitting {:>2} {:<13} {:<8} {:>4.1} min  {:>2} units: {}{}{}",
             index + 1,
             manifest.tiers[sitting.tier].name,
+            sitting.kind.name(),
             f64::from(sitting.seconds()) / 60.0,
             sitting.units.len(),
             runs.join(", "),
+            if sitting.calibrates { "  (calibrates)" } else { "" },
             if left == 0 && paths.is_some() {
                 "  done".to_owned()
             } else if left < sitting.units.len() {
@@ -134,6 +144,22 @@ pub fn plan(manifest: &ScaleBench, smoke: Option<Smoke>, paths: Option<&Paths>) 
         counting.len(),
         f64::from(counting.iter().map(|unit| unit.seconds).sum::<u32>()) / 60.0
     );
+    // The load limits (M6 Z3): a window runs the calibrating sittings first, then `calibrate`.
+    let calibrating = sittings.iter().filter(|sitting| sitting.calibrates).count();
+    match paths.and_then(|paths| limits::LoadLimits::read(&paths.out)) {
+        Some(limits) => {
+            let _ = writeln!(text, "calibrated: {} load limits in {}", limits.limits.len(), limits::FILE);
+        }
+        None => {
+            let _ = writeln!(
+                text,
+                "not calibrated: run sittings 1 to {calibrating} first (each tier and kind's first), then \
+                 `cargo xtask bench-scale calibrate`; until then a unit's end load only warns, and every start \
+                 is held to {}",
+                manifest.load_bound
+            );
+        }
+    }
     text
 }
 
@@ -147,20 +173,26 @@ pub fn run(
     crate::output_paths::disjoint(&paths.out, &[&paths.sandbox, &paths.desktop, &paths.mobile])?;
     fs::create_dir_all(&paths.out).map_err(|e| format!("failed to create {}: {e}", paths.out.display()))?;
     let sittings = manifest.sittings(smoke);
-    let units: Vec<Unit> = match select {
-        Select::Counts => manifest.counting(smoke),
+    let held: Vec<Vec<Unit>> = match select {
+        Select::Counts => vec![manifest.counting(smoke)],
         Select::Sitting(number) => {
             let sitting = sittings
                 .get(number.wrapping_sub(1))
                 .ok_or_else(|| format!("there are {} sittings; no sitting {number}", sittings.len()))?;
-            sitting.units.clone()
+            vec![sitting.units.clone()]
+        }
+        Select::Sittings(first, last) => {
+            if first == 0 || last < first || last > sittings.len() {
+                return Err(format!("there are {} sittings; no sittings {first} to {last}", sittings.len()));
+            }
+            sittings[first - 1..last].iter().map(|sitting| sitting.units.clone()).collect()
         }
         Select::Next => {
             match sittings.iter().position(|sitting| sitting.units.iter().any(|unit| !done(&paths.out, unit)))
             {
                 Some(index) => {
                     eprintln!("sitting  {} of {}", index + 1, sittings.len());
-                    sittings[index].units.clone()
+                    vec![sittings[index].units.clone()]
                 }
                 None => {
                     eprintln!("every sitting is complete in {}", paths.out.display());
@@ -171,20 +203,37 @@ pub fn run(
     };
     let clock = Stopwatch::start();
     let mut failures = Vec::new();
-    for unit in &units {
-        if done(&paths.out, unit) {
-            eprintln!("skipped  {} (complete)", unit.name);
-            continue;
-        }
-        if let Some(failure) = run_unit(manifest, paths, unit, select == Select::Counts, smoke)? {
-            failures.push(failure);
+    // A sitting's first unit run is the one `slot --load 8` let start (or, over a range, the one the runner waited
+    // for), held to the manifest's bound; each after it starts as the one before ended, held to its kind's limit
+    // where the window is calibrated (M6 Z3).
+    let limits = limits::LoadLimits::read(&paths.out);
+    let mut units = 0;
+    for sitting in &held {
+        let mut opened = select != Select::Counts;
+        for unit in sitting {
+            if done(&paths.out, unit) {
+                eprintln!("skipped  {} (complete; move its files to void/ to run it again)", unit.name);
+                continue;
+            }
+            if opened && matches!(select, Select::Sittings(..)) {
+                wait_for_quiet(manifest.load_bound, load, Duration::from_secs(1), QUIET_POLLS)?;
+            }
+            let tier = &manifest.tiers[unit.tier].name;
+            let kind = manifest.runs[unit.run].kind();
+            let start = (select != Select::Counts)
+                .then(|| (opened, limits::bounds(manifest, limits.as_ref(), tier, kind, opened).0));
+            opened = false;
+            units += 1;
+            if let Some(failure) = run_unit(manifest, paths, unit, start, smoke)? {
+                failures.push(failure);
+            }
         }
     }
     let left: Vec<&Sitting> =
         sittings.iter().filter(|sitting| sitting.units.iter().any(|unit| !done(&paths.out, unit))).collect();
     eprintln!(
         "ran      {} unit(s) in {:.1} min; {} sitting(s) left, {:.0} min by their stated lengths{}",
-        units.len(),
+        units,
         clock.elapsed().as_secs_f64() / 60.0,
         left.len(),
         f64::from(left.iter().map(|sitting| sitting.seconds()).sum::<u32>()) / 60.0,
@@ -197,19 +246,60 @@ pub fn run(
     Ok(failures)
 }
 
+/// How many times, a second apart, a range waits for a quiet machine before a sitting: 20 minutes.
+const QUIET_POLLS: u32 = 1_200;
+
+/// Reads the one-minute load once a `pause` until it is under `bound` (M6 Z3, `run --sittings`), at most `polls`
+/// times; returns the load it started at. A machine that reads no load isn't waited for; one that stays busy
+/// stops the range, since a sitting started then would be void.
+fn wait_for_quiet(
+    bound: f32,
+    mut read: impl FnMut() -> Option<f64>,
+    pause: Duration,
+    polls: u32,
+) -> Result<Option<f64>, String> {
+    let mut waited = 0;
+    loop {
+        let load = read();
+        match load {
+            Some(load) if load >= f64::from(bound) => {
+                if waited == polls {
+                    return Err(format!(
+                        "the load stayed at {load:.1}, at or over {bound}, for {polls} checks a second apart: the \
+                         range stops here; run it again from this sitting once the machine is quiet"
+                    ));
+                }
+                if waited == 0 {
+                    eprintln!("waiting  for the load, {load:.1}, to fall under {bound}");
+                }
+                waited += 1;
+                std::thread::sleep(pause);
+            }
+            _ => {
+                if waited > 0 {
+                    eprintln!("quiet    after {waited} s");
+                }
+                return Ok(load);
+            }
+        }
+    }
+}
+
 /// Whether a unit's status in `out` says it's complete.
 fn done(out: &Path, unit: &Unit) -> bool {
     Status::read(out, &unit.name).is_some_and(|status| status.complete())
 }
 
-/// Runs one unit; returns why it failed, if it did.
+/// Runs one unit, a timed one with whether it opened its sitting and the load its start is held to; returns why it
+/// failed, if it did.
 fn run_unit(
     manifest: &ScaleBench,
     paths: &Paths,
     unit: &Unit,
-    counting: bool,
+    start: Option<(bool, f32)>,
     smoke: Option<Smoke>,
 ) -> Result<Option<String>, String> {
+    let counting = start.is_none();
     let tier = &manifest.tiers[unit.tier];
     let trace = paths.out.join(format!("{}.csv", unit.name));
     let replays = paths.replays.to_string_lossy();
@@ -233,7 +323,7 @@ fn run_unit(
     let mut command = Command::new(&paths.sandbox);
     command.env(CONTENT_DIR_ENV, content).args(&args);
     let line = format!("{} {}", paths.sandbox.display(), args.join(" "));
-    run_command(&paths.out, unit, command, line, deadline)
+    run_named(&paths.out, &unit.name, unit.seconds, start, command, line, deadline)
 }
 
 /// Runs every unit that walks on the device called `device`, on the tiers `tiers` names (each its runs are on,
@@ -265,7 +355,7 @@ pub fn run_on_device(
     let mut failures = Vec::new();
     for unit in &units {
         if done(out, unit) {
-            eprintln!("skipped  {} (complete)", unit.name);
+            eprintln!("skipped  {} (complete; move its files to void/ to run it again)", unit.name);
             continue;
         }
         // No trace and no replays: a device's walk is counts alone, its frames and files on the device.
@@ -276,7 +366,7 @@ pub fn run_on_device(
         // A device draws slower than this Mac, and its stated length is this Mac's: four times it, and the
         // bundle's install and the device's first compile beside.
         let deadline = Duration::from_secs(u64::from(unit.seconds) * 4 + 600);
-        if let Some(failure) = run_command(out, unit, command, line, deadline)? {
+        if let Some(failure) = run_named(out, &unit.name, unit.seconds, None, command, line, deadline)? {
             failures.push(failure);
         }
     }
@@ -288,23 +378,15 @@ pub fn run_on_device(
     Ok(failures)
 }
 
-/// Runs a unit's `command` into its log by `deadline` and writes its status; returns why it failed, if it did.
-fn run_command(
-    out: &Path,
-    unit: &Unit,
-    command: Command,
-    line: String,
-    deadline: Duration,
-) -> Result<Option<String>, String> {
-    run_named(out, &unit.name, unit.seconds, command, line, deadline)
-}
-
 /// Runs `command`, called `name` and stated at `seconds`, into `<out>/<name>.log` by `deadline` and writes its
-/// status beside it (the phone session's steps too, M6 X3); returns why it failed, if it did.
+/// status beside it (the phone session's steps too, M6 X3); returns why it failed, if it did. A timed unit's `start`
+/// says whether it opened its sitting and the load its start is held to (M6 Z3): one over it runs, warned, and its
+/// report voids it, so it can be moved to `void/` and run again.
 pub(crate) fn run_named(
     out: &Path,
     name: &str,
     seconds: u32,
+    start: Option<(bool, f32)>,
     mut command: Command,
     line: String,
     deadline: Duration,
@@ -317,6 +399,18 @@ pub(crate) fn run_named(
         seconds,
         load.map_or_else(|| "unknown".to_owned(), |load| format!("{load:.1}"))
     );
+    if let Some((opened, bound)) = start
+        && let Some(load) = load.filter(|&load| load > f64::from(bound))
+    {
+        let which = if opened {
+            "its sitting's first, held to the manifest's bound"
+        } else {
+            "held to its kind's limit"
+        };
+        eprintln!(
+            "warning  {name} starts at a load of {load:.1}, over {bound} ({which}): its round will be void"
+        );
+    }
     let clock = Stopwatch::start();
     let exit = run_with_deadline(&mut command, &log, deadline)
         .map_err(|e| format!("failed to run the sandbox for {} ({}): {e}", name, log.display()))?;
@@ -326,6 +420,7 @@ pub(crate) fn run_named(
         seconds: clock.elapsed().as_secs_f64(),
         load,
         load_end: self::load(),
+        opened: start.is_none_or(|(opened, _)| opened),
         command: line,
     };
     status.write(out, name).map_err(|e| format!("failed to write {}'s status: {e}", name))?;
@@ -370,6 +465,18 @@ mod tests {
         }
     }
 
+    /// A range waits for the load to fall under the bound before a sitting's opening unit (M6 Z3), a check a
+    /// pause apart, and stops where it never does.
+    #[test]
+    fn a_range_waits_for_a_quiet_machine_before_each_sitting() {
+        let mut loads = [9.5, 8.0, 7.9].into_iter();
+        let pause = Duration::from_millis(1);
+        assert_eq!(wait_for_quiet(8.0, || loads.next(), pause, 10), Ok(Some(7.9)));
+        assert_eq!(wait_for_quiet(8.0, || None, pause, 10), Ok(None), "no load read, no wait");
+        let busy = wait_for_quiet(8.0, || Some(12.0), pause, 3).unwrap_err();
+        assert!(busy.contains("stayed at 12.0") && busy.contains("3 checks"), "{busy}");
+    }
+
     #[test]
     fn the_runner_skips_complete_units_and_the_plan_says_whats_left() {
         let manifest = ScaleBench::parse(
@@ -389,6 +496,7 @@ mod tests {
                 seconds: 1.0,
                 load: Some(1.0),
                 load_end: Some(1.0),
+                opened: true,
                 command: String::new(),
             };
             status.write(&out, &unit.name).unwrap();
@@ -402,6 +510,13 @@ mod tests {
         // Sitting 2 isn't, and its sandbox can't start: the run says so rather than skip it.
         assert!(run(&manifest, &paths, Select::Sitting(2), None).is_err());
         assert!(run(&manifest, &paths, Select::Sitting(99), None).unwrap_err().contains("no sitting 99"));
+        // A range of complete sittings runs nothing, waiting for no load; a range past the plan is refused.
+        assert_eq!(run(&manifest, &paths, Select::Sittings(1, 1), None), Ok(Vec::new()));
+        assert!(
+            run(&manifest, &paths, Select::Sittings(2, 99), None)
+                .unwrap_err()
+                .contains("no sittings 2 to 99")
+        );
         fs::remove_dir_all(&out).unwrap();
     }
 }

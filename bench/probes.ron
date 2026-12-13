@@ -44,11 +44,12 @@
         rounds: 2,
         sitting_seconds: 600,
         load_bound: 8.0,
+        load_limit_ceiling: 13.0,
         tiers: [
             (name: "desktop-high", size: "2560x1440", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12, memory_mib: Some(10240), crowd: Some(60)),
             (name: "desktop-low", size: "1920x1080", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12, memory_mib: Some(6144), crowd: Some(60)),
             (name: "mobile-high", size: "2532x1170", cook: mobile, lap: 7600, frames_a_second: 170, startup_seconds: 12, memory_mib: Some(2867), crowd: Some(30)),
-            (name: "mobile-low", size: "2532x1170", cook: mobile, lap: 3800, frames_a_second: 85, startup_seconds: 12, memory_mib: Some(1638), crowd: Some(30)),
+            (name: "mobile-low", size: "2532x1170", cook: mobile, lap: 3800, steps: 2, frames_a_second: 85, startup_seconds: 12, memory_mib: Some(1638), crowd: Some(30)),
         ],
         runs: [
             // The arena's party fight (`party-kinds`) by the character pixel's terms: other characters' shadows off
@@ -73,6 +74,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "gpu shadows", "main character triangles"],
                 settles: ["P1", "P2", "J7"],
+                seen: [(row: "outline draws", arm: Some("base"), least: 8), (row: "characters animated", least: 6)],
             ),
             // Whether the fight's main pass scales with scene pixels: main = a + b × pixels, fitted over the scales.
             // If b explains under half the character increment, P4 and P5 lose their priority. Mobile-High's arms
@@ -95,6 +97,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "gpu shadows"],
                 settles: ["P4", "P5"],
+                seen: [(row: "main character triangles", least: 100000)],
             ),
             (
                 name: "pk-scale-mh",
@@ -114,6 +117,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "gpu shadows"],
                 settles: ["P4", "P5"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             // Whether coarser character meshes save pixels and not only vertices: the statics held at one level in
             // each pair, the characters drawn whole (`--character-lods off`) against let down to it (`hero`: the
@@ -141,6 +145,7 @@
                     "skinned instances above level 0",
                 ],
                 settles: ["P5", "K3"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             // The same terms on the one unit over its line, Desktop-High's district fight (M5's 12.03 ms at p95):
             // the two scales, outlines off, other characters' shadows off and the character levels. Base is also
@@ -171,6 +176,7 @@
                     "skinned instances above level 0",
                 ],
                 settles: ["P1", "P2", "P4", "P5", "K3", "K4"],
+                seen: [(row: "characters animated", least: 36), (row: "outline draws", arm: Some("base"), least: 20)],
             ),
             // B6's switches on the arena's party fight, each against the shipping pipeline: the rim off, the local
             // lights' loop off, one received character shadow, the hull's shadow skipped, the hulls unlit, one
@@ -198,6 +204,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses"],
                 settles: ["P1", "P2", "P4", "K4"],
+                seen: [(row: "characters animated", least: 6), (row: "outline draws", least: 8)],
             ),
             // The same on the district's fight at night on Desktop-High, where P1's, P2's, P4's and K4's kills read
             // `gpu main`.
@@ -223,6 +230,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses"],
                 settles: ["P1", "P2", "P4", "K4"],
+                seen: [(row: "characters animated", least: 36), (row: "outline draws", least: 20)],
             ),
             // P6's sweep: the character pixel's local lights capped at 64, 8 and none, and the loop off, on the
             // night tour, where the district's lamps are lit.
@@ -244,6 +252,31 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["P6"],
+                seen: [(row: "lights", least: 24)],
+            ),
+
+            // P6's caps again on the district's fight at night (`df-switches` by its exact arguments), 24 characters in
+            // the hub's lamps where the tour has one: the tour's reading killed P6 on one character's pixels.
+            (
+                name: "light-sweep-fight",
+                about: "the district's fight at night with the characters' local lights capped at 64 and at 8, and their loop off",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "cap64", args: ["--measure-light-cap", "64"]),
+                    (name: "cap8", args: ["--measure-light-cap", "8"]),
+                    (name: "no-loop", args: ["--measure-no-local-lights"]),
+                ],
+                base: Some("cap8"),
+                rows: ["gpu frame", "gpu main", "lights", "characters animated"],
+                settles: ["P6"],
+                seen: [(row: "lights", least: 26), (row: "characters animated", least: 36)],
             ),
             // The district fight's character pixels, hull pixels and the phones' flat upscale groups (B6's counters,
             // `--measure-pixels`), a frame in seven drawn: P2's hull share, P5's pixels a triangle and F2's flat
@@ -263,6 +296,7 @@
                 read: [Counts],
                 timed: false,
                 settles: ["P2", "P5", "F2"],
+                seen: [(row: "character pixels", least: 35000, tier_least: {"desktop-high": 200000})],
             ),
             // J1's ceiling: the lead's secondary motion on against off. Off zeroes `secondary motion` and the trace's
             // `springs` column; its rig's entry frame (tick 1001) loads on the frame with the springs off, so the
@@ -281,6 +315,7 @@
                 variants: [(name: "on", args: ["--springs", "on"]), (name: "off", args: ["--springs", "off"])],
                 rows: ["cpu frame", "secondary motion", "animation and ik", "gpu frame"],
                 settles: ["J1"],
+                seen: [(row: "spring rigs stepped", arm: Some("on"), least: 1)],
             ),
             // J1's interval: Desktop-High's clothes' clearance every second tick past a 4 m close-up band
             // (`ClearanceQuality::DESKTOP_HIGH`, `--spring-interval 2 --spring-close 4`) against every tick, which
@@ -303,6 +338,7 @@
                 ],
                 rows: ["cpu frame", "secondary motion", "animation and ik"],
                 settles: ["J1"],
+                seen: [(row: "spring rigs stepped", arm: Some("every-tick"), least: 1)],
             ),
             // The light step's whole cost without the exit walk's crowd and hub: the tour from dusk with the hour
             // held against running at the exit walk's day length. The running arm ends each phase near 21:24 (3,800
@@ -326,6 +362,10 @@
                 ],
                 rows: ["gpu frame", "gpu shadows", "gpu main", "shadow triangles", "cascades drawn"],
                 settles: ["S1", "S2"],
+                seen: [
+                    (row: "cascades drawn", least: 1),
+                    (row: "light steps", arm: Some("running"), least: 1, at: Worst),
+                ],
             ),
             // The shadow cache's three modes on the tour: `kept`, never timed, and Desktop-High's void `turns`. A
             // tier's default moves only if `kept` beats `held` by 0.1 ms at p95.
@@ -345,17 +385,16 @@
                     (name: "turns", args: ["--shadow-cache", "turns"]),
                 ],
                 rows: ["cpu frame", "render", "gpu frame", "gpu shadows", "shadow triangles", "cascades drawn"],
+                seen: [(row: "cascades drawn", least: 1)],
             ),
-            // F3: Mobile-High's ambient occlusion from the characters' capsules alone, on the tour and then the
-            // fight, with a third arm that also turns its light shafts off: shafts read the scene prepass, which
-            // capsules alone might otherwise let go, so the third prices keeping it alive for them. Since F3 (built and
-            // held for this reading) `capsule` is Mobile-High's own and `full` asks for the GTAO it drew before
-            // (`--ao full` on a phone: `GtaoSettings::MOBILE`, one slice of four steps out to 0.75 m), and the
-            // prepass runs on the frames that draw shafts alone. No shipped day's key asks for shafts, so on these
-            // walks `capsule` and `capsule-no-shafts` draw the same: `mh-ao-day`, at the end, prices them.
+            // F3: Mobile-High's ambient occlusion from the characters' capsules alone, on the tour and then the fight.
+            // Since F3 (built and held for this reading) `capsule` is Mobile-High's own and `full` asks for the GTAO it
+            // drew before (`--ao full` on a phone: `GtaoSettings::MOBILE`, one slice of four steps out to 0.75 m), and
+            // the prepass runs on the frames that draw shafts alone. No shipped day's key asks for shafts, so none draw
+            // here: `mh-ao-day`, at the end, lays some over the day and prices them.
             (
                 name: "mh-ao",
-                about: "the tour on Mobile-High with its ambient occlusion full against capsules alone, and capsules alone without light shafts",
+                about: "the tour on Mobile-High with its ambient occlusion full against capsules alone",
                 args: [
                     "--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off", "--no-probe-grid", "--no-reflection-probes",
@@ -366,14 +405,14 @@
                 variants: [
                     (name: "full", args: ["--ao", "full"]),
                     (name: "capsule", args: ["--ao", "capsule"]),
-                    (name: "capsule-no-shafts", args: ["--ao", "capsule", "--shafts", "off"]),
                 ],
                 rows: ["gpu frame", "gpu prepasses", "gpu clustering and ao", "gpu main", "gpu post"],
                 settles: ["F3"],
+                seen: [(row: "capsule clusters marked", arm: Some("capsule"), least: 41)],
             ),
             (
                 name: "mh-ao-fight",
-                about: "the district's fight on Mobile-High with its ambient occlusion full against capsules alone, and capsules alone without light shafts",
+                about: "the district's fight on Mobile-High with its ambient occlusion full against capsules alone",
                 args: [
                     "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
@@ -385,10 +424,10 @@
                 variants: [
                     (name: "full", args: ["--ao", "full"]),
                     (name: "capsule", args: ["--ao", "capsule"]),
-                    (name: "capsule-no-shafts", args: ["--ao", "capsule", "--shafts", "off"]),
                 ],
                 rows: ["gpu frame", "gpu prepasses", "gpu clustering and ao", "gpu main", "gpu post"],
                 settles: ["F3"],
+                seen: [(row: "capsule clusters marked", arm: Some("capsule"), least: 330)],
             ),
             // F5: the main pass's own depth against the scene prepass's (`--main-depth prepass`, tested `Equal`),
             // both arms with the shadow views' runs alone. Since F5 the prepass arm prices the stencil's tie bit
@@ -410,6 +449,7 @@
                 variants: [(name: "own", args: ["--main-depth", "own"]), (name: "prepass", args: ["--main-depth", "prepass"])],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "main_depth_prepass"],
                 settles: ["F5"],
+                seen: [(row: "main draws", least: 100), (row: "scene prepass draws", arm: Some("prepass"), least: 86)],
             ),
             (
                 name: "main-depth-tour",
@@ -424,6 +464,7 @@
                 variants: [(name: "own", args: ["--main-depth", "own"]), (name: "prepass", args: ["--main-depth", "prepass"])],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "draw calls", "main_depth_prepass"],
                 settles: ["F5"],
+                seen: [(row: "main draws", least: 110), (row: "scene prepass draws", arm: Some("prepass"), least: 100)],
             ),
             // F5's other half: the desktops' main view drawing its opaque buildings in instanced runs too
             // (`every-opaque`) against a call a draw (`every`, the tiers'). Read on `render` and the GPU frame.
@@ -443,6 +484,7 @@
                 ],
                 rows: ["cpu frame", "render", "gpu frame", "gpu main", "draw calls", "main draws"],
                 settles: ["F5"],
+                seen: [(row: "main draws", least: 95)],
             ),
             // The district's fight on a phone-shaped CPU (M6 B7, moved here from `bench/scale.ron`): the job system's
             // compute pool at one thread and at three, as a phone's cores leave the frame room for, beside this
@@ -470,6 +512,7 @@
                 ],
                 rows: ["cpu frame", "record", "animation and ik", "gpu wait"],
                 settles: ["J3", "B7"],
+                seen: [(row: "characters animated", least: 21)],
             ),
             // M5's void rows on Desktop-High, by the batch's own arguments: the tour at night, and the levels' and
             // the capsules' pairs.
@@ -483,6 +526,7 @@
                 tiers: ["desktop-high"],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts, Memory],
+                seen: [(row: "lights", least: 21)],
             ),
             (
                 name: "capsule-bins-dh",
@@ -497,6 +541,7 @@
                 read: [Gpu],
                 variants: [(name: "on", args: ["--capsule-bins", "on"]), (name: "off", args: ["--capsule-bins", "off"])],
                 rows: ["gpu frame", "gpu main", "gpu clustering and ao"],
+                seen: [(row: "capsule clusters marked", arm: Some("on"), least: 120)],
             ),
             (
                 name: "lods-dh",
@@ -511,6 +556,7 @@
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--lods", "on"]), (name: "off", args: ["--lods", "off"])],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "gpu prepasses", "triangles", "lod1+ draws", "level switches"],
+                seen: [(row: "lod1+ draws", arm: Some("on"), least: 230)],
             ),
             // J5: whether a texture raise's slow passes follow the GPU's load (a clock effect), or the tier. The
             // streamer under the batch's binding pool (half the desktop cook's whole), Desktop-Low at its size and
@@ -529,6 +575,7 @@
                 read: [Gpu, Memory, Streaming],
                 trace: true,
                 settles: ["J5"],
+                seen: [(row: "streamed texture bytes", least: 23000000)],
             ),
             (
                 name: "streaming-dl-1440",
@@ -544,6 +591,7 @@
                 read: [Gpu, Memory, Streaming],
                 trace: true,
                 settles: ["J5"],
+                seen: [(row: "streamed texture bytes", least: 23000000)],
             ),
             (
                 name: "streaming-dh-1080",
@@ -559,6 +607,7 @@
                 read: [Gpu, Memory, Streaming],
                 trace: true,
                 settles: ["J5"],
+                seen: [(row: "streamed texture bytes", least: 23000000)],
             ),
             // E2: the cut-in's supersample, the desktops' 2 against 1 (`--inset-supersample`, M6 B9), then 1.5 (`half`)
             // and 1 filtered along its edges (`filtered`, `--cutin-filter`, a `dev` switch as the prepared sandbox is),
@@ -584,6 +633,7 @@
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu ui", "gpu post", "inset draws", "inset held bytes"],
                 settles: ["E2"],
+                seen: [(row: "inset draws", least: 17)],
             ),
             // J1's entry: the district's fight on the Low tiers with springs seeded on entry against settled by
             // solving the clothes' clearance whole (`--spring-entry`, M6 J1). Both tiers' worst secondary-motion
@@ -610,6 +660,7 @@
                 ],
                 rows: ["secondary motion", "cpu frame", "animation and ik"],
                 settles: ["J1"],
+                seen: [(row: "spring entries", least: 1, at: Worst)],
             ),
             // S1: the shadows' latch on the key light (M6 S1), on `running-hour`'s tour from dusk: the hour held
             // against running with the tier's latch, S1's done when and S2's measure first. `running-hour` runs the
@@ -633,6 +684,10 @@
                     "light steps held",
                 ],
                 settles: ["S1", "S2"],
+                seen: [
+                    (row: "light steps held", arm: Some("latched"), least: 1, at: Worst),
+                    (row: "cascades drawn", least: 1),
+                ],
             ),
             // P1: the received character shadows capped at two maps on Desktop-High (M6 P1), on the district's
             // fight by `df-terms`' exact arguments: the cap against four maps (`--received-maps 4`, the frame before
@@ -658,6 +713,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "received map slots", "received capsule slots"],
                 settles: ["P1"],
+                seen: [(row: "received map slots", arm: Some("base"), least: 11)],
             ),
             // P1's twin on the arena's party fight by `pk-terms`' exact arguments: the cap against four maps. Its
             // receivers read 33 maps a frame at p50 with four and 21 with two (counted on the `ci` cook), so
@@ -679,6 +735,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "received map slots", "received capsule slots"],
                 settles: ["P1"],
+                seen: [(row: "received map slots", least: 10)],
             ),
             // P2: an outline hull's shadow in one compare read of the cascade (M6 P2), on the district's fight by
             // `df-switches`' exact arguments, on both desktop tiers: the one read against the path before it
@@ -704,6 +761,7 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["P2"],
+                seen: [(row: "outline draws", least: 20)],
             ),
             // J3: the job system's workers in their classes (the compute pool's user-interactive; the IO and
             // compile pools' default, as before) against as they started before (`--worker-class off`, M6 J3),
@@ -732,6 +790,7 @@
                 ],
                 rows: ["cpu frame", "record", "animation and ik", "gpu wait"],
                 settles: ["J3"],
+                seen: [(row: "characters animated", least: 36)],
             ),
             (
                 name: "worker-class-phones",
@@ -753,6 +812,7 @@
                 ],
                 rows: ["cpu frame", "record", "animation and ik", "gpu wait"],
                 settles: ["J3"],
+                seen: [(row: "characters animated", least: 21)],
             ),
             // J3's encoder cap on the phones, on this Mac's own pool (no `--compute-threads`, as `bench/scale.ron`'s
             // phone units and `fight-pool`'s `mac` arm run): since J3 a frame there records into 4 encoders on
@@ -777,6 +837,7 @@
                 ],
                 rows: ["cpu frame", "record", "render", "gpu wait"],
                 settles: ["J3"],
+                seen: [(row: "characters animated", least: 21)],
             ),
             // Y3's measure first: `fight-springs` in a gust of 3.5 times the town's breeze (`--wind 3.5`), the springs
             // leaning into the air by their chains' wind responses against the same gust with them kept out of it
@@ -800,6 +861,7 @@
                 ],
                 rows: ["secondary motion", "cpu frame", "animation and ik"],
                 settles: ["Y3"],
+                seen: [(row: "spring rigs in wind", arm: Some("gust"), least: 1)],
             ),
             // P3: the character shader's cleanups (M6 P3: a face's key light in head space from the CPU, hair's
             // highlight style's coordinate alone on a branch, one ramp row at full night) against the three paths
@@ -823,6 +885,7 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["P3"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             (
                 name: "character-cleanups-district",
@@ -841,6 +904,7 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["P3"],
+                seen: [(row: "main character triangles", least: 100000)],
             ),
             // F6: temporal AA's responsive mask worked out inside the resolve, and the effects after the resolve drawn
             // over a display frame it writes (or over depth of field's composite) with no whole-frame copy (`inline`),
@@ -867,6 +931,7 @@
                 ],
                 rows: ["gpu frame", "gpu taa", "gpu effects"],
                 settles: ["F6"],
+                seen: [(row: "temporal draws", least: 1)],
             ),
             // F4: one character geometry pass for both prepasses (M6 F4: the listed characters drawn once, first in
             // the scene prepass, into its targets and the character prepass's) against the two passes before it
@@ -900,6 +965,7 @@
                 ],
                 rows: ["gpu frame", "gpu prepasses"],
                 settles: ["F4"],
+                seen: [(row: "character prepass draws", least: 10)],
             ),
             (
                 name: "character-prepass-phones",
@@ -917,6 +983,7 @@
                 ],
                 rows: ["gpu frame", "gpu prepasses"],
                 settles: ["F4"],
+                seen: [(row: "character prepass draws", least: 8)],
             ),
             (
                 name: "character-prepass-serial",
@@ -936,6 +1003,7 @@
                 ],
                 rows: ["gpu frame", "gpu prepasses"],
                 settles: ["F4"],
+                seen: [(row: "character prepass draws", least: 10)],
             ),
             // J4: the streamer's CPU, its walk skipping idle textures and its raises staged on an IO worker
             // (`new`, the defaults) against the walk over every texture and the staging on the frame's thread
@@ -965,8 +1033,9 @@
                     (name: "new", args: []),
                     (name: "old", args: ["--streamer-walk", "all", "--raise-staging", "frame"]),
                 ],
-                rows: ["texture streaming", "texture coverage", "texture raising", "record"],
+                rows: ["total_us_p50", "coverage_us_p50", "raising_us_p50", "skipped_pct"],
                 settles: ["J4"],
+                seen: [(row: "streamed texture bytes", least: 24000000)],
             ),
             // E1: the effects' view test (`on`, the default: a live effect whose bound misses the main view draws
             // nothing) against every effect drawn (`off`, the path before E1; `--effects-view-test`, `dev` builds
@@ -995,6 +1064,7 @@
                 ],
                 rows: ["effects view test", "render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "gpu post"],
                 settles: ["E1"],
+                seen: [(row: "effects tested", arm: Some("on"), least: 4, at: P95)],
             ),
             // F5: the main pass's own depth against the scene prepass's, tested `Equal` with the stencil's tie bit
             // (`--main-depth prepass`, M6 F5), each with the main view's opaque surfaces a call a draw (`every`, the
@@ -1025,6 +1095,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
                 settles: ["F5", "F5b"],
+                seen: [(row: "main draws", least: 110), (row: "scene prepass draws", arm: Some("prepass"), least: 95)],
             ),
             (
                 name: "main-depth-stencil-tour",
@@ -1044,6 +1115,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "render", "main draws", "main_depth_prepass"],
                 settles: ["F5", "F5b"],
+                seen: [(row: "main draws", least: 95), (row: "scene prepass draws", arm: Some("prepass"), least: 86)],
             ),
             // J1b: the Low tiers' worst secondary-motion frame, `fight-springs-entry`'s fight with the clothes'
             // clearance spread as every tier ships it (`shipped`: by measured costs, a cut's interval at a cut's
@@ -1069,6 +1141,7 @@
                 ],
                 rows: ["secondary motion", "cpu frame", "animation and ik"],
                 settles: ["J1b"],
+                seen: [(row: "spring rigs stepped", least: 1)],
             ),
             // The phones' chain on the entry's tick (shipped) against over it and the next (`split`): the
             // look trade J1b left the maintainer, `split` halving the entry's frame by the weights while the
@@ -1091,6 +1164,7 @@
                 ],
                 rows: ["secondary motion", "cpu frame", "animation and ik"],
                 settles: ["J1b"],
+                seen: [(row: "spring rigs stepped", least: 1)],
             ),
             // M6 J7's counting arms: the far world's rows and the draws the finished depth hides (`--measure-occlusion`,
             // `dev` builds alone, its rows in the counts' `the far world` group), on the fight that ships by
@@ -1110,6 +1184,7 @@
                 read: [Counts],
                 timed: false,
                 settles: ["J7", "J7b"],
+                seen: [(row: "unseen draws tested", least: 110)],
             ),
             (
                 name: "counted-occlusion-tour",
@@ -1125,6 +1200,7 @@
                 read: [Counts],
                 timed: false,
                 settles: ["J7", "J7b"],
+                seen: [(row: "unseen draws tested", least: 100)],
             ),
             // F7: the scene held under modal screens (`on`, the default: the frame the pause first drew is put back
             // under the screens and nothing of the world is recorded) against the world drawn under them every frame
@@ -1155,6 +1231,7 @@
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu ui", "render"],
                 settles: ["F7"],
+                seen: [(row: "ui draws", least: 3)],
             ),
             // P7: half precision on the phones (`--half-precision`, `dev` builds alone; every tier's is `off`), on the
             // arena's party fight (the batch's `party-kinds` by its exact arguments, the row's unit) and on B5's fight
@@ -1182,6 +1259,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu post", "gpu upscale"],
                 settles: ["P7"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             (
                 name: "half-precision-ships",
@@ -1202,6 +1280,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu post", "gpu upscale"],
                 settles: ["P7"],
+                seen: [(row: "main character triangles", least: 89000)],
             ),
             // E3: the probe grid's lookup through the relight's cell classes (M6 E3: a walled cell whose class serves
             // the point reads one corner's data instead of eight) against the lookup as it was
@@ -1227,6 +1306,8 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu clustering and ao"],
                 settles: ["E3"],
+                counted_by: {"desktop-high": "counted-probe-lookups", "desktop-low": "counted-probe-lookups", "mobile-high": "counted-probe-lookups"},
+                seen: [(row: "probe lookups by class", least: 12000, counted: true)],
             ),
             // The same pair on the tour at midday, by `tour-day-probes`' exact arguments and frames, on the desktops:
             // the walk whose lookups the classes serve least (61% on Desktop-High against the fight's 76%).
@@ -1246,6 +1327,8 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu clustering and ao"],
                 settles: ["E3"],
+                counted_by: {"desktop-high": "counted-probe-lookups-tour", "desktop-low": "counted-probe-lookups-tour"},
+                seen: [(row: "probe lookups by class", least: 14000, counted: true)],
             ),
             // E3's counters (`--measure-probe-paths`): the grid's per-pixel lookups by path on the district's fight at
             // midday and the tour at midday, a frame in seven drawn, on Desktop-High and Mobile-High. One round each,
@@ -1265,6 +1348,7 @@
                 read: [Counts],
                 timed: false,
                 settles: ["E3"],
+                seen: [(row: "probe lookups by class", least: 12000)],
             ),
             (
                 name: "counted-probe-lookups-tour",
@@ -1281,6 +1365,7 @@
                 read: [Counts],
                 timed: false,
                 settles: ["E3"],
+                seen: [(row: "probe lookups by class", least: 14000)],
             ),
             // M6 J7b's timed kill: the far cells drawn as their proxies (`--far-proxies on`, 64 m on every tier, `dev`
             // builds alone) against their instances (`off`, today's path to the bit: no proxy streams), on a tree whose
@@ -1305,6 +1390,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
                 settles: ["J7b"],
+                seen: [(row: "cells drawn as proxies", arm: Some("on"), least: 21)],
             ),
             (
                 name: "far-proxies-tour",
@@ -1322,6 +1408,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
                 settles: ["J7b"],
+                seen: [(row: "cells drawn as proxies", arm: Some("on"), least: 1, at: P95)],
             ),
             // N4b: the painted sheets against the shapes on B5's fight that ships by its exact arguments. `on`
             // (`--effect-sheets on`, `dev` builds alone) loads the combat library's atlas and lays the placeholder
@@ -1342,13 +1429,14 @@
                 ],
                 tiers: ["desktop-low", "mobile-low"],
                 frames: Count(1600),
-                read: [Cpu, Gpu],
+                read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--effect-sheets", "on"]),
                     (name: "off", args: []),
                 ],
-                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "textured sprites", "stepped sprites"],
                 settles: ["N4"],
+                seen: [(row: "textured sprites", arm: Some("on"), least: 24, at: P95)],
             ),
             // W6: the rain's price (`--precipitation on|off`; off is the frame before it exactly), on every tier.
             // `precipitation` walks the batch's `nature-rain` half lap under the nature plan's own rain, whose
@@ -1370,6 +1458,14 @@
                 variants: [(name: "on", args: []), (name: "off", args: ["--precipitation", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu precipitation"],
                 settles: ["W6"],
+                // Exit test 11 on the phones, whose rain draws in the main pass: within 1.5× its proposed row. The
+                // desktops' is judged in the batch, on `gpu precipitation`.
+                lines: [
+                    (test: 11, row: "gpu main", arm: Some("on"), less: Some("off"), times: 1.5, ms: {"mobile-high": 0.3, "mobile-low": 0.25}),
+                ],
+                seen: [
+                    (row: "precipitation drops", arm: Some("on"), least: 420, tier_least: {"desktop-high": 2800, "desktop-low": 2100}),
+                ],
             ),
             (
                 name: "precipitation-night",
@@ -1384,6 +1480,9 @@
                 variants: [(name: "on", args: []), (name: "off", args: ["--precipitation", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu precipitation"],
                 settles: ["W6"],
+                seen: [
+                    (row: "precipitation drops", arm: Some("on"), least: 420, tier_least: {"desktop-high": 2800, "desktop-low": 2100}),
+                ],
             ),
             // J6b: the kept draw list (`patch`, the default: an instance added, removed or given another mesh patches
             // the list in place and uploads the records that changed) against the list rebuilt whole for every change
@@ -1405,6 +1504,7 @@
                 variants: [(name: "patch", args: ["--draw-list", "patch"]), (name: "rebuild", args: ["--draw-list", "rebuild"])],
                 rows: ["draw list", "draw list patched", "draw list rebuilt", "render"],
                 settles: ["J6b"],
+                seen: [(row: "draw calls", least: 140)],
             ),
             (
                 name: "kept-draw-list-tour",
@@ -1418,52 +1518,138 @@
                 variants: [(name: "patch", args: ["--draw-list", "patch"]), (name: "rebuild", args: ["--draw-list", "rebuild"])],
                 rows: ["draw list", "draw list patched", "draw list rebuilt", "render"],
                 settles: ["J6b"],
+                seen: [(row: "draw calls", least: 100)],
             ),
-            // W3b: the water surface on the nature walk at dusk (the batch's `nature-walk` by its exact arguments,
-            // down the river and past the lake), with every body drawn and with none (`--water off|on`, `dev` builds
-            // alone): the pair prices the water's draws on each tier. The kill line: over 1.0 ms of `gpu main` on
-            // Desktop-High, twice the row's 0.5, drops the sparkles and the second ripple layer to the low tiers' path
-            // (`tiers.ron`'s `water`). `water draws`, `water bound pixels` and `water info bytes` are the counts' rows.
-            // Its sea is calm (`--sea calm`, M6 H1a): the plan's rain at 19:45 would give the lake a sea of 0.45 and
-            // its waves, and this kill line prices the surface alone; `water-waves` prices the waves.
+            // What the water probes see (M6 Z3): the lake from its shore and the sea down its beach, counted with
+            // `--measure-pixels`, which a timed frame can't carry. In clear weather nothing but water asks for a
+            // reflection there, so the trace's marched pixels of all it traced are the water's share of the frame,
+            // which each probe below scales its difference by (`share`) to the two fifths spec §3.3's row is for. Only
+            // the desktops trace, so the phones' share is Desktop-High's at a phone's shape.
+            (
+                name: "counted-lake",
+                about: "the lake's share of the frame from its shore, by the pixels the reflections march",
+                args: [
+                    "--draw-every", "7", "--measure-pixels", "--zone", "nature", "--zone-walk", "lake_shore",
+                    "--time-of-day", "19.75", "--weather-state", "clear", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                seen: [(row: "ssr marched", least: 96000)],
+            ),
+
+            (
+                name: "counted-lake-phones",
+                about: "the same at a phone's shape",
+                args: [
+                    "--draw-every", "7", "--measure-pixels", "--zone", "nature", "--zone-walk", "lake_shore",
+                    "--time-of-day", "19.75", "--weather-state", "clear", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                size: Some("2532x1170"),
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                seen: [(row: "ssr marched", least: 73000)],
+            ),
+
+            (
+                name: "counted-beach",
+                about: "the sea's share of the frame down its beach, by the pixels the reflections march",
+                args: [
+                    "--draw-every", "7", "--measure-pixels", "--zone", "nature", "--zone-walk", "coast_dive:3",
+                    "--time-of-day", "19.75", "--weather-state", "clear", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(1600),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                seen: [(row: "ssr marched", least: 60000)],
+            ),
+
+            (
+                name: "counted-beach-phones",
+                about: "the same at a phone's shape",
+                args: [
+                    "--draw-every", "7", "--measure-pixels", "--zone", "nature", "--zone-walk", "coast_dive:3",
+                    "--time-of-day", "19.75", "--weather-state", "clear", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high"],
+                size: Some("2532x1170"),
+                frames: Count(1600),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                seen: [(row: "ssr marched", least: 48000)],
+            ),
+
+            // W3b: the water surface from the lake's shore at dusk (the nature zone's `lake_shore`, walked a few metres
+            // to its end and held there), with every body drawn and with none (`--water off|on`, `dev` builds alone):
+            // the pair prices the water's draws on each tier. The kill line: over 1.0 ms of `gpu main` on Desktop-High,
+            // twice the row's 0.5 for water in two fifths of the frame (the difference scaled by `share`), drops the
+            // sparkles and the second ripple layer to the low tiers' path (`tiers.ron`'s `water`). `water draws`,
+            // `water bound pixels` (a sum of the bodies' bounding boxes, never their coverage) and `water info bytes`
+            // are the counts' rows. Its sea is calm (`--sea calm`, M6 H1a): the plan's rain at 19:45 would give the
+            // lake a sea of 0.45 and its waves, and this kill line prices the surface alone; `water-waves` prices the
+            // waves.
             (
                 name: "water-surface",
-                about: "the nature walk at dusk with its lake's and river's surfaces drawn and with none",
+                about: "the lake from its shore at dusk with the zone's water drawn and with none",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--sea", "calm",
                 ],
-                frames: Lap,
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--water", "on"]),
                     (name: "off", args: ["--water", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "draw calls"],
+                rows: ["gpu frame", "gpu main", "draw calls", "water draws", "water waves"],
                 settles: ["W3"],
+                counted_by: {"desktop-high": "counted-lake", "desktop-low": "counted-lake", "mobile-high": "counted-lake-phones", "mobile-low": "counted-lake-phones"},
+                share: Some((of: "the trace's pixels on the lake", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water draws", arm: Some("on"), least: 1),
+                    (row: "ssr marched", least: 90000, tier_least: {"mobile-high": 70000, "mobile-low": 70000}, counted: true),
+                ],
             ),
             // G2a: the foliage field against the same plants as entities, on the sandbox's stand (`--foliage field`:
             // the grove's two trees and three bushes and 161 clumps of grass, 166 plants, seen as the grove is).
             // `field` places them in the field, one instanced call a kind, level and submesh in each view; `entities`
             // (`--foliage-field off`, `dev` builds alone) spawns them as entities at the same packed yaw and scale, as
-            // every plant drew before G2a. The field's grass casts no shadow; as entities it does, so `gpu shadows`
-            // reads that rule as well. `main draws` and `main instances` say what each arm drew. The kill line (G2's
-            // row: the field not under the entity path's draws and CPU) reads `main draws` and `render`; its other
-            // half, culling over 0.3 ms of Desktop-Low's CPU with 20,000 trees in range, needs `nature-forest`'s
-            // forest in the field, which G2b places, and joins here with its `field` and `entities` arms then.
+            // every plant drew before G2a. The field's grass casts no shadow; as entities it does, so `gpu_shadows_us`
+            // reads that rule as well. A plain bench (`--foliage` stands no fight and walks no zone), so its rows are
+            // its own fields, means over its timed frames, and its counts. The kill line (G2's row: the field not under
+            // the entity path's draws and CPU) reads `main draws` and `cpu_us_p50`; its other half, culling over 0.3 ms
+            // of Desktop-Low's CPU with 20,000 trees in range, has no unit that places 20,000: `field cull` on
+            // `grass-ring-forest`'s walk is its nearest reading, and `field chunks` says how many it culled.
             (
                 name: "foliage-field",
                 about: "the sandbox's stand of plants through the foliage field against the same plants as entities",
                 args: ["--foliage", "field", "--time-of-day", "13", "--no-hot-reload", "--live-link", "off"],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(1600),
+                frames: Count(1200),
+                phases: 1,
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "field", args: []),
                     (name: "entities", args: ["--foliage-field", "off"]),
                 ],
-                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu shadows", "main draws", "main instances"],
+                rows: ["cpu_us_p50", "gpu_frame_us", "gpu_main_us", "gpu_shadows_us", "main draws", "main instances"],
                 settles: ["G2"],
+                seen: [(row: "field draws", arm: Some("field"), least: 2)],
             ),
             // W13a: the nature zone's ground drawn as terrain against its cooked cell meshes, on `nature-walk`'s
             // exact arguments and its lap on every tier. `draw` (the default) draws the CDLOD terrain from its
@@ -1489,6 +1675,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "main triangles"],
                 settles: ["W13"],
+                seen: [(row: "terrain patches", arm: Some("draw"), least: 47)],
             ),
             // E4: B4's `district-fight-day-probes` `both` arm by its exact arguments, with the district's reflection
             // probes hidden and shown again every 30 frames (`--reflection-reshow 30`, `dev` builds alone) as a
@@ -1519,6 +1706,7 @@
                 rows: ["cpu frame", "gpu frame", "gpu clustering and ao", "probe dispatches", "probes composed",
                     "probe set read unmade"],
                 settles: ["E4"],
+                seen: [(row: "probe dispatches", arm: Some("all"), least: 60, at: P95)],
             ),
             // N5: the look's terms on the painted sheets, B5's fight that ships by its exact arguments. Both arms lay
             // N4b's placeholder sheets (`--effect-sheets on`, `dev` builds alone); `terms` lays N5's terms over them
@@ -1537,13 +1725,17 @@
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(1600),
-                read: [Cpu, Gpu],
+                read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "terms", args: ["--effect-sheets", "on", "--effect-terms", "on"]),
                     (name: "sheets", args: ["--effect-sheets", "on"]),
                 ],
-                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "textured sprites", "stepped sprites"],
                 settles: ["N5"],
+                seen: [
+                    (row: "textured sprites", least: 24, at: P95),
+                    (row: "stepped sprites", arm: Some("terms"), least: 24, at: P95),
+                ],
             ),
             // N8b: the stateless path on the storm walk (`nature-storm-effects`' arguments, the world's own effects
             // on). `on` (`--stateless on`, `dev` builds alone) lays copies of the shipped `drift_motes` (540 slots
@@ -1567,27 +1759,40 @@
                     (name: "on", args: ["--stateless", "on"]),
                     (name: "off", args: ["--stateless", "off"]),
                 ],
-                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "stateless particles"],
                 settles: ["N8"],
+                seen: [
+                    (row: "stateless particles", arm: Some("on"), least: 1500, tier_least: {"desktop-high": 12000, "desktop-low": 8000}),
+                ],
             ),
-            // H1a: the water's waves on `nature-coast`'s walk (the batch's unit by its exact arguments), its lake drawn
-            // calm (`--sea calm`, flat: no wave summed) and at a storm's (`--sea storm`, four waves on every tier).
-            // The kill line: over 0.05 ms of `gpu main` on Desktop-High between the arms, Mobile-High takes two waves
-            // and Desktop-Low three (`tiers.ron`'s `water.waves`). `water waves` and `water twin evaluations` are the
-            // counts' rows (spec §3.2's "Water: the wave twin"); nothing swims on the coast walk, so the twin answers
-            // nothing there and its CPU time is nil. The coast's sand takes a print (M6 V7), pinned off here.
+            // H1a: the water's waves from `nature-coast`'s beach, walked down for 850 to 930 m facing the sea and
+            // stopping before it (`coast_dive:3` for 1,600 frames; a probe on Mobile-Low, which takes two steps a
+            // frame, walks `coast_dive:1.5`): `coast` runs along the beach with the sea to one side, in 4% of the
+            // frame. The water drawn calm (`--sea calm`, flat: no wave summed) and at a storm's (`--sea storm`, four
+            // waves on every tier). The kill line: over 0.05 ms of `gpu main` on Desktop-High between the arms,
+            // Mobile-High takes two waves and Desktop-Low three (`tiers.ron`'s `water.waves`). `water waves` and `water
+            // twin evaluations` are the counts' rows (spec §3.2's "Water: the wave twin"); nothing swims there.
+            // Mobile-Low isn't run: its flat sea sums no wave, so its arms draw the same. The coast's sand takes a
+            // print (M6 V7), pinned off here.
             (
                 name: "water-waves",
-                about: "the coast walked at dusk with its lake calm and at a storm's waves",
+                about: "the beach walked down at dusk facing the sea, calm and at a storm's waves",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--footprints", "off",
                 ],
-                frames: Count(3800),
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "calm", args: ["--sea", "calm"]), (name: "storm", args: ["--sea", "storm"])],
-                rows: ["gpu frame", "gpu main", "cpu frame"],
+                rows: ["gpu frame", "gpu main", "cpu frame", "water draws", "water waves"],
                 settles: ["H1a"],
+                counted_by: {"desktop-high": "counted-beach", "desktop-low": "counted-beach", "mobile-high": "counted-beach-phones"},
+                share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water waves", arm: Some("storm"), least: 2),
+                    (row: "ssr marched", least: 60000, tier_least: {"mobile-high": 48000}, counted: true),
+                ],
             ),
             // V2: the valley walk's fog volumes, none, four and the tier's most (`--fog-volumes`, `dev` builds alone),
             // on the tiers the kill line names: the most over 0.1 ms on Desktop-High's `gpu frame` beyond none, or 0.06
@@ -1602,6 +1807,7 @@
                 ],
                 tiers: ["desktop-high", "mobile-low"],
                 frames: Count(3800),
+                tier_frames: {"mobile-low": 1900},
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "none", args: ["--fog-volumes", "0"]),
@@ -1610,14 +1816,15 @@
                 ],
                 rows: ["gpu frame", "gpu main", "render", "fog volumes drawn", "frame uniform bytes"],
                 settles: ["V2"],
+                seen: [(row: "fog volumes drawn", arm: Some("most"), least: 2)],
             ),
-            // Y4: the storm sky's price (`--storm-sky on|off`; off draws the sky through its plain variants, the
-            // frame before the deck exactly), on every tier: the batch's `nature-rain` storm arm by its exact
-            // arguments (the tool's storm over the plan's rain, its lightning striking). The deck draws on every
-            // tier, its cells on the desktops' (four) and Mobile-High's (two). The sky draws in the main pass, so its
-            // row is `gpu main` (the cube's face a frame is the trace's `gpu_sky_cube`, with `trace: true`). The kill
-            // line (Y4's row): the sky over +0.06 ms on Desktop-High or +0.05 on Mobile-Low, read as `gpu main` on
-            // against off.
+            // Y4: the storm sky's price (`--storm-sky on|off`; off draws the sky through its plain variants, the frame
+            // before the deck exactly), on every tier: the batch's `nature-rain` storm arm by its exact arguments (the
+            // tool's storm over the plan's rain, its lightning striking). The deck draws on every tier, its cells on
+            // the desktops' (four) and Mobile-High's (two). The sky draws in the main pass, so its row is `gpu main`
+            // (the cube's face a frame is the trace's `gpu_sky_cube`, with `trace: true`). The kill line (Y4's row):
+            // the sky over +0.06 ms on Desktop-High or +0.05 on Mobile-Low, read as `gpu main` on against off: for this
+            // view, whose horizon leaves the sky about a third of the frame, so the sitting says so beside the figure.
             // `Q_COUNTS=1` walks read `storm deck` (1 a frame it drew), `storm cells` and `sky pipelines`.
             (
                 name: "storm-sky",
@@ -1632,6 +1839,7 @@
                 trace: true,
                 rows: ["cpu frame", "gpu frame", "gpu main", "storm deck", "storm cells", "sky pipelines"],
                 settles: ["Y4"],
+                seen: [(row: "storm deck", arm: Some("on"), least: 1)],
             ),
             // W7: the rain's rings in puddles (`--ripples on|off`, dev builds; off rings none), on the batch's wet
             // `night-weather` lap with the tool's rain falling in it (`--weather-state rain`: its `--weather` sets
@@ -1653,6 +1861,7 @@
                 variants: [(name: "on", args: []), (name: "off", args: ["--ripples", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu main"],
                 settles: ["W7"],
+                seen: [(row: "wet ring layers", arm: Some("on"), least: 1)],
             ),
             // W9: the weather's branch on the characters, on the arena's party fight (`party-kinds` by its exact
             // arguments) on all four tiers. Dry (no weather, so every character skips the branch): `on` is the
@@ -1682,6 +1891,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "wet characters"],
                 settles: ["W9"],
+                seen: [(row: "wet characters", arm: Some("rain-on"), least: 6)],
             ),
             // W17a: MetalFX's temporal scaler (`--temporal-upscaler metal-fx`, dev builds) against temporal AA's
             // resolve on the fight that ships, by `resolve-outputs`' exact arguments, on Desktop-High at a 4K output:
@@ -1710,6 +1920,7 @@
                 ],
                 rows: ["gpu frame", "gpu taa", "gpu post"],
                 settles: [],
+                seen: [(row: "main character triangles", least: 98000)],
             ),
             // W17a's diagnostic: the same pair at Desktop-High's native 1440 rows, scale 1, which MetalFX's temporal
             // scaler takes (the GPU tests make it at scale 1): whether it pays as antialiasing alone, which scopes the
@@ -1732,6 +1943,7 @@
                 ],
                 rows: ["gpu frame", "gpu taa", "gpu post"],
                 settles: [],
+                seen: [(row: "main character triangles", least: 98000)],
             ),
             // W17b: MetalFX's spatial scaler (`--upscaler metal-fx`, dev builds) in the edge upscale's place against the
             // edge upscaler, on the district's fight by `district-fight`'s exact arguments, at Mobile-High's settings
@@ -1759,28 +1971,81 @@
                 ],
                 rows: ["gpu frame", "gpu upscale", "gpu post"],
                 settles: ["W17"],
+                seen: [(row: "main character triangles", least: 94000)],
             ),
             // G3: field trees casting their canopy proxies against their cards, on the sandbox's proxies stand
             // (`--foliage proxies`: the field's stand with its two trees cooked with levels and a proxy, seen from 30 m
             // off the big tree). `proxies` is the tiers' (every tier casts them); `cards` (`--tree-proxies off`, `dev`
             // builds alone) casts every leaf card's alpha test, as before G3. The kill line (G3's row: proxies save
-            // under 0.2 ms of Desktop-High's shadow pass) reads `gpu shadows` on Desktop-High. A plain bench of the stand
-            // logs no count rows (they're a fight's or a walk's): `field plants cast as proxies` and `as cards` say
-            // which arm cast what in `nature-forest`'s walk, which joins with the same two arms once G2b places its
-            // forest in the field.
+            // under 0.2 ms of Desktop-High's shadow pass) reads `gpu_shadows_us` on Desktop-High, here on a plain
+            // bench's fields, and `gpu shadows` on `tree-proxies-forest`, the same arms on `nature-forest`'s walk into
+            // the block, a forest's casters rather than two trees'. `field plants cast as proxies` and `as cards` say
+            // which arm cast what.
             (
                 name: "tree-proxies",
                 about: "field trees casting their canopy proxies into the cascades against their leaf cards",
                 args: ["--foliage", "proxies", "--time-of-day", "13", "--no-hot-reload", "--live-link", "off"],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(1600),
-                read: [Gpu],
+                frames: Count(1200),
+                phases: 1,
+                read: [Gpu, Counts],
                 variants: [
                     (name: "proxies", args: []),
                     (name: "cards", args: ["--tree-proxies", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu shadows"],
+                rows: ["gpu_frame_us", "gpu_main_us", "gpu_shadows_us", "field plants cast as proxies", "field plants cast as cards"],
                 settles: ["G3"],
+                seen: [
+                    (row: "field plants cast as proxies", arm: Some("proxies"), least: 1),
+                    (row: "field plants cast as cards", arm: Some("cards"), least: 1),
+                ],
+            ),
+
+            // Y1: the wind field's local volumes on `nature-forest`'s walk into the block, whose plants sway (`walk`
+            // crosses the meadow, where the field draws nothing at the median): none (`--wind-volumes 0`) against the
+            // field's most, 8. Each is an iteration of every foliage vertex's loop wherever it stands, so where they
+            // lie decides nothing. The desktops alone, which take 8; Mobile-High's tier takes 4 and Mobile-Low none.
+            // The kill line: over 0.05 ms on Desktop-High's foliage, read as `gpu main`.
+            (
+                name: "wind-volumes",
+                about: "the forest walked into with none of the wind field's local volumes and with its most, 8",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "none", args: ["--wind-volumes", "0"]),
+                    (name: "eight", args: ["--wind-volumes", "8"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "field draws"],
+                settles: ["Y1"],
+                seen: [(row: "field draws", least: 46)],
+            ),
+
+            // G3's line where a forest casts: `tree-proxies`' two arms on `nature-forest`'s walk into the block.
+            (
+                name: "tree-proxies-forest",
+                about: "the forest's trees casting their canopy proxies into the cascades against their leaf cards",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Gpu, Counts],
+                variants: [
+                    (name: "proxies", args: []),
+                    (name: "cards", args: ["--tree-proxies", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "field plants cast as proxies", "field plants cast as cards"],
+                settles: ["G3"],
+                seen: [
+                    (row: "field plants cast as proxies", arm: Some("proxies"), least: 71),
+                    (row: "field plants cast as cards", arm: Some("cards"), least: 510),
+                ],
             ),
             // N6: ribbons and beams in the fight that ships (`fight-ships`, by its exact arguments). `on`
             // (`--vfx-ribbons on`, `dev` builds alone) lays the shipped `energy_ribbon` at the middle of the fight's
@@ -1811,54 +2076,48 @@
                 ],
                 rows: ["gpu frame", "gpu effects", "vfx simulation", "vfx ribbon points"],
                 settles: ["N6"],
+                seen: [
+                    (row: "vfx ribbon points", arm: Some("on"), least: 89, tier_least: {"desktop-high": 500}, at: P95),
+                    (row: "combat effect pixels", arm: Some("on"), least: 3800, at: P95),
+                ],
             ),
-            // H1b: the sea's ring grid on `nature-coast`'s walk at dusk (the plan's rain, a sea of 0.45), the sea drawn
-            // through the grid (`--ocean grid`, as it ships: a draw a ring and the skirt, the tier's waves) against one
-            // flat plane of the same sea through the cooked bodies' pipelines (`--ocean plane`, two triangles; its
-            // waves bend only its normals), on all four tiers (dev builds: `--ocean` is a development build's). The kill
-            // line: over 0.15 ms of `gpu main` on Desktop-High or 0.1 on Mobile-High between the arms, beyond the
-            // surface's row. `water grid draws` and `water grid vertices` are the counts' rows. On Mobile-Low the
-            // arms differ by more than the mesh: the plane, a cooked body's, sums the tier's four waves into its
-            // normals, where the grid's flat sea sums none, so that row favours the grid; the kill line reads only
-            // Desktop-High and Mobile-High, where both arms sum the same waves. The coast's sand takes a print (M6 V7),
-            // pinned off here.
+            // H1b: the sea's ring grid down `water-waves`' beach at dusk (the plan's rain, a sea of 0.45), the sea
+            // drawn through the grid (`--ocean grid`, as it ships: a draw a ring and the skirt, the tier's waves)
+            // against one flat plane of the same sea through the cooked bodies' pipelines (`--ocean plane`, two
+            // triangles; its waves bend only its normals), on all four tiers (dev builds: `--ocean` is a development
+            // build's). The kill line: over 0.15 ms of `gpu main` on Desktop-High or 0.1 on Mobile-High between the
+            // arms, beyond the surface's row. `water grid draws` and `water grid vertices` are the counts' rows. On
+            // Mobile-Low the arms differ by more than the mesh: the plane, a cooked body's, sums the tier's four waves
+            // into its normals, where the grid's flat sea sums none, so that row favours the grid; the kill line reads
+            // only Desktop-High and Mobile-High, where both arms sum the same waves. The coast's sand takes a print (M6
+            // V7), pinned off here.
             (
                 name: "ocean-grid",
-                about: "the coast walked at dusk with its sea through the ring grid against one flat plane",
+                about: "the beach walked down at dusk facing the sea, through its ring grid against one flat plane",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--footprints", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                tier_args: {"mobile-low": ["--zone-walk", "coast_dive:1.5"]},
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts, Pipelines],
                 variants: [(name: "grid", args: ["--ocean", "grid"]), (name: "plane", args: ["--ocean", "plane"])],
-                rows: ["gpu frame", "gpu main", "cpu frame"],
+                rows: ["gpu frame", "gpu main", "cpu frame", "water grid draws"],
                 settles: ["H1b"],
-            ),
-            // H3b: running water on `nature-walk` (its arguments exactly), which starts beside the river's upper reach
-            // with the fall and the rock off to its side and behind it, then walks south along the river's running
-            // reach: a river running (`--river-flow on`: the ripples riding the current in the tier's phases, the
-            // rapids' foam and the falls' terms paid on every river pixel) against every body drawn still (`off`; the
-            // sites still fire, so the pair prices the drawing alone). `river-falls-close` below stands on the bank
-            // below the fall (`--zone-walk falls`), the fall, its foam and its foot's mist and the rapids' spray on
-            // screen. A `dev` flag. The kill line: over 0.1 ms on Desktop-High, read on the water's share of
-            // `gpu main` where the frame can't separate it; `water flowing`, `water sites` and `water sites firing`
-            // are the counts' rows.
-            (
-                name: "river-falls",
-                about: "the nature walk's river stretch at dusk with its river running and drawn still",
-                args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off",
+                counted_by: {"desktop-high": "counted-beach", "desktop-low": "counted-beach", "mobile-high": "counted-beach-phones", "mobile-low": "counted-beach-phones"},
+                share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water grid draws", arm: Some("grid"), least: 2),
+                    (row: "ssr marched", least: 60000, tier_least: {"mobile-high": 48000, "mobile-low": 48000}, counted: true),
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(1800),
-                read: [Cpu, Gpu, Counts],
-                variants: [(name: "on", args: ["--river-flow", "on"]), (name: "off", args: ["--river-flow", "off"])],
-                rows: ["gpu frame", "gpu main", "cpu frame"],
-                settles: ["H3b"],
             ),
+            // H3b: running water at the river's fall (`--zone-walk falls`), from the bank below it, the fall, its foam,
+            // its foot's mist and the rapids' spray on screen: a river running (`--river-flow on`: the ripples riding
+            // the current in the tier's phases, the rapids' foam and the falls' terms paid on every river pixel)
+            // against every body drawn still (`off`; the sites still fire, so the pair prices the drawing alone). A
+            // `dev` flag. The kill line: over 0.1 ms on Desktop-High, read on the water's share of `gpu main` where the
+            // frame can't separate it; `water flowing`, `water sites` and `water sites firing` are the counts' rows.
             (
                 name: "river-falls-close",
                 about: "the nature river's fall from the bank below it at dusk, running and drawn still",
@@ -1868,10 +2127,12 @@
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(1800),
+                stands: Some("at the river's fall, what it measures"),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--river-flow", "on"]), (name: "off", args: ["--river-flow", "off"])],
                 rows: ["gpu frame", "gpu main", "cpu frame"],
                 settles: ["H3b"],
+                seen: [(row: "water flowing", arm: Some("on"), least: 1), (row: "water sites firing", least: 1)],
             ),
             // V3: the cave walk's darkness, its lifting lights and the carried light, on and off (`--darkness`, `dev`
             // builds alone), on the tiers the kill line names. Off draws the cave's volume as plain fog, with no lift
@@ -1886,6 +2147,7 @@
                 ],
                 tiers: ["desktop-high", "mobile-low"],
                 frames: Count(1600),
+                stands: Some("in the cave's dark chamber, what it measures"),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--darkness", "on"]),
@@ -1894,14 +2156,15 @@
                 rows: ["gpu frame", "gpu main", "render", "dark fog volumes drawn", "lights lifting darkness",
                     "carried lights drawn", "lights"],
                 settles: ["V3"],
+                seen: [(row: "dark fog volumes drawn", arm: Some("on"), least: 1)],
             ),
             // V11: the aurora's price (`--sky-optics on|off`; off draws the sky through its plain variants with a full
-            // moon, the frame before the optics exactly), on every tier: the nature walk's first half at night under the
-            // shipped `aurora` state (its curtains toward +Z, three bands on the desktops, two on Mobile-High, one on
-            // Mobile-Low) with a crescent moon. The sky draws in the main pass, so its row is `gpu main`. The kill line
-            // (V11's row): the aurora over 0.15 ms on Desktop-High, read as `gpu main` on against off (spec §3.3's row:
-            // 0.15, 0.15, 0.12 and 0.05 ms). `Q_COUNTS=1` walks read `sky optics` (2 a frame: the aurora and the
-            // moon's phase) and `sky pipelines`.
+            // moon, the frame before the optics exactly), on every tier: the nature walk's first half at night under
+            // the shipped `aurora` state (its curtains toward +Z, three bands on the desktops, two on Mobile-High, one
+            // on Mobile-Low) with a crescent moon. The sky draws in the main pass, so its row is `gpu main`. The kill
+            // line (V11's row): the aurora over 0.15 ms on Desktop-High, read as `gpu main` on against off (spec §3.3's
+            // row: 0.15, 0.15, 0.12 and 0.05 ms), for this view too, the sky about a third of it. `Q_COUNTS=1` walks
+            // read `sky optics` (2 a frame: the aurora and the moon's phase) and `sky pipelines`.
             (
                 name: "aurora-night",
                 about: "the nature walk's first half on an aurora night with a crescent moon, the sky's optics drawn or not",
@@ -1915,6 +2178,7 @@
                 trace: true,
                 rows: ["cpu frame", "gpu frame", "gpu main", "sky optics", "sky pipelines"],
                 settles: ["V11"],
+                seen: [(row: "sky optics", arm: Some("on"), least: 1)],
             ),
             // V4: `nature-cave-mouth`'s walk by its exact arguments, eye adaptation on (`--adaptation on`, the three
             // tiers' default) and off (the authored exposure alone). The pass has a timing scope of its own, `gpu eye
@@ -1926,7 +2190,7 @@
                 name: "eye-adaptation",
                 about: "the cave's mouth at midday with eye adaptation on and off",
                 args: [
-                    "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "13", "--no-hot-reload",
+                    "--zone", "nature", "--zone-walk", "cave_mouth:1.15", "--time-of-day", "13", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
@@ -1939,6 +2203,7 @@
                 rows: ["gpu frame", "gpu eye adaptation", "gpu post", "adaptation passes", "adaptation opened milli-ev",
                     "adaptation closed milli-ev"],
                 settles: ["V4"],
+                seen: [(row: "adaptation passes", arm: Some("on"), least: 1)],
             ),
             (
                 // At noon the walk stays inside the dead band, so `eye-adaptation` times the pass and its opened and
@@ -1947,7 +2212,7 @@
                 name: "eye-adaptation-dusk",
                 about: "the cave's mouth at dusk, where the eye opens, with eye adaptation on and off",
                 args: [
-                    "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--zone", "nature", "--zone-walk", "cave_mouth:1.15", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
@@ -1960,6 +2225,7 @@
                 rows: ["gpu frame", "gpu eye adaptation", "gpu post", "adaptation passes", "adaptation opened milli-ev",
                     "adaptation closed milli-ev"],
                 settles: ["V4"],
+                seen: [(row: "adaptation passes", arm: Some("on"), least: 1)],
             ),
             // V10: the nature walk at night, its lamps lit, on `nature-walk`'s exact arguments and its lap on every
             // tier but at 22:00. `on` (the default) draws the lamps' beams, the nearest and brightest in the tier's
@@ -1969,7 +2235,8 @@
             // `gpu frame` on Desktop-High, at the cap. The walk offers 5 or 6 beams at once (p50 5, worst 6), so
             // Desktop-High reads below its 8: a rough bound at the cap scales `on` over `off` by 8/5 at the median
             // (8/6 at the worst), rough because a beam costs by the pixels it covers (the nearest most), not by the
-            // count. The count rows say what each arm drew and whether the shafts streamed from the moon. Each lamp
+            // count. The count rows say what each arm drew. The moon's shafts aren't read: the walk's 22:00 is in the
+            // plan's rain, which asks for no shafts look, so `moon shafts` would read 0 whatever they cost. Each lamp
             // is a light hung where a lamp would stand, with no post.
             (
                 name: "night-lamps",
@@ -1985,54 +2252,69 @@
                     (name: "on", args: ["--beams", "on"]),
                     (name: "off", args: ["--beams", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu beams", "beams offered", "beams drawn", "moon shafts"],
+                rows: ["gpu frame", "gpu main", "gpu beams", "beams offered", "beams drawn"],
                 settles: ["V10"],
+                // Exit test 11 on the phones, whose beams draw in the main pass: within 1.5× their proposed row.
+                lines: [
+                    (test: 11, row: "gpu main", arm: Some("on"), less: Some("off"), times: 1.5, ms: {"mobile-high": 0.04, "mobile-low": 0.03}),
+                ],
+                seen: [(row: "beams drawn", arm: Some("on"), least: 1)],
             ),
-            // V9: the nature walk at night with its ambient life, down the river and past the lake, whose volume names
-            // the fireflies from 12 m off its shore; the meadow's volume names the pollen, which rests by night, and
-            // the zone names none of its own. The weather is held clear (`--weather-state clear`): the plan's rain from
-            // 19:00 is shunned by the fireflies, as by every shipped mote but the cave's dust and the shrine's sparks.
-            // `on` lays what the zone names, `off` (`--ambience off`, `dev` builds alone) none. The kill line (V9's
-            // row): motes over their row, `gpu effects` under temporal AA or `gpu main` on the phones against `off`;
-            // the tier's `ambient_motes` then halves in `tiers.ron`. The count rows `ambient kinds`, `ambient motes`
-            // and `ambient motes first kind` say what each arm laid, `stateless instances` and `stateless particles`
-            // what it drew. Two runs, since a round's three arms over the whole walk would pass a sitting:
-            // `ambient-life` (`on` against `off`) and `ambient-life-cap` (`cap`, the tier's whole `ambient_motes` of
-            // the kinds that play, against `off`). Ambient life's quarter of the world's effects (`EFFECT_SHARE`)
-            // holds for the shipped arm and not for `cap`, so the lake's fireflies lay the tier's whole motes.
+            // V9: the lake's shore at night (the nature zone's `lake_shore`, held at its end) in the lake's volume,
+            // which names the fireflies from 12 m off its shore; `walk` enters it in its last quarter, so half its
+            // frames drew none. The weather is held clear (`--weather-state clear`): the plan's rain from 19:00 is
+            // shunned by the fireflies, as by every shipped mote but the cave's dust and the shrine's sparks. `on` lays
+            // what the zone names, `off` (`--ambience off`, `dev` builds alone) none. The kill line (V9's row): motes
+            // over their row, `gpu effects` under temporal AA or `gpu main` on the phones against `off`; the tier's
+            // `ambient_motes` then halves in `tiers.ron`. The count rows `ambient kinds`, `ambient motes` and `ambient
+            // motes first kind` say what each arm laid, `stateless instances` and `stateless particles` what it drew.
+            // Two runs: `ambient-life` (`on` against `off`) and `ambient-life-cap` (`cap`, the tier's whole
+            // `ambient_motes` of the kinds that play, against `off`). Ambient life's quarter of the world's effects
+            // (`EFFECT_SHARE`) holds for the shipped arm and not for `cap`, so the lake's fireflies lay the tier's
+            // whole motes.
             (
                 name: "ambient-life",
-                about: "the nature walk at night: the lake's fireflies, and none",
+                about: "the lake's shore at night: its fireflies, and none",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--weather-state", "clear",
+                    "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "22", "--weather-state", "clear",
                     "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Lap,
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
                 read: [Cpu, Gpu, Counts, Pipelines],
                 variants: [
                     (name: "on", args: ["--ambience", "on"]),
                     (name: "off", args: ["--ambience", "off"]),
                 ],
-                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "ambient motes", "stateless particles"],
                 settles: ["V9"],
+                seen: [
+                    (row: "ambient motes", arm: Some("on"), least: 120),
+                    (row: "stateless particles", arm: Some("on"), least: 120),
+                ],
             ),
             (
                 name: "ambient-life-cap",
-                about: "the nature walk at night: the tier's whole motes of its ambient life, and none",
+                about: "the lake's shore at night: the tier's whole motes of its fireflies, and none",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "22", "--weather-state", "clear",
+                    "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "22", "--weather-state", "clear",
                     "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Lap,
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
                 read: [Cpu, Gpu, Counts, Pipelines],
                 variants: [
                     (name: "cap", args: ["--ambience", "cap"]),
                     (name: "off", args: ["--ambience", "off"]),
                 ],
-                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects"],
+                rows: ["render", "cpu frame", "gpu frame", "gpu main", "gpu effects", "ambient motes", "stateless particles"],
                 settles: ["V9"],
+                seen: [
+                    (row: "ambient motes", arm: Some("cap"), least: 120, tier_least: {"desktop-high": 750}),
+                    (row: "stateless particles", arm: Some("cap"), least: 120, tier_least: {"desktop-high": 750}),
+                ],
             ),
             // Y5: storm precipitation's price, on `nature-rain`'s blizzard and sandstorm arms by their exact arguments
             // (the tool's state over the plan's rain), on every tier: two runs, since a round's seven arms would pass
@@ -2069,6 +2351,9 @@
                     "precipitation layers", "precipitation pipelines",
                 ],
                 settles: ["Y5"],
+                seen: [
+                    (row: "precipitation drops", arm: Some("all"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
+                ],
             ),
             (
                 name: "storm-precipitation-sandstorm",
@@ -2089,6 +2374,9 @@
                     "precipitation layers", "precipitation pipelines",
                 ],
                 settles: ["Y5"],
+                seen: [
+                    (row: "precipitation drops", arm: Some("all"), least: 540, tier_least: {"desktop-high": 3600, "desktop-low": 2700}),
+                ],
             ),
             // Y7: the cold on the characters (`--cold-characters on|off`; off, no breath and no frost, the frame before
             // Y7), on every tier, in two probes. Each breath is one of the world's own effects, so its price is the
@@ -2121,6 +2409,7 @@
                     "breath puffs live",
                 ],
                 settles: ["Y7"],
+                seen: [(row: "characters breathing", arm: Some("on"), least: 1)],
             ),
             (
                 name: "cold-characters-fight",
@@ -2137,6 +2426,7 @@
                     "breath puffs live",
                 ],
                 settles: ["Y7"],
+                seen: [(row: "characters breathing", arm: Some("on"), least: 1)],
             ),
             // V5: the weather's cover on the nature walk's first half in the snow (`--weather-state snow` for its look,
             // fall and frost; `--weather` lays its shares, which the tool's blend leaves the plan's rain: wetness 0.1,
@@ -2160,52 +2450,16 @@
                 variants: [(name: "on", args: []), (name: "off", args: ["--cover", "off"])],
                 rows: ["cpu frame", "gpu frame", "gpu main", "cover frames", "cover glints", "cover snow"],
                 settles: ["V5"],
+                seen: [(row: "cover frames", arm: Some("on"), least: 1)],
             ),
-            // W15a: the nature zone's grass placed about the camera against none, on `nature-walk`'s and
-            // `nature-fight`'s exact arguments, on every tier. `on` is the tiers' ring (60, 45, 40 and 25 m, its
-            // chunks placed on the jobs pool, 8 a frame on the desktops and 4 on the phones); `off` (`--grass off`,
-            // `dev` builds alone) places none. The kill line (W15's row: over twice the grass row on Desktop-High;
-            // the rings shrink before the grass goes) reads Desktop-High's `gpu main` and `gpu frame` and the CPU's
-            // `render`, `content` and `grass wait` (the frame thread's wait for the pool, which a walk owes); the
-            // count rows say what each arm placed (`zone grass chunks held`, `clumps held`, `started`), and the CPU
-            // table's `grass placing` the pool's time, none of it the frame thread's.
-            (
-                name: "grass-ring",
-                about: "the nature walk with its grass placed about the camera against none",
-                args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off",
-                ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Lap,
-                read: [Cpu, Gpu, Counts],
-                variants: [
-                    (name: "on", args: ["--grass", "on"]),
-                    (name: "off", args: ["--grass", "off"]),
-                ],
-                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
-                settles: ["W15"],
-            ),
-            (
-                name: "grass-ring-fight",
-                about: "the clearing's encounter with the zone's grass placed about the camera against none",
-                args: [
-                    "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
-                    "--hud", "live", "--no-hot-reload", "--live-link", "off",
-                ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(1600),
-                read: [Cpu, Gpu, Counts],
-                variants: [
-                    (name: "on", args: ["--grass", "on"]),
-                    (name: "off", args: ["--grass", "off"]),
-                ],
-                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
-                settles: ["W15"],
-            ),
-            // Neither of the two above passes the forest block, the one place the nature zone grows grass, so
-            // their `on` arms place the ring's chunks and find none: the pool's cost alone. `nature-forest`'s walk
-            // into the block (its exact arguments) draws it.
+            // W15a: the nature zone's grass placed about the camera against none, on `nature-forest`'s walk into the
+            // forest block (its exact arguments), the one place the zone grows grass, on every tier. `on` is the tiers'
+            // ring (60, 45, 40 and 25 m, its chunks placed on the jobs pool, 8 a frame on the desktops and 4 on the
+            // phones); `off` (`--grass off`, `dev` builds alone) places none. The kill line (W15's row: over twice the
+            // grass row on Desktop-High; the rings shrink before the grass goes) reads Desktop-High's `gpu main` and
+            // `gpu frame` and the CPU's `render`, `content` and `grass wait` (the frame thread's wait for the pool,
+            // which a walk owes); the count rows say what each arm placed (`zone grass chunks held`, `clumps held`,
+            // `started`), and the CPU table's `grass placing` the pool's time, none of it the frame thread's.
             (
                 name: "grass-ring-forest",
                 about: "the forest block walked into with its grass placed about the camera against none",
@@ -2220,21 +2474,24 @@
                     (name: "on", args: ["--grass", "on"]),
                     (name: "off", args: ["--grass", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances"],
+                rows: ["gpu frame", "gpu main", "render", "content", "grass wait", "main draws", "main instances", "zone grass clumps held"],
                 settles: ["W15"],
+                seen: [
+                    (row: "zone grass clumps held", arm: Some("on"), least: 120, tier_least: {"desktop-high": 530}),
+                    (row: "field draws", arm: Some("on"), least: 20),
+                ],
             ),
             // G2d: the foliage field's plants cast into a spot light's shadow tile, on the field's stand at night under
             // the sandbox's street lamp, a warm spot that casts a shadow (`--street-lamp`), since no zone places lamps
             // until V10. `on` is the tiers' (every tier with spot shadows casts them); `off` (`--field-spot-casters
-            // off`, `dev` builds alone) casts the plants into the cascades alone, as before G2d. The guard reads `gpu
-            // shadows` on Desktop-High: if `on` costs over 0.1 ms more than `off`, a tile lists only the field's chunks
-            // within a distance of its light, a `FieldSettings` field still to add (no cut by default), the distance the
-            // timed run finds under 0.1 ms going in the desktop tiers in `tiers.ron`. The character stands in the
-            // lamp's cone, and a character draws its tile every frame, so both arms redraw the tile every frame: the
-            // difference is the field's draws in it alone. Where nothing else in a lamp's tile moves, the field's
-            // breeze also redraws the tile's entity casters every frame, which this stand doesn't time. The phones
-            // have no spot shadows, so the desktops alone; `field spot chunks` and `field spot draws` are count rows
-            // of a walk, which says what each arm cast.
+            // off`, `dev` builds alone) casts the plants into the cascades alone, as before G2d. The guard reads
+            // `gpu_shadows_us` on Desktop-High: if `on` costs over 0.1 ms more than `off`, a tile lists only the
+            // field's chunks within a distance of its light, a `FieldSettings` field still to add (no cut by default),
+            // the distance the timed run finds under 0.1 ms going in the desktop tiers in `tiers.ron`. The character
+            // stands in the lamp's cone, and a character draws its tile every frame, so both arms redraw the tile every
+            // frame: the difference is the field's draws in it alone. Where nothing else in a lamp's tile moves, the
+            // field's breeze also redraws the tile's entity casters every frame, which this stand doesn't time. The
+            // phones have no spot shadows, so the desktops alone; `field spot draws` says what each arm cast.
             (
                 name: "field-spot-lights",
                 about: "the foliage field's plants cast into a street lamp's spot shadow at night, against casting into the cascades alone",
@@ -2242,24 +2499,27 @@
                     "--foliage", "field", "--street-lamp", "--time-of-day", "22", "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
-                frames: Count(1600),
-                read: [Gpu],
+                frames: Count(1200),
+                phases: 1,
+                read: [Gpu, Counts],
                 variants: [
                     (name: "on", args: []),
                     (name: "off", args: ["--field-spot-casters", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu shadows"],
+                rows: ["gpu_frame_us", "gpu_main_us", "gpu_shadows_us", "field spot draws"],
                 settles: ["G2d"],
+                seen: [(row: "field spot draws", arm: Some("on"), least: 1)],
             ),
             // W16: the forest's far trees as impostors against their coarsest level, from `nature-forest`'s overlook
-            // (30 m up off the block's east edge, looking west over the canopy at dusk). `on` is the tiers' (every
-            // tier draws them past its last level distance); `off` (`--tree-impostors off`, `dev` builds alone)
-            // draws each far tree's coarsest level, as before W16. Until the far layer lands this reads the switch's
-            // band alone, from the last level distance (160 m on the desktops, 120 on Mobile-High, 100 on
-            // Mobile-Low) out to the streamer's activation radius, not the row's 2 km: the reading is reported, not
-            // judged, and W16's kill line is judged once the far layer exists. Mobile-Low's arms match here: its cap
-            // of 40 is spent before the band. `field impostors drawn`, `field impostor draws` and `field atlas bytes`
-            // say what each arm drew. It settles nothing until the far layer lands, whose package lists W16 again.
+            // (30 m up off the block's east edge, looking west over the canopy at dusk). `on` is the tiers' (every tier
+            // draws them past its last level distance); `off` (`--tree-impostors off`, `dev` builds alone) draws each
+            // far tree's coarsest level, as before W16. Until the far layer lands this reads the switch's band alone,
+            // from the last level distance (160 m on the desktops, 120 on Mobile-High, 100 on Mobile-Low) out to the
+            // streamer's activation radius, not the row's 2 km: the reading is reported, not judged, and W16's kill
+            // line is judged once the far layer exists. The phones aren't run: their caps of 60 and 40 draws are spent
+            // before the band, so their arms match. `field impostors drawn`, `field impostor draws` and `field atlas
+            // bytes` say what each arm drew. It settles nothing until the far layer lands, whose package lists W16
+            // again.
             (
                 name: "tree-impostors",
                 about: "the forest's far trees drawn as impostors against their coarsest level, from its overlook",
@@ -2267,15 +2527,17 @@
                     "--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off",
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                tiers: ["desktop-high", "desktop-low"],
                 frames: Lap,
+                stands: Some("over the forest from its overlook, its canopy filling the view"),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--tree-impostors", "on"]),
                     (name: "off", args: ["--tree-impostors", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "render", "main draws", "main triangles"],
+                rows: ["gpu frame", "gpu main", "render", "main draws", "main triangles", "field impostors drawn"],
                 settles: [],
+                seen: [(row: "field impostors drawn", arm: Some("on"), least: 17)],
             ),
             // G2c: the field's level crossfade against popping, on `nature-forest`'s walk into the forest
             // (its trees, cover and grass in the field, switching levels at the tier's distances as the
@@ -2308,6 +2570,7 @@
                     "field chunks fading", "field fades over the cap",
                 ],
                 settles: ["G2c"],
+                seen: [(row: "field chunks fading", arm: Some("crossfade"), least: 1, at: P95)],
             ),
             // W13c: terrain's broader sample against a layer's repeat (two more albedo fetches a ground pixel), on
             // the `terrain` probe's walk along the nature zone's river with its ground drawn as terrain, on every
@@ -2332,29 +2595,31 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["W13c"],
+                seen: [(row: "terrain patches", least: 47)],
             ),
-            // V7: the footprints in `nature-rain`'s snow arm's weather and hour (`weather-cover`'s run, cover on),
-            // on the `trail` rail over the frozen pond's snow, whose print the snow fills: the zone walk's character
-            // runs it, a step every metre, so its pool is full in the walk's first seconds (each tier's 64, 48, 32
-            // or 16) and stays full for its 3,800 frames (the trail's first 380 m, counted at each tier's cap). The
-            // count walks' `walk` rail crosses grass and stone, which take no print; the probes on `coast`, whose
-            // sand takes one, and `ice-pond` (M6 V6), whose `pond` walk crosses snow, pin the footprints off.
-            // `--footprints off` (any build) lays none and declares nothing of them, neither the pipeline nor the
-            // atlas: the build before V7, so the memory and pipelines read fair too. The kill line (V7's row: the
-            // full pool over 0.05 ms on Desktop-High or 0.03 on Mobile-Low) reads `gpu main` on against off, where
-            // the stamps draw, before the ground decals (no timer of their own), and `cpu frame` for the pool's
-            // step. `Q_COUNTS=1` walks read `stamps live` (the tier's cap once full), `stamps laid`, `stamps
-            // refilled`, `stamps drawn` (1 draw a frame with any), `stamp atlas bytes` and `decals drawn`, and the
-            // pipelines, none after the load (the stamps' one declared by the zone's prints).
+            // V7: the footprints in `nature-rain`'s snow arm's weather and hour (`weather-cover`'s run, cover on), on
+            // the `trail` rail over the frozen pond's snow, whose print the snow fills: the zone walk's character runs
+            // it, a step every metre, so its pool is full in the walk's first seconds (each tier's 64, 48, 32 or 16).
+            // It is read over its first 400 frames, at p95: the rail doubles back there, so the prints are ahead of the
+            // camera, where the rest of the walk leaves all but 2 to 4 behind it. The count walks' `walk` rail crosses
+            // grass and stone, which take no print; the probes on `coast`, whose sand takes one, and `ice-pond` (M6
+            // V6), whose `pond` walk crosses snow, pin the footprints off. `--footprints off` (any build) lays none and
+            // declares nothing of them, neither the pipeline nor the atlas: the build before V7, so the memory and
+            // pipelines read fair too. The kill line (V7's row: the full pool over 0.05 ms on Desktop-High or 0.03 on
+            // Mobile-Low) reads `gpu main` on against off, where the stamps draw, before the ground decals (no timer of
+            // their own), and `cpu frame` for the pool's step. `Q_COUNTS=1` walks read `stamps live` (the tier's cap
+            // once full), `stamps laid`, `stamps refilled`, `stamps drawn` (1 draw a frame with any), `stamp atlas
+            // bytes` and `decals drawn`, and the pipelines, none after the load (the stamps' one declared by the zone's
+            // prints).
             (
                 name: "footprints",
-                about: "the frozen pond's snow walked in the snow, the walker's trail of prints drawn or not",
+                about: "the frozen pond's snow walked in the snow, the walker's trail of prints drawn or not, over the first 400 frames, where the rail doubles back on it",
                 args: [
                     "--zone", "nature", "--zone-walk", "trail", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off", "--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                frames: Count(400),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--footprints", "off"])],
                 rows: [
@@ -2362,6 +2627,10 @@
                     "stamp atlas bytes",
                 ],
                 settles: ["V7"],
+                seen: [
+                    (row: "stamps live", arm: Some("on"), least: 8, at: P95),
+                    (row: "stamps drawn", arm: Some("on"), least: 8, at: P95),
+                ],
             ),
             // V6: the frozen pond's ice from its west shore at the day's key (the nature zone's `pond` view, the ice
             // about 30% of Desktop-High's frame), drawn or not (`--ice off`, dev builds: no frozen body draws, and
@@ -2379,10 +2648,15 @@
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(1600),
+                stands: Some("at the frozen pond's edge, its ice a third of the frame"),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--ice", "off"])],
                 rows: ["gpu frame", "gpu main", "ice frames", "ice bound pixels"],
                 settles: ["V6"],
+                seen: [
+                    (row: "ice draws", arm: Some("on"), least: 1),
+                    (row: "ice bound pixels", arm: Some("on"), least: 9600),
+                ],
             ),
             // V12: the storm deck's shadow on the world (`--cloud-shadows on|off`, dev builds; off builds the receivers
             // as Mobile-Low's, without it), on the batch's `nature-rain` storm arm by its exact arguments, as `storm-sky`
@@ -2406,13 +2680,15 @@
                 ],
                 rows: ["gpu frame", "gpu main", "cloud shadows"],
                 settles: ["V12"],
+                seen: [(row: "cloud shadows", arm: Some("on"), least: 1)],
             ),
-            // V12's branch without a deck: the same walk under a clear sky, the term on against off (compiled out),
-            // so what its presence costs the frames with no storm, the most of them, is priced too. The receivers
-            // take the term only in a load that may storm (r4, `PipelineInventory::storm_sky`), so the sky is a
-            // blend from clear toward the storm held at 0: `WeatherSystem::tool_storms` reads the blend's `to`, so
-            // the load declares the deck while its cover stays 0. `on` is then a not-taken branch on the deck's
-            // strength in every receiver. `cloud shadows` reads 0 on both.
+            // V12's branch without a deck: the same walk under a clear sky, the term on against off (compiled out), so
+            // what its presence costs the frames with no storm, the most of them, is priced too. The receivers take the
+            // term only in a load that may storm (r4, `PipelineInventory::storm_sky`), so the sky is a blend from clear
+            // toward the storm held at 0: `WeatherSystem::tool_storms` reads the blend's `to`, so the load declares the
+            // deck while its cover stays 0. `on` is then a not-taken branch on the deck's strength in every receiver.
+            // `cloud shadows` reads 0 on both, so its `seen` is that the load declared the deck: the shafts' pipeline
+            // that reads it, built in the same load (`cloud shaft pipelines`).
             (
                 name: "cloud-shadows-clear",
                 about: "the nature walk's first half under a clear sky, the receivers holding the deck's shadow or not",
@@ -2429,27 +2705,34 @@
                 ],
                 rows: ["gpu frame", "gpu main", "cloud shadows"],
                 settles: ["V12"],
+                seen: [(row: "cloud shaft pipelines", arm: Some("on"), least: 1)],
             ),
-            // H2: the sea's coast on `nature-coast`'s walk at dusk (the plan's rain, a sea of 0.45), down the beach to the
-            // shore: its shore waves and swash drawn (`--shore-waves on`, as it ships: the coast's band read in the
-            // grid's vertex stage, the breakers' slope and foam and the swash's sheet in its pixels) against the sea as
-            // open water to its shore (`--shore-waves off`, H1b's), on all four tiers (dev builds: `--shore-waves` is a
-            // development build's). The kill line: over 0.05 ms of `gpu main` on Desktop-High between the arms, which
-            // decides, as H1a's and H1b's: the water draws inside the main pass, with no span of its own (`gpu frame`
-            // is read beside it).
+            // H2: the sea's coast down `water-waves`' beach at dusk (the plan's rain, a sea of 0.45): its shore waves
+            // and swash drawn (`--shore-waves on`, as it ships: the coast's band read in the grid's vertex stage, the
+            // breakers' slope and foam and the swash's sheet in its pixels) against the sea as open water to its shore
+            // (`--shore-waves off`, H1b's), on all four tiers (dev builds: `--shore-waves` is a development build's).
+            // The kill line: over 0.05 ms of `gpu main` on Desktop-High between the arms, which decides, as H1a's and
+            // H1b's: the water draws inside the main pass, with no span of its own (`gpu frame` is read beside it).
             (
                 name: "shore-waves",
-                about: "the coast walked at dusk with its sea's shore waves and swash on and off",
+                about: "the beach walked down at dusk facing the sea, its shore waves and swash on and off",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                tier_args: {"mobile-low": ["--zone-walk", "coast_dive:1.5"]},
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--shore-waves", "on"]), (name: "off", args: ["--shore-waves", "off"])],
-                rows: ["gpu frame", "gpu main"],
+                rows: ["gpu frame", "gpu main", "water grid draws"],
                 settles: ["H2"],
+                counted_by: {"desktop-high": "counted-beach", "desktop-low": "counted-beach", "mobile-high": "counted-beach-phones", "mobile-low": "counted-beach-phones"},
+                share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water grid draws", least: 2),
+                    (row: "ssr marched", least: 60000, tier_least: {"mobile-high": 48000, "mobile-low": 48000}, counted: true),
+                ],
             ),
             // N7: mesh particles in the fight that ships (`fight-ships`, by its exact arguments). `on`
             // (`--vfx-mesh-particles on`, `dev` builds alone) lays the shipped `ice_shards` at the middle of the
@@ -2485,49 +2768,61 @@
                     "vfx mesh runs",
                 ],
                 settles: ["N7"],
+                seen: [
+                    (row: "vfx mesh particles", arm: Some("on"), least: 24, tier_least: {"desktop-high": 110}, at: P95),
+                    (row: "combat effect pixels", arm: Some("on"), least: 3100, at: P95),
+                ],
             ),
-            // W4: the desktops' refraction on `nature-walk` (its arguments exactly), down the river's west bank and
-            // past the lake: the half-sized copy of the scene's colour taken on each frame a surface draws, the water
-            // then drawn in a pass of its own over it and bending the bed (`--water-refraction on`), against no copy
-            // and the water drawn where it was (`off`). A `dev` flag; the desktops alone, since the phones never
-            // refract. The water has no span of its own (it draws in the main pass's record), so it is read on
-            // `gpu main`. The kill line: over 0.2 ms between the arms at 1440p ships it on Desktop-High alone
-            // (Desktop-Low's `refraction` off in `tiers.ron`). `water refraction copies` and `water refraction bytes`
-            // are the counts' rows.
+            // W4: the desktops' refraction from the lake's shore at dusk (`water-surface`'s view): the half-sized copy
+            // of the scene's colour taken on each frame a surface draws, the water then drawn in a pass of its own over
+            // it and bending the bed (`--water-refraction on`), against no copy and the water drawn where it was
+            // (`off`). A `dev` flag; the desktops alone, since the phones never refract. The water has no span of its
+            // own (it draws in the main pass's record), so it is read on `gpu main`. The kill line: over 0.2 ms between
+            // the arms at 1440p ships it on Desktop-High alone (Desktop-Low's `refraction` off in `tiers.ron`). `water
+            // refraction copies` and `water refraction bytes` are the counts' rows.
             (
                 name: "water-refraction",
-                about: "the nature walk past the lake at dusk with the desktops' refraction copy and without",
+                about: "the lake from its shore at dusk with the desktops' refraction copy and without",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
-                frames: Count(1800),
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--water-refraction", "on"]),
                     (name: "off", args: ["--water-refraction", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "cpu frame"],
+                rows: ["gpu frame", "gpu main", "cpu frame", "water draws", "water waves"],
                 settles: ["W4"],
+                counted_by: {"desktop-high": "counted-lake", "desktop-low": "counted-lake"},
+                share: Some((of: "the trace's pixels on the lake", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water refraction copies", arm: Some("on"), least: 1),
+                    (row: "water bound pixels", arm: Some("on"), least: 86000),
+                    (row: "ssr marched", least: 90000, counted: true),
+                ],
             ),
             // H4: the sun's caustics (`--caustics on|off`: off is the frame before them, with no wobble under water
-            // either) on `nature-coast`'s dive arm, down the beach and under the sea, but at 13:00: the batch's walk is
-            // at dusk in the rain, when the low sun gathers next to none. Under the surface the desktops take the dive
-            // pass (`gpu dive`, over the frames that took it alone, which the count `water dive passes` says against
-            // `water frames under water`) and bend the picture (in `gpu effects`); the phones sway the camera, which
-            // costs no pass. The kill line (H4's row): the pass, `gpu dive`, over 0.15 ms at 1440p on Desktop-High. The
-            // bend is outside that line, so `gpu effects` (its card and the copy it bends) and `gpu post` (which bends
-            // the picture) stand beside it, on against off.
+            // either) on `nature-coast`'s dive arm (`coast_dive:2.5`), down the beach and under the sea, but at 13:00:
+            // the batch's walk is at dusk in the rain, when the low sun gathers next to none. Under the surface the
+            // desktops take the dive pass (`gpu dive`, over the frames that took it alone, which the count `water dive
+            // passes` says against `water frames under water`) and bend the picture (in `gpu effects`); the phones sway
+            // the camera, which costs no pass. The kill line (H4's row): the pass, `gpu dive`, over 0.15 ms at 1440p on
+            // Desktop-High. The bend is outside that line, so `gpu effects` (its card and the copy it bends) and `gpu
+            // post` (which bends the picture) stand beside it, on against off.
             (
                 name: "water-caustics",
                 about: "the coast's dive in the midday sun with the caustics' pass and the wobble under water and without",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast_dive", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:2.5", "--time-of-day", "13", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(3800),
+                tier_frames: {"mobile-low": 1900},
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--caustics", "on"]), (name: "off", args: ["--caustics", "off"])],
                 rows: [
@@ -2535,74 +2830,96 @@
                     "water frames under water",
                 ],
                 settles: ["H4"],
+                seen: [(row: "water frames under water", least: 1, at: P95)],
             ),
-            // And the lines through the surface, on the coast's walk at 13:00, the sea in view and the camera never
-            // under it: one read of the pattern on each of the water's pixels, in the main pass (`gpu main`). Not on
-            // Mobile-Low, whose arms are the same pixels, the pair's noise. The kill line: over 0.03 ms between the arms.
+            // And the lines through the surface, down the beach toward the sea at 13:00 (H1a's `coast_dive:3` for 1,600
+            // frames, stopping before it; `coast_dive:1.5` on Mobile-Low, which takes two steps a frame; on `coast` the
+            // sea was about 4% of the frame), the camera never under it: one read of the pattern on each of the water's
+            // pixels, in the main pass (`gpu main`), scaled by the sea's share as H1a's is. Not on Mobile-Low, whose arms
+            // are the same pixels, the pair's noise. The kill line: over 0.03 ms between the arms.
             (
                 name: "water-caustics-surface",
                 about: "the coast walked in the midday sun with the sun's caustics seen through its sea and without",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "13", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "13", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                tier_args: {"mobile-low": ["--zone-walk", "coast_dive:1.5"]},
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--caustics", "on"]), (name: "off", args: ["--caustics", "off"])],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["H4"],
+                counted_by: {"desktop-high": "counted-beach", "desktop-low": "counted-beach", "mobile-high": "counted-beach-phones", "mobile-low": "counted-beach-phones"},
+                share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [(row: "ssr marched", least: 60000, tier_least: {"mobile-high": 48000, "mobile-low": 48000}, counted: true)],
             ),
             // H6: the rain's rings on water and the sea's whitecaps (`--rain-on-water on|off`, dev builds; off rings no
-            // water and breaks no whitecaps), on the batch's `nature-rain` storm arm by its exact arguments (the tool's
-            // storm over the plan's rain, its sea 1.0, a storm share of 1), whose walk runs down the river and past the
-            // lake, both ringing; on every tier (Mobile-Low rings and breaks none, its arms the same pixels, the pair's
-            // noise). The water draws in the main pass, so its share is `gpu main`'s. The kill line
-            // (H6's row): over 0.03 ms, read `on` against `off`. `Q_COUNTS=1` walks read the layers the drawn water
-            // walked (`water rain ring layers`) and whether the sea's grid drew (`water grid draws`: it doesn't here).
+            // water and breaks no whitecaps), from the lake's shore (`water-surface`'s view) in `nature-rain`'s storm
+            // arm's weather (the tool's storm over the plan's rain, its sea 1.0, a storm share of 1); on every tier but
+            // Mobile-Low, which rings and breaks none. The water draws in the main pass, so its share is `gpu main`'s.
+            // The kill line (H6's row): over 0.03 ms, read `on` against `off`. `Q_COUNTS=1` walks read the layers the
+            // drawn water walked (`water rain ring layers`) and the sea's grid's draws (`water grid draws`: it is past
+            // the zone's edge here, and drawn).
             (
                 name: "rain-on-water",
-                about: "the nature walk's first half in the storm, its river and lake ringing in the rain or not",
+                about: "the lake from its shore at dusk in the storm, ringing in the rain or not",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "storm",
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--rain-on-water", "on"]), (name: "off", args: ["--rain-on-water", "off"])],
                 rows: ["gpu frame", "gpu main", "water grid draws", "water rain ring layers"],
                 settles: ["H6"],
+                counted_by: {"desktop-high": "counted-lake", "desktop-low": "counted-lake", "mobile-high": "counted-lake-phones"},
+                share: Some((of: "the trace's pixels on the lake", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water rain ring layers", arm: Some("on"), least: 1),
+                    (row: "water bound pixels", arm: Some("on"), least: 71000),
+                    (row: "ssr marched", least: 90000, tier_least: {"mobile-high": 70000}, counted: true),
+                ],
             ),
-            // H6's sea: `rain-on-water`'s walk never reaches the sea, and the whitecaps are on the sea's grid alone, so
-            // its arms price the rings alone. This one walks the coast (`ocean-grid`'s walk, down the beach to the
-            // shore, the sea's grid drawing: `water grid draws`) in the tool's storm (its rain falling, a sea of 1.0, a
-            // storm share of 1) with the same arms: `on` rings the sea and breaks its whitecaps, `off` neither. The
-            // kill line reads both probes: over 0.03 ms of `gpu main` on either, between the arms.
+            // H6's sea: `rain-on-water` stands at the lake, and the whitecaps are on the sea's grid alone, so its arms
+            // price the rings alone. This one walks down `water-waves`' beach facing the sea in the tool's storm (its
+            // rain falling, a sea of 1.0, a storm share of 1) with the same arms: `on` rings the sea and breaks its
+            // whitecaps, `off` neither. The kill line reads both probes: over 0.03 ms of `gpu main` on either, between
+            // the arms.
             (
                 name: "rain-on-sea",
-                about: "the coast walked at dusk in the storm, its sea ringing and breaking whitecaps or not",
+                about: "the beach walked down at dusk in the storm facing the sea, ringing and breaking whitecaps or not",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off", "--weather-state", "storm",
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--rain-on-water", "on"]), (name: "off", args: ["--rain-on-water", "off"])],
                 rows: ["gpu frame", "gpu main", "water grid draws", "water rain ring layers"],
                 settles: ["H6"],
+                counted_by: {"desktop-high": "counted-beach", "desktop-low": "counted-beach", "mobile-high": "counted-beach-phones"},
+                share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "water rain ring layers", arm: Some("on"), least: 1),
+                    (row: "water grid draws", least: 3),
+                    (row: "ssr marched", least: 60000, tier_least: {"mobile-high": 48000}, counted: true),
+                ],
             ),
             // W10: screen-space reflections (`--ssr on|off`, dev builds; off traces none), traced on a frame with
             // something that asks (a wet surface, water, a character's metal): on the district's wet night lap as
             // `ripples` walks it (B4's tour with the hub mounted, the tool's rain) but with the district's probes,
-            // which the trace falls back to, and on `nature-walk` by its exact arguments, past the lake and down the
-            // river, whose water traces on every frame and whose plan rains on the puddles. The two desktops: the
-            // phones trace none. The kill line (W10's row): over 0.6 ms on Desktop-High, read on `gpu ssr` (the
-            // trace, with the water's rest depth) and on `gpu main` against `off` (the reads), the district judged
-            // by `fight-ships`' factor and the walk by `nature-walk`'s (B10's report). `Q_COUNTS=1` walks read `ssr
-            // pixels` (pixels traced a frame), `ssr frames` (frames that traced) and `ssr water` (frames that read
-            // water); a dev build's `--measure-pixels` adds `ssr marched`, `ssr hits` and `ssr fallbacks`.
+            // which the trace falls back to, and from the lake's shore at dusk (`ssr-lake`, `water-surface`'s view in
+            // the plan's rain). The two desktops: the phones trace none. The kill line (W10's row): over 0.6 ms on
+            // Desktop-High, read on `gpu ssr` (the trace, with the water's rest depth) and on `gpu main` against `off`
+            // (the reads), the district judged by `fight-ships`' factor and the walk by `nature-walk`'s (B10's report).
+            // `Q_COUNTS=1` walks read `ssr pixels` (pixels traced a frame), `ssr frames` (frames that traced) and `ssr
+            // water` (frames that read water); a dev build's `--measure-pixels` adds `ssr marched`, `ssr hits` and `ssr
+            // fallbacks`.
             (
                 name: "ssr",
                 about: "the district's wet night lap in the tool's rain, its puddles tracing screen-space reflections or not",
@@ -2614,57 +2931,76 @@
                 frames: Count(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--ssr", "off"])],
-                rows: ["gpu frame", "gpu ssr", "gpu main"],
+                rows: ["gpu frame", "gpu ssr", "gpu main", "ssr frames"],
                 settles: ["W10"],
+                counted_by: {"desktop-high": "counted-wet-tour", "desktop-low": "counted-wet-tour"},
+                seen: [
+                    (row: "ssr frames", arm: Some("on"), least: 1),
+                    (row: "ssr marched", least: 30000, counted: true),
+                ],
             ),
+            // What `ssr` marches (M6 Z3): its walk counted with `--measure-pixels`, which a timed frame can't carry.
+            (
+                name: "counted-wet-tour",
+                about: "the district's wet night lap's share of the frame whose reflections march",
+                args: [
+                    "--draw-every", "7", "--measure-pixels", "--zone", "district", "--zone-walk", "tour", "--time-of-day",
+                    "23", "--mount", "zone_proving_hub", "--no-hot-reload", "--live-link", "off", "--weather", "0.8,0.4",
+                    "--weather-state", "rain",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                phases: 1,
+                rounds: Some(1),
+                read: [Counts],
+                timed: false,
+                settles: ["W10"],
+                seen: [(row: "ssr marched", least: 30000, tier_least: {"desktop-high": 210000})],
+            ),
+
             (
                 name: "ssr-lake",
-                about: "the nature walk at dusk past the lake and down the river, its water tracing screen-space reflections or not",
+                about: "the lake from its shore at dusk, its water tracing screen-space reflections or not",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "lake_shore", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
-                frames: Count(3800),
+                frames: Count(1600),
+                stands: Some("at the lake's shore, its water a fifth of the frame"),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--ssr", "off"])],
-                rows: ["gpu frame", "gpu ssr", "gpu main"],
+                rows: ["gpu frame", "gpu ssr", "gpu main", "ssr frames"],
                 settles: ["W10"],
+                counted_by: {"desktop-high": "counted-lake", "desktop-low": "counted-lake"},
+                share: Some((of: "the trace's pixels on the lake", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "ssr frames", arm: Some("on"), least: 1),
+                    (row: "ssr marched", least: 90000, counted: true),
+                ],
             ),
-            // W10's water views: `nature-coast`'s two arms by their exact arguments (H1a's and H1b's), at dusk. The
-            // walk goes north and south along the beach with the sea to one side, traced from its rest plane out to
-            // its horizon: counted on Desktop-High, about 4% of the trace's pixels marched a frame (p50 535 of
-            // 14,400), every one a fallback, its rays rising off the screen within a few steps, the cheapest march.
-            // The dive walks down the beach facing the sea and on under it (`ocean-coast-*` holds its point 4), the
-            // sea's view `ssr-coast` doesn't bound. The same arms and rows; a dev build's `--measure-pixels` says how
-            // much of the trace marched (`ssr marched`), and the row's Measured has both counts and the district's.
+            // W10's sea: down `water-waves`' beach at dusk, facing the sea from its sand to short of the water. `coast`
+            // runs beside it, where 535 of the trace's 14,400 pixels marched at p50, and `coast_dive` at its own pace
+            // is under it from a quarter of the way, where the trace reads the surface's underside.
             (
                 name: "ssr-coast",
-                about: "the coast walked at dusk beside the sea, its water tracing screen-space reflections or not",
+                about: "the beach walked down at dusk facing the sea, its water tracing screen-space reflections or not",
                 args: [
-                    "--zone", "nature", "--zone-walk", "coast", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
-                frames: Count(3800),
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: []), (name: "off", args: ["--ssr", "off"])],
-                rows: ["gpu frame", "gpu ssr", "gpu main"],
+                rows: ["gpu frame", "gpu ssr", "gpu main", "ssr frames"],
                 settles: ["W10"],
-            ),
-            (
-                name: "ssr-coast-dive",
-                about: "the coast walked at dusk down the beach facing the sea and under it, its water tracing screen-space reflections or not",
-                args: [
-                    "--zone", "nature", "--zone-walk", "coast_dive", "--time-of-day", "19.75", "--no-hot-reload",
-                    "--live-link", "off",
+                counted_by: {"desktop-high": "counted-beach", "desktop-low": "counted-beach"},
+                share: Some((of: "the trace's pixels on the sea", row: 40, part: "ssr marched", whole: Some("ssr pixels"))),
+                seen: [
+                    (row: "ssr frames", arm: Some("on"), least: 1),
+                    (row: "ssr marched", least: 60000, counted: true),
                 ],
-                tiers: ["desktop-high", "desktop-low"],
-                frames: Count(3800),
-                read: [Cpu, Gpu, Counts],
-                variants: [(name: "on", args: []), (name: "off", args: ["--ssr", "off"])],
-                rows: ["gpu frame", "gpu ssr", "gpu main"],
-                settles: ["W10"],
             ),
             // H5: floaters on `nature-coast` by its walk's exact arguments, which pass the coast's line of buoys the
             // whole way: the tier's cap of the zone's floaters riding the waves, the nearest the camera (`--floaters on`:
@@ -2686,6 +3022,7 @@
                 variants: [(name: "on", args: ["--floaters", "on"]), (name: "off", args: ["--floaters", "off"])],
                 rows: ["cpu frame", "water twin"],
                 settles: ["H5"],
+                seen: [(row: "floaters riding", arm: Some("on"), least: 8)],
             ),
             // W5: the course's pool swum (`course-swim` on `--zone-blocks --zone-open`, whose pool draws its water), the
             // swimmer's strokes, entry, dive and wake ringing the water and splashing (`--wakes on`: the tier's nearest
@@ -2705,18 +3042,20 @@
                 variants: [(name: "on", args: ["--wakes", "on"]), (name: "off", args: ["--wakes", "off"])],
                 rows: ["gpu frame", "gpu main", "water ring events", "world effects"],
                 settles: ["W5"],
+                seen: [(row: "water ring events", arm: Some("on"), least: 4, at: P95)],
             ),
             // H6b: a character wading, its legs ringing the water a leg a step, its wake behind it and its splashes
             // stepping in and at a run (`--wading on`), against the same walk leaving the water unmarked (`off`), on
             // the same rings, cap and buffer as W5's swimmers, its splashes among the world's effects. Two walks: the
-            // water garden's pond waded along its shelf, knee-deep at a walk (`shelf_wade`, 2 m/s, then standing at its
-            // end, stirring), and `nature-coast`'s beach run down into the surf at 4 m/s (`coast_dive`, the sea's
-            // shallows, then under it, where it wades none). `--wading` is a `dev` flag, as `--wakes` is. The kill line
-            // is 0.05 ms of `gpu main` on Desktop-High, where the water draws (it has no span of its own), or over
-            // N10's caps: `water ring events`, `water ring events dropped`, `water splashes`, `water splashes dropped`
-            // and `world effects` are the counts' rows, with the waders' own `water waders`, `water wading marks` and
-            // `water wading wake points`. Both settle H6b's part A, characters in water; its part B, rain meeting
-            // water, isn't built, and its probe is owed with it.
+            // water garden's pond waded along its shelf, knee-deep at a walk (`shelf_wade`, 2 m/s, 14 m of it), and
+            // `nature-coast`'s beach run down into the surf at 4 m/s (`coast_dive`, the sea's shallows, then under it,
+            // where it wades none). `--wading` is a `dev` flag, as `--wakes` is. The kill line is 0.05 ms of `gpu main`
+            // on Desktop-High, where the water draws (it has no span of its own), or over N10's caps: `water ring
+            // events`, `water ring events dropped`, `water splashes`, `water splashes dropped` and `world effects` are
+            // the counts' rows, with the waders' own `water waders`, `water wading marks` and `water wading wake
+            // points`. The garden's settles H6b's part A, characters in water (the beach's wades for about 8% of its
+            // frames, so it is read and settles nothing); its part B, rain meeting water, isn't built, and its probe is
+            // owed with it.
             (
                 name: "water-interaction",
                 about: "the pond's shelf waded at a walk, the water ringed at the legs and waked behind, or left unmarked",
@@ -2725,7 +3064,8 @@
                     "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(1200),
+                frames: Count(400),
+                tier_frames: {"mobile-low": 200},
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--wading", "on"]), (name: "off", args: ["--wading", "off"])],
                 rows: [
@@ -2733,6 +3073,7 @@
                     "water splashes dropped", "world effects", "water wading marks",
                 ],
                 settles: ["H6b"],
+                seen: [(row: "water ring events", arm: Some("on"), least: 2, at: P95)],
             ),
             (
                 name: "water-interaction-coast",
@@ -2743,13 +3084,15 @@
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
                 frames: Count(2400),
+                tier_frames: {"mobile-low": 1200},
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--wading", "on"]), (name: "off", args: ["--wading", "off"])],
                 rows: [
                     "gpu frame", "gpu main", "water ring events", "water ring events dropped", "water splashes",
                     "water splashes dropped", "world effects", "water wading marks",
                 ],
-                settles: ["H6b"],
+                settles: [],
+                seen: [(row: "water ring events", arm: Some("on"), least: 1, at: P95)],
             ),
             // W11: the water garden's pond at noon on Mobile-High, the character standing at its north rim facing
             // it and the camera over the water looking back at her (the `water-lake-character-mobile-high` golden's
@@ -2775,18 +3118,20 @@
                 ],
                 rows: ["gpu_frame_us", "gpu_main_us", "gpu_planar_us"],
                 settles: ["W11"],
+                seen: [(row: "planar characters", arm: Some("on"), least: 1)],
             ),
             // N13: effects' lights in the fight that ships (`fight-ships`, by its exact arguments). Both arms
             // (`--vfx-lights on|off`, `dev` builds alone) lay the shipped `fireball_glow` at the middle of one more of
             // the fight's first fighters than the tier's cap on effects' lights holds (5, 5, 3 and 1), each following
             // its fighter on its own clock and laid again as it burns out, so the cap stands full (4, 4, 2 and 0
-            // lights) and refuses one; `on` draws their lights, `off` takes them out of the frame, so the arms differ
-            // in the lights alone. They join the frame's local lights through the clusters on the desktops and the
-            // per-object lists on the phones, with no pipeline of their own. B9's `light-sweep` stands as the light
-            // loop's base. The kill line (N13's row): a light over 0.1 ms on Desktop-High's `gpu main`, read as the
-            // arms' difference over its four lights; `gpu clustering and ao` reads what the lights add to the clusters
-            // (a frame without lights skips them) and `cpu frame` the phones' per-object lists, chosen again each frame
-            // a light moves; `combat effect lights` and `effect lights refused` are the counts' rows.
+            // lights) and refuses one (Mobile-Low, whose cap is none, isn't run); `on` draws their lights, `off` takes
+            // them out of the frame, so the arms differ in the lights alone. They join the frame's local lights through
+            // the clusters on the desktops and the per-object lists on the phones, with no pipeline of their own. B9's
+            // `light-sweep` stands as the light loop's base. The kill line (N13's row): a light over 0.1 ms on
+            // Desktop-High's `gpu main`, read as the arms' difference over its four lights; `gpu clustering and ao`
+            // reads what the lights add to the clusters (a frame without lights skips them) and `cpu frame` the phones'
+            // per-object lists, chosen again each frame a light moves; `combat effect lights` and `effect lights
+            // refused` are the counts' rows.
             (
                 name: "effect-lights",
                 about: "the fight that ships with the shipped lit fireball on its first fighters, its lights drawn and taken out",
@@ -2795,27 +3140,31 @@
                     "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
                     "--live-link", "off",
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "lights-on", args: ["--vfx-lights", "on"]),
                     (name: "lights-off", args: ["--vfx-lights", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu clustering and ao", "cpu frame"],
+                rows: ["gpu frame", "gpu main", "gpu clustering and ao", "cpu frame", "combat effect lights", "effect lights refused"],
                 settles: ["N13"],
+                seen: [
+                    (row: "combat effect lights", arm: Some("lights-on"), least: 1),
+                    (row: "combat effect pixels", arm: Some("lights-on"), least: 3900, at: P95),
+                ],
             ),
             // N13: particles' bends in the fight that ships (`fight-ships`, by its exact arguments). Both arms
             // (`--vfx-bends on|off`, `dev` builds alone) lay the shipped `heat_haze` at the middle of one more of the
-            // fight's first fighters than the tier's cap on particles' bends has room for (3, 3, 2 and none). Each
-            // haze holds 26 places under the cap (64, 64, 32 and 0), the most rounds it keeps alive, of which about
-            // 20 live, so the cap admits 2, 2 and 1 whole, about 40, 40 and 20 bends, and the last waits, counted;
-            // `on` draws their bends, `off` takes them out of the frame, so the arms differ in the bends alone: one
-            // instanced call in the distortion pass, and post's distorted composite where the off arm's frame has no
-            // other bend. The kill line (N13's row): bends over 0.1 ms on Desktop-High, read as the arms' difference
-            // in `gpu frame`, and the bench's `gpu_distortion_duration_us` (the pass runs beside the main pass, so its
-            // own time reads 0), scaled to the cap by `bend sprites drawn` (the difference × 64 / drawn), since the
-            // load draws about 40 of Desktop-High's 64; `bend sprites drawn` is the counts' row.
+            // fight's first fighters than the tier's cap on particles' bends has room for (3, 3, 2 and none). Each haze
+            // holds 26 places under the cap (64, 64, 32 and 0), the most rounds it keeps alive, of which about 20 live,
+            // so the cap admits 2, 2 and 1 whole, about 40, 40 and 20 bends, and the last waits, counted; `on` draws
+            // their bends, `off` takes them out of the frame, so the arms differ in the bends alone: one instanced call
+            // in the distortion pass, and post's distorted composite where the off arm's frame has no other bend. The
+            // kill line (N13's row): bends over 0.1 ms on Desktop-High, read as the arms' difference in `gpu frame` and
+            // in `gpu effects`, whose span holds the distortion pass, scaled to the cap by `bend sprites drawn`
+            // (`share`), since the load draws about 40 of Desktop-High's 64. Mobile-Low's cap is none, so its arms drew
+            // the same frame and it isn't run.
             (
                 name: "sprite-bends",
                 about: "the fight that ships with the shipped heat haze on its first fighters, its bends drawn and taken out",
@@ -2824,15 +3173,22 @@
                     "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--cues", "--no-hot-reload",
                     "--live-link", "off",
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "bends-on", args: ["--vfx-bends", "on"]),
                     (name: "bends-off", args: ["--vfx-bends", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu post"],
+                rows: ["gpu frame", "gpu effects", "gpu main", "gpu post", "bend sprites drawn"],
+                share: Some((
+                    of: "the bends it draws, of the tier's cap",
+                    row: 100,
+                    part: "bend sprites drawn",
+                    cap: {"desktop-high": 64, "desktop-low": 64, "mobile-high": 32},
+                )),
                 settles: ["N13"],
+                seen: [(row: "bend sprites drawn", arm: Some("bends-on"), least: 10)],
             ),
             // N6b: banded light on strips in the fight with combat's effects at their caps (`fight-effects-heavy`, by
             // its exact arguments) and the shipped strips laid over them (`--vfx-ribbons on`, N6's load: the
@@ -2862,6 +3218,9 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu effects", "banded strips drawn", "vfx ribbon points"],
                 settles: ["N6b"],
+                seen: [
+                    (row: "banded strips drawn", arm: Some("banded"), least: 9, tier_least: {"desktop-high": 40}, at: P95),
+                ],
             ),
             // G5: falling leaves and petals on `nature-forest`'s walk (its arguments exactly), into the forest block
             // at dusk, where its broadleaf trees shed leaves and its blossoming ones petals within 30 m of the eye at
@@ -2883,17 +3242,18 @@
                 variants: [(name: "on", args: ["--shedding", "on"]), (name: "off", args: ["--shedding", "off"])],
                 rows: ["gpu frame", "gpu effects", "scene step", "cpu frame", "shedding chunks", "leaves live", "world effects"],
                 settles: ["G5"],
+                seen: [(row: "leaves live", arm: Some("on"), least: 3)],
             ),
-            // W15b: grass that reacts, against grass that doesn't, on `grass-ring-forest`'s walk into the forest
-            // block (its exact arguments: the field's grass and cover about the walker's body, which keeps 3 m off
-            // them on the corridored rail) and `nature-fight`'s (its exact arguments: the meadow's grass rings its
-            // flat 4 m past its edge, so the fighters push few, and its `on` arm prices the refill and every foliage
-            // vertex's read). `on` is the tiers' (a 256-texel
-            // trail over 32 m on the desktops, 128 on Mobile-High, and on Mobile-Low no buffer, the field pushing
-            // plants from its 4 nearest bodies); `off` (`--grass-trail off`) reads none. The kill line (W15's row:
-            // over twice the grass-with-its-trail row on Desktop-High; the rings shrink before the trail goes) reads
-            // Desktop-High's `gpu frame` and `gpu main`; `gpu shadows` is where the casters read it, `gpu grass trail`
-            // the refill alone, and the count rows `grass trail writes` and `grass trail refills` what each arm wrote.
+            // W15b: grass that reacts, against grass that doesn't, on `grass-ring-forest`'s walk into the forest block
+            // (its exact arguments: the field's grass and cover about the walker's body, which keeps 3 m off them on
+            // the corridored rail) and `nature-fight`'s (its exact arguments: the meadow's grass rings its flat 4 m
+            // past its edge and none grows in the clearing, so its `on` arm prices the refill alone, and it settles
+            // nothing). `on` is the tiers' (a 256-texel trail over 32 m on the desktops, 128 on Mobile-High, and on
+            // Mobile-Low no buffer, the field pushing plants from its 4 nearest bodies); `off` (`--grass-trail off`)
+            // reads none. The kill line (W15's row: over twice the grass-with-its-trail row on Desktop-High; the rings
+            // shrink before the trail goes) reads Desktop-High's `gpu frame` and `gpu main`; `gpu shadows` is where the
+            // casters read it, `gpu grass trail` the refill alone, and the count rows `grass trail writes` and `grass
+            // trail refills` what each arm wrote.
             (
                 name: "grass-trail",
                 about: "the forest block walked into with its grass reacting to the walker against grass that doesn't",
@@ -2910,10 +3270,11 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "gpu grass trail"],
                 settles: ["W15"],
+                seen: [(row: "grass trail writes", arm: Some("on"), least: 1), (row: "field draws", least: 20)],
             ),
             (
                 name: "grass-trail-fight",
-                about: "the clearing's encounter with grass's interaction buffer kept against none",
+                about: "the clearing's encounter, no grass in it, with grass's interaction buffer kept against none: the refill alone",
                 args: [
                     "--arena", "--replay", "{replays}/nature-encounter.sreplay", "--party", "--time-of-day", "19.75",
                     "--hud", "live", "--no-hot-reload", "--live-link", "off",
@@ -2926,7 +3287,8 @@
                     (name: "off", args: ["--grass-trail", "off"]),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "gpu grass trail"],
-                settles: ["W15"],
+                settles: [],
+                seen: [(row: "grass trail writes", arm: Some("on"), least: 2)],
             ),
             // V8a: deep snow's press (`--snow-press on|off`, any build; off makes none, the frame before V8a exactly) on
             // `nature-rain`'s snow arm by its exact arguments (the snow's look and fall, its shares laid by the tool's
@@ -2951,32 +3313,34 @@
                     (name: "off", args: ["--snow-press", "off"]),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu grass trail", "snow press texels", "snow press refills"],
+                seen: [(row: "snow press texels", arm: Some("on"), least: 32000)],
             ),
-            // G10: the vines two wall strokes hang on the forest's marker stone, drawn against none, on
-            // `nature-forest`'s walk past it (its exact arguments). `on` is the tiers' (every level on the desktops
-            // and Mobile-High, and on Mobile-Low within 30 m at their coarsest); `off` (`--vines off`) draws and
-            // casts none. The willow's hanging strands are bake data, the same cost either way, so a cook without
-            // them (the willow's `hang` taken out) is the weights' arm, said rather than run. The kill line (G10's
-            // row: over 1.5x spec §3.3's "Trees near" row on any tier) reads `gpu frame` and `gpu main`; `field
-            // draws` and the count rows `field vines held` and `field vines drawn` say what each arm drew. On
-            // Mobile-Low the walk passes the stone farther than its 30 m vine reach, so both arms draw no vine there
-            // (its 5 are held, none drawn): its row is the reach's cost, nothing, not the vines'.
+            // G10: the vines two wall strokes hang on the forest's marker stone, drawn against none, from 7 m off the
+            // stone (the nature zone's `vines`, walked a few metres and held): `nature-forest`'s walk passes it in
+            // under 3% of its frames. `on` is the tiers' (every level on the desktops and Mobile-High, and on
+            // Mobile-Low within 30 m at their coarsest); `off` (`--vines off`) draws and casts none. The willow's
+            // hanging strands are bake data, the same cost either way, so a cook without them (the willow's `hang`
+            // taken out) is the weights' arm, said rather than run. The kill line (G10's row: over 1.5x spec §3.3's
+            // "Trees near" row on any tier) reads `gpu frame` and `gpu main`; `field draws` and the count rows `field
+            // vines held` and `field vines drawn` say what each arm drew. 7 m is inside Mobile-Low's 30 m reach too.
             (
                 name: "hanging-plants",
-                about: "the forest walked past a stone with vines hung on its faces against the vines left undrawn",
+                about: "the forest's marker stone from 7 m off, with vines hung on its faces against the vines left undrawn",
                 args: [
-                    "--zone", "nature", "--zone-walk", "forest", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--zone", "nature", "--zone-walk", "vines", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Lap,
+                frames: Count(1600),
+                stands: Some("by the marker stone's vines, what it measures"),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--vines", "on"]),
                     (name: "off", args: ["--vines", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "field draws"],
+                rows: ["gpu frame", "gpu main", "gpu shadows", "render", "main draws", "field draws", "field vines drawn"],
                 settles: [],
+                seen: [(row: "field vines drawn", arm: Some("on"), least: 3)],
             ),
             // X3: the arms the phone session runs (`cargo xtask phone-session`, docs/m6-exit-run.md, "The phone
             // session") that no probe above had. On this Mac they price the same arms at the phone tiers' settings;
@@ -2999,6 +3363,7 @@
                 read: [Pipelines],
                 timed: false,
                 settles: ["X3"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             // Vertex- or pixel-bound, with `pk-lods`: the party fight at half the tier's scene scale (Mobile-High's
             // 740 lines of 1170, 0.632, halved; Mobile-Low's 590, 0.504, halved). A frame that falls by about the
@@ -3016,6 +3381,7 @@
                 variants: [(name: "tier", args: []), (name: "half", args: ["--render-scale", "0.316"])],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "main triangles"],
                 settles: ["X3"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             (
                 name: "phone-render-half-ml",
@@ -3030,6 +3396,7 @@
                 variants: [(name: "tier", args: []), (name: "half", args: ["--render-scale", "0.252"])],
                 rows: ["gpu frame", "gpu main", "gpu prepasses", "main triangles"],
                 settles: ["X3"],
+                seen: [(row: "main character triangles", least: 84000)],
             ),
             // The external bytes' arms: the district's fight with F1's fold (the interface drawn in the sharpen's
             // pass), unfolded (`--measure-unfolded-overlays`), and the bilinear upscale in the edge upscaler's
@@ -3053,6 +3420,7 @@
                 ],
                 rows: ["gpu frame", "gpu upscale"],
                 settles: ["X3", "F1"],
+                seen: [(row: "ui quads", least: 27)],
             ),
             // The character prepass with the characters near (the plain follow shot's framing) against far (the
             // same shot four times as far back, clamped to the orbit's reach), each shared and separate: on a tiler a
@@ -3085,6 +3453,7 @@
                     "main triangles past 32 m",
                 ],
                 settles: ["X3", "F4"],
+                seen: [(row: "character prepass draws", least: 8)],
             ),
             // Lazily allocated memory at run time: the tour's memory line, the ledger counting memoryless
             // attachments as nothing where the adapter says they save memory and their estimate in a row of its
@@ -3100,11 +3469,12 @@
                 ],
                 tiers: ["mobile-high", "mobile-low"],
                 frames: Lap,
-                phases: 1,
+                phases: 3,
                 rounds: Some(1),
                 read: [Memory],
                 timed: false,
                 settles: ["X3"],
+                seen: [(row: "main draws", least: 96)],
             ),
             // W26: the HUD in the references' style (thin bars, round translucent buttons, small numbers), on B5's
             // fight that ships by the arguments `hold-under-menus` takes, with its HUD live (`--hud live`, the state
@@ -3125,14 +3495,17 @@
                 variants: [(name: "hud", args: ["--hud", "live"]), (name: "bare", args: [])],
                 rows: ["gpu frame", "gpu main", "gpu ui", "ui quads"],
                 settles: ["W26"],
+                seen: [(row: "ui quads", arm: Some("hud"), least: 27)],
             ),
-            // F3's day arm: the tour at midday on Mobile-High by `tour-day-probes`' exact arguments and frames, its three
-            // arms as `mh-ao`'s, each with the golden-hour look's shafts laid over the day (`--shafts-look`, as
-            // `shafts-golden-hour` takes them), since no shipped day's key asks for any. `capsule` against
-            // `capsule-no-shafts` prices the shafts with the scene prepass they keep alive (m6-plan §7 item 17: if F3's
-            // saving beats it, Mobile-High's shafts go off), `full` against `capsule` F3's saving by day. `Q_COUNTS=1`
-            // walks read the frames that drew shafts from `post draws` (two more a shaft frame) and the prepass's
-            // draws, 0 on a frame without them.
+            // F3's day arm: the tour at midday on Mobile-High by `tour-day-probes`' exact arguments and frames,
+            // `mh-ao`'s two arms, and capsules alone without light shafts, the first two with the golden-hour look's
+            // shafts laid over the day (`--shafts-look`, as `shafts-golden-hour` takes them), since no shipped day's
+            // key asks for any. `capsule` against `capsule-no-shafts` prices the shafts with the scene prepass they
+            // keep alive (m6-plan §7 item 17: if F3's saving beats it, Mobile-High's shafts go off), `full` against
+            // `capsule` F3's saving by day. `Q_COUNTS=1` walks read the frames that drew shafts from `post draws` (two
+            // more a shaft frame) and the prepass's draws, 0 on a frame without them. The sun is in view for a quarter
+            // of the tour's frames (a third at best, at 17:00), so the shafts are in its p95 and never its median: read
+            // the pair at p95.
             (
                 name: "mh-ao-day",
                 about: "the tour at midday on Mobile-High with its ambient occlusion full against capsules alone, and capsules alone without light shafts, the shafts laid over the day",
@@ -3150,6 +3523,10 @@
                 ],
                 rows: ["gpu frame", "gpu prepasses", "gpu clustering and ao", "gpu main", "gpu post"],
                 settles: ["F3"],
+                seen: [
+                    (row: "capsule clusters marked", arm: Some("capsule"), least: 100),
+                    (row: "post draws", arm: Some("capsule"), least: 12, at: P95),
+                ],
             ),
             // S3: the sun's shadow receiving, split and then classified, on the district's fight by `df-terms`' exact
             // arguments on all four tiers, and the arena's party fight by `pk-terms`' on the desktops (B9's reading of
@@ -3179,6 +3556,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "cascades drawn"],
                 settles: ["S3"],
+                seen: [(row: "cascades drawn", least: 1)],
             ),
             (
                 name: "shadow-receiving-party",
@@ -3198,6 +3576,7 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "cascades drawn"],
                 settles: ["S3"],
+                seen: [(row: "cascades drawn", least: 1)],
             ),
             // S3's counts, untimed: the district's fight and its tour at night, classified, by their cascade lookups'
             // paths (`--measure-shadow-paths`, a frame in seven drawn): the main view's opaque environment and foliage
@@ -3219,6 +3598,7 @@
                 read: [Counts],
                 timed: false,
                 settles: ["S3"],
+                seen: [(row: "shadow lookups filtered", least: 11000)],
             ),
             (
                 name: "counted-shadow-lookups-tour",
@@ -3234,19 +3614,21 @@
                 read: [Counts],
                 timed: false,
                 settles: ["S3"],
+                seen: [(row: "shadow lookups filtered", least: 12000)],
             ),
-            // G4: the weather on foliage, on `nature-rain`'s arguments: its snow arm by its exact arguments (the
-            // tool's snow over the plan's rain, its shares laid: snow 0.8 on the crowns) and its rain, the plan's own
-            // over the batch's arguments, each with the weather on foliage (`on`, the tiers': snow and wet, Mobile-Low
-            // snow alone) or none (`off`, `--foliage-weather off`, `dev` builds alone: foliage drawn as before G4). The
-            // kill line (G4's row): over 0.05 ms on Desktop-High's main pass, read as `gpu main` on against off in
-            // each weather. `Q_COUNTS=1` walks read `foliage weather frames` (1 a frame whose foliage drew weathered)
-            // and `foliage weather pipelines` (built with the weather's constant, none after the load).
+            // G4: the weather on foliage, on `nature-forest`'s walk into the block (`walk` crosses the meadow, where
+            // the field draws nothing at the median), in `nature-rain`'s two weathers: its snow arm's (the tool's snow
+            // over the plan's rain, its shares laid: snow 0.8 on the crowns) and the plan's own rain, each with the
+            // weather on foliage (`on`, the tiers': snow and wet, Mobile-Low snow alone) or none (`off`,
+            // `--foliage-weather off`, `dev` builds alone: foliage drawn as before G4). The kill line (G4's row): over
+            // 0.05 ms on Desktop-High's main pass, read as `gpu main` on against off in each weather. `Q_COUNTS=1`
+            // walks read `foliage weather frames` (1 a frame whose foliage drew weathered) and `foliage weather
+            // pipelines` (built with the weather's constant, none after the load).
             (
                 name: "foliage-weather",
-                about: "the nature walk's first half in the snow and in the plan's rain, its foliage weathered or not",
+                about: "the forest walked into in the snow and in the plan's rain, its foliage weathered or not",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "--zone", "nature", "--zone-walk", "forest", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
@@ -3264,8 +3646,12 @@
                     (name: "rain-on", args: ["--foliage-weather", "on"]),
                     (name: "rain-off", args: ["--foliage-weather", "off"]),
                 ],
-                rows: ["gpu frame", "gpu main", "foliage weather frames", "foliage weather pipelines"],
+                rows: ["gpu frame", "gpu main", "foliage weather frames", "foliage weather pipelines", "field draws"],
                 settles: ["G4"],
+                seen: [
+                    (row: "foliage weather frames", arm: Some("snow-on"), least: 1),
+                    (row: "field draws", least: 20),
+                ],
             ),
             // W24: the rain's wet on terrain, on the batch's `nature-rain` storm arm by its exact arguments, whose
             // plan's rain wets the ground. The pair prices the whole covered path on a wet frame, not the wet's few
@@ -3293,6 +3679,7 @@
                 ],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["W24"],
+                seen: [(row: "terrain patches", least: 54, tier_least: {"mobile-high": 42, "mobile-low": 42})],
             ),
             // W24: the rim from the sky's side, read in a fight. The shipped rigs hold no camera rim by day, so the
             // character pixel skipped it; under a lid's fade it takes the branch on every tier (`anime_character.wgsl`'s
@@ -3319,6 +3706,7 @@
                 variants: [(name: "rim-on", args: []), (name: "rim-off", args: ["--camera-rim", "0"])],
                 rows: ["gpu frame", "gpu main"],
                 settles: ["W24"],
+                seen: [(row: "characters animated", least: 4)],
             ),
             // V15: the nature walk at night with its lamps lit, `night-lamps`' exact arguments and lap on the two
             // desktops that have glare, its star of arms drawn or not (`--glare off`): six arms on Desktop-High, four on
@@ -3345,6 +3733,7 @@
                 ],
                 rows: ["gpu frame", "gpu post", "glare frames", "glare reads"],
                 settles: ["V15"],
+                seen: [(row: "glare frames", arm: Some("on"), least: 1)],
             ),
             // W13d: terrain's local lights on the phones, on V10's lamp-lit nature walk an hour later (23:00, its lamps
             // at their night strength), on both phone tiers, which list their lights by object. `on` (the tiers'
@@ -3371,6 +3760,34 @@
                 ],
                 rows: ["gpu frame", "gpu main", "terrain light lists", "terrain patches lit"],
                 settles: ["W13d"],
+                seen: [(row: "terrain patches lit", arm: Some("on"), least: 8)],
+            ),
+            // Exit test 14 on the phones: with no temporal AA their effects draw in the main pass, so `gpu effects`,
+            // the batch's row for `fight-effects-heavy`, reads nothing there. This is that fight by its exact arguments
+            // against the same fight with no effects played, and the line, spec §3.3's "Particles, combat" (0.7 and 2.2
+            // ms), is on what they add to `gpu main`.
+            (
+                name: "phone-effects-heavy",
+                about: "the fight that ships on the phones with combat's effects at their caps against none: exit test 14's line there",
+                args: [
+                    "--arena", "--replay", "{replays}/district-ultimate.sreplay", "--party", "--time-of-day", "13",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["mobile-high", "mobile-low"],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts],
+                variants: [(name: "heavy", args: ["--cues", "--effects-heavy", "on"]), (name: "none", args: [])],
+                base: Some("none"),
+                rows: ["gpu frame", "gpu main", "cpu frame", "effect sprites", "combat particles"],
+                settles: ["N10"],
+                lines: [
+                    (test: 14, row: "gpu main", arm: Some("heavy"), less: Some("none"), ms: {"mobile-high": 0.7, "mobile-low": 2.2}),
+                ],
+                seen: [
+                    (row: "effect sprites", arm: Some("heavy"), least: 91),
+                    (row: "combat particles", arm: Some("heavy"), least: 220),
+                ],
             ),
             // Y9: exit test 15's two timed lines, each the weather's whole price against the same walk with none, on
             // every tier, the walk's first half (`nature-rain`'s frames) with the tool's state over the plan's rain:
@@ -3406,6 +3823,10 @@
                 lines: [
                     (test: 15, row: "gpu frame", arm: Some("storm"), less: Some("clear"), times: 1.5, ms: {"desktop-high": 0.55, "desktop-low": 0.5, "mobile-high": 0.55, "mobile-low": 0.35}),
                 ],
+                seen: [
+                    (row: "precipitation drops", arm: Some("storm"), least: 600, tier_least: {"desktop-high": 4000, "desktop-low": 3000}),
+                    (row: "storm deck", arm: Some("storm"), least: 1),
+                ],
             ),
             (
                 name: "day-snowy-night",
@@ -3429,23 +3850,28 @@
                 lines: [
                     (test: 15, row: "gpu frame", arm: Some("snow"), less: Some("clear"), times: 1.5, ms: {"desktop-high": 0.66, "mobile-low": 0.22}),
                 ],
+                seen: [
+                    (row: "precipitation drops", arm: Some("snow"), least: 360, tier_least: {"desktop-high": 2400, "desktop-low": 1800}),
+                    (row: "characters breathing", arm: Some("snow"), least: 1),
+                ],
             ),
-            // V16: light shafts through the storm deck's gaps, on `cloud-shadows`' walk by its exact arguments, the
-            // evening's low sun streaming shafts by `shafts-golden-hour`'s look (no shipped day asks for them). The
-            // shafts' mask reads the deck by the tier's cloud shadows, so `--cloud-shadows off` takes V12's term and
-            // V16's mask together: the kill line (V16's) is the two over 1.5x spec §3.3's cloud-shadow row (0.045 ms)
-            // on any tier, read as `gpu frame` on against off, `gpu main` V12's share and `gpu post` V16's (the mask's
-            // deck, a read a mask texel that shows sky). `Q_COUNTS=1` walks read `cloud shafts` (1 a frame whose shafts
-            // streamed through the deck's gaps) and `cloud shaft pipelines` (1 on, 0 off).
+            // V16: light shafts through the storm deck's gaps, down the beach into the low sun over the sea at 06:45,
+            // streamed by `shafts-golden-hour`'s look (no shipped day asks for them). `cloud-shadows`' walk, where it
+            // stood until M6 Z3, has no sun or moon ahead of it at any hour counted, and drew none. The shafts' mask
+            // reads the deck by the tier's cloud shadows, so `--cloud-shadows off` takes V12's term and V16's mask
+            // together: the kill line (V16's) is the two over 1.5x spec §3.3's cloud-shadow row (0.045 ms) on any tier,
+            // read as `gpu frame` on against off, `gpu main` V12's share and `gpu post` V16's (the mask's deck, a read
+            // a mask texel that shows sky). `Q_COUNTS=1` walks read `cloud shafts` (1 a frame whose shafts streamed
+            // through the deck's gaps) and `cloud shaft pipelines` (1 on, 0 off).
             (
                 name: "cloud-shafts",
-                about: "the nature walk's first half in the storm at evening, shafts through its deck's gaps or not",
+                about: "the run down the beach into the low sun in the storm, shafts through its deck's gaps or not",
                 args: [
-                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
-                    "off", "--weather-state", "storm", "--shafts-look", "0.35,0.7,1,0.72,0.45",
+                    "--zone", "nature", "--zone-walk", "coast_dive:3", "--time-of-day", "6.75", "--no-hot-reload",
+                    "--live-link", "off", "--weather-state", "storm", "--shafts-look", "0.35,0.7,1,0.72,0.45",
                 ],
                 tiers: ["desktop-high", "desktop-low", "mobile-high"],
-                frames: Count(3800),
+                frames: Count(1600),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--cloud-shadows", "on"]),
@@ -3453,44 +3879,25 @@
                 ],
                 rows: ["gpu frame", "gpu main", "gpu post", "cloud shafts", "cloud shaft pipelines"],
                 settles: ["V16"],
+                seen: [(row: "cloud shafts", arm: Some("on"), least: 1)],
             ),
-            // H5b: the floaters' collisions on H5's walk by its exact arguments, the tier's cap of the coast's buoys
-            // riding (64, 64, 32, 16), colliding on fixed steps of the world clock's presented ticks, each step's drift
-            // read on the shaders' clock (`--floater-collisions on`: at most four steps a frame, each sorting the cap's
-            // places for the pairs that meet, pushing them apart and asking the stage's ground where each piece of a
-            // move reached) against riding as H5 alone (`off`). A `dev` flag. The kill line is
-            // spec §3.2's "Water: the wave twin" row, 0.05 ms a tier, read on the CPU table's `water twin` (the
-            // floaters' poses with their collisions) with collisions on; `floater contacts`, `floater ground stops` and
-            // `floater ground queries` are the counts' rows (the coast's buoys are moored, so none meet).
-            (
-                name: "floater-collisions",
-                about: "the coast walked at dusk with the tier's cap of its floaters colliding or riding through each other",
-                args: [
-                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
-                    "coast",
-                ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
-                frames: Count(3800),
-                read: [Cpu, Counts],
-                variants: [
-                    (name: "on", args: ["--floater-collisions", "on"]),
-                    (name: "off", args: ["--floater-collisions", "off"]),
-                ],
-                rows: ["cpu frame", "water twin"],
-                settles: ["H5b"],
-            ),
-            // V14a: froxel fog's price, on the two desktops alone (the phones have none), in two places: the
-            // look-dev town's wide shot at golden hour by `froxel-shafts-golden-hour`'s arguments (a fixed camera, the
-            // low sun over the rooftops, half the fog's in-scatter carried by the sun through the cascades), and the
-            // nature walk at night by `night-lamps`' arguments, its lamps lit and their beams drawn. `on`
-            // (`--froxels on`, any build) lights the grid where nothing opts in (no shipped zone does, and the
-            // look-dev town is no zone); `off` is the frame before V14a exactly, nothing built or dispatched. The kill
-            // line (V14a's row, spec §3.3's proposed Volumetric fog rows): `on` over `off` by more than 0.5 ms of
-            // `gpu frame` on Desktop-High or 0.6 on Desktop-Low, in either place; `gpu froxels` is the grid's compute
-            // pass (two dispatches) and its composite. A lamp whose beam draws keeps it, and the grid leaves its air
-            // alone (one glow a lamp). `Q_COUNTS=1` walks read `froxels lit` (589,824 a lit frame, 0 off), `froxel
-            // frame lights` (the frame's drawn lights, every one binned for the grid's light pass) and `froxel lights
-            // left to beams` (those whose drawn beams keep their air).
+            // H5b, the floaters' collisions, has no probe: the zone's floaters are moored, so none meet and no step
+            // runs, and its pair priced nothing. Its line (spec §3.2's "Water: the wave twin" row, 0.05 ms a tier) is
+            // read in a quiet window on the cap's worst crowd, every floater pushing its neighbours: `cargo test
+            // --release -p sapphire_stage --lib floaters::tests::the_caps_worst_crowd -- --nocapture`. V14a: froxel
+            // fog's price, on the two desktops alone (the phones have none), in two places: the look-dev town's wide
+            // shot at golden hour by `froxel-shafts-golden-hour`'s arguments (a fixed camera, the low sun over the
+            // rooftops, half the fog's in-scatter carried by the sun through the cascades), and the nature walk at
+            // night by `night-lamps`' arguments, its lamps lit and their beams drawn. `on` (`--froxels on`, any build)
+            // lights the grid where nothing opts in (no shipped zone does, and the look-dev town is no zone); `off` is
+            // the frame before V14a exactly, nothing built or dispatched. The kill line (V14a's row, spec §3.3's
+            // proposed Volumetric fog rows): `on` over `off` by more than 0.5 ms of `gpu frame` on Desktop-High or 0.6
+            // on Desktop-Low, in either place; `gpu froxels` is the grid's compute pass (two dispatches) and its
+            // composite. The town's is a plain bench, its rows the same by its own fields (`gpu_frame_us`,
+            // `gpu_froxels_us`). A lamp whose beam draws keeps it, and the grid leaves its air alone (one glow a lamp).
+            // `Q_COUNTS=1` walks read `froxels lit` (589,824 a lit frame, 0 off), `froxel frame lights` (the frame's
+            // drawn lights, every one binned for the grid's light pass) and `froxel lights left to beams` (those whose
+            // drawn beams keep their air).
             (
                 name: "froxel-fog",
                 about: "the look-dev town's wide shot at golden hour, its air lit in froxels (half the sun's) or not",
@@ -3499,11 +3906,13 @@
                     "--froxel-sun-share", "0.5", "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
-                frames: Count(3800),
+                frames: Count(1200),
+                phases: 1,
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--froxels", "on"]), (name: "off", args: ["--froxels", "off"])],
-                rows: ["gpu frame", "gpu main", "gpu froxels", "froxels lit", "froxel frame lights"],
+                rows: ["gpu_frame_us", "gpu_main_us", "gpu_froxels_us", "froxels lit", "froxel frame lights"],
                 settles: ["V14a"],
+                seen: [(row: "froxels lit", arm: Some("on"), least: 290000)],
             ),
             (
                 name: "froxel-fog-lamps",
@@ -3521,15 +3930,19 @@
                     "froxel lights left to beams",
                 ],
                 settles: ["V14a"],
+                seen: [
+                    (row: "froxels lit", arm: Some("on"), least: 290000),
+                    (row: "froxel frame lights", arm: Some("on"), least: 3),
+                ],
             ),
             // V14b: froxel fog's lookups' price, on the two desktops: `froxel-night-lamps-rain`'s look-dev street at
             // 21:00, its post lanterns' halos lit in froxels, the rain falling through them and the dust puff before
-            // the character. `on` and `lookups-off` light the grid (`--froxels on`); `lookups-off`
-            // (`--froxel-lookups off`, any build) draws the effects and the rain through their plain pipelines, as
-            // before V14b, so the difference is the lookups' alone: the rain's per-pixel read and the sprites'
-            // per-vertex one, in `gpu effects` and `gpu precipitation`. `froxels-off` lights no grid, so `on` against
-            // it is V14a's and V14b's together on the street in rain, what V14b's kill line (V14a's, 0.5 ms on
-            // Desktop-High and 0.6 on Desktop-Low) judges.
+            // the character. `on` and `lookups-off` light the grid (`--froxels on`); `lookups-off` (`--froxel-lookups
+            // off`, any build) draws the effects and the rain through their plain pipelines, as before V14b, so the
+            // difference is the lookups' alone: the rain's per-pixel read and the sprites' per-vertex one, in
+            // `gpu_vfx_us` and `gpu_precipitation_us`. `froxels-off` lights no grid, so `on` against it is V14a's and
+            // V14b's together on the street in rain, what V14b's kill line (V14a's, 0.5 ms on Desktop-High and 0.6 on
+            // Desktop-Low) judges.
             (
                 name: "froxel-lookups",
                 about: "the look-dev street at night in rain over froxel fog, the effects and the rain looking it up or not",
@@ -3539,15 +3952,21 @@
                     "--effect-place", "ground", "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["desktop-high", "desktop-low"],
-                frames: Count(3800),
+                frames: Count(1200),
+                phases: 1,
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "on", args: ["--froxels", "on"]),
                     (name: "lookups-off", args: ["--froxels", "on", "--froxel-lookups", "off"]),
                     (name: "froxels-off", args: ["--froxels", "off"]),
                 ],
-                rows: ["gpu frame", "gpu effects", "gpu precipitation", "gpu froxels", "froxels lit"],
+                rows: ["gpu_frame_us", "gpu_vfx_us", "gpu_precipitation_us", "gpu_froxels_us", "froxels lit"],
                 settles: ["V14b"],
+                seen: [
+                    (row: "froxels lit", arm: Some("on"), least: 290000),
+                    (row: "precipitation drops", least: 2100),
+                    (row: "effect sprites", least: 5),
+                ],
             ),
             // G4b: the grass ring's edge, its blades taking the ground's colour as they shrink over the ring's last
             // 8 m (`on`, the tiers'), against blades that keep their own (`off`, `--grass-edge off`, `dev` builds
@@ -3569,6 +3988,7 @@
                 variants: [(name: "on", args: ["--grass-edge", "on"]), (name: "off", args: ["--grass-edge", "off"])],
                 rows: ["gpu frame", "gpu main", "main draws"],
                 settles: ["G4b"],
+                seen: [(row: "zone grass clumps held", least: 120, tier_least: {"desktop-high": 530})],
             ),
             (
                 name: "grass-ring-edge-overlook",
@@ -3577,12 +3997,14 @@
                     "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
                     "overlook",
                 ],
-                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                tiers: ["desktop-high", "desktop-low", "mobile-high"],
                 frames: Count(3800),
+                stands: Some("over the forest from its overlook, its canopy filling the view"),
                 read: [Cpu, Gpu, Counts],
                 variants: [(name: "on", args: ["--grass-edge", "on"]), (name: "off", args: ["--grass-edge", "off"])],
                 rows: ["gpu frame", "gpu main", "main draws"],
                 settles: ["G4b"],
+                seen: [(row: "zone grass clumps held", least: 40)],
             ),
             // The nature zone on a phone (M6 Z1): the batch's every-feature walk (`bench/scale.ron`'s `nature-all`) by
             // its own arguments and frames, so the session reads W1's zone on a device. One round, and none of
@@ -3595,12 +4017,15 @@
                     "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["mobile-high", "mobile-low"],
-                frames: Count(8400),
-                phases: 1,
+                frames: Count(8300),
+                tier_frames: {"mobile-low": 4150},
+                phases: 3,
                 rounds: Some(1),
                 read: [Cpu, Gpu, Counts, Pipelines],
                 timed: false,
+                rows: ["gpu frame", "cpu frame", "gpu main"],
                 settles: ["X3"],
+                seen: [(row: "main draws", least: 27), (row: "terrain patches", least: 41)],
             ),
             // W21: the ground's look on the nature walk by day (10:00, where W20 judged the day). Its palettes, rock
             // pattern and macro tint are cook data, priced by running the probe prepared at W21's base and again at
@@ -3630,6 +4055,7 @@
                     "draw calls",
                 ],
                 settles: ["W21"],
+                seen: [(row: "terrain patches", least: 54, tier_least: {"mobile-high": 42, "mobile-low": 42})],
             ),
             // G11: the meadow's grass about the camera against none, on `nature-walk`'s lap (its exact arguments), now
             // that the open ground is a meadow rather than the forest block alone: grass at 60 to 90% of the ring with
@@ -3652,6 +4078,10 @@
                 variants: [(name: "on", args: ["--grass", "on"]), (name: "off", args: ["--grass", "off"])],
                 rows: ["gpu frame", "gpu main", "cpu frame", "main draws", "field draws"],
                 settles: ["G11"],
+                seen: [
+                    (row: "zone grass clumps held", arm: Some("on"), least: 9312, tier_least: {"desktop-low": 5937, "mobile-high": 4930, "mobile-low": 1252}),
+                    (row: "field draws", arm: Some("on"), least: 3),
+                ],
             ),
             // V17: fog volumes on the draws after the resolve, on V2's valley walk at dusk in the plan's rain, with
             // V10's lamps and N10's embers stood along its rail (`--walk-camps on`) and N8b's motes about the camera
@@ -3675,8 +4105,10 @@
             // count (what M6 Z3's `seen` field takes), on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low:
             // - `beams drawn`: 8, 8, 4 and 2; at least 4, 4, 2 and 1.
             // - `effect sprites`: 202, 202, 168 and 93; at least 100, 100, 80 and 45.
-            // - `precipitation drops`: 5600, 4200, 2100 and 840; at least the same.
-            // - `fog volumes drawn`: 8, 8, 6 and 4; at least the same.
+            // - `precipitation drops`: 5600, 4200, 2100 and 840; at least 2800, 2100, 1050 and 420.
+            // - `fog volumes drawn`: 8, 8, 6 and 4; at least 4, 4, 3 and 2.
+            // Each least is half its median, as every probe's is: the drops and volumes sit at their tier's cap, and
+            // a round a volume or a few drops short of it still drew its subject.
             // On Mobile-Low the embers are small (about 250 effect pixels at the median) and an effect's fog is per
             // vertex, so its `effects` arm prices its 3,000 motes' vertices: a 0 there says those are free, and
             // nothing of large effects.
@@ -3705,6 +4137,12 @@
                     "precipitation sheets",
                 ],
                 settles: ["V17"],
+                seen: [
+                    (row: "fog volumes drawn", arm: Some("all"), least: 4, tier_least: {"mobile-high": 3}),
+                    (row: "beams drawn", arm: Some("beams"), least: 4, tier_least: {"mobile-high": 2}),
+                    (row: "precipitation drops", arm: Some("rain"), least: 2800, tier_least: {"desktop-low": 2100, "mobile-high": 1050}),
+                    (row: "effect sprites", arm: Some("effects"), least: 100, tier_least: {"mobile-high": 80}),
+                ],
             ),
             (
                 name: "late-fog-volumes-mobile-low",
@@ -3731,6 +4169,12 @@
                     "precipitation sheets",
                 ],
                 settles: ["V17"],
+                seen: [
+                    (row: "fog volumes drawn", arm: Some("all"), least: 2),
+                    (row: "beams drawn", arm: Some("beams"), least: 1),
+                    (row: "precipitation drops", arm: Some("rain"), least: 420),
+                    (row: "effect sprites", arm: Some("effects"), least: 45),
+                ],
             ),
         ],
     ),

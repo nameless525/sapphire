@@ -10,6 +10,10 @@
 //   `--bench-trace` when `trace`); `{replays}` is the prepared replays' folder. `tier_args` adds a tier's own.
 // - `frames`: `Lap` (a lap of the 756 m tour at the tier's steps a frame) or `Count(n)`; `phases`: 3 for a walk
 //   or a fight (cold, CPU, GPU), 1 for a plain bench, which is how long the planner thinks it takes.
+// - `tier_frames`: a tier's own frames, where its walk would reach its rail's end before `frames` of them: a timed
+//   frame on Mobile-Low takes two steps (`steps`, on the tier), so a count that fits the other tiers' rail runs out
+//   there. `stands`: why a walk ends before its last frame on purpose, at what it looks at. A walk that outlasts its
+//   rail without it is refused by the manifest's test, and one whose frames stood still fails the report (M6 Z3).
 // - `tiers`: the tiers it runs on, all when empty; `size`: its own `--size`, for a package's script that drew
 //   at another; `rounds`: in place of the manifest's.
 // - `read`: the report's tables it fills (Cpu, Gpu, Counts, Memory, Streaming, Trips, Cast, Pipelines).
@@ -53,8 +57,11 @@
         preset: "budget",
         rounds: 2,
         sitting_seconds: 600,
-        // A round whose machine read more than this as it started or as it ended is void (M6 Z3).
+        // A round whose machine read more than this as its sitting's first unit started is void; a later start and
+        // every end are held to their tier and kind's limit, which `bench-scale calibrate` writes (M6 Z3).
         load_bound: 8.0,
+        // A limit whose calibrating sitting ended over this (what a build reads) is suspect, and fails the report.
+        load_limit_ceiling: 13.0,
         gaps: [],
         // Where the batch measures an exit test otherwise than its words, by the orchestrator's rulings (M5 Z2).
         deviations: [
@@ -70,7 +77,7 @@
             (name: "desktop-high", size: "2560x1440", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12, memory_mib: Some(10240), crowd: Some(60)),
             (name: "desktop-low", size: "1920x1080", cook: desktop, lap: 7600, frames_a_second: 90, startup_seconds: 12, memory_mib: Some(6144), crowd: Some(60)),
             (name: "mobile-high", size: "2532x1170", cook: mobile, lap: 7600, frames_a_second: 170, startup_seconds: 12, memory_mib: Some(2867), crowd: Some(30)),
-            (name: "mobile-low", size: "2532x1170", cook: mobile, lap: 3800, frames_a_second: 85, startup_seconds: 12, memory_mib: Some(1638), crowd: Some(30)),
+            (name: "mobile-low", size: "2532x1170", cook: mobile, lap: 3800, steps: 2, frames_a_second: 85, startup_seconds: 12, memory_mib: Some(1638), crowd: Some(30)),
         ],
         runs: [
             // B4's baseline, by its exact flags and M6 B4's pins, which keep the district as it walked it: the tour at
@@ -221,8 +228,8 @@
                 beside: Some("tour-night"),
                 serves: [1, 5, 7],
                 exercised: ["cpu frame", "gpu frame", "main draws", "lights", "skinned instances"],
-                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds. Exit test 12: the falls
-                // stay inside the Physical animation row.
+                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds. Exit test 12: the
+                // falls stay inside the Physical animation row.
                 lines: [
                     (test: 2, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
                     (test: 12, row: "physical animation", ms: {"desktop-high": 0.3, "desktop-low": 0.2, "mobile-high": 0.2, "mobile-low": 0.4}),
@@ -502,7 +509,7 @@
                     "--day-length", "1440", "--no-hot-reload", "--live-link", "off",
                 ],
                 tiers: ["mobile-high", "mobile-low"],
-                frames: Count(8400),
+                frames: Count(8300),
                 phases: 1,
                 rounds: Some(1),
                 read: [Counts, Pipelines],
@@ -649,7 +656,7 @@
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
                 settles: ["E1"],
-                exercised: ["cpu frame", "gpu frame", "main draws", "gpu effects", "effect pixels", "skinned instances"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "effect sprites", "effect pixels", "skinned instances"],
             ),
             // The cut-in's own cost in that fight (spec §5.17 measured +1.02 ms of GPU and +1.05 ms of CPU on
             // Desktop-High in the arena): its frames alone (`--bench-ticks`, the 50 ticks a trace of the fight shows
@@ -713,10 +720,12 @@
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
-                exercised: ["cpu frame", "gpu frame", "main draws", "gpu effects", "combat particles"],
-                // Exit test 14: combat's effects inside their own row, the CPU's simulation inside §3.2's.
+                exercised: ["cpu frame", "gpu frame", "main draws", "effect sprites", "combat particles"],
+                // Exit test 14: combat's effects inside their own row, the CPU's simulation inside §3.2's. The phones
+                // have no temporal AA, so their effects draw in `gpu main`, with no pass to read: their line is on what
+                // the effects add to it (`bench/probes.ron`'s `phone-effects-heavy`).
                 lines: [
-                    (test: 14, row: "gpu effects", ms: {"desktop-high": 0.6, "desktop-low": 0.9, "mobile-high": 0.7, "mobile-low": 2.2}),
+                    (test: 14, row: "gpu effects", ms: {"desktop-high": 0.6, "desktop-low": 0.9}),
                     (test: 14, row: "vfx simulation", ms: {"desktop-high": 0.25, "desktop-low": 0.3, "mobile-high": 0.4, "mobile-low": 0.6}),
                 ],
             ),
@@ -736,7 +745,7 @@
                 ],
                 frames: Lap,
                 read: [Cpu, Gpu, Counts, Memory],
-                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches", "water draws", "precipitation drops"],
                 // Exit test 11: the frame under exit test 2's line, each new row within 1.5× its proposal.
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
@@ -759,7 +768,7 @@
                     (name: "snow", args: ["--weather-state", "snow", "--weather", "0.1,0,0.8,0,0.2"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "gpu shadows", "draw calls"],
-                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches", "water draws", "precipitation drops"],
                 // Exit test 11 reads these three arms; the snow's is V5's.
                 lines: [
                     (test: 11, row: "gpu frame", arm: Some("storm"), ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
@@ -778,7 +787,7 @@
                 frames: Count(1600),
                 read: [Cpu, Gpu, Counts, Cast, Pipelines],
                 trace: true,
-                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches", "water draws", "precipitation drops"],
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
                 ],
@@ -789,6 +798,7 @@
                 about: "the forest block from its overlook at its east edge and walked into (its trees, cover and grass placed in the foliage field since G2b; G3's levels, and W16's impostors past the last level distance)",
                 args: ["--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off"],
                 frames: Count(3800),
+                stands: Some("the overlook's arm, over the forest from its overlook, its canopy filling the view"),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "overlook", args: ["--zone-walk", "overlook"]),
@@ -806,13 +816,14 @@
                 about: "the coast walked, and walked down the beach toward the sea and under it (H1b's sea, breaking on the shore with its swash since H2, with screen-space reflections on the desktops since W10; its underside and, since W4, its water around the camera on the dive arm)",
                 args: ["--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off"],
                 frames: Count(3800),
+                tier_frames: {"mobile-low": 1900},
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "walk", args: ["--zone-walk", "coast"]),
-                    (name: "dive", args: ["--zone-walk", "coast_dive"]),
+                    (name: "dive", args: ["--zone-walk", "coast_dive:2.5"]),
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "draw calls"],
-                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
+                exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches", "water grid draws"],
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
                 ],
@@ -833,11 +844,16 @@
                 // at its rapids and mist at its fall's foot), so `on` prices the world's particles and stateless
                 // instances at their levels, under the world's caps.
                 variants: [(name: "on", args: ["--world-effects", "on"]), (name: "off", args: ["--world-effects", "off"])],
-                rows: ["cpu frame", "gpu frame", "gpu effects", "vfx simulation", "world vfx simulation"],
+                rows: ["cpu frame", "gpu frame", "gpu main", "gpu effects", "vfx simulation", "world vfx simulation"],
                 exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
-                // Exit test 14: what the world's effects add inside their own row, the CPU's simulation inside §3.2's.
+                // Its world effects drew on the `on` arm (`exercised` holds every arm, and `off` draws none): half the
+                // least `ci` counted on any tier, a frame (M6 Z3).
+                seen: [(row: "world particles", arm: Some("on"), least: 40)],
+                // Exit test 14: what the world's effects add inside their own row (on the phones, whose effects draw in
+                // the main pass, to `gpu main`), the CPU's simulation inside §3.2's.
                 lines: [
-                    (test: 14, row: "gpu effects", arm: Some("on"), less: Some("off"), ms: {"desktop-high": 0.2, "desktop-low": 0.3, "mobile-high": 0.3, "mobile-low": 0.8}),
+                    (test: 14, row: "gpu effects", arm: Some("on"), less: Some("off"), ms: {"desktop-high": 0.2, "desktop-low": 0.3}),
+                    (test: 14, row: "gpu main", arm: Some("on"), less: Some("off"), ms: {"mobile-high": 0.3, "mobile-low": 0.8}),
                     (test: 14, row: "vfx simulation", arm: Some("on"), ms: {"desktop-high": 0.25, "desktop-low": 0.3, "mobile-high": 0.4, "mobile-low": 0.6}),
                 ],
             ),
@@ -863,7 +879,7 @@
                 name: "nature-valley",
                 about: "the valley walked at dusk in the plan's rain, down into its mist and out across its floor, the tier's nearest fog volumes drawn",
                 args: [
-                    "--zone", "nature", "--zone-walk", "valley", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--zone", "nature", "--zone-walk", "valley:3.1", "--time-of-day", "19.75", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 frames: Lap,
@@ -877,7 +893,7 @@
                 name: "nature-cave",
                 about: "the cave walked at midday, up the mound and through the tunnel into the dark chamber, its torches and the lead's carried light lifting the dark",
                 args: [
-                    "--zone", "nature", "--zone-walk", "cave", "--time-of-day", "13", "--no-hot-reload",
+                    "--zone", "nature", "--zone-walk", "cave:0.4", "--time-of-day", "13", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 frames: Lap,
@@ -891,7 +907,7 @@
                 name: "nature-cave-mouth",
                 about: "the cave's mouth at midday, from the open meadow into the shade of the cave's hill, a lap at every tier (the cave dark inside since V3)",
                 args: [
-                    "--zone", "nature", "--zone-walk", "cave_mouth", "--time-of-day", "13", "--no-hot-reload",
+                    "--zone", "nature", "--zone-walk", "cave_mouth:1.15", "--time-of-day", "13", "--no-hot-reload",
                     "--live-link", "off",
                 ],
                 frames: Lap,
@@ -904,7 +920,7 @@
             // the coast and down the beach under the sea, every W, G, H, Y, V and N feature as the tier draws
             // it and nothing pinned off. From 18:45 at 60x (`--day-length 1440`), so the weather plan's rain
             // starts at 19:00, fifteen seconds (900 frames) in, in the forest, and the walk ends after 21:00
-            // under it. A cold boot into it is the sandbox with these arguments and `--bench 8400 --tier
+            // under it. A cold boot into it is the sandbox with these arguments and `--bench 8300 --tier
             // <tier>` on the tier's cook, from a fresh install's empty pipeline cache. `cargo xtask counts`
             // holds its counts on four tiers (`nature-all-<tier>-dusk`), and the sandbox's
             // `the_every_feature_walk_plays_with_no_hitch_cold_and_warm` walks it with a trip into the zone.
@@ -915,7 +931,8 @@
                     "--zone", "nature", "--zone-walk", "all:32", "--time-of-day", "18.75", "--day-length", "1440",
                     "--no-hot-reload", "--live-link", "off",
                 ],
-                frames: Count(8400),
+                frames: Count(8300),
+                tier_frames: {"mobile-low": 4150},
                 read: [Cpu, Gpu, Counts, Pipelines],
                 exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches"],
             ),

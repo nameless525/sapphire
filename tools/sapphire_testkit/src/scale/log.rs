@@ -272,6 +272,8 @@ pub struct Log {
     pub streaming_cpu: Option<BTreeMap<String, f64>>,
     /// A counting walk's `zone closed` line, at its end.
     pub zone_closed: Option<ZoneClosed>,
+    /// Each phase's `walk stood still` line (M6 Z3): the frames its walk stood still in, of how many.
+    pub stood: BTreeMap<String, (u64, u64)>,
     /// The load's time, from the bench's first line.
     pub startup_ms: Option<f64>,
     /// Whether it is a plain bench's log (a `bench` or `bench gpu` line, M5 Z2): one that holds the camera and
@@ -404,6 +406,12 @@ impl Log {
                             .collect(),
                     },
                 );
+            } else if has(line, "walk stood still") {
+                let (Some(phase), Some(stood), Some(frames)) = (field("phase"), int("stood"), int("frames"))
+                else {
+                    continue;
+                };
+                log.stood.insert(phase.to_owned(), (stood, frames));
             } else if has(line, "fight row not exercised") || has(line, "count row not exercised") {
                 let Some(key) = key() else { continue };
                 if has(line, "fight row not exercised") {

@@ -6779,6 +6779,28 @@
                        "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 78.3, warp: 68.2),
             ),
+            // Far trees (M6 W16c): the forest from its overlook at 10:00, 30 m up off its east edge looking west over
+            // the canopy to the block's far edge. Past the streamed cells (from this standing start 256 m on the
+            // desktops and 128 on the phones; a walked camera's cells are held to 384 and 224 m) every tree of the six
+            // opted-in kinds stands by the zone's far trees, as its impostor, out to the forest's far side, where they
+            // fade into the fog; before W16c the canopy stopped at the cells' edge. Desktop-High and Mobile-High, whose
+            // 60 draws keep the impostors first under G2f's cap.
+            (
+                name: "far-forest-desktop-high",
+                ticks: 300,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "overlook", "--time-of-day", "10",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "far-forest-mobile-high",
+                ticks: 300,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "overlook", "--time-of-day", "10",
+                       "--tier", "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // Footprints (M6 V7): the benchmark's nature zone (its `ci` preset) in the snow at 13:00, its shares
             // laid by the tool (`--weather`, the `nature-rain` snow arm's), walked at 3 m/s along `trail`, out east
             // across the frozen pond's snow, whose kind takes a boot's print (grass takes none), and back west 2.5 m

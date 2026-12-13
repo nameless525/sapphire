@@ -658,7 +658,7 @@ impl VfxStateless {
     pub(super) fn prepare(
         &mut self,
         emitters: &[VfxStatelessEmitter],
-        instances: &[StatelessInstance],
+        (instances, appended): (&[StatelessInstance], u32),
         camera: &CameraData,
         cap: u32,
         atlases: &Atlases,
@@ -680,11 +680,14 @@ impl VfxStateless {
                 })
         }));
         self.counts.painted = self.looks.iter().filter(|look| look.sheet != 0).count() as u32;
-        for (index, instance) in instances.iter().enumerate() {
-            let Some(emitter) = emitters.get(instance.emitter() as usize) else { continue };
+        let distance_of = |instance: &StatelessInstance| {
+            let emitter = emitters.get(instance.emitter() as usize)?;
             let place =
                 if emitter.emitter.wrap().is_some() { instance.wrap_center() } else { instance.position() };
-            let distance = place.distance(camera.position);
+            Some(place.distance(camera.position))
+        };
+        for (index, instance) in instances.iter().enumerate() {
+            let Some(distance) = distance_of(instance) else { continue };
             if distance.is_finite() && instance.age().is_finite() {
                 self.order.push((distance, index as u32));
             }
@@ -696,8 +699,10 @@ impl VfxStateless {
             instance.drawn_slots(emitters[instance.emitter() as usize].emitter.slots())
         };
         (self.counts.left_out, self.counts.particles_left_out) =
-            plan_slots(&mut self.order, slots, cap, &mut self.taken);
-        // Back to front: the nearest took their slots first, and draw last.
+            plan_slots(&mut self.order, appended, slots, cap, &mut self.taken);
+        // Back to front across both worlds, whichever took its slots first: the nearest draw last.
+        let distance = |index: u32| distance_of(&instances[index as usize]).unwrap_or(f32::INFINITY);
+        self.taken.sort_unstable_by(|a, b| distance(a.0).total_cmp(&distance(b.0)).then(a.0.cmp(&b.0)));
         let mut first = 0_u32;
         for &(index, take) in self.taken.iter().rev() {
             self.instances.push(instances[index as usize].drawn_from(first, take));
@@ -855,17 +860,22 @@ impl StatelessMain<'_> {
 }
 
 /// The frame's slot plan (M6 N8b): sorts `order` (each drawable instance's distance from the camera and its index)
-/// nearest first, ties by index, and gives each in turn its `slots` while the tier's `cap` lasts, the one that
-/// crosses it its first slots alone, and none past [`MAX_DRAWN_INSTANCES`]. `taken` gets each drawn instance's index
-/// and slots, nearest first. Returns the instances and the slots left out. Allocates nothing once `taken` has held
-/// as many (the sort is unstable, so it never allocates).
+/// combat's first, then the world's own (from index `appended`, where its instances start, Z3's R3: the world's
+/// wrapping motes stand at the camera, and would take the cap before combat's bursts), each nearest first, ties by
+/// index, and gives each in turn its `slots` while the tier's `cap` lasts, the one that crosses it its first slots
+/// alone, and none past [`MAX_DRAWN_INSTANCES`]. `taken` gets each drawn instance's index and slots, in that order.
+/// Returns the instances and the slots left out. Allocates nothing once `taken` has held as many (the sort is
+/// unstable, so it never allocates).
 fn plan_slots(
     order: &mut [(f32, u32)],
+    appended: u32,
     slots: impl Fn(u32) -> u32,
     cap: u32,
     taken: &mut Vec<(u32, u32)>,
 ) -> (u32, u32) {
-    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    order.sort_unstable_by(|a, b| {
+        (a.1 >= appended).cmp(&(b.1 >= appended)).then(a.0.total_cmp(&b.0)).then(a.1.cmp(&b.1))
+    });
     let (mut room, mut left_out, mut slots_left_out) = (cap, 0, 0);
     for &(_, index) in order.iter() {
         let slots = slots(index);
@@ -935,7 +945,7 @@ mod tests {
         let plan = |cap: u32| {
             let mut order = vec![(30.0, 0), (6.0, 1), (12.0, 2)];
             let mut taken = Vec::new();
-            let left_out = plan_slots(&mut order, |_| 12, cap, &mut taken);
+            let left_out = plan_slots(&mut order, u32::MAX, |_| 12, cap, &mut taken);
             (taken, left_out)
         };
         assert_eq!(plan(30), (vec![(1, 12), (2, 12), (0, 6)], (0, 6)));
@@ -944,8 +954,23 @@ mod tests {
         // Ties go in the frame's order, and each instance's own slots count: the last takes the 15 left of 30.
         let mut order = vec![(5.0, 3), (5.0, 1), (2.0, 2)];
         let mut taken = Vec::new();
-        assert_eq!(plan_slots(&mut order, |index| index * 10, 45, &mut taken), (0, 15));
+        assert_eq!(plan_slots(&mut order, u32::MAX, |index| index * 10, 45, &mut taken), (0, 15));
         assert_eq!(taken, [(2, 20), (1, 10), (3, 15)]);
+    }
+
+    /// Z3's R3: a filled cap keeps combat's instances. The world's motes at the camera (0 m, index 1, the world's
+    /// from index 1) and combat's burst 6 m off (index 0), under a cap that holds one: combat's draws; with one world
+    /// (none appended), the nearest does.
+    #[test]
+    fn a_filled_cap_keeps_combats_instances() {
+        let plan = |appended: u32| {
+            let mut order = vec![(6.0, 0), (0.0, 1)];
+            let mut taken = Vec::new();
+            let left_out = plan_slots(&mut order, appended, |_| 12, 12, &mut taken);
+            (taken, left_out)
+        };
+        assert_eq!(plan(1), (vec![(0, 12)], (1, 12)));
+        assert_eq!(plan(u32::MAX), (vec![(1, 12)], (1, 12)));
     }
 
     /// No more instances draw than the vertex stage's search covers, the rest left out whole.
@@ -954,7 +979,7 @@ mod tests {
         let count = MAX_DRAWN_INSTANCES as u32 + 4;
         let mut order: Vec<(f32, u32)> = (0..count).map(|index| (index as f32, index)).collect();
         let mut taken = Vec::new();
-        assert_eq!(plan_slots(&mut order, |_| 2, u32::MAX, &mut taken), (4, 8));
+        assert_eq!(plan_slots(&mut order, u32::MAX, |_| 2, u32::MAX, &mut taken), (4, 8));
         assert_eq!(taken.len(), MAX_DRAWN_INSTANCES);
         assert_eq!(taken.last(), Some(&(count - 5, 2)), "the farthest searched");
     }

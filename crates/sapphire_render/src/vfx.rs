@@ -2178,9 +2178,13 @@ impl Vfx {
         if parts.stateless {
             let (emitters, instances) = (&drawn.stateless_emitters, &drawn.stateless);
             let cap = self.stateless_cap;
+            // Where the world's own instances start, after combat's (Z3's R3): combat's take the cap first.
+            let appended = drawn.appended_from.map_or(instances.len(), |from| {
+                drawn.owners.stateless.iter().position(|&owner| owner >= from).unwrap_or(instances.len())
+            });
             self.stateless.prepare(
                 emitters,
-                instances,
+                (instances, appended as u32),
                 camera,
                 cap,
                 &self.atlases,

@@ -6180,6 +6180,28 @@
                        "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 346.1, warp: 170.4),
             ),
+            // Ground mist (M6 N16): the nature zone's valley at half past six, walked between the first pair of the four
+            // `mist_bank`s its document lays there from before dawn to nine, each a dozen and more broad, flat, lit
+            // sheets lying over each other along the ground. The world's effects play only while frames bring their cells
+            // in, so the frames are 8 ticks apart, the banks whole after their ten. On Desktop-High, whose sheets fade
+            // into what stands behind them, and Mobile-Low, whose don't and stand clear of the ground by their height.
+            // The valley's own fog volumes are pinned off, so the sheets alone are what's seen.
+            (
+                name: "mist-bank-desktop-high",
+                ticks: 1600,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley", "--time-of-day", "6.5",
+                       "--tier", "desktop-high", "--capture-frames", "75", "--capture-step", "8", "--ao", "off",
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "mist-bank-mobile-low",
+                ticks: 1600,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "valley", "--time-of-day", "6.5",
+                       "--tier", "mobile-low", "--capture-frames", "75", "--capture-step", "8", "--ao", "off",
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // Hanging plants in wind (M6 G10): the nature zone's forest marker stone from 7 m off its east face, at the
             // end of the `vines` rail, at mid-morning in the zone's wind: the vines two wall strokes hang down its
             // faces, each swinging from its top as it hangs deeper (its bend by its depth, its sway none), and the
@@ -6278,6 +6300,17 @@
                        "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 62.6, warp: 75.9),
+            ),
+            // The fall's haze (M6 N16): the same stand by day, its frames 8 ticks apart so the world's effects bring the
+            // fall's cells in and its foot's `fall_mist` plays: broad sheets whiter than the foam, rising over the lip and
+            // spilling onto the pool and its banks, among the droplets thrown up. On Desktop-High.
+            (
+                name: "fall-mist-desktop-high",
+                ticks: 400,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
+                       "desktop-high", "--capture-frames", "40", "--capture-step", "8", "--ao", "off",
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
             ),
             // The water's debug views (M6 H7) on the same stand by the nature river's fall, on Desktop-High: its info
             // texture as cooked on its surface over the frame, with each view's legend. The bed's depth from 0

@@ -79,30 +79,39 @@ impl ZoneShape {
     }
 
     /// Whether it holds `offset` from its position, its surface included: in scalars, its yaw through
-    /// `sapphire_math::det`, so every architecture answers alike (a foliage rule's clearing, M6 G1a).
+    /// `sapphire_math::det`, so every architecture answers alike (a foliage rule's clearing, M6 G1a). A weather
+    /// region's or an atmosphere volume's shape answers alike to the bit (`VolumeShape::distance`, M6 Z3).
     #[must_use]
     pub fn holds(&self, offset: [f32; 3]) -> bool {
-        let local = |yaw: f32| {
-            let (sin, cos) = sapphire_math::det::sin_cos(-yaw.to_radians());
-            let [x, y, z] = offset;
-            // Turned back by the yaw: +X toward −Z is a positive turn, as a placement's `turn` is.
-            [x * cos + z * sin, y, z * cos - x * sin]
-        };
         match *self {
-            Self::Sphere { radius } => offset.iter().map(|v| v * v).sum::<f32>() <= radius * radius,
-            Self::Box { half_extents, yaw } => {
-                local(yaw).iter().zip(half_extents).all(|(value, half)| value.abs() <= half)
-            }
+            Self::Sphere { radius } => sum_of_squares(offset) <= radius * radius,
+            Self::Box { half_extents, yaw } => turned_back(offset, yaw.to_radians())
+                .iter()
+                .zip(half_extents)
+                .all(|(value, half)| value.abs() <= half),
             Self::Ellipsoid { radii, yaw } => {
-                local(yaw)
-                    .iter()
-                    .zip(radii)
-                    .map(|(value, radius)| (value / radius) * (value / radius))
-                    .sum::<f32>()
-                    <= 1.0
+                let local = turned_back(offset, yaw.to_radians());
+                sum_of_squares([0, 1, 2].map(|axis| local[axis] / radii[axis])) <= 1.0
             }
         }
     }
+}
+
+/// `offset` turned back by a shape's `yaw`, in radians, into the shape's own frame: +X toward −Z is a positive turn,
+/// as a placement's `turn` is. Through `sapphire_math::det`, so every architecture and every reader of a zone's
+/// shape ([`ZoneShape::holds`], `VolumeShape`) turns alike, to the bit.
+#[must_use]
+pub fn turned_back(offset: [f32; 3], yaw: f32) -> [f32; 3] {
+    let (sin, cos) = sapphire_math::det::sin_cos(-yaw);
+    let [x, y, z] = offset;
+    [x * cos + z * sin, y, z * cos - x * sin]
+}
+
+/// `x² + y² + z²`, summed in that order: what [`ZoneShape::holds`] compares a sphere's and an ellipsoid's
+/// reach by, and `VolumeShape` too.
+#[must_use]
+pub fn sum_of_squares([x, y, z]: [f32; 3]) -> f32 {
+    x * x + y * y + z * z
 }
 
 impl ArchivedZoneShape {

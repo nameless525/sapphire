@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use sapphire_math::{Ease, Quat, Vec3};
+use sapphire_math::{Ease, Vec3};
 use sapphire_tod::TodTimeline;
+use sapphire_zone::shape::{sum_of_squares, turned_back};
 use sapphire_zone::{CookedAtmosphereVolume, ZoneShape};
 
 /// A zone's time-of-day override (WuWa gives every scene its own atmosphere and grade): inside
@@ -68,17 +69,18 @@ impl VolumeShape {
 
     /// Meters from `point` to the shape: 0 inside it, and infinitely far if the point or the
     /// shape isn't finite (`max` would otherwise turn NaN into "inside"). An ellipsoid's is
-    /// close to the true distance, exact along its axes and never more than it.
+    /// close to the true distance, exact along its axes and never more than it. Inside is where the zone's
+    /// shape holds the point (`ZoneShape::holds`, M6 Z3): the same turn and the same sums, to the bit, and a
+    /// point it doesn't hold is never 0 away.
     pub fn distance(&self, point: Vec3) -> f32 {
-        // The point in a turned shape's own frame.
-        let local = |center: Vec3, yaw: f32| Quat::from_rotation_y(-yaw) * (point - center);
+        // The point in a turned shape's own frame, as the zone's shape turns it.
+        let local = |center: Vec3, yaw: f32| Vec3::from(turned_back((point - center).to_array(), yaw));
         let (distance, finite) = match *self {
-            Self::Sphere { center, radius } => (
-                (point.distance(center) - radius.max(0.0)).max(0.0),
-                center.is_finite() && radius.is_finite(),
-            ),
+            Self::Sphere { center, radius } => {
+                (sphere_distance(point - center, radius.max(0.0)), center.is_finite() && radius.is_finite())
+            }
             Self::Box { center, half_extents, yaw } => (
-                (local(center, yaw).abs() - half_extents.max(Vec3::ZERO)).max(Vec3::ZERO).length(),
+                box_distance(local(center, yaw), half_extents.max(Vec3::ZERO)),
                 center.is_finite() && half_extents.is_finite() && yaw.is_finite(),
             ),
             Self::Ellipsoid { center, radii, yaw } => (
@@ -90,16 +92,37 @@ impl VolumeShape {
     }
 }
 
+/// The least distance a point outside a shape is from it: outside is never 0, even where the distance rounds
+/// to it.
+const OUTSIDE: f32 = f32::MIN_POSITIVE;
+
+/// How far `offset` lies outside the sphere of `radius` about the origin: 0 inside.
+fn sphere_distance(offset: Vec3, radius: f32) -> f32 {
+    if sum_of_squares(offset.to_array()) <= radius * radius {
+        return 0.0;
+    }
+    (offset.length() - radius).max(OUTSIDE)
+}
+
+/// How far `point` lies outside the box of `half_extents` about the origin: 0 inside.
+fn box_distance(point: Vec3, half_extents: Vec3) -> f32 {
+    if point.abs().cmple(half_extents).all() {
+        return 0.0;
+    }
+    (point.abs() - half_extents).max(Vec3::ZERO).length().max(OUTSIDE)
+}
+
 /// How far `point` lies outside the ellipsoid of `radii` about the origin: 0 inside, and outside the
 /// first-order estimate `k0 (k0 - 1) / k1`, `k0` the point's length in units of the radii and `k1` in
 /// units of their squares, which is exact along the axes and short of the true distance elsewhere.
 fn ellipsoid_distance(point: Vec3, radii: Vec3) -> f32 {
-    let k0 = (point / radii).length();
-    if k0 <= 1.0 {
+    let scaled = point / radii;
+    if sum_of_squares(scaled.to_array()) <= 1.0 {
         return 0.0;
     }
+    let k0 = scaled.length();
     let k1 = (point / (radii * radii)).length();
-    (k0 * (k0 - 1.0) / k1).max(0.0)
+    (k0 * (k0 - 1.0) / k1).max(OUTSIDE)
 }
 
 impl TodVolume {
@@ -146,6 +169,60 @@ mod tests {
 
     fn volume(shape: VolumeShape, blend_distance: f32) -> TodVolume {
         TodVolume { blend_distance, ..TodVolume::new(shape, Arc::new(crate::tod::default_day())) }
+    }
+
+    /// Z3 2c (pillar 14): a weather region's or an atmosphere volume's shape holds a point exactly where its zone's
+    /// shape does (`ZoneShape::holds`, G1a's clearings), over random turned boxes, ellipsoids and spheres, at
+    /// points stepped across their surfaces a few millionths of their size at a time.
+    #[test]
+    fn a_volume_holds_what_its_zone_shape_holds() {
+        let mut seed = 0x9E37_79B9_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let (mut differ, mut inside, mut tested) = (0, 0, 0);
+        for shape in 0..600 {
+            let extents = [1.0 + next() * 40.0, 1.0 + next() * 10.0, 1.0 + next() * 40.0];
+            let yaw = next() * 720.0 - 360.0;
+            let zone = match shape % 3 {
+                0 => ZoneShape::Box { half_extents: extents, yaw },
+                1 => ZoneShape::Ellipsoid { radii: extents, yaw },
+                _ => ZoneShape::Sphere { radius: extents[0] },
+            };
+            let position = [next() * 2_000.0 - 1_000.0, next() * 50.0, next() * 2_000.0 - 1_000.0];
+            let volume = VolumeShape::from_zone(position, zone);
+            // A point on its surface, about: a direction in its own frame, scaled out to the surface and
+            // turned into the world's.
+            let local = Vec3::new(next() * 2.0 - 1.0, next() * 2.0 - 1.0, next() * 2.0 - 1.0);
+            let scaled = match zone {
+                ZoneShape::Box { .. } => local / local.abs().max_element() * Vec3::from(extents),
+                ZoneShape::Ellipsoid { .. } => local.normalize() * Vec3::from(extents),
+                ZoneShape::Sphere { radius } => local.normalize() * radius,
+            };
+            let turn = match zone {
+                ZoneShape::Sphere { .. } => 0.0,
+                _ => yaw.to_radians(),
+            };
+            let surface = Vec3::from(position) + sapphire_math::Quat::from_rotation_y(turn) * scaled;
+            let size = extents[0].max(extents[1]).max(extents[2]);
+            for step in -6..=6 {
+                let point = surface + Vec3::splat(step as f32 * 1e-6 * size);
+                let holds = zone.holds((point - Vec3::from(position)).to_array());
+                tested += 1;
+                inside += usize::from(holds);
+                if (volume.distance(point) <= 0.0) != holds {
+                    differ += 1;
+                }
+            }
+        }
+        assert!(
+            inside > tested / 5 && inside < tested * 4 / 5,
+            "{inside} of {tested} inside: not at the surface"
+        );
+        assert_eq!(differ, 0, "of {tested} points by the surfaces");
     }
 
     #[test]

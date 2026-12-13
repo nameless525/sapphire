@@ -207,20 +207,9 @@ fn beam_fog(p: vec3<f32>) -> f32 {
     return frame.fog.near.a + frame.fog.height.a * height;
 }
 
-// A fog volume's share of its density at the point `at`, in its own frame where it is the unit shape: its edge's
-// softness there, as `fog_volume_path` softens a path by its middle.
-fn beam_volume_soft(volume: FogVolumeUniforms, at: vec3<f32>) -> f32 {
-    let extents = volume.extents.xyz;
-    var inset = (1.0 - length(at)) * min(min(extents.x, extents.y), extents.z);
-    if volume.turn.z > 0.5 {
-        let room = (vec3<f32>(1.0) - abs(at)) * extents;
-        inset = min(min(room.x, room.y), room.z);
-    }
-    return select(1.0, saturate(inset / volume.extents.w), volume.extents.w > 0.0);
-}
-
-// The frame's fog volumes over the beam's ray (M6 V17), in one walk of those the beam names: x, their depth from the
-// eye to the march's `middle` (`fog_volume_path`'s, by one intersection); y, with `BEAM_VOLUMES` 2, their mean
+// The frame's fog volumes over the beam's ray (M6 V17), in one walk of those the beam names, each by the one
+// intersection the fog's own walk takes (`fog_volume_span`, M6 Z3): x, their depth from the eye to the march's
+// `middle`, `fog_volume_path`'s to the bit (`fog_volume_over`); y, with `BEAM_VOLUMES` 2, their mean
 // extinction per metre over the march from `start` to `end`, each volume's density at the middle of its stretch of the
 // march by that stretch's share of it, so a beam half in a volume thickens by half of it and crossing an edge steps
 // nowhere. A volume the ray misses costs its intersection alone.
@@ -234,51 +223,17 @@ fn beam_volumes(named: u32, eye: vec3<f32>, dir: vec3<f32>, start: f32, end: f32
         let index = firstTrailingBit(rest);
         rest &= rest - 1u;
         let volume = frame.fog_volumes.volumes[index];
-        // The ray in the volume's own frame, where it is the unit sphere or cube.
-        let c = volume.turn.x;
-        let s = volume.turn.y;
-        let offset = eye - volume.center.xyz;
-        let origin = vec3<f32>(c * offset.x - s * offset.z, offset.y, s * offset.x + c * offset.z) / volume.extents.xyz;
-        let step = vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z) / volume.extents.xyz;
-        var span = vec2<f32>(0.0);
-        if volume.turn.z > 0.5 {
-            let least = vec3<f32>(FOG_VOLUME_LEAST_COMPONENT);
-            let safe = select(step, least, abs(step) < least);
-            let low = (vec3<f32>(-1.0) - origin) / safe;
-            let high = (vec3<f32>(1.0) - origin) / safe;
-            let near = min(low, high);
-            let far = max(low, high);
-            span = vec2<f32>(max(max(near.x, near.y), near.z), min(min(far.x, far.y), far.z));
-        } else {
-            let a = dot(step, step);
-            let b = dot(origin, step);
-            let discriminant = b * b - a * (dot(origin, origin) - 1.0);
-            let root = sqrt(max(discriminant, 0.0));
-            span = select(vec2<f32>(0.0), vec2<f32>(-b - root, -b + root) / a, discriminant > 0.0);
-        }
-        let falloff = volume.color.a;
-        let enter = max(span.x, 0.0);
-        let path = min(span.y, middle) - enter;
-        if path > 0.0 {
-            var thinned = path;
-            if FOG_VOLUME_FALLOFF {
-                let x = falloff * dir.y * path;
-                var ratio = 1.0 - 0.5 * x;
-                if abs(x) >= FOG_SERIES_BELOW {
-                    ratio = (1.0 - exp(min(-x, FOG_MAX_EXPONENT))) / x;
-                }
-                thinned = path * ratio * exp(min(-falloff * (offset.y + dir.y * enter), FOG_MAX_EXPONENT));
-            }
-            depth += volume.center.w * thinned * beam_volume_soft(volume, origin + step * (enter + 0.5 * path));
-        }
+        let ray = fog_volume_span(volume, eye, dir);
+        depth += fog_volume_over(volume, ray, eye, dir, middle).depth;
         if BEAM_VOLUMES > 1u {
-            let first = max(span.x, start);
-            let stretch = min(span.y, end) - first;
+            let first = max(ray.span.x, start);
+            let stretch = min(ray.span.y, end) - first;
             if stretch > 0.0 {
                 let at = first + 0.5 * stretch;
-                var density = volume.center.w * beam_volume_soft(volume, origin + step * at);
+                var density = volume.center.w * fog_volume_soft(volume, ray.origin + ray.step * at);
                 if FOG_VOLUME_FALLOFF {
-                    density *= exp(min(-falloff * (offset.y + dir.y * at), FOG_MAX_EXPONENT));
+                    let falloff = volume.color.a;
+                    density *= exp(min(-falloff * ((eye.y - volume.center.y) + dir.y * at), FOG_MAX_EXPONENT));
                 }
                 inside += density * stretch;
             }

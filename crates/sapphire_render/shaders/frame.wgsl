@@ -809,20 +809,25 @@ struct FogVolumePath {
     depth: f32,
 }
 
-// `volume`'s path over the ray from `eye` along the unit vector `dir` to what lies `distance` meters along it
-// (`FogVolume::path` on the CPU): found through its shape in its own frame, where it is the unit sphere or cube,
-// its density thinning with height as the height layer's does, its edge softened by how many meters deep the
-// path's middle lies. Its depth is 0 where the ray misses it.
-fn fog_volume_path(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> FogVolumePath {
+// A ray in a fog volume's own frame, where the volume is the unit sphere or cube: where it starts and its step a
+// meter along it, and where along it, meters, it crosses the shape's surface (the two equal where it misses).
+struct FogVolumeSpan {
+    origin: vec3<f32>,
+    step: vec3<f32>,
+    span: vec2<f32>,
+}
+
+// `volume`'s span of the ray from `eye` along the unit vector `dir` (M6 Z3): the one intersection every walk
+// through the fog volumes takes, `fog_volume_path`'s and the beams' (`beams.wgsl`'s `beam_volumes`).
+fn fog_volume_span(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>) -> FogVolumeSpan {
     let c = volume.turn.x;
     let s = volume.turn.y;
     let extents = volume.extents.xyz;
     let offset = eye - volume.center.xyz;
     let origin = vec3<f32>(c * offset.x - s * offset.z, offset.y, s * offset.x + c * offset.z) / extents;
     let step = vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z) / extents;
-    let is_box = volume.turn.z > 0.5;
     var span = vec2<f32>(0.0);
-    if is_box {
+    if volume.turn.z > 0.5 {
         let least = vec3<f32>(FOG_VOLUME_LEAST_COMPONENT);
         let safe = select(step, least, abs(step) < least);
         let low = (vec3<f32>(-1.0) - origin) / safe;
@@ -837,19 +842,38 @@ fn fog_volume_path(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, di
         let root = sqrt(max(discriminant, 0.0));
         span = select(vec2<f32>(0.0), vec2<f32>(-b - root, -b + root) / a, discriminant > 0.0);
     }
-    let enter = max(span.x, 0.0);
-    let leave = min(span.y, distance);
-    let path = leave - enter;
-    // How deep the path's middle lies, in meters: a box's least distance to a face; an ellipsoid's depth in the
-    // unit sphere times its least extent, which is never more than its distance to the surface.
-    let middle = origin + step * (0.5 * (enter + leave));
-    var inset = (1.0 - length(middle)) * min(min(extents.x, extents.y), extents.z);
-    if is_box {
-        let room = (vec3<f32>(1.0) - abs(middle)) * extents;
+    return FogVolumeSpan(origin, step, span);
+}
+
+// `volume`'s softness at `at`, a point in its own frame: its edge's share of its density by how many meters deep
+// the point lies, a box's least distance to a face, an ellipsoid's depth in the unit sphere times its least
+// extent (never more than its distance to the surface).
+fn fog_volume_soft(volume: FogVolumeUniforms, at: vec3<f32>) -> f32 {
+    let extents = volume.extents.xyz;
+    var inset = (1.0 - length(at)) * min(min(extents.x, extents.y), extents.z);
+    if volume.turn.z > 0.5 {
+        let room = (vec3<f32>(1.0) - abs(at)) * extents;
         inset = min(min(room.x, room.y), room.z);
     }
     let edge = volume.extents.w;
-    let soft = select(1.0, saturate(inset / edge), edge > 0.0);
+    return select(1.0, saturate(inset / edge), edge > 0.0);
+}
+
+// `volume`'s path over the ray from `eye` along `dir` through its `ray` (`fog_volume_span`) to `distance` meters
+// along it: where it enters and leaves, and its optical depth, its density thinning with height as the height
+// layer's does over the path, softened by how deep the path's middle lies. Its depth is 0 where the ray misses
+// it.
+fn fog_volume_over(
+    volume: FogVolumeUniforms,
+    ray: FogVolumeSpan,
+    eye: vec3<f32>,
+    dir: vec3<f32>,
+    distance: f32,
+) -> FogVolumePath {
+    let enter = max(ray.span.x, 0.0);
+    let leave = min(ray.span.y, distance);
+    let path = leave - enter;
+    let soft = fog_volume_soft(volume, ray.origin + ray.step * (0.5 * (enter + leave)));
     var thinned = path;
     if FOG_VOLUME_FALLOFF {
         let falloff = volume.color.a;
@@ -863,6 +887,13 @@ fn fog_volume_path(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, di
         thinned = start * path * ratio;
     }
     return FogVolumePath(enter, leave, select(0.0, volume.center.w * soft * thinned, leave > enter));
+}
+
+// `volume`'s path over the ray from `eye` along the unit vector `dir` to what lies `distance` meters along it
+// (`FogVolume::path` on the CPU): found through its shape in its own frame (`fog_volume_span`), its density
+// thinning with height and its edge softened by how deep the path's middle lies (`fog_volume_over`).
+fn fog_volume_path(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> FogVolumePath {
+    return fog_volume_over(volume, fog_volume_span(volume, eye, dir), eye, dir, distance);
 }
 
 // The shortest path a lifted share is measured over, meters (`sapphire_look::fog::volume`'s `MIN_PATH`).

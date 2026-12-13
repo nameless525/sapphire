@@ -739,6 +739,84 @@ mod tests {
         }
     }
 
+    /// Z3 2b (pillar 14): the beams' walk through the frame's fog volumes takes their depth from the eye to the
+    /// march's middle as `fog_volume_path` does, equal to the bit, over random volumes, boxes and ellipsoids,
+    /// turned and not, and random rays: each case is two inputs, the eye and the march's start, then the
+    /// direction and its end.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_beams_depth_through_the_volumes_is_the_fogs_to_the_bit() {
+        use crate::fog::{FOG_VOLUME_SLOTS, GpuFogVolume};
+        use crate::gpu_types::FrameUniforms;
+        use crate::shaders::{Program, ShaderSources, evaluate_on_gpu};
+
+        let program = ShaderSources::compiled_in().program(Program::Beams);
+        let wgsl = format!(
+            "{program}
+fn evaluate_volumes(eye: vec4<f32>, toward: vec4<f32>) -> vec4<f32> {{
+    let count = frame.fog_volumes.count.x;
+    let beams = beam_volumes((1u << count) - 1u, eye.xyz, toward.xyz, eye.w, toward.w);
+    let middle = 0.5 * (eye.w + toward.w);
+    var depth = 0.0;
+    for (var i = 0u; i < count; i += 1u) {{
+        depth += fog_volume_path(frame.fog_volumes.volumes[i], eye.xyz, toward.xyz, middle).depth;
+    }}
+    return vec4<f32>(beams.x, depth, 0.0, 0.0);
+}}
+"
+        );
+        let mut seed = 0x2545_f491_u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let mut inputs = Vec::new();
+        for _ in 0..256 {
+            let eye = [next() * 40.0 - 20.0, next() * 10.0, next() * 40.0 - 20.0];
+            let toward = Vec3::new(next() * 2.0 - 1.0, next() * 1.6 - 0.8, next() * 2.0 - 1.0).normalize();
+            let start = next() * 10.0;
+            inputs.push([eye[0], eye[1], eye[2], start]);
+            inputs.push([toward.x, toward.y, toward.z, start + 1.0 + next() * 40.0]);
+        }
+        let mut differ = 0;
+        for set in 0..6 {
+            let mut volumes = GpuFogVolumes::default();
+            let count = FOG_VOLUME_SLOTS.min(3 + set);
+            volumes.count[0] = count as u32;
+            for volume in &mut volumes.volumes[..count] {
+                let yaw = if next() < 0.3 { 0.0 } else { next() * std::f32::consts::TAU };
+                *volume = GpuFogVolume {
+                    center: [next() * 30.0 - 15.0, next() * 6.0, next() * 30.0 - 15.0, 0.01 + next() * 0.1],
+                    extents: [2.0 + next() * 12.0, 1.0 + next() * 5.0, 2.0 + next() * 12.0, next() * 3.0],
+                    color: [0.6, 0.7, 0.8, if next() < 0.3 { 0.0 } else { next() * 0.5 }],
+                    turn: [yaw.cos(), yaw.sin(), if next() < 0.5 { 1.0 } else { 0.0 }, 0.0],
+                };
+            }
+            let frame = <FrameUniforms as Zeroable>::zeroed().with_fog_volumes(volumes);
+            let results = evaluate_on_gpu(
+                &wgsl,
+                Some(bytemuck::bytes_of(&frame)),
+                "evaluate_volumes(evaluate_inputs[id.x & ~1u], evaluate_inputs[id.x | 1u])",
+                &inputs,
+            );
+            let mut reached = 0;
+            for (case, result) in results.iter().step_by(2).enumerate() {
+                reached += usize::from(result[1] > 0.0);
+                if result[0].to_bits() != result[1].to_bits() {
+                    differ += 1;
+                    eprintln!(
+                        "set {set} case {case}: the beams' {} against the fog's {}",
+                        result[0], result[1]
+                    );
+                }
+            }
+            assert!(reached > 16, "set {set}: only {reached} rays reach a volume");
+        }
+        assert_eq!(differ, 0, "rays whose depth differs");
+    }
+
     fn wide_view() -> Frustum {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.5, 1.0, 0.1);
         Frustum::new(proj * Mat4::IDENTITY, (100, 100), 0.0)

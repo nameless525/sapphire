@@ -118,7 +118,7 @@ use sapphire_assets::texture::AtlasTop;
 use sapphire_assets::texture::TextureTail;
 use sapphire_assets::texture_level::TextureLevel;
 use sapphire_assets::ui::{UI_PACK, UiDocument};
-use sapphire_assets::variant::Variant;
+use sapphire_assets::variant::{ArchivedVariant, Variant};
 use sapphire_assets::voice::{self, VoiceLines};
 use sapphire_assets::{
     Asset, AssetBudgets, AssetId, AssetKind, AssetServer, AssetSlot, AssetStats, CpuResident, Handle,
@@ -130,6 +130,7 @@ use sapphire_dialogue::Dialogue;
 use sapphire_livelink::protocol::PackOutcome;
 #[cfg(feature = "dev")]
 use sapphire_livelink::{LivePacks, PushedPack};
+use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_moves::Playable;
 use sapphire_platform::{AppInitError, Host, IoFile, IoPriority, IoThread, Os, ReadError};
 use sapphire_render::quality::QualityTier;
@@ -157,7 +158,7 @@ use crate::lookdev::{self, Plant, TownMeshes};
 use crate::material_overrides::MaterialOverrides;
 #[cfg(feature = "samples")]
 use crate::outlines;
-use crate::playable::PlayableLook;
+use crate::playable::{PlayableLook, WornPart};
 use crate::rims::{self, RimRigMeshes};
 use crate::scene;
 use crate::studio::{self, CharacterCopies, StudioMeshes};
@@ -313,6 +314,12 @@ struct GpuAssets {
     /// Costume and skin variants (M6 W19), each a mesh on the renderer over its base's
     /// (`Renderer::upload_mesh_variant`).
     variants: HashMap<AssetId, Held<MeshHandle>>,
+    /// The parts each variant on the renderer attaches (M6 W19b), by the variant's mesh: what the scene holds on the
+    /// character's joints while it draws in that look ([`Content::parts_of`]).
+    variant_parts: HashMap<MeshHandle, Box<[WornPart]>>,
+    /// Each variant's mesh a new version replaced (hot reload, M6 W19b), the old with the new, in order, since
+    /// [`Content::take_replaced_looks`] last asked: the old one is freed, so whatever drew it draws the new one.
+    replaced_looks: Vec<(MeshHandle, MeshHandle)>,
     /// The material assets each mesh on the renderer binds in its slots: what holding a mesh's textures
     /// whole holds ([`Content::keep_textures_whole`], M5 M5).
     mesh_materials: HashMap<MeshHandle, Vec<AssetId>>,
@@ -413,6 +420,8 @@ impl GpuAssets {
             material_textures: HashMap::new(),
             meshes: HashMap::new(),
             variants: HashMap::new(),
+            variant_parts: HashMap::new(),
+            replaced_looks: Vec::new(),
             mesh_materials: HashMap::new(),
             character,
             character_mesh: None,
@@ -485,7 +494,8 @@ impl GpuAssets {
             }
             kept
         });
-        let (stale_meshes, mesh_materials) = (&mut self.stale_meshes, &mut self.mesh_materials);
+        let (stale_meshes, mesh_materials, variant_parts) =
+            (&mut self.stale_meshes, &mut self.mesh_materials, &mut self.variant_parts);
         self.meshes.retain(|&id, held| {
             let kept = resident(id);
             if !kept {
@@ -499,6 +509,7 @@ impl GpuAssets {
             if !kept {
                 stale_meshes.push(held.object);
                 mesh_materials.remove(&held.object);
+                variant_parts.remove(&held.object);
             }
             kept
         });
@@ -829,18 +840,29 @@ impl GpuAssets {
             if self.variants.get(&id).is_some_and(|held| held.slot == slot && held.generation >= generation) {
                 return Ok(());
             }
-            // A part on a joint isn't placed yet: a look that attaches one is refused, not drawn without it.
-            if !variant.attached.is_empty() {
-                tracing::warn!(target: LOG_TARGET, %id, parts = variant.attached.len(), "a look's parts aren't placed");
-                return Err(format!(
-                    "the variant {id} attaches {} parts, which the stage doesn't place yet (M6 W19)",
-                    variant.attached.len()
-                )
-                .into());
-            }
             let base = self.meshes.get(&variant.base).ok_or_else(|| {
                 format!("the variant {id}'s base mesh {} isn't on the renderer", variant.base)
             })?;
+            // Its parts (M6 W19b): static meshes of their own, uploaded as its dependencies, which the scene holds
+            // on the character's joints while it draws in this look. The joint is checked against the kind's
+            // skeleton as the look is worn (`Content::wear`).
+            let mut parts = Vec::with_capacity(variant.attached.len());
+            for (index, part) in variant.attached.iter().enumerate() {
+                let mesh = self.meshes.get(&part.mesh).ok_or_else(|| {
+                    format!(
+                        "the variant {id}'s part `attached[{index}]`, mesh {}, isn't on the renderer",
+                        part.mesh
+                    )
+                })?;
+                let rotation = Quat::from_array(part.rotation.each_ref().map(|value| value.to_native()));
+                let offset = Vec3::from_array(part.offset.each_ref().map(|value| value.to_native()));
+                let socket = Mat4::from_rotation_translation(rotation.normalize(), offset);
+                parts.push(WornPart {
+                    mesh: mesh.object.handle,
+                    joint: usize::from(part.joint.to_native()),
+                    socket,
+                });
+            }
             let mut slots: Vec<(u32, VariantSlot)> = Vec::with_capacity(variant.materials.len());
             for entry in variant.materials.iter() {
                 let material = self.materials.get(&entry.material).ok_or_else(|| {
@@ -852,9 +874,12 @@ impl GpuAssets {
             let handle = renderer.upload_mesh_variant(base.object.handle, &slots)?;
             let materials = variant.materials.iter().map(|entry| entry.material).collect();
             self.mesh_materials.insert(handle, materials);
+            self.variant_parts.insert(handle, parts.into_boxed_slice());
             if let Some(previous) = self.variants.insert(id, Held { slot, generation, object: handle }) {
                 renderer.free_mesh(previous.object);
                 self.mesh_materials.remove(&previous.object);
+                self.variant_parts.remove(&previous.object);
+                self.replaced_looks.push((previous.object, handle));
             }
         } else if let Some(grid) = upload.get::<ProbeGrid>() {
             // The renderer holds one grid, the one the stage wants: a new version (hot reload) replaces it there.
@@ -911,8 +936,8 @@ impl GpuAssets {
                 vertices: &vertices,
                 indices: &indices,
                 bounds: (
-                    sapphire_math::Vec3::from(mesh.bounds_min.each_ref().map(|value| value.to_native())),
-                    sapphire_math::Vec3::from(mesh.bounds_max.each_ref().map(|value| value.to_native())),
+                    Vec3::from(mesh.bounds_min.each_ref().map(|value| value.to_native())),
+                    Vec3::from(mesh.bounds_max.each_ref().map(|value| value.to_native())),
                 ),
                 info: WaterInfo {
                     origin: info.origin.each_ref().map(|value| value.to_native()),
@@ -1022,10 +1047,13 @@ impl GpuAssets {
         }
     }
 
-    /// Marks the textures of `meshes`' materials held whole for this frame's [`Self::follow_levels`].
+    /// Marks the textures of `meshes`' materials, and of the parts a look among them attaches, held whole for this
+    /// frame's [`Self::follow_levels`].
     fn hold_whole(&mut self, meshes: &[MeshHandle]) {
         self.levels.clear_whole_now();
-        for mesh in meshes {
+        // A look's parts are held whole with it (M6 W19b), as what it draws.
+        let parts = |mesh| self.variant_parts.get(mesh).into_iter().flatten().map(|part| &part.mesh);
+        for mesh in meshes.iter().flat_map(|mesh| std::iter::once(mesh).chain(parts(mesh))) {
             for material in self.mesh_materials.get(mesh).into_iter().flatten() {
                 for &(texture, _) in self.material_textures.get(material).into_iter().flatten() {
                     self.levels.hold_whole_now(texture);
@@ -1076,6 +1104,7 @@ impl GpuAssets {
         {
             self.stale_meshes.push(held.object);
             self.mesh_materials.remove(&held.object);
+            self.variant_parts.remove(&held.object);
         }
         // The renderer keeps the grid it holds, its own copy, until `follow_wanted_grid` takes it off or puts
         // another on: a trip's arrival unmounts the last zone's pack, and so its grid, before the next update
@@ -1545,6 +1574,22 @@ impl std::fmt::Display for GraphKey {
 
 /// How long reading a playable kind's cooked document may wait for its pack: it's a few hundred bytes.
 const PLAYABLE_READ: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Holds each part the look `variant` attaches to a joint of a skeleton of `joints` joints (M6 W19b), naming the
+/// part and its joint where one isn't.
+fn parts_on_joints(variant: &ArchivedVariant, joints: usize) -> Result<(), String> {
+    for (index, part) in variant.attached.iter().enumerate() {
+        let joint = part.joint.to_native();
+        if usize::from(joint) >= joints {
+            return Err(format!(
+                "its part `attached[{index}]` (mesh {}) is on joint {joint}, which the kind's skeleton of {joints} \
+                 joints lacks",
+                part.mesh
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// The look of the playable kind `kind`, from its cooked document (M5 C8), loading it until it's read.
 fn read_playable(server: &mut AssetServer, kind: AssetId) -> Result<PlayableLook, String> {
@@ -2519,6 +2564,20 @@ impl Content {
         }
     }
 
+    /// The parts a look whose mesh on the renderer is `mesh` attaches (M6 W19b): none for a mesh that isn't a look's,
+    /// or a look that attaches none. What the scene holds on the joints of a character that draws with `mesh`.
+    #[must_use]
+    pub fn parts_of(&self, mesh: MeshHandle) -> &[WornPart] {
+        self.gpu.variant_parts.get(&mesh).map_or(&[], |parts| parts)
+    }
+
+    /// The looks' meshes a new version replaced since the last call (a worn look's hot reload, M6 W19b), each old
+    /// mesh with its new one, in the order they came: the old one is freed, so a character drawing it draws the new
+    /// one, and holds the new one's parts ([`Self::parts_of`]). Allocates nothing when there are none.
+    pub(crate) fn take_replaced_looks(&mut self) -> Vec<(MeshHandle, MeshHandle)> {
+        std::mem::take(&mut self.gpu.replaced_looks)
+    }
+
     /// The look the playable kind `kind` wears ([`Self::wear`]): a variant's ID, or `None` for its own (or a kind
     /// not loaded).
     #[must_use]
@@ -2528,8 +2587,9 @@ impl Content {
 
     /// Dresses the playable kind `kind`, which [`Self::load_playable`] has loaded, in `look` (M6 W19): one of the
     /// looks its document lists, a costume or skin variant of its mesh, or `None` for its own. Loads the variant,
-    /// with its materials and their textures, until it's on `renderer` (the base is the kind's, already there),
-    /// and lets go of the look it wore before: only the look a kind wears is resident beside its own mesh.
+    /// with its materials and their textures and the meshes of the parts it attaches (M6 W19b), until it's on
+    /// `renderer` (the base is the kind's, already there), and lets go of the look it wore before, its parts with
+    /// it: only the look a kind wears is resident beside its own mesh.
     /// [`Self::playable_mesh_on_renderer`] then gives the mesh it draws, which the stage's
     /// [`Stage::wear`](crate::Stage::wear) puts on the scene's character. What its looks draw through is in the
     /// packs' pipeline keys (`sapphire_assets::PipelineKey::of_variant`), which a load prewarms, so a look worn
@@ -2537,8 +2597,8 @@ impl Content {
     ///
     /// # Errors
     ///
-    /// If no playable kind `kind` is loaded, its document lists no look `look`, or the look doesn't load: the
-    /// kind wears what it wore.
+    /// If no playable kind `kind` is loaded, its document lists no look `look`, the look doesn't load, or a part it
+    /// attaches is on a joint the kind's skeleton lacks (named with the part): the kind wears what it wore.
     pub fn wear(
         &mut self,
         kind: AssetId,
@@ -2571,6 +2631,13 @@ impl Content {
                 let on_renderer = self.gpu.variants.contains_key(&id);
                 let loaded = loaded.map_err(|error| error.to_string()).and_then(|()| {
                     on_renderer.then_some(()).ok_or_else(|| "it isn't on the renderer".to_owned())
+                });
+                // Each part on a joint the kind's skeleton has (M6 W19b), as its weapon is: the cook resolved its
+                // name against the base's skeleton, so a part past it is a cook of another skeleton.
+                let joints = self.skeleton_of(kind).map(|skeleton| skeleton.names.len());
+                let loaded = loaded.and_then(|()| match (self.server.get(&handle), joints) {
+                    (Some(variant), Some(joints)) => parts_on_joints(variant, joints),
+                    _ => Ok(()),
                 });
                 if let Err(error) = loaded {
                     drop(handle);
@@ -6957,11 +7024,28 @@ mod tests {
     /// pipelines of its own.
     const LOOK: AssetId = AssetId::from_bytes([0x77; 16]);
     const LOOK_MATERIAL: AssetId = AssetId::from_bytes([0x78; 16]);
-    /// A third look that attaches a part (its own mesh, on joint 0), which the stage refuses.
+    /// A third look that attaches a part (M6 W19b): [`PART`] on joint [`PART_JOINT`], at [`part_socket`].
     const PARTS: AssetId = AssetId::from_bytes([0x79; 16]);
+    /// A static mesh in a cut-out material, which draws through pipelines nothing else in the pack does.
+    const PART: AssetId = AssetId::from_bytes([0x7a; 16]);
+    /// A look that attaches [`PART`] on a joint the test character's skeleton lacks.
+    const ASTRAY: AssetId = AssetId::from_bytes([0x7b; 16]);
+    /// The joint [`PARTS`] holds [`PART`] on: a child of the root, which the swing moves.
+    const PART_JOINT: u16 = 2;
+
+    /// Where [`PARTS`] holds [`PART`] in its joint's space: turned a quarter about Y, and off to the side.
+    fn part_socket() -> ([f32; 3], [f32; 4]) {
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        ([0.1, 0.25, -0.05], turn.to_array())
+    }
 
     /// [`pack`] with [`LOOK`], its pipeline keys declared, as the packer declares them, or not.
     fn pack_with_look(declared: bool) -> Vec<u8> {
+        pack_with_look_on(declared, PART_JOINT)
+    }
+
+    /// [`pack_with_look`], its look with a part ([`PARTS`]) holding that part on `joint`.
+    fn pack_with_look_on(declared: bool, joint: u16) -> Vec<u8> {
         let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
         let document = AnimeCharacterMaterial {
             base_color: [0.2, 0.3, 0.9, 1.0],
@@ -6991,37 +7075,54 @@ mod tests {
                 sapphire_assets::PipelineKey::of_variant(read, base, |_| Some(slot)).expect("its material");
             assert_eq!(look.pipeline_keys[0].format, PositionFormat::Float32, "a skinned base draws floats");
         }
-        let parts = Variant {
-            base: MESH,
-            materials: Vec::new(),
-            hidden: Vec::new(),
-            attached: vec![sapphire_assets::variant::VariantPart {
-                mesh: MESH,
-                joint: 0,
-                offset: [0.0; 3],
-                rotation: [0.0, 0.0, 0.0, 1.0],
-            }],
+        let wearing = |joint| {
+            let (offset, rotation) = part_socket();
+            let part = sapphire_assets::variant::VariantPart { mesh: PART, joint, offset, rotation };
+            let parts =
+                Variant { base: MESH, materials: Vec::new(), hidden: Vec::new(), attached: vec![part] };
+            parts.to_cooked().expect("cooked")
         };
-        let parts = parts.to_cooked().expect("cooked");
+        let mut part = triangle(0.0);
+        let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
+        let cut_out = Material::from_document(&document, &swizzles).expect("a valid material");
+        part.materials = vec![MaterialSlot::embedded("part", cut_out)];
+        let part = part.to_cooked().expect("cooked");
+        let mut part_asset = packed(PART, AssetKind::Mesh, &part);
+        if declared {
+            // As the packer declares every mesh's: `of_mesh`, a static mesh drawing its own positions.
+            let read = Mesh::read(&part).expect("a mesh");
+            part_asset.pipeline_keys =
+                sapphire_assets::PipelineKey::of_mesh(read, |_| None).expect("embedded");
+            assert_eq!(part_asset.pipeline_keys[0].format, PositionFormat::Unorm16, "a static part's own");
+        }
         assets.push(packed(LOOK_MATERIAL, AssetKind::Material, &material));
         assets.push(look);
-        assets.push(packed_with(PARTS, AssetKind::Variant, &parts, vec![MESH]));
+        assets.push(part_asset);
+        assets.push(packed_with(PARTS, AssetKind::Variant, &wearing(joint), vec![MESH, PART]));
+        assets.push(packed_with(ASTRAY, AssetKind::Variant, &wearing(999), vec![MESH, PART]));
         write_pack(assets).expect("a pack")
     }
 
     /// A kind's other look, worn after the load, is the only one resident beside its own mesh, and builds no
-    /// pipeline when the packs declared its keys, which a load prewarms; undeclared, the switch builds.
+    /// pipeline when the packs declared its keys, which a load prewarms; undeclared, the switch builds. So with a
+    /// look that attaches a part (M6 W19b), whose mesh's keys a pack declares as it does any mesh's; a look whose
+    /// part is on a joint the kind lacks is refused, naming both.
     #[test]
     #[ignore = "needs a GPU"]
     fn a_look_worn_after_the_load_builds_nothing_its_packs_declared() {
         for declared in [false, true] {
-            let looked = PlayableLook { looks: vec![LOOK, PARTS], ..look() };
+            let looked = PlayableLook { looks: vec![LOOK, PARTS, ASTRAY], ..look() };
             let mut stage =
                 Stage::over_pack_with(pack_with_look(declared), |content, renderer, gpu, mesh, bounds| {
                     Stage::in_town_as(&looked, content, renderer, gpu, mesh, bounds)
                 });
             let keys = stage.content.pipeline_inventory();
-            assert_eq!(keys.meshes.len(), usize::from(declared), "{:?}", keys.meshes);
+            assert_eq!(
+                keys.meshes.len(),
+                2 * usize::from(declared),
+                "the look's and the part's: {:?}",
+                keys.meshes
+            );
             stage.renderer.prewarm(&keys);
             stage.frame();
             assert!(!stage.content.server.is_resident(LOOK), "only the look worn is loaded");
@@ -7044,20 +7145,192 @@ mod tests {
             let unknown = stage.content.wear(KIND, Some(MESH), &mut stage.renderer, &stage.gpu);
             assert!(unknown.is_err(), "a look the kind doesn't list");
             assert_eq!(stage.content.worn(KIND), Some(LOOK), "and it wears what it wore");
-            let parts = stage.content.wear(KIND, Some(PARTS), &mut stage.renderer, &stage.gpu);
-            assert!(parts.is_err(), "a look that attaches parts is refused, not drawn without them");
-            assert_eq!(stage.content.worn(KIND), Some(LOOK), "and it wears what it wore");
-            assert!(!stage.content.server.is_resident(PARTS), "the refused look goes");
-            assert!(stage.content.server.is_resident(MESH), "with nothing the kind holds");
 
-            // Its own again: the look goes, with its material.
+            // A look with a part: its part's static pipelines are its own, declared as a mesh's.
+            let before = stage.renderer.stats().pipelines.first_use_builds;
+            stage
+                .content
+                .wear(KIND, Some(PARTS), &mut stage.renderer, &stage.gpu)
+                .expect("the look with a part");
+            let with_part = stage.content.playable_mesh_on_renderer(KIND).expect("the look's mesh");
+            stage.scene.set_character_mesh(with_part);
+            stage.frame();
+            assert_eq!(stage.scene.worn_parts().len(), 1, "its part is held");
+            let built = stage.renderer.stats().pipelines.first_use_builds - before;
+            if declared {
+                assert_eq!(built, 0, "declared, wearing a part builds nothing");
+            } else {
+                assert!(built > 0, "undeclared, the part's cut-out pipelines are a first use");
+            }
+            assert!(!stage.content.server.is_resident(LOOK), "the look it wore is let go");
+
+            let astray = stage.content.wear(KIND, Some(ASTRAY), &mut stage.renderer, &stage.gpu);
+            let error = astray.expect_err("a part on a joint the kind lacks").to_string();
+            assert!(error.contains("`attached[0]`") && error.contains("joint 999"), "names both: {error}");
+            assert!(error.contains(&PART.to_string()), "and the part's mesh: {error}");
+            assert_eq!(stage.content.worn(KIND), Some(PARTS), "and it wears what it wore");
+            assert!(!stage.content.server.is_resident(ASTRAY), "the refused look goes");
+            assert!(stage.content.server.is_resident(PART), "and not the part the worn look holds");
+            stage.frame();
+            assert_eq!(stage.scene.worn_parts().len(), 1, "its part is still held");
+
+            // Its own again: the look goes, with its part.
             stage.content.wear(KIND, None, &mut stage.renderer, &stage.gpu).expect("its own");
             assert_eq!(stage.content.playable_mesh_on_renderer(KIND), Some(own));
             stage.scene.set_character_mesh(own);
             stage.frame();
-            assert!(!stage.content.server.is_resident(LOOK), "the look it wore is let go");
+            assert!(!stage.content.server.is_resident(LOOK), "the looks it wore are let go");
             assert!(!stage.content.server.is_resident(LOOK_MATERIAL));
             assert!(!stage.content.gpu.mesh_materials.contains_key(&worn), "nor its materials' entry");
+            assert!(!stage.content.server.is_resident(PARTS) && !stage.content.server.is_resident(PART));
+            assert_eq!(stage.content.mesh_on_renderer(PART), None, "the part's mesh is let go");
+            assert!(stage.content.parts_of(with_part).is_empty(), "and the look's parts");
+            assert_eq!(stage.scene.worn_parts().len(), 0, "the scene holds none");
+        }
+    }
+
+    /// A part on a joint past the kind's skeleton is refused naming it and its joint (M6 W19b); one on its last
+    /// joint isn't.
+    #[test]
+    fn a_part_is_held_to_its_kinds_joints() {
+        let on = |joint| {
+            let part = sapphire_assets::variant::VariantPart {
+                mesh: PART,
+                joint,
+                offset: [0.0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            };
+            Variant { base: MESH, materials: Vec::new(), hidden: Vec::new(), attached: vec![part, part] }
+                .to_cooked()
+                .expect("cooked")
+        };
+        let last = on(51);
+        assert_eq!(parts_on_joints(Variant::read(&last).expect("a variant"), 52), Ok(()));
+        let past = on(52);
+        let error = parts_on_joints(Variant::read(&past).expect("a variant"), 52).expect_err("past it");
+        assert_eq!(
+            error,
+            format!(
+                "its part `attached[0]` (mesh {PART}) is on joint 52, which the kind's skeleton of 52 joints lacks"
+            )
+        );
+    }
+
+    /// A worn look's part (M6 W19b) is held on its joint: where the held pose has it, then each frame of a clip at
+    /// the joint as the clip poses it times its socket, drawn by the frame; and it goes with the look.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_worn_part_follows_its_joint_and_goes_with_its_look() {
+        use crate::extract::{RenderMesh, RenderTransform};
+        let looked = PlayableLook { looks: vec![PARTS], ..look() };
+        let mut stage =
+            Stage::over_pack_with(pack_with_look(true), |content, renderer, gpu, mesh, bounds| {
+                Stage::in_town_as(&looked, content, renderer, gpu, mesh, bounds)
+            });
+        stage.frame();
+        assert_eq!(stage.scene.worn_parts().len(), 0, "its own look attaches nothing");
+        let instances = stage.renderer.stats().instances;
+        let own = stage.content.playable_mesh_on_renderer(KIND).expect("its own mesh");
+        stage.content.wear(KIND, Some(PARTS), &mut stage.renderer, &stage.gpu).expect("the look with a part");
+        let worn = stage.content.playable_mesh_on_renderer(KIND).expect("the look's mesh");
+        stage.scene.set_character_mesh(worn);
+        let part_mesh = stage.content.mesh_on_renderer(PART).expect("the part's mesh");
+        let (offset, rotation) = part_socket();
+        let socket = Mat4::from_rotation_translation(Quat::from_array(rotation), Vec3::from_array(offset));
+        let joint = usize::from(PART_JOINT);
+        let drawn = |stage: &Stage| {
+            let item = *stage.scene.worn_parts().next().expect("its part");
+            let world = stage.scene.world();
+            assert_eq!(world.get::<RenderMesh>(item.entity).map(|mesh| mesh.0), Some(part_mesh));
+            assert_eq!(item.grip, scene::Grip::Joint(joint));
+            assert!(item.socket.abs_diff_eq(socket, 1e-6), "{:?}", item.socket);
+            let place = |entity| world.get::<RenderTransform>(entity).expect("placed").0;
+            (item, place(stage.scene.character()), place(item.entity))
+        };
+
+        // Held still, where its held pose has the joint: the root at (0, 1, 0), the joint 0.2 m along X, turned as
+        // the held pose turns it.
+        stage.frame();
+        let (item, character, part) = drawn(&stage);
+        assert_eq!(stage.renderer.stats().instances, instances + 1, "the renderer draws it");
+        let held = lookdev::held_joints(&stage.content, KIND).expect("its held pose")[joint];
+        assert_eq!(item.rest, held);
+        assert!(held.w_axis.truncate().abs_diff_eq(Vec3::new(0.2, 1.0, 0.0), 1e-5), "{held:?}");
+        assert!(part.abs_diff_eq(character * held * socket, 1e-5), "{part:?}");
+
+        // Over the swing, at the joint as the clip poses it, every frame; and the frame draws it there.
+        stage.play_swing();
+        let (mut least, mut most) = (f32::MAX, f32::MIN);
+        for _ in 0..SWING_TICKS {
+            stage.frame();
+            let (_, character, part) = drawn(&stage);
+            let world = stage.scene.world();
+            let player = world.get::<crate::animate::ClipPlayer>(stage.scene.character()).expect("playing");
+            let posed = player.joint(joint).expect("the joint");
+            let root = player.joint(0).expect("the root");
+            assert!(posed.abs_diff_eq(root * Mat4::from_translation(Vec3::X * 0.2), 1e-5), "its own joint");
+            assert!(part.abs_diff_eq(character * posed * socket, 1e-5), "{part:?} {posed:?}");
+            let x = part.w_axis.x;
+            (least, most) = (least.min(x), most.max(x));
+        }
+        assert!(most - least > 1.0, "it swings with its joint: {least} to {most}");
+
+        // Its own look again: the part goes from the scene and the renderer, with the look.
+        stage.content.wear(KIND, None, &mut stage.renderer, &stage.gpu).expect("its own");
+        stage.scene.set_character_mesh(own);
+        stage.frame();
+        assert_eq!(stage.scene.worn_parts().len(), 0, "the scene holds none");
+        assert!(stage.scene.world().get_entity(item.entity).is_err(), "its entity is gone");
+        assert_eq!(stage.renderer.stats().instances, instances, "and the renderer's instance");
+        assert_eq!(stage.content.mesh_on_renderer(PART), None, "its mesh is let go");
+        assert!(!stage.content.server.is_resident(PART));
+    }
+
+    /// A worn look's new version (hot reload, M6 W19b), its part moved to another joint, frees the mesh the
+    /// character drew: the character draws the new one and holds its part, on every frame, with no frame between.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_worn_looks_new_version_keeps_its_part_drawn() {
+        use crate::extract::{RenderMesh, RenderTransform};
+        let looked = PlayableLook { looks: vec![PARTS], ..look() };
+        let mut stage =
+            Stage::over_pack_with(pack_with_look(true), |content, renderer, gpu, mesh, bounds| {
+                Stage::in_town_as(&looked, content, renderer, gpu, mesh, bounds)
+            });
+        stage.frame();
+        stage.content.wear(KIND, Some(PARTS), &mut stage.renderer, &stage.gpu).expect("the look with a part");
+        let old = stage.content.playable_mesh_on_renderer(KIND).expect("the look's mesh");
+        stage.scene.set_character_mesh(old);
+        stage.frame();
+        let grip = |stage: &Stage| stage.scene.worn_parts().next().map(|item| item.grip);
+        assert_eq!(grip(&stage), Some(scene::Grip::Joint(usize::from(PART_JOINT))));
+        let instances = stage.renderer.stats().instances;
+
+        // Its author moves the part to joint 1 and saves: drawn on every frame until the new version lands.
+        stage.source.insert(PACK, pack_with_look_on(true, 1));
+        stage.content.remount(PACK).expect("the new pack");
+        stage.frames_until(|stage| {
+            assert_eq!(stage.scene.worn_parts().len(), 1, "its part, drawn throughout");
+            stage.content.playable_mesh_on_renderer(KIND) != Some(old)
+        });
+        let new = stage.content.playable_mesh_on_renderer(KIND).expect("its new mesh");
+        for frame in 0..10 {
+            if frame > 0 {
+                stage.frame();
+            }
+            let world = stage.scene.world();
+            let drawn = world.get::<RenderMesh>(stage.scene.character()).map(|mesh| mesh.0);
+            assert_eq!(drawn, Some(new), "the character draws the new version, frame {frame}");
+            assert_eq!(
+                grip(&stage),
+                Some(scene::Grip::Joint(1)),
+                "its part, on its new joint, frame {frame}"
+            );
+            let item = *stage.scene.worn_parts().next().expect("its part");
+            let part = stage.content.mesh_on_renderer(PART).expect("the part's mesh");
+            assert_eq!(world.get::<RenderMesh>(item.entity).map(|mesh| mesh.0), Some(part));
+            assert!(world.get::<RenderTransform>(item.entity).is_some(), "placed");
+            assert_eq!(stage.renderer.stats().instances, instances, "the renderer draws it, frame {frame}");
         }
     }
 
@@ -9132,10 +9405,7 @@ fn plane_surface<'a>(height: f32, vertices: &'a [[f32; 5]], indices: &'a [u32]) 
     WaterSurface {
         vertices,
         indices,
-        bounds: (
-            sapphire_math::Vec3::new(-reach, height, -reach),
-            sapphire_math::Vec3::new(reach, height, reach),
-        ),
+        bounds: (Vec3::new(-reach, height, -reach), Vec3::new(reach, height, reach)),
         info: WaterInfo {
             origin: [-reach, -reach],
             texel: 2.0 * reach,

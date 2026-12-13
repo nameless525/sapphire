@@ -770,6 +770,15 @@ pub fn held_hand(content: &Content, kind: AssetId) -> Result<Mat4, String> {
     Ok(Mat4::from(pose.model()[hand]))
 }
 
+/// Where the playable kind `kind`'s held pose has each joint of its skeleton, in its own space, by index: where
+/// a part its worn look attaches sits while nothing poses it (M6 W19b), as [`held_hand`] is for its weapon.
+pub(crate) fn held_joints(content: &Content, kind: AssetId) -> Result<Vec<Mat4>, String> {
+    let Parts { look, mesh, rig, skeleton } = Parts::of(content, kind)?;
+    let (mut pose, _) = character_pose(look, mesh, rig, skeleton)?;
+    pose::hold(&mut pose, &RigJoints::new(rig), &turns());
+    Ok(pose.model().iter().copied().map(Mat4::from).collect())
+}
+
 /// The character's held pose and the figure it makes: the skinning palette and morph weights
 /// for its mesh, and its head, feet, body and face basis in its own space. Fails if the mesh has
 /// no skin or the rig no head.

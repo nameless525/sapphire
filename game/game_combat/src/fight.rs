@@ -78,7 +78,7 @@ use crate::playable::{self, PartyKinds};
 #[cfg(feature = "dev")]
 use sapphire_gameplay::replay::document_file_name;
 use sapphire_stage::anim_graph::{ClipTable, FixedBodyRenderer, GraphDriver};
-use sapphire_stage::animate::{ClipPlayer, SpringKey, SpringRole};
+use sapphire_stage::animate::{SpringKey, SpringRole};
 use sapphire_stage::audio::{CueSounds, Heard, Said};
 use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::{FrameLaps, HeldWeapon, PlayableLook, StageDesc, lookdev, vfx};
@@ -89,8 +89,8 @@ use crate::faces::DialogueFaces;
 use crate::party_looks::{self, Drawn, PartyLooks};
 use crate::timeline::{self, TimelineShow};
 use sapphire_stage::scene::{
-    Breathless, CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, Footfall, LookDev, NearFade, Scene,
-    ZoneShow, ZoneStanding, ZoneTarget, stream_settings,
+    Breathless, CharacterLevels, DEFAULT_TIME_OF_DAY, Fade, Figure, Footfall, Grip, HeldItem, LookDev,
+    NearFade, Scene, ZoneShow, ZoneStanding, ZoneTarget, stream_settings,
 };
 use sapphire_stage::turntable::Turntable;
 use sapphire_stage::{ContentChanges, SceneShow};
@@ -1610,20 +1610,8 @@ impl FightShow {
     /// Puts a blade drawn by `mesh` in the character's right hand at `socket`, in the hand's space:
     /// `held_hand` is where the character's held pose has that hand, for when no clip plays.
     fn hold_blade(&mut self, scene: &mut Scene, mesh: MeshHandle, held_hand: Mat4, socket: Mat4) {
-        let rig = LightRigId::DEFAULT;
-        let figure = scene.figure().of_item_at(held_hand * socket);
-        let holder = scene.character();
-        let entity = scene
-            .world_mut()
-            .spawn((
-                RenderMesh(mesh),
-                RenderTransform::default(),
-                CharacterLightRig { rig, head: figure.head },
-                figure,
-                NearFade::With(holder),
-            ))
-            .id();
-        self.blade = Some(HeldBlade { entity, held_hand, socket, shown: true });
+        let held = scene.spawn_held(mesh, Grip::RightHand, held_hand, socket);
+        self.blade = Some(HeldBlade { entity: held.entity, held_hand, socket, shown: true });
     }
 
     /// Sets the mesh the blade draws again: after GPU device loss. Not while it's hidden.
@@ -1637,28 +1625,8 @@ impl FightShow {
     /// the character, and before extraction.
     fn follow_hand(&mut self, scene: &mut Scene) {
         let Some(held) = self.blade.filter(|held| held.shown) else { return };
-        let (character, scene_figure) = (scene.character(), scene.figure());
-        let world = scene.world_mut();
-        let character = world.entity(character);
-        let place = character.get::<RenderTransform>().map_or(Mat4::IDENTITY, |transform| transform.0);
-        let hand = character
-            .get::<ClipPlayer>()
-            .and_then(ClipPlayer::right_hand)
-            .or_else(|| character.get::<GraphDriver>().and_then(GraphDriver::right_hand))
-            .unwrap_or(held.held_hand);
-        let holder = character.get::<Figure>().copied().unwrap_or(scene_figure);
-        let item = hand * held.socket;
-        let figure = holder.of_item_at(item);
-        let mut blade = world.entity_mut(held.entity);
-        if let Some(mut transform) = blade.get_mut::<RenderTransform>() {
-            transform.set_if_neq(RenderTransform(place * item));
-        }
-        if let Some(mut own) = blade.get_mut::<Figure>() {
-            own.set_if_neq(figure);
-        }
-        if let Some(mut rig) = blade.get_mut::<CharacterLightRig>() {
-            rig.head = figure.head;
-        }
+        let grip = Grip::RightHand;
+        scene.place_held(&HeldItem { entity: held.entity, grip, rest: held.held_hand, socket: held.socket });
     }
 
     /// Tells a fight's sword trails where this frame draws the blades, once they're placed: what a trail

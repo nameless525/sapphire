@@ -689,6 +689,9 @@ pub struct Scene {
     view_cut: bool,
     /// Meshes whose textures the show holds whole ([`Self::keep_textures_whole`], M5 M5).
     whole_textures: Vec<MeshHandle>,
+    /// The parts the character's worn look attaches, held on its joints (M6 W19b, [`Self::follow_worn_parts`]).
+    /// Boxed, as a `Scene` stays small enough to move on the main thread.
+    worn_parts: Box<held::WornParts>,
     /// Whether something plays the character by a graph that a [`SceneShow`] gave it
     /// ([`Self::pose_character_by_graph`]).
     character_plays_graph: bool,
@@ -1045,6 +1048,7 @@ impl Scene {
             town_mountains: Vec::new(),
             view_cut: false,
             whole_textures: Vec::new(),
+            worn_parts: Box::default(),
             character_plays_graph: false,
             held_face: None,
             character_waits: false,
@@ -2159,6 +2163,64 @@ impl Scene {
         #[cfg(feature = "dev")]
         self.follow_zone_look(content);
         self.stream_zone(content);
+        // A worn look's new version (hot reload) frees the mesh the character drew: it draws the new one, whose
+        // parts it then holds (M6 W19b). A party's members drawn by the show are the show's.
+        for (old, new) in content.take_replaced_looks() {
+            if self.ecs.world().get::<RenderMesh>(self.character).is_some_and(|mesh| mesh.0 == old) {
+                self.set_character_mesh(new);
+            }
+        }
+        self.follow_worn_parts(content);
+    }
+
+    /// Holds the parts the look the character draws in attaches (M6 W19b, [`Content::parts_of`]) on their joints,
+    /// once the show has given it its mesh this frame: whatever put that look on (the wardrobe's wear, a party's
+    /// swap, a capture's `--look`) and whatever takes it off, its parts come and go with the mesh, and a mesh with
+    /// none holds none. They're placed with the weapon's path each frame ([`held::place`], after the show presents).
+    /// Allocates nothing while the parts it holds are the ones wanted.
+    fn follow_worn_parts(&mut self, content: &Content) {
+        let world = self.ecs.world_mut();
+        let mesh = world.get::<RenderMesh>(self.character).map(|mesh| mesh.0);
+        let wanted = mesh.map_or(&[][..], |mesh| content.parts_of(mesh));
+        if self.worn_parts.0.iter().map(|(part, _)| part).eq(wanted) {
+            return;
+        }
+        for (_, item) in self.worn_parts.0.drain(..) {
+            world.despawn(item.entity);
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        // Where its held pose has each joint, for while nothing poses it: a whole held pose, allocated, but only when
+        // the look changes (a party's swap between a member wearing parts and one without, at most). Were swaps
+        // held to allocating nothing, this would be kept by kind.
+        let rest = lookdev::character_kind(content).and_then(|kind| lookdev::held_joints(content, kind));
+        let rest = rest.unwrap_or_else(|error| {
+            tracing::warn!(target: LOG_TARGET, error, "a worn look's parts sit at the character's origin at rest");
+            Vec::new()
+        });
+        for &part in wanted {
+            // `Content::wear` refuses a part past the kind's skeleton; one a new version moved there (a hot reload)
+            // sits at the character's origin, said once, as the look changes.
+            if !rest.is_empty() && part.joint >= rest.len() {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    mesh = ?part.mesh,
+                    joint = part.joint,
+                    joints = rest.len(),
+                    "a worn look's part is on a joint its kind's skeleton lacks, and sits at the character's origin"
+                );
+            }
+            let at = rest.get(part.joint).copied().unwrap_or(Mat4::IDENTITY);
+            let grip = Grip::Joint(part.joint);
+            let item = held::spawn(world, self.character, self.figure, part.mesh, grip, at, part.socket);
+            self.worn_parts.0.push((part, item));
+        }
+    }
+
+    /// The parts the character's worn look attaches, each held on its joint (M6 W19b): what draws each and where.
+    pub fn worn_parts(&self) -> impl ExactSizeIterator<Item = &HeldItem> {
+        self.worn_parts.0.iter().map(|(_, item)| item)
     }
 
     /// Plays a clip on the character from now on, instead of holding it still: from its transform
@@ -3099,6 +3161,20 @@ impl Scene {
     /// own.
     pub fn figure(&self) -> Figure {
         self.figure
+    }
+
+    /// Spawns `mesh` held by the character on `grip` at `socket`, where its held pose has the joint (`rest`) until
+    /// the first [`Self::place_held`]: the path a show's weapon and the worn look's parts share (M6 W19b), lit by the
+    /// character's light rig and fading with it.
+    pub fn spawn_held(&mut self, mesh: MeshHandle, grip: Grip, rest: Mat4, socket: Mat4) -> HeldItem {
+        held::spawn(self.ecs.world_mut(), self.character, self.figure, mesh, grip, rest, socket)
+    }
+
+    /// Moves `item`, which the character holds, to where the character's pose has its joint this frame: the path
+    /// a show's weapon and the worn look's parts share (M6 W19b). Call it after whatever poses and places the
+    /// character, and before extraction. Allocates nothing.
+    pub fn place_held(&mut self, item: &HeldItem) {
+        held::place(self.ecs.world_mut(), self.character, self.figure, item);
     }
 
     /// The scene's world, for what a show keeps there.
@@ -4170,6 +4246,11 @@ impl Scene {
         let now = self.ecs.world().resource::<WorldClock>().0.presented_ticks(alpha) / f64::from(TICK_HZ);
         self.wakes.begin(now);
         show.present(self, alpha, drawable_aspect(target_size));
+        // The worn look's parts on their joints (M6 W19b), once the show has placed the character, as a fight's
+        // blade follows its hand in the show's present.
+        for (_, item) in &self.worn_parts.0 {
+            held::place(self.ecs.world_mut(), self.character, self.figure, item);
+        }
         // The stage's own character wading, if the show didn't follow it (M6 H6b): the zone stage's.
         self.follow_own_wader();
         // The zone's floaters on the twin (M6 H5), on the shaders' clock (`FramePacket::time_seconds`, below), the
@@ -4882,6 +4963,9 @@ mod layout;
 mod breath;
 mod under_water;
 pub use breath::{BreathStats, breathers};
+// What the character holds on its joints: a weapon, and a worn look's parts (M6 W19b).
+mod held;
+pub use held::{Grip, HeldItem};
 // The shelter about the camera (M6 W6).
 mod shelter;
 // The weather on the characters (M6 W9).

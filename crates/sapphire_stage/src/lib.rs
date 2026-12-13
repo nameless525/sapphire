@@ -136,7 +136,7 @@ pub use frame::{
     gpu_failure, headless_gpu, memory_ledger,
 };
 pub use material_overrides::MaterialOverrides;
-pub use playable::{HeldWeapon, PlayableLook};
+pub use playable::{HeldWeapon, PlayableLook, WornPart};
 pub use readback::Readback;
 pub use scene::Scene;
 pub use show::{ContentChanges, SceneShow};

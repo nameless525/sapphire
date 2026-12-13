@@ -513,8 +513,14 @@ impl GraphDriver {
     /// The right hand's joint in the character's space, as its pose has it now. `None` for a rig without
     /// one, and before its graph has made a pose: until then the character holds what it has.
     pub fn right_hand(&self) -> Option<Mat4> {
-        let joint = self.joints.right_hand().filter(|_| self.posed)?;
-        Some(Mat4::from(self.player.pose().model()[joint]))
+        self.joint(self.joints.right_hand()?)
+    }
+
+    /// The joint `joint` in the character's space, as its pose has it now: where a part worn on it sits
+    /// (M6 W19b). `None` for a joint its skeleton lacks, and before its graph has made a pose.
+    pub fn joint(&self, joint: usize) -> Option<Mat4> {
+        let model = self.player.pose().model().get(joint).filter(|_| self.posed)?;
+        Some(Mat4::from(*model))
     }
 
     /// Runs its hair and cloth and its IK by `motion` from now on, wherever they've got to: its sheets of

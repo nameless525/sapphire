@@ -29,7 +29,8 @@
 //! joint one of that cook's skeleton (a mobile skeleton cut can drop one), every material one its slot can take,
 //! and every attachment a static mesh. What it writes is the base's slots and joints by index on that cook, so the
 //! desktop and mobile files of one variant can differ. [`Variant::read`] checks the cooked bytes by themselves,
-//! as the runtime reads them; that an index is in range is the base's to say when W19 draws one.
+//! as the runtime reads them; that a slot's index is in range is the base's to say when W19 draws one, and that
+//! a part's joint is, the kind's skeleton's as the stage wears the look (W19b).
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;

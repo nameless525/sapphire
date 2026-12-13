@@ -25,6 +25,7 @@ use sapphire_assets::rig::ExpressionPreset;
 use sapphire_assets::skeleton::{ArchivedSkeleton, SKELETON_SUB_ASSET};
 use sapphire_math::{Mat4, Quat, Vec3};
 use sapphire_moves::Playable;
+use sapphire_render::MeshHandle;
 
 /// What draws a playable kind, by its assets' IDs (rule R5).
 #[derive(Clone, Debug, PartialEq)]
@@ -120,6 +121,18 @@ pub struct HeldWeapon {
     /// The joint that holds it, by the skeleton's name.
     pub joint: String,
     /// Its mesh in that joint's space: where a moves document's paths that follow the joint are.
+    pub socket: Mat4,
+}
+
+/// A part a worn look attaches (M6 W19b, a variant's `attached`), as it's on the renderer: a static mesh on a
+/// joint of the kind's skeleton, which the scene holds there as it holds a weapon
+/// ([`crate::scene::HeldItem`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WornPart {
+    pub mesh: MeshHandle,
+    /// The joint, by its index in the kind's skeleton.
+    pub joint: usize,
+    /// Its mesh in that joint's space.
     pub socket: Mat4,
 }
 

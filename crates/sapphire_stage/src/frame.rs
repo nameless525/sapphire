@@ -580,9 +580,9 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     }
 
     /// Dresses the playable kind `kind` in `look`, a variant its document lists, or `None` for its own (M6 W19,
-    /// [`Content::wear`]), and draws the scene's character in it from the next frame if it draws as `kind`. A
-    /// look the packs hold builds no pipeline when a stage prewarmed them, and nothing the simulation reads
-    /// changes.
+    /// [`Content::wear`]), and draws the scene's character in it from the next frame if it draws as `kind`, with
+    /// the parts it attaches on their joints (M6 W19b). A look the packs hold builds no pipeline when a stage
+    /// prewarmed them, and nothing the simulation reads changes.
     ///
     /// # Errors
     ///

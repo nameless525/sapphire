@@ -525,7 +525,13 @@ impl ClipPlayer {
     /// The right hand's joint in the character's space, as its pose has it now. `None` for a rig
     /// without one.
     pub fn right_hand(&self) -> Option<Mat4> {
-        self.joints.right_hand().map(|joint| Mat4::from(self.pose.model()[joint]))
+        self.joints.right_hand().and_then(|joint| self.joint(joint))
+    }
+
+    /// The joint `joint` in the character's space, as its pose has it now: where a part worn on it sits
+    /// (M6 W19b). `None` for a joint its skeleton lacks.
+    pub fn joint(&self, joint: usize) -> Option<Mat4> {
+        self.pose.model().get(joint).copied().map(Mat4::from)
     }
 
     /// Poses it at `position` of `clip`, in the clip's own ticks, as `stand` says, into `render` and `figure`: for

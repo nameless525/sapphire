@@ -352,6 +352,22 @@ fn a_list_left_out_keeps_its_defaults_entries() {
     assert_eq!(document.text(), "(count: 1)");
 }
 
+/// Two entries spelled alike swap to the very same bytes, so the reorder is no edit: no step to undo, and the
+/// redo it would have cleared is still there.
+#[test]
+fn a_reorder_of_entries_spelled_alike_is_no_edit() {
+    let mut document = sample("(count: 1, marks: [1, 1])");
+    assert_eq!(document.set("bump", &path("count"), &2_u32), Ok(Outcome::Changed));
+    assert!(document.undo());
+    assert_eq!(document.reorder("swap", &path("marks"), 0, 1), Ok(Outcome::Unchanged));
+    assert_eq!(document.text(), "(count: 1, marks: [1, 1])");
+    assert_eq!(document.undo_label(), None);
+    assert_eq!(document.redo_label(), Some("bump"));
+    assert!(!document.is_dirty());
+    assert!(document.redo());
+    assert_eq!(document.text(), "(count: 2, marks: [1, 1])");
+}
+
 #[test]
 fn a_list_set_whole_to_another_length_is_rewritten_and_says_what_went() {
     let mut document = sample(LAID_OUT);

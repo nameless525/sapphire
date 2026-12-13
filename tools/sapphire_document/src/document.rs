@@ -475,8 +475,7 @@ where
             guard,
             guard_absorbed: false,
         };
-        self.land(label, parsed, next, record);
-        Ok(Outcome::Changed)
+        Ok(self.land(label, parsed, next, record))
     }
 
     fn read_as(
@@ -563,8 +562,7 @@ where
             guard,
             guard_absorbed: false,
         };
-        self.land(label, parsed, next, record);
-        Ok(Outcome::Changed)
+        Ok(self.land(label, parsed, next, record))
     }
 
     /// Adds `value` to the list at `list`, to be its entry at `at`.
@@ -656,8 +654,7 @@ where
             guard,
             guard_absorbed: false,
         };
-        self.land(label, parsed, next, record);
-        Ok(Outcome::Changed)
+        Ok(self.land(label, parsed, next, record))
     }
 
     /// Adds a new entry to the end of the list at `list`, made from its type alone ([`crate::blank`]): what an
@@ -741,8 +738,7 @@ where
             guard,
             guard_absorbed: false,
         };
-        self.land(label, parsed, next, record);
-        Ok(Outcome::Changed)
+        Ok(self.land(label, parsed, next, record))
     }
 
     /// Moves the entry at `from` of the list at `list` to `to`.
@@ -787,8 +783,7 @@ where
             guard,
             guard_absorbed: false,
         };
-        self.land(label, parsed, next, record);
-        Ok(Outcome::Changed)
+        Ok(self.land(label, parsed, next, record))
     }
 
     fn guard_of(&self, path: &PropertyPath, owner: Option<PropertyPath>) -> Result<Guard, Refused> {
@@ -833,7 +828,13 @@ where
         Ok((parsed, next, lost))
     }
 
-    fn land(&mut self, label: &str, parsed: Parsed<T>, next: String, record: ChangeRecord) {
+    /// Lands an edit's checked text. One that left every byte as it was is no edit, whatever it said it did (a
+    /// value the file spells as it already was, `-0.0` in a field it leaves out at 0; a reorder of two entries
+    /// spelled alike): nothing to undo, no redo cleared, no new revision.
+    fn land(&mut self, label: &str, parsed: Parsed<T>, next: String, record: ChangeRecord) -> Outcome {
+        if next == self.text {
+            return Outcome::Unchanged;
+        }
         let before = std::mem::replace(&mut self.text, next);
         self.parsed = Ok(parsed);
         self.revision = next_revision();
@@ -844,6 +845,7 @@ where
                 self.push_step(HistoryStep { label: label.to_owned(), change, records: vec![record] });
             }
         }
+        Outcome::Changed
     }
 
     /// Runs `edit` as one edit: every set it makes lands, or none does and the text is as it was. It's a step

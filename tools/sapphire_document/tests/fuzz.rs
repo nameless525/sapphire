@@ -108,6 +108,7 @@ where
                 tally.skipped += 1;
                 break;
             };
+            let before = held(&document);
             match document.set("fuzz", &property.path, new.as_ref()) {
                 Ok(Outcome::Changed) => {
                     tally.edits += 1;
@@ -125,7 +126,11 @@ where
                     assert_eq!(document.text(), original, "{}: redo and undo moved a byte", property.path);
                     assert!(!document.is_dirty());
                 }
-                Ok(Outcome::Unchanged) => tally.unchanged += 1,
+                Ok(Outcome::Unchanged) => {
+                    tally.unchanged += 1;
+                    assert_eq!(document.text(), original, "{}: unchanged, but a byte moved", property.path);
+                    assert_eq!(held(&document), before, "{}: unchanged, but history moved", property.path);
+                }
                 Err(Refused::Document(why)) if may_refuse => {
                     tally.refused_by_document += 1;
                     assert_eq!(document.text(), original, "{}: {why}", property.path);
@@ -147,20 +152,26 @@ where
     let mut tally = Tally::default();
     let lists: Vec<_> =
         document.properties().into_iter().filter(|property| property.kind == PropertyKind::List).collect();
-    let mut outcome =
-        |document: &mut Document<T>, path: &PropertyPath, result: Result<Outcome, Refused>| match result {
-            Ok(Outcome::Changed) => {
-                tally.edits += 1;
-                assert!(document.undo());
-                assert_eq!(document.text(), original, "{path}: undo moved a byte");
-            }
-            Ok(Outcome::Unchanged) => tally.unchanged += 1,
-            Err(Refused::Document(why)) if may_refuse => {
-                tally.refused_by_document += 1;
-                assert_eq!(document.text(), original, "{path}: {why}");
-            }
-            Err(refused) => panic!("{path}: {refused}"),
-        };
+    let mut outcome = |document: &mut Document<T>,
+                       path: &PropertyPath,
+                       before: Held,
+                       result: Result<Outcome, Refused>| match result {
+        Ok(Outcome::Changed) => {
+            tally.edits += 1;
+            assert!(document.undo());
+            assert_eq!(document.text(), original, "{path}: undo moved a byte");
+        }
+        Ok(Outcome::Unchanged) => {
+            tally.unchanged += 1;
+            assert_eq!(document.text(), original, "{path}: unchanged, but a byte moved");
+            assert_eq!(held(document), before, "{path}: unchanged, but history moved");
+        }
+        Err(Refused::Document(why)) if may_refuse => {
+            tally.refused_by_document += 1;
+            assert_eq!(document.text(), original, "{path}: {why}");
+        }
+        Err(refused) => panic!("{path}: {refused}"),
+    };
     let prefix = under.unwrap_or("");
     let lists: Vec<_> = lists.iter().filter(|list| list.path.to_string().starts_with(prefix)).collect();
     let step = if under.is_some() { 1 } else { stride(lists.len()) };
@@ -168,10 +179,12 @@ where
         let length = list_length(value_of(&document, list));
         for at in 0..length {
             let entry = document.entry_path(&list.path, at).expect("an entry");
+            let before = held(&document);
             let result = document.remove("fuzz", &entry);
-            outcome(&mut document, &entry, result);
+            outcome(&mut document, &entry, before, result);
+            let before = held(&document);
             let result = document.reorder("fuzz", &list.path, at, (at + 1) % length);
-            outcome(&mut document, &list.path, result);
+            outcome(&mut document, &list.path, before, result);
         }
         if length > 0 {
             for at in [0, length / 2, length] {
@@ -180,12 +193,24 @@ where
                     let ReflectRef::List(items) = value.reflect_ref() else { panic!("a list") };
                     items.get(0).expect("an entry").to_dynamic().expect("clones")
                 };
+                let before = held(&document);
                 let result = document.insert("fuzz", &list.path, at, copy.as_ref());
-                outcome(&mut document, &list.path, result);
+                outcome(&mut document, &list.path, before, result);
             }
         }
     }
     tally
+}
+
+/// What an edit that says it's `Unchanged` must leave as it was beside the text: the steps to undo and redo, and
+/// the revision.
+type Held = ((usize, usize), u64);
+
+fn held<T>(document: &Document<T>) -> Held
+where
+    T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
+{
+    (document.history(), document.revision())
 }
 
 fn list_length(value: &dyn PartialReflect) -> usize {
@@ -208,6 +233,7 @@ where
         let properties = document.properties();
         let property = &properties[random.below(properties.len())];
         let before = document.text().to_owned();
+        let history = held(&document);
         let result = match property.kind {
             PropertyKind::List => {
                 let length = list_length(value_of(&document, property));
@@ -245,7 +271,11 @@ where
                 tally.edits += 1;
                 texts.push(before);
             }
-            Ok(Outcome::Unchanged) => tally.unchanged += 1,
+            Ok(Outcome::Unchanged) => {
+                tally.unchanged += 1;
+                assert_eq!(document.text(), before, "{}: unchanged, but a byte moved", property.path);
+                assert_eq!(held(&document), history, "{}: unchanged, but history moved", property.path);
+            }
             Err(Refused::Document(why)) if may_refuse || is_a_duplicate(&why) => {
                 tally.refused_by_document += 1;
                 assert_eq!(document.text(), before, "{why}");

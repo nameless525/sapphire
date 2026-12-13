@@ -5046,7 +5046,9 @@
             // The storm sea (M6 H6): the same beach in the weather's storm (`--weather-state storm`, its rain falling)
             // at a storm's sea, its bands greyed and darkened, its ripples roughened by the storm and the rain, and
             // whitecaps breaking on its swell's crests, on Desktop-High; then Mobile-Low, whose flat sea neither rings
-            // nor whitecaps and greys alone. The storm's fog would hide the sea from the beach, so it is pinned off.
+            // nor whitecaps and greys alone. The storm's fog would hide the sea from the beach, so it is pinned off: held
+            // at its base's density below its base since M6 H6b, it still closes in within a few tens of metres of the
+            // beach, where the storm sea is these scenes' subject (`ocean-storm-beach-fog`, below, is the beach in it).
             // `--weather 1,1` lays the shares the storm has left once it has rained a while, which a state shown by the
             // flag doesn't settle: the sand soaked dark on Desktop-High and dry on Mobile-Low, the player in the
             // storm's cool key with no hard shadow on the sand, and a soft rim on her from the sky (M6 W24).
@@ -5072,6 +5074,20 @@
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--fog", "off"],
                 ci_seconds: (lavapipe: 76.4, warp: 58.7),
+            ),
+            // The storm's beach in its fog (M6 H6b, the line's review): `ocean-storm-rain` with the fog on. Below the
+            // weathers' 0 m base the height fog holds the base's density, so the beach, 12 m under it, keeps its wet
+            // sand, the player and her prints in the rain, where it grew to a white-out before H6b; past the waterline
+            // the sea and the sky close to one grey wall. The caustics are pinned off, as for every scene whose subject
+            // isn't the water (M6 H4).
+            (
+                name: "ocean-storm-beach-fog",
+                ticks: 600,
+                args: ["--zone", "nature",
+                       "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
+                       "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "desktop-high",
+                       "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes", "--caustics", "off"],
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
@@ -5910,6 +5926,42 @@
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--sea", "calm",
                        "--view", "180,70", "--zoom", "0.25"],
                 ci_seconds: (lavapipe: 40.2, warp: 178.2),
+            ),
+            // Rain meeting water (M6 H6b): the pond from its south shore at noon in the tool's rain, the player at the
+            // water's edge facing it. A drop falling over the water ends at its surface, where the water's own rain
+            // rings stand for its splash, and none falls on through to the bed or splashes there; the stones about
+            // the pond take theirs. From the shore those drops are few and thin (0.2% of the pixels move against
+            // `--rain-meets-water off`); the dive below shows it plainly.
+            (
+                name: "water-rain-pond-shore",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                       "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--sea", "calm"],
+            ),
+            // And from under its surface (M6 H6b): the dive at the pond's shore in the tool's storm, the camera below
+            // the water looking along the basin (`water-underwater`'s shot): no rain falls under water, and the rain
+            // over the surface seen from below and its far sheets are dropped with it. Before H6b streaks of rain ran
+            // all through the water.
+            (
+                name: "water-dive-storm",
+                ticks: 90,
+                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                       "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--view", "180,-9", "--fov", "90", "--zoom", "3.58", "--capture-frames", "32",
+                       "--weather-state", "storm"],
+            ),
+            // And from above (M6 H6b): the `rain-meets-water` probe's shot, the camera held over the pond's deeper
+            // water looking down across it in the tool's storm, where the lowest few metres of the rain's box lie
+            // under the surface over a quarter of its ground: those drops end at the surface (some 440 of the
+            // storm's 8,000 here), and none streaks on through the water to the bed.
+            (
+                name: "water-rain-storm-from-above",
+                ticks: 90,
+                args: ["--zone", "water_garden:0,0,-5.5,180", "--caustics", "off",
+                       "--time-of-day", "12", "--tier", "desktop-high",
+                       "--ao", "off", "--capture-frames", "32", "--weather-state", "storm", "--sea", "calm",
+                       "--view", "180,70", "--zoom", "0.25"],
             ),
             // Local fog volumes (M6 V2): the benchmark's nature zone (its `ci` preset, which the golden jobs cook beside
             // the content) walked from the valley's rim down into its mist, at 17:00 before the plan's rain: the

@@ -41,7 +41,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use super::log::{Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column};
-use super::manifest::{Device, Read, Run, ScaleBench, Tier, Unit};
+use super::manifest::{Device, Read, Run, ScaleBench, SeenAt, Tier, Unit};
 use super::reference::Reference;
 use super::status::Status;
 
@@ -417,7 +417,11 @@ impl Rounds {
     /// The least of the valid rounds' readings of a plain bench's field; `Err` where every round that read it is
     /// void, `None` where none did.
     fn field(&self, name: &str) -> Option<Result<f64, ()>> {
-        let read = || self.rounds.iter().filter_map(|round| Some((round, *round.log.fields.get(name)?)));
+        let of = |log: &Log| {
+            let streamer = log.streaming_cpu.as_ref().and_then(|fields| fields.get(name));
+            log.fields.get(name).or(streamer).copied()
+        };
+        let read = || self.rounds.iter().filter_map(|round| Some((round, of(&round.log)?)));
         read().next()?;
         let valid = read().filter(|(round, _)| round.valid(phase_of_field(name)));
         Some(valid.map(|(_, value)| value).reduce(f64::min).ok_or(()))
@@ -581,11 +585,24 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             let variants: Vec<Rounds> = (0..run.variants.len())
                 .map(|variant| gather(inputs, &units, &statuses, run_index, tier_index, Some(variant), None))
                 .collect();
+            let arms: Vec<(&str, &Rounds)> =
+                run.variants.iter().map(|variant| variant.name.as_str()).zip(&variants).collect();
+            let counted = companion(inputs, &units, &statuses, run, tier);
+            let blind = not_seen(run, tier, &arms, counted.as_ref());
             for row in &run.rows {
-                let cells: Vec<String> = variants.iter().map(|rounds| pair_cell(rounds, row)).collect();
+                // A time of frames the subject wasn't in prices nothing, so none is printed (M6 Z3).
+                let priced = blind.is_empty()
+                    || !variants.iter().flat_map(|arm| &arm.rounds).any(|round| timed_in(round, row));
+                let cell = |rounds| if priced { pair_cell(rounds, row) } else { "**not seen**".to_owned() };
+                let cells: Vec<String> = variants.iter().map(cell).collect();
                 let _ = writeln!(out, "| {} | {row} | {} |", title(&tier.name), cells.join(" | "));
             }
-            differences_table(&mut notes, run, tier, &variants);
+            if blind.is_empty() {
+                let share = share_of(run, tier, &variants, counted.as_ref());
+                differences_table(&mut notes, run, tier, &variants, share);
+            } else {
+                not_seen_note(&mut notes, &mut failures, run, tier, &blind);
+            }
             if run.read.contains(&Read::Cpu) {
                 let tails: Vec<Option<String>> = variants.iter().map(tails_cell).collect();
                 if tails.iter().any(Option::is_some) {
@@ -722,8 +739,14 @@ fn section(
         rounds_table(out, rounds);
     }
     let beside_name = run.beside.as_deref().unwrap_or("baseline");
+    let blind = not_seen(run, tier, &[("", rounds)], None);
+    if !blind.is_empty() {
+        not_seen_note(out, failures, run, tier, &blind);
+    }
     for read in &run.read {
         match read {
+            // Times of frames the subject wasn't in price nothing (M6 Z3).
+            Read::Cpu | Read::Gpu | Read::Cast if !blind.is_empty() => {}
             Read::Cpu => {
                 // The spans' own rows read in their table; the CPU frame stays in this one too, as the verdicts' row.
                 timed_table(out, rounds, beside, beside_name, "cpu", |row| {
@@ -844,12 +867,142 @@ fn exercised_note(
     failures.push(format!("{}{arm} on {}: {}", run.name, tier.name, missed.join(", ")));
 }
 
+/// The rounds of the counting run that counts for `run` on `tier` ([`Run::counted_by`]), with its name: on the tier
+/// where it walks there, else on its own.
+fn companion<'run>(
+    inputs: &Inputs<'_>,
+    units: &[Unit],
+    statuses: &BTreeMap<&str, Option<Status>>,
+    run: &'run Run,
+    tier: &Tier,
+) -> Option<(&'run str, Rounds)> {
+    let name = run.counted_by.get(&tier.name)?;
+    let manifest = inputs.manifest;
+    let by = manifest.runs.iter().position(|other| other.name == *name)?;
+    let on = |tier: &Tier| manifest.runs[by].on(&tier.name);
+    let at = manifest
+        .tiers
+        .iter()
+        .position(|other| other.name == tier.name && on(other))
+        .or_else(|| manifest.tiers.iter().position(on))?;
+    Some((name, gather(inputs, units, statuses, by, at, None, None)))
+}
+
+/// What a round counted of `row`, at `at`; 0 where nothing exercised it.
+fn counted_at(round: &Round, phase: &str, row: &str, at: SeenAt) -> u64 {
+    match round.log.counted(phase, row) {
+        Some(Entry::Read(counted)) => match at {
+            SeenAt::P50 => counted.p50,
+            SeenAt::P95 => counted.p95,
+            SeenAt::Worst => counted.worst,
+        },
+        _ => 0,
+    }
+}
+
+/// What a run's `seen` didn't reach on `tier`, a line each, over the arms (by name) that have a round, or over the
+/// counting run's rounds for a row only it counts (M6 Z3): every round must reach the least.
+fn not_seen(
+    run: &Run,
+    tier: &Tier,
+    arms: &[(&str, &Rounds)],
+    companion: Option<&(&str, Rounds)>,
+) -> Vec<String> {
+    let mut short = Vec::new();
+    if arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
+        return short;
+    }
+    for seen in &run.seen {
+        let least = seen.least_on(&tier.name);
+        let read_by: Vec<(&str, &Rounds)> = if seen.counted {
+            companion.iter().map(|(name, rounds)| (*name, rounds)).collect()
+        } else {
+            arms.iter()
+                .filter(|(arm, _)| seen.arm.as_deref().is_none_or(|named| named == *arm))
+                .copied()
+                .collect()
+        };
+        for (who, rounds) in read_by {
+            if seen.counted && rounds.rounds.is_empty() {
+                short.push(format!("`{who}`, which counts its `{}`, hasn't run", seen.row));
+            }
+            let phase = phase_of_counts(rounds);
+            for round in &rounds.rounds {
+                let read = counted_at(round, phase, &seen.row, seen.at);
+                if read < least {
+                    let who = if who.is_empty() { String::new() } else { format!("{who} ") };
+                    short.push(format!(
+                        "{who}r{} read {} of `{}` at {}, and {} say its subject drew",
+                        round.round,
+                        thousands(read),
+                        seen.row,
+                        seen.at.name(),
+                        thousands(least)
+                    ));
+                }
+            }
+        }
+    }
+    short
+}
+
+/// A run's counted share on `tier` ([`Run::share`]), in percent, and the words that say where it came from: the least
+/// any round counted. Nothing for a run without one, or where no round counted it.
+fn share_of(
+    run: &Run,
+    tier: &Tier,
+    variants: &[Rounds],
+    companion: Option<&(&str, Rounds)>,
+) -> Option<(f64, String)> {
+    let share = run.share.as_ref()?;
+    let (who, rounds) = match companion {
+        Some((name, rounds)) => (*name, rounds),
+        None => {
+            let arm = (0..variants.len()).find(|arm| *arm != run.base_arm())?;
+            (run.variants[arm].name.as_str(), &variants[arm])
+        }
+    };
+    let phase = phase_of_counts(rounds);
+    let counts = |round: &Round| {
+        let part = counted_at(round, phase, &share.part, SeenAt::P50);
+        let whole = match &share.whole {
+            Some(row) => counted_at(round, phase, row, SeenAt::P50),
+            None => share.cap.get(&tier.name).copied().unwrap_or(0),
+        };
+        (part > 0 && whole > 0).then_some((part, whole))
+    };
+    let (part, whole) =
+        rounds.rounds.iter().filter_map(counts).min_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)))?;
+    let of = share.whole.as_ref().map_or_else(|| "its cap".to_owned(), |row| format!("`{row}`"));
+    let from = format!("`{}` {} of {of} {}, `{who}`", share.part, thousands(part), thousands(whole));
+    Some((part as f64 * 100.0 / whole as f64, from))
+}
+
+/// Says a run's subject wasn't seen, in place of its times, and fails it.
+fn not_seen_note(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, short: &[String]) {
+    let _ =
+        writeln!(out, "{}: **not seen:** {}. No time here prices it.\n", title(&tier.name), short.join("; "));
+    failures.push(format!("{} on {}: not seen: {}", run.name, tier.name, short.join("; ")));
+}
+
 /// What each arm of a pair adds to its base arm, row by row (M6 Z3): the arm less the base in the same round, over
 /// the rounds valid in both, so no drift between rounds is in it; the median of those differences; and beside it the
 /// base arm's own spread over its valid rounds, which says whether the difference is one a round could have drawn by
 /// itself. Nothing for a row no arm timed.
-fn differences_table(out: &mut String, run: &Run, tier: &Tier, variants: &[Rounds]) {
+fn differences_table(
+    out: &mut String,
+    run: &Run,
+    tier: &Tier,
+    variants: &[Rounds],
+    counted: Option<(f64, String)>,
+) {
     let base = run.base_arm();
+    let scale = run
+        .share
+        .as_ref()
+        .zip(counted)
+        .map(|(share, (percent, from))| (share, percent, from, share.row / percent));
+    let factor = scale.as_ref().map(|(.., factor)| *factor);
     let mut lines = Vec::new();
     for row in &run.rows {
         if !variants.iter().flat_map(|arm| &arm.rounds).any(|round| timed_in(round, row)) {
@@ -857,18 +1010,40 @@ fn differences_table(out: &mut String, run: &Run, tier: &Tier, variants: &[Round
         }
         for (arm, rounds) in variants.iter().enumerate().filter(|(arm, _)| *arm != base) {
             let names = format!("{} − {}", run.variants[arm].name, run.variants[base].name);
-            lines.push(format!(
-                "| {row} | {names} | {} |",
-                Difference::of(rounds, &variants[base], row).cells()
-            ));
+            let difference = Difference::of(rounds, &variants[base], row);
+            let scaled =
+                factor.map_or_else(String::new, |factor| format!(" {} |", difference.scaled(factor)));
+            lines.push(format!("| {row} | {names} | {} |{scaled}", difference.cells()));
         }
     }
     if lines.is_empty() {
         return;
     }
     let _ = writeln!(out, "{}, round by round:\n", title(&tier.name));
-    let _ = writeln!(out, "| Row | Arms | Rounds valid in both | p50 | p95 |");
-    let _ = writeln!(out, "|---|---|---|---|---|");
+    if run.share.is_some() && scale.is_none() {
+        let _ = writeln!(out, "**Raw alone:** no round counted the share its budget's row is for.\n");
+    }
+    match scale {
+        Some((share, percent, from, factor)) => {
+            let _ = writeln!(
+                out,
+                "{}: {percent:.1}% at the median, by count ({from}), where its budget's row is for {}%. Beside each raw \
+                 difference, the same scaled by {factor:.2}.\n",
+                capital(&share.of),
+                trim(share.row)
+            );
+            let _ = writeln!(
+                out,
+                "| Row | Arms | Rounds valid in both | p50 | p95 | Scaled to {}% (p50 / p95) |",
+                trim(share.row)
+            );
+            let _ = writeln!(out, "|---|---|---|---|---|---|");
+        }
+        None => {
+            let _ = writeln!(out, "| Row | Arms | Rounds valid in both | p50 | p95 |");
+            let _ = writeln!(out, "|---|---|---|---|---|");
+        }
+    }
     for line in lines {
         let _ = writeln!(out, "{line}");
     }
@@ -910,6 +1085,15 @@ impl Difference {
         Self { at: [at(|read| read.0), at(|read| read.1)], rounds: both }
     }
 
+    /// "+0.120 / −0.030": the medians times `factor`.
+    fn scaled(&self, factor: f64) -> String {
+        if self.rounds.is_empty() {
+            return "not judged".to_owned();
+        }
+        let at = self.at.map(|(difference, _)| signed(difference * factor));
+        format!("{} / {}", at[0], at[1])
+    }
+
     /// "r1, r2 | +0.040, beyond the spread (0.012) | −0.010, within the spread (0.050)".
     fn cells(&self) -> String {
         if self.rounds.is_empty() {
@@ -917,7 +1101,6 @@ impl Difference {
         }
         let rounds: Vec<String> = self.rounds.iter().map(|round| format!("r{round}")).collect();
         let each = self.at.map(|(difference, spread)| {
-            let sign = if difference < 0.0 { "−" } else { "+" };
             let said = match spread {
                 Some(spread) if difference.abs() > spread => {
                     format!("**beyond the spread** ({})", ms(spread))
@@ -925,10 +1108,15 @@ impl Difference {
                 Some(spread) => format!("within the spread ({})", ms(spread)),
                 None => "one valid round: no spread to read it against".to_owned(),
             };
-            format!("{sign}{}, {said}", ms(difference.abs()))
+            format!("{}, {said}", signed(difference))
         });
         format!("{} | {} | {}", rounds.join(", "), each[0], each[1])
     }
+}
+
+/// A difference in µs as ms with its sign.
+fn signed(micros: f64) -> String {
+    format!("{}{}", if micros < 0.0 { "−" } else { "+" }, ms(micros.abs()))
 }
 
 /// The middle value, the mean of the two middle ones of an even number; 0 of none.
@@ -2801,7 +2989,7 @@ mod tests {
                 rounds(&[&logs[0], &logs[1], &logs[2]])
             };
             let mut out = String::new();
-            differences_table(&mut out, &pair, &tier, &[arm(on), arm(off)]);
+            differences_table(&mut out, &pair, &tier, &[arm(on), arm(off)], None);
             out
         };
         let (valid, void) = ("0.04", "0.30");
@@ -2827,6 +3015,119 @@ mod tests {
             [(5_000.0, valid), (5_010.0, valid), (5_000.0, valid)],
         );
         assert!(steady.contains("+0.310, **beyond the spread** (0.010)"), "{steady}");
+    }
+
+    /// A probe whose subject isn't in its frames prints "not seen" where its times would be, and fails (M6 Z3): the
+    /// lake's reflections walked the meadow, marched 14 pixels of 14,400, and would have read as free.
+    #[test]
+    fn a_probe_whose_subject_didnt_draw_prints_not_seen() {
+        use super::super::manifest::{Frames, Seen, Share, Variant};
+        let mut probes = manifest();
+        probes.tiers.retain(|tier| tier.name == "desktop-low");
+        let base = probes.runs.iter().find(|run| run.on("desktop-low") && run.variants.is_empty()).unwrap();
+        let mut counting = base.clone();
+        (counting.name, counting.timed, counting.phases) = ("counted-lake".into(), false, 1);
+        counting.args = Vec::new();
+        (counting.frames, counting.rounds) = (Frames::Count(700), Some(1));
+        (counting.read, counting.exercised) = (vec![Read::Counts], Vec::new());
+        (counting.serves, counting.beside, counting.lines) = (Vec::new(), None, Vec::new());
+        let mut lake = Run { name: "lake".into(), timed: true, phases: 3, ..counting.clone() };
+        let arm = |name: &str| Variant { name: name.into(), args: vec![name.into()], content: None };
+        (lake.variants, lake.read) = (vec![arm("on"), arm("off")], vec![Read::Gpu]);
+        lake.rows = vec!["gpu frame".into(), "water draws".into()];
+        lake.seen = vec![Seen {
+            row: "ssr marched".into(),
+            arm: None,
+            least: 720,
+            tier_least: BTreeMap::new(),
+            at: SeenAt::P50,
+            counted: true,
+        }];
+        lake.counted_by = BTreeMap::from([("desktop-low".to_owned(), "counted-lake".to_owned())]);
+        lake.share = Some(Share {
+            of: "the trace's pixels on water".into(),
+            row: 40.0,
+            part: "ssr marched".into(),
+            whole: Some("ssr pixels".into()),
+            cap: BTreeMap::new(),
+        });
+        probes.runs = vec![lake, counting];
+        let folder = std::env::temp_dir().join(format!("testkit_not_seen_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let written = |marched: Option<u64>| {
+            for unit in probes.every_unit(None) {
+                let log = if unit.run == 1 {
+                    let Some(marched) = marched else { continue };
+                    count_line("drawn", "ssr pixels", [14_400, 14_400, 9], None)
+                        + "\n"
+                        + &count_line("drawn", "ssr marched", [marched, marched, 9], None)
+                } else {
+                    let on = unit.variant == Some(0);
+                    let gpu = if on { [5_100.0, 6_100.0, 7_000.0] } else { [5_000.0, 6_000.0, 7_000.0] };
+                    fight_round(2_000.0, gpu, Some(("0.04", 100)))
+                        + "\n"
+                        + &count_line("cpu", "water draws", [3, 3, 9], None)
+                };
+                std::fs::write(folder.join(format!("{}.log", unit.name)), log).unwrap();
+                let status = Status {
+                    exit: Some(0),
+                    timed_out: false,
+                    seconds: 60.0,
+                    load: None,
+                    load_end: None,
+                    command: String::new(),
+                };
+                status.write(&folder, &unit.name).unwrap();
+            }
+            report(&Inputs {
+                manifest: &probes,
+                logs: &folder,
+                baseline: None,
+                reference: None,
+                commit: "",
+                smoke: false,
+            })
+        };
+        // Its counting run not run yet: nothing says its subject drew, so no time is printed either.
+        let (unrun, failures) = written(None);
+        assert!(unrun.contains("`counted-lake`, which counts its `ssr marched`, hasn't run"), "{unrun}");
+        assert!(failures.iter().any(|failure| failure.contains("not seen")), "{failures:#?}");
+        let (blind, failures) = written(Some(14));
+        assert!(blind.contains("| Desktop-Low | gpu frame | **not seen** | **not seen** |"), "{blind}");
+        assert!(blind.contains("| Desktop-Low | water draws | 3 / 9 | 3 / 9 |"), "its count stays: {blind}");
+        let why = "counted-lake r1 read 14 of `ssr marched` at p50, and 720 say its subject drew";
+        assert!(blind.contains(why), "{blind}");
+        assert!(!blind.contains("round by round:"), "{blind}");
+        assert!(failures.iter().any(|failure| failure.contains("not seen")), "{failures:#?}");
+        // Seen, its difference is printed raw and scaled by the counted share, 40% over 10%.
+        let (seen, failures) = written(Some(1_440));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(failures.is_empty(), "{failures:#?}");
+        assert!(seen.contains("The trace's pixels on water: 10.0% at the median, by count"), "{seen}");
+        assert!(seen.contains("`ssr marched` 1,440 of `ssr pixels` 14,400, `counted-lake`"), "{seen}");
+        assert!(seen.contains("| gpu frame | on − off | r1 | +0.100,"), "{seen}");
+        assert!(seen.contains("| +0.400 / +0.400 |"), "{seen}");
+    }
+
+    /// A plain bench's GPU figures take the display lock's rule as a fight's do (M6 Z3): its void round is left out,
+    /// and with none valid no figure is printed.
+    #[test]
+    fn a_plain_bench_beside_a_locked_display_is_void() {
+        let round = |gpu: f64, lock: &str| {
+            format!(
+                "x INFO sapphire::sandbox: bench frames=480 cpu_us_p50=900.0 cpu_us_p99=1200.0\n\
+                 x INFO sapphire::sandbox: bench gpu frames=480 gpu_frame_us={gpu}\n\
+                 x INFO sapphire::sandbox: bench gpu reading phase=\"gpu\" backend=\"metal\" overlaps=true \
+                 timed_frames=480 slow_frames=48 lock={lock} lock_period_us=16666.667\n"
+            )
+        };
+        let one = rounds(&[&round(4_000.0, "0.312"), &round(4_100.0, "0.051")]);
+        assert_eq!(one.field("gpu_frame_us"), Some(Ok(4_100.0)), "round 1 read less, void");
+        assert_eq!(pair_cell(&one, "gpu_frame_us"), "4.100");
+        assert_eq!(one.field("cpu_us_p50"), Some(Ok(900.0)), "the lock voids the GPU's rows alone");
+        let none = rounds(&[&round(4_000.0, "0.312")]);
+        assert_eq!(pair_cell(&none, "gpu_frame_us"), "every round void");
+        assert_eq!(pair_cell(&none, "cpu_us_p50"), "0.900");
     }
 
     /// A machine that got busy as a round ran voids it, its CPU rows too (M6 Z3): the status file's load as the

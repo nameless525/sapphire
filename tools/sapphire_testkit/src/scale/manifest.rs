@@ -194,7 +194,8 @@ pub struct Run {
     /// rows don't log, and a trip's last frames.
     #[serde(default)]
     pub trace: bool,
-    /// The rows a pair's table shows, each a bench row, a count row or a plain bench's field.
+    /// The rows a pair's table shows, and the phone session's table of a run this Mac doesn't time: each a bench row,
+    /// a count row or a plain bench's field.
     #[serde(default)]
     pub rows: Vec<String>,
     /// Its rounds, in place of the manifest's.
@@ -240,6 +241,89 @@ pub struct Run {
     /// named `off` or `base`, else the first, unless the run says so here.
     #[serde(default)]
     pub base: Option<String>,
+    /// What proves the run's subject drew (M6 Z3): below any of these the report prints "not seen" in place of its
+    /// times, since a probe whose subject isn't in its frames reads near nothing whatever the subject costs.
+    #[serde(default)]
+    pub seen: Vec<Seen>,
+    /// Why no count can prove it, for a probe without one: every probe has `seen` or says why here.
+    #[serde(default)]
+    pub unseen: Option<String>,
+    /// By tier, the counting run of this manifest that drew this run's frames with a count a timed frame can't carry
+    /// (`--measure-pixels`), which `seen`'s rows marked `counted` and [`Run::share`] read. A phone's may be a
+    /// desktop's run at the phone's shape, where only the desktops count the row.
+    #[serde(default)]
+    pub counted_by: BTreeMap<String, String>,
+    /// For a probe whose subject is less of its frame than its budget's row is for: what its differences are scaled
+    /// by, beside the raw ones.
+    #[serde(default)]
+    pub share: Option<Share>,
+}
+
+/// The least a count row must reach for a run's subject to have drawn (M6 Z3).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    /// A count row of the bench's (`count row`), by name.
+    pub row: String,
+    /// The arm that must show it; every arm where none is named.
+    #[serde(default)]
+    pub arm: Option<String>,
+    /// The least it must read, in every round, on every tier but those `tier_least` names.
+    pub least: u64,
+    #[serde(default)]
+    pub tier_least: BTreeMap<String, u64>,
+    /// Which of the phase's figures must reach it: the median, unless the subject is in fewer frames.
+    #[serde(default)]
+    pub at: SeenAt,
+    /// Whether it's read from the counting run [`Run::counted_by`] names, not from the run's own rounds.
+    #[serde(default)]
+    pub counted: bool,
+}
+
+impl Seen {
+    /// The least on `tier`.
+    pub fn least_on(&self, tier: &str) -> u64 {
+        self.tier_least.get(tier).copied().unwrap_or(self.least)
+    }
+}
+
+/// The figure of a count row's phase [`Seen`] holds.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+pub enum SeenAt {
+    #[default]
+    P50,
+    P95,
+    Worst,
+}
+
+impl SeenAt {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::P50 => "p50",
+            Self::P95 => "p95",
+            Self::Worst => "its most",
+        }
+    }
+}
+
+/// How much of its budget row's subject a probe's frames hold, by a count (M6 Z3): water in a fifth of the frame where
+/// the row is for two fifths. Its factor is `row` over `part` in `whole`, never a figure worked from the camera.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    /// What is counted, in the report's words: "the trace's pixels on water".
+    pub of: String,
+    /// The share the budget's row is for, in percent (spec §3.3).
+    pub row: f64,
+    /// The count row of the subject, at its median: from the run [`Run::counted_by`] names, or where it names none,
+    /// from the arm that isn't the base.
+    pub part: String,
+    /// The count row it is a share of, beside it.
+    #[serde(default)]
+    pub whole: Option<String>,
+    /// Or, where it is a share of a cap, the cap by tier.
+    #[serde(default)]
+    pub cap: BTreeMap<String, u64>,
 }
 
 /// A line an exit test of docs/m6-plan.md states for a run's timed row, read at p95 on each valid round, of which
@@ -389,8 +473,11 @@ impl ScaleBench {
             {
                 return Err(format!("{what}: a pair has two variants or more, each named once"));
             }
-            if !run.rows.is_empty() && run.variants.is_empty() {
-                return Err(format!("{what}: `rows` are a pair's table, and it has no variants"));
+            if !run.rows.is_empty() && run.variants.is_empty() && run.timed {
+                return Err(format!(
+                    "{what}: `rows` are a pair's table, or what the phone session reads of a run this Mac doesn't \
+                     time, and it is neither"
+                ));
             }
             if let Some(package) = run.settles.iter().find(|package| !package_ok(package)) {
                 return Err(format!("{what} settles {package:?}: a package is the plan's ID, `P1` or `A5a`"));
@@ -405,6 +492,53 @@ impl ScaleBench {
                 return Err(format!(
                     "{what}: `proposals` is how many times a proposal a row may read, above 0"
                 ));
+            }
+            if !run.seen.is_empty() && run.unseen.is_some() {
+                return Err(format!("{what} has `seen` and says why it has none"));
+            }
+            if run.unseen.as_deref().is_some_and(|why| why.trim().is_empty()) {
+                return Err(format!("{what}: `unseen` says why no count proves its subject drew"));
+            }
+            for seen in &run.seen {
+                if !arm(&seen.arm) {
+                    return Err(format!("{what}: its `seen` {:?} names an arm it doesn't have", seen.row));
+                }
+                if seen.least == 0 || seen.tier_least.iter().any(|(tier, least)| !run.on(tier) || *least == 0)
+                {
+                    return Err(format!(
+                        "{what}: its `seen` {:?} needs a least above 0, on tiers the run is on",
+                        seen.row
+                    ));
+                }
+            }
+            let mine: Vec<&str> =
+                self.tiers.iter().map(|tier| tier.name.as_str()).filter(|tier| run.on(tier)).collect();
+            for (tier, by) in &run.counted_by {
+                let counts = self.runs.iter().any(|other| {
+                    other.name == *by && !other.timed && other.variants.is_empty() && other.devices.is_empty()
+                });
+                if !mine.contains(&tier.as_str()) || !counts {
+                    return Err(format!(
+                        "{what}: `counted_by` gives each of its tiers a counting run of one arm, and {tier:?} has {by:?}"
+                    ));
+                }
+            }
+            let uncounted = mine.iter().find(|tier| !run.counted_by.contains_key(**tier));
+            if let Some(tier) = uncounted
+                && (run.seen.iter().any(|seen| seen.counted) || !run.counted_by.is_empty())
+            {
+                return Err(format!("{what}: `counted_by` names no counting run for {tier}"));
+            }
+            if let Some(share) = &run.share {
+                let capped = mine.iter().all(|tier| share.cap.get(*tier).is_some_and(|cap| *cap > 0));
+                if !(share.row.is_finite() && share.row > 0.0 && share.row <= 100.0)
+                    || share.whole.is_some() == capped
+                {
+                    return Err(format!(
+                        "{what}: its `share` is of a percentage above 0, its part counted against a `whole` row or a \
+                         `cap` on every tier"
+                    ));
+                }
             }
             for line in &run.lines {
                 if !arm(&line.arm) || !arm(&line.less) || line.less.is_some() && line.arm.is_none() {
@@ -852,6 +986,29 @@ mod tests {
         let storm = held(&probes, "day-storm", 15, "desktop-high");
         assert!((storm[0].1 - 0.825).abs() < 1e-9, "{storm:?}");
         assert!(held(&probes, "day-snowy-night", 15, "desktop-low").is_empty());
+    }
+
+    /// What `seen`, `unseen` and `share` refuse.
+    #[test]
+    fn a_seen_a_run_cant_hold_is_refused() {
+        let with = |fields: &str| {
+            let text =
+                small().replace("rows: [\"triangles\"], beside", &format!("rows: [], {fields}, beside"));
+            ScaleBench::parse(&text).map(|_| ()).unwrap_err()
+        };
+        assert!(with("seen: [(row: \"draws\", arm: Some(\"gone\"), least: 1)]").contains("doesn't have"));
+        assert!(with("seen: [(row: \"draws\", least: 0)]").contains("above 0"));
+        let elsewhere = with("seen: [(row: \"draws\", least: 1, tier_least: {\"mobile-low\": 2})]");
+        assert!(elsewhere.contains("on tiers the run is on"), "{elsewhere}");
+        assert!(with("unseen: Some(\" \")").contains("says why"));
+        let both = with("seen: [(row: \"draws\", least: 1)], unseen: Some(\"none\")");
+        assert!(both.contains("says why it has none"), "{both}");
+        let counted = with("seen: [(row: \"draws\", least: 1, counted: true)]");
+        assert!(counted.contains("names no counting run for desktop-low"), "{counted}");
+        let timed = with("counted_by: {\"desktop-low\": \"walk\"}");
+        assert!(timed.contains("a counting run of one arm"), "{timed}");
+        let share = with("share: Some((of: \"the water\", row: 40, part: \"draws\"))");
+        assert!(share.contains("against a `whole` row or a `cap`"), "{share}");
     }
 
     #[test]

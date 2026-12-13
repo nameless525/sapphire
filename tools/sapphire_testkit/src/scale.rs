@@ -69,7 +69,7 @@ pub enum Select {
     Counts,
 }
 
-/// The plan as text: each sitting's tier, units and minutes, with what's done, and the minutes by tier.
+/// The plan as text: each sitting's tier, units, minutes and runs, with what's done, and the minutes by tier.
 pub fn plan(manifest: &ScaleBench, smoke: Option<Smoke>, paths: Option<&Paths>) -> String {
     let sittings = manifest.sittings(smoke);
     let complete = |unit: &Unit| paths.is_some_and(|paths| done(&paths.out, unit));
@@ -81,13 +81,21 @@ pub fn plan(manifest: &ScaleBench, smoke: Option<Smoke>, paths: Option<&Paths>) 
         tier.0 += 1;
         tier.1 += sitting.seconds();
         tier.2 += usize::from(left > 0);
+        // What it runs, so a window's sittings are picked by the runs they settle (M6 Z3).
+        let mut runs: Vec<String> = sitting
+            .units
+            .iter()
+            .map(|unit| format!("{} r{}", manifest.runs[unit.run].name, unit.round))
+            .collect();
+        runs.dedup();
         let _ = writeln!(
             text,
-            "sitting {:>2} {:<13} {:>4.1} min  {:>2} units{}",
+            "sitting {:>2} {:<13} {:>4.1} min  {:>2} units: {}{}",
             index + 1,
             manifest.tiers[sitting.tier].name,
             f64::from(sitting.seconds()) / 60.0,
             sitting.units.len(),
+            runs.join(", "),
             if left == 0 && paths.is_some() {
                 "  done".to_owned()
             } else if left < sitting.units.len() {

@@ -16,8 +16,9 @@
 //!
 //! The platform's loop must own the process's main thread, so this test supplies its own `main`
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
-//! `cargo test -p game_app --test photo_mode -- --ignored`. A local lane, run on Metal: CI doesn't run it, so
-//! its bounds' figures are Metal's.
+//! `cargo test -p game_app --test photo_mode -- --ignored`. Run on Metal, locally and in CI's nightly
+//! (`nightly-metal`), so its bounds' figures are Metal's, on Desktop-High, which it pins: an M5 stands on it, and
+//! CI's paravirtual GPU would choose Desktop-Low.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -31,7 +32,7 @@ use game_ui::hud::OffscreenDisplay;
 use game_ui::menus::PlayerSettings;
 use game_ui::photo::PhotoAsk;
 use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, run_with};
-use sapphire_render::quality::QualitySettings;
+use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_stage::Stage;
 use sapphire_testkit::golden::{Image, Thresholds, compare};
 
@@ -161,7 +162,8 @@ fn walk(platform: &Platform, photo: bool) -> Result<Walk, AppInitError> {
         size: SIZE,
         ticks: OPENS_AT as u32 + 400,
         at_tick: None,
-        quality: QualitySettings::default(),
+        // The tier its bounds were measured on, not the device's: CI's Metal runner chooses Desktop-Low.
+        quality: QualitySettings { tier: Some(TierId::DesktopHigh), ..QualitySettings::default() },
         forward: false,
         draw_from: 0,
         boot: false,

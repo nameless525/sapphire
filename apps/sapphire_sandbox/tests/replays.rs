@@ -1441,7 +1441,8 @@ fn walked_with_no_hitch(content: &Path, what: &str, tier: &str, args: &[&str]) -
 /// the encounters do. What a load built is counted before its first frame, so of a zone's bench frames only the first
 /// runs its graph ([`DRAW_EVERY`]), which also makes it a bench by counts, its textures whole and its zone streamed by
 /// steps: all 61 frames drawn, the test ran 85 minutes on lavapipe in line 48's CI and was cancelled. 67 s on the Mac
-/// Studio. Lavapipe still ran past 45 minutes with the zones' frames lost, so CI's lanes skip it: Metal runs it.
+/// Studio. Lavapipe still ran past 45 minutes with the zones' frames lost, so the App tests lanes skip it and
+/// `nightly-metal` runs it, after the cook that lays out the benchmark.
 #[cfg(feature = "dev")]
 #[test]
 #[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]

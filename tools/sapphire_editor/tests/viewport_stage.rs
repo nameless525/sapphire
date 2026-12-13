@@ -5,9 +5,10 @@
 //! panel's, then `cargo test -p sapphire_editor --test viewport_stage -- --ignored --test-threads=1`. Costs are
 //! worth reading optimized, as `cargo xtask editor` builds: `--profile tools`, with `--nocapture`.
 //!
-//! CI runs only the five its App tests job names, on a CPU rasterizer; the rest run on a real GPU alone, and
-//! `a_screen_shows_what_its_golden_does` compares with the Metal goldens, so run the whole file on a Mac when
-//! a change touches the viewport, the game's screens or what they show.
+//! CI's App tests job runs the five it names on a CPU rasterizer on every PR; the rest run on a real GPU alone,
+//! on Metal in CI's nightly (`nightly-metal`), and `a_screen_shows_what_its_golden_does` compares with the Metal
+//! goldens, so run the whole file on a Mac when a change touches the viewport, the game's screens or what they
+//! show.
 
 #![allow(clippy::print_stdout, reason = "with --nocapture, its numbers are what it is run for")]
 

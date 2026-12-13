@@ -1405,6 +1405,116 @@ jobs:
               python3 .github/scripts/app_tests_bundle.py run flashes_in_the_ward -- --ignored --nocapture
           fi
 
+  # The ignored tests no other lane runs, on Metal, nightly and on a dispatch (M6 Z3): the editor's cook, its
+  # viewport and its viewport on the stage (all but the five `the-rest` runs), the sandbox's audio link and look-dev
+  # captures, each load's pipelines built once (Z1c's twenty loads), the game's photo mode and the ward won on two tiers, the pipeline's tests on the cooks and the long CPU
+  # runs, a step each. Each stood unrun since it landed but on a local run (Z3's review);
+  # `.github/scripts/test_ignored_tests.py` holds every ignored test to a lane, this one or the table
+  # `.github/ignored-tests.txt`. On an M5's Metal the tests take about 10 minutes (the viewport on the stage 4.9 of
+  # them, the ward 1.9, the look-dev captures 1.2, the loads 1.1); a hosted runner's paravirtual GPU and three cores are slower, an
+  # estimated 3 to 5 times, and its builds and cooks about 35 to 50 minutes cold, as a golden shard's take 31 with
+  # fewer targets: an estimated 65 to 95 minutes, so it has 150. Not timed here until its first night. It reads the
+  # Metal golden shards' Rust cache (`golden`) and saves none, so it adds no cache of its own to the repository's.
+  # Its first night may fail on the device rather than the code: the runner's Apple Paravirtual GPU, where an M5
+  # took every figure here. The tiers the bounds were measured on are pinned (photo mode's Desktop-High; the
+  # editor's screen stage stands on Desktop-High, as its goldens do; the ward names its two). The editor's
+  # `every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline` needs Z1c's thumbnail fix (the stage warmed
+  # before its first upload, `m6-z1c-thumbnail-warm`), which lands before this job.
+  nightly-metal:
+    name: Nightly GPU tests (metal)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 150
+    env:
+      SAPPHIRE_GPU_BACKEND: metal
+      SAPPHIRE_GPU_DEBUG: none
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select the macOS SDK
+        run: echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+      - name: Install Rust (job targets)
+        uses: ./.github/actions/setup-rust
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: v1-rust
+          # The Metal golden shards' cache, read and never written (above).
+          shared-key: golden
+          env-vars: ${{ env.RUST_CACHE_ENV_VARS }}
+          save-if: false
+      # The dev sandbox the editor's stage and the sandbox's tests start, with the live-link tool.
+      - name: Build the dev sandbox
+        run: cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
+      # The desktop cook (`target/content/desktop`) with the `ci` district beside it, and the editor's cook.
+      - name: Cook the content, the district and the editor's cook
+        run: |
+          cargo --locked xtask --locked bench-content --with-content
+          cargo --locked xtask --locked content --cook editor
+      - name: The editor's cook and viewport
+        run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
+      # By name what `the-rest` runs on lavapipe, so nothing runs twice.
+      - name: The editor's viewport on the stage
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --package sapphire_editor --locked --test viewport_stage -- --ignored --test-threads=1 --exact
+          --skip a_lost_device_takes_the_stage_and_leaves_the_documents --skip a_short_run_leaves_the_documents_alone
+          --skip a_still_view_draws_its_textures_whole_from_its_first_frame --skip an_edit_shows_in_the_preview
+          --skip a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook
+      - name: The sandbox's audio link and look-dev captures (dev)
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --package sapphire_sandbox --features dev --locked --test audio_link --test look_dev --
+          --ignored --test-threads=1
+      # Exit test 7's other half (M6 Z1c): twenty loads by the dev sandbox's bench, the nature zone under its own
+      # weather and its exit day's, the district, the town and the arena on four tiers, none building a pipeline
+      # twice. It reads the `ci` benchmark beside the cooked content, which the cook above lays out. Lavapipe's
+      # twenty loads outran the App tests' lanes (85 minutes, and past 45 with the zones' frames lost), so it runs
+      # here; 67 s on a Mac Studio.
+      - name: Each load's pipelines built once (dev)
+        if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
+        run: >-
+          cargo test --package sapphire_sandbox --features dev --locked --test replays -- --ignored --test-threads=1
+          --exact a_load_builds_each_pipeline_once_on_every_tier
+      # The game booted as its window boots it (`harness = false`, run only with `--ignored`): photo mode's frames
+      # judged by FLIP on Desktop-High, and the whole ward walked to the boss's defeat on Desktop-Low and Mobile-Low on
+      # Metal, which `zero_hitches` walks on lavapipe in the App tests lanes.
+      - name: The game's photo mode (dev)
+        if: ${{ !cancelled() }}
+        run: cargo test --package game_app --features dev --locked --test photo_mode -- --ignored
+      - name: The ward won (dev)
+        if: ${{ !cancelled() }}
+        run: cargo test --package game_app --features dev --locked --test wins_the_ward -- --ignored
+      # The pipeline's tests that read the cooks above: the asset index, the probe grids' room and the ward cooked
+      # from three layers to the same packs (over the cook's cache).
+      - name: The pipeline's tests on the cooks
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --package sapphire_pipeline --locked --test asset_index --test probe_grid_room --test zone_layers
+          -- --ignored --test-threads=1
+      # Long CPU runs no pull request waits for, a step each so one failing runs the rest: the ward's whole walk
+      # recorded, the navmesh bake attacked, random characters' movement, the ragdoll's terrain landings from every
+      # height (release, as its doc asks), a keep near its cap (release, as its reason asks) and dyld under
+      # concurrent dlclose (Xcode's cc).
+      - name: The ward's walk recorded
+        if: ${{ !cancelled() }}
+        run: cargo test --package game_flow --locked --test ward_walk -- --ignored
+      - name: The navmesh bake attacked
+        if: ${{ !cancelled() }}
+        run: cargo test --package sapphire_pipeline --locked --test nav_attack -- --ignored
+      - name: Random characters' movement
+        if: ${{ !cancelled() }}
+        run: cargo test --package sapphire_gameplay --locked --test movement_mutations -- --ignored
+      - name: The ragdoll's terrain landings (release)
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --package sapphire_anim --release --locked --test ragdoll -- --ignored --exact
+          a_terrain_landing_from_every_height_stays_within_the_skin
+      - name: A keep near its cap (release)
+        if: ${{ !cancelled() }}
+        run: cargo test --package sapphire_playtest --release --locked --test keep_bytes -- --ignored
+      - name: Modules under concurrent dlclose
+        if: ${{ !cancelled() }}
+        run: cargo test --package sapphire_crash --locked --lib -- --ignored modules_survive_concurrent_dlclose
+
   mobile-build-ios:
     name: Mobile build (iOS)
     runs-on: macos-26

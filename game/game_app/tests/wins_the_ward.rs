@@ -14,8 +14,8 @@
 //!
 //! The platform's loop must own the process's main thread, so this test supplies its own `main`
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
-//! `cargo test -p game_app --features dev --test wins_the_ward -- --ignored`. CI's `App tests` jobs run it on
-//! lavapipe, a tier each.
+//! `cargo test -p game_app --features dev --test wins_the_ward -- --ignored`. CI's nightly runs it on Metal
+//! (`nightly-metal`); on lavapipe `zero_hitches` walks the same ward in the `App tests` lanes and holds all it holds.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

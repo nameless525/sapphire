@@ -194,7 +194,7 @@ impl Lake {
     }
 
     /// The same flat square moved by `by` (M6 W11): beside another, or at another height.
-    fn moved(mut self, by: Vec3) -> Self {
+    pub(super) fn moved(mut self, by: Vec3) -> Self {
         for vertex in &mut self.vertices {
             vertex[0] += by.x;
             vertex[1] += by.y;

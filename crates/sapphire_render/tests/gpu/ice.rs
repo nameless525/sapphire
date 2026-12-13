@@ -4,7 +4,8 @@
 //! when the body comes, and a tier that draws no ice draws and builds none; every shipped tier draws it with its
 //! own layers, and the layers under the top change what's drawn; the scene prepass's depth over the ice is the
 //! ice's plane, and the main pass draws it over that depth; and a frame that keeps its own depth on a renderer
-//! that may take the prepass's still hides what lies under the ice. Run with
+//! that may take the prepass's still hides what lies under the ice; and the cracks vary in brightness and leave
+//! some edges dark, never one closed net of equally faint lines. Run with
 //! `cargo test -p sapphire_render --test gpu ice:: -- --ignored --test-threads=1`.
 //!
 //! The water family's harness (`water.rs`): its lake, cut into squares, is the frozen body's mesh.
@@ -20,7 +21,7 @@ use sapphire_render::{
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc};
 
-use crate::water::{AMBIENT, FOV, Frame, Harness, Lake, OPEN, settings};
+use crate::water::{AMBIENT, FOV, Frame, HALF, Harness, Lake, OPEN, SIDE, settings};
 
 /// A frozen body's look: shown, the renderer's own water material, so the ice's tint is its middle band.
 fn frozen() -> WaterLook {
@@ -311,4 +312,70 @@ fn a_sea_never_freezes() {
     assert_eq!((ice.draws, ice.pipelines), (0, 0), "no ice for a sea");
     assert_eq!(frame.stats.water.pipelines, 2, "still the grid's two alone");
     assert!(frame.stats.water.grid_draws > 0, "a sea marked frozen draws as water");
+}
+
+/// The cracks vary and leave some edges dark (M6 Z3, line 47's WARP image): sixteen frozen lakes side by side, 16 m
+/// a side, the cracks' layer alone, seen straight down from 15.5 m under the hemisphere alone, a pixel about 12 cm.
+/// The frame is cut into tiles of 8 pixels, about a metre, smaller than a crack cell (1.6 m); a tile's crack is its
+/// brightest pixel over its median, linear, and a tile cracks where that is over `CRACKED`. Among the cracked tiles
+/// the brighter quarter's crack is more than `SPREAD` times the fainter quarter's, since each edge is as bright as
+/// its hash says; and more than `DARK` of the tiles hold no crack, since some edges never crack. Line 47's WARP drew
+/// one regular net of equally faint lines where Metal and lavapipe drew broken lines. A cell hash that gives one
+/// value everywhere draws that, and on Metal reads 1.38 times and 4% dark, where the shipped hash reads about 2 and
+/// 13%. It prints what it measured, so a backend's log shows it.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_cracks_vary_and_leave_some_edges_dark() {
+    const TILE: usize = 8;
+    const CRACKED: f32 = 0.004;
+    const SPREAD: f32 = 1.6;
+    const DARK: f32 = 0.08;
+    let ice = IceSurfaceSettings { layers: 1, ..IceSurfaceSettings::default() };
+    let mut harness = Harness::new(RenderSettings { ice_surfaces: ice, ..settings() }, AMBIENT);
+    for j in 0..4 {
+        for i in 0..4 {
+            let middle = Vec3::new((2 * i - 3) as f32 * HALF, 0.0, (2 * j - 3) as f32 * HALF);
+            harness.body(&Lake::new(OPEN, 4).moved(middle), frozen());
+        }
+    }
+    harness.camera = CameraData::look_at(Vec3::new(0.0, 15.5, 0.0), Vec3::ZERO, Vec3::NEG_Z, FOV, 1.0, 0.05);
+    let frame = harness.settle(2);
+    assert_eq!(frame.stats.ice_surfaces.draws, 16, "every lake drawn as ice");
+    let linear = |value: u8| {
+        let c = f32::from(value) / 255.0;
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    };
+    let side = SIDE as usize;
+    let (mut cracks, mut tiles) = (Vec::new(), 0usize);
+    for ty in 0..side / TILE {
+        for tx in 0..side / TILE {
+            let mut light: Vec<f32> = (0..TILE * TILE)
+                .map(|k| frame.pixels[(ty * TILE + k / TILE) * side + tx * TILE + k % TILE])
+                .map(|pixel| pixel[..3].iter().map(|&value| linear(value)).sum::<f32>() / 3.0)
+                .collect();
+            light.sort_by(f32::total_cmp);
+            assert!(light[0] > 0.01, "tile ({tx}, {ty}) is all ice: {}", light[0]);
+            tiles += 1;
+            let crack = light[TILE * TILE - 1] - light[TILE * TILE / 2];
+            if crack > CRACKED {
+                cracks.push(crack);
+            }
+        }
+    }
+    assert!(cracks.len() > tiles / 4, "the cracks drawn: {} of {tiles} tiles", cracks.len());
+    cracks.sort_by(f32::total_cmp);
+    let quarter = |at: f32| cracks[((cracks.len() - 1) as f32 * at).round() as usize];
+    let (faint, bright) = (quarter(0.25), quarter(0.75));
+    let spread = bright / faint;
+    let dark = 1.0 - cracks.len() as f32 / tiles as f32;
+    eprintln!(
+        "ice cracks on {}: {} of {tiles} tiles cracked, {:.1}% dark (over {:.0}%); the fainter quarter's crack \
+         {faint:.4}, the brighter's {bright:.4}, {spread:.2} times (over {SPREAD})",
+        harness.gpu.adapter().get_info().name,
+        cracks.len(),
+        dark * 100.0,
+        DARK * 100.0,
+    );
+    assert!(spread > SPREAD, "the cracks' brightness varies: {spread} times");
+    assert!(dark > DARK, "some edges stay dark: {dark} of the tiles");
 }

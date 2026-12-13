@@ -159,6 +159,7 @@ use crate::{audit, character_maps, merge, procedural};
 /// 6: M6 G8, the `idle-strokes` rule.
 /// 7: M6 Z3, the `device-size` rule over every map of the tree.
 /// 7, too: each row rule's message names the sidecar field that meets it, or its waiver.
+/// 7, too: `terrain-document` names a layers or tile file by its path under the root.
 pub const CHECKER: Stage = Stage { name: "content check", version: 7 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
@@ -1601,7 +1602,7 @@ impl<'a> Checker<'a> {
                     if let Err(error) = terrain::read_layers(&read(layers, self.files)?) {
                         found.push((
                             *asset,
-                            format!("`layers`: {}: {}", layers.path.display(), chain(&error)),
+                            format!("`layers`: {}: {}", self.name(&layers.path), chain(&error)),
                         ));
                     }
                 }
@@ -1615,7 +1616,7 @@ impl<'a> Checker<'a> {
                     )),
                     Some(tile) => {
                         if let Err(error) = sapphire_zone::terrain::TileFile::read(&read(tile, self.files)?) {
-                            found.push((*asset, format!("`{field}`: {}: {error}", tile.path.display())));
+                            found.push((*asset, format!("`{field}`: {}: {error}", self.name(&tile.path))));
                         }
                     }
                 }

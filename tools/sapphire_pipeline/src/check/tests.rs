@@ -1336,6 +1336,13 @@ fn a_terrain_is_refused_by_its_field() {
     assert_eq!(found.len(), 3, "{report}");
     assert_eq!(found[0].0, "ground/headless.terrain.ron");
     assert!(found[0].1.contains("`tiles[1].tile`") && found[0].1.contains("header"), "{}", found[0].1);
+    // The tile by its path under the root, as every rule names a file, so the message is the same at any root.
+    let root = tree.root().display().to_string();
+    assert!(
+        found[0].1.contains("`tiles[1].tile`: ground/broken.tile: ") && !found[0].1.contains(&root),
+        "{}",
+        found[0].1
+    );
     assert_eq!(found[1].0, "ground/stray.terrain.ron");
     assert!(
         found[1].1.contains("`tiles[1].tile`") && found[1].1.contains("isn't a terrain tile"),

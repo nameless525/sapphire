@@ -775,6 +775,22 @@ fn under_water_on() -> bool {
     return FOG_UNDER_WATER && frame.under_water.surface.w > 0.0;
 }
 
+// How much of the key light on level ground the water scatters, and how much lighter it is looking straight up than
+// level, as much darker straight down (`fog::UNDER_WATER_KEY`, `UNDER_WATER_RISE`; M6 H8a).
+const UNDER_WATER_KEY: f32 = 1.4;
+const UNDER_WATER_RISE: f32 = 0.6;
+
+// The water's own light along the unit vector `dir` with the camera in it (M6 H8a): its colour lit by what comes down
+// into it, the sky and the key light, so a dive is bright by day and dark at night and under a storm, lighter towards
+// the surface. Never by the ambient light from below, the ground's, which leaves open water near black at noon.
+fn under_water_light(dir: vec3<f32>) -> vec3<f32> {
+    // The sun's alone, by day, as much as it gathers into caustics (`frame.time.y`): the moon's light leaves the night
+    // dark, and a storm's sea a storm's.
+    let key = frame.sun_radiance.rgb * (UNDER_WATER_KEY * saturate(frame.sun_direction.y) * frame.time.y);
+    let down = ambient_light(vec3<f32>(0.0, 1.0, 0.0)) + key;
+    return frame.under_water.color.rgb * down * (1.0 + UNDER_WATER_RISE * dir.y);
+}
+
 // `ray`, the air's fog over the ray from `eye` along the unit vector `dir` to what lies `distance` meters along
 // it, with the water's in front of it (`GpuUnderwater::over` on the CPU): the light behind the water's stretch
 // of the ray, through it, the water's own light where it isn't clear, and the waterline's band over both.
@@ -793,7 +809,7 @@ fn under_water_over(ray: FogRay, eye: vec3<f32>, dir: vec3<f32>, distance: f32) 
         let length = select(0.0, max(leave - start, 0.0), entry < 0.0);
         let through = exp(-water.color.a * length);
         let band = 1.0 - smoothstep(0.0, water.surface.y, abs(entry));
-        let light = water.color.rgb * ambient_light(vec3<f32>(0.0, -1.0, 0.0));
+        let light = under_water_light(dir);
         let behind = (ray.light + ray.sun) * (1.0 - ray.transmittance);
         let kept = ray.transmittance * through * (1.0 - band);
         let fogged = (behind * through + light * (1.0 - through)) * (1.0 - band) + light * WATERLINE_SHADE * band;

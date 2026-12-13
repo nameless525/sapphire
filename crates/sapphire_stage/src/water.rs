@@ -64,10 +64,15 @@ const UNDER_HIDDEN: f32 = 2.995_732; // −ln 0.05
 /// renderer, which knows the near plane, settles each frame's waterline; past this the frame is out of the water.
 pub const UNDER_REACH: f32 = 0.5;
 
+/// How far from its material's deep band towards its middle one a water's colour from inside is (M6 H8a): the deep
+/// band is what hides a bed seen from above, and the light scattered round a diver is brighter and greener.
+pub const UNDER_MIDDLE: f32 = 0.8;
+
 /// A water body's look from inside (M6 W4): its material's, so no document names it twice.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UnderLook {
-    /// Its colour, linear: the material's deep band.
+    /// Its colour, linear, as light scattered in it: between the material's middle band and its deep one
+    /// ([`UNDER_MIDDLE`], M6 H8a).
     pub tint: Vec3,
     /// How fast it thickens with distance, extinction per metre: whole at [`UNDER_CLEAR_DEPTHS`] of its
     /// material's clear depths, but for 5% of the light.
@@ -78,9 +83,12 @@ impl UnderLook {
     /// The look of a body drawn with `params`, its material's block.
     #[must_use]
     pub fn of(params: &WaterParams) -> Self {
-        let [r, g, b, _] = params.deep;
+        let band = |[r, g, b, _]: [f32; 4]| Vec3::new(r, g, b);
         let reach = UNDER_CLEAR_DEPTHS * params.depths[0].max(0.01);
-        Self { tint: Vec3::new(r, g, b), density: UNDER_HIDDEN / reach }
+        Self {
+            tint: band(params.deep).lerp(band(params.middle), UNDER_MIDDLE),
+            density: UNDER_HIDDEN / reach,
+        }
     }
 }
 
@@ -529,9 +537,10 @@ mod tests {
         let outline = vec![[-10.0, -10.0], [10.0, -10.0], [10.0, 10.0], [-10.0, 10.0]];
         let mut params = WaterMaterial::default().gpu_params(&[]);
         params.deep = [0.1, 0.3, 0.4, 0.0];
+        params.middle = [0.1, 0.5, 0.4, 0.0];
         params.depths[0] = 2.0;
         let look = UnderLook::of(&params);
-        assert_eq!(look.tint, Vec3::new(0.1, 0.3, 0.4));
+        assert!(look.tint.abs_diff_eq(Vec3::new(0.1, 0.46, 0.4), 1e-6), "{look:?}");
         assert!(
             (look.density * UNDER_CLEAR_DEPTHS * 2.0 - 2.995_732).abs() < 1e-5,
             "5% left at 16 m: {look:?}"

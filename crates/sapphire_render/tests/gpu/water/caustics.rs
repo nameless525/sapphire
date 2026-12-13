@@ -277,7 +277,8 @@ fn a_dive_builds_no_pipeline_on_any_tier() {
         assert_eq!(under.stats.water.dive_passes, u32::from(desktop), "{:?}", tier.id);
         assert_eq!(under.stats.vfx.distortions, u32::from(desktop), "{:?}: the bend", tier.id);
         eprintln!("{:?}: light {} over the water, {} under", tier.id, above.light(), under.light());
-        assert!(under.light() > 100.0 && under.light() < above.light(), "{:?}", tier.id);
+        // Lit by day under the surface (M6 H8a), as brightly as over it or more: never black.
+        assert!(under.light() > 100.0 && under.light() < 2.0 * above.light(), "{:?}", tier.id);
         assert_eq!(
             under.stats.pipelines.first_use_builds, above.stats.pipelines.first_use_builds,
             "{:?}: nothing built by the dive",

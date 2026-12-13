@@ -140,8 +140,11 @@
 //!   of a water zone the shader is as it was: a uniform branch alone moved 37 dry Metal goldens by a code value.
 //! - **The water's fog** thickens fast with distance (its extinction per metre, [`Underwater::density`]) toward
 //!   its colour ([`Underwater::tint`], dimmed by the camera's depth under the surface, as light reaching it is),
-//!   lit by the frame's ambient light from below, as the underside's total reflection is, so the surface seen
-//!   from below past Snell's window and the water around it are one colour where they meet.
+//!   lit by what comes down into it (M6 H8a): the sky's ambient light and a share of the sun's by day
+//!   (`UNDER_WATER_KEY`, by `water::sun_gathers`, so the moon's leaves a night dive dark, and a storm's sea), lighter looking up and darker down (`UNDER_WATER_RISE`), as the underside's total
+//!   reflection is, so the surface seen from below past Snell's window and the water around it are one colour where
+//!   they meet. By the ambient light from below, the ground's, open water was near black at noon whatever colour a
+//!   material gave it, since that light follows the ground's shade, not the day's.
 //! - **Decision: the waterline is the near plane's, not the eye's.** A ray takes the water only where it leaves
 //!   the near plane under the surface, so a camera straddling it splits the frame along the line where the
 //!   surface cuts the near plane, the side above drawing the air's fog alone, never a frame fogged whole by one
@@ -903,6 +906,16 @@ pub const WATERLINE_BAND: f32 = 0.012;
 #[cfg(test)]
 const WATERLINE_SHADE: f32 = 0.35;
 
+/// How much of the key light on level ground the water scatters towards the camera in it (M6 H8a; `frame.wgsl`'s
+/// `UNDER_WATER_KEY`; the CPU mirror's alone).
+#[cfg(test)]
+const UNDER_WATER_KEY: f32 = 1.4;
+
+/// How much lighter the water's own light is looking straight up than level, and darker straight down (M6 H8a;
+/// `frame.wgsl`'s `UNDER_WATER_RISE`; the CPU mirror's alone).
+#[cfg(test)]
+const UNDER_WATER_RISE: f32 = 0.6;
+
 /// The most extinction per metre the water's fog is held to on the GPU (M6 W4), as a volume's is.
 pub const MAX_UNDERWATER_DENSITY: f32 = MAX_VOLUME_DENSITY;
 
@@ -912,7 +925,7 @@ pub const MAX_UNDERWATER_DENSITY: f32 = MAX_VOLUME_DENSITY;
 pub struct Underwater {
     /// The surface's height over the eye's column this frame, its waves included, in metres in the world.
     pub surface_y: f32,
-    /// The water's colour, linear RGB: its material's deep band.
+    /// The water's colour, linear RGB, as light scattered in it: between its material's middle and deep bands.
     pub tint: Vec3,
     /// How fast it thickens with distance: its extinction per metre.
     pub density: f32,
@@ -970,17 +983,11 @@ impl GpuUnderwater {
     }
 
     /// `ray`, the air's fog over the ray from `eye` along the unit `dir` to what lies `distance` metres along it,
-    /// with the water's in front of it, as `under_water_over` in `frame.wgsl` makes it, `ambient_down` the frame's
-    /// ambient light from below: the CPU's reference.
+    /// with the water's in front of it, as `under_water_over` in `frame.wgsl` makes it, `down` the light that comes
+    /// down into it (the sky's ambient light and [`UNDER_WATER_KEY`] of the key light's on level ground): the CPU's
+    /// reference.
     #[cfg(test)]
-    pub(crate) fn over(
-        &self,
-        ray: FogRay,
-        eye: Vec3,
-        dir: Vec3,
-        distance: f32,
-        ambient_down: Vec3,
-    ) -> FogRay {
+    pub(crate) fn over(&self, ray: FogRay, eye: Vec3, dir: Vec3, distance: f32, down: Vec3) -> FogRay {
         if !self.on() {
             return ray;
         }
@@ -993,7 +1000,7 @@ impl GpuUnderwater {
         let through = (-self.color[3] * length).exp();
         let t = (entry.abs() / self.surface[1]).clamp(0.0, 1.0);
         let band = 1.0 - t * t * (3.0 - 2.0 * t);
-        let light = Vec3::from_slice(&self.color[..3]) * ambient_down;
+        let light = Vec3::from_slice(&self.color[..3]) * down * (1.0 + UNDER_WATER_RISE * dir.y);
         let behind = (ray.light + ray.sun) * (1.0 - ray.transmittance);
         let kept = ray.transmittance * through * (1.0 - band);
         let fogged =
@@ -1275,7 +1282,8 @@ mod tests {
     #[test]
     fn the_water_fogs_the_rays_that_leave_the_near_plane_under_its_surface() {
         let water = Underwater { surface_y: 0.0, tint: Vec3::new(0.1, 0.3, 0.4), density: 0.2 };
-        let down = Vec3::splat(0.5);
+        // The sky's ambient light and the key's share of a sun at a quarter of its light on level ground.
+        let down = Vec3::splat(0.15) + Vec3::splat(0.25) * UNDER_WATER_KEY;
         let air = FogRay { transmittance: 0.9, light: Vec3::splat(0.6), sun: Vec3::splat(0.1) };
         let straddling = GpuUnderwater::new(Some(&water), &level_camera(Vec3::ZERO));
         let band = straddling.surface[1];
@@ -1287,13 +1295,14 @@ mod tests {
         };
         assert!((over.transmittance - air.transmittance).abs() < 1e-6, "{over:?}");
         assert!(seen(over).abs_diff_eq(seen(air), 1e-5));
-        // Well under the line: the water's in front, its light the tint by the ambient light from below.
+        // Well under the line: the water's in front, its light the tint by what comes down into it, a little darker
+        // for looking down.
         let below = Vec3::new(1.0, -0.02, 0.0).normalize();
         let under = straddling.over(air, Vec3::ZERO, below, 30.0, down);
         let start = 0.05 / below.x;
         let through = (-0.2 * (30.0 - start)).exp();
         assert!((under.transmittance - air.transmittance * through).abs() < 1e-6, "{under:?}");
-        let light = water.tint * down;
+        let light = water.tint * down * (1.0 + UNDER_WATER_RISE * below.y);
         let wanted = Vec3::splat(0.2) * air.transmittance * through
             + (air.light + air.sun) * (1.0 - air.transmittance) * through
             + light * (1.0 - through);
@@ -1301,7 +1310,7 @@ mod tests {
         // On the line: the band, the water's light darkened, whole.
         let level = straddling.over(air, Vec3::ZERO, Vec3::X, 30.0, down);
         assert!(level.transmittance < 1e-6 && band > 0.0);
-        assert!(seen(level).abs_diff_eq(light * WATERLINE_SHADE, 1e-5), "{:?}", seen(level));
+        assert!(seen(level).abs_diff_eq(water.tint * down * WATERLINE_SHADE, 1e-5), "{:?}", seen(level));
         // From a metre under, looking up at 30°: the water until the surface's plane, 2 m along; nothing past it.
         let deep = GpuUnderwater::new(Some(&water), &level_camera(Vec3::new(0.0, -1.0, 0.0)));
         let rising = Vec3::new(30.0_f32.to_radians().cos(), 0.5, 0.0);

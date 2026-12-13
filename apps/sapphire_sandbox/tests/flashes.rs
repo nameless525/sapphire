@@ -19,6 +19,8 @@
 //! `SAPPHIRE_FLASH_STRIKE=<seconds>` forces a strike then too (`--strike <seconds>,0,300`, the nearest), and prints
 //! the transitions the general test found in its second: a strike let through, its stroke and return stroke
 //! together, measures as one flash (two transitions, its rise and its fall), which is how the limiter counts it.
+//! A rain state judges each fight in rain too (M6 N16). Nothing here checks it rained: the sandbox refuses a
+//! state its weather lacks, and the ward's walk (`flashes_in_the_ward`) counts the frames that did.
 
 use std::fs;
 use std::path::{Path, PathBuf};

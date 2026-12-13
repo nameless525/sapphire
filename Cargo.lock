@@ -1570,6 +1570,7 @@ dependencies = [
  "sapphire_stage",
  "sapphire_testkit",
  "sapphire_time",
+ "sapphire_tod",
  "toml",
  "tracing",
 ]

@@ -58,6 +58,8 @@ sapphire_math.workspace = true
 sapphire_serialize.workspace = true
 # WCAG 2.3.1's flash analyser, for `flashes_in_the_ward`.
 sapphire_testkit.workspace = true
+# A weather state to hold, for `flashes_in_the_ward` in rain (M6 N16).
+sapphire_tod.workspace = true
 # The release manifest signed by the test key, for `voice_packs` (a take's length and the mixer's line requests come
 # from `sapphire_audio`, above).
 ed25519-dalek.workspace = true

@@ -19,6 +19,8 @@
 //!   runner each.
 //! - `SAPPHIRE_FLASH_PART=<from>..<to>`: judges the seconds ending on the walk's frames `from..to`, as a part
 //!   does: to look at a second.
+//! - `SAPPHIRE_FLASH_WEATHER=<state>`: holds the stage's weather in that state of its document (`storm`, `rain`)
+//!   from the title on, as `--weather-state` does a capture's: the walk judged in rain (M6 N16).
 //! - `SAPPHIRE_FLASH_WRITE=<dir>`: writes each frame read to `<dir>/<setting>/frame-NNNNN.png`, numbered as the
 //!   walk's frames, for `sapphire_testkit flashes <dir> --trace` and a look at what made a second's transitions.
 //!
@@ -253,6 +255,15 @@ fn walk(
     let Stage { show, scene, content, renderer, gpu, quality, .. } = &mut stage;
     show.stand(combat, scene, content, renderer, gpu, quality.active().id)?;
     assert_eq!(state(&stage), FlowState::Title { stood: Run::New });
+    let held_weather = std::env::var("SAPPHIRE_FLASH_WEATHER").ok();
+    if let Some(name) = &held_weather {
+        let document = stage.scene.weather_system().document();
+        let held = document.state(name.trim()).ok_or_else(|| {
+            AppInitError::msg(format!("SAPPHIRE_FLASH_WEATHER: {name:?} isn't one of the weather's states"))
+        })?;
+        let blend = sapphire_tod::weather::WeatherBlend::settled(held);
+        stage.scene.set_weather_state(Some(blend)).map_err(|error| AppInitError::msg(error.to_string()))?;
+    }
     assert_eq!(
         stage.show.shown.fight.show.effect_scale(),
         settings_scale(flashes),
@@ -295,6 +306,8 @@ fn walk(
     assert_eq!(state(&stage), FlowState::Playing);
     let mut frame = 0_u32;
     let mut won = false;
+    // The judged frames that drew rain or snow, so a walk in rain is known to have rained on nearly every one.
+    let (mut rained, mut seen) = (0_u32, 0_u32);
     while frame < to {
         assert!(frame < MOST_STEPS, "never won: {:?} at tick {}", state(&stage), simulation(&stage).tick());
         assert!(!matches!(state(&stage), FlowState::Defeat { .. }), "the player fell");
@@ -309,11 +322,20 @@ fn walk(
             }
             analyser.push(&image).map_err(AppInitError::msg)?;
             ticks.push(simulation(&stage).tick());
+            seen += 1;
+            rained += u32::from(stage.renderer.stats().precipitation.drops > 0);
         }
         frame += 1;
         if won {
             break;
         }
+    }
+    // Nine in ten at least: a cut-scene's shot may hide it, but a zone whose weather lacks the state (which drops
+    // the held one) mustn't pass on a few frames.
+    if held_weather.is_some() && u64::from(rained) * 10 < u64::from(seen) * 9 {
+        let msg =
+            format!("SAPPHIRE_FLASH_WEATHER's weather drew rain or snow on {rained} of {seen} frames judged");
+        return Err(AppInitError::msg(msg));
     }
     let walk = won.then_some(frame);
     for open in [stretches.cutscene, stretches.cinematic].into_iter().chain(stretches.encounters) {

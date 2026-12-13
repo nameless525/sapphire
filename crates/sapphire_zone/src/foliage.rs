@@ -75,9 +75,11 @@
 //! the uniform Catmull-Rom through its points, sampled), its placements' footprints (each piece's box in its
 //! prefab's space, turned as placed), its mesh instances' (each cooked mesh's bounds, oriented as placed, but
 //! a terrain tile's stand-in: M6 G2c) and its water bodies (a lake's outline, a river's banks, an ocean's
-//! shore by the ground round a root). The cook gives placement these as [`Surroundings`], made from the zone
-//! ([`Surroundings::new`]), so whether a plant stands is still a pure function of the document, the ground and
-//! the zone, decided at cook time.
+//! shore by the ground round a root). Placements and instances in the backdrop are left out: the backdrop
+//! stands in no cell, so no cell's set reads it, and plants kept off a backdrop rock are kept off it by an
+//! [`Avoid::Area`] or by where their layers run (M6 W22b). The cook gives placement these as
+//! [`Surroundings`], made from the zone ([`Surroundings::new`]), so whether a plant stands is still a pure
+//! function of the document, the ground and the zone, decided at cook time.
 //!
 //! # Shedding
 //!

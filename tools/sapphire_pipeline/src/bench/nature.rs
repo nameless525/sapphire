@@ -202,6 +202,11 @@ const WALK_STEP: f32 = 8.0;
 /// How far from a water body's edge nothing stands, and no walk goes but beside ice (which nobody wades into: the
 /// `pond` view stands a metre from the frozen pond), in metres.
 const WATER_CLEAR: f32 = 4.0;
+/// How far past a rock's footprint (half its width about its middle, [`from_rocks`]) nothing grows, in metres (M6
+/// W22b): the cover and the grass a metre, and a tree its crown's reach, 0.34 of an old broadleaf's 13 m and a grove's
+/// scale over it, so no crown stands in the stone.
+const ROCK_CLEAR: f32 = 1.0;
+const ROCK_CROWN: f32 = 5.0;
 /// The lamps along the nature walk (M6 V10): one every this many metres of it, from its start.
 const LAMP_SPACING: f32 = 40.0;
 /// How far to the walk's left a lamp's light hangs, inside the corridor trees keep clear of, and how high over the
@@ -969,12 +974,13 @@ impl BenchNature {
             && corridors.iter().all(|walk| from_polyline(at, &walk.points) >= self.corridor)
     }
 
-    /// Whether a tree may stand at `at`: clear of the water, of the clearing's flat ground and of `corridors`, the
-    /// walks that keep one.
+    /// Whether a tree may stand at `at`: clear of the water, of the clearing's flat ground, of `corridors`, the
+    /// walks that keep one, and of every rock by its crown's reach (M6 W22b).
     fn open_at(&self, at: [f32; 2], corridors: &[&WalkRail]) -> bool {
         self.dry_and_clear(at, corridors)
             && (at[0] - simulation::CLEARING[0]).abs().max((at[1] - simulation::CLEARING[1]).abs())
                 > simulation::FLAT_HALF + 4.0
+            && from_rocks(at) > ROCK_CROWN
     }
 }
 
@@ -1484,8 +1490,8 @@ fn terrain_sources(
 /// The terrain's cover at `at`: how dense grass grows there and of which of the foliage document's layers (M6 W15a).
 /// The forest's grows on its block whole, as its layer's outline says off the terrain; the open meadow's (M6 G11) by
 /// [`meadow_cover`], easing into the fight's clearing, whose short grass is thinner ([`clearing_cover`]); none on any
-/// other ground, on a walk or by the water. All of it thins to nothing as the ground steepens ([`grass_slope`]). A
-/// function of the place alone, so neighbouring tiles agree on their shared edge.
+/// other ground, on a walk or by the water. All of it thins to nothing as the ground steepens ([`grass_slope`]) and
+/// toward a rock ([`grass_by_rocks`]). A function of the place alone, so neighbouring tiles agree on their shared edge.
 fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], at: [f32; 2]) -> [u8; 2] {
     let (share, layer) = match nature.areas.iter().find(|area| area.contains(at)) {
         Some(area) if area.forest => (1.0, forest::FOREST_LAYER),
@@ -1500,7 +1506,15 @@ fn grass_cover(nature: &BenchNature, corridors: &[&WalkRail], at: [f32; 2]) -> [
             (share, if tuft < out { forest::MEADOW_LAYER } else { forest::CLEARING_LAYER })
         }
     };
-    [(share * grass_slope(at) * 255.0).round() as u8, layer]
+    [(share * grass_slope(at) * grass_by_rocks(at) * 255.0).round() as u8, layer]
+}
+
+/// How much of its grass the ground at `at` keeps for the rocks (M6 W22b): none within half of [`ROCK_CLEAR`] of a
+/// rock's footprint, where its stone flares into the ground, easing in over a metre past that, so the edge reads as
+/// no ring. The runtime grass keeps off nothing but the walks and the water, so the cover keeps it out of a rock.
+fn grass_by_rocks(at: [f32; 2]) -> f32 {
+    let edge = 0.5 * ROCK_CLEAR;
+    land::smoothstep(edge, edge + 1.0, from_rocks(at))
 }
 
 /// How dense the open meadow's grass grows at `at` (M6 G11), as a share: 0.6 to 0.9 in broad swells, and nothing in
@@ -2170,6 +2184,12 @@ fn scatter(
 /// How far `at` is from the polyline through `points`.
 fn from_polyline(at: [f32; 2], points: &[[f32; 2]]) -> f32 {
     points.windows(2).map(|leg| segment(at, leg[0], leg[1]).1).fold(f32::MAX, f32::min)
+}
+
+/// How far `at` is outside the nearest rock's footprint (M6 W22b, [`simulation::ROCKS`]), in metres, negative inside
+/// one: a rock's footprint is the circle of half its width about its middle, which its stone stands in.
+fn from_rocks(at: [f32; 2]) -> f32 {
+    simulation::ROCKS.iter().map(|rock| distance(at, rock.at) - rock.width / 2.0).fold(f32::MAX, f32::min)
 }
 
 pub mod floaters;

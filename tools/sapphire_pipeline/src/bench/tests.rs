@@ -75,10 +75,10 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "89efffa04ca49d98cec0c412ed496d23d8c56c71ba78123bd547c2c12a130a45"),
+        ("nature", "fd2d8891c7920df450fb3a40d5e0f36b84a9bcae4e4c31448c618180b7d428c2"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
-        ("nature/ground", "4727ab912cb3ebfc43b934f5905603706335b126c6c3766040c531fb834c2b35"),
+        ("nature/ground", "aa6858ee598730bd6b4591b750bdb5ec03388e22373fe5962a9fbabcbb557c23"),
         ("nature/materials", "67c98e81f453b30d8645f12991ddd3918695d3d0ed2a078dfaa287ffb2a091f0"),
         ("nature/prefabs", "658c41cb9be3f1419ed8a6812757239e7eba96940dd09434a414dfbd01ede5d6"),
         ("nature/ring", "af7f8661c2190d8146b568c6edb0f9831c2368a9a5ffed6f70d817dcfd9c39bd"),
@@ -124,13 +124,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "ff42561453af1cdb33fe0ce50bd0781d04a2dfba4e8f3b07c41ff11f3896a2be \
-             6c76c1023de7cbb05c871221779888b8e4d4252acf39c9ca822fe62cd02ef851",
+            "129c9a5e9404cd7853a6bbbc46c84b168dc62eb823b784973a15a6d6a88f6113 \
+             737c2685340b29e28403522eebe1a8a4fea8514f62e08582e5d7b7b2706dfa13",
         ),
         (
             Preset::Budget,
-            "e1736dc68bf90cb9c17121390d509477d456b91d6149a29680356dc8f7e46a77 \
-             e9ea80c364d77a2b0b85ed74cce800d61d948cafc24f67cc5f12298aa4a48d03",
+            "aebcbcf202b3cb4884af20c27a309e9c2670c01ca02aa5af46170d9c548ed58d \
+             747cadb3b9ac970ee9ede9bc779276fd2815c2adf452ae8af2f9110a98a1531c",
         ),
     ];
     let dir = TempDir::new("bench_nature");

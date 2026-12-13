@@ -1640,3 +1640,79 @@ fn each_rocks_collider_is_inside_its_stone() {
         assert!(widest < 2.1, "{}'s face stands {widest} m beyond its boxes", rock.name);
     }
 }
+
+/// Nothing grows in a rock (M6 W22b; Z3's foliage and world-look reads): on both presets no meadow tree stands within
+/// its crown's reach of any rock's footprint (half its width about its middle), no plant the forest's rules place
+/// within its footprint (a tree within its crown's reach, the cover within a metre), and the terrain's cover grows no
+/// grass at a rock's middle or on its rim, 0.45 and 0.5 of its width out. The outcrops are backdrop instances, which
+/// no rule's keep-off of the zone's instances sees, so the generator keeps the plants off them itself.
+#[test]
+fn no_tree_or_cover_stands_in_a_rock() {
+    use sapphire_zone::foliage::{FoliageModel, GroundPoint, Region, Surroundings, place_rules};
+    let nature = document();
+    let ground = |x: f32, z: f32| {
+        Some(GroundPoint { height: land::height([x, z]), normal: Land.normal([x, z], SPACING) })
+    };
+    for preset in [Preset::Ci, Preset::Budget] {
+        let (sources, zone) = generated(preset);
+        let trees: Vec<AssetId> = nature
+            .trees
+            .iter()
+            .flat_map(|kind| {
+                kind.ages
+                    .iter()
+                    .map(move |age| asset_id("trees", &format!("{0}/{0}_{age}.glb", kind.species)))
+            })
+            .collect();
+        for rock in &simulation::ROCKS {
+            let footprint = rock.width / 2.0;
+            for tree in zone.instances.iter().filter(|instance| trees.contains(&instance.mesh)) {
+                let off = distance([tree.at[0], tree.at[2]], rock.at) - footprint;
+                assert!(off > ROCK_CROWN, "{preset}: a meadow tree {off} m off {}", rock.name);
+            }
+        }
+        // The forest's plants about each rock, as the cook places them on the land.
+        let document = forest::document(&nature, *nature.presets.get(preset));
+        let mut seen = 0;
+        for rock in &simulation::ROCKS {
+            let footprint = rock.width / 2.0;
+            let reach = footprint + 2.0 * ROCK_CROWN;
+            let region = Region {
+                min: [rock.at[0] - reach, rock.at[1] - reach],
+                max: [rock.at[0] + reach, rock.at[1] + reach],
+            };
+            for plant in place_rules(&document, &ground, &Surroundings::default(), region) {
+                let kind = &document.kinds[plant.kind as usize];
+                let [x, _, z] = plant.instance.position;
+                let off = distance([x, z], rock.at) - footprint;
+                let clear = if matches!(kind.model, FoliageModel::Tree(_)) { ROCK_CROWN } else { ROCK_CLEAR };
+                assert!(off > clear, "{preset}: {} {off} m off {}", kind.name, rock.name);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "{preset}: no plant placed about the forest's rock");
+        // The grass: the tile sample nearest each point.
+        let cover = |at: [f32; 2]| {
+            let cell = at.map(|v| (v / simulation::CELL_SIZE).floor() as i32);
+            let path = format!("{TERRAIN_DIR}/{PART}.{}.{}{TILE_SUFFIX}", cell[0], cell[1]);
+            let tile = TileFile::read(&sources[&path].bytes).expect("a tile reads");
+            let [i, j] = [0, 1].map(|axis| {
+                ((at[axis] - cell[axis] as f32 * simulation::CELL_SIZE) / SPACING).round() as u32
+            });
+            tile.cover[tile.index_of(i.min(tile.side - 1), j.min(tile.side - 1))][0]
+        };
+        for rock in simulation::ROCKS.iter().filter(|rock| rock.wet.is_none()) {
+            let mut points = vec![rock.at];
+            for share in [0.45, 0.5] {
+                for step in 0..16 {
+                    let (sin, cos) = det::sin_cos((step as f32 * 22.5).to_radians());
+                    let out = share * rock.width;
+                    points.push([rock.at[0] + cos * out, rock.at[1] + sin * out]);
+                }
+            }
+            for at in points {
+                assert_eq!(cover(at), 0, "{preset}: grass at {at:?} in {}", rock.name);
+            }
+        }
+    }
+}

@@ -21,6 +21,8 @@
 //!   instances by a metre (M6 G2c): the forest's marker and the meadow's trees at its edges, but not the terrain's
 //!   cell meshes, which stand in for its tiles. A footprint is a mesh's whole bounds, so each meadow tree at the
 //!   forest's edge leaves a square bare of trees and cover as wide as its crown and that metre about it, by design.
+//!   The rocks in the block (M6 W22b's keep-off of W22's outcrops) are backdrop instances, which that keep-off leaves
+//!   out, so each rule keeps off each by an [`Avoid::Area`]: a tree by its crown's reach, the cover by a metre.
 //!   How dense the cover stands follows the preset's `cover_spacing`: the `budget` preset's 3 m is the densities
 //!   below, `ci`'s 6 m a quarter.
 //! - **The grass** (M6 W15a, M6 G11) grows about the camera at run time, as dense as the terrain's cover says, so it's
@@ -47,9 +49,11 @@ use sapphire_zone::foliage::{
     WallStroke,
 };
 
+use sapphire_synthetic_zone::nature::Rock;
 use sapphire_synthetic_zone::nature::land::{seed, unit};
+use sapphire_zone::ZoneShape;
 
-use super::{BenchNature, NatureScale, WATER_CLEAR};
+use super::{BenchNature, NatureScale, ROCK_CLEAR, ROCK_CROWN, WATER_CLEAR};
 use crate::bench::{asset_id, cover, trees};
 
 /// The document's file, in the part's output.
@@ -164,6 +168,10 @@ const TRUNK_CLEAR: f32 = 2.0;
 /// forest's marker, and the meadow's trees at its edges. The terrain's cell meshes stand in for its
 /// tiles, so they're the ground, not kept off.
 const PLACEMENT_CLEAR: f32 = 1.0;
+
+/// How tall a rock's clearing stands either way of its foot, in metres (M6 W22b): an ellipsoid this tall about it holds
+/// its circle to within a few millimetres at any root the land's 20 m of relief about a rock puts in it.
+const ROCK_COLUMN: f32 = 1000.0;
 
 /// What falls from a species' canopy (M6 G5), the same at each of its ages: the broadleaf's leaves and the blossom's
 /// petals, in its leaves' fill (`bench/trees/species/`), 1.5 a second from each chunk of a kind's trees near the
@@ -302,10 +310,32 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
     let tree_names: Vec<String> = (nature.trees.iter())
         .flat_map(|kind| kind.ages.iter().map(|age| format!("{}_{age}", kind.species)))
         .collect();
-    let clear_of = |kinds: &[String]| {
+    // Each rock in the block (M6 W22b) is a backdrop instance, which no rule's keep-off of the zone's instances sees,
+    // so every rule keeps off it by a clearing: a tree by its crown's reach, the cover by a metre.
+    let rocks: Vec<&Rock> = (sapphire_synthetic_zone::nature::ROCKS.iter())
+        .filter(|rock| {
+            nature.areas.iter().filter(|area| area.forest).any(|area| {
+                let land = area.land();
+                let outside = [0, 1].map(|axis| {
+                    (land.min[axis] - rock.at[axis]).max(rock.at[axis] - land.max[axis]).max(0.0)
+                });
+                (outside[0] * outside[0] + outside[1] * outside[1]).sqrt() < rock.width / 2.0 + ROCK_CROWN
+            })
+        })
+        .collect();
+    let rocks_off = |clear: f32| {
+        rocks.iter().map(move |rock| Avoid::Area {
+            position: [rock.at[0], rock.foot(), rock.at[1]],
+            shape: ZoneShape::Ellipsoid {
+                radii: [rock.width / 2.0 + clear, ROCK_COLUMN, rock.width / 2.0 + clear],
+                yaw: 0.0,
+            },
+        })
+    };
+    let clear_of = |kinds: &[String], rock_clear: f32| {
         let trees =
             (!kinds.is_empty()).then(|| Avoid::Kinds { kinds: kinds.to_vec(), distance: TRUNK_CLEAR });
-        avoid.iter().cloned().chain(trees).collect::<Vec<_>>()
+        avoid.iter().cloned().chain(trees).chain(rocks_off(rock_clear)).collect::<Vec<_>>()
     };
     // One tree a square `forest_spacing` a side over the block, shared evenly by every kind.
     let per_100m2 = 100.0 / (scale.forest_spacing * scale.forest_spacing * tree_names.len() as f32);
@@ -333,7 +363,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
                     slope_degrees: [0.0, 35.0],
                     height: None,
                     cluster: None,
-                    avoid: clear_of(&tree_names[..index]),
+                    avoid: clear_of(&tree_names[..index], ROCK_CROWN),
                     scale,
                     seed: index as u32,
                 });
@@ -362,7 +392,7 @@ pub fn document(nature: &BenchNature, scale: NatureScale) -> FoliageDocument {
             slope_degrees: [0.0, 40.0],
             height: None,
             cluster: Some(Cluster { scale: 13.0, contrast: 0.8 }),
-            avoid: clear_of(&tree_names),
+            avoid: clear_of(&tree_names, ROCK_CLEAR),
             scale: [0.8, 1.25],
             seed: 0,
         });

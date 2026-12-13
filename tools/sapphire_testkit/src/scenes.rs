@@ -1254,7 +1254,7 @@ mod tests {
 
     /// The scenes whose subject is the water itself, drawn as the tier ships it, caustics and all (M6 H8a): they
     /// name no `--caustics`.
-    const WATER_AS_IT_SHIPS: [&str; 33] = [
+    const WATER_AS_IT_SHIPS: [&str; 35] = [
         "water-lake-day",
         "water-lake-mobile-high",
         "water-lake-character-mobile-high",
@@ -1277,6 +1277,8 @@ mod tests {
         "water-falls-desktop-high",
         "water-falls-desktop-low",
         "water-falls-mobile-high",
+        "water-falls-far",
+        "water-falls-far-mobile-high",
         "nature-golden-hour",
         "water-lake-mobile-low",
         "water-wading-mobile-low",

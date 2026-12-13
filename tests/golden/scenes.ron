@@ -6402,9 +6402,46 @@
                        "desktop-high", "--capture-frames", "40", "--capture-step", "8", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
             ),
+            // The nature river's fall from far off (M6 H8b): from the low bank 136 m down the valley, looking back up
+            // at the cliff, by day. The sheet a thin bright veil keeping its gaps' share, the foam where it lands a
+            // pale ring. The foot's mist and haze don't play in this capture (it matches with `--world-effects off`),
+            // so it proves no effect. Desktop-High and Mobile-High, as each ships.
+            (
+                name: "water-falls-far",
+                ticks: 90,
+                args: ["--zone", "nature:330,-0.99,-340,230",
+                       "--shedding", "off", "--time-of-day", "10", "--tier", "desktop-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "water-falls-far-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature:330,-0.99,-340,230",
+                       "--shedding", "off", "--time-of-day", "10", "--tier", "mobile-high", "--capture-frames", "32",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            // The sun's caustics in the nature zone (M6 H8b, line 48's review): from the lake's west bank a metre from
+            // the water at noon, looking east down the shallows to the lake's 3 m middle, caustics on: lines on the
+            // shallow bed, fading where the water deepens, none on dry ground. Desktop-High and Mobile-High.
+            (
+                name: "water-caustics-nature-lake",
+                ticks: 90,
+                args: ["--zone", "nature:409.5,-0.35,150,90", "--caustics", "on",
+                       "--shedding", "off", "--time-of-day", "12",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off",
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "water-caustics-nature-lake-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature:409.5,-0.35,150,90", "--caustics", "on",
+                       "--shedding", "off", "--time-of-day", "12",
+                       "--tier", "mobile-high", "--capture-frames", "32", "--ao", "off",
+                       "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // The water's debug views (M6 H7) on the same stand by the nature river's fall, on Desktop-High: its info
             // texture as cooked on its surface over the frame, with each view's legend. The bed's depth from 0
-            // to 4 m (the reach above the lip shallow, the pool below the fall deeper); the shore distance from 0 to
+            // to 8 m (the reach above the lip shallow, the pool below the fall deeper, the fall's sheet over it deepest); the shore distance from 0 to
             // 8 m, the banks inside the drawn margin in their tone; and the current from 0 to 4 m/s, fastest down the
             // fall's face, with an arrow along it on every 2 m square.
             (

@@ -86,10 +86,6 @@ const NO_WATER_PROBE: u32 = 0xffffffffu;
 // The band map's and the normal map's slots (`WaterMaterial::BAND_MAP`, `NORMAL_MAP`).
 const WATER_BAND_MAP: u32 = 0u;
 const WATER_NORMAL_MAP: u32 = 1u;
-// The info texture's steps (`sapphire_zone::water::drawn`'s `DEPTH_STEP`, `SHORE_STEP`, `SIGNED_ZERO`).
-const WATER_DEPTH_STEP: f32 = 0.1;
-const WATER_SHORE_STEP: f32 = 0.25;
-const WATER_SIGNED_ZERO: f32 = 128.0;
 // The shaders' clock's period (`material::SHADER_TIME_PERIOD`): drifts are whole cycles in it.
 const WATER_TIME_PERIOD: f32 = 3600.0;
 // Water's reflectance head on (Schlick's F0 for an index of 1.33).
@@ -391,14 +387,15 @@ fn water_info_at(ground: vec2<f32>) -> WaterInfo {
     // still and flat, resting as under the sand. A lake's or a river's mesh lies inside its texture, never read
     // outside it.
     if OCEAN_SHORE > 0u && (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
-        info.depth = 255.0 * WATER_DEPTH_STEP;
-        info.shore = (255.0 - WATER_SIGNED_ZERO) * WATER_SHORE_STEP;
+        info.depth = WATER_INFO_REACH;
+        info.shore = WATER_INFO_REACH;
         return info;
     }
     let texel = textureSampleLevel(water_info, water_info_sampler, uv, 0.0);
-    info.depth = texel.r * 255.0 * WATER_DEPTH_STEP;
-    info.shore = (texel.g * 255.0 - WATER_SIGNED_ZERO) * WATER_SHORE_STEP;
-    info.flow = (texel.ba * 255.0 - WATER_SIGNED_ZERO) / 127.0 * water_body.flow.x;
+    // On land the texture's depth is the ground's height over the water, negative: no depth there.
+    info.depth = max(texel.r, 0.0);
+    info.shore = texel.g;
+    info.flow = texel.ba;
     return info;
 }
 

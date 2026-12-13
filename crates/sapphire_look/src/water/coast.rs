@@ -36,7 +36,7 @@ use super::{
 pub const SHORE_DEPTH: f32 = 8.0;
 
 /// How far from the shore the breakers come in, metres: within the reach of the info texture's shore distance
-/// (31.75 m), coming in over [`SHORE_FAR_FADE`] metres (`waves.wgsl`'s `SHORE_FAR`).
+/// (32 m), coming in over [`SHORE_FAR_FADE`] metres (`waves.wgsl`'s `SHORE_FAR`).
 pub const SHORE_FAR: f32 = 30.0;
 
 /// Over how many metres in from [`SHORE_FAR`] the breakers come in (`waves.wgsl`'s `SHORE_FAR_FADE`).
@@ -71,12 +71,6 @@ pub const SWASH_DEPTH: f32 = 2.0;
 /// rest (`waves.wgsl`'s `SHORE_SWASH_RISE`).
 pub const SWASH_RISE: f32 = 0.35;
 
-/// The info texture's depth and shore steps and its signed zero (`sapphire_zone::water::drawn`'s `DEPTH_STEP`,
-/// `SHORE_STEP`, `SIGNED_ZERO`).
-const DEPTH_STEP: f32 = 0.1;
-const SHORE_STEP: f32 = 0.25;
-const SIGNED_ZERO: f32 = 128.0;
-
 /// Where an info texture lies, as the renderer's `WaterBody::info` and [`ShoreMap::at`] read it: xy its origin
 /// (x, z), zw one over its width and its height in metres.
 #[must_use]
@@ -84,8 +78,8 @@ pub fn info_placement(origin: [f32; 2], texel: f32, width: u32, height: u32) -> 
     [origin[0], origin[1], 1.0 / (width as f32 * texel), 1.0 / (height as f32 * texel)]
 }
 
-/// The sea's info texture as the twin reads it: `width × height` texels (R the bed's depth, G the signed shore
-/// distance, B and A the flow, as bytes), rows along +X, row after row along +Z.
+/// The sea's info texture as the twin reads it: `width × height` texels of four half floats, little-endian (R the bed's
+/// depth, G the signed shore distance, metres, B and A the flow), rows along +X, row after row along +Z.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShoreMap {
     origin: [f32; 2],
@@ -93,7 +87,7 @@ pub struct ShoreMap {
     placement: [f32; 4],
     width: u32,
     height: u32,
-    texels: Vec<[u8; 4]>,
+    texels: Vec<[u8; 8]>,
 }
 
 /// What the coast's map says at a point: the bed's depth and the signed shore distance (metres, positive in the
@@ -114,7 +108,7 @@ impl ShoreMap {
         origin: [f32; 2],
         texel: f32,
         (width, height): (u32, u32),
-        texels: Vec<[u8; 4]>,
+        texels: Vec<[u8; 8]>,
     ) -> Option<Self> {
         let whole = width >= 1 && height >= 1 && texels.len() as u64 == u64::from(width) * u64::from(height);
         (whole && texel.is_finite() && texel > 0.0).then(|| Self {
@@ -146,7 +140,7 @@ impl ShoreMap {
     }
 
     #[must_use]
-    pub fn texels(&self) -> &[[u8; 4]] {
+    pub fn texels(&self) -> &[[u8; 8]] {
         &self.texels
     }
 
@@ -162,8 +156,10 @@ impl ShoreMap {
         let [x, z, across, along] = self.placement;
         let uv = (ground - Vec2::new(x, z)) * Vec2::new(across, along);
         let texel = |i: f32, j: f32| self.texels[(j as u32 * self.width + i as u32) as usize];
-        let read = |texel: [u8; 4]| {
-            (f32::from(texel[0]) * DEPTH_STEP, (f32::from(texel[1]) - SIGNED_ZERO) * SHORE_STEP)
+        // On land the texture's depth is the ground's height over the sea, negative: no depth to the breakers.
+        let read = |[a, b, c, d, ..]: [u8; 8]| {
+            let channel = |low, high| half::f16::from_le_bytes([low, high]).to_f32();
+            (channel(a, b).max(0.0), channel(c, d))
         };
         if uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0 {
             let edge = (uv * size).floor().clamp(Vec2::ZERO, size - 1.0);
@@ -265,7 +261,9 @@ impl ShoreTrain {
     /// the depth's, so the drawn normal follows the moved surface wherever the bed isn't a plane.
     #[must_use]
     pub fn breaker(&self, info: &ShoreInfo, time: f32) -> Breaker {
-        let depth = info.depth;
+        // Landward of the shore line no depth, whatever the bilinear read of the wet texel beside it leaves (M6 H8a's
+        // true shoreline puts the line between texels).
+        let depth = if info.shore > 0.0 { info.depth } else { 0.0 };
         let bed = depth.max(SHORE_SHALLOWEST);
         let along = info.gradient.length();
         // Where the shore's distance doesn't change (its ring, past the band, a plateau far inland) there is no
@@ -471,10 +469,14 @@ mod tests {
             for i in 0..width {
                 let x = origin[0] + (i as f32 + 0.5) * texel;
                 let ring = i == 0 || j == 0 || i == width - 1 || j == height - 1;
-                let depth = (x / 8.0 / DEPTH_STEP).round().clamp(0.0, 255.0) as u8;
-                let shore = (x / SHORE_STEP).round().clamp(-128.0, 127.0) as i32 + 128;
-                let edge = if x < 0.0 { [0, 0, 128, 128] } else { [255, 255, 128, 128] };
-                texels.push(if ring { edge } else { [depth, shore as u8, 128, 128] });
+                let (depth, shore) = match (ring, x < 0.0) {
+                    (true, true) => (0.0, -32.0),
+                    (true, false) => (32.0, 32.0),
+                    (false, _) => (x / 8.0, x.clamp(-32.0, 32.0)),
+                };
+                let [a, b] = half::f16::from_f32(depth).to_le_bytes();
+                let [c, d] = half::f16::from_f32(shore).to_le_bytes();
+                texels.push([a, b, c, d, 0, 0, 0, 0]);
             }
         }
         ShoreMap::new(origin, texel, (width, height), texels).expect("whole")
@@ -499,10 +501,10 @@ mod tests {
         let ring = map.at(Vec2::new(-39.5, 0.0));
         assert_eq!((ring.depth, ring.shore, ring.gradient.x), (0.0, -32.0, 0.0), "{ring:?}");
         let edge = map.at(Vec2::new(71.5, 0.0));
-        assert_eq!((edge.depth, edge.shore, edge.gradient.x), (25.5, 31.75, 0.0), "{edge:?}");
+        assert_eq!((edge.depth, edge.shore, edge.gradient.x), (32.0, 32.0, 0.0), "{edge:?}");
         // Outside the band it reads its nearest edge texel, flat: land on its landward side, open sea elsewhere,
         // with no shore between them carried out to the horizon.
-        let (land, open) = ((0.0, -32.0), (25.5, 31.75));
+        let (land, open) = ((0.0, -32.0), (32.0, 32.0));
         for (outside, (depth, shore)) in [
             ((-40.5, 0.0), land),
             ((-500.0, 0.0), land),
@@ -519,7 +521,7 @@ mod tests {
                 "{outside:?}"
             );
         }
-        assert!(ShoreMap::new([0.0; 2], 1.0, (2, 2), vec![[0; 4]; 3]).is_none());
+        assert!(ShoreMap::new([0.0; 2], 1.0, (2, 2), vec![[0; 8]; 3]).is_none());
     }
 
     /// Under the land past the swash's reach the sea's waves give way however flat the shore's distance is there:

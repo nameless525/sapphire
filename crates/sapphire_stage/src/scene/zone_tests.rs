@@ -899,7 +899,7 @@ fn pond(frozen: bool) -> (sapphire_zone::CookedWaterVolume, sapphire_zone::Water
             width: 2,
             height: 2,
             flow_scale: 0.0,
-            texels: vec![[10, 0, 128, 128]; 4],
+            texels: vec![sapphire_zone::water::drawn::texel(1.0, -32.0, [0.0; 2]); 4],
         },
     };
     (volume, mesh)

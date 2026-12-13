@@ -121,11 +121,8 @@ const SHORE_SWASH_DEPTH: f32 = 2.0;
 const SHORE_SWASH_RISE: f32 = 0.35;
 // `sapphire_look::water::GRAVITY`.
 const SHORE_GRAVITY: f32 = 9.81;
-// The info texture's steps and signed zero (`sapphire_zone::water::drawn`'s `DEPTH_STEP`, `SHORE_STEP`,
-// `SIGNED_ZERO`).
-const SHORE_DEPTH_STEP: f32 = 0.1;
-const SHORE_DISTANCE_STEP: f32 = 0.25;
-const SHORE_SIGNED_ZERO: f32 = 128.0;
+// How far the info texture's depth and shore distance tell, metres (`sapphire_zone::water::drawn::REACH`).
+const WATER_INFO_REACH: f32 = 32.0;
 
 // What the coast's info texture says at a point: the bed's depth and the signed shore distance, metres, and each
 // one's rise per metre along world X and Z (`ShoreInfo`).
@@ -159,10 +156,11 @@ fn shore_ease(edge0: f32, edge1: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// A texel's depth and shore distance, metres, from its bytes.
+// A texel's depth and shore distance, metres: on land the texture's depth is the ground's height, negative, and the
+// sea has none.
 fn shore_read(map: texture_2d<f32>, at: vec2<f32>) -> vec2<f32> {
-    let bytes = round(textureLoad(map, vec2<i32>(at), 0) * 255.0);
-    return vec2<f32>(bytes.r * SHORE_DEPTH_STEP, (bytes.g - SHORE_SIGNED_ZERO) * SHORE_DISTANCE_STEP);
+    let texel = textureLoad(map, vec2<i32>(at), 0);
+    return vec2<f32>(max(texel.r, 0.0), texel.g);
 }
 
 // The info texture `map` placed at `placement` (xy its origin, zw one over its width and height in metres) at
@@ -210,7 +208,8 @@ fn shore_cycle(train: vec2<f32>, time: f32) -> f32 {
 
 // The breaker at a rest point whose map reads `info`, at `time` (`ShoreTrain::breaker`).
 fn shore_breaker(train: vec2<f32>, info: ShoreInfo, time: f32) -> ShoreBreaker {
-    let depth = info.depth;
+    // Landward of the shore line no depth (M6 H8a: the true shoreline lies between texels).
+    let depth = select(0.0, info.depth, info.shore > 0.0);
     let bed = max(depth, SHORE_SHALLOWEST);
     let along = length(info.gradient);
     var breaker: ShoreBreaker;

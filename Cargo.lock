@@ -4697,6 +4697,7 @@ version = "0.2.0"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
+ "half",
  "sapphire_math",
 ]
 
@@ -5320,6 +5321,7 @@ dependencies = [
  "bevy_reflect",
  "bytemuck",
  "glam 0.33.12",
+ "half",
  "rkyv",
  "ron",
  "sapphire_colliders",

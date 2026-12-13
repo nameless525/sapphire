@@ -931,7 +931,7 @@ impl GpuAssets {
                 .collect();
             let indices: Vec<u32> = mesh.indices.iter().map(|index| index.to_native()).collect();
             let info = &mesh.info;
-            let texels: &[[u8; 4]] = info.texels.as_slice();
+            let texels = info.texels.as_slice();
             let surface = WaterSurface {
                 vertices: &vertices,
                 indices: &indices,

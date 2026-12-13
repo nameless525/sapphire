@@ -23,34 +23,37 @@
 //!
 //! # The info texture
 //!
-//! Top-down over the drawn surface and a texel round it, `width × height` texels of `Rgba8Unorm` (never
-//! sRGB, never block-compressed: they're data), rows along +X from `origin`, row after row along +Z; a texel's
-//! centre is `origin + (i + 0.5, j + 0.5) × texel`. A renderer samples it with a linear clamped sampler at
-//! `((x, z) − origin) / (size × texel)`. Each channel, as a byte `b` (`b = 255 × the sampled value`):
+//! Top-down over the drawn surface and a texel round it, `width × height` texels of `Rgba16Float` (data, never
+//! block-compressed; M6 H8a, which every device the floor names filters), rows along +X from `origin`, row after row
+//! along +Z; a texel's centre is `origin + (i + 0.5, j + 0.5) × texel`. A renderer samples it with a linear clamped
+//! sampler at `((x, z) − origin) / (size × texel)`. Each channel is a number in metres or metres a second, held to
+//! ±[`REACH`] for the first two, so a step of either is under a centimetre within 16 m of the shore ([`texel`] writes
+//! one, [`read`] reads it back):
 //!
-//! - **R, the bed's depth:** how far under the rest surface its floor is, `b × DEPTH_STEP` metres, 255 for
-//!   [`MAX_DEPTH`] or deeper or no floor under it at all, 0 on land. The floor is the highest face of the
-//!   zone's static colliders that looks up from at or below the surface (terrain's once W12 lands), so a bridge
-//!   over a river keeps its bed. What W3b's alpha by depth and its bands read.
-//! - **G, the signed distance to the shore:** `(b − 128) × SHORE_STEP` metres, positive in the water and
-//!   negative on land, from −32 to +31.75 m: the distance from a texel's centre to the nearest texel's of the
-//!   other side, less half a texel, so the two texels either side of a shore read ± half a texel and the
-//!   filtered value crosses 0 between them. Water is where the body's volume is (its outline, a river's
+//! - **R, the bed's depth:** how far under the rest surface its floor is in the water, [`MAX_DEPTH`] for that or deeper
+//!   or no floor under it at all; on land, how far the ground stands over the surface, negative (what the wet band past
+//!   the waterline is drawn on), and 0 where no ground is known there. The floor is the highest face of the zone's
+//!   static colliders that looks up from at or below the surface, or its terrain, so a bridge over a river keeps its
+//!   bed. What W3b's alpha by depth and its bands read.
+//! - **G, the signed distance to the shore:** metres, positive in the water and negative on land. Where a texel in the
+//!   water stands beside one on land, the shore crosses between their centres where the water ends, found by halving,
+//!   never halfway: the crossings round each four texels are joined by straight pieces, and the distance is to the
+//!   nearest of them. So the filtered value crosses 0 on the true line whichever way it slants across the texels.
+//!   Water is where the body's volume is (its outline, a river's
 //!   banks), its floor lies under its surface and no closed solid (a rock's or an island's box, sphere or
 //!   capsule) stands through it there; a bank with nothing under it is land, and under a bridge is water. What
-//!   the foam line, the shore's wet film
-//!   and shore waves read (W3b, H2).
-//! - **B and A, the flow:** its `x` and `z` in metres a second, `(b − 128) / 127 × flow_scale`: the
+//!   the foam, the shore's wet band and shore waves read (W3b, H2, H8a).
+//! - **B and A, the flow:** its `x` and `z` in metres a second: the
 //!   simulation's own current ([`WaterVolumes::at`](super::WaterVolumes::at)'s, downstream along a river's
 //!   stretch) in the water, and the nearest water texel's on land, so the drawn margin flows with its river;
-//!   still (128) on a lake. What H3b's two-phase flow reads beside the UV.
+//!   still (0) on a lake. What H3b's two-phase flow reads beside the UV.
 //!
 //! # The sea's coast (M6 H2)
 //!
 //! The sea's info texture lies over its coast alone: a band from the land a little way past its shore out to where its
 //! bed is deeper than [`SEA_BAND_DEPTH`] (shore waves come in over no deeper), its channels as a lake's, its flow
 //! still. Its outermost ring of texels is land where the texel in from it is land (none deep, farthest inland:
-//! [`INLAND`]) and open sea elsewhere (255 deep, 255 far: [`OPEN_SEA`]), so a read across its edge stays dry inland of
+//! [`INLAND`]) and open sea elsewhere (deepest and farthest out: [`OPEN_SEA`]), so a read across its edge stays dry inland of
 //! the coast. Outside it the sea's surface, its slope and its crest foam read its nearest edge texel, so it rests under
 //! the land past its landward side, and its pixels' depth and shore distance read open sea on every side, as the whole
 //! sea does where it has no coast (a band of one texel).
@@ -80,30 +83,47 @@ pub const MAX_VERTICES: usize = 1 << 20;
 /// The most triangles a body's mesh may hold.
 pub const MAX_TRIANGLES: usize = 1 << 21;
 
-/// What one step of the info texture's depth (R) is, in metres.
-pub const DEPTH_STEP: f32 = 0.1;
+/// How far the info texture's depth (R) and shore distance (G) tell, in metres, either way.
+pub const REACH: f32 = 32.0;
 
-/// The deepest the info texture's depth tells, in metres: 255 steps, or anything deeper.
-pub const MAX_DEPTH: f32 = 25.5;
+/// The deepest the info texture's depth tells, in metres: that, or anything deeper, or no floor at all.
+pub const MAX_DEPTH: f32 = REACH;
 
-/// What one step of the info texture's shore distance (G) is, in metres.
-pub const SHORE_STEP: f32 = 0.25;
+/// A texel of the info texture: its four channels as half floats, little-endian, the bytes a texture takes.
+pub type InfoTexel = [u8; 8];
 
-/// The byte a signed channel (shore distance and flow) holds its zero at.
-pub const SIGNED_ZERO: u8 = 128;
+/// The texel of a bed `depth` metres under the surface (negative: ground that far over it), `shore` metres from the
+/// shore, its current `flow` metres a second along X and Z; the first two held to ±[`REACH`].
+#[must_use]
+pub fn texel(depth: f32, shore: f32, flow: [f32; 2]) -> InfoTexel {
+    let [x, z] = flow;
+    let mut bytes = [0; 8];
+    let held = |value: f32| value.clamp(-REACH, REACH);
+    for (channel, value) in bytes.as_chunks_mut::<2>().0.iter_mut().zip([held(depth), held(shore), x, z]) {
+        *channel = half::f16::from_f32(value).to_le_bytes();
+    }
+    bytes
+}
+
+/// What a texel says: the bed's depth, the signed shore distance, metres, and the current along X and Z, metres a
+/// second.
+#[must_use]
+pub fn read(texel: InfoTexel) -> [f32; 4] {
+    std::array::from_fn(|at| half::f16::from_le_bytes([texel[2 * at], texel[2 * at + 1]]).to_f32())
+}
 
 /// How deep a bed the sea's coast's band reaches out over, in metres (M6 H2): shore waves come in over no deeper
 /// (`sapphire_look::water::SHORE_DEPTH`).
 pub const SEA_BAND_DEPTH: f32 = 8.0;
 
 /// A texel of open sea: deep and far from any shore, its flow still. The sea's band's outer ring, and the whole
-/// of a sea with no coast.
-pub const OPEN_SEA: [u8; 4] = [255, 255, SIGNED_ZERO, SIGNED_ZERO];
+/// of a sea with no coast. [`texel`] of [`MAX_DEPTH`] and [`REACH`]: 32 is `0x5000` as a half float.
+pub const OPEN_SEA: InfoTexel = [0x00, 0x50, 0x00, 0x50, 0, 0, 0, 0];
 
 /// A texel of land: no depth and as far inland as the texture says, its flow still. The sea's band's outer ring
 /// where the texel in from it is land, so a read between the two stays dry: open sea there would read a few
 /// metres deep a texel inland, and stand a breaker under a flat beach's sand.
-pub const INLAND: [u8; 4] = [0, 0, SIGNED_ZERO, SIGNED_ZERO];
+pub const INLAND: InfoTexel = [0, 0, 0x00, 0xd0, 0, 0, 0, 0];
 
 /// One of a body's mesh's vertices: 20 bytes, as a vertex stream reads it.
 #[derive(
@@ -136,11 +156,10 @@ pub struct InfoTexture {
     pub texel: f32,
     pub width: u32,
     pub height: u32,
-    /// What the flow channels' full reach is, in metres a second: the body's fastest current, 0 for still
-    /// water.
+    /// The body's fastest current, in metres a second, 0 for still water.
     pub flow_scale: f32,
-    /// `width × height` texels, RGBA, row after row.
-    pub texels: Vec<[u8; 4]>,
+    /// `width × height` texels, row after row.
+    pub texels: Vec<InfoTexel>,
 }
 
 /// A water body as drawn, cooked (`.swater`): see the [module docs](self). An rkyv archive read in place.
@@ -162,8 +181,9 @@ pub struct WaterMesh {
 }
 
 impl Versioned for WaterMesh {
-    /// 1: M6 W3a. 2: M6 H2, the sea's `.swater`: its coast's info texture and no mesh.
-    const VERSION: u32 = 2;
+    /// 1: M6 W3a. 2: M6 H2, the sea's `.swater`: its coast's info texture and no mesh. 3: M6 H8a, the info texture in
+    /// metres as half floats, its shore the true line between its texels.
+    const VERSION: u32 = 3;
 }
 
 impl WaterMesh {
@@ -183,7 +203,8 @@ impl ArchivedWaterMesh {
     /// Checks everything a reader leans on, whatever wrote these bytes: a mesh of whole triangles within its
     /// counts, each index naming a vertex, each vertex finite, within the zone's reach and within its bounds,
     /// and none for the sea; an info texture of a power-of-two texel, its origin on its own grid, its sides
-    /// from 1 to [`MAX_INFO_SIDE`] and holding them exactly, and a flow scale that's a speed.
+    /// from 1 to [`MAX_INFO_SIDE`] and holding them exactly, each a finite number within its reach, and a flow scale
+    /// that's a speed.
     pub fn validate(&self) -> Result<(), ZoneError> {
         let invalid = |problem: String| ZoneError::invalid("water mesh", problem);
         let (vertices, indices) = (self.vertices.len(), self.indices.len());
@@ -242,6 +263,13 @@ impl ArchivedInfoTexture {
                 self.texels.len()
             ));
         }
+        let speed = super::MAX_RIVER_SPEED;
+        let held = |values: [f32; 4]| {
+            values.iter().zip([REACH, REACH, speed, speed]).all(|(value, reach)| value.abs() <= reach)
+        };
+        if let Some(at) = self.texels.iter().position(|&texel| !held(read(texel))) {
+            return Err(format!("its info texture's texel {at} holds {:?}", read(self.texels[at])));
+        }
         let origin = self.origin.each_ref().map(|value| value.to_native());
         check_position([origin[0], 0.0, origin[1]])?;
         // A texel's side is a power of two, so the division and the floor are exact.
@@ -255,28 +283,10 @@ impl ArchivedInfoTexture {
         Ok(())
     }
 
-    /// The texel at `(i, j)`: along +X, then +Z.
+    /// What the texel at `(i, j)`, along +X, then +Z, says ([`read`]).
     #[must_use]
-    pub fn texel(&self, i: u32, j: u32) -> [u8; 4] {
-        self.texels[(j * self.width.to_native() + i) as usize]
-    }
-
-    /// The bed's depth a byte of R says, in metres: [`MAX_DEPTH`] for 255, deeper or no floor.
-    #[must_use]
-    pub fn depth(byte: u8) -> f32 {
-        f32::from(byte) * DEPTH_STEP
-    }
-
-    /// The signed distance to the shore a byte of G says, in metres: positive in the water.
-    #[must_use]
-    pub fn shore(byte: u8) -> f32 {
-        (f32::from(byte) - f32::from(SIGNED_ZERO)) * SHORE_STEP
-    }
-
-    /// The flow a byte of B or A says, in metres a second.
-    #[must_use]
-    pub fn flow(&self, byte: u8) -> f32 {
-        (f32::from(byte) - f32::from(SIGNED_ZERO)) / 127.0 * self.flow_scale.to_native()
+    pub fn texel(&self, i: u32, j: u32) -> [f32; 4] {
+        read(self.texels[(j * self.width.to_native() + i) as usize])
     }
 }
 

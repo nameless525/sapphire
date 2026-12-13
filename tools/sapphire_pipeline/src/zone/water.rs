@@ -47,8 +47,9 @@
 //! rounded), comparisons, `floor` and `round`, and integer arithmetic: a grown outline's corners and the
 //! ribbon's frames are those sums and roots; the triangulation and the grid's cut decide on orientations of
 //! `f32` points, which `f64` computes exactly; the bed is [`ColliderGround`]'s sums and products and the
-//! terrain field's own exact height (`CookedTerrainField::height_at`); the shore's
-//! distance is an exact integer distance transform (Meijster, Roerdink and Hesselink's) and one root. No
+//! terrain field's own exact height (`CookedTerrainField::height_at`); the shore (M6 H8a) is found by halving between
+//! two texels, and its distance is the least over its pieces, whatever their order, and one root; the current beside
+//! it comes by an exact integer distance transform (Meijster, Roerdink and Hesselink's). No
 //! transcendental, no hash order, no thread count: the same bytes on every machine.
 //!
 //! # Refusals
@@ -62,8 +63,8 @@ use std::collections::BTreeMap;
 use sapphire_zone::terrain::CookedTerrainField;
 use sapphire_zone::water::check_outline_points;
 use sapphire_zone::water::drawn::{
-    DEPTH_STEP, INLAND, InfoTexture, MAX_INFO_SIDE, OPEN_SEA, SEA_BAND_DEPTH, SHORE_STEP, SIGNED_ZERO,
-    WaterMesh, WaterVertex,
+    self, INLAND, InfoTexture, MAX_DEPTH, MAX_INFO_SIDE, OPEN_SEA, REACH, SEA_BAND_DEPTH, WaterMesh,
+    WaterVertex,
 };
 use sapphire_zone::{RiverPoint, WaterBody, WaterKind, WaterShape};
 use serde::Serialize;
@@ -73,8 +74,15 @@ use crate::cache::Stage;
 use crate::cook::Cook;
 
 /// The `.swater` writer. Bump the version whenever it changes output for the same body, sizes and colliders.
-/// 2: M6 H2, the sea's coast.
-pub const WATER_COOKER: Stage = Stage { name: "swater", version: 2 };
+/// 2: M6 H2, the sea's coast. 3: M6 H8a, the info texture in metres, its shore between its texels.
+pub const WATER_COOKER: Stage = Stage { name: "swater", version: 3 };
+
+/// What a texel of an info texture costs, in bytes: four half floats.
+pub const TEXEL_BYTES: u64 = size_of::<drawn::InfoTexel>() as u64;
+
+/// How many times the cook halves the way between a texel's centre in the water and its neighbour's on land to find
+/// where the water ends (M6 H8a): a 1024th of a texel.
+const SHORE_HALVINGS: u32 = 10;
 
 /// How far the sea's band reaches past its shallows each way, in metres (M6 H2): past the swash's run up the
 /// sand (8 m, `sapphire_look::water::SWASH_LANDWARD`) and the foam line along it.
@@ -211,6 +219,22 @@ impl<'a> WaterGround<'a> {
         }
         (bed, covered)
     }
+
+    /// How far the ground stands over a surface at `surface` at `(x, z)`, in metres (M6 H8a): the terrain's there, or
+    /// the lowest collider face over it; `None` inside a closed solid or where none stands over it.
+    pub fn over(&self, x: f32, z: f32, surface: f32) -> Option<f64> {
+        if self.colliders.is_some_and(|colliders| colliders.in_solid(x, z, surface)) {
+            return None;
+        }
+        let level = f64::from(surface);
+        let terrain = self.terrain.and_then(|terrain| terrain.height_at(x, z)).map(f64::from);
+        let face = self.colliders.and_then(|colliders| colliders.over(x, z, surface));
+        [terrain.filter(|&height| height > level), face]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+            .map(|height| height - level)
+    }
 }
 
 /// Each body's sizes on `cook`, in the document's order: none for the sea (see the [module docs](self#sizes)).
@@ -252,7 +276,8 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
     let texels =
         |sizes: &Option<Sizes>, body: &WaterBody| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels());
     loop {
-        let total: u64 = sizes.iter().zip(bodies).map(|(sizes, body)| texels(sizes, body) * 4).sum();
+        let total: u64 =
+            sizes.iter().zip(bodies).map(|(sizes, body)| texels(sizes, body) * TEXEL_BYTES).sum();
         if total <= info_budget(cook) {
             return sizes;
         }
@@ -270,7 +295,7 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
 /// What the zone's lakes and rivers leave of [`info_budget`] on `cook` for the sea's coast (M6 H2), in bytes.
 pub fn sea_room(bodies: &[WaterBody], cook: Cook) -> u64 {
     let used: u64 = (sizes(bodies, cook).iter().zip(bodies))
-        .map(|(sizes, body)| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels() * 4))
+        .map(|(sizes, body)| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels() * TEXEL_BYTES))
         .sum();
     info_budget(cook).saturating_sub(used)
 }
@@ -301,7 +326,7 @@ pub fn cook_sea(body: &WaterBody, ground: WaterGround<'_>, cook: Cook, room: u64
         let mut size = texel(cook);
         loop {
             let band = Rect::over(min, max, size);
-            if band.sides().iter().all(|&side| side <= MAX_INFO_SIDE) && band.texels() * 4 <= room {
+            if band.sides().iter().all(|&side| side <= MAX_INFO_SIDE) && band.texels() * TEXEL_BYTES <= room {
                 return Some(band);
             }
             if size >= SEA_MAX_TEXEL {
@@ -320,7 +345,8 @@ pub fn cook_sea(body: &WaterBody, ground: WaterGround<'_>, cook: Cook, room: u64
                 for i in 0..width {
                     if i == 0 || j == 0 || i == width - 1 || j == height - 1 {
                         let inner = info.texels[j.clamp(1, height - 2) * width + i.clamp(1, width - 2)];
-                        info.texels[j * width + i] = if inner[1] < SIGNED_ZERO { INLAND } else { OPEN_SEA };
+                        let [_, shore, ..] = drawn::read(inner);
+                        info.texels[j * width + i] = if shore < 0.0 { INLAND } else { OPEN_SEA };
                     }
                 }
             }
@@ -1149,70 +1175,69 @@ fn info(body: &WaterBody, ground: WaterGround<'_>, texel: f32) -> InfoTexture {
     info_over(body, ground, rect(body, texel))
 }
 
+/// The water at a point of the ground: the bed's depth under the surface, in metres ([`MAX_DEPTH`] with no floor),
+/// and its current. `None` on land.
+fn water_at(body: &WaterBody, ground: WaterGround<'_>, [x, z]: [f32; 2]) -> Option<(f64, [f32; 2])> {
+    let (surface, current) = body.shape.column(x, z)?;
+    let (bed, covered) = ground.under(x, z, surface);
+    let surface = f64::from(surface);
+    match bed {
+        Some(bed) if bed < surface => Some((surface - bed, current)),
+        None if !covered => Some((f64::from(MAX_DEPTH), current)),
+        _ => None,
+    }
+}
+
 /// A body's info texture over `rect`, its bed on `ground`.
 fn info_over(body: &WaterBody, ground: WaterGround<'_>, rect: Rect) -> InfoTexture {
     let texel = rect.texel as f32;
     let [width, height] = rect.size.map(|side| side as usize);
     let mut wet = vec![false; width * height];
-    let mut depth = vec![0u8; width * height];
+    let mut depth = vec![0.0f64; width * height];
     let mut flow = vec![[0.0f32; 2]; width * height];
     for j in 0..height {
         for i in 0..width {
-            let [x, z] = rect.centre(i as i64, j as i64);
-            let Some((surface, current)) = body.shape.column(x, z) else { continue };
-            let (bed, covered) = ground.under(x, z, surface);
-            let surface = f64::from(surface);
+            let at = rect.centre(i as i64, j as i64);
             let here = j * width + i;
-            match bed {
-                Some(bed) if bed < surface => {
-                    wet[here] = true;
-                    depth[here] = ((surface - bed) / f64::from(DEPTH_STEP)).round().clamp(0.0, 255.0) as u8;
-                }
-                None if !covered => {
-                    wet[here] = true;
-                    depth[here] = u8::MAX;
-                }
-                _ => continue,
+            if let Some((down, current)) = water_at(body, ground, at) {
+                (wet[here], depth[here], flow[here]) = (true, down, current);
             }
-            flow[here] = current;
         }
     }
-    let to_shore = distances(&wet, false, width, height);
+    let shore = Shore::find(&wet, (width, height), |from, to, share| {
+        let ([a, b], [c, d]) = (rect.centre(from[0], from[1]), rect.centre(to[0], to[1]));
+        let between = |a: f32, b: f32| (f64::from(a) + (f64::from(b) - f64::from(a)) * share) as f32;
+        water_at(body, ground, [between(a, c), between(b, d)]).is_some()
+    });
+    let squared = shore.distances((width, height), f64::from(REACH) / rect.texel);
     let to_water = distances(&wet, true, width, height);
     let flow_scale = match &body.shape {
         WaterShape::River { points } => points.iter().map(|point| point.speed).fold(0.0, f32::max),
         _ => 0.0,
     };
-    let texel_size = f64::from(texel);
-    let signed = |value: f64, step: f64, low: f64| {
-        (value / step).round().clamp(low, 127.0) as i32 + i32::from(SIGNED_ZERO)
-    };
     let mut texels = Vec::with_capacity(width * height);
     for here in 0..width * height {
-        // From a texel's centre to the nearest texel's of the other side, less half a texel.
-        let (nearest, sign) = if wet[here] { (to_shore[here], 1.0) } else { (to_water[here], -1.0) };
-        let shore = nearest.map_or(sign * f64::MAX, |(squared, _)| {
-            sign * ((squared as f64).sqrt() * texel_size - texel_size * 0.5)
+        let distance = squared[here].sqrt() * rect.texel;
+        if wet[here] {
+            texels.push(drawn::texel(depth[here] as f32, distance as f32, flow[here]));
+            continue;
+        }
+        let nearest = to_water[here].map(|(_, nearest)| nearest);
+        // Beside the water, how far the ground stands over its surface there.
+        let over = nearest.filter(|_| distance < f64::from(REACH)).and_then(|nearest| {
+            let (i, j) = ((nearest % width) as i64, (nearest / width) as i64);
+            let [x, z] = rect.centre(i, j);
+            let (surface, _) = body.shape.column(x, z)?;
+            let [x, z] = rect.centre((here % width) as i64, (here / width) as i64);
+            ground.over(x, z, surface)
         });
-        let current = match (wet[here], to_water[here]) {
-            (true, _) => flow[here],
-            (false, Some((_, nearest))) => flow[nearest],
-            (false, None) => [0.0; 2],
-        };
-        let flow_byte = |value: f32| {
-            if flow_scale == 0.0 {
-                i32::from(SIGNED_ZERO)
-            } else {
-                signed(f64::from(value) / f64::from(flow_scale) * 127.0, 1.0, -127.0)
-            }
-        };
-        texels.push([
-            depth[here],
-            signed(shore, f64::from(SHORE_STEP), -128.0) as u8,
-            flow_byte(current[0]) as u8,
-            flow_byte(current[1]) as u8,
-        ]);
+        texels.push(drawn::texel(
+            -over.unwrap_or(0.0) as f32,
+            -distance as f32,
+            nearest.map_or([0.0; 2], |nearest| flow[nearest]),
+        ));
     }
+    let texel_size = f64::from(texel);
     InfoTexture {
         origin: [rect.first[0] as f64 * texel_size, rect.first[1] as f64 * texel_size]
             .map(|value| value as f32),
@@ -1221,6 +1246,81 @@ fn info_over(body: &WaterBody, ground: WaterGround<'_>, rect: Rect) -> InfoTextu
         height: height as u32,
         flow_scale,
         texels,
+    }
+}
+
+/// A body's shore across the grid of its info texture's texels' centres (M6 H8a): straight pieces, each from one
+/// side of a square of four centres to another, in texels, `(i, j)` at a centre.
+struct Shore {
+    pieces: Vec<[[f64; 2]; 2]>,
+}
+
+impl Shore {
+    /// The shore between the texels `wet` says are water and the rest: along each side of a square of four centres
+    /// whose ends differ, the crossing where `is_water(from, to, share)`, asked `share` of the way between them, turns
+    /// ([`SHORE_HALVINGS`] halvings, from the wet end, so a side two squares share crosses at one point); a square's
+    /// two crossings joined, or four, two round each of its wet corners, as if its middle were land.
+    fn find(
+        wet: &[bool],
+        (width, height): (usize, usize),
+        is_water: impl Fn([i64; 2], [i64; 2], f64) -> bool,
+    ) -> Self {
+        let at = |[i, j]: [i64; 2]| wet[j as usize * width + i as usize];
+        let crossing = |a: [i64; 2], b: [i64; 2]| {
+            let (from, to) = if at(a) { (a, b) } else { (b, a) };
+            let (mut low, mut high) = (0.0f64, 1.0f64);
+            for _ in 0..SHORE_HALVINGS {
+                let middle = 0.5 * (low + high);
+                if is_water(from, to, middle) { low = middle } else { high = middle }
+            }
+            let share = 0.5 * (low + high);
+            [0, 1].map(|axis| from[axis] as f64 + (to[axis] - from[axis]) as f64 * share)
+        };
+        let mut pieces = Vec::new();
+        for j in 0..height as i64 - 1 {
+            for i in 0..width as i64 - 1 {
+                let corners = [[i, j], [i + 1, j], [i + 1, j + 1], [i, j + 1]];
+                // The sides whose ends differ, each from a corner to the next round the square.
+                let sides: Vec<usize> =
+                    (0..4).filter(|&side| at(corners[side]) != at(corners[(side + 1) % 4])).collect();
+                let point = |side: usize| crossing(corners[side], corners[(side + 1) % 4]);
+                match sides[..] {
+                    [one, other] => pieces.push([point(one), point(other)]),
+                    // Two wet corners across from each other: each corner `k` lies between sides `k - 1` and `k`.
+                    [..] if sides.len() == 4 => {
+                        for corner in (0..4).filter(|&corner| at(corners[corner])) {
+                            pieces.push([point((corner + 3) % 4), point(corner)]);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Self { pieces }
+    }
+
+    /// Each centre's squared distance to the nearest piece, in texels, at most `reach` squared.
+    fn distances(&self, (width, height): (usize, usize), reach: f64) -> Vec<f64> {
+        let mut squared = vec![reach * reach; width * height];
+        for &[a, b] in &self.pieces {
+            let span = |axis: usize, side: usize| {
+                let (low, high) = (a[axis].min(b[axis]) - reach, a[axis].max(b[axis]) + reach);
+                low.ceil().max(0.0) as usize..=(high.floor() as usize).min(side - 1)
+            };
+            let way = [b[0] - a[0], b[1] - a[1]];
+            let length = way[0] * way[0] + way[1] * way[1];
+            for j in span(1, height) {
+                for i in span(0, width) {
+                    let from = [i as f64 - a[0], j as f64 - a[1]];
+                    let along = from[0] * way[0] + from[1] * way[1];
+                    let share = if length > 0.0 { (along / length).clamp(0.0, 1.0) } else { 0.0 };
+                    let off = [from[0] - way[0] * share, from[1] - way[1] * share];
+                    let here = &mut squared[j * width + i];
+                    *here = here.min(off[0] * off[0] + off[1] * off[1]);
+                }
+            }
+        }
+        squared
     }
 }
 
@@ -1538,14 +1638,14 @@ mod tests {
         assert!(facing(&mesh).iter().all(|&twice| twice > 0.0), "every triangle faces up");
     }
 
-    fn texel(info: &ArchivedInfoTexture, at: [f32; 2]) -> [u8; 4] {
+    fn texel(info: &ArchivedInfoTexture, at: [f32; 2]) -> [f32; 4] {
         let texel = info.texel.to_native();
         let [i, j] = [0, 1].map(|axis| ((at[axis] - info.origin[axis].to_native()) / texel).floor() as u32);
         info.texel(i, j)
     }
 
-    /// The info texture: R the depth to the colliders' bed under the surface (0 on land, the bank standing over
-    /// it with nothing under), G the signed distance to the shore, B and A the current, each texel at its centre.
+    /// The info texture: R the depth to the colliders' bed under the surface (on land less how far it stands over it),
+    /// G the signed distance to the shore, B and A the current, each texel at its centre.
     #[test]
     fn the_info_texture_holds_the_bed_the_shore_and_the_flow() {
         let ground = bed_and_bank();
@@ -1564,35 +1664,32 @@ mod tests {
                 let centre = [i, j].map(|k| k as f32 + 0.5);
                 let [x, z] = [0, 1].map(|axis| info.origin[axis].to_native() + centre[axis] * texel_size);
                 let [depth, shore, along, across] = info.texel(i, j);
-                assert_eq!([along, across], [SIGNED_ZERO; 2]);
+                assert_eq!([along, across], [0.0; 2]);
                 let expected = pond.shape.column(x, z).and_then(|(surface, _)| {
                     let (bed, _) = ground.under(x, z, surface);
-                    bed.filter(|&bed| bed < f64::from(surface))
-                        .map(|bed| ((f64::from(surface) - bed) / f64::from(DEPTH_STEP)).round() as u8)
+                    bed.filter(|&bed| bed < f64::from(surface)).map(|bed| (f64::from(surface) - bed) as f32)
                 });
-                assert_eq!(depth, expected.unwrap_or(0), "the depth at ({x}, {z})");
-                assert_eq!(shore >= SIGNED_ZERO, expected.is_some(), "the shore's side at ({x}, {z})");
+                // The bank beside it stands 2 m over the water.
+                let bank = if x < 8.0 { 0.0 } else { -2.0 };
+                assert_eq!(depth, expected.unwrap_or(bank), "the depth at ({x}, {z})");
+                assert_eq!(shore > 0.0, expected.is_some(), "the shore's side at ({x}, {z})");
                 wet += usize::from(expected.is_some());
             }
         }
         assert_eq!(wet, 8 * 16, "west of the bank");
-        assert_eq!(texel(info, [4.5, 8.5])[0], 20, "2 m deep");
-        assert_eq!(ArchivedInfoTexture::shore(texel(info, [4.5, 8.5])[1]), 3.5, "the bank's 3.5 m east");
-        assert_eq!(
-            ArchivedInfoTexture::shore(texel(info, [0.5, 8.5])[1]),
-            0.5,
-            "a texel from the edge, less half"
-        );
-        assert_eq!(ArchivedInfoTexture::shore(texel(info, [10.5, 8.5])[1]), -2.5, "on the bank");
-        assert_eq!(texel(info, [12.5, 8.5])[0], 0, "land");
+        assert_eq!(texel(info, [4.5, 8.5])[0], 2.0, "2 m deep");
+        let shore = |x: f32| texel(info, [x, 8.5])[1];
+        for (x, to_bank) in [(4.5, 3.5), (0.5, 0.5), (10.5, -2.5)] {
+            assert!((shore(x) - to_bank).abs() < 0.002, "the bank is {to_bank} m from {x}: {}", shore(x));
+        }
 
         // With no colliders, no floor anywhere: as deep as R says.
         let mesh = cook(&pond, WaterGround::NONE, SIZES).expect("cooks");
         let bytes = mesh.to_cooked().expect("writes");
         let info = &WaterMesh::read(&bytes).expect("reads").info;
-        assert_eq!(texel(info, [12.5, 8.5])[0], u8::MAX);
+        assert_eq!(texel(info, [12.5, 8.5])[0], MAX_DEPTH);
 
-        // A river's current, each way scaled by its fastest.
+        // A river's current, metres a second.
         let body = race();
         let bytes = cook(&body, WaterGround::NONE, SIZES).expect("cooks").to_cooked().expect("writes");
         let info = &WaterMesh::read(&bytes).expect("reads").info;
@@ -1603,11 +1700,55 @@ mod tests {
                 // Off the water: the nearest wet texel's, which a texel downstream holds.
                 body.shape.column(at[0] + 1.0, at[1]).expect("by the water")
             });
-            for (byte, flow) in [(along, flow[0]), (across, flow[1])] {
-                let read = info.flow(byte);
-                assert!((read - flow).abs() <= 2.0 / 127.0, "{at:?}: {read} against {flow}");
+            for (read, flow) in [(along, flow[0]), (across, flow[1])] {
+                assert!((read - flow).abs() <= 0.001, "{at:?}: {read} against {flow}");
             }
         }
+    }
+
+    /// The shore is the true waterline whatever way it runs across the texels (M6 H8a): a bank 1 in 8 crossing a pond at
+    /// any angle leaves every texel's distance within 0.1 m of the straight line's, the same whichever way it is turned,
+    /// on the desktops' texels and the phones'; and the bytes are the same cooked alone or beside other cooks.
+    #[test]
+    fn a_slanting_banks_shore_is_its_true_line_at_any_angle() {
+        let pond = lake(&[[-30.0, -30.0], [30.0, -30.0], [30.0, 30.0], [-30.0, 30.0]], 0.0, 1.0);
+        let cooked = |degrees: f32, texel_size: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            // Ground falling towards (cos, sin), level with the water on the line through (0.3, 0.2).
+            let fall = |x: f32, z: f32| -((x - 0.3) * cos + (z - 0.2) * sin) / 8.0;
+            let corner = |x: f32, z: f32| [x, fall(x, z), z];
+            let (a, b, c, d) =
+                (corner(-50.0, -50.0), corner(-50.0, 50.0), corner(50.0, 50.0), corner(50.0, -50.0));
+            let ground = ColliderGround::new(&[[a, b, c], [a, c, d]]).expect("small");
+            let mesh = cook(&pond, WaterGround::of(&ground), Sizes { spacing: 2.0, texel: texel_size });
+            (mesh.expect("cooks").to_cooked().expect("writes"), sin, cos)
+        };
+        for texel_size in [1.0, 2.0] {
+            for degrees in [0.0, 12.0, 30.0, 45.0, 77.0] {
+                let (bytes, sin, cos) = cooked(degrees, texel_size);
+                let info = &WaterMesh::read(&bytes).expect("reads").info;
+                let mut most: f32 = 0.0;
+                for j in 0..info.height.to_native() {
+                    for i in 0..info.width.to_native() {
+                        let [x, z] = [i, j].map(|k| (k as f32 + 0.5) * texel_size);
+                        let (x, z) = (x + info.origin[0].to_native(), z + info.origin[1].to_native());
+                        // Near the bank and clear of the pond's own edges.
+                        let line = (x - 0.3) * cos + (z - 0.2) * sin;
+                        if x.abs().max(z.abs()) < 30.0 - 10.0 && line.abs() < 8.0 {
+                            most = most.max((info.texel(i, j)[1] - line).abs());
+                        }
+                    }
+                }
+                assert!(most < 0.1, "at {degrees}° on {texel_size} m texels: {most} m off the bank's line");
+            }
+        }
+        let alone = cooked(30.0, 1.0).0;
+        std::thread::scope(|scope| {
+            let cooks: Vec<_> = (0..8).map(|_| scope.spawn(|| cooked(30.0, 1.0).0)).collect();
+            for cook in cooks {
+                assert_eq!(cook.join().expect("cooks")[..], alone[..], "the same bytes beside others");
+            }
+        });
     }
 
     /// A rock standing on the bed through the surface is land: no depth there, and the shore's distance runs to
@@ -1629,16 +1770,17 @@ mod tests {
         let bytes = cook(&pond, WaterGround::of(&ground), SIZES).expect("cooks").to_cooked().expect("writes");
         let info = &WaterMesh::read(&bytes).expect("reads").info;
         let [depth, shore, ..] = texel(info, [3.5, 3.5]);
-        assert_eq!(depth, 0, "the rock is land");
-        assert!(shore < SIGNED_ZERO, "on the rock's side of the shore");
-        assert_eq!(ArchivedInfoTexture::shore(texel(info, [5.5, 3.5])[1]), 1.5, "the rock's 1.5 m west");
-        assert_eq!(texel(info, [5.5, 3.5])[0], 20, "beside it, the bed");
+        assert!(depth <= 0.0, "the rock is land: {depth}");
+        assert!(shore < 0.0, "on the rock's side of the shore");
+        let west = texel(info, [5.5, 3.5]);
+        assert!((west[1] - 1.5).abs() < 0.05, "the rock's 1.5 m west: {}", west[1]);
+        assert_eq!(west[0], 2.0, "beside it, the bed");
         // Without it as a solid, its top over the bed is a bridge: water under it.
         let bridge = ColliderGround::new(&faces).expect("small");
         let bytes = cook(&pond, WaterGround::of(&bridge), SIZES).expect("cooks").to_cooked().expect("writes");
         assert_eq!(
             texel(&WaterMesh::read(&bytes).expect("reads").info, [3.5, 3.5])[0],
-            20,
+            2.0,
             "the bed under it"
         );
     }
@@ -1718,28 +1860,29 @@ mod tests {
                     .flatten()
                     .fold(None, |bed: Option<f64>, height| Some(bed.map_or(height, |bed| bed.max(height))));
                 let expected = if in_rock || (bed.is_none() && terrain.is_some()) {
-                    0
+                    0.0
                 } else {
-                    bed.map_or(u8::MAX, |bed| ((surface - bed) / f64::from(DEPTH_STEP)).round() as u8)
+                    bed.map_or(MAX_DEPTH, |bed| (surface - bed) as f32)
                 };
-                assert!(depth.abs_diff(expected) <= 1, "({x}, {z}): {depth} against {expected}");
-                ledge += usize::from(on_ledge && !in_rock && expected == 5);
+                // On land R is less than nothing: how far the ground stands over the water.
+                assert!((depth.max(0.0) - expected).abs() <= 0.02, "({x}, {z}): {depth} against {expected}");
+                ledge += usize::from(on_ledge && !in_rock && expected == 0.5);
                 bowl_floor += usize::from(!on_ledge && terrain.is_some_and(|height| height < -1.0));
-                land += usize::from(expected == 0);
+                land += usize::from(expected == 0.0);
             }
         }
         assert!(
             ledge > 10 && bowl_floor > 20 && land > 20,
             "{ledge} on the ledge, {bowl_floor} deep, {land} land"
         );
-        assert_eq!(texel(info, [12.5, 8.5])[0], u8::MAX, "the hole has no ground under it");
-        assert_eq!(texel(info, [6.5, 2.5])[0], 0, "the rock is land");
+        assert_eq!(texel(info, [12.5, 8.5])[0], MAX_DEPTH, "the hole has no ground under it");
+        assert!(texel(info, [6.5, 2.5])[0] <= 0.0, "the rock is land");
         // How much reads as deep: every wet texel with no ground, the hole's alone over the bowl.
         let deep = |info: &ArchivedInfoTexture| {
             let (width, height) = (info.width.to_native(), info.height.to_native());
             (0..height)
                 .flat_map(|j| (0..width).map(move |i| (i, j)))
-                .filter(|&(i, j)| info.texel(i, j)[0] == u8::MAX)
+                .filter(|&(i, j)| info.texel(i, j)[0] == MAX_DEPTH)
                 .count()
         };
         let bare = cook(&pond, WaterGround::NONE, SIZES).expect("cooks").to_cooked().expect("writes");
@@ -1796,7 +1939,11 @@ mod tests {
         assert_eq!(sizes(&[race()], Cook::Mobile), [Some(Sizes { spacing: 4.0, texel: 2.0 })]);
         let wide4 = Some(Sizes { spacing: 8.0, texel: 4.0 });
         assert_eq!(sizes(std::slice::from_ref(&wide), Cook::Desktop), [wide4]);
-        assert_eq!(sizes(std::slice::from_ref(&wide), Cook::Mobile), [wide4]);
+        // The phones' 1 MiB holds a 2 km square at 8 m texels, since a texel takes 8 bytes (M6 H8a).
+        assert_eq!(
+            sizes(std::slice::from_ref(&wide), Cook::Mobile),
+            [Some(Sizes { spacing: 8.0, texel: 8.0 })]
+        );
         // Sixteen of them pass the desktops' 12 MiB of meshes: each doubles its squares until they fit.
         let many = vec![wide.clone(); 16];
         let total: u64 = (sizes(&many, Cook::Desktop).iter().zip(&many))
@@ -1813,7 +1960,7 @@ mod tests {
         for cook in [Cook::Desktop, Cook::Mobile] {
             let sizes = sizes(&two, cook);
             let total: u64 = (sizes.iter().zip(&two))
-                .filter_map(|(sizes, body)| sizes.map(|sizes| rect(body, sizes.texel).texels() * 4))
+                .filter_map(|(sizes, body)| sizes.map(|sizes| rect(body, sizes.texel).texels() * TEXEL_BYTES))
                 .sum();
             assert!(total <= info_budget(cook), "{total}");
             let mesh = super::cook(&two[0], WaterGround::NONE, sizes[0].expect("a lake's")).expect("cooks");
@@ -1839,12 +1986,12 @@ mod tests {
         }
         assert_eq!(
             digest(&pond),
-            "46f0bac31e1a03bd00344c86a8b2ef8c8e75e3ac572ac0fa145b70918945c169",
+            "35f19c6c24891cd87cb6adc54df2071fd491fdf83f56b916fd7c383edc5e6540",
             "the pond's bytes moved"
         );
         assert_eq!(
             digest(&race()),
-            "e2ad120e52ecf401a43196a0168cc8c18ed8b508562bf84e796dec9af0997d19",
+            "02ee6a93e183f881bc4376f3c02b09198366a45796a47b0ee650d94aaaa946c2",
             "the race's bytes moved"
         );
     }
@@ -1894,10 +2041,15 @@ mod tests {
         assert!(read.vertices.is_empty() && read.indices.is_empty() && read.kind == ArchivedWaterKind::Ocean);
         let info = &read.info;
         assert_eq!(info.texel.to_native(), 1.0, "the desktop cook's texel");
-        let shore = |x: f32| ArchivedInfoTexture::shore(texel(info, [x, 0.5])[1]);
-        let depth = |x: f32| ArchivedInfoTexture::depth(texel(info, [x, 0.5])[0]);
-        assert!(shore(-6.5) < -5.0 && depth(-6.5) == 0.0, "the sand: {}", shore(-6.5));
-        assert!(shore(20.5) > 19.0 && (depth(20.5) - 2.56).abs() < 0.06, "offshore: {}", shore(20.5));
+        let shore = |x: f32| texel(info, [x, 0.5])[1];
+        let depth = |x: f32| texel(info, [x, 0.5])[0];
+        assert!((shore(-6.5) + 6.5).abs() < 0.05, "the sand: {}", shore(-6.5));
+        assert!((depth(-6.5) + 6.5 / 8.0).abs() < 0.01, "how far it stands over the sea: {}", depth(-6.5));
+        assert!(
+            (shore(20.5) - 20.5).abs() < 0.05 && (depth(20.5) - 2.5625).abs() < 0.06,
+            "offshore: {}",
+            shore(20.5)
+        );
         let crossing: Vec<f32> = (-3..3).map(|x| shore(x as f32 + 0.5)).collect();
         assert!(crossing.windows(2).all(|pair| pair[0] < pair[1]), "rising out to sea: {crossing:?}");
         assert!(crossing[2] < 0.0 && crossing[3] > 0.0, "zero crossed at the waterline: {crossing:?}");
@@ -1906,9 +2058,9 @@ mod tests {
         assert!((64.0 + SEA_BAND_MARGIN as f32..64.0 + SEA_BAND_MARGIN as f32 + 8.0).contains(&far), "{far}");
         let (width, height) = (info.width.to_native(), info.height.to_native());
         for (i, j) in [(0, 0), (width - 1, height / 2), (width / 2, height - 1), (width / 2, 0)] {
-            assert_eq!(info.texel(i, j), OPEN_SEA, "{i}, {j}");
+            assert_eq!(info.texel(i, j), drawn::read(OPEN_SEA), "{i}, {j}");
         }
-        assert_eq!(info.texel(0, height / 2), INLAND, "the ring beside the sand");
+        assert_eq!(info.texel(0, height / 2), drawn::read(INLAND), "the ring beside the sand");
         assert_eq!(read.bounds_min[1].to_native(), 0.0, "bounded at its surface");
 
         let plateau = |west: f32, east: f32| {
@@ -1933,7 +2085,7 @@ mod tests {
         assert_eq!(mobile.info.texel, 2.0, "the mobile cook's texel");
         assert_eq!(
             blake3::hash(&cooked).to_hex().to_string(),
-            "d9ceca4601611a74a6692c6e542f7e8c049efd9979a75c4602aba0a71edb9478",
+            "e6c80bd8db1e195bfa8c9255e7bbe6bda5b14147ee41a3c6b982422d26a4f381",
             "the coast's bytes moved"
         );
     }
@@ -1977,8 +2129,9 @@ mod tests {
                 }
             }
         }
-        // Rung with open sea all round, the same band would stand one under the sand, between the ring's texel and
-        // the next in.
+        // Rung with open sea all round, the same band read a few metres deep under the sand between the ring's texel
+        // and the next in, and stood a breaker there; since M6 H8a the breakers read no depth landward of the shore
+        // line either, so even that ring stands none.
         let (width, height) = (info.width as usize, info.height as usize);
         let mut open = info.texels.clone();
         for j in 0..height {
@@ -1990,9 +2143,9 @@ mod tests {
         }
         let open = ShoreMap::new(info.origin, info.texel, (info.width, info.height), open).expect("whole");
         let bobs = (0..100).map(|k| info.origin[0] + info.texel * (0.5 + k as f32 / 100.0)).any(|x| {
-            ground.under(x, 0.0, 0.0).1 && train.breaker(&open.at(Vec2::new(x, 0.0)), 1.3).amplitude > 0.1
+            ground.under(x, 0.0, 0.0).1 && train.breaker(&open.at(Vec2::new(x, 0.0)), 1.3).amplitude > 0.0
         });
-        assert!(bobs, "an open sea's ring stands a breaker under the sand");
+        assert!(!bobs, "the shore line keeps an open sea's ring's breakers off the sand");
     }
 
     /// The sea's room is the budget its lakes and rivers leave, and its key moves with it and its cook.
@@ -2002,7 +2155,7 @@ mod tests {
         assert_eq!(sea_room(std::slice::from_ref(&sea), Cook::Desktop), info_budget(Cook::Desktop));
         let pond = lake(&ELL, 1.5, 1.0);
         let lakes = [sea.clone(), pond.clone()];
-        let used = rect(&pond, sizes(&lakes, Cook::Desktop)[1].expect("drawn").texel).texels() * 4;
+        let used = rect(&pond, sizes(&lakes, Cook::Desktop)[1].expect("drawn").texel).texels() * TEXEL_BYTES;
         assert_eq!(sea_room(&lakes, Cook::Desktop), info_budget(Cook::Desktop) - used);
         let key = |cook, room| sea_recipe(&sea, cook, room, None);
         assert_eq!(key(Cook::Desktop, 10), key(Cook::Desktop, 10));

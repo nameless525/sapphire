@@ -3223,7 +3223,11 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
             assert_eq!(&bytes[..], &alone[..], "the coast is the sea's on the zone's colliders");
             let mesh = WaterMesh::read(&bytes).unwrap();
             let (info, open) = (&mesh.info, sapphire_zone::water::drawn::OPEN_SEA);
-            assert!(mesh.vertices.is_empty() && info.texels.len() == 1 && info.texel(0, 0) == open);
+            assert!(
+                mesh.vertices.is_empty()
+                    && info.texels.len() == 1
+                    && info.texel(0, 0) == sapphire_zone::water::drawn::read(open)
+            );
             continue;
         }
         assert_eq!(surface.mesh.as_ref().copied(), Some(water_id(&body.name)), "{}", body.name);
@@ -3267,8 +3271,9 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
                 let Some((surface, _)) = body.shape.column(x, z) else { continue };
                 let (bed, _) = ground.under(x, z, surface);
                 let bed = bed.expect("the arena's ground is under all of it");
-                let depth = ((f64::from(surface) - bed) / 0.1).round() as u8;
-                assert_eq!(info.texel(i, j)[0], depth, "{} at ({x}, {z})", body.name);
+                let depth = (f64::from(surface) - bed) as f32;
+                let read = info.texel(i, j)[0];
+                assert!((read - depth).abs() < 0.01, "{} at ({x}, {z}): {read} m, not {depth}", body.name);
                 sampled += 1;
             }
         }
@@ -3282,7 +3287,11 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
         let [i, j] = [(x, 0), (z, 1)].map(|(at, axis)| ((at - info.origin[axis].to_native()) / texel) as u32);
         info.texel(i, j)[0]
     };
-    assert_eq!((at(0.5, 0.5), at(8.5, 8.5)), (15, 5), "1.5 m over the ground, half a metre over the table");
+    assert_eq!(
+        (at(0.5, 0.5), at(8.5, 8.5)),
+        (1.5, 0.5),
+        "1.5 m over the ground, half a metre over the table"
+    );
 
     // The probes placed for the pond and the race, in the water's order.
     let probes = read_aligned(&by_id(&report, reflections_id()).output);

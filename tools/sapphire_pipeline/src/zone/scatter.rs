@@ -221,6 +221,12 @@ impl ColliderGround {
 }
 
 impl ColliderGround {
+    /// The lowest face over `surface` at `(x, z)`, its height in metres, if any is (M6 H8a): a bank's top beside water.
+    pub fn over(&self, x: f32, z: f32, surface: f32) -> Option<f64> {
+        let surface = f64::from(surface);
+        self.faces_at(x, z).map(|(height, _)| height).filter(|&height| height > surface).reduce(f64::min)
+    }
+
     /// Whether the point of a water surface at `surface` over `(x, z)` lies inside a closed solid: land, whatever
     /// lies under it (M6 W3a; the terrain's bed reads it too, M6 W13a).
     pub fn in_solid(&self, x: f32, z: f32, surface: f32) -> bool {

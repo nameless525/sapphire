@@ -11,6 +11,7 @@ license.workspace = true
 # `UiQuad` uploads as it is.
 bytemuck.workspace = true
 glam.workspace = true
+half.workspace = true
 # Spherical harmonics for the sky's light as the probe grid takes it (`sky::sky_radiance`).
 sapphire_math.workspace = true
 

@@ -244,7 +244,7 @@ fn pixel_linear(pixel: [u8; 4]) -> [f32; 3] {
 /// texture, a texel a metre.
 struct Ice {
     vertices: Vec<[f32; 5]>,
-    texels: Vec<[u8; 4]>,
+    texels: Vec<sapphire_render::water::InfoTexel>,
     at: Vec3,
 }
 
@@ -258,7 +258,8 @@ impl Ice {
         };
         let vertices = vec![corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0)];
         let side = (2.0 * Self::HALF) as usize;
-        Self { vertices, texels: vec![[40, 200, 128, 128]; side * side], at }
+        let texel = sapphire_zone::water::drawn::texel(4.0, 18.0, [0.0; 2]);
+        Self { vertices, texels: vec![texel; side * side], at }
     }
 
     fn surface(&self) -> WaterSurface<'_> {

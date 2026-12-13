@@ -62,6 +62,7 @@ use sapphire_render::{
     WaterLook, WaterSettings, WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
+use sapphire_zone::water::drawn::{INLAND, InfoTexel, OPEN_SEA, read, texel};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(super) const SIDE: u32 = 128;
@@ -144,11 +145,11 @@ fn ball(radius: f32) -> (Vec<Vertex>, Vec<u32>) {
 
 /// The lake's mesh: a square `HALF` metres from its middle to each side at height 0, cut into `cuts` squares a
 /// side, counter-clockwise from above; and its info texture, a texel a metre, whose columns (along x) hold
-/// `strips`' depth and shore bytes.
+/// `strips`: the depth in tenths of a metre, and the shore distance in quarters of one about 128.
 pub(super) struct Lake {
     vertices: Vec<[f32; 5]>,
     pub(super) indices: Vec<u32>,
-    texels: Vec<[u8; 4]>,
+    texels: Vec<InfoTexel>,
     /// Its info texture's flow scale: 0, still water, unless [`Lake::running`] gives it a current.
     flow_scale: f32,
     /// Its surface's height: 0 but where [`Self::at_height`] moved it.
@@ -180,7 +181,7 @@ impl Lake {
         let side = (2.0 * HALF) as usize;
         let texels = (0..side * side).map(|index| {
             let (depth, shore) = strips[index % side];
-            [depth, shore, 128, 128]
+            texel(f32::from(depth) * 0.1, (f32::from(shore) - 128.0) * 0.25, [0.0; 2])
         });
         Self {
             vertices,
@@ -204,11 +205,11 @@ impl Lake {
         self
     }
 
-    /// The same water running along +z at `speed` metres a second, every texel (M6 H3b): B and A at their reach.
+    /// The same water running along +z at `speed` metres a second, every texel (M6 H3b).
     fn running(mut self, speed: f32) -> Self {
-        for texel in &mut self.texels {
-            texel[2] = 128;
-            texel[3] = 255;
+        for held in &mut self.texels {
+            let [depth, shore, ..] = read(*held);
+            *held = texel(depth, shore, [0.0, speed]);
         }
         self.flow_scale = speed;
         self
@@ -828,7 +829,7 @@ fn a_renderer_without_water_builds_no_water_pipeline() {
     let body = harness.lake(&lake, None);
     let frame = harness.settle(1);
     assert_eq!(frame.stats.water.pipelines, 2, "the surface's and the underside's");
-    assert_eq!(frame.stats.water.info_bytes, 4 * 4 * 4);
+    assert_eq!(frame.stats.water.info_bytes, 4 * 4 * 8, "four by four texels of four half floats");
     assert!(harness.renderer.free_water(body));
     let frame = harness.settle(1);
     assert_eq!((frame.stats.water.bodies, frame.stats.water.draws), (0, 0));
@@ -1827,21 +1828,19 @@ fn running_water_foams_by_its_rapids_and_rides_the_clock() {
 /// A plane beach falling 1 in 8 to the east from its waterline at x = 0, at 2 m texels from x = -40 to +72 and
 /// z = -32 to +32, its ring land beside the sand and open sea elsewhere, as the sea's coast cooks it (M6 H2): its
 /// origin, texel, size and texels.
-fn beach() -> ([f32; 2], f32, (u32, u32), Vec<[u8; 4]>) {
-    let (texel, width, height) = (2.0_f32, 56_u32, 32_u32);
+fn beach() -> ([f32; 2], f32, (u32, u32), Vec<InfoTexel>) {
+    let (size, width, height) = (2.0_f32, 56_u32, 32_u32);
     let origin = [-40.0, -32.0];
     let mut texels = Vec::new();
     for j in 0..height {
         for i in 0..width {
-            let x = origin[0] + (i as f32 + 0.5) * texel;
+            let x = origin[0] + (i as f32 + 0.5) * size;
             let ring = i == 0 || j == 0 || i == width - 1 || j == height - 1;
-            let depth = (x / 0.8).round().clamp(0.0, 255.0) as u8;
-            let shore = ((x / 0.25).round().clamp(-128.0, 127.0) + 128.0) as u8;
-            let edge = if x < 0.0 { [0, 0, 128, 128] } else { [255, 255, 128, 128] };
-            texels.push(if ring { edge } else { [depth, shore, 128, 128] });
+            let edge = if x < 0.0 { INLAND } else { OPEN_SEA };
+            texels.push(if ring { edge } else { texel(x / 8.0, x, [0.0; 2]) });
         }
     }
-    (origin, texel, (width, height), texels)
+    (origin, size, (width, height), texels)
 }
 
 /// The coast (M6 H2): `waves.wgsl`'s shore waves run in a compute pass over points from storage, the coast's info
@@ -1943,7 +1942,7 @@ fn cs_shore(@builtin(global_invocation_id) id: vec3<u32>) {{
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
+                format: wgpu::TextureFormat::Rgba16Float,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             },
@@ -2066,7 +2065,7 @@ fn the_gpu_breaks_the_sea_on_its_coast_as_the_twin_does() {
         // Outside the band the shader reads its nearest edge texel, as the twin does: on its landward side the
         // land, where the sea rests under the sand however flat the beach; elsewhere open sea, whose waves are the
         // open sea's.
-        let (land, open) = (Vec2::new(0.0, -32.0), Vec2::new(25.5, 31.75));
+        let (land, open) = (Vec2::new(0.0, -32.0), Vec2::new(32.0, 32.0));
         let outside = [
             ((-45.0, 0.0), land),
             ((-41.0, 10.0), land),

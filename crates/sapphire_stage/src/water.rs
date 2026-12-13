@@ -347,6 +347,7 @@ pub struct WaterTwinStats {
 mod tests {
     use super::*;
     use sapphire_look::water::{Wave, WaveSet};
+    use sapphire_zone::water::drawn;
 
     fn storm() -> ResolvedWaves {
         let wave = |direction, wavelength, amplitude| Wave {
@@ -468,10 +469,9 @@ mod tests {
             for i in 0..width {
                 let x = -40.0 + (i as f32 + 0.5) * texel;
                 let ring = i == 0 || j == 0 || i == width - 1 || j == height - 1;
-                let depth = (x / 0.8).round().clamp(0.0, 255.0) as u8;
-                let shore = ((x / 0.25).round().clamp(-128.0, 127.0) + 128.0) as u8;
-                let edge = if x < 0.0 { [0, 0, 128, 128] } else { [255, 255, 128, 128] };
-                texels.push(if ring { edge } else { [depth, shore, 128, 128] });
+                // Metres (M6 H8a): on land the ground's height over the sea, less than nothing.
+                let edge = if x < 0.0 { drawn::INLAND } else { drawn::OPEN_SEA };
+                texels.push(if ring { edge } else { drawn::texel(x / 8.0, x, [0.0; 2]) });
             }
         }
         Arc::new(ShoreMap::new([-40.0, -16.0], texel, (width, height), texels).expect("whole"))

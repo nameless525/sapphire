@@ -6,7 +6,7 @@
 //!   underside. **Nothing of it exists until a body is uploaded** ([`Renderer::upload_water`]) or a load declares
 //!   water ([`PipelineInventory::water`]), so a zone without water builds none of it.
 //! - **A body is one draw** (a zone has at most [`MAX_BODIES`]): its vertices and indices in buffers of its own,
-//!   its info texture (`Rgba8Unorm`, data, never sRGB) and its uniforms, all made at its upload and let go of at
+//!   its info texture (`Rgba16Float`, metres, M6 H8a) and its uniforms, all made at its upload and let go of at
 //!   its free; its material's block is read on the CPU each frame, as the sky reads its family's, so a hot
 //!   reload of the material shows on the next frame. A body naming no material draws with the renderer's own
 //!   ([`WaterMaterial::default`]), uploaded with the first body.
@@ -229,9 +229,12 @@ pub fn storm_share(share: f32) -> f32 {
     if storm.is_finite() { storm.clamp(0.0, 1.0) } else { 0.0 }
 }
 
-/// The open sea's info texel (`sapphire_zone::water::drawn`'s layout): as deep as the texture says (25.5 m), as far
-/// from a shore as it says (31.75 m), still. The sea's whole info texture (M6 H1b).
-pub const OPEN_SEA: [u8; 4] = [255, 255, 128, 128];
+/// A texel of a body's info texture (`sapphire_zone::water::drawn`'s layout): four half floats, little-endian.
+pub type InfoTexel = [u8; 8];
+
+/// The open sea's info texel: as deep as the texture says (32 m, `0x5000` as a half float), as far from a shore,
+/// still. The sea's whole info texture (M6 H1b).
+pub const OPEN_SEA: InfoTexel = [0x00, 0x50, 0x00, 0x50, 0, 0, 0, 0];
 
 /// How far the sea's grid's skirt runs from the rings' middle, metres: its horizon (M6 H1b).
 pub const SEA_HORIZON: f32 = grid::HORIZON;
@@ -629,16 +632,16 @@ pub struct WaterSurface<'a> {
     pub info: WaterInfo<'a>,
 }
 
-/// A body's info texture (`sapphire_zone::water::drawn::InfoTexture`): R the water's depth, G the signed
-/// distance to its shore, B and A its flow, `width` × `height` texels of `texel` metres from `origin` (x, z).
+/// A body's info texture (`sapphire_zone::water::drawn::InfoTexture`): R the water's depth (negative on land: the
+/// ground's height over it), G the signed distance to its shore, B and A its flow, in metres and metres a second, `width` × `height` texels of `texel` metres from `origin` (x, z).
 #[derive(Clone, Copy, Debug)]
 pub struct WaterInfo<'a> {
     pub origin: [f32; 2],
     pub texel: f32,
     pub width: u32,
     pub height: u32,
-    pub texels: &'a [[u8; 4]],
-    /// What B and A's full reach is, metres a second: 0 for still water, which draws no flow (M6 H3b).
+    pub texels: &'a [InfoTexel],
+    /// The body's fastest current, metres a second: 0 for still water, which draws no flow (M6 H3b).
     pub flow_scale: f32,
 }
 
@@ -1969,7 +1972,7 @@ impl Water {
         queue: &wgpu::Queue,
         width: u32,
         height: u32,
-        texels: &[[u8; 4]],
+        texels: &[InfoTexel],
     ) -> wgpu::TextureView {
         self.builder
             .device
@@ -1981,12 +1984,12 @@ impl Water {
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    format: wgpu::TextureFormat::Rgba16Float,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
-                bytemuck::cast_slice(texels),
+                texels.as_flattened(),
             )
             .create_view(&Default::default())
     }
@@ -2036,7 +2039,7 @@ impl Water {
         Ok(self.place(
             slot,
             Surface::Mesh { vertices, indices, index_count },
-            (texture, placement, texels * 4, info.flow_scale),
+            (texture, placement, texels * size_of::<InfoTexel>() as u64, info.flow_scale),
             (surface.bounds, mesh_bytes),
             look,
         ))
@@ -2077,10 +2080,12 @@ impl Water {
             Some(info) => (
                 self.info_texture(queue, info.width, info.height, info.texels),
                 info_placement(info.origin, info.texel, info.width, info.height),
-                u64::from(info.width) * u64::from(info.height) * 4,
+                size_of_val(info.texels) as u64,
                 0.0,
             ),
-            None => (self.info_texture(queue, 1, 1, &[OPEN_SEA]), [0.0; 4], 4, 0.0),
+            None => {
+                (self.info_texture(queue, 1, 1, &[OPEN_SEA]), [0.0; 4], size_of_val(&OPEN_SEA) as u64, 0.0)
+            }
         };
         let level = Vec3::new(0.0, height, 0.0);
         Ok(self.place(slot, Surface::Sea { height, coast: coast.is_some() }, info, ((level, level), 0), look))

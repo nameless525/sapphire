@@ -3646,7 +3646,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
     }
 
     /// The sea's coast's numbers (M6 H2) as `waves.wgsl` and `sapphire_look::water` both state them, and the info
-    /// texture's steps as the zone crate's.
+    /// texture's reach as the zone crate's.
     #[test]
     fn wgsl_shore_constants_match_rust() {
         use sapphire_look::water as look;
@@ -3665,13 +3665,12 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ("SHORE_SWASH_DEPTH", look::SWASH_DEPTH),
             ("SHORE_SWASH_RISE", look::SWASH_RISE),
             ("SHORE_GRAVITY", look::GRAVITY),
-            ("SHORE_DEPTH_STEP", drawn::DEPTH_STEP),
-            ("SHORE_DISTANCE_STEP", drawn::SHORE_STEP),
-            ("SHORE_SIGNED_ZERO", f32::from(drawn::SIGNED_ZERO)),
+            ("WATER_INFO_REACH", drawn::REACH),
         ] {
             assert_eq!(wgsl_f32(&water, name), value, "{name}");
         }
         assert_eq!(look::SHORE_DEPTH, drawn::SEA_BAND_DEPTH, "the band reaches as deep as the breakers");
+        assert_eq!(crate::water::OPEN_SEA, drawn::OPEN_SEA);
         assert!(water.overrides.iter().any(|(_, o)| o.name.as_deref() == Some("OCEAN_SHORE")));
     }
 

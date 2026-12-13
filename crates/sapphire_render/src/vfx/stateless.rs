@@ -480,6 +480,9 @@ pub(crate) struct VfxStateless {
     /// The atlas this frame's painted emitters draw through.
     atlas: Option<VfxAtlasId>,
     counts: StatelessCounts,
+    /// The share of the frame the drawn particles shade (M6 Z3, the `pixels` module), which the record turns into
+    /// [`VfxRenderStats::stateless_pixels`](super::VfxRenderStats::stateless_pixels).
+    share: f64,
 }
 
 impl VfxStateless {
@@ -621,10 +624,16 @@ impl VfxStateless {
         self.taken.clear();
         self.atlas = None;
         self.counts = StatelessCounts::default();
+        self.share = 0.0;
     }
 
     pub(super) fn counts(&self) -> StatelessCounts {
         self.counts
+    }
+
+    /// The share of the frame the drawn particles shade ([`Self::share`]'s field).
+    pub(super) fn share(&self) -> f64 {
+        self.share
     }
 
     /// The atlas a frame of `emitters` draws its painted ones through: the lowest of those their sheets name that
@@ -696,6 +705,7 @@ impl VfxStateless {
         }
         self.counts.instances = self.instances.len() as u32;
         self.counts.particles = first;
+        self.share = super::pixels::stateless_share(emitters, instances, &self.taken, camera);
         let bytes = |count: usize, size: usize| (count * size) as u64;
         let (emitter_bytes, look_bytes, instance_bytes) = (
             bytes(self.emitters.len(), size_of::<StatelessEmitter>()),

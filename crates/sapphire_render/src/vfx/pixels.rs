@@ -14,14 +14,31 @@
 //!   alpha; effect meshes, ground decals and bends, which are counted as draws, not pixels; and depth, so a quad
 //!   behind a wall counts what it would cover in front of it: the after-resolve pass tests depth by hand, in the
 //!   fragment, after shading has begun.
+//! - **The particles that aren't sprites, apart (M6 Z3):** mesh particles ([`mesh_particle_share`]) and stateless
+//!   particles ([`stateless_share`]) are counted beside the sprites and ribbons, not in their sum, so the rows taken
+//!   before keep their values: [`VfxRenderStats::mesh_particle_pixels`](super::VfxRenderStats::mesh_particle_pixels)
+//!   and [`stateless_pixels`](super::VfxRenderStats::stateless_pixels). Each is a square facing the eye, cut to the
+//!   view as a quad is: a mesh particle's the area of its shape's mean silhouette at its scale, a stateless
+//!   particle's its quad at its size, read from the closed form the vertex stage evaluates for a sample of each
+//!   instance's drawn slots ([`STATELESS_SAMPLES`]), dead ones counting nothing. A velocity facing's stretch and a
+//!   flat facing's tilt are left out: a square of its width.
 //!
 //! Most quads lie wholly inside the view, and those are measured as they stand; only one that crosses an edge or
-//! the near plane is cut. Nothing here allocates.
+//! the near plane is cut. Nothing here allocates, but the shapes' silhouettes, measured once.
 
-use glam::{Vec3, Vec4, Vec4Swizzles};
+use std::sync::OnceLock;
+
+use glam::{Mat4, Vec3, Vec4, Vec4Swizzles};
+use sapphire_look::vfx::stateless::StatelessInstance;
+use sapphire_look::{VfxMeshParticle, VfxMeshShape, VfxStatelessEmitter};
 
 use super::{GpuVfxRibbonPoint, GpuVfxSprite};
 use crate::CameraData;
+
+/// The most of a stateless instance's drawn slots [`stateless_share`] evaluates: evenly spread over them, and their
+/// sum scaled to them all. A frame's draw holds at most `stateless::MAX_DRAWN_INSTANCES` instances, so at most 4,096
+/// particles are evaluated a frame, where the draw itself holds a tier's 16,000 or 24,000.
+pub(super) const STATELESS_SAMPLES: u32 = 16;
 
 /// The view's bounds in clip space, each a plane a point is inside when its dot with the point isn't negative: the
 /// near plane (reverse-Z, so `w - z`, as `CameraData::proj` must be) and the four edges.
@@ -68,6 +85,112 @@ pub(super) fn screen_share(
     sprites.chain(stretches).fold([0.0; 2], |[all, world], (share, of_world)| {
         [all + share, if of_world { world + share } else { world }]
     })
+}
+
+/// The share of the frame `particles` shade (M6 N7, Z3), every layer counted: each a square facing the eye whose area
+/// is its shape's mean silhouette ([`silhouette`]) at its scale, cut to the view.
+pub(super) fn mesh_particle_share(particles: &[VfxMeshParticle], camera: &CameraData) -> f64 {
+    let view = Facing::new(camera);
+    particles
+        .iter()
+        .filter(|particle| particle.position.is_finite() && particle.scale.is_finite())
+        .map(|particle| {
+            let scale = particle.scale.clamp(0.0, 1e4);
+            view.square(particle.position, 0.5 * silhouette(particle.shape).sqrt() * scale)
+        })
+        .sum()
+}
+
+/// The share of the frame the stateless draw's particles shade (M6 N8b, Z3), every layer counted: for each instance
+/// `taken` names (its place in `instances` and the slots it draws, every stride-th of its emitter's from its first),
+/// up to [`STATELESS_SAMPLES`] of its drawn slots evaluated as the vertex stage does, each a square of its size
+/// facing the eye, their sum scaled to every slot it draws.
+pub(super) fn stateless_share(
+    emitters: &[VfxStatelessEmitter],
+    instances: &[StatelessInstance],
+    taken: &[(u32, u32)],
+    camera: &CameraData,
+) -> f64 {
+    let view = Facing::new(camera);
+    let instance_share = |&(index, take): &(u32, u32)| {
+        let Some(instance) = instances.get(index as usize) else { return 0.0 };
+        let Some(emitter) = emitters.get(instance.emitter() as usize) else { return 0.0 };
+        let samples = take.min(STATELESS_SAMPLES);
+        if samples == 0 {
+            return 0.0;
+        }
+        let stride = instance.stride();
+        let sampled: f64 = (0..samples)
+            .map(|sample| {
+                let drawn = (u64::from(sample) * u64::from(take) / u64::from(samples)) as u32;
+                let particle = emitter.emitter.particle(instance, drawn.saturating_mul(stride));
+                let half = particle.half_width.abs();
+                match particle.alive && particle.position.is_finite() && half.is_finite() {
+                    true => view.square(particle.position, half.min(1e4)),
+                    false => 0.0,
+                }
+            })
+            .sum();
+        sampled * f64::from(take) / f64::from(samples)
+    };
+    taken.iter().map(instance_share).sum()
+}
+
+/// The view a square facing the eye is measured through: as `vfx_sprite_vertex` faces a sprite with no axis.
+struct Facing {
+    clip_from_world: Mat4,
+    right: Vec3,
+    up: Vec3,
+}
+
+impl Facing {
+    fn new(camera: &CameraData) -> Self {
+        Self {
+            clip_from_world: camera.proj * camera.view,
+            right: camera.view.row(0).xyz(),
+            up: camera.view.row(1).xyz(),
+        }
+    }
+
+    /// The share of the frame a square of half side `half` facing the eye at `middle` shades, cut to the view.
+    fn square(&self, middle: Vec3, half: f32) -> f64 {
+        if half <= 0.0 {
+            return 0.0;
+        }
+        let corner = |x: f32, y: f32| {
+            self.clip_from_world * (middle + (self.right * x + self.up * y) * half).extend(1.0)
+        };
+        quad_share([corner(-1.0, -1.0), corner(1.0, -1.0), corner(-1.0, 1.0), corner(1.0, 1.0)])
+    }
+}
+
+/// A shape's mean silhouette at a metre's scale, in square metres: the area it covers seen from a direction taken
+/// at random, averaged over every direction, which a tumbling particle's is over time. A closed convex solid's is a
+/// quarter of its surface (Cauchy's formula), so a solid's ([`VfxMeshShape::is_solid`]) is taken as that; an open
+/// surface's facets each cover half their area on average, so its is half its surface, the layers where it folds
+/// over itself counted each, as the draw shades them. Measured from the shapes' geometry once.
+fn silhouette(shape: VfxMeshShape) -> f32 {
+    static SILHOUETTES: OnceLock<[f32; VfxMeshShape::ALL.len()]> = OnceLock::new();
+    let silhouettes = SILHOUETTES.get_or_init(|| {
+        let mut silhouettes = [0.0; VfxMeshShape::ALL.len()];
+        for shape in VfxMeshShape::ALL {
+            let geometry = shape.geometry();
+            let corner = |index: u16| Vec3::from(geometry.vertices[usize::from(index)].position);
+            let surface: f32 = geometry
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|&[a, b, c]| {
+                    let [a, b, c] = [corner(a), corner(b), corner(c)];
+                    0.5 * (b - a).cross(c - a).length()
+                })
+                .sum();
+            silhouettes[shape.index()] = surface * if shape.is_solid() { 0.25 } else { 0.5 };
+        }
+        silhouettes
+    });
+    silhouettes[shape.index()]
 }
 
 /// A sprite's four corners in the world, in the strip's order ((0, 0), (1, 0), (0, 1), (1, 1)), as
@@ -281,6 +404,81 @@ mod tests {
         let [all, world] = screen_share(&[], &ribbons, &camera(), (&[], 2));
         close(all, 0.04);
         close(world, 0.02);
+    }
+
+    /// A mesh particle counts its shape's mean silhouette at its scale, facing the eye (M6 Z3): a card a metre a side
+    /// shows half a square metre on average, so one at the origin covers a two-hundredth of the 10 m frame, one at
+    /// twice the scale four times that, one behind the eye none; a crystal shard's, a solid's, is a quarter of its
+    /// surface, less than its metre-long card would be.
+    #[test]
+    fn a_mesh_particle_shades_its_shapes_mean_silhouette() {
+        let particle = |shape: VfxMeshShape, position: Vec3, scale: f32| VfxMeshParticle {
+            shape,
+            position,
+            rotation: glam::Quat::IDENTITY,
+            scale,
+            color: Vec3::ONE,
+            alpha: 1.0,
+            additive: 0.0,
+            soft: 0.0,
+            banded: false,
+        };
+        close(f64::from(silhouette(VfxMeshShape::Card)), 0.5);
+        let card = mesh_particle_share(&[particle(VfxMeshShape::Card, Vec3::ZERO, 1.0)], &camera());
+        close(card, 0.005);
+        let twice = mesh_particle_share(&[particle(VfxMeshShape::Card, Vec3::ZERO, 2.0)], &camera());
+        close(twice, 0.02);
+        let behind = mesh_particle_share(&[particle(VfxMeshShape::Card, Vec3::Z * 10.0, 1.0)], &camera());
+        close(behind, 0.0);
+        let shard = silhouette(VfxMeshShape::Shard);
+        assert!(shard > 0.0 && shard < 0.5, "{shard}");
+        let both =
+            [particle(VfxMeshShape::Card, Vec3::ZERO, 1.0), particle(VfxMeshShape::Shard, Vec3::ZERO, 1.0)];
+        close(mesh_particle_share(&both, &camera()), 0.005 + f64::from(shard) / 100.0);
+    }
+
+    /// A stateless instance's particles count as the vertex stage places and sizes them (M6 Z3): a burst of 8 that
+    /// stay where they're born, half a metre wide, at the origin, covers 8 × 0.25 m² of the 10 m frame while they
+    /// live, half that where the cap leaves it 4 slots, nothing after their lives, and an instance the frame
+    /// doesn't hold nothing.
+    #[test]
+    fn a_stateless_instance_shades_its_live_particles() {
+        use sapphire_look::vfx::stateless::{
+            StatelessEmitter, StatelessFacing, StatelessParams, StatelessSource, StatelessSpawn,
+        };
+        use sapphire_look::{VfxLight, VfxShape};
+        let params = StatelessParams {
+            spawn: StatelessSpawn::Burst { count: 8 },
+            delay: 0.0,
+            lifetime: (1.0, 1.0),
+            source: StatelessSource::Point,
+            speed: (0.0, 0.0),
+            direction: Vec3::Y,
+            spread: 0.0,
+            gravity: 0.0,
+            drag: 0.0,
+            wind: 0.0,
+            noise: None,
+            facing: StatelessFacing::Camera { spin: (0.0, 0.0) },
+            size_scale: (1.0, 1.0),
+            size: &[(0.0, 0.25), (1.0, 0.25)],
+            alpha: &[(0.0, 1.0)],
+            color: &[(0.0, [1.0; 3])],
+            wrap: None,
+            shape: VfxShape::SoftDot,
+            light: VfxLight::Emissive,
+            additive: 1.0,
+            soft: 0.0,
+        };
+        let emitter = VfxStatelessEmitter { emitter: StatelessEmitter::new(&params), sheet: None };
+        let instance = |age: f32| StatelessInstance::new(Vec3::ZERO, glam::Quat::IDENTITY, age, 7, 0);
+        let at = |age: f32, taken: &[(u32, u32)]| {
+            stateless_share(std::slice::from_ref(&emitter), &[instance(age)], taken, &camera())
+        };
+        close(at(0.5, &[(0, 8)]), 8.0 * 0.25 / 100.0);
+        close(at(0.5, &[(0, 4)]), 4.0 * 0.25 / 100.0);
+        close(at(5.0, &[(0, 8)]), 0.0);
+        close(at(0.5, &[(1, 8)]), 0.0);
     }
 
     /// Triangles thrown across the near plane and every edge, with corners exactly on `x = ±w`, `y = ±w` and

@@ -302,6 +302,13 @@ pub struct VfxRenderStats {
     /// Of them, the appended world's (M6 N10, `VfxFrame::appended_from`): the world's own effects', which a stage
     /// writes after combat's; the rest are combat's. 0 on a frame one world wrote.
     pub world_pixels: u64,
+    /// The pixels the last recorded frame's mesh particles (M6 N7) and stateless particles (M6 N8b) shade, every
+    /// layer counted (M6 Z3, the `pixels` module), both worlds': beside [`Self::pixels`], not in it. A mesh
+    /// particle counts its shape's mean silhouette at its scale and a stateless particle its quad, a sample of each
+    /// instance's drawn slots read as the vertex stage does, each facing the eye and cut to the frame, at the size
+    /// they draw at. 0 on a frame with none, or one whose pipeline isn't built yet.
+    pub mesh_particle_pixels: u64,
+    pub stateless_pixels: u64,
     /// Stateless instances the frame's effects worlds wrote (M6 N8b, the `stateless` module): each a playing copy
     /// of a stateless emitter, before the view test.
     pub stateless_written: u32,
@@ -1593,6 +1600,9 @@ pub(crate) struct Vfx {
     /// appended world's, which the record turns into [`VfxRenderStats::pixels`] and `world_pixels` at the size they
     /// draw at.
     screen_share: [f64; 2],
+    /// The share of the frame the prepared mesh particles shade (M6 Z3, the `pixels` module), which the record
+    /// turns into [`VfxRenderStats::mesh_particle_pixels`].
+    mesh_particle_share: f64,
     /// This frame's view test (M6 E1, [`Self::test_view`]): whether each of the frame's effects meets the main view,
     /// and the frame without those it culled, which stands for the frame when `culled` says so.
     seen: Vec<bool>,
@@ -1650,6 +1660,7 @@ impl Vfx {
             sprite_worlds: Vec::new(),
             points_from: 0,
             screen_share: [0.0; 2],
+            mesh_particle_share: 0.0,
             seen: Vec::new(),
             kept: VfxFrame::default(),
             culled: false,
@@ -2076,6 +2087,8 @@ impl Vfx {
         self.stats.banded_strips = 0;
         self.stats.pixels = 0;
         self.stats.world_pixels = 0;
+        self.stats.mesh_particle_pixels = 0;
+        self.stats.stateless_pixels = 0;
         self.stats.stateless_written = frame.stateless.len() as u32;
         self.stats.stateless_culled = frame.stateless.len().saturating_sub(drawn.stateless.len()) as u32;
         self.stats.stateless_instances = 0;
@@ -2087,6 +2100,7 @@ impl Vfx {
         self.stateless.clear();
         self.frame_atlas = None;
         self.screen_share = [0.0; 2];
+        self.mesh_particle_share = 0.0;
         self.stats.simulation = frame.stats;
         let Some(camera) = camera.filter(|_| !frame.is_empty()) else {
             if let Some(gpu) = &mut self.gpu {
@@ -2139,6 +2153,7 @@ impl Vfx {
             self.meshes.prepare(meshes, camera, &self.device, &self.queue);
             self.stats.meshes = self.meshes.count();
             self.stats.mesh_particles = self.meshes.particles;
+            self.mesh_particle_share = pixels::mesh_particle_share(&drawn.mesh_particles, camera);
             self.stats.rejected += self.meshes.rejected;
             self.stats.bytes += self.meshes.bytes();
         } else {
@@ -2296,8 +2311,11 @@ impl Vfx {
         // The sprites and ribbons draw at the output's size after the resolve, else at the scene's in the main pass,
         // which is what post reads there.
         let (width, height) = if self.after_resolve { output } else { post_input };
-        let [pixels, world_pixels] =
-            self.screen_share.map(|share| (share * f64::from(width) * f64::from(height)).round() as u64);
+        let to_pixels = |share: f64| (share * f64::from(width) * f64::from(height)).round() as u64;
+        let [pixels, world_pixels] = self.screen_share.map(to_pixels);
+        // The particles that aren't sprites (M6 Z3) draw in the same pass as the sprites, at the same size.
+        let (mesh_particle_pixels, stateless_pixels) =
+            (to_pixels(self.mesh_particle_share), to_pixels(self.stateless.share()));
         let instances = (self.sprites.len() + self.points.len()) as u32;
         // A frame with a painted sprite draws through the textured variant, with its atlas, once it's built.
         let atlas = self
@@ -2413,6 +2431,9 @@ impl Vfx {
         let stateless =
             self.stateless.split_for_record(output, self.emissive, self.after_resolve, &self.atlases);
         self.stats.stateless_draws = u32::from(stateless.is_some());
+        // Counted only where they draw, as the sprites' are.
+        self.stats.mesh_particle_pixels = if meshes.is_some() { mesh_particle_pixels } else { 0 };
+        self.stats.stateless_pixels = if stateless.is_some() { stateless_pixels } else { 0 };
         if sprites.is_none()
             && meshes.is_none()
             && decals.is_none()

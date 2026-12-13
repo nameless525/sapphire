@@ -235,6 +235,11 @@ pub(crate) struct Counted {
     /// The pixels the frame's effect sprites and ribbons shade, every layer counted (M6 B5, `VfxRenderStats::pixels`):
     /// the effects' fill, estimated from their quads as they're sorted.
     pub effect_pixels: u64,
+    /// The pixels the frame's mesh particles and stateless particles shade, beside the sprites' and ribbons' (M6 Z3,
+    /// `VfxRenderStats::mesh_particle_pixels` and `stateless_pixels`): falling leaves, debris and mist sheets, which
+    /// `effect_pixels` doesn't see.
+    pub mesh_particle_pixels: u64,
+    pub stateless_pixels: u64,
     /// The effects' view test (M6 E1, `VfxRenderStats::effects_tested` and `effects_culled`): the live effects with
     /// anything to draw, those of them wholly off screen, which drew nothing, and whether the test ran on live
     /// effects (1) and whether every one was off screen (1), so a row's total counts such frames.
@@ -757,6 +762,8 @@ impl Counted {
             foliage_field: FieldStats { cull_time: Duration::ZERO, ..render.foliage_field },
             grass_trail: render.grass_trail,
             effect_pixels: render.vfx.pixels,
+            mesh_particle_pixels: render.vfx.mesh_particle_pixels,
+            stateless_pixels: render.vfx.stateless_pixels,
             combat_effect_pixels: render.vfx.pixels.saturating_sub(render.vfx.world_pixels),
             world_effect_pixels: render.vfx.world_pixels,
             combat_effects: render.vfx.simulation.effects,
@@ -1084,7 +1091,7 @@ const GROUPS: [&str; 26] = [
 /// to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's terrain's (M6 W13a) with its
 /// light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the footprints (M6 V7), the glare's
 /// (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 410] = [
+pub(crate) static COUNT_ROWS: [CountRow; 412] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1307,6 +1314,11 @@ pub(crate) static COUNT_ROWS: [CountRow; 410] = [
     // The effects' fill (M6 B5): the pixels their sprites and ribbons shade, every layer counted, from their quads
     // through the view, which N10 reads per world and N12's gauge shows.
     row(EFFECTS, "effect pixels", |c| c.effect_pixels),
+    // What `effect pixels` doesn't see (M6 Z3, N16's review): the pixels mesh particles shade, each its shape's mean
+    // silhouette at its scale, and stateless particles, each its quad, sampled as the vertex stage places them; both
+    // worlds', facing the eye and cut to the frame. N16's and W27's kill lines read them beside `effect pixels`.
+    row(EFFECTS, "effect mesh particle pixels", |c| c.mesh_particle_pixels),
+    row(EFFECTS, "effect stateless pixels", |c| c.stateless_pixels),
     // The effects' view test (M6 E1): effects tested and culled a frame, and, by their totals, the frames with live
     // effects and those whose live effects were all off screen, which skip the pass after the resolve: E1's kill
     // line, which N10's levels read beside the pixels.

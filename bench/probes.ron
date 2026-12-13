@@ -3101,8 +3101,8 @@
             // events`, `water ring events dropped`, `water splashes`, `water splashes dropped` and `world effects` are
             // the counts' rows, with the waders' own `water waders`, `water wading marks` and `water wading wake
             // points`. The garden's settles H6b's part A, characters in water (the beach's wades for about 8% of its
-            // frames, so it is read and settles nothing); its part B, rain meeting water, isn't built, and its probe is
-            // owed with it.
+            // frames, so it is read and settles nothing); its part B, rain meeting water, is `rain-meets-water`'s,
+            // below.
             (
                 name: "water-interaction",
                 about: "the pond's shelf waded at a walk, the water ringed at the legs and waked behind, or left unmarked",
@@ -3140,6 +3140,41 @@
                 ],
                 settles: [],
                 seen: [(row: "water ring events", arm: Some("on"), least: 1, at: P95)],
+            ),
+            // H6b's part B: rain meeting water. The water garden's pond at noon in the tool's storm (its rain at full
+            // density), the camera held still over the deeper water looking down across it (`water-rain-rings`'
+            // shot), so a quarter of the rain's box stands over the pond and its lower part under the surface: every
+            // drop there ends at the surface (`--rain-meets-water on`, every tier's), against the same frames with
+            // the drops falling on through the water to the bed (`off`, as before H6b; a `dev` flag). Held still, so
+            // Mobile-Low's 30 Hz steps run off no rail. The kill line (H6b's row): over 0.05 ms on Desktop-High, read
+            // on `gpu precipitation` (the drops' pass after the resolve) and `gpu main` together, or over 0.03 ms of
+            // `gpu main` on Mobile-Low, where the drops draw at the main pass's end. The count rows say the subject
+            // drew, so a cost of nothing reads as free only where drops met the water: `precipitation drops` (8,000,
+            // 6,000, 3,000 and 1,200 on Desktop-High, Desktop-Low, Mobile-High and Mobile-Low) and `precipitation
+            // drops at water` (the drops the box holds under the surface, the same in both arms' views but counted
+            // only where the pipelines read the water, so 0 in `off`), which must reach at least 300, 225, 110 and 45
+            // in `on` (counted 441, 331, 165 and 66 on H6b's branch: the box's lowest 3.5 m over the pond's 224 m²).
+            (
+                name: "rain-meets-water",
+                about: "the pond at noon in the storm, held still over its deeper water, the drops ending at its surface or falling through",
+                args: [
+                    "--zone", "water_garden:0,0,-5.5,180", "--time-of-day", "12", "--view", "180,70", "--zoom", "0.25",
+                    "--weather-state", "storm", "--no-hot-reload", "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(1200),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--rain-meets-water", "on"]),
+                    (name: "off", args: ["--rain-meets-water", "off"]),
+                ],
+                phases: 1,
+                rows: [
+                    "gpu_frame_us", "gpu_main_us", "gpu_precipitation_us", "precipitation drops",
+                    "precipitation drops at water",
+                ],
+                settles: ["H6b"],
+                seen: [(row: "precipitation drops at water", arm: Some("on"), least: 1)],
             ),
             // W11: the water garden's pond at noon on Mobile-High, the character standing at its north rim facing
             // it and the camera over the water looking back at her (the `water-lake-character-mobile-high` golden's

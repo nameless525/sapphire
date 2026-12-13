@@ -48,6 +48,7 @@
 //! | `fbx-set-name` | warning | An FBX source with a UV or color set whose name is near one the importer reads the anime data from by name (`sapphire_data`, `_MATERIAL_ID`, `_OUTLINE_NORMAL`) but isn't it, such as `Sapphire_Data` or `material_id`, or one of those names on the other kind of set (a color set named `_OUTLINE_NORMAL`): its data is read as plain coordinates or colors, or not at all ([`fbx::warnings`], M6 C13). Also an FBX that doesn't read (the cook refuses it with the reason). |
 //! | `fbx-material-property` | warning | An FBX material's user property named as a material extra (`shade_color`, `outline_color`, `character_shading`, `rim_regions`, `rim_<setting>`, or `rim` itself) whose value can't be read as it, such as Blender's FBX export of a property group or an array of arrays, which it writes as Python's text: the setting keeps its default. Export glTF for it, or write it as JSON ([`fbx::UnreadableProperty`], M6 C13). |
 //! | `fbx-srgb-ids` | warning | An FBX mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2 and 5 read as when `_MATERIAL_ID` was exported as sRGB, which no tolerance can tell from the real ones. If 2 or 5 were painted, export the set linear (M6 C13). |
+//! | `lod-names` | warning | A glTF or FBX source with mesh nodes at LOD0 and at an authored level, named `<mesh>_LOD<n>` (`n` from 1) or a level group's later children, whose sidecar doesn't ask for authored LODs (`lods: (authored: true)`, [`crate::authored_levels`], M6 C14): every level imports into LOD0, drawn together, and the simplifier makes the levels. A lone far level (only `Rock_LOD1`) draws alone and isn't warned of. Also an FBX whose level groups don't read (a child named for another level, a group inside a group), which cooks every level together, and, asked or not, a node named near a level (`_lod1`, `_Lod1`), which is read as LOD0. |
 //! | `sheet` | error | An effect sheet whose document names a wrong field ([`EffectSheetDocument::problem`]) or doesn't read, whose painting is missing or isn't its grid's size, an effects library that doesn't read (so its sheets can't be checked), or one whose emitter names an ID that's no sheet of the tree (M6 N4a). |
 //! | `atlas-budget` | error | An effects library whose sheets' frames take more than its atlas holds on a cook: [`ATLAS_BUDGET_DESKTOP`] or [`ATLAS_BUDGET_MOBILE`], each layer at its whole chain, or more than [`ATLAS_MAX_LAYERS`] layers, the most a device's texture array holds. |
 //! | `vine-off-face` | warning | A wall stroke's vine (M6 G10) of a foliage document that hangs on no face 60° or steeper of a zone that names the document: a collider or the terrain moved since it was painted, so paint it again ([`wall::hangs_on`], M6 G11). One finding a stroke, with how many of its vines. Read from the zone's colliders' document and its terrain; a tree's trunk, which joins a zone's colliders as it cooks, and a placed prefab's collider (the bench's marker stone) aren't among them, so a vine hung on one is warned of falsely, and this never fails a check. |
@@ -168,7 +169,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 7, too: `unchecked-map`, of a role mesh's materials and maps outside the tree checked.
 /// 7, too: `input-outside-tree`, of a map document's image that `..` takes out of the tree.
 /// 8: M6 C13, the `fbx-set-name`, `fbx-material-property` and `fbx-srgb-ids` rules.
-pub const CHECKER: Stage = Stage { name: "content check", version: 8 };
+/// 9: M6 C14, the `lod-names` rule.
+pub const CHECKER: Stage = Stage { name: "content check", version: 9 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -357,6 +359,7 @@ pub enum Rule {
     FbxSetName,
     FbxMaterialProperty,
     FbxSrgbIds,
+    LodNames,
     Sheet,
     AtlasBudget,
     StaleWaiver,
@@ -393,6 +396,7 @@ impl Rule {
             Self::FbxSetName => "fbx-set-name",
             Self::FbxMaterialProperty => "fbx-material-property",
             Self::FbxSrgbIds => "fbx-srgb-ids",
+            Self::LodNames => "lod-names",
             Self::Sheet => "sheet",
             Self::AtlasBudget => "atlas-budget",
             Self::StaleWaiver => "stale-waiver",
@@ -420,6 +424,7 @@ impl Rule {
             | Self::FbxSetName
             | Self::FbxMaterialProperty
             | Self::FbxSrgbIds
+            | Self::LodNames
             | Self::VineOffFace
             | Self::IdleStrokes
             | Self::UncheckedMap
@@ -670,6 +675,9 @@ pub fn check_resolved(
         }
         if matches!(asset.meta.importer, ImportSettings::Fbx(_)) {
             check.fbx_set_names(asset);
+        }
+        if matches!(asset.meta.importer, ImportSettings::Gltf(_) | ImportSettings::Fbx(_)) {
+            check.lod_names(asset, settings.lods.is_authored());
         }
         if role.is_none() && vrm.is_none() {
             continue;
@@ -1481,6 +1489,63 @@ impl<'a> Checker<'a> {
                 self.find(asset, Rule::FbxSetName, None, message);
             }
         }
+    }
+
+    /// `lod-names`, on a glTF or FBX source: levels its sidecar doesn't ask for (LOD0 and a level after it, or an
+    /// FBX whose level groups don't read), and, asked or not, node names near a level's (`_lod1`). A file that
+    /// doesn't read finds nothing here: the cook refuses it with the reason, and `fbx-set-name` names an FBX's.
+    fn lod_names(&mut self, asset: &SourceAsset, asked: bool) {
+        let Ok(bytes) = self.files.bytes(&asset.path) else { return };
+        let (levels, near_misses) = match &asset.meta.importer {
+            ImportSettings::Gltf(_) => (
+                gltf::mesh_levels(&bytes).map_err(|_| None),
+                gltf::level_near_misses(&bytes).unwrap_or_default(),
+            ),
+            // Only an FBX's level groups fail to read while the file reads, and the cook then draws every node.
+            ImportSettings::Fbx(_) => (
+                fbx::mesh_levels(&bytes).map_err(|error| match error {
+                    fbx::FbxImportError::LevelConflict { .. }
+                    | fbx::FbxImportError::NestedLevelGroup { .. } => Some(error.to_string()),
+                    _ => None,
+                }),
+                fbx::level_near_misses(&bytes).unwrap_or_default(),
+            ),
+            _ => return,
+        };
+        if let Some(name) = near_misses.first() {
+            let message = format!(
+                "node `{name}` is read as LOD0, not a level: a level's name ends in `_LOD<n>`, in capitals, so \
+                 rename it (and {} more like it)",
+                near_misses.len() - 1
+            );
+            self.find(asset, Rule::LodNames, None, message);
+        }
+        if asked {
+            return;
+        }
+        let levels = match levels {
+            Ok(levels) => levels,
+            Err(Some(error)) => {
+                let message = format!(
+                    "its level groups don't read ({error}), and its sidecar doesn't ask for authored LODs: every \
+                     level imports into LOD0, drawn together"
+                );
+                self.find(asset, Rule::LodNames, None, message);
+                return;
+            }
+            Err(None) => return,
+        };
+        // A lone far level (`Rock_LOD1` alone) draws alone, as LOD0: only LOD0 beside a level is drawn together.
+        let both = levels.first() == Some(&0) && levels.iter().any(|&level| level > 0);
+        if !both {
+            return;
+        }
+        let message = format!(
+            "its mesh nodes stand at levels {levels:?} (named `<mesh>_LOD<n>` or in a level group), but its sidecar \
+             doesn't ask for authored LODs: every level imports into LOD0, drawn together, and the simplifier makes \
+             the levels. Set `lods: (authored: true)` to cook them as its levels, or take the levels' nodes out"
+        );
+        self.find(asset, Rule::LodNames, None, message);
     }
 
     /// `vroid-eye-layer` and `vroid-region-light`, over a VRM's unbound slots: a bound one draws its document.

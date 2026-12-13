@@ -1525,3 +1525,76 @@ fn an_fbx_set_named_near_the_anime_datas_is_a_warning() {
         .collect();
     assert_eq!(srgb, [("fours.fbx", false)], "{report}");
 }
+
+/// `lod-names` (M6 C14): a source with nodes at authored levels, by name or level group, whose sidecar doesn't ask
+/// for authored LODs is a warning naming the levels and the sidecar's field; one that asks, or has none, isn't.
+#[test]
+fn levels_a_sidecar_doesnt_ask_for_are_a_warning() {
+    let tree = Tree::new("lod_names");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/levels");
+    let glb = fs::read(fixtures.join("levelled_limb.glb")).unwrap();
+    let fbx = fs::read(fixtures.join("levelled_limb.fbx")).unwrap();
+    let plain = MeshSettings::default();
+    let authored =
+        MeshSettings { lods: crate::optimize::LodSettings::authored(1), ..MeshSettings::default() };
+    tree.source("named.glb", &glb, ImportSettings::Gltf(plain.clone()), None);
+    tree.source("grouped.fbx", &fbx, ImportSettings::Fbx(plain.clone()), None);
+    tree.source("asked.glb", &glb, ImportSettings::Gltf(authored), None);
+    tree.source("single.glb", &crate::samples::mannequin_glb(), ImportSettings::Gltf(plain), None);
+    let report = tree.check();
+    let found: BTreeMap<&str, &str> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::LodNames)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    assert_eq!(found.keys().copied().collect::<Vec<_>>(), ["grouped.fbx", "named.glb"], "{report}");
+    for message in found.values() {
+        assert!(
+            message.contains("levels [0, 1, 2]") && message.contains("`lods: (authored: true)`"),
+            "{message}"
+        );
+    }
+    assert!(report.findings.iter().filter(|f| f.rule == Rule::LodNames).all(|f| !f.fails()), "warnings");
+}
+
+/// A lone far level (`Rock_LOD1` alone) draws alone, and isn't warned of; a node named near a level (`_lod1`) is
+/// read as LOD0, and is, asked or not.
+#[test]
+fn a_lone_level_is_no_warning_and_a_near_miss_is() {
+    use crate::gltf_writer::{Geometry, GltfWriter};
+
+    let scene = |names: &[&str]| {
+        let mut writer = GltfWriter::default();
+        for (at, name) in (0..).zip(names) {
+            let x = at as f32;
+            let triangle = Geometry {
+                positions: vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+                indices: vec![0, 1, 2],
+                ..Geometry::default()
+            };
+            let mesh = writer.add_mesh(name, &[(&triangle, None)]);
+            let node = writer.add_node(serde_json::json!({ "name": name, "mesh": mesh }));
+            writer.add_root(node);
+        }
+        writer.to_glb()
+    };
+    let tree = Tree::new("lod_names_lone");
+    let plain = MeshSettings::default();
+    let authored =
+        MeshSettings { lods: crate::optimize::LodSettings::authored(1), ..MeshSettings::default() };
+    tree.source("lone.glb", &scene(&["Rock_LOD1"]), ImportSettings::Gltf(plain.clone()), None);
+    tree.source("lower.glb", &scene(&["Rock", "Rock_lod1"]), ImportSettings::Gltf(plain), None);
+    tree.source(
+        "asked.glb",
+        &scene(&["Rock", "Rock_Lod1", "Rock_LOD1"]),
+        ImportSettings::Gltf(authored),
+        None,
+    );
+    let report = tree.check();
+    let found: BTreeMap<&str, &str> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::LodNames)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str()))
+        .collect();
+    assert_eq!(found.keys().copied().collect::<Vec<_>>(), ["asked.glb", "lower.glb"], "{report}");
+    assert!(found["lower.glb"].contains("node `Rock_lod1` is read as LOD0"), "{report}");
+    assert!(found["asked.glb"].contains("node `Rock_Lod1` is read as LOD0"), "{report}");
+}

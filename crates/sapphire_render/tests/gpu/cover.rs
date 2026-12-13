@@ -309,7 +309,7 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
     assert!(sum(half.at(open)) < 0.95 * sum(smooth.at(open)), "a trench in the open");
 
     let low = TierTable::shipped().get(TierId::MobileLow).render_settings();
-    let (low_walked, stats) = walked(low.clone(), SNOW, |_| {});
+    let (low_walked, stats) = walked(low, SNOW, |_| {});
     assert_eq!(stats, sapphire_render::SnowPressStats::default(), "Mobile-Low has no press");
     let middle = Vec3::ZERO;
     assert_eq!(low_walked.at(middle), low_walked.at(Vec3::new(0.0, 0.0, 0.8)), "one flat white");

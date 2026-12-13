@@ -54,7 +54,7 @@
 //!
 //! # Who reads it
 //!
-//! The weather's cover draws it as trenches (M6 V8b, the [`trenches`](crate::trenches) module): the environment's and
+//! The weather's cover draws it as trenches (M6 V8b, the [`trenches`] module): the environment's and
 //! terrain's cover pipelines and the footprints' stamps, from a storage buffer in the world's frame group that a
 //! refill's texels are copied into, since no fragment stage there has a texture slot left. The foliage field's group 2
 //! binds the texture after the trail (whose bindings are 6 to 8): the press at 9 and its uniforms at 10
@@ -105,7 +105,7 @@ pub struct SnowPressSettings {
     /// Texels a side of the press over the trail's extent, a power of two from 128 to 1024; 0 for none.
     pub texels: u32,
     /// Further reads of the press a trench's pixel takes along the sight (M6 V8b, the
-    /// [`trenches`](crate::trenches) module), so a trench hides its near wall: up to 4, 0 for none.
+    /// [`trenches`] module), so a trench hides its near wall: up to 4, 0 for none.
     pub relief: u32,
 }
 

@@ -5,7 +5,7 @@
 //! # The buffer
 //!
 //! No mesh family has a texture slot left in its fragment stage, so the press is read as a storage buffer
-//! ([`TrenchBuffer`]) at [`FRAME_BINDING`] of the world's frame group: where the square lies ([`TrenchHeader`]), then
+//! (`TrenchBuffer`) at `FRAME_BINDING` of the world's frame group: where the square lies (`TrenchHeader`), then
 //! the press's texels, two a word. `SnowPress` copies them from its texture after a refill, so a frame that changes
 //! nothing copies nothing, and a frame lost loses the copy with the refill it copies. Half a mebibyte on the desktops
 //! and an eighth on Mobile-High, in the press's bytes; where there is no press (a zone with no cover, Mobile-Low,

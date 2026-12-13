@@ -578,6 +578,12 @@ fn footprint_cap(tier: TierId) -> usize {
     SHIPPED_TIERS.get(tier).footprints as usize
 }
 
+/// Whether a quality tier places a zone's far dressing (M6 W22b, `QualityTier::far_dressing` in the shipped table):
+/// its far rocks and landmarks, everywhere but Mobile-Low. A tier's row, not a render setting.
+fn far_dressing(tier: TierId) -> bool {
+    SHIPPED_TIERS.get(tier).far_dressing
+}
+
 /// How a character fades as the camera nears it, when not by the scene's own [`Fade::Proximity`] range
 /// from its body capsule (M4 C7): what a fight's fighters and what they hold carry, so nothing near
 /// the eye sweeps whole across the view. Only a proximity fade reads it.

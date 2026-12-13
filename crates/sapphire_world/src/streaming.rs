@@ -30,6 +30,13 @@
 //! other meshes and places it last, as part of the cell ([`InCell::proxy`]); off, it never asks for it, so
 //! what streams is what it was before proxies were.
 //!
+//! # Far dressing (M6 W22b)
+//!
+//! A zone's far rocks and landmarks are flagged in its presentation
+//! ([`ZonePresentation::far`](sapphire_zone::ZonePresentation::far)), each the backdrop's. With
+//! [`StreamSettings::far`] off (Mobile-Low's tier) a place never asks for or places them, so one cook serves a
+//! tier that draws them and one that doesn't; on, every instance is placed.
+//!
 //! # Foliage's scatter (M6 G2b)
 //!
 //! A zone with foliage has a scatter set a cell its layers reach
@@ -149,6 +156,9 @@ pub struct StreamSettings {
     /// The zone's [backdrop](sapphire_zone::Place::Backdrop) is placed: on unless a measure leaves it out (M6 W22's
     /// `--far-land off`, the far ring's and the outcrops' arm).
     pub backdrop: bool,
+    /// The zone's far dressing is placed (M6 W22b, [the module docs](self#far-dressing-m6-w22b)): on but where a
+    /// tier leaves it out.
+    pub far: bool,
 }
 
 impl StreamSettings {
@@ -160,6 +170,7 @@ impl StreamSettings {
         budget: StreamBudget::DESKTOP,
         proxies: false,
         backdrop: true,
+        far: true,
     };
     /// A phone's: a quarter of the cells, for a quarter of §3.4's draws.
     pub const MOBILE: Self = Self {
@@ -169,6 +180,7 @@ impl StreamSettings {
         budget: StreamBudget::MOBILE,
         proxies: false,
         backdrop: true,
+        far: true,
     };
 }
 
@@ -318,6 +330,9 @@ struct StreamPlace<P> {
     effects: std::ops::Range<usize>,
     /// Its proxy, if the settings place proxies and its zone cooked it one (M6 J7b).
     proxy: Option<AssetId>,
+    /// The zone's indices of the instances it places, where the settings leave some of its out (M6 W22b's far
+    /// dressing); `None` where it places every one of its contents'.
+    kept: Option<Box<[u32]>>,
     /// Its cell's shelter tile (M6 W6), if the zone has one for it.
     shelter: Option<AssetId>,
     /// The tile, while its meshes are asked for or held.
@@ -344,17 +359,25 @@ impl<P> StreamPlace<P> {
         contents: &ArchivedPlaceContents,
         zone: &ArchivedZonePresentation,
         proxies: bool,
+        far: bool,
     ) -> Self {
         let Bounds { min, max } = contents.bounds();
         let instances = contents.instances();
+        let kept: Option<Box<[u32]>> =
+            (!far && instances.clone().any(|index| zone.is_far(index))).then(|| {
+                instances.clone().filter(|&index| !zone.is_far(index)).map(|index| index as u32).collect()
+            });
+        let placed_instances = kept.as_ref().map_or(instances.len(), |kept| kept.len());
         let whole = contents.mesh.as_ref().copied();
-        let of_instances = instances.clone().map(|index| zone.instances[index].mesh);
+        let every = kept.is_none().then_some(instances).into_iter().flatten();
+        let some = kept.iter().flat_map(|kept| kept.iter().map(|&index| index as usize));
+        let of_instances = every.chain(some).map(|index| zone.instances[index].mesh);
         let proxy = if proxies && index != BACKDROP {
             zone.proxies.get(index as usize).and_then(|proxy| proxy.as_ref().copied())
         } else {
             None
         };
-        let count = whole.is_some() as usize + instances.len() + proxy.is_some() as usize;
+        let count = whole.is_some() as usize + placed_instances + proxy.is_some() as usize;
         // Keep first occurrence order, including which missing dependency is diagnosed first.
         let ids = whole.into_iter().chain(of_instances).chain(proxy);
         let mesh_ids = if count <= 8 {
@@ -371,7 +394,7 @@ impl<P> StreamPlace<P> {
         };
         let effects = zone.effects_of((index != BACKDROP).then_some(index));
         let items = whole.is_some() as usize
-            + instances.len()
+            + placed_instances
             + contents.lights().len()
             + effects.len()
             + proxy.is_some() as usize;
@@ -383,6 +406,7 @@ impl<P> StreamPlace<P> {
             items: items as u32,
             effects,
             proxy,
+            kept,
             shelter: None,
             shelter_handle: None,
             scatter: None,
@@ -406,6 +430,7 @@ impl<P> StreamPlace<P> {
             items: 1,
             effects: 0..0,
             proxy: None,
+            kept: None,
             shelter: None,
             shelter_handle: None,
             scatter: Some((scatter, coord)),
@@ -814,14 +839,14 @@ impl<P> Streamer<P> {
 
     fn build(&mut self, generation: u32, server: &AssetServer) {
         let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
-        let proxies = self.settings.proxies;
+        let (proxies, far) = (self.settings.proxies, self.settings.far);
         let backdrop = (zone.backdrop.as_ref().filter(|_| self.settings.backdrop))
-            .map(|contents| StreamPlace::new(BACKDROP, contents, zone, proxies));
+            .map(|contents| StreamPlace::new(BACKDROP, contents, zone, proxies, far));
         let cells = zone
             .cells
             .iter()
             .enumerate()
-            .map(|(index, cell)| StreamPlace::new(index as u32, &cell.contents, zone, proxies));
+            .map(|(index, cell)| StreamPlace::new(index as u32, &cell.contents, zone, proxies, far));
         self.places = backdrop.into_iter().chain(cells).collect();
         // Each cell's shelter tile (M6 W6), by its cell.
         self.shelter_places.clear();
@@ -970,7 +995,8 @@ impl<P> Streamer<P> {
                     None => {
                         let cell =
                             (place.index != BACKDROP).then_some(InCell { index: place.index, proxy: false });
-                        place_item(item, cell, contents, place.effects.clone(), zone, host)
+                        let effects = place.effects.clone();
+                        place_item(item, cell, contents, place.kept.as_deref(), effects, zone, host)
                     }
                 };
                 place.placed.push(placed);
@@ -1098,12 +1124,13 @@ fn take_loaded<P>(place: &mut StreamPlace<P>) {
     }
 }
 
-/// Places item `item` of `contents`, cell `cell`'s or the backdrop's: its whole mesh, its instances, its lights,
-/// then its `effects`. Its proxy, last, is placed by the caller.
+/// Places item `item` of `contents`, cell `cell`'s or the backdrop's: its whole mesh, its instances (those `kept`,
+/// where some are left out), its lights, then its `effects`. Its proxy, last, is placed by the caller.
 fn place_item<H: CellHost>(
     mut item: usize,
     cell: Option<InCell>,
     contents: &ArchivedPlaceContents,
+    kept: Option<&[u32]>,
     effects: std::ops::Range<usize>,
     zone: &ArchivedZonePresentation,
     host: &mut H,
@@ -1116,14 +1143,16 @@ fn place_item<H: CellHost>(
         item -= 1;
     }
     let instances = contents.instances();
-    if item < instances.len() {
-        let instance = &zone.instances[instances.start + item];
-        return match zone.floats(instances.start + item) {
+    let placed = kept.map_or(instances.len(), <[u32]>::len);
+    if item < placed {
+        let index = kept.map_or(instances.start + item, |kept| kept[item] as usize);
+        let instance = &zone.instances[index];
+        return match zone.floats(index) {
             Some(floats) => host.place_floating(instance.mesh, instance.transform(), cell, floats),
             None => host.place_mesh(instance.mesh, instance.transform(), cell),
         };
     }
-    item -= instances.len();
+    item -= placed;
     let lights = contents.lights();
     if item < lights.len() {
         let index = lights.start + item;

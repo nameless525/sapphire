@@ -380,6 +380,13 @@ pub struct Instance {
     /// (the [`floaters`](crate::floaters) module). Its colliders stay where they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floats: Option<Floats>,
+    /// It's far dressing (M6 W22b): a far rock or a landmark, which a tier that leaves far dressing out doesn't place
+    /// (Mobile-Low's, by the tier table's `far_dressing`). Every cook keeps it, flagged in
+    /// [`ZonePresentation::far`], so one phone cook serves both phone tiers. A backdrop instance with no collider,
+    /// so a body never meets what a tier doesn't draw, and no cell's proxy merges it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[reflect(default)]
+    pub far: bool,
 }
 
 /// A local light, as the renderer's `LocalLight` takes one.
@@ -619,6 +626,7 @@ impl Default for Instance {
             backdrop: false,
             colliders: Vec::new(),
             floats: None,
+            far: false,
         }
     }
 }
@@ -1282,6 +1290,7 @@ impl ZoneDocument {
             beams: Vec::new(),
             ambience,
             floaters: Vec::new(),
+            far: Vec::new(),
         };
         // In `Place`'s order: the backdrop's entries, then each cell's.
         for &place in &places {
@@ -1324,6 +1333,9 @@ impl ZoneDocument {
                     let at = presentation.instances.len() as u32;
                     let Floats { size, tether } = floats;
                     presentation.floaters.push(CookedFloater { instance: at, size, tether });
+                }
+                if instance.far {
+                    presentation.far.push(presentation.instances.len() as u32);
                 }
                 presentation.instances.push(instance.cooked());
             }
@@ -1668,6 +1680,18 @@ pub(crate) fn check_dressing(
         check_rotation(instance.turn, instance.rotation).map_err(invalid(field("rotation")))?;
         check_scale(instance.scale).map_err(invalid(field("scale")))?;
         check_claims(&instance.colliders, &field("colliders"), colliders)?;
+        if instance.far && !instance.backdrop {
+            return Err(ZoneError::invalid(
+                field("far"),
+                "far dressing stands in the backdrop: a cell's proxy would merge what a tier leaves out",
+            ));
+        }
+        if instance.far && !instance.colliders.is_empty() {
+            return Err(ZoneError::invalid(
+                field("colliders"),
+                "far dressing names no collider: a tier that leaves it out would meet what it doesn't draw",
+            ));
+        }
         if let Some(floats) = instance.floats {
             floats
                 .check()
@@ -1884,7 +1908,7 @@ mod tests {
     #[test]
     fn every_check_names_the_field() {
         type Tamper = fn(&mut ZoneDocument);
-        let cases: [(&str, Tamper); 39] = [
+        let cases: [(&str, Tamper); 41] = [
             ("grid.cell_size", |d| d.grid.cell_size = 1.0),
             ("placements[1].id", |d| d.placements[1].id = d.placements[0].id.clone()),
             ("lights[1].id", |d| d.lights[1].id = d.placements[2].id.clone()),
@@ -1908,6 +1932,11 @@ mod tests {
             ("instances[0].floats.size", |d| d.instances[0].floats = Some(Floats { size: 0.0, tether: 0.0 })),
             ("instances[0].floats.tether", |d| {
                 d.instances[0].floats = Some(Floats { size: 1.0, tether: 99.0 })
+            }),
+            ("instances[0].far", |d| d.instances[0].far = true),
+            ("instances[0].colliders", |d| {
+                let instance = &mut d.instances[0];
+                (instance.far, instance.backdrop, instance.colliders) = (true, true, vec!["post".to_owned()])
             }),
             ("lights[0].color", |d| d.lights[0].color = [0.0; 3]),
             ("lights[0].range", |d| d.lights[0].range = 0.0),

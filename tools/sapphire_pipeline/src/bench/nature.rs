@@ -443,6 +443,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 backdrop: false,
                 colliders: Vec::new(),
                 floats: None,
+                far: false,
             };
             terrain.push((middle, instance.mesh));
             instances.push(instance);
@@ -500,6 +501,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         backdrop: false,
         colliders: Vec::new(),
         floats: None,
+        far: false,
     };
     let tree_instances: Vec<Instance> = trees
         .iter()
@@ -746,6 +748,7 @@ fn ring_sources(sources: &mut Vec<Source>, instances: &mut Vec<Instance>) -> Res
             backdrop: true,
             colliders: Vec::new(),
             floats: None,
+            far: false,
         });
     }
     Ok(())
@@ -776,7 +779,8 @@ fn ring_material(palette: AssetId) -> EnvironmentMaterial {
 /// The zone's rocks (M6 W22, `sapphire_synthetic_zone::nature::ROCKS`): each its cover species' variant (`bench/cover/`,
 /// beside `dir`), scaled to its width, its foot where the simulation stands it: the river's stones in their cells,
 /// the outcrops in the backdrop with the far ring, landmarks seen from across the zone that a measure leaves out
-/// with it (`--far-land off`).
+/// with it (`--far-land off`). The far outcrops are far dressing (M6 W22b, [`far_rock`]), which Mobile-Low leaves out,
+/// so it draws fewer rocks.
 fn rock_instances(dir: &Path) -> Result<Vec<Instance>, BenchError> {
     let cover = dir.parent().unwrap_or(dir).join(super::cover::PART);
     let species = super::cover::species(&cover)?;
@@ -804,9 +808,17 @@ fn rock_instances(dir: &Path) -> Result<Vec<Instance>, BenchError> {
                 backdrop: rock.species == OUTCROP,
                 colliders: Vec::new(),
                 floats: None,
+                far: far_rock(rock),
             })
         })
         .collect()
+}
+
+/// Whether a rock is far dressing Mobile-Low leaves out (M6 W22b, [`Instance::far`]): an outcrop that no
+/// body meets (the falls' two collide, beside the walk), each standing 40 m or more from every walk (the nearest,
+/// `valley_south`, 42 m from the valley's): the landmarks, the valley's terraces' and the coast's points'.
+fn far_rock(rock: &simulation::Rock) -> bool {
+    rock.species == OUTCROP && !rock.collides
 }
 
 /// The world's effects the zone places (M6 N10, N9's placements), so `nature-storm-effects` measures placements:

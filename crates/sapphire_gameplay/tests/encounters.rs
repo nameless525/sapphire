@@ -96,6 +96,7 @@ impl Small {
                 beams: Vec::new(),
                 ambience: Default::default(),
                 floaters: Vec::new(),
+                far: Vec::new(),
                 froxels: None,
             },
         };

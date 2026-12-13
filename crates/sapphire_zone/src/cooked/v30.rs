@@ -142,6 +142,7 @@ impl From<PresentationV30> for ZonePresentation {
             ambience,
             floaters,
             froxels: None,
+            far: Vec::new(),
         }
     }
 }
@@ -182,6 +183,7 @@ impl From<ZonePresentation> for PresentationV30 {
             ambience,
             floaters,
             froxels: _,
+            far: _,
         } = presentation;
         Self {
             cell_size,

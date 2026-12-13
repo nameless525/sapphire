@@ -325,6 +325,9 @@
 // - `footprints` (M6 V7): the most prints the stage's footprints' pool holds, 64, 48, 32 and 16, the oldest replaced
 //   when it's full; each a quad of the main pass, so the full pool is its cost (the package's kill line: 0.05 ms on
 //   Desktop-High, 0.03 on Mobile-Low, read in a timed sitting).
+// - `far_dressing` (M6 W22b): whether a zone's far dressing is placed, its far rocks and landmarks
+//   (`ZonePresentation::far`): everywhere but Mobile-Low, which draws fewer rocks; one phone cook serves both
+//   phones. The renderer doesn't read it, the stage does when a zone opens.
 // - `volumetric_fog` (M6 V14a, `sapphire_render::froxels`): froxel fog, a 128 × 72 × 64 grid to 120 m lit by the
 //   cascades and the local lights over the analytic fog, in zones that opt in: the desktops (9 MiB and three
 //   pipelines, built only where a zone opts in), never the phones. If it fails its kill line it leaves this table.
@@ -437,6 +440,7 @@
                 stateless_particles: 24000,
                 ambient_motes: 1500,
                 footprints: 64,
+                far_dressing: true,
                 lod_bias: 0.0,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
@@ -513,6 +517,7 @@
                 stateless_particles: 16000,
                 ambient_motes: 1000,
                 footprints: 48,
+                far_dressing: true,
                 lod_bias: 0.5,
                 sky: (cube_size: 256, cube_interval: 1, cirrus: true, storm_cells: 4, storm_detail: true, aurora_bands: 3),
                 environment: (specular: Full, probes: PerPixel),
@@ -589,6 +594,7 @@
                 stateless_particles: 6000,
                 ambient_motes: 600,
                 footprints: 32,
+                far_dressing: true,
                 lod_bias: 0.0,
                 sky: (cube_size: 128, cube_interval: 1, cirrus: true, storm_cells: 2, storm_detail: true, aurora_bands: 2),
                 environment: (specular: Approximate, probes: PerPixel),
@@ -665,6 +671,7 @@
                 stateless_particles: 3000,
                 ambient_motes: 250,
                 footprints: 16,
+                far_dressing: false,
                 lod_bias: 0.5,
                 // A face every other frame is a full cube every 0.4 s at 30 fps; the card clouds
                 // carry the look without the cirrus layer.

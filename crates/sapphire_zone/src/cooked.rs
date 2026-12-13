@@ -71,6 +71,7 @@ mod v27;
 mod v28;
 mod v29;
 mod v30;
+mod v31;
 mod v8;
 mod v9;
 
@@ -102,9 +103,9 @@ impl Versioned for Zone {
     /// (M6 W13b). 26: a fog volume's darkness and a light's flicker, in the presentation's (M6 V3). 27: lights'
     /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). 29: a weather plan's
     /// story flags' overrides, in the presentation's (M6 Y6). 30: floaters, in the presentation's (M6 H5). 31:
-    /// whether its air is lit in froxels, in the presentation's (M6 V14a). Versions 8 to 30 are still read
-    /// ([`Zone::upgrade`]).
-    const VERSION: u32 = 31;
+    /// whether its air is lit in froxels, in the presentation's (M6 V14a). 32: which instances are far dressing, in
+    /// the presentation's (M6 W22b). Versions 8 to 31 are still read ([`Zone::upgrade`]).
+    const VERSION: u32 = 32;
 }
 
 impl Versioned for ZoneSimulation {
@@ -328,6 +329,10 @@ pub struct ZonePresentation {
     /// Which of [`Self::instances`] ride the water (M6 H5), by ascending instance: the [`floaters`](crate::floaters)
     /// module.
     pub floaters: Vec<CookedFloater>,
+    /// Which of [`Self::instances`] are far dressing (M6 W22b, [`Instance::far`](crate::Instance::far)), by
+    /// ascending instance, each the backdrop's: a far rock or a landmark a tier that leaves far dressing out doesn't
+    /// place (Mobile-Low's).
+    pub far: Vec<u32>,
 }
 
 /// A zone's foliage, cooked: the assets a renderer draws its plants from.
@@ -505,6 +510,7 @@ impl Zone {
             v28::VERSION => v28::read(bytes)?,
             v29::VERSION => v29::read(bytes)?,
             v30::VERSION => v30::read(bytes)?,
+            v31::VERSION => v31::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -688,6 +694,30 @@ impl ArchivedZonePresentation {
     pub fn cell_at(&self, coord: CellCoord) -> Option<&ArchivedZoneCell> {
         let index = self.cells.binary_search_by_key(&coord, ArchivedZoneCell::coord).ok()?;
         self.cells.get(index)
+    }
+
+    /// Whether the instance at `instance` (its index in [`ZonePresentation::instances`]) is far dressing (M6 W22b,
+    /// [`ZonePresentation::far`]).
+    #[must_use]
+    pub fn is_far(&self, instance: usize) -> bool {
+        self.far.as_slice().binary_search_by_key(&instance, |index| index.to_native() as usize).is_ok()
+    }
+
+    /// Whether its far dressing is the backdrop's instances, by ascending index, each once.
+    fn validate_far(&self) -> Result<(), ZoneError> {
+        let backdrop = self.backdrop.as_ref().map_or(0, |backdrop| backdrop.instances().end);
+        let mut previous = None;
+        for index in self.far.iter().map(|index| index.to_native() as usize) {
+            let invalid = |problem: String| ZoneError::invalid(format!("far instance {index}"), problem);
+            if index >= backdrop {
+                return Err(invalid(format!("the backdrop holds the first {backdrop} instances")));
+            }
+            if previous.is_some_and(|previous| previous >= index) {
+                return Err(invalid("out of order".to_owned()));
+            }
+            previous = Some(index);
+        }
+        Ok(())
     }
 }
 
@@ -1081,6 +1111,7 @@ impl ArchivedZone {
         crate::wind_volumes::validate(presentation)?;
         crate::fog_volumes::validate(presentation)?;
         crate::floaters::validate(presentation)?;
+        presentation.validate_far()?;
         crate::surfaces::validate(presentation)?;
         crate::sounds::validate(presentation)?;
         crate::effects::validate(presentation)?;
@@ -1526,6 +1557,47 @@ mod tests {
         .expect("cooks")
         .to_cooked()
         .expect("writes")
+    }
+
+    /// Far dressing (M6 W22b) is every cook's, flagged by its instance's index in the presentation: the zone's other
+    /// instances, its places and its simulation are as they were without the flag.
+    #[test]
+    fn far_dressing_is_flagged_and_kept() {
+        let mut document = document();
+        document.instances[2].far = true;
+        let zone = cook(&document);
+        let bytes = zone.to_cooked().expect("writes");
+        let read = Zone::read(&bytes).expect("reads");
+        let far: Vec<u32> = read.presentation.far.iter().map(|index| index.to_native()).collect();
+        assert_eq!(far.len(), 1);
+        assert_eq!(read.presentation.instances[far[0] as usize].position(), [900.0, 0.0, 900.0]);
+        assert!(read.presentation.is_far(far[0] as usize) && !read.presentation.is_far(far[0] as usize + 1));
+        let plain = zone_bytes();
+        let plain = Zone::read(&plain).expect("reads");
+        assert!(plain.presentation.far.is_empty(), "a zone with no far dressing flags none");
+        assert_eq!(read.presentation.instances.len(), plain.presentation.instances.len(), "kept");
+        assert_eq!(cook(&document).simulation, cook(&self::document()).simulation, "presentation alone");
+    }
+
+    /// A cooked zone's far dressing the document would refuse is refused: out of the backdrop, out of order, or
+    /// past its instances.
+    #[test]
+    fn cooked_far_dressing_the_document_would_refuse_is_refused() {
+        type Tamper = fn(&mut Vec<u32>);
+        let cases: [(&str, Tamper); 3] = [
+            ("a cell's", |far| far[0] = 1),
+            ("an order", |far| far.push(far[0])),
+            ("an instance", |far| far[0] = 99),
+        ];
+        let mut document = document();
+        document.instances[2].far = true;
+        for (case, tamper) in cases {
+            let mut tampered = cook(&document);
+            tamper(&mut tampered.presentation.far);
+            let bytes = tampered.to_cooked().expect("writes");
+            let error = Zone::read(&bytes).expect_err(case).to_string();
+            assert!(error.contains("far"), "{case}: {error}");
+        }
     }
 
     #[test]
@@ -4332,5 +4404,22 @@ mod tests {
             Zone::read(bytes).expect("read").simulation_digest(|_| Some(&colliders[..])).expect("digests")
         };
         assert_eq!(digest(&dropped), digest(&lit.to_cooked().expect("write")), "the digest it had");
+    }
+
+    /// A version 31 zone (M6 V14a's) is stale, and upgrades to today's: one with no far dressing, whose bytes are
+    /// those it had at this version, its floaters kept.
+    #[test]
+    fn a_version_31_zone_upgrades_to_one_without_far_dressing() {
+        let current = floater_zone();
+        let old = v31::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 31") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 31 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let mut document = document();
+        document.instances[2].far = true;
+        let dropped = Zone::upgrade(&v31::write(&cook(&document))).expect("reads").expect("rewritten");
+        let read = Zone::read(&dropped).expect("read");
+        assert!(read.presentation.far.is_empty(), "no far dressing");
     }
 }

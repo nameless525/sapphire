@@ -99,9 +99,10 @@ const ZONE_CAMERA_FOV: f32 = 55.0;
 /// How a zone streams on a tier: by the class of device it's for, with its cells' proxies where the renderer
 /// draws far cells as them (M6 J7b): by `render`, the settings it was given, whose far line
 /// (`CullingThresholds::far_proxies`, read only where `view_culling` culls by distance, as the view cull
-/// reads it) is the one source of both. Taken when a zone opens, and at a tier change for the zones trips bring
-/// from then on ([`SceneShow::tier_changed`](crate::show::SceneShow::tier_changed)), a zone already coming among
-/// them ([`Scene::prefetch_zone`]): the open zone keeps what it opened with until it's left, its places laid.
+/// reads it) is the one source of both. And with its far dressing where the tier places it (M6 W22b, the shipped
+/// table's `far_dressing`: all but Mobile-Low). Taken when a zone opens, and at a tier change for the zones trips bring
+/// from then on ([`SceneShow::tier_changed`](crate::show::SceneShow::tier_changed)), a zone already coming among them
+/// ([`Scene::prefetch_zone`]): the open zone keeps what it opened with until it's left, its places laid.
 #[must_use]
 pub fn stream_settings(tier: TierId, render: &RenderSettings) -> StreamSettings {
     let settings = match tier {
@@ -110,6 +111,7 @@ pub fn stream_settings(tier: TierId, render: &RenderSettings) -> StreamSettings 
     };
     StreamSettings {
         proxies: render.view_culling.thresholds() && render.culling.far_proxies > 0.0,
+        far: super::far_dressing(tier),
         ..settings
     }
 }

@@ -6165,6 +6165,7 @@ mod foliage {
             budget,
             proxies: false,
             backdrop: true,
+            far: true,
         };
         let mut streamer = Streamer::new(zone, settings);
         let mut host = Host::default();

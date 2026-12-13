@@ -142,6 +142,35 @@ impl SyntheticZone {
         })
     }
 
+    /// Where [`Self::far_pack`]'s backdrop stands its two instances, the second far dressing (M6 W22b).
+    pub const BACKDROP_INSTANCES: [[f32; 3]; 2] = [[-40.0, 0.0, -40.0], [-80.0, 0.0, -80.0]];
+
+    /// [`Self::pack`] with no extras, its backdrop holding two of the instances' meshes at
+    /// [`Self::BACKDROP_INSTANCES`], the second far dressing (M6 W22b): for a streamer's test.
+    ///
+    /// # Panics
+    ///
+    /// If the zone it builds isn't one a cook could make.
+    pub fn far_pack(self) -> Result<Vec<u8>, PackError> {
+        self.pack_under(ROOT, Vec::new(), Vec::new(), |zone| {
+            let presentation = &mut zone.presentation;
+            let held = Self::BACKDROP_INSTANCES.map(|position| CookedInstance {
+                mesh: Self::instance_mesh(),
+                position,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: [1.0; 3],
+            });
+            presentation.instances.splice(0..0, held);
+            for cell in &mut presentation.cells {
+                cell.contents.first_instance += 2;
+            }
+            let backdrop = presentation.backdrop.as_mut().expect("the synthetic zone has a backdrop");
+            backdrop.instance_count = 2;
+            backdrop.bounds_min = [-81.0, -1.0, -81.0];
+            presentation.far = vec![1];
+        })
+    }
+
     /// The scatter set of cell `(x, z)` in [`Self::scattered_pack`] (M6 G2b).
     #[must_use]
     pub fn scatter_set(x: i32, z: i32) -> AssetId {
@@ -432,6 +461,7 @@ impl SyntheticZone {
                 beams: Vec::new(),
                 ambience: Default::default(),
                 floaters: Vec::new(),
+                far: Vec::new(),
                 froxels: None,
             },
         };

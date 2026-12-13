@@ -123,6 +123,7 @@ fn streamer(server: &mut AssetServer) -> Streamer<Placed> {
         budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
         backdrop: true,
+        far: true,
     };
     Streamer::new(zone, settings)
 }

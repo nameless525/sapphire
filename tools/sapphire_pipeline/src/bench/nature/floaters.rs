@@ -110,6 +110,7 @@ pub fn floaters(
         backdrop: false,
         colliders: Vec::new(),
         floats: Some(floats),
+        far: false,
     };
     let water = simulation::WATER_HEIGHT;
     let mut instances = Vec::new();

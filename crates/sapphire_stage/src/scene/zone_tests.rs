@@ -1070,6 +1070,20 @@ fn closing_a_zone_clears_its_prints() {
 const SMALL: SyntheticZone =
     SyntheticZone { side: 4, cell_size: 32.0, instances: 2, lights: 1, quads: 2, texture: 0 };
 
+/// A zone's far dressing (M6 W22b) streams on every tier but Mobile-Low, by the shipped table's switch, so one
+/// mobile cook gives Mobile-High its far rocks and landmarks and Mobile-Low none.
+#[test]
+fn every_tier_but_mobile_low_streams_far_dressing() {
+    for tier in TierId::ALL {
+        let render = TierTable::shipped().get(tier).render_settings();
+        let settings = stream_settings(tier, &render);
+        assert_eq!(settings.far, tier != TierId::MobileLow, "{tier}");
+        let phone = matches!(tier, TierId::MobileHigh | TierId::MobileLow);
+        let cook = if phone { StreamSettings::MOBILE } else { StreamSettings::DESKTOP };
+        assert_eq!(settings.activate, cook.activate, "{tier}: one cook's radii for both phones");
+    }
+}
+
 fn small_settings() -> StreamSettings {
     StreamSettings {
         activate: 32.0,
@@ -1078,6 +1092,7 @@ fn small_settings() -> StreamSettings {
         budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
         backdrop: true,
+        far: true,
     }
 }
 

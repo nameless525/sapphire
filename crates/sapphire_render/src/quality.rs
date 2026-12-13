@@ -287,6 +287,11 @@ pub struct QualityTier {
     /// stage reads it with the tier's world (`Scene::set_world_tier`), as it does the ambient motes; the renderer
     /// draws whatever stamps a frame lists and doesn't, so it's no render setting.
     pub footprints: u32,
+    /// Whether a zone's far dressing is placed (M6 W22b, `ZonePresentation::far`): its far rocks and landmarks,
+    /// placed everywhere but Mobile-Low, so one phone cook serves both phones and Mobile-Low draws fewer rocks. The
+    /// stage reads it when a zone opens (`stream_settings`); the renderer draws what's placed and doesn't, so it's no
+    /// render setting.
+    pub far_dressing: bool,
     /// The levels of detail's allowance exponent (M5 D4, the `levels` module): a level is good
     /// enough when its error covers at most 2^`lod_bias` output pixels, so positive picks coarser
     /// levels sooner ([`RenderSettings::levels`]). The ladder's
@@ -2264,6 +2269,25 @@ mod tests {
         }
     }
 
+    /// The far dressing's switch (M6 W22b) reads from the table's text and writes back as it was, Mobile-Low's off,
+    /// and a table that leaves it out is refused, as every knob is.
+    #[test]
+    fn the_far_dressing_switch_round_trips() {
+        use TierId::*;
+        let text = TierTable::shipped().to_ron().expect("write");
+        assert_eq!(text.matches("far_dressing: false,").count(), 1, "Mobile-Low's alone");
+        let read = TierTable::from_ron(&text).expect("read back");
+        assert!(!read.get(MobileLow).far_dressing && read.get(MobileHigh).far_dressing);
+        let flipped = text.replace("far_dressing: false,", "far_dressing: true,");
+        assert!(TierTable::from_ron(&flipped).expect("reads").get(MobileLow).far_dressing);
+        let written = TierTable::new(edited(MobileHigh, |tier| tier.far_dressing = false)).expect("valid");
+        let again = TierTable::from_ron(&written.to_ron().expect("write")).expect("read back");
+        assert!(!again.get(MobileHigh).far_dressing, "an edit round-trips");
+        let left_out = text.replacen("far_dressing: true,", "", 1);
+        let error = TierTable::from_ron(&left_out).expect_err("a knob left out").to_string();
+        assert!(error.contains("far_dressing"), "{error}");
+    }
+
     #[test]
     fn desktop_tiers_resolve_with_taa_and_phones_with_msaa() {
         // Desktop tiers: temporal AA with MSAA off, otherwise the default settings, which the
@@ -2335,6 +2359,7 @@ mod tests {
             assert_eq!(tier.render_settings(), expected, "{id}");
             // M6 V7's pools, the stage's.
             assert_eq!(tier.footprints, if id == TierId::DesktopHigh { 64 } else { 48 }, "{id}");
+            assert!(tier.far_dressing, "{id}: every far rock and landmark (M6 W22b)");
             // No MSAA, so an inset supersamples: a cut-in too, until E2's probe prices 1.5× (M6 E2).
             let twice = (tier.inset.supersample, tier.inset.cutin_supersample);
             assert_eq!(
@@ -2395,6 +2420,8 @@ mod tests {
             assert_eq!(settings.adaptation, insets, "{id}");
             // Footprints' pools (M6 V7).
             assert_eq!(table.get(id).footprints, if insets { 32 } else { 16 }, "{id}");
+            // Far dressing (M6 W22b) on Mobile-High, not Mobile-Low.
+            assert_eq!(table.get(id).far_dressing, insets, "{id}");
             // No glare on either phone (M6 V15, spec §3.3's row): nothing built, nothing drawn.
             assert_eq!(settings.glare, GlareSettings::OFF, "{id}");
         }

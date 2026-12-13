@@ -1716,3 +1716,30 @@ fn no_tree_or_cover_stands_in_a_rock() {
         }
     }
 }
+
+/// Mobile-Low draws fewer rocks (M6 W22b): every outcrop no body meets, the four landmarks, the valley's five and the
+/// coast's three, is far dressing, which that tier leaves out, each 40 m or more from every walk, so no walk passes
+/// one it leaves out; the falls' two, which collide, and the river's stones are every tier's.
+#[test]
+fn mobile_low_leaves_out_the_far_rocks() {
+    let nature = document();
+    let (_, zone) = generated(Preset::Ci);
+    let mut far = Vec::new();
+    for rock in &simulation::ROCKS {
+        let instance = (zone.instances.iter())
+            .find(|instance| [instance.at[0], instance.at[2]] == rock.at)
+            .expect("each rock is an instance");
+        assert_eq!(instance.far, rock.species == OUTCROP && !rock.collides, "{}", rock.name);
+        if !instance.far {
+            continue;
+        }
+        far.push(rock.name);
+        for walk in &nature.walks {
+            let off = from_polyline(rock.at, &walk.points);
+            assert!(off >= 40.0, "{} is {off} m from `{}`", rock.name, walk.name);
+        }
+    }
+    assert_eq!(far.len(), 12, "{far:?}");
+    assert!(far.iter().filter(|name| name.starts_with("landmark_")).count() == 4, "{far:?}");
+    assert!(zone.instances.iter().filter(|instance| instance.far).count() == far.len());
+}

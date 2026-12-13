@@ -104,6 +104,7 @@ fn settings() -> StreamSettings {
         budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
         backdrop: true,
+        far: true,
     }
 }
 
@@ -232,6 +233,39 @@ fn a_cells_proxy_is_placed_with_it_where_the_settings_ask() {
             );
         }
     }
+}
+
+/// A zone's far dressing (M6 W22b) is placed where the settings place it, as Mobile-High's do, and neither asked
+/// for nor placed where they don't, as Mobile-Low's: one cooked zone, the backdrop's other instance and every
+/// cell's the same on both.
+#[test]
+fn far_dressing_is_placed_only_where_the_settings_ask() {
+    let focus = [16.0, 0.0, 16.0];
+    let within = cells_within(SMALL, (16.0, 16.0), 64.0);
+    let mut placed = Vec::new();
+    for far in [true, false] {
+        let source = Arc::new(MemoryPackSource::new());
+        source.insert(PACK, SMALL.far_pack().unwrap());
+        let mut server = AssetServer::new(source, unlimited());
+        server.mount_now(PACK).unwrap();
+        let mut host = Ledger::default();
+        let mut streamer = streamer(&mut server, StreamSettings { far, ..settings() });
+        settle(&mut streamer, focus, &mut server, &mut host);
+        assert_eq!(host.live() as u32, streamer.stats().entities);
+        let per_cell = 1 + SMALL.instances + SMALL.lights;
+        let backdrop = 1 + 1 + u32::from(far);
+        assert_eq!(streamer.stats().entities, within * per_cell + backdrop, "far {far}");
+        let at = |position: [f32; 3]| {
+            host.meshes.iter().any(|&(_, mesh, transform)| {
+                mesh == SyntheticZone::instance_mesh() && transform.w_axis.truncate() == Vec3::from(position)
+            })
+        };
+        let [kept, dressing] = SyntheticZone::BACKDROP_INSTANCES;
+        assert!(at(kept), "far {far}: the backdrop's other instance");
+        assert_eq!(at(dressing), far, "far {far}: the far dressing");
+        placed.push(host.meshes.len());
+    }
+    assert_eq!(placed[0], placed[1] + 1, "one fewer, the far dressing");
 }
 
 /// A cell's scatter set (M6 G2b) is placed when the focus comes within the activation radius of the cell's

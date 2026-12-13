@@ -116,6 +116,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
             ambience: Default::default(),
             floaters: Vec::new(),
             froxels: None,
+            far: Vec::new(),
         },
     })
 }

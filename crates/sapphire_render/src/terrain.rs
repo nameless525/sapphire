@@ -65,7 +65,8 @@
 //! draws each layer past them as its Mobile-Low stand-in. The page and coarse-map texels carry the control map's
 //! layers and blend, the tint and the hole bit, so the fragment stage blends a pixel's square from its four
 //! corners (`terrain_draw.wgsl`'s `terrain_ground`): each corner's base and overlay layers by its distance and
-//! its blend, shifted by noise, the slope rule's layer laid over steep ground, then the two layers that weigh
+//! its blend, at a point the noise moves in metres before its square is picked (M6 Z3: moved within the square, the
+//! weights stepped at every sample line), the slope rule's layer laid over steep ground, then the two layers that weigh
 //! most met at a sharp height threshold, their albedos' luminance and the material's bias a layer as their
 //! heights, so an edge reads painted, not smeared. The terrain material ([`TerrainLook::params`],
 //! `sapphire_assets::material::TerrainParams`) holds every parameter. Nothing here enters the simulation.

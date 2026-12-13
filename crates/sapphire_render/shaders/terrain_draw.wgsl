@@ -438,12 +438,17 @@ fn terrain_ground(
     let look = terrain_draw.look;
     let xz = position.xz;
     let square = terrain_square(xz);
-    var at = square.at;
+    // The square the layers are weighed in: the pixel's own, or with the noise the square of the point it moves to,
+    // `blend.y` times a shift of ±0.5 in metres (M6 Z3). Moved before the square is picked, the squares either side
+    // of an edge weigh the same point, so the weights don't step at the sample lines, and the wander is the same in
+    // metres at either cook's spacing. The face and the tint stay the pixel's own square's.
+    var blend = square;
     if TERRAIN_NOISE {
         let p = xz * look.blend.z;
         let shift = vec2<f32>(terrain_noise(p), terrain_noise(p + vec2<f32>(17.3, -9.1))) - 0.5;
-        at = clamp(at + look.blend.y * shift, vec2<f32>(0.0), vec2<f32>(1.0));
+        blend = terrain_square(xz + look.blend.y * shift);
     }
+    let at = blend.at;
     let face = terrain_face(square, slope.y, position_dx, position_dy);
     var steep = 0.0;
     if look.modes.z != 0u {
@@ -452,7 +457,7 @@ fn terrain_ground(
             steep = terrain_face_steep(steep, face);
         }
     }
-    let weights = terrain_weights(square, at, steep);
+    let weights = terrain_weights(blend, at, steep);
     // The two slots that weigh most: the second weighs nothing where one layer is the whole of the ground.
     var a = 0u;
     var b = 0u;
@@ -477,7 +482,7 @@ fn terrain_ground(
     // A tier drawing some layers through their stand-ins (Mobile-Low) draws them in their own colours; on the
     // rest, which hold every layer, nothing changes.
     if terrain_draw.cells.z < terrain_draw.cells.y {
-        let stand_ins = terrain_stand_ins(square, at, steep, a, b);
+        let stand_ins = terrain_stand_ins(blend, at, steep, a, b);
         albedo_a *= stand_ins[0];
         albedo_b *= stand_ins[1];
     }

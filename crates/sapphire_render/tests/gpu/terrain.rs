@@ -573,7 +573,7 @@ fn hash([x, y]: [i32; 2]) -> f32 {
 }
 
 /// The blend's value noise (`terrain_noise`), 0 to 1.
-fn noise([x, y]: [f32; 2]) -> f32 {
+fn noise_at([x, y]: [f32; 2]) -> f32 {
     let cell = [x.floor(), y.floor()];
     let t = [x - cell[0], y - cell[1]];
     let corner = cell.map(|at| at as i32);
@@ -590,11 +590,52 @@ struct Model {
     threshold: bool,
 }
 
+/// How much each layer weighs at world `[x, z]` of the [`painted_over`] `tiles`, whose controls `control` gives,
+/// before the heights, as `terrain_ground` weighs them (`terrain_weights`): the point moved by the noise in metres
+/// if `noise`, then each corner of the square it lies in by its bilinear weight, its base and overlay by its blend.
+fn modelled_weights(
+    tiles: &TerrainTiles,
+    control: &impl Fn([i32; 2]) -> u32,
+    [x, z]: [f32; 2],
+    noise: bool,
+) -> [f32; 8] {
+    let params = &tiles.look.params;
+    let (corner, spacing) = (tiles.shape.corner(), tiles.shape.spacing);
+    // The noise moves the point in metres before its square is picked (M6 Z3).
+    let [x, z] = if noise {
+        let p = [x * params.blend[2], z * params.blend[2]];
+        let shift = [noise_at(p) - 0.5, noise_at([p[0] + 17.3, p[1] - 9.1]) - 0.5];
+        [x + params.blend[1] * shift[0], z + params.blend[1] * shift[1]]
+    } else {
+        [x, z]
+    };
+    let local = [(x - corner[0]) / spacing, (z - corner[1]) / spacing];
+    let first = local.map(f32::floor);
+    let at = [local[0] - first[0], local[1] - first[1]];
+    let sample = |i: f32, j: f32| {
+        control(
+            [corner[0] + (first[0] + i) * spacing, corner[1] + (first[1] + j) * spacing].map(|at| at as i32),
+        )
+    };
+    let corners = [
+        (sample(0.0, 0.0), (1.0 - at[0]) * (1.0 - at[1])),
+        (sample(1.0, 0.0), at[0] * (1.0 - at[1])),
+        (sample(0.0, 1.0), (1.0 - at[0]) * at[1]),
+        (sample(1.0, 1.0), at[0] * at[1]),
+    ];
+    let mut weights = [0.0f32; 8];
+    for (word, weight) in corners {
+        let blend = ((word >> 8) & 0xff) as f32 / 255.0;
+        weights[(word & 7) as usize] += weight * (1.0 - blend);
+        weights[((word >> 4) & 7) as usize] += weight * blend;
+    }
+    weights
+}
+
 /// The albedo of level ground at world `[x, z]` of the [`painted`] `tiles`, whose controls `control` gives and
-/// whose plain layers are `layers` (linear), as `terrain_ground` makes it: the square's position moved by the
-/// noise; each corner's base and overlay by its bilinear weight and blend; then the two layers that weigh most
-/// met at the height threshold, by their weights, their albedos' luminance and their bias. Without the
-/// threshold, the two by their weights.
+/// whose plain layers are `layers` (linear), as `terrain_ground` makes it: the layers' weights
+/// ([`modelled_weights`]), then the two layers that weigh most met at the height threshold, by their weights,
+/// their albedos' luminance and their bias. Without the threshold, the two by their weights.
 fn modelled(
     tiles: &TerrainTiles,
     layers: &[Vec3],
@@ -603,29 +644,7 @@ fn modelled(
     model: Model,
 ) -> Vec3 {
     let params = &tiles.look.params;
-    let corner = SHAPE.corner();
-    let local = [(x - corner[0]) / SHAPE.spacing, (z - corner[1]) / SHAPE.spacing];
-    let first = local.map(f32::floor);
-    let mut at = [local[0] - first[0], local[1] - first[1]];
-    if model.noise {
-        let p = [x * params.blend[2], z * params.blend[2]];
-        let shift = [noise(p) - 0.5, noise([p[0] + 17.3, p[1] - 9.1]) - 0.5];
-        at = [0, 1].map(|axis| (at[axis] + params.blend[1] * shift[axis]).clamp(0.0, 1.0));
-    }
-    let sample =
-        |i: i32, j: i32| control([(corner[0] + first[0]) as i32 + i, (corner[1] + first[1]) as i32 + j]);
-    let corners = [
-        (sample(0, 0), (1.0 - at[0]) * (1.0 - at[1])),
-        (sample(1, 0), at[0] * (1.0 - at[1])),
-        (sample(0, 1), (1.0 - at[0]) * at[1]),
-        (sample(1, 1), at[0] * at[1]),
-    ];
-    let mut weights = [0.0f32; 8];
-    for (word, weight) in corners {
-        let blend = ((word >> 8) & 0xff) as f32 / 255.0;
-        weights[(word & 7) as usize] += weight * (1.0 - blend);
-        weights[((word >> 4) & 7) as usize] += weight * blend;
-    }
+    let weights = modelled_weights(tiles, control, [x, z], model.noise);
     // The two that weigh most, ties to the least index, as the shader takes them.
     let (mut a, mut b, mut weight_a, mut weight_b) = (0, 0, -1.0f32, -1.0f32);
     for (slot, &weight) in weights.iter().enumerate() {
@@ -646,6 +665,56 @@ fn modelled(
         (weight_a, weight_b.max(0.0))
     };
     (layers[a] * share_a + layers[b] * share_b) / (share_a + share_b).max(1e-6)
+}
+
+/// The blend's weights are continuous across a square's edge, at the desktop cook's 1 m and the phones' 2 m (M6
+/// Z3, the area 12 read's F3): the noise moves the point the samples are weighed at in metres before its square is
+/// picked, so the squares either side of an edge weigh the same point. Moved after the pick, inside each square
+/// and clamped there, the weights jumped by up to a quarter at every sample line, the grid the noise was meant to
+/// hide. Walked across every edge near the middle, along X and along Z, between samples painted three ways, a
+/// millimetre either side: no weight changes by more than the model's slope allows (a corner's weight moves at
+/// most 1 a square, the noise's shift at most `1.5 × noise ÷ noise_scale` a metre, two corners a layer), and the
+/// noise moves the weights somewhere.
+#[test]
+fn the_blends_weights_are_continuous_across_a_squares_edge_at_both_spacings() {
+    for shape in [SHAPE, WIDE_SHAPE] {
+        let spacing = shape.spacing;
+        let control = move |[x, z]: [i32; 2]| {
+            let [i, j] = [x, z].map(|at| (at as f32 / spacing).round() as i32);
+            (i + 2 * j).rem_euclid(3) as u32
+        };
+        let tiles = painted_over(shape, &BLEND_LAYERS, |_| 0.0, control);
+        let params = &tiles.look.params;
+        assert!(params.blend[1] > 0.0, "the noise is on");
+        let step = 1e-3;
+        let shift_slope = 1.5 * params.blend[1] * params.blend[2] * 2.0;
+        let slope = 2.0 * (1.0 + shift_slope) / spacing;
+        let (mut worst, mut moved) = (0.0f32, 0);
+        for edge in -6..=6 {
+            let edge = edge as f32 * spacing;
+            for along in 0..200 {
+                let along = -6.0 * spacing + along as f32 * 0.061 * spacing;
+                for [before, after] in [
+                    [[edge - step, along], [edge + step, along]],
+                    [[along, edge - step], [along, edge + step]],
+                ] {
+                    let (a, b) = (
+                        modelled_weights(&tiles, &control, before, true),
+                        modelled_weights(&tiles, &control, after, true),
+                    );
+                    let change = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                    worst = worst.max(change);
+                    assert!(
+                        change <= slope * 2.0 * step,
+                        "{spacing} m apart, across the edge at {before:?} to {after:?}: {a:?} to {b:?}"
+                    );
+                    let still = modelled_weights(&tiles, &control, before, false);
+                    moved += u32::from(a.iter().zip(&still).any(|(a, b)| (a - b).abs() > 0.05));
+                }
+            }
+        }
+        assert!(moved > 100, "{spacing} m apart: the noise moved {moved} points (worst step {worst})");
+    }
 }
 
 /// Two layers meeting along x = 0 south of the middle, and north of it the first under the third as an overlay

@@ -77,7 +77,8 @@ impl Default for TerrainLayerLook {
 pub struct TerrainBlend {
     /// The height threshold's width, 0.01 to 1: small is a hard painted edge, 1 a soft crossfade.
     pub sharpness: f32,
-    /// How far noise moves an edge, as a share of a sample's weight, 0 to 1. The phones draw none.
+    /// How far noise moves an edge, 0 to 1: the point the samples are weighed at wanders up to half this many
+    /// metres along each axis, the same on every cook's spacing (M6 Z3). The phones draw none.
     pub noise: f32,
     /// The noise's lattice, in metres: above 0, at most 64.
     pub noise_scale: f32,

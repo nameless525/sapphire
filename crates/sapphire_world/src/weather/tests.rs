@@ -1406,3 +1406,67 @@ fn the_exit_runs_day_follows_the_reference_and_takes_each_state_in_turn() {
         assert!(worst < 1e-4, "the shares strayed {worst} from the reference");
     }
 }
+
+/// Starting the weather over in place (Z3 area 15, a game's run started over) resolves as laying the same document and
+/// plan again does: the plan's state at once and its shares re-warmed, an override held taken at once, beat to plan
+/// and plan to beat alike.
+#[test]
+fn starting_over_resolves_as_the_same_plan_laid_again() {
+    let document = default_weather();
+    let (snow, blizzard) = (index(&document, "snow"), index(&document, "blizzard"));
+    let plan = WeatherPlan::always(snow);
+    let storm = WeatherOverride { state: blizzard, seconds: Some(4.0) };
+    for (before, after) in [(Some(storm), None), (None, Some(storm))] {
+        let played = |start_over: bool| {
+            let mut system = WeatherSystem::new(Arc::clone(&document), Some(plan.clone()));
+            system.set_override(before).expect("a state");
+            for frame in 0..200 {
+                system.resolve(clock(600.0 + f64::from(frame) * FRAME, DAY_SECONDS), Vec3::ZERO, None);
+            }
+            if start_over {
+                system.start_over();
+            } else {
+                system.set_plan(Arc::clone(&document), Some(plan.clone()));
+            }
+            system.set_override(after).expect("a state");
+            system.resolve(clock(611.0, DAY_SECONDS), Vec3::ZERO, None);
+            let stats = system.stats();
+            (system.blend(), stats.state, stats.transition, stats.rewarms, system.shares())
+        };
+        let again = played(false);
+        assert_eq!(played(true), again, "{before:?} then {after:?}");
+        assert_eq!(again.2, 1.0, "at once");
+    }
+}
+
+/// Forgetting the lightning (Z3 area 15, a game's run started over) drops a thunder on its way: a strike 1,600 m off,
+/// heard seconds after it falls, never sounds once forgotten, though the clock runs on past it.
+#[test]
+fn forgotten_lightning_sounds_no_thunder_on_its_way() {
+    let view = |seconds: f64| lightning::LightningView {
+        seconds,
+        per_minute: 0.0,
+        seed: 0,
+        camera: Vec3::ZERO,
+        looking: Vec3::Z,
+    };
+    let heard = |forget: bool| {
+        let mut lightning = lightning::Lightning::default();
+        lightning.strike(lightning::Strike { at: 0.5, bearing: 0.0, distance: 1_600.0 });
+        let mut heard = 0;
+        for frame in 0..=200 {
+            let seconds = f64::from(frame) * FRAME;
+            lightning.update(view(seconds), None);
+            if frame == 20 {
+                assert_eq!(lightning.stats().strikes, 1, "it fell");
+                if forget {
+                    lightning.forget();
+                }
+            }
+            heard += lightning.thunders().count();
+        }
+        heard
+    };
+    assert_eq!(heard(false), 1, "its thunder, seconds after");
+    assert_eq!(heard(true), 0, "forgotten");
+}

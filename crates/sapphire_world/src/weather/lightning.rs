@@ -296,6 +296,14 @@ impl Lightning {
         self.forced = Some(strike);
     }
 
+    /// Forgets every strike flashing, every thunder on its way and a strike laid, and the clock the last frame read,
+    /// as a stage freshly stood has none (a game's run started over, Z3 area 15): the last run's storm neither
+    /// flashes nor sounds in the new run. Its stats go on. Allocates nothing.
+    pub fn forget(&mut self) {
+        let stats = self.stats;
+        *self = Self { stats, ..Self::default() };
+    }
+
     /// One frame: the strikes the clock passed since the last frame, the flash at `view`'s time, and the thunders now
     /// due. `inside` says whether a place lies in the region whose state strikes, if one does. Allocates nothing.
     pub fn update(&mut self, view: LightningView, inside: Option<&dyn Fn(Vec3) -> bool>) {

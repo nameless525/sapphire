@@ -1088,8 +1088,9 @@ impl FightShow {
             .is_some_and(|(world, generation, tick)| world != run.0 || generation != run.1 || run.2 < tick);
         self.followed_run = Some(run);
         if started_over {
-            // The last run's prints aren't this one's, though they lie on the same ground (M6 V7).
-            scene.clear_footprints();
+            // The last run's prints, weather and characters' soaking and breath aren't this one's, though they're in
+            // the same zone (M6 V7, Z3's M1).
+            scene.start_run_over();
         }
         self.follow_slow_motion(scene, simulation);
         if let Some(cues) = &mut self.cues {

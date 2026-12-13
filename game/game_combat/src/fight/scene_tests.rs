@@ -2276,6 +2276,98 @@ fn a_run_started_over_clears_the_last_runs_prints() {
     assert_eq!(held(&mut scene), 0, "the run started over");
 }
 
+/// A small zone's weather plan, cooked from its document and read as the stage reads a zone's (no shipped zone has a
+/// story beat): snow all day, cold enough to breathe in, over which the flag `beat` lays the presets' blizzard.
+fn zone_with_a_beat(beat: &str) -> sapphire_world::weather::WeatherSetup {
+    let plan = format!(
+        r#"weather_plan: Some((states: "presets.weather.ron", seed: 1, schedule: [(from: 0.0, states: [(state: "snow")])], overrides: [(flag: "{beat}", state: "blizzard", seconds: Some(4.0))]))"#
+    );
+    let document = sapphire_zone::ZoneDocument::from_ron(&format!(
+        r#"(type: "sapphire::zone::ZoneDocument", version: 1, data: (grid: (cell_size: 32.0), {plan}))"#
+    ))
+    .expect("a zone");
+    let states = include_str!("../../../../content/weather/presets.weather.ron").to_owned();
+    let geometry =
+        sapphire_zone::ZoneGeometry { weather: Some(states), ..sapphire_zone::ZoneGeometry::default() };
+    let bytes = document.cook(geometry).expect("cooks").to_cooked().expect("writes");
+    let zone = sapphire_zone::Zone::read(&bytes).expect("reads");
+    let plan = zone.presentation.weather_plan.as_ref().expect("its plan").to_native();
+    sapphire_world::weather::WeatherSetup::read(&plan).expect("the stage reads it")
+}
+
+/// A run started over in the same zone arrives in its weather as a load does (Z3 area 15's M1), each way round: the
+/// last run's story beat doesn't linger and fade out after the wipe (a retry, a new game), nor does the new run's fade
+/// in (a continue whose save set it); and the characters' snow and breath from the last run go, a breath in flight
+/// among them, so the first frame is a freshly stood stage's at that hour. Following the same run keeps the beat.
+#[test]
+fn a_run_started_over_arrives_in_its_zones_weather() {
+    use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+    let beat = "test_blizzard";
+    let stand = || {
+        let mut scene = scene();
+        let sapphire_world::weather::WeatherSetup { document, plan } = zone_with_a_beat(beat);
+        scene.set_weather_plan(document, Some(plan));
+        scene
+    };
+    let flags_of = |set: bool| {
+        let mut flags = sapphire_gameplay::Flags::default();
+        flags.set(sapphire_core::Name::new(beat), i32::from(set));
+        flags
+    };
+    // A frame as the stage runs one: the step, the fight followed, then the story's flags (`follow_content`).
+    let frame = |scene: &mut Staged,
+                 sim: &Simulation,
+                 cast: &[sapphire_gameplay::ActorId],
+                 flags: &sapphire_gameplay::Flags| {
+        scene.step();
+        scene.follow_simulation(sim, cast);
+        scene.follow_flags(flags);
+        let weather = scene.frame_packet(1.0, Some((1, 1))).characters[0].drive.weather;
+        scene.end_frame();
+        let system = scene.weather_system();
+        let stats = system.stats();
+        let shown =
+            (system.blend(), (stats.state, stats.overridden, stats.transition), system.shares(), weather);
+        (shown, scene.breath_stats())
+    };
+    let scenario = find_scenario(&SCENARIOS, "arena-captain").expect("listed");
+    for (before, after) in [(true, false), (false, true)] {
+        let (mut sim, cast) = scenario.start(scenario.config).expect("it starts");
+        let mut scene = stand();
+        let document = Arc::clone(scene.weather_system().document());
+        let state = |name: &str| document.state(name).expect("a preset");
+        let held = if before { state("blizzard") } else { state("snow") };
+        let flags = flags_of(before);
+        let mut last = frame(&mut scene, &sim, &cast, &flags);
+        // Eight seconds in, then on until a breath is in flight.
+        for tick in 0..(20 * TICK_HZ) {
+            sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+            last = frame(&mut scene, &sim, &cast, &flags);
+            if tick >= 8 * TICK_HZ && last.1.puffs > 0 {
+                break;
+            }
+        }
+        assert_eq!(last.0.1, (Some(held), before, 1.0), "the run's weather, arrived");
+        assert!(last.0.3.dusting > 0.0, "it dusts the character: {:?}", last.0.3);
+        assert!(last.1.breathing > 0 && last.1.puffs > 0, "a breath in flight: {:?}", last.1);
+
+        // A new run in the same zone and process.
+        let (again, cast) = scenario.start(scenario.config).expect("it starts");
+        let flags = flags_of(after);
+        let restarted = frame(&mut scene, &again, &cast, &flags);
+        let hours = scene.time_of_day().clock().hours(1.0);
+        let mut fresh = stand();
+        fresh.time_of_day_mut().clock_mut().set_hours(hours);
+        let (first, cast) = scenario.start(scenario.config).expect("it starts");
+        let stood = frame(&mut fresh, &first, &cast, &flags);
+        assert_eq!(
+            restarted, stood,
+            "beat {before} then {after}: a freshly stood stage's weather and breath"
+        );
+    }
+}
+
 /// A kind's look says whether it breathes (M6 Y9): a warrior of a kind that doesn't stands as `Breathless`, which
 /// the stage's breathers skip, and one of a kind that does stands without it. Its blade fades with the body
 /// (`NearFade::With`) and never breathes either way, so it needs none.

@@ -3798,10 +3798,19 @@ impl Scene {
         self.footprints.offer(footfall);
     }
 
-    /// Lets every print go (M6 V7): a game's run started over in the same zone, whose last run's prints aren't this
-    /// one's. A zone's look taken or its close clears them on its own.
-    pub fn clear_footprints(&mut self) {
+    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, Z3's M1), whose ground is the same
+    /// but whose steps and story aren't: every print; the characters' soaking, frost and breath; the storm's flashes
+    /// and thunders on their way; and the weather, which arrives in the plan laid as a load's does, snapped and its
+    /// shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
+    /// resolve ([`Self::follow_flags`]), so the new run's first frame is a freshly stood stage's. A zone's look taken
+    /// or its close clears the prints and lays its plan on its own. Allocates nothing: the sandbox's restarts reach it
+    /// inside a fixed step (rule R6).
+    pub fn start_run_over(&mut self) {
         self.footprints.clear();
+        self.soaking.clear();
+        self.breathing.clear();
+        self.lightning.forget();
+        self.weather_system.start_over();
     }
 
     /// What the footprints' pool came to (M6 V7): prints held, laid and filled back in.

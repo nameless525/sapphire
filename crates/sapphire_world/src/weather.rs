@@ -737,6 +737,15 @@ impl WeatherSystem {
         self.snap = true;
     }
 
+    /// Starts the world's weather over where it stands (a game's run started over, Z3 area 15): the plan's state
+    /// shown at once on the next resolve and its shares re-warmed, as [`Self::set_plan`] with the document and plan
+    /// it holds does, an override and a tool's blend kept. Allocates nothing, so a restart inside a fixed step keeps
+    /// rule R6.
+    pub fn start_over(&mut self) {
+        self.world = None;
+        self.snap = true;
+    }
+
     /// A story flag's state over the plan's, or `None` to give the plan back, by a transition either way.
     /// One naming no state of the document is refused. It holds the state by name across a new document.
     pub fn set_override(&mut self, request: Option<WeatherOverride>) -> Result<(), WeatherError> {

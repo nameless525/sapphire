@@ -121,6 +121,27 @@ fn a_story_flag_brings_its_weather_holds_across_a_load_and_clears() {
     assert_eq!(scene.weather_system().override_state(), None, "the beat is its zone's");
 }
 
+/// Starting a run over allocates nothing (rule R6; Z3 area 15's fixes): the sandbox's restarts (the fight bench's, the
+/// window's restart key) reach it inside a fixed step, under a plan with a beat held and the cold's breath.
+#[test]
+fn starting_a_run_over_allocates_nothing() {
+    assert!(sapphire_core::alloc::is_installed());
+    let shipped = default_weather();
+    let state = |name: &str| shipped.state(name).expect("shipped");
+    let beat = Name::new("bridge_burned");
+    let plan = WeatherPlan::always(state("snow")).with_overrides(vec![FlaggedWeather {
+        flag: beat,
+        then: WeatherOverride { state: state("blizzard"), seconds: Some(2.0) },
+    }]);
+    let mut scene = Scene::new(BOUNDS, false);
+    scene.set_weather_plan(Arc::clone(&shipped), Some(plan));
+    let mut flags = Flags::default();
+    flags.set(beat, 1);
+    frames(&mut scene, &flags, 4);
+    let ((), counted) = sapphire_core::alloc::count_in_scope(|| scene.start_run_over());
+    assert_eq!(counted.allocations, 0, "rule R6");
+}
+
 /// The "Zone weather" recipe in `docs/m6-handoff.md` (M6 Y6), walked from its own documents: its weather document
 /// of the zone's own states and the plan of its zone's document (a schedule, a region and a story beat) cook into a
 /// zone, which the stage reads as a trip does; the schedule shows outside the region, the region's state inside it,

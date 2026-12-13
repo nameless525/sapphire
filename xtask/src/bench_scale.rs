@@ -319,7 +319,7 @@ pub(crate) fn put_together(
     for &cells in cells {
         let district = bench::cook_with(preset, cook, cells)?;
         let out = content_folder(folder, preset, cook, cells);
-        bench::put_beside(content_dir, &district.dir, &out, cook)?;
+        bench::put_beside(content_dir, &district, &out, cook)?;
         eprintln!(
             "put the content and the {} district{} together for {cook} in {}",
             preset.name(),

@@ -11,9 +11,13 @@
 //! | `leaves.png`, `stone.png` | A plant's painted atlas, capped to the cover row's 512 a side on desktop and 256 on the phones where it's over them, or a rock's swatches; a grass clump has none |
 //! | `<slot>.material.ron` | The materials its slots draw with: foliage for a plant, the environment family for a rock |
 //!
+//! The stones' variants each have their own swatches and material, `stone_<variant>.png` and
+//! `rock_<variant>.material.ron` (M6 W22b, `OWN_SWATCHES`).
+//!
 //! A model is found by its path's ID, [`super::asset_id`]`("cover", "<species>/<species>_<variant>.glb")`, as
 //! any part names another's assets.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use bevy_reflect::TypePath;
@@ -23,7 +27,7 @@ use sapphire_reflect::Versioned;
 use serde::{Deserialize, Serialize};
 
 use super::{BenchError, Preset, Presets, Source, asset_id, document_bytes, read_document};
-use crate::check::{Budget, Role};
+use crate::check::{Budget, Role, Rule, Waiver};
 use crate::cook::Cook;
 use crate::material::MaterialSettings;
 use crate::meta::{ImportSettings, MeshSettings};
@@ -103,14 +107,56 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     Ok(sources)
 }
 
-/// `species`' sources, a plant's atlas `atlas` a side.
+/// `species`' sources, a plant's atlas `atlas` a side; each of a species `OWN_SWATCHES` names draws with its
+/// own swatches and material.
 pub fn species_sources(
     species: &CoverSpecies,
     atlas: u32,
     sources: &mut Vec<Source>,
 ) -> Result<(), BenchError> {
-    species_sources_as(species, atlas, &|path| asset_id(PART, path), sources)
+    let id_of = |path: &str| asset_id(PART, path);
+    if !OWN_SWATCHES.contains(&species.name.as_str()) {
+        return species_sources_as(species, atlas, &id_of, sources);
+    }
+    let painted = species.atlas(atlas)?;
+    let first = sources.len();
+    for variant in 0..species.variants.len() {
+        // `stone.png` and `rock.material.ron` as `stone_<variant>.png` and `rock_<variant>.material.ron`.
+        let own = |name: &str| {
+            let (stem, extension) = name.split_once('.').expect("a cover file names its extension");
+            path(species, &format!("{stem}_{}.{extension}", species.variants[variant].name))
+        };
+        let atlas_id = painted.as_ref().map(|painted| id_of(&own(painted.name)));
+        let materials = species.materials(atlas_id);
+        let ids = materials.iter().map(|(slot, name, _)| ((*slot).to_owned(), id_of(&own(name)))).collect();
+        let painted = painted.as_ref().map(|painted| (own(painted.name), painted));
+        let named = materials.into_iter().map(|(_, name, material)| (own(name), material));
+        variant_sources(species, variant, ids, painted, named.collect(), sources)?;
+    }
+    // Each swatch past the first in path order is a copy of it, which the check asks a reason for.
+    let mut swatches: Vec<usize> =
+        (first..sources.len()).filter(|&at| sources[at].path.ends_with(".png")).collect();
+    swatches.sort_by(|&a, &b| sources[a].path.cmp(&sources[b].path));
+    for at in swatches.into_iter().skip(1) {
+        let waiver = Waiver {
+            rule: Rule::DuplicateTexture,
+            cook: None,
+            why: "each stone variant has its own swatches, so one no zone places leaves its material and \
+                  swatches out of the zones' packs alone (M6 W22b)"
+                .to_owned(),
+        };
+        sources[at] = sources[at].clone().with_budget(Budget { role: None, waive: vec![waiver] });
+    }
+    Ok(())
 }
+
+/// The species whose variants each draw with swatches and a material of their own (M6 W22b): the stones, whose
+/// small variant no zone places. A variant no zone places is in the benchmark's shared pack, and so is all it
+/// reaches, and that pack never runs beside the content (`cargo xtask golden`'s and the counts' with-content folder
+/// links the benchmark's zone packs alone, and refuses a cook whose shared pack holds what a zone pack's asset
+/// uses): a material those variants shared with the ones placed would go with them, and the placed ones would
+/// never load.
+const OWN_SWATCHES: [&str; 1] = ["rock"];
 
 /// [`species_sources`], each found by the ID `id_of` gives its path: the benchmark's, or a game's own plant's
 /// ([`crate::plant`], M6 G8).
@@ -124,34 +170,59 @@ pub(crate) fn species_sources_as(
     let painted = species.atlas(atlas)?;
     let atlas_id = painted.as_ref().map(|painted| id(painted.name));
     let materials = species.materials(atlas_id);
+    let ids: BTreeMap<String, AssetId> =
+        materials.iter().map(|(slot, name, _)| ((*slot).to_owned(), id(name))).collect();
     for variant in 0..species.variants.len() {
-        let mesh = MeshSettings {
-            lods: LodSettings::none(),
-            materials: materials.iter().map(|(slot, name, _)| ((*slot).to_owned(), id(name))).collect(),
-            foliage: species.foliage(variant),
-            ..MeshSettings::default()
-        };
-        let model = Source::asset(
-            model_path(species, variant),
-            species.model_glb(variant),
-            ImportSettings::Gltf(mesh),
-        );
-        sources.push(model.with_budget(Budget { role: Some(Role::Cover), waive: Vec::new() }));
+        variant_sources(species, variant, ids.clone(), None, Vec::new(), sources)?;
     }
-    if let Some(painted) = painted {
+    let painted = painted.as_ref().map(|painted| (path(species, painted.name), painted));
+    let named = materials.into_iter().map(|(_, name, material)| (path(species, name), material)).collect();
+    // The atlas and the materials once, after every model.
+    variant_files(painted, named, sources)
+}
+
+/// A variant's model, its slots drawing with `materials`, and after it `painted` and `named` ([`variant_files`]).
+fn variant_sources(
+    species: &CoverSpecies,
+    variant: usize,
+    materials: BTreeMap<String, AssetId>,
+    painted: Option<(String, &cover::Atlas)>,
+    named: Vec<(String, CoverMaterial)>,
+    sources: &mut Vec<Source>,
+) -> Result<(), BenchError> {
+    let mesh = MeshSettings {
+        lods: LodSettings::none(),
+        materials,
+        foliage: species.foliage(variant),
+        ..MeshSettings::default()
+    };
+    let model =
+        Source::asset(model_path(species, variant), species.model_glb(variant), ImportSettings::Gltf(mesh));
+    sources.push(model.with_budget(Budget { role: Some(Role::Cover), waive: Vec::new() }));
+    variant_files(painted, named, sources)
+}
+
+/// An atlas at its path, capped to the cover row's side on every cook (`Role::Cover`'s map cap, 512 on desktop and
+/// 256 on the phones), and each material at its path.
+fn variant_files(
+    painted: Option<(String, &cover::Atlas)>,
+    named: Vec<(String, CoverMaterial)>,
+    sources: &mut Vec<Source>,
+) -> Result<(), BenchError> {
+    if let Some((at, painted)) = painted {
         // Painted as asked, and stored on each cook at most at the cover row's side.
         sources.push(Source::asset(
-            path(species, painted.name),
-            painted.png,
+            at,
+            painted.png.clone(),
             ImportSettings::Texture(TextureSettings {
                 class: TextureClass::Color(ColorSettings::default()),
                 max_size: Role::Cover.map_cap(painted.side),
             }),
         ));
     }
-    for (_, name, material) in materials {
+    for (at, material) in named {
         let invalid = |error: sapphire_assets::material::MaterialError| BenchError::Invalid {
-            path: path(species, name).into(),
+            path: at.clone().into(),
             why: format!("{error:#}"),
         };
         let bytes = match &material {
@@ -164,11 +235,7 @@ pub(crate) fn species_sources_as(
                 document_bytes(material)
             }
         };
-        sources.push(Source::asset(
-            path(species, name),
-            bytes,
-            ImportSettings::Material(MaterialSettings::default()),
-        ));
+        sources.push(Source::asset(at, bytes, ImportSettings::Material(MaterialSettings::default())));
     }
     Ok(())
 }

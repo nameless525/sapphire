@@ -138,6 +138,8 @@ fn cache_dir() -> PathBuf {
 #[derive(Debug)]
 pub struct BenchCooked {
     pub dir: PathBuf,
+    /// The cook's index (`loose/<cook>/index.json`), which [`put_beside`] reads.
+    pub index: PathBuf,
     _lock: File,
 }
 
@@ -192,9 +194,10 @@ pub fn cook_with(preset: Preset, cook: Cook, cells: CellLevels) -> anyhow::Resul
     let waiting = format!("to finish with the {} {cook} cook", preset.name());
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, &waiting)?;
     // Every source is generated with its sidecar, so one missing is a fault: always locked.
+    let loose = cells.of(loose_dir(preset, cook));
     let run = CookRun {
         source: &source,
-        loose: &cells.of(loose_dir(preset, cook)),
+        loose: &loose,
         packs: &out,
         cook,
         cache: &cache_dir(),
@@ -207,7 +210,7 @@ pub fn cook_with(preset: Preset, cook: Cook, cells: CellLevels) -> anyhow::Resul
     content::run_pipeline_cook(&pipeline, &run)?;
     lock.unlock()?;
     workspace::wait_for_lock(&lock, File::try_lock_shared, File::lock_shared, &waiting)?;
-    Ok(BenchCooked { dir: out, _lock: lock })
+    Ok(BenchCooked { dir: out, index: loose.join("index.json"), _lock: lock })
 }
 
 /// The file `gen-bench` writes into every tree it generates: `sapphire_pipeline::bench::MARKER`, which xtask
@@ -333,7 +336,7 @@ pub fn with_content(shipped: content::Cooked) -> anyhow::Result<WithContent> {
     let lock = workspace::lock_file(&out.with_extension("lock"))?;
     let waiting = "to finish putting the content and the district together";
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, waiting)?;
-    put_beside(&shipped.dir, &bench.dir, &out, target)?;
+    put_beside(&shipped.dir, &bench, &out, target)?;
     lock.unlock()?;
     workspace::wait_for_lock(&lock, File::try_lock_shared, File::lock_shared, waiting)?;
     Ok(WithContent { dir: out, _lock: lock, _content: shipped, _bench: bench })
@@ -355,7 +358,7 @@ pub fn with_content_for(preset: Preset, cook: Cook) -> anyhow::Result<WithKinds>
     let lock = workspace::lock_file(&out.with_extension("lock"))?;
     let waiting = format!("to finish putting the {} content and district together", preset.name());
     workspace::wait_for_lock(&lock, File::try_lock, File::lock, &waiting)?;
-    put_beside(&kinds.dir, &bench.dir, &out, cook)?;
+    put_beside(&kinds.dir, &bench, &out, cook)?;
     lock.unlock()?;
     workspace::wait_for_lock(&lock, File::try_lock_shared, File::lock_shared, &waiting)?;
     Ok(WithKinds { dir: out, _lock: lock, _kinds: kinds, _bench: bench })
@@ -371,10 +374,27 @@ pub struct WithKinds {
 }
 
 /// Makes `out` anew: every file of `shipped` (a cook of `content/`) but its manifest, linked, the benchmark's zone
-/// packs from `bench` (a preset's cook) beside them, and a manifest of the folder from the pipeline, so a shipping
+/// packs from `cooked` (a preset's cook) beside them, and a manifest of the folder from the pipeline, so a shipping
 /// build mounts them all and a `dev` one finds them all. [`with_content`]'s, and the benches at scale's (M5 Z1)
-/// for each cook.
-pub fn put_beside(shipped: &Path, bench: &Path, out: &Path, cook: Cook) -> anyhow::Result<()> {
+/// for each cook. The benchmark's shared pack stays behind, so a cook whose shared pack holds what an asset of a
+/// zone pack uses is refused (M6 W22b, [`shared_reached_from_zones`], read from the cook's own index): that asset
+/// would never load.
+pub fn put_beside(shipped: &Path, cooked: &BenchCooked, out: &Path, cook: Cook) -> anyhow::Result<()> {
+    let (bench, index_path) = (&cooked.dir, &cooked.index);
+    let index: serde_json::Value = serde_json::from_slice(&fs::read(index_path)?)
+        .map_err(|error| anyhow!("{}: {error}", index_path.display()))?;
+    let stranded = shared_reached_from_zones(&index)?;
+    if !stranded.is_empty() {
+        bail!(
+            "the benchmark's cook in {} has what a zone pack's assets use in its shared pack ({}), which never \
+             runs beside the content, so they would never load: {}. Give it to the zone: place what else uses it, \
+             or give the unplaced its own copy; where two zones share it, give each zone its own copy, or link the \
+             benchmark's shared pack under a name of its own",
+            bench.display(),
+            index_path.display(),
+            stranded.join("; ")
+        );
+    }
     if out.exists() {
         fs::remove_dir_all(out)?;
     }
@@ -395,6 +415,40 @@ pub fn put_beside(shipped: &Path, bench: &Path, out: &Path, cook: Cook) -> anyho
     let mut manifest = Command::new(content::pipeline()?);
     manifest.arg("manifest").arg("--packs").arg(out).args(["--cook", cook.name()]);
     workspace::run(&mut manifest)
+}
+
+/// Each asset of a cook's index (`loose/<cook>/index.json`) in its shared pack that an asset of a zone pack uses
+/// (M6 W22b): its source, then what uses it, with their packs.
+fn shared_reached_from_zones(index: &serde_json::Value) -> anyhow::Result<Vec<String>> {
+    let assets = index
+        .get("assets")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| anyhow!("a cook's index lists no assets"))?;
+    let mut stranded = Vec::new();
+    for asset in assets.values() {
+        if field(asset, "pack") != Some("shared") {
+            continue;
+        }
+        let users = asset.get("used_by").and_then(serde_json::Value::as_array).into_iter().flatten();
+        let zoned: Vec<String> = users
+            .filter_map(|id| assets.get(id.as_str()?))
+            .filter_map(|user| {
+                let pack = field(user, "pack")?;
+                pack.starts_with("zone_")
+                    .then(|| format!("{} ({pack})", field(user, "source").unwrap_or("?")))
+            })
+            .collect();
+        if !zoned.is_empty() {
+            let source = field(asset, "source").unwrap_or("?");
+            stranded.push(format!("{source} is used by {}", zoned.join(", ")));
+        }
+    }
+    Ok(stranded)
+}
+
+/// An index entry's text field `name`.
+fn field<'a>(asset: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    asset.get(name).and_then(serde_json::Value::as_str)
 }
 
 /// Whether a cook's file `name` is one of the benchmark's zone packs or one of their parts
@@ -445,6 +499,27 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    /// A shared asset that a zone pack's asset uses is named (M6 W22b's guard on [`put_beside`]); one only shared
+    /// assets use, and a zone's own, aren't.
+    #[test]
+    fn a_shared_asset_a_zone_uses_is_found() {
+        let index = |material_pack: &str| {
+            serde_json::json!({ "assets": {
+                "a": { "source": "cover/rock/rock.material.ron", "pack": material_pack, "used_by": ["b", "c"] },
+                "b": { "source": "cover/rock/rock_small.glb", "pack": "shared", "used_by": [] },
+                "c": { "source": "cover/rock/rock_large.glb", "pack": "zone_nature", "used_by": [] },
+                "d": { "source": "cover/fern/leaves.png", "pack": "shared", "used_by": ["b"] },
+            }})
+        };
+        let found = shared_reached_from_zones(&index("shared")).expect("reads");
+        assert_eq!(
+            found,
+            ["cover/rock/rock.material.ron is used by cover/rock/rock_large.glb (zone_nature)"]
+        );
+        assert!(shared_reached_from_zones(&index("zone_nature")).expect("reads").is_empty());
+        assert!(shared_reached_from_zones(&serde_json::json!({})).is_err(), "an index with no assets");
+    }
 
     /// Whether `path` lies under `dir`, both made absolute from the workspace root.
     fn inside(path: &Path, dir: &Path) -> bool {

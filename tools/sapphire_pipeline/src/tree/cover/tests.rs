@@ -109,10 +109,10 @@ fn cover_is_the_same_bytes_twice_from_two_checkouts_and_on_eight_threads() {
         assert_eq!(bytes(sources), bytes(&again));
     }
     // Seventeen models (M6 W22's four outcrops); an atlas and its materials a species, the grass clumps' one
-    // material and no atlas each.
+    // material and no atlas each, and the stones' swatches and material a variant (M6 W22b).
     assert_eq!(again.iter().filter(|source| source.path.ends_with(".glb")).count(), 17);
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".png")).count(), 7);
-    assert_eq!(again.iter().filter(|source| source.path.ends_with(".material.ron")).count(), 12);
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".png")).count(), 7 - 1 + 3);
+    assert_eq!(again.iter().filter(|source| source.path.ends_with(".material.ron")).count(), 12 - 1 + 3);
 }
 
 /// Every variant of every species meets the cover row on both cooks, as `sapphire_pipeline check` judges a
@@ -128,7 +128,16 @@ fn every_variant_passes_the_check_at_the_cover_row() {
     write(scratch.path(), &sources);
     let report = check::check(scratch.path()).unwrap();
     assert!(report.passes(), "{report}");
-    assert!(report.findings.is_empty(), "{report}");
+    // But the stones' swatches past the first, each a variant's own copy, waived (M6 W22b).
+    let copies: Vec<&str> = report.findings.iter().map(|finding| finding.source.as_str()).collect();
+    assert_eq!(copies, ["rock/stone_medium.png", "rock/stone_small.png"]);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.rule == check::Rule::DuplicateTexture && finding.waived.is_some()),
+        "{report}"
+    );
     assert_eq!(report.meshes.len(), 17, "{report}");
     let slots: BTreeMap<String, usize> = species
         .iter()

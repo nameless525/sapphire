@@ -10,6 +10,7 @@
 
 use sapphire_render::quality::TierId;
 use sapphire_render::{PipelineInventory, PostParams, UiDrawList, UiPageState, VfxFrame};
+use sapphire_world::streaming::StreamSettings;
 
 use crate::content::Content;
 use crate::frame::FrameLaps;
@@ -101,8 +102,9 @@ pub trait SceneShow {
 
     /// The renderer changed to `tier`'s, at a pause or a wipe (M4 T3, [`crate::Stage::take_tier_change`]): what
     /// it sizes by the tier follows, presentation only (springs' quality, effects' budget), never the
-    /// simulation's.
-    fn tier_changed(&mut self, _scene: &mut Scene, _tier: TierId) {}
+    /// simulation's; and a zone it brings from now on streams by `streaming`, the new renderer's
+    /// ([`crate::scene::stream_settings`]), as a load's does (Z3 area 15's L2).
+    fn tier_changed(&mut self, _scene: &mut Scene, _tier: TierId, _streaming: StreamSettings) {}
 }
 
 impl SceneShow for () {}

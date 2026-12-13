@@ -2387,3 +2387,14 @@ fn a_kind_that_doesnt_breathe_stands_breathless() {
         assert!(world.get::<Breathless>(blade).is_none(), "a blade needs none");
     }
 }
+
+/// A tier change reaches the zones a trip brings (Z3 area 15's L2): the fight's show streams them as the new tier
+/// does, its proxies where that tier draws them, as a load's do.
+#[test]
+fn a_tier_change_reaches_the_trips_streaming() {
+    let mut scene = scene();
+    scene.show.set_zone_streaming(StreamSettings { proxies: true, ..StreamSettings::DESKTOP });
+    let phone = StreamSettings::MOBILE;
+    scene.show.tier_changed(&mut scene.scene, TierId::MobileLow, phone);
+    assert_eq!(scene.show.trips.settings, Some(phone));
+}

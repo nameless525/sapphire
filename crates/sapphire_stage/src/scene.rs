@@ -4864,6 +4864,8 @@ mod shelter;
 mod soaking;
 pub use layout::{LaidOut, Layout};
 mod zone;
+/// What [`stream_settings`] gives and a show hears at a tier change.
+pub use sapphire_world::streaming::StreamSettings;
 pub use zone::{
     ArrivedZone, ZoneEntity, ZoneLoad, ZoneShow, ZoneStage, ZoneStanding, ZoneTarget, stream_settings,
 };

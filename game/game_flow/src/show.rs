@@ -49,7 +49,7 @@ use sapphire_rhi::GpuContext;
 use sapphire_serialize::AssetId;
 use sapphire_stage::audio::{CueSounds, Heard};
 use sapphire_stage::content::Content;
-use sapphire_stage::scene::Scene;
+use sapphire_stage::scene::{Scene, StreamSettings};
 use sapphire_stage::{ContentChanges, FrameLaps, SceneShow};
 use sapphire_time::{FixedStepDriver, FixedSteps, Stopwatch};
 
@@ -1259,8 +1259,8 @@ impl SceneShow for GameShow {
         self.shown.end_steps(scene, dt);
     }
 
-    fn tier_changed(&mut self, scene: &mut Scene, tier: TierId) {
-        self.shown.tier_changed(scene, tier);
+    fn tier_changed(&mut self, scene: &mut Scene, tier: TierId, streaming: StreamSettings) {
+        self.shown.tier_changed(scene, tier, streaming);
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {

@@ -64,7 +64,7 @@ use sapphire_world::effects::{PlacedEffect, WorldEffects};
 use sapphire_world::field::FieldCells;
 use sapphire_world::fog_volumes::PlacedFogVolume;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
-use sapphire_world::streaming::{CellHost, InCell, StreamSettings, StreamStats, Streamer};
+use sapphire_world::streaming::{CellHost, InCell, StreamBudget, StreamSettings, StreamStats, Streamer};
 use sapphire_world::tod::weather::WeatherDocument;
 use sapphire_world::tod::{KeyedWeather, TimeOfDay, TodTimeline, TodVolume, TodVolumeId};
 use sapphire_world::tod::{TodError, TodGroups};
@@ -99,7 +99,9 @@ const ZONE_CAMERA_FOV: f32 = 55.0;
 /// How a zone streams on a tier: by the class of device it's for, with its cells' proxies where the renderer
 /// draws far cells as them (M6 J7b): by `render`, the settings it was given, whose far line
 /// (`CullingThresholds::far_proxies`, read only where `view_culling` culls by distance, as the view cull
-/// reads it) is the one source of both. Taken when the zone opens: a later tier's line doesn't restream it.
+/// reads it) is the one source of both. Taken when a zone opens, and at a tier change for the zones trips bring
+/// from then on ([`SceneShow::tier_changed`](crate::show::SceneShow::tier_changed)), a zone already coming among
+/// them ([`Scene::prefetch_zone`]): the open zone keeps what it opened with until it's left, its places laid.
 #[must_use]
 pub fn stream_settings(tier: TierId, render: &RenderSettings) -> StreamSettings {
     let settings = match tier {
@@ -321,6 +323,19 @@ impl ComingLook {
 }
 
 impl NextZone {
+    /// Streams it as `settings` say from now on: a streamer already built with others (a tier changed since it was
+    /// asked for) is built again at its pace, its cells asked for again before it's ready.
+    fn restream(&mut self, settings: StreamSettings) {
+        self.settings = settings;
+        if let Coming::Near(streamer) = &mut self.coming {
+            let pace = streamer.settings().budget.pace;
+            let paced = StreamSettings { budget: StreamBudget { pace, ..settings.budget }, ..settings };
+            if streamer.settings() != paced {
+                **streamer = Streamer::new(streamer.zone().clone(), paced);
+            }
+        }
+    }
+
     /// A frame of it. With `tool_weather`, its own weather never draws ([`Scene::set_weather`]). `carried` says
     /// whether the weather a trip brings beside the zone's own may wet it (M6 Y2) or let rain or snow fall
     /// (M6 W6), given whether the zone names a plan: an override the trip keeps, and the stage's own plan,
@@ -1541,11 +1556,13 @@ impl Scene {
     }
 
     /// Brings zone `target` in over frames, while what's on stage stays: see the [module docs](self). Asking
-    /// for one on its way changes nothing, and asking for one that failed tries it again.
+    /// for one on its way changes nothing but how it streams, which a tier change since may have changed (Z3 area
+    /// 15's fixes: its streamer is built again under `settings`), and asking for one that failed tries it again.
     pub fn prefetch_zone(&mut self, target: ZoneTarget, settings: StreamSettings) {
         let same = self.next_zones.iter().position(|next| next.target.zone == target.zone);
         if let Some(at) = same {
             if !matches!(self.next_zones[at].coming, Coming::Failed(_)) {
+                self.next_zones[at].restream(settings);
                 return;
             }
             self.next_zones.remove(at);

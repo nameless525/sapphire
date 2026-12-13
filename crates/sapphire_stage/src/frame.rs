@@ -756,7 +756,8 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
                 // effects as the sandbox's tier change does, so copies a drop trims don't draw on past the new cap
                 // for a mote's life (M6 V9).
                 self.scene.set_motion_tier(id);
-                self.show.tier_changed(&mut self.scene, id);
+                let streaming = crate::scene::stream_settings(id, self.renderer.settings());
+                self.show.tier_changed(&mut self.scene, id, streaming);
                 tracing::info!(target: LOG_TARGET, tier = id.name(), from = previous.id.name(), "tier changed");
                 Some(id)
             }

@@ -6695,10 +6695,13 @@ mod tests {
 
     /// A game's tier change in place (`Stage::take_tier_change`, at a pause or a wipe) takes the whole motion tier with
     /// the renderer's (M6 V9, `Scene::set_motion_tier`): the springs' quality and the ragdolls' cap move, beside the
-    /// world's effects' row and ambient motes, where before only the sandbox's window moved them.
+    /// world's effects' row and ambient motes, where before only the sandbox's window moved them. And the show hears
+    /// how the new tier's zones stream, as a load's do (Z3 area 15's L2): between a tier that draws far cells as
+    /// proxies (Desktop-High here, set in the test, as J7b's sitting may set it) and one that doesn't, the zones a
+    /// trip brings from then on stream the new tier's way.
     #[test]
     #[ignore = "needs a GPU"]
-    fn a_games_tier_change_takes_the_motion_tier() {
+    fn a_games_tier_change_takes_the_motion_tier_and_the_zones_streaming() {
         use sapphire_assets::material::SkyMaterial;
         use sapphire_core::target::FormFactor;
         use sapphire_render::quality::{
@@ -6724,8 +6727,12 @@ mod tests {
         let gpu = crate::headless_gpu().expect("a device");
         let profile = DeviceProfile::new(FormFactor::Desktop, gpu.caps(), 16_384);
         let pinned = |tier| QualitySettings { tier: Some(tier), ..QualitySettings::default() };
-        let quality =
-            Quality::new(TierTable::shipped(), &GpuTable::shipped(), &profile, pinned(TierId::DesktopHigh));
+        // Desktop-High's far line at 200 m, the first tier's culling in the shipped table: every shipped tier's is 0.
+        let culling = "culling: (distance: 6000, least_pixels: 1.0, least_texels: 1.0)";
+        let far = "culling: (distance: 6000, least_pixels: 1.0, least_texels: 1.0, far_proxies: 200.0)";
+        let tiers = include_str!("../../sapphire_render/tiers.ron").replacen(culling, far, 1);
+        let tiers = TierTable::from_ron(&tiers).expect("the tiers");
+        let quality = Quality::new(tiers, &GpuTable::shipped(), &profile, pinned(TierId::DesktopHigh));
         let desc = crate::StageDesc {
             format: FORMAT,
             settings: quality.render_settings(),
@@ -6742,8 +6749,19 @@ mod tests {
             inventory_without: None,
             warm_load: false,
         };
-        let mut stage = crate::Stage::new_with_content(gpu, desc, content).expect("a stage");
+        /// What a show heard of a tier change.
+        #[derive(Default)]
+        struct Heard(Option<(TierId, StreamSettings)>);
+        impl crate::SceneShow for Heard {
+            fn tier_changed(&mut self, _: &mut Scene, tier: TierId, streaming: StreamSettings) {
+                self.0 = Some((tier, streaming));
+            }
+        }
+        let stage = crate::Stage::new_with_content(gpu, desc, content).expect("a stage");
+        let mut stage = stage.with_show(Heard::default());
         let start = TierId::DesktopHigh;
+        let stood = scene::stream_settings(start, stage.renderer.settings());
+        assert!(stood.proxies, "Desktop-High's zones stream their proxies here");
         assert_eq!(stage.scene.spring_quality(), spring_quality(start));
         assert_eq!(stage.scene.ragdoll_slots_mut().cap(), ragdoll_cap(start));
         let to = TierId::MobileLow;
@@ -6762,6 +6780,10 @@ mod tests {
         assert_ne!(ragdoll_cap(to), ragdoll_cap(start));
         assert_eq!(stage.scene.spring_quality(), spring_quality(to), "the springs' quality moved");
         assert_eq!(stage.scene.ragdoll_slots_mut().cap(), ragdoll_cap(to), "the ragdolls' cap moved");
+        let (heard, streaming) = stage.show.0.expect("the show heard of it");
+        assert_eq!(heard, to);
+        assert_eq!(streaming, scene::stream_settings(to, stage.renderer.settings()), "the new tier's");
+        assert!(!streaming.proxies && streaming != stood, "a phone's, with no proxies: {streaming:?}");
     }
 
     /// A kind whose document names a motion of its own wears that motion's cloth through the stage (M5 C4):

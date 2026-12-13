@@ -568,6 +568,15 @@ impl SceneShow for ViewShow {
         self.fight.end_steps(scene, dt);
     }
 
+    fn tier_changed(
+        &mut self,
+        scene: &mut Scene,
+        tier: TierId,
+        streaming: sapphire_stage::scene::StreamSettings,
+    ) {
+        self.fight.tier_changed(scene, tier, streaming);
+    }
+
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
         self.fight.follow_content(scene, content, changes);
     }

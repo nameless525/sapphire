@@ -56,6 +56,7 @@ use sapphire_world::fade::ProximityFade;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 #[cfg(feature = "dev")]
 use sapphire_world::screen_effects::EffectLibrary;
+use sapphire_world::streaming::StreamSettings;
 use sapphire_zone::{SurfaceMap, TerrainTile};
 
 use crate::LOG_TARGET;
@@ -2576,10 +2577,12 @@ impl SceneShow for FightShow {
         self.cutins.as_ref().and_then(|cutins| cutins.shot())
     }
 
-    fn tier_changed(&mut self, _scene: &mut Scene, tier: TierId) {
+    fn tier_changed(&mut self, _scene: &mut Scene, tier: TierId, streaming: StreamSettings) {
         if let Some(cues) = &mut self.cues {
             cues.set_budget(vfx::budget(tier));
         }
+        // The zones a trip brings stream as the new tier's do, its proxies where it draws them (Z3 area 15's L2).
+        self.set_zone_streaming(streaming);
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
@@ -3426,9 +3429,9 @@ impl SceneShow for Fight {
         self.show.declare_pipelines(inventory);
     }
 
-    fn tier_changed(&mut self, scene: &mut Scene, tier: TierId) {
+    fn tier_changed(&mut self, scene: &mut Scene, tier: TierId, streaming: StreamSettings) {
         scene.set_motion_tier(tier);
-        self.show.tier_changed(scene, tier);
+        self.show.tier_changed(scene, tier, streaming);
     }
 
     fn step(&mut self, scene: &mut Scene, laps: &mut FrameLaps) {

@@ -2092,6 +2092,31 @@ fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
     assert_eq!(walk.scene.weather_system().stats().state, mist, "the zone's own plan, back at once");
 }
 
+/// A tier change reaches a zone already coming (Z3 area 15's fixes): asked for under one tier's streaming and ready,
+/// then asked again under another's, as the trip after a tier change at a pause asks for an exit prefetched before
+/// it, it arrives streaming the new tier's way.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_zone_already_coming_streams_as_the_tier_it_arrives_under() {
+    let looks = [RoomLook::default(), RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    let before = StreamSettings { proxies: true, ..small_settings() };
+    walk.scene.prefetch_zone(room(1), before);
+    for _ in 0..100_000 {
+        if walk.scene.zone_load(room(1).zone) == ZoneLoad::Ready {
+            break;
+        }
+        walk.frame();
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Ready, "it came under the first tier");
+    let after =
+        StreamSettings { activate: 24.0, load: 40.0, release: 56.0, proxies: false, ..small_settings() };
+    walk.trip(1, after);
+    assert_eq!(walk.scene.stream_settings(), Some(after), "the tier it arrived under");
+}
+
 /// `--precipitation off` takes only what falls (Z3 area 15's L1): a trip into a roofed zone in the snow, with the
 /// rain and snow off on the content and the scene, still lays the zone's shelter in the frame, which the wet
 /// surfaces, the cover and the characters' weather read, so the snow lying in the open leaves the roofed ground

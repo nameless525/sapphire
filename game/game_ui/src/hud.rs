@@ -707,8 +707,13 @@ impl SceneShow for ShownFight {
         self.hear(followed);
     }
 
-    fn tier_changed(&mut self, scene: &mut Scene, tier: sapphire_render::quality::TierId) {
-        self.fight.tier_changed(scene, tier);
+    fn tier_changed(
+        &mut self,
+        scene: &mut Scene,
+        tier: sapphire_render::quality::TierId,
+        streaming: sapphire_stage::scene::StreamSettings,
+    ) {
+        self.fight.tier_changed(scene, tier, streaming);
     }
 
     fn end_steps(&mut self, scene: &mut Scene, dt: f32) {

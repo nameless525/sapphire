@@ -4,7 +4,9 @@
 //! clash, and exits as git expects of a driver: 0 merged, 1 with conflicts marked, 2 if it couldn't run. Once
 //! it has the three files, it never leaves ours' bytes unmarked: a side that isn't UTF-8 text, or a merge that
 //! fails, merges by lines instead, and the result is written beside `<out>` and renamed over it, so a failed
-//! write leaves `<out>` as it was.
+//! write leaves `<out>` as it was. A clean line merge that doesn't read as the base's kind, where the base did, is
+//! a conflict on the whole document with no marker in it: exit 1, and the message says why, for a person to fix
+//! the file by hand or take a side whole (`git checkout --ours` or `--theirs`).
 //! `--name` is the file's path in the tree (git's `%P`), which says its kind; without it, `<ours>` does. A binary
 //! document's file (M6 T13a) is never merged: one side's bytes stand whole, and where both changed it's ours,
 //! marked by the exit code alone, for a person to take a side.
@@ -75,12 +77,11 @@ fn run(args: Vec<String>) -> Result<bool, String> {
     let texts: Result<Vec<&str>, _> = sides.iter().map(|side| std::str::from_utf8(side)).collect();
     let Ok(&[base_text, ours_text, theirs_text]) = texts.as_deref() else {
         // Not text this crate can read: git's own merge, by lines of bytes, marked.
-        let (text, conflicts) = sapphire_document::merge::merge_lines_bytes(&sides[0], &sides[1], &sides[2]);
-        put(out.as_deref(), &text)?;
+        let (bytes, conflicts) =
+            sapphire_document::merge::merge_bytes(&name, &sides[0], &sides[1], &sides[2]);
+        put(out.as_deref(), &bytes)?;
         eprintln!("sapphire_document merge: {}: merged by lines: a side isn't UTF-8 text", name.display());
-        for line in &conflicts {
-            eprintln!("  conflict at line {line}");
-        }
+        say(&conflicts);
         return Ok(conflicts.is_empty());
     };
     let merged = std::panic::catch_unwind(|| {
@@ -88,28 +89,27 @@ fn run(args: Vec<String>) -> Result<bool, String> {
     })
     .unwrap_or_else(|_| {
         // A fault in the merge by path is this tool's, never the documents': merge them by lines.
-        let lines = sapphire_document::merge::merge_lines(base_text, ours_text, theirs_text);
-        let at = |line: &usize| sapphire_document::merge::Conflict { at: format!("line {line}"), why: None };
-        sapphire_document::merge::Merged {
-            conflicts: lines.conflicts.iter().map(at).collect(),
-            text: lines.text,
-            how: sapphire_document::merge::How::ByLines { why: "the merge by path failed".to_owned() },
-            notes: Vec::new(),
-        }
+        let why = "the merge by path failed".to_owned();
+        sapphire_document::merge::merge_by_lines(&name, base_text, ours_text, theirs_text, why)
     });
     put(out.as_deref(), merged.text.as_bytes())?;
     eprintln!("sapphire_document merge: {}: {}", name.display(), merged.summary());
-    for conflict in &merged.conflicts {
+    say(&merged.conflicts);
+    for note in &merged.notes {
+        eprintln!("  note: {note}");
+    }
+    Ok(merged.is_clean())
+}
+
+/// Says on standard error where a merge conflicts.
+fn say(conflicts: &[sapphire_document::merge::Conflict]) {
+    for conflict in conflicts {
         let at = if conflict.at.is_empty() { "the document" } else { &conflict.at };
         match &conflict.why {
             Some(why) => eprintln!("  conflict at {at}: {why}"),
             None => eprintln!("  conflict at {at}"),
         }
     }
-    for note in &merged.notes {
-        eprintln!("  note: {note}");
-    }
-    Ok(merged.is_clean())
 }
 
 /// Writes `text` to `out`, through a file beside it renamed over it, or to standard output.

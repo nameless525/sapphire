@@ -30,6 +30,7 @@ mod lines;
 mod markers;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -45,8 +46,6 @@ use crate::path::{PropertyPath, Step};
 use crate::text::{self, Node};
 use crate::walk::{self, Shape};
 use crate::write::{self, ValueTextError};
-
-pub use lines::{Lines, merge as merge_lines, merge_bytes as merge_lines_bytes};
 
 /// A side of a merge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,8 +155,32 @@ pub fn merge(name: &Path, base: &str, ours: &str, theirs: &str) -> Merged {
         [None, None, None] => {
             by_lines(base, ours, theirs, "no document kind has a model for this file".to_owned(), None)
         }
-        _ => by_lines(base, ours, theirs, "the sides aren't the same kind of document".to_owned(), None),
+        _ => by_lines(base, ours, theirs, "the sides aren't the same kind of document".to_owned(), kinds[0]),
     }
+}
+
+/// Merges by lines, saying `why`, as the document at `name`: what git's driver falls back to when the merge by
+/// path failed. A clean merge that doesn't read as the base's kind, where the base did, is a conflict on the whole
+/// document, as every merge by lines here is.
+#[must_use]
+pub fn merge_by_lines(name: &Path, base: &str, ours: &str, theirs: &str, why: String) -> Merged {
+    let kind = Kind::of_text(name, || Some(base.to_owned()));
+    by_lines(base, ours, theirs, why, kind)
+}
+
+/// Merges by lines of bytes, as the document at `name`: what git's driver falls back to when a side isn't UTF-8
+/// text. The merged bytes, and where they conflict. A clean merge that isn't UTF-8 text, or doesn't read as the
+/// base's kind, where the base did, is a conflict on the whole document, so git leaves it for a person.
+#[must_use]
+pub fn merge_bytes(name: &Path, base: &[u8], ours: &[u8], theirs: &[u8]) -> (Vec<u8>, Vec<Conflict>) {
+    let (merged, lines) = lines::merge_bytes(base, ours, theirs);
+    let mut conflicts = at_lines(&lines);
+    if conflicts.is_empty() {
+        let base_text = std::str::from_utf8(base).ok();
+        let kind = Kind::of_text(name, || base_text.map(str::to_owned));
+        conflicts.extend(base_text.and_then(|base| unread(kind, base, &merged)));
+    }
+    (merged, conflicts)
 }
 
 /// A binary document's merge (M6 T13a), which is never a splice: the side whose bytes stand whole, theirs where
@@ -318,18 +341,37 @@ where
 /// read, a newer version than it knows, a fixture written not to), the line merge's own result stands.
 fn by_lines(base: &str, ours: &str, theirs: &str, why: String, kind: Option<Kind>) -> Merged {
     let merged = lines::merge(base, ours, theirs);
-    let mut conflicts: Vec<Conflict> =
-        merged.conflicts.iter().map(|line| Conflict { at: format!("line {line}"), why: None }).collect();
-    let checked = kind.filter(|kind| kind.read(base).is_ok());
-    if let (true, Some(kind)) = (conflicts.is_empty(), checked)
-        && let Err(error) = kind.read(&merged.text)
-    {
-        conflicts.push(Conflict {
-            at: String::new(),
-            why: Some(format!("the line merge doesn't read as a {kind:?} document: {error}")),
-        });
+    let mut conflicts = at_lines(&merged.conflicts);
+    if conflicts.is_empty() {
+        conflicts.extend(unread(kind, base, merged.text.as_bytes()));
     }
     Merged { text: merged.text, how: How::ByLines { why }, conflicts, notes: Vec::new() }
+}
+
+/// A line merge's conflicts, at the lines their markers start on.
+fn at_lines(lines: &[usize]) -> Vec<Conflict> {
+    lines.iter().map(|line| Conflict { at: format!("line {line}"), why: None }).collect()
+}
+
+/// The conflict on the whole document of a clean line merge, `merged`, that isn't UTF-8 text or doesn't read as
+/// `kind`, where `base` does. `None` if it reads, or there's no kind, or the base doesn't read either. A reader that
+/// panics, on either, is a conflict too: this is what the driver falls back to when the merge by path panicked, so
+/// nothing here may end it before it writes.
+fn unread(kind: Option<Kind>, base: &str, merged: &[u8]) -> Option<Conflict> {
+    let kind = kind?;
+    let read = |text: &str| std::panic::catch_unwind(AssertUnwindSafe(|| kind.read(text)));
+    let failed = |what: &str| format!("reading {what} as a {kind:?} document failed");
+    let why = match read(base) {
+        Ok(Err(_)) => return None,
+        Err(_) => failed("the base"),
+        Ok(Ok(_)) => match std::str::from_utf8(merged).map(read) {
+            Ok(Ok(Ok(_))) => return None,
+            Ok(Ok(Err(error))) => format!("the line merge doesn't read as a {kind:?} document: {error}"),
+            Ok(Err(_)) => failed("the line merge"),
+            Err(_) => format!("the line merge isn't UTF-8 text, so it doesn't read as a {kind:?} document"),
+        },
+    };
+    Some(Conflict { at: String::new(), why: Some(why) })
 }
 
 /// A value with the text that spells it, and where.

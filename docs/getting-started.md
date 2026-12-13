@@ -258,6 +258,7 @@ What to know when resolving:
 
 - **The labels are always `ours` and `theirs`,** as the driver can't tell a merge from a rebase. In a rebase, `ours` is the branch you rebase onto and `theirs` the commit being replayed, the reverse of a merge.
 - **The markers are seven characters,** whatever `conflict-marker-size` says. In a criss-cross merge, git merges the two bases with the same driver first; set `git config merge.sapphire-document.recursive text` to have git merge those by lines itself.
+- **A conflict with no markers:** where a merge by lines comes out clean but doesn't read as the document the base did (a byte that isn't UTF-8, a value one side broke, a material whose family one side changed), git stops with the file merged but unmarked, and the driver's message names the conflict on the whole document and why. Fix the file until it reads, or take one side whole (`git checkout --ours <file>` or `--theirs`), then `git add` it.
 - **A marker inside a multi-line string or a `/* */` comment** (only a merge by lines puts one there) reads as part of it, so the file may still parse: git still stops the merge, but look for `<<<<<<<` before you `git add`. Elsewhere a marker stops the file reading, and the editor and `content-check` name it as an unresolved merge conflict, at the value its label names.
 
 ## Troubleshooting

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use bevy_reflect::{
     FromReflect, GetTypeRegistration, PartialReflect, Reflect, ReflectMut, ReflectRef, Typed,
 };
-use sapphire_document::merge::{How, Merged, Side, merge};
+use sapphire_document::merge::{How, Merged, Side, merge, merge_by_lines};
 use sapphire_document::problem::{self, At};
 use sapphire_document::walk::{self, PropertyKind};
 use sapphire_document::{Document, Kind, Outcome, Property, PropertyPath, Schema, Step, kinds, registry_of};
@@ -806,4 +806,97 @@ fn sides_this_build_cant_read_keep_the_line_merge() {
     assert!(matches!(merged.how, How::ByLines { .. }), "{merged:?}");
     assert!(merged.is_clean(), "{merged:?}");
     assert_eq!(merged.text, ours.replace("intensity: 6.0", "intensity: 7.0"));
+}
+
+/// An environment material, as the line merges below change it.
+const WALL: &str = "content/samples/environment/wall.material.ron";
+
+/// The merge driver run on three sides (base, ours, theirs) of the document at `name`, in a folder of its own: its exit code, the bytes
+/// it wrote and what it said.
+fn drive(label: &str, name: &str, sides: [&[u8]; 3]) -> (Option<i32>, Vec<u8>, String) {
+    let dir = std::env::temp_dir().join(format!("sapphire_document_drive_{label}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    let paths = ["base", "ours", "theirs"].map(|side| dir.join(side));
+    for (path, bytes) in paths.iter().zip(sides) {
+        std::fs::write(path, bytes).expect("a side");
+    }
+    let out = dir.join("merged");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sapphire_document"))
+        .arg("merge")
+        .args(&paths)
+        .arg("-o")
+        .arg(&out)
+        .args(["--name", name])
+        .output()
+        .expect("the driver runs");
+    let merged = std::fs::read(&out).expect("it wrote the merge");
+    let _ = std::fs::remove_dir_all(&dir);
+    (output.status.code(), merged, String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+/// A side that isn't UTF-8 text (a Latin-1 byte in a comment of theirs, on a line ours didn't touch) merges by lines
+/// of bytes cleanly, but what that writes doesn't read as the material the base did: a conflict on the whole
+/// document, exit 1, so git doesn't commit it as merged.
+#[test]
+fn a_line_merge_of_bytes_that_doesnt_read_as_the_base_did_is_a_conflict() {
+    let base = support::read(WALL);
+    let ours = base.replace("roughness: 0.9,", "roughness: 0.5,");
+    let at = base.find("        alpha: Opaque,").expect("its alpha");
+    let theirs = [&base.as_bytes()[..at], b"        // caf\xe9\n", &base.as_bytes()[at..]].concat();
+    assert!(std::str::from_utf8(&theirs).is_err(), "Latin-1, not UTF-8");
+    let (code, merged, said) = drive("bytes", WALL, [base.as_bytes(), ours.as_bytes(), &theirs]);
+    assert!(said.contains("a side isn't UTF-8 text"), "{said}");
+    assert_eq!(code, Some(1), "a conflict: {said}");
+    assert!(said.contains("conflict at the document") && said.contains("isn't UTF-8 text"), "{said}");
+    assert!(!merged.windows(7).any(|line| line == b"<<<<<<<"), "no line clashed, so nothing's marked");
+
+    // The base not reading either keeps the line merge's own result, as a merge by lines of text does.
+    let newer = base.replace("version: 1", "version: 99");
+    let (ours, theirs) = (ours.replace("version: 1", "version: 99"), {
+        let at = theirs.windows(10).position(|line| line == b"version: 1").expect("its version");
+        [&theirs[..at], b"version: 99", &theirs[at + 10..]].concat()
+    });
+    let (code, _, said) = drive("bytes_newer", WALL, [newer.as_bytes(), ours.as_bytes(), &theirs]);
+    assert_eq!(code, Some(0), "{said}");
+}
+
+/// Ours makes the environment material a water one, and theirs breaks a value on another line: the sides aren't one
+/// kind, so they merge by lines, and what that writes doesn't read as the base's kind, where the base did.
+#[test]
+fn sides_of_two_kinds_whose_line_merge_doesnt_read_is_a_conflict() {
+    let base = support::read(WALL);
+    let ours = base.replace("EnvironmentMaterial", "WaterMaterial");
+    let theirs = base.replace("roughness: 0.9,", "roughness: \"rough\",");
+    let merged = merge(Path::new(WALL), &base, &ours, &theirs);
+    let How::ByLines { why } = &merged.how else { panic!("{merged:?}") };
+    assert!(why.contains("aren't the same kind"), "{why}");
+    let whole = merged.conflicts.iter().find(|conflict| conflict.at.is_empty());
+    let why = whole.and_then(|conflict| conflict.why.as_deref()).unwrap_or_default();
+    assert!(why.contains("doesn't read as a EnvironmentMaterial document"), "{merged:?}");
+    let (code, _, said) = drive("kinds", WALL, [base.as_bytes(), ours.as_bytes(), theirs.as_bytes()]);
+    assert_eq!(code, Some(1), "{said}");
+}
+
+/// The driver's fallback after a panic in the merge by path is a merge by lines held to the base's kind: a clean one
+/// that reads stands, and a clean one that doesn't is a conflict on the whole document.
+#[test]
+fn the_fallback_after_a_panic_is_held_to_the_bases_kind() {
+    let why = || "the merge by path failed".to_owned();
+    let ours = YARD.replace("cell_size: 16.0", "cell_size: 32.0");
+    let theirs = YARD.replace("intensity: 6.0", "intensity: 7.0");
+    let merged = merge_by_lines(Path::new(ZONE), YARD, &ours, &theirs, why());
+    assert_eq!(merged.how, How::ByLines { why: why() });
+    assert!(merged.is_clean(), "{merged:?}");
+    assert_eq!(merged.text, ours.replace("intensity: 6.0", "intensity: 7.0"));
+
+    let broken = YARD.replace("intensity: 6.0", "intensity: 7.0,,");
+    let merged = merge_by_lines(Path::new(ZONE), YARD, &ours, &broken, why());
+    assert_eq!(merged.conflicts.len(), 1, "{merged:?}");
+    let whole = &merged.conflicts[0];
+    assert!(whole.at.is_empty(), "{merged:?}");
+    assert!(
+        whole.why.as_deref().is_some_and(|why| why.contains("doesn't read as a Zone document")),
+        "{merged:?}"
+    );
 }

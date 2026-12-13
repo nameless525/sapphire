@@ -1864,6 +1864,7 @@ mod tests {
                                 || arg.starts_with("--field-crossfade")
                                 || arg == "--vines"
                                 || arg == "--grass-edge"
+                                || arg == "--far-land"
                                 || arg == "--foliage-palette"
                                 || arg == "--foliage-weather"
                                 || arg == "--max-encoders"

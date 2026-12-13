@@ -159,6 +159,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
   --grass-edge on|off            Ring grass takes the ground's colour toward the ring's edge (on), or not
+  --far-land on|off              A zone's backdrop placed (on: the nature zone's far ring and outcrops), or not
   --foliage-palette <n>          Every field kind draws its materials' palette n, not the zone's choice
   --foliage-weather on|off       Snow and wet on foliage in a weathered frame (the tier's), or none
   --effect-sheets on|off         Fight's sparks and dust as N4a's placeholder sheets
@@ -351,7 +352,7 @@ impl StreamChoice {
                 load: activate + 16.0,
                 release: activate + 32.0,
                 budget: StreamBudget { entities, ..settings.budget },
-                proxies: settings.proxies,
+                ..settings
             }),
         }
     }
@@ -1013,6 +1014,9 @@ pub(crate) struct Options {
     /// `--grass-edge on|off` (`dev` builds): whether the grass ring's blades take the ground's colour toward its
     /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
     pub grass_edge: Option<bool>,
+    /// `--far-land on|off` (`dev` builds): whether a zone's backdrop is placed (M6 W22: the nature zone's far ring and
+    /// its outcrops), the `nature-land` probe's two arms. `None`, the default, places it.
+    pub far_land: Option<bool>,
     /// `--foliage-palette <n>` (`dev` builds): every field kind draws palette `n` of its materials, 0 to 3, in
     /// place of its zone's choice (M6 G4b, `FieldSettings::palette`): the `forest-palettes` golden's.
     pub foliage_palette: Option<u8>,
@@ -1719,6 +1723,9 @@ impl Options {
         }
         if self.no_fog_volumes {
             content.without_fog_volumes();
+        }
+        if self.far_land == Some(false) {
+            content.without_far_land();
         }
         if self.precipitation == Some(false) {
             content.without_precipitation();
@@ -3761,6 +3768,19 @@ impl Options {
                         ));
                     }
                     options.grass_edge = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--far-land" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the far ring and the outcrops against the land without them, which only \
+                             `dev` builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.far_land = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),

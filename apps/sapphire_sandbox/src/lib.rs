@@ -829,6 +829,8 @@
 //!   holds them undrawn (`off`). Unset, the tier's: on. The `hanging-plants` probe's two arms.
 //! - `--grass-edge on|off`: whether the grass ring's blades take the ground's colour as they shrink toward its
 //!   edge (M6 G4b, `on`), or keep their own (`off`). Unset, the tier's: on. The `grass-ring-edge` probe's arms.
+//! - `--far-land on|off`: whether a zone's backdrop is placed (M6 W22, `on`): the nature zone's far ring and its
+//!   outcrops; `off` leaves them out. The `nature-land` probe's two arms.
 //! - `--foliage-palette <n>`: every field kind draws palette `n` (0 to 3) of its materials in place of its zone's
 //!   choice (M6 G4b); a material holding fewer draws its first. The `forest-palettes` golden's.
 //!

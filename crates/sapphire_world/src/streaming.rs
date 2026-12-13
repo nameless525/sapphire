@@ -146,15 +146,30 @@ pub struct StreamSettings {
     /// Each cell loads and places its proxy too, where its zone cooked one (M6 J7b, the
     /// [module docs](self#far-cells-proxies-m6-j7b)): on where the renderer draws far cells as their proxies.
     pub proxies: bool,
+    /// The zone's [backdrop](sapphire_zone::Place::Backdrop) is placed: on unless a measure leaves it out (M6 W22's
+    /// `--far-land off`, the far ring's and the outcrops' arm).
+    pub backdrop: bool,
 }
 
 impl StreamSettings {
     /// Desktop's: past the fog's first distance at a street's scale, and about a hundred 64 m cells.
-    pub const DESKTOP: Self =
-        Self { activate: 256.0, load: 320.0, release: 384.0, budget: StreamBudget::DESKTOP, proxies: false };
+    pub const DESKTOP: Self = Self {
+        activate: 256.0,
+        load: 320.0,
+        release: 384.0,
+        budget: StreamBudget::DESKTOP,
+        proxies: false,
+        backdrop: true,
+    };
     /// A phone's: a quarter of the cells, for a quarter of §3.4's draws.
-    pub const MOBILE: Self =
-        Self { activate: 128.0, load: 176.0, release: 224.0, budget: StreamBudget::MOBILE, proxies: false };
+    pub const MOBILE: Self = Self {
+        activate: 128.0,
+        load: 176.0,
+        release: 224.0,
+        budget: StreamBudget::MOBILE,
+        proxies: false,
+        backdrop: true,
+    };
 }
 
 /// What hosts a zone's entities: the streamer says what should exist, in the zone's space, and this makes
@@ -800,8 +815,8 @@ impl<P> Streamer<P> {
     fn build(&mut self, generation: u32, server: &AssetServer) {
         let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
         let proxies = self.settings.proxies;
-        let backdrop =
-            zone.backdrop.as_ref().map(|contents| StreamPlace::new(BACKDROP, contents, zone, proxies));
+        let backdrop = (zone.backdrop.as_ref().filter(|_| self.settings.backdrop))
+            .map(|contents| StreamPlace::new(BACKDROP, contents, zone, proxies));
         let cells = zone
             .cells
             .iter()

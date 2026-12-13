@@ -1450,6 +1450,8 @@ pub struct Content {
     /// Zones' fog volumes are drawn (M6 V2); off, none is taken or declared (`--no-fog-volumes`, which the
     /// scenes captured in the nature zone before them keep).
     fog_volumes: bool,
+    /// Zones' backdrops are placed (M6 W22); off, none is (`--far-land off`).
+    far_land: bool,
     /// The weather's storm sky draws; off, no zone declares the sky's storm variants (`--storm-sky off`, M6 Y4,
     /// with `Scene::set_storm_sky`).
     storm_sky: bool,
@@ -1867,9 +1869,20 @@ impl Content {
         self.stream_pace = pace;
     }
 
-    /// `settings` at the stage's pace ([`Self::set_stream_pace`]): what every zone's streamer is made with.
+    /// `settings` at the stage's pace ([`Self::set_stream_pace`]), its backdrop left out if
+    /// [`Self::without_far_land`] said so: what every zone's streamer is made with.
     pub(crate) fn paced(&self, settings: StreamSettings) -> StreamSettings {
-        StreamSettings { budget: StreamBudget { pace: self.stream_pace, ..settings.budget }, ..settings }
+        StreamSettings {
+            budget: StreamBudget { pace: self.stream_pace, ..settings.budget },
+            backdrop: settings.backdrop && self.far_land,
+            ..settings
+        }
+    }
+
+    /// Places no zone's backdrop from here on (`--far-land off`, M6 W22): the nature zone's far ring and its
+    /// outcrops, which stand in it, so a measure prices them against the land without them.
+    pub fn without_far_land(&mut self) {
+        self.far_land = false;
     }
 
     /// Draws no storm sky from here on (`--storm-sky off`, M6 Y4, beside `Scene::set_storm_sky`): no zone
@@ -2145,6 +2158,7 @@ impl Content {
             precipitation: true,
             stream_pace: StreamPace::Clock,
             fog_volumes: true,
+            far_land: true,
             storm_sky: true,
             sky_optics: true,
             beams: true,

@@ -6158,7 +6158,14 @@ mod foliage {
             grass_chunks: u32::MAX,
             pace: StreamPace::Clock,
         };
-        let settings = StreamSettings { activate: 40.0, load: 60.0, release: 80.0, budget, proxies: false };
+        let settings = StreamSettings {
+            activate: 40.0,
+            load: 60.0,
+            release: 80.0,
+            budget,
+            proxies: false,
+            backdrop: true,
+        };
         let mut streamer = Streamer::new(zone, settings);
         let mut host = Host::default();
         let start = Stopwatch::start();

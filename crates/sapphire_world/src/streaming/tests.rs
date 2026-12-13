@@ -103,6 +103,7 @@ fn settings() -> StreamSettings {
         release: 128.0,
         budget: StreamBudget { entities: 1_000, micros: 1_000_000, grass_chunks: 8, pace: StreamPace::Clock },
         proxies: false,
+        backdrop: true,
     }
 }
 

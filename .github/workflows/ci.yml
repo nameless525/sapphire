@@ -1286,51 +1286,74 @@ jobs:
           python3 .github/scripts/app_tests_bundle.py run play_in_game -- --ignored --test-threads=1 --nocapture
           --exact a_scripted_session_reaches_the_running_game
 
+  # The gated lanes this run takes (M6 Z3), chosen once on what it changes against `main` (`pr_gates.py`): a
+  # stacked line's top is based on the pull request below it, whose runs are cancelled, so its own diff can be
+  # counts and goldens while the line changed the renderer. The head is diffed against its merge base with `main`
+  # in a blob-less clone (trees alone: seconds), with no 300-file limit as GitHub's `paths` and the compare API
+  # have. Every flash lane on the nightly run and on a dispatch; on a pull request whose change can reach a judged
+  # fight's frames (`flash_lanes.py`'s `NO_FRAME` lists what can't), the default setting's; WARP's GPU suites on a
+  # pull request whose change touches what they test (`WARP_PATHS`).
+  pr-gates:
+    name: PR gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      lanes: ${{ steps.choose.outputs.lanes }}
+      warp: ${{ steps.choose.outputs.warp }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github/scripts
+      - name: Choose the gated lanes
+        id: choose
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ -n "$HEAD" ]; then
+            python3 .github/scripts/pr_gates.py --event "$GITHUB_EVENT_NAME" --against origin/main --head "$HEAD" \
+              >> "$GITHUB_OUTPUT"
+          else
+            python3 .github/scripts/pr_gates.py --event "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
+          fi
+
+  # WARP's GPU suites (`gpu-tests-warp.yml`, which runs by itself on every push to `main`) on a pull request whose
+  # change against `main` touches the packages they test, a shader, the manifests or lock file, or WARP's own files
+  # (M6 Z3). Its check to read is `GPU tests (dx12-warp)` under this job's name.
+  gpu-tests-warp:
+    name: WARP
+    needs: pr-gates
+    if: needs.pr-gates.outputs.warp == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/gpu-tests-warp.yml
+
   # Exit test 6's flashes (M4 A3, Z3c, A7): every frame at 480 × 270 on Desktop-High with the fights' cues,
   # judged by WCAG 2.3.1's general and red flash tests, with flashes reduced and at the default. The arena's
-  # fights are the sandbox's `flashes`: the scripted fight (1,700 frames) with the ultimate (450) on one runner
-  # and the stress fight (2,400) on another. The game that ships is `game_app`'s `flashes_in_the_ward`: the
-  # Lantern Ward's whole walk, 14,823 frames, its four fights, the gate's cutscene and every ultimate, in parts
-  # whose seconds together are the walk's, each drawing two seconds before its own. The nightly run's first
-  # lavapipe timings (run 43198623554) were 34 minutes for the scripted fight at default and 56 reduced, about
-  # 1.2 and 2.0 s a frame, so a part is about 3,800 frames at default and 3,100 reduced: an estimated 80 and
-  # 105 minutes, under the job's 180 with room for a ward frame dearer than the arena's. Rebalance the parts by
-  # the runs' own times. No pull request's lane fits it, so it runs on CI's nightly run and on a dispatch, from
-  # the same producer's build and cook; a change to the screen effects, the cues or a cinematic proves it
-  # locally on Metal (about 3 minutes a setting for the walk), or by a dispatch on its branch.
+  # fights are the sandbox's `flashes`: the scripted fight (1,700 frames) with the ultimate (450) on one runner,
+  # the stress fight (2,400) on another, and the boss fight on a third (M6 Z3: unrun since M4's exit run). The game
+  # that ships is `game_app`'s `flashes_in_the_ward`: the Lantern Ward's whole walk, 14,823 frames, its four fights,
+  # the gate's cutscene and every ultimate, in parts by frames (`SAPPHIRE_FLASH_PART=<from>..<to>`), each drawing
+  # two seconds before its own. The nightly run's first lavapipe timings (run 43198623554) were 34 minutes for the
+  # scripted fight at default and 56 reduced, about 1.2 and 2.0 s a frame. Split evenly by seconds, the ward's parts
+  # took 46 to 165 minutes at the default in four and 39 to 175 reduced in five (the nightlies of 2026-12-10 to 13,
+  # the garden's and the court's fights a frame three to five times the walk between them); since M6 Z3 they're
+  # split by that measured cost (`flash_lanes.py`'s `WARD_PARTS`), eight at the default estimated at 37 to 72
+  # minutes each and five reduced at 79 to 95, inside 180. The lanes are `pr-gates`': all on CI's nightly run and on
+  # a dispatch, the default setting's on a pull request whose change against `main` can reach a judged frame (M6
+  # Z3: the garden's ultimate failed on `main` from the nightly of 2026-12-12 while every pull request passed). A
+  # pull request's lanes are about 350 to 540 runner-minutes; the account runs 20 jobs at once, and replayed under
+  # that cap with WARP they added 6 to 14 minutes to a pull request's wall (M6 Z3's review, on lines 45 and 46's
+  # runs). The nightly's lanes come to about 1,070 to 1,190 job-minutes (947 to 951 before the boss fight).
   app-tests-flashes:
     name: App tests (vulkan-lavapipe, flashes ${{ matrix.flashes }}, ${{ matrix.fights }})
-    needs: app-tests-build
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: [app-tests-build, pr-gates]
+    if: needs.pr-gates.outputs.lanes != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - flashes: reduced
-            fights: the scripted fight and the ultimate
-            test: flashes
-            filter: the_scripted_fight_passes_wcag_2_3_1_with_flashes_reduced the_ultimate_passes_wcag_2_3_1_with_flashes_reduced
-          - flashes: default
-            fights: the scripted fight and the ultimate
-            test: flashes
-            filter: the_scripted_fight_passes_wcag_2_3_1_by_default the_ultimate_passes_wcag_2_3_1_by_default
-          - flashes: reduced
-            fights: the stress fight
-            test: flashes
-            filter: the_stress_fight_passes_wcag_2_3_1_with_flashes_reduced
-          - flashes: default
-            fights: the stress fight
-            test: flashes
-            filter: the_stress_fight_passes_wcag_2_3_1_by_default
-          - { flashes: default, fights: the ward 1/4, test: flashes_in_the_ward, part: 1/4 }
-          - { flashes: default, fights: the ward 2/4, test: flashes_in_the_ward, part: 2/4 }
-          - { flashes: default, fights: the ward 3/4, test: flashes_in_the_ward, part: 3/4 }
-          - { flashes: default, fights: the ward 4/4, test: flashes_in_the_ward, part: 4/4 }
-          - { flashes: reduced, fights: the ward 1/5, test: flashes_in_the_ward, part: 1/5 }
-          - { flashes: reduced, fights: the ward 2/5, test: flashes_in_the_ward, part: 2/5 }
-          - { flashes: reduced, fights: the ward 3/5, test: flashes_in_the_ward, part: 3/5 }
-          - { flashes: reduced, fights: the ward 4/5, test: flashes_in_the_ward, part: 4/5 }
-          - { flashes: reduced, fights: the ward 5/5, test: flashes_in_the_ward, part: 5/5 }
+        include: ${{ fromJSON(needs.pr-gates.outputs.lanes) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:

@@ -11,6 +11,8 @@ import re
 import shlex
 import unittest
 
+import flash_lanes
+
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 # Where Cargo finds an integration test target of each package the lanes run.
@@ -59,7 +61,7 @@ def environment(text: str) -> dict[str, str]:
 
 def runs(text: str) -> list[tuple[str, list[str]]]:
     """Each `app_tests_bundle.py run <target> -- <arguments>`, with the environment's names put in, and the flash
-    matrix's `flashes` filters, which its step passes through `$FLASH_FILTER`."""
+    lanes' filters (`flash_lanes.py`), which their step passes through `$FLASH_FILTER`."""
     env = environment(text)
     found = []
     for command in commands(text):
@@ -69,9 +71,16 @@ def runs(text: str) -> list[tuple[str, list[str]]]:
         rest = match.group(2)
         for name, value in env.items():
             rest = rest.replace("${" + name + "}", value).replace("$" + name, value)
+        if "${tier//-/_}" in rest:
+            # The exit day's lanes name their tier (`exit-day-desktop-high`), which the step's shell turns into the
+            # test's suffix: one run for each lane of the matrix.
+            for tier in sorted(set(re.findall(r"\bexit-day-([a-z]+(?:-[a-z]+)*)", text))):
+                found.append((match.group(1), shlex.split(rest.replace("${tier//-/_}", tier.replace("-", "_")))))
+            continue
         if "$FLASH_FILTER" in rest:
-            for filters in re.findall(r"^\s+filter: (.+)$", text, re.M):
-                found.append((match.group(1), rest.replace("$FLASH_FILTER", filters).split()))
+            for lane in flash_lanes.LANES:
+                if lane["test"] == match.group(1):
+                    found.append((match.group(1), rest.replace("$FLASH_FILTER", lane["filter"]).split()))
             continue
         found.append((match.group(1), shlex.split(rest)))
     return found
@@ -120,9 +129,21 @@ class CiStepsTests(unittest.TestCase):
         )
         self.assertEqual(names(["--ignored", "--test-threads=1", "--skip", "a", "--exact", "b"]), ["a", "b"])
 
+    def test_the_exit_days_tier_is_each_lanes(self):
+        text = (
+            "        lane: [walk-desktop-low, exit-day-desktop-high, exit-day-mobile-low]\n"
+            "      - name: day\n        run: |\n"
+            "          python3 .github/scripts/app_tests_bundle.py run replays -- --exact \"d_on_${tier//-/_}\"\n"
+        )
+        self.assertEqual(
+            runs(text), [("replays", ["--exact", "d_on_desktop_high"]), ("replays", ["--exact", "d_on_mobile_low"])]
+        )
+
     def test_every_step_runs_a_built_target_and_names_tests_that_exist(self):
         text = WORKFLOW.read_text()
-        built = set(re.findall(r"--test (\w+)", text))
+        # What the App tests' producer builds, not what another job's `cargo test` names.
+        producer = "".join(re.findall(r"^  app-tests-build:\n((?:(?:    .*)?\n)*)", text, re.M))
+        built = set(re.findall(r"--test (\w+)", producer))
         found = runs(text)
         self.assertGreater(len(found), 20, "the reader found too few steps: has the workflow's shape changed?")
         problems = []

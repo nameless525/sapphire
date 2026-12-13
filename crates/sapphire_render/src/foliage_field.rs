@@ -45,7 +45,8 @@
 //!   finds its plant by halving the runs (`foliage.wgsl`'s `field_plant`). No first instance and no
 //!   base vertex, so it draws on every backend the renderer does (the iOS Simulator has neither).
 //!   Each draw's record is a uniform block at a dynamic offset. Draws past the tier's cap
-//!   ([`FieldSettings::max_draws`]) are left out, coarsest first, and counted.
+//!   ([`FieldSettings::max_draws`]) are left out, coarsest first, and counted; in the main view a tree the cap
+//!   has no room for draws as its impostors instead (M6 G2f, below).
 //! - **Spot lights' tiles (M6 G2d):** each spot tile a frame draws lists the casting kinds' chunks
 //!   whose boxes its view holds (`SpotFit::holds`), at the level they cast at in the cascades, through
 //!   their canopy proxies where the tier casts them, and draws them after the instances; grass casts into
@@ -94,6 +95,16 @@
 //! tier's top (M6 W16b: Desktop-Low's from half the desktop cook's side), and a tier change gives the kinds'
 //! atlases again from the new one ([`Renderer::set_field_atlases`](crate::Renderer::set_field_atlases)), keeping
 //! the plants and building nothing.
+//!
+//! **Under the cap (M6 G2f):** where the main view lists more draws than the cap and a kind there has an atlas
+//! ([`FieldSettings::cap_impostors`], every tier's), the impostor draws are kept first, a draw a kind, and the cap
+//! cuts its list (finest and nearest first; within a level, the kinds with an atlas last, since they have
+//! somewhere to go) at the latest place where the groups before the cut and the impostor draws fit: past the cut, a kind with an atlas draws its chunks as its impostors (each still holding and casting
+//! its own level), and the rest share what is left, the coarsest left out first. So Mobile-Low's 40 draws, full on
+//! the forest walk, never leave the far trees out: the horizon stays, at the cost of trees nearer than the switch
+//! past the cut drawing as impostors. The cut holds as it moves: a group that joined the frame before ranks after
+//! the other levels and comes back only with room for it twice. The cascades' cap is as before: impostors cast
+//! nothing.
 //!
 //! # Previews and crossfades (M6 G2c)
 //!
@@ -195,8 +206,8 @@ pub(crate) fn fade_words(step: u32) -> (u32, u32) {
     (step, step | FADE_OUT)
 }
 
-/// The level a listed chunk drawn as impostors takes (M6 W16): past every mesh level, so the cap leaves its
-/// draws out first.
+/// The level a listed chunk drawn as impostors takes (M6 W16): past every mesh level, so its draws rank last (the
+/// main view's cap keeps them first all the same where [`FieldSettings::cap_impostors`] is on, M6 G2f).
 const IMPOSTOR_LEVEL: u8 = LEVELS as u8;
 
 /// Views a side of an impostor atlas (`sapphire_pipeline::bake::foliage::impostor::VIEWS`).
@@ -372,6 +383,12 @@ pub struct FieldSettings {
     /// Whether a chunk's level switch crossfades by dither over [`CROSSFADE_SECONDS`] (M6 G2c, the
     /// sandbox's `--field-crossfade`); off, it pops.
     pub crossfade: bool,
+    /// Whether the main view's cap draws a tree it has no room for as its kind's impostors (M6 G2f, the sandbox's
+    /// `--cap-impostors`, `dev`): where the view lists more than [`Self::max_draws`], the impostor draws are kept
+    /// first and a kind with an atlas whose nearer level doesn't fit joins them, so a far tree is never left out.
+    /// Off, the cap leaves out the coarsest first, impostors included, as before G2f. Every tier's is on.
+    #[serde(skip_serializing_if = "is_on")]
+    pub cap_impostors: bool,
     /// How near, in whole metres from the camera to a chunk's nearest point, a vine kind's chunks draw and
     /// cast, each at its coarsest level (M6 G10): Mobile-Low's 30. 0 (the default) draws vines as every other
     /// kind, at the level their distance chooses, as far as the field reaches. A preview's forced level (M6 G2c,
@@ -418,6 +435,7 @@ impl Default for FieldSettings {
             impostors: true,
             spot_casters: true,
             crossfade: true,
+            cap_impostors: true,
             vine_reach: 0,
             vines: true,
             grass_edge: true,
@@ -512,12 +530,15 @@ pub struct FieldStats {
     pub chunks_culled: u32,
     pub chunks_drawn: u32,
     /// Of those, the chunks crossfading between two levels, each drawn at both (M6 G2c), and the fades
-    /// ended because the cap would have left out a fading draw, parting a chunk's two levels.
+    /// ended because the cap would have left out a fading draw, parting a chunk's two levels, or (M6 G2f) the
+    /// frame was over the cap with a kind that draws impostors, whose cut no fading level joins.
     pub chunks_fading: u32,
     pub fades_over_cap: u32,
     /// The main view's plants drawn by level, LOD0 first.
     pub plants_by_level: [u32; LEVELS],
-    /// The main view's draws, and those past the cap left out.
+    /// The main view's draws, and those past the cap left out, whose plants draw nowhere: since M6 G2f a tree
+    /// group past the cap's cut draws as its kind's impostors and isn't counted here (see
+    /// [`Self::cap_impostors`]).
     pub draws: u32,
     pub draws_over_cap: u32,
     /// Over the cascades drawn: chunks that cast, chunks of kinds that cast no shadow left out,
@@ -548,6 +569,9 @@ pub struct FieldStats {
     /// The main view's plants drawn as impostors (M6 W16), and its impostor draws, within the cap.
     pub impostors: u32,
     pub impostor_draws: u32,
+    /// Of those plants, the ones the main view's cap drew as impostors in the place of a nearer level it had no room
+    /// for (M6 G2f, [`FieldSettings::cap_impostors`]).
+    pub cap_impostors: u32,
     /// The kinds' impostor atlases' bytes on the GPU (M6 W16): resident while their kinds are set, from the tier's
     /// top (M6 W16b). Spec §3.4's row: 64 MiB on Desktop-High, 16 on the other tiers.
     pub atlas_bytes: u64,
@@ -913,9 +937,25 @@ struct FieldLists {
     vines_near: bool,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
+    /// Where the frame's cap draws trees it has no room for as impostors (M6 G2f, [`FieldSettings::cap_impostors`]),
+    /// the light list an impostor's run takes (the empty one's index, 0 off the per-object path).
+    cap_impostors: Option<u32>,
     /// Whether the last [`Self::list_draws`] left out a crossfading draw (M6 G2c).
     fades_left_out: bool,
     groups: Vec<Group>,
+    /// [`Self::fit_impostors`]' scratch (M6 G2f): each level group's draws, its kind where it could join its
+    /// impostors and whether it joined them the frame before, the kinds whose impostors draw, and the kinds
+    /// joining them.
+    fit: Vec<(u32, Option<u32>, bool)>,
+    fit_held: Vec<u32>,
+    fit_joined: Vec<u32>,
+    /// The (kind, level) groups the main view's cap joined to their impostors the frame before (M6 G2f), so a
+    /// group past the cut stays past it while it still competes: [`Self::group_listed`] ranks them after every
+    /// other level group, and one comes back only with room for it twice, even on a frame that would fit. They
+    /// belong to the view and the tier's cap they were made under, so a camera cut, new kinds or a change of
+    /// `fit_under` (the cap and level distances they were made under) forgets them (the review's R10).
+    fit_last: Vec<(u32, u8)>,
+    fit_under: (u32, [u32; LEVELS - 1]),
     runs: Vec<Run>,
     blocks: Vec<FieldDrawBlock>,
     draws: Vec<FieldDraw>,
@@ -1337,6 +1377,9 @@ impl FieldLists {
         self.grass_ring = settings.grass_ring as f32;
         self.vines_near = settings.vine_reach > 0;
         self.palette = settings.palette;
+        // A preview's forced level (M6 G2c) shows that level, so its cap leaves out as it always did.
+        self.cap_impostors = (settings.impostors && settings.cap_impostors && preview.level.is_none())
+            .then(|| frame.lights.map_or(0, |lights| lights.base));
         self.listed.clear();
         // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
         if frame.lights.is_some_and(|lights| lights.changed) || frame.lights.is_some() != self.lit_last {
@@ -1489,6 +1532,13 @@ impl FieldLists {
         }
         let (start, blocks, runs) = (self.draws.len(), self.blocks.len(), self.runs.len());
         let main = ListView::Main { proxies: preview.proxies };
+        // The cut's memory (M6 G2f) is the last view's under the last cap: a camera cut or a change of the tier's
+        // cap or distances starts afresh, so no unrelated view's groups are held as impostors.
+        let under = (settings.max_draws, settings.level_distances);
+        if frame.cut || under != self.fit_under {
+            self.fit_last.clear();
+            self.fit_under = under;
+        }
         let mut over = self.list_draws(settings.max_draws, main);
         // The cap never parts a fading chunk's two levels: where it leaves out any fading draw, every fade
         // ends this frame and its chunk draws its new level steady, listed afresh.
@@ -1591,38 +1641,43 @@ impl FieldLists {
     /// Turns [`Self::listed`] into draws, at most `cap` of them: one a kind, level and submesh, over
     /// its chunks' plants merged into runs. Finest levels first (a tier's near vines with them, M6
     /// G10), and within a level the groups nearest the eye first (by their nearest chunk), so the cap
-    /// leaves out the coarsest and, of those, the farthest. With `view`'s proxies on, a kind with a
+    /// leaves out the coarsest and, of those, the farthest; in the main view with the frame's
+    /// [`FieldSettings::cap_impostors`] (M6 G2f), a tree the cap has no room for draws as its impostors instead
+    /// ([`Self::fit_impostors`]). With `view`'s proxies on, a kind with a
     /// canopy proxy draws its opaque submeshes and its proxy instead of its cut-out ones; only a
     /// cascade's count as casters. A crossfading chunk's levels group by their fade word, and draw
-    /// every submesh alpha-tested. Returns how many were left out.
+    /// every submesh alpha-tested. Returns how many were left out: draws whose plants draw nowhere.
     fn list_draws(&mut self, cap: u32, view: ListView) -> u32 {
         if matches!(view, ListView::Main { .. }) {
             // The main view's counts at draw time are its last listing's: a cap that ends the fades lists the
             // field again, and that listing counts them afresh.
             self.stats.impostors = 0;
             self.stats.impostor_draws = 0;
+            self.stats.cap_impostors = 0;
             self.stats.vines_drawn = 0;
         }
-        self.listed.sort_unstable();
-        self.groups.clear();
         self.fades_left_out = false;
-        let mut at = 0;
-        while at < self.listed.len() {
-            let Listed { level, kind, crossfade, .. } = self.listed[at];
-            let same = |l: &Listed| l.level == level && l.kind == kind && l.crossfade == crossfade;
-            let end = at + self.listed[at..].iter().take_while(|l| same(l)).count();
-            let near = self.listed[at..end].iter().map(|listed| listed.near).min().unwrap_or(0);
-            self.groups.push((level, near, at..end));
-            at = end;
+        self.group_listed(false);
+        // The mesh levels' share of the cap: all of it, or what the impostor draws leave (M6 G2f).
+        let mut meshes = cap;
+        if matches!(view, ListView::Main { .. }) && self.cap_impostors.is_none() {
+            self.fit_last.clear();
         }
-        // A tier's near vines (M6 G10) draw at their coarsest level, but only within its reach: the cap ranks
-        // them with the finest, so a view at its cap keeps them and leaves out the far coarse groups.
-        let (listed, kinds, vines_near) = (&self.listed, &self.kinds, self.vines_near);
-        let rank = |level: u8, at: usize| {
-            let vine = vines_near && level != IMPOSTOR_LEVEL && kinds[listed[at].kind as usize].vine;
-            if vine { 0 } else { level }
-        };
-        self.groups.sort_unstable_by_key(|(level, near, at)| (rank(*level, at.start), *near, at.start));
+        if let (ListView::Main { proxies }, Some(list)) = (view, self.cap_impostors) {
+            match self.fit_impostors(cap, proxies, list) {
+                Fit::AsListed => {}
+                Fit::EndFades => {
+                    self.fades_left_out = true;
+                    return 0;
+                }
+                Fit::Meshes { cap, demoted } => {
+                    meshes = cap;
+                    if demoted {
+                        self.group_listed(true);
+                    }
+                }
+            }
+        }
         let (mut made, mut over) = (0u32, 0u32);
         for index in 0..self.groups.len() {
             let (level, near, ref range) = self.groups[index];
@@ -1702,7 +1757,7 @@ impl FieldLists {
                 submeshes.iter().filter(|submesh| proxy.is_none() || submesh.coverage == Coverage::Opaque);
             let made_before = made;
             for submesh in kept.chain(proxy.as_ref()) {
-                if made == cap {
+                if made == meshes {
                     over += 1;
                     self.fades_left_out |= crossfade != 0;
                     continue;
@@ -1755,6 +1810,174 @@ impl FieldLists {
         }
         over
     }
+
+    /// Sorts [`Self::listed`] and groups it into [`Self::groups`] (a kind's chunks at a level and fade word each),
+    /// ranked as the cap takes them; `joining` (M6 G2f, a main view over its cap with impostors), within a level the
+    /// groups of kinds without an impostor rank first, since one the cap leaves out draws nowhere, where a tree
+    /// with one joins its impostors; and the level groups that joined the frame before ([`Self::fit_last`]) rank
+    /// after every other level group (before the impostors'), so the cut takes them first.
+    fn group_listed(&mut self, joining: bool) {
+        self.listed.sort_unstable();
+        self.groups.clear();
+        let mut at = 0;
+        while at < self.listed.len() {
+            let Listed { level, kind, crossfade, .. } = self.listed[at];
+            let same = |l: &Listed| l.level == level && l.kind == kind && l.crossfade == crossfade;
+            let end = at + self.listed[at..].iter().take_while(|l| same(l)).count();
+            let near = self.listed[at..end].iter().map(|listed| listed.near).min().unwrap_or(0);
+            self.groups.push((level, near, at..end));
+            at = end;
+        }
+        // A tier's near vines (M6 G10) draw at their coarsest level, but only within its reach: the cap ranks
+        // them with the finest, so a view at its cap keeps them and leaves out the far coarse groups.
+        let (listed, kinds, vines_near) = (&self.listed, &self.kinds, self.vines_near);
+        let rank = |level: u8, at: usize| {
+            let vine = vines_near && level != IMPOSTOR_LEVEL && kinds[listed[at].kind as usize].vine;
+            if vine { 0 } else { level }
+        };
+        let (resolved, last) = (&self.resolved, &self.fit_last);
+        let joins = |level: u8, at: usize| {
+            joining && level != IMPOSTOR_LEVEL && resolved[listed[at].kind as usize].impostor.is_some()
+        };
+        let joined = |level: u8, at: usize| joins(level, at) && last.contains(&(listed[at].kind, level));
+        self.groups.sort_unstable_by_key(|(level, near, at)| {
+            let impostor = *level == IMPOSTOR_LEVEL;
+            (
+                impostor,
+                joined(*level, at.start),
+                rank(*level, at.start),
+                joins(*level, at.start),
+                *near,
+                at.start,
+            )
+        });
+    }
+
+    /// The draws [`Self::groups`]' `index`th makes in the main view, `proxies` as its preview says: an impostor
+    /// group's one (none where its kind's impostor can't draw), a level's a submesh each.
+    fn group_draws(&self, index: usize, proxies: bool) -> u32 {
+        let (level, _, ref range) = self.groups[index];
+        let resolved = &self.resolved[self.listed[range.start].kind as usize];
+        if level == IMPOSTOR_LEVEL {
+            return u32::from(resolved.impostor.is_some());
+        }
+        let submeshes = resolved.levels.get(usize::from(level)).map_or(&[][..], Vec::as_slice);
+        let proxy = resolved.proxy.filter(|_| proxies);
+        let kept = submeshes.iter().filter(|submesh| proxy.is_none() || submesh.coverage == Coverage::Opaque);
+        kept.count() as u32 + u32::from(proxy.is_some())
+    }
+
+    /// The main view's cap with its trees' impostors (M6 G2f): where [`Self::groups`] make more than `cap` draws
+    /// and a kind there draws impostors, the cap cuts the groups, in its order (within a level, the trees that can
+    /// join their impostors after the groups that can't, [`Self::group_listed`]), where every group before the cut
+    /// draws whole and, past it, each group of a kind with an impostor joins its impostors (its chunks listed at
+    /// the impostor's level, taking `list`, the light list an impostor's run takes) and the rest share what room
+    /// is left, coarsest and farthest left out first as before. The cut is the latest that keeps the groups
+    /// before it, the impostor draws (a kind's one) and those joining within the cap. So a far tree draws as an
+    /// impostor rather than not at all, at the cost of the nearest groups past the cut drawing as impostors too.
+    /// The cut holds (no flicker as it moves by a group from frame to frame): the groups that joined the frame
+    /// before ([`Self::fit_last`]) rank after the other level groups, and one comes back only with room for it
+    /// twice, on a frame that fits as on one over the cap; a frame that fits with nothing joined before is as
+    /// listed. A frame with a crossfade (the desktops) over the cap ends its fades first, so no fading level
+    /// joins.
+    fn fit_impostors(&mut self, cap: u32, proxies: bool, list: u32) -> Fit {
+        let draws: u32 = (0..self.groups.len()).map(|index| self.group_draws(index, proxies)).sum();
+        if draws <= cap && self.fit_last.is_empty() {
+            return Fit::AsListed;
+        }
+        // The kinds whose impostors draw already, and whether a level group could join its kind's.
+        self.fit_held.clear();
+        let (mut fading, mut joinable) = (false, false);
+        for (level, _, range) in &self.groups {
+            let Listed { kind, crossfade, .. } = self.listed[range.start];
+            fading |= crossfade != 0;
+            let impostor = self.resolved[kind as usize].impostor.is_some();
+            if *level != IMPOSTOR_LEVEL {
+                joinable |= impostor;
+            } else if impostor && !self.fit_held.contains(&kind) {
+                self.fit_held.push(kind);
+            }
+        }
+        // Under the cap with nothing joined the frame before, or a fade running (the desktops), as listed; but a
+        // frame that fits right after one that joined keeps them joined until they have room to spare.
+        if (self.fit_held.is_empty() && !joinable) || (draws <= cap && fading) {
+            self.fit_last.clear();
+            return Fit::AsListed;
+        }
+        if fading {
+            return Fit::EndFades;
+        }
+        // Ranked for joining, within a level the trees that can join after the groups that can't: each level
+        // group's draws and, where it could join its kind's impostors, its kind.
+        self.group_listed(true);
+        self.fit.clear();
+        for index in 0..self.groups.len() {
+            let (level, _, ref range) = self.groups[index];
+            let kind = self.listed[range.start].kind;
+            if level != IMPOSTOR_LEVEL {
+                let impostor = self.resolved[kind as usize].impostor.is_some();
+                let last = impostor && self.fit_last.contains(&(kind, level));
+                self.fit.push((self.group_draws(index, proxies), impostor.then_some(kind), last));
+            }
+        }
+        // The level groups rank before every impostor group, so `fit` is `groups`' head. From the latest cut back,
+        // until the groups before it and the impostor draws fit.
+        let (mut cut, mut meshes) = (self.fit.len(), self.fit.iter().map(|&(draws, ..)| draws).sum::<u32>());
+        self.fit_joined.clear();
+        while cut > 0 && meshes + (self.fit_held.len() + self.fit_joined.len()) as u32 > cap {
+            cut -= 1;
+            let (group, kind, _) = self.fit[cut];
+            meshes -= group;
+            if let Some(kind) =
+                kind.filter(|kind| !self.fit_held.contains(kind) && !self.fit_joined.contains(kind))
+            {
+                self.fit_joined.push(kind);
+            }
+        }
+        // A group that joined the frame before (ranked last) comes back only with room for it twice, so a cut
+        // that moves by a group's draws from frame to frame doesn't flip it.
+        while let Some(&(group, Some(kind), true)) = cut.checked_sub(1).and_then(|at| self.fit.get(at)) {
+            let hold = (self.fit_held.len() + self.fit_joined.len()) as u32;
+            let joins = !self.fit_held.contains(&kind) && !self.fit_joined.contains(&kind);
+            if meshes + hold + group <= cap || meshes - group + hold + u32::from(joins) > cap {
+                break;
+            }
+            cut -= 1;
+            meshes -= group;
+            if joins {
+                self.fit_joined.push(kind);
+            }
+        }
+        let mut demoted = false;
+        self.fit_last.clear();
+        for index in cut..self.fit.len() {
+            if self.fit[index].1.is_none() {
+                continue;
+            }
+            demoted = true;
+            let range = self.groups[index].2.clone();
+            let Listed { kind, level, .. } = self.listed[range.start];
+            self.fit_last.push((kind, level));
+            for listed in &mut self.listed[range] {
+                (listed.level, listed.list) = (IMPOSTOR_LEVEL, list);
+                self.stats.cap_impostors += listed.count;
+            }
+        }
+        let hold = (self.fit_held.len() + self.fit_joined.len()) as u32;
+        Fit::Meshes { cap: cap.saturating_sub(hold), demoted }
+    }
+}
+
+/// What [`FieldLists::fit_impostors`] made of a main view's groups (M6 G2f).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fit {
+    /// Draw them as listed, under the whole cap: they fit, or no kind among them draws impostors.
+    AsListed,
+    /// End the frame's fades and list again.
+    EndFades,
+    /// The mesh levels draw within `cap`, and the rest is the impostors'; `demoted`, some groups joined their
+    /// impostors, so the listing is grouped again.
+    Meshes { cap: u32, demoted: bool },
 }
 
 impl FoliageField {
@@ -1856,6 +2079,8 @@ impl FoliageField {
         }
         self.lists.kinds = kinds.to_vec();
         self.lists.cells.clear();
+        // New kinds: the cut's memory names the old ones' indices (M6 G2f).
+        self.lists.fit_last.clear();
         self.trail.reset();
         self.lists.repack();
         self.lists.cells_changed = true;

@@ -635,10 +635,11 @@ fn a_tree_of_fewer_levels_draws_its_coarsest_until_the_last_switch_then_impostor
     assert_eq!((draws[0].impostor, draws[0].level), (None, 1));
 }
 
+/// With the tier's cap impostors off (M6 G2f's `off` arm, as before it), the cap leaves out impostors first.
 #[test]
-fn the_cap_leaves_impostors_out_first() {
+fn without_cap_impostors_the_cap_leaves_impostors_out_first() {
     let mut lists = lists(&[true, true], vec![tree(4), kind(4)]);
-    let settings = FieldSettings { max_draws: 1, ..FieldSettings::default() };
+    let settings = FieldSettings { max_draws: 1, cap_impostors: false, ..FieldSettings::default() };
     let last = settings.level_distances[2] as f32;
     let far = chunk_plants(0.0, -(last + 20.0), 1);
     let farther = chunk_plants(0.0, -(last + 40.0), 1);
@@ -652,6 +653,285 @@ fn the_cap_leaves_impostors_out_first() {
         "the other kind's coarsest level, though farther"
     );
     assert_eq!(lists.stats.draws_over_cap, 1);
+
+    // With them on (every tier's), the impostor draw is kept and the kind without one is left out.
+    cull(&mut lists, &frame(&camera(), FieldSettings { cap_impostors: true, ..settings }));
+    let draws = lists.draws[lists.main.clone()].to_vec();
+    assert_eq!(draws.iter().map(|draw| draw.impostor).collect::<Vec<_>>(), [Some(0)]);
+    assert_eq!((lists.stats.draws_over_cap, lists.stats.cap_impostors), (1, 0));
+}
+
+/// The far forest on Mobile-Low (M6 G2f): near cover fills the cap, and past it a tree kind with an impostor stands
+/// at its level 2 and past its last switch, beside a young tree's kind without one. The cap keeps the near cover
+/// and one impostor draw holding both of the tree kind's chunks, nearest plant first as the cells order them, and
+/// leaves out the young tree's level alone; without cap impostors, the far tree's impostors went and its level 2
+/// drew.
+#[test]
+fn a_far_forest_under_a_full_cap_keeps_its_horizon() {
+    let mut lists =
+        lists(&[false, false, false, true, true], vec![kind(1), kind(1), kind(1), tree(4), kind(4)]);
+    let settings = FieldSettings { max_draws: 4, crossfade: false, ..FieldSettings::default() };
+    let [_, second, last] = settings.level_distances.map(|distance| distance as f32);
+    let cover = [chunk_plants(-0.5, -10.0, 2), chunk_plants(-0.5, -12.0, 2), chunk_plants(-0.5, -14.0, 2)];
+    let (middle, horizon) = (chunk_plants(-1.0, -(second + 10.0), 3), chunk_plants(-1.0, -(last + 40.0), 5));
+    let young = chunk_plants(1.0, -(second + 30.0), 4);
+    let chunks = [
+        chunk(0, &cover[0]),
+        chunk(1, &cover[1]),
+        chunk(2, &cover[2]),
+        chunk(3, &middle),
+        chunk(3, &horizon),
+        chunk(4, &young),
+    ];
+    lists.place([0, 0], &chunks).unwrap();
+    let main = |lists: &FieldLists| -> Vec<(Option<u32>, u8, u32)> {
+        (lists.draws[lists.main.clone()].iter())
+            .map(|draw| (draw.impostor, draw.level, draw.plants))
+            .collect()
+    };
+
+    cull(&mut lists, &frame(&camera(), settings));
+    assert_eq!(main(&lists), [(None, 0, 2), (None, 0, 2), (None, 0, 2), (Some(3), 3, 8)]);
+    let stats = lists.stats;
+    assert_eq!((stats.draws, stats.draws_over_cap), (4, 1), "the young tree's level 2 alone left out");
+    assert_eq!((stats.impostors, stats.impostor_draws, stats.cap_impostors), (8, 1, 3));
+    // The impostor draw's plants are the middle chunk's and then the horizon's, in the cells' order.
+    let draw = &lists.draws[lists.main.end - 1];
+    let block = lists.blocks[draw.block as usize];
+    let cell = &lists.cells[&[0, 0]];
+    let firsts = [cell.chunks[3].first, cell.chunks[4].first];
+    let plants: Vec<u32> = (0..draw.plants).map(|index| plant_of(&lists.runs, &block, index)).collect();
+    let expected: Vec<u32> = (firsts[0]..firsts[0] + 3).chain(firsts[1]..firsts[1] + 5).collect();
+    assert_eq!(plants, expected);
+    // The joining chunk keeps its level for its hysteresis and casts it: only its main-view draw joined.
+    assert_eq!((cell.chunks[3].held, cell.chunks[3].cast), (Some(2), Some(2)));
+
+    // A cap with room for every draw: the cut's memory was made under the old cap, so it's forgotten (the review's
+    // R10), the tree's level 2 draws as its mesh again, and nothing joins. (On a still frame under the same cap
+    // it would stay joined until it had room twice: `the_cut_holds_a_tree_past_it_while_it_still_competes`.)
+    cull(&mut lists, &frame(&camera(), FieldSettings { max_draws: 6, ..settings }));
+    assert_eq!(main(&lists)[3..], [(None, 2, 3), (None, 2, 4), (Some(3), 3, 5)]);
+    assert_eq!((lists.stats.draws_over_cap, lists.stats.cap_impostors), (0, 0));
+
+    // Off (the probe's other arm), as before: the levels take the cap and the horizon's impostors are left out.
+    cull(&mut lists, &frame(&camera(), FieldSettings { cap_impostors: false, ..settings }));
+    assert_eq!(main(&lists), [(None, 0, 2), (None, 0, 2), (None, 0, 2), (None, 2, 3)]);
+    assert_eq!((lists.stats.impostors, lists.stats.draws_over_cap), (0, 2));
+}
+
+/// A camera cut forgets the cap's cut (M6 G2f, the review's R10): the groups it joined belong to the view before,
+/// so a teleport, a cutscene's cut or a tier change into a view that fits exactly draws its trees as their meshes
+/// rather than holding an unrelated view's joined groups as impostors for as long as it stays that full.
+#[test]
+fn a_camera_cut_forgets_the_cuts_memory() {
+    let mut lists =
+        lists(&[false, false, false, true, true], vec![kind(1), kind(1), kind(1), tree(4), kind(4)]);
+    let settings = FieldSettings { max_draws: 4, crossfade: false, ..FieldSettings::default() };
+    let [_, second, last] = settings.level_distances.map(|distance| distance as f32);
+    let cover = [chunk_plants(-0.5, -10.0, 2), chunk_plants(-0.5, -12.0, 2), chunk_plants(-0.5, -14.0, 2)];
+    let (middle, horizon) = (chunk_plants(-1.0, -(second + 10.0), 3), chunk_plants(-1.0, -(last + 40.0), 5));
+    let young = chunk_plants(1.0, -(second + 30.0), 4);
+    let chunks = [
+        chunk(0, &cover[0]),
+        chunk(1, &cover[1]),
+        chunk(2, &cover[2]),
+        chunk(3, &middle),
+        chunk(3, &horizon),
+        chunk(4, &young),
+    ];
+    lists.place([0, 0], &chunks).unwrap();
+    let tree_mesh = |lists: &FieldLists| {
+        lists.draws[lists.main.clone()]
+            .iter()
+            .any(|draw| draw.impostor.is_none() && draw.level == 2 && draw.plants == 3)
+    };
+    // Over a cap of 4 the tree's level 2 joins its impostors.
+    cull(&mut lists, &frame(&camera(), settings));
+    assert_eq!(lists.stats.cap_impostors, 3);
+    // A cut to a cap of 6, which the view fits exactly: the tree draws its mesh, and still does frames later.
+    let fits = FieldSettings { max_draws: 6, ..settings };
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&camera(), fits) });
+    assert!(tree_mesh(&lists), "{:?}", lists.stats);
+    assert_eq!((lists.stats.cap_impostors, lists.stats.draws_over_cap), (0, 0));
+    for _ in 0..10 {
+        cull(&mut lists, &frame(&camera(), fits));
+    }
+    assert!(tree_mesh(&lists) && lists.stats.cap_impostors == 0, "{:?}", lists.stats);
+}
+
+/// The cut (M6 G2f) is the latest where the groups before it and the impostor draws fit: a tree kind joining its
+/// impostors past it takes a draw of the cap, and a group past it without an impostor takes what room is left.
+#[test]
+fn the_cap_cuts_where_the_levels_before_it_and_the_impostors_fit() {
+    // A tree whose every level is its wood and its cards, two draws.
+    let tree = || {
+        let mut tree = tree(4);
+        tree.levels.iter_mut().for_each(|level| level.push(level[0]));
+        tree
+    };
+    // Cover at 10 m (a draw), trees of two kinds at 20 and 30 m (level 0), a third at 100 m (level 2), and a
+    // young tree's kind without an impostor at 110 m (level 2, a draw).
+    let mut lists = lists(&[false, true, true, true, true], vec![kind(1), tree(), tree(), tree(), kind(4)]);
+    let settings = FieldSettings { max_draws: 5, crossfade: false, ..FieldSettings::default() };
+    let at = |z: f32| chunk_plants(-0.5, z, 1);
+    let plants = [at(-10.0), at(-20.0), at(-30.0), at(-100.0), at(-110.0)];
+    let chunks: Vec<FieldChunk<'_>> =
+        plants.iter().enumerate().map(|(kind, plants)| chunk(kind as u32, plants)).collect();
+    lists.place([0, 0], &chunks).unwrap();
+    // Eight draws for five: cutting after the first tree keeps three draws whole and two kinds' impostors (cutting
+    // after the second would be five draws and one kind's impostors); the young tree has no room left.
+    cull(&mut lists, &frame(&camera(), settings));
+    let main: Vec<(Option<u32>, u8)> =
+        lists.draws[lists.main.clone()].iter().map(|draw| (draw.impostor, draw.level)).collect();
+    assert_eq!(main, [(None, 0), (None, 0), (None, 0), (Some(2), 3), (Some(3), 3)]);
+    let stats = lists.stats;
+    assert_eq!((stats.draws_over_cap, stats.impostors, stats.cap_impostors), (1, 2, 2));
+}
+
+/// A frame over the cap with a kind that draws impostors and a crossfade (the desktops, M6 G2f) ends its fades and
+/// lists again, so a fading level never joins its impostors.
+#[test]
+fn a_crossfade_over_the_cap_with_impostors_ends_first() {
+    let mut lists = lists(&[false, true], vec![kind(1), tree(4)]);
+    let settings = FieldSettings { max_draws: 2, ..FieldSettings::default() };
+    let first = settings.level_distances[0] as f32;
+    let (cover, trees) = (chunk_plants(-0.5, -5.0, 1), chunk_plants(0.0, -(first - 2.0), 1));
+    lists.place([0, 0], &[chunk(0, &cover), chunk(1, &trees)]).unwrap();
+    let at = |z: f32| {
+        CameraData::look_at(Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z - 1.0), Vec3::Y, 1.0, 1.0, 0.1)
+    };
+    cull(&mut lists, &CullFrame { time: 10.0, ..frame(&at(0.0), settings) });
+    assert_eq!(lists.stats.draws, 2, "the cover and the tree's level 0");
+    // 4 m back the tree crosses its first switch: its two levels fading would make three draws.
+    cull(&mut lists, &CullFrame { time: 10.1, ..frame(&at(4.0), settings) });
+    let stats = lists.stats;
+    assert_eq!((stats.chunks_fading, stats.fades_over_cap, stats.draws_over_cap), (0, 1, 0));
+    let levels: Vec<(Option<u32>, u8)> =
+        lists.draws[lists.main.clone()].iter().map(|draw| (draw.impostor, draw.level)).collect();
+    assert_eq!(levels, [(None, 0), (None, 1)], "the new level steady, within the cap");
+}
+
+/// What a walk through a dense forest over its cap saw (M6 G2f): the times a tree chunk switched between its
+/// level's mesh and its kind's impostors with its level unchanged (the cut moving), the most one chunk did, the
+/// level switches, the most draws a frame made and the frames the cap joined trees to their impostors.
+#[derive(Debug)]
+struct CutWalk {
+    flips: u32,
+    worst: u32,
+    switches: u32,
+    most_draws: u32,
+    joining: u32,
+}
+
+/// Walks 160 m through a field of six tree kinds with impostors (two submeshes a level), five young kinds
+/// without (one) and four cover kinds (one, no shadow), `slots` tries at a kind a 32 m cell, on Mobile-Low's
+/// distances and cap, in steps of `step` metres, the view swaying by up to `sway` radians.
+fn cut_walk(step: f32, sway: f32, slots: u32) -> CutWalk {
+    use std::collections::HashMap;
+    let mature = || {
+        let mut tree = tree(4);
+        tree.levels.iter_mut().for_each(|level| level.push(level[0]));
+        tree
+    };
+    let (mut resolved, mut casts) = (Vec::new(), Vec::new());
+    for index in 0..15 {
+        resolved.push(match index {
+            0..6 => mature(),
+            6..11 => kind(4),
+            _ => kind(2),
+        });
+        casts.push(index < 11);
+    }
+    let mut lists = lists(&casts, resolved);
+    let settings = FieldSettings {
+        level_distances: [25, 55, 100],
+        max_draws: 40,
+        crossfade: false,
+        ..FieldSettings::default()
+    };
+    let mix = |a: i32, b: i32, c: u32| {
+        let mut h = (a as u32).wrapping_mul(0x9E37_79B1)
+            ^ (b as u32).wrapping_mul(0x85EB_CA77)
+            ^ c.wrapping_mul(0xC2B2_AE3D);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^ (h >> 12)
+    };
+    let mut cells = Vec::new();
+    for x in -8..8 {
+        for z in -14..3 {
+            let mut chunks: Vec<(u32, Vec<FieldInstance>)> = Vec::new();
+            for slot in 0..slots {
+                let kind = mix(x, z, slot) % 15;
+                if chunks.iter().all(|(other, _)| *other != kind) {
+                    let at = |salt: u32| (mix(x, z, slot + salt) % 24) as f32;
+                    chunks.push((kind, chunk_plants(x as f32 * 32.0 + at(10), z as f32 * 32.0 + at(20), 3)));
+                }
+            }
+            cells.push(([x, z], chunks));
+        }
+    }
+    for (cell, chunks) in &cells {
+        let chunks: Vec<FieldChunk<'_>> = chunks.iter().map(|(kind, plants)| chunk(*kind, plants)).collect();
+        lists.place(*cell, &chunks).unwrap();
+    }
+    let mut walk = CutWalk { flips: 0, worst: 0, switches: 0, most_draws: 0, joining: 0 };
+    let (mut before, mut flips) = (HashMap::new(), HashMap::<_, u32>::new());
+    for step_at in 0..(160.0 / step) as u32 {
+        let yaw = (step_at as f32 * 0.05).sin() * sway;
+        let eye = Vec3::new(0.0, 2.0, -(step_at as f32) * step);
+        let camera = CameraData::look_at(
+            eye,
+            eye + Vec3::new(yaw.sin(), 0.0, -yaw.cos()),
+            Vec3::Y,
+            1.0,
+            16.0 / 9.0,
+            0.1,
+        );
+        cull(&mut lists, &CullFrame { time: f64::from(step_at) / 30.0, ..frame(&camera, settings) });
+        walk.most_draws = walk.most_draws.max(lists.stats.draws);
+        walk.joining += u32::from(lists.stats.cap_impostors > 0);
+        let level_of =
+            |first: u32| lists.listed.iter().find(|listed| listed.first == first).map(|listed| listed.level);
+        let mut now = HashMap::new();
+        for (cell, state) in &lists.cells {
+            for (index, chunk) in state.chunks.iter().enumerate().filter(|(_, chunk)| chunk.kind < 6) {
+                let Some(level) = level_of(chunk.first) else { continue };
+                let joined = level == IMPOSTOR_LEVEL && chunk.held != Some((LEVELS - 1) as u8);
+                now.insert((*cell, index), (chunk.held, joined));
+            }
+        }
+        for (key, &(held, joined)) in &now {
+            match before.get(key) {
+                Some(&(was, _)) if was != held => walk.switches += 1,
+                Some(&(_, was)) if was != joined => {
+                    walk.flips += 1;
+                    *flips.entry(*key).or_default() += 1;
+                }
+                _ => {}
+            }
+        }
+        before = now;
+    }
+    walk.worst = flips.values().copied().max().unwrap_or(0);
+    walk
+}
+
+/// The cut doesn't flicker (M6 G2f): a group the cap joined to its impostors the frame before ranks after every
+/// other level group and comes back only with room for it twice, so on a slow, swaying walk through a dense
+/// forest a chunk moves between its mesh and its impostors at most twice and half as often as chunks switch
+/// levels, never past the cap (without it, 370 against 78 switches and one chunk 18 times on the denser walk).
+#[test]
+fn the_cut_holds_a_tree_past_it_while_it_still_competes() {
+    for (step, sway, slots) in [(0.1, 0.15, 9), (0.1, 0.3, 12)] {
+        let walk = cut_walk(step, sway, slots);
+        assert!(
+            walk.joining > 100 && walk.switches > 50,
+            "the walk is over its cap with trees joining: {walk:?}"
+        );
+        assert!(walk.most_draws <= 40, "{walk:?}");
+        assert!(walk.flips * 2 <= walk.switches && walk.worst <= 2, "{walk:?}");
+    }
 }
 
 #[test]
@@ -1037,11 +1317,12 @@ fn vines_fading_or_listed_again_count_once() {
     assert_eq!(lists2.stats.vines_drawn, 3, "listed again: once");
 }
 
-/// The main view's impostor counts are its last listing's (line 43's upkeep, on G2c and W16): a cap that leaves
-/// out a fading draw ends every fade and lists the field again, which counts the impostors afresh rather than on
-/// top of the first listing's. A tree held as impostors nearer than another crossing its last switch outward:
-/// the cap keeps the crossing tree's outgoing level and the held impostors and leaves out the crossing one's
-/// incoming impostors, so the second listing draws both trees as impostors, a plant and a draw each.
+/// The main view's impostor counts are its last listing's (line 43's upkeep, on G2c and W16): a cap that ends the
+/// fades lists the field again, which counts the impostors afresh rather than on top of the first listing's. A
+/// tree held as impostors nearer than another crossing its last switch outward: the crossing tree's two levels and
+/// the held impostors are three draws for a cap of 2, so the fades end (with cap impostors, M6 G2f, a frame over
+/// the cap with impostors ends them; without, the cap left the crossing tree's incoming impostors out), and the
+/// second listing draws both trees as impostors, a plant and a draw each.
 #[test]
 fn a_second_listing_counts_the_impostors_once() {
     let mut lists = lists(&[true, true], vec![tree(2), tree(2)]);
@@ -1064,10 +1345,7 @@ fn a_second_listing_counts_the_impostors_once() {
     assert!(distance(x, -60.0) > last * LEVEL_RETURN && distance(x, -60.0) < distance(x, 60.0));
     assert!(distance(x, 60.0) > last + 2.0);
     cull(&mut lists, &view(x, 10.1));
-    assert_eq!(
-        lists.stats.fades_over_cap, 1,
-        "the cap left the incoming impostors out, so the field listed again"
-    );
+    assert_eq!(lists.stats.fades_over_cap, 1, "the fades ended over the cap, so the field listed again");
     let main = &lists.draws[lists.main.clone()];
     assert_eq!(main.iter().filter(|draw| draw.impostor.is_some()).count(), 2, "{main:?}");
     assert_eq!((lists.stats.impostors, lists.stats.impostor_draws), (2, 2), "{:?}", lists.stats);

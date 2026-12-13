@@ -501,7 +501,9 @@ jobs:
   # its probe grid and reflection probes. They take about 2.5 times the district's here (at 58b959449, 7.6 minutes
   # on Desktop-Low and past the district's 12-minute limit on Desktop-High), so each has a limit of its own, and
   # a district walk that hangs still fails in 12 minutes. Desktop-High's job takes 17.5 to 19 minutes on most
-  # runners but its walk passed 25 on one (#479, 2026-11-27), so it has 30 and its job 40.
+  # runners but its walk passed 25 on one (#479, 2026-11-27), so it had 30 and its job 40. Line 47's grass rings
+  # and ground (M6 G11, W21) took its job to 27 minutes and then past its 30-minute walk on one runner (2026-12-13),
+  # so it has 45 and its job 55.
   scale-lane:
     name: Scale lane (vulkan-lavapipe, ${{ matrix.walk }})
     needs: golden-build-linux
@@ -512,8 +514,8 @@ jobs:
                nature-desktop-low-dusk]
         include:
           - walk: nature-desktop-high-dusk
-            walk-seconds: 1800
-            job-minutes: 40
+            walk-seconds: 2700
+            job-minutes: 55
           - walk: nature-desktop-low-dusk
             walk-seconds: 1500
             job-minutes: 35

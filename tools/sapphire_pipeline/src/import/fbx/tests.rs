@@ -11,7 +11,10 @@ use crate::import::gltf;
 use crate::meta::MeshSettings;
 use crate::test_util::TempDir;
 
-/// A fixture `tools/blender/fbx_fixtures.py` made, by file name.
+mod character;
+
+/// An FBX fixture by file name: one `tools/blender/fbx_fixtures.py` made, or the test character
+/// `character`'s generator wrote.
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/fbx").join(name)
 }

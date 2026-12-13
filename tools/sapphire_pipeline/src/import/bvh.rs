@@ -66,6 +66,7 @@
 //! isn't finite. Nesting is walked without recursion, and the frames' values and the clip's samples
 //! are counted against [`CLIP_BUDGET`] before either is held.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use glam::{Quat, Vec3};
@@ -82,7 +83,7 @@ use crate::import::gltf::clips::{CLIP_BUDGET, ClipImportError, lift_settings_roo
 
 /// This importer, as cache keys know it. Bump the version whenever output changes for the same file
 /// and settings.
-pub const IMPORTER: Stage = Stage { name: "bvh", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "bvh", version: 2 };
 
 /// How a `.bvh` cooks: see the [module docs](self).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,6 +180,11 @@ pub enum Fault {
     NoOffset { joint: String },
     #[error("a second ROOT: a file holds one skeleton")]
     SecondRoot,
+    #[error(
+        "a second joint named {joint:?} (the first is on line {first}): joints are found by name, so each needs \
+         its own"
+    )]
+    RepeatedJoint { joint: String, first: usize },
     #[error("more than {MAX_JOINTS} joints")]
     TooManyJoints,
     #[error("the hierarchy has no channels to animate")]
@@ -328,9 +334,11 @@ fn parse(bytes: &[u8]) -> Result<Parsed, BvhError> {
     let mut tokens = Tokens { tokens, next: 0, last_line };
     tokens.expect("HIERARCHY")?;
     tokens.expect("ROOT")?;
-    let (_, name) = tokens.next("the root's name")?;
+    let (root_line, name) = tokens.next("the root's name")?;
     let mut nodes =
         vec![Node { name: name.to_owned(), parent: None, offset: None, channels: None, first: 0 }];
+    // Each joint's line, by name: a second of one name is refused, since a humanoid map binds a name.
+    let mut named = HashMap::from([(name, root_line)]);
     let mut open = vec![Open::Joint(0)];
     tokens.expect("{")?;
     let mut width = 0usize;
@@ -410,7 +418,11 @@ fn parse(bytes: &[u8]) -> Result<Parsed, BvhError> {
                     return Err(at(line, Fault::TooManyJoints));
                 }
                 let parent = Some(*parent as u16);
-                let (_, name) = tokens.next("the joint's name")?;
+                let (name_line, name) = tokens.next("the joint's name")?;
+                if let Some(&first) = named.get(name) {
+                    return Err(at(name_line, Fault::RepeatedJoint { joint: name.to_owned(), first }));
+                }
+                named.insert(name, name_line);
                 nodes.push(Node { name: name.to_owned(), parent, offset: None, channels: None, first: 0 });
                 open.push(Open::Joint(nodes.len() - 1));
                 tokens.expect("{")?;

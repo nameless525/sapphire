@@ -238,6 +238,12 @@ fn a_malformed_file_is_refused_naming_its_line() {
         ),
         ("a second root", tiny_with("}\nMOTION", "}\nROOT Arm\nMOTION"), 16, "a second ROOT"),
         (
+            "a joint named as another is",
+            tiny_with("  JOINT Leg", "  JOINT Hips"),
+            6,
+            "a second joint named \"Hips\" (the first is on line 2)",
+        ),
+        (
             "a hierarchy cut short",
             TINY.lines().take(10).collect::<Vec<_>>().join("\n"),
             10,

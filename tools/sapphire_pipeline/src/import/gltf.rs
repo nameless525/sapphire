@@ -1691,13 +1691,23 @@ fn generated_material(material: &Material<'_>) -> Result<AnimeCharacterMaterial,
         material: describe(material.name(), material.index()),
         source,
     };
-    // glTF recommends, but doesn't require, extras to be an object; anything else can't
-    // carry material parameters.
     let value: serde_json::Value = serde_json::from_str(raw.get()).map_err(invalid)?;
+    apply_material_extras(&mut generated, value).map_err(invalid)?;
+    Ok(generated)
+}
+
+/// Sets what material extras `value` hold on `generated` (see the [module docs](self)): the glTF
+/// material's extras, or an FBX material's user properties as the FBX importer gathers them (M6 C13).
+/// glTF recommends, but doesn't require, extras to be an object; anything else can't carry material
+/// parameters, and sets nothing.
+pub(crate) fn apply_material_extras(
+    generated: &mut AnimeCharacterMaterial,
+    value: serde_json::Value,
+) -> Result<(), serde_json::Error> {
     if !value.is_object() {
-        return Ok(generated);
+        return Ok(());
     }
-    let extras = MaterialExtras::deserialize(value).map_err(invalid)?;
+    let extras = MaterialExtras::deserialize(value)?;
     let rgb = |[r, g, b, _]: [f32; 4]| [r, g, b];
     let region = &mut generated.regions[0];
     if let Some(shade_color) = extras.shade_color {
@@ -1739,7 +1749,7 @@ fn generated_material(material: &Material<'_>) -> Result<AnimeCharacterMaterial,
             })
             .collect();
     }
-    Ok(generated)
+    Ok(())
 }
 
 fn describe(name: Option<&str>, index: Option<usize>) -> String {

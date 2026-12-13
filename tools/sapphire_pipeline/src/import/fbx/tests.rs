@@ -37,6 +37,10 @@ struct Corner {
     normal: Vec3,
     uv: Vec2,
     color: [u8; 3],
+    /// The outline normal, whether the source authored it, and the material ID (M6 C13).
+    outline: Vec3,
+    authored: bool,
+    material_id: u8,
     /// Where the rest pose's skinning matrices put it; its position when unskinned.
     skinned: Vec3,
     /// (joint name, weight), by name.
@@ -115,6 +119,9 @@ fn triangles(mesh: &ImportedMesh) -> BTreeMap<String, Vec<[Corner; 3]>> {
             normal: Vec3::from(vertex.normal),
             uv: Vec2::from(vertex.uv),
             color: vertex.color,
+            outline: Vec3::from(vertex.outline_normal),
+            authored: mesh.authored_outline[index as usize],
+            material_id: vertex.flags.material_id().get(),
             skinned,
             influences,
             morphs: deltas.iter().map(|deltas| deltas.get(&index).copied().unwrap_or_default()).collect(),
@@ -138,9 +145,10 @@ fn triangles(mesh: &ImportedMesh) -> BTreeMap<String, Vec<[Corner; 3]>> {
 /// How far apart two corners are, the worst of their attributes in units of each one's
 /// tolerance; under 1 is a match.
 ///
-/// Normals get 1e-4 a component: Blender's glTF exporter rounds them to four decimals (and its
-/// morph normals before subtracting), a hundredth of a degree, under the cooked encoding's
-/// precision. Colors may differ by one step: glTF stores them in 16 bits. Morph normal deltas
+/// Normals and outline normals get 1e-4 a component: Blender's glTF exporter rounds them to four
+/// decimals (and its morph normals before subtracting), a hundredth of a degree, under the cooked
+/// encoding's precision. Colors may differ by one step: glTF stores them in 16 bits. Material IDs
+/// and whether the outline normal is authored must be equal. Morph normal deltas
 /// are compared away from hard edges only: FBX blend shapes offset each vertex's normal, so
 /// Blender writes the change of its vertex normal, which is the change of its corners' normals
 /// only where they are all one.
@@ -148,6 +156,7 @@ fn distance(a: &Corner, b: &Corner) -> f32 {
     let finite = |corner: &Corner| {
         corner.position.is_finite()
             && corner.normal.is_finite()
+            && corner.outline.is_finite()
             && corner.uv.is_finite()
             && corner.skinned.is_finite()
             && corner.influences.iter().all(|(_, weight)| weight.is_finite())
@@ -158,6 +167,10 @@ fn distance(a: &Corner, b: &Corner) -> f32 {
     }
     let mut worst = (a.position - b.position).abs().max_element() / 2e-5;
     worst = worst.max((a.normal - b.normal).abs().max_element() / 1e-4);
+    worst = worst.max((a.outline - b.outline).abs().max_element() / 1e-4);
+    if a.authored != b.authored || a.material_id != b.material_id {
+        return f32::INFINITY;
+    }
     worst = worst.max((a.uv - b.uv).abs().max_element() / 1e-6);
     let color = a.color.iter().zip(b.color).map(|(&x, y)| x.abs_diff(y)).max().unwrap_or(0);
     worst = worst.max(f32::from(color) / 1.5);
@@ -448,4 +461,201 @@ fn a_cook_refuses_non_finite_positions() {
         );
         assert!(error.to_string().contains("plate.fbx"), "{cook:?}: {error}");
     }
+}
+
+/// A triangle in the XY plane with `layers` (layer elements, by polygon vertex) in its geometry: one
+/// mesh named `Plate`, its corners at the origin, +X and +Y.
+pub(crate) fn layered_triangle(layers: &str) -> Vec<u8> {
+    let objects = format!(
+        "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
+         \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\
+         \t\tPolygonVertexIndex: *3 {{ a: 0,1,-3 }}\n{layers}\t}}\n\
+         \tModel: 100, \"Model::Plate\", \"Mesh\" {{\n\t\tVersion: 232\n\t}}\n"
+    );
+    ascii_fbx(Y_UP, 100.0, &objects, "\tC: \"OO\",100,0\n\tC: \"OO\",101,100\n")
+}
+
+/// A layer element `kind` (`LayerElementUV`, `LayerElementColor`) at `index`, named `name`, holding
+/// `values` (`UV` or `Colors`) at the triangle's three corners in order.
+pub(crate) fn layer(kind: &str, index: usize, name: &str, values: &str, per_corner: &[f64]) -> String {
+    let count = per_corner.len();
+    let list: Vec<String> = per_corner.iter().map(f64::to_string).collect();
+    format!(
+        "\t\t{kind}: {index} {{\n\t\t\tVersion: 101\n\t\t\tName: \"{name}\"\n\
+         \t\t\tMappingInformationType: \"ByPolygonVertex\"\n\t\t\tReferenceInformationType: \"Direct\"\n\
+         \t\t\t{values}: *{count} {{ a: {} }}\n\t\t}}\n",
+        list.join(",")
+    )
+}
+
+/// Material IDs in sevenths, outline normals octahedral, the data color by its name and texture
+/// coordinates past the outline set: each read by its set's name, not its place in the list.
+#[test]
+fn the_anime_data_is_read_from_its_sets_by_name() {
+    let ids = layer("LayerElementColor", 0, "_MATERIAL_ID", "Colors", &[3.0 / 7.0, 0.0, 0.0, 1.0].repeat(3));
+    let data = layer("LayerElementColor", 1, "sapphire_data", "Colors", &[1.0, 0.5, 0.25, 0.0].repeat(3));
+    // Straight down -Z: (0, 0, -1) folds to the corner (1, 1).
+    let outline = layer("LayerElementUV", 0, "_OUTLINE_NORMAL", "UV", &[1.0, 1.0].repeat(3));
+    let uv = layer("LayerElementUV", 1, "map1", "UV", &[0.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+    let mesh = import_slice(&layered_triangle(&format!("{ids}{data}{outline}{uv}"))).expect("import");
+    assert_eq!(mesh.authored_outline, [true; 3]);
+    for vertex in &mesh.vertices {
+        assert_eq!(vertex.flags.material_id().get(), 3);
+        assert_eq!(vertex.color, [255, 128, 64]);
+        assert!(
+            Vec3::from(vertex.outline_normal).abs_diff_eq(Vec3::NEG_Z, 1e-6),
+            "{:?}",
+            vertex.outline_normal
+        );
+    }
+    let uvs: Vec<[f32; 2]> = mesh.vertices.iter().map(|vertex| vertex.uv).collect();
+    assert_eq!(uvs, [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], "map1's, V flipped");
+
+    // Without the named data set, the first color set that isn't the IDs' is the data color, as before.
+    let other = layer("LayerElementColor", 1, "Col", "Colors", &[0.0, 1.0, 1.0, 1.0].repeat(3));
+    let mesh = import_slice(&layered_triangle(&format!("{ids}{other}"))).expect("import");
+    assert!(mesh.vertices.iter().all(|vertex| vertex.color == [0, 255, 255]));
+    assert!(mesh.authored_outline.iter().all(|&authored| !authored));
+}
+
+/// Each way the anime data's sets can be wrong is an error naming the mesh and the fix.
+#[test]
+fn wrong_anime_data_is_an_error_naming_the_fix() {
+    let off_level = layer("LayerElementColor", 0, "_MATERIAL_ID", "Colors", &[0.3, 0.0, 0.0, 1.0].repeat(3));
+    let error = import_slice(&layered_triangle(&off_level)).unwrap_err();
+    assert!(
+        matches!(&error, FbxImportError::MaterialId { mesh, value } if mesh == "Plate" && *value == 0.3),
+        "{error:?}"
+    );
+    assert!(error.to_string().contains("in sevenths") && error.to_string().contains("linear"), "{error}");
+
+    let eight =
+        layer("LayerElementColor", 0, "_MATERIAL_ID", "Colors", &[8.0 / 7.0, 0.0, 0.0, 1.0].repeat(3));
+    assert!(matches!(import_slice(&layered_triangle(&eight)), Err(FbxImportError::MaterialId { .. })));
+
+    #[rustfmt::skip]
+    let mixed = layer("LayerElementColor", 0, "_MATERIAL_ID", "Colors", &[
+        1.0 / 7.0, 0.0, 0.0, 1.0, 1.0 / 7.0, 0.0, 0.0, 1.0, 2.0 / 7.0, 0.0, 0.0, 1.0,
+    ]);
+    let error = import_slice(&layered_triangle(&mixed)).unwrap_err();
+    assert!(matches!(&error, FbxImportError::MixedMaterialIds { ids: [1, 1, 2], .. }), "{error:?}");
+    assert!(error.to_string().contains("per face"), "{error}");
+
+    let outside = layer("LayerElementUV", 0, "_OUTLINE_NORMAL", "UV", &[0.5, 0.5, 1.5, 0.0, 0.0, 0.5]);
+    let error = import_slice(&layered_triangle(&outside)).unwrap_err();
+    assert!(matches!(&error, FbxImportError::OutlineNormal { u: 1.5, v: 0.0, .. }), "{error:?}");
+    assert!(error.to_string().contains("octahedrally"), "{error}");
+}
+
+/// A material's user properties named as extras are its glTF extras: the rim's settings flattened, an array in
+/// a string, a colour as three numbers. Properties that aren't user-defined, or aren't named as extras, are
+/// left unread, however they read.
+#[test]
+fn a_materials_user_properties_are_its_extras() {
+    let material = |properties: &str| {
+        let objects = format!(
+            "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
+             \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\
+             \t\tPolygonVertexIndex: *3 {{ a: 0,1,-3 }}\n\t}}\n\
+             \tModel: 100, \"Model::Plate\", \"Mesh\" {{\n\t\tVersion: 232\n\t}}\n\
+             \tMaterial: 200, \"Material::Cloth\", \"\" {{\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\
+             \t\tProperties70:  {{\n{properties}\t\t}}\n\t}}\n"
+        );
+        ascii_fbx(Y_UP, 100.0, &objects, "\tC: \"OO\",100,0\n\tC: \"OO\",101,100\n\tC: \"OO\",200,100\n")
+    };
+    let mesh = import_slice(&material(
+        "\t\t\tP: \"shade_color\", \"ColorRGB\", \"Color\", \"A+U\",0.4,0.42,0.6\n\
+         \t\t\tP: \"rim_width\", \"double\", \"Number\", \"A+U\",3\n\
+         \t\t\tP: \"rim_regions\", \"KString\", \"\", \"U\", \"[[1,1,1],[1.5,0.8,0.5]]\"\n\
+         \t\t\tP: \"character_shading\", \"KString\", \"\", \"U\", \"[0.1, 0.02, 0.3, 3.5]\"\n\
+         \t\t\tP: \"note\", \"KString\", \"\", \"U\", \"painted by hand\"\n\
+         \t\t\tP: \"outline_color\", \"ColorRGB\", \"Color\", \"A\",0.9,0.9,0.9\n",
+    ))
+    .expect("import");
+    let generated = &mesh.materials[0].generated;
+    let default = AnimeCharacterMaterial::default();
+    assert_eq!(generated.regions.len(), 2);
+    assert_eq!(generated.regions[0].shade_color, [0.4, 0.42, 0.6]);
+    assert_eq!(generated.regions[0].outline_color, default.regions[0].outline_color, "not a user property");
+    assert_eq!([generated.regions[1].rim_strength, generated.regions[1].rim_width], [1.5, 0.8]);
+    assert_eq!(generated.rim.width, 3.0);
+    assert_eq!([generated.light_split.threshold, generated.outline.width], [0.1, 3.5]);
+
+    assert_eq!(warnings(&material("")).unwrap(), FbxWarnings::default());
+}
+
+/// A user property named as an extra that can't be read as it, such as Blender's FBX export of a property
+/// group or an array of arrays (Python's text for them), keeps the setting's default and is a `check` warning
+/// naming the material, the property and the fix; one not named as an extra is never read, so a string that
+/// looks like JSON but isn't fails nothing.
+#[test]
+fn an_unreadable_user_property_keeps_its_default_and_is_named() {
+    let material = |properties: &str| {
+        let objects = format!(
+            "\tGeometry: 101, \"Geometry::Plate\", \"Mesh\" {{\n\
+             \t\tVertices: *9 {{ a: 0,0,0,1,0,0,0,1,0 }}\n\
+             \t\tPolygonVertexIndex: *3 {{ a: 0,1,-3 }}\n\t}}\n\
+             \tModel: 100, \"Model::Plate\", \"Mesh\" {{\n\t\tVersion: 232\n\t}}\n\
+             \tMaterial: 200, \"Material::Hair\", \"\" {{\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\
+             \t\tProperties70:  {{\n{properties}\t\t}}\n\t}}\n"
+        );
+        ascii_fbx(Y_UP, 100.0, &objects, "\tC: \"OO\",100,0\n\tC: \"OO\",101,100\n\tC: \"OO\",200,100\n")
+    };
+    // Blender's text for a group holds quotes (`owner="MAHair"`), which an ASCII FBX string can't; the rest is
+    // its shape.
+    let bytes = material(
+        "\t\t\tP: \"note\", \"KString\", \"\", \"U\", \"[WIP] fix later\"\n\
+         \t\t\tP: \"rim_regions\", \"KString\", \"\", \"U\", \"[<bpy id property array [3]>, <bpy id property array [3]>]\"\n\
+         \t\t\tP: \"rim\", \"KString\", \"\", \"U\", \"<bpy id prop: owner=MAHair, name=rim, address=0x1>\"\n\
+         \t\t\tP: \"shade_color\", \"double\", \"Number\", \"A+U\",0.5\n\
+         \t\t\tP: \"rim_width\", \"double\", \"Number\", \"A+U\",3\n",
+    );
+    let mesh = import_slice(&bytes).expect("no property fails an import");
+    let (generated, default) = (&mesh.materials[0].generated, AnimeCharacterMaterial::default());
+    assert_eq!(generated.regions, default.regions, "rim_regions and shade_color keep their defaults");
+    assert_eq!(generated.rim.width, 3.0, "a readable setting beside them is read");
+    assert_eq!(generated.rim.strength, default.rim.strength);
+
+    let found = warnings(&bytes).unwrap();
+    assert!(found.set_names.is_empty() && found.srgb_ids.is_empty(), "{found:?}");
+    let named: Vec<&str> = found
+        .material_properties
+        .iter()
+        .map(|message| {
+            ["`rim_regions`", "`rim`", "`shade_color`"].into_iter().find(|n| message.contains(n)).unwrap()
+        })
+        .collect();
+    assert_eq!(named, ["`shade_color`", "`rim_regions`", "`rim`"], "{found:?}");
+    for message in &found.material_properties {
+        assert!(message.starts_with("material Hair: ") && message.contains("keeps its default"), "{message}");
+    }
+    assert!(found.material_properties[1].contains("export glTF for this setting, or write it as JSON"));
+    assert!(found.material_properties[2].contains("`rim_width`"), "{}", found.material_properties[2]);
+    assert!(!found.material_properties.iter().any(|m| m.contains("note")));
+}
+
+/// IDs 2 and 5 exported as sRGB read as 4 and 6, on the sevenths: a mesh whose IDs are only among 0, 4, 6 and
+/// 7, with a 4 or a 6, is warned of, and one with any other ID isn't.
+#[test]
+fn ids_that_srgb_could_have_made_are_warned_of() {
+    let srgb = |linear: f64| {
+        if linear <= 0.0031308 { linear * 12.92 } else { 1.055 * linear.powf(1.0 / 2.4) - 0.055 }
+    };
+    let ids = |id: f64| {
+        let corner = [id, 0.0, 0.0, 1.0];
+        layered_triangle(&layer("LayerElementColor", 0, "_MATERIAL_ID", "Colors", &corner.repeat(3)))
+    };
+    for (painted, warned) in [(2.0, true), (5.0, true), (4.0, true), (3.0, false), (0.0, false), (7.0, false)]
+    {
+        let value = if [2.0, 5.0].contains(&painted) { srgb(painted / 7.0) } else { painted / 7.0 };
+        let bytes = ids(value);
+        import_slice(&bytes).expect("on a seventh");
+        let found = warnings(&bytes).unwrap().srgb_ids;
+        assert_eq!(found.len(), usize::from(warned), "{painted}: {found:?}");
+    }
+    let message = &warnings(&ids(srgb(2.0 / 7.0))).unwrap().srgb_ids[0];
+    assert!(
+        message.starts_with("mesh Plate: its material IDs are 4,")
+            && message.contains("export the set linear")
+    );
 }

@@ -1475,3 +1475,53 @@ fn a_vine_left_off_its_face_is_warned_of() {
     );
     assert!(!finding.fails(), "a warning");
 }
+
+/// `fbx-set-name` (M6 C13): a set named near one the FBX importer reads by name, or one of those names on the
+/// other kind of set, is a warning naming the mesh, the set and the name to give it; the right names aren't.
+/// `fbx-srgb-ids`: a mesh whose IDs sRGB could have made is a warning too.
+#[test]
+fn an_fbx_set_named_near_the_anime_datas_is_a_warning() {
+    use crate::import::fbx::tests::{layer, layered_triangle};
+    let tree = Tree::new("fbx_set_name");
+    let colors = |name: &str| layer("LayerElementColor", 0, name, "Colors", &[1.0, 1.0, 1.0, 1.0].repeat(3));
+    let uvs = |name: &str| layer("LayerElementUV", 0, name, "UV", &[0.0; 6]);
+    let fbx = ImportSettings::Fbx(MeshSettings::default());
+    let right = format!("{}{}", colors("sapphire_data"), uvs("_OUTLINE_NORMAL"));
+    tree.source("right.fbx", &layered_triangle(&right), fbx.clone(), None);
+    let near = format!(
+        "{}{}",
+        colors("Sapphire_Data"),
+        layer("LayerElementColor", 1, "_OUTLINE_NORMAL", "Colors", &[1.0; 12])
+    );
+    tree.source("near.fbx", &layered_triangle(&near), fbx.clone(), None);
+    tree.source("broken.fbx", b"not an FBX", fbx.clone(), None);
+    let fours =
+        layer("LayerElementColor", 0, "_MATERIAL_ID", "Colors", &[4.0 / 7.0, 0.0, 0.0, 1.0].repeat(3));
+    tree.source("fours.fbx", &layered_triangle(&fours), fbx, None);
+    let report = tree.check();
+    let found: BTreeMap<&str, Vec<&str>> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == Rule::FbxSetName)
+        .fold(BTreeMap::new(), |mut found, finding| {
+            found.entry(finding.source.as_str()).or_default().push(finding.message.as_str());
+            found
+        });
+    assert_eq!(found.keys().copied().collect::<Vec<_>>(), ["broken.fbx", "near.fbx"], "{report}");
+    let near = &found["near.fbx"];
+    assert_eq!(near.len(), 2, "{near:?}");
+    assert!(
+        near.iter().any(|m| m.contains("color set `Sapphire_Data`") && m.contains("exactly `sapphire_data`")),
+        "{near:?}"
+    );
+    assert!(near.iter().any(|m| m.contains("UV set named `_OUTLINE_NORMAL`, not a color set")), "{near:?}");
+    assert!(found["broken.fbx"][0].contains("can't be read"), "{:?}", found["broken.fbx"]);
+    assert!(report.findings.iter().filter(|f| f.rule == Rule::FbxSetName).all(|f| !f.fails()), "warnings");
+    let srgb: Vec<(&str, bool)> = report
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == Rule::FbxSrgbIds)
+        .map(|finding| (finding.source.as_str(), finding.fails()))
+        .collect();
+    assert_eq!(srgb, [("fours.fbx", false)], "{report}");
+}

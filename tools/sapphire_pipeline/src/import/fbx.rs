@@ -30,18 +30,39 @@
 //!   generated materials, as glTF's are: they are separate sources, which `extract-materials` binds
 //!   in documents ([`crate::extract`]), from files the FBX names relative to itself or images it
 //!   embeds. Blender writes its Principled BSDF as FBX Phong in a fixed way, which is read back as
-//!   such. FBX has no counterpart to glTF's material extras: a sidecar binds documents instead.
+//!   such. A material's user properties (Maya's extra attributes, Blender's custom properties)
+//!   named as glTF's material extras (`shade_color`, `outline_color`, `character_shading`,
+//!   `rim_regions`, and since FBX properties don't nest, `rim_<setting>` for the `rim` extra's
+//!   setting) are those extras (M6 C13, [`apply_user_properties`]), read by the glTF importer's own
+//!   reader: a number as a number, a vector or colour as an array of three (a colour with alpha
+//!   four), a string holding a JSON array as that array. Every other user property is left unread,
+//!   as glTF's unknown extras are. One named as an extra that can't be read as it (Blender's FBX
+//!   export writes a property group or an array of arrays as Python's text) keeps the setting's
+//!   default, and `check`'s `fbx-material-property` names it.
 //! - **Vertices.** FBX stores attributes per face corner; corners of one vertex whose normal,
-//!   texture coordinates and color all agree become one vertex. Missing normals are replaced by
-//!   flat face normals, as glTF's are. The first UV set gives the texture coordinates, with V
-//!   flipped (FBX's V runs up the image, glTF's and the engine's down). The first color set is
-//!   the anime character vertex color (R ambient occlusion, G outline-width scale, B outline
-//!   Z-offset scale; alpha ignored), taken as stored: data, with no transfer function, as glTF's
-//!   linear `COLOR_0` is. Blender's FBX exporter converts colors to sRGB unless told
-//!   otherwise (Vertex Colors: Linear), so data painted there belongs in a float color attribute
-//!   exported linear. FBX carries no material IDs or authored outline normals (glTF's
-//!   `_MATERIAL_ID` and `_OUTLINE_NORMAL`): every vertex has ID 0, and the outline normals are
-//!   baked. Tangents and further UV and color sets are ignored: cooked meshes carry none.
+//!   texture coordinates, colors, material ID and outline normal all agree become one vertex.
+//!   Missing normals are replaced by flat face normals, as glTF's are. Sets are found by name
+//!   (M6 C13), wherever they stand in the mesh's lists:
+//!   - **Texture coordinates** are the first UV set not named [`OUTLINE_NORMAL_SET`], with V
+//!     flipped (FBX's V runs up the image, glTF's and the engine's down). Further UV sets (a
+//!     lightmap's) are ignored, as glTF's `TEXCOORD_1` is: cooked meshes carry one.
+//!   - **The data color** (R ambient occlusion, G outline-width scale, B outline Z-offset scale;
+//!     alpha ignored) is the color set [`DATA_COLOR_SET`], else the first color set not named
+//!     [`MATERIAL_ID_SET`], taken as stored: data, with no transfer function, as glTF's linear
+//!     `COLOR_0` is. Blender's FBX exporter converts colors to sRGB unless told otherwise (Vertex
+//!     Colors: Linear), so data painted there belongs in a float color attribute exported linear.
+//!   - **Material IDs** are the color set [`MATERIAL_ID_SET`]'s red channel in sevenths, glTF's
+//!     `_MATERIAL_ID`: within [`MATERIAL_ID_TOLERANCE`] of `k / 7` is ID `k`, anything else an
+//!     error, and so is a triangle whose corners hold two IDs. Without the set every vertex has ID 0.
+//!   - **Outline normals** are the UV set [`OUTLINE_NORMAL_SET`], glTF's `_OUTLINE_NORMAL`: each
+//!     corner's direction in the normals' space, octahedrally encoded in -1 to 1 and taken as stored
+//!     (no V flip), turned as normals are, and mirrored as ufbx mirrors a left-handed file's
+//!     normals (it mirrors geometry, not UV sets). A value outside -1 to 1 is an error. Without the
+//!     set the cook bakes them.
+//!
+//!   Tangents and further color sets are ignored: cooked meshes carry none. `check`'s
+//!   `fbx-set-name` warns of a set whose name is near one of these but not it, and `fbx-srgb-ids` of
+//!   IDs that an sRGB export of IDs 2 and 5 reads as (4 and 6, on the sevenths) ([`warnings`]).
 //!
 //! # Skins
 //!
@@ -89,11 +110,12 @@
 //! cameras, lights, NURBS, LOD groups, constraints and visibility. The importer reads the file
 //! alone, never the files it names, so its bytes are its whole cache key.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use glam::{DMat3, DMat4, DQuat, DVec3, DVec4};
+use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial};
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags};
 use sapphire_assets::skeleton::{Joint, JointTransform};
@@ -115,11 +137,23 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 5: the anime data's sets by name (material IDs, the data color, outline normals, texture
+/// coordinates past an outline set) and material user properties as extras (M6 C13). A file with
+/// none of them imports to the same mesh as at 4.
 /// 4: a joint's rest, every node's world rest and geometric transform, and so the vertices and the
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 4 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 5 };
+
+/// The color set the data color is read from (the Blender add-on's name for its attribute).
+pub const DATA_COLOR_SET: &str = "sapphire_data";
+/// The color set material IDs are read from, in sevenths in its red channel: glTF's attribute's name.
+pub const MATERIAL_ID_SET: &str = "_MATERIAL_ID";
+/// The UV set outline normals are read from, octahedrally encoded: glTF's attribute's name.
+pub const OUTLINE_NORMAL_SET: &str = "_OUTLINE_NORMAL";
+/// How far from a seventh a [`MATERIAL_ID_SET`] value may be, in IDs: bytes are within 0.014 of one.
+pub const MATERIAL_ID_TOLERANCE: f64 = 0.05;
 
 /// Joints and palette entries are addressed by u16.
 const MAX_JOINTS: usize = 1 << 16;
@@ -140,6 +174,21 @@ pub enum FbxImportError {
     MultipleSkins { mesh: String, count: usize },
     #[error("mesh {mesh} has two blend shape channels named {name:?}")]
     DuplicateMorphTarget { mesh: String, name: String },
+    #[error(
+        "mesh {mesh}: color set {MATERIAL_ID_SET} holds {value} at a corner, which is no material ID: its red \
+         channel holds the ID in sevenths (ID k is k/7, bytes 0, 36, 73, …, 255), exported linear"
+    )]
+    MaterialId { mesh: String, value: f64 },
+    #[error(
+        "mesh {mesh}: a triangle's corners hold material IDs {ids:?} in color set {MATERIAL_ID_SET}; paint IDs \
+         per face (on face corners), so a triangle's corners share one"
+    )]
+    MixedMaterialIds { mesh: String, ids: [u8; 3] },
+    #[error(
+        "mesh {mesh}: UV set {OUTLINE_NORMAL_SET} holds ({u}, {v}) at a corner, outside -1 to 1: it holds each \
+         corner's outline normal octahedrally encoded in -1 to 1, not a texture's coordinates"
+    )]
+    OutlineNormal { mesh: String, u: f64, v: f64 },
     #[error("mesh {mesh} morph target {target:?} at vertex {vertex} isn't finite")]
     NonFiniteMorph { mesh: String, target: String, vertex: u32 },
     #[error("node {node}'s transform has no inverse")]
@@ -210,6 +259,112 @@ pub(crate) struct FbxTexture {
     pub embedded: Option<Vec<u8>>,
 }
 
+/// What `check` warns of in an FBX's anime data (M6 C13), one message each.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FbxWarnings {
+    /// `fbx-set-name`: each mesh's UV or color set whose name is near one the importer reads by name but isn't
+    /// it, or is one of those names on the other kind of set, so its data is read as plain coordinates or
+    /// colors, or not at all; naming the mesh, the set and the name to give it if it holds that data.
+    pub set_names: Vec<String>,
+    /// `fbx-material-property`: each material's user property named as an extra whose value can't be read as
+    /// it ([`UnreadableProperty`]), so the setting keeps its default.
+    pub material_properties: Vec<String>,
+    /// `fbx-srgb-ids`: each mesh whose material IDs are all among 0, 4, 6 and 7, with a 4 or a 6: what IDs 2
+    /// and 5 read as when the ID set was exported as sRGB, which no tolerance can tell apart.
+    pub srgb_ids: Vec<String>,
+}
+
+/// What `check` warns of in FBX bytes' anime data (see [`FbxWarnings`]).
+pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
+    let scene = load(bytes, false, false)?;
+    // A name, folded to lowercase letters and digits, and the set it is near: (the name, whether it's a UV set).
+    fn near(name: &str) -> Option<(&'static str, bool)> {
+        let folded: String =
+            name.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect();
+        if folded.contains("sapphiredata") {
+            Some((DATA_COLOR_SET, false))
+        } else if folded.contains("materialid") {
+            Some((MATERIAL_ID_SET, false))
+        } else if folded.contains("outlinenormal") {
+            Some((OUTLINE_NORMAL_SET, true))
+        } else {
+            None
+        }
+    }
+    let mut warnings = FbxWarnings::default();
+    for mesh in scene.meshes.iter() {
+        let mesh_name = name_of(&mesh.element);
+        let sets = mesh
+            .uv_sets
+            .iter()
+            .map(|set| (&*set.name, true))
+            .chain(mesh.color_sets.iter().map(|set| (&*set.name, false)));
+        for (name, uv) in sets {
+            let Some((expected, expected_uv)) = near(name) else { continue };
+            let kind = |uv: bool| if uv { "UV set" } else { "color set" };
+            let (what, are) = match expected {
+                DATA_COLOR_SET => ("the data color", "is"),
+                MATERIAL_ID_SET => ("material IDs", "are"),
+                _ => ("outline normals", "are"),
+            };
+            if uv != expected_uv {
+                warnings.set_names.push(format!(
+                    "mesh {mesh_name}: {what} {are} read from a {} named `{expected}`, not a {} (`{name}`), which \
+                     is read as plain {}",
+                    kind(expected_uv),
+                    kind(uv),
+                    if uv { "texture coordinates or not at all" } else { "colors or not at all" },
+                ));
+            } else if name != expected {
+                warnings.set_names.push(format!(
+                    "mesh {mesh_name}: {} `{name}` isn't read as {what}, which {are} read from a {} named exactly \
+                     `{expected}`: if it holds {what}, rename it to `{expected}`",
+                    kind(uv),
+                    kind(expected_uv),
+                ));
+            }
+        }
+        if let Some(ids) = MeshSets::of(mesh).material_ids {
+            let read: BTreeSet<u8> = ids
+                .values
+                .iter()
+                .filter_map(|value| material_id(value.x, &mesh_name).ok())
+                .map(|id| id.get())
+                .collect();
+            if read.iter().any(|id| [4, 6].contains(id)) && read.iter().all(|id| [0, 4, 6, 7].contains(id)) {
+                let listed: Vec<String> = read.iter().map(u8::to_string).collect();
+                warnings.srgb_ids.push(format!(
+                    "mesh {mesh_name}: its material IDs are {}, which is what IDs 2 and 5 read as when \
+                     `{MATERIAL_ID_SET}` is exported as sRGB: if you painted 2 or 5, export the set linear",
+                    listed.join(", "),
+                ));
+            }
+        }
+    }
+    for material in scene.materials.iter() {
+        let material_name = name_of(&material.element);
+        for UnreadableProperty { name, value } in
+            apply_user_properties(&material.element, &mut AnimeCharacterMaterial::default())
+        {
+            let fix = if name == "rim" {
+                "FBX properties don't nest, so write its settings as `rim_width`, `rim_strength` and so on, or \
+                 export glTF for it"
+                    .to_owned()
+            } else {
+                format!(
+                    "export glTF for this setting, or write it as JSON: a number, a colour, or a string holding a \
+                     JSON array, as `{name}` is in glTF"
+                )
+            };
+            warnings.material_properties.push(format!(
+                "material {material_name}: its user property `{name}` holds {value}, which can't be read as the \
+                 `{name}` extra, so it keeps its default: {fix}"
+            ));
+        }
+    }
+    Ok(warnings)
+}
+
 /// Imports FBX bytes with the textures their materials reference, embedded images included.
 pub(crate) fn import_with_textures(bytes: &[u8]) -> Result<FbxImport, FbxImportError> {
     let scene = load(bytes, true, false)?;
@@ -261,6 +416,7 @@ fn import_scene_with(scene: &ufbx::Scene, extra_joints: &[u32]) -> Result<FbxImp
         slots: Vec::new(),
         skeleton,
         targets: HashMap::new(),
+        mirror: scene.metadata.mirror_axis,
     };
     for visit in 0..nodes.len() {
         builder.add_instance(&nodes, visit)?;
@@ -411,6 +567,56 @@ fn skin_of(mesh: &ufbx::Mesh) -> Option<&ufbx::SkinDeformer> {
     mesh.skin_deformers.first().map(|skin| &**skin).filter(|skin| !skin.clusters.is_empty())
 }
 
+/// The sets of a mesh the anime data is read from, by name (see the [module docs](self)).
+struct MeshSets<'m> {
+    /// Texture coordinates: the first UV set not named [`OUTLINE_NORMAL_SET`].
+    uv: Option<&'m ufbx::VertexVec2>,
+    /// The data color: [`DATA_COLOR_SET`], else the first color set not named [`MATERIAL_ID_SET`].
+    color: Option<&'m ufbx::VertexVec4>,
+    material_ids: Option<&'m ufbx::VertexVec4>,
+    outline: Option<&'m ufbx::VertexVec2>,
+}
+
+impl<'m> MeshSets<'m> {
+    fn of(mesh: &'m ufbx::Mesh) -> Self {
+        let uv_named = |name: &str| mesh.uv_sets.iter().find(|set| *set.name == *name);
+        let color_named = |name: &str| mesh.color_sets.iter().find(|set| *set.name == *name);
+        let color = color_named(DATA_COLOR_SET)
+            .or_else(|| mesh.color_sets.iter().find(|set| *set.name != *MATERIAL_ID_SET));
+        Self {
+            uv: mesh.uv_sets.iter().find(|set| *set.name != *OUTLINE_NORMAL_SET).map(|set| &set.vertex_uv),
+            color: color.map(|set| &set.vertex_color),
+            material_ids: color_named(MATERIAL_ID_SET).map(|set| &set.vertex_color),
+            outline: uv_named(OUTLINE_NORMAL_SET).map(|set| &set.vertex_uv),
+        }
+    }
+}
+
+/// The material ID a [`MATERIAL_ID_SET`] corner's red channel `value` holds, in sevenths.
+fn material_id(value: f64, mesh: &str) -> Result<MaterialId, FbxImportError> {
+    let sevenths = value * 7.0;
+    let id = sevenths.round();
+    let whole = sevenths.is_finite() && (sevenths - id).abs() <= MATERIAL_ID_TOLERANCE;
+    whole
+        .then(|| {
+            (0.0..=f64::from(MATERIAL_IDS - 1)).contains(&id).then(|| MaterialId::new(id as u8)).flatten()
+        })
+        .flatten()
+        .ok_or_else(|| FbxImportError::MaterialId { mesh: mesh.to_owned(), value })
+}
+
+/// The direction an octahedral encoding in -1 to 1 holds, of length 1 in the L1 norm: the inverse of
+/// projecting a direction onto `|x| + |y| + |z| = 1` and folding the half below `z = 0` over the diagonals.
+fn octahedral_direction([u, v]: [f64; 2]) -> DVec3 {
+    let z = 1.0 - u.abs() - v.abs();
+    if z >= 0.0 {
+        DVec3::new(u, v, z)
+    } else {
+        let sign = |c: f64| if c >= 0.0 { 1.0 } else { -1.0 };
+        DVec3::new((1.0 - v.abs()) * sign(u), (1.0 - u.abs()) * sign(v), z)
+    }
+}
+
 struct Builder {
     mesh: ImportedMesh,
     /// FBX material (by ufbx's material ID; `None` for faces without one) → cooked material slot.
@@ -422,6 +628,9 @@ struct Builder {
     skeleton: Option<Skeleton>,
     /// Morph target name → index into `mesh.morph_targets`.
     targets: HashMap<String, usize>,
+    /// The axis ufbx mirrored the geometry in for handedness: its positions and normals, but not its UV
+    /// sets, so an outline normal decoded from one is mirrored here.
+    mirror: ufbx::MirrorAxis,
 }
 
 /// Face-corner data that one vertex holds: corners agreeing in all of it share a vertex.
@@ -433,6 +642,9 @@ struct CornerKey {
     normal: [u32; 3],
     uv: [u32; 2],
     color: [u32; 4],
+    /// The material ID, and the bits of the encoded outline normal if the mesh has one.
+    material_id: u8,
+    outline: Option<[u64; 2]>,
 }
 
 /// Where an added vertex came from, for its skin weights and morph deltas.
@@ -464,6 +676,7 @@ impl Builder {
         let positions: Vec<DVec3> = mesh.vertices.iter().map(|&p| world.transform_point3(dvec3(p))).collect();
         let transform_normal = |n: DVec3| (normal_matrix * n).normalize_or(DVec3::Y);
 
+        let sets = MeshSets::of(mesh);
         let base = u32::try_from(self.mesh.vertices.len()).map_err(|_| FbxImportError::TooLarge)?;
         let mut sources: Vec<VertexSource> = Vec::new();
         let mut triangle = vec![0u32; 3 * mesh.max_face_triangles];
@@ -484,6 +697,21 @@ impl Builder {
                 let count = ufbx::triangulate_face(&mut triangle, mesh, face) as usize;
                 for &[a, b, c] in triangle[..3 * count].as_chunks::<3>().0 {
                     let corners = if mirrored { [a, c, b] } else { [a, b, c] };
+                    // A triangle's corners share its ID: the renderer reads one corner's.
+                    let id = match sets.material_ids {
+                        Some(ids) => {
+                            let mut found = [MaterialId::default(); 3];
+                            for (k, &corner) in corners.iter().enumerate() {
+                                found[k] = material_id(ids[corner as usize].x, &mesh_name)?;
+                            }
+                            if found[0] != found[1] || found[1] != found[2] {
+                                let ids = found.map(MaterialId::get);
+                                return Err(FbxImportError::MixedMaterialIds { mesh: mesh_name, ids });
+                            }
+                            found[0]
+                        }
+                        None => MaterialId::default(),
+                    };
                     let flat = (!mesh.vertex_normal.exists).then(|| {
                         let [pa, pb, pc] =
                             corners.map(|corner| positions[mesh.vertex_indices[corner as usize] as usize]);
@@ -494,22 +722,37 @@ impl Builder {
                         let vertex = mesh.vertex_indices[corner];
                         let source_normal =
                             mesh.vertex_normal.exists.then(|| dvec3(mesh.vertex_normal[corner]));
-                        let uv = if mesh.vertex_uv.exists {
-                            let uv = mesh.vertex_uv[corner];
-                            [uv.x as f32, (1.0 - uv.y) as f32]
-                        } else {
-                            [0.0; 2]
+                        let uv = match sets.uv {
+                            Some(uvs) => {
+                                let uv = uvs[corner];
+                                [uv.x as f32, (1.0 - uv.y) as f32]
+                            }
+                            None => [0.0; 2],
                         };
-                        let color = mesh.vertex_color.exists.then(|| {
-                            let c = mesh.vertex_color[corner];
+                        let color = sets.color.map(|colors| {
+                            let c = colors[corner];
                             [c.x, c.y, c.z, c.w].map(|channel| channel as f32)
                         });
+                        let outline = match sets.outline {
+                            Some(outlines) => {
+                                let encoded = outlines[corner];
+                                let in_range = |c: f64| c.is_finite() && c.abs() <= 1.0 + 1e-6;
+                                if !in_range(encoded.x) || !in_range(encoded.y) {
+                                    let (u, v) = (encoded.x, encoded.y);
+                                    return Err(FbxImportError::OutlineNormal { mesh: mesh_name, u, v });
+                                }
+                                Some([encoded.x, encoded.y])
+                            }
+                            None => None,
+                        };
                         let key_normal = source_normal.or(flat).expect("one of them").as_vec3().to_array();
                         let key = CornerKey {
                             vertex,
                             normal: key_normal.map(f32::to_bits),
                             uv: uv.map(f32::to_bits),
                             color: color.unwrap_or([1.0; 4]).map(f32::to_bits),
+                            material_id: id.get(),
+                            outline: outline.map(|encoded| encoded.map(f64::to_bits)),
                         };
                         let index = match added.get(&key) {
                             Some(&index) => index,
@@ -519,17 +762,27 @@ impl Builder {
                                 let normal = source_normal
                                     .map_or_else(|| flat.expect("one of them"), transform_normal);
                                 let normal32 = normal.as_vec3().to_array();
+                                let outline_normal = outline.map_or(normal32, |encoded| {
+                                    let mut direction = octahedral_direction(encoded);
+                                    match self.mirror {
+                                        ufbx::MirrorAxis::None => {}
+                                        ufbx::MirrorAxis::X => direction.x = -direction.x,
+                                        ufbx::MirrorAxis::Y => direction.y = -direction.y,
+                                        ufbx::MirrorAxis::Z => direction.z = -direction.z,
+                                    }
+                                    transform_normal(direction).as_vec3().to_array()
+                                });
                                 self.mesh.vertices.push(Vertex {
                                     position: positions[vertex as usize].as_vec3().to_array(),
                                     normal: normal32,
-                                    outline_normal: normal32,
+                                    outline_normal,
                                     uv,
                                     color: color.map_or(VERTEX_COLOR_NEUTRAL, |[r, g, b, _]| {
                                         [unorm8(r), unorm8(g), unorm8(b)]
                                     }),
-                                    flags: VertexFlags::NONE,
+                                    flags: VertexFlags::with_material_id(id),
                                 });
-                                self.mesh.authored_outline.push(false);
+                                self.mesh.authored_outline.push(outline.is_some());
                                 sources.push(VertexSource { vertex, source_normal, normal });
                                 added.insert(key, index);
                                 index
@@ -665,7 +918,7 @@ impl Builder {
         }
         let slot = u32::try_from(self.mesh.materials.len()).map_err(|_| FbxImportError::TooLarge)?;
         let name = id.map_or_else(|| DEFAULT_SLOT.to_owned(), |id| self.slot_names[id as usize].clone());
-        self.mesh.materials.push(ImportedMaterial { name, generated: generated_material(material) });
+        self.mesh.materials.push(ImportedMaterial { name, generated: generated_material(material)? });
         self.slots.push(material.map(slot_textures).unwrap_or_default());
         self.materials.insert(id, slot);
         Ok(slot)
@@ -703,25 +956,115 @@ fn vertex_weights(skin: &ufbx::SkinDeformer, binds: &[u16], vertex: u32) -> Skin
 
 /// The anime character material an FBX material describes (see the [module docs](self)); white
 /// and opaque for faces without one, as glTF's default material is.
-fn generated_material(material: Option<&ufbx::Material>) -> AnimeCharacterMaterial {
+fn generated_material(material: Option<&ufbx::Material>) -> Result<AnimeCharacterMaterial, FbxImportError> {
     let Some(material) = material else {
-        return AnimeCharacterMaterial {
+        return Ok(AnimeCharacterMaterial {
             base_color: [1.0; 4],
             alpha: AlphaMode::Opaque,
             ..Default::default()
-        };
+        });
     };
     let pbr = &material.pbr;
     let factor = if pbr.base_factor.has_value { pbr.base_factor.value_vec4.x } else { 1.0 };
     let color = pbr.base_color.value_vec4;
     let opacity = if pbr.opacity.has_value { pbr.opacity.value_vec4.x.clamp(0.0, 1.0) } else { 1.0 };
     let base_color = [color.x * factor, color.y * factor, color.z * factor, opacity].map(|c| c as f32);
-    AnimeCharacterMaterial {
+    let mut generated = AnimeCharacterMaterial {
         base_color,
         alpha: if opacity < 1.0 { AlphaMode::Blend } else { AlphaMode::Opaque },
         double_sided: material.features.double_sided.enabled,
         ..AnimeCharacterMaterial::default()
+    };
+    // What can't be read keeps its default; `check`'s `fbx-material-property` names it.
+    apply_user_properties(&material.element, &mut generated);
+    Ok(generated)
+}
+
+/// The `rim` extra's settings, which FBX user properties name `rim_<setting>` since they can't nest.
+const RIM_SETTINGS: [&str; 6] = ["width", "strength", "threshold", "fresnel", "light_gate", "back_light"];
+
+/// The material extras a user property may hold under its own name, in the order they're applied, as the glTF
+/// importer applies them; then `rim_<setting>`, whose strength wins over `character_shading`'s.
+const EXTRA_KEYS: [&str; 4] = ["shade_color", "outline_color", "character_shading", "rim_regions"];
+
+/// A user property named as a material extra whose value can't be read as it (M6 C13): Blender's FBX export
+/// writes a property group or an array of arrays as Python's text for it, not JSON. The importer leaves the
+/// setting at its default, and `check`'s `fbx-material-property` names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnreadableProperty {
+    /// The property's name.
+    pub name: String,
+    /// What it holds, as text: a string's first 60 characters, or the property's type.
+    pub value: String,
+}
+
+/// Applies an element's user properties named as material extras (see the [module docs](self)) to
+/// `generated`, through the glTF importer's own reader, and returns those it couldn't read, which keep their
+/// defaults. Every other user property is left unread, as glTF's unknown extras are, so no property fails an
+/// import.
+pub fn apply_user_properties(
+    element: &ufbx::Element,
+    generated: &mut AnimeCharacterMaterial,
+) -> Vec<UnreadableProperty> {
+    use serde_json::{Map, Value};
+    let number = |x: f64| serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number);
+    let numbers = |values: &[f64]| Value::Array(values.iter().map(|&x| number(x)).collect());
+    // (where it's applied, its name, its extras as glTF holds them or `None` if they can't be, what it holds).
+    let mut found: Vec<(usize, String, Option<Value>, String)> = Vec::new();
+    for prop in element.props.props.iter().filter(|prop| prop.flags.has_any(ufbx::PropFlags::USER_DEFINED)) {
+        let name = &*prop.name;
+        let (order, wrap): (usize, Box<dyn Fn(Value) -> Value>) =
+            if let Some(order) = EXTRA_KEYS.iter().position(|key| *key == name) {
+                (order, Box::new(move |value| Value::Object(Map::from_iter([(name.to_owned(), value)]))))
+            } else if let Some(setting) =
+                name.strip_prefix("rim_").filter(|setting| RIM_SETTINGS.contains(setting))
+            {
+                let rim = move |value| Value::Object(Map::from_iter([(setting.to_owned(), value)]));
+                (
+                    EXTRA_KEYS.len(),
+                    Box::new(move |value| Value::Object(Map::from_iter([("rim".to_owned(), rim(value))]))),
+                )
+            } else if name == "rim" {
+                // A group, which FBX can't hold: Blender writes its text.
+                (EXTRA_KEYS.len(), Box::new(|_| Value::Null))
+            } else {
+                continue;
+            };
+        let v = prop.value_vec4;
+        let value = match prop.type_ {
+            _ if name == "rim" => None,
+            ufbx::PropType::Integer => Some(Value::from(prop.value_int)),
+            ufbx::PropType::Number | ufbx::PropType::Distance => Some(number(v.x)),
+            ufbx::PropType::Vector
+            | ufbx::PropType::Color
+            | ufbx::PropType::Translation
+            | ufbx::PropType::Rotation
+            | ufbx::PropType::Scaling => Some(numbers(&[v.x, v.y, v.z])),
+            ufbx::PropType::ColorWithAlpha => Some(numbers(&[v.x, v.y, v.z, v.w])),
+            ufbx::PropType::String => {
+                serde_json::from_str::<Value>(&prop.value_str).ok().filter(Value::is_array)
+            }
+            _ => None,
+        };
+        let held = if prop.type_ == ufbx::PropType::String {
+            let text: String = prop.value_str.chars().take(60).collect();
+            format!("{text:?}")
+        } else {
+            format!("{:?}", prop.type_)
+        };
+        found.push((order, name.to_owned(), value.map(wrap), held));
     }
+    found.sort_by_key(|(order, ..)| *order);
+    let mut unreadable = Vec::new();
+    for (_, name, extras, value) in found {
+        // The reader reads before it sets anything, so one that fails leaves the material as it was.
+        let read = extras
+            .is_some_and(|extras| crate::import::gltf::apply_material_extras(generated, extras).is_ok());
+        if !read {
+            unreadable.push(UnreadableProperty { name, value });
+        }
+    }
+    unreadable
 }
 
 /// The textures `material` references for the uses the anime character family has.

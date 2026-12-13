@@ -1252,6 +1252,44 @@ mod tests {
         }
     }
 
+    /// The scenes whose subject is the water itself, drawn as the tier ships it, caustics and all (M6 H8a): they
+    /// name no `--caustics`.
+    const WATER_AS_IT_SHIPS: [&str; 33] = [
+        "water-lake-day",
+        "water-lake-mobile-high",
+        "water-lake-character-mobile-high",
+        "water-refraction",
+        "water-underwater",
+        "water-wading",
+        "water-waves-calm",
+        "water-waves-storm",
+        "water-river-dusk",
+        "water-floaters",
+        "swim-pool-surface",
+        "water-wake",
+        "ocean-coast-desktop-high",
+        "ocean-coast-desktop-low",
+        "ocean-coast-mobile-high",
+        "ocean-coast-storm",
+        "ocean-storm-rain",
+        "coast-shore-waves-a",
+        "coast-shore-waves-b",
+        "water-falls-desktop-high",
+        "water-falls-desktop-low",
+        "water-falls-mobile-high",
+        "nature-golden-hour",
+        "water-lake-mobile-low",
+        "water-wading-mobile-low",
+        "water-wake-mobile-low",
+        "water-waves-calm-mobile-low",
+        "water-waves-storm-mobile-low",
+        "water-falls-mobile-low",
+        "ocean-coast-mobile-low",
+        "coast-shore-waves-mobile-low",
+        "ocean-storm-rain-mobile-low",
+        "water-underwater-mobile-low",
+    ];
+
     #[test]
     fn only_the_ambient_scenes_take_ambient_occlusion_and_a_grid() {
         // Every scene from before M1 W5 pins AO off and loads no grid, so it draws as it did; the
@@ -1259,7 +1297,7 @@ mod tests {
         // the benchmark district's: it gained a grid and reflection probes in M6 B4, and its scenes pin both off,
         // as M5 drew it; and the benchmark nature zone's, which pin off the fog volumes M6 V2 gave it.
         // A `cook-` scene (M6 C18) is another's frame on the mobile cook, its arguments that one's.
-        let (mut district, mut nature) = (0, 0);
+        let (mut district, mut nature, mut as_it_ships) = (0, 0, 0);
         for scene in committed_scenes().into_iter().filter(|scene| scene.cook == Cook::Desktop) {
             let pinned = |flag: &str, value: &str| scene.args.windows(2).any(|pair| pair == [flag, value]);
             if scene.value("--zone").is_some_and(|zone| zone == "district" || zone.starts_with("district:")) {
@@ -1291,17 +1329,20 @@ mod tests {
                 assert!(pinned("--shedding", "off"), "{} pins the nature zone's shedding off", scene.name);
             }
             // Water shows the sun's caustics since M6 H4, and the picture wobbles under it: every scene of a zone with
-            // water, and of the course with its pool's water drawn, says whether it shows them: off for those that
-            // drew before them, on for the caustics' own and any that takes them.
+            // water, and of the course with its pool's water drawn, says whether it shows them: off for those whose
+            // subject is something else, on for the caustics' own; but the scenes of the water itself
+            // (`WATER_AS_IT_SHIPS`, M6 H8a), which take what the tier ships.
             let zone = scene.value("--zone").and_then(|zone| zone.split(':').next());
             if zone.is_some_and(|zone| zone == "nature" || zone == "water_garden") || scene.has("--zone-open")
             {
-                let named = pinned("--caustics", "on") || pinned("--caustics", "off");
+                let ships = WATER_AS_IT_SHIPS.contains(&scene.name.as_str());
                 assert!(
-                    named,
-                    "{} says whether the water shows its caustics: --caustics on or off",
+                    ships != scene.has("--caustics"),
+                    "{} says whether the water shows its caustics, --caustics on or off, unless it's one of the water \
+                     scenes drawn as the tier ships it",
                     scene.name
                 );
+                as_it_ships += usize::from(ships);
             }
             if scene.name.starts_with("ambient-") {
                 assert!(pinned("--fog", "off"), "{}", scene.name);
@@ -1359,6 +1400,11 @@ mod tests {
         }
         assert!(district >= 11, "the district's scenes are found by their `--zone`: {district}");
         assert!(nature >= 4, "the nature zone's scenes are found by their `--zone`: {nature}");
+        assert_eq!(
+            as_it_ships,
+            WATER_AS_IT_SHIPS.len(),
+            "each water scene drawn as the tier ships it is there"
+        );
     }
 
     #[test]

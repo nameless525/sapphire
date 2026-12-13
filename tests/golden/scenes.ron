@@ -1539,7 +1539,7 @@
                 ticks: 1420,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--zone-open", "--replay",
                        "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
-                       "--caustics", "off", "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
+                       "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
                 dev: true,
                 ci_seconds: (lavapipe: 16.7, warp: 49.7),
             ),
@@ -1548,7 +1548,7 @@
                 ticks: 2000,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--zone-open", "--replay",
                        "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
-                       "--caustics", "off", "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
+                       "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
                 dev: true,
                 ci_seconds: (lavapipe: 13.9, warp: 104.7),
             ),
@@ -1557,7 +1557,7 @@
                 ticks: 2000,
                 args: ["--lods", "off", "--arena", "--zone-blocks", "--zone-open", "--replay",
                        "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "mobile-low", "--ao", "off",
-                       "--caustics", "off", "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
+                       "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
                 dev: true,
                 ci_seconds: (lavapipe: 11.1, warp: 37.6),
             ),
@@ -4934,7 +4934,7 @@
             (
                 name: "ocean-coast-desktop-high",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -4943,7 +4943,7 @@
             (
                 name: "ocean-coast-desktop-low",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--tier", "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -4952,7 +4952,7 @@
             (
                 name: "ocean-coast-mobile-high",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--tier", "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -4961,7 +4961,7 @@
             (
                 name: "ocean-coast-mobile-low",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -4973,7 +4973,7 @@
             (
                 name: "water-floaters",
                 ticks: 300,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "lake_shore:0.5", "--time-of-day", "10",
                        "--sea", "0.6", "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes"],
@@ -4982,7 +4982,7 @@
             (
                 name: "ocean-coast-storm",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--sea", "storm", "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -5019,7 +5019,7 @@
             (
                 name: "coast-shore-waves-a",
                 ticks: 1260,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--sea", "storm", "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -5028,7 +5028,7 @@
             (
                 name: "coast-shore-waves-b",
                 ticks: 1343,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--sea", "storm", "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -5037,7 +5037,7 @@
             (
                 name: "coast-shore-waves-mobile-low",
                 ticks: 1260,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--sea", "storm", "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off",
                        "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -5056,7 +5056,7 @@
             (
                 name: "ocean-storm-rain",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
@@ -5066,7 +5066,7 @@
             (
                 name: "ocean-storm-rain-mobile-low",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "10",
                        "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
@@ -5692,17 +5692,17 @@
             (
                 name: "water-lake-day",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 9.0, warp: 28.1),
             ),
-            // The brook at dusk on Desktop-Low from its south bank, looking along it: the renderer's own look (the
-            // brook names no material), its ripples scrolling and the low sun's light on it.
+            // The brook at dusk on Desktop-Low from its south bank, looking along it: its preset (`brook`), its
+            // ripples scrolling and the low sun's light on it.
             (
                 name: "water-river-dusk",
                 ticks: 90,
-                args: ["--zone", "water_garden:brook_bank", "--caustics", "off",
+                args: ["--zone", "water_garden:brook_bank",
                        "--time-of-day", "18.5", "--tier", "desktop-low",
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 9.2, warp: 48.3),
@@ -5712,7 +5712,7 @@
             (
                 name: "water-lake-mobile-high",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "mobile-high",
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 7.9, warp: 22.4),
@@ -5721,7 +5721,7 @@
             (
                 name: "water-lake-mobile-low",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 6.9, warp: 25.0),
@@ -5733,7 +5733,7 @@
             (
                 name: "water-lake-character-mobile-high",
                 ticks: 90,
-                args: ["--zone", "water_garden:0,0,-1.6,180", "--caustics", "off",
+                args: ["--zone", "water_garden:0,0,-1.6,180",
                        "--time-of-day", "12", "--tier", "mobile-high",
                        "--ao", "off", "--view", "180,6", "--zoom", "1.6", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 15.5, warp: 35.6),
@@ -5745,7 +5745,7 @@
             (
                 name: "water-underwater",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--view", "180,-13", "--fov", "90", "--zoom", "3.58", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 6.0, warp: 48.4),
@@ -5754,7 +5754,7 @@
             (
                 name: "water-underwater-mobile-low",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--view", "180,-13", "--fov", "90", "--zoom", "3.58", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 7.0, warp: 33.5),
@@ -5766,7 +5766,7 @@
             (
                 name: "water-refraction",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--view", "180,13", "--zoom", "3.94", "--sea", "0.2", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 9.8, warp: 30.2),
@@ -5836,7 +5836,7 @@
             (
                 name: "water-waves-calm",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--sea", "0.2"],
                 ci_seconds: (lavapipe: 6.2, warp: 27.6),
@@ -5844,7 +5844,7 @@
             (
                 name: "water-waves-storm",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
                 ci_seconds: (lavapipe: 8.6, warp: 27.7),
@@ -5852,7 +5852,7 @@
             (
                 name: "water-waves-calm-mobile-low",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32", "--sea", "0.2"],
                 ci_seconds: (lavapipe: 6.9, warp: 17.1),
@@ -5860,7 +5860,7 @@
             (
                 name: "water-waves-storm-mobile-low",
                 ticks: 90,
-                args: ["--zone", "water_garden:pond_shore", "--caustics", "off",
+                args: ["--zone", "water_garden:pond_shore",
                        "--time-of-day", "12", "--tier", "mobile-low",
                        "--ao", "off", "--capture-frames", "32", "--sea", "storm"],
                 ci_seconds: (lavapipe: 13.7, warp: 36.6),
@@ -5879,7 +5879,7 @@
                 name: "water-wading",
                 size: "1280x720",
                 ticks: 300,
-                args: ["--zone", "water_garden", "--caustics", "off",
+                args: ["--zone", "water_garden",
                        "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--tier",
                        "desktop-high", "--ao", "off", "--capture-frames", "150", "--capture-step", "1", "--draw-every",
                        "4"],
@@ -5889,7 +5889,7 @@
                 name: "water-wading-mobile-low",
                 size: "1280x720",
                 ticks: 300,
-                args: ["--zone", "water_garden", "--caustics", "off",
+                args: ["--zone", "water_garden",
                        "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--tier",
                        "mobile-low", "--ao", "off", "--capture-frames", "150", "--capture-step", "1", "--draw-every",
                        "4"],
@@ -6295,7 +6295,7 @@
             (
                 name: "water-falls-desktop-high",
                 ticks: 90,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
@@ -6304,7 +6304,7 @@
             (
                 name: "water-falls-desktop-low",
                 ticks: 90,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "desktop-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
@@ -6313,7 +6313,7 @@
             (
                 name: "water-falls-mobile-high",
                 ticks: 90,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
@@ -6322,7 +6322,7 @@
             (
                 name: "water-falls-mobile-low",
                 ticks: 90,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
@@ -7107,7 +7107,7 @@
             (
                 name: "nature-golden-hour",
                 ticks: 600,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "coast_dive:4", "--time-of-day", "18",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes", "--footprints", "off"],
@@ -7256,7 +7256,7 @@
             (
                 name: "cook-falls-mobile-high",
                 ticks: 90,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "mobile-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
@@ -7265,7 +7265,7 @@
             (
                 name: "cook-falls-mobile-low",
                 ticks: 90,
-                args: ["--zone", "nature", "--caustics", "off",
+                args: ["--zone", "nature",
                        "--shedding", "off", "--zone-walk", "falls", "--time-of-day", "10", "--tier",
                        "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],

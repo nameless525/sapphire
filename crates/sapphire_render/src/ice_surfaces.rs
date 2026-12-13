@@ -71,6 +71,36 @@ pub(crate) const ICE_CONSTANT: &str = "ICE_SURFACES";
 /// The environment shader's count of parallax layers under the ice's top (`environment.wgsl`'s `ICE_LAYERS`).
 pub(crate) const LAYERS_CONSTANT: &str = "ICE_LAYERS";
 
+/// The crack cells' hash's constants (`ice.wgsl`'s `ICE_PCG_MULTIPLIER`, `ICE_PCG_INCREMENT`, `ICE_PCG_OUTPUT`):
+/// PCG's step and output permutation (M6 Z3).
+#[cfg(test)]
+pub(crate) const CRACK_PCG: [u32; 3] = [747_796_405, 2_891_336_453, 277_803_737];
+
+/// `ice.wgsl`'s `ice_pcg`: u32 arithmetic alone, so every backend agrees on it.
+#[cfg(test)]
+fn crack_pcg(value: u32) -> u32 {
+    let [multiplier, increment, output] = CRACK_PCG;
+    let state = value.wrapping_mul(multiplier).wrapping_add(increment);
+    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(output);
+    (word >> 22) ^ word
+}
+
+/// A crack cell's hash from its integer coordinates on the sheet (`ice.wgsl`'s `ice_crack_cell`, M6 Z3): its point's
+/// jitter is the low and high 16 bits, and an edge's value the two cells' hashes' XOR hashed again
+/// ([`crack_pair`]). Line 47's WARP drew one regular net of equally faint lines before it; this hash is the fix
+/// under test there.
+#[cfg(test)]
+pub(crate) fn crack_cell([x, z]: [i32; 2]) -> u32 {
+    crack_pcg(x.cast_unsigned() ^ crack_pcg(z.cast_unsigned()))
+}
+
+/// The value both cells on an edge give it, 0 to 1 (`ice.wgsl`'s `ice_crack_pair`): it cracks below
+/// `ICE_CRACK_KEPT`.
+#[cfg(test)]
+pub(crate) fn crack_pair(a: u32, b: u32) -> f32 {
+    (crack_pcg(a ^ b) >> 8) as f32 * (1.0 / 16_777_216.0)
+}
+
 /// The specular clamp of every ice material (a multiple of the light's radiance): the key light's highlight on the
 /// sheet is held under it, a painted glint rather than the sun's disc.
 pub const ICE_SPECULAR_CLAMP: f32 = 0.6;
@@ -189,6 +219,9 @@ mod tests {
 
     use super::*;
 
+    /// [`crack_cell`] at three cells: a change to the hash moves every crack golden.
+    const PINNED: [u32; 3] = [817_759_070, 3_487_209_284, 909_439_357];
+
     /// Every shipped tier's layers (M6 V6's row: 3, 3, 2 and 1), each in range, and their constant.
     #[test]
     fn the_tiers_take_three_three_two_and_one_layers() {
@@ -207,6 +240,41 @@ mod tests {
             let settings = IceSurfaceSettings { layers, ..IceSurfaceSettings::default() };
             assert_eq!(settings.validate().unwrap_err().0, "ice_surfaces.layers");
         }
+    }
+
+    /// The cracks' cells hash by integers alone (M6 Z3): a block of cells' points spread over their cells rather than
+    /// standing on a lattice, an edge's value is the same from either side, the edges that crack come to
+    /// `ICE_CRACK_KEPT` (0.55) of them, so they end where they meet rather than close into a net, and the hash is
+    /// pinned, so `ice.wgsl`'s (held to [`CRACK_PCG`] by `shaders`' tests) draws the same net.
+    #[test]
+    fn the_cracks_hash_their_cells_by_integers_alone() {
+        let (mut jitter, mut kept, mut edges) = (Vec::new(), 0, 0);
+        for z in -40..40 {
+            for x in -40..40 {
+                let hash = crack_cell([x, z]);
+                jitter.push([(hash & 0xffff) as f32 / 65536.0, (hash >> 16) as f32 / 65536.0]);
+                for next in [[x + 1, z], [x, z + 1]] {
+                    let other = crack_cell(next);
+                    assert_eq!(crack_pair(hash, other), crack_pair(other, hash));
+                    kept += u32::from(crack_pair(hash, other) < 0.55);
+                    edges += 1;
+                }
+            }
+        }
+        for axis in 0..2 {
+            let mean = jitter.iter().map(|point| point[axis]).sum::<f32>() / jitter.len() as f32;
+            let spread = (jitter.iter().map(|point| (point[axis] - mean).powi(2)).sum::<f32>()
+                / jitter.len() as f32)
+                .sqrt();
+            // A uniform jitter's mean is 0.5 and its spread 0.289.
+            assert!(
+                (mean - 0.5).abs() < 0.02 && (spread - 0.289).abs() < 0.02,
+                "axis {axis}: {mean}, {spread}"
+            );
+        }
+        let share = kept as f32 / edges as f32;
+        assert!((share - 0.55).abs() < 0.02, "{kept} of {edges} edges crack");
+        assert_eq!([crack_cell([0, 0]), crack_cell([-1, 3]), crack_cell([7, -2])], PINNED);
     }
 
     /// The ice takes its tint from its water's middle band and its gloss from the water's roughness, held in its

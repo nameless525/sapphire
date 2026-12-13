@@ -89,10 +89,36 @@ fn ice_parallax(view_dir: vec3<f32>) -> vec2<f32> {
     return bent.xz / max(-bent.y, 0.3);
 }
 
+// The crack cells' hash (M6 Z3): PCG's step and output permutation, in u32 arithmetic alone, on a cell's integer
+// coordinates, a value made a float only at its end. Line 47's WARP drew one regular net of equally faint lines over
+// every edge where Metal and lavapipe drew broken lines of varying brightness; the cause isn't known, and this hash
+// is the fix under test (`ice::the_cracks_vary_and_leave_some_edges_dark` on WARP). Its CPU twin is
+// `sapphire_render::ice_surfaces::crack_cell`, held to these constants.
+const ICE_PCG_MULTIPLIER: u32 = 747796405u;
+const ICE_PCG_INCREMENT: u32 = 2891336453u;
+const ICE_PCG_OUTPUT: u32 = 277803737u;
+
+fn ice_pcg(value: u32) -> u32 {
+    let state = value * ICE_PCG_MULTIPLIER + ICE_PCG_INCREMENT;
+    let word = ((state >> ((state >> 28u) + 4u)) ^ state) * ICE_PCG_OUTPUT;
+    return (word >> 22u) ^ word;
+}
+
+// A crack cell's hash, from its integer coordinates on the sheet.
+fn ice_crack_cell(cell: vec2<i32>) -> u32 {
+    return ice_pcg(bitcast<u32>(cell.x) ^ ice_pcg(bitcast<u32>(cell.y)));
+}
+
+// One value for the edge between two cells, which both give alike (their hashes' XOR, hashed again), 0 to 1.
+fn ice_crack_pair(a: u32, b: u32) -> f32 {
+    return f32(ice_pcg(a ^ b) >> 8u) * (1.0 / 16777216.0);
+}
+
 // The cracks at a point of the first layer, 0 to 1: the edges between a jittered cellular pattern's cells, looked
 // up through a bend so they run curved and the cells vary in size, ICE_CRACK_KEPT of the edges cracked by a hash
 // of the two cells either side, each as bright as that hash says, a line ICE_CRACK_HALF_WIDTH either side, thinned
-// to its share of a wider pixel (`footprint`, metres), and its mean past a cell.
+// to its share of a wider pixel (`footprint`, metres), and its mean past a cell. A cell's point and the edge's value
+// come from `ice_crack_cell`'s integer hash.
 fn ice_cracks(ground: vec2<f32>, footprint: f32) -> f32 {
     let bend = vec2<f32>(
         ice_noise(ground, ICE_CRACK_BEND_CELL, 24u),
@@ -102,14 +128,16 @@ fn ice_cracks(ground: vec2<f32>, footprint: f32) -> f32 {
     let home = floor(p);
     var nearest = 8.0;
     var second = 8.0;
-    var nearest_hash = 0.0;
-    var second_hash = 0.0;
+    var nearest_hash = 0u;
+    var second_hash = 0u;
     for (var dz = -1; dz <= 1; dz++) {
         for (var dx = -1; dx <= 1; dx++) {
-            let cell = vec3<i32>(i32(home.x) + dx, 0, i32(home.y) + dz);
-            let point = vec2<f32>(f32(cell.x), f32(cell.z)) + vec2<f32>(cover_hash(cell, 21u), cover_hash(cell, 22u));
+            let cell = vec2<i32>(i32(home.x) + dx, i32(home.y) + dz);
+            let hash = ice_crack_cell(cell);
+            // The point's jitter in the cell: the hash's low and high 16 bits.
+            let jitter = vec2<f32>(f32(hash & 0xffffu), f32(hash >> 16u)) * (1.0 / 65536.0);
+            let point = vec2<f32>(cell) + jitter;
             let d = distance(p, point);
-            let hash = cover_hash(cell, 23u);
             if d < nearest {
                 second = nearest;
                 second_hash = nearest_hash;
@@ -124,7 +152,7 @@ fn ice_cracks(ground: vec2<f32>, footprint: f32) -> f32 {
     // Half the gap between the two nearest is about the distance to the edge between them, in cells.
     let edge = 0.5 * (second - nearest) * ICE_CRACK_CELL;
     // One value along the whole edge, which both its cells give alike: whether it cracks, and how brightly.
-    let pair = fract(nearest_hash + second_hash);
+    let pair = ice_crack_pair(nearest_hash, second_hash);
     let strength = select(0.0, mix(0.35, 1.0, pair / ICE_CRACK_KEPT), pair < ICE_CRACK_KEPT);
     let blur = max(ICE_CRACK_HALF_WIDTH, footprint);
     let line = saturate(1.0 - edge / blur) * sqrt(ICE_CRACK_HALF_WIDTH / blur) * strength;

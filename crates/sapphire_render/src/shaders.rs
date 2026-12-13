@@ -2454,6 +2454,15 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
+    /// The ice cracks' integer hash (M6 Z3) is the CPU twin's, constant for constant.
+    #[test]
+    fn wgsl_ice_crack_hash_matches_rust() {
+        let environment = validate(Program::Environment);
+        let names = ["ICE_PCG_MULTIPLIER", "ICE_PCG_INCREMENT", "ICE_PCG_OUTPUT"];
+        let wgsl = names.map(|name| wgsl_u32(&environment, name));
+        assert_eq!(wgsl, crate::ice_surfaces::CRACK_PCG);
+    }
+
     #[test]
     fn wgsl_ui_flags_match_rust() {
         use crate::ui::{

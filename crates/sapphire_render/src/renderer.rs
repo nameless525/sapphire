@@ -6985,7 +6985,9 @@ impl Renderer {
     /// Builds what every renderer starts with and its making left for a load's constants (M6 Z1c): the opaque anime
     /// character's main-pass pipelines, the plainest sky's and, on a tier that casts the storm deck's shadow, the
     /// face pass's. The first warm-up builds them with the constants its load declares; this, at the first upload or
-    /// frame of a renderer given none, as the part of its making they are: prewarmed, not first uses.
+    /// frame of a renderer given none, as the part of its making they are: prewarmed, not first uses. A renderer given
+    /// a warm-up takes no upload before [`Self::is_warm`] of it, or that upload builds them here on its own thread and
+    /// the warm-up builds them again (found by T10's thumbnails' test).
     pub(super) fn start(&mut self) {
         if !self.pipelines.owes_start() && !self.sky.owes_start() && !self.shadows.owes_start() {
             return;

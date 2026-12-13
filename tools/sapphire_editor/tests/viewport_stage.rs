@@ -3547,7 +3547,7 @@ fn shipped_assemblies(editor: &Editor) -> Vec<(PathBuf, sapphire_assets::AssetId
 #[ignore = "needs a GPU and an editor's cook"]
 fn every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline() {
     use sapphire_editor::browse::Subject;
-    use sapphire_editor::thumbs::{self, State, ThumbnailView};
+    use sapphire_editor::thumbs;
 
     let gpu = device();
     let painter = Painter::new(&gpu, PLAIN);
@@ -3558,7 +3558,7 @@ fn every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline() {
         pipeline: None,
         game: None,
     };
-    let mut editor = Editor::new(options);
+    let mut editor = Editor::new(options.clone());
     let ctx = egui::Context::default();
     let assemblies = shipped_assemblies(&editor);
     assert!(assemblies.len() >= 40, "the shipped assemblies: {}", assemblies.len());
@@ -3617,80 +3617,115 @@ fn every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline() {
     );
     drop(stage);
 
-    // As a window draws them: the browser's rows ask, frames draw a few each, the PNGs are read back.
+    // As a window draws them: the browser's rows ask, frames draw a few each, the PNGs are read back. Once with busy
+    // frames after the make starts, by which it has most likely made and warmed, then again with none, so that idle
+    // frames find what was made before its packs' warm-up is in and hold it (M6 Z1c).
     let texture = (thumbnailing.index().assets.iter())
         .find(|(_, entry)| entry.texture.is_some() && !entry.part)
         .map(|(id, _)| *id)
         .expect("a texture in the cook");
-    let mut view = ThumbnailView::default();
-    let ask = |editor: &mut Editor| {
-        for (_, id) in &drawable {
-            let _ = editor.ask_thumbnail(*id, &ctx);
-        }
-        let _ = editor.ask_thumbnail(texture, &ctx);
-    };
-    let waited = Stopwatch::start();
-    let (mut first, mut first_idle) = (true, true);
-    loop {
-        ask(&mut editor);
-        let counts = editor.thumbnails().counts();
-        if counts.waiting == 0 {
-            break;
-        }
-        assert!(waited.elapsed().as_secs() < 600, "the queue never emptied: {counts:?}");
-        // A frame that isn't idle draws nothing, and stands nothing.
-        let mut busy = editor.thumbnail_frame();
-        busy.idle = false;
-        view.draw(&gpu, &mut painter.renderer.write(), busy);
-        assert_eq!(editor.thumbnails().counts().drawn, counts.drawn, "nothing drawn while not idle");
-        if first {
-            assert!(view.stage().is_none() && !view.is_making(), "nothing stood or made while not idle");
-            first = false;
-        }
-        // An idle one draws at most two, and one while input moves.
-        let mut frame = editor.thumbnail_frame();
-        frame.per_frame = if counts.drawn.is_multiple_of(2) { 2 } else { 1 };
-        let most = frame.per_frame as u32;
-        view.draw(&gpu, &mut painter.renderer.write(), frame);
-        if first_idle {
-            // The first idle frame starts the make on the warm-up pool and stands nothing itself.
-            assert!(view.is_making() && view.stage().is_none(), "the stage is made off the frame");
-            first_idle = false;
-            // Busy frames for twice as long as the stand took above, by which the make has most likely finished:
-            // none takes it, since taking it uploads the character and the sky's material.
-            let busy_for = Stopwatch::start();
-            while busy_for.elapsed() < (stood_in * 2).min(Duration::from_secs(120)) {
-                let mut busy = editor.thumbnail_frame();
-                busy.idle = false;
-                view.draw(&gpu, &mut painter.renderer.write(), busy);
-                assert!(view.stage().is_none(), "a busy frame takes no made stage");
-                std::thread::sleep(Duration::from_millis(5));
+    let window = Window { gpu: &gpu, painter: &painter, ctx: &ctx, drawable: &drawable, texture, stood_in };
+    window.draw_all(&mut editor, true);
+    let _ = std::fs::remove_dir_all(&thumbs);
+    window.draw_all(&mut Editor::new(options), false);
+}
+
+/// What [`every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline`] draws as a window does.
+struct Window<'a> {
+    gpu: &'a Arc<GpuContext>,
+    painter: &'a Painter,
+    ctx: &'a egui::Context,
+    drawable: &'a [&'a (PathBuf, sapphire_assets::AssetId)],
+    texture: sapphire_assets::AssetId,
+    stood_in: Duration,
+}
+
+impl Window<'_> {
+    /// Every drawable assembly's thumbnail and the texture's through a [`ThumbnailView`] of its own, frames asking
+    /// until none waits; with busy frames for twice the stand's time after the make starts where `busy_after_make`.
+    fn draw_all(&self, editor: &mut Editor, busy_after_make: bool) {
+        use sapphire_editor::thumbs::{self, State, ThumbnailView};
+
+        let Self { gpu, painter, ctx, drawable, texture, stood_in } = *self;
+        let mut view = ThumbnailView::default();
+        let ask = |editor: &mut Editor| {
+            for (_, id) in drawable {
+                let _ = editor.ask_thumbnail(*id, ctx);
+            }
+            let _ = editor.ask_thumbnail(texture, ctx);
+        };
+        let waited = Stopwatch::start();
+        let (mut first, mut first_idle, mut busy_now) = (true, true, busy_after_make);
+        let mut held = 0;
+        loop {
+            ask(editor);
+            let counts = editor.thumbnails().counts();
+            if counts.waiting == 0 {
+                break;
+            }
+            assert!(waited.elapsed().as_secs() < 600, "the queue never emptied: {counts:?}");
+            // A frame that isn't idle draws nothing, and stands nothing.
+            let mut busy = editor.thumbnail_frame();
+            busy.idle = false;
+            view.draw(gpu, &mut painter.renderer.write(), busy);
+            assert_eq!(editor.thumbnails().counts().drawn, counts.drawn, "nothing drawn while not idle");
+            if first {
+                assert!(view.stage().is_none() && !view.is_making(), "nothing stood or made while not idle");
+                first = false;
+            }
+            // An idle one draws at most two, and one while input moves.
+            let mut frame = editor.thumbnail_frame();
+            frame.per_frame = if counts.drawn.is_multiple_of(2) { 2 } else { 1 };
+            let most = frame.per_frame as u32;
+            view.draw(gpu, &mut painter.renderer.write(), frame);
+            held += u32::from(view.is_holding());
+            if first_idle {
+                // The first idle frame starts the make on the warm-up pool and stands nothing itself.
+                assert!(view.is_making() && view.stage().is_none(), "the stage is made off the frame");
+                first_idle = false;
+            }
+            if std::mem::take(&mut busy_now) {
+                // Busy frames for twice as long as the stand took above, by which the make has most likely finished:
+                // none takes it, since taking it uploads the character and the sky's material.
+                let busy_for = Stopwatch::start();
+                while busy_for.elapsed() < (stood_in * 2).min(Duration::from_secs(120)) {
+                    let mut busy = editor.thumbnail_frame();
+                    busy.idle = false;
+                    view.draw(gpu, &mut painter.renderer.write(), busy);
+                    assert!(view.stage().is_none(), "a busy frame takes no made stage");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            let drawn = editor.thumbnails().counts().drawn - counts.drawn;
+            assert!(drawn <= most, "{drawn} drawn in a frame that may draw {most}");
+            if !view.is_warm() {
+                std::thread::sleep(Duration::from_millis(2));
             }
         }
-        let drawn = editor.thumbnails().counts().drawn - counts.drawn;
-        assert!(drawn <= most, "{drawn} drawn in a frame that may draw {most}");
-        if !view.is_warm() {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        // What was made is held on at least the idle frame that takes its packs' warm-up in, and stood on the next.
+        println!(
+            "made and held through {held} idle frames, with busy frames after the make: {busy_after_make}"
+        );
+        assert!(held >= 1, "held before it stood");
+        let counts = editor.thumbnails().counts();
+        let failed: Vec<String> = (drawable.iter())
+            .filter_map(|(path, id)| match editor.thumbnails().state(*id) {
+                Some(State::Shown(_)) => None,
+                other => Some(format!("{}: {other:?}", path.display())),
+            })
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+        let shown = editor.thumbnails().state(texture);
+        assert!(matches!(shown, Some(State::Shown(thumbs::Shown::Native(_)))), "{texture}: {shown:?}");
+        assert_eq!(counts.shown as usize, drawable.len() + 1, "{counts:?}");
+        assert_eq!(counts.drawn as usize, drawable.len(), "each drawn once: {counts:?}");
+        let pipelines = view.stage().expect("stood").renderer.stats().pipelines;
+        assert_eq!(pipelines.first_use_builds, 0);
+        // Every build of the stage's renderer ran on the warm-up pool, its base pipelines among them, and the
+        // character's upload on the frame built nothing.
+        assert_eq!(pipelines.frame_thread_builds, 0, "{pipelines:?}");
+        assert_eq!(pipelines.prewarmed, pipelines.warmed_off_frame, "{pipelines:?}");
     }
-    let counts = editor.thumbnails().counts();
-    let failed: Vec<String> = (drawable.iter())
-        .filter_map(|(path, id)| match editor.thumbnails().state(*id) {
-            Some(State::Shown(_)) => None,
-            other => Some(format!("{}: {other:?}", path.display())),
-        })
-        .collect();
-    assert!(failed.is_empty(), "{failed:?}");
-    let shown = editor.thumbnails().state(texture);
-    assert!(matches!(shown, Some(State::Shown(thumbs::Shown::Native(_)))), "{texture}: {shown:?}");
-    assert_eq!(counts.shown as usize, drawable.len() + 1, "{counts:?}");
-    assert_eq!(counts.drawn as usize, drawable.len(), "each drawn once: {counts:?}");
-    let pipelines = view.stage().expect("stood").renderer.stats().pipelines;
-    assert_eq!(pipelines.first_use_builds, 0);
-    // Every build of the stage's renderer ran on the warm-up pool, its base pipelines among them, and the
-    // character's upload on the frame built nothing.
-    assert_eq!(pipelines.frame_thread_builds, 0, "{pipelines:?}");
-    assert_eq!(pipelines.prewarmed, pipelines.warmed_off_frame, "{pipelines:?}");
 }
 
 /// A script places the beacon, a prefab no cook has seen, where a ray through the viewport's middle meets the

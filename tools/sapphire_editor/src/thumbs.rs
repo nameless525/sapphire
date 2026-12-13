@@ -15,10 +15,13 @@
 //!   ([`crate::browse::Subject::Mesh`]) and read back from there, so it's drawn once for what it draws from. The
 //!   stage is the zone stage's, with temporal AA off (a thumbnail is one frame) and 4x MSAA. **It's made off the
 //!   frame:** when the first mesh waits on an idle frame, a worker of the warm-up pool loads its content (the
-//!   character and the sky), mounts every pack a thumbnail can draw from, makes its renderer (whose base pipelines
-//!   it builds) and starts a warm-up of every mesh key of those packs ([`Renderer::warm`]); a later frame that finds
-//!   them ready hands them to [`Stage::new_with_renderer`], which uploads the character and the sky's material on
-//!   that frame, and warms what the scene declares the same way. Only an idle frame takes it or starts a make; any
+//!   character and the sky), mounts every pack a thumbnail can draw from, makes its renderer (which leaves the base
+//!   pipelines that take a load's constants to that warm-up, M6 Z1c) and starts a warm-up of every mesh key of those
+//!   packs ([`Renderer::warm`]). The frame holds what was made until that warm-up is in, taking it in on one idle
+//!   frame, and hands it to [`Stage::new_with_renderer`] on the next, which uploads the character and the sky's
+//!   material on that frame, and warms what the scene declares the same way. Never before the warm-up is in: the
+//!   first upload would build those pipelines on the frame, and the warm-up again. Only an idle frame takes it in,
+//!   stands it or starts a make; any
 //!   other only polls, and no mesh is drawn on it until every warm-up is done. A make let go (the pane closed, a
 //!   cook, a lost device) stops at its next step (after the load, a pack's mount or the renderer, never starting
 //!   its warm-up); the step under way runs on, so a cook landing mid-make can briefly overlap a new make with the
@@ -280,7 +283,8 @@ pub struct ThumbnailFrame<'a> {
 pub struct ThumbnailView {
     /// Stood when the first mesh waits, on every pack a thumbnail can draw from.
     stage: Option<Stage<ViewShow>>,
-    /// The stage's content and renderer, being made on the warm-up pool.
+    /// The stage's content and renderer, being made on the warm-up pool, or made and held until its packs' warm-up
+    /// is in.
     making: Option<Making>,
     /// What the stage's renderer is building off the frame: no mesh is drawn until it's empty.
     warming: Vec<WarmUpRequest>,
@@ -305,10 +309,17 @@ impl ThumbnailView {
         self.stage.is_some() && self.warming.is_empty()
     }
 
-    /// Whether the stage's content and renderer are being made on the warm-up pool.
+    /// Whether the stage's content and renderer are being made on the warm-up pool, or made and waiting for its
+    /// packs' warm-up.
     #[must_use]
     pub fn is_making(&self) -> bool {
         self.making.is_some()
+    }
+
+    /// Whether what the warm-up pool made is held, its packs' warm-up running or taken in, the stage not yet stood.
+    #[must_use]
+    pub fn is_holding(&self) -> bool {
+        self.making.as_ref().is_some_and(|making| making.arrived.is_some())
     }
 
     /// Draws at most the frame's number of the thumbnails waiting, if the frame's idle: textures at once, meshes
@@ -395,27 +406,41 @@ impl ThumbnailView {
         }
     }
 
-    /// The stage, once the warm-up pool has made its content and renderer: put together on this frame, which
-    /// uploads the character and the sky's material, and what its scene declares warmed off the frame.
+    /// The stage, once the warm-up pool has made its content and renderer and the packs' warm-up is in: that warm-up
+    /// taken in on one idle frame, and the stage put together on the next, which uploads the character and the sky's
+    /// material, and what its scene declares warmed off the frame. Each idle frame takes one step.
     fn take_made(&mut self, gpu: &Arc<GpuContext>, content: Option<&Path>) {
-        let Some(making) = &self.making else { return };
-        let made = match making.made.try_recv() {
-            Ok(made) => made,
-            Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("making it panicked".to_owned()),
-        };
+        let Some(making) = &mut self.making else { return };
+        if making.arrived.is_none() {
+            match making.made.try_recv() {
+                Ok(Ok(made)) => making.arrived = Some(made),
+                Ok(Err(why)) => return self.failed_to_stand(&why),
+                Err(mpsc::TryRecvError::Empty) => return,
+                Err(mpsc::TryRecvError::Disconnected) => return self.failed_to_stand("making it panicked"),
+            }
+        }
+        let Some((_, renderer, packs)) = &mut making.arrived else { return };
+        if !making.warm {
+            renderer.take_in_warm_up();
+            making.warm = renderer.is_warm(*packs);
+            return;
+        }
+        let made = making.arrived.take().expect("arrived, above");
         self.making = None;
-        let stood = made.and_then(|made| {
-            let content = content.ok_or("no cook to draw from")?;
-            finish_thumbnail_stage(&Host::with_content_at(content), gpu, made)
-        });
-        match stood {
+        let Some(content) = content else { return self.failed_to_stand("no cook to draw from") };
+        match finish_thumbnail_stage(&Host::with_content_at(content), gpu, made) {
             Ok((stage, warming)) => {
                 self.stage = Some(stage);
                 self.warming.extend(warming);
             }
-            Err(why) => self.stand_failed = Some(format!("the thumbnails' stage didn't stand: {why}")),
+            Err(why) => self.failed_to_stand(&why),
         }
+    }
+
+    /// The stage won't stand, for `why`: every mesh waiting fails with it, until the next cook.
+    fn failed_to_stand(&mut self, why: &str) {
+        self.making = None;
+        self.stand_failed = Some(format!("the thumbnails' stage didn't stand: {why}"));
     }
 
     /// Lets go of the stage and anything being made for it: the pane closed, or nothing's waited for [`QUIET`].
@@ -514,11 +539,17 @@ impl ThumbnailView {
 /// the warm-up of the packs' mesh keys it started.
 type Made = Result<(Box<Content>, Box<Renderer>, WarmUpRequest), String>;
 
-/// A make on the warm-up pool, while the frame waits for it. Let go (the pane closed, a cook landed, a lost device),
-/// it tells the worker, which stops at its next step: after the load, a pack's mount or the renderer, never
-/// starting the warm-up. A step under way runs to its end.
+/// A make on the warm-up pool, while the frame waits for it, then what it made, held while the packs' warm-up it
+/// started runs. Let go (the pane closed, a cook landed, a lost device), it tells the worker, which stops at its next
+/// step: after the load, a pack's mount or the renderer, never starting the warm-up. A step under way runs to its
+/// end. Once what was made has arrived, letting it go drops the renderer, which cancels its warm-up and waits on
+/// this thread for the step under way.
 struct Making {
     made: mpsc::Receiver<Made>,
+    /// What was made, held until the packs' warm-up it started is in.
+    arrived: Option<(Box<Content>, Box<Renderer>, WarmUpRequest)>,
+    /// Whether that warm-up is in, taken in on an idle frame: the next stands the stage.
+    warm: bool,
     abandoned: Arc<AtomicBool>,
 }
 
@@ -564,7 +595,7 @@ fn make_off_the_frame(content: &Path, gpu: &Arc<GpuContext>, packs: Vec<String>)
         };
         let _ = sender.send(make());
     });
-    Making { made, abandoned }
+    Making { made, arrived: None, warm: false, abandoned }
 }
 
 /// The stage from what the warm-up pool made ([`Stage::new_with_renderer`]), and the warm-ups it waits on: the
@@ -592,19 +623,29 @@ pub fn stand_thumbnail_stage(
     packs: &[String],
 ) -> Result<Stage<ViewShow>, String> {
     let making = make_off_the_frame(content, gpu, packs.to_vec());
-    let made = (making.made)
+    let (content_made, mut renderer, packs_warming) = (making.made)
         .recv_timeout(WARM_WAIT)
         .map_err(|error| format!("the stage wasn't made: {error}"))??;
-    let (mut stage, warming) = finish_thumbnail_stage(&Host::with_content_at(content), gpu, made)?;
+    // The packs' warm-up in before the stage's first upload, as a frame takes it.
     let waited = Stopwatch::start();
-    while !warming.iter().all(|request| stage.renderer.is_warm(*request)) {
+    wait_warm(&mut renderer, &[packs_warming], &waited)?;
+    let made = (content_made, renderer, packs_warming);
+    let (mut stage, warming) = finish_thumbnail_stage(&Host::with_content_at(content), gpu, made)?;
+    wait_warm(&mut stage.renderer, &warming, &waited)?;
+    Ok(stage)
+}
+
+/// Takes in `renderer`'s warm-ups until every one of `requests` is warm, for at most [`WARM_WAIT`] since `waited`
+/// started.
+fn wait_warm(renderer: &mut Renderer, requests: &[WarmUpRequest], waited: &Stopwatch) -> Result<(), String> {
+    while !requests.iter().all(|request| renderer.is_warm(*request)) {
         if waited.elapsed() > WARM_WAIT {
             return Err(format!("the stage wasn't warm after {WARM_WAIT:?}"));
         }
-        stage.renderer.take_in_warm_up();
+        renderer.take_in_warm_up();
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    Ok(stage)
+    Ok(())
 }
 
 /// The mesh `mesh` of pack `pack`, alone at [`STANDS_AT`], drawn whole from above and aside at [`SIZE`] a side.

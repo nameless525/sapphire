@@ -764,11 +764,12 @@ pub(crate) struct FieldGround<'a> {
 }
 
 /// The bytes of terrain's uniforms the grass ring's edge reads (`foliage.wgsl`'s `FieldGround`, M6 G4b): its
-/// terrain's placement, its sizes and cells, its slots, its tiling and the look's layer colours.
-pub(crate) const GROUND_BYTES: usize = 400;
+/// terrain's placement, its sizes and cells, its slots, its tiling and the look's layer colours, and past the rest
+/// of the look the layers' stand-in colours (line 47's re-review), so all of them.
+pub(crate) const GROUND_BYTES: usize = 624;
 
 /// The field's stand-ins for the ground where the zone has no terrain (M6 G4b): a texel of coarse map, a texel of
-/// albedo and zeroed uniforms, whose table of no layers `field_edge` reads as no ground. Made once, 412 bytes.
+/// albedo and zeroed uniforms, whose table of no layers `field_edge` reads as no ground. Made once, 636 bytes.
 struct GroundStandIn {
     coarse: wgpu::TextureView,
     albedo: wgpu::TextureView,

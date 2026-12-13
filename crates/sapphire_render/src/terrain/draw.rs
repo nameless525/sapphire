@@ -60,6 +60,9 @@ pub struct TerrainLook {
     /// The layer each draws as on a tier that holds fewer than the table: itself among the first
     /// [`LOW_LAYERS`](super::LOW_LAYERS), one of those past them.
     pub low: Vec<u8>,
+    /// What each layer's stand-in's colour is multiplied by where a tier draws the layer through it, linear RGB:
+    /// the layer's mean albedo over the stand-in's (line 47's review); white for a layer the tier holds.
+    pub low_color: Vec<[f32; 3]>,
     pub albedo: LayerTextures,
     pub normal: LayerTextures,
     /// The terrain material's GPU block (`sapphire_assets::material::TerrainMaterial::gpu_params`).
@@ -85,6 +88,7 @@ impl TerrainLook {
             low: (0..colors.len())
                 .map(|layer| if layer < super::LOW_LAYERS { layer as u8 } else { 0 })
                 .collect(),
+            low_color: vec![[1.0; 3]; colors.len()],
             albedo: LayerTextures::from_layers(
                 texel(TextureFormat::Rgba8UnormSrgb),
                 colors.iter().map(|&[r, g, b]| vec![r, g, b, 255]).collect(),
@@ -215,6 +219,11 @@ impl TerrainTiles {
         }) {
             return problem(format!("has layer {index} stand in as {}", look.low[index]));
         }
+        if look.low_color.len() != count
+            || look.low_color.iter().flatten().any(|channel| !(channel.is_finite() && *channel > 0.0))
+        {
+            return problem(format!("has stand-in colours {:?} for {count} layers", look.low_color));
+        }
         if look.tiling.iter().any(|tiling| !(tiling.is_finite() && *tiling > 0.0)) {
             return problem(format!("tiles its layers every {:?} m", look.tiling));
         }
@@ -228,9 +237,9 @@ impl TerrainTiles {
 }
 
 /// What group 2 of every terrain pipeline holds in its uniforms (WGSL `TerrainDraw` in
-/// `shaders/terrain_fetch.wgsl`, 512 bytes). The foliage field binds the same buffer for the grass ring's edge
-/// (M6 G4b) and reads its front, [`GROUND_BYTES`](crate::foliage_field::GROUND_BYTES) of it (`FieldGround` in
-/// `foliage.wgsl`): its terrain, sizes, cells, slots, tiling and the look's layer colours, in this order.
+/// `shaders/terrain_fetch.wgsl`, 624 bytes). The foliage field binds the same buffer for the grass ring's edge
+/// (M6 G4b) and reads it, [`GROUND_BYTES`](crate::foliage_field::GROUND_BYTES) of it (`FieldGround` in
+/// `foliage.wgsl`): its terrain, sizes, cells, slots, tiling, the look's layer colours and the stand-in colours.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuTerrainDraw {
@@ -246,11 +255,14 @@ pub(crate) struct GpuTerrainDraw {
     /// One over each layer's tiling in metres.
     pub tiling: [f32; MAX_LAYERS],
     pub look: TerrainParams,
+    /// What each layer's slot's colour is multiplied by where the tier draws the layer through its stand-in
+    /// ([`TerrainLook::low_color`]), in RGB, and 0; white for a layer it holds (line 47's review).
+    pub stand_in: [[f32; 4]; MAX_LAYERS],
 }
 
-// The field's `FieldGround` reads this struct's front as one (M6 G4b): its terrain first, then sizes, cells, slots
-// and tiling, then the look's layer colours, which end its bytes. `shaders.rs` holds `FieldGround`'s WGSL offsets
-// to these, field by field.
+// The field's `FieldGround` reads this struct as one (M6 G4b): its terrain first, then sizes, cells, slots and
+// tiling, then the look's layer colours, and past the rest of the look the stand-in colours, which end its bytes
+// (line 47's re-review). `shaders.rs` holds `FieldGround`'s WGSL offsets to these, field by field.
 const _: () = {
     use std::mem::offset_of;
     assert!(offset_of!(GpuTerrainDraw, terrain) == 0);
@@ -259,11 +271,8 @@ const _: () = {
     assert!(offset_of!(GpuTerrainDraw, slots) == offset_of!(GpuTerrainDraw, cells) + 16);
     assert!(offset_of!(GpuTerrainDraw, tiling) == offset_of!(GpuTerrainDraw, slots) + 4 * MAX_LAYERS);
     assert!(offset_of!(GpuTerrainDraw, look) == offset_of!(GpuTerrainDraw, tiling) + 4 * MAX_LAYERS);
-    assert!(
-        offset_of!(GpuTerrainDraw, look) + offset_of!(TerrainParams, layers) + 16 * MAX_LAYERS
-            == crate::foliage_field::GROUND_BYTES
-    );
-    assert!(crate::foliage_field::GROUND_BYTES <= size_of::<GpuTerrainDraw>());
+    assert!(offset_of!(GpuTerrainDraw, stand_in) + 16 * MAX_LAYERS == crate::foliage_field::GROUND_BYTES);
+    assert!(crate::foliage_field::GROUND_BYTES == size_of::<GpuTerrainDraw>());
 };
 
 /// One instanced draw of the quarter mesh: its node's −X −Z sample, its level and which quarter (`x + 2 z`).
@@ -421,6 +430,17 @@ impl TerrainFrame {
         std::array::from_fn(|layer| match look.low.get(layer) {
             Some(&low) if layer as u32 >= self.held => u32::from(low),
             _ => layer as u32,
+        })
+    }
+
+    /// What each layer's slot's colour is multiplied by: its [`TerrainLook::low_color`] where the tier draws it
+    /// through its stand-in (past [`Self::held_layers`]), else white.
+    #[must_use]
+    pub fn stand_in_colors(&self) -> [[f32; 4]; MAX_LAYERS] {
+        let look = &self.tiles.look;
+        std::array::from_fn(|layer| match look.low_color.get(layer) {
+            Some(&[r, g, b]) if layer as u32 >= self.held => [r, g, b, 0.0],
+            _ => [1.0, 1.0, 1.0, 0.0],
         })
     }
 
@@ -677,6 +697,7 @@ impl TerrainFrame {
             slots: self.slots(),
             tiling,
             look: look.params,
+            stand_in: self.stand_in_colors(),
         }
     }
 }

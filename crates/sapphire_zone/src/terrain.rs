@@ -319,7 +319,8 @@ pub struct TerrainLayersDocument {
 
 impl Versioned for TerrainLayersDocument {
     /// 1: M6 W12a; its material (M6 W13b), optional, so a table naming none reads as it was. (W13a's plain
-    /// colour a layer moved to the material before either landed.)
+    /// colour a layer moved to the material before either landed.) A layer's `low_color` (line 47's review) is
+    /// optional too.
     const VERSION: u32 = 1;
 }
 
@@ -340,6 +341,20 @@ pub struct TerrainLayer {
     /// and refused on them, which Mobile-Low draws as they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<u8>,
+    /// The colour Mobile-Low multiplies its stand-in's texture by where it draws this layer (line 47's review), linear
+    /// RGB: this layer's mean albedo over its stand-in's, so a forest floor drawn as the meadow stays olive. Only past
+    /// the first [`MOBILE_LOW_LAYERS`], each channel above 0 and at most [`MAX_LOW_COLOR`]; none keeps the stand-in's
+    /// own colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_color: Option<[f32; 3]>,
+}
+
+/// The most a [`TerrainLayer::low_color`] channel multiplies its stand-in's colour by.
+pub const MAX_LOW_COLOR: f32 = 8.0;
+
+/// Whether `color` is a [`TerrainLayer::low_color`]: each channel above 0 and at most [`MAX_LOW_COLOR`].
+fn is_low_color(color: [f32; 3]) -> bool {
+    color.iter().all(|channel| channel.is_finite() && *channel > 0.0 && *channel <= MAX_LOW_COLOR)
 }
 
 impl TerrainLayersDocument {
@@ -364,6 +379,19 @@ impl TerrainLayersDocument {
             if !(layer.tiling.is_finite() && layer.tiling > 0.0 && layer.tiling <= MAX_TILING) {
                 let problem = format!("{} m isn't from above 0 to {MAX_TILING} m", layer.tiling);
                 return Err(ZoneError::invalid(field("tiling"), problem));
+            }
+            match (index < MOBILE_LOW_LAYERS, layer.low_color) {
+                (true, Some(_)) => {
+                    let problem =
+                        format!("Mobile-Low draws the first {MOBILE_LOW_LAYERS} layers as they are");
+                    return Err(ZoneError::invalid(field("low_color"), problem));
+                }
+                (false, Some(color)) if !is_low_color(color) => {
+                    let problem =
+                        format!("{color:?} isn't above 0 and at most {MAX_LOW_COLOR} in each channel");
+                    return Err(ZoneError::invalid(field("low_color"), problem));
+                }
+                _ => {}
             }
             match (index < MOBILE_LOW_LAYERS, layer.low) {
                 (true, None) => {}
@@ -401,6 +429,7 @@ impl TerrainLayersDocument {
                     albedo: layer.albedo,
                     normal: layer.normal,
                     tiling: layer.tiling,
+                    low_color: layer.low_color.unwrap_or([1.0; 3]),
                 })
                 .collect(),
             low: (self.layers.iter().enumerate())
@@ -434,8 +463,8 @@ pub struct TerrainLayers {
 
 impl Versioned for TerrainLayers {
     /// 1: M6 W12a. 2: each layer's plain colour (M6 W13a). 3: the colour gone to its material, which it names, and
-    /// its textures held whole (M6 W13b).
-    const VERSION: u32 = 3;
+    /// its textures held whole (M6 W13b). 4: each layer's stand-in colour (line 47's review).
+    const VERSION: u32 = 4;
 }
 
 /// One slot's textures of a table (its albedos or its normal maps), every layer's of one shape, as the cook made
@@ -462,6 +491,9 @@ pub struct CookedTerrainLayer {
     pub normal: AssetId,
     /// Metres a repeat.
     pub tiling: f32,
+    /// What Mobile-Low multiplies its stand-in's colour by where it draws this layer
+    /// ([`TerrainLayer::low_color`]): white for the first [`MOBILE_LOW_LAYERS`] and a layer naming none.
+    pub low_color: [f32; 3],
 }
 
 impl TerrainLayers {
@@ -513,6 +545,10 @@ impl ArchivedTerrainLayers {
             let good = if index < MOBILE_LOW_LAYERS { low == index } else { low < MOBILE_LOW_LAYERS };
             if !good {
                 return Err(invalid(format!("layer {index} stands in for layer {low} on Mobile-Low")));
+            }
+            let color = layer.low_color.map(|channel| channel.to_native());
+            if !is_low_color(color) || (index < MOBILE_LOW_LAYERS && color != [1.0; 3]) {
+                return Err(invalid(format!("layer {index}'s stand-in colour is {color:?}")));
             }
         }
         Ok(())

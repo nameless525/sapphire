@@ -885,9 +885,9 @@ fn field_tint(plant: FieldPlant) -> u32 {
 }
 
 // The ground the grass ring stands on (M6 G4b), read only under `FOLIAGE_GRASS_EDGE`: terrain's coarse map, its
-// layers' albedos, and the front of its draw's uniforms (`terrain_fetch.wgsl`'s `TerrainDraw`, whose buffer this
-// binds: its placement, sizes, slots and layer colours, 400 bytes); or the field's stand-ins without terrain, whose
-// table has no layers.
+// layers' albedos, and its draw's uniforms (`terrain_fetch.wgsl`'s `TerrainDraw`, whose buffer this binds: its
+// placement, sizes, slots and layer colours, the rest of its look unread, and its stand-in colours, 624 bytes); or
+// the field's stand-ins without terrain, whose table has no layers.
 struct FieldGround {
     corner: vec2<f32>,
     eye: vec2<f32>,
@@ -902,6 +902,8 @@ struct FieldGround {
     slots: array<vec4<u32>, 2>,
     tiling: array<vec4<f32>, 2>,
     layers: array<vec4<f32>, 8>,
+    rest: array<vec4<u32>, 6>,
+    stand_in: array<vec4<f32>, 8>,
 }
 
 @group(2) @binding(11) var field_ground_coarse: texture_2d<u32>;
@@ -918,13 +920,19 @@ fn field_ground_drawn(layer: u32) -> u32 {
 }
 
 // Ground layer `layer`'s colour seen from afar: its slot's albedo at its last level, its texture's mean, times the
-// look's colour of the slot, as terrain draws a layer (`terrain_drawn`, `terrain_ground`).
+// look's colour of the slot, as terrain draws a layer (`terrain_drawn`, `terrain_ground`); on a tier holding fewer
+// layers than the table (Mobile-Low), times the layer's stand-in colour, as `terrain_stand_ins` draws it, so the
+// ring's edge fades into the forest floor's olive, not the meadow's green (line 47's re-review).
 fn field_ground_layer(layer: u32) -> vec3<f32> {
     let slot = field_ground_drawn(layer);
     let level = textureNumLevels(field_ground_albedo) - 1u;
     let texel = textureLoad(field_ground_albedo, vec2<u32>(0u), slot, level);
     let swizzles = vec4<u32>(field_ground.cells.w, 0u, 0u, 0u);
-    return material_swizzle(texel, swizzles, 0u).rgb * field_ground.layers[slot].rgb;
+    var color = material_swizzle(texel, swizzles, 0u).rgb * field_ground.layers[slot].rgb;
+    if field_ground.cells.z < field_ground.cells.y {
+        color *= field_ground.stand_in[min(layer, field_ground.cells.y - 1u)].rgb;
+    }
+    return color;
 }
 
 // The ground's colour under world `xz`: the coarse map's nearest texel's base and overlay layers by its blend, and

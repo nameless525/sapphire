@@ -49,7 +49,8 @@
 //!
 //! Levels below [`TerrainSettings::coarse_level`] read a tile's own heights, uploaded as a page, a tile each:
 //! a page holds every tile within [`Pages::reach`] of the eye (the coarse level's finer neighbour's range and
-//! its node's diagonal, and a sample for the normals), and gives one back only past a quarter more
+//! its node's diagonal, and past it a step for the normals or 4 m for the slope rule, whichever is wider), and
+//! gives one back only past a quarter more
 //! ([`PAGE_RETURN`]), so an eye walking a cell's edge doesn't upload it every other frame. The levels from
 //! `coarse_level` up read one map of the whole terrain at their own step, every `2^coarse_level`th sample,
 //! which is their every vertex: a coarse map is the same samples, so a level that reads it meets one that reads
@@ -145,6 +146,10 @@ pub struct TerrainSettings {
     /// doesn't read as a grid across open ground; faded in from 2 to 6 of the layer's repeats from the eye, so the
     /// ground up close keeps its own texture. Off on Mobile-Low.
     pub broad: bool,
+    /// Whether the slope rule reads the ground's broad slope (M6 W21): the main pass's vertex stage takes the
+    /// heights 4 m either side at the levels whose own step is finer, so a cliff's facets don't saw the rule's edge;
+    /// off, the rule reads each vertex's own normal, as before W21. On every tier; the `terrain-look` probe's arms.
+    pub broad_slope: bool,
     /// Whether, on the per-object light path (the phones'), each quarter the main view draws takes a list of its
     /// most influential local lights, at most four, chosen as an object's are, and its pixels walk them (M6
     /// W13d); off, the ground there takes no local light. The clustered path lights it by cluster whatever this
@@ -183,6 +188,7 @@ impl Default for TerrainSettings {
             normal_maps: true,
             slope_side: true,
             broad: true,
+            broad_slope: true,
             object_lights: true,
             wet: true,
             wet_open: false,
@@ -196,6 +202,7 @@ pub(crate) mod override_constant {
     pub const NORMAL_MAPS: &str = "TERRAIN_NORMAL_MAPS";
     pub const SIDE: &str = "TERRAIN_SIDE";
     pub const BROAD: &str = "TERRAIN_BROAD";
+    pub const BROAD_SLOPE: &str = "TERRAIN_BROAD_SLOPE";
     pub const WET: &str = "TERRAIN_WET";
     pub const WET_OPEN: &str = "TERRAIN_WET_OPEN";
     /// The main pass's alpha-tested variant (`TerrainPipelines`' second of each), not a tier's.
@@ -244,14 +251,16 @@ impl TerrainSettings {
     }
 
     /// The main pass's constants for the look: each of [`Self::noise`], [`Self::normal_maps`],
-    /// [`Self::slope_side`], [`Self::broad`], [`Self::wet`] and [`Self::wet_open`], on or off.
-    pub(crate) fn constants(&self) -> [(&'static str, f64); 6] {
+    /// [`Self::slope_side`], [`Self::broad`], [`Self::broad_slope`], [`Self::wet`] and [`Self::wet_open`], on or
+    /// off.
+    pub(crate) fn constants(&self) -> [(&'static str, f64); 7] {
         let on = |on: bool| f64::from(u8::from(on));
         [
             (override_constant::NOISE, on(self.noise)),
             (override_constant::NORMAL_MAPS, on(self.normal_maps)),
             (override_constant::SIDE, on(self.slope_side)),
             (override_constant::BROAD, on(self.broad)),
+            (override_constant::BROAD_SLOPE, on(self.broad_slope)),
             (override_constant::WET, on(self.wet)),
             (override_constant::WET_OPEN, on(self.wet_open)),
         ]

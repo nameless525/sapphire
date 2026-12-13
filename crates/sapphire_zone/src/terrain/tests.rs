@@ -151,6 +151,47 @@ fn a_layer_table_cooks_with_mobile_lows_stand_ins_and_refuses_by_field() {
     assert!(error(&[&layer("a", None), &layer("a", None)]).contains("`layers[1].name`"));
 }
 
+/// A layer's stand-in colour (line 47's review): cooked white where it names none, its own past the first four,
+/// and refused on them, or at 0 or past [`MAX_LOW_COLOR`] in a channel.
+#[test]
+fn a_layers_stand_in_colour_cooks_past_the_first_four_and_refuses_by_field() {
+    let colored = |name: &str, low: Option<u8>, color: &str| {
+        let plain = layer(name, low);
+        format!("{}, low_color: Some({color}))", &plain[..plain.len() - 1])
+    };
+    let mut entries: Vec<String> = (0..4).map(|index| layer(&format!("l{index}"), None)).collect();
+    entries.push(colored("forest", Some(0), "(0.9, 0.6, 0.7)"));
+    entries.push(layer("moss", Some(1)));
+    let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+    let document = TerrainLayersDocument::from_ron(&layers_text(&refs)).unwrap();
+    let textures = LayerTextures {
+        format: 43,
+        width: 4,
+        height: 4,
+        levels: 3,
+        swizzle: *b"rgba",
+        layers: vec![vec![7; 84]; 6],
+    };
+    let bytes = document.cook(textures.clone(), textures).to_cooked().unwrap();
+    let read = TerrainLayers::read(&bytes).unwrap();
+    let colors: Vec<[f32; 3]> =
+        read.layers.iter().map(|layer| layer.low_color.map(|channel| channel.to_native())).collect();
+    assert_eq!(colors, [[1.0; 3], [1.0; 3], [1.0; 3], [1.0; 3], [0.9, 0.6, 0.7], [1.0; 3]]);
+
+    let error =
+        |layers: &[&str]| TerrainLayersDocument::from_ron(&layers_text(layers)).unwrap_err().to_string();
+    let mut first = entries.clone();
+    first[0] = colored("l0", None, "(1.0, 1.0, 1.0)");
+    assert!(error(&first.iter().map(String::as_str).collect::<Vec<_>>()).contains("`layers[0].low_color`"));
+    for bad in ["(0.0, 1.0, 1.0)", "(1.0, 9.0, 1.0)"] {
+        let mut wrong = entries.clone();
+        wrong[4] = colored("forest", Some(0), bad);
+        assert!(
+            error(&wrong.iter().map(String::as_str).collect::<Vec<_>>()).contains("`layers[4].low_color`")
+        );
+    }
+}
+
 #[test]
 fn a_control_map_packs_its_fields_bit_for_bit() {
     let control = Control { base: 5, overlay: 2, blend: 200, hole: true, no_navigation: true };

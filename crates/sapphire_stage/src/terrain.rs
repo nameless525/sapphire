@@ -411,6 +411,9 @@ impl ZoneTerrain {
         let look = TerrainLook {
             tiling: table.layers.iter().map(|layer| layer.tiling.to_native()).collect(),
             low: table.low.to_vec(),
+            low_color: (table.layers.iter())
+                .map(|layer| layer.low_color.map(|channel| channel.to_native()))
+                .collect(),
             albedo: layer_textures(&resident, &table.albedo)
                 .map_err(|error| format!("its albedos: {error}"))?,
             normal: layer_textures(&resident, &table.normal)

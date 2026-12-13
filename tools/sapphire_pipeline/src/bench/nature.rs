@@ -120,8 +120,8 @@ use sapphire_zone::document::{Instance, Light, LightShape, Placement, Spline, Zo
 use sapphire_zone::grid::Grid;
 use sapphire_zone::terrain::tile::TILE_SUFFIX;
 use sapphire_zone::terrain::{
-    Control, LAYERS_SUFFIX, MOBILE_LOW_LAYERS, SPACING, TERRAIN_SUFFIX, TerrainDocument, TerrainLayer,
-    TerrainLayersDocument, TerrainTileEntry,
+    Control, LAYERS_SUFFIX, MAX_LOW_COLOR, MOBILE_LOW_LAYERS, SPACING, TERRAIN_SUFFIX, TerrainDocument,
+    TerrainLayer, TerrainLayersDocument, TerrainTileEntry,
 };
 use sapphire_zone::water::WaterBody;
 use sapphire_zone::weather::ZoneWeatherPlan;
@@ -1141,15 +1141,30 @@ fn terrain_sources(
     let stems = terrain_stems(nature);
     // What Mobile-Low draws past its layers: the zone's own ground, if it's among them, else the first.
     let stand_in = stems.iter().position(|stem| *stem == nature.ground).filter(|&at| at < MOBILE_LOW_LAYERS);
+    let surface =
+        |stem: &str| grounds.get(stem).ok_or_else(|| format!("no surface `surfaces/{stem}.ptex.ron`"));
     let mut layers = Vec::new();
     for (index, stem) in stems.iter().enumerate() {
-        let ground = grounds.get(*stem).ok_or_else(|| format!("no surface `surfaces/{stem}.ptex.ron`"))?;
+        let ground = surface(stem)?;
+        // Past Mobile-Low's layers, its stand-in drawn in its colour (line 47's review): its colour map's mean over
+        // the stand-in's, so the forest floor drawn as the meadow stays olive while the desktops draw its own map.
+        let low = (index >= MOBILE_LOW_LAYERS).then_some(stand_in.unwrap_or(0));
+        let low_color = match low {
+            Some(low) => {
+                let under = surface(stems[low])?.mean;
+                Some(std::array::from_fn(|c| {
+                    (ground.mean[c] / under[c].max(1e-4)).clamp(1e-3, MAX_LOW_COLOR)
+                }))
+            }
+            None => None,
+        };
         layers.push(TerrainLayer {
             name: (*stem).to_owned(),
             albedo: ground.color,
             normal: ground.normal,
             tiling: if *stem == SLOPE_GROUND { ROCK_TILING } else { TERRAIN_TILING },
-            low: (index >= MOBILE_LOW_LAYERS).then_some(stand_in.unwrap_or(0) as u8),
+            low: low.map(|low| low as u8),
+            low_color,
         });
     }
     // Its look (M6 W13b): the family's defaults, and the rock ground over its steep slopes, if a ground is rock, on
@@ -1347,6 +1362,25 @@ struct Ground {
     material: AssetId,
     color: AssetId,
     normal: AssetId,
+    /// Its colour map's mean, linear RGB ([`mean_color`]).
+    mean: [f32; 3],
+}
+
+/// The texels a side a surface's colour map is drawn at to take its mean ([`mean_color`]): its pattern repeats
+/// whatever the size, so a small drawing's mean is the cooked map's.
+const MEAN_SIZE: u32 = 128;
+
+/// `surface`'s colour map's mean, linear RGB, drawn at [`MEAN_SIZE`]: what a terrain layer's stand-in colour is
+/// taken from (line 47's review, [`terrain_sources`]).
+fn mean_color(surface: &ProceduralTexture) -> [f32; 3] {
+    let map = ProceduralTexture { size: MEAN_SIZE, ..surface.clone() }.rasterize(SurfaceMap::Color);
+    let mut sum = [0.0f64; 3];
+    for pixel in &map.pixels {
+        for (total, channel) in sum.iter_mut().zip(pixel) {
+            *total += f64::from(*channel);
+        }
+    }
+    sum.map(|total| (total / map.pixels.len().max(1) as f64) as f32)
 }
 
 /// Every surface in `dir` (`surfaces/`) as a material reading its three maps at `size` texels, by its stem.
@@ -1397,7 +1431,8 @@ fn grounds(dir: &Path, size: u32, sources: &mut Vec<Source>) -> Result<BTreeMap<
             .validate()
             .map_err(|error| BenchError::Invalid { path: path.clone(), why: format!("{error:#}") })?;
         let material_path = format!("materials/{stem}.material.ron");
-        let ground = Ground { material: asset_id(PART, &material_path), color, normal };
+        let ground =
+            Ground { material: asset_id(PART, &material_path), color, normal, mean: mean_color(&surface) };
         materials.insert(stem.to_owned(), ground);
         sources.push(Source::asset(
             material_path,

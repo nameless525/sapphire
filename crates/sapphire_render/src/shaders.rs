@@ -3803,8 +3803,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
-    /// The grass ring's edge (M6 G4b) binds terrain's draw uniforms and reads their front as `FieldGround`: every
-    /// field where terrain's `GpuTerrainDraw` (and its look's layer colours) puts it.
+    /// The grass ring's edge (M6 G4b) binds terrain's draw uniforms and reads them as `FieldGround`: every field
+    /// where terrain's `GpuTerrainDraw` (its look's layer colours, and its stand-in colours) puts it.
     #[test]
     fn the_grass_edges_ground_reads_terrains_uniforms_field_by_field() {
         use crate::terrain::GpuTerrainDraw;
@@ -3819,6 +3819,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ("slots", offset_of!(GpuTerrainDraw, slots)),
             ("tiling", offset_of!(GpuTerrainDraw, tiling)),
             ("layers", offset_of!(GpuTerrainDraw, look) + offset_of!(TerrainParams, layers)),
+            ("rest", offset_of!(GpuTerrainDraw, look) + offset_of!(TerrainParams, layers) + 16 * 8),
+            ("stand_in", offset_of!(GpuTerrainDraw, stand_in)),
         ]);
         let module = validate(Program::Foliage);
         let (_, ty) = module

@@ -209,6 +209,35 @@ fn a_tier_holding_fewer_layers_draws_the_later_ones_as_their_stand_ins() {
     assert_eq!(low.uniforms().cells[2], 4, "the arrays hold four");
 }
 
+/// A layer's stand-in colour (line 47's review) reaches the uniforms only on a tier drawing the layer through its
+/// stand-in; the layers a tier holds, and every layer on a tier holding them all, stay white.
+#[test]
+fn a_stand_in_colour_reaches_only_the_layers_a_tier_draws_through_their_stand_ins() {
+    let mut tiles = terrain();
+    tiles.look = TerrainLook::plain(&[[128; 3]; 6]);
+    tiles.look.low_color[4] = [0.9, 0.6, 0.7];
+    tiles.look.low_color[5] = [1.2, 1.1, 1.0];
+    let all = TerrainFrame::new(tiles.clone(), SETTINGS).expect("draws");
+    assert!(all.uniforms().stand_in.iter().all(|color| *color == [1.0, 1.0, 1.0, 0.0]), "every layer held");
+    let five = TerrainFrame::new(tiles.clone(), TerrainSettings { layers: 5, ..SETTINGS }).expect("draws");
+    assert_eq!(five.uniforms().stand_in[4], [1.0, 1.0, 1.0, 0.0], "the fifth held");
+    assert_eq!(five.uniforms().stand_in[5], [1.2, 1.1, 1.0, 0.0]);
+    let low = TerrainFrame::new(tiles.clone(), TerrainSettings { layers: 4, ..SETTINGS }).expect("draws");
+    assert_eq!(
+        low.uniforms().stand_in[..6],
+        [
+            [1.0, 1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0, 0.0],
+            [0.9, 0.6, 0.7, 0.0],
+            [1.2, 1.1, 1.0, 0.0]
+        ]
+    );
+    tiles.look.low_color[4] = [0.0, 1.0, 1.0];
+    assert!(TerrainFrame::new(tiles, SETTINGS).is_err(), "a channel at 0");
+}
+
 #[test]
 fn only_the_quarters_over_a_hole_draw_alpha_tested_and_after_the_rest() {
     let plain = {

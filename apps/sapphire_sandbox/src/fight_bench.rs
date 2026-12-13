@@ -1833,6 +1833,7 @@ mod tests {
                                 || arg == "--foliage-field"
                                 || arg == "--terrain"
                                 || arg == "--terrain-broad"
+                                || arg == "--terrain-broad-slope"
                                 || arg == "--terrain-object-lights"
                                 || arg == "--terrain-wet"
                                 || arg.starts_with("--stateless")

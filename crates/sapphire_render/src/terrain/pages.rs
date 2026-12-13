@@ -23,6 +23,16 @@ pub struct Pages {
     uploads: Vec<(u32, [u32; 2])>,
 }
 
+/// How far either side of a vertex's sample the slope rule reads heights, in metres: terrain_fetch.wgsl's
+/// `TERRAIN_SLOPE_REACH` (M6 W21; a test holds the two equal).
+pub(super) const SLOPE_REACH: f32 = 4.0;
+
+/// [`SLOPE_REACH`] in samples `spacing` metres apart, as `terrain_slope_samples` has it: the power of two at or
+/// under it, at least one.
+pub(super) fn slope_samples(spacing: f32) -> u32 {
+    1 << ((SLOPE_REACH / spacing) as u32).max(1).ilog2()
+}
+
 impl Pages {
     /// The slots for `shape` on `settings`: as many as [`Self::needed`], refused when that's more than the
     /// tier's [`TerrainSettings::pages`].
@@ -43,13 +53,14 @@ impl Pages {
     }
 
     /// How far from the eye, horizontally, a tile must be resident: the levels that read pages reach as far
-    /// as the last of them's range and its node's diagonal, and the normals a sample beyond.
+    /// as the last of them's range and its node's diagonal, and past it the normals a step and the slope rule
+    /// 4 m (`SLOPE_REACH`, M6 W21).
     #[must_use]
     pub fn reach(shape: &TerrainShape, settings: &TerrainSettings) -> f32 {
         let last = settings.coarse_level - 1;
         settings.range(shape.spacing, last)
             + std::f32::consts::SQRT_2 * settings.side(shape.spacing, last)
-            + shape.spacing * (1u32 << last) as f32
+            + shape.spacing * (1u32 << last).max(slope_samples(shape.spacing)) as f32
     }
 
     /// The most tiles that can lie within [`Self::reach`] × [`PAGE_RETURN`] of one point on `shape`'s cells:

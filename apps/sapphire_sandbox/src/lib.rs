@@ -787,6 +787,9 @@
 //! - `--terrain-broad on|off`: whether terrain samples each layer again, broader and turned, against its repeat
 //!   (M6 W13c), faded in from 8 to 24 m at a 4 m repeat (`on`), or draws each layer's own sample alone (`off`).
 //!   Unset, the tier's: on but on Mobile-Low. The `terrain-broad` probe's two arms.
+//! - `--terrain-broad-slope on|off`: whether terrain's slope rule reads the ground's broad slope, four samples
+//!   either side at the two finest levels (M6 W21, `on`), or each vertex's own normal (`off`). Unset, the tier's: on
+//!   every tier. The `terrain-look` probe's two arms.
 //! - `--terrain-object-lights on|off`: whether, on the per-object light path (the phones'), each quarter terrain draws
 //!   takes a list of its most influential local lights and its pixels walk them (M6 W13d, `on`), or the ground takes
 //!   no local light there (`off`, as before W13d). Unset, the tier's: on. The `terrain-object-lights` probe's two

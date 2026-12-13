@@ -28,6 +28,7 @@ pub(super) const SETTINGS: TerrainSettings = TerrainSettings {
     normal_maps: true,
     slope_side: true,
     broad: true,
+    broad_slope: true,
     object_lights: true,
     wet: true,
     wet_open: false,
@@ -426,9 +427,24 @@ fn pages_hold_every_tile_in_reach_and_give_one_back_only_past_the_margin() {
     let reach = Pages::reach(&wide, &SETTINGS);
     assert_eq!(
         reach,
-        80.0 + std::f32::consts::SQRT_2 * 16.0 + 2.0,
-        "level 1's range, its diagonal and a step"
+        80.0 + std::f32::consts::SQRT_2 * 16.0 + 4.0,
+        "level 1's range, its diagonal and the slope rule's reach"
     );
+    let shader = include_str!("../../shaders/terrain_fetch.wgsl");
+    let constant = format!("const TERRAIN_SLOPE_REACH: f32 = {:?};", pages::SLOPE_REACH);
+    assert!(shader.contains(&constant), "the shader's reach is the pages'");
+    // The rule's reach is the land's, 4 m whatever the samples stand apart, while a sample is no wider.
+    assert_eq!([0.5, 1.0, 2.0, 4.0, 8.0].map(pages::slope_samples), [8, 4, 2, 1, 1]);
+    let phone = TerrainSettings { coarse_level: 1, ..SETTINGS };
+    for spacing in [1.0, 2.0] {
+        let shape = TerrainShape { spacing, ..wide };
+        let levels = phone.range(spacing, 0) + std::f32::consts::SQRT_2 * phone.side(spacing, 0);
+        assert_eq!(
+            Pages::reach(&shape, &phone) - levels,
+            4.0,
+            "level 0 alone reads pages, {spacing} m a sample"
+        );
+    }
     let needed = Pages::needed(&wide, &SETTINGS);
     assert_eq!(pages.slots(), needed);
     let corner = wide.corner();

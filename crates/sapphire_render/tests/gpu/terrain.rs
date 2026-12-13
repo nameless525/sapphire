@@ -32,6 +32,10 @@ const SHAPE: TerrainShape = TerrainShape {
     height_max: 48.0,
 };
 
+/// [`SHAPE`]'s ground with its samples 2 m apart, as the phones' cook has them (M6 W21): two by two cells of 64 m.
+const WIDE_SHAPE: TerrainShape =
+    TerrainShape { first: [-1, -1], cells: [2, 2], cell_size: 64.0, spacing: 2.0, ..SHAPE };
+
 /// Each cell's layer: its column's, so the ground reads in three bands of colour along X (one repeated). Each
 /// layer's albedo is a texel of its colour, sRGB.
 const LAYERS: [[u8; 3]; 3] = [[230, 90, 90], [90, 230, 90], [90, 90, 230]];
@@ -358,6 +362,31 @@ fn a_tier_holding_four_layers_draws_a_later_one_as_its_stand_in() {
     assert!(counted[0] > 100 && counted[1] == 0, "red pixels holding eight layers, then four: {counted:?}");
 }
 
+/// A layer's stand-in colour (line 47's review): on a tier holding four, [`six_layers`]' layer 5 drawn as its green
+/// stand-in takes its colour, here red over green, so the red shows again; on one holding eight it changes nothing.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_layer_drawn_through_its_stand_in_takes_its_stand_in_colour() {
+    let mut tinted = six_layers();
+    let linear = |code: f32| sapphire_math::color::srgb_to_linear(code / 255.0);
+    let [r, g, b] = [230.0, 90.0, 90.0].map(linear);
+    let [sr, sg, sb] = [90.0, 230.0, 90.0].map(linear);
+    tinted.look.low_color[5] = [r / sr, g / sg, b / sb];
+    let mut counted = Vec::new();
+    for layers in [4, 8] {
+        let mut settings = flat_settings();
+        settings.terrain.layers = layers;
+        let mut harness = Harness::new(settings);
+        harness.renderer.set_terrain(Some(tinted.clone())).expect("the test terrain draws");
+        let frame = harness.render(view);
+        let mut plain = Harness::new(settings);
+        plain.renderer.set_terrain(Some(six_layers())).expect("the test terrain draws");
+        counted.push((reds(&frame), frame.pixels == plain.render(view).pixels));
+    }
+    assert!(counted[0].0 > 100 && !counted[0].1, "four layers: the stand-in in red, {counted:?}");
+    assert!(counted[1].0 > 100 && counted[1].1, "eight layers: as without it, {counted:?}");
+}
+
 /// A tier changed in place from one holding four layers to one holding eight (M6 W13b's review): the renderer
 /// kept the layers its arrays didn't hold, so the new tier's draws the sixth as itself.
 #[test]
@@ -417,15 +446,26 @@ fn painted(
     height: impl Fn([i32; 2]) -> f32,
     control: impl Fn([i32; 2]) -> u32,
 ) -> TerrainTiles {
-    let side = SHAPE.side();
-    let corner = SHAPE.corner().map(|at| at as i32);
+    painted_over(SHAPE, layers, height, control)
+}
+
+/// [`painted`] over `shape`, whose samples stand whole metres apart and whose heights' range is [`SHAPE`]'s.
+fn painted_over(
+    shape: TerrainShape,
+    layers: &[[u8; 3]],
+    height: impl Fn([i32; 2]) -> f32,
+    control: impl Fn([i32; 2]) -> u32,
+) -> TerrainTiles {
+    let side = shape.side();
+    let corner = shape.corner().map(|at| at as i32);
+    let spacing = shape.spacing as i32;
     let mut tiles = Vec::new();
-    for z in 0..SHAPE.cells[1] {
-        for x in 0..SHAPE.cells[0] {
+    for z in 0..shape.cells[1] {
+        for x in 0..shape.cells[0] {
             let origin = [x, z].map(|cell| (cell * (side - 1)) as i32);
             let samples = (0..side as i32)
                 .flat_map(|j| (0..side as i32).map(move |i| [origin[0] + i, origin[1] + j]))
-                .map(|[i, j]| [corner[0] + i, corner[1] + j])
+                .map(|[i, j]| [corner[0] + i * spacing, corner[1] + j * spacing])
                 .collect::<Vec<_>>();
             let heights = samples.iter().map(|&at| raw_height(height(at))).collect::<Vec<_>>();
             let tint = vec![[255; 4]; heights.len()];
@@ -438,7 +478,7 @@ fn painted(
     }
     let mut look = TerrainLook::plain(layers);
     look.params.distance[2] = 0.0;
-    TerrainTiles { shape: SHAPE, tiles, look }
+    TerrainTiles { shape, tiles, look }
 }
 
 /// `metres`' raw height in [`SHAPE`]'s range.
@@ -714,20 +754,32 @@ fn the_broader_sample_breaks_a_layers_repeat() {
     assert!(tier(TierId::DesktopHigh) && !tier(TierId::MobileLow));
 }
 
-/// Ground in four strips along Z, each a ramp up +X at its own angle: strip k's samples run z = −10 + 5k to
-/// −6 + 5k, so its middle, −7.5 + 5k, is two samples from the next strip's.
+/// Ground in four strips along Z, each a ramp up +X at its own angle: strip k's samples run z = −20 + 10k to
+/// −11 + 10k, so its middle, −15 + 10k, is five samples from the next strip's, past the slope rule's reach of four
+/// (M6 W21, `terrain_slope_y`), and the ramps run 10 m either side of x = 0, past the reach of a point 4 m from it.
 const STRIPS: [f32; 4] = [30.0, 36.5, 38.0, 45.0];
 
 fn strip_height([x, z]: [i32; 2]) -> f32 {
-    let strip = (z + 10).div_euclid(5).clamp(0, 3) as usize;
-    STRIPS[strip].to_radians().tan() * x.clamp(-6, 6) as f32
+    let strip = (z + 20).div_euclid(10).clamp(0, 3) as usize;
+    STRIPS[strip].to_radians().tan() * x.clamp(-10, 10) as f32
+}
+
+/// A point in the middle of strip `k`, `x` m along it, on its ramp.
+fn on_strip(k: usize, x: f32) -> Vec3 {
+    Vec3::new(x, STRIPS[k].to_radians().tan() * x, -15.0 + 10.0 * k as f32)
+}
+
+/// The strips seen from straight over the middle, high enough to see them all.
+fn over_the_strips() -> CameraData {
+    looking_down([0.0, 0.0], 24.0)
 }
 
 /// The strips' ground painted red, with the slope rule laying blue over it from 32° to 42° (`rule`), the two
-/// layers' luminance and bias making equal heights.
+/// layers' luminance and bias making equal heights, and no noise on the blend, so the rule's edge is its angle's.
 fn strips(rule: bool) -> TerrainTiles {
     let colors = [[170, 60, 60], [60, 60, 170]];
     let mut tiles = painted(&colors, strip_height, |_| 0);
+    tiles.look.params.blend[1] = 0.0;
     if rule {
         let cosine = |degrees: f32| degrees.to_radians().cos();
         tiles.look.params.slope = [cosine(32.0), cosine(42.0), 0.0, 0.0];
@@ -746,17 +798,15 @@ fn strips(rule: bool) -> TerrainTiles {
 #[test]
 #[ignore = "needs a GPU"]
 fn the_slope_rule_switches_to_its_layer_past_its_middle_angle() {
-    let camera = looking_down([0.0, 0.0], 16.0);
+    let camera = over_the_strips();
     for rule in [true, false] {
         let mut harness = Harness::new(flat_settings());
         harness.renderer.set_terrain(Some(strips(rule))).expect("the test terrain draws");
         harness.render(seen_from(camera));
         let frame = harness.render(seen_from(camera));
         for (k, degrees) in STRIPS.into_iter().enumerate() {
-            let z = -7.5 + 5.0 * k as f32;
             for x in [-2.5, 0.5, 2.5] {
-                let point = Vec3::new(x, degrees.to_radians().tan() * x, z);
-                let [r, _, b] = frame.linear(pixel_from(&camera, point)).to_array();
+                let [r, _, b] = frame.linear(pixel_from(&camera, on_strip(k, x))).to_array();
                 let rock = rule && degrees > 37.3;
                 assert!(
                     if rock { b > 2.0 * r } else { r > 2.0 * b },
@@ -766,6 +816,270 @@ fn the_slope_rule_switches_to_its_layer_past_its_middle_angle() {
             }
         }
     }
+}
+
+/// Ground in two halves along Z, each a ramp up +X, rough with facets: its samples each lifted or dropped by up to
+/// `ROUGH` m by a hash, so its geometric normal turns by up to about 9° from its ramp's. South of
+/// z = 0 at 32°, north of it at 41°: either side of the slope rule's middle, 37.3°, by less than a facet turns.
+const ROUGH: f32 = 0.25;
+
+fn rough_height([x, z]: [i32; 2]) -> f32 {
+    let degrees = if z < 0 { 32.0 } else { 41.0 };
+    let facet = ROUGH * (2.0 * hash([x * 7 + 3, z * 13 - 5]) - 1.0);
+    f32::to_radians(degrees).tan() * x.clamp(-10, 10) as f32 + facet
+}
+
+/// The slope rule reads the ground's broad slope (M6 W21): over rough ramps whose facets turn the geometric normal
+/// past the rule's middle from one metre to the next, every pixel of the 32° ramp is the painted layer and every
+/// one of the 41° ramp the rule's, as the ramps' own angles have it: no facet, and no triangle's edge, shows the
+/// other. At samples 1 m apart the geometric normals there do cross the middle, so the broad slope is what holds it;
+/// at 2 m, the phones' cook, the same roughness turns a facet half as far, and the rule holds the same ground.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_slope_rule_follows_the_broad_slope_not_the_facets() {
+    for shape in [SHAPE, WIDE_SHAPE] {
+        follows_the_broad_slope(shape);
+    }
+}
+
+fn follows_the_broad_slope(shape: TerrainShape) {
+    let colors = [[170, 60, 60], [60, 60, 170]];
+    let mut tiles = painted_over(shape, &colors, rough_height, |_| 0);
+    tiles.look.params.blend[1] = 0.0;
+    let cosine = |degrees: f32| degrees.to_radians().cos();
+    tiles.look.params.slope = [cosine(32.0), cosine(42.0), 0.0, 0.0];
+    tiles.look.params.modes[2] = 2;
+    let luminance = |color: [u8; 3]| luminance(Vec3::from_array(color.map(srgb_linear)));
+    tiles.look.params.layers[1][3] = luminance(colors[0]) - luminance(colors[1]);
+
+    // The facets turn the geometric normal across the middle: a sample's own normal, from its neighbours a metre
+    // either side, as the vertex stage's finest level reads it.
+    let normal_y = |[x, z]: [i32; 2]| {
+        let dx = rough_height([x + 1, z]) - rough_height([x - 1, z]);
+        let dz = rough_height([x, z + 1]) - rough_height([x, z - 1]);
+        2.0 / (dx * dx + dz * dz + 4.0).sqrt()
+    };
+    let middle = cosine(37.3);
+    let crossing = |zs: std::ops::Range<i32>, steep_ramp: bool| {
+        zs.flat_map(|z| (-5..=5).map(move |x| [x, z]))
+            .filter(|&at| if steep_ramp { normal_y(at) > middle } else { normal_y(at) < middle })
+            .count()
+    };
+    let crossed = (crossing(-10..-5, false), crossing(6..11, true));
+    assert!(
+        crossed.0 > 2 && crossed.1 > 2,
+        "the facets cross the rule's middle: {crossed:?} of 55 samples a side"
+    );
+
+    let camera = looking_down([0.0, 0.0], 15.0);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let mut checked = 0;
+    for (zs, rock) in [(-9.5..-6.5, false), (6.5..9.5, true)] {
+        let degrees: f32 = if rock { 41.0 } else { 32.0 };
+        for step in 0..=24 {
+            let z = zs.start + (zs.end - zs.start) * step as f32 / 24.0;
+            for x in (-16..=16).map(|x| x as f32 * 0.25) {
+                let point = Vec3::new(x, degrees.to_radians().tan() * x, z);
+                let [r, _, b] = frame.linear(pixel_from(&camera, point)).to_array();
+                assert!(
+                    if rock { b > 2.0 * r } else { r > 2.0 * b },
+                    "{} m a sample, the {degrees}° ramp at ({x}, {z}): red {r}, blue {b}",
+                    shape.spacing
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, 2 * 25 * 33);
+}
+
+/// A ledge `drop` m high, one sample wide, across the grid's lines: the ground north and east of it that far over the
+/// rest.
+fn ledge_height(drop: f32, [x, z]: [i32; 2]) -> f32 {
+    if 3 * x - 5 * z < 0 { 0.0 } else { drop }
+}
+
+/// The slope rule lays its layer over the whole of a ledge one sample wide and none of the level ground about it
+/// (M6 W21), as the nature zone's fall stands: the ledge's own faces are the rule's, with no tooth of the painted
+/// layer between them, though the ground at some of their corners is level; and every level square, above it and
+/// below, within the broad slope's reach or past it, keeps the painted layer. At samples 1 m apart and at the phones'
+/// 2 m; 3 m high as well as 4, which reads as 37° over the reach, so its own face is what makes it a cliff; and a
+/// bank 2 m wide whose face is no cliff, under a rule that ends at 30°, which reads as 29° over the reach's 4 m and
+/// would as 15° over four samples 2 m apart, and stay bare.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_slope_rule_covers_a_ledge_and_not_the_ground_about_it() {
+    for shape in [SHAPE, WIDE_SHAPE] {
+        for drop in [4.0, 3.0] {
+            covers_a_ledge(shape, [28.0, 48.0], |at| ledge_height(drop, at));
+        }
+    }
+    covers_a_ledge(WIDE_SHAPE, [15.0, 30.0], |[x, _]| if x < 0 { 0.0 } else { 2.2 });
+}
+
+fn covers_a_ledge(shape: TerrainShape, rule: [f32; 2], height: impl Fn([i32; 2]) -> f32) {
+    let colors = [[170, 60, 60], [60, 60, 170]];
+    let mut tiles = painted_over(shape, &colors, &height, |_| 0);
+    tiles.look.params.blend[1] = 0.0;
+    let cosine = |degrees: f32| degrees.to_radians().cos();
+    tiles.look.params.slope = [cosine(rule[0]), cosine(rule[1]), 0.0, 0.0];
+    tiles.look.params.modes[2] = 2;
+    let luminance = |color: [u8; 3]| luminance(Vec3::from_array(color.map(srgb_linear)));
+    tiles.look.params.layers[1][3] = luminance(colors[0]) - luminance(colors[1]);
+
+    // From over the low ground, so the ledge's faces turn toward the eye and hide none of it.
+    let camera = looking_down([-3.0, 5.0], 14.0);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
+    harness.render(seen_from(camera));
+    let frame = harness.render(seen_from(camera));
+    let (mut faces, mut levels) = (0, 0);
+    let spacing = shape.spacing as i32;
+    for z in -5 / spacing..=5 / spacing {
+        for x in -7 / spacing..=7 / spacing {
+            // Each of the square's two triangles at its middle, cut as the renderer cuts them.
+            for triangle in [[[0, 0], [0, 1], [1, 1]], [[0, 0], [1, 1], [1, 0]]] {
+                let corners = triangle
+                    .map(|[i, j]: [i32; 2]| [(x + i) * spacing, (z + j) * spacing])
+                    .map(|[x, z]| Vec3::new(x as f32, height([x, z]), z as f32));
+                let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
+                let level = corners.iter().all(|corner| corner.y == corners[0].y);
+                let [r, _, b] = frame.linear(pixel_from(&camera, middle)).to_array();
+                assert!(
+                    if level { r > 2.0 * b } else { b > 2.0 * r },
+                    "{spacing} m a sample, rule {rule:?}, {} at {middle}: red {r}, blue {b}",
+                    if level { "level ground" } else { "the ledge" }
+                );
+                if level { levels += 1 } else { faces += 1 }
+            }
+        }
+    }
+    let expected = if spacing == 1 { (20, 200) } else { (8, 40) };
+    assert!(faces > expected.0 && levels > expected.1, "{faces} of the ledge's triangles, {levels} level");
+}
+
+/// Two cliffs, about 64° each and 2 m of X wide, that meet in a straight fold through the level ground about them, a
+/// ridge or a valley: along Z at x = 4, or along the squares' own diagonal (+X +Z) through the origin. They're low, so
+/// over the slope rule's reach of 4 m they read as 48° at most.
+#[derive(Debug, Clone, Copy)]
+struct Fold {
+    ridge: bool,
+    diagonal: bool,
+}
+
+impl Fold {
+    /// The height `across` metres of X from the fold.
+    fn height(self, across: f32) -> f32 {
+        let rise = if self.diagonal { 1.5 } else { 2.0 } * across.abs().min(2.0);
+        if self.ridge { -rise } else { rise }
+    }
+
+    fn at(self, [x, z]: [i32; 2]) -> f32 {
+        self.height(if self.diagonal { x - z } else { x - 4 } as f32)
+    }
+
+    /// The point `across` metres of X from the fold and `along` it.
+    fn point(self, across: f32, along: f32) -> Vec3 {
+        let y = self.height(across);
+        if self.diagonal {
+            Vec3::new(along + 0.5 * across, y, along - 0.5 * across)
+        } else {
+            Vec3::new(4.0 + across, y, along)
+        }
+    }
+}
+
+/// The slope rule on a fold (M6 W21): over two cliffs that meet, every pixel is the rule's, the fold's own with the
+/// rest, at samples 1 m apart and 2, on a ridge and in a valley, between two squares and between one square's
+/// triangles. The frame is turned against the fold, so pixel quads all along it span both faces: a face taken from a
+/// quad's derivatives reads flatter there, and drew a line of the painted layer down the fold. The folds run on over
+/// tiles' edges, so the faces from two tiles' pages agree too.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_slope_rule_leaves_no_line_along_a_fold() {
+    let folds = [(true, false), (false, false), (true, true), (false, true)];
+    let mut lines = Vec::new();
+    for shape in [SHAPE, WIDE_SHAPE] {
+        for fold in folds.map(|(ridge, diagonal)| Fold { ridge, diagonal }) {
+            let over = fold.point(0.0, 0.0);
+            let eye = Vec3::new(over.x, 10.0, over.z);
+            let up = Vec3::new(0.5, 0.0, -0.8);
+            let camera = CameraData::look_at(eye, over, up, std::f32::consts::FRAC_PI_2, 1.0, 0.05);
+            // A rule from 50°, past the cliffs' broad slope, so their faces alone make them rock.
+            let frame = ruled(shape, [50.0, 51.0], |at| fold.at(at), camera);
+            let mut pixels = std::collections::BTreeSet::new();
+            // To 0.4 m short of the cliffs' ends, past a pixel's width from the level ground.
+            for across in -32..=32 {
+                for along in -60..=60 {
+                    let [across, along] = [across, along].map(|step| step as f32 * 0.05);
+                    pixels.insert(pixel_from(&camera, fold.point(across, along)));
+                }
+            }
+            assert!(pixels.len() > 500, "{} pixels of {fold:?}", pixels.len());
+            let painted = pixels.iter().filter(|&&pixel| !is_rock(frame.linear(pixel))).count();
+            if painted > 0 {
+                lines.push((shape.spacing, fold, painted));
+            }
+        }
+    }
+    assert!(lines.is_empty(), "the painted layer on a fold (its samples' spacing, pixels): {lines:?}");
+}
+
+/// The slope rule on a ledge drawn coarser than its samples (M6 W21): a ledge one sample wide stands two wide at
+/// level 1, where half the samples under its drawn face are level ground. The drawn face is the rule's whole all the
+/// same, and the level ground about it stays painted, so no meadow climbs a cliff as it goes into the distance.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_slope_rule_covers_a_ledge_drawn_coarser_than_its_samples() {
+    // 4 m up toward +X from x = 40 to 41 (a sample of level 1's grid and one that isn't), 100 m from the eye, past
+    // level 0's 80 m.
+    let ledge = |[x, _]: [i32; 2]| if x <= 40 { 0.0 } else { 4.0 };
+    let eye = Vec3::new(-60.0, 45.0, 0.0);
+    let camera = CameraData::look_at(eye, Vec3::new(41.0, 2.0, 0.0), Vec3::Y, 0.1, 1.0, 0.05);
+    let frame = ruled(SHAPE, [28.0, 48.0], ledge, camera);
+    for step in 0..=20 {
+        let z = (step - 10) as f32 * 0.35;
+        for part in 1..=9 {
+            let part = part as f32 * 0.1;
+            let point = Vec3::new(40.0 + 2.0 * part, 4.0 * part, z);
+            let seen = frame.linear(pixel_from(&camera, point));
+            assert!(is_rock(seen), "the drawn ledge at {point}: {seen}");
+        }
+        for point in [Vec3::new(38.5, 0.0, z), Vec3::new(43.5, 4.0, z)] {
+            let seen = frame.linear(pixel_from(&camera, point));
+            assert!(seen.x > 2.0 * seen.z, "the level ground at {point}: {seen}");
+        }
+    }
+}
+
+/// The frame from `camera` of `height`'s ground over `shape`, painted red, with the slope rule laying blue over it
+/// between the two angles of `rule`, in degrees, with equal heights and no noise.
+fn ruled(
+    shape: TerrainShape,
+    rule: [f32; 2],
+    height: impl Fn([i32; 2]) -> f32,
+    camera: CameraData,
+) -> super::vfx::Frame {
+    let colors = [[170, 60, 60], [60, 60, 170]];
+    let mut tiles = painted_over(shape, &colors, height, |_| 0);
+    tiles.look.params.blend[1] = 0.0;
+    let cosine = |degrees: f32| degrees.to_radians().cos();
+    tiles.look.params.slope = [cosine(rule[0]), cosine(rule[1]), 0.0, 0.0];
+    tiles.look.params.modes[2] = 2;
+    let luminance = |color: [u8; 3]| luminance(Vec3::from_array(color.map(srgb_linear)));
+    tiles.look.params.layers[1][3] = luminance(colors[0]) - luminance(colors[1]);
+    let mut harness = Harness::new(flat_settings());
+    harness.renderer.set_terrain(Some(tiles)).expect("the test terrain draws");
+    harness.render(seen_from(camera));
+    harness.render(seen_from(camera))
+}
+
+/// Whether a pixel of [`ruled`]'s frame is the slope rule's blue.
+fn is_rock(color: Vec3) -> bool {
+    color.z > 2.0 * color.x
 }
 
 /// Terrain in the debug views (M6 W13b): the material IDs view shows each pixel's painted layer in its region's
@@ -816,20 +1130,18 @@ fn the_debug_views_show_terrains_layers_and_slope() {
     assert!(harness.renderer.stats().debug_view.pipelines > 0);
 
     // The slope: the strips under the rule.
-    let camera = looking_down([0.0, 0.0], 16.0);
+    let camera = over_the_strips();
     let mut harness = Harness::new(flat_settings());
     harness.renderer.set_terrain(Some(strips(true))).expect("draws");
     harness.renderer.set_debug_view(DebugView::MaterialIds);
     harness.render(seen_from(camera));
     let frame = harness.render(seen_from(camera));
-    let point =
-        |degrees: f32, k: usize| Vec3::new(0.5, degrees.to_radians().tan() * 0.5, -7.5 + 5.0 * k as f32);
     // 30°: below the rule, the layer's colour a sixth darker.
     let thirty = region_color(0).map(|channel| channel * (1.0 - 0.5 * 30.0 / 90.0));
-    let actual = byte(&frame, pixel_from(&camera, point(30.0, 0)));
+    let actual = byte(&frame, pixel_from(&camera, on_strip(0, 0.5)));
     assert!(near(actual, display(thirty)), "30°: {actual:?}, not {:?}", display(thirty));
     // 45°: past the rule's end, the stripes' tone throughout.
-    let actual = byte(&frame, pixel_from(&camera, point(45.0, 3)));
+    let actual = byte(&frame, pixel_from(&camera, on_strip(3, 0.5)));
     assert!(near(actual, display([0.12; 3])), "45°: {actual:?}");
 }
 

@@ -2,8 +2,9 @@
 // main pass, the scene prepass and the shadow cascades, through terrain_fetch.wgsl's vertex.
 //
 // The look (W13b): each pixel's ground is its square's layers (`terrain_square`), each corner's base and overlay
-// weighed by the blend and by the corner's distance, the slope rule's layer laid over steep ground, the two that
-// weigh most sampled from the layers' arrays and met at a sharp height threshold (`terrain_ground`), the
+// weighed by the blend and by the corner's distance, the slope rule's layer laid over steep ground (by the ground's
+// broad slope and the pixel's own face, its edge broken by the blend's noise: M6 W21), the two that weigh most
+// sampled from the layers' arrays and met at a sharp height threshold (`terrain_ground`), the
 // material's colour a layer and the tint channel over them. It's lit as the environment lights the world
 // (`environment.wgsl`, through frame.wgsl's and ambient.wgsl's helpers, none edited): the key light through the
 // terminator, wrapped, with the frame's shadow tint and cast shadows; the ambient hemisphere or the probe grid,
@@ -11,14 +12,15 @@
 // quarter on the per-object path (M6 W13d); the frame's fog.
 // Terrain is a rough dielectric with no highlight. Every parameter is the terrain material's (`TerrainParams`).
 //
-// The tier's constants (`TerrainSettings`), each compiled out where off: the noise that moves an edge, the normal
-// maps, the slope rule's second sample (its layer seen side-on on steep ground), and the broader sample that
-// breaks a layer's repeat (W13c). Mobile-Low draws none of the four, and four layers.
+// The tier's constants (`TerrainSettings`), each compiled out where off: the noise that moves an edge (and the slope
+// rule's, M6 W21), the normal maps, the slope rule's second sample (its layer seen side-on on steep ground), and the
+// broader sample that breaks a layer's repeat (W13c). Mobile-Low draws none of the four, and four layers.
 //
 // The weather's cover (M6 V5, cover.wgsl's functions, `sapphire_render::cover_surfaces`): snow, sand and frost over
 // the ground by its facing and the frame's shares, none under the shelter, with snow's cool shade and its glints,
-// as the environment's surfaces take them. Only in the main pass's covered pipelines (`COVER_SURFACES`,
-// `TerrainPipelines::covered`), which a frame with a cover draws through, so a bare frame draws as before.
+// as the environment's surfaces take them, its patches feathered wider than theirs (M6 W21, `terrain_cover`). Only in
+// the main pass's covered pipelines (`COVER_SURFACES`, `TerrainPipelines::covered`), which a frame with a cover
+// draws through, so a bare frame draws as before.
 //
 // The weather's wet (M6 W24), in the same pipelines, which a wet frame draws through too on every tier but
 // Mobile-Low (`TERRAIN_WET`): under any cover, the ground darker by the frame's wetness where the sky reaches it, as
@@ -43,6 +45,8 @@ override TERRAIN_WET: bool = true;
 // The rain's wet without the shelter (M6 W24, `TerrainSettings::wet_open`): Mobile-Low's, in every pipeline.
 override TERRAIN_WET_OPEN: bool = false;
 override TERRAIN_BROAD: bool = true;
+// The slope rule reads the ground's broad slope (M6 W21, `TerrainSettings::broad_slope`), or each vertex's own normal.
+override TERRAIN_BROAD_SLOPE: bool = true;
 // The per-object path's local lights (M6 W13d, `terrain::override_constant::OBJECT_LIGHTS`): each quarter walks its
 // own list, at the room's base plus its draw index (`TerrainUniforms::lists`). Set only in the main pass's second
 // set of pipelines on a renderer that lists its lights by object (`TerrainMain::lit`), drawn only on a frame with a
@@ -53,10 +57,31 @@ override TERRAIN_OBJECT_LIGHTS: bool = false;
 // square: up to half a sample's weight, so the heights decide only near an edge.
 const TERRAIN_HEIGHT_SHARE: f32 = 0.5;
 
+// How far the blend's noise moves the slope rule's edge (M6 W21), as the ground normal's Y at the material's full
+// noise (its `blend.y` of 1; the nature zone's 0.5 moves it about 5° either way), and its two octaves' lattices,
+// as multiples of the blend noise's.
+const TERRAIN_SLOPE_NOISE: f32 = 0.25;
+const TERRAIN_SLOPE_NOISE_SCALE: vec2<f32> = vec2<f32>(0.5, 1.5);
+
 // The ground normal's Y below which the slope rule's layer starts to be seen side-on, and where it's side-on
 // alone.
 const TERRAIN_SIDE_FROM: f32 = 0.9;
 const TERRAIN_SIDE_TO: f32 = 0.6;
+
+// The Y of a pixel's own face's normal from which the broad slope's layer thins, and where there's none of it (M6
+// W21): about 20 and 10 degrees from level (`terrain_face_share`).
+const TERRAIN_FACE_STEEP: f32 = 0.94;
+const TERRAIN_FACE_LEVEL: f32 = 0.985;
+// The face's normal's Y under which it's a cliff whatever its broad slope (`terrain_face_steep`), all of it
+// TERRAIN_FACE_CLIFF_EASE under that: about 50 and 57 degrees, or past the rule's own end where that's steeper.
+const TERRAIN_FACE_CLIFF: f32 = 0.64;
+const TERRAIN_FACE_CLIFF_EASE: f32 = 0.1;
+// How much nearer upright than the ground's normal a pixel's face must stand to turn the slope rule's side-on sample
+// its way, as the normal's Y: past a screen derivative's error, so only a ledge's face does.
+const TERRAIN_FACE_MARGIN: f32 = 0.15;
+// How fast a pixel's face goes from the finest samples' to the drawn triangle's as level 0 morphs (`terrain_face`):
+// wholly by a quarter of the morph, before a ledge's drawn face has widened far past its samples'.
+const TERRAIN_FACE_MORPH: f32 = 4.0;
 
 // The broader sample (M6 W13c), against a layer's repeat (4 m in the nature zone), which reads as a grid across a
 // meadow: the same texture again at this share of its tiling (a repeat 3.7 times as wide), turned by about 37°
@@ -84,6 +109,13 @@ const TERRAIN_SOAK_DARK: f32 = 0.75;
 const TERRAIN_SOAK_FROM: f32 = 0.35;
 const TERRAIN_SOAK_TO: f32 = 0.6;
 
+// The ground's cover feathered (M6 W21): its patches' edges this wide in the mask's levels (cover.wgsl's
+// COVER_PATCH_EDGE is 0.08), and the facing coming in over this much below each threshold (its COVER_SOFT is
+// 0.05), so snow and sand on open ground thin out into it rather than ending at a line. The environment's
+// surfaces and foliage keep cover.wgsl's own.
+const TERRAIN_COVER_EDGE: f32 = 0.25;
+const TERRAIN_COVER_SOFT: f32 = 0.15;
+
 override AMBIENT_PROBES: bool = false;
 override AMBIENT_PROBES_PER_VERTEX: bool = false;
 override CAPSULE_AO: bool = false;
@@ -103,6 +135,11 @@ struct TerrainVaryings {
     // The quarter's draw index, the main view's first quarter 0: its light list's place after the room's base on
     // the per-object path (M6 W13d).
     @location(3) @interpolate(flat) quarter: u32,
+    // The Y of the ground's broad slope, which the slope rule reads (M6 W21, `terrain_slope_y`); the vertex's own
+    // where the material has no rule (x). Whether the drawn surface is coarser than the finest samples' (y): 0 at
+    // level 0, rising to 1 early in its morph to level 1 (TERRAIN_FACE_MORPH), and 1 above, so it crosses a level's
+    // edge without a step (`terrain_face`).
+    @location(4) slope: vec2<f32>,
 }
 
 @vertex
@@ -117,6 +154,11 @@ fn vs_terrain(
     out.clip_position = view.clip_from_world * vec4<f32>(vertex.position, 1.0);
     out.world_position = vertex.position;
     out.world_normal = vertex.normal;
+    let coarse = select(1.0, saturate(vertex.morph.k * TERRAIN_FACE_MORPH), instance.record.z == 0u);
+    out.slope = vec2<f32>(vertex.normal.y, coarse);
+    if TERRAIN_BROAD_SLOPE && terrain_draw.look.modes.z != 0u {
+        out.slope.x = terrain_slope_y(instance, vertex);
+    }
     if AMBIENT_PROBES && AMBIENT_PROBES_PER_VERTEX {
         let view_dir = safe_normalize(view.position.xyz - vertex.position);
         let grid = grid_lookup(vertex.position, vertex.normal, view_dir);
@@ -221,10 +263,56 @@ fn terrain_drawn(layer: u32) -> u32 {
     return terrain_slot(min(layer, max(terrain_draw.cells.y, 1u) - 1u));
 }
 
+// The normal of the face a pixel of `square` lies on, upward: its triangle's own, where the interpolated normal bends
+// toward its corners' ground. A cliff one sample wide has level ground at some corners. Where the finest samples draw
+// as they are it's their square's (`terrain_square_face`), which no fold blurs: a quad on one takes its derivatives
+// across both faces, and reads a ridge between two cliffs as level. As the surface coarsens (`coarse`, 0 to 1,
+// `TerrainVaryings::slope`'s y) it's the drawn triangle's, from the pixel's span `position_dx` and `position_dy`: a
+// coarser level draws a ledge wider than the samples have it, and its square's face would leave ground up the drawn
+// cliff. No texel is read for either.
+fn terrain_face(square: TerrainSquare, coarse: f32, position_dx: vec3<f32>, position_dy: vec3<f32>) -> vec3<f32> {
+    // Each made a unit first: a close pixel spans under a millimetre, whose cross product is too short to measure.
+    let across = cross(safe_normalize(position_dx), safe_normalize(position_dy));
+    let drawn = safe_normalize(select(across, -across, across.y < 0.0));
+    // A span that measures no face (no ground stands upright) leaves the square's.
+    return normalize(mix(terrain_square_face(square), drawn, select(coarse, 0.0, drawn.y <= 0.0)));
+}
+
+// How much of the broad slope's layer a pixel on `face` takes (M6 W21): none where the face is level, so the ground
+// above and below a cliff, inside the broad slope's reach, keeps its own layer up to the cliff's edge.
+fn terrain_face_share(face: vec3<f32>) -> f32 {
+    return 1.0 - smoothstep(TERRAIN_FACE_STEEP, TERRAIN_FACE_LEVEL, face.y);
+}
+
+// The slope rule's share over a pixel on `face`, from the broad slope's `steep`: `terrain_face_share` of it, and all
+// of a face that's a cliff by itself. A drop under 4 m reads as a hillside over the reach, so its foot's corners,
+// level ground that only one side rises from, would draw the painted layer up it in a tooth; past 50 degrees no
+// hillside's facet stands, so this brings no sawtooth back.
+fn terrain_face_steep(steep: f32, face: vec3<f32>) -> f32 {
+    let start = min(TERRAIN_FACE_CLIFF, terrain_draw.look.slope.y);
+    let cliff = 1.0 - smoothstep(start - TERRAIN_FACE_CLIFF_EASE, start, face.y);
+    return max(steep * terrain_face_share(face), cliff);
+}
+
+// How steep the slope rule finds ground whose broad slope's Y is `n_y`, 0 to 1 (all of it past the rule's end),
+// at world `xz`: with the blend's noise, the rule's edge moved by up to TERRAIN_SLOPE_NOISE × the material's noise
+// either way, in two octaves, so rock comes in over a hillside in tongues, not along a contour line (M6 W21).
+fn terrain_steep(n_y: f32, xz: vec2<f32>) -> f32 {
+    let look = terrain_draw.look;
+    var y = n_y;
+    if TERRAIN_NOISE {
+        let p = xz * look.blend.z;
+        let wander = 0.67 * terrain_noise(p * TERRAIN_SLOPE_NOISE_SCALE.x + vec2<f32>(-31.7, 5.3))
+            + 0.33 * terrain_noise(p * TERRAIN_SLOPE_NOISE_SCALE.y + vec2<f32>(11.9, 43.1));
+        y += look.blend.y * TERRAIN_SLOPE_NOISE * (wander - 0.5);
+    }
+    return 1.0 - smoothstep(look.slope.y, look.slope.x, y);
+}
+
 // How much of the ground at `at` (in its square, 0 to 1) each slot weighs, before the heights: each corner's base
-// and overlay by the corner's bilinear weight and the overlay's blend, then the slope rule's layer over ground
-// whose normal's Y is `n_y`, the whole of it past the rule's end. The weights add up to 1.
-fn terrain_weights(square: TerrainSquare, at: vec2<f32>, n_y: f32) -> array<f32, 8> {
+// and overlay by the corner's bilinear weight and the overlay's blend, then the slope rule's layer over `steep` of
+// the ground (`terrain_steep`). The weights add up to 1.
+fn terrain_weights(square: TerrainSquare, at: vec2<f32>, steep: f32) -> array<f32, 8> {
     var weights: array<f32, 8>;
     let corner = array<f32, 4>((1.0 - at.x) * (1.0 - at.y), at.x * (1.0 - at.y), (1.0 - at.x) * at.y, at.x * at.y);
     for (var k = 0u; k < 4u; k++) {
@@ -237,14 +325,56 @@ fn terrain_weights(square: TerrainSquare, at: vec2<f32>, n_y: f32) -> array<f32,
     }
     let slope = terrain_draw.look.modes.z;
     if slope != 0u {
-        let rule = terrain_draw.look.slope;
-        let steep = 1.0 - smoothstep(rule.y, rule.x, n_y);
         for (var layer = 0u; layer < 8u; layer++) {
             weights[layer] *= 1.0 - steep;
         }
         weights[terrain_drawn(slope - 1u)] += steep;
     }
     return weights;
+}
+
+// On a tier holding fewer layers than the table (Mobile-Low), what slots `a` and `b`'s colours are multiplied by at
+// the square's `at`: the stand-in colours (`TerrainDraw::stand_in`) of the layers drawn through each, by their
+// weights as `terrain_weights` gives them, so a forest floor drawn as the meadow keeps its own colour (line 47's
+// review). The layers a slot draws as themselves are white. Both slots in one pass over the corners, each corner
+// decoded once (line 47's re-review), each slot's sums as if alone.
+fn terrain_stand_ins(square: TerrainSquare, at: vec2<f32>, steep: f32, a: u32, b: u32) -> array<vec3<f32>, 2> {
+    var sum = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+    var weight = array<f32, 2>(0.0, 0.0);
+    let slots = array<u32, 2>(a, b);
+    let corner = array<f32, 4>((1.0 - at.x) * (1.0 - at.y), at.x * (1.0 - at.y), (1.0 - at.x) * at.y, at.x * at.y);
+    // As `terrain_drawn` reads them: a layer past the table's as its last.
+    let last = max(terrain_draw.cells.y, 1u) - 1u;
+    for (var k = 0u; k < 4u; k++) {
+        let control = square.corners[k].y;
+        let blend = f32((control >> TERRAIN_BLEND_SHIFT) & 0xffu) / 255.0;
+        let base = min(control & TERRAIN_LAYER_MASK, last);
+        let overlay = min((control >> TERRAIN_OVERLAY_SHIFT) & TERRAIN_LAYER_MASK, last);
+        let base_slot = terrain_slot(base);
+        let overlay_slot = terrain_slot(overlay);
+        let base_colour = terrain_draw.stand_in[base].rgb;
+        let overlay_colour = terrain_draw.stand_in[overlay].rgb;
+        for (var s = 0u; s < 2u; s++) {
+            let base_weight = select(0.0, corner[k] * (1.0 - blend), base_slot == slots[s]);
+            let overlay_weight = select(0.0, corner[k] * blend, overlay_slot == slots[s]);
+            sum[s] += base_weight * base_colour + overlay_weight * overlay_colour;
+            weight[s] += base_weight + overlay_weight;
+        }
+    }
+    let slope = terrain_draw.look.modes.z;
+    var out: array<vec3<f32>, 2>;
+    for (var s = 0u; s < 2u; s++) {
+        if slope != 0u {
+            sum[s] *= 1.0 - steep;
+            weight[s] *= 1.0 - steep;
+            if terrain_drawn(slope - 1u) == slots[s] {
+                sum[s] += steep * terrain_draw.stand_in[min(slope - 1u, last)].rgb;
+                weight[s] += steep;
+            }
+        }
+        out[s] = select(vec3<f32>(1.0), sum[s] / weight[s], weight[s] > 0.0);
+    }
+    return out;
 }
 
 // A slot's albedo at world `xz` (its texture's colour, through the arrays' swizzle), its sample's footprint the
@@ -296,9 +426,15 @@ struct TerrainGround {
     normal: vec3<f32>,
 }
 
-// The ground at world `position`, whose geometric normal is `n` and whose pixel spans `position_dx` and
-// `position_dy` (see the top of this file).
-fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, position_dy: vec3<f32>) -> TerrainGround {
+// The ground at world `position`, whose geometric normal is `n`, whose broad slope and coarseness are `slope`
+// (`TerrainVaryings::slope`) and whose pixel spans `position_dx` and `position_dy` (see the top of this file).
+fn terrain_ground(
+    position: vec3<f32>,
+    n: vec3<f32>,
+    slope: vec2<f32>,
+    position_dx: vec3<f32>,
+    position_dy: vec3<f32>,
+) -> TerrainGround {
     let look = terrain_draw.look;
     let xz = position.xz;
     let square = terrain_square(xz);
@@ -308,7 +444,15 @@ fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, pos
         let shift = vec2<f32>(terrain_noise(p), terrain_noise(p + vec2<f32>(17.3, -9.1))) - 0.5;
         at = clamp(at + look.blend.y * shift, vec2<f32>(0.0), vec2<f32>(1.0));
     }
-    let weights = terrain_weights(square, at, n.y);
+    let face = terrain_face(square, slope.y, position_dx, position_dy);
+    var steep = 0.0;
+    if look.modes.z != 0u {
+        steep = terrain_steep(slope.x, xz);
+        if TERRAIN_BROAD_SLOPE {
+            steep = terrain_face_steep(steep, face);
+        }
+    }
+    let weights = terrain_weights(square, at, steep);
     // The two slots that weigh most: the second weighs nothing where one layer is the whole of the ground.
     var a = 0u;
     var b = 0u;
@@ -328,8 +472,15 @@ fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, pos
     }
     let tiling = vec2<f32>(terrain_tiling(a), terrain_tiling(b));
     let distance = length(view.position.xyz - position);
-    let albedo_a = terrain_layer_albedo(a, xz, tiling.x, position_dx.xz, position_dy.xz, distance);
-    let albedo_b = terrain_layer_albedo(b, xz, tiling.y, position_dx.xz, position_dy.xz, distance);
+    var albedo_a = terrain_layer_albedo(a, xz, tiling.x, position_dx.xz, position_dy.xz, distance);
+    var albedo_b = terrain_layer_albedo(b, xz, tiling.y, position_dx.xz, position_dy.xz, distance);
+    // A tier drawing some layers through their stand-ins (Mobile-Low) draws them in their own colours; on the
+    // rest, which hold every layer, nothing changes.
+    if terrain_draw.cells.z < terrain_draw.cells.y {
+        let stand_ins = terrain_stand_ins(square, at, steep, a, b);
+        albedo_a *= stand_ins[0];
+        albedo_b *= stand_ins[1];
+    }
     // The slope rule's second sample: its layer seen side-on, along whichever of X and Z the ground faces more,
     // over steep ground, so its texture doesn't stretch down a cliff.
     var side_albedo = vec3<f32>(0.0);
@@ -337,13 +488,20 @@ fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, pos
     var side_slot = 8u;
     if TERRAIN_SIDE && look.modes.z != 0u {
         side_slot = terrain_drawn(look.modes.z - 1u);
-        let along_x = abs(n.x) > abs(n.z);
+        // Low edge first: Metal leaves a reversed `smoothstep` undefined.
+        side = 1.0 - smoothstep(TERRAIN_SIDE_TO, TERRAIN_SIDE_FROM, n.y);
+        var facing = n;
+        if TERRAIN_BROAD_SLOPE {
+            // A ledge's face is upright though the normals at its corners aren't (M6 W21).
+            let upright = 1.0 - smoothstep(TERRAIN_SIDE_TO, TERRAIN_SIDE_FROM, face.y + TERRAIN_FACE_MARGIN);
+            facing = select(n, face, upright > side);
+            side = max(side, upright);
+        }
+        let along_x = abs(facing.x) > abs(facing.z);
         let uv = select(position.xy, position.zy, along_x) * terrain_tiling(side_slot);
         let dx = select(position_dx.xy, position_dx.zy, along_x) * terrain_tiling(side_slot);
         let dy = select(position_dy.xy, position_dy.zy, along_x) * terrain_tiling(side_slot);
         side_albedo = terrain_albedo(side_slot, vec2<f32>(uv.x, -uv.y), vec2<f32>(dx.x, -dx.y), vec2<f32>(dy.x, -dy.y));
-        // Low edge first: Metal leaves a reversed `smoothstep` undefined.
-        side = 1.0 - smoothstep(TERRAIN_SIDE_TO, TERRAIN_SIDE_FROM, n.y);
     }
     let seen_a = mix(albedo_a, side_albedo, select(0.0, side, a == side_slot));
     let seen_b = mix(albedo_b, side_albedo, select(0.0, side, b == side_slot));
@@ -377,6 +535,32 @@ fn terrain_ground(position: vec3<f32>, n: vec3<f32>, position_dx: vec3<f32>, pos
     return out;
 }
 
+// How far a cover whose threshold is `threshold` lies on ground facing `up`: cover.wgsl's `cover_facing`, softer
+// (TERRAIN_COVER_SOFT).
+fn terrain_cover_facing(up: f32, threshold: f32) -> f32 {
+    return smoothstep(threshold - TERRAIN_COVER_SOFT, threshold, up);
+}
+
+// How much of a patch of a cover at share `share` lies where the mask's level is `level`, changing by `width`
+// across the pixel: cover.wgsl's `cover_patch`, its edge TERRAIN_COVER_EDGE wide, so none at a share of 0 and all
+// of the ground at 1 still.
+fn terrain_cover_patch(level: f32, width: f32, share: f32) -> f32 {
+    let fill = share * (1.0 + 2.0 * TERRAIN_COVER_EDGE) - TERRAIN_COVER_EDGE;
+    let edge = saturate((fill - level) / TERRAIN_COVER_EDGE + 0.5);
+    return mix(edge, share, saturate(width * 8.0 - 1.0));
+}
+
+// The covers on the ground (M6 W21): cover.wgsl's `surface_cover`, feathered (`terrain_cover_facing`,
+// `terrain_cover_patch`).
+fn terrain_cover(shares: vec3<f32>, up: f32, level: f32, width: f32, exposure: f32) -> Cover {
+    var cover: Cover;
+    cover.snow = terrain_cover_patch(level, width, shares.x) * terrain_cover_facing(up, COVER_SNOW_FACING) * exposure;
+    cover.sand = terrain_cover_patch(level, width, shares.y) * terrain_cover_facing(up, COVER_SAND_FACING) * exposure;
+    cover.sand *= 1.0 - cover.snow;
+    cover.frost = shares.z * terrain_cover_facing(up, COVER_FROST_FACING) * exposure;
+    return cover;
+}
+
 @fragment
 fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     // Derivatives first, in uniform control flow.
@@ -392,7 +576,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let distance = length(to_camera);
     let v = to_camera / max(distance, 1e-6);
     let look = terrain_draw.look;
-    var ground = terrain_ground(in.world_position, geometric, position_dx, position_dy);
+    var ground = terrain_ground(in.world_position, geometric, in.slope, position_dx, position_dy);
     // The rain's wet with no shelter read (M6 W24, Mobile-Low's): ground under a roof darkens too.
     if TERRAIN_WET_OPEN {
         ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * terrain_porosity(ground.albedo) * saturate(frame.weather.x);
@@ -411,7 +595,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
             let soak = terrain_porosity(ground.albedo) * saturate(frame.weather.x) * exposure;
             ground.albedo *= 1.0 - TERRAIN_WET_DARKENING * soak;
         }
-        cover = surface_cover(shares, cover_up(geometric, ground.normal), level, fwidth(level), exposure);
+        cover = terrain_cover(shares, cover_up(geometric, ground.normal), level, fwidth(level), exposure);
         covered = cover_hides(cover);
         if covered > 0.0 {
             ground.albedo = cover_albedo(ground.albedo, cover);
@@ -462,14 +646,16 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
 // `DEBUG_DRAWN_TERRAIN` in x: the layer weighing most in the control map's painting (y), before the slope rule and
 // by the layer table's index (not its texture's slot), as a footstep reads its layer
 // (`sapphire_zone::terrain::GroundLayers`: each corner's base and overlay by its bilinear weight and blend, no
-// noise, ties to the least index); the ground's slope in
-// degrees from level (z); and the slope rule's share of the ground there, 0 without a rule (w). Every debug
-// view's replay draws terrain through it, keeping the fragments the main pass keeps; only the values replay keeps
-// what it writes.
+// noise, ties to the least index); the ground's slope in degrees from level (z); and the slope rule's share of the
+// ground there, by its broad slope and its face and without the noise (M6 W21), 0 without a rule (w). Every debug view's replay
+// draws terrain through it, keeping the fragments the main pass keeps; only the values replay keeps what it writes.
 const TERRAIN_DEBUG_DRAWN: f32 = 3.0;
 
 @fragment
 fn fs_terrain_debug(in: TerrainVaryings) -> @location(0) vec4<f32> {
+    // Derivatives first, in uniform control flow.
+    let position_dx = dpdx(in.world_position);
+    let position_dy = dpdy(in.world_position);
     if TERRAIN_HOLES && terrain_hole(in.world_position.xz) {
         discard;
     }
@@ -495,7 +681,11 @@ fn fs_terrain_debug(in: TerrainVaryings) -> @location(0) vec4<f32> {
     var steep = 0.0;
     if terrain_draw.look.modes.z != 0u {
         let rule = terrain_draw.look.slope;
-        steep = 1.0 - smoothstep(rule.y, rule.x, n.y);
+        steep = 1.0 - smoothstep(rule.y, rule.x, in.slope.x);
+        if TERRAIN_BROAD_SLOPE {
+            let face = terrain_face(square, in.slope.y, position_dx, position_dy);
+            steep = terrain_face_steep(steep, face);
+        }
     }
     return vec4<f32>(TERRAIN_DEBUG_DRAWN, f32(layer), degrees(acos(clamp(n.y, -1.0, 1.0))), steep);
 }

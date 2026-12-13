@@ -278,6 +278,7 @@ pub fn generate(name: &str, grid: Grid, cells: CellRange) -> Result<Vec<Generate
             normal: generated_id(name, &normal),
             tiling: 4.0,
             low: (index >= 4).then_some(1),
+            low_color: None,
         });
         files.push(Generated {
             sidecar: (generated_id(name, &albedo), color),

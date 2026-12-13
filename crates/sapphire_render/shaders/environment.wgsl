@@ -783,6 +783,8 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     var cover: Cover;
     var covered = 0.0;
     var trench: Trench;
+    // The snow the trench was pressed into, before its floor wears through: what the floor's shade scales by.
+    var trenched = 0.0;
     if cover_frame {
         let geometric = safe_normalize(in.world_normal);
         let level = cover_level(in.world_position.xz);
@@ -793,6 +795,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         // Trenches in deep snow (M6 V8b).
         if COVER_TRENCHES > 0u && cover.snow > 0.0 {
             trench = trench_at(in.world_position, surface.view_dir, cover.snow, shares.x);
+            trenched = cover.snow;
             cover.snow = trench_snow(cover.snow, shares.x, trench);
         }
         covered = cover_hides(cover);
@@ -848,7 +851,14 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     let key_radiance = frame.sun_radiance.rgb;
     let n_dot_l = dot(surface.normal, key_direction);
     let x = occluded(n_dot_l, cast_shadow(in));
-    let lit = light_step(0.0, max(surface.terminator, 0.5 * fwidth(x)), x);
+    var lit = light_step(0.0, max(surface.terminator, 0.5 * fwidth(x)), x);
+    // A trench's floor (M6 V8b) in snow's own shade, seeing less of the sky.
+    var sky = 1.0;
+    if COVER_TRENCHES > 0u && trench.press > 0.0 {
+        let trench_kept = trench_light(trenched, trench);
+        lit *= trench_kept.x;
+        sky = trench_kept.y;
+    }
     // Taken here for the local lights: after the alpha test below, a discarded pixel's
     // neighbours could no longer rely on them.
     var derivatives: EnvironmentDerivatives;
@@ -886,7 +896,7 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
         }
         irradiance = mix(irradiance, probed.rgb, probed.a);
     }
-    var ambient_diffuse = irradiance * (surface.occlusion * surface.cavity);
+    var ambient_diffuse = irradiance * (surface.occlusion * surface.cavity * sky);
     if CAPSULE_AO || GTAO {
         ambient_diffuse *= multibounce(sources.visibility, surface.diffuse);
     }

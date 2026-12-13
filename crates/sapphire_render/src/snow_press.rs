@@ -293,7 +293,7 @@ fn press_body(body: &TrailBody, p: [f32; 2], sweep: f32) -> f32 {
     let away = [off[0] - swept[0] * along, off[1] - swept[1] * along];
     let distance = (away[0] * away[0] + away[1] * away[1]).sqrt();
     let radius = body.base[3];
-    (1.0 - smoothstep(0.6 * radius, 1.1 * radius, distance)) * body.motion[2]
+    (1.0 - smoothstep(0.25 * radius, 1.1 * radius, distance)) * body.motion[2]
 }
 
 /// What the refill writes at `texel`, which held `previous` last frame: the CPU twin of `fs_snow_press`, to
@@ -435,6 +435,8 @@ pub(crate) struct SnowPress {
     /// The press as the cover's pipelines read it (M6 V8b), and the ground it holds trenches in.
     trenches: TrenchBuffer,
     marks: TrenchMarks,
+    /// The trenches' header as last placed: the square and the bounds.
+    placed: Option<(PressUniforms, [f32; 4])>,
     /// Turned when the textures are made again, so the field's group and the world's frame group are made again.
     generation: u64,
     refill_layout: wgpu::BindGroupLayout,
@@ -478,6 +480,7 @@ impl SnowPress {
             current_view,
             trenches: TrenchBuffer::new(device, 0),
             marks: TrenchMarks::default(),
+            placed: None,
             generation: 0,
             refill_layout,
             pipeline_layout,
@@ -559,6 +562,7 @@ impl SnowPress {
             if self.grid.texels == 0 {
                 self.write(queue, PressUniforms::default());
             }
+            self.place(queue);
             self.stats = SnowPressStats { bytes, pipelines, ..SnowPressStats::default() };
             return;
         };
@@ -568,6 +572,7 @@ impl SnowPress {
             self.write(queue, frame.uniforms);
         }
         self.marks.frame(&frame.uniforms, &self.grid);
+        self.place(queue);
         let draws = u32::from(self.draws);
         self.stats = SnowPressStats {
             bodies: frame.uniforms.counts[1],
@@ -585,13 +590,22 @@ impl SnowPress {
     /// The last frame prepared never ran: the next carries on from the press as the last one that ran left it.
     pub(crate) fn frame_lost(&mut self) {
         self.frames.frame_lost();
+        self.marks.frame_lost();
     }
 
     fn write(&mut self, queue: &wgpu::Queue, uniforms: PressUniforms) {
         if uniforms != self.written {
             queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-            self.trenches.place(queue, &uniforms);
             self.written = uniforms;
+        }
+    }
+
+    /// The trenches' header: where the square lies as last written, and the bounds of what's pressed in it.
+    fn place(&mut self, queue: &wgpu::Queue) {
+        let placed = (self.written, self.marks.bounds(self.written.grid[0]));
+        if Some(placed) != self.placed {
+            self.trenches.place(queue, &placed.0, placed.1);
+            self.placed = Some(placed);
         }
     }
 
@@ -623,9 +637,12 @@ impl SnowPress {
         self.refill_group = refill_group(device, &self.refill_layout, &self.uniforms, &previous);
         self.current = current;
         self.previous = previous;
-        // At rest too, and no square until the frame's uniforms are written: what was written was the last buffer's.
+        // At rest too, and no square until the next frame places one: what was written was the last buffer's, whose
+        // square may be bigger than this buffer holds.
         self.trenches = TrenchBuffer::new(device, texels);
-        self.trenches.place(queue, &self.written);
+        self.trenches.place(queue, &PressUniforms::default(), trenches::NOWHERE);
+        self.placed = Some((PressUniforms::default(), trenches::NOWHERE));
+        self.written = PressUniforms::default();
         self.generation += 1;
     }
 
@@ -858,9 +875,10 @@ mod tests {
         let eye = Vec3::new(0.0, 1.6, -3.0);
         // Along the lane, at 3 m/s: a push of 0.6 + 0.4 * 3 / 6 = 0.8, times 0.3 / 0.4 of the full press.
         let lane = (0.8 * 0.3 / FULL_PRESS_RADIUS * f32::from(PRESS_UNITS)) as u16;
+        // The footprint softens from a quarter of its radius out, so a texel's centre off the lane's middle reads less.
         for x in [-1.5, -0.5, 0.0, 0.7, 1.4] {
             let pressed = twin.at(eye, x, 0.0);
-            assert!(pressed.abs_diff(lane) <= 2_000, "({x}, 0): {pressed} against {lane}");
+            assert!(pressed.abs_diff(lane) <= 5_000, "({x}, 0): {pressed} against {lane}");
         }
         // Beside it and before its start the snow is untouched.
         for (x, z) in [(0.0, 1.0), (0.0, -0.8), (-3.0, 0.0), (4.0, 0.0)] {

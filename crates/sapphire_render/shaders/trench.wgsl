@@ -26,8 +26,11 @@ struct SnowTrench {
     // Metres a texel, and texels a side, a power of two: 0 for no press.
     texel: f32,
     texels: u32,
+    // Where anything is pressed, world (min x, min z, max x, max z), past which the press reads 0 with no texel read:
+    // every pressed texel's reach. Empty (min over max) where nothing is.
+    bounds: vec4<f32>,
     // To the copy's alignment.
-    unused: array<vec4<u32>, 31>,
+    unused: array<vec4<u32>, 30>,
     // Two texels a word, the first in the low half, row by row: each 0 (untouched) to 65535 (pressed to the ground).
     words: array<u32>,
 }
@@ -37,15 +40,19 @@ struct SnowTrench {
 // Metres inside the square's edge over which the press fades to nothing.
 const TRENCH_FADE: f32 = 2.0;
 // How deep the weather's whole snow lies, metres: what a full press takes down.
-const TRENCH_DEPTH: f32 = 0.2;
+const TRENCH_DEPTH: f32 = 0.3;
 // The press under which its edge is a rim, and how high the rim stands, in shares of the snow's depth.
 const TRENCH_RIM: f32 = 0.3;
 const TRENCH_RIM_LIFT: f32 = 0.16;
 // The presses between which the floor comes in, what pressed snow is to the snow about it, and how much brighter the
 // rim's loose snow.
 const TRENCH_FLOOR: vec2<f32> = vec2<f32>(0.2, 0.55);
-const TRENCH_FLOOR_TINT: vec3<f32> = vec3<f32>(0.64, 0.73, 0.9);
+const TRENCH_FLOOR_TINT: vec3<f32> = vec3<f32>(0.8, 0.86, 0.95);
 const TRENCH_RIM_TINT: f32 = 0.06;
+// How much of the key light the floor loses, so it takes snow's own cool shade, and how much of the sky's light the
+// trench loses at its floor (it sees less of the sky).
+const TRENCH_FLOOR_SHADE: f32 = 0.8;
+const TRENCH_FLOOR_SKY: f32 = 0.5;
 // The least the sight falls, as a share of its length, for the relief's reach: lower sights reach no farther.
 const TRENCH_GRAZING: f32 = 0.2;
 
@@ -69,7 +76,7 @@ fn trench_row(row: u32, first: u32) -> vec3<f32> {
 
 // The press at `ground` (world x, z) and its slope a metre (see the top).
 fn trench_press(ground: vec2<f32>) -> vec3<f32> {
-    if snow_trench.texels == 0u {
+    if snow_trench.texels == 0u || any(ground < snow_trench.bounds.xy) || any(ground > snow_trench.bounds.zw) {
         return vec3<f32>(0.0);
     }
     let at = ground / snow_trench.texel;
@@ -163,20 +170,29 @@ fn trench_tint(snow: f32, trench: Trench) -> vec3<f32> {
     return floor_tint * (1.0 + TRENCH_RIM_TINT * trench_rim(trench.press) * snow);
 }
 
+// What a trench leaves of the key light (x) and the sky's (y) where it was pressed into snow `snow` (the share before
+// its floor wears through): its floor in snow's own shade, seeing less of the sky.
+fn trench_light(snow: f32, trench: Trench) -> vec2<f32> {
+    let floor = trench_floor(trench) * snow;
+    return vec2<f32>(1.0 - TRENCH_FLOOR_SHADE * floor, 1.0 - TRENCH_FLOOR_SKY * floor);
+}
+
 // `normal` over a trench's walls: the ground's, leaned by the snow's slope.
 fn trench_normal(normal: vec3<f32>, trench: Trench) -> vec3<f32> {
     let lean = trench_lift(trench.press).y * trench.depth * trench.slope;
     return normalize(normal - normal.y * vec3<f32>(lean.x, 0.0, lean.y));
 }
 
-// What a print whose shade is `shade` multiplies the ground at `ground` by where snow `snow` lies, trodden into a
-// trench: the darker of the print's shade and the floor's, over the floor already drawn.
-fn trench_print(shade: vec3<f32>, ground: vec2<f32>, snow: f32) -> vec3<f32> {
-    var trench: Trench;
-    trench.press = trench_press(ground).x;
+// What a print whose shade is `shade` multiplies the ground at `position` by where snow `snow` of a share `share` lies,
+// seen along `view_dir`, trodden into a trench: the darker of the print's shade and the floor's, over the floor already
+// drawn (the trench read as the ground under it reads it, relief and all, and its tint and lost light as the ground
+// takes them).
+fn trench_print(shade: vec3<f32>, position: vec3<f32>, view_dir: vec3<f32>, snow: f32, share: f32) -> vec3<f32> {
+    let trench = trench_at(position, view_dir, snow, share);
     if trench.press <= 0.0 {
         return shade;
     }
-    let drawn = mix(vec3<f32>(1.0), TRENCH_FLOOR_TINT, trench_floor(trench) * snow);
+    let left = trench_snow(snow, share, trench);
+    let drawn = mix(vec3<f32>(1.0), TRENCH_FLOOR_TINT, trench_floor(trench) * left) * trench_light(snow, trench).x;
     return select(min(shade / drawn, vec3<f32>(1.0)), shade, shade > vec3<f32>(1.0));
 }

@@ -593,6 +593,8 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     var cover: Cover;
     var covered = 0.0;
     var trench: Trench;
+    // The snow the trench was pressed into, before its floor wears through: what the floor's shade scales by.
+    var trenched = 0.0;
     if cover_frame {
         let level = cover_level(in.world_position.xz);
         let shares = vec3<f32>(frame.weather.z, frame.weather.w, frame.cover.x);
@@ -606,6 +608,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         // Trenches in deep snow (M6 V8b).
         if COVER_TRENCHES > 0u && cover.snow > 0.0 {
             trench = trench_at(in.world_position, v, cover.snow, shares.x);
+            trenched = cover.snow;
             cover.snow = trench_snow(cover.snow, shares.x, trench);
         }
         covered = cover_hides(cover);
@@ -627,9 +630,16 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
     let n_dot_l = dot(n, l);
     let x = occluded(n_dot_l, shadow_visibility(in.world_position, geometric));
     let width = look.light.y + look.light.z * distance;
-    let lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
+    var lit = light_step(0.0, max(width, 0.5 * fwidth(x)), x);
+    // A trench's floor (M6 V8b) in snow's own shade, seeing less of the sky.
+    var sky = 1.0;
+    if COVER_TRENCHES > 0u && trench.press > 0.0 {
+        let kept = trench_light(trenched, trench);
+        lit *= kept.x;
+        sky = kept.y;
+    }
     let key = frame.sun_radiance.rgb * mix(frame.shadow_tint.rgb, vec3<f32>(1.0), lit * wrapped(n_dot_l, look.light.x));
-    var color = albedo * (key + terrain_ambient(in, n, v, albedo));
+    var color = albedo * (key + terrain_ambient(in, n, v, albedo) * sky);
     // A uniform branch: frames without clustered lights skip them.
     if frame.lights.y == LIGHT_LISTS_CLUSTERS {
         let list = light_list(in.clip_position, 0u);

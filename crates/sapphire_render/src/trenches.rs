@@ -5,8 +5,8 @@
 //! # The buffer
 //!
 //! No mesh family has a texture slot left in its fragment stage, so the press is read as a storage buffer
-//! (`TrenchBuffer`) at `FRAME_BINDING` of the world's frame group: where the square lies (`TrenchHeader`), then
-//! the press's texels, two a word. `SnowPress` copies them from its texture after a refill, so a frame that changes
+//! (`TrenchBuffer`) at `FRAME_BINDING` of the world's frame group: where the square lies and the bounds of what is
+//! pressed in it (`TrenchHeader`), then the press's texels, two a word. `SnowPress` copies them from its texture after a refill, so a frame that changes
 //! nothing copies nothing, and a frame lost loses the copy with the refill it copies. Half a mebibyte on the desktops
 //! and an eighth on Mobile-High, in the press's bytes; where there is no press (a zone with no cover, Mobile-Low,
 //! `--snow-press off`) the group binds a stand-in whose square holds no texels, which reads as untouched snow.
@@ -18,12 +18,14 @@
 //!
 //! - **The press and its slope** at a point of the ground ([`press_at`] is the twin), by a 3 × 3 quadratic B-spline of
 //!   the texels, faded to nothing over the square's last [`FADE`] metres. Where nothing is pressed it is exactly 0 and
-//!   the cover draws as it did before trenches.
+//!   the cover draws as it did before trenches; past the bounds of what is pressed ([`TrenchMarks::bounds`]) it is 0
+//!   with no texel read, so snow no body has crossed pays the header alone.
 //! - **The surface** ([`lift`]): down by the press times the snow's depth ([`DEPTH`] under the weather's whole snow, by
 //!   the frame's share and the cover's patches, so a trench thins out where the snow does), but for a rim where the
 //!   press is light. Its slope bends the normal the surface is lit by: the light draws the trench, nothing is painted.
 //! - **The floor:** pressed snow, a little darker and cooler, without glints, worn through to the ground where the
-//!   snow is thin.
+//!   snow is thin, and in snow's own cool shade: it loses most of the key light and some of the sky's, as the snow in
+//!   a cast shadow does, so the furrow reads at noon too, when no wall turns from the sun.
 //! - **The relief:** the sight carried down into the trench over a few more reads, so it hides its near wall.
 //! - **Prints in a trench** (M6 V7) take the darker of their shade and the floor's, never both.
 //!
@@ -55,11 +57,13 @@ pub(crate) const CONSTANT: &str = "COVER_TRENCHES";
 /// Metres inside the square's edge over which trenches fade to nothing (`trench.wgsl`'s `TRENCH_FADE`).
 pub const FADE: f32 = 2.0;
 /// How deep the weather's whole snow lies, in metres (`trench.wgsl`'s `TRENCH_DEPTH`).
-pub const DEPTH: f32 = 0.2;
+pub const DEPTH: f32 = 0.3;
 /// The press under which a trench's edge is a rim (`trench.wgsl`'s `TRENCH_RIM`).
 pub const RIM: f32 = 0.3;
 /// How high the rim stands, in shares of the snow's depth (`trench.wgsl`'s `TRENCH_RIM_LIFT`).
 pub const RIM_LIFT: f32 = 0.16;
+/// Bounds that hold no point: nothing pressed.
+pub const NOWHERE: [f32; 4] = [1.0, 1.0, 0.0, 0.0];
 
 /// Where the square lies (`trench.wgsl`'s `SnowTrench`, before its words).
 #[repr(C)]
@@ -71,8 +75,10 @@ pub(crate) struct TrenchHeader {
     texel: f32,
     /// Texels a side: 0 for no press.
     texels: u32,
+    /// Where anything is pressed, world (min x, min z, max x, max z): [`TrenchMarks::bounds`].
+    bounds: [f32; 4],
     /// To the texels' offset, which every backend copies a texture to.
-    unused: [u32; 124],
+    unused: [u32; 120],
 }
 
 /// Where the texels start: the alignment D3D12 copies a texture to a buffer at.
@@ -82,12 +88,13 @@ const _: () = assert!(TEXELS_OFFSET == 512);
 pub(crate) const MIN_BYTES: u64 = TEXELS_OFFSET + 16;
 
 impl TrenchHeader {
-    fn of(uniforms: &PressUniforms) -> Self {
+    fn of(uniforms: &PressUniforms, bounds: [f32; 4]) -> Self {
         Self {
             origin: [uniforms.origin[0], uniforms.origin[1]],
             texel: uniforms.grid[0],
             texels: uniforms.counts[0],
-            unused: [0; 124],
+            bounds,
+            unused: [0; 120],
         }
     }
 }
@@ -126,8 +133,8 @@ impl TrenchBuffer {
     }
 
     /// Writes where the square lies.
-    pub(crate) fn place(&self, queue: &wgpu::Queue, uniforms: &PressUniforms) {
-        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&TrenchHeader::of(uniforms)));
+    pub(crate) fn place(&self, queue: &wgpu::Queue, uniforms: &PressUniforms, bounds: [f32; 4]) {
+        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&TrenchHeader::of(uniforms, bounds)));
     }
 
     /// Copies the press's texels from `press`, after its refill; returns nothing to a stand-in.
@@ -176,11 +183,13 @@ impl TrenchBuffer {
     }
 }
 
-/// The press at `ground` (world x, z), 0 to 1, and its slope a metre, over a square of `texels` laid as `uniforms` say:
-/// `trench.wgsl`'s `trench_press` on the CPU.
-pub fn press_at(texels: &[u16], uniforms: &PressUniforms, ground: Vec2) -> (f32, Vec2) {
+/// The press at `ground` (world x, z), 0 to 1, and its slope a metre, over a square of `texels` laid as `uniforms` say,
+/// pressed only inside `bounds`: `trench.wgsl`'s `trench_press` on the CPU.
+pub fn press_at(texels: &[u16], uniforms: &PressUniforms, bounds: [f32; 4], ground: Vec2) -> (f32, Vec2) {
     let (side, size) = (uniforms.counts[0], uniforms.grid[0]);
-    if side == 0 {
+    let outside =
+        ground.x < bounds[0] || ground.y < bounds[1] || ground.x > bounds[2] || ground.y > bounds[3];
+    if side == 0 || outside {
         return (0.0, Vec2::ZERO);
     }
     let at = ground / size;
@@ -225,6 +234,20 @@ pub fn lift(press: f32) -> (f32, f32) {
 #[derive(Clone, Debug, Default)]
 pub struct TrenchMarks {
     marks: Vec<Mark>,
+    /// What each frame's bodies swept, by the metre they stood in, with the most units they left there: every
+    /// pressed texel's centre lies in one with units left, since a texel fills as its box does. Never dropped at the
+    /// square's edge, so the bounds hold whatever the square holds.
+    boxes: Vec<Swept>,
+    /// The marks and boxes before the last frame, for a frame that never ran ([`Self::frame_lost`]).
+    before: (Vec<Mark>, Vec<Swept>),
+}
+
+/// Ground a body swept over in a metre's frames: (min x, min z, max x, max z), the metre and the units left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Swept {
+    rect: [f32; 4],
+    metre: [i32; 2],
+    units: u32,
 }
 
 /// A square metre a body pressed: its least corner's metre, the height the body stood at and the units left there.
@@ -238,10 +261,51 @@ struct Mark {
 impl TrenchMarks {
     /// Takes a frame's press: what `uniforms` say its bodies press, its fill and where its square lies now.
     pub(crate) fn frame(&mut self, uniforms: &PressUniforms, grid: &GrassTrailSettings) {
+        self.before.0.clone_from(&self.marks);
+        self.before.1.clone_from(&self.boxes);
         if uniforms.counts[2] != 0 {
             self.marks.clear();
+            self.boxes.clear();
         }
         let fill = uniforms.fill[0];
+        self.boxes.retain_mut(|swept| {
+            swept.units = swept.units.saturating_sub(fill);
+            swept.units > 0
+        });
+        for body in &uniforms.bodies[..uniforms.counts[1] as usize] {
+            // As `snow_press.wgsl`'s `press_body`: from where it stood, out to 1.1 radii; a unit over, for rounding.
+            let units = (body.motion[2] * f32::from(PRESS_UNITS)).ceil() as u32 + 1;
+            if body.motion[2] <= 0.0 {
+                continue;
+            }
+            let reach = 1.1 * body.base[3];
+            let (now, was) = (
+                [body.base[0], body.base[2]],
+                [
+                    body.base[0] - body.motion[0] * uniforms.grid[1],
+                    body.base[2] - body.motion[1] * uniforms.grid[1],
+                ],
+            );
+            let rect = [
+                now[0].min(was[0]) - reach,
+                now[1].min(was[1]) - reach,
+                now[0].max(was[0]) + reach,
+                now[1].max(was[1]) + reach,
+            ];
+            let metre = [now[0].floor() as i32, now[1].floor() as i32];
+            match self.boxes.iter_mut().find(|swept| swept.metre == metre) {
+                Some(swept) => {
+                    swept.rect = [
+                        swept.rect[0].min(rect[0]),
+                        swept.rect[1].min(rect[1]),
+                        swept.rect[2].max(rect[2]),
+                        swept.rect[3].max(rect[3]),
+                    ];
+                    swept.units = swept.units.max(units);
+                }
+                None => self.boxes.push(Swept { rect, metre, units }),
+            }
+        }
         // Each metre still whole inside the square's faded edge.
         let first = [uniforms.origin[0], uniforms.origin[1]].map(|cell| cell as f32 * uniforms.grid[0]);
         let last = grid.extent as f32;
@@ -268,6 +332,38 @@ impl TrenchMarks {
 
     pub(crate) fn clear(&mut self) {
         self.marks.clear();
+        self.boxes.clear();
+    }
+
+    /// The last frame taken never ran: its press and fill never reached the texels.
+    pub(crate) fn frame_lost(&mut self) {
+        std::mem::swap(&mut self.marks, &mut self.before.0);
+        std::mem::swap(&mut self.boxes, &mut self.before.1);
+    }
+
+    /// Where anything is pressed, world (min x, min z, max x, max z), past which every texel the press's spline reads
+    /// is at rest: the boxes with units left, out by two texels of `texel` metres (the spline reads a texel and a
+    /// half about a point). [`NOWHERE`] where nothing is.
+    pub fn bounds(&self, texel: f32) -> [f32; 4] {
+        let margin = 2.0 * texel;
+        self.boxes.iter().fold(NOWHERE, |bounds, swept| {
+            let rect = [
+                swept.rect[0] - margin,
+                swept.rect[1] - margin,
+                swept.rect[2] + margin,
+                swept.rect[3] + margin,
+            ];
+            if bounds[0] > bounds[2] {
+                rect
+            } else {
+                [
+                    bounds[0].min(rect[0]),
+                    bounds[1].min(rect[1]),
+                    bounds[2].max(rect[2]),
+                    bounds[3].max(rect[3]),
+                ]
+            }
+        })
     }
 
     /// How many of them `frustum` looks at.
@@ -287,12 +383,13 @@ mod tests {
     use crate::{CharacterBody, GrassTrailSettings};
 
     /// A walk of 3 m east along z = 0.1, 60 frames a second, pressed on the CPU into a square of 128 texels about an
-    /// eye at x = `eye`: its texels and the last frame's uniforms.
-    fn walked(eye: f32) -> (Vec<u16>, PressUniforms) {
+    /// eye at x = `eye`: its texels, the last frame's uniforms and the bounds of what's pressed.
+    fn walked(eye: f32) -> (Vec<u16>, PressUniforms, [f32; 4]) {
         let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
         let mut frames = PressFrames::default();
         let mut texels = vec![0; 128 * 128];
         let mut uniforms = PressUniforms::default();
+        let mut marks = TrenchMarks::default();
         for step in 0..=60u32 {
             let base = Vec3::new(eye - 1.5 + 0.05 * step as f32, 0.0, 0.1);
             let body = CharacterBody::capsule(base, base + Vec3::Y * 1.4, 0.3);
@@ -301,25 +398,31 @@ mod tests {
             texels = (0..128 * 128)
                 .map(|i| press_texel(texels[i as usize], [i % 128, i / 128], &uniforms))
                 .collect();
+            marks.frame(&uniforms, &grid);
         }
-        (texels, uniforms)
+        (texels, uniforms, marks.bounds(uniforms.grid[0]))
     }
 
     #[test]
     fn untouched_snow_is_the_identity() {
-        let (_, uniforms) = walked(0.0);
+        let (_, uniforms, _) = walked(0.0);
         let rest = vec![0; 128 * 128];
+        let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
         for at in [Vec2::ZERO, Vec2::new(3.3, -7.1), Vec2::new(15.9, 15.9), Vec2::splat(400.0)] {
-            assert_eq!(press_at(&rest, &uniforms, at), (0.0, Vec2::ZERO), "{at}");
+            assert_eq!(press_at(&rest, &uniforms, everywhere, at), (0.0, Vec2::ZERO), "{at}");
         }
-        assert_eq!(press_at(&rest, &PressUniforms::default(), Vec2::ZERO), (0.0, Vec2::ZERO), "no press");
+        assert_eq!(
+            press_at(&rest, &PressUniforms::default(), NOWHERE, Vec2::ZERO),
+            (0.0, Vec2::ZERO),
+            "no press"
+        );
         assert_eq!(lift(0.0).0, 0.0);
     }
 
     #[test]
     fn a_trench_is_lowered_with_a_rim_along_it_and_fades_at_the_squares_edge() {
-        let (texels, uniforms) = walked(0.0);
-        let at = |x: f32, z: f32| press_at(&texels, &uniforms, Vec2::new(x, z)).0;
+        let (texels, uniforms, bounds) = walked(0.0);
+        let at = |x: f32, z: f32| press_at(&texels, &uniforms, bounds, Vec2::new(x, z)).0;
         let floor = at(0.0, 0.1);
         assert!(floor > 0.4, "{floor}");
         assert!(lift(floor).0 < -0.4, "lowered");
@@ -330,20 +433,65 @@ mod tests {
             assert!(highest > 0.02, "a rim {highest} high on side {side}");
         }
         // The slope is the press's own, a centimetre either way.
-        let (_, slope) = press_at(&texels, &uniforms, Vec2::new(0.0, -0.1));
+        let (_, slope) = press_at(&texels, &uniforms, bounds, Vec2::new(0.0, -0.1));
         let measured = (at(0.0, -0.09) - at(0.0, -0.11)) / 0.02;
         assert!((slope.y - measured).abs() < 0.05 * measured.abs(), "{slope} against {measured}");
 
         // A square pressed whole: whole in the middle, half at a metre and two texels from the edge, nothing at it.
         let whole = vec![u16::MAX; 128 * 128];
-        let edge = |from: f32| press_at(&whole, &uniforms, Vec2::new(16.0 - from, 0.0)).0;
+        let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+        let edge = |from: f32| press_at(&whole, &uniforms, everywhere, Vec2::new(16.0 - from, 0.0)).0;
         assert_eq!((edge(16.0), edge(0.4)), (1.0, 0.0));
         assert!((edge(1.5) - 0.5).abs() < 1e-4, "{}", edge(1.5));
     }
 
+    /// Every texel pressed, and every texel the spline reads about a pressed point, is inside the bounds; past them
+    /// the press reads 0 with no texel read at all (an empty square would panic on one).
+    #[test]
+    fn past_the_bounds_the_press_reads_nothing() {
+        for eye in [0.0, 21.3] {
+            let (texels, uniforms, bounds) = walked(eye);
+            assert!(
+                bounds[0] < bounds[2] && bounds[2] - bounds[0] < 5.0 && bounds[3] - bounds[1] < 2.0,
+                "{bounds:?}"
+            );
+            let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+            let mut pressed = 0;
+            for i in 0..400 {
+                for j in 0..80 {
+                    let ground = Vec2::new(eye - 10.0 + 0.05 * i as f32, -2.0 + 0.05 * j as f32);
+                    let inside = ground.x >= bounds[0]
+                        && ground.y >= bounds[1]
+                        && ground.x <= bounds[2]
+                        && ground.y <= bounds[3];
+                    let whole = press_at(&texels, &uniforms, everywhere, ground);
+                    pressed += u32::from(whole.0 > 0.0);
+                    assert!(inside || whole == (0.0, Vec2::ZERO), "{ground} pressed outside {bounds:?}");
+                    if !inside {
+                        assert_eq!(press_at(&[], &uniforms, bounds, ground), (0.0, Vec2::ZERO), "{ground}");
+                    }
+                }
+            }
+            assert!(pressed > 200, "{pressed}");
+        }
+        // Filled back whole, the bounds are empty.
+        let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
+        let (_, uniforms, _) = walked(0.0);
+        let mut marks = TrenchMarks::default();
+        marks.frame(&uniforms, &grid);
+        assert!(marks.bounds(0.25)[0] < marks.bounds(0.25)[2]);
+        let mut filled = uniforms;
+        (filled.counts[1], filled.fill[0]) = (0, u32::from(PRESS_UNITS));
+        marks.frame(&filled, &grid);
+        assert_eq!(marks.bounds(0.25), NOWHERE);
+        // A frame that never ran gives back the bounds before it.
+        marks.frame_lost();
+        assert!(marks.bounds(0.25)[0] < marks.bounds(0.25)[2]);
+    }
+
     #[test]
     fn marks_are_the_metres_pressed_in_view() {
-        let (_, uniforms) = walked(0.0);
+        let (_, uniforms, _) = walked(0.0);
         let grid = SnowPressSettings { texels: 128, relief: 0 }.grid(&GrassTrailSettings::default());
         let mut marks = TrenchMarks::default();
         for step in 0..=60u32 {
@@ -368,18 +516,22 @@ mod tests {
 
     /// `trench.wgsl` as the library's GPU evaluator runs it: the press's buffer a private one of 128 texels a side that
     /// holds `texels`, over frame.wgsl's one function cover.wgsl reads.
-    fn program(texels: &[u16], uniforms: &PressUniforms) -> String {
+    fn program(texels: &[u16], uniforms: &PressUniforms, bounds: [f32; 4]) -> String {
         let words = texels.as_chunks::<2>().0.iter();
         let words: Vec<String> =
             words.map(|pair| format!("{}u", u32::from(pair[0]) | (u32::from(pair[1]) << 16))).collect();
         let source = crate::shaders::ShaderFile::Trench.compiled_in();
         let held = format!(
             "var<private> snow_trench: SnowTrench = SnowTrench(vec2<i32>({}, {}), {:?}, {}u, \
-             array<vec4<u32>, 31>(), array<u32, {}>({}));",
+             vec4<f32>({:?}, {:?}, {:?}, {:?}), array<vec4<u32>, 30>(), array<u32, {}>({}));",
             uniforms.origin[0],
             uniforms.origin[1],
             uniforms.grid[0],
             uniforms.counts[0],
+            bounds[0],
+            bounds[1],
+            bounds[2],
+            bounds[3],
             words.len(),
             words.join(", ")
         );
@@ -403,7 +555,7 @@ mod tests {
         // About x = 0 the texels wrap at x = 0 itself (cell 0 is texel 0); about x = 21.3, at x = 32 and off the
         // trench, so both a wrapped and a whole trench are read.
         for eye in [0.0, 21.3] {
-            let (texels, uniforms) = walked(eye);
+            let (texels, uniforms, bounds) = walked(eye);
             assert!(texels.iter().any(|&texel| texel > 0));
             let mut inputs = Vec::new();
             for i in 0..24 {
@@ -413,14 +565,14 @@ mod tests {
             }
             inputs.extend((0..40).map(|i| [eye + 13.0 + 0.1 * i as f32, 0.1, 0.0, 0.0]));
             let results = crate::shaders::evaluate_on_gpu(
-                &program(&texels, &uniforms),
+                &program(&texels, &uniforms, bounds),
                 None,
                 "vec4<f32>(trench_press(input.xy), trench_lift(trench_press(input.xy).x).x)",
                 &inputs,
             );
             let mut pressed = 0;
             for (input, result) in inputs.iter().zip(&results) {
-                let (press, slope) = press_at(&texels, &uniforms, Vec2::new(input[0], input[1]));
+                let (press, slope) = press_at(&texels, &uniforms, bounds, Vec2::new(input[0], input[1]));
                 pressed += u32::from(press > 0.0);
                 let expected = [press, slope.x, slope.y, lift(press).0];
                 for (lane, (gpu, cpu)) in result.iter().zip(expected).enumerate() {
@@ -428,6 +580,23 @@ mod tests {
                 }
             }
             assert!(pressed > 100, "{pressed} points on the trench");
+            // Every texel pressed whole: inside the bounds the press reads it, past them nothing is read.
+            let poisoned = vec![u16::MAX; texels.len()];
+            let results = crate::shaders::evaluate_on_gpu(
+                &program(&poisoned, &uniforms, bounds),
+                None,
+                "vec4<f32>(trench_press(input.xy), 0.0)",
+                &inputs,
+            );
+            let mut outside = 0;
+            for (input, result) in inputs.iter().zip(&results) {
+                let ground = Vec2::new(input[0], input[1]);
+                let inside = ground.cmpge(Vec2::new(bounds[0], bounds[1])).all()
+                    && ground.cmple(Vec2::new(bounds[2], bounds[3])).all();
+                outside += u32::from(!inside);
+                assert!(inside == (result[0] > 0.0), "at {input:?}: {result:?}, inside {inside}");
+            }
+            assert!(outside >= 40, "{outside} points past the bounds");
         }
     }
 

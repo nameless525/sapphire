@@ -332,7 +332,8 @@ fn fs_vfx_stamp(in: VfxStampVaryings) -> @location(0) vec4<f32> {
     var shade = mix(vec3<f32>(1.0), hollow, depth) * bend * (1.0 + STAMP_RIM_LIFT * rim);
     // In a trench (M6 V8b) the snow under the print is its floor already: the darker of the two shades, never both.
     if COVER_TRENCHES > 0u && cover.snow * in.cover > 0.0 {
-        shade = trench_print(shade, in.world.xz, cover.snow);
+        let view_dir = safe_normalize(view.position.xyz - in.world);
+        shade = trench_print(shade, in.world, view_dir, cover.snow, frame.weather.z);
     }
     // The fog in front scales the whole fogged pixel, as a darkening decal's.
     shade = mix(vec3<f32>(1.0), shade, decal_transmittance(in.world));

@@ -39,15 +39,15 @@ fn press_cell(texel: vec2<i32>, origin: vec2<i32>, n: i32) -> vec2<i32> {
     return origin + ((texel - origin) % n + n) % n;
 }
 
-// How deep `body` presses at ground point `p`: its footprint, swept from where it stood the frame before, as the
-// trail's flatten (`trail_body`).
+// How deep `body` presses at ground point `p`: its footprint, swept from where it stood the frame before. Its edge
+// is soft from a quarter of its radius out, so a trench's walls are a quarter metre wide and read as slopes (M6 V8b).
 fn press_body(body: PressBody, p: vec2<f32>) -> f32 {
     let swept = body.motion.xy * press.grid.y;
     let was = body.base.xz - swept;
     let along = clamp(dot(p - was, swept) / max(dot(swept, swept), 1e-12), 0.0, 1.0);
     let distance = length(p - (was + swept * along));
     let radius = body.base.w;
-    return (1.0 - smoothstep(0.6 * radius, 1.1 * radius, distance)) * body.motion.z;
+    return (1.0 - smoothstep(0.25 * radius, 1.1 * radius, distance)) * body.motion.z;
 }
 
 // The refill's full-screen triangle.

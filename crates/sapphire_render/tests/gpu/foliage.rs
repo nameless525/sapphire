@@ -3406,6 +3406,28 @@ fn the_press_after_a_walk_matches_its_twin_and_a_still_frame_writes_nothing() {
     assert_eq!(walked.pixels, unpressed.pixels);
 }
 
+/// M6 V8b, review R5: the trenches' copy is the press the last refill that ran left, when the walk's last frame is
+/// the one lost: the copy holds the frame before it (the twin's, which skipped it), not what the lost frame would have
+/// pressed (the same walk with that frame drawn).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lost_last_frame_leaves_the_trenches_the_refill_before_it() {
+    let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let walk: Vec<(u32, Option<Vec3>)> =
+        (0..8).map(|i| (i, Some(Vec3::new(-1.2 + 0.2 * i as f32, 0.0, 0.3)))).collect();
+    let (Some((_, drawn)), _, _, _) = press_walk(settings, true, &walk, None, None, None) else {
+        eprintln!("skipped: this device renders no R16Unorm, so it makes no press");
+        return;
+    };
+    let (press, twin, _, _) = press_walk(settings, true, &walk, Some(walk.len() - 1), None, None);
+    let (_, press) = press.expect("a press");
+    // press_walk asserts the copy is the press; here, the press is the refill before the lost frame.
+    let off = press.iter().zip(&twin).filter(|(gpu, cpu)| gpu.abs_diff(**cpu) > 1).count();
+    assert_eq!(off, 0, "texels more than a unit from the refill before the lost frame");
+    let moved = press.iter().zip(&drawn).filter(|(lost, drawn)| lost.abs_diff(**drawn) > 1).count();
+    assert!(moved > 10, "the lost frame would have pressed {moved} texels more");
+}
+
 /// M6 V8a: a zone's change starts the press over: the walk's frames after the reset press only what they press,
 /// every texel before it back at rest on the first, the GPU's press still within a unit of the twin's.
 #[test]

@@ -1,8 +1,8 @@
 //! The weather's cover (M6 V5), on wet surfaces' floor and harness (a child of `wet`): snow whitens the floor and
 //! a bare frame after it draws to the byte as before; a declared cover builds nothing as it comes, an undeclared
-//! one its pipelines as first uses, and a tier that draws no cover none; no snow lies under the shelter; and snow
-//! glints on the desktops, on none on Mobile-Low; and a footprint takes snow's shade only where the cover draws
-//! (M6 V7). Run with
+//! one its pipelines as first uses, and a tier that draws no cover none; no snow or frost lies under the shelter;
+//! and snow glints on the desktops, on none on Mobile-Low; and a footprint takes snow's shade only where the cover
+//! draws (M6 V7). Run with
 //! `cargo test -p sapphire_render --test gpu cover:: -- --ignored --test-threads=1`.
 //!
 //! The cover's thresholds are held to a CPU model by the library's own GPU test
@@ -140,6 +140,31 @@ fn no_snow_lies_under_the_shelter() {
         assert!(
             half.at(open).min_element() > 2.0 * bare.at(open).max_element(),
             "{specular:?}: snow in the open"
+        );
+    }
+}
+
+/// Frost, which a cold clear plan keys with nothing falling, stops under the shelter as snow does (M6 Z3, review
+/// 11's 1c: such a plan plans its shelter): the roofed half draws bare, the open half rimed.
+#[test]
+#[ignore = "needs a GPU"]
+fn no_frost_rimes_under_the_shelter() {
+    for specular in [EnvironmentSpecular::Full, EnvironmentSpecular::Off] {
+        let mut harness = grey_floor(without_drops(settings(specular)));
+        let bare = harness.settle(Weather::DRY, 3);
+        harness.precipitation = PrecipitationFrame {
+            shelter: Some(Arc::new(roof(|x, _| x < 0.0))),
+            ..PrecipitationFrame::default()
+        };
+        harness.frost = 1.0;
+        let half = harness.settle(Weather::DRY, 3);
+        assert_eq!(half.stats.cover_surfaces.frost, 1000, "{specular:?}: a frosted frame");
+        let (covered, open) = (Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(half.at(covered), bare.at(covered), "{specular:?}: bare under the roof");
+        let (rimed, was) = (half.at(open), bare.at(open));
+        assert!(
+            (rimed - was).abs().max_element() > 0.05,
+            "{specular:?}: rimed in the open: {rimed} against {was}"
         );
     }
 }

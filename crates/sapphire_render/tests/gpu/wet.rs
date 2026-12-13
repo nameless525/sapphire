@@ -213,6 +213,8 @@ struct Harness {
     time: f64,
     /// Footprints' stamps on the floor, every frame (M6 V7).
     stamps: Vec<VfxStamp>,
+    /// The frame's frost (M6 V5), every frame.
+    frost: f32,
 }
 
 impl Harness {
@@ -250,6 +252,7 @@ impl Harness {
             precipitation: PrecipitationFrame::default(),
             time: 0.0,
             stamps: Vec::new(),
+            frost: 0.0,
         }
     }
 
@@ -306,6 +309,7 @@ impl Harness {
         packet.post = passthrough();
         packet.instances.changed.append(&mut self.added);
         packet.stamps.clone_from(&self.stamps);
+        packet.frost = self.frost;
         self.renderer.prepare(&self.gpu, self.packets.current());
         let view = self.target.create_view(&Default::default());
         let mut graph = FrameGraph::new();

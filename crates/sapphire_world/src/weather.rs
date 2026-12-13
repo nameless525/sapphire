@@ -282,15 +282,10 @@ pub fn halo_or_aurora(document: &WeatherDocument, state: usize) -> bool {
     document.states().get(state).is_some_and(WeatherState::halo_or_aurora)
 }
 
-/// Whether `state` of `document` lays a cover (M6 V5): its targets lay snow, sand or ice at its temperature
-/// ([`Accumulation::covers`]), or it keys frost.
+/// Whether `state` of `document` lays a cover (M6 V5, [`WeatherState::covers`]): its targets lay snow, sand or ice
+/// at its temperature, or it keys frost.
 pub fn covers(document: &WeatherDocument, state: Option<usize>) -> bool {
-    let (toward, temperature) = accumulation(document, state);
-    let frost = state
-        .and_then(|state| document.states().get(state))
-        .and_then(|state| state.environment)
-        .is_some_and(|environment| environment.frost > 0.0);
-    toward.covers(temperature) || frost
+    state.and_then(|state| document.states().get(state)).is_some_and(WeatherState::covers)
 }
 
 /// What the shares move toward under `state` of `document` (none: dry), and at what temperature.

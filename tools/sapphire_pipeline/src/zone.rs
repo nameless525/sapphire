@@ -1171,9 +1171,10 @@ impl ZonePlan {
         terrain::tile_id(self.id, cell)
     }
 
-    /// Plans a shelter tile for each cell its `.szone` lists if a state its weather plan names lets rain or snow
-    /// fall, or its document asks for them (`shelter`) (M6 W6, [`shelter`]), reading the plan's states from beside
-    /// the zone at `zone`. The bench district, which names no weather, plans none.
+    /// Plans a shelter tile for each cell its `.szone` lists if a state its weather plan names lets anything fall
+    /// or lays a cover (frost, snow, sand or ice: M6 Z3, as the stage declares the cover by), or its document asks
+    /// for them (`shelter`) (M6 W6, [`shelter`]), reading the plan's states from beside the zone at `zone`. The
+    /// bench district, which names no weather, plans none.
     pub fn plan_shelter(&mut self, zone: &Path, files: &Sources) -> Result<(), ZoneCookError> {
         let falls = match self.document.weather_plan.as_ref() {
             Some(weather) => {
@@ -1182,8 +1183,10 @@ impl ZonePlan {
                 let states = WeatherDocument::from_ron(&text).map_err(|error| {
                     ZoneCookError::invalid("weather_plan.states", format!("it doesn't read: {error}"))
                 })?;
-                (weather.names().into_iter())
-                    .any(|name| states.state(name).is_some_and(|index| states.states()[index].lets_fall()))
+                (weather.names().into_iter()).any(|name| {
+                    let state = states.state(name).map(|index| &states.states()[index]);
+                    state.is_some_and(|state| state.lets_fall() || state.covers())
+                })
             }
             None => false,
         };
@@ -3045,6 +3048,36 @@ mod tests {
         assert_eq!(place("lights[2]"), at("b.zonelayer.ron", "lights[1]"));
         assert_eq!(place("lights[9]"), None, "past every layer's");
         assert_eq!(place("spawners[0]"), None, "a list no layer adds to");
+    }
+
+    /// Z3 1c: a plan whose only state lays frost and lets nothing fall (the presets' `mist`) plans shelter for
+    /// its cells, so the cover's frost keeps out from under its roofs, as a plan that rains does; a plan of
+    /// clear weather alone plans none.
+    #[test]
+    fn a_plan_that_covers_and_never_falls_plans_shelter() {
+        let dir = std::env::temp_dir().join(format!("sapphire-z3-shelter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("made");
+        let presets = include_str!("../../../content/weather/presets.weather.ron");
+        std::fs::write(dir.join("hut.weather.ron"), presets).expect("written");
+        let planned = |state: &str| {
+            let zone = format!(
+                r#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (grid: (cell_size: 16.0),
+                lights: [(id: "light-0", position: (4.0, 2.5, 6.0), color: (1.0, 0.7, 0.4), intensity: 6.0, range: 8.0, at_night: false)],
+                weather_plan: (states: "hut.weather.ron", schedule: [(from: 0.0, states: [(state: "{state}")])])))"#
+            );
+            let path = dir.join("hut.zone.ron");
+            let whole = read_whole(&path, zone.as_bytes(), &dir, None).expect("it reads");
+            let id = AssetId::from_bytes([3; 16]);
+            let files = Sources::default();
+            let mut plan =
+                ZonePlan::new(id, whole, &HashMap::new(), &HashMap::new(), &files).expect("it plans");
+            plan.plan_shelter(&path, &files).expect("its shelter plans");
+            plan.shelter_cells().to_vec()
+        };
+        assert!(!planned("rain").is_empty(), "rain falls");
+        assert!(!planned("mist").is_empty(), "mist frosts");
+        assert!(planned("clear").is_empty(), "clear weather lays nothing");
+        std::fs::remove_dir_all(&dir).expect("cleaned");
     }
 
     /// A zone's day must be one a stage can take (Z3 review F4): it reads, and keys every group a stage's day

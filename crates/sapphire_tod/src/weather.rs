@@ -948,6 +948,16 @@ impl WeatherState {
         self.precipitation.is_some_and(|key| key.density > 0.0)
     }
 
+    /// Whether it lays a cover (M6 V5): its accumulation lays snow, sand or ice at its temperature
+    /// ([`Accumulation::covers`]), or it keys frost. What a stage declares the cover's pipelines by and, with
+    /// [`Self::lets_fall`], what a zone cooks its shelter by (M6 Z3), so frost keeps out from under its roofs.
+    #[must_use]
+    pub fn covers(&self) -> bool {
+        let toward = self.accumulation.map(Accumulation::from).unwrap_or_default();
+        let temperature = self.temperature.map(Temperature::from).unwrap_or_default();
+        toward.covers(temperature) || self.environment.is_some_and(|environment| environment.frost > 0.0)
+    }
+
     /// Whether it draws a storm deck (M6 Y4), at any cover: what a stage declares the sky's storm variant by.
     #[must_use]
     pub fn storms(&self) -> bool {

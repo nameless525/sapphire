@@ -2,7 +2,8 @@
 //! the ground in the main pass in each cell's layer colour and in the scene prepass, counts its patches, pages
 //! and walk, and given none again draws none. Its look (M6 W13b): holes, the Mobile-Low remap, the blend held to
 //! a CPU model of it, the slope rule's switch, and terrain in the debug views; the broader sample and terrain's edges
-//! in the wireframe (M6 W13c); a lamp's light on the per-object path (M6 W13d). Run with
+//! in the wireframe (M6 W13c); a lamp's light on the per-object path (M6 W13d); the nature walk lamp's soft warm
+//! pool (M6 V10c). Run with
 //! `cargo test -p sapphire_render --test gpu terrain:: -- --ignored --test-threads=1`.
 //!
 //! The scenes are `vfx`'s: linear values as they are, over a flat grey sky. The camera stands over the middle of
@@ -1820,4 +1821,136 @@ fn a_shadowed_spot_lights_terrain_on_the_per_object_path_as_by_cluster() {
             assert!(here.abs_diff_eq(there, 0.01), "({x}, {y}): {here} by object, {there} by cluster");
         }
     }
+}
+
+/// The nature walk's lamp (M6 V10c): `sapphire_pipeline::bench::nature::walk_lamp`'s light, as the stage places a
+/// zone's light, 4.5 m over the ground's middle.
+fn walk_lamp() -> LocalLight {
+    let light = sapphire_pipeline::bench::nature::walk_lamp([0.0, 4.5, 0.0], false);
+    let sapphire_zone::document::LightShape::Spot { direction, inner_degrees, outer_degrees, shadow } =
+        light.shape
+    else {
+        panic!("the walk lamp is a spot");
+    };
+    LocalLight {
+        position: Vec3::from(light.position),
+        color: Vec3::from(light.color),
+        intensity: light.intensity,
+        range: light.range,
+        kind: LightKind::Spot {
+            direction: Vec3::from(direction),
+            inner_angle: inner_degrees.to_radians(),
+            outer_angle: outer_degrees.to_radians(),
+            shadow,
+        },
+    }
+}
+
+/// The meadow's turf, sRGB: the middle of `bench/nature/surfaces/meadow.ptex.ron`'s ramp, about twice as green as
+/// red.
+const MEADOW: [u8; 3] = [0x74, 0xa2, 0x4c];
+
+/// What a lamp adds to flat meadow at night, seen from 8 m straight over its middle on `path`, along the row
+/// through the point under it, outward to the right: each pixel's distance from that point on the ground, in
+/// metres, and the light it adds, linear.
+fn pool_profile(path: LightPath, lamp: LocalLight) -> Vec<(f32, Vec3)> {
+    let mut settings = flat_settings();
+    settings.light_path = path;
+    settings.terrain.object_lights = true;
+    let mut harness = Harness::new(settings);
+    harness.renderer.set_terrain(Some(painted(&[MEADOW], |_| 0.0, |_| 0))).expect("the test terrain draws");
+    let camera = looking_down([0.0, 0.0], 8.0);
+    let mut frame = |lights: &[LocalLight]| {
+        let lights = lights.to_vec();
+        harness.render(move |packet: &mut FramePacket| {
+            seen_from(camera)(packet);
+            packet.sun.intensity = 0.0;
+            packet.lights.extend_from_slice(&lights);
+        })
+    };
+    let dark = frame(&[]);
+    let lit = frame(&[lamp]);
+    let (x0, y) = pixel_from(&camera, Vec3::ZERO);
+    (x0..SIDE)
+        .map(|x| {
+            let [gx, gz] = ground_under(&camera, (x as f32 + 0.5, y as f32 + 0.5), 0.0);
+            (Vec3::new(gx, 0.0, gz).length(), lit.linear((x, y)) - dark.linear((x, y)))
+        })
+        .collect()
+}
+
+/// How far apart on the ground [`pool_falloff`] reads a gradient, in metres: four pixels of [`pool_profile`]'s, so
+/// one 8-bit step of the output doesn't read as an edge.
+const GRADIENT_SPAN: f32 = 0.5;
+
+/// How a pool falls, from [`pool_profile`]: its peak's luminance, the steepest fall of luminance a metre over
+/// [`GRADIENT_SPAN`] as a share of the peak, how far out it falls from three quarters of its peak to a tenth, in
+/// metres, and its share of the peak halfway to where it ends (where it falls under a hundredth).
+fn pool_falloff(profile: &[(f32, Vec3)]) -> (f32, f32, f32, f32) {
+    let peak = profile.iter().map(|&(_, light)| luminance(light)).fold(0.0, f32::max);
+    let steepest = profile
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(r, light))| {
+            let &(further, beyond) = profile[i..].iter().find(|&&(out, _)| out >= r + GRADIENT_SPAN)?;
+            Some((luminance(light) - luminance(beyond)) / (further - r) / peak)
+        })
+        .fold(0.0, f32::max);
+    let out = |share: f32| {
+        profile.iter().find(|&&(_, light)| luminance(light) < share * peak).map_or(f32::MAX, |p| p.0)
+    };
+    let (end, rim) = (out(0.01), out(0.1) - out(0.75));
+    let halfway =
+        profile.iter().find(|&&(r, _)| r >= 0.5 * end).map_or(1.0, |&(_, light)| luminance(light) / peak);
+    (peak, steepest, rim, halfway)
+}
+
+/// The nature walk's lamp lays a soft warm pool (M6 V10c): on flat meadow its light falls from its middle to
+/// nothing with no rim, by a gradient bound across the pool's edge (nowhere faster than 0.6 of the peak a metre over
+/// half a metre, and from three quarters of the peak to a tenth over more than 1.25 m) and no flat top (under 0.8
+/// of the peak halfway out), on both light paths alike; and what it adds to the green turf is gold, its red at
+/// least its green, never lime. V10's lamp (`[1.0, 0.72, 0.42]` × 8 over 26° to 40°, 12 m of range) fails each: a
+/// plateau, clipped in the output, that ends in under a metre. A lamp 4.5 m up with a 40° cone has a pool about
+/// 3.8 m across its radius, so a profile falling from the middle to nothing over all of it runs at about 0.5 a
+/// metre at its steepest: the bound is that with room for the output's steps.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_walk_lamps_pool_fades_into_the_ground_warm() {
+    let lamp = walk_lamp();
+    let clustered = pool_profile(LightPath::Clustered, lamp);
+    let by_object = pool_profile(LightPath::PerObject, lamp);
+    for ((r, a), (_, b)) in clustered.iter().zip(&by_object) {
+        assert!(a.abs_diff_eq(*b, 0.01), "{r} m out: {a} by cluster, {b} by object");
+    }
+    let (peak, steepest, rim, halfway) = pool_falloff(&clustered);
+    eprintln!("the walk lamp: peak {peak}, steepest {steepest} a metre, rim {rim} m, halfway {halfway}");
+    assert!(peak > 0.03, "the pool lights the ground: {peak}");
+    assert!(steepest < 0.6, "nowhere faster than 0.6 of the peak a metre: {steepest}");
+    assert!(rim > 1.25, "from three quarters to a tenth over {rim} m");
+    assert!(halfway < 0.8, "no flat top: {halfway} of the peak halfway out");
+    let middle = clustered[0].1;
+    assert!(
+        middle.x > 1.15 * middle.y && middle.y > middle.z,
+        "amber on the turf, not lime or olive: {middle}"
+    );
+
+    let v10 = LocalLight {
+        color: Vec3::new(1.0, 0.72, 0.42),
+        intensity: 8.0,
+        range: 12.0,
+        kind: LightKind::Spot {
+            direction: Vec3::NEG_Y,
+            inner_angle: 26f32.to_radians(),
+            outer_angle: 40f32.to_radians(),
+            shadow: false,
+        },
+        ..lamp
+    };
+    let old = pool_profile(LightPath::Clustered, v10);
+    let (_, steepest, rim, halfway) = pool_falloff(&old);
+    eprintln!("V10's lamp: steepest {steepest} a metre, rim {rim} m, halfway {halfway}");
+    assert!(
+        steepest > 0.6 && rim < 1.25 && halfway > 0.8,
+        "V10's rim is hard: {steepest} a metre, {rim} m, {halfway}"
+    );
 }

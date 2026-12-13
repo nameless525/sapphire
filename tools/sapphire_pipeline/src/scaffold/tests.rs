@@ -463,6 +463,19 @@ fn a_bind_refuses_an_ilm_the_cook_would_refuse_picks_one_region_or_paints_past_t
     );
 }
 
+/// A one-region slot, whose ILM the scaffold bound, painted with its one ID: it needs no bind, and binding it is
+/// no refusal, since it has no second region to paint (M6 Z3).
+#[test]
+fn a_one_region_slot_painted_with_its_id_needs_no_bind() {
+    let dir = TempDir::new("scaffold_bind_one_region");
+    new_character(&request(dir.path()), &mut IdSource::seeded(1)).unwrap();
+    paint(dir.path(), "Skin", Some(image::GrayImage::from_pixel(64, 64, image::Luma([0]))), true);
+    let tree = files(dir.path());
+    let bound = bind_ilm(&bind(dir.path(), "Skin")).unwrap();
+    assert_eq!((bound.id, bound.written), (id_in(dir.path(), "shading/Skin.ilm.ron"), false));
+    assert_eq!(files(dir.path()), tree, "nothing written");
+}
+
 #[test]
 fn a_bind_refuses_a_slot_with_no_ilm_naming_the_slot() {
     let dir = TempDir::new("scaffold_bind_no_ilm");

@@ -22,8 +22,9 @@
 //! sidecar. It refuses, naming the slot and writing nothing, a slot with no ILM there (an eye, or a material that
 //! came with a control map of its own), a material bound to another control map, an ILM whose material ID is
 //! still a constant or picks one region, an ILM the cook would refuse, and a model whose folder the scaffold
-//! didn't write. A material that binds its ILM already, unfolded (or folded, where its ILM's IDs are a constant,
-//! as a one-region slot's the scaffold bound), is left alone, and said so, so a second run writes nothing.
+//! didn't write. A material that binds its ILM already, unfolded (or folded, where its ILM's IDs are a constant
+//! or the material has one region, as a one-region slot's the scaffold bound), is left alone, and said so, so a
+//! second run writes nothing.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -251,6 +252,11 @@ pub fn bind_ilm(request: &BindIlm) -> Result<BoundIlm, BindError> {
         return Err(BindError::PastRegions { slot: slot(), ilm, id, regions: regions.max(1) });
     }
     if let [region] = picked.into_iter().collect::<Vec<_>>()[..] {
+        // A material of one region, its ILM bound already (the scaffold binds one): it has no other region to
+        // paint, and the fold keeps its one ID as the vertices'.
+        if control_map == Some(id) && regions <= 1 {
+            return Ok(bound);
+        }
         return Err(BindError::OneRegion { slot: slot(), ilm, region, regions });
     }
 

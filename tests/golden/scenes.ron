@@ -5563,6 +5563,26 @@
                        "storm", "--precipitation", "off", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 30.2, warp: 205.1),
             ),
+            // The probe grid under the storm (M6 Z3, the area 12 read's F2): the nature zone's clearing, where its grid
+            // and the fight stand, at noon under a settled storm with the grid and the reflection probes on, its rain
+            // pinned off, looking down over the character across the meadow to the trees. The grid's bounce and the
+            // probes' baked scene take the storm's share of the key light, as the key does, so the shade reads no
+            // brighter than the lit ground.
+            (
+                name: "probe-grid-storm-clearing",
+                ticks: 90,
+                args: ["--zone", "nature", "--caustics", "off", "--shedding", "off", "--time-of-day", "12", "--view",
+                       "-1,20", "--tier", "desktop-high", "--fog", "off", "--ao", "off", "--capture-frames", "32",
+                       "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
+            ),
+            // The same on Mobile-High (the fix's review's N2), whose grid relights in slices at its own rate.
+            (
+                name: "probe-grid-storm-clearing-mobile-high",
+                ticks: 90,
+                args: ["--zone", "nature", "--caustics", "off", "--shedding", "off", "--time-of-day", "12", "--view",
+                       "-1,20", "--tier", "mobile-high", "--fog", "off", "--ao", "off", "--capture-frames", "32",
+                       "--weather-state", "storm", "--precipitation", "off", "--no-fog-volumes"],
+            ),
             // Cloud shadows (M6 V12): the nature zone's beach at mid-morning a quarter of the way from a clear sky
             // into a storm (`--weather-state clear:storm@0.25`), so the deck covers part of the sky and its thick
             // parts lay soft patches of shadow over the sand with lit gaps between them, its rain pinned off

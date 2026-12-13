@@ -208,6 +208,15 @@ struct Slot {
     air: Option<WindSample>,
     /// What its coloured layers are multiplied by ([`VfxWorld::set_tint`], M6 G5, N15): white unless said.
     tint: Vec3,
+    /// Which of its emitters fire, a bit each by its place ([`VfxWorld::set_firing`], M6 N16): all unless said.
+    firing: u8,
+    /// What its stateless emitters seed from in place of its slot and generation ([`VfxWorld::set_key`], M6 N16).
+    key: Option<u32>,
+    /// The world's clock as it began, where its stateless emitters age from that clock ([`VfxWorld::set_world_aged`],
+    /// M6 N16) rather than from its own start.
+    world_aged: Option<f64>,
+    /// Its stateless emitters draw every second slot however near it is ([`VfxWorld::set_thinned`], M6 N16).
+    thinned: bool,
 }
 
 impl Slot {
@@ -237,6 +246,10 @@ impl Slot {
             drawn: 0,
             air: None,
             tint: Vec3::ONE,
+            firing: u8::MAX,
+            key: None,
+            world_aged: None,
+            thinned: false,
             level: VfxLevel::Whole,
             mesh_room: 0,
             mesh_admission: MeshAdmission::Waiting,
@@ -348,6 +361,10 @@ pub struct VfxWorld {
     stateless_mark: u32,
     /// The centre wrapping stateless emitters' boxes follow (M6 N8b, [`Self::set_wrap_center`]).
     wrap_center: Vec3,
+    /// Seconds of [`OwnerId::WORLD`]'s clock this world has stepped, as `f64` so it never runs out of precision: what
+    /// a [world-aged](Self::set_world_aged) effect's endless stateless emitters age by (M6 N16). A budget's change
+    /// keeps it, so what re-lays then draws as it did; [`Self::start_over`] sets it back to 0.
+    world_clock: f64,
     rings: Vec<TrailRing>,
     samples: Vec<TrailSample>,
     effects: u32,
@@ -386,7 +403,7 @@ pub struct VfxWorld {
     meshes: Vec<u8>,
     /// The most each effect's mesh emitters keep alive at once (M6 N7, `events::most_alive`): what admitting it
     /// holds of the cap.
-    mesh_bounds: Vec<u32>,
+    mesh_bounds: Vec<[u32; MAX_EMITTERS]>,
     has_meshes: bool,
     /// The strips' particles in the frame being written, sorted into their strips (M6 N6): as many as the particles'
     /// pool holds, so a frame allocates nothing.
@@ -480,6 +497,7 @@ impl VfxWorld {
             stateless_of,
             stateless_mark: 0,
             wrap_center: Vec3::ZERO,
+            world_clock: 0.0,
             queue: Queue::new(budget.max_events),
             sheets: Vec::new(),
             emitter_sheets: Vec::new(),
@@ -528,7 +546,7 @@ impl VfxWorld {
     }
 
     /// Plays within `budget` from now on (a quality tier's change, M4 T3), resizing what it's sized by: every
-    /// effect playing ends, as with [`Self::clear`], and the seeded sequence goes on. Old handles stay invalid, as
+    /// effect playing ends, as with [`Self::clear`], and the seeded sequence and the world's clock go on. Old handles stay invalid, as
     /// after [`Self::clear`]: the resized slots start past every generation a handle was given, whatever slots
     /// there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
     /// calls it at a pause or a wipe, never in a step. Nothing changes for the budget it has.
@@ -543,6 +561,7 @@ impl VfxWorld {
             slot.generation = first_generation;
         }
         let (spawned, marks, wind, wrap_center) = (self.spawned, self.marks, self.wind, self.wrap_center);
+        let world_clock = self.world_clock;
         let (eye, party, party_len) = (self.eye, self.party, self.party_len);
         let (sheets, emitter_sheets) =
             (std::mem::take(&mut self.sheets), std::mem::take(&mut self.emitter_sheets));
@@ -551,6 +570,7 @@ impl VfxWorld {
             marks,
             wind,
             wrap_center,
+            world_clock,
             eye,
             party,
             party_len,
@@ -645,6 +665,7 @@ impl VfxWorld {
         }
         self.spawned = 0;
         self.marks = 0;
+        self.world_clock = 0.0;
         self.dropped_particles = 0;
         self.dropped_ribbon_points = 0;
         self.dropped_effects = 0;
@@ -833,6 +854,51 @@ impl VfxWorld {
         }
     }
 
+    /// Has only those of `handle`'s CPU emitters fire from the next step that `emitters` has a bit for, by their place
+    /// in its document (M6 N16): how a play is fewer particles on a small tier, as a falling leaf's play of three is
+    /// one of them on Mobile-Low. The rest fire nothing, are done when they would be, and hold none of the cap on mesh
+    /// particles ([`VfxBudget::max_mesh_particles`]) if they're told before the play's first frame; an emitter an event
+    /// fires still does. All of them, as until it's set, changes no bit.
+    pub fn set_firing(&mut self, handle: EffectHandle, emitters: u8) {
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.firing = emitters;
+        }
+    }
+
+    /// Seeds `handle`'s stateless emitters from `key` from the next frame, in place of the slot it took and the
+    /// slot's generation (M6 N16): two plays of one key, the same age, draw the same particles in the same places,
+    /// whatever else the world was playing when each began. Set it as the effect begins, since a new seed is new
+    /// particles. Unset, as until then, changes no bit.
+    pub fn set_key(&mut self, handle: EffectHandle, key: u32) {
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.key = Some(key);
+        }
+    }
+
+    /// Ages `handle`'s endless stateless emitters from the world's clock, the seconds [`OwnerId::WORLD`] has stepped
+    /// since this world was made or [started over](Self::start_over), in place of the seconds since it began (M6 N16):
+    /// a looped stateless effect begun a step later, or after another took a slot first, then draws as one begun
+    /// earlier would at the same step, as a placement whose cell streams in a frame later does. Such an emitter is
+    /// withheld until the effect's own age passes its delay, and its particles are born by the world's clock. A
+    /// finite emitter counts its delay, births and end from the effect's start, as without it, so a looped
+    /// placement's draws every loop from that loop's start (Z3's W1). Set it with [`Self::set_key`], as the effect
+    /// begins; unset, as until then, changes no bit.
+    pub fn set_world_aged(&mut self, handle: EffectHandle) {
+        let clock = self.world_clock;
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.world_aged = Some(clock - f64::from(slot.age));
+        }
+    }
+
+    /// Has `handle`'s stateless emitters draw every second slot from the next frame, as a thinned effect's do, however
+    /// near the eye it is (M6 N16): a ground mist's fewer sheets on the smallest tier, whose thin line alone leaves a
+    /// near bank whole. Its level by distance still stops it.
+    pub fn set_thinned(&mut self, handle: EffectHandle) {
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.thinned = true;
+        }
+    }
+
     /// Where the frames from now on are seen from, until it's set again: the centre stateless emitters that wrap
     /// keep their particles about (M6 N8b), so ambient motes fill the box round the camera wherever it goes. The
     /// caller sets it before writing each frame; the origin until then. A centre that isn't finite is ignored.
@@ -880,6 +946,16 @@ impl VfxWorld {
             slot.stopped = true;
             slot.stopped_at = slot.age;
         }
+    }
+
+    /// Starts `handle`'s effect emitting again after a [`Self::stop`], while what it put out still plays (Z3's W2):
+    /// it goes on as if never stopped, so a world-aged stateless one draws the motes one never stopped would, where a
+    /// new play of its key would draw each of its live motes twice. Whether it did: not for an effect that has
+    /// ended. Allocates nothing.
+    pub fn resume(&mut self, handle: EffectHandle) -> bool {
+        let Some(slot) = self.slot_mut(handle) else { return false };
+        slot.stopped = false;
+        true
     }
 
     /// Ends `handle`'s effect now (M6 G5): it's stopped, its particles are gone from the next frame, and its slot is
@@ -959,6 +1035,7 @@ impl VfxWorld {
     /// Allocates nothing.
     pub fn advance(&mut self, steps: &OwnerSteps<'_>) {
         profiling::scope!("VfxWorld::advance");
+        self.world_clock += f64::from(steps.of(OwnerId::WORLD));
         for slot in self.slots.iter_mut().filter(|slot| slot.live) {
             slot.step = steps.of(slot.owner);
             slot.age = (slot.age + slot.step).min(f32::MAX);
@@ -1132,8 +1209,9 @@ impl VfxWorld {
             {
                 let count = owed_particles(emitter, &mut slot.emitters[place], slot.age, slot.step, moved);
                 // A stopped effect's births are let go, never owed (M6 N10): it comes back firing what its rate owes
-                // from then on, not a heap of what it missed.
-                if slot.level == VfxLevel::Stopped {
+                // from then on, not a heap of what it missed. So are those of an emitter its play was told not
+                // to fire (M6 N16).
+                if slot.level == VfxLevel::Stopped || slot.firing & (1 << place) == 0 {
                     continue;
                 }
                 // Only what fits is walked, so a step costs the budget at most, however much a long
@@ -1538,7 +1616,9 @@ impl VfxWorld {
         if !self.has_meshes || !self.by_age.iter().any(has) {
             return;
         }
-        let Self { particles, slots, by_age, meshes, mesh_bounds, budget, dropped_mesh_particles, .. } = self;
+        let Self {
+            particles, slots, by_age, meshes, mesh_bounds, links, budget, dropped_mesh_particles, ..
+        } = self;
         for &index in by_age.iter() {
             slots[usize::from(index)].mesh_room = 0;
         }
@@ -1563,7 +1643,13 @@ impl VfxWorld {
             let slot = &mut slots[usize::from(index)];
             let has = meshes.get(usize::from(slot.effect)).is_some_and(|&bits| bits != 0);
             if has && slot.mesh_admission == MeshAdmission::Waiting && slot.level != VfxLevel::Stopped {
-                let most = mesh_bounds.get(usize::from(slot.effect)).copied().unwrap_or(u32::MAX);
+                // An emitter its play was told not to fire holds nothing (M6 N16), unless an event fires it.
+                let most = mesh_bounds.get(usize::from(slot.effect)).map_or(u32::MAX, |bounds| {
+                    let links = &links[usize::from(slot.effect)];
+                    (bounds.iter().enumerate())
+                        .filter(|&(place, _)| slot.firing & (1 << place) != 0 || links.is_sub(place))
+                        .fold(0, |most, (_, &bound)| most.saturating_add(bound))
+                });
                 slot.mesh_admission = if admitted.saturating_add(most) <= cap {
                     admitted += most;
                     MeshAdmission::Admitted(most)
@@ -1650,8 +1736,8 @@ impl VfxWorld {
         }
         self.stateless_mark = self.stateless_mark.wrapping_add(1);
         let mark = self.stateless_mark;
-        let (cap, seed, wind, center) =
-            (self.budget.max_stateless, self.seed, self.wind.velocity, self.wrap_center);
+        let (cap, seed, wind, center, clock) =
+            (self.budget.max_stateless, self.seed, self.wind.velocity, self.wrap_center, self.world_clock);
         let Self { slots, by_age, stateless, stateless_of, stateless_written, emitter_sheets, .. } = self;
         let (mut written, mut dropped) = (0_u32, 0_u64);
         for &index in by_age.iter() {
@@ -1661,11 +1747,20 @@ impl VfxWorld {
             let stopped = slot.stopped.then_some(slot.stopped_at);
             for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
                 let emitter = &stateless[usize::from(entry)];
+                // What the instance ages by: the world's clock for a world-aged effect's endless emitter, read whole
+                // every frame so a step's sum never differs with when it began; else its own, as a finite emitter
+                // counts from its effect's start (a looped placement's from its loop's, Z3's W1).
+                let aged = match slot.world_aged {
+                    Some(begun) if emitter.is_endless() => {
+                        (clock - f64::from(unplayed * slot.step), stopped.map(|stop| begun + f64::from(stop)))
+                    }
+                    _ => (f64::from(age), stopped.map(f64::from)),
+                };
                 if age < emitter.delay() || emitter.last_age(stopped).is_some_and(|last| age >= last) {
                     continue;
                 }
                 if slot.level == VfxLevel::Stopped {
-                    let (age, stop) = emitter.wrapped_age(f64::from(age), stopped.map(f64::from));
+                    let (age, stop) = emitter.wrapped_age(aged.0, aged.1);
                     let placement = &slot.placement;
                     let mut unseen =
                         StatelessInstance::new(placement.position, placement.rotation, age, 0, 0)
@@ -1692,9 +1787,11 @@ impl VfxWorld {
                         at
                     }
                 };
-                let (age, stop) = emitter.wrapped_age(f64::from(age), stopped.map(f64::from));
+                let (age, stop) = emitter.wrapped_age(aged.0, aged.1);
                 let placement = &slot.placement;
-                let key = stateless_seed(seed, index, slot.generation.wrapping_sub(slot.begun), place);
+                let (from, generation) =
+                    slot.key.map_or((index, slot.generation.wrapping_sub(slot.begun)), |key| (KEYED, key));
+                let key = stateless_seed(seed, from, generation, place);
                 let mut instance =
                     StatelessInstance::new(placement.position, placement.rotation, age, key, at)
                         .with_wind(slot.air.map_or(wind, |air| air.velocity))
@@ -1702,7 +1799,7 @@ impl VfxWorld {
                 if let Some(stop) = stop {
                     instance = instance.stopped_at(stop);
                 }
-                if slot.level == VfxLevel::Thinned {
+                if slot.level == VfxLevel::Thinned || slot.thinned {
                     instance = instance.with_stride(THINNED_STRIDE);
                 }
                 frame.stateless.push(instance);
@@ -2206,6 +2303,9 @@ fn stateless_of(library: &EffectLibrary) -> (Vec<StatelessEmitter>, Vec<[u16; MA
     (table, places)
 }
 
+/// The slot a keyed effect's stateless emitters seed from ([`VfxWorld::set_key`]), past any a world has.
+const KEYED: u16 = u16::MAX;
+
 /// A stateless instance's seed (M6 N8b): its world's seed, its effect's slot and the slot's generation, which no
 /// other effect has shared since the world began, and its emitter's place, hashed as the GPU hashes its particles'
 /// numbers. It draws from no stream, so playing a stateless effect moves no spark of another's. The generation is
@@ -2251,15 +2351,16 @@ fn bend_places_of(library: &EffectLibrary) -> Vec<u32> {
     library.effects().iter().map(|effect| effect.most_bending().min(u64::from(u32::MAX)) as u32).collect()
 }
 
-/// The most each of `library`'s effects' mesh emitters keep alive together (M6 N7, `events::most_alive`),
-/// saturating: what admitting it holds of the cap. A document's checks keep it within Mobile-Low's cap.
-fn mesh_bounds_of(library: &EffectLibrary) -> Vec<u32> {
+/// The most each mesh emitter of each of `library`'s effects keeps alive (M6 N7, `events::most_alive`), by its place,
+/// 0 for an emitter of another kind, saturating: together, what admitting the effect holds of the cap. A document's
+/// checks keep that within Mobile-Low's cap.
+fn mesh_bounds_of(library: &EffectLibrary) -> Vec<[u32; MAX_EMITTERS]> {
     let most = |effect: &Effect| {
-        let together = (effect.emitters.iter().enumerate().take(MAX_EMITTERS))
-            .filter(|(_, emitter)| emitter.render.is_mesh())
-            .map(|(place, _)| most_alive(effect, place).unwrap_or(u64::MAX))
-            .fold(0_u64, u64::saturating_add);
-        u32::try_from(together).unwrap_or(u32::MAX)
+        std::array::from_fn(|place| {
+            let mesh = effect.emitters.get(place).is_some_and(|emitter| emitter.render.is_mesh());
+            let alive = if mesh { most_alive(effect, place).unwrap_or(u64::MAX) } else { 0 };
+            u32::try_from(alive).unwrap_or(u32::MAX)
+        })
     };
     library.effects().iter().map(most).collect()
 }

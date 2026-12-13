@@ -20,6 +20,7 @@ fn bending(name: &str, count: u32, strength: f32) -> Effect {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     }
 }
 

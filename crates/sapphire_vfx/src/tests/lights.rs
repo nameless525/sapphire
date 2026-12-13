@@ -22,6 +22,7 @@ fn lit(name: &str, count: u32, intensity: f32) -> Effect {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     }
 }
 

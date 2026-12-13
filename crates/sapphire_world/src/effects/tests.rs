@@ -571,3 +571,107 @@ fn a_far_world_effect_stops_and_the_eye_coming_near_brings_it_back() {
     assert_eq!((stats.vfx.thinned_effects, stats.vfx.stopped_effects), (0, 0));
     assert!(!frame.sprites.is_empty());
 }
+
+/// M6 N16, the fresh review's R1: a looped placement draws by its placement and the world's clock, never by the step
+/// its cell streamed in at or the slot it took. `mist_bank` placed as the world begins, and placed a tick later after
+/// another effect took the first slot, writes the same stateless instances, to the bit, at the same tick; seeded
+/// from its slot and aged from its own start, the two captures of its golden drew other sheets one run in two.
+#[test]
+fn a_placement_laid_a_tick_later_draws_the_same() {
+    let mist = effect("mist_bank", None, true);
+    let seen = |late: bool| {
+        let mut effects = world();
+        if late {
+            let other = effects.find("torch_flame").expect("shipped");
+            effects.spawn(other, Placement::at(Vec3::new(4.0, 0.0, 0.0))).expect("room");
+            effects.step(TICK);
+        }
+        effects.place(archived(&mist), Mat4::from_translation(Vec3::new(30.0, 0.0, -12.0)));
+        for _ in u32::from(late)..240 {
+            effects.step(TICK);
+        }
+        let mut frame = VfxFrame::default();
+        effects.append_frame(&mut frame, 0.5);
+        let instances = frame.stateless.clone();
+        assert!(!instances.is_empty(), "the mist draws");
+        instances
+    };
+    let (first, later) = (seen(false), seen(true));
+    let strip = |instances: &[sapphire_look::StatelessInstance]| {
+        instances.iter().map(|instance| instance.of_emitter(0)).collect::<Vec<_>>()
+    };
+    assert_eq!(strip(&first), strip(&later));
+}
+
+/// Z3's W1: a looped placement's finite stateless emitter counts from its loop's start, so it draws every loop.
+/// `rune_circle` placed looped, its `motes` a second's stateless burst, ten seconds on: in the first second of each
+/// loop begun after it, some of its motes are alive on the CPU twin. Aged by the world's clock, they were all past
+/// their last cycle once that clock passed about two seconds, and the circle drew alone.
+#[test]
+fn a_looped_placements_finite_stateless_emitter_draws_every_loop() {
+    let circle = effect("rune_circle", None, true);
+    let mut effects = world();
+    effects.place(archived(&circle), Mat4::IDENTITY);
+    for _ in 0..600 {
+        effects.step(TICK);
+        effects.append_frame(&mut VfxFrame::default(), 1.0);
+    }
+    let (mut loops, mut since, mut lit) = (0, None, 0);
+    for _ in 0..360 {
+        effects.step(TICK);
+        let mut frame = VfxFrame::default();
+        effects.append_frame(&mut frame, 1.0);
+        if effects.stats().spawned > 0 {
+            loops += 1;
+            since = Some(0);
+        }
+        let Some(ticks) = since.as_mut() else { continue };
+        *ticks += 1;
+        if (10..60).contains(ticks) {
+            let alive = frame.stateless.iter().any(|instance| {
+                let emitter = frame.stateless_emitters[instance.emitter() as usize].emitter;
+                (0..emitter.slots()).any(|slot| emitter.particle(instance, slot).alive)
+            });
+            lit += u32::from(alive);
+        }
+    }
+    assert!(loops >= 2, "it loops: {loops}");
+    assert!(
+        lit >= 50 * (loops - 1),
+        "its motes are alive in each loop's first second: {lit} frames of {loops} loops"
+    );
+}
+
+/// Z3's R5: which placed effects Mobile-Low thins however near is the effect's own field, read from its file, so an
+/// author's mist needs no code. `shore_mist` marked so draws its instances thinned on Mobile-Low's world, beside the
+/// shipped `mist_bank`; unmarked, and on Desktop-High's world marked, it draws whole.
+#[test]
+fn a_placed_effect_marked_thinned_draws_thinned_on_mobile_low() {
+    let shipped = EffectLibrary::default_effects();
+    let mark = |marked: bool| {
+        let effects = shipped.effects().iter().cloned().map(|mut effect| {
+            if effect.name == "shore_mist" {
+                effect.thinned_on_mobile_low = marked;
+            }
+            effect
+        });
+        EffectLibrary::new(effects.collect()).expect("valid")
+    };
+    let strides = |library: EffectLibrary, budget: VfxBudget, name: &str| {
+        let mut effects = WorldEffects::new(library, budget);
+        effects.place(archived(&effect(name, None, true)), Mat4::IDENTITY);
+        let (_, frame) = run_frames(&mut effects, 240);
+        let strides: Vec<u32> = frame.stateless.iter().map(|instance| instance.stride()).collect();
+        assert!(!strides.is_empty(), "{name} draws");
+        strides
+    };
+    let thinned = |strides: Vec<u32>| strides.iter().all(|&stride| stride > 1);
+    let whole = |strides: Vec<u32>| strides.iter().all(|&stride| stride == 1);
+    assert!(thinned(strides(mark(true), VfxBudget::WORLD_MOBILE_LOW, "shore_mist")), "marked, on Mobile-Low");
+    assert!(whole(strides(mark(false), VfxBudget::WORLD_MOBILE_LOW, "shore_mist")), "unmarked");
+    assert!(
+        whole(strides(mark(true), VfxBudget::WORLD_DESKTOP_HIGH, "shore_mist")),
+        "marked, on Desktop-High"
+    );
+    assert!(thinned(strides(shipped, VfxBudget::WORLD_MOBILE_LOW, "mist_bank")), "the shipped mist bank");
+}

@@ -113,6 +113,7 @@ impl Arm {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         let library = EffectLibrary::new(vec![effect]).expect("the bench's effect is valid");
         let budget =

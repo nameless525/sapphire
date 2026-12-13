@@ -1557,6 +1557,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         });
         VfxLibrary::new(effects.collect()).expect("valid")
     }

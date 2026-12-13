@@ -105,6 +105,12 @@ struct Resident {
     /// counted again for each step it waits.
     waiting: bool,
     playing: Option<EffectHandle>,
+    /// What its plays' stateless emitters seed from ([`VfxWorld::set_key`], M6 N16): its cooked placement's, so
+    /// the slot a play takes, and so the order and the frame its cell streamed in, never moves what it draws.
+    key: u32,
+    /// Its sheets drawn thinned however near on the smallest tier: its effect's own field (M6 N16, Z3's R5,
+    /// `Effect::thinned_on_mobile_low`), as a ground mist's are, so an author's mist needs no code.
+    thinned: bool,
 }
 
 /// A placed effect [`WorldEffects::place`] gave: what [`WorldEffects::release`] takes back. One released does
@@ -199,6 +205,12 @@ impl WorldEffects {
         self.world.stop(handle);
     }
 
+    /// Starts `handle`'s stopped effect emitting again while what it put out still plays ([`VfxWorld::resume`]):
+    /// an ambient kind chosen again while its copy fades (Z3's W2). Whether it did.
+    pub fn resume(&mut self, handle: EffectHandle) -> bool {
+        self.world.resume(handle)
+    }
+
     /// Moves where `handle`'s effect emits from, from now on.
     pub fn set_placement(&mut self, handle: EffectHandle, placement: Placement) {
         self.world.set_placement(handle, placement);
@@ -227,6 +239,24 @@ impl WorldEffects {
     /// leaf colour (M6 G5).
     pub fn set_tint(&mut self, handle: EffectHandle, tint: Vec3) {
         self.world.set_tint(handle, tint);
+    }
+
+    /// Has only those of `handle`'s emitters fire that `emitters` has a bit for ([`VfxWorld::set_firing`]): a falling
+    /// leaf's play on a tier it gives fewer leaves (M6 N16).
+    pub fn set_firing(&mut self, handle: EffectHandle, emitters: u8) {
+        self.world.set_firing(handle, emitters);
+    }
+
+    /// Seeds `handle`'s stateless emitters from `key`, not from the slot it took ([`VfxWorld::set_key`]): ambient
+    /// life's copies (M6 N16).
+    pub fn set_key(&mut self, handle: EffectHandle, key: u32) {
+        self.world.set_key(handle, key);
+    }
+
+    /// Ages `handle`'s stateless emitters by the world's clock, not its own start ([`VfxWorld::set_world_aged`]):
+    /// ambient life's copies and the zones' looped placements (M6 N16).
+    pub fn set_world_aged(&mut self, handle: EffectHandle) {
+        self.world.set_world_aged(handle);
     }
 
     /// Whether `handle`'s effect still plays.
@@ -260,6 +290,10 @@ impl WorldEffects {
             started: false,
             waiting: false,
             playing: None,
+            key: placement_key(name, effect.position()),
+            thinned: found
+                .and_then(|effect| self.world.library().effect(effect))
+                .is_some_and(|effect| effect.thinned_on_mobile_low),
         };
         let index = match self.free.pop() {
             Some(index) => {
@@ -317,7 +351,16 @@ impl WorldEffects {
                     }
                     resident.playing = world.spawn(effect, OwnerId::WORLD, resident.placement);
                     resident.waiting = resident.playing.is_none();
-                    if resident.playing.is_some() {
+                    if let Some(handle) = resident.playing {
+                        // Seeded by its placement, and a looped one aged by the world's clock: a cell that streams
+                        // in a frame later, or after another took a slot, draws the same (M6 N16).
+                        world.set_key(handle, resident.key);
+                        if resident.looped {
+                            world.set_world_aged(handle);
+                        }
+                        if resident.thinned && world.budget() == VfxBudget::WORLD_MOBILE_LOW {
+                            world.set_thinned(handle);
+                        }
                         resident.started = true;
                         since.0 += 1;
                         stats.total_spawned += 1;
@@ -374,6 +417,14 @@ impl WorldEffects {
     pub fn library(&self) -> &EffectLibrary {
         self.world.library()
     }
+}
+
+/// A placed effect's key ([`VfxWorld::set_key`], M6 N16): FNV-1a over its effect's name and its cooked position,
+/// to the centimetre, so it's the same on every machine and whenever its cell streams in.
+fn placement_key(name: &str, position: [f32; 3]) -> u32 {
+    let centimetres = position.map(|axis| (axis * 100.0).round() as i32);
+    let bytes = name.bytes().chain(centimetres.into_iter().flat_map(i32::to_le_bytes));
+    bytes.fold(0x811c_9dc5_u32, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
 
 #[cfg(test)]

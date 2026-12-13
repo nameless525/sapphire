@@ -495,6 +495,11 @@ pub(crate) fn is_yes(value: &bool) -> bool {
     *value
 }
 
+/// Whether a flag left off by default is off: written only where it's on.
+fn is_no(value: &bool) -> bool {
+    !*value
+}
+
 /// An emitter: its modules (when, from where, how they move, how they look) and its curves over a
 /// particle's life.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -659,6 +664,12 @@ pub struct Effect {
     /// main pass over the world. Left out of a document that has none, as `meshes` are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decals: Vec<DecalLayerDesc>,
+    /// Whether a zone's placement of it draws its stateless emitters thinned on Mobile-Low however near (M6 N16,
+    /// Z3's R5): a ground mist whose row asks fewer sheets there, which the tier's thin line alone leaves whole
+    /// within reach. Off unless written, and left out of a document where it's off, so a library without it writes
+    /// as it did.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub thinned_on_mobile_low: bool,
 }
 
 impl Effect {
@@ -1591,6 +1602,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         }])
     }
 
@@ -1618,6 +1630,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         match EffectLibrary::new(vec![effect]) {
             Err(EffectLibraryError::Invalid { effect, part, field, .. }) => {
@@ -1638,6 +1651,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         let mut duplicate = first.clone();
         duplicate.emitters.clear();
@@ -1956,6 +1970,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         let library = EffectLibrary::new(vec![
             effect("puff", vec![named("a", smoke), emitter(), named("b", spark)]),
@@ -2292,6 +2307,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         match EffectLibrary::new(vec![effect]) {
             Err(EffectLibraryError::Invalid { part, field, .. }) => (part, field),
@@ -2315,6 +2331,7 @@ mod tests {
                 mark: false,
                 meshes: Vec::new(),
                 decals: Vec::new(),
+                thinned_on_mobile_low: false,
             }])
             .is_ok()
         };
@@ -2521,6 +2538,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         let library = EffectLibrary::new(vec![effect]).expect("valid");
         let text = library.to_ron().expect("written");
@@ -2597,6 +2615,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         assert_eq!(EffectLibrary::new(vec![effect("")]), Err(EffectLibraryError::EmptyName(0)));
         assert_eq!(
@@ -2610,6 +2629,7 @@ mod tests {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         assert_eq!(EffectLibrary::new(vec![nothing]), Err(EffectLibraryError::Nothing("a".to_owned())));
         let many = Effect { emitters: vec![emitter(); MAX_EMITTERS + 1], ..effect("a") };

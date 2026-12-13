@@ -62,6 +62,7 @@ fn burst(count: u32) -> Effect {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     }
 }
 
@@ -85,6 +86,7 @@ fn trail(max_samples: u32) -> Effect {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     }
 }
 
@@ -347,6 +349,7 @@ fn what_a_step_cant_fit_is_counted_without_being_walked() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     for max_particles in [0, 512] {
         let budget = VfxBudget { max_particles, ..VfxBudget::MOBILE_LOW };
@@ -375,6 +378,7 @@ fn overlapping_bursts_past_the_cap_count_what_didnt_fit() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let budget = VfxBudget::DESKTOP_HIGH;
     let mut world = world_of(vec![full], budget);
@@ -406,6 +410,7 @@ fn what_a_full_world_keeps_is_what_it_would_have_made_first() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let sprites = |max_particles| {
         let budget = VfxBudget { max_particles, ..VfxBudget::DESKTOP_LOW };
@@ -432,6 +437,7 @@ fn a_rate_owes_the_same_with_room_or_without() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let owed = |max_particles| {
         let budget = VfxBudget { max_particles, ..VfxBudget::DESKTOP_LOW };
@@ -458,6 +464,7 @@ fn a_step_too_long_to_count_owes_what_a_count_holds() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let mut world = world_of(vec![stream], VfxBudget { max_particles: 8, ..VfxBudget::DESKTOP_LOW });
     let handle = world.spawn(EffectId(0), OwnerId(1), Placement::default()).expect("spawned");
@@ -478,6 +485,7 @@ fn a_continuous_emitter_recovers_after_large_finite_steps() {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         let mut world = world_of(vec![stream], VfxBudget { max_particles: 8, ..VfxBudget::DESKTOP_LOW });
         let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
@@ -506,6 +514,7 @@ fn a_large_step_respects_delayed_finite_emission_and_pauses() {
             mark: false,
             meshes: Vec::new(),
             decals: Vec::new(),
+            thinned_on_mobile_low: false,
         };
         let mut world = world_of(vec![stream], VfxBudget { max_particles: 8, ..VfxBudget::DESKTOP_LOW });
         let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
@@ -738,6 +747,7 @@ fn a_rate_emits_at_its_rate_and_stops_when_stopped() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
     let handle = world.spawn(EffectId(0), OwnerId(1), Placement::default()).expect("spawned");
@@ -765,6 +775,7 @@ fn an_effect_is_endless_exactly_when_it_never_ends_by_itself() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let (once, brief) = (Spawn::Burst { count: 2 }, Spawn::Rate { per_second: 60.0, duration: 0.5 });
     let endless = Spawn::Rate { per_second: 60.0, duration: 0.0 };
@@ -849,6 +860,7 @@ fn a_rates_duration_bounds_how_many_it_emits() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let mut world = world_of(vec![effect], VfxBudget::DESKTOP_LOW);
     world.spawn(EffectId(0), OwnerId(1), Placement::default()).expect("spawned");
@@ -1038,6 +1050,60 @@ fn starting_over_matches_a_fresh_world_and_invalidates_handles() {
     }
 }
 
+/// An endless stateless effect for the world's clock's tests: motes over a box, keyed and world-aged as a placement.
+fn endless_motes() -> Effect {
+    let motes = EmitterDesc {
+        sim: Sim::Stateless,
+        source: Source::Box([2.0, 1.0, 2.0]),
+        ..dots("motes", Spawn::Rate { per_second: 40.0, duration: 0.0 })
+    };
+    Effect {
+        name: "motes".to_owned(),
+        emitters: vec![motes],
+        trail: None,
+        mark: false,
+        meshes: Vec::new(),
+        decals: Vec::new(),
+        thinned_on_mobile_low: false,
+    }
+}
+
+/// The stateless instances `world` writes after laying the endless motes keyed and world-aged and stepping `ticks`.
+fn world_aged_after(world: &mut VfxWorld, ticks: u32) -> Vec<sapphire_look::StatelessInstance> {
+    let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::at(Vec3::X)).expect("spawned");
+    world.set_key(handle, 7);
+    world.set_world_aged(handle);
+    for _ in 0..ticks {
+        world.advance(&ALL_RUN);
+    }
+    frame_of(world).stateless.iter().map(|instance| instance.of_emitter(0)).collect()
+}
+
+/// Z3's D3: a world started over starts its clock over too, so a world-aged effect laid then writes the instances
+/// a fresh world's does; before, it aged by the seconds stepped before the start over.
+#[test]
+fn starting_over_starts_the_worlds_clock_over() {
+    let mut world = world_of(vec![endless_motes()], VfxBudget::WORLD_DESKTOP_HIGH);
+    let mut fresh = world.clone();
+    world_aged_after(&mut world, 90);
+    world.start_over();
+    assert_eq!(world_aged_after(&mut world, 30), world_aged_after(&mut fresh, 30));
+}
+
+/// Z3's D4: a budget's change keeps the world's clock, so a world-aged effect laid after it draws as one laid at the
+/// same step in a world that had the new budget from the start; before, its clock restarted at 0.
+#[test]
+fn a_budgets_change_keeps_the_worlds_clock() {
+    let mut world = world_of(vec![endless_motes()], VfxBudget::WORLD_DESKTOP_HIGH);
+    let mut always = world_of(vec![endless_motes()], VfxBudget::WORLD_MOBILE_LOW);
+    for _ in 0..90 {
+        world.advance(&ALL_RUN);
+        always.advance(&ALL_RUN);
+    }
+    world.set_budget(VfxBudget::WORLD_MOBILE_LOW);
+    assert_eq!(world_aged_after(&mut world, 30), world_aged_after(&mut always, 30));
+}
+
 /// M6 N12: a world started over seeds its stateless instances as a fresh world does, however many effects its
 /// slots played before, so the editor's effects pane, which starts its world over at each scrub, draws the motes a
 /// capture's fresh world draws; a stale handle still names nothing.
@@ -1055,6 +1121,7 @@ fn starting_over_seeds_stateless_instances_as_a_fresh_world() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let budget = VfxBudget { max_effects: 3, ..VfxBudget::DESKTOP_HIGH };
     let mut world = world_of(vec![effect], budget);
@@ -1209,6 +1276,7 @@ fn a_stateless_emitter_moves_no_cpu_spark() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let sprites = |effects: Vec<Effect>| {
         let names: Vec<String> = effects.iter().map(|effect| effect.name.clone()).collect();
@@ -1245,6 +1313,7 @@ fn a_stateless_effect_lasts_until_its_last_particle_could() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let rate = motes(Spawn::Rate { per_second: 30.0, duration: 0.5 });
     let endless = motes(Spawn::Rate { per_second: 30.0, duration: 0.0 });
@@ -1636,6 +1705,7 @@ fn a_world_writes_its_stateless_instances_into_the_frame() {
         mark: false,
         meshes: Vec::new(),
         decals: Vec::new(),
+        thinned_on_mobile_low: false,
     };
     let library = vec![
         effect("motes", vec![motes("near"), motes("far")]),

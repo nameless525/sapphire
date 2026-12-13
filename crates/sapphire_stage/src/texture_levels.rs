@@ -161,7 +161,8 @@ pub const RERAISE_WITHIN: u32 = 300;
 /// bounds what a frame starts.
 pub const ARRIVAL_RAISE: u64 = 64 << 20;
 
-/// Updates (frames) at most that a zone's arrival waits for its textures to be at their plan (M5 Z2): past it the
+/// Updates (frames) with a fresh estimate, at most, that a zone's arrival waits for its textures to be at their plan
+/// (M5 Z2); a frame that draws no world estimates nothing, so a pause over the arrival doesn't count (M6 Z3). Past it the
 /// wipe lifts with them where they are, counted ([`ArrivalWaits::held_to_bound`]) and logged, so no streamer
 /// fault keeps a player on a wipe. 300 is twice what the slowest tier's asset server needs to upload its whole
 /// pool at its upload budget (Mobile-High's 600 MiB at 4 MiB a frame, 150 frames; a desktop's 2,560 MiB at 16
@@ -436,9 +437,10 @@ pub(crate) struct TextureLevels {
     /// A bench opened as an arrival ([`Self::open_as_arrival`]), until the first view's textures are first at
     /// their plan: arriving all the same.
     opening: bool,
-    /// Budgeted updates the arrival under way has waited, 0 with none: [`Self::at_plan`] holds it no longer
-    /// than [`ARRIVAL_HOLD`].
+    /// Budgeted updates with a fresh estimate the arrival under way has waited, 0 with none: [`Self::at_plan`] holds
+    /// it no longer than [`ARRIVAL_HOLD`]. And [`Self::estimates`] at the last of them.
     arrival_updates: u32,
+    arrival_estimates: u32,
     /// Which textures an update walks, and where a raise stages its levels (M6 J4); both outlast a renderer.
     walk: StreamerWalk,
     staging: RaiseStaging,
@@ -1590,9 +1592,14 @@ impl TextureLevels {
             || self.plan_reached(shape)
     }
 
-    /// Counts a budgeted update of the arrival under way, if `arriving`: one whose textures `shape` says aren't
+    /// Counts a budgeted update of the arrival under way, if `arriving`, that a fresh estimate came before (a frame
+    /// held under a pause makes none, and no plan can settle without one): one whose textures `shape` says aren't
     /// at their plan by its [`ARRIVAL_HOLD`]th update is let go there ([`Self::at_plan`]), counted and logged once.
     fn step_arrival(&mut self, arriving: bool, shape: impl Fn(AssetId) -> Option<Shape>) {
+        let fresh = std::mem::replace(&mut self.arrival_estimates, self.estimates) != self.estimates;
+        if arriving && !fresh {
+            return;
+        }
         self.arrival_updates = if arriving { self.arrival_updates.saturating_add(1) } else { 0 };
         if self.arrival_updates == ARRIVAL_HOLD && self.streaming.is_some() && !self.plan_reached(shape) {
             self.stats.arrival.held_to_bound += 1;

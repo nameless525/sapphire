@@ -444,7 +444,8 @@ fn a_texture_no_view_reads_is_at_its_plan_once_the_views_are_estimated() {
 }
 
 /// M5 Z2: an arrival waits for its textures at most [`ARRIVAL_HOLD`] updates; one that hasn't reached its plan
-/// by then is let go, counted once in [`ArrivalWaits::held_to_bound`]; one that reaches it first isn't counted.
+/// by then is let go, counted once in [`ArrivalWaits::held_to_bound`]; one that reaches it first isn't counted. And
+/// updates no estimate came before, a long pause's over the arrival (M6 Z3), are none of them.
 #[test]
 fn an_arrival_holds_its_wipe_no_longer_than_its_bound() {
     let whole = whole();
@@ -454,22 +455,39 @@ fn an_arrival_holds_its_wipe_no_longer_than_its_bound() {
     levels.set_streaming(Some(streaming));
     let at = |top| move |_| Some(Shape { whole, top, above: ABOVE });
     let reads = [read(A, 0.2)];
-    levels.plan(at(ABOVE), TextureCoverageFrame { frame: 1, textures: &reads }, streaming, u64::MAX, 0);
+    // An update after the estimate of `frame`.
+    let update = |levels: &mut TextureLevels, frame: u64, arriving: bool, top: u32| {
+        levels.plan(at(top), TextureCoverageFrame { frame, textures: &reads }, streaming, u64::MAX, 0);
+        levels.step_arrival(arriving, at(top));
+    };
     // Its levels never come: a fault, which the bound lets go.
-    for update in 1..ARRIVAL_HOLD {
-        levels.step_arrival(true, at(ABOVE));
-        assert!(!levels.at_plan(at(ABOVE)), "held at update {update}");
+    for frame in 1..ARRIVAL_HOLD {
+        update(&mut levels, frame.into(), true, ABOVE);
+        assert!(!levels.at_plan(at(ABOVE)), "held at update {frame}");
+        // Paused halfway, its frames drawing no world for far longer than the bound.
+        if frame == ARRIVAL_HOLD / 2 {
+            for _ in 0..4 * ARRIVAL_HOLD {
+                update(&mut levels, frame.into(), true, ABOVE);
+            }
+            assert!(!levels.at_plan(at(ABOVE)), "a pause isn't the streamer's fault");
+            assert_eq!(levels.stats.arrival.held_to_bound, 0);
+        }
     }
-    levels.step_arrival(true, at(ABOVE));
+    let mut frame = u64::from(ARRIVAL_HOLD);
+    update(&mut levels, frame, true, ABOVE);
     assert!(levels.at_plan(at(ABOVE)), "let go at the bound");
     assert_eq!(levels.stats.arrival.held_to_bound, 1);
-    levels.step_arrival(true, at(ABOVE));
+    update(&mut levels, frame, true, ABOVE);
+    assert_eq!(levels.stats.arrival.held_to_bound, 1, "counted once, paused there");
+    frame += 1;
+    update(&mut levels, frame, true, ABOVE);
     assert_eq!(levels.stats.arrival.held_to_bound, 1, "counted once an arrival");
     // Arrived, the next arrival starts its count afresh, and one at its plan in time isn't counted.
     levels.step_arrival(false, at(ABOVE));
     assert!(!levels.at_plan(at(ABOVE)), "a new arrival holds again");
     for _ in 0..ARRIVAL_HOLD {
-        levels.step_arrival(true, at(0));
+        frame += 1;
+        update(&mut levels, frame, true, 0);
     }
     assert!(levels.at_plan(at(0)));
     assert_eq!(levels.stats.arrival.held_to_bound, 1, "at its plan within the bound");

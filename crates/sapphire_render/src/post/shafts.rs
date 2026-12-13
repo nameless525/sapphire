@@ -24,7 +24,10 @@
 //!   as it sets, over the degree above the horizon the sky's own light fades over. The moon's come in over the
 //!   mirror of that degree, as the sun sinks through the one below the horizon ([`ShaftToward::fade`]), so the
 //!   hand from a setting sun to a moon already up is continuous; behind the camera they're gone, continuously, as
-//!   the projected place runs off to infinity first.
+//!   the projected place runs off to infinity first. **The moon's light is her own** (M6 V16b, [`moonlit`]): the
+//!   key's luminance in her glow's hue, never above the glow as the frame's exposure shows it, so a key tuned
+//!   for a low sun streams a soft cool beam from her and not a golden-hour wash, dimming with her phase and a
+//!   lid as the glow does; a moon without a glow streams none.
 //! - **Through the storm deck's gaps** (M6 V16): under a broken deck a mask texel's open sky counts only as much
 //!   as the deck the sky paints toward the texel's middle leaves open (`clouds.wgsl`'s `deck_open`, one read a
 //!   texel that shows any sky): the deck's body by the same noise, cover threshold and edge as the world's cloud
@@ -112,22 +115,54 @@ pub(crate) struct ShaftToward {
     /// over the camera in tiles, z the tiles a unit of a direction's lifted run crosses, w its cover; [`NO_DECK`]
     /// under a sky without one.
     pub deck: [f32; 4],
+    /// The moon's glow light this frame (M6 V16b: `SkyUniforms::moon_glow`'s linear RGB, before exposure, her
+    /// phase's lit share and any weather's lid already in it), which her shafts take their hue from and never
+    /// outshine ([`moonlit`]). The sky paints twice this at her middle (`sky.wgsl`'s `glow`, halo and core), so
+    /// the cap is half her painted peak; `None` for the sun, whose shafts are the key's as authored.
+    pub glare: Option<Vec3>,
 }
 
 /// No storm deck between the shafts and their body (M6 V16): the mask reads open sky as it did.
 pub(crate) const NO_DECK: [f32; 4] = [0.0; 4];
 
+/// Relative luminance's weights, as `post.wgsl`'s `LUMA`.
+const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
+
 impl ShaftSource {
     /// The body shafts stream from, with its direction and share: the sun's (`sun`), or the moon's while
     /// `moon_shafts` (the tier has them and the sky draws the moon's disc) and the sun is at or below the horizon
-    /// and the moon above it; under no deck.
+    /// and the moon above it; under no deck, and with no glare (the sky gives the moon's, [`ShaftToward::glare`]).
     pub(crate) fn choose(sun: Vec3, moon: Vec3, moon_shafts: bool) -> ShaftToward {
         if moon_shafts && sun.y <= 0.0 && moon.y > 0.0 {
-            ShaftToward { toward: moon, source: Self::Moon, fade: horizon_fade(-sun.y), deck: NO_DECK }
+            ShaftToward {
+                toward: moon,
+                source: Self::Moon,
+                fade: horizon_fade(-sun.y),
+                deck: NO_DECK,
+                glare: None,
+            }
         } else {
-            ShaftToward { toward: sun, source: Self::Sun, fade: 1.0, deck: NO_DECK }
+            ShaftToward { toward: sun, source: Self::Sun, fade: 1.0, deck: NO_DECK, glare: None }
         }
     }
+}
+
+/// The moon's shafts' light from a key asking `key` (its tint × strength, exposed) under a moon whose glow is
+/// `glare` as exposed (M6 V16b): the glow's hue, at the key's luminance but never above the glow's own, so they
+/// stream as a soft cool beam of the moon's light, never above half the glow the sky paints at her middle, and
+/// fade with her phase and under a lid as the glow does. A moon without a glow (a new moon, a day's) streams
+/// none. The exposure the caller applies is the authored one (`composite[0]`), not eye adaptation's (M6 V4,
+/// written on the GPU within ±0.75 EV): at night the eye opens, so the cap holds; a frame where it closed could
+/// show them up to about 1.68× the glow's light as shown.
+/// A key tuned for a low sun asks far more light than the moon gives: unheld, her shafts washed the night sky
+/// as brightly as the golden hour's, in the key's warm tint.
+pub(crate) fn moonlit(key: Vec3, glare: Vec3) -> Vec3 {
+    let (key, glare) = (key.max(Vec3::ZERO), glare.max(Vec3::ZERO));
+    let lit = glare.dot(LUMA);
+    if !(lit > 0.0 && lit.is_finite() && key.is_finite()) {
+        return Vec3::ZERO;
+    }
+    glare * (key.dot(LUMA).min(lit) / lit)
 }
 
 /// The shafts a frame draws, before the sizes it records at: where the sun is, how far they reach, and their
@@ -155,6 +190,12 @@ impl ShaftFrame {
     /// `aspect` wide: `None` where they draw nothing, the sun behind the camera, set, or too far outside the
     /// frame, or the key asks for none.
     pub(crate) fn new(shafts: &LightShafts, camera: &CameraData, toward: Vec3, aspect: f32) -> Option<Self> {
+        Self::lit(shafts, camera, toward, aspect, shafts.tint.max(Vec3::ZERO) * shafts.strength.max(0.0))
+    }
+
+    /// [`Self::new`] with `key` for the key's light (its tint × strength) before the fades: the moon's held to
+    /// her glow ([`moonlit`]).
+    fn lit(shafts: &LightShafts, camera: &CameraData, toward: Vec3, aspect: f32, key: Vec3) -> Option<Self> {
         if !shafts.drawn() || !toward.is_finite() || toward == Vec3::ZERO {
             return None;
         }
@@ -168,10 +209,10 @@ impl ShaftFrame {
         let ndc = clip.truncate() / clip.w;
         let uv = Vec2::new(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
         let fade = margin_fade(uv, aspect, length) * horizon_fade(toward.y);
-        let light = shafts.tint.max(Vec3::ZERO) * shafts.strength.max(0.0) * fade;
+        let light = key * fade;
         // A direction has no place: the view's rotation alone, so the rays come out as directions.
         let rays = (camera.proj * Mat4::from_mat3(Mat3::from_mat4(camera.view))).inverse();
-        (fade > 0.0 && uv.is_finite() && light.is_finite()).then_some(Self {
+        (fade > 0.0 && uv.is_finite() && light.is_finite() && light.max_element() > 0.0).then_some(Self {
             uv,
             length,
             aspect,
@@ -183,15 +224,22 @@ impl ShaftFrame {
 
     /// The shafts streaming from `toward` (M6 V10), faded by its share, with their source: `None` where they
     /// draw nothing, as [`ShaftFrame::new`], or the share is none. The deck between them is `toward`'s where
-    /// `clouds` (M6 V16: the tier's world takes the deck's shadow), else none.
+    /// `clouds` (M6 V16: the tier's world takes the deck's shadow), else none. The moon's light is held to her
+    /// glare as the frame's `exposure` shows it (M6 V16b, [`moonlit`]): none from a moon without one.
     pub(crate) fn toward(
         shafts: &LightShafts,
         camera: &CameraData,
         toward: ShaftToward,
         aspect: f32,
-        clouds: bool,
+        (clouds, exposure): (bool, f32),
     ) -> Option<(Self, ShaftSource)> {
-        let frame = Self::new(shafts, camera, toward.toward, aspect)?;
+        let frame = match toward.glare {
+            None => Self::new(shafts, camera, toward.toward, aspect)?,
+            Some(glare) => {
+                let key = shafts.tint.max(Vec3::ZERO) * shafts.strength.max(0.0);
+                Self::lit(shafts, camera, toward.toward, aspect, moonlit(key, glare * exposure.max(0.0)))?
+            }
+        };
         let fade = toward.fade.clamp(0.0, 1.0);
         let deck = deck(toward.deck).filter(|_| clouds).unwrap_or(NO_DECK);
         (fade > 0.0).then_some((Self { light: frame.light * fade, deck, ..frame }, toward.source))
@@ -341,18 +389,23 @@ mod tests {
     }
 
     /// With the moon up and in frame as the sun sets beside it, the shafts' light never jumps: the sun's fade
-    /// out above the horizon and the moon's fade in below it meet at nothing (the BLOCKER of V10's review).
+    /// out above the horizon and the moon's fade in below it meet at nothing (the BLOCKER of V10's review). The
+    /// moon is handed over as the sky hands her, with her glow (M6 V16b), so her side is her own light.
     #[test]
     fn the_hand_from_a_setting_sun_to_a_risen_moon_is_continuous() {
         let moon = sun(-15.0, 20.0);
+        let glow = Vec3::new(0.06, 0.08, 0.15);
         let light = |pitch: f32| {
             let toward = ShaftSource::choose(sun(15.0, pitch), moon, true);
-            ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, false)
-                .map_or(0.0, |(frame, _)| frame.light.x)
+            let glare = (toward.source == ShaftSource::Moon).then_some(glow);
+            ShaftFrame::toward(&EVENING, &camera(), ShaftToward { glare, ..toward }, 16.0 / 9.0, (false, 1.0))
+                .map_or(0.0, |(frame, _)| frame.light.dot(LUMA))
         };
-        let full = EVENING.tint.x * EVENING.strength;
+        let key = EVENING.tint * EVENING.strength;
+        let (sun_full, moon_full) = (key.dot(LUMA), moonlit(key, glow).dot(LUMA));
+        assert!(moon_full > 0.0 && moon_full < sun_full, "her light, not the key's");
         assert!(
-            (light(10.0) - full).abs() < 1e-5 && (light(-10.0) - full).abs() < 1e-5,
+            (light(10.0) - sun_full).abs() < 1e-5 && (light(-10.0) - moon_full).abs() < 1e-5,
             "both whole away from it"
         );
         let mut last = light(3.0);
@@ -363,6 +416,46 @@ mod tests {
             last = now;
         }
         assert!(light(0.0) < 1e-6, "none with the sun on the horizon");
+    }
+
+    /// The moon's shafts (M6 V16b) take her glow's hue at the key's luminance, never above the glow's own as the
+    /// frame's exposure shows it; they dim with it (her phase, a lid) and a moon without one streams none. The
+    /// sun's stay the key's.
+    #[test]
+    fn the_moons_shafts_take_her_glow_and_never_outshine_it() {
+        let glow = Vec3::new(0.06, 0.08, 0.15);
+        let key = EVENING.tint * EVENING.strength;
+        let held = moonlit(key, glow);
+        assert!((held.dot(LUMA) - glow.dot(LUMA)).abs() < 1e-6, "the warm key asks more: held to the glow");
+        assert!((held / held.z - glow / glow.z).abs().max_element() < 1e-5, "in the glow's hue");
+        assert!(held.z > held.x, "cool");
+        let faint = Vec3::new(0.02, 0.02, 0.01);
+        let bright = Vec3::splat(4.0);
+        assert!(
+            (moonlit(faint, bright).dot(LUMA) - faint.dot(LUMA)).abs() < 1e-6,
+            "a faint key keeps its own"
+        );
+        assert_eq!(moonlit(key, Vec3::ZERO), Vec3::ZERO, "no glow, none");
+        assert_eq!(moonlit(key, Vec3::NAN), Vec3::ZERO);
+        let moon = sun(-10.0, 20.0);
+        let under = |glare: Option<Vec3>, exposure: f32| {
+            let toward = ShaftToward { glare, ..ShaftSource::choose(sun(0.0, -20.0), moon, true) };
+            ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, (false, exposure))
+                .map(|(frame, source)| (frame.light, source))
+        };
+        let (light, source) = under(Some(glow), 1.0).expect("in frame");
+        assert_eq!(source, ShaftSource::Moon);
+        assert!((light - held).abs().max_element() < 1e-6, "{light} against {held}");
+        let (doubled, _) = under(Some(glow), 2.0).expect("in frame");
+        assert!((doubled - held * 2.0).abs().max_element() < 1e-6, "the glow as exposed");
+        let (half, _) = under(Some(glow * 0.5), 1.0).expect("in frame");
+        assert!((half - held * 0.5).abs().max_element() < 1e-6, "a half-lit moon's half");
+        assert!(under(Some(Vec3::ZERO), 1.0).is_none(), "a new moon draws no frame");
+        // The sun carries no glare: the key's light, as before.
+        let toward = ShaftSource::choose(sun(0.0, 10.0), moon, true);
+        let (frame, _) =
+            ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, (false, 4.0)).expect("up");
+        assert!((frame.light - key).abs().max_element() < 1e-5);
     }
 
     #[test]
@@ -484,7 +577,7 @@ mod tests {
         let under = |deck: [f32; 4], clouds: bool| {
             let toward = ShaftToward { deck, ..ShaftSource::choose(sun(0.0, 10.0), Vec3::NEG_Y, false) };
             let (frame, _) =
-                ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, clouds).expect("drawn");
+                ShaftFrame::toward(&EVENING, &camera(), toward, 16.0 / 9.0, (clouds, 1.0)).expect("drawn");
             (frame.has_deck(), frame.uniforms((1920, 1080), 1.0).deck)
         };
         assert_eq!(under(DECK, true), (true, DECK));

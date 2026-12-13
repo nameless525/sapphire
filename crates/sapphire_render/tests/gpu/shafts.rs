@@ -2,7 +2,8 @@
 //! sky casts, so a wall between a pixel and the sun leaves it dark while the sky beside it is lit, and neither a
 //! glowing lantern nor a bright wall casts; the open sky's ramp steps no more than a code value; a still camera
 //! draws the same bytes twice; the shafts fade continuously as the sun leaves the frame and are gone behind the
-//! camera; with the sun set they stream from the moon on a tier with moon shafts (M6 V10) and nowhere else; the
+//! camera; with the sun set they stream from the moon on a tier with moon shafts (M6 V10) and nowhere else, in her
+//! glow's hue and never brighter than it, through a broken deck on the three tiers with shafts (M6 V16b); the
 //! sun lands on the same pixel at any render scale; bloom's intensity neither scales nor cuts them; and
 //! their three pipelines build with the renderer, so the frame a key first asks for them builds nothing. Run with
 //! `cargo test -p sapphire_render --test gpu shafts:: -- --ignored --test-threads=1 --nocapture`.
@@ -25,6 +26,11 @@ const SIZE: (u32, u32) = (256, 256);
 const SKY: f32 = 0.04;
 /// Soft and long, so the open sky's ramp is gentle at this size.
 const SHAFTS: LightShafts = LightShafts { strength: 0.3, tint: Vec3::new(1.0, 0.8, 0.6), length: 1.0 };
+
+/// A faint moon with a glow, which her shafts are held to (M6 V16b: [`SHAFTS`] asks more): bright enough to show
+/// them, dim enough that nothing at her middle clips, where their gain would flatten.
+const MOON: SkyDisc =
+    SkyDisc { color: Vec3::ONE, intensity: 0.05, glow: Vec3::new(0.12, 0.15, 0.25), glow_radius: 0.3 };
 
 /// 4× MSAA, five bloom levels and Mobile-High's ambient occlusion (capsules alone), with shafts or not.
 fn settings(shafts: bool) -> RenderSettings {
@@ -89,18 +95,19 @@ fn largest_difference(a: &Frame, b: &Frame) -> i32 {
         .unwrap_or(0)
 }
 
-/// The pixel `with` brightens most over `without`, by its largest channel; the first in reading order on a tie.
+/// The pixel `with` brightens most over `without` in linear light, by its largest channel; the first in reading
+/// order on a tie. Linear, so a glow under the gain (the moon's, M6 V16b) doesn't shrink it as code values would.
 fn brightest_gain(with: &Frame, without: &Frame) -> (u32, u32) {
-    let gain =
-        |(a, b): (&[u8; 4], &[u8; 4])| (0..3).map(|c| i32::from(a[c]) - i32::from(b[c])).max().unwrap_or(0);
-    let (index, _) = with
-        .pixels
-        .iter()
-        .zip(&without.pixels)
-        .map(gain)
-        .enumerate()
-        .fold((0, i32::MIN), |best, (index, gain)| if gain > best.1 { (index, gain) } else { best });
-    ((index % SIZE.0 as usize) as u32, (index / SIZE.0 as usize) as u32)
+    let mut best = ((0, 0), f32::MIN);
+    for y in 0..SIZE.1 {
+        for x in 0..SIZE.0 {
+            let gain = (with.linear((x, y)) - without.linear((x, y))).max_element();
+            if gain > best.1 {
+                best = ((x, y), gain);
+            }
+        }
+    }
+    best.0
 }
 
 /// The pixel the sun's direction projects into.
@@ -189,9 +196,9 @@ fn the_moon_streams_shafts_where_the_tier_has_them() {
             packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
             packet.celestial.sun.direction = -toward_sun;
             packet.celestial.moon.direction = -toward_moon;
-            // A drawn disc, faint: the sky streams moon shafts only from a moon it draws.
-            packet.sky_layers.moon =
-                SkyDisc { color: Vec3::ONE, intensity: 0.05, glow: Vec3::ZERO, glow_radius: 0.0 };
+            // A drawn disc, faint: the sky streams moon shafts only from a moon it draws, and with a glow, which
+            // they never outshine (M6 V16b).
+            packet.sky_layers.moon = MOON;
             packet.post = sapphire_render::PostParams {
                 bloom: BloomParams { intensity: 0.2, threshold: 8.0, knee: 0.0, ..BloomParams::default() },
                 shafts,
@@ -491,4 +498,94 @@ fn the_shafts_stream_only_through_the_decks_gaps() {
     let (banded, banded_open) = (low_gains(&mut clouds), low_gains(&mut none));
     assert!(banded > 0 && banded < banded_open, "a low sun under a lid: {banded} against {banded_open}");
     assert_eq!(clouds.renderer.stats().post.first_use_builds, 0, "post built nothing under a deck");
+}
+
+/// The moon at 21:00 under a broken deck (M6 V16b), the camera facing her: her shafts draw through its gaps on
+/// Desktop-High, Desktop-Low and Mobile-High at their shipped settings, and none on Mobile-Low (V16's tiers); and
+/// they are her light, not the key's: a soft cool beam, bluer than red wherever it adds most, never brighter in
+/// any channel anywhere than her glow's light (`moonlit`'s cap: half what the sky paints at her middle, which
+/// they stay under too), though the key, tuned for a low sun, asks a warm light many times hers. Unheld (before
+/// V16b) they washed the night as the golden hour's. Each scene renders on a harness of its own, so no temporal
+/// history crosses from one to the next.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_moon_streams_a_soft_cool_beam_through_a_broken_deck_on_the_tiers_with_shafts() {
+    // The moon 17° up and a little right of the view's axis; the sun 17° below the horizon.
+    let (moon, set) = (sun(8.0, 17.0), sun(180.0, -17.0));
+    let glow = Vec3::new(0.06, 0.08, 0.15);
+    // `moonlit`'s figure at exposure 0 EV: the glow's hue at the key's luminance, at most the glow's own.
+    let luma = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+    let key = SHAFTS.tint * SHAFTS.strength;
+    let cap = glow * (luma(key).min(luma(glow)) / luma(glow));
+    let night = |settings: RenderSettings, glow: Vec3, shafts: LightShafts, storm: StormSky| {
+        let mut harness = Harness::sized(settings, SIZE);
+        let mut frame = None;
+        // Temporal AA's history settles over a few frames; each is the same packet.
+        for _ in 0..4 {
+            frame = Some(harness.render(|packet| {
+                let sky = Vec3::splat(SKY);
+                packet.sky = SkyGradient { zenith: sky, horizon: sky, ground: sky };
+                packet.celestial.sun.direction = -set;
+                packet.celestial.moon.direction = -moon;
+                packet.sky_layers.moon = SkyDisc { glow, glow_radius: 0.25, ..MOON };
+                packet.storm = storm;
+                packet.post = sapphire_render::PostParams {
+                    bloom: BloomParams {
+                        intensity: 0.2,
+                        threshold: 8.0,
+                        knee: 0.0,
+                        ..BloomParams::default()
+                    },
+                    shafts,
+                    ..passthrough()
+                };
+            }));
+        }
+        (frame.expect("drawn"), harness.renderer.stats().post)
+    };
+    let table = TierTable::shipped();
+    for id in [TierId::DesktopHigh, TierId::DesktopLow, TierId::MobileHigh, TierId::MobileLow] {
+        let settings = table.get(id).render_settings();
+        let (with, stats) = night(settings, glow, SHAFTS, storm(0.3));
+        let (without, _) = night(settings, glow, LightShafts::NONE, storm(0.3));
+        if id == TierId::MobileLow {
+            assert!(!stats.shafts && !stats.moon_shafts && !stats.cloud_shafts, "{id:?}: none: {stats:?}");
+            assert!(with.pixels == without.pixels, "{id:?}: the bytes of a frame without them");
+            continue;
+        }
+        assert!(
+            stats.shafts && stats.moon_shafts && stats.cloud_shafts,
+            "{id:?}: through the deck: {stats:?}"
+        );
+        // Her glare: what her glow adds at her middle, on a clear night (the deck paints over her where it stands).
+        let at = pixel_of(moon);
+        let glare = night(settings, glow, LightShafts::NONE, StormSky::default()).0.linear(at)
+            - night(settings, Vec3::ZERO, LightShafts::NONE, StormSky::default()).0.linear(at);
+        assert!(glare.min_element() > 0.0, "{id:?}: her glow shows: {glare}");
+        let mut most = Vec3::ZERO;
+        let mut brightest = (Vec3::ZERO, 0.0);
+        for y in 0..SIZE.1 {
+            for x in 0..SIZE.0 {
+                let gain = with.linear((x, y)) - without.linear((x, y));
+                most = most.max(gain);
+                if gain.max_element() > brightest.1 {
+                    brightest = (gain, gain.max_element());
+                }
+            }
+        }
+        assert!(brightest.1 > 0.004, "{id:?}: they show through the gaps: {most}");
+        // Two code values' steps in linear at her glow's level, for the readbacks' rounding. They add about 0.58 of
+        // the cap here (0.087 of 0.15 in blue on Metal), so shafts twice as bright fail it.
+        let step = 0.01;
+        assert!(
+            (most - cap).max_element() <= step,
+            "{id:?}: never brighter than her glow's light: {most} against {cap}"
+        );
+        assert!(
+            (most - glare).max_element() <= step,
+            "{id:?}: nor than her glare as painted: {most} against {glare}"
+        );
+        let (gain, _) = brightest;
+        assert!(gain.z > gain.x, "{id:?}: cool where they add most: {gain}");
+    }
 }

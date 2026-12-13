@@ -1431,17 +1431,18 @@ impl Sky {
     /// moon's while `moon_shafts`, the sky draws the moon's disc (a dark one is skipped), the sun is down and the
     /// moon up. `None` before the first `prepare`. With the storm deck as the sky paints it (M6 V16): its noise's
     /// place over the camera, the tiles a unit of a direction's lifted run crosses (its height over the camera, in
-    /// tiles) and its cover, so the shafts break where its painted body stands.
+    /// tiles) and its cover, so the shafts break where its painted body stands. The moon's with her glow as the
+    /// sky paints it (M6 V16b, its phase's lit share and a lid's dimming in it), which her shafts never outshine.
     pub(crate) fn shaft_toward(&self, moon_shafts: bool) -> Option<crate::post::ShaftToward> {
-        let SkyUniforms { sun, moon, storm, storm_drift, .. } = self.prepared.as_ref()?.uniforms;
+        let SkyUniforms { sun, moon, moon_glow, storm, storm_drift, .. } = self.prepared.as_ref()?.uniforms;
         let drawn = moon[3] > 0.0;
         let (sun, moon) = (Vec3::new(sun[0], sun[1], sun[2]), Vec3::new(moon[0], moon[1], moon[2]));
         let deck = [storm_drift[0], storm_drift[1], storm[2] * storm_drift[2], storm[0]];
         let deck = if storm[0] > 0.0 { deck } else { crate::post::NO_DECK };
-        Some(crate::post::ShaftToward {
-            deck,
-            ..crate::post::ShaftSource::choose(sun, moon, moon_shafts && drawn)
-        })
+        let toward = crate::post::ShaftSource::choose(sun, moon, moon_shafts && drawn);
+        let glare = Vec3::new(moon_glow[0], moon_glow[1], moon_glow[2]);
+        let glare = (toward.source == crate::post::ShaftSource::Moon).then_some(glare);
+        Some(crate::post::ShaftToward { deck, glare, ..toward })
     }
 
     /// The sky cube, for the probes and reflections that read it (see the module docs).

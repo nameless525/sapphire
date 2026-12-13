@@ -1737,7 +1737,13 @@ impl PostProcess {
             .zip(shaft_toward)
             .filter(|_| self.shafts.is_some() && !self.shed_shafts && carried)
             .and_then(|(camera, toward)| {
-                ShaftFrame::toward(&params.shafts, camera, toward, aspect, self.builder.clouds)
+                ShaftFrame::toward(
+                    &params.shafts,
+                    camera,
+                    toward,
+                    aspect,
+                    (self.builder.clouds, uniforms.composite[0]),
+                )
             });
         // The glare (M6 V15): where its pipeline is built, on a chain with an intensity that reaches the quarter's
         // next level.

@@ -8,7 +8,9 @@
             (
                 name: "birch",
                 model: Tree("e6cd6985-806d-8723-8da6-3a78f5ebaf70"),
-                trunk: Some((radius: 0.12, height: 2.0)),
+                // The young birch's bark is 0.13 to 0.16 m from its axis between 0.2 and 1.5 m up (its generated mesh,
+                // M6 W16c): a capsule no thinner, so a body meets the bark and not inside it.
+                trunk: Some((radius: 0.16, height: 2.0)),
                 impostor: true,
                 palette: Some("late"),
             ),

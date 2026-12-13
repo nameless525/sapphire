@@ -50,6 +50,9 @@ pub struct TimeOfDay {
     /// The hours whose looks the last resolve blended, with their weights: the clock's, and a
     /// playing cutscene's own hour by the track's weight (see [`Self::probe_keys`]).
     probe_hours: [(f32, f32); 2],
+    /// The share of the key light the weather let through at those hours, by the same weights (M6 Z3): what
+    /// [`Self::probe_keys`] hands the bounce, 1 with no weather.
+    probe_share: f32,
     stats: TodStats,
 }
 
@@ -164,6 +167,7 @@ impl TimeOfDay {
             lightning_flash: 0.0,
             frame,
             probe_hours: [(hours, 1.0), (0.0, 0.0)],
+            probe_share: 1.0,
             stats: TodStats::default(),
         })
     }
@@ -356,6 +360,11 @@ impl TimeOfDay {
         }
         self.frame = TodFrame { hours, look, shot_rig };
         self.probe_hours = probe_hours;
+        // One share where both hours let the same through, so a clear sky's 1 stays 1 to the bit under a cutscene.
+        let [(now, now_weight), (shot, shot_weight)] = probe_hours;
+        let (here, there) = (self.key_light_at(now), self.key_light_at(shot));
+        self.probe_share =
+            if shot_weight <= 0.0 || here == there { here } else { now_weight * here + shot_weight * there };
         self.stats = TodStats {
             resolve_time: stopwatch.elapsed(),
             segment: self.timeline.segment(hours),
@@ -385,12 +394,17 @@ impl TimeOfDay {
     /// track's weight, it takes the two baked keys the hour lies between: by the base timeline's
     /// own eased weight when the grid was baked at that timeline's keys (the cooker bakes every
     /// key), so the bounce moves with the rest of the look, and linearly by the hour otherwise.
-    /// Zone volumes don't change it: the bake lit the base timeline. Allocates nothing.
+    /// Zone volumes don't change it: the bake lit the base timeline.
+    ///
+    /// The bake lit it under the clear day's sun, so the weather takes the same share of the bounce as of the
+    /// key light ([`ProbeKeys::share`], M6 Z3): [`WeatherDocument::key_light_over`] at those hours, by the same
+    /// weights, 1 with no weather. A lid's shade is then no brighter than its key. Allocates nothing.
     pub fn probe_keys(&self, baked: &[f32]) -> ProbeKeys {
         let mut keys = ProbeKeys::default();
         if baked.is_empty() {
             return keys;
         }
+        keys.share = self.probe_share;
         let mut used = 0;
         for (hours, weight) in self.probe_hours {
             if weight <= 0.0 || weight.is_nan() {
@@ -446,6 +460,14 @@ impl TimeOfDay {
         (playback.seconds - behind).max(0.0) as f32
     }
 
+    /// The share of the key light the weather lets through at `hours` ([`WeatherDocument::key_light_over`]),
+    /// 1 with no weather.
+    fn key_light_at(&self, hours: f32) -> f32 {
+        self.weather
+            .as_ref()
+            .map_or(1.0, |weather| weather.key_light_over(self.weather_blend, self.weather_shot, hours))
+    }
+
     /// The base timeline, the weather and zones at `hours`, and how many volumes weighed in.
     fn look_at(&self, hours: f32, probe: Vec3) -> (TodLook, u32) {
         let mut look = TodLook { sphere: celestial_sphere(hours), ..TodLook::default() };
@@ -462,7 +484,7 @@ impl TimeOfDay {
             // the moon's light, so the frame's key light (`FramePacket::sun`) and the shadows with it; and the
             // characters' share of their own key, which `character_key` hands both the frame's character light
             // and each rig's resolve ([`TodFrame::write`], [`TodFrame::character_lighting`]).
-            let key_light = weather.key_light_over(self.weather_blend, self.weather_shot, hours);
+            let key_light = self.key_light_at(hours);
             look.sun.intensity *= key_light;
             look.moon.intensity *= key_light;
             look.character_light.intensity *=

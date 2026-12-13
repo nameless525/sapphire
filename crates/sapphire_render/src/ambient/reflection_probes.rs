@@ -29,8 +29,8 @@
 //! turns through them all. A probe composed while a face of the sky cube still showed the sky from before a
 //! jump, as a trip's set that comes in with its zone's sky, is out of date once no face does
 //! ([`ComposeSchedule::follow_cube`]). Nothing is dispatched while every probe is current. Mobile-Low composes each probe
-//! once at the tier's 32 from its nearest key and again only when the hour or the sky jumps
-//! ([`ProbeMode::CharactersOnce`]).
+//! once at the tier's 32 from its nearest key and again only when the hour or the sky jumps, or the weather's share
+//! of the key light crosses a sixteenth ([`ProbeMode::CharactersOnce`], `FROZEN_SHARE_STEPS`).
 //!
 //! # Showing a set
 //!
@@ -304,7 +304,7 @@ pub(crate) struct ProbeUniforms {
     pub probes: [GpuProbe; MAX_PROBES],
 }
 
-/// A frame's composition (WGSL `ComposeUniforms`). 48 bytes.
+/// A frame's composition (WGSL `ComposeUniforms`). 64 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct ComposeUniforms {
@@ -313,12 +313,14 @@ pub(crate) struct ComposeUniforms {
     pub weights: [f32; 4],
     /// x: the composed size; y: baked texels a composed texel averages along a side; zw: 0.
     pub size: [u32; 4],
+    /// x: the weather's share of the baked scene ([`ProbeKeys::share`], M6 Z3), never of the sky share; yzw: 0.
+    pub scene: [f32; 4],
 }
 
 const _: () = {
     assert!(size_of::<GpuProbe>() == 48);
     assert!(size_of::<ProbeUniforms>() == 2048);
-    assert!(size_of::<ComposeUniforms>() == 48);
+    assert!(size_of::<ComposeUniforms>() == 64);
 };
 
 /// When a set's probes are composed: which are out of date, and which one this frame composes.
@@ -492,8 +494,9 @@ impl ComposeSchedule {
     }
 }
 
-/// The keys a frame composes from: `keys` as they are, or for Mobile-Low (`frozen`) the heaviest alone;
-/// the frame's first key alone when time of day gave none.
+/// The keys a frame composes from: `keys` as they are, or for Mobile-Low (`frozen`) the heaviest alone, at the
+/// weather's share in sixteenths ([`FROZEN_SHARE_STEPS`]); the frame's first key alone, at the clear day's share,
+/// when time of day gave none.
 pub(crate) fn composed_keys(keys: ProbeKeys, frozen: bool) -> ProbeKeys {
     let weighed = keys.is_valid() && keys.weights.iter().sum::<f32>() > 0.0;
     let keys = if weighed { keys } else { ProbeKeys::single(0) };
@@ -502,8 +505,14 @@ pub(crate) fn composed_keys(keys: ProbeKeys, frozen: bool) -> ProbeKeys {
     }
     let heaviest =
         (0..keys.keys.len()).max_by(|&a, &b| keys.weights[a].total_cmp(&keys.weights[b])).unwrap_or(0);
-    ProbeKeys::single(keys.keys[heaviest])
+    let share = (keys.share * FROZEN_SHARE_STEPS).round() / FROZEN_SHARE_STEPS;
+    ProbeKeys { share, ..ProbeKeys::single(keys.keys[heaviest]) }
 }
+
+/// The steps Mobile-Low's frozen composition takes the weather's share in (M6 Z3). It composes again only on a jump
+/// ([`ProbeMode::CharactersOnce`]), which a lid closing over minutes never makes a frame at a time; a sixteenth
+/// is past [`KEY_JUMP`], so each step it crosses composes again. A clear day's 1 stays 1 to the bit.
+const FROZEN_SHARE_STEPS: f32 = 16.0;
 
 /// An uploaded set: every key of every probe, and what its probes are.
 #[derive(Debug)]
@@ -898,8 +907,11 @@ impl ActiveProbes {
 
     /// The composition's uniforms for a frame blending `keys`.
     pub(crate) fn compose_uniforms(&self, keys: ProbeKeys) -> ComposeUniforms {
-        let mut uniforms =
-            ComposeUniforms { size: [self.size, self.step, 0, 0], ..ComposeUniforms::default() };
+        let mut uniforms = ComposeUniforms {
+            size: [self.size, self.step, 0, 0],
+            scene: [keys.share, 0.0, 0.0, 0.0],
+            ..ComposeUniforms::default()
+        };
         for (slot, (&key, &weight)) in keys.keys.iter().zip(&keys.weights).enumerate() {
             if key < self.keys && weight > 0.0 {
                 uniforms.keys[slot] = 6 * key;
@@ -1034,7 +1046,7 @@ mod tests {
     }
 
     fn keys(a: u32, b: u32, t: f32) -> ProbeKeys {
-        ProbeKeys { keys: [a, b, 0, 0], weights: [1.0 - t, t, 0.0, 0.0] }
+        ProbeKeys { keys: [a, b, 0, 0], weights: [1.0 - t, t, 0.0, 0.0], share: 1.0 }
     }
 
     #[test]
@@ -1216,6 +1228,32 @@ mod tests {
         assert_eq!(composed_keys(keys(4, 5, 0.7), true), ProbeKeys::single(5));
         assert_eq!(composed_keys(keys(4, 5, 0.7), false), keys(4, 5, 0.7));
         assert_eq!(composed_keys(ProbeKeys::default(), false), ProbeKeys::single(0), "none given: the first");
+    }
+
+    /// The weather's share of the baked scene (M6 Z3): handed to the composition as it is, and on Mobile-Low in
+    /// sixteenths, so a lid closing a little a frame composes it again at each step it crosses, and never between.
+    #[test]
+    fn a_lids_share_reaches_the_composition_and_mobile_low_takes_it_in_steps() {
+        let lidded = |share: f32| ProbeKeys { share, ..keys(4, 5, 0.3) };
+        assert_eq!(composed_keys(lidded(0.17), false).share, 0.17);
+        assert_eq!(composed_keys(lidded(0.17), true), ProbeKeys { share: 0.1875, ..ProbeKeys::single(4) });
+        assert_eq!(composed_keys(lidded(1.0), true).share, 1.0, "a clear sky's to the bit");
+        assert_eq!(
+            composed_keys(ProbeKeys { share: 0.5, ..ProbeKeys::default() }, false).share,
+            1.0,
+            "none given"
+        );
+
+        let boxes = [probe(Vec3::ZERO, Vec3::splat(-1.0), Vec3::ONE)];
+        let mut schedule = ComposeSchedule::new(1, true);
+        let frozen = |share: f32| composed_keys(lidded(share), true);
+        assert_eq!(schedule.frame(frozen(1.0), Vec3::ONE, 6, None, &boxes), 1);
+        let mut composed = 0;
+        for frame in 1..=100 {
+            composed +=
+                schedule.frame(frozen(1.0 - 0.005 * frame as f32), Vec3::ONE, 1, None, &boxes).count_ones();
+        }
+        assert_eq!(composed, 8, "from 1 down to a half, every sixteenth crossed");
     }
 
     #[test]

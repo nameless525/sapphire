@@ -601,16 +601,19 @@ fn an_open_grid_lights_as_the_hemisphere_does_and_follows_the_sky() {
 #[test]
 #[ignore = "needs a GPU"]
 fn bounce_blends_the_keys_the_frame_names() {
-    // Two keys of bounce, red and blue, no sky: each key alone, a blend, and none.
+    // Two keys of bounce, red and blue, no sky: each key alone, a blend, the blend under a lid, and none.
     let mut harness = Harness::new(settings(AmbientOcclusion::OFF));
     harness.ground();
     let (red, blue) = (Vec3::new(0.9, 0.1, 0.05), Vec3::new(0.05, 0.1, 0.9));
     harness.set_grid(Some(&grid(&[6.0, 18.0], 0.0, |_, key| [red, blue][key], open)));
-    let blend = ProbeKeys { keys: [0, 1, 0, 0], weights: [0.25, 0.75, 0.0, 0.0] };
+    let blend = ProbeKeys { keys: [0, 1, 0, 0], weights: [0.25, 0.75, 0.0, 0.0], share: 1.0 };
+    // Under a lid the weather's share of the key light dims what the keys bounce (M6 Z3).
+    let lidded = ProbeKeys { share: 0.2, ..blend };
     let cases = [
         (ProbeKeys::single(0), red, 1),
         (ProbeKeys::single(1), blue, 1),
         (blend, 0.25 * red + 0.75 * blue, 2),
+        (lidded, 0.2 * (0.25 * red + 0.75 * blue), 2),
         (ProbeKeys::default(), Vec3::ZERO, 0),
     ];
     for (keys, irradiance, blended) in cases {

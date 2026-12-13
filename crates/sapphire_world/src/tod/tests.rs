@@ -1090,6 +1090,71 @@ fn probe_keys_follow_the_hour_and_cutscenes() {
     assert!((keys.iter().map(|(_, w)| w).sum::<f32>() - 1.0).abs() < 1e-6);
 }
 
+/// M6 Z3 (the area 12 read's F2): the grid's bounce and the reflection cubes' scene were baked under the clear
+/// day's sun, so a lid takes the same share of them as of the key light: under the storm the summed bounce falls
+/// with `key_light_over`, and the shade is no brighter than the lit ground. A clear sky keeps the weights to the
+/// bit.
+#[test]
+fn probe_keys_take_the_weathers_share_of_the_key_light() {
+    use weather::WeatherBlend;
+    let day = default_day();
+    let baked: Vec<f32> = day.keys().iter().map(|key| key.time).collect();
+    let presets = crate::weather::default_weather();
+    let storm = presets.state("storm").expect("shipped");
+    let bounce = |keys: sapphire_render::ProbeKeys| keys.bounce_weights().iter().sum::<f32>();
+    for hours in [DAY, 12.0, 22.0] {
+        let (_, mut clear) = time_of_day(hours);
+        clear.resolve(Vec3::ZERO, 0.0);
+        let clear_keys = clear.probe_keys(&baked);
+        assert_eq!(clear_keys.share, 1.0, "no weather at {hours}: the bake's light");
+        assert_eq!(clear_keys.bounce_weights(), clear_keys.weights, "to the bit at {hours}");
+
+        let (_, mut lid) = time_of_day(hours);
+        lid.set_weather(Some(Arc::clone(&presets)));
+        lid.set_weather_blend(Some(WeatherBlend::settled(storm)));
+        lid.resolve(Vec3::ZERO, 0.0);
+        let keys = lid.probe_keys(&baked);
+        let key_light = presets.key_light_over(Some(WeatherBlend::settled(storm)), None, hours);
+        assert!(key_light < 0.3, "the storm's lid at {hours}: {key_light}");
+        assert_eq!(keys.weights, clear_keys.weights, "the hour picks the keys at {hours}");
+        assert!((keys.share - key_light).abs() < 1e-6, "{hours}: {} against {key_light}", keys.share);
+        assert!(
+            (bounce(keys) - key_light * bounce(clear_keys)).abs() < 1e-5,
+            "the bounce falls with the key light at {hours}: {} of {}",
+            bounce(keys),
+            bounce(clear_keys)
+        );
+    }
+    // Halfway into the storm, halfway down; the clear state of the same document lets the whole bake through.
+    let (_, mut turning) = time_of_day(12.0);
+    turning.set_weather(Some(Arc::clone(&presets)));
+    turning.set_weather_blend(Some(WeatherBlend { from: None, to: storm, weight: 0.5 }));
+    turning.resolve(Vec3::ZERO, 0.0);
+    let half = presets.key_light_over(Some(WeatherBlend { from: None, to: storm, weight: 0.5 }), None, 12.0);
+    assert!(half < 1.0 && (turning.probe_keys(&baked).share - half).abs() < 1e-6);
+    // A cutscene's shot under its own state weighs in by the track's weight, as its hour does.
+    let shot = TodCutscene::new(
+        4.0,
+        1.0,
+        1.0,
+        Some(ShotTime { hours: 18.75, hours_per_second: 0.0 }),
+        vec![key(0.0)],
+        None,
+    )
+    .expect("valid");
+    let (_, mut cut) = time_of_day(DAY);
+    cut.set_weather(Some(Arc::clone(&presets)));
+    cut.set_weather_blend(Some(WeatherBlend::settled(storm)));
+    cut.play_cutscene(Arc::new(shot));
+    cut.seek_cutscene(0.5);
+    cut.resolve(Vec3::ZERO, 0.0);
+    let weight = cut.stats().cutscene_weight;
+    let settled = Some(WeatherBlend::settled(storm));
+    let expected = presets.key_light_over(settled, None, DAY) * (1.0 - weight)
+        + presets.key_light_over(settled, None, 18.75) * weight;
+    assert!((cut.probe_keys(&baked).share - expected).abs() < 1e-6);
+}
+
 /// The default day with the world's emission keyed for lanterns and lit windows (M1 W1's keyed
 /// emission): full through the night and the blue hour, dimming after sunrise to a tenth by day,
 /// coming back from golden hour.

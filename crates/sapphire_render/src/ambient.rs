@@ -44,8 +44,10 @@
 //! 2. **The prefilter** of the same faces (below, "Reflections").
 //! 3. **The relight:** atlas texels relit as sky visibility × the sky plus the bounce of the keys
 //!    the frame blends ([`FramePacket::probe_keys`]: time of day resolves keys and weights from
-//!    the hour and the grid's key hours, rule R4; the renderer never sees an hour), one thread per
-//!    texel, about 10,000 for the courtyard. Amortized (`RelightSchedule`): every brick the frame
+//!    the hour and the grid's key hours, rule R4; the renderer never sees an hour), each key's
+//!    weight times the weather's share of the key light ([`ProbeKeys::share`], M6 Z3: the keys were
+//!    baked under the clear day's sun, so a storm's lid dims their bounce as it dims the key), one
+//!    thread per texel, about 10,000 for the courtyard. Amortized (`RelightSchedule`): every brick the frame
 //!    a grid arrives, or the keys' weights or the authored sky jump (5% from one frame to the
 //!    next, when the projection also runs at once for the sky's); after a smaller change (the
 //!    projection of a face, the keys drifting with the hour) a quarter of the bricks a frame in
@@ -381,11 +383,26 @@ pub const MAX_PROBE_KEYS: usize = 4;
 /// ([`FramePacket::probe_keys`]): resolved by time of day from the frame's hour and the hours
 /// the grid was baked at (rule R4). Weights of 0 are unused entries; the default has none, so a
 /// grid lends sky light alone.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+///
+/// The keys were baked under the clear day's sun, so the weather's lid takes the same share of what
+/// they bounce as it takes of the key light ([`Self::share`], M6 Z3): the grid's bounce and the
+/// scene part of a reflection probe's cube, never the live sky either adds.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ProbeKeys {
     /// Indices into the grid's keys.
     pub keys: [u32; MAX_PROBE_KEYS],
     pub weights: [f32; MAX_PROBE_KEYS],
+    /// The share of the baked light the frame's weather lets through, 1 under a clear sky: time of
+    /// day's share of the key light (`WeatherDocument::key_light_over`), by the same hours and weights
+    /// as the keys.
+    pub share: f32,
+}
+
+impl Default for ProbeKeys {
+    /// No keys, at the clear day's share.
+    fn default() -> Self {
+        Self { keys: [0; MAX_PROBE_KEYS], weights: [0.0; MAX_PROBE_KEYS], share: 1.0 }
+    }
 }
 
 impl ProbeKeys {
@@ -397,9 +414,15 @@ impl ProbeKeys {
         keys
     }
 
-    /// Whether every weight is finite and at least 0.
+    /// Whether every weight and the share are finite and at least 0.
     pub fn is_valid(&self) -> bool {
-        self.weights.iter().all(|weight| weight.is_finite() && *weight >= 0.0)
+        self.weights.iter().chain([&self.share]).all(|weight| weight.is_finite() && *weight >= 0.0)
+    }
+
+    /// Each key's weight times [`Self::share`]: what the relight adds of each key's bounce. At a share of 1,
+    /// the weights to the bit.
+    pub fn bounce_weights(&self) -> [f32; MAX_PROBE_KEYS] {
+        self.weights.map(|weight| weight * self.share)
     }
 }
 
@@ -630,7 +653,7 @@ struct AmbientBlock {
     prefilter: [PrefilterRegion; MAX_REFLECTION_MIPS],
     /// The frame's reflection probe composition (M5 L3).
     compose: ComposeUniforms,
-    _compose_padding: [[u32; 4]; 13],
+    _compose_padding: [[u32; 4]; 12],
 }
 
 /// One reflection mip's prefilter uniforms in [`AmbientBlock`].
@@ -921,10 +944,16 @@ impl RelightSchedule {
     }
 }
 
-/// How far `b`'s blend of keys lies from `a`'s: the summed change of each key's weight.
+/// How far `b`'s blend of keys lies from `a`'s: the summed change of each key's weight times the weather's
+/// share ([`ProbeKeys::bounce_weights`]), so a lid closing over the sky is a change of the bounce.
 fn keys_change(a: &ProbeKeys, b: &ProbeKeys) -> f32 {
     let weight = |keys: &ProbeKeys, key: u32| -> f32 {
-        keys.keys.iter().zip(keys.weights).filter(|&(&k, _)| k == key).map(|(_, weight)| weight).sum()
+        keys.keys
+            .iter()
+            .zip(keys.bounce_weights())
+            .filter(|&(&k, _)| k == key)
+            .map(|(_, weight)| weight)
+            .sum()
     };
     let mut change = 0.0;
     let keys = || a.keys.iter().chain(&b.keys);
@@ -2407,7 +2436,7 @@ impl Ambient {
             if let (Some(grid), Some(grid_pipelines)) = (grid, &pipelines.grid) {
                 block.relight = RelightUniforms {
                     keys: keys.keys,
-                    weights: keys.weights,
+                    weights: keys.bounce_weights(),
                     slice: [texels[0], texels[1], 0, 0],
                     ..grid.relight
                 };
@@ -3283,7 +3312,7 @@ mod tests {
     #[test]
     fn the_relight_runs_all_at_once_in_slices_or_not_at_all() {
         let sky = Vec3::new(0.3, 0.4, 0.6);
-        let keys = ProbeKeys { keys: [2, 3, 0, 0], weights: [0.5, 0.5, 0.0, 0.0] };
+        let keys = ProbeKeys { keys: [2, 3, 0, 0], weights: [0.5, 0.5, 0.0, 0.0], share: 1.0 };
         let mut schedule = RelightSchedule::all();
         let work = |project, faces, bricks| RelightWork { project, faces, bricks };
         // A grid arrives: every face projected, every brick relit.
@@ -3341,6 +3370,21 @@ mod tests {
         let entering = ProbeKeys { keys: [2, 3, 4, 0], ..drift(0.1) };
         assert!(keys_change(&drift(0.1), &entering) == 0.0);
         assert!((keys_change(&keys, &ProbeKeys::single(2)) - 1.0).abs() < 1e-6);
+        // A lid closing over the sky (M6 Z3) is a change of the bounce by the share it takes: a snap is a jump, a
+        // turn over seconds drifts in slices, and the relight adds each key's weight times the share.
+        let lidded = ProbeKeys { share: 0.2, ..keys };
+        assert!((keys_change(&keys, &lidded) - 0.8).abs() < 1e-6);
+        assert_eq!(lidded.bounce_weights(), [0.1, 0.1, 0.0, 0.0]);
+        assert_eq!(keys.bounce_weights(), keys.weights, "a clear sky's weights to the bit");
+        let mut schedule = RelightSchedule::all();
+        schedule.frame(10, 0..0, keys, sky);
+        assert_eq!(schedule.frame(10, 0..0, lidded, sky), work(false, 0..0, 0..10), "a snap: every brick");
+        let turning = ProbeKeys { share: 0.19, ..keys };
+        assert_eq!(schedule.frame(10, 0..0, turning, sky), work(false, 0..0, 0..3), "a drift: a slice");
+        assert!(
+            !ProbeKeys { share: f32::NAN, ..keys }.is_valid()
+                && !ProbeKeys { share: -1.0, ..keys }.is_valid()
+        );
     }
 
     #[test]

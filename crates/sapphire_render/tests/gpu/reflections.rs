@@ -603,7 +603,7 @@ fn keys_blend_as_the_frame_names_them() {
     let mut harness = Harness::new(desktop(), 0.0, false);
     harness.show(&probes);
     assert_near(harness.settle(2).at(Vec3::ZERO), red, "the first key");
-    harness.keys = ProbeKeys { keys: [0, 1, 0, 0], weights: [0.25, 0.75, 0.0, 0.0] };
+    harness.keys = ProbeKeys { keys: [0, 1, 0, 0], weights: [0.25, 0.75, 0.0, 0.0], share: 1.0 };
     // A jump in the keys composes the probe again in the next frame.
     let blended = harness.settle(2);
     assert_near(
@@ -614,6 +614,35 @@ fn keys_blend_as_the_frame_names_them() {
     let compositions = blended.stats.ambient.compositions;
     let still = harness.settle(3);
     assert_eq!(still.stats.ambient.compositions, compositions, "nothing composed while the keys hold");
+}
+
+/// Under a lid (M6 Z3) the weather's share of the key light dims a probe's baked scene, which the clear day's sun
+/// lit, and leaves the live sky through its sky share whole: a closed red room at a share of a quarter reflects a
+/// quarter of its red, composed again the frame the share jumps, and an open room still reflects the sky as the
+/// frame draws it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lid_dims_the_baked_scene_and_leaves_the_live_sky() {
+    let red = Vec3::new(0.6, 0.0, 0.0);
+    let mut harness = Harness::new(desktop(), 0.0, false);
+    harness.show(&closed(red));
+    assert_near(harness.settle(2).at(Vec3::ZERO), red, "the clear day's red");
+    harness.keys = ProbeKeys { share: 0.25, ..ProbeKeys::single(0) };
+    assert_near(harness.settle(2).at(Vec3::ZERO), red * 0.25, "a quarter of it under the lid");
+
+    let grid = super::ambient::grid(&[12.0], 1.0, |_, _| Vec3::ZERO, super::ambient::open);
+    let plain = settings(EnvironmentSpecular::Approximate, 128);
+    let mut sky = Harness::new(plain, 0.0, false);
+    sky.set_grid(&grid);
+    let expected = sky.settle(3);
+    let mut open = Harness::new(plain, 0.0, false);
+    open.set_grid(&grid);
+    open.show(&baked(128, &[12.0], |_, _, _| [0.0, 0.0, 0.0, 1.0]));
+    open.keys = ProbeKeys { share: 0.25, ..ProbeKeys::single(0) };
+    let frame = open.settle(3);
+    for point in POINTS {
+        assert_near(frame.at(point), expected.at(point), "the sky, whole under the lid");
+    }
 }
 
 #[test]

@@ -21,12 +21,14 @@
 //    lobes, so a few samples cover a wide lobe without aliasing.
 // 3. `cs_relight`: the texels of the probe atlas the frame relights (every one, or a slice of its
 //    bricks), one per thread: sky visibility × the sky, plus the bounce of the time-of-day keys
-//    the frame blends, and the probe data the lookup's leak test reads.
+//    the frame blends (their weights times the weather's share of the key light, on the CPU), and
+//    the probe data the lookup's leak test reads.
 // 4. `cs_character_ambient`: each character's ambient hemisphere from the grid at its body's
 //    center and its head (`CharacterAmbient` in frame.wgsl).
 // 5. `cs_compose` (M5 L3): one reflection probe's cube, its baked keys blended by the frame's
-//    weights with the live sky added through their sky share, into the top level of its six
-//    layers; `cs_prefilter` then filters its rougher levels as it does the reflection cube's.
+//    weights (the scene at the weather's share) with the live sky added through their sky share,
+//    into the top level of its six layers; `cs_prefilter` then filters its rougher levels as it
+//    does the reflection cube's.
 //
 // Group 3 holds each pass's own resources; the grid's lookup is ambient.wgsl's, through group 0.
 
@@ -584,7 +586,7 @@ fn cs_character_ambient(@builtin(global_invocation_id) id: vec3<u32>) {
 // ---------------------------------------------------------------------------------------------
 // 5. A reflection probe's composition (M5 L3).
 
-// One probe's composition (`ambient::reflection_probes::ComposeUniforms`). 48 bytes.
+// One probe's composition (`ambient::reflection_probes::ComposeUniforms`). 64 bytes.
 struct ComposeUniforms {
     // Per key the frame blends: the layer its +X face starts at in the probe's keys (key × 6),
     // and its weight (0: unused).
@@ -593,6 +595,9 @@ struct ComposeUniforms {
     // x: the composed cube's texels a side; y: baked texels a composed texel averages along a
     // side, a power of two; zw: 0.
     size: vec4<u32>,
+    // x: the share of the baked scene the frame's weather lets through, 1 under a clear sky
+    // (`ProbeKeys::share`, M6 Z3); yzw: 0.
+    scene: vec4<f32>,
 }
 
 // Every key a probe was baked at, six layers a key at the bake's size (`.sreflect`): rgb the
@@ -601,9 +606,10 @@ struct ComposeUniforms {
 @group(3) @binding(10) var<uniform> compose: ComposeUniforms;
 
 // A composed texel per thread, a face per z (the probe's layer), into `prefiltered`: the keys'
-// texels it covers averaged and blended, then the sky cube toward the texel's centre, at the
-// ambient's scale (the reflection cube's mip 0 is the same), times their sky share. The sky's
-// projection runs before it, so the scale is the frame's.
+// texels it covers averaged and blended, the scene part at the weather's share of it, then the sky
+// cube toward the texel's centre, at the ambient's scale (the reflection cube's mip 0 is the same),
+// times their sky share, which the weather leaves whole: the sky is live. The sky's projection runs
+// before it, so the scale is the frame's.
 @compute @workgroup_size(PREFILTER_WORKGROUP, PREFILTER_WORKGROUP, 1)
 fn cs_compose(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = compose.size.x;
@@ -629,5 +635,8 @@ fn cs_compose(@builtin(global_invocation_id) id: vec3<u32>) {
     let t = (f32(id.y) + 0.5) / f32(size) * 2.0 - 1.0;
     let direction = cube_texel_direction(id.z, s, t);
     let sky = textureSampleLevel(source_cube, ambient_sampler, direction, 0.0).rgb * sky_light.scale.rgb;
-    textureStore(prefiltered, vec2<i32>(id.xy), i32(id.z), vec4<f32>(baked.rgb + baked.a * sky, 1.0));
+    // A clear sky's share of 1 leaves the scene's expression as it was, so its cubes are the same to the bit.
+    let share = compose.scene.x;
+    let scene = select(baked.rgb * share, baked.rgb, share == 1.0);
+    textureStore(prefiltered, vec2<i32>(id.xy), i32(id.z), vec4<f32>(scene + baked.a * sky, 1.0));
 }

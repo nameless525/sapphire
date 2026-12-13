@@ -44,10 +44,10 @@ pub struct Layout {
 /// A zone laid out.
 pub(super) struct ZoneLayout {
     pack: String,
-    /// Whether its zone's water is on the stage ([`Scene::lay_out_zone_with_water`]), and its zone, which keeps
-    /// it loaded.
-    water: bool,
-    _zone: Option<Handle<Zone>>,
+    /// Whether its zone's world is on the stage ([`Scene::lay_out_whole_zone`]), and its zone, which keeps it
+    /// loaded and which the grass ring follows the camera in.
+    whole: bool,
+    zone: Option<Handle<Zone>>,
     /// Each thing's entity, if its mesh loaded, with what it was laid out as.
     placed: Vec<(Option<Entity>, LaidOut)>,
     /// What keeps each mesh loaded.
@@ -70,10 +70,12 @@ impl Scene {
         self.lay_out(content, pack, things, false, renderer, gpu)
     }
 
-    /// [`Self::lay_out_zone`], with the pack's zone's water bodies and sea on the stage as a zone's load puts them
-    /// (M6 H7, [`Content::mount_zone_layout`]): the editor's zone view, whose water views and wave edits draw on
-    /// them. A layout's water is taken again with the pack, at its first layout and after [`Self::close_layout`].
-    pub fn lay_out_zone_with_water(
+    /// [`Self::lay_out_zone`], with the pack's zone's world on the stage as a zone's load puts it (M6 H7, W14c,
+    /// [`Content::mount_zone_layout`]): its water bodies and sea, its terrain, and its foliage, every cell's plants,
+    /// with its grass ring about the camera. The editor's zone view, whose water views, wave edits and brush strokes
+    /// (`Content::lay_layout_terrain`, behind `tools`) draw on them. A layout's world is taken again with the pack, at
+    /// its first layout and after [`Self::close_layout`].
+    pub fn lay_out_whole_zone(
         &mut self,
         content: &mut Content,
         pack: &str,
@@ -84,23 +86,33 @@ impl Scene {
         self.lay_out(content, pack, things, true, renderer, gpu)
     }
 
+    /// The zone a whole layout stands ([`Self::lay_out_whole_zone`]), whose grass ring follows the camera.
+    pub(super) fn layout_zone(&self) -> Option<&Handle<Zone>> {
+        self.layout.as_ref().and_then(|layout| layout.zone.as_ref())
+    }
+
     fn lay_out(
         &mut self,
         content: &mut Content,
         pack: &str,
         things: &[LaidOut],
-        water: bool,
+        whole: bool,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Layout, AppInitError> {
         profiling::scope!("Scene::lay_out_zone");
-        if self.layout.as_ref().is_some_and(|layout| layout.pack != pack || layout.water != water) {
+        if self.layout.as_ref().is_some_and(|layout| layout.pack != pack || layout.whole != whole) {
             self.close_layout();
         }
         if self.layout.is_none() {
-            // The last layout's water goes first, whatever this one mounts or fails to.
-            content.leave_layout_water();
-            let zone = if water {
+            // The last layout's world goes first, whatever this one mounts or fails to.
+            content.leave_zone_layout();
+            // A world laid out anew is a cut (M6 W14c): nothing drawn of the last carries over, neither temporal AA's
+            // history nor a kept shadow cascade, so a layout again draws what a stage laid out once does.
+            if whole {
+                self.cut_view();
+            }
+            let zone = if whole {
                 content.mount_zone_layout(pack, renderer, gpu)?
             } else {
                 content.mount_zone_pack(pack, sapphire_render::PipelineInventory::default(), renderer)?;
@@ -108,8 +120,8 @@ impl Scene {
             };
             self.layout = Some(ZoneLayout {
                 pack: pack.to_owned(),
-                water,
-                _zone: zone,
+                whole,
+                zone,
                 placed: Vec::new(),
                 held: BTreeMap::new(),
             });
@@ -167,8 +179,8 @@ impl Scene {
         Ok(report)
     }
 
-    /// Takes the laid-out zone down. Its pack stays mounted, and its meshes go as nothing holds them; its water
-    /// ([`Self::lay_out_zone_with_water`]) stays on the stage until the next layout lets it go.
+    /// Takes the laid-out zone down. Its pack stays mounted, and its meshes go as nothing holds them; its world
+    /// ([`Self::lay_out_whole_zone`]) stays on the stage until the next layout lets it go.
     pub fn close_layout(&mut self) {
         let Some(layout) = self.layout.take() else { return };
         let world = self.ecs.world_mut();

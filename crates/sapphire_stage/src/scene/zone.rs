@@ -2170,6 +2170,11 @@ impl Scene {
         } else {
             self.shelter.clear();
             self.soaking.follow_water(None);
+            // A whole layout's grass about the camera's eye (M6 W14c), its zone lying at the world's origin.
+            if let Some(zone) = self.layout_zone() {
+                let eye = self.ecs.world().resource::<OrbitCamera>().eye();
+                content.follow_zone_grass(zone, [eye.x, eye.z], [0.0; 3]);
+            }
         }
         self.follow_ambient(content);
         let stopwatch = sapphire_time::Stopwatch::start();

@@ -269,7 +269,7 @@ impl ZoneField {
 
     /// A live push laid `cells` on the zone's terrain, `pushed` every cell pushed so far (M6 W14c): the grass ring
     /// places again the chunks it changed ([`ZoneGrass::terrain_pushed`]).
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     pub(crate) fn terrain_pushed(&mut self, pushed: crate::terrain::PushedGround, cells: &[[i32; 2]]) {
         self.grass.terrain_pushed(pushed, cells);
     }

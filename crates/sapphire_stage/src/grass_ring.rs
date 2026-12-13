@@ -351,7 +351,7 @@ impl ZoneGrass {
     /// before: each chunk whose ground they change, started or placed, is marked to be placed again at once if the
     /// zone's bed is made (else at the follow that makes it), so no take hands over what a chunk still on the pool
     /// places on the old ground; the field keeps a placed chunk's plants until its new ones come.
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     pub(crate) fn terrain_pushed(&mut self, pushed: PushedGround, cells: &[[i32; 2]]) {
         self.pushed = Arc::new(pushed);
         for cell in cells {

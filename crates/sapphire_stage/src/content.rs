@@ -180,7 +180,7 @@ use sapphire_world::weather::WeatherSystem;
 use sapphire_zone::water::{
     ArchivedWaterKind, ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface,
 };
-use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, WaterMesh, Zone};
+use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, ScatterSet, WaterMesh, Zone};
 
 use crate::zone_field::{ZoneField, shed_effects};
 
@@ -1421,9 +1421,12 @@ pub struct Content {
     /// The zone on stage's water bodies as the twin reads them (M6 H1a): each one's shape from the zone's own
     /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
     zone_twin: Vec<TwinWater>,
-    /// The water on stage is a layout's ([`Self::mount_zone_layout`], M6 H7), which the next layout lets go of
-    /// ([`Self::leave_layout_water`]).
-    layout_water: bool,
+    /// The water, terrain and foliage on stage are a layout's ([`Self::mount_zone_layout`], M6 H7, W14c), which the
+    /// next layout lets go of ([`Self::leave_zone_layout`]).
+    layout_zone: bool,
+    /// The last whole layout's cells' plants (M6 W14c), held from one layout to the next, so a layout again of the
+    /// same zone (the editor's pane, after every stroke) takes each set as loaded rather than decoding it again.
+    layout_sets: Vec<Handle<ScatterSet>>,
     /// Counts the changes to the zone on stage's water as the twin reads it ([`Self::water_bodies`], M6 H1a).
     water_stamp: u64,
     /// Zones' reflection probes are asked for; off, none is loaded and the sky alone is reflected
@@ -2132,7 +2135,8 @@ impl Content {
             zone_water: Vec::new(),
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
-            layout_water: false,
+            layout_zone: false,
+            layout_sets: Vec::new(),
             water_stamp: 0,
             reflection_probes: true,
             water: true,
@@ -3163,7 +3167,9 @@ impl Content {
 
     /// [`Self::open_zone`]'s first half, which a boot stands on a frame of its own (M4 H4): the pack mounted and
     /// what its meshes draw through built, and the zone and its probe grid loaded and on `renderer`. What
-    /// [`Self::ask_for_zone_look`] asked for it first is taken on as it is, waited for only if it hasn't come.
+    /// [`Self::ask_for_zone_look`] asked for it first is taken on as it is, waited for only if it hasn't come. A whole
+    /// layout's world on the stage ([`Self::mount_zone_layout`]) is let go of first, so a later layout's leaving
+    /// never takes the zone's terrain, water or field with it (M6 W14c's review).
     pub fn begin_zone(
         &mut self,
         id: AssetId,
@@ -3171,6 +3177,7 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Handle<Zone>, AppInitError> {
+        self.leave_zone_layout();
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
@@ -3233,9 +3240,33 @@ impl Content {
             })
             .transpose()?;
         self.take_zone_water(id, &water, sea, renderer, gpu)?;
-        // Its terrain (M6 W13a), every tile in before the zone draws, as its grid is.
+        self.take_zone_terrain(&zone, renderer, gpu)?;
+        self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        // A zone without reflection probes reflects its sky alone, whatever the last one had.
+        self.gpu.wanted_reflections = reflections;
+        self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
+        self.gpu.follow_wanted_reflections(renderer);
+        self.gpu.follow_water_looks(renderer);
+        // What was asked for it is held by the zone's own handles now; another zone's goes.
+        self.asked_look = None;
+        Ok(zone)
+    }
+
+    /// Zone `zone`'s terrain (M6 W13a), with every tile in and on `renderer` before the zone draws, as its grid is,
+    /// in place of the stage's: a zone's load and a layout of its pack's ([`Self::mount_zone_layout`], M6 W14c) both
+    /// stand it. None for a zone without terrain, or under [`ZoneGround::Meshes`].
+    fn take_zone_terrain(
+        &mut self,
+        zone: &Handle<Zone>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        let id = zone.id();
+        let failed = |what: &'static str| {
+            move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
+        };
         let terrain = (self.ground == ZoneGround::Terrain)
-            .then(|| ZoneTerrain::ask(&mut self.server, &zone, LoadPriority::Critical))
+            .then(|| ZoneTerrain::ask(&mut self.server, zone, LoadPriority::Critical))
             .transpose()
             .map_err(|error| AppInitError::msg(format!("zone {id}: {error}")))?
             .flatten();
@@ -3258,7 +3289,23 @@ impl Content {
             terrain.take_stand_ins_moved();
         }
         self.follow_terrain(renderer);
-        // Its foliage's kinds, with their meshes, which the field takes at the next update (M6 G2b).
+        Ok(())
+    }
+
+    /// Zone `id`'s foliage, `foliage`, in the foliage field (M6 G2b): its kinds, with their meshes and its trees'
+    /// impostor atlases on `renderer` before it draws, which the field takes at the next update, every cell held
+    /// before let go of. A zone's load and a layout of its pack's ([`Self::mount_zone_layout`], M6 W14c) both take
+    /// it; the cells are the zone's streamer's, or the layout's.
+    fn take_zone_foliage(
+        &mut self,
+        id: AssetId,
+        foliage: Option<AssetId>,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<(), AppInitError> {
+        let failed = |what: &'static str| {
+            move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
+        };
         let foliage = foliage
             .map(|foliage| {
                 let assets = &mut self.gpu;
@@ -3294,14 +3341,7 @@ impl Content {
                 tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
             }
         }
-        // A zone without reflection probes reflects its sky alone, whatever the last one had.
-        self.gpu.wanted_reflections = reflections;
-        self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
-        self.gpu.follow_wanted_reflections(renderer);
-        self.gpu.follow_water_looks(renderer);
-        // What was asked for it is held by the zone's own handles now; another zone's goes.
-        self.asked_look = None;
-        Ok(zone)
+        Ok(())
     }
 
     /// The zone a trip is bringing on stage (M5 M6), with its probe grid and its sky material, which came with it
@@ -3385,6 +3425,38 @@ impl Content {
         let laid: Vec<[i32; 2]> = cells.iter().map(|cell| cell.cell).collect();
         self.zone_field.terrain_pushed(terrain.pushed().clone(), &laid);
         Ok(cells)
+    }
+
+    /// Lays `tiles` whole on the terrain a layout stood ([`crate::scene::Scene::lay_out_whole_zone`], M6 W14c: the
+    /// editor's zone pane, each a cell's tile as its document holds it, its source file's bytes), as a terrain push
+    /// lays a game's (`Self::edit_terrain`, a `dev` build's): the renderer writes each alone from the next frame on,
+    /// each is laid again over a re-give of the cook's until a cook equal to it lands, and the grass ring places again
+    /// the chunks they change, on their heights and cover. All or none: refused with no layout's terrain on stage,
+    /// for a tile that doesn't read, or as the terrain refuses it (not on the renderer yet, another side, a cell it
+    /// lacks).
+    #[cfg(any(feature = "dev", feature = "tools"))]
+    pub fn lay_layout_terrain(
+        &mut self,
+        tiles: &[([i32; 2], &[u8])],
+        renderer: &mut Renderer,
+    ) -> Result<(), String> {
+        let terrain = self
+            .zone_terrain
+            .as_mut()
+            .filter(|_| self.layout_zone)
+            .ok_or("no layout's terrain is on stage")?;
+        let files = tiles
+            .iter()
+            .map(|&([x, z], bytes)| {
+                let file = sapphire_zone::terrain::TileFile::read(bytes)
+                    .map_err(|error| format!("cell ({x}, {z})'s tile doesn't read: {error}"))?;
+                Ok(([x, z], file))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let cells: Vec<[i32; 2]> = files.iter().map(|(cell, _)| *cell).collect();
+        terrain.lay_tiles(files, renderer)?;
+        self.zone_field.terrain_pushed(terrain.pushed().clone(), &cells);
+        Ok(())
     }
 
     /// The cells brushes pushed live onto the zone on stage's terrain, as the last push left each (M6 W14c):
@@ -3626,11 +3698,12 @@ impl Content {
         Ok(())
     }
 
-    /// Lets go of the water a layout put on the stage ([`Self::mount_zone_layout`], M6 H7): its bodies, their
-    /// materials, looks and twin, and its sea, which the next update takes off the renderer. Nothing if the water on
-    /// stage isn't a layout's: a zone's load and a trip keep theirs.
-    pub(crate) fn leave_layout_water(&mut self) {
-        if !std::mem::take(&mut self.layout_water) {
+    /// Lets go of what a layout put on the stage ([`Self::mount_zone_layout`], M6 H7, W14c): its water's bodies, their
+    /// materials, looks and twin, and its sea, its terrain, which the next update takes off the renderer, and its
+    /// foliage, which the field lets go of at the next update. Nothing if what's on stage isn't a layout's: a zone's
+    /// load and a trip keep theirs.
+    pub(crate) fn leave_zone_layout(&mut self) {
+        if !std::mem::take(&mut self.layout_zone) {
             return;
         }
         self.zone_water = Vec::new();
@@ -3639,13 +3712,17 @@ impl Content {
         self.gpu.water_looks = HashMap::new();
         self.gpu.zone_sea = None;
         self.gpu.water_changed = true;
+        self.zone_terrain = None;
+        self.close_zone_field();
     }
 
-    /// Mounts zone pack `pack` for a layout of its placements with its zone's water (M6 H7, the editor's zone
-    /// view, [`crate::scene::Scene::lay_out_zone_with_water`]): its zone loaded, and its bodies and sea on
-    /// `renderer` as a zone's load puts them, through the same pipelines and no others. Its other looks (sky, probes,
-    /// weather, terrain, foliage) aren't a layout's. The zone's handle keeps it loaded; a pack with no zone mounts as
-    /// [`Self::mount_zone_pack`] does.
+    /// Mounts zone pack `pack` for a layout of its placements with its zone's world (M6 H7, W14c: the editor's zone
+    /// view, [`crate::scene::Scene::lay_out_whole_zone`]): its zone loaded, its bodies and sea, its terrain and its
+    /// foliage on `renderer` as a zone's load puts them, through the same pipelines and no others, and every cell's
+    /// plants in the foliage field, since a layout has no streamer and its view takes in the whole zone; the grass
+    /// ring follows the camera as a zone's does ([`Self::follow_zone_grass`]). Its other looks (sky, probes, weather)
+    /// aren't a layout's. The zone's handle keeps it loaded; a pack with no zone mounts as [`Self::mount_zone_pack`]
+    /// does.
     pub(crate) fn mount_zone_layout(
         &mut self,
         pack: &str,
@@ -3656,6 +3733,7 @@ impl Content {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
         let Some(id) = self.server.assets_of_kind(pack, AssetKind::Zone).first().copied() else {
+            self.layout_sets = Vec::new();
             self.mount_zone_pack(pack, PipelineInventory::default(), renderer)?;
             return Ok(None);
         };
@@ -3668,14 +3746,57 @@ impl Content {
         let bodies: Vec<DrawnWater> =
             self.server.get(&zone).filter(|_| self.water).map_or_else(Vec::new, drawn_water);
         let sea = self.server.get(&zone).and_then(|zone| self.sea_to_draw(zone));
-        // The water on stage is the layout's from its first change on, so the next layout lets go of whatever a
-        // mount that fails partway (a water material or surface that doesn't load) left: its twin, looks and sea.
-        self.layout_water = true;
+        let terrain = self.server.get(&zone).is_some_and(|zone| self.draws_terrain(&zone.presentation));
+        let (foliage, cells) = self
+            .server
+            .get(&zone)
+            .and_then(|zone| zone.presentation.foliage.as_ref())
+            .map_or((None, Vec::new()), |foliage| {
+                let cells = foliage
+                    .cells
+                    .iter()
+                    .map(|cell| (cell.coord.map(|value| value.to_native()), cell.scatter));
+                (Some(foliage.foliage), cells.collect())
+            });
+        // What's on stage is the layout's from its first change on, so the next layout lets go of whatever a mount
+        // that fails partway (a water material, a surface or a tile that doesn't load) left: its twin, looks and sea,
+        // its terrain and its foliage.
+        self.layout_zone = true;
         self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         let (water, ocean, ice) = water_pipelines(&bodies, sea);
-        let draws = PipelineInventory { water, ocean, ice, ..PipelineInventory::default() };
+        let draws = PipelineInventory {
+            water,
+            ocean,
+            ice,
+            terrain,
+            foliage_field: foliage.is_some(),
+            // The field reads the trail wherever it has grass, as `zone_draws` declares it, or every foliage piece is
+            // built again with the trail's constant once the field takes its kinds.
+            grass_trail: foliage.is_some(),
+            ..PipelineInventory::default()
+        };
         self.mount_zone_pack(pack, draws, renderer)?;
         self.take_zone_water(id, &bodies, sea, renderer, gpu)?;
+        self.take_zone_terrain(&zone, renderer, gpu)?;
+        self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        // A still view's grass is placed whole at once, as a capture's settles.
+        self.zone_field.grass_chunks = u32::MAX;
+        // Every cell's plants, which the field takes with its kinds; each set held until the next layout's are, so a
+        // set the last layout held is taken as loaded.
+        let mut sets = Vec::with_capacity(cells.len());
+        for (coord, scatter) in cells {
+            let set: Handle<ScatterSet> =
+                self.server.load_with(scatter, LoadPriority::Critical).map_err(AppInitError::msg)?;
+            let assets = &mut self.gpu;
+            self.server
+                .finish(&set, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(|error| AppInitError::msg(format!("zone {id}'s plants didn't load: {error}")))?;
+            if let Some(placed) = self.server.get(&set) {
+                self.zone_field.cells.place(coord, placed, [0.0; 3]);
+            }
+            sets.push(set);
+        }
+        self.layout_sets = sets;
         Ok(Some(zone))
     }
 
@@ -5297,6 +5418,8 @@ impl Content {
     /// rest. What didn't take the cook keeps what it had and is named in what this returns.
     #[cfg(feature = "tools")]
     pub fn take_cook(&mut self, release: &Manifest) -> CookTaken {
+        // A whole layout's sets are held for its next layout of the same cook alone: the new cook's are loaded anew.
+        self.layout_sets = Vec::new();
         self.server.mount_only_released(release);
         let mut packs: Vec<String> = release
             .packs

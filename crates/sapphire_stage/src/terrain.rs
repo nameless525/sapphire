@@ -88,13 +88,14 @@ pub(crate) struct ZoneTerrain {
     material: Option<Handle<Material>>,
     priority: LoadPriority,
     /// Each cell a brush pushed live (M6 W14b), its tile as the pushes left it, as its source file: what each push
-    /// is laid on, laid again over the cook's after each re-give until a cook equal to it lands ([`Self::edit`]).
-    #[cfg(feature = "dev")]
+    /// is laid on, laid again over the cook's after each re-give until a cook equal to it lands (`Self::edit`, a
+    /// `dev` build's, or `Self::lay_tiles`).
+    #[cfg(any(feature = "dev", feature = "tools"))]
     live: std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
     /// Each cell a brush pushed live, as the last push left it, for what reads the ground besides the renderer and
     /// the collision world (M6 W14c): the grass ring, the footsteps' layers and the zone walk's prints. Unlike
     /// `live`, never dropped as a cook catches up, since those read the zone's first cook's tiles until it goes.
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     pushed: PushedGround,
     /// Its zone's `surfaces` name a kind for one of its layers, so its footsteps read them (M6 W13c).
     names_layers: bool,
@@ -176,9 +177,9 @@ impl ZoneTerrain {
             stand_ins,
             material: None,
             priority,
-            #[cfg(feature = "dev")]
+            #[cfg(any(feature = "dev", feature = "tools"))]
             live: std::collections::BTreeMap::new(),
-            #[cfg(feature = "dev")]
+            #[cfg(any(feature = "dev", feature = "tools"))]
             pushed: PushedGround::default(),
             names_layers,
         }))
@@ -293,7 +294,7 @@ impl ZoneTerrain {
                 if reread {
                     self.read_stand_ins(server);
                 }
-                #[cfg(feature = "dev")]
+                #[cfg(any(feature = "dev", feature = "tools"))]
                 self.give_live(renderer);
                 false
             }
@@ -338,18 +339,58 @@ impl ZoneTerrain {
         let files = lay_runs(edit, side, self.tiles.len(), &self.live, |cell| {
             renderer.terrain_tile(cell).map(|drawn| source_of(drawn, side, self.cooked_cover(server, cell)))
         })?;
+        let cells = files.iter().map(|(cell, file)| ground_of(*cell, file)).collect();
+        self.take_tiles(files, renderer)?;
+        Ok(cells)
+    }
+
+    /// Lays whole tiles on the zone's terrain (M6 W14c: an editor's zone pane, its tiles as their documents hold
+    /// them), as `Self::edit` lays a push's: the renderer writes each alone from the next frame on, and each is kept
+    /// as its cell's live copy, laid again over each re-give of the cook's until a cook equal to it lands, and as its
+    /// pushed ground, which the grass ring places on. All or none: refused for a terrain not on the renderer, or a
+    /// tile of another side or of a cell it lacks.
+    #[cfg(any(feature = "dev", feature = "tools"))]
+    pub(crate) fn lay_tiles(
+        &mut self,
+        files: Vec<([i32; 2], sapphire_zone::terrain::TileFile)>,
+        renderer: &mut Renderer,
+    ) -> Result<(), String> {
+        if !matches!(self.given, Some((_, false))) || !renderer.has_terrain() {
+            return Err(format!("zone {}'s terrain isn't on the renderer", self.zone));
+        }
+        let side = self.shape.side();
+        for ([x, z], file) in &files {
+            if file.side != side {
+                return Err(format!(
+                    "cell ({x}, {z})'s tile is {} samples a side, the cook's {side}",
+                    file.side
+                ));
+            }
+            if renderer.terrain_tile([*x, *z]).is_none() {
+                return Err(format!("cell ({x}, {z}) isn't its terrain's"));
+            }
+        }
+        self.take_tiles(files, renderer)
+    }
+
+    /// Hands `files` to the renderer and keeps them as their cells' live copies and pushed ground.
+    #[cfg(any(feature = "dev", feature = "tools"))]
+    fn take_tiles(
+        &mut self,
+        files: Vec<([i32; 2], sapphire_zone::terrain::TileFile)>,
+        renderer: &mut Renderer,
+    ) -> Result<(), String> {
         let drawn = files.iter().map(|(cell, file)| (*cell, drawn_of(file))).collect();
         renderer.edit_terrain(drawn).map_err(|error| error.to_string())?;
-        let cells = files.iter().map(|(cell, file)| ground_of(*cell, file)).collect();
         for (cell, file) in &files {
             self.pushed.lay(*cell, file, &self.shape);
         }
         self.live.extend(files);
-        Ok(cells)
+        Ok(())
     }
 
     /// The cells brushes pushed live, as the last push left each (M6 W14c).
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     pub(crate) fn pushed(&self) -> &PushedGround {
         &self.pushed
     }
@@ -376,7 +417,7 @@ impl ZoneTerrain {
     /// After the renderer was given the cook's tiles again (M6 W14b): drops each live copy the cook now equals (it
     /// caught up), and lays the rest again, so the drawing stays what the fight collides with. A refusal, which
     /// would need a terrain of another shape, drops them all.
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     fn give_live(&mut self, renderer: &mut Renderer) {
         let again = still_live(&mut self.live, |cell| renderer.terrain_tile(cell).cloned());
         if again.is_empty() {
@@ -438,10 +479,11 @@ impl ZoneTerrain {
     }
 }
 
-/// The cells brushes pushed live onto the zone on stage's terrain (M6 W14c, a `dev` build's live link), each as
-/// the last push left it: what the grass ring places on in place of the cook's tiles and field, what footsteps'
-/// layers and the zone walk's prints read again. Shared between frames and jobs: a push makes a new one, each cell
-/// held by an `Arc`, so a copy is cheap. Empty in a build with no live link.
+/// The cells brushes pushed live onto the zone on stage's terrain (M6 W14c: a `dev` build's live link, or the tiles an
+/// editor's zone pane lays), each as the last push left it: what the grass ring places on in place of the cook's
+/// tiles and field, what footsteps' layers and the zone walk's prints read again. Shared between frames and jobs: a
+/// push makes a new one, each cell held by an `Arc`, so a copy is cheap. Empty in a build with neither a live link
+/// nor the editor's `tools`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PushedGround {
     /// A cell's side in metres, as the pushes' tiles lie: their samples less one, times their spacing.
@@ -451,7 +493,7 @@ pub(crate) struct PushedGround {
     cells: std::collections::BTreeMap<[i32; 2], Arc<PushedCell>>,
 }
 
-/// A cell of [`PushedGround`]: made by a push alone, so never in a build with no live link.
+/// A cell of [`PushedGround`]: made by a push or an editor's tile alone, so never in a game built without a live link.
 #[derive(Debug)]
 #[cfg_attr(not(feature = "dev"), allow(dead_code))]
 pub(crate) struct PushedCell {
@@ -464,7 +506,7 @@ pub(crate) struct PushedCell {
 
 impl PushedGround {
     /// Keeps `file` as cell `cell`'s, on a terrain of `shape`.
-    #[cfg(feature = "dev")]
+    #[cfg(any(feature = "dev", feature = "tools"))]
     pub(crate) fn lay(
         &mut self,
         cell: [i32; 2],
@@ -751,7 +793,7 @@ pub(crate) fn lay_runs(
 
 /// The tiles of `live` the renderer's (`drawn`) differ from, to lay again after a re-give (M6 W14b); the rest, the
 /// cook having caught up with them or the terrain lacking them, are dropped from `live`.
-#[cfg(feature = "dev")]
+#[cfg(any(feature = "dev", feature = "tools"))]
 fn still_live(
     live: &mut std::collections::BTreeMap<[i32; 2], sapphire_zone::terrain::TileFile>,
     drawn: impl Fn([i32; 2]) -> Option<DrawnTile>,
@@ -779,7 +821,7 @@ fn source_of(drawn: &DrawnTile, side: u32, cover: Option<Vec<[u8; 2]>>) -> sapph
 }
 
 /// A source file's tile as the renderer draws it.
-#[cfg(feature = "dev")]
+#[cfg(any(feature = "dev", feature = "tools"))]
 fn drawn_of(file: &sapphire_zone::terrain::TileFile) -> DrawnTile {
     DrawnTile { heights: file.heights.clone(), control: file.control.clone(), tint: file.tint.clone() }
 }

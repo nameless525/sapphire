@@ -268,7 +268,7 @@ impl Walk {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
         let graph = GraphExecutor::new();
@@ -362,6 +362,24 @@ impl Walk {
         // far behind as the queue lets it, and what's on its way back through those frames fills the pool.
         self.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         frame
+    }
+
+    /// One frame as [`Self::frame`] draws it, read back.
+    fn pixels(&mut self) -> Vec<u8> {
+        let readback = crate::readback::Readback::new(&self.gpu, SIDE, SIDE);
+        self.content.update(&mut self.renderer, &self.gpu);
+        self.scene.follow_content(&mut self.content, &mut ());
+        self.scene.step();
+        let packet = self.scene.frame_packet(1.0, Some((SIDE, SIDE)), &mut ());
+        self.renderer.prepare(&self.gpu, packet);
+        let view = self.target.create_view(&Default::default());
+        let mut graph = FrameGraph::new();
+        let target = graph.import_texture("target", &view);
+        self.renderer.record(&mut graph, target).expect("a view and a target");
+        readback.record(&mut graph, target);
+        self.graph.execute(&self.gpu, graph).expect("a valid graph");
+        self.scene.end_frame();
+        readback.read(&self.gpu).expect("its pixels")
     }
 
     /// Frames until what's been let go of has gone from the renderer: what's left is what the scene
@@ -633,8 +651,9 @@ impl RoomLook {
         let range = HeightRange { min: 0.0, max: 1.0 };
         let field = CookedTerrainField::of_tiles(side, range, [(CellCoord { x: 0, z: 0 }, &file)]);
         let tile = TerrainTile::of(CellCoord { x: 0, z: 0 }, file, 1, [range.min, range.max], None);
+        // A format the renderer reads, so a stage draws it (M6 W14c: a layout of the room stands it).
         let texels = |count: usize| CookedLayerTextures {
-            format: 37, // VK_FORMAT_R8G8B8A8_UNORM
+            format: sapphire_assets::texture::TextureFormat::Rgba8UnormSrgb.vk_format(),
             width: 1,
             height: 1,
             levels: 1,
@@ -1781,6 +1800,102 @@ fn a_frozen_pond_draws_as_ice() {
     }
 }
 
+/// A layout of a zone whole (M6 W14c, the editor's zone view) stands its terrain and its plants as a zone's load does,
+/// takes whole tiles onto that terrain (the editor's documents), and lets both go at the next layout: a pack with no
+/// zone leaves no terrain on the renderer and no plants in the field.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_whole_layout_stands_its_terrain_and_plants_takes_tiles_and_lets_them_go() {
+    let looks = [RoomLook { terrain: true, foliage: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    scene.lay_out_whole_zone(content, &room_pack(0), &[], renderer, gpu).expect("laid out");
+    assert!(walk.renderer.has_terrain(), "the room's terrain is on the renderer at once");
+    walk.frame();
+    walk.frame();
+    let field = walk.renderer.stats().foliage_field;
+    assert!(field.kinds > 0 && field.plants > 0, "the room's plants are in the field: {field:?}");
+    let side = walk.renderer.terrain_tile([0, 0]).expect("the room's cell").heights.len().isqrt() as u32;
+    let raised = TileFile::filled(side, Control::default(), [255; 4], 40_000, [0, 0]).to_bytes();
+    walk.content.lay_layout_terrain(&[([0, 0], &raised[..])], &mut walk.renderer).expect("laid");
+    let drawn = walk.renderer.terrain_tile([0, 0]).expect("the room's cell");
+    assert!(drawn.heights.iter().all(|&height| height == 40_000), "the tile's heights are drawn");
+    // A later tile of the same cell is laid over the first.
+    let lower = TileFile::filled(side, Control::default(), [255; 4], 20_000, [0, 0]).to_bytes();
+    walk.content.lay_layout_terrain(&[([0, 0], &lower[..])], &mut walk.renderer).expect("laid again");
+    let drawn = walk.renderer.terrain_tile([0, 0]).expect("the room's cell");
+    assert!(drawn.heights.iter().all(|&height| height == 20_000), "the later tile is drawn");
+    let other = TileFile::filled(side + 1, Control::default(), [255; 4], 0, [0, 0]).to_bytes();
+    let refused = walk.content.lay_layout_terrain(&[([0, 0], &other[..])], &mut walk.renderer);
+    assert!(refused.expect_err("another side").contains("samples a side"));
+    let lacked = walk.content.lay_layout_terrain(&[([5, 5], &raised[..])], &mut walk.renderer);
+    assert!(lacked.expect_err("no such cell").contains("isn't its terrain's"));
+
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    scene.lay_out_whole_zone(content, BASE_PACK, &[], renderer, gpu).expect("a pack with no zone mounts");
+    walk.frame();
+    assert!(!walk.renderer.has_terrain(), "the last layout's terrain is let go");
+    assert_eq!(walk.renderer.stats().foliage_field.kinds, 0, "and its plants");
+    let left = walk.content.lay_layout_terrain(&[([0, 0], &raised[..])], &mut walk.renderer);
+    assert!(left.expect_err("no terrain").contains("no layout's terrain"));
+}
+
+/// A whole layout places what a zone's load places (M6 W14c's review, the bridge between the editor's zone pane and a
+/// game's zone): the same room, standing on its terrain with its plants, laid out whole on one stage and loaded
+/// through a streamer that reaches every cell on another, gives the renderer the same terrain, tile for tile, and the
+/// field the same kinds and plants, and both draw them from the same camera. The frames still differ by the zone's
+/// look, which a load takes and a layout doesn't (its light and ambient: every pixel, by up to about 155 codes, with
+/// the hour held, the plain sky, no fog and the eye settled), so a capture of a game's zone isn't the pane's frame:
+/// the pane is checked against a capture of a layout (the editor's `viewport_stage`).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_whole_layout_places_what_a_zones_load_places() {
+    let looks = [RoomLook { terrain: true, foliage: true, ..RoomLook::default() }];
+    let place = Vec3::new(16.0, 0.0, 16.0);
+    // The streamer reaches every cell, as a layout places them all.
+    let settings = StreamSettings { activate: 512.0, load: 600.0, release: 700.0, ..small_settings() };
+    let mut loaded = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    loaded.trip(0, settings);
+    loaded.settle();
+    loaded.look_from(place);
+    let mut laid = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let Walk { scene, content, renderer, gpu, .. } = &mut laid;
+    scene.lay_out_whole_zone(content, &room_pack(0), &[], renderer, gpu).expect("laid out");
+    laid.look_from(place);
+    for walk in [&mut loaded, &mut laid] {
+        walk.scene.set_day(12.0, None);
+        walk.scene.set_plain_sky(true);
+        walk.scene.set_fog(false);
+        for _ in 0..16 {
+            walk.renderer.settle_eye();
+            walk.frame();
+        }
+        walk.renderer.settle_eye();
+    }
+    let field = (loaded.renderer.stats().foliage_field, laid.renderer.stats().foliage_field);
+    assert_eq!(
+        (field.0.kinds, field.0.plants),
+        (field.1.kinds, field.1.plants),
+        "the same plants: {field:?}"
+    );
+    assert!(field.0.chunks_drawn > 0 && field.1.chunks_drawn > 0, "both draw plants: {field:?}");
+    let shape = loaded.renderer.terrain_shape().expect("the load's terrain");
+    assert_eq!(Some(shape), laid.renderer.terrain_shape(), "the same terrain");
+    for z in 0..shape.cells[1] as i32 {
+        for x in 0..shape.cells[0] as i32 {
+            let cell = [shape.first[0] + x, shape.first[1] + z];
+            assert_eq!(loaded.renderer.terrain_tile(cell), laid.renderer.terrain_tile(cell), "cell {cell:?}");
+        }
+    }
+    let (a, b) = (loaded.pixels(), laid.pixels());
+    let differ = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+    let most = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    println!(
+        "a whole layout against a zone's load: {differ} of {} pixels differ, by at most {most}",
+        a.len() / 4
+    );
+}
+
 /// A layout with its zone's water that fails partway (M6 H7's review), its pond's water material in no pack, leaves
 /// none of its water once the next layout, a pack with no zone, is laid out: no body for the twin, none on the
 /// renderer and none drawn.
@@ -1790,12 +1905,10 @@ fn a_layout_that_fails_partway_leaves_no_water_after_the_next() {
     let looks = [RoomLook { water: true, lost_material: true, ..RoomLook::default() }];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     let Walk { scene, content, renderer, gpu, .. } = &mut walk;
-    let failed = scene.lay_out_zone_with_water(content, &room_pack(0), &[], renderer, gpu);
+    let failed = scene.lay_out_whole_zone(content, &room_pack(0), &[], renderer, gpu);
     assert!(failed.is_err(), "the pond's material is in no pack");
     assert_eq!(content.water_bodies().len(), 1, "the mount had taken the pond's twin before it failed");
-    scene
-        .lay_out_zone_with_water(content, BASE_PACK, &[], renderer, gpu)
-        .expect("a pack with no zone mounts");
+    scene.lay_out_whole_zone(content, BASE_PACK, &[], renderer, gpu).expect("a pack with no zone mounts");
     assert!(content.water_bodies().is_empty(), "the failed layout's pond is let go");
     walk.frame();
     assert!(walk.content.water_on_renderer().is_empty());

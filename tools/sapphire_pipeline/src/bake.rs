@@ -94,14 +94,57 @@ impl Default for OutlineSettings {
 /// a position cancel out (a double-sided sheet) or a vertex belongs to no usable
 /// triangle, the vertex keeps its shading normal. Shading normals are never modified.
 ///
+/// A mesh that comes with levels (authored levels, M6 C14, [`crate::authored_levels`]) bakes each level over its
+/// own triangles and vertices, so one level's faces never bend another's hull: its levels own their vertices,
+/// each level's after the one before's.
+///
 /// # Panics
 ///
 /// If an index is out of range; validate untrusted meshes first.
 pub fn outline_normals(mesh: &mut ImportedMesh, settings: &OutlineSettings) {
-    let (group_of, group_count) = weld(&mesh.vertices, settings.weld_tolerance);
+    if mesh.lods.len() <= 1 {
+        let indices = std::mem::take(&mut mesh.indices);
+        bake_outline_normals(mesh, 0..mesh.vertices.len(), &indices, settings);
+        mesh.indices = indices;
+        return;
+    }
+    let lods: Vec<Vec<u32>> = (mesh.lods.iter())
+        .map(|lod| {
+            (lod.submeshes.iter())
+                .flat_map(|s| &mesh.indices[s.first_index as usize..(s.first_index + s.index_count) as usize])
+                .copied()
+                .collect()
+        })
+        .collect();
+    let starts: Vec<usize> = (lods.iter().enumerate())
+        .map(
+            |(lod, indices)| {
+                if lod == 0 { 0 } else { indices.iter().min().map_or(usize::MAX, |&i| i as usize) }
+            },
+        )
+        .collect();
+    for (lod, indices) in lods.iter().enumerate() {
+        let end = starts.get(lod + 1).copied().unwrap_or(mesh.vertices.len()).min(mesh.vertices.len());
+        debug_assert!(
+            indices.iter().all(|&i| (starts[lod]..end).contains(&(i as usize))),
+            "levels own their vertices"
+        );
+        bake_outline_normals(mesh, starts[lod]..end, indices, settings);
+    }
+}
+
+/// [`outline_normals`] over `vertices` of `mesh` and the triangles `indices` lists, which use only them.
+fn bake_outline_normals(
+    mesh: &mut ImportedMesh,
+    vertices: std::ops::Range<usize>,
+    indices: &[u32],
+    settings: &OutlineSettings,
+) {
+    let first = vertices.start;
+    let (group_of, group_count) = weld(&mesh.vertices[vertices.clone()], settings.weld_tolerance);
     let mut sums = vec![Vec3::ZERO; group_count];
     let mut weights = vec![0.0f32; group_count];
-    for triangle in mesh.indices.as_chunks::<3>().0 {
+    for triangle in indices.as_chunks::<3>().0 {
         let corners = triangle.map(|i| i as usize);
         let p = corners.map(|i| Vec3::from(mesh.vertices[i].position));
         let Some(face_normal) = face_normal(p) else {
@@ -113,12 +156,12 @@ pub fn outline_normals(mesh: &mut ImportedMesh, settings: &OutlineSettings) {
                 reason = "glam's angle_between is arithmetic alone (a polynomial acos), the same on every OS"
             )]
             let angle = (p[(k + 1) % 3] - p[k]).angle_between(p[(k + 2) % 3] - p[k]);
-            let group = group_of[corners[k]];
+            let group = group_of[corners[k] - first];
             sums[group] += face_normal * angle;
             weights[group] += angle;
         }
     }
-    for (index, (vertex, &group)) in mesh.vertices.iter_mut().zip(&group_of).enumerate() {
+    for (index, (vertex, &group)) in (first..).zip(mesh.vertices[vertices].iter_mut().zip(&group_of)) {
         if mesh.authored_outline.get(index).copied().unwrap_or(false) {
             continue;
         }

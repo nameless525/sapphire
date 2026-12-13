@@ -270,7 +270,7 @@ fn a_merged_member_is_held_to_the_regions_of_its_groups_material() {
     let source = Path::new("figures/merged.glb");
     let audit = |id: u8, merged: bool| {
         let groups = merge_groups(source, &settings(merged), &tree).unwrap();
-        let slots = slot_records(&mesh_of(id), &bindings, &groups, &tree).unwrap();
+        let slots = slot_records(&mesh_of(id), false, &bindings, &groups, &tree).unwrap();
         let verdict = refuse_unagreeing_folds(source, &slots, &tree).map_err(|error| error.to_string());
         let held: Vec<_> = slots.iter().map(|slot| (slot.folds, slot.unfolding)).collect();
         (merged_records(&groups), held, verdict)

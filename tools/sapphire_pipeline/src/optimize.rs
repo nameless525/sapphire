@@ -30,7 +30,9 @@
 //!    dropped if it saves less than [`MIN_LOD_REDUCTION`] of the last kept level's triangles,
 //!    or has none left. **A tree's levels are its foliage bake's** (M6 G3,
 //!    [`crate::bake::foliage`]): a mesh that comes with levels after LOD0 keeps
-//!    them as they are, each merged by material, and its sidecar names none; a canopy proxy
+//!    them as they are, each merged by material, and its sidecar names none; so does a mesh whose sidecar
+//!    asks for the levels modelled in its source (`lods: (authored: true)`, M6 C14,
+//!    [`crate::authored_levels`]); a canopy proxy
 //!    ([`ImportedMesh::proxy`]) is kept beside them. Since each level simplifies the one before, every LOD's vertices are a
 //!    subset of the previous LOD's, and its error is the sum of the steps: an upper bound on
 //!    its distance from LOD0. meshoptimizer's error estimate includes the weighted attributes'
@@ -99,6 +101,12 @@ pub struct LodSettings {
     /// Written only when set, so sidecars without it read and write as they did.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     lock_border: bool,
+    /// The levels are the source's own (M6 C14, [`crate::authored_levels`]): nodes named `<mesh>_LOD<n>`, or an
+    /// FBX level group's children, cook as they were modelled, and the simplifier makes none. `levels` is then
+    /// empty and `mobile_skip` drops authored levels. Written only when set, so sidecars without it read, write
+    /// and key their cooks as they did.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    authored: bool,
 }
 
 /// One simplified level of the chain.
@@ -115,30 +123,36 @@ pub struct LodLevel {
 const DEFAULT_MOBILE_SKIP: u32 = 1;
 
 /// [`LodSettings`] as written, before it is checked.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 struct LodFields {
-    levels: Vec<LodLevel>,
+    /// Left out: the default chain, or none for authored levels.
+    levels: Option<Vec<LodLevel>>,
     /// Left out: [`DEFAULT_MOBILE_SKIP`], or every level if there are fewer, so `levels: []`
     /// alone turns LODs off on both cooks.
     mobile_skip: Option<u32>,
     lock_border: bool,
-}
-
-impl Default for LodFields {
-    fn default() -> Self {
-        Self { levels: LodSettings::default().levels, mobile_skip: None, lock_border: false }
-    }
+    authored: bool,
 }
 
 impl TryFrom<LodFields> for LodSettings {
     type Error = &'static str;
 
     fn try_from(fields: LodFields) -> Result<Self, Self::Error> {
-        let levels = u32::try_from(fields.levels.len()).unwrap_or(u32::MAX);
+        if fields.authored {
+            if fields.levels.is_some_and(|levels| !levels.is_empty()) || fields.lock_border {
+                return Err(
+                    "authored LODs (`authored: true`) are the source's own: the simplifier's `levels` and \
+                            `lock_border` don't apply, so leave them out",
+                );
+            }
+            return Ok(Self::authored(fields.mobile_skip.unwrap_or(DEFAULT_MOBILE_SKIP)));
+        }
+        let fields_levels = fields.levels.unwrap_or_else(|| LodSettings::default().levels);
+        let levels = u32::try_from(fields_levels.len()).unwrap_or(u32::MAX);
         let mobile_skip = fields.mobile_skip.unwrap_or(DEFAULT_MOBILE_SKIP.min(levels));
         let settings =
-            Self::new(fields.levels, mobile_skip).map(|settings| settings.lock_border(fields.lock_border));
+            Self::new(fields_levels, mobile_skip).map(|settings| settings.lock_border(fields.lock_border));
         settings.ok_or(
             "LOD triangle_ratio must be in (0, 1) and decrease level by level, max_error must be \
              finite, at least 0 and never decrease, and mobile_skip can't exceed the levels",
@@ -155,6 +169,7 @@ impl Default for LodSettings {
             levels: vec![level(0.5, 0.002), level(0.25, 0.01), level(0.125, 0.03)],
             mobile_skip: DEFAULT_MOBILE_SKIP,
             lock_border: false,
+            authored: false,
         }
     }
 }
@@ -174,12 +189,28 @@ impl LodSettings {
             }
             previous = level;
         }
-        (mobile_skip as usize <= levels.len()).then_some(Self { levels, mobile_skip, lock_border: false })
+        (mobile_skip as usize <= levels.len()).then_some(Self {
+            levels,
+            mobile_skip,
+            lock_border: false,
+            authored: false,
+        })
     }
 
     /// No LODs: LOD0 alone, on both cooks.
     pub fn none() -> Self {
-        Self { levels: Vec::new(), mobile_skip: 0, lock_border: false }
+        Self { levels: Vec::new(), mobile_skip: 0, lock_border: false, authored: false }
+    }
+
+    /// The source's own levels (M6 C14, [`crate::authored_levels`]), of which the mobile cook drops the first
+    /// `mobile_skip` (never the last).
+    pub fn authored(mobile_skip: u32) -> Self {
+        Self { levels: Vec::new(), mobile_skip, lock_border: false, authored: true }
+    }
+
+    /// Whether the levels are the source's own rather than the simplifier's ([`Self::authored`]).
+    pub fn is_authored(&self) -> bool {
+        self.authored
     }
 
     /// These settings with the mesh's open border locked at every level (`lock`) or free to

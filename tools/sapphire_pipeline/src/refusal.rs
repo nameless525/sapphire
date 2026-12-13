@@ -172,6 +172,8 @@ fn source_of(error: &CookError) -> Option<&Path> {
         | E::StaleStage { path, .. }
         | E::Import { path, .. }
         | E::Fbx { path, .. }
+        | E::AuthoredLevels { path, .. }
+        | E::AuthoredLevelsUnsupported { path, .. }
         | E::Assembly { path, .. }
         | E::Vrm { path, .. }
         | E::Clip { path, .. }

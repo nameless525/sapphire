@@ -992,7 +992,7 @@ fn mesh_record(
     })
     .map_err(cook_error)??;
     let groups = merge_groups(path, settings, tree)?;
-    let slots = slot_records(&mesh, &settings.materials, &groups, tree)?;
+    let slots = slot_records(&mesh, settings.lods.is_authored(), &settings.materials, &groups, tree)?;
     refuse_unagreeing_folds(&asset.source, &slots, tree)?;
     let merged = merged_records(&groups);
     let generated = mesh
@@ -1089,12 +1089,13 @@ fn cooked_levels(asset: &CookedAsset) -> Result<Vec<CookedLevel>, AuditError> {
         .collect())
 }
 
-/// Each material slot of `mesh`'s LOD0, with the material `bindings` gives it and how its triangles agree
+/// Each material slot of `mesh`'s LOD0 (every level's, where its levels are `authored`, M6 C14), with the material `bindings` gives it and how its triangles agree
 /// with that material's control map. A member of one of `groups` (the mesh's merge groups on the audit's
 /// cook) draws with its group's material, so it folds where the group does and its IDs are held to the
 /// regions the group's material has ([`unfolding`]).
 fn slot_records(
     mesh: &ImportedMesh,
+    authored: bool,
     bindings: &BTreeMap<String, AssetId>,
     groups: &[MergedGroup],
     tree: &Tree<'_>,
@@ -1126,9 +1127,11 @@ fn slot_records(
             (Some(document), Some(image), None) => fold::verdict(document, image).is_ok(),
             _ => false,
         };
-        let triangles: Vec<[u32; 3]> = mesh.lods[0]
-            .submeshes
-            .iter()
+        // An authored mesh's every level (M6 C14): each has vertices of its own that must agree with the map as
+        // LOD0's do. Any other mesh's LOD0: its levels (a foliage bake's, here already) are LOD0's own vertices.
+        let levels = if authored { mesh.lods.len() } else { 1 };
+        let triangles: Vec<[u32; 3]> = (mesh.lods[..levels].iter())
+            .flat_map(|lod| &lod.submeshes)
             .filter(|submesh| submesh.material as usize == index)
             .flat_map(|submesh| {
                 let range =
@@ -1178,7 +1181,10 @@ fn refuse_unagreeing_folds(source: &Path, slots: &[SlotRecord], tree: &Tree<'_>)
     if let Some(slot) = slots.iter().find(|slot| slot.folds && slot.unfolding != Some(0)) {
         let how = match slot.unfolding {
             Some(count) => {
-                format!("{count} of its {} triangles disagree with the map's regions", slot.triangles)
+                format!(
+                    "{count} of its {} triangles (on every level it models) disagree with the map's regions",
+                    slot.triangles
+                )
             }
             None => format!(
                 "its UVs span more than {MAX_WRAPS} of the map's repeats, so nothing shows they agree"

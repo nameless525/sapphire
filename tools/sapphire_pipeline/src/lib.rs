@@ -36,6 +36,8 @@
 //! - [`bake`]: derived data computed offline: smoothed outline normals where none are authored.
 //! - [`optimize`]: meshoptimizer's vertex-cache, overdraw and vertex-fetch orders, and the LOD
 //!   chain each cook keeps.
+//! - [`authored_levels`]: a mesh's levels as modelled in its source (`_LOD<n>` nodes, FBX level groups), held
+//!   to LOD0 and cooked in place of the simplifier's where the sidecar asks (M6 C14).
 //! - [`texture`]: texture classes and their per-cook formats, mip chains, and compression
 //!   through ctt into KTX2 [`Texture`](sapphire_assets::texture::Texture)s.
 //! - [`character_maps`]: the anime character maps, generated from RON documents and cooked
@@ -145,6 +147,7 @@ pub mod anim_graph;
 pub mod assembly;
 pub mod audio;
 pub mod audit;
+pub mod authored_levels;
 pub mod bake;
 pub mod bench;
 pub mod cache;

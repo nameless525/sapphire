@@ -1750,6 +1750,14 @@ impl ZonePlan {
         prefabs: &HashMap<AssetId, SourceAsset>,
         files: &Sources,
     ) -> Result<Self, ZoneCookError> {
+        // A zone's levels are simplified from what it places: no node of a source is a level of it (M6 C14).
+        if settings.lods.is_authored() || settings.proxies.as_ref().is_some_and(LodSettings::is_authored) {
+            let field = if settings.lods.is_authored() { "lods" } else { "proxies" };
+            return Err(ZoneCookError::invalid(
+                format!("the sidecar's `{field}`"),
+                "a zone's levels are always simplified from what it places: take `authored` out",
+            ));
+        }
         if settings.proxies.is_none() {
             return Ok(self);
         }

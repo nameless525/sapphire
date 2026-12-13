@@ -208,6 +208,7 @@ use crate::ambience::{self, AmbienceCookError};
 use crate::anim_graph::{self, AnimGraphCookError};
 use crate::assembly::{self, AssemblyError, CheckAssembly};
 use crate::audio::{self, AudioCookError, SoundSettings};
+use crate::authored_levels::{self, LevelError};
 use crate::bake::foliage::FoliageError;
 use crate::cache::{Cache, CacheError, CacheKey, Dependency, Hashing, KeyInputs, Role, Stage};
 use crate::character_maps::{self, MapError, MapKind};
@@ -882,6 +883,14 @@ pub enum CookError {
         #[source]
         source: Box<FbxImportError>,
     },
+    #[error("{}'s authored LODs can't cook", path.display())]
+    AuthoredLevels {
+        path: PathBuf,
+        #[source]
+        source: Box<LevelError>,
+    },
+    #[error("{} can't cook authored LODs (`lods: (authored: true)`): {why}", path.display())]
+    AuthoredLevelsUnsupported { path: PathBuf, why: &'static str },
     #[error("failed to assemble {}", path.display())]
     Assembly {
         path: PathBuf,
@@ -6214,8 +6223,12 @@ fn import_mesh(
     // Packing would quantize a NaN to a corner of the bounds. glTF's importer says which primitive;
     // this holds for the others.
     validate_mesh_inputs(path, &mesh)?;
-    let authored_geometry = (!matches!(importer, ImportSettings::Assembly(_)))
-        .then(|| mesh.authored_geometry(settings.position_format, skeleton_id, shared, remap.as_deref()));
+    // An authored chain's identity is LOD0's, its first vertices and triangles (M6 C14).
+    let authored_geometry = (!matches!(importer, ImportSettings::Assembly(_))).then(|| {
+        let lod0 = (mesh.lods.len() > 1).then(|| authored_levels::lod0(&mesh));
+        let lod0 = lod0.as_ref().unwrap_or(&mesh);
+        lod0.authored_geometry(settings.position_format, skeleton_id, shared, remap.as_deref())
+    });
     bake::outline_normals(&mut mesh, &settings.outline);
     if let Some(foliage) = &settings.foliage {
         let foliage_error = |source| CookError::Foliage { path: path.to_owned(), source };
@@ -6279,6 +6292,9 @@ pub(crate) fn imported_mesh(
     cook: Cook,
     files: &Sources,
 ) -> Result<ImportedMesh, CookError> {
+    if importer.mesh().is_some_and(|settings| settings.lods.is_authored()) {
+        return authored_mesh(path, bytes, importer, files);
+    }
     match importer {
         ImportSettings::Gltf(settings) if settings.clips.is_some() => {
             let (_, _, scene) =
@@ -6349,6 +6365,52 @@ pub(crate) fn imported_mesh(
         | ImportSettings::ProceduralTexture(_)
         | ImportSettings::Bvh(_) => Err(CookError::UnsupportedSource { path: path.to_owned() }),
     }
+}
+
+/// [`imported_mesh`] for a source whose sidecar asks for authored levels (M6 C14, [`authored_levels`]): LOD0 and
+/// each level imported alone, held to LOD0 and joined, the levels after LOD0 in [`ImportedMesh::lods`].
+fn authored_mesh(
+    path: &Path,
+    bytes: &[u8],
+    importer: &ImportSettings,
+    files: &Sources,
+) -> Result<ImportedMesh, CookError> {
+    let unsupported = |why| CookError::AuthoredLevelsUnsupported { path: path.to_owned(), why };
+    let gltf_error = |source| CookError::Import { path: path.to_owned(), source };
+    let fbx_error = |source| CookError::Fbx { path: path.to_owned(), source: Box::new(source) };
+    let import = |level| match importer {
+        ImportSettings::Gltf(_) => {
+            gltf::import_level(bytes, gltf::Beside::of(path, files), level).map_err(gltf_error)
+        }
+        _ => fbx::import_level(bytes, level).map_err(fbx_error),
+    };
+    let found = match importer {
+        ImportSettings::Gltf(settings) | ImportSettings::Fbx(settings) if settings.foliage.is_some() => {
+            return Err(unsupported(
+                "a tree's levels are its foliage bake's, so take `authored` out of `lods`",
+            ));
+        }
+        ImportSettings::Gltf(settings) | ImportSettings::Fbx(settings) if settings.clips.is_some() => {
+            return Err(unsupported(
+                "its clips would address LOD0's morph targets alone, so put the animations in their own file, on \
+                 this mesh's skeleton",
+            ));
+        }
+        ImportSettings::Gltf(_) => gltf::mesh_levels(bytes).map_err(gltf_error)?,
+        ImportSettings::Fbx(_) => fbx::mesh_levels(bytes).map_err(fbx_error)?,
+        _ => {
+            return Err(unsupported(
+                "this source's importer reads no levels, so take `authored` out of `lods`",
+            ));
+        }
+    };
+    let levels_error = |source| CookError::AuthoredLevels { path: path.to_owned(), source: Box::new(source) };
+    let count = authored_levels::level_count(&found).map_err(levels_error)?;
+    // Each level validated before the join measures it: a NaN would walk the deviation's whole grid.
+    let import = |level| import(level).and_then(|mesh| validate_mesh_inputs(path, &mesh).map(|()| mesh));
+    let lod0 = import(0)?;
+    let levels = (1..=count).map(import).collect::<Result<Vec<_>, _>>()?;
+    authored_levels::join(lod0, levels).map_err(levels_error)
 }
 
 /// `mesh` as cooked bytes, read back through the runtime's checks ([`Mesh::read`]) so a cook
@@ -7857,6 +7919,59 @@ mod tests {
         assert!(audited().is_ok());
         let problems = check();
         assert!(problems.iter().all(|problem| !problem.message.contains("slot `Hair`")), "{problems:?}");
+    }
+
+    /// Authored levels (M6 C14) are held to a folded material's map level by level: the authored-level fixture
+    /// whose LOD0 carries the map's region IDs but whose level 1 lost them is refused by the cook's audit, naming
+    /// the slot; with every level's IDs right it passes.
+    #[test]
+    fn a_folding_material_holds_every_authored_level_to_its_map() {
+        use sapphire_assets::character_maps::{MaterialId, ilm};
+        use sapphire_assets::material::CharacterRegion;
+
+        use crate::authored_levels::fixture;
+        use crate::optimize::LodSettings;
+        use crate::texture::IlmSettings;
+
+        const CONTROL: &str = "a1b2c3d4-0000-4000-8000-00000000000a";
+        const SKIN: &str = "a1b2c3d4-0000-4000-8000-00000000000b";
+        const LIMB: &str = "a1b2c3d4-0000-4000-8000-00000000000c";
+        let scratch = Scratch::new("cook_fold_levels");
+        // Region 1 everywhere, one value: the map folds.
+        let path = scratch.source().join("limb/control.png");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let region = ilm::encode_material_id(MaterialId::new(1).unwrap());
+        ::image::RgbaImage::from_pixel(
+            16,
+            16,
+            ::image::Rgba([200, 150, 100, (region * 255.0).round() as u8]),
+        )
+        .save_with_format(&path, ::image::ImageFormat::Png)
+        .unwrap();
+        let settings = TextureSettings::from(TextureClass::Ilm(IlmSettings::default()));
+        write_sidecar(&path, CONTROL, ImportSettings::Texture(settings));
+        let skin = AnimeCharacterMaterial {
+            control_map: Some(id(CONTROL)),
+            regions: vec![CharacterRegion::default(); 2],
+            ..AnimeCharacterMaterial::default()
+        };
+        scratch.add_material("limb/skin.material.ron", SKIN, &skin);
+        let limb = scratch.source().join("limb/limb.glb");
+        let mut mesh = MeshSettings { lods: LodSettings::authored(1), ..MeshSettings::default() };
+        mesh.materials.insert("Skin".into(), id(SKIN));
+        write_sidecar(&limb, LIMB, ImportSettings::Gltf(mesh));
+        let audited = |ids| {
+            fs::write(&limb, fixture::gltf_with_region_ids(ids)).unwrap();
+            let report = scratch.cook_with(Cook::Desktop, false);
+            audit::audit(&scratch.source(), &scratch.out(), Cook::Desktop, None, &report)
+        };
+        let (path, why) = match audited([Some(1.0), Some(0.0), Some(1.0)]) {
+            Err(audit::AuditError::Invalid { path, why }) => (path, why),
+            other => panic!("the audit refuses level 1's region IDs: {other:?}"),
+        };
+        assert_eq!(path.file_name(), limb.file_name());
+        assert!(why.contains("slot `Skin`") && why.contains("every level"), "{why}");
+        audited([Some(1.0); 3]).expect("every level's IDs agree with the map");
     }
 
     /// Every cook's audit (M6 K1) lands beside its cooked files, and a second cook, served from the cache or

@@ -45,8 +45,8 @@ Usage:
       <language>/, emptied first, with each capture's log in <out>/logs/.
   sapphire_testkit counts --sandbox <exe> --content <dir> [--mobile-content <dir>] --table <file>
                           --out <dir> [--sources <dir>] [--mobile-sources <dir>] [--update]
-                          [--differences <file>] [--walk <name>]...
-                          [--walk-timeout <seconds>]
+                          [--differences <file>] [--walk <name>]... [--dev-sandbox <exe>]
+                          [--repository <dir>] [--walk-timeout <seconds>]
   sapphire_testkit counts --table <file> --differences <file> --refresh <dir> [--refresh <dir>]...
       Walk the benchmark district's tour with the sandbox's walk bench at each tier's
       settings, dusk and night, and compare each walk's count rows with the table: one line
@@ -57,7 +57,9 @@ Usage:
       digest the table names, and --mobile-sources the phones' district's, beside it. --walk runs one walk (more than once for more); --update
       rewrites those walks' rows. Each walk's log is <out>/<walk>.log, and what every walk
       counted is <out>/counts.txt, a table (sapphire_testkit::counts). A phone walk needs
-      --mobile-content. --differences holds each walk to the table plus a GPU family's
+      --mobile-content. Exit test 15's day and the fight with effects at their caps read the
+      repository's files, from --repository, its root, and the fight a dev build, --dev-sandbox.
+      --differences holds each walk to the table plus a GPU family's
       differences from it (tests/counts/district-ci-<family>.txt, sapphire_testkit::counts::differences);
       without it the table holds exactly. --refresh rewrites the differences file from finished
       runs' folders, each with the counts.txt a run wrote (CI's scale-lane-<walk> artifacts),
@@ -262,6 +264,8 @@ fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
     }
     let mut named = |name: &str| value(name).map(|found| found.map(PathBuf::from));
     let sandbox = named("--sandbox")?;
+    let dev_sandbox = named("--dev-sandbox")?;
+    let repository = named("--repository")?;
     let content = named("--content")?;
     let mobile_content = named("--mobile-content")?;
     let table = named("--table")?;
@@ -285,6 +289,8 @@ fn counts(mut args: Vec<String>) -> Result<Vec<String>, String> {
     let missing = |name: &str| format!("missing {name}");
     let paths = counts::Paths {
         sandbox: sandbox.ok_or_else(|| missing("--sandbox"))?,
+        dev_sandbox,
+        repository,
         content: content.ok_or_else(|| missing("--content"))?,
         mobile_content,
         table: table.ok_or_else(|| missing("--table"))?,

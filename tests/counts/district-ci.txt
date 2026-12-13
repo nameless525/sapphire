@@ -9,6 +9,8 @@
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook
+# exit-walks: --bench 7000 --draw-every 7 --size 320x180 --zone nature --zone-walk day:32 --compute-threads 3 --day-length 144 --weather-plan bench/nature/day.weather_plan.ron, at each tier's settings and cook
+# fight-effects-heavy-walks: --bench 1600 --draw-every 7 --size 320x180 --compute-threads 3 --arena --party --mount zone_proving_hub --ambient on --hud live --cues --no-hot-reload --live-link off --effects-heavy on --replay tests/replays/district-ultimate.sreplay (a dev build), at each tier's settings and cook
 # reported in counts.txt, not held (each follows timing: the draws' order is the order cells arrive in, and a reading lands when its map does):
 #   materials bound: bound when the next draw's material differs, so it follows the draws' order
 #   vertex buffers bound: bound when the next draw's mesh differs, so it follows the draws' order
@@ -101,8 +103,10 @@ desktop-high-dusk | draws untested for unseen | not exercised
 desktop-high-dusk | effect atlas bytes | not exercised
 desktop-high-dusk | effect atlas layers | not exercised
 desktop-high-dusk | effect lights refused | not exercised
+desktop-high-dusk | effect mesh particle pixels | not exercised
 desktop-high-dusk | effect pixels | not exercised
 desktop-high-dusk | effect sprites | not exercised
+desktop-high-dusk | effect stateless pixels | not exercised
 desktop-high-dusk | effects culled | not exercised
 desktop-high-dusk | effects tested | not exercised
 desktop-high-dusk | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -183,6 +187,7 @@ desktop-high-dusk | leaves live | not exercised
 desktop-high-dusk | level switches | p50 0 p95 0 worst 2 total 29
 desktop-high-dusk | light steps | not exercised
 desktop-high-dusk | light steps held | not exercised
+desktop-high-dusk | lightning flash | not exercised
 desktop-high-dusk | lights | p50 49 p95 64 worst 64 total 24163
 desktop-high-dusk | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-high-dusk | lights lifting darkness | not exercised
@@ -516,8 +521,10 @@ desktop-high-night | draws untested for unseen | not exercised
 desktop-high-night | effect atlas bytes | not exercised
 desktop-high-night | effect atlas layers | not exercised
 desktop-high-night | effect lights refused | not exercised
+desktop-high-night | effect mesh particle pixels | not exercised
 desktop-high-night | effect pixels | not exercised
 desktop-high-night | effect sprites | not exercised
+desktop-high-night | effect stateless pixels | not exercised
 desktop-high-night | effects culled | not exercised
 desktop-high-night | effects tested | not exercised
 desktop-high-night | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -598,6 +605,7 @@ desktop-high-night | leaves live | not exercised
 desktop-high-night | level switches | p50 0 p95 0 worst 2 total 29
 desktop-high-night | light steps | not exercised
 desktop-high-night | light steps held | not exercised
+desktop-high-night | lightning flash | not exercised
 desktop-high-night | lights | p50 49 p95 64 worst 64 total 24163
 desktop-high-night | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-high-night | lights lifting darkness | not exercised
@@ -931,8 +939,10 @@ desktop-low-dusk | draws untested for unseen | not exercised
 desktop-low-dusk | effect atlas bytes | not exercised
 desktop-low-dusk | effect atlas layers | not exercised
 desktop-low-dusk | effect lights refused | not exercised
+desktop-low-dusk | effect mesh particle pixels | not exercised
 desktop-low-dusk | effect pixels | not exercised
 desktop-low-dusk | effect sprites | not exercised
+desktop-low-dusk | effect stateless pixels | not exercised
 desktop-low-dusk | effects culled | not exercised
 desktop-low-dusk | effects tested | not exercised
 desktop-low-dusk | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -1013,6 +1023,7 @@ desktop-low-dusk | leaves live | not exercised
 desktop-low-dusk | level switches | p50 0 p95 0 worst 3 total 19
 desktop-low-dusk | light steps | not exercised
 desktop-low-dusk | light steps held | not exercised
+desktop-low-dusk | lightning flash | not exercised
 desktop-low-dusk | lights | p50 49 p95 64 worst 64 total 24163
 desktop-low-dusk | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-low-dusk | lights lifting darkness | not exercised
@@ -1346,8 +1357,10 @@ desktop-low-night | draws untested for unseen | not exercised
 desktop-low-night | effect atlas bytes | not exercised
 desktop-low-night | effect atlas layers | not exercised
 desktop-low-night | effect lights refused | not exercised
+desktop-low-night | effect mesh particle pixels | not exercised
 desktop-low-night | effect pixels | not exercised
 desktop-low-night | effect sprites | not exercised
+desktop-low-night | effect stateless pixels | not exercised
 desktop-low-night | effects culled | not exercised
 desktop-low-night | effects tested | not exercised
 desktop-low-night | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -1428,6 +1441,7 @@ desktop-low-night | leaves live | not exercised
 desktop-low-night | level switches | p50 0 p95 0 worst 3 total 19
 desktop-low-night | light steps | not exercised
 desktop-low-night | light steps held | not exercised
+desktop-low-night | lightning flash | not exercised
 desktop-low-night | lights | p50 49 p95 64 worst 64 total 24163
 desktop-low-night | lights dropped | p50 0 p95 25 worst 39 total 1853
 desktop-low-night | lights lifting darkness | not exercised
@@ -1675,6 +1689,1662 @@ desktop-low-night | zone scatter cells sent | not exercised
 desktop-low-night | zone scatter cells taken out | not exercised
 desktop-low-night | zone scatter plants held | not exercised
 
+exit-desktop-high-day | adaptation passes | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | ambient characters in view | not exercised
+exit-desktop-high-day | ambient characters spawned | not exercised
+exit-desktop-high-day | ambient dispatches | p50 38 p95 38 worst 38 total 38000
+exit-desktop-high-day | ambient in the far band | not exercised
+exit-desktop-high-day | ambient in the middle band | not exercised
+exit-desktop-high-day | ambient kinds | p50 0 p95 1 worst 1 total 103
+exit-desktop-high-day | ambient kinds missing | not exercised
+exit-desktop-high-day | ambient motes | p50 0 p95 450 worst 450 total 42450
+exit-desktop-high-day | ambient motes fading | p50 0 p95 450 worst 450 total 22950
+exit-desktop-high-day | ambient motes first kind | p50 0 p95 450 worst 450 total 42450
+exit-desktop-high-day | ambient motes left out | not exercised
+exit-desktop-high-day | ambient motes second kind | not exercised
+exit-desktop-high-day | ambient motes third kind | not exercised
+exit-desktop-high-day | ambient spring rigs | not exercised
+exit-desktop-high-day | animation jobs | not exercised
+exit-desktop-high-day | ao capsules | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | banded sprites | not exercised
+exit-desktop-high-day | banded strips drawn | not exercised
+exit-desktop-high-day | beam passes | p50 0 p95 1 worst 1 total 124
+exit-desktop-high-day | beams drawn | p50 0 p95 4 worst 6 total 498
+exit-desktop-high-day | beams offered | p50 0 p95 4 worst 6 total 498
+exit-desktop-high-day | bend sprites drawn | not exercised
+exit-desktop-high-day | breath puffs live | p50 0 p95 1 worst 1 total 196
+exit-desktop-high-day | bytes admitted | p50 0 p95 0 worst 196824 total 352296
+exit-desktop-high-day | bytes decoded waiting | not exercised
+exit-desktop-high-day | bytes given back | not exercised
+exit-desktop-high-day | bytes over budget in use | not exercised
+exit-desktop-high-day | cached cascades redrawn | p50 0 p95 0 worst 1 total 7
+exit-desktop-high-day | capsule bits in fullest cluster | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | capsule bits set | p50 40 p95 40 worst 40 total 40000
+exit-desktop-high-day | capsule clusters marked | p50 40 p95 40 worst 40 total 40000
+exit-desktop-high-day | carried lights drawn | p50 0 p95 0 worst 1 total 17
+exit-desktop-high-day | cascade 0 draws | p50 3 p95 19 worst 31 total 4243
+exit-desktop-high-day | cascade 1 draws | p50 5 p95 29 worst 47 total 7035
+exit-desktop-high-day | cascade 2 draws | p50 10 p95 49 worst 59 total 14393
+exit-desktop-high-day | cascade 3 draws | p50 27 p95 79 worst 89 total 34748
+exit-desktop-high-day | cascade bounds reduced | not exercised
+exit-desktop-high-day | cascades drawn | p50 4 p95 4 worst 4 total 3790
+exit-desktop-high-day | cells drawn as proxies | not exercised
+exit-desktop-high-day | character map draws | p50 11 p95 11 worst 11 total 11000
+exit-desktop-high-day | character pixels | not exercised
+exit-desktop-high-day | character prepass draws | p50 11 p95 11 worst 11 total 11000
+exit-desktop-high-day | character prepass triangles | p50 36038 p95 36038 worst 36038 total 36038000
+exit-desktop-high-day | characters animated | not exercised
+exit-desktop-high-day | characters breathing | p50 1 p95 1 worst 1 total 558
+exit-desktop-high-day | characters thinned | not exercised
+exit-desktop-high-day | clearance parts solved | not exercised
+exit-desktop-high-day | clearance solves | not exercised
+exit-desktop-high-day | clearance whole solves | not exercised
+exit-desktop-high-day | cloud shadows | p50 0 p95 1 worst 1 total 257
+exit-desktop-high-day | cloud shaft pipelines | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | cloud shafts | not exercised
+exit-desktop-high-day | combat effect lights | not exercised
+exit-desktop-high-day | combat effect pixels | not exercised
+exit-desktop-high-day | combat effects | not exercised
+exit-desktop-high-day | combat effects stopped by distance | not exercised
+exit-desktop-high-day | combat effects thinned | not exercised
+exit-desktop-high-day | combat events | not exercised
+exit-desktop-high-day | combat mesh particles | not exercised
+exit-desktop-high-day | combat mesh particles dropped | not exercised
+exit-desktop-high-day | combat particles | not exercised
+exit-desktop-high-day | combat ribbon points dropped | not exercised
+exit-desktop-high-day | combat stateless | not exercised
+exit-desktop-high-day | combat strip points | not exercised
+exit-desktop-high-day | combat strips | not exercised
+exit-desktop-high-day | cover frames | p50 1 p95 1 worst 1 total 648
+exit-desktop-high-day | cover frost | p50 200 p95 741 worst 800 total 224423
+exit-desktop-high-day | cover glints | p50 1 p95 1 worst 1 total 648
+exit-desktop-high-day | cover sand | not exercised
+exit-desktop-high-day | cover snow | p50 18 p95 67 worst 67 total 30188
+exit-desktop-high-day | culled by a pass | p50 863 p95 1442 worst 1574 total 859169
+exit-desktop-high-day | culled by distance | not exercised
+exit-desktop-high-day | culled by size | p50 0 p95 6 worst 32 total 1336
+exit-desktop-high-day | culled by view | p50 288 p95 480 worst 540 total 283796
+exit-desktop-high-day | culled past outline cutoff | not exercised
+exit-desktop-high-day | dark fog volumes drawn | p50 0 p95 1 worst 1 total 287
+exit-desktop-high-day | decals drawn | not exercised
+exit-desktop-high-day | draw calls | p50 216 p95 377 worst 424 total 236027
+exit-desktop-high-day | draw instances | p50 17436 p95 25986 worst 29075 total 16319443
+exit-desktop-high-day | draws past 64 m | p50 128 p95 214 worst 276 total 124576
+exit-desktop-high-day | draws proxies stood in for | not exercised
+exit-desktop-high-day | draws untested for unseen | not exercised
+exit-desktop-high-day | effect atlas bytes | not exercised
+exit-desktop-high-day | effect atlas layers | not exercised
+exit-desktop-high-day | effect lights refused | not exercised
+exit-desktop-high-day | effect mesh particle pixels | not exercised
+exit-desktop-high-day | effect pixels | p50 0 p95 7 worst 175 total 2180
+exit-desktop-high-day | effect sprites | p50 0 p95 116 worst 277 total 13253
+exit-desktop-high-day | effect stateless pixels | p50 0 p95 68 worst 491 total 10471
+exit-desktop-high-day | effects culled | p50 0 p95 3 worst 6 total 504
+exit-desktop-high-day | effects tested | p50 0 p95 6 worst 11 total 1282
+exit-desktop-high-day | entities in the zone | p50 389 p95 389 worst 389 total 389
+exit-desktop-high-day | entities placed | p50 1596 p95 1596 worst 1596 total 1596
+exit-desktop-high-day | entities removed | p50 1207 p95 1207 worst 1207 total 1207
+exit-desktop-high-day | face clips refused | not exercised
+exit-desktop-high-day | field atlas bytes | p50 67109184 p95 67109184 worst 67109184 total 67109184000
+exit-desktop-high-day | field atlas levels skipped | not exercised
+exit-desktop-high-day | field caster chunks | p50 0 p95 520 worst 811 total 112734
+exit-desktop-high-day | field caster draws | p50 0 p95 130 worst 160 total 27824
+exit-desktop-high-day | field caster draws over the cap | not exercised
+exit-desktop-high-day | field chunks culled | p50 818 p95 1815 worst 1962 total 891192
+exit-desktop-high-day | field chunks drawn | p50 258 p95 480 worst 805 total 241894
+exit-desktop-high-day | field chunks fading | p50 0 p95 3 worst 8 total 462
+exit-desktop-high-day | field chunks lit again | not exercised
+exit-desktop-high-day | field draws | p50 6 p95 52 worst 74 total 17390
+exit-desktop-high-day | field draws over the cap | not exercised
+exit-desktop-high-day | field fades over the cap | not exercised
+exit-desktop-high-day | field impostor draws | p50 0 p95 6 worst 8 total 1363
+exit-desktop-high-day | field impostors drawn | p50 0 p95 16 worst 63 total 4158
+exit-desktop-high-day | field light lists | not exercised
+exit-desktop-high-day | field light lists over room | not exercised
+exit-desktop-high-day | field plant bytes uploaded | p50 0 p95 6128 worst 13552 total 1037360
+exit-desktop-high-day | field plant hole bytes | p50 59920 p95 144080 worst 299312 total 61126608
+exit-desktop-high-day | field plant writes | p50 0 p95 1 worst 4 total 201
+exit-desktop-high-day | field plants at level 0 | p50 5365 p95 6798 worst 7132 total 4028421
+exit-desktop-high-day | field plants at level 1 | p50 0 p95 8 worst 22 total 1127
+exit-desktop-high-day | field plants at level 2 | p50 0 p95 14 worst 24 total 2781
+exit-desktop-high-day | field plants at level 3 | p50 0 p95 23 worst 65 total 5440
+exit-desktop-high-day | field plants cast as cards | p50 0 p95 744 worst 1230 total 162233
+exit-desktop-high-day | field plants cast as proxies | p50 0 p95 144 worst 189 total 31427
+exit-desktop-high-day | field repacks | not exercised
+exit-desktop-high-day | field resident bytes | p50 544768 p95 598016 worst 598016 total 509613824
+exit-desktop-high-day | field runs | p50 99 p95 329 worst 381 total 128676
+exit-desktop-high-day | field spot chunks | not exercised
+exit-desktop-high-day | field spot draws | not exercised
+exit-desktop-high-day | field spot draws over the cap | not exercised
+exit-desktop-high-day | field vines drawn | not exercised
+exit-desktop-high-day | field vines held | not exercised
+exit-desktop-high-day | flat upscale groups | not exercised
+exit-desktop-high-day | floater contacts | not exercised
+exit-desktop-high-day | floater ground queries | not exercised
+exit-desktop-high-day | floater ground stops | not exercised
+exit-desktop-high-day | floaters | p50 0 p95 48 worst 48 total 7682
+exit-desktop-high-day | floaters riding | p50 0 p95 48 worst 48 total 7682
+exit-desktop-high-day | fog volumes drawn | p50 2 p95 8 worst 8 total 2528
+exit-desktop-high-day | fog volumes in the zone | p50 11 p95 11 worst 11 total 11000
+exit-desktop-high-day | foliage weather frames | p50 1 p95 1 worst 1 total 931
+exit-desktop-high-day | foliage weather pipelines | p50 5 p95 5 worst 5 total 5000
+exit-desktop-high-day | frame thread loads | not exercised
+exit-desktop-high-day | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1056000
+exit-desktop-high-day | frames waiting on a pipeline | not exercised
+exit-desktop-high-day | frames with effects tested | p50 0 p95 1 worst 1 total 410
+exit-desktop-high-day | frames with every effect culled | p50 0 p95 1 worst 1 total 165
+exit-desktop-high-day | froxel frame lights | not exercised
+exit-desktop-high-day | froxel lights left to beams | not exercised
+exit-desktop-high-day | froxels lit | not exercised
+exit-desktop-high-day | glare frames | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | glare reads | p50 259200 p95 259200 worst 259200 total 259200000
+exit-desktop-high-day | grass trail blasts | not exercised
+exit-desktop-high-day | grass trail refills | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | grass trail starts | not exercised
+exit-desktop-high-day | grass trail texels brought in | p50 7906 p95 10311 worst 23578 total 8277891
+exit-desktop-high-day | grass trail writes | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | held off screen | not exercised
+exit-desktop-high-day | hull pixels | not exercised
+exit-desktop-high-day | ice bound pixels | p50 0 p95 16188 worst 57600 total 3009923
+exit-desktop-high-day | ice draws | p50 0 p95 1 worst 1 total 440
+exit-desktop-high-day | ice frames | p50 0 p95 1 worst 1 total 440
+exit-desktop-high-day | ice pipelines | p50 2 p95 2 worst 2 total 2000
+exit-desktop-high-day | inset drawn bytes | not exercised
+exit-desktop-high-day | inset draws | not exercised
+exit-desktop-high-day | inset held bytes | not exercised
+exit-desktop-high-day | instances proxies stood in for | not exercised
+exit-desktop-high-day | joints | not exercised
+exit-desktop-high-day | leaf bursts | not exercised
+exit-desktop-high-day | leaves live | not exercised
+exit-desktop-high-day | level switches | not exercised
+exit-desktop-high-day | light steps | p50 0 p95 1 worst 1 total 112
+exit-desktop-high-day | light steps held | p50 0 p95 1 worst 1 total 443
+exit-desktop-high-day | lightning flash | not exercised
+exit-desktop-high-day | lights | p50 0 p95 7 worst 9 total 914
+exit-desktop-high-day | lights dropped | not exercised
+exit-desktop-high-day | lights lifting darkness | p50 0 p95 2 worst 3 total 449
+exit-desktop-high-day | lod0 draws | p50 13408 p95 17305 worst 19447 total 10372094
+exit-desktop-high-day | lod1+ draws | p50 0 p95 400 worst 585 total 100184
+exit-desktop-high-day | longest run | p50 5 p95 10 worst 12 total 5632
+exit-desktop-high-day | main character triangles | p50 70716 p95 70716 worst 70716 total 70716000
+exit-desktop-high-day | main control map draws | p50 2 p95 2 worst 2 total 2000
+exit-desktop-high-day | main draws | p50 84 p95 121 worst 142 total 86073
+exit-desktop-high-day | main draws above level 0 | p50 0 p95 97 worst 211 total 23436
+exit-desktop-high-day | main draws in cells past 128 m | p50 34 p95 48 worst 65 total 30026
+exit-desktop-high-day | main draws in cells past 32 m | p50 44 p95 62 worst 78 total 40433
+exit-desktop-high-day | main draws in cells past 64 m | p50 44 p95 59 worst 70 total 37928
+exit-desktop-high-day | main draws past 128 m | p50 36 p95 50 worst 67 total 32007
+exit-desktop-high-day | main draws past 32 m | p50 44 p95 64 worst 78 total 41126
+exit-desktop-high-day | main draws past 64 m | p50 44 p95 61 worst 73 total 39156
+exit-desktop-high-day | main instances | p50 7078 p95 8870 worst 9513 total 5484078
+exit-desktop-high-day | main mesh draws | p50 6583 p95 8426 worst 9101 total 5032918
+exit-desktop-high-day | main triangles | p50 2199225 p95 2688596 worst 2867087 total 1718875403
+exit-desktop-high-day | main triangles in cells past 128 m | p50 83640 p95 123019 worst 157967 total 74631564
+exit-desktop-high-day | main triangles in cells past 32 m | p50 110513 p95 156764 worst 190172 total 98683131
+exit-desktop-high-day | main triangles in cells past 64 m | p50 102790 p95 147952 worst 176868 total 93043026
+exit-desktop-high-day | main triangles past 128 m | p50 86984 p95 128345 worst 161028 total 78475916
+exit-desktop-high-day | main triangles past 32 m | p50 112163 p95 156764 worst 190172 total 99913106
+exit-desktop-high-day | main triangles past 64 m | p50 105844 p95 150523 worst 176868 total 95183827
+exit-desktop-high-day | median run | p50 3 p95 4 worst 4 total 2644
+exit-desktop-high-day | mesh draws considered | p50 1358 p95 2197 worst 2428 total 1342698
+exit-desktop-high-day | mesh pool capacity | p50 10551296 p95 13697024 worst 13697024 total 11238342656
+exit-desktop-high-day | mesh pool floor | p50 10551296 p95 13697024 worst 13697024 total 11238342656
+exit-desktop-high-day | moon shafts | not exercised
+exit-desktop-high-day | moving shadow casters | not exercised
+exit-desktop-high-day | outline draws | p50 14 p95 14 worst 14 total 14000
+exit-desktop-high-day | pipelines built on first use | not exercised
+exit-desktop-high-day | pipelines built on the frame's thread | not exercised
+exit-desktop-high-day | pipelines prewarmed | p50 171 p95 171 worst 171 total 171
+exit-desktop-high-day | pipelines rebuilt | not exercised
+exit-desktop-high-day | pipelines set | p50 41 p95 121 worst 135 total 59900
+exit-desktop-high-day | planar characters | not exercised
+exit-desktop-high-day | planar frames | not exercised
+exit-desktop-high-day | poses evaluated | not exercised
+exit-desktop-high-day | poses held | not exercised
+exit-desktop-high-day | post draws | p50 10 p95 10 worst 10 total 10000
+exit-desktop-high-day | powered forced | not exercised
+exit-desktop-high-day | powered held | not exercised
+exit-desktop-high-day | powered late | not exercised
+exit-desktop-high-day | powered refused | not exercised
+exit-desktop-high-day | powered started | not exercised
+exit-desktop-high-day | precipitation drops | p50 4800 p95 8000 worst 8000 total 4148958
+exit-desktop-high-day | precipitation layers | p50 1 p95 2 worst 2 total 798
+exit-desktop-high-day | precipitation passes | p50 1 p95 1 worst 1 total 747
+exit-desktop-high-day | precipitation pipelines | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | precipitation sheets | p50 3 p95 3 worst 6 total 2037
+exit-desktop-high-day | precipitation shelter bytes | p50 294912 p95 294912 worst 294912 total 294912000
+exit-desktop-high-day | probe dispatches | p50 25 p95 25 worst 25 total 25000
+exit-desktop-high-day | probe key bytes | p50 31457280 p95 31457280 worst 31457280 total 31457280000
+exit-desktop-high-day | probe lookups at an edge | not exercised
+exit-desktop-high-day | probe lookups by class | not exercised
+exit-desktop-high-day | probe lookups in open cells | not exercised
+exit-desktop-high-day | probe lookups outside the grid | not exercised
+exit-desktop-high-day | probe lookups read whole | not exercised
+exit-desktop-high-day | probe set read unmade | not exercised
+exit-desktop-high-day | probe sets held | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | probes composed | p50 5 p95 5 worst 5 total 5000
+exit-desktop-high-day | ragdoll contacts | not exercised
+exit-desktop-high-day | ragdoll ground dropped | not exercised
+exit-desktop-high-day | ragdoll joint solves | not exercised
+exit-desktop-high-day | ragdoll sub-steps | not exercised
+exit-desktop-high-day | ragdolls held | not exercised
+exit-desktop-high-day | ragdolls lost | not exercised
+exit-desktop-high-day | ragdolls meeting | not exercised
+exit-desktop-high-day | ragdolls refused | not exercised
+exit-desktop-high-day | ragdolls rested | not exercised
+exit-desktop-high-day | reads held | not exercised
+exit-desktop-high-day | received capsule slots | not exercised
+exit-desktop-high-day | received map slots | not exercised
+exit-desktop-high-day | received slots traded | not exercised
+exit-desktop-high-day | run instances | p50 82 p95 154 worst 187 total 81357
+exit-desktop-high-day | runs | p50 28 p95 44 worst 52 total 25545
+exit-desktop-high-day | scene instances | p50 101 p95 163 worst 180 total 98449
+exit-desktop-high-day | scene prepass character triangles | p50 33646 p95 33646 worst 33646 total 33646000
+exit-desktop-high-day | scene prepass draws | p50 54 p95 85 worst 109 total 55278
+exit-desktop-high-day | scene prepass draws in cells past 64 m | p50 44 p95 59 worst 70 total 37928
+exit-desktop-high-day | scene prepass draws past 64 m | p50 44 p95 61 worst 73 total 39156
+exit-desktop-high-day | scene prepass triangles in cells past 64 m | p50 102790 p95 147952 worst 176868 total 93043026
+exit-desktop-high-day | scene prepass triangles past 64 m | p50 105844 p95 150523 worst 176868 total 95183827
+exit-desktop-high-day | shadow capsules | not exercised
+exit-desktop-high-day | shadow character triangles | p50 36038 p95 36038 worst 36038 total 36038000
+exit-desktop-high-day | shadow draws above level 0 | p50 0 p95 288 worst 378 total 57470
+exit-desktop-high-day | shadow draws in cells past 64 m | p50 46 p95 92 worst 124 total 43402
+exit-desktop-high-day | shadow draws past 128 m | p50 34 p95 68 worst 96 total 31585
+exit-desktop-high-day | shadow draws past 32 m | p50 56 p95 114 worst 140 total 53914
+exit-desktop-high-day | shadow draws past 64 m | p50 48 p95 100 worst 130 total 46264
+exit-desktop-high-day | shadow lookups classified lit | not exercised
+exit-desktop-high-day | shadow lookups classified shadowed | not exercised
+exit-desktop-high-day | shadow lookups filtered | not exercised
+exit-desktop-high-day | shadow lookups past the cascades | not exercised
+exit-desktop-high-day | shadow mesh draws | p50 113 p95 1673 worst 2540 total 416600
+exit-desktop-high-day | shadow triangles | p50 378744 p95 834833 worst 942068 total 405306368
+exit-desktop-high-day | shadow triangles in cells past 64 m | p50 115274 p95 226265 worst 306888 total 109267793
+exit-desktop-high-day | shadow triangles past 128 m | p50 84602 p95 170753 worst 258369 total 79545983
+exit-desktop-high-day | shadow triangles past 32 m | p50 146343 p95 280581 worst 350518 total 134685911
+exit-desktop-high-day | shadow triangles past 64 m | p50 124126 p95 248733 worst 323931 total 116359212
+exit-desktop-high-day | shedding chunks | not exercised
+exit-desktop-high-day | skinned again with the same pose | not exercised
+exit-desktop-high-day | skinned instances | not exercised
+exit-desktop-high-day | skinned instances above level 0 | not exercised
+exit-desktop-high-day | skinned instances with vertices that held still | not exercised
+exit-desktop-high-day | skinned vertices | not exercised
+exit-desktop-high-day | skinned vertices that held still | not exercised
+exit-desktop-high-day | sky optics | p50 0 p95 1 worst 1 total 267
+exit-desktop-high-day | sky pipelines | p50 38 p95 38 worst 38 total 38000
+exit-desktop-high-day | snow press bodies | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | snow press bytes | p50 1048576 p95 1048576 worst 1048576 total 1048576000
+exit-desktop-high-day | snow press refills | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | snow press starts | not exercised
+exit-desktop-high-day | snow press texels | p50 262144 p95 262144 worst 262144 total 262144000
+exit-desktop-high-day | spot draws | not exercised
+exit-desktop-high-day | spot load bytes | not exercised
+exit-desktop-high-day | spot tiles cached | not exercised
+exit-desktop-high-day | spot tiles redrawn | not exercised
+exit-desktop-high-day | spring chains in wind | not exercised
+exit-desktop-high-day | spring entries | not exercised
+exit-desktop-high-day | spring rigs in wind | not exercised
+exit-desktop-high-day | spring rigs stepped | not exercised
+exit-desktop-high-day | ssr fallbacks | not exercised
+exit-desktop-high-day | ssr frames | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | ssr hits | not exercised
+exit-desktop-high-day | ssr marched | not exercised
+exit-desktop-high-day | ssr pixels | p50 14400 p95 14400 worst 14400 total 14400000
+exit-desktop-high-day | ssr water | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | stamp atlas bytes | p50 5592400 p95 5592400 worst 5592400 total 5592400000
+exit-desktop-high-day | stamps drawn | p50 0 p95 64 worst 64 total 24197
+exit-desktop-high-day | stamps laid | p50 0 p95 1 worst 1 total 81
+exit-desktop-high-day | stamps live | p50 0 p95 64 worst 64 total 24197
+exit-desktop-high-day | stamps refilled | not exercised
+exit-desktop-high-day | stateless bytes | p50 0 p95 704 worst 864 total 112576
+exit-desktop-high-day | stateless culled | not exercised
+exit-desktop-high-day | stateless draws | p50 0 p95 1 worst 1 total 154
+exit-desktop-high-day | stateless instances | p50 0 p95 3 worst 5 total 514
+exit-desktop-high-day | stateless left out | not exercised
+exit-desktop-high-day | stateless particles | p50 0 p95 450 worst 450 total 65400
+exit-desktop-high-day | stateless particles left out | not exercised
+exit-desktop-high-day | stateless written | p50 0 p95 3 worst 5 total 514
+exit-desktop-high-day | stepped sprites | not exercised
+exit-desktop-high-day | storm cells | p50 0 p95 4 worst 4 total 1024
+exit-desktop-high-day | storm deck | p50 0 p95 1 worst 1 total 257
+exit-desktop-high-day | streamed texture bytes | p50 116197690 p95 116197690 worst 116197690 total 116080213648
+exit-desktop-high-day | streamed texture pool | not exercised
+exit-desktop-high-day | temporal draws | p50 1 p95 4 worst 6 total 1257
+exit-desktop-high-day | terrain cast patches | p50 217 p95 296 worst 315 total 196423
+exit-desktop-high-day | terrain light lists | not exercised
+exit-desktop-high-day | terrain pages resident | p50 51 p95 58 worst 61 total 50615
+exit-desktop-high-day | terrain pages uploaded | p50 0 p95 1 worst 2 total 56
+exit-desktop-high-day | terrain patches | p50 110 p95 124 worst 128 total 107083
+exit-desktop-high-day | terrain patches at level 0 | p50 32 p95 34 worst 34 total 31512
+exit-desktop-high-day | terrain patches at level 1 | p50 23 p95 25 worst 27 total 23241
+exit-desktop-high-day | terrain patches at level 2 | p50 23 p95 25 worst 26 total 22636
+exit-desktop-high-day | terrain patches at level 3 | p50 21 p95 24 worst 25 total 18826
+exit-desktop-high-day | terrain patches at level 4 | p50 10 p95 22 worst 25 total 10170
+exit-desktop-high-day | terrain patches at level 5 | p50 0 p95 4 worst 5 total 698
+exit-desktop-high-day | terrain patches at level 6 | not exercised
+exit-desktop-high-day | terrain patches at level 7 | not exercised
+exit-desktop-high-day | terrain patches lit | not exercised
+exit-desktop-high-day | texture bytes raised | p50 0 p95 0 worst 196608 total 196608
+exit-desktop-high-day | texture bytes wanted | not exercised
+exit-desktop-high-day | texture levels lowered | not exercised
+exit-desktop-high-day | texture levels raised | p50 0 p95 0 worst 3 total 3
+exit-desktop-high-day | texture lowers waiting | not exercised
+exit-desktop-high-day | texture pool bytes | p50 116233856 p95 116233856 worst 116233856 total 116115716608
+exit-desktop-high-day | texture tail bytes | p50 20920634 p95 20920634 worst 20920634 total 20891238032
+exit-desktop-high-day | textured sprites | not exercised
+exit-desktop-high-day | textures in debt | not exercised
+exit-desktop-high-day | triangles | p50 4751082 p95 5883989 worst 6275219 total 3794438080
+exit-desktop-high-day | triangles past 64 m | p50 322063 p95 517727 worst 586907 total 306726866
+exit-desktop-high-day | ui draws | not exercised
+exit-desktop-high-day | ui quads | not exercised
+exit-desktop-high-day | uncovered draws | not exercised
+exit-desktop-high-day | uncovered triangles | not exercised
+exit-desktop-high-day | unseen draws | not exercised
+exit-desktop-high-day | unseen draws past 64 m | not exercised
+exit-desktop-high-day | unseen draws tested | not exercised
+exit-desktop-high-day | unseen triangles | not exercised
+exit-desktop-high-day | unseen triangles past 64 m | not exercised
+exit-desktop-high-day | unseen triangles tested | not exercised
+exit-desktop-high-day | upscale draws | not exercised
+exit-desktop-high-day | upscale groups | not exercised
+exit-desktop-high-day | vertices skinned again with the same pose | not exercised
+exit-desktop-high-day | vfx mesh particles | not exercised
+exit-desktop-high-day | vfx mesh runs | not exercised
+exit-desktop-high-day | vfx ribbon points | not exercised
+exit-desktop-high-day | water bound pixels | p50 57860 p95 115446 worst 123840 total 68881385
+exit-desktop-high-day | water dive passes | not exercised
+exit-desktop-high-day | water draws | p50 1 p95 3 worst 3 total 1880
+exit-desktop-high-day | water flowing | p50 1 p95 1 worst 1 total 524
+exit-desktop-high-day | water frames under water | not exercised
+exit-desktop-high-day | water grid draws | p50 8 p95 8 worst 8 total 8000
+exit-desktop-high-day | water grid vertices | p50 24065 p95 24065 worst 24065 total 24065000
+exit-desktop-high-day | water info bytes | p50 343592 p95 343592 worst 343592 total 343592000
+exit-desktop-high-day | water rain ring layers | p50 0 p95 3 worst 3 total 1080
+exit-desktop-high-day | water refraction bytes | p50 115200 p95 115200 worst 115200 total 115200000
+exit-desktop-high-day | water refraction copies | p50 1 p95 1 worst 1 total 1000
+exit-desktop-high-day | water ring events | not exercised
+exit-desktop-high-day | water ring events dropped | not exercised
+exit-desktop-high-day | water sites | not exercised
+exit-desktop-high-day | water sites firing | not exercised
+exit-desktop-high-day | water splashes | not exercised
+exit-desktop-high-day | water splashes dropped | not exercised
+exit-desktop-high-day | water swim events dropped | not exercised
+exit-desktop-high-day | water twin evaluations | p50 0 p95 48 worst 48 total 8746
+exit-desktop-high-day | water underside draws | p50 0 p95 2 worst 2 total 536
+exit-desktop-high-day | water waders | not exercised
+exit-desktop-high-day | water wading marks | not exercised
+exit-desktop-high-day | water wading wake points | not exercised
+exit-desktop-high-day | water waves | p50 4 p95 8 worst 8 total 4140
+exit-desktop-high-day | wet characters | p50 1 p95 1 worst 1 total 957
+exit-desktop-high-day | wet ring layers | p50 0 p95 3 worst 3 total 1002
+exit-desktop-high-day | wet shelter | p50 1 p95 1 worst 1 total 931
+exit-desktop-high-day | wet streaks | p50 0 p95 1 worst 1 total 334
+exit-desktop-high-day | world effect lights | not exercised
+exit-desktop-high-day | world effect pixels | p50 0 p95 7 worst 175 total 2180
+exit-desktop-high-day | world effects | p50 2 p95 9 worst 15 total 3513
+exit-desktop-high-day | world effects resident | p50 2 p95 8 worst 9 total 2801
+exit-desktop-high-day | world effects spawned | not exercised
+exit-desktop-high-day | world effects stopped | p50 0 p95 0 worst 1 total 1
+exit-desktop-high-day | world effects stopped by distance | p50 1 p95 6 worst 7 total 2228
+exit-desktop-high-day | world effects thinned | p50 0 p95 2 worst 4 total 295
+exit-desktop-high-day | world events | not exercised
+exit-desktop-high-day | world mesh particles | not exercised
+exit-desktop-high-day | world mesh particles dropped | not exercised
+exit-desktop-high-day | world particles | p50 0 p95 406 worst 611 total 42161
+exit-desktop-high-day | world stateless | p50 0 p95 3 worst 5 total 514
+exit-desktop-high-day | world strip points | not exercised
+exit-desktop-high-day | world strips | not exercised
+exit-desktop-high-day | worst texture debt frames | not exercised
+exit-desktop-high-day | zone grass chunks held | p50 64 p95 68 worst 69 total 45972
+exit-desktop-high-day | zone grass chunks let go | p50 0 p95 2 worst 4 total 294
+exit-desktop-high-day | zone grass chunks queued | p50 0 p95 1 worst 4 total 277
+exit-desktop-high-day | zone grass chunks sent | p50 0 p95 1 worst 2 total 204
+exit-desktop-high-day | zone grass chunks started | p50 0 p95 1 worst 4 total 277
+exit-desktop-high-day | zone grass clumps held | p50 19135 p95 23325 worst 24524 total 14401154
+exit-desktop-high-day | zone resident kinds | p50 12 p95 12 worst 12 total 12000
+exit-desktop-high-day | zone scatter bytes held | p50 322288 p95 382048 worst 396800 total 242950064
+exit-desktop-high-day | zone scatter cells held | p50 85 p95 94 worst 98 total 83977
+exit-desktop-high-day | zone scatter cells sent | p50 0 p95 2 worst 5 total 444
+exit-desktop-high-day | zone scatter cells taken out | p50 0 p95 0 worst 5 total 58
+exit-desktop-high-day | zone scatter plants held | p50 20143 p95 23878 worst 24800 total 15184379
+
+exit-mobile-low-day | adaptation passes | not exercised
+exit-mobile-low-day | ambient characters in view | not exercised
+exit-mobile-low-day | ambient characters spawned | not exercised
+exit-mobile-low-day | ambient dispatches | p50 5 p95 5 worst 20 total 3785
+exit-mobile-low-day | ambient in the far band | not exercised
+exit-mobile-low-day | ambient in the middle band | not exercised
+exit-mobile-low-day | ambient kinds | p50 0 p95 1 worst 1 total 103
+exit-mobile-low-day | ambient kinds missing | not exercised
+exit-mobile-low-day | ambient motes | p50 0 p95 150 worst 240 total 17790
+exit-mobile-low-day | ambient motes fading | p50 0 p95 150 worst 150 total 7650
+exit-mobile-low-day | ambient motes first kind | p50 0 p95 150 worst 240 total 17790
+exit-mobile-low-day | ambient motes left out | p50 0 p95 300 worst 300 total 24660
+exit-mobile-low-day | ambient motes second kind | not exercised
+exit-mobile-low-day | ambient motes third kind | not exercised
+exit-mobile-low-day | ambient spring rigs | not exercised
+exit-mobile-low-day | animation jobs | not exercised
+exit-mobile-low-day | ao capsules | p50 1 p95 1 worst 1 total 1000
+exit-mobile-low-day | banded sprites | not exercised
+exit-mobile-low-day | banded strips drawn | not exercised
+exit-mobile-low-day | beam passes | not exercised
+exit-mobile-low-day | beams drawn | p50 0 p95 2 worst 3 total 183
+exit-mobile-low-day | beams offered | p50 0 p95 3 worst 4 total 255
+exit-mobile-low-day | bend sprites drawn | not exercised
+exit-mobile-low-day | breath puffs live | p50 0 p95 1 worst 1 total 196
+exit-mobile-low-day | bytes admitted | p50 0 p95 0 worst 196824 total 555960
+exit-mobile-low-day | bytes decoded waiting | not exercised
+exit-mobile-low-day | bytes given back | not exercised
+exit-mobile-low-day | bytes over budget in use | not exercised
+exit-mobile-low-day | cached cascades redrawn | not exercised
+exit-mobile-low-day | capsule bits in fullest cluster | p50 2 p95 2 worst 2 total 2000
+exit-mobile-low-day | capsule bits set | p50 134 p95 167 worst 187 total 131269
+exit-mobile-low-day | capsule clusters marked | p50 107 p95 137 worst 157 total 104318
+exit-mobile-low-day | carried lights drawn | p50 0 p95 0 worst 1 total 17
+exit-mobile-low-day | cascade 0 draws | p50 2 p95 15 worst 21 total 3634
+exit-mobile-low-day | cascade 1 draws | p50 13 p95 42 worst 51 total 16377
+exit-mobile-low-day | cascade 2 draws | not exercised
+exit-mobile-low-day | cascade 3 draws | not exercised
+exit-mobile-low-day | cascade bounds reduced | not exercised
+exit-mobile-low-day | cascades drawn | p50 2 p95 2 worst 2 total 2000
+exit-mobile-low-day | cells drawn as proxies | not exercised
+exit-mobile-low-day | character map draws | not exercised
+exit-mobile-low-day | character pixels | not exercised
+exit-mobile-low-day | character prepass draws | p50 11 p95 11 worst 11 total 11000
+exit-mobile-low-day | character prepass triangles | p50 21784 p95 21784 worst 21784 total 21784000
+exit-mobile-low-day | characters animated | not exercised
+exit-mobile-low-day | characters breathing | p50 1 p95 1 worst 1 total 558
+exit-mobile-low-day | characters thinned | not exercised
+exit-mobile-low-day | clearance parts solved | not exercised
+exit-mobile-low-day | clearance solves | not exercised
+exit-mobile-low-day | clearance whole solves | not exercised
+exit-mobile-low-day | cloud shadows | not exercised
+exit-mobile-low-day | cloud shaft pipelines | not exercised
+exit-mobile-low-day | cloud shafts | not exercised
+exit-mobile-low-day | combat effect lights | not exercised
+exit-mobile-low-day | combat effect pixels | not exercised
+exit-mobile-low-day | combat effects | not exercised
+exit-mobile-low-day | combat effects stopped by distance | not exercised
+exit-mobile-low-day | combat effects thinned | not exercised
+exit-mobile-low-day | combat events | not exercised
+exit-mobile-low-day | combat mesh particles | not exercised
+exit-mobile-low-day | combat mesh particles dropped | not exercised
+exit-mobile-low-day | combat particles | not exercised
+exit-mobile-low-day | combat ribbon points dropped | not exercised
+exit-mobile-low-day | combat stateless | not exercised
+exit-mobile-low-day | combat strip points | not exercised
+exit-mobile-low-day | combat strips | not exercised
+exit-mobile-low-day | cover frames | p50 1 p95 1 worst 1 total 648
+exit-mobile-low-day | cover frost | p50 200 p95 741 worst 800 total 224423
+exit-mobile-low-day | cover glints | not exercised
+exit-mobile-low-day | cover sand | not exercised
+exit-mobile-low-day | cover snow | p50 18 p95 67 worst 67 total 30188
+exit-mobile-low-day | culled by a pass | p50 170 p95 232 worst 267 total 153841
+exit-mobile-low-day | culled by distance | not exercised
+exit-mobile-low-day | culled by size | p50 0 p95 0 worst 14 total 241
+exit-mobile-low-day | culled by view | p50 62 p95 92 worst 102 total 57018
+exit-mobile-low-day | culled past outline cutoff | not exercised
+exit-mobile-low-day | dark fog volumes drawn | p50 0 p95 1 worst 1 total 283
+exit-mobile-low-day | decals drawn | not exercised
+exit-mobile-low-day | draw calls | p50 92 p95 148 worst 162 total 96919
+exit-mobile-low-day | draw instances | p50 1885 p95 2851 worst 3175 total 1898522
+exit-mobile-low-day | draws past 64 m | p50 20 p95 34 worst 47 total 18523
+exit-mobile-low-day | draws proxies stood in for | not exercised
+exit-mobile-low-day | draws untested for unseen | not exercised
+exit-mobile-low-day | effect atlas bytes | not exercised
+exit-mobile-low-day | effect atlas layers | not exercised
+exit-mobile-low-day | effect lights refused | not exercised
+exit-mobile-low-day | effect mesh particle pixels | not exercised
+exit-mobile-low-day | effect pixels | p50 0 p95 1 worst 167 total 1768
+exit-mobile-low-day | effect sprites | p50 0 p95 10 worst 92 total 2174
+exit-mobile-low-day | effect stateless pixels | p50 0 p95 27 worst 766 total 4985
+exit-mobile-low-day | effects culled | p50 0 p95 1 worst 3 total 278
+exit-mobile-low-day | effects tested | p50 0 p95 3 worst 6 total 604
+exit-mobile-low-day | entities in the zone | p50 158 p95 158 worst 158 total 158
+exit-mobile-low-day | entities placed | p50 955 p95 955 worst 955 total 955
+exit-mobile-low-day | entities removed | p50 797 p95 797 worst 797 total 797
+exit-mobile-low-day | face clips refused | not exercised
+exit-mobile-low-day | field atlas bytes | p50 16777536 p95 16777536 worst 16777536 total 16777536000
+exit-mobile-low-day | field atlas levels skipped | not exercised
+exit-mobile-low-day | field caster chunks | p50 0 p95 73 worst 113 total 11566
+exit-mobile-low-day | field caster draws | p50 0 p95 40 worst 52 total 7592
+exit-mobile-low-day | field caster draws over the cap | not exercised
+exit-mobile-low-day | field chunks culled | p50 207 p95 538 worst 643 total 225381
+exit-mobile-low-day | field chunks drawn | p50 64 p95 149 worst 231 total 57717
+exit-mobile-low-day | field chunks fading | not exercised
+exit-mobile-low-day | field chunks lit again | p50 0 p95 57 worst 76 total 5727
+exit-mobile-low-day | field draws | p50 6 p95 34 worst 40 total 10023
+exit-mobile-low-day | field draws over the cap | p50 0 p95 0 worst 1 total 2
+exit-mobile-low-day | field fades over the cap | not exercised
+exit-mobile-low-day | field impostor draws | p50 0 p95 3 worst 6 total 515
+exit-mobile-low-day | field impostors drawn | p50 0 p95 7 worst 20 total 1199
+exit-mobile-low-day | field light lists | p50 0 p95 2 worst 3 total 199
+exit-mobile-low-day | field light lists over room | not exercised
+exit-mobile-low-day | field plant bytes uploaded | p50 0 p95 2512 worst 18784 total 253200
+exit-mobile-low-day | field plant hole bytes | p50 11168 p95 30704 worst 44640 total 12619056
+exit-mobile-low-day | field plant writes | p50 0 p95 1 worst 2 total 90
+exit-mobile-low-day | field plants at level 0 | p50 717 p95 1042 worst 1173 total 569424
+exit-mobile-low-day | field plants at level 1 | p50 0 p95 3 worst 14 total 497
+exit-mobile-low-day | field plants at level 2 | p50 0 p95 7 worst 17 total 1139
+exit-mobile-low-day | field plants at level 3 | p50 0 p95 9 worst 20 total 1486
+exit-mobile-low-day | field plants cast as cards | p50 0 p95 81 worst 144 total 10537
+exit-mobile-low-day | field plants cast as proxies | p50 0 p95 37 worst 45 total 6402
+exit-mobile-low-day | field repacks | p50 0 p95 0 worst 1 total 1
+exit-mobile-low-day | field resident bytes | p50 68608 p95 165888 worst 165888 total 105289728
+exit-mobile-low-day | field runs | p50 32 p95 92 worst 128 total 34667
+exit-mobile-low-day | field spot chunks | not exercised
+exit-mobile-low-day | field spot draws | not exercised
+exit-mobile-low-day | field spot draws over the cap | not exercised
+exit-mobile-low-day | field vines drawn | not exercised
+exit-mobile-low-day | field vines held | not exercised
+exit-mobile-low-day | flat upscale groups | not exercised
+exit-mobile-low-day | floater contacts | not exercised
+exit-mobile-low-day | floater ground queries | not exercised
+exit-mobile-low-day | floater ground stops | not exercised
+exit-mobile-low-day | floaters | p50 0 p95 0 worst 17 total 814
+exit-mobile-low-day | floaters riding | p50 0 p95 0 worst 16 total 800
+exit-mobile-low-day | fog volumes drawn | p50 2 p95 4 worst 4 total 1726
+exit-mobile-low-day | fog volumes in the zone | p50 11 p95 11 worst 11 total 11000
+exit-mobile-low-day | foliage weather frames | p50 1 p95 1 worst 1 total 648
+exit-mobile-low-day | foliage weather pipelines | p50 5 p95 5 worst 5 total 5000
+exit-mobile-low-day | frame thread loads | not exercised
+exit-mobile-low-day | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 1056000
+exit-mobile-low-day | frames waiting on a pipeline | not exercised
+exit-mobile-low-day | frames with effects tested | p50 0 p95 1 worst 1 total 361
+exit-mobile-low-day | frames with every effect culled | p50 0 p95 1 worst 1 total 148
+exit-mobile-low-day | froxel frame lights | not exercised
+exit-mobile-low-day | froxel lights left to beams | not exercised
+exit-mobile-low-day | froxels lit | not exercised
+exit-mobile-low-day | glare frames | not exercised
+exit-mobile-low-day | glare reads | not exercised
+exit-mobile-low-day | grass trail blasts | not exercised
+exit-mobile-low-day | grass trail refills | not exercised
+exit-mobile-low-day | grass trail starts | not exercised
+exit-mobile-low-day | grass trail texels brought in | not exercised
+exit-mobile-low-day | grass trail writes | p50 1 p95 1 worst 1 total 1000
+exit-mobile-low-day | held off screen | not exercised
+exit-mobile-low-day | hull pixels | not exercised
+exit-mobile-low-day | ice bound pixels | p50 0 p95 16188 worst 57600 total 3009923
+exit-mobile-low-day | ice draws | p50 0 p95 1 worst 1 total 440
+exit-mobile-low-day | ice frames | p50 0 p95 1 worst 1 total 440
+exit-mobile-low-day | ice pipelines | p50 1 p95 1 worst 1 total 1000
+exit-mobile-low-day | inset drawn bytes | not exercised
+exit-mobile-low-day | inset draws | not exercised
+exit-mobile-low-day | inset held bytes | not exercised
+exit-mobile-low-day | instances proxies stood in for | not exercised
+exit-mobile-low-day | joints | not exercised
+exit-mobile-low-day | leaf bursts | not exercised
+exit-mobile-low-day | leaves live | not exercised
+exit-mobile-low-day | level switches | not exercised
+exit-mobile-low-day | light steps | p50 0 p95 1 worst 1 total 127
+exit-mobile-low-day | light steps held | p50 0 p95 1 worst 1 total 445
+exit-mobile-low-day | lightning flash | not exercised
+exit-mobile-low-day | lights | p50 0 p95 4 worst 6 total 478
+exit-mobile-low-day | lights dropped | not exercised
+exit-mobile-low-day | lights lifting darkness | p50 0 p95 2 worst 2 total 283
+exit-mobile-low-day | lod0 draws | p50 945 p95 1376 worst 1607 total 769662
+exit-mobile-low-day | lod1+ draws | p50 0 p95 94 worst 127 total 19169
+exit-mobile-low-day | longest run | p50 2 p95 4 worst 12 total 2271
+exit-mobile-low-day | main character triangles | p50 42208 p95 42208 worst 42208 total 42208000
+exit-mobile-low-day | main control map draws | p50 2 p95 2 worst 2 total 2000
+exit-mobile-low-day | main draws | p50 58 p95 83 worst 94 total 57908
+exit-mobile-low-day | main draws above level 0 | p50 0 p95 40 worst 73 total 7443
+exit-mobile-low-day | main draws in cells past 128 m | p50 2 p95 10 worst 26 total 3253
+exit-mobile-low-day | main draws in cells past 32 m | p50 14 p95 24 worst 39 total 13348
+exit-mobile-low-day | main draws in cells past 64 m | p50 12 p95 20 worst 33 total 10853
+exit-mobile-low-day | main draws past 128 m | p50 4 p95 12 worst 28 total 4981
+exit-mobile-low-day | main draws past 32 m | p50 16 p95 26 worst 39 total 14041
+exit-mobile-low-day | main draws past 64 m | p50 12 p95 22 worst 34 total 12077
+exit-mobile-low-day | main instances | p50 1718 p95 2673 worst 2892 total 1716194
+exit-mobile-low-day | main mesh draws | p50 906 p95 1321 worst 1567 total 733483
+exit-mobile-low-day | main triangles | p50 393195 p95 522753 worst 587545 total 334874440
+exit-mobile-low-day | main triangles in cells past 128 m | p50 5735 p95 26716 worst 65360 total 8071667
+exit-mobile-low-day | main triangles in cells past 32 m | p50 34296 p95 61070 worst 97565 total 31911449
+exit-mobile-low-day | main triangles in cells past 64 m | p50 27809 p95 53579 worst 84093 total 26294941
+exit-mobile-low-day | main triangles past 128 m | p50 10268 p95 30827 worst 68421 total 11834086
+exit-mobile-low-day | main triangles past 32 m | p50 35262 p95 62767 worst 97565 total 33141424
+exit-mobile-low-day | main triangles past 64 m | p50 29828 p95 54841 worst 84093 total 28427890
+exit-mobile-low-day | median run | p50 2 p95 3 worst 3 total 1687
+exit-mobile-low-day | mesh draws considered | p50 303 p95 405 worst 456 total 274176
+exit-mobile-low-day | mesh pool capacity | p50 10534912 p95 10534912 worst 10534912 total 10522681344
+exit-mobile-low-day | mesh pool floor | p50 10534912 p95 10534912 worst 10534912 total 10522681344
+exit-mobile-low-day | moon shafts | not exercised
+exit-mobile-low-day | moving shadow casters | not exercised
+exit-mobile-low-day | outline draws | p50 7 p95 7 worst 7 total 7000
+exit-mobile-low-day | pipelines built on first use | not exercised
+exit-mobile-low-day | pipelines built on the frame's thread | not exercised
+exit-mobile-low-day | pipelines prewarmed | p50 134 p95 134 worst 134 total 134
+exit-mobile-low-day | pipelines rebuilt | not exercised
+exit-mobile-low-day | pipelines set | p50 25 p95 56 worst 65 total 29878
+exit-mobile-low-day | planar characters | not exercised
+exit-mobile-low-day | planar frames | not exercised
+exit-mobile-low-day | poses evaluated | not exercised
+exit-mobile-low-day | poses held | not exercised
+exit-mobile-low-day | post draws | p50 8 p95 8 worst 8 total 8000
+exit-mobile-low-day | powered forced | not exercised
+exit-mobile-low-day | powered held | not exercised
+exit-mobile-low-day | powered late | not exercised
+exit-mobile-low-day | powered refused | not exercised
+exit-mobile-low-day | powered started | not exercised
+exit-mobile-low-day | precipitation drops | p50 720 p95 1200 worst 1200 total 622349
+exit-mobile-low-day | precipitation layers | p50 1 p95 1 worst 2 total 795
+exit-mobile-low-day | precipitation passes | not exercised
+exit-mobile-low-day | precipitation pipelines | p50 1 p95 1 worst 1 total 1000
+exit-mobile-low-day | precipitation sheets | p50 1 p95 1 worst 2 total 679
+exit-mobile-low-day | precipitation shelter bytes | p50 73728 p95 73728 worst 73728 total 73728000
+exit-mobile-low-day | probe dispatches | p50 0 p95 0 worst 15 total 285
+exit-mobile-low-day | probe key bytes | p50 1966080 p95 1966080 worst 1966080 total 1966080000
+exit-mobile-low-day | probe lookups at an edge | not exercised
+exit-mobile-low-day | probe lookups by class | not exercised
+exit-mobile-low-day | probe lookups in open cells | not exercised
+exit-mobile-low-day | probe lookups outside the grid | not exercised
+exit-mobile-low-day | probe lookups read whole | not exercised
+exit-mobile-low-day | probe set read unmade | not exercised
+exit-mobile-low-day | probe sets held | p50 1 p95 1 worst 1 total 1000
+exit-mobile-low-day | probes composed | p50 0 p95 0 worst 5 total 95
+exit-mobile-low-day | ragdoll contacts | not exercised
+exit-mobile-low-day | ragdoll ground dropped | not exercised
+exit-mobile-low-day | ragdoll joint solves | not exercised
+exit-mobile-low-day | ragdoll sub-steps | not exercised
+exit-mobile-low-day | ragdolls held | not exercised
+exit-mobile-low-day | ragdolls lost | not exercised
+exit-mobile-low-day | ragdolls meeting | not exercised
+exit-mobile-low-day | ragdolls refused | not exercised
+exit-mobile-low-day | ragdolls rested | not exercised
+exit-mobile-low-day | reads held | not exercised
+exit-mobile-low-day | received capsule slots | not exercised
+exit-mobile-low-day | received map slots | not exercised
+exit-mobile-low-day | received slots traded | not exercised
+exit-mobile-low-day | run instances | p50 12 p95 28 worst 46 total 12910
+exit-mobile-low-day | runs | p50 6 p95 12 worst 18 total 5680
+exit-mobile-low-day | scene instances | p50 42 p95 63 worst 77 total 38028
+exit-mobile-low-day | scene prepass character triangles | not exercised
+exit-mobile-low-day | scene prepass draws | not exercised
+exit-mobile-low-day | scene prepass draws in cells past 64 m | not exercised
+exit-mobile-low-day | scene prepass draws past 64 m | not exercised
+exit-mobile-low-day | scene prepass triangles in cells past 64 m | not exercised
+exit-mobile-low-day | scene prepass triangles past 64 m | not exercised
+exit-mobile-low-day | shadow capsules | p50 1 p95 1 worst 1 total 1000
+exit-mobile-low-day | shadow character triangles | not exercised
+exit-mobile-low-day | shadow draws above level 0 | p50 0 p95 64 worst 90 total 11726
+exit-mobile-low-day | shadow draws in cells past 64 m | p50 4 p95 12 worst 20 total 5185
+exit-mobile-low-day | shadow draws past 128 m | p50 0 p95 6 worst 12 total 1246
+exit-mobile-low-day | shadow draws past 32 m | p50 10 p95 18 worst 27 total 9847
+exit-mobile-low-day | shadow draws past 64 m | p50 6 p95 14 worst 20 total 6446
+exit-mobile-low-day | shadow lookups classified lit | not exercised
+exit-mobile-low-day | shadow lookups classified shadowed | not exercised
+exit-mobile-low-day | shadow lookups filtered | not exercised
+exit-mobile-low-day | shadow lookups past the cascades | not exercised
+exit-mobile-low-day | shadow mesh draws | p50 16 p95 223 worst 327 total 44348
+exit-mobile-low-day | shadow triangles | p50 52283 p95 157924 worst 223618 total 66194245
+exit-mobile-low-day | shadow triangles in cells past 64 m | p50 11910 p95 33103 worst 51686 total 13311373
+exit-mobile-low-day | shadow triangles past 128 m | p50 0 p95 14062 worst 30747 total 3351105
+exit-mobile-low-day | shadow triangles past 32 m | p50 24474 p95 50498 worst 78116 total 24558152
+exit-mobile-low-day | shadow triangles past 64 m | p50 15691 p95 37384 worst 51686 total 16447595
+exit-mobile-low-day | shedding chunks | not exercised
+exit-mobile-low-day | skinned again with the same pose | not exercised
+exit-mobile-low-day | skinned instances | not exercised
+exit-mobile-low-day | skinned instances above level 0 | not exercised
+exit-mobile-low-day | skinned instances with vertices that held still | not exercised
+exit-mobile-low-day | skinned vertices | not exercised
+exit-mobile-low-day | skinned vertices that held still | not exercised
+exit-mobile-low-day | sky optics | p50 0 p95 1 worst 1 total 267
+exit-mobile-low-day | sky pipelines | p50 38 p95 38 worst 38 total 38000
+exit-mobile-low-day | snow press bodies | not exercised
+exit-mobile-low-day | snow press bytes | not exercised
+exit-mobile-low-day | snow press refills | not exercised
+exit-mobile-low-day | snow press starts | not exercised
+exit-mobile-low-day | snow press texels | not exercised
+exit-mobile-low-day | spot draws | not exercised
+exit-mobile-low-day | spot load bytes | not exercised
+exit-mobile-low-day | spot tiles cached | not exercised
+exit-mobile-low-day | spot tiles redrawn | not exercised
+exit-mobile-low-day | spring chains in wind | not exercised
+exit-mobile-low-day | spring entries | not exercised
+exit-mobile-low-day | spring rigs in wind | not exercised
+exit-mobile-low-day | spring rigs stepped | not exercised
+exit-mobile-low-day | ssr fallbacks | not exercised
+exit-mobile-low-day | ssr frames | not exercised
+exit-mobile-low-day | ssr hits | not exercised
+exit-mobile-low-day | ssr marched | not exercised
+exit-mobile-low-day | ssr pixels | not exercised
+exit-mobile-low-day | ssr water | not exercised
+exit-mobile-low-day | stamp atlas bytes | p50 5592400 p95 5592400 worst 5592400 total 5592400000
+exit-mobile-low-day | stamps drawn | p50 0 p95 16 worst 16 total 6157
+exit-mobile-low-day | stamps laid | p50 0 p95 1 worst 1 total 82
+exit-mobile-low-day | stamps live | p50 0 p95 16 worst 16 total 6157
+exit-mobile-low-day | stamps refilled | not exercised
+exit-mobile-low-day | stateless bytes | p50 0 p95 544 worst 784 total 90016
+exit-mobile-low-day | stateless culled | not exercised
+exit-mobile-low-day | stateless draws | p50 0 p95 1 worst 1 total 154
+exit-mobile-low-day | stateless instances | p50 0 p95 1 worst 4 total 232
+exit-mobile-low-day | stateless left out | not exercised
+exit-mobile-low-day | stateless particles | p50 0 p95 150 worst 240 total 25440
+exit-mobile-low-day | stateless particles left out | not exercised
+exit-mobile-low-day | stateless written | p50 0 p95 1 worst 4 total 232
+exit-mobile-low-day | stepped sprites | not exercised
+exit-mobile-low-day | storm cells | not exercised
+exit-mobile-low-day | storm deck | p50 0 p95 1 worst 1 total 257
+exit-mobile-low-day | streamed texture bytes | p50 44282773 p95 44544997 worst 44544997 total 44268088456
+exit-mobile-low-day | streamed texture pool | not exercised
+exit-mobile-low-day | temporal draws | not exercised
+exit-mobile-low-day | terrain cast patches | p50 29 p95 45 worst 52 total 30213
+exit-mobile-low-day | terrain light lists | p50 0 p95 316 worst 353 total 43362
+exit-mobile-low-day | terrain pages resident | p50 51 p95 58 worst 61 total 50615
+exit-mobile-low-day | terrain pages uploaded | p50 0 p95 1 worst 2 total 56
+exit-mobile-low-day | terrain patches | p50 86 p95 100 worst 106 total 83835
+exit-mobile-low-day | terrain patches at level 0 | p50 32 p95 34 worst 36 total 31505
+exit-mobile-low-day | terrain patches at level 1 | p50 23 p95 25 worst 26 total 22636
+exit-mobile-low-day | terrain patches at level 2 | p50 21 p95 24 worst 25 total 18826
+exit-mobile-low-day | terrain patches at level 3 | p50 10 p95 22 worst 25 total 10170
+exit-mobile-low-day | terrain patches at level 4 | p50 0 p95 4 worst 5 total 698
+exit-mobile-low-day | terrain patches at level 5 | not exercised
+exit-mobile-low-day | terrain patches at level 6 | not exercised
+exit-mobile-low-day | terrain patches at level 7 | not exercised
+exit-mobile-low-day | terrain patches lit | p50 0 p95 16 worst 23 total 1986
+exit-mobile-low-day | texture bytes raised | p50 0 p95 0 worst 196608 total 393216
+exit-mobile-low-day | texture bytes wanted | not exercised
+exit-mobile-low-day | texture levels lowered | not exercised
+exit-mobile-low-day | texture levels raised | p50 0 p95 0 worst 3 total 6
+exit-mobile-low-day | texture lowers waiting | not exercised
+exit-mobile-low-day | texture pool bytes | p50 44316116 p95 44579820 worst 44579820 total 44301348576
+exit-mobile-low-day | texture tail bytes | p50 19456917 p95 19522533 worst 19522533 total 19453242504
+exit-mobile-low-day | textured sprites | not exercised
+exit-mobile-low-day | textures in debt | not exercised
+exit-mobile-low-day | triangles | p50 471189 p95 679684 worst 758039 total 422860685
+exit-mobile-low-day | triangles past 64 m | p50 45401 p95 84665 worst 115935 total 44875485
+exit-mobile-low-day | ui draws | not exercised
+exit-mobile-low-day | ui quads | not exercised
+exit-mobile-low-day | uncovered draws | not exercised
+exit-mobile-low-day | uncovered triangles | not exercised
+exit-mobile-low-day | unseen draws | not exercised
+exit-mobile-low-day | unseen draws past 64 m | not exercised
+exit-mobile-low-day | unseen draws tested | not exercised
+exit-mobile-low-day | unseen triangles | not exercised
+exit-mobile-low-day | unseen triangles past 64 m | not exercised
+exit-mobile-low-day | unseen triangles tested | not exercised
+exit-mobile-low-day | upscale draws | not exercised
+exit-mobile-low-day | upscale groups | not exercised
+exit-mobile-low-day | vertices skinned again with the same pose | not exercised
+exit-mobile-low-day | vfx mesh particles | not exercised
+exit-mobile-low-day | vfx mesh runs | not exercised
+exit-mobile-low-day | vfx ribbon points | not exercised
+exit-mobile-low-day | water bound pixels | p50 57860 p95 115446 worst 123840 total 68881385
+exit-mobile-low-day | water dive passes | not exercised
+exit-mobile-low-day | water draws | p50 1 p95 3 worst 3 total 1880
+exit-mobile-low-day | water flowing | p50 1 p95 1 worst 1 total 524
+exit-mobile-low-day | water frames under water | not exercised
+exit-mobile-low-day | water grid draws | p50 5 p95 5 worst 5 total 5000
+exit-mobile-low-day | water grid vertices | p50 1073 p95 1073 worst 1073 total 1073000
+exit-mobile-low-day | water info bytes | p50 280456 p95 280456 worst 280456 total 280456000
+exit-mobile-low-day | water rain ring layers | not exercised
+exit-mobile-low-day | water refraction bytes | not exercised
+exit-mobile-low-day | water refraction copies | not exercised
+exit-mobile-low-day | water ring events | not exercised
+exit-mobile-low-day | water ring events dropped | not exercised
+exit-mobile-low-day | water sites | not exercised
+exit-mobile-low-day | water sites firing | not exercised
+exit-mobile-low-day | water splashes | not exercised
+exit-mobile-low-day | water splashes dropped | not exercised
+exit-mobile-low-day | water swim events dropped | not exercised
+exit-mobile-low-day | water twin evaluations | p50 0 p95 0 worst 20 total 1000
+exit-mobile-low-day | water underside draws | p50 0 p95 2 worst 2 total 536
+exit-mobile-low-day | water waders | not exercised
+exit-mobile-low-day | water wading marks | not exercised
+exit-mobile-low-day | water wading wake points | not exercised
+exit-mobile-low-day | water waves | p50 0 p95 4 worst 4 total 1152
+exit-mobile-low-day | wet characters | p50 1 p95 1 worst 1 total 957
+exit-mobile-low-day | wet ring layers | not exercised
+exit-mobile-low-day | wet shelter | p50 1 p95 1 worst 1 total 931
+exit-mobile-low-day | wet streaks | not exercised
+exit-mobile-low-day | world effect lights | not exercised
+exit-mobile-low-day | world effect pixels | p50 0 p95 1 worst 167 total 1768
+exit-mobile-low-day | world effects | p50 0 p95 7 worst 13 total 1250
+exit-mobile-low-day | world effects resident | p50 0 p95 7 worst 8 total 824
+exit-mobile-low-day | world effects spawned | not exercised
+exit-mobile-low-day | world effects stopped | not exercised
+exit-mobile-low-day | world effects stopped by distance | p50 0 p95 5 worst 7 total 646
+exit-mobile-low-day | world effects thinned | p50 0 p95 1 worst 5 total 122
+exit-mobile-low-day | world events | not exercised
+exit-mobile-low-day | world mesh particles | not exercised
+exit-mobile-low-day | world mesh particles dropped | not exercised
+exit-mobile-low-day | world particles | p50 0 p95 101 worst 256 total 12348
+exit-mobile-low-day | world stateless | p50 0 p95 1 worst 4 total 232
+exit-mobile-low-day | world strip points | not exercised
+exit-mobile-low-day | world strips | not exercised
+exit-mobile-low-day | worst texture debt frames | not exercised
+exit-mobile-low-day | zone grass chunks held | p50 16 p95 18 worst 21 total 11660
+exit-mobile-low-day | zone grass chunks let go | p50 0 p95 1 worst 4 total 151
+exit-mobile-low-day | zone grass chunks queued | p50 0 p95 1 worst 3 total 161
+exit-mobile-low-day | zone grass chunks sent | p50 0 p95 1 worst 2 total 91
+exit-mobile-low-day | zone grass chunks started | p50 0 p95 1 worst 3 total 161
+exit-mobile-low-day | zone grass clumps held | p50 2462 p95 3246 worst 3624 total 1838282
+exit-mobile-low-day | zone resident kinds | p50 12 p95 12 worst 12 total 12000
+exit-mobile-low-day | zone scatter bytes held | p50 41536 p95 58400 worst 69744 total 32611040
+exit-mobile-low-day | zone scatter cells held | p50 31 p95 35 worst 37 total 30825
+exit-mobile-low-day | zone scatter cells sent | p50 0 p95 1 worst 4 total 216
+exit-mobile-low-day | zone scatter cells taken out | p50 0 p95 0 worst 3 total 29
+exit-mobile-low-day | zone scatter plants held | p50 2596 p95 3650 worst 4359 total 2038190
+
+fight-effects-heavy-desktop-high-noon | adaptation passes | p50 1 p95 1 worst 1 total 229
+fight-effects-heavy-desktop-high-noon | ambient characters in view | p50 6 p95 25 worst 29 total 1681
+fight-effects-heavy-desktop-high-noon | ambient characters spawned | p50 60 p95 60 worst 60 total 13740
+fight-effects-heavy-desktop-high-noon | ambient dispatches | p50 13 p95 13 worst 133 total 3097
+fight-effects-heavy-desktop-high-noon | ambient in the far band | p50 3 p95 13 worst 16 total 1085
+fight-effects-heavy-desktop-high-noon | ambient in the middle band | p50 3 p95 6 worst 10 total 469
+fight-effects-heavy-desktop-high-noon | ambient kinds | not exercised
+fight-effects-heavy-desktop-high-noon | ambient kinds missing | not exercised
+fight-effects-heavy-desktop-high-noon | ambient motes | not exercised
+fight-effects-heavy-desktop-high-noon | ambient motes fading | not exercised
+fight-effects-heavy-desktop-high-noon | ambient motes first kind | not exercised
+fight-effects-heavy-desktop-high-noon | ambient motes left out | not exercised
+fight-effects-heavy-desktop-high-noon | ambient motes second kind | not exercised
+fight-effects-heavy-desktop-high-noon | ambient motes third kind | not exercised
+fight-effects-heavy-desktop-high-noon | ambient spring rigs | not exercised
+fight-effects-heavy-desktop-high-noon | animation jobs | p50 7 p95 7 worst 8 total 1020
+fight-effects-heavy-desktop-high-noon | ao capsules | p50 64 p95 64 worst 64 total 14557
+fight-effects-heavy-desktop-high-noon | banded sprites | p50 87 p95 134 worst 165 total 18445
+fight-effects-heavy-desktop-high-noon | banded strips drawn | not exercised
+fight-effects-heavy-desktop-high-noon | beam passes | not exercised
+fight-effects-heavy-desktop-high-noon | beams drawn | not exercised
+fight-effects-heavy-desktop-high-noon | beams offered | not exercised
+fight-effects-heavy-desktop-high-noon | bend sprites drawn | p50 25 p95 33 worst 36 total 4489
+fight-effects-heavy-desktop-high-noon | breath puffs live | not exercised
+fight-effects-heavy-desktop-high-noon | bytes admitted | p50 0 p95 0 worst 46100352 total 46100352
+fight-effects-heavy-desktop-high-noon | bytes decoded waiting | not exercised
+fight-effects-heavy-desktop-high-noon | bytes given back | not exercised
+fight-effects-heavy-desktop-high-noon | bytes over budget in use | not exercised
+fight-effects-heavy-desktop-high-noon | cached cascades redrawn | not exercised
+fight-effects-heavy-desktop-high-noon | capsule bits in fullest cluster | p50 68 p95 73 worst 76 total 13830
+fight-effects-heavy-desktop-high-noon | capsule bits set | p50 1784 p95 3039 worst 3511 total 421168
+fight-effects-heavy-desktop-high-noon | capsule clusters marked | p50 576 p95 912 worst 1342 total 132701
+fight-effects-heavy-desktop-high-noon | carried lights drawn | not exercised
+fight-effects-heavy-desktop-high-noon | cascade 0 draws | p50 22 p95 47 worst 61 total 6009
+fight-effects-heavy-desktop-high-noon | cascade 1 draws | p50 67 p95 99 worst 103 total 14701
+fight-effects-heavy-desktop-high-noon | cascade 2 draws | p50 0 p95 199 worst 210 total 14889
+fight-effects-heavy-desktop-high-noon | cascade 3 draws | p50 0 p95 264 worst 264 total 14116
+fight-effects-heavy-desktop-high-noon | cascade bounds reduced | not exercised
+fight-effects-heavy-desktop-high-noon | cascades drawn | p50 2 p95 4 worst 4 total 591
+fight-effects-heavy-desktop-high-noon | cells drawn as proxies | not exercised
+fight-effects-heavy-desktop-high-noon | character map draws | p50 12 p95 18 worst 18 total 3064
+fight-effects-heavy-desktop-high-noon | character pixels | not exercised
+fight-effects-heavy-desktop-high-noon | character prepass draws | p50 20 p95 30 worst 35 total 4918
+fight-effects-heavy-desktop-high-noon | character prepass triangles | p50 98440 p95 128812 worst 140518 total 21940746
+fight-effects-heavy-desktop-high-noon | characters animated | p50 73 p95 73 worst 73 total 16081
+fight-effects-heavy-desktop-high-noon | characters breathing | not exercised
+fight-effects-heavy-desktop-high-noon | characters thinned | p50 60 p95 69 worst 70 total 13968
+fight-effects-heavy-desktop-high-noon | clearance parts solved | p50 0 p95 12 worst 23 total 1327
+fight-effects-heavy-desktop-high-noon | clearance solves | p50 0 p95 1 worst 1 total 108
+fight-effects-heavy-desktop-high-noon | clearance whole solves | p50 0 p95 0 worst 1 total 8
+fight-effects-heavy-desktop-high-noon | cloud shadows | not exercised
+fight-effects-heavy-desktop-high-noon | cloud shaft pipelines | p50 1 p95 1 worst 1 total 229
+fight-effects-heavy-desktop-high-noon | cloud shafts | not exercised
+fight-effects-heavy-desktop-high-noon | combat effect lights | not exercised
+fight-effects-heavy-desktop-high-noon | combat effect pixels | p50 20705 p95 34269 worst 55691 total 4622470
+fight-effects-heavy-desktop-high-noon | combat effects | p50 96 p95 96 worst 98 total 21261
+fight-effects-heavy-desktop-high-noon | combat effects stopped by distance | not exercised
+fight-effects-heavy-desktop-high-noon | combat effects thinned | not exercised
+fight-effects-heavy-desktop-high-noon | combat events | p50 1 p95 5 worst 7 total 334
+fight-effects-heavy-desktop-high-noon | combat mesh particles | p50 169 p95 201 worst 223 total 37920
+fight-effects-heavy-desktop-high-noon | combat mesh particles dropped | p50 14663 p95 18455 worst 20423 total 3059854
+fight-effects-heavy-desktop-high-noon | combat particles | p50 1981 p95 2236 worst 2382 total 444227
+fight-effects-heavy-desktop-high-noon | combat ribbon points dropped | not exercised
+fight-effects-heavy-desktop-high-noon | combat stateless | p50 9 p95 12 worst 13 total 1997
+fight-effects-heavy-desktop-high-noon | combat strip points | p50 1027 p95 1210 worst 1309 total 227290
+fight-effects-heavy-desktop-high-noon | combat strips | p50 50 p95 62 worst 68 total 11328
+fight-effects-heavy-desktop-high-noon | cover frames | not exercised
+fight-effects-heavy-desktop-high-noon | cover frost | not exercised
+fight-effects-heavy-desktop-high-noon | cover glints | not exercised
+fight-effects-heavy-desktop-high-noon | cover sand | not exercised
+fight-effects-heavy-desktop-high-noon | cover snow | not exercised
+fight-effects-heavy-desktop-high-noon | culled by a pass | p50 6075 p95 6802 worst 6946 total 1238115
+fight-effects-heavy-desktop-high-noon | culled by distance | not exercised
+fight-effects-heavy-desktop-high-noon | culled by size | not exercised
+fight-effects-heavy-desktop-high-noon | culled by view | p50 868 p95 956 worst 968 total 191150
+fight-effects-heavy-desktop-high-noon | culled past outline cutoff | p50 0 p95 6 worst 8 total 158
+fight-effects-heavy-desktop-high-noon | dark fog volumes drawn | not exercised
+fight-effects-heavy-desktop-high-noon | decals drawn | p50 7 p95 10 worst 11 total 1447
+fight-effects-heavy-desktop-high-noon | draw calls | p50 1757 p95 2262 worst 2546 total 378354
+fight-effects-heavy-desktop-high-noon | draw instances | p50 5100 p95 6153 worst 6747 total 1008354
+fight-effects-heavy-desktop-high-noon | draws past 64 m | p50 274 p95 548 worst 849 total 66327
+fight-effects-heavy-desktop-high-noon | draws proxies stood in for | not exercised
+fight-effects-heavy-desktop-high-noon | draws untested for unseen | not exercised
+fight-effects-heavy-desktop-high-noon | effect atlas bytes | not exercised
+fight-effects-heavy-desktop-high-noon | effect atlas layers | not exercised
+fight-effects-heavy-desktop-high-noon | effect lights refused | not exercised
+fight-effects-heavy-desktop-high-noon | effect mesh particle pixels | p50 200 p95 341 worst 920 total 46314
+fight-effects-heavy-desktop-high-noon | effect pixels | p50 20705 p95 34269 worst 55691 total 4622470
+fight-effects-heavy-desktop-high-noon | effect sprites | p50 812 p95 1054 worst 1135 total 153088
+fight-effects-heavy-desktop-high-noon | effect stateless pixels | p50 50 p95 122 worst 136 total 12724
+fight-effects-heavy-desktop-high-noon | effects culled | p50 6 p95 69 worst 78 total 5112
+fight-effects-heavy-desktop-high-noon | effects tested | p50 93 p95 96 worst 98 total 20700
+fight-effects-heavy-desktop-high-noon | face clips refused | not exercised
+fight-effects-heavy-desktop-high-noon | field atlas bytes | not exercised
+fight-effects-heavy-desktop-high-noon | field atlas levels skipped | not exercised
+fight-effects-heavy-desktop-high-noon | field caster chunks | not exercised
+fight-effects-heavy-desktop-high-noon | field caster draws | not exercised
+fight-effects-heavy-desktop-high-noon | field caster draws over the cap | not exercised
+fight-effects-heavy-desktop-high-noon | field chunks culled | not exercised
+fight-effects-heavy-desktop-high-noon | field chunks drawn | not exercised
+fight-effects-heavy-desktop-high-noon | field chunks fading | not exercised
+fight-effects-heavy-desktop-high-noon | field chunks lit again | not exercised
+fight-effects-heavy-desktop-high-noon | field draws | not exercised
+fight-effects-heavy-desktop-high-noon | field draws over the cap | not exercised
+fight-effects-heavy-desktop-high-noon | field fades over the cap | not exercised
+fight-effects-heavy-desktop-high-noon | field impostor draws | not exercised
+fight-effects-heavy-desktop-high-noon | field impostors drawn | not exercised
+fight-effects-heavy-desktop-high-noon | field light lists | not exercised
+fight-effects-heavy-desktop-high-noon | field light lists over room | not exercised
+fight-effects-heavy-desktop-high-noon | field plant bytes uploaded | not exercised
+fight-effects-heavy-desktop-high-noon | field plant hole bytes | not exercised
+fight-effects-heavy-desktop-high-noon | field plant writes | not exercised
+fight-effects-heavy-desktop-high-noon | field plants at level 0 | not exercised
+fight-effects-heavy-desktop-high-noon | field plants at level 1 | not exercised
+fight-effects-heavy-desktop-high-noon | field plants at level 2 | not exercised
+fight-effects-heavy-desktop-high-noon | field plants at level 3 | not exercised
+fight-effects-heavy-desktop-high-noon | field plants cast as cards | not exercised
+fight-effects-heavy-desktop-high-noon | field plants cast as proxies | not exercised
+fight-effects-heavy-desktop-high-noon | field repacks | not exercised
+fight-effects-heavy-desktop-high-noon | field resident bytes | not exercised
+fight-effects-heavy-desktop-high-noon | field runs | not exercised
+fight-effects-heavy-desktop-high-noon | field spot chunks | not exercised
+fight-effects-heavy-desktop-high-noon | field spot draws | not exercised
+fight-effects-heavy-desktop-high-noon | field spot draws over the cap | not exercised
+fight-effects-heavy-desktop-high-noon | field vines drawn | not exercised
+fight-effects-heavy-desktop-high-noon | field vines held | not exercised
+fight-effects-heavy-desktop-high-noon | flat upscale groups | not exercised
+fight-effects-heavy-desktop-high-noon | floater contacts | not exercised
+fight-effects-heavy-desktop-high-noon | floater ground queries | not exercised
+fight-effects-heavy-desktop-high-noon | floater ground stops | not exercised
+fight-effects-heavy-desktop-high-noon | floaters | not exercised
+fight-effects-heavy-desktop-high-noon | floaters riding | not exercised
+fight-effects-heavy-desktop-high-noon | fog volumes drawn | not exercised
+fight-effects-heavy-desktop-high-noon | fog volumes in the zone | not exercised
+fight-effects-heavy-desktop-high-noon | foliage weather frames | not exercised
+fight-effects-heavy-desktop-high-noon | foliage weather pipelines | not exercised
+fight-effects-heavy-desktop-high-noon | frame thread loads | not exercised
+fight-effects-heavy-desktop-high-noon | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 241824
+fight-effects-heavy-desktop-high-noon | frames with effects tested | p50 1 p95 1 worst 1 total 229
+fight-effects-heavy-desktop-high-noon | frames with every effect culled | not exercised
+fight-effects-heavy-desktop-high-noon | froxel frame lights | not exercised
+fight-effects-heavy-desktop-high-noon | froxel lights left to beams | not exercised
+fight-effects-heavy-desktop-high-noon | froxels lit | not exercised
+fight-effects-heavy-desktop-high-noon | glare frames | p50 1 p95 1 worst 1 total 229
+fight-effects-heavy-desktop-high-noon | glare reads | p50 259200 p95 259200 worst 259200 total 59356800
+fight-effects-heavy-desktop-high-noon | grass trail blasts | not exercised
+fight-effects-heavy-desktop-high-noon | grass trail refills | not exercised
+fight-effects-heavy-desktop-high-noon | grass trail starts | not exercised
+fight-effects-heavy-desktop-high-noon | grass trail texels brought in | not exercised
+fight-effects-heavy-desktop-high-noon | grass trail writes | not exercised
+fight-effects-heavy-desktop-high-noon | held off screen | p50 54 p95 61 worst 62 total 12088
+fight-effects-heavy-desktop-high-noon | hull pixels | not exercised
+fight-effects-heavy-desktop-high-noon | ice bound pixels | not exercised
+fight-effects-heavy-desktop-high-noon | ice draws | not exercised
+fight-effects-heavy-desktop-high-noon | ice frames | not exercised
+fight-effects-heavy-desktop-high-noon | ice pipelines | not exercised
+fight-effects-heavy-desktop-high-noon | inset drawn bytes | p50 0 p95 0 worst 1382400 total 9676800
+fight-effects-heavy-desktop-high-noon | inset draws | p50 0 p95 0 worst 35 total 245
+fight-effects-heavy-desktop-high-noon | inset held bytes | p50 0 p95 0 worst 1036800 total 7257600
+fight-effects-heavy-desktop-high-noon | instances proxies stood in for | not exercised
+fight-effects-heavy-desktop-high-noon | joints | p50 567 p95 723 worst 940 total 125199
+fight-effects-heavy-desktop-high-noon | leaf bursts | not exercised
+fight-effects-heavy-desktop-high-noon | leaves live | not exercised
+fight-effects-heavy-desktop-high-noon | level switches | p50 0 p95 0 worst 1 total 8
+fight-effects-heavy-desktop-high-noon | light steps | not exercised
+fight-effects-heavy-desktop-high-noon | light steps held | not exercised
+fight-effects-heavy-desktop-high-noon | lightning flash | not exercised
+fight-effects-heavy-desktop-high-noon | lights | not exercised
+fight-effects-heavy-desktop-high-noon | lights dropped | not exercised
+fight-effects-heavy-desktop-high-noon | lights lifting darkness | not exercised
+fight-effects-heavy-desktop-high-noon | lod0 draws | p50 159 p95 443 worst 489 total 51971
+fight-effects-heavy-desktop-high-noon | lod1+ draws | p50 526 p95 973 worst 1343 total 141094
+fight-effects-heavy-desktop-high-noon | longest run | p50 3 p95 3 worst 3 total 687
+fight-effects-heavy-desktop-high-noon | main character triangles | p50 196880 p95 256264 worst 279676 total 43549620
+fight-effects-heavy-desktop-high-noon | main control map draws | p50 2 p95 6 worst 6 total 650
+fight-effects-heavy-desktop-high-noon | main draws | p50 354 p95 434 worst 590 total 81380
+fight-effects-heavy-desktop-high-noon | main draws above level 0 | p50 236 p95 370 worst 407 total 56623
+fight-effects-heavy-desktop-high-noon | main draws in cells past 128 m | not exercised
+fight-effects-heavy-desktop-high-noon | main draws in cells past 32 m | p50 185 p95 295 worst 310 total 47015
+fight-effects-heavy-desktop-high-noon | main draws in cells past 64 m | p50 44 p95 259 worst 259 total 13335
+fight-effects-heavy-desktop-high-noon | main draws past 128 m | p50 0 p95 0 worst 10 total 40
+fight-effects-heavy-desktop-high-noon | main draws past 32 m | p50 201 p95 309 worst 339 total 49002
+fight-effects-heavy-desktop-high-noon | main draws past 64 m | p50 104 p95 264 worst 277 total 28169
+fight-effects-heavy-desktop-high-noon | main instances | p50 2216 p95 2558 worst 2722 total 420102
+fight-effects-heavy-desktop-high-noon | main mesh draws | p50 260 p95 404 worst 441 total 63393
+fight-effects-heavy-desktop-high-noon | main triangles | p50 527459 p95 662300 worst 710738 total 123201572
+fight-effects-heavy-desktop-high-noon | main triangles in cells past 128 m | not exercised
+fight-effects-heavy-desktop-high-noon | main triangles in cells past 32 m | p50 277627 p95 413202 worst 425493 total 69069844
+fight-effects-heavy-desktop-high-noon | main triangles in cells past 64 m | p50 68348 p95 363635 worst 363635 total 19598838
+fight-effects-heavy-desktop-high-noon | main triangles past 128 m | p50 0 p95 0 worst 4920 total 19658
+fight-effects-heavy-desktop-high-noon | main triangles past 32 m | p50 298601 p95 442350 worst 487529 total 73410551
+fight-effects-heavy-desktop-high-noon | main triangles past 64 m | p50 119203 p95 375579 worst 389106 total 36237712
+fight-effects-heavy-desktop-high-noon | median run | p50 2 p95 2 worst 2 total 458
+fight-effects-heavy-desktop-high-noon | mesh draws considered | p50 7532 p95 8872 worst 8907 total 1622488
+fight-effects-heavy-desktop-high-noon | mesh pool capacity | p50 92274704 p95 92274704 worst 92274704 total 21130907216
+fight-effects-heavy-desktop-high-noon | mesh pool floor | p50 92274704 p95 92274704 worst 92274704 total 21130907216
+fight-effects-heavy-desktop-high-noon | moon shafts | not exercised
+fight-effects-heavy-desktop-high-noon | moving shadow casters | not exercised
+fight-effects-heavy-desktop-high-noon | outline draws | p50 40 p95 48 worst 54 total 8717
+fight-effects-heavy-desktop-high-noon | pipelines set | p50 37 p95 43 worst 58 total 8298
+fight-effects-heavy-desktop-high-noon | planar characters | not exercised
+fight-effects-heavy-desktop-high-noon | planar frames | not exercised
+fight-effects-heavy-desktop-high-noon | poses evaluated | p50 13 p95 16 worst 30 total 2684
+fight-effects-heavy-desktop-high-noon | poses held | p50 58 p95 68 worst 70 total 13345
+fight-effects-heavy-desktop-high-noon | post draws | p50 13 p95 16 worst 16 total 2997
+fight-effects-heavy-desktop-high-noon | powered forced | not exercised
+fight-effects-heavy-desktop-high-noon | powered held | p50 0 p95 0 worst 2 total 12
+fight-effects-heavy-desktop-high-noon | powered late | p50 0 p95 0 worst 1 total 3
+fight-effects-heavy-desktop-high-noon | powered refused | not exercised
+fight-effects-heavy-desktop-high-noon | powered started | p50 0 p95 0 worst 1 total 3
+fight-effects-heavy-desktop-high-noon | precipitation drops | not exercised
+fight-effects-heavy-desktop-high-noon | precipitation layers | not exercised
+fight-effects-heavy-desktop-high-noon | precipitation passes | not exercised
+fight-effects-heavy-desktop-high-noon | precipitation pipelines | not exercised
+fight-effects-heavy-desktop-high-noon | precipitation sheets | not exercised
+fight-effects-heavy-desktop-high-noon | precipitation shelter bytes | not exercised
+fight-effects-heavy-desktop-high-noon | probe dispatches | p50 0 p95 0 worst 120 total 120
+fight-effects-heavy-desktop-high-noon | probe key bytes | p50 75497472 p95 75497472 worst 75497472 total 17288921088
+fight-effects-heavy-desktop-high-noon | probe lookups at an edge | not exercised
+fight-effects-heavy-desktop-high-noon | probe lookups by class | not exercised
+fight-effects-heavy-desktop-high-noon | probe lookups in open cells | not exercised
+fight-effects-heavy-desktop-high-noon | probe lookups outside the grid | not exercised
+fight-effects-heavy-desktop-high-noon | probe lookups read whole | not exercised
+fight-effects-heavy-desktop-high-noon | probe set read unmade | not exercised
+fight-effects-heavy-desktop-high-noon | probe sets held | p50 1 p95 1 worst 1 total 229
+fight-effects-heavy-desktop-high-noon | probes composed | p50 0 p95 0 worst 24 total 24
+fight-effects-heavy-desktop-high-noon | ragdoll contacts | p50 0 p95 0 worst 49 total 301
+fight-effects-heavy-desktop-high-noon | ragdoll ground dropped | not exercised
+fight-effects-heavy-desktop-high-noon | ragdoll joint solves | p50 0 p95 0 worst 624 total 3822
+fight-effects-heavy-desktop-high-noon | ragdoll sub-steps | p50 0 p95 0 worst 8 total 49
+fight-effects-heavy-desktop-high-noon | ragdolls held | p50 0 p95 0 worst 2 total 14
+fight-effects-heavy-desktop-high-noon | ragdolls lost | not exercised
+fight-effects-heavy-desktop-high-noon | ragdolls meeting | not exercised
+fight-effects-heavy-desktop-high-noon | ragdolls refused | not exercised
+fight-effects-heavy-desktop-high-noon | ragdolls rested | not exercised
+fight-effects-heavy-desktop-high-noon | reads held | not exercised
+fight-effects-heavy-desktop-high-noon | received capsule slots | p50 24 p95 29 worst 32 total 3529
+fight-effects-heavy-desktop-high-noon | received map slots | p50 19 p95 26 worst 26 total 3114
+fight-effects-heavy-desktop-high-noon | received slots traded | p50 7 p95 14 worst 25 total 1348
+fight-effects-heavy-desktop-high-noon | run instances | p50 105 p95 570 worst 745 total 44520
+fight-effects-heavy-desktop-high-noon | runs | p50 50 p95 245 worst 320 total 19760
+fight-effects-heavy-desktop-high-noon | scene instances | p50 184 p95 184 worst 185 total 41603
+fight-effects-heavy-desktop-high-noon | scene prepass character triangles | p50 98440 p95 126420 worst 138126 total 21490194
+fight-effects-heavy-desktop-high-noon | scene prepass draws | p50 190 p95 283 worst 303 total 46970
+fight-effects-heavy-desktop-high-noon | scene prepass draws in cells past 64 m | p50 44 p95 259 worst 259 total 13335
+fight-effects-heavy-desktop-high-noon | scene prepass draws past 64 m | p50 102 p95 260 worst 271 total 27924
+fight-effects-heavy-desktop-high-noon | scene prepass triangles in cells past 64 m | p50 68348 p95 363635 worst 363635 total 19598838
+fight-effects-heavy-desktop-high-noon | scene prepass triangles past 64 m | p50 113699 p95 366171 worst 375362 total 35676596
+fight-effects-heavy-desktop-high-noon | shadow capsules | p50 64 p95 64 worst 64 total 14434
+fight-effects-heavy-desktop-high-noon | shadow character triangles | p50 63056 p95 92038 worst 92038 total 15202978
+fight-effects-heavy-desktop-high-noon | shadow draws above level 0 | p50 24 p95 509 worst 549 total 27848
+fight-effects-heavy-desktop-high-noon | shadow draws in cells past 64 m | p50 0 p95 48 worst 268 total 2624
+fight-effects-heavy-desktop-high-noon | shadow draws past 128 m | p50 0 p95 0 worst 10 total 10
+fight-effects-heavy-desktop-high-noon | shadow draws past 32 m | p50 38 p95 567 worst 594 total 36340
+fight-effects-heavy-desktop-high-noon | shadow draws past 64 m | p50 0 p95 185 worst 303 total 9989
+fight-effects-heavy-desktop-high-noon | shadow lookups classified lit | not exercised
+fight-effects-heavy-desktop-high-noon | shadow lookups classified shadowed | not exercised
+fight-effects-heavy-desktop-high-noon | shadow lookups filtered | not exercised
+fight-effects-heavy-desktop-high-noon | shadow lookups past the cascades | not exercised
+fight-effects-heavy-desktop-high-noon | shadow mesh draws | p50 124 p95 832 worst 948 total 66724
+fight-effects-heavy-desktop-high-noon | shadow triangles | p50 365188 p95 1699551 worst 1920191 total 157910049
+fight-effects-heavy-desktop-high-noon | shadow triangles in cells past 64 m | p50 0 p95 116240 worst 495304 total 5552549
+fight-effects-heavy-desktop-high-noon | shadow triangles past 128 m | p50 0 p95 0 worst 7342 total 7342
+fight-effects-heavy-desktop-high-noon | shadow triangles past 32 m | p50 100546 p95 1080256 worst 1169709 total 74113854
+fight-effects-heavy-desktop-high-noon | shadow triangles past 64 m | p50 0 p95 300794 worst 536151 total 17043320
+fight-effects-heavy-desktop-high-noon | shedding chunks | not exercised
+fight-effects-heavy-desktop-high-noon | skinned again with the same pose | p50 0 p95 0 worst 1 total 2
+fight-effects-heavy-desktop-high-noon | skinned instances | p50 16 p95 19 worst 22 total 3263
+fight-effects-heavy-desktop-high-noon | skinned instances above level 0 | p50 8 p95 16 worst 21 total 1728
+fight-effects-heavy-desktop-high-noon | skinned instances with vertices that held still | p50 0 p95 1 worst 1 total 20
+fight-effects-heavy-desktop-high-noon | skinned vertices | p50 187325 p95 209115 worst 291962 total 36067258
+fight-effects-heavy-desktop-high-noon | skinned vertices that held still | p50 0 p95 1591 worst 7730 total 48061
+fight-effects-heavy-desktop-high-noon | sky optics | not exercised
+fight-effects-heavy-desktop-high-noon | sky pipelines | p50 11 p95 11 worst 11 total 2519
+fight-effects-heavy-desktop-high-noon | snow press bodies | not exercised
+fight-effects-heavy-desktop-high-noon | snow press bytes | not exercised
+fight-effects-heavy-desktop-high-noon | snow press refills | not exercised
+fight-effects-heavy-desktop-high-noon | snow press starts | not exercised
+fight-effects-heavy-desktop-high-noon | snow press texels | not exercised
+fight-effects-heavy-desktop-high-noon | spot draws | not exercised
+fight-effects-heavy-desktop-high-noon | spot load bytes | not exercised
+fight-effects-heavy-desktop-high-noon | spot tiles cached | not exercised
+fight-effects-heavy-desktop-high-noon | spot tiles redrawn | not exercised
+fight-effects-heavy-desktop-high-noon | spring chains in wind | p50 18 p95 29 worst 29 total 4021
+fight-effects-heavy-desktop-high-noon | spring entries | p50 0 p95 0 worst 1 total 1
+fight-effects-heavy-desktop-high-noon | spring rigs in wind | p50 1 p95 1 worst 1 total 205
+fight-effects-heavy-desktop-high-noon | spring rigs stepped | p50 1 p95 1 worst 1 total 206
+fight-effects-heavy-desktop-high-noon | ssr fallbacks | not exercised
+fight-effects-heavy-desktop-high-noon | ssr frames | not exercised
+fight-effects-heavy-desktop-high-noon | ssr hits | not exercised
+fight-effects-heavy-desktop-high-noon | ssr marched | not exercised
+fight-effects-heavy-desktop-high-noon | ssr pixels | not exercised
+fight-effects-heavy-desktop-high-noon | ssr water | not exercised
+fight-effects-heavy-desktop-high-noon | stamp atlas bytes | not exercised
+fight-effects-heavy-desktop-high-noon | stamps drawn | not exercised
+fight-effects-heavy-desktop-high-noon | stamps laid | not exercised
+fight-effects-heavy-desktop-high-noon | stamps live | not exercised
+fight-effects-heavy-desktop-high-noon | stamps refilled | not exercised
+fight-effects-heavy-desktop-high-noon | stateless bytes | p50 1024 p95 1344 worst 1504 total 229888
+fight-effects-heavy-desktop-high-noon | stateless culled | p50 0 p95 8 worst 10 total 440
+fight-effects-heavy-desktop-high-noon | stateless draws | p50 1 p95 1 worst 1 total 227
+fight-effects-heavy-desktop-high-noon | stateless instances | p50 7 p95 11 worst 13 total 1557
+fight-effects-heavy-desktop-high-noon | stateless left out | not exercised
+fight-effects-heavy-desktop-high-noon | stateless particles | p50 378 p95 594 worst 702 total 84078
+fight-effects-heavy-desktop-high-noon | stateless particles left out | not exercised
+fight-effects-heavy-desktop-high-noon | stateless written | p50 9 p95 12 worst 13 total 1997
+fight-effects-heavy-desktop-high-noon | stepped sprites | p50 428 p95 535 worst 573 total 97567
+fight-effects-heavy-desktop-high-noon | storm cells | not exercised
+fight-effects-heavy-desktop-high-noon | storm deck | not exercised
+fight-effects-heavy-desktop-high-noon | streamed texture bytes | p50 54703790 p95 54703790 worst 54703790 total 12527167910
+fight-effects-heavy-desktop-high-noon | streamed texture pool | not exercised
+fight-effects-heavy-desktop-high-noon | temporal draws | p50 1054 p95 1375 worst 1454 total 188600
+fight-effects-heavy-desktop-high-noon | terrain cast patches | not exercised
+fight-effects-heavy-desktop-high-noon | terrain light lists | not exercised
+fight-effects-heavy-desktop-high-noon | terrain pages resident | not exercised
+fight-effects-heavy-desktop-high-noon | terrain pages uploaded | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 0 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 1 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 2 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 3 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 4 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 5 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 6 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches at level 7 | not exercised
+fight-effects-heavy-desktop-high-noon | terrain patches lit | not exercised
+fight-effects-heavy-desktop-high-noon | texture bytes raised | p50 0 p95 0 worst 46092288 total 46092288
+fight-effects-heavy-desktop-high-noon | texture bytes wanted | not exercised
+fight-effects-heavy-desktop-high-noon | texture levels lowered | not exercised
+fight-effects-heavy-desktop-high-noon | texture levels raised | p50 0 p95 0 worst 112 total 112
+fight-effects-heavy-desktop-high-noon | texture lowers waiting | not exercised
+fight-effects-heavy-desktop-high-noon | texture pool bytes | p50 54746292 p95 54746292 worst 54746292 total 12536900868
+fight-effects-heavy-desktop-high-noon | texture tail bytes | p50 8611502 p95 8611502 worst 8611502 total 1972033958
+fight-effects-heavy-desktop-high-noon | textured sprites | not exercised
+fight-effects-heavy-desktop-high-noon | textures in debt | not exercised
+fight-effects-heavy-desktop-high-noon | triangles | p50 1435426 p95 2735848 worst 3301071 total 405331944
+fight-effects-heavy-desktop-high-noon | triangles past 64 m | p50 301428 p95 780394 worst 1296283 total 89518744
+fight-effects-heavy-desktop-high-noon | ui draws | p50 1 p95 1 worst 2 total 236
+fight-effects-heavy-desktop-high-noon | ui quads | p50 55 p95 63 worst 64 total 11960
+fight-effects-heavy-desktop-high-noon | uncovered draws | not exercised
+fight-effects-heavy-desktop-high-noon | uncovered triangles | not exercised
+fight-effects-heavy-desktop-high-noon | unseen draws | not exercised
+fight-effects-heavy-desktop-high-noon | unseen draws past 64 m | not exercised
+fight-effects-heavy-desktop-high-noon | unseen draws tested | not exercised
+fight-effects-heavy-desktop-high-noon | unseen triangles | not exercised
+fight-effects-heavy-desktop-high-noon | unseen triangles past 64 m | not exercised
+fight-effects-heavy-desktop-high-noon | unseen triangles tested | not exercised
+fight-effects-heavy-desktop-high-noon | upscale draws | not exercised
+fight-effects-heavy-desktop-high-noon | upscale groups | not exercised
+fight-effects-heavy-desktop-high-noon | vertices skinned again with the same pose | p50 0 p95 0 worst 3643 total 7286
+fight-effects-heavy-desktop-high-noon | vfx mesh particles | p50 144 p95 193 worst 220 total 29144
+fight-effects-heavy-desktop-high-noon | vfx mesh runs | p50 124 p95 171 worst 189 total 25451
+fight-effects-heavy-desktop-high-noon | vfx ribbon points | p50 899 p95 1193 worst 1309 total 170789
+fight-effects-heavy-desktop-high-noon | water bound pixels | not exercised
+fight-effects-heavy-desktop-high-noon | water dive passes | not exercised
+fight-effects-heavy-desktop-high-noon | water draws | not exercised
+fight-effects-heavy-desktop-high-noon | water flowing | not exercised
+fight-effects-heavy-desktop-high-noon | water frames under water | not exercised
+fight-effects-heavy-desktop-high-noon | water grid draws | not exercised
+fight-effects-heavy-desktop-high-noon | water grid vertices | not exercised
+fight-effects-heavy-desktop-high-noon | water info bytes | not exercised
+fight-effects-heavy-desktop-high-noon | water rain ring layers | not exercised
+fight-effects-heavy-desktop-high-noon | water refraction bytes | not exercised
+fight-effects-heavy-desktop-high-noon | water refraction copies | not exercised
+fight-effects-heavy-desktop-high-noon | water ring events | not exercised
+fight-effects-heavy-desktop-high-noon | water ring events dropped | not exercised
+fight-effects-heavy-desktop-high-noon | water sites | not exercised
+fight-effects-heavy-desktop-high-noon | water sites firing | not exercised
+fight-effects-heavy-desktop-high-noon | water splashes | not exercised
+fight-effects-heavy-desktop-high-noon | water splashes dropped | not exercised
+fight-effects-heavy-desktop-high-noon | water swim events dropped | not exercised
+fight-effects-heavy-desktop-high-noon | water twin evaluations | not exercised
+fight-effects-heavy-desktop-high-noon | water underside draws | not exercised
+fight-effects-heavy-desktop-high-noon | water waders | not exercised
+fight-effects-heavy-desktop-high-noon | water wading marks | not exercised
+fight-effects-heavy-desktop-high-noon | water wading wake points | not exercised
+fight-effects-heavy-desktop-high-noon | water waves | not exercised
+fight-effects-heavy-desktop-high-noon | wet characters | not exercised
+fight-effects-heavy-desktop-high-noon | wet ring layers | not exercised
+fight-effects-heavy-desktop-high-noon | wet shelter | not exercised
+fight-effects-heavy-desktop-high-noon | wet streaks | not exercised
+fight-effects-heavy-desktop-high-noon | world effect lights | not exercised
+fight-effects-heavy-desktop-high-noon | world effect pixels | not exercised
+fight-effects-heavy-desktop-high-noon | world effects | not exercised
+fight-effects-heavy-desktop-high-noon | world effects resident | not exercised
+fight-effects-heavy-desktop-high-noon | world effects spawned | not exercised
+fight-effects-heavy-desktop-high-noon | world effects stopped | not exercised
+fight-effects-heavy-desktop-high-noon | world effects stopped by distance | not exercised
+fight-effects-heavy-desktop-high-noon | world effects thinned | not exercised
+fight-effects-heavy-desktop-high-noon | world events | not exercised
+fight-effects-heavy-desktop-high-noon | world mesh particles | not exercised
+fight-effects-heavy-desktop-high-noon | world mesh particles dropped | not exercised
+fight-effects-heavy-desktop-high-noon | world particles | not exercised
+fight-effects-heavy-desktop-high-noon | world stateless | not exercised
+fight-effects-heavy-desktop-high-noon | world strip points | not exercised
+fight-effects-heavy-desktop-high-noon | world strips | not exercised
+fight-effects-heavy-desktop-high-noon | worst texture debt frames | not exercised
+fight-effects-heavy-desktop-high-noon | zone grass chunks held | not exercised
+fight-effects-heavy-desktop-high-noon | zone grass chunks let go | not exercised
+fight-effects-heavy-desktop-high-noon | zone grass chunks queued | not exercised
+fight-effects-heavy-desktop-high-noon | zone grass chunks sent | not exercised
+fight-effects-heavy-desktop-high-noon | zone grass chunks started | not exercised
+fight-effects-heavy-desktop-high-noon | zone grass clumps held | not exercised
+fight-effects-heavy-desktop-high-noon | zone resident kinds | not exercised
+fight-effects-heavy-desktop-high-noon | zone scatter bytes held | not exercised
+fight-effects-heavy-desktop-high-noon | zone scatter cells held | not exercised
+fight-effects-heavy-desktop-high-noon | zone scatter cells sent | not exercised
+fight-effects-heavy-desktop-high-noon | zone scatter cells taken out | not exercised
+fight-effects-heavy-desktop-high-noon | zone scatter plants held | not exercised
+
+fight-effects-heavy-mobile-low-noon | adaptation passes | not exercised
+fight-effects-heavy-mobile-low-noon | ambient characters in view | p50 4 p95 10 worst 12 total 864
+fight-effects-heavy-mobile-low-noon | ambient characters spawned | p50 30 p95 30 worst 30 total 6900
+fight-effects-heavy-mobile-low-noon | ambient dispatches | p50 2 p95 5 worst 77 total 876
+fight-effects-heavy-mobile-low-noon | ambient in the far band | p50 4 p95 6 worst 9 total 761
+fight-effects-heavy-mobile-low-noon | ambient in the middle band | p50 0 p95 2 worst 5 total 59
+fight-effects-heavy-mobile-low-noon | ambient kinds | not exercised
+fight-effects-heavy-mobile-low-noon | ambient kinds missing | not exercised
+fight-effects-heavy-mobile-low-noon | ambient motes | not exercised
+fight-effects-heavy-mobile-low-noon | ambient motes fading | not exercised
+fight-effects-heavy-mobile-low-noon | ambient motes first kind | not exercised
+fight-effects-heavy-mobile-low-noon | ambient motes left out | not exercised
+fight-effects-heavy-mobile-low-noon | ambient motes second kind | not exercised
+fight-effects-heavy-mobile-low-noon | ambient motes third kind | not exercised
+fight-effects-heavy-mobile-low-noon | ambient spring rigs | not exercised
+fight-effects-heavy-mobile-low-noon | animation jobs | p50 7 p95 7 worst 7 total 938
+fight-effects-heavy-mobile-low-noon | ao capsules | p50 43 p95 43 worst 44 total 9293
+fight-effects-heavy-mobile-low-noon | banded sprites | p50 17 p95 34 worst 38 total 3849
+fight-effects-heavy-mobile-low-noon | banded strips drawn | not exercised
+fight-effects-heavy-mobile-low-noon | beam passes | not exercised
+fight-effects-heavy-mobile-low-noon | beams drawn | not exercised
+fight-effects-heavy-mobile-low-noon | beams offered | not exercised
+fight-effects-heavy-mobile-low-noon | bend sprites drawn | not exercised
+fight-effects-heavy-mobile-low-noon | breath puffs live | not exercised
+fight-effects-heavy-mobile-low-noon | bytes admitted | p50 0 p95 0 worst 26177120 total 26177120
+fight-effects-heavy-mobile-low-noon | bytes decoded waiting | not exercised
+fight-effects-heavy-mobile-low-noon | bytes given back | not exercised
+fight-effects-heavy-mobile-low-noon | bytes over budget in use | not exercised
+fight-effects-heavy-mobile-low-noon | cached cascades redrawn | not exercised
+fight-effects-heavy-mobile-low-noon | capsule bits in fullest cluster | p50 24 p95 35 worst 38 total 5469
+fight-effects-heavy-mobile-low-noon | capsule bits set | p50 2153 p95 5044 worst 5781 total 532226
+fight-effects-heavy-mobile-low-noon | capsule clusters marked | p50 603 p95 1338 worst 1361 total 168253
+fight-effects-heavy-mobile-low-noon | carried lights drawn | not exercised
+fight-effects-heavy-mobile-low-noon | cascade 0 draws | p50 15 p95 39 worst 45 total 4484
+fight-effects-heavy-mobile-low-noon | cascade 1 draws | p50 0 p95 235 worst 244 total 16759
+fight-effects-heavy-mobile-low-noon | cascade 2 draws | not exercised
+fight-effects-heavy-mobile-low-noon | cascade 3 draws | not exercised
+fight-effects-heavy-mobile-low-noon | cascade bounds reduced | not exercised
+fight-effects-heavy-mobile-low-noon | cascades drawn | p50 1 p95 2 worst 2 total 306
+fight-effects-heavy-mobile-low-noon | cells drawn as proxies | not exercised
+fight-effects-heavy-mobile-low-noon | character map draws | not exercised
+fight-effects-heavy-mobile-low-noon | character pixels | not exercised
+fight-effects-heavy-mobile-low-noon | character prepass draws | p50 20 p95 26 worst 27 total 4468
+fight-effects-heavy-mobile-low-noon | character prepass triangles | p50 91736 p95 108344 worst 110512 total 18326232
+fight-effects-heavy-mobile-low-noon | characters animated | p50 43 p95 43 worst 43 total 9261
+fight-effects-heavy-mobile-low-noon | characters breathing | not exercised
+fight-effects-heavy-mobile-low-noon | characters thinned | p50 30 p95 42 worst 42 total 7483
+fight-effects-heavy-mobile-low-noon | clearance parts solved | p50 0 p95 15 worst 19 total 620
+fight-effects-heavy-mobile-low-noon | clearance solves | p50 0 p95 1 worst 1 total 107
+fight-effects-heavy-mobile-low-noon | clearance whole solves | not exercised
+fight-effects-heavy-mobile-low-noon | cloud shadows | not exercised
+fight-effects-heavy-mobile-low-noon | cloud shaft pipelines | not exercised
+fight-effects-heavy-mobile-low-noon | cloud shafts | not exercised
+fight-effects-heavy-mobile-low-noon | combat effect lights | not exercised
+fight-effects-heavy-mobile-low-noon | combat effect pixels | p50 5863 p95 14484 worst 24658 total 1446374
+fight-effects-heavy-mobile-low-noon | combat effects | p50 25 p95 33 worst 37 total 5680
+fight-effects-heavy-mobile-low-noon | combat effects stopped by distance | not exercised
+fight-effects-heavy-mobile-low-noon | combat effects thinned | p50 0 p95 10 worst 12 total 291
+fight-effects-heavy-mobile-low-noon | combat events | p50 0 p95 4 worst 7 total 195
+fight-effects-heavy-mobile-low-noon | combat mesh particles | p50 22 p95 39 worst 42 total 4970
+fight-effects-heavy-mobile-low-noon | combat mesh particles dropped | p50 10808 p95 16278 worst 16502 total 2350078
+fight-effects-heavy-mobile-low-noon | combat particles | p50 435 p95 512 worst 512 total 100722
+fight-effects-heavy-mobile-low-noon | combat ribbon points dropped | not exercised
+fight-effects-heavy-mobile-low-noon | combat stateless | p50 3 p95 4 worst 5 total 601
+fight-effects-heavy-mobile-low-noon | combat strip points | p50 240 p95 318 worst 349 total 53040
+fight-effects-heavy-mobile-low-noon | combat strips | p50 11 p95 17 worst 19 total 2629
+fight-effects-heavy-mobile-low-noon | cover frames | not exercised
+fight-effects-heavy-mobile-low-noon | cover frost | not exercised
+fight-effects-heavy-mobile-low-noon | cover glints | not exercised
+fight-effects-heavy-mobile-low-noon | cover sand | not exercised
+fight-effects-heavy-mobile-low-noon | cover snow | not exercised
+fight-effects-heavy-mobile-low-noon | culled by a pass | p50 570 p95 858 worst 928 total 147983
+fight-effects-heavy-mobile-low-noon | culled by distance | not exercised
+fight-effects-heavy-mobile-low-noon | culled by size | not exercised
+fight-effects-heavy-mobile-low-noon | culled by view | p50 389 p95 435 worst 455 total 86494
+fight-effects-heavy-mobile-low-noon | culled past outline cutoff | not exercised
+fight-effects-heavy-mobile-low-noon | dark fog volumes drawn | not exercised
+fight-effects-heavy-mobile-low-noon | decals drawn | p50 2 p95 3 worst 5 total 412
+fight-effects-heavy-mobile-low-noon | draw calls | p50 487 p95 640 worst 806 total 109378
+fight-effects-heavy-mobile-low-noon | draw instances | p50 1345 p95 1718 worst 2112 total 294174
+fight-effects-heavy-mobile-low-noon | draws past 64 m | p50 150 p95 315 worst 342 total 42105
+fight-effects-heavy-mobile-low-noon | draws proxies stood in for | not exercised
+fight-effects-heavy-mobile-low-noon | draws untested for unseen | not exercised
+fight-effects-heavy-mobile-low-noon | effect atlas bytes | not exercised
+fight-effects-heavy-mobile-low-noon | effect atlas layers | not exercised
+fight-effects-heavy-mobile-low-noon | effect lights refused | not exercised
+fight-effects-heavy-mobile-low-noon | effect mesh particle pixels | p50 11 p95 71 worst 212 total 4506
+fight-effects-heavy-mobile-low-noon | effect pixels | p50 5863 p95 14484 worst 24658 total 1446374
+fight-effects-heavy-mobile-low-noon | effect sprites | p50 167 p95 250 worst 268 total 34819
+fight-effects-heavy-mobile-low-noon | effect stateless pixels | p50 14 p95 38 worst 51 total 3344
+fight-effects-heavy-mobile-low-noon | effects culled | p50 2 p95 16 worst 23 total 1143
+fight-effects-heavy-mobile-low-noon | effects tested | p50 24 p95 32 worst 36 total 5403
+fight-effects-heavy-mobile-low-noon | face clips refused | not exercised
+fight-effects-heavy-mobile-low-noon | field atlas bytes | not exercised
+fight-effects-heavy-mobile-low-noon | field atlas levels skipped | not exercised
+fight-effects-heavy-mobile-low-noon | field caster chunks | not exercised
+fight-effects-heavy-mobile-low-noon | field caster draws | not exercised
+fight-effects-heavy-mobile-low-noon | field caster draws over the cap | not exercised
+fight-effects-heavy-mobile-low-noon | field chunks culled | not exercised
+fight-effects-heavy-mobile-low-noon | field chunks drawn | not exercised
+fight-effects-heavy-mobile-low-noon | field chunks fading | not exercised
+fight-effects-heavy-mobile-low-noon | field chunks lit again | not exercised
+fight-effects-heavy-mobile-low-noon | field draws | not exercised
+fight-effects-heavy-mobile-low-noon | field draws over the cap | not exercised
+fight-effects-heavy-mobile-low-noon | field fades over the cap | not exercised
+fight-effects-heavy-mobile-low-noon | field impostor draws | not exercised
+fight-effects-heavy-mobile-low-noon | field impostors drawn | not exercised
+fight-effects-heavy-mobile-low-noon | field light lists | not exercised
+fight-effects-heavy-mobile-low-noon | field light lists over room | not exercised
+fight-effects-heavy-mobile-low-noon | field plant bytes uploaded | not exercised
+fight-effects-heavy-mobile-low-noon | field plant hole bytes | not exercised
+fight-effects-heavy-mobile-low-noon | field plant writes | not exercised
+fight-effects-heavy-mobile-low-noon | field plants at level 0 | not exercised
+fight-effects-heavy-mobile-low-noon | field plants at level 1 | not exercised
+fight-effects-heavy-mobile-low-noon | field plants at level 2 | not exercised
+fight-effects-heavy-mobile-low-noon | field plants at level 3 | not exercised
+fight-effects-heavy-mobile-low-noon | field plants cast as cards | not exercised
+fight-effects-heavy-mobile-low-noon | field plants cast as proxies | not exercised
+fight-effects-heavy-mobile-low-noon | field repacks | not exercised
+fight-effects-heavy-mobile-low-noon | field resident bytes | not exercised
+fight-effects-heavy-mobile-low-noon | field runs | not exercised
+fight-effects-heavy-mobile-low-noon | field spot chunks | not exercised
+fight-effects-heavy-mobile-low-noon | field spot draws | not exercised
+fight-effects-heavy-mobile-low-noon | field spot draws over the cap | not exercised
+fight-effects-heavy-mobile-low-noon | field vines drawn | not exercised
+fight-effects-heavy-mobile-low-noon | field vines held | not exercised
+fight-effects-heavy-mobile-low-noon | flat upscale groups | not exercised
+fight-effects-heavy-mobile-low-noon | floater contacts | not exercised
+fight-effects-heavy-mobile-low-noon | floater ground queries | not exercised
+fight-effects-heavy-mobile-low-noon | floater ground stops | not exercised
+fight-effects-heavy-mobile-low-noon | floaters | not exercised
+fight-effects-heavy-mobile-low-noon | floaters riding | not exercised
+fight-effects-heavy-mobile-low-noon | fog volumes drawn | not exercised
+fight-effects-heavy-mobile-low-noon | fog volumes in the zone | not exercised
+fight-effects-heavy-mobile-low-noon | foliage weather frames | not exercised
+fight-effects-heavy-mobile-low-noon | foliage weather pipelines | not exercised
+fight-effects-heavy-mobile-low-noon | frame thread loads | not exercised
+fight-effects-heavy-mobile-low-noon | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 242880
+fight-effects-heavy-mobile-low-noon | frames with effects tested | p50 1 p95 1 worst 1 total 230
+fight-effects-heavy-mobile-low-noon | frames with every effect culled | not exercised
+fight-effects-heavy-mobile-low-noon | froxel frame lights | not exercised
+fight-effects-heavy-mobile-low-noon | froxel lights left to beams | not exercised
+fight-effects-heavy-mobile-low-noon | froxels lit | not exercised
+fight-effects-heavy-mobile-low-noon | glare frames | not exercised
+fight-effects-heavy-mobile-low-noon | glare reads | not exercised
+fight-effects-heavy-mobile-low-noon | grass trail blasts | not exercised
+fight-effects-heavy-mobile-low-noon | grass trail refills | not exercised
+fight-effects-heavy-mobile-low-noon | grass trail starts | not exercised
+fight-effects-heavy-mobile-low-noon | grass trail texels brought in | not exercised
+fight-effects-heavy-mobile-low-noon | grass trail writes | not exercised
+fight-effects-heavy-mobile-low-noon | held off screen | p50 26 p95 30 worst 32 total 6070
+fight-effects-heavy-mobile-low-noon | hull pixels | not exercised
+fight-effects-heavy-mobile-low-noon | ice bound pixels | not exercised
+fight-effects-heavy-mobile-low-noon | ice draws | not exercised
+fight-effects-heavy-mobile-low-noon | ice frames | not exercised
+fight-effects-heavy-mobile-low-noon | ice pipelines | not exercised
+fight-effects-heavy-mobile-low-noon | inset drawn bytes | p50 0 p95 0 worst 1612800 total 12902400
+fight-effects-heavy-mobile-low-noon | inset draws | p50 0 p95 0 worst 35 total 280
+fight-effects-heavy-mobile-low-noon | inset held bytes | p50 0 p95 0 worst 345600 total 2764800
+fight-effects-heavy-mobile-low-noon | instances proxies stood in for | not exercised
+fight-effects-heavy-mobile-low-noon | joints | p50 516 p95 654 worst 940 total 116931
+fight-effects-heavy-mobile-low-noon | leaf bursts | not exercised
+fight-effects-heavy-mobile-low-noon | leaves live | not exercised
+fight-effects-heavy-mobile-low-noon | level switches | p50 0 p95 0 worst 2 total 5
+fight-effects-heavy-mobile-low-noon | light steps | not exercised
+fight-effects-heavy-mobile-low-noon | light steps held | not exercised
+fight-effects-heavy-mobile-low-noon | lightning flash | not exercised
+fight-effects-heavy-mobile-low-noon | lights | not exercised
+fight-effects-heavy-mobile-low-noon | lights dropped | not exercised
+fight-effects-heavy-mobile-low-noon | lights lifting darkness | not exercised
+fight-effects-heavy-mobile-low-noon | lod0 draws | p50 139 p95 463 worst 481 total 53238
+fight-effects-heavy-mobile-low-noon | lod1+ draws | p50 185 p95 273 worst 306 total 45865
+fight-effects-heavy-mobile-low-noon | longest run | p50 3 p95 3 worst 3 total 687
+fight-effects-heavy-mobile-low-noon | main character triangles | p50 183472 p95 215328 worst 219664 total 36498400
+fight-effects-heavy-mobile-low-noon | main control map draws | p50 2 p95 6 worst 6 total 556
+fight-effects-heavy-mobile-low-noon | main draws | p50 335 p95 513 worst 606 total 81301
+fight-effects-heavy-mobile-low-noon | main draws above level 0 | p50 169 p95 232 worst 257 total 40345
+fight-effects-heavy-mobile-low-noon | main draws in cells past 128 m | not exercised
+fight-effects-heavy-mobile-low-noon | main draws in cells past 32 m | p50 212 p95 292 worst 307 total 50816
+fight-effects-heavy-mobile-low-noon | main draws in cells past 64 m | p50 44 p95 257 worst 257 total 15616
+fight-effects-heavy-mobile-low-noon | main draws past 128 m | p50 0 p95 0 worst 10 total 35
+fight-effects-heavy-mobile-low-noon | main draws past 32 m | p50 220 p95 297 worst 320 total 51957
+fight-effects-heavy-mobile-low-noon | main draws past 64 m | p50 142 p95 257 worst 267 total 35105
+fight-effects-heavy-mobile-low-noon | main instances | p50 1190 p95 1566 worst 1657 total 245710
+fight-effects-heavy-mobile-low-noon | main mesh draws | p50 270 p95 382 worst 420 total 64502
+fight-effects-heavy-mobile-low-noon | main triangles | p50 417662 p95 453068 worst 481223 total 95034786
+fight-effects-heavy-mobile-low-noon | main triangles in cells past 128 m | not exercised
+fight-effects-heavy-mobile-low-noon | main triangles in cells past 32 m | p50 227474 p95 296700 worst 305320 total 53956571
+fight-effects-heavy-mobile-low-noon | main triangles in cells past 64 m | p50 48490 p95 260278 worst 260278 total 16306514
+fight-effects-heavy-mobile-low-noon | main triangles past 128 m | p50 0 p95 0 worst 3758 total 12928
+fight-effects-heavy-mobile-low-noon | main triangles past 32 m | p50 243327 p95 303564 worst 330264 total 56923049
+fight-effects-heavy-mobile-low-noon | main triangles past 64 m | p50 131071 p95 260278 worst 265129 total 31926107
+fight-effects-heavy-mobile-low-noon | median run | p50 2 p95 2 worst 2 total 460
+fight-effects-heavy-mobile-low-noon | mesh draws considered | p50 1252 p95 1869 worst 1904 total 333580
+fight-effects-heavy-mobile-low-noon | mesh pool capacity | p50 54525968 p95 54525968 worst 54525968 total 12540972640
+fight-effects-heavy-mobile-low-noon | mesh pool floor | p50 54525968 p95 54525968 worst 54525968 total 12540972640
+fight-effects-heavy-mobile-low-noon | moon shafts | not exercised
+fight-effects-heavy-mobile-low-noon | moving shadow casters | not exercised
+fight-effects-heavy-mobile-low-noon | outline draws | p50 19 p95 22 worst 28 total 4048
+fight-effects-heavy-mobile-low-noon | pipelines set | p50 20 p95 29 worst 40 total 4915
+fight-effects-heavy-mobile-low-noon | planar characters | not exercised
+fight-effects-heavy-mobile-low-noon | planar frames | not exercised
+fight-effects-heavy-mobile-low-noon | poses evaluated | p50 13 p95 15 worst 17 total 2467
+fight-effects-heavy-mobile-low-noon | poses held | p50 28 p95 39 worst 42 total 6734
+fight-effects-heavy-mobile-low-noon | post draws | p50 8 p95 8 worst 9 total 1848
+fight-effects-heavy-mobile-low-noon | powered forced | not exercised
+fight-effects-heavy-mobile-low-noon | powered held | p50 0 p95 0 worst 1 total 8
+fight-effects-heavy-mobile-low-noon | powered late | p50 0 p95 0 worst 1 total 4
+fight-effects-heavy-mobile-low-noon | powered refused | p50 0 p95 0 worst 1 total 2
+fight-effects-heavy-mobile-low-noon | powered started | p50 0 p95 0 worst 1 total 4
+fight-effects-heavy-mobile-low-noon | precipitation drops | not exercised
+fight-effects-heavy-mobile-low-noon | precipitation layers | not exercised
+fight-effects-heavy-mobile-low-noon | precipitation passes | not exercised
+fight-effects-heavy-mobile-low-noon | precipitation pipelines | not exercised
+fight-effects-heavy-mobile-low-noon | precipitation sheets | not exercised
+fight-effects-heavy-mobile-low-noon | precipitation shelter bytes | not exercised
+fight-effects-heavy-mobile-low-noon | probe dispatches | p50 0 p95 0 worst 72 total 72
+fight-effects-heavy-mobile-low-noon | probe key bytes | p50 4718592 p95 4718592 worst 4718592 total 1085276160
+fight-effects-heavy-mobile-low-noon | probe lookups at an edge | not exercised
+fight-effects-heavy-mobile-low-noon | probe lookups by class | not exercised
+fight-effects-heavy-mobile-low-noon | probe lookups in open cells | not exercised
+fight-effects-heavy-mobile-low-noon | probe lookups outside the grid | not exercised
+fight-effects-heavy-mobile-low-noon | probe lookups read whole | not exercised
+fight-effects-heavy-mobile-low-noon | probe set read unmade | not exercised
+fight-effects-heavy-mobile-low-noon | probe sets held | p50 1 p95 1 worst 1 total 230
+fight-effects-heavy-mobile-low-noon | probes composed | p50 0 p95 0 worst 24 total 24
+fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 64 total 229
+fight-effects-heavy-mobile-low-noon | ragdoll ground dropped | not exercised
+fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 624 total 2652
+fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 8 total 34
+fight-effects-heavy-mobile-low-noon | ragdolls held | p50 0 p95 0 worst 1 total 9
+fight-effects-heavy-mobile-low-noon | ragdolls lost | not exercised
+fight-effects-heavy-mobile-low-noon | ragdolls meeting | not exercised
+fight-effects-heavy-mobile-low-noon | ragdolls refused | p50 0 p95 0 worst 1 total 2
+fight-effects-heavy-mobile-low-noon | ragdolls rested | not exercised
+fight-effects-heavy-mobile-low-noon | reads held | not exercised
+fight-effects-heavy-mobile-low-noon | received capsule slots | p50 24 p95 26 worst 26 total 3468
+fight-effects-heavy-mobile-low-noon | received map slots | not exercised
+fight-effects-heavy-mobile-low-noon | received slots traded | not exercised
+fight-effects-heavy-mobile-low-noon | run instances | p50 170 p95 490 worst 610 total 57990
+fight-effects-heavy-mobile-low-noon | runs | p50 80 p95 225 worst 275 total 26530
+fight-effects-heavy-mobile-low-noon | scene instances | p50 154 p95 154 worst 155 total 34847
+fight-effects-heavy-mobile-low-noon | scene prepass character triangles | not exercised
+fight-effects-heavy-mobile-low-noon | scene prepass draws | not exercised
+fight-effects-heavy-mobile-low-noon | scene prepass draws in cells past 64 m | not exercised
+fight-effects-heavy-mobile-low-noon | scene prepass draws past 64 m | not exercised
+fight-effects-heavy-mobile-low-noon | scene prepass triangles in cells past 64 m | not exercised
+fight-effects-heavy-mobile-low-noon | scene prepass triangles past 64 m | not exercised
+fight-effects-heavy-mobile-low-noon | shadow capsules | p50 22 p95 29 worst 30 total 5077
+fight-effects-heavy-mobile-low-noon | shadow character triangles | not exercised
+fight-effects-heavy-mobile-low-noon | shadow draws above level 0 | p50 7 p95 62 worst 66 total 5472
+fight-effects-heavy-mobile-low-noon | shadow draws in cells past 64 m | p50 0 p95 55 worst 70 total 1863
+fight-effects-heavy-mobile-low-noon | shadow draws past 128 m | not exercised
+fight-effects-heavy-mobile-low-noon | shadow draws past 32 m | p50 0 p95 307 worst 320 total 20215
+fight-effects-heavy-mobile-low-noon | shadow draws past 64 m | p50 0 p95 115 worst 127 total 6833
+fight-effects-heavy-mobile-low-noon | shadow lookups classified lit | not exercised
+fight-effects-heavy-mobile-low-noon | shadow lookups classified shadowed | not exercised
+fight-effects-heavy-mobile-low-noon | shadow lookups filtered | not exercised
+fight-effects-heavy-mobile-low-noon | shadow lookups past the cascades | not exercised
+fight-effects-heavy-mobile-low-noon | shadow mesh draws | p50 20 p95 385 worst 418 total 29853
+fight-effects-heavy-mobile-low-noon | shadow triangles | p50 36480 p95 476053 worst 525227 total 37431105
+fight-effects-heavy-mobile-low-noon | shadow triangles in cells past 64 m | p50 0 p95 82470 worst 112460 total 2851167
+fight-effects-heavy-mobile-low-noon | shadow triangles past 128 m | not exercised
+fight-effects-heavy-mobile-low-noon | shadow triangles past 32 m | p50 0 p95 341259 worst 374460 total 22672724
+fight-effects-heavy-mobile-low-noon | shadow triangles past 64 m | p50 0 p95 126856 worst 152856 total 7415508
+fight-effects-heavy-mobile-low-noon | shedding chunks | not exercised
+fight-effects-heavy-mobile-low-noon | skinned again with the same pose | not exercised
+fight-effects-heavy-mobile-low-noon | skinned instances | p50 15 p95 17 worst 17 total 2884
+fight-effects-heavy-mobile-low-noon | skinned instances above level 0 | p50 0 p95 1 worst 1 total 24
+fight-effects-heavy-mobile-low-noon | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 20
+fight-effects-heavy-mobile-low-noon | skinned vertices | p50 174806 p95 184295 worst 205662 total 32269505
+fight-effects-heavy-mobile-low-noon | skinned vertices that held still | p50 0 p95 1448 worst 4651 total 35403
+fight-effects-heavy-mobile-low-noon | sky optics | not exercised
+fight-effects-heavy-mobile-low-noon | sky pipelines | p50 11 p95 11 worst 11 total 2530
+fight-effects-heavy-mobile-low-noon | snow press bodies | not exercised
+fight-effects-heavy-mobile-low-noon | snow press bytes | not exercised
+fight-effects-heavy-mobile-low-noon | snow press refills | not exercised
+fight-effects-heavy-mobile-low-noon | snow press starts | not exercised
+fight-effects-heavy-mobile-low-noon | snow press texels | not exercised
+fight-effects-heavy-mobile-low-noon | spot draws | not exercised
+fight-effects-heavy-mobile-low-noon | spot load bytes | not exercised
+fight-effects-heavy-mobile-low-noon | spot tiles cached | not exercised
+fight-effects-heavy-mobile-low-noon | spot tiles redrawn | not exercised
+fight-effects-heavy-mobile-low-noon | spring chains in wind | p50 18 p95 29 worst 29 total 4117
+fight-effects-heavy-mobile-low-noon | spring entries | p50 0 p95 0 worst 1 total 2
+fight-effects-heavy-mobile-low-noon | spring rigs in wind | p50 1 p95 1 worst 1 total 207
+fight-effects-heavy-mobile-low-noon | spring rigs stepped | p50 1 p95 1 worst 1 total 209
+fight-effects-heavy-mobile-low-noon | ssr fallbacks | not exercised
+fight-effects-heavy-mobile-low-noon | ssr frames | not exercised
+fight-effects-heavy-mobile-low-noon | ssr hits | not exercised
+fight-effects-heavy-mobile-low-noon | ssr marched | not exercised
+fight-effects-heavy-mobile-low-noon | ssr pixels | not exercised
+fight-effects-heavy-mobile-low-noon | ssr water | not exercised
+fight-effects-heavy-mobile-low-noon | stamp atlas bytes | not exercised
+fight-effects-heavy-mobile-low-noon | stamps drawn | not exercised
+fight-effects-heavy-mobile-low-noon | stamps laid | not exercised
+fight-effects-heavy-mobile-low-noon | stamps live | not exercised
+fight-effects-heavy-mobile-low-noon | stamps refilled | not exercised
+fight-effects-heavy-mobile-low-noon | stateless bytes | p50 624 p95 704 worst 784 total 134848
+fight-effects-heavy-mobile-low-noon | stateless culled | p50 0 p95 3 worst 5 total 116
+fight-effects-heavy-mobile-low-noon | stateless draws | p50 1 p95 1 worst 1 total 207
+fight-effects-heavy-mobile-low-noon | stateless instances | p50 2 p95 3 worst 4 total 485
+fight-effects-heavy-mobile-low-noon | stateless left out | not exercised
+fight-effects-heavy-mobile-low-noon | stateless particles | p50 108 p95 162 worst 216 total 24516
+fight-effects-heavy-mobile-low-noon | stateless particles left out | not exercised
+fight-effects-heavy-mobile-low-noon | stateless written | p50 3 p95 4 worst 5 total 601
+fight-effects-heavy-mobile-low-noon | stepped sprites | p50 87 p95 141 worst 174 total 21360
+fight-effects-heavy-mobile-low-noon | storm cells | not exercised
+fight-effects-heavy-mobile-low-noon | storm deck | not exercised
+fight-effects-heavy-mobile-low-noon | streamed texture bytes | p50 33371823 p95 33371823 worst 33371823 total 7675519290
+fight-effects-heavy-mobile-low-noon | streamed texture pool | not exercised
+fight-effects-heavy-mobile-low-noon | temporal draws | not exercised
+fight-effects-heavy-mobile-low-noon | terrain cast patches | not exercised
+fight-effects-heavy-mobile-low-noon | terrain light lists | not exercised
+fight-effects-heavy-mobile-low-noon | terrain pages resident | not exercised
+fight-effects-heavy-mobile-low-noon | terrain pages uploaded | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 0 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 1 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 2 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 3 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 4 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 5 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 6 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches at level 7 | not exercised
+fight-effects-heavy-mobile-low-noon | terrain patches lit | not exercised
+fight-effects-heavy-mobile-low-noon | texture bytes raised | p50 0 p95 0 worst 26169344 total 26169344
+fight-effects-heavy-mobile-low-noon | texture bytes wanted | not exercised
+fight-effects-heavy-mobile-low-noon | texture levels lowered | not exercised
+fight-effects-heavy-mobile-low-noon | texture levels raised | p50 0 p95 0 worst 108 total 108
+fight-effects-heavy-mobile-low-noon | texture lowers waiting | not exercised
+fight-effects-heavy-mobile-low-noon | texture pool bytes | p50 33414040 p95 33414040 worst 33414040 total 7685229200
+fight-effects-heavy-mobile-low-noon | texture tail bytes | p50 7202479 p95 7202479 worst 7202479 total 1656570170
+fight-effects-heavy-mobile-low-noon | textured sprites | not exercised
+fight-effects-heavy-mobile-low-noon | textures in debt | not exercised
+fight-effects-heavy-mobile-low-noon | triangles | p50 570619 p95 980060 worst 1071047 total 151329937
+fight-effects-heavy-mobile-low-noon | triangles past 64 m | p50 140530 p95 326753 worst 369164 total 39737159
+fight-effects-heavy-mobile-low-noon | ui draws | p50 1 p95 1 worst 2 total 238
+fight-effects-heavy-mobile-low-noon | ui quads | p50 55 p95 63 worst 64 total 12015
+fight-effects-heavy-mobile-low-noon | uncovered draws | not exercised
+fight-effects-heavy-mobile-low-noon | uncovered triangles | not exercised
+fight-effects-heavy-mobile-low-noon | unseen draws | not exercised
+fight-effects-heavy-mobile-low-noon | unseen draws past 64 m | not exercised
+fight-effects-heavy-mobile-low-noon | unseen draws tested | not exercised
+fight-effects-heavy-mobile-low-noon | unseen triangles | not exercised
+fight-effects-heavy-mobile-low-noon | unseen triangles past 64 m | not exercised
+fight-effects-heavy-mobile-low-noon | unseen triangles tested | not exercised
+fight-effects-heavy-mobile-low-noon | upscale draws | not exercised
+fight-effects-heavy-mobile-low-noon | upscale groups | not exercised
+fight-effects-heavy-mobile-low-noon | vertices skinned again with the same pose | not exercised
+fight-effects-heavy-mobile-low-noon | vfx mesh particles | p50 15 p95 32 worst 40 total 3560
+fight-effects-heavy-mobile-low-noon | vfx mesh runs | p50 10 p95 25 worst 34 total 2547
+fight-effects-heavy-mobile-low-noon | vfx ribbon points | p50 206 p95 306 worst 349 total 39118
+fight-effects-heavy-mobile-low-noon | water bound pixels | not exercised
+fight-effects-heavy-mobile-low-noon | water dive passes | not exercised
+fight-effects-heavy-mobile-low-noon | water draws | not exercised
+fight-effects-heavy-mobile-low-noon | water flowing | not exercised
+fight-effects-heavy-mobile-low-noon | water frames under water | not exercised
+fight-effects-heavy-mobile-low-noon | water grid draws | not exercised
+fight-effects-heavy-mobile-low-noon | water grid vertices | not exercised
+fight-effects-heavy-mobile-low-noon | water info bytes | not exercised
+fight-effects-heavy-mobile-low-noon | water rain ring layers | not exercised
+fight-effects-heavy-mobile-low-noon | water refraction bytes | not exercised
+fight-effects-heavy-mobile-low-noon | water refraction copies | not exercised
+fight-effects-heavy-mobile-low-noon | water ring events | not exercised
+fight-effects-heavy-mobile-low-noon | water ring events dropped | not exercised
+fight-effects-heavy-mobile-low-noon | water sites | not exercised
+fight-effects-heavy-mobile-low-noon | water sites firing | not exercised
+fight-effects-heavy-mobile-low-noon | water splashes | not exercised
+fight-effects-heavy-mobile-low-noon | water splashes dropped | not exercised
+fight-effects-heavy-mobile-low-noon | water swim events dropped | not exercised
+fight-effects-heavy-mobile-low-noon | water twin evaluations | not exercised
+fight-effects-heavy-mobile-low-noon | water underside draws | not exercised
+fight-effects-heavy-mobile-low-noon | water waders | not exercised
+fight-effects-heavy-mobile-low-noon | water wading marks | not exercised
+fight-effects-heavy-mobile-low-noon | water wading wake points | not exercised
+fight-effects-heavy-mobile-low-noon | water waves | not exercised
+fight-effects-heavy-mobile-low-noon | wet characters | not exercised
+fight-effects-heavy-mobile-low-noon | wet ring layers | not exercised
+fight-effects-heavy-mobile-low-noon | wet shelter | not exercised
+fight-effects-heavy-mobile-low-noon | wet streaks | not exercised
+fight-effects-heavy-mobile-low-noon | world effect lights | not exercised
+fight-effects-heavy-mobile-low-noon | world effect pixels | not exercised
+fight-effects-heavy-mobile-low-noon | world effects | not exercised
+fight-effects-heavy-mobile-low-noon | world effects resident | not exercised
+fight-effects-heavy-mobile-low-noon | world effects spawned | not exercised
+fight-effects-heavy-mobile-low-noon | world effects stopped | not exercised
+fight-effects-heavy-mobile-low-noon | world effects stopped by distance | not exercised
+fight-effects-heavy-mobile-low-noon | world effects thinned | not exercised
+fight-effects-heavy-mobile-low-noon | world events | not exercised
+fight-effects-heavy-mobile-low-noon | world mesh particles | not exercised
+fight-effects-heavy-mobile-low-noon | world mesh particles dropped | not exercised
+fight-effects-heavy-mobile-low-noon | world particles | not exercised
+fight-effects-heavy-mobile-low-noon | world stateless | not exercised
+fight-effects-heavy-mobile-low-noon | world strip points | not exercised
+fight-effects-heavy-mobile-low-noon | world strips | not exercised
+fight-effects-heavy-mobile-low-noon | worst texture debt frames | not exercised
+fight-effects-heavy-mobile-low-noon | zone grass chunks held | not exercised
+fight-effects-heavy-mobile-low-noon | zone grass chunks let go | not exercised
+fight-effects-heavy-mobile-low-noon | zone grass chunks queued | not exercised
+fight-effects-heavy-mobile-low-noon | zone grass chunks sent | not exercised
+fight-effects-heavy-mobile-low-noon | zone grass chunks started | not exercised
+fight-effects-heavy-mobile-low-noon | zone grass clumps held | not exercised
+fight-effects-heavy-mobile-low-noon | zone resident kinds | not exercised
+fight-effects-heavy-mobile-low-noon | zone scatter bytes held | not exercised
+fight-effects-heavy-mobile-low-noon | zone scatter cells held | not exercised
+fight-effects-heavy-mobile-low-noon | zone scatter cells sent | not exercised
+fight-effects-heavy-mobile-low-noon | zone scatter cells taken out | not exercised
+fight-effects-heavy-mobile-low-noon | zone scatter plants held | not exercised
+
 mobile-high-dusk | adaptation passes | p50 1 p95 1 worst 1 total 532
 mobile-high-dusk | ambient characters in view | p50 8 p95 20 worst 23 total 5105
 mobile-high-dusk | ambient characters spawned | p50 30 p95 30 worst 30 total 15960
@@ -1761,8 +3431,10 @@ mobile-high-dusk | draws untested for unseen | not exercised
 mobile-high-dusk | effect atlas bytes | not exercised
 mobile-high-dusk | effect atlas layers | not exercised
 mobile-high-dusk | effect lights refused | not exercised
+mobile-high-dusk | effect mesh particle pixels | not exercised
 mobile-high-dusk | effect pixels | not exercised
 mobile-high-dusk | effect sprites | not exercised
+mobile-high-dusk | effect stateless pixels | not exercised
 mobile-high-dusk | effects culled | not exercised
 mobile-high-dusk | effects tested | not exercised
 mobile-high-dusk | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -1843,6 +3515,7 @@ mobile-high-dusk | leaves live | not exercised
 mobile-high-dusk | level switches | p50 0 p95 0 worst 1 total 12
 mobile-high-dusk | light steps | not exercised
 mobile-high-dusk | light steps held | not exercised
+mobile-high-dusk | lightning flash | not exercised
 mobile-high-dusk | lights | p50 8 p95 8 worst 8 total 4256
 mobile-high-dusk | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-high-dusk | lights lifting darkness | not exercised
@@ -2176,8 +3849,10 @@ mobile-high-night | draws untested for unseen | not exercised
 mobile-high-night | effect atlas bytes | not exercised
 mobile-high-night | effect atlas layers | not exercised
 mobile-high-night | effect lights refused | not exercised
+mobile-high-night | effect mesh particle pixels | not exercised
 mobile-high-night | effect pixels | not exercised
 mobile-high-night | effect sprites | not exercised
+mobile-high-night | effect stateless pixels | not exercised
 mobile-high-night | effects culled | not exercised
 mobile-high-night | effects tested | not exercised
 mobile-high-night | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -2258,6 +3933,7 @@ mobile-high-night | leaves live | not exercised
 mobile-high-night | level switches | p50 0 p95 0 worst 1 total 12
 mobile-high-night | light steps | not exercised
 mobile-high-night | light steps held | not exercised
+mobile-high-night | lightning flash | not exercised
 mobile-high-night | lights | p50 8 p95 8 worst 8 total 4256
 mobile-high-night | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-high-night | lights lifting darkness | not exercised
@@ -2591,8 +4267,10 @@ mobile-low-dusk | draws untested for unseen | not exercised
 mobile-low-dusk | effect atlas bytes | not exercised
 mobile-low-dusk | effect atlas layers | not exercised
 mobile-low-dusk | effect lights refused | not exercised
+mobile-low-dusk | effect mesh particle pixels | not exercised
 mobile-low-dusk | effect pixels | not exercised
 mobile-low-dusk | effect sprites | not exercised
+mobile-low-dusk | effect stateless pixels | not exercised
 mobile-low-dusk | effects culled | not exercised
 mobile-low-dusk | effects tested | not exercised
 mobile-low-dusk | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -2673,6 +4351,7 @@ mobile-low-dusk | leaves live | not exercised
 mobile-low-dusk | level switches | p50 0 p95 0 worst 2 total 13
 mobile-low-dusk | light steps | not exercised
 mobile-low-dusk | light steps held | not exercised
+mobile-low-dusk | lightning flash | not exercised
 mobile-low-dusk | lights | p50 8 p95 8 worst 8 total 4256
 mobile-low-dusk | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-low-dusk | lights lifting darkness | not exercised
@@ -3006,8 +4685,10 @@ mobile-low-night | draws untested for unseen | not exercised
 mobile-low-night | effect atlas bytes | not exercised
 mobile-low-night | effect atlas layers | not exercised
 mobile-low-night | effect lights refused | not exercised
+mobile-low-night | effect mesh particle pixels | not exercised
 mobile-low-night | effect pixels | not exercised
 mobile-low-night | effect sprites | not exercised
+mobile-low-night | effect stateless pixels | not exercised
 mobile-low-night | effects culled | not exercised
 mobile-low-night | effects tested | not exercised
 mobile-low-night | entities in the zone | p50 244 p95 244 worst 244 total 244
@@ -3088,6 +4769,7 @@ mobile-low-night | leaves live | not exercised
 mobile-low-night | level switches | p50 0 p95 0 worst 2 total 13
 mobile-low-night | light steps | not exercised
 mobile-low-night | light steps held | not exercised
+mobile-low-night | lightning flash | not exercised
 mobile-low-night | lights | p50 8 p95 8 worst 8 total 4256
 mobile-low-night | lights dropped | p50 41 p95 81 worst 95 total 21760
 mobile-low-night | lights lifting darkness | not exercised
@@ -3421,8 +5103,10 @@ nature-all-desktop-high-dusk | draws untested for unseen | not exercised
 nature-all-desktop-high-dusk | effect atlas bytes | not exercised
 nature-all-desktop-high-dusk | effect atlas layers | not exercised
 nature-all-desktop-high-dusk | effect lights refused | not exercised
+nature-all-desktop-high-dusk | effect mesh particle pixels | not exercised
 nature-all-desktop-high-dusk | effect pixels | p50 0 p95 0 worst 658 total 965
 nature-all-desktop-high-dusk | effect sprites | p50 0 p95 0 worst 99 total 891
+nature-all-desktop-high-dusk | effect stateless pixels | p50 0 p95 22 worst 751 total 4859
 nature-all-desktop-high-dusk | effects culled | p50 0 p95 4 worst 14 total 572
 nature-all-desktop-high-dusk | effects tested | p50 0 p95 4 worst 14 total 942
 nature-all-desktop-high-dusk | entities in the zone | p50 366 p95 366 worst 366 total 366
@@ -3503,6 +5187,7 @@ nature-all-desktop-high-dusk | leaves live | p50 0 p95 1 worst 14 total 314
 nature-all-desktop-high-dusk | level switches | not exercised
 nature-all-desktop-high-dusk | light steps | p50 0 p95 1 worst 1 total 80
 nature-all-desktop-high-dusk | light steps held | p50 0 p95 1 worst 1 total 330
+nature-all-desktop-high-dusk | lightning flash | not exercised
 nature-all-desktop-high-dusk | lights | p50 0 p95 2 worst 5 total 249
 nature-all-desktop-high-dusk | lights dropped | not exercised
 nature-all-desktop-high-dusk | lights lifting darkness | p50 0 p95 2 worst 3 total 432
@@ -3836,8 +5521,10 @@ nature-all-desktop-low-dusk | draws untested for unseen | not exercised
 nature-all-desktop-low-dusk | effect atlas bytes | not exercised
 nature-all-desktop-low-dusk | effect atlas layers | not exercised
 nature-all-desktop-low-dusk | effect lights refused | not exercised
+nature-all-desktop-low-dusk | effect mesh particle pixels | not exercised
 nature-all-desktop-low-dusk | effect pixels | p50 0 p95 0 worst 171 total 350
 nature-all-desktop-low-dusk | effect sprites | p50 0 p95 0 worst 99 total 890
+nature-all-desktop-low-dusk | effect stateless pixels | p50 0 p95 33 worst 529 total 5491
 nature-all-desktop-low-dusk | effects culled | p50 0 p95 3 worst 11 total 379
 nature-all-desktop-low-dusk | effects tested | p50 0 p95 3 worst 11 total 748
 nature-all-desktop-low-dusk | entities in the zone | p50 366 p95 366 worst 366 total 366
@@ -3918,6 +5605,7 @@ nature-all-desktop-low-dusk | leaves live | p50 0 p95 1 worst 11 total 251
 nature-all-desktop-low-dusk | level switches | not exercised
 nature-all-desktop-low-dusk | light steps | p50 0 p95 1 worst 1 total 80
 nature-all-desktop-low-dusk | light steps held | p50 0 p95 1 worst 1 total 330
+nature-all-desktop-low-dusk | lightning flash | not exercised
 nature-all-desktop-low-dusk | lights | p50 0 p95 2 worst 5 total 249
 nature-all-desktop-low-dusk | lights dropped | not exercised
 nature-all-desktop-low-dusk | lights lifting darkness | p50 0 p95 2 worst 3 total 432
@@ -4251,8 +5939,10 @@ nature-all-mobile-high-dusk | draws untested for unseen | not exercised
 nature-all-mobile-high-dusk | effect atlas bytes | not exercised
 nature-all-mobile-high-dusk | effect atlas layers | not exercised
 nature-all-mobile-high-dusk | effect lights refused | not exercised
+nature-all-mobile-high-dusk | effect mesh particle pixels | not exercised
 nature-all-mobile-high-dusk | effect pixels | p50 0 p95 0 worst 414 total 730
 nature-all-mobile-high-dusk | effect sprites | p50 0 p95 0 worst 104 total 909
+nature-all-mobile-high-dusk | effect stateless pixels | p50 0 p95 31 worst 585 total 6033
 nature-all-mobile-high-dusk | effects culled | p50 0 p95 2 worst 8 total 260
 nature-all-mobile-high-dusk | effects tested | p50 0 p95 3 worst 8 total 629
 nature-all-mobile-high-dusk | entities in the zone | p50 180 p95 180 worst 180 total 180
@@ -4333,6 +6023,7 @@ nature-all-mobile-high-dusk | leaves live | p50 0 p95 0 worst 8 total 187
 nature-all-mobile-high-dusk | level switches | not exercised
 nature-all-mobile-high-dusk | light steps | p50 0 p95 1 worst 1 total 80
 nature-all-mobile-high-dusk | light steps held | p50 0 p95 1 worst 1 total 330
+nature-all-mobile-high-dusk | lightning flash | not exercised
 nature-all-mobile-high-dusk | lights | p50 0 p95 0 worst 3 total 123
 nature-all-mobile-high-dusk | lights dropped | not exercised
 nature-all-mobile-high-dusk | lights lifting darkness | p50 0 p95 2 worst 3 total 286
@@ -4666,8 +6357,10 @@ nature-all-mobile-low-dusk | draws untested for unseen | not exercised
 nature-all-mobile-low-dusk | effect atlas bytes | not exercised
 nature-all-mobile-low-dusk | effect atlas layers | not exercised
 nature-all-mobile-low-dusk | effect lights refused | not exercised
+nature-all-mobile-low-dusk | effect mesh particle pixels | not exercised
 nature-all-mobile-low-dusk | effect pixels | p50 0 p95 0 worst 298 total 507
 nature-all-mobile-low-dusk | effect sprites | p50 0 p95 0 worst 72 total 493
+nature-all-mobile-low-dusk | effect stateless pixels | p50 0 p95 7 worst 201 total 1840
 nature-all-mobile-low-dusk | effects culled | p50 0 p95 1 worst 3 total 91
 nature-all-mobile-low-dusk | effects tested | p50 0 p95 1 worst 3 total 220
 nature-all-mobile-low-dusk | entities in the zone | p50 180 p95 180 worst 180 total 180
@@ -4748,6 +6441,7 @@ nature-all-mobile-low-dusk | leaves live | p50 0 p95 0 worst 3 total 58
 nature-all-mobile-low-dusk | level switches | not exercised
 nature-all-mobile-low-dusk | light steps | p50 0 p95 1 worst 1 total 115
 nature-all-mobile-low-dusk | light steps held | p50 0 p95 1 worst 1 total 328
+nature-all-mobile-low-dusk | lightning flash | not exercised
 nature-all-mobile-low-dusk | lights | p50 0 p95 0 worst 3 total 123
 nature-all-mobile-low-dusk | lights dropped | not exercised
 nature-all-mobile-low-dusk | lights lifting darkness | p50 0 p95 2 worst 2 total 271
@@ -5081,8 +6775,10 @@ nature-desktop-high-dusk | draws untested for unseen | not exercised
 nature-desktop-high-dusk | effect atlas bytes | not exercised
 nature-desktop-high-dusk | effect atlas layers | not exercised
 nature-desktop-high-dusk | effect lights refused | not exercised
+nature-desktop-high-dusk | effect mesh particle pixels | not exercised
 nature-desktop-high-dusk | effect pixels | p50 2 p95 41 worst 117 total 8602
 nature-desktop-high-dusk | effect sprites | p50 101 p95 327 worst 412 total 137243
+nature-desktop-high-dusk | effect stateless pixels | p50 0 p95 18561 worst 92569 total 3443188
 nature-desktop-high-dusk | effects culled | p50 2 p95 4 worst 5 total 2102
 nature-desktop-high-dusk | effects tested | p50 3 p95 7 worst 7 total 4288
 nature-desktop-high-dusk | entities in the zone | p50 359 p95 359 worst 359 total 359
@@ -5163,6 +6859,7 @@ nature-desktop-high-dusk | leaves live | not exercised
 nature-desktop-high-dusk | level switches | not exercised
 nature-desktop-high-dusk | light steps | not exercised
 nature-desktop-high-dusk | light steps held | not exercised
+nature-desktop-high-dusk | lightning flash | not exercised
 nature-desktop-high-dusk | lights | p50 7 p95 8 worst 9 total 7042
 nature-desktop-high-dusk | lights dropped | not exercised
 nature-desktop-high-dusk | lights lifting darkness | not exercised
@@ -5496,8 +7193,10 @@ nature-desktop-low-dusk | draws untested for unseen | not exercised
 nature-desktop-low-dusk | effect atlas bytes | not exercised
 nature-desktop-low-dusk | effect atlas layers | not exercised
 nature-desktop-low-dusk | effect lights refused | not exercised
+nature-desktop-low-dusk | effect mesh particle pixels | not exercised
 nature-desktop-low-dusk | effect pixels | p50 1 p95 41 worst 107 total 8327
 nature-desktop-low-dusk | effect sprites | p50 70 p95 220 worst 342 total 99676
+nature-desktop-low-dusk | effect stateless pixels | p50 0 p95 15675 worst 64138 total 2526103
 nature-desktop-low-dusk | effects culled | p50 1 p95 3 worst 5 total 1734
 nature-desktop-low-dusk | effects tested | p50 3 p95 6 worst 6 total 3459
 nature-desktop-low-dusk | entities in the zone | p50 359 p95 359 worst 359 total 359
@@ -5578,6 +7277,7 @@ nature-desktop-low-dusk | leaves live | not exercised
 nature-desktop-low-dusk | level switches | not exercised
 nature-desktop-low-dusk | light steps | not exercised
 nature-desktop-low-dusk | light steps held | not exercised
+nature-desktop-low-dusk | lightning flash | not exercised
 nature-desktop-low-dusk | lights | p50 7 p95 8 worst 9 total 7042
 nature-desktop-low-dusk | lights dropped | not exercised
 nature-desktop-low-dusk | lights lifting darkness | not exercised
@@ -5911,8 +7611,10 @@ nature-mobile-high-dusk | draws untested for unseen | not exercised
 nature-mobile-high-dusk | effect atlas bytes | not exercised
 nature-mobile-high-dusk | effect atlas layers | not exercised
 nature-mobile-high-dusk | effect lights refused | not exercised
+nature-mobile-high-dusk | effect mesh particle pixels | not exercised
 nature-mobile-high-dusk | effect pixels | p50 1 p95 39 worst 118 total 7570
 nature-mobile-high-dusk | effect sprites | p50 51 p95 148 worst 206 total 58381
+nature-mobile-high-dusk | effect stateless pixels | p50 0 p95 20397 worst 68385 total 3054612
 nature-mobile-high-dusk | effects culled | p50 1 p95 3 worst 4 total 1252
 nature-mobile-high-dusk | effects tested | p50 2 p95 5 worst 6 total 2389
 nature-mobile-high-dusk | entities in the zone | p50 139 p95 139 worst 139 total 139
@@ -5993,6 +7695,7 @@ nature-mobile-high-dusk | leaves live | not exercised
 nature-mobile-high-dusk | level switches | not exercised
 nature-mobile-high-dusk | light steps | not exercised
 nature-mobile-high-dusk | light steps held | not exercised
+nature-mobile-high-dusk | lightning flash | not exercised
 nature-mobile-high-dusk | lights | p50 4 p95 5 worst 6 total 4454
 nature-mobile-high-dusk | lights dropped | not exercised
 nature-mobile-high-dusk | lights lifting darkness | not exercised
@@ -6326,8 +8029,10 @@ nature-mobile-low-dusk | draws untested for unseen | not exercised
 nature-mobile-low-dusk | effect atlas bytes | not exercised
 nature-mobile-low-dusk | effect atlas layers | not exercised
 nature-mobile-low-dusk | effect lights refused | not exercised
+nature-mobile-low-dusk | effect mesh particle pixels | not exercised
 nature-mobile-low-dusk | effect pixels | p50 0 p95 38 worst 125 total 7004
 nature-mobile-low-dusk | effect sprites | p50 0 p95 105 worst 158 total 37477
+nature-mobile-low-dusk | effect stateless pixels | p50 0 p95 20397 worst 68385 total 2923207
 nature-mobile-low-dusk | effects culled | p50 1 p95 2 worst 4 total 959
 nature-mobile-low-dusk | effects tested | p50 1 p95 3 worst 5 total 1760
 nature-mobile-low-dusk | entities in the zone | p50 139 p95 139 worst 139 total 139
@@ -6408,6 +8113,7 @@ nature-mobile-low-dusk | leaves live | not exercised
 nature-mobile-low-dusk | level switches | not exercised
 nature-mobile-low-dusk | light steps | not exercised
 nature-mobile-low-dusk | light steps held | not exercised
+nature-mobile-low-dusk | lightning flash | not exercised
 nature-mobile-low-dusk | lights | p50 4 p95 5 worst 6 total 4454
 nature-mobile-low-dusk | lights dropped | not exercised
 nature-mobile-low-dusk | lights lifting darkness | not exercised

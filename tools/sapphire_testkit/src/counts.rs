@@ -1,6 +1,9 @@
 //! The scale lane, behind `cargo xtask counts` (M5 X4): the benchmark's `ci` preset, the district's tour and
 //! the nature zone's walk (M6 W1, [`NATURE`]), walked by the sandbox's zone walk bench at fixed settings, and
-//! what each walk counted held to a committed table (`tests/counts/district-ci.txt`, [`table`]).
+//! what each walk counted held to a committed table (`tests/counts/district-ci.txt`, [`table`]). Beside them,
+//! two walks for what no tour reaches (M6 Z3): exit test 15's day ([`EXIT_DAY`]: the storm, the cave, the snow and
+//! the aurora) and the fight that ships with combat's effects at their caps ([`EFFECTS_HEAVY`], a
+//! fight's bench, not a rail).
 //!
 //! - **Counts, not times.** A walk is `--bench <frames> --draw-every <n>` of a zone's rail on one tier's
 //!   settings at one hour: every frame steps, streams, prepares and records, every `n`th runs its graph, and
@@ -92,25 +95,33 @@ pub const REPORTED: [(&str, &str); 4] = [
     ),
 ];
 
-/// One walk of the lane: a zone's rail at a tier's settings and an hour.
+/// One walk of the lane: a zone's rail, or a fight, at a tier's settings and an hour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Walk {
-    /// Its name in the table: the zone's prefix ([`Tour::prefix`]), the tier, then the key.
+    /// Its name in the table: the tour's prefix ([`Tour::prefix`]), the tier, then the hour's key ([`key`]).
     pub name: &'static str,
     pub tier: &'static str,
-    /// `--time-of-day`: dusk's key, 19:45, or night's, 23:00.
+    /// `--time-of-day`: dusk's key, 19:45 (18:45 for the every-feature walk), night's, 23:00, the exit day's
+    /// morning, 07:00, or the fight's noon, 13:00.
     pub time_of_day: &'static str,
-    /// The zone and rail it walks.
+    /// The zone and rail it walks, or the fight it plays.
     pub tour: Tour,
 }
 
-/// A zone the lane walks, and how: its rail, its frames and what else the walk mounts or leaves out.
+/// What a walk plays: a zone's rail, or a recorded fight (M6 Z3), whose `--replay` is one of [`Tour::files`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Course {
+    /// `--zone <zone> --zone-walk <rail>`: the benchmark zone's stem and its rail.
+    Zone { zone: &'static str, rail: &'static str },
+    /// A fight's bench (`--arena --replay`), its arguments in [`Tour::extra`] and [`Tour::files`].
+    Fight,
+}
+
+/// A zone the lane walks or a fight it plays, and how: its rail, its frames and what else the walk mounts or
+/// leaves out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tour {
-    /// `--zone`: the benchmark zone's stem.
-    pub zone: &'static str,
-    /// `--zone-walk`: the zone's rail.
-    pub rail: &'static str,
+    pub course: Course,
     /// `--bench`: the frames the walk runs.
     pub frames: u32,
     /// What a walk's name starts with: nothing for the district, whose walks were named before there was
@@ -118,6 +129,11 @@ pub struct Tour {
     pub prefix: &'static str,
     /// The arguments after the shared ones.
     pub extra: &'static [&'static str],
+    /// Arguments naming a file of the repository, each a flag and its path from the repository's root
+    /// ([`Paths::repository`]), which the run joins: the exit day's weather plan, a fight's replay.
+    pub files: &'static [(&'static str, &'static str)],
+    /// Whether it needs the sandbox's `dev` build ([`Paths::dev_sandbox`]): `--effects-heavy` is a dev switch.
+    pub dev: bool,
 }
 
 /// The frames each district walk runs: the whole tour, 372 m at the game's run speed of 6 m/s, one step a
@@ -131,17 +147,24 @@ pub const NATURE_FRAMES: u32 = 7_980;
 /// ambient characters on), and without its probe grid and reflection probes, as M5 counted it (M6 B4; the day
 /// units of `bench/scale.ron` draw them).
 pub const DISTRICT: Tour = Tour {
-    zone: "district",
-    rail: "tour",
+    course: Course::Zone { zone: "district", rail: "tour" },
     frames: FRAMES,
     prefix: "",
     extra: &["--mount", "zone_proving_hub", "--ambient", "on", "--no-probe-grid", "--no-reflection-probes"],
+    files: &[],
+    dev: false,
 };
 
 /// The nature zone's walk (M6 W1): terrain cells, trees, grass and water under its probe grid and reflection
 /// probes, in the rain its weather plan has from 19:00. No crowd: the zone has none.
-pub const NATURE: Tour =
-    Tour { zone: "nature", rail: "walk", frames: NATURE_FRAMES, prefix: "nature-", extra: &[] };
+pub const NATURE: Tour = Tour {
+    course: Course::Zone { zone: "nature", rail: "walk" },
+    frames: NATURE_FRAMES,
+    prefix: "nature-",
+    extra: &[],
+    files: &[],
+    dev: false,
+};
 /// The frames each every-feature walk runs (M6 W1b): the whole `all` rail, about 4,430 m at 32 m/s, 0.53 m a step,
 /// to under the sea at its end, and a few frames standing there.
 pub const NATURE_ALL_FRAMES: u32 = 8_400;
@@ -149,11 +172,53 @@ pub const NATURE_ALL_FRAMES: u32 = 8_400;
 /// the cave, the valley's mist and the coast to under the sea, from 18:45 at 60x, so the weather plan's rain starts
 /// fifteen seconds in, every feature as the tier draws it (`bench/scale.ron`'s `nature-all`).
 pub const NATURE_ALL: Tour = Tour {
-    zone: "nature",
-    rail: "all:32",
+    course: Course::Zone { zone: "nature", rail: "all:32" },
     frames: NATURE_ALL_FRAMES,
     prefix: "nature-all-",
     extra: &["--day-length", "1440"],
+    files: &[],
+    dev: false,
+};
+/// Exit test 15's day (M6 Y9, Z3): the nature zone's `day` rail at 32 m/s from 07:00 at 600x under
+/// `bench/nature/day.weather_plan.ron`, through a storm starting, a cave entered, the blizzard, a snow region entered
+/// and an aurora night, as the sandbox's `exit_runs_day` holds it for hitches. It's what makes the storm's cells, the
+/// snow's cover and press, the cloud deck's shadows and the sky's optics count here: no other walk reaches them. It
+/// meets no strike yet (`world events` and `lightning flash` read not exercised): Y9 and W8b owe one.
+pub const EXIT_DAY: Tour = Tour {
+    course: Course::Zone { zone: "nature", rail: "day:32" },
+    frames: 7_000,
+    prefix: "exit-",
+    extra: &["--day-length", "144"],
+    files: &[("--weather-plan", "bench/nature/day.weather_plan.ron")],
+    dev: false,
+};
+/// The fight that ships with combat's effects at their caps (M6 N10, Z3; `bench/scale.ron`'s `fight-effects-heavy`):
+/// the district's encounter with the heroine's ultimate at noon, the hub's people about, the cues on and the preset
+/// library's combat and magic skills laid on every fighter until three quarters of any cap is taken. Its 1,600
+/// frames reach combat's effects, events and lights, textured, stepped and banded sprites, mesh particles,
+/// stateless motes, decals, bends and beams, which the walks' rails never meet.
+pub const EFFECTS_HEAVY: Tour = Tour {
+    course: Course::Fight,
+    frames: 1_600,
+    prefix: "fight-effects-heavy-",
+    extra: &[
+        "--arena",
+        "--party",
+        "--mount",
+        "zone_proving_hub",
+        "--ambient",
+        "on",
+        "--hud",
+        "live",
+        "--cues",
+        "--no-hot-reload",
+        "--live-link",
+        "off",
+        "--effects-heavy",
+        "on",
+    ],
+    files: &[("--replay", "tests/replays/district-ultimate.sreplay")],
+    dev: true,
 };
 /// Every how many frames a walk draws: a frame in seven, every 0.7 m of the tour at a step a frame, so a
 /// software GPU draws 531 of its frames. Seven shares no factor with the renderer's time-sliced work (its
@@ -166,9 +231,11 @@ pub const DRAW_EVERY: u32 = 7;
 pub const SIZE: &str = "320x180";
 
 /// The lane's walks: the district at each tier at dusk and at night, then the nature zone (M6 W1) at each tier
-/// at dusk, in its rain, then its every-feature walk (M6 W1b) at each tier, as the rain starts. CI walks the
-/// desktop tiers' first two nature walks; the every-feature walks are the local gate's (`cargo xtask counts`).
-pub const WALKS: [Walk; 16] = [
+/// at dusk, in its rain, then its every-feature walk (M6 W1b) at each tier, as the rain starts, then exit test 15's
+/// day and the fight with effects at their caps (M6 Z3) on Desktop-High and Mobile-Low, the tiers those exit tests
+/// judge. CI walks the desktop tiers' first two nature walks on every change and Desktop-Low's every-feature walk
+/// nightly; the rest are the local gate's (`cargo xtask counts`).
+pub const WALKS: [Walk; 20] = [
     Walk { name: "desktop-high-dusk", tier: "desktop-high", time_of_day: "19.75", tour: DISTRICT },
     Walk { name: "desktop-high-night", tier: "desktop-high", time_of_day: "23", tour: DISTRICT },
     Walk { name: "desktop-low-dusk", tier: "desktop-low", time_of_day: "19.75", tour: DISTRICT },
@@ -190,10 +257,34 @@ pub const WALKS: [Walk; 16] = [
     Walk { name: "nature-all-desktop-low-dusk", tier: "desktop-low", time_of_day: "18.75", tour: NATURE_ALL },
     Walk { name: "nature-all-mobile-high-dusk", tier: "mobile-high", time_of_day: "18.75", tour: NATURE_ALL },
     Walk { name: "nature-all-mobile-low-dusk", tier: "mobile-low", time_of_day: "18.75", tour: NATURE_ALL },
+    Walk { name: "exit-desktop-high-day", tier: "desktop-high", time_of_day: "7", tour: EXIT_DAY },
+    Walk { name: "exit-mobile-low-day", tier: "mobile-low", time_of_day: "7", tour: EXIT_DAY },
+    Walk {
+        name: "fight-effects-heavy-desktop-high-noon",
+        tier: "desktop-high",
+        time_of_day: "13",
+        tour: EFFECTS_HEAVY,
+    },
+    Walk {
+        name: "fight-effects-heavy-mobile-low-noon",
+        tier: "mobile-low",
+        time_of_day: "13",
+        tour: EFFECTS_HEAVY,
+    },
 ];
 
+/// The key a walk's name ends with for its hour (`--time-of-day`).
+pub fn key(time_of_day: &str) -> &'static str {
+    match time_of_day {
+        "23" => "night",
+        "7" => "day",
+        "13" => "noon",
+        _ => "dusk",
+    }
+}
+
 impl Walk {
-    /// The sandbox's arguments.
+    /// The sandbox's arguments, but those naming a file of the repository ([`Self::file_args`]).
     pub fn args(&self) -> Vec<String> {
         let mut args: Vec<String> = [
             "--bench",
@@ -204,19 +295,24 @@ impl Walk {
             self.tier,
             "--size",
             SIZE,
-            "--zone",
-            self.tour.zone,
-            "--zone-walk",
-            self.tour.rail,
-            "--time-of-day",
-            self.time_of_day,
-            "--compute-threads",
-            &COMPUTE_THREADS.to_string(),
         ]
         .map(str::to_owned)
         .to_vec();
+        if let Course::Zone { zone, rail } = self.tour.course {
+            args.extend(["--zone", zone, "--zone-walk", rail].map(str::to_owned));
+        }
+        args.extend(
+            ["--time-of-day", self.time_of_day, "--compute-threads", &COMPUTE_THREADS.to_string()]
+                .map(str::to_owned),
+        );
         args.extend(self.tour.extra.iter().map(|&arg| arg.to_owned()));
         args
+    }
+
+    /// The arguments naming a file of the repository, each joined to `repository`, its root.
+    pub fn file_args(&self, repository: &Path) -> Vec<String> {
+        let path = |file: &str| repository.join(file).to_string_lossy().into_owned();
+        self.tour.files.iter().flat_map(|&(flag, file)| [flag.to_owned(), path(file)]).collect()
     }
 
     /// Where the walk writes its trace, every frame it measured (`--bench-trace`): beside its log in `out`.
@@ -240,6 +336,10 @@ impl Walk {
 pub struct Paths {
     /// The sandbox executable.
     pub sandbox: PathBuf,
+    /// Its `dev` build, which a walk whose tour says [`Tour::dev`] needs.
+    pub dev_sandbox: Option<PathBuf>,
+    /// The repository's root, which a walk naming one of its files ([`Tour::files`]) needs.
+    pub repository: Option<PathBuf>,
     /// The desktop cook with the district's pack beside it, and a release manifest naming both: the desktop
     /// tiers' walks read it.
     pub content: PathBuf,
@@ -268,6 +368,16 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     {
         return Err(format!("{} reads the mobile cook: give it with --mobile-content", phone.name));
     }
+    if paths.dev_sandbox.is_none()
+        && let Some(dev) = selected.iter().find(|walk| walk.tour.dev)
+    {
+        return Err(format!("{} needs the sandbox's dev build: give it with --dev-sandbox", dev.name));
+    }
+    if paths.repository.is_none()
+        && let Some(filed) = selected.iter().find(|walk| !walk.tour.files.is_empty())
+    {
+        return Err(format!("{} reads the repository's files: give its root with --repository", filed.name));
+    }
     if mode == Mode::Update && paths.differences.is_some() {
         return Err(
             "--update rewrites the table from this machine's walks, and takes no --differences: a family's \
@@ -276,6 +386,7 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
         );
     }
     let mut inputs = vec![paths.content.as_path(), paths.sandbox.as_path(), paths.table.as_path()];
+    inputs.extend(paths.dev_sandbox.as_deref());
     inputs.extend(paths.mobile_content.as_deref());
     inputs.extend(paths.differences.as_deref());
     crate::output_paths::disjoint(&paths.out, &inputs)?;
@@ -319,11 +430,17 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     for walk in &selected {
         let walked = Stopwatch::start();
         let log = paths.out.join(format!("{}.log", walk.name));
-        let mut command = Command::new(&paths.sandbox);
+        let sandbox = match walk.tour.dev {
+            true => paths.dev_sandbox.as_deref().expect("a dev walk's sandbox was checked above"),
+            false => paths.sandbox.as_path(),
+        };
+        let mut command = Command::new(sandbox);
         let content = walk.content(paths).expect("a phone walk's cook was checked above");
+        let repository = paths.repository.as_deref().unwrap_or(Path::new(""));
         command
             .env(CONTENT_DIR_ENV, content)
             .args(walk.args())
+            .args(walk.file_args(repository))
             .arg("--bench-trace")
             .arg(walk.trace(&paths.out));
         let exit = run_with_deadline(&mut command, &log, timeout)
@@ -513,14 +630,18 @@ fn header(digest: Option<&str>, mobile_digest: Option<&str>) -> Vec<String> {
             "{MOBILE_SOURCES}{digest} (the phones' benchmark, which the phone tiers' walks read, the same digest)"
         ));
     }
-    for tour in [DISTRICT, NATURE, NATURE_ALL] {
+    for tour in [DISTRICT, NATURE, NATURE_ALL, EXIT_DAY, EFFECTS_HEAVY] {
+        let course = match tour.course {
+            Course::Zone { zone, rail } => format!(" --zone {zone} --zone-walk {rail}"),
+            Course::Fight => String::new(),
+        };
         header.push(format!(
-            "{}walks: --bench {} --draw-every {DRAW_EVERY} --size {SIZE} --zone {} --zone-walk {} --compute-threads {COMPUTE_THREADS}{}, at each tier's settings and cook",
+            "{}walks: --bench {} --draw-every {DRAW_EVERY} --size {SIZE}{course} --compute-threads {COMPUTE_THREADS}{}{}{}, at each tier's settings and cook",
             tour.prefix,
             tour.frames,
-            tour.zone,
-            tour.rail,
-            tour.extra.iter().map(|arg| format!(" {arg}")).collect::<String>()
+            tour.extra.iter().map(|arg| format!(" {arg}")).collect::<String>(),
+            tour.files.iter().map(|(flag, file)| format!(" {flag} {file}")).collect::<String>(),
+            if tour.dev { " (a dev build)" } else { "" },
         ));
     }
     header.push(
@@ -752,19 +873,52 @@ mod tests {
         assert_eq!(one, [WALKS[7]]);
         assert!(select(&["mobile-low".to_owned()]).unwrap_err().contains("no walk is called"));
         for walk in WALKS {
-            assert_eq!(
-                walk.name,
-                format!(
-                    "{}{}-{}",
-                    walk.tour.prefix,
-                    walk.tier,
-                    if walk.time_of_day == "23" { "night" } else { "dusk" }
-                )
-            );
+            assert_eq!(walk.name, format!("{}{}-{}", walk.tour.prefix, walk.tier, key(walk.time_of_day)));
             let args = walk.args();
             assert!(args.windows(2).any(|pair| pair == ["--tier", walk.tier]));
-            assert!(args.windows(2).any(|pair| pair == ["--zone", walk.tour.zone]), "{}", walk.name);
+            if let Course::Zone { zone, .. } = walk.tour.course {
+                assert!(args.windows(2).any(|pair| pair == ["--zone", zone]), "{}", walk.name);
+            }
         }
+    }
+
+    /// The walks for what no rail reaches (M6 Z3): exit test 15's day reads its weather plan and the fight its
+    /// replay from the repository, as the sandbox's tests play them, and the fight needs the dev build; a run
+    /// without either refuses before walking.
+    #[test]
+    fn the_exit_day_and_the_heavy_fight_read_the_repositorys_files() {
+        let root = Path::new("repo");
+        let day = select(&["exit-desktop-high-day".to_owned()]).unwrap()[0];
+        let args = [day.args(), day.file_args(root)].concat().join(" ");
+        assert!(args.contains("--zone nature --zone-walk day:32 --time-of-day 7"), "{args}");
+        let plan = root.join("bench/nature/day.weather_plan.ron");
+        assert!(args.ends_with(&format!("--day-length 144 --weather-plan {}", plan.display())), "{args}");
+        let fight = select(&["fight-effects-heavy-mobile-low-noon".to_owned()]).unwrap()[0];
+        let args = [fight.args(), fight.file_args(root)].concat().join(" ");
+        assert!(!args.contains("--zone"), "{args}");
+        assert!(args.contains("--arena") && args.contains("--effects-heavy on"), "{args}");
+        assert!(
+            args.ends_with(&root.join("tests/replays/district-ultimate.sreplay").display().to_string()),
+            "{args}"
+        );
+        assert!(fight.tour.dev && !day.tour.dev);
+        let paths = Paths {
+            sandbox: PathBuf::from("sandbox"),
+            dev_sandbox: None,
+            repository: Some(PathBuf::from("repo")),
+            content: PathBuf::from("desktop"),
+            mobile_content: Some(PathBuf::from("mobile")),
+            table: PathBuf::from("table.txt"),
+            differences: None,
+            sources: None,
+            mobile_sources: None,
+            out: PathBuf::from("out"),
+        };
+        let refused = run(&paths, Mode::Compare, &[fight.name.to_owned()], DEFAULT_WALK_TIMEOUT).unwrap_err();
+        assert!(refused.contains("--dev-sandbox"), "{refused}");
+        let paths = Paths { dev_sandbox: Some(PathBuf::from("dev")), repository: None, ..paths };
+        let refused = run(&paths, Mode::Compare, &[day.name.to_owned()], DEFAULT_WALK_TIMEOUT).unwrap_err();
+        assert!(refused.contains("--repository"), "{refused}");
     }
 
     /// A phone tier's walk reads the mobile cook, as a phone would; a desktop tier's the desktop cook.
@@ -772,6 +926,8 @@ mod tests {
     fn the_phone_walks_read_the_mobile_cook() {
         let mut paths = Paths {
             sandbox: PathBuf::from("sandbox"),
+            dev_sandbox: None,
+            repository: None,
             content: PathBuf::from("desktop"),
             mobile_content: Some(PathBuf::from("mobile")),
             table: PathBuf::from("table.txt"),
@@ -849,7 +1005,7 @@ mod tests {
     /// The lane's district walks count the crowd as the timed walks draw it: the proving hub's crowd mounted,
     /// the ambient characters on. The district's eight walks come first and keep their arguments, so their rows
     /// stay the ones M5 took; the nature zone's (M6 W1) follow, under its probes, then its every-feature walks (M6
-    /// W1b).
+    /// W1b), exit test 15's day and the fight with effects at their caps (M6 Z3), whose crowd is the hub's too.
     #[test]
     fn the_lanes_walks_count_the_crowd() {
         for (at, walk) in WALKS.into_iter().enumerate() {
@@ -857,12 +1013,14 @@ mod tests {
             let tour = match at {
                 0..8 => DISTRICT,
                 8..12 => NATURE,
-                _ => NATURE_ALL,
+                12..16 => NATURE_ALL,
+                16..18 => EXIT_DAY,
+                _ => EFFECTS_HEAVY,
             };
             assert_eq!(walk.tour, tour, "{}", walk.name);
             let crowd = args.windows(2).any(|pair| pair == ["--mount", "zone_proving_hub"])
                 && args.windows(2).any(|pair| pair == ["--ambient", "on"]);
-            assert_eq!(crowd, walk.tour == DISTRICT, "{}", walk.name);
+            assert_eq!(crowd, walk.tour == DISTRICT || walk.tour == EFFECTS_HEAVY, "{}", walk.name);
             assert_eq!(
                 args.iter().any(|arg| arg == "--no-probe-grid"),
                 walk.tour == DISTRICT,

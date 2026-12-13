@@ -561,3 +561,35 @@ const WALK_SKELETON: &str = "c53ad3e1dc9d006cad0c71ddf922d92a5a3553e4a683322d210
 const WALK_OWN: &str = "c63eda20da535895c9d12f10826d0241c2c11b56a9a8d216f5f147e10129a49f";
 const WALK_CHARACTER: &str = "76a6b5135b2f0342450d6d066e56c952ff57818d545ed406f5e7b91d74c7d9cd";
 const WALK_WARRIOR: &str = "358e8348a78a92d2ff2ea5cfc0bd878af980a3689467eaedcb54a3091213f04a";
+
+/// A channel with an in-between drives its two targets by their shapes' shares of its weight (M6 C13): the
+/// in-between at 50% alone up to half, then the two blend, then the full shape alone.
+#[test]
+fn a_channel_with_an_in_between_drives_each_shape_by_its_share() {
+    let bytes = String::from_utf8(morphing_mesh(&[(0.0, 0.0), (1.0, 100.0)]))
+        .unwrap()
+        .replace("FullWeights: *1 { a: 100 }", "FullWeights: *2 { a: 50,100 }")
+        .replace(
+            "\tGeometry: 302,",
+            "\tGeometry: 303, \"Geometry::Smile_half\", \"Shape\" {\n\t\tVersion: 100\n\
+             \t\tIndexes: *1 { a: 0 }\n\t\tVertices: *3 { a: 0,0,0.4 }\n\t}\n\tGeometry: 302,",
+        )
+        .replace("\tC: \"OO\",302,301\n", "\tC: \"OO\",303,301\n\tC: \"OO\",302,301\n");
+    let clips = FbxClips::import(bytes.as_bytes(), true).unwrap();
+    assert_eq!(clips.morph_defaults(), [0.0, 0.0]);
+    let clip = clips.sample(0, &ClipSettings::default()).unwrap();
+    let mesh = crate::import::fbx::import_slice(bytes.as_bytes()).unwrap();
+    let target = |name: &str| mesh.morph_targets.iter().position(|t| t.name == name).unwrap() as u16;
+    let track = |target: u16| &clip.weights.iter().find(|(t, _)| *t == target).unwrap().1;
+    let (half, full) = (track(target("Smile_half")), track(target("Smile")));
+    for (tick, expected_half, expected_full) in
+        [(0, 0.0, 0.0), (15, 0.5, 0.0), (30, 1.0, 0.0), (45, 0.5, 0.5), (60, 0.0, 1.0)]
+    {
+        assert!(
+            (half[tick] - expected_half).abs() < 1e-4 && (full[tick] - expected_full).abs() < 1e-4,
+            "tick {tick}: {} and {}",
+            half[tick],
+            full[tick]
+        );
+    }
+}

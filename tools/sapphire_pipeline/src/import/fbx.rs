@@ -95,10 +95,17 @@
 //! # Morph targets
 //!
 //! Each blend shape channel is a morph target named after the channel (Blender writes its shape
-//! keys' names), merged with same-named targets of other meshes, as glTF's are; two channels of
-//! one mesh with one name are an error. A target's default weight is its channel's. Each channel
-//! keeps its full-weight shape: in-between shapes (Maya's) have no linear counterpart, and are
-//! dropped. Blender's per-vertex shape weights (a shape key's vertex group) scale the offsets.
+//! keys' names), merged with same-named targets of other meshes, as glTF's are; two targets of one
+//! mesh with one name are an error. A target's default weight is its channel's. A channel with
+//! in-between shapes (Maya's, at weights below its full shape's) makes a target of each beside its
+//! full shape's (M6 C13), named after the shape (`<channel>@<percent>` for an unnamed one, the
+//! percentage to two decimals), and each target's default is the weight FBX gives its shape at the
+//! channel's weight ([`channel_split`]): the two shapes around it share it linearly, so the targets
+//! sum to the channel's piecewise shape. Clips drive them the same way ([`clips`]). Nothing else
+//! does: an expression preset, a key pose or code weighting targets by name weights each on its
+//! own, so one that means the channel at a weight names every target at its share, which
+//! [`channel_split`] gives. Blender's per-vertex shape weights (a shape key's vertex group) scale
+//! the offsets.
 //! Position offsets take the node's linear transform. Normal offsets, where the file has them,
 //! are added to each corner's normal, and the delta is the difference of the transformed,
 //! normalized normals, as glTF's is. FBX offsets a vertex's normal, not a corner's: Blender
@@ -138,8 +145,8 @@ pub(crate) mod tests;
 /// whenever import output changes for the same file.
 ///
 /// 5: the anime data's sets by name (material IDs, the data color, outline normals, texture
-/// coordinates past an outline set) and material user properties as extras (M6 C13). A file with
-/// none of them imports to the same mesh as at 4.
+/// coordinates past an outline set), material user properties as extras, and in-between shapes as
+/// targets (M6 C13). A file with none of them imports to the same mesh as at 4.
 /// 4: a joint's rest, every node's world rest and geometric transform, and so the vertices and the
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
@@ -172,7 +179,7 @@ pub enum FbxImportError {
     Parse(String),
     #[error("mesh {mesh} has {count} skin deformers; a mesh may have one")]
     MultipleSkins { mesh: String, count: usize },
-    #[error("mesh {mesh} has two blend shape channels named {name:?}")]
+    #[error("mesh {mesh} has two blend shapes whose morph targets are both named {name:?}")]
     DuplicateMorphTarget { mesh: String, name: String },
     #[error(
         "mesh {mesh}: color set {MATERIAL_ID_SET} holds {value} at a corner, which is no material ID: its red \
@@ -617,6 +624,92 @@ fn octahedral_direction([u, v]: [f64; 2]) -> DVec3 {
     }
 }
 
+/// The weight each of a blend channel's shapes takes at the channel's weight `weight`, by its keys'
+/// weights `keys` (ascending, the full shape's last), as FBX evaluates a channel with in-between shapes
+/// and ufbx's `effective_weight` is: the two keys around `weight` (an implicit key of no shape at 0
+/// among them) share it linearly, and past the ends the nearest two extrapolate.
+pub fn channel_split(keys: &[f64], weight: f64) -> Vec<f64> {
+    let mut split = vec![0.0; keys.len()];
+    // `None` is the implicit key at 0.
+    let target = |key: Option<usize>| key.map_or(0.0, |k| keys[k]);
+    let last_negative = keys.iter().rposition(|&key| key < 0.0);
+    let (mut prev, mut next): (Option<usize>, Option<usize>) = (None, None);
+    if weight > 0.0 {
+        if let Some(k) = last_negative {
+            prev = Some(k);
+        }
+        for (k, &key) in keys.iter().enumerate().skip(last_negative.map_or(0, |k| k + 1)) {
+            prev = next;
+            next = Some(k);
+            if key > weight {
+                break;
+            }
+        }
+    } else {
+        if last_negative.map_or(0, |k| k + 1) < keys.len() {
+            prev = Some(last_negative.map_or(0, |k| k + 1));
+        }
+        for k in (0..=last_negative.map_or(-1, |k| k as isize)).rev() {
+            prev = next;
+            next = Some(k as usize);
+            if keys[k as usize] < weight {
+                break;
+            }
+        }
+    }
+    let delta = target(next) - target(prev);
+    if delta != 0.0 {
+        let t = (weight - target(prev)) / delta;
+        if let Some(k) = prev {
+            split[k] = 1.0 - t;
+        }
+        if let Some(k) = next {
+            split[k] = t;
+        }
+    }
+    split
+}
+
+/// A blend channel's morph targets: `(name, key)` for each, the key its shape's index among the
+/// channel's keyframes, or `None` for a channel without in-betweens, whose target is its
+/// `target_shape` at its own weight. `unnamed` names an unnamed channel's full shape.
+pub(crate) fn channel_targets(
+    channel: &ufbx::BlendChannel,
+    unnamed: impl FnOnce() -> String,
+) -> Vec<(String, Option<usize>)> {
+    let name = match &*channel.element.name {
+        "" => unnamed(),
+        name => name.to_owned(),
+    };
+    if channel.keyframes.len() < 2 {
+        return vec![(name, None)];
+    }
+    let last = channel.keyframes.len() - 1;
+    channel
+        .keyframes
+        .iter()
+        .enumerate()
+        .map(|(k, keyframe)| {
+            let shape = &*keyframe.shape.element.name;
+            let target = if k == last {
+                name.clone()
+            } else if shape.is_empty() || shape == name {
+                // To two decimals, trailing zeros trimmed: 33.3% is `@33.3`, not f64's `@33.300000000000004`.
+                let percent = format!("{:.2}", keyframe.target_weight * 100.0);
+                format!("{name}@{}", percent.trim_end_matches('0').trim_end_matches('.'))
+            } else {
+                shape.to_owned()
+            };
+            (target, Some(k))
+        })
+        .collect()
+}
+
+/// A channel's keys' weights, ascending, the full shape's last.
+pub(crate) fn channel_keys(channel: &ufbx::BlendChannel) -> Vec<f64> {
+    channel.keyframes.iter().map(|keyframe| keyframe.target_weight).collect()
+}
+
 struct Builder {
     mesh: ImportedMesh,
     /// FBX material (by ufbx's material ID; `None` for faces without one) → cooked material slot.
@@ -846,67 +939,92 @@ impl Builder {
         let mut used = Vec::new();
         let channels = mesh.blend_deformers.iter().flat_map(|deformer| deformer.channels.iter());
         for (k, channel) in channels.enumerate() {
-            let Some(shape) = channel.target_shape.as_deref() else { continue };
-            let name = match &*channel.element.name {
-                "" => format!("{mesh_name}/{k}"),
-                name => name.to_owned(),
-            };
-            let target = *self.targets.entry(name.clone()).or_insert_with(|| {
-                self.mesh.morph_targets.push(ImportedMorphTarget {
-                    name: name.clone(),
-                    default_weight: channel.weight as f32,
-                    deltas: Vec::new(),
-                });
-                self.mesh.morph_targets.len() - 1
-            });
-            // Two of one mesh's channels under one name would move the same vertices twice.
-            if used.contains(&target) {
-                return Err(FbxImportError::DuplicateMorphTarget { mesh: mesh_name.to_owned(), name });
-            }
-            used.push(target);
-            // Offsets by mesh vertex: position and, if the file has them, normal.
-            let mut offsets: HashMap<u32, (DVec3, Option<DVec3>)> = HashMap::with_capacity(shape.num_offsets);
-            for (i, &vertex) in shape.offset_vertices.iter().enumerate() {
-                let weight = shape.offset_weights.get(i).copied().unwrap_or(1.0);
-                let position =
-                    shape.position_offsets.get(i).map_or(DVec3::ZERO, |&offset| dvec3(offset) * weight);
-                let normal = shape.normal_offsets.get(i).map(|&offset| dvec3(offset) * weight);
-                offsets.insert(vertex, (position, normal));
-            }
-            for (offset, source) in sources.iter().enumerate() {
-                let Some(&(position, normal_offset)) = offsets.get(&source.vertex) else { continue };
-                let position = (linear * position).as_vec3();
-                let invalid = || FbxImportError::NonFiniteMorph {
-                    mesh: mesh_name.to_owned(),
-                    target: name.clone(),
-                    vertex: source.vertex,
-                };
-                if !position.is_finite() {
-                    return Err(invalid());
-                }
-                let normal = match (source.source_normal, normal_offset) {
-                    // The difference of the transformed, normalized full-weight and base normals:
-                    // exact at full weight once the shader renormalizes.
-                    (Some(source_normal), Some(normal_offset)) => {
-                        let morphed = normal_matrix * (source_normal + normal_offset);
-                        if !morphed.is_finite() {
-                            return Err(invalid());
-                        }
-                        (morphed.normalize_or(source.normal) - source.normal).as_vec3()
+            let keys = channel_keys(channel);
+            for (name, key) in channel_targets(channel, || format!("{mesh_name}/{k}")) {
+                let (shape, default_weight) = match key {
+                    None => match channel.target_shape.as_deref() {
+                        Some(shape) => (shape, channel.weight as f32),
+                        None => continue,
+                    },
+                    Some(key) => {
+                        (&*channel.keyframes[key].shape, channel_split(&keys, channel.weight)[key] as f32)
                     }
-                    _ => glam::Vec3::ZERO,
                 };
-                if position.abs().max_element() < MORPH_POSITION_EPSILON
-                    && normal.abs().max_element() < MORPH_NORMAL_EPSILON
-                {
-                    continue;
-                }
-                self.mesh.morph_targets[target].deltas.push(ImportedDelta {
-                    vertex: base + offset as u32,
-                    position: position.to_array(),
-                    normal: normal.to_array(),
+                let target = *self.targets.entry(name.clone()).or_insert_with(|| {
+                    self.mesh.morph_targets.push(ImportedMorphTarget {
+                        name: name.clone(),
+                        default_weight,
+                        deltas: Vec::new(),
+                    });
+                    self.mesh.morph_targets.len() - 1
                 });
+                // Two of one mesh's targets under one name would move the same vertices twice.
+                if used.contains(&target) {
+                    return Err(FbxImportError::DuplicateMorphTarget { mesh: mesh_name.to_owned(), name });
+                }
+                used.push(target);
+                self.add_shape(target, shape, mesh_name, &name, linear, normal_matrix, sources, base)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Adds `shape`'s deltas for the mesh's new vertices (`base..`, from `sources`) to morph target
+    /// `target`, named `name`.
+    #[allow(clippy::too_many_arguments, reason = "the instance's transforms and vertices, passed through")]
+    fn add_shape(
+        &mut self,
+        target: usize,
+        shape: &ufbx::BlendShape,
+        mesh_name: &str,
+        name: &str,
+        linear: DMat3,
+        normal_matrix: DMat3,
+        sources: &[VertexSource],
+        base: u32,
+    ) -> Result<(), FbxImportError> {
+        // Offsets by mesh vertex: position and, if the file has them, normal.
+        let mut offsets: HashMap<u32, (DVec3, Option<DVec3>)> = HashMap::with_capacity(shape.num_offsets);
+        for (i, &vertex) in shape.offset_vertices.iter().enumerate() {
+            let weight = shape.offset_weights.get(i).copied().unwrap_or(1.0);
+            let position =
+                shape.position_offsets.get(i).map_or(DVec3::ZERO, |&offset| dvec3(offset) * weight);
+            let normal = shape.normal_offsets.get(i).map(|&offset| dvec3(offset) * weight);
+            offsets.insert(vertex, (position, normal));
+        }
+        for (offset, source) in sources.iter().enumerate() {
+            let Some(&(position, normal_offset)) = offsets.get(&source.vertex) else { continue };
+            let position = (linear * position).as_vec3();
+            let invalid = || FbxImportError::NonFiniteMorph {
+                mesh: mesh_name.to_owned(),
+                target: name.to_owned(),
+                vertex: source.vertex,
+            };
+            if !position.is_finite() {
+                return Err(invalid());
+            }
+            let normal = match (source.source_normal, normal_offset) {
+                // The difference of the transformed, normalized full-weight and base normals:
+                // exact at full weight once the shader renormalizes.
+                (Some(source_normal), Some(normal_offset)) => {
+                    let morphed = normal_matrix * (source_normal + normal_offset);
+                    if !morphed.is_finite() {
+                        return Err(invalid());
+                    }
+                    (morphed.normalize_or(source.normal) - source.normal).as_vec3()
+                }
+                _ => glam::Vec3::ZERO,
+            };
+            if position.abs().max_element() < MORPH_POSITION_EPSILON
+                && normal.abs().max_element() < MORPH_NORMAL_EPSILON
+            {
+                continue;
+            }
+            self.mesh.morph_targets[target].deltas.push(ImportedDelta {
+                vertex: base + offset as u32,
+                position: position.to_array(),
+                normal: normal.to_array(),
+            });
         }
         Ok(())
     }

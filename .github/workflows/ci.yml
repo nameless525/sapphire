@@ -510,6 +510,11 @@ jobs:
   # 7,980, whose Desktop-Low job takes 13.8 minutes: an estimated 20 to 35, untimed here until its first night, so it
   # has 50 and its job 60. Its rows are held to the same table and differences; lavapipe has never walked it, so its
   # first night may need the differences refreshed (above).
+  # The moonlit walk at Desktop-High (M6 V16b) is CI's one guard on `moon shafts` and `cloud shafts`: the nature
+  # walk's first half (3,800 frames) at 21:00 under a broken deck, with shafts asked. Half the nature walk, it has
+  # 1,800 s and 40 minutes against that walk's 2,700 and 55, more a frame than it, so it can't run out where the
+  # nature walk wouldn't (that walk took 23 and 25 minutes on the last two runs on main; this one 30 s on an M5's
+  # Metal, against 36 s for the whole nature walk).
   scale-lane:
     name: Scale lane (vulkan-lavapipe, ${{ matrix.walk }})
     needs: golden-build-linux
@@ -520,13 +525,17 @@ jobs:
         # walk the list lacks adds it to the run.
         walk: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') &&
           '["desktop-high-dusk", "desktop-high-night", "desktop-low-dusk", "desktop-low-night",
-            "nature-desktop-high-dusk", "nature-desktop-low-dusk", "nature-all-desktop-low-dusk"]' ||
+            "nature-desktop-high-dusk", "nature-desktop-low-dusk", "nature-moon-desktop-high-night",
+            "nature-all-desktop-low-dusk"]' ||
           '["desktop-high-dusk", "desktop-high-night", "desktop-low-dusk", "desktop-low-night",
-            "nature-desktop-high-dusk", "nature-desktop-low-dusk"]') }}
+            "nature-desktop-high-dusk", "nature-desktop-low-dusk", "nature-moon-desktop-high-night"]') }}
         include:
           - walk: nature-desktop-high-dusk
             walk-seconds: 2700
             job-minutes: 55
+          - walk: nature-moon-desktop-high-night
+            walk-seconds: 1800
+            job-minutes: 40
           - walk: nature-desktop-low-dusk
             walk-seconds: 1500
             job-minutes: 35

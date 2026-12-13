@@ -242,8 +242,10 @@ local walks count what no rail reaches (M6 Z3): exit test 15's day (`exit-<tier>
 `bench/nature/day.weather_plan.ron`: the storm, the snow and the aurora; it meets no strike yet, which Y9 and W8b
 owe) and the fight that ships with
 combat's effects at their caps (`fight-effects-heavy-<tier>-noon`, `bench/scale.ron`'s `fight-effects-heavy`, which
-needs the sandbox's dev build, so `cargo xtask counts` builds it too), each on Desktop-High and Mobile-Low. The
-materials and vertex buffers bound
+needs the sandbox's dev build, so `cargo xtask counts` builds it too), each on Desktop-High and Mobile-Low.
+Since M6 V16b CI walks one more, `nature-moon-desktop-high-night` (the `nature-moon-walks:` line: the walk's first
+half at 21:00 under a broken deck, with shafts asked), its one guard on `moon shafts` and `cloud shafts`, which no
+other walk draws. The materials and vertex buffers bound
 are in each walk's counts but not held: they follow the order cells arrive in, which is timing (the table's
 header says so). Every row held is exact, so a count that goes
 down fails as surely as one that goes up. No time is read, so any machine reproduces it: the walk draws whole

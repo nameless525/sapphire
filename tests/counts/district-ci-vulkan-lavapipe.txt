@@ -22,7 +22,8 @@
 #     --differences tests/counts/district-ci-vulkan-lavapipe.txt \
 #     --refresh scale-lane-desktop-high-dusk --refresh scale-lane-desktop-high-night \
 #     --refresh scale-lane-desktop-low-dusk --refresh scale-lane-desktop-low-night \
-#     --refresh scale-lane-nature-desktop-high-dusk --refresh scale-lane-nature-desktop-low-dusk
+#     --refresh scale-lane-nature-desktop-high-dusk --refresh scale-lane-nature-desktop-low-dusk \
+#     --refresh scale-lane-nature-moon-desktop-high-night
 # It keeps each line's reason, and writes a new difference under a placeholder that fails until it has one.
 
 # The foliage field's resident bytes (M6 G2e) count its plant, run and draw-block buffers, each sized to a power of
@@ -33,5 +34,8 @@
 # and run buffers are the same on both. The walk's draw blocks take 2 KiB on Metal and 1 KiB on lavapipe (1,024
 # fewer) on both desktop tiers: Desktop-Low's took 512 and 256 (256 fewer) until M6 G11's meadow and groves gave it
 # Desktop-High's blocks (line 47, CI run 49101939645; before it, run 49027233112).
+# The moonlit walk at Desktop-High (M6 V16b) draws the same six field draws on every frame, so the same 1,024
+# fewer on each of its 543 drawn frames: written from that, not yet from a CI run (refresh it from the first).
 nature-desktop-high-dusk | field resident bytes | total -1167360 worst -1024 p95 -1024 p50 -1024
 nature-desktop-low-dusk | field resident bytes | total -1167360 worst -1024 p95 -1024 p50 -1024
+nature-moon-desktop-high-night | field resident bytes | total -556032 worst -1024 p95 -1024 p50 -1024

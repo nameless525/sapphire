@@ -994,8 +994,8 @@ mod tests {
         }
     }
 
-    /// The shard counts CI runs (lavapipe 12, WARP 16, Metal 2), one, and a few more.
-    const SHARD_COUNTS: [usize; 11] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16];
+    /// The shard counts CI runs (lavapipe 12, WARP 18, Metal 2), one, and a few more.
+    const SHARD_COUNTS: [usize; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16, 18];
     const ADAPTERS: [Adapter; 3] = [METAL, LAVAPIPE, WARP];
 
     /// Each shard's scenes, by name, as `select` picks them for an adapter to draw.

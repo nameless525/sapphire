@@ -616,6 +616,13 @@
 //!     90), write a PNG and exit. `--capture-frames F` draws F frames and writes the last, for
 //!     temporal AA's history; `--capture-step S` puts S ticks between them (0, the default:
 //!     the scene holds still at tick N; 1: it plays at 60 fps up to tick N).
+//!     `--capture-every <ticks>` (M6 W25), with `--capture-frames`, plays those frames at the tier's frame rate (a tick
+//!     apart at 60 a second, two at Mobile-Low's 30) unless `--capture-step` says, and writes one in `<ticks>` too, a
+//!     multiple of those ticks, beside the PNG as `<name>-NNNNN.png`, numbered by tick and counted back from the last,
+//!     which is the PNG's own frame: a sequence, for judging shimmer, ghosting and pops. A zone's streaming settles
+//!     between its frames, so nothing comes in late; a place still appears whole as it comes within reach. With
+//!     temporal AA two runs can differ a little, and more through a zone trip: `--aa msaa` for runs to compare byte
+//!     for byte. Not with `--game`, `--draw-every` or `--capture-step 0`, nor over another sequence's frames.
 //!   - `--bench <frames>`: run the per-frame CPU path that many times and log CPU time and
 //!     allocations per frame, then GPU pass times. `--bench-overlap` (M6 B7) makes each frame wait for the frame
 //!     graph's submission two frames back rather than for everything, so CPU and GPU overlap as a shipped frame's

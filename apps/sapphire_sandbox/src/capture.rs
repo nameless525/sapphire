@@ -12,6 +12,23 @@
 //! as `frame-NNNNN.png`, the captured one last: a sequence for `sapphire_testkit flashes` to judge (M4 A3).
 //! `--capture-step 1` makes it the fight at 60 fps; frames `--draw-every` loses aren't written.
 //!
+//! `--capture-every <ticks>` (M6 W25) writes a sequence beside the PNG, to judge shimmer, ghosting and pops by: the
+//! scene plays `--capture-frames` up to `--capture-ticks` at the tier's frame rate (a frame a tick at 60 a second,
+//! one every two at Mobile-Low's 30) or at `--capture-step`'s, so temporal AA's history is the real one, and one
+//! frame in `<ticks>` is written as `<name>-NNNNN.png`, numbered by its tick and counted back from the last, which is
+//! the capture itself ([`Sequence`]). Frames of an earlier sequence of that name that this one wouldn't write over
+//! stop it before it plays ([`Sequence::anothers_frame`]).
+//!
+//! Between its frames a zone's streaming settles as it does before any capture's first ([`settle_zone`]), and places
+//! land in an order the machine's reads don't change (`Options::captures_a_sequence`). So nothing comes in late, as
+//! it can in play, and streaming changes nothing from run to run; but a place still appears whole, in one tick, as it
+//! comes within the tier's reach, as it does in play. A plain capture doesn't settle between its frames, as every
+//! golden was taken: where places come in while it plays, its last frame can differ from a sequence's, as two plain
+//! captures' do.
+//!
+//! Two runs to compare byte for byte want `--aa msaa`. With temporal AA its history carries on whatever two runs
+//! differ by: a code value in a few pixels on Metal with nothing streaming, and more through a zone trip.
+//!
 //! Next to the PNG it writes `<name>.adapter.txt` (`backend=`, `adapter=`, `device_type=`,
 //! `driver=` lines) naming the GPU that rendered it, so golden-image tests
 //! (`cargo xtask golden`) compare against the right backend's reference.
@@ -19,7 +36,7 @@
 use std::fs::File;
 use std::io::BufWriter;
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use game_flow::capture::GameCapture;
 use game_flow::game::GameSetup;
@@ -50,9 +67,69 @@ const HISTORY_ONLY_ENV: &str = "SAPPHIRE_CAPTURE_HISTORY_ONLY";
 /// The directory a capture writes each of its frames to, for a flash analysis (M4 A3).
 const SEQUENCE_ENV: &str = "SAPPHIRE_CAPTURE_SEQUENCE";
 
-/// Where frame `index` of a sequence goes in `dir`: names that sort in the frames' order.
-fn sequence_frame(dir: &Path, index: u32) -> std::path::PathBuf {
+/// Where frame `index` of [`SEQUENCE_ENV`]'s sequence goes in `dir`: names that sort in the frames' order.
+fn sequence_frame(dir: &Path, index: u32) -> PathBuf {
     dir.join(format!("frame-{index:05}.png"))
+}
+
+/// The frames `--capture-every` keeps of a capture that plays (M6 W25).
+#[derive(Clone, Copy, Debug)]
+struct Sequence<'a> {
+    /// The capture's own PNG, which the frames are written beside.
+    path: &'a Path,
+    /// A frame is kept every this many ticks, a multiple of `step`.
+    every: NonZeroU32,
+    /// The ticks between the frames that play.
+    step: u32,
+    /// The capture's tick, the last frame's.
+    ticks: u32,
+    /// How many frames play, the last among them.
+    count: u32,
+}
+
+impl Sequence<'_> {
+    /// Where the frame drawn `before` frames before the last is written, if it's kept: counted back from the last,
+    /// so the last always is, and the frames are evenly apart. A frame before the first that plays (the overlay's
+    /// warm-up) isn't.
+    fn kept(&self, before: u32) -> Option<PathBuf> {
+        let back = before * self.step;
+        (before < self.count && back.is_multiple_of(self.every.get())).then(|| self.frame(self.ticks - back))
+    }
+
+    /// A frame beside the capture, numbered as this sequence's are, that it won't write over: another run's, which a
+    /// look at the folder would take for this one's. The first by name, if there is one.
+    fn anothers_frame(&self) -> std::io::Result<Option<PathBuf>> {
+        let dir = match self.path.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        let name = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let numbered = |file: &str| {
+            let number = file.strip_prefix(&*name)?.strip_prefix('-')?.strip_suffix(".png")?;
+            (number.len() >= 5 && number.bytes().all(|byte| byte.is_ascii_digit())).then_some(())
+        };
+        let entries = match std::fs::read_dir(dir) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            entries => entries?,
+        };
+        let own: Vec<PathBuf> = (0..self.count).filter_map(|before| self.kept(before)).collect();
+        let mut others = Vec::new();
+        for entry in entries {
+            let file = entry?.file_name();
+            let path = self.path.with_file_name(&file);
+            if numbered(&file.to_string_lossy()).is_some() && !own.contains(&path) {
+                others.push(path);
+            }
+        }
+        Ok(others.into_iter().min())
+    }
+
+    /// `<name>-NNNNN.png`, the frame at `tick`: names that sort in the frames' order.
+    fn frame(&self, tick: u32) -> PathBuf {
+        let mut name = self.path.file_stem().unwrap_or_default().to_owned();
+        name.push(format!("-{tick:05}.png"));
+        self.path.with_file_name(name)
+    }
 }
 
 fn history_only_requested(value: Option<&std::ffi::OsStr>) -> Result<bool, AppInitError> {
@@ -199,7 +276,7 @@ pub(crate) fn game(
 
 /// A save of `--progress`'s, in a directory of its own for as long as this lives.
 struct Scratch {
-    dir: std::path::PathBuf,
+    dir: PathBuf,
     store: ProgressStore<Progress>,
 }
 
@@ -231,24 +308,59 @@ impl Drop for Scratch {
 /// never settle, not a budget a scene should come near.
 const ZONE_SETTLE_PASSES: u32 = 10_000;
 
+/// Streams the zone on stage, with no frame drawn, until nothing in reach is left to stream, and returns the passes
+/// it took: see [`run`], which settles before a capture's first frame, and between a sequence's frames.
+fn settle_zone(stage: &mut Stage) -> Result<u32, AppInitError> {
+    let mut passes = 0;
+    while let Some((why, stats)) = stage.scene.zone_streaming_unsettled(&stage.content) {
+        passes += 1;
+        if passes > ZONE_SETTLE_PASSES {
+            return Err(AppInitError::msg(format!(
+                "the zone's streaming didn't settle for the capture in {ZONE_SETTLE_PASSES} passes: {why} ({} \
+                 places in reach with entities to come, {} pending, {} loading, {} grass chunks queued)",
+                stats.unready,
+                stats.pending,
+                stats.loading,
+                stage.content.zone_field_stats().grass_queued
+            )));
+        }
+        stage.stream_without_frame();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Ok(passes)
+}
+
 pub(crate) fn run(
     stage: &mut Stage,
     path: &Path,
     (ticks, through): (u32, bool),
-    (frames, draw_every): (CaptureFrames, Option<NonZeroU32>),
+    (frames, draw_every, every): (CaptureFrames, Option<NonZeroU32>, Option<NonZeroU32>),
     width: u32,
     height: u32,
 ) -> Result<(), AppInitError> {
     let history_only = history_only_requested(std::env::var_os(HISTORY_ONLY_ENV).as_deref())?;
-    let sequence = std::env::var_os(SEQUENCE_ENV).map(std::path::PathBuf::from);
-    if let Some(dir) = &sequence {
+    let every_frame = std::env::var_os(SEQUENCE_ENV).map(PathBuf::from);
+    if let Some(dir) = &every_frame {
         std::fs::create_dir_all(dir)?;
     }
+    let sequence = every.map(|every| Sequence { path, every, step: frames.step, ticks, count: frames.count });
+    let (mut kept, mut settled_between) = (0_u32, 0_u32);
     let mut history_only_frames = 0_u32;
     // Frames whose graph ran, the captured one among them.
     let mut drawn = 1_u32;
-    let first =
-        frames.first_tick(ticks).ok_or_else(|| AppInitError::msg("capture frames start before tick 0"))?;
+    let first = frames.first_tick(ticks).ok_or_else(|| {
+        AppInitError::msg(format!(
+            "--capture-frames {}, {} ticks apart, start before tick 0 for a capture at tick {ticks}",
+            frames.count, frames.step
+        ))
+    })?;
+    if let Some(other) = sequence.as_ref().map(Sequence::anothers_frame).transpose()?.flatten() {
+        return Err(AppInitError::msg(format!(
+            "--capture-every found {}, a frame of another sequence this one wouldn't write over: the two would mix. \
+             Give an empty folder or another name, or move its frames",
+            other.display()
+        )));
+    }
     let target = stage.target(width, height, wgpu::TextureUsages::empty());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     for _ in 0..first {
@@ -266,22 +378,7 @@ pub(crate) fn run(
     if first > 0 {
         stage.scene.place_zone(&mut stage.content);
     }
-    let mut settling = 0;
-    while let Some((why, stats)) = stage.scene.zone_streaming_unsettled(&stage.content) {
-        settling += 1;
-        if settling > ZONE_SETTLE_PASSES {
-            return Err(AppInitError::msg(format!(
-                "the zone's streaming didn't settle before the capture in {ZONE_SETTLE_PASSES} passes: {why} ({} \
-                 places in reach with entities to come, {} pending, {} loading, {} grass chunks queued)",
-                stats.unready,
-                stats.pending,
-                stats.loading,
-                stage.content.zone_field_stats().grass_queued
-            )));
-        }
-        stage.stream_without_frame();
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    let settling = settle_zone(stage)?;
     if settling > 0 {
         tracing::info!(target: LOG_TARGET, passes = settling, "the zone's streaming settled before the capture");
     }
@@ -302,11 +399,20 @@ pub(crate) fn run(
         for frame in 0..earlier {
             stage.lose_frames = draw_every.is_some_and(|every| frame % every != 0);
             drawn += u32::from(!stage.lose_frames);
-            let drawn = match &sequence {
-                Some(dir) if !stage.lose_frames => render(stage, width, height)
-                    .and_then(|pixels| write_png(&sequence_frame(dir, frame), width, height, &pixels))
-                    .map(|()| false),
-                _ => stage.render_capture_warmup(&view, history_only),
+            let written = match stage.lose_frames {
+                true => [None, None],
+                false => [
+                    every_frame.as_deref().map(|dir| sequence_frame(dir, frame)),
+                    sequence.and_then(|sequence| sequence.kept(earlier - frame)),
+                ],
+            };
+            kept += u32::from(written[1].is_some());
+            let drawn = match written.iter().any(Option::is_some) {
+                true => render(stage, width, height).and_then(|pixels| {
+                    written.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
+                    Ok(false)
+                }),
+                false => stage.render_capture_warmup(&view, history_only),
             };
             stage.lose_frames = false;
             history_only_frames += u32::from(drawn?);
@@ -317,6 +423,17 @@ pub(crate) fn run(
                 for _ in 0..frames.step {
                     step(&mut Capturing { stage, view: &view }, through)?;
                 }
+                // A sequence's next frame draws what its tick reaches, whatever the machine's reads took; a trip
+                // is the one load a settle can't wait for, since its wipe goes by frames.
+                if sequence.is_some() {
+                    if !through && stage.show.fight.show.trip_phase().is_some() {
+                        return Err(AppInitError::msg(
+                            "--capture-every met a zone trip, whose frames follow how long its load takes: add \
+                             --capture-through-trips",
+                        ));
+                    }
+                    settled_between += settle_zone(stage)?;
+                }
             }
         }
     }
@@ -324,8 +441,20 @@ pub(crate) fn run(
     stage.show.fight.check().map_err(AppInitError::msg)?;
     let pixels = render(stage, width, height)?;
     write_capture(&stage.gpu, path, (width, height), &pixels)?;
-    if let Some(dir) = &sequence {
-        write_png(&sequence_frame(dir, earlier), width, height, &pixels)?;
+    let last = [
+        every_frame.as_deref().map(|dir| sequence_frame(dir, earlier)),
+        sequence.and_then(|sequence| sequence.kept(0)),
+    ];
+    last.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
+    if let Some(sequence) = &sequence {
+        tracing::info!(
+            target: LOG_TARGET,
+            every = sequence.every,
+            step = sequence.step,
+            frames = kept + 1,
+            settle_passes = settled_between,
+            "the capture's sequence written beside it"
+        );
     }
     stage.show.fight.finish().map_err(AppInitError::msg)?;
     // What the load built counts as prewarmed (`StageDesc::warm_load`): a first use here is what a frame built.
@@ -682,6 +811,48 @@ mod tests {
         assert!(refused.contains("8200x8200") && refused.contains("268435456"), "{refused}");
         assert!(readback_fits(8193, 8187, LARGEST).is_err(), "its rows' padding counts");
         assert!(readback_fits(u32::MAX, u32::MAX, LARGEST).is_err(), "and no overflow on the way");
+    }
+
+    /// `--capture-every` (M6 W25): the frames kept are counted back from the last, which always is, evenly apart and
+    /// named by their ticks beside the capture, whatever the ticks a frame takes, and none before the first that
+    /// plays is.
+    #[test]
+    fn a_sequence_keeps_one_frame_in_n_back_from_its_last() {
+        let kept = |count, ticks, (step, every), earlier: u32| -> Vec<PathBuf> {
+            let every = NonZeroU32::new(every).expect("at least 1");
+            let sequence = Sequence { path: Path::new("shots/walk.day.png"), every, step, ticks, count };
+            (0..=earlier).rev().filter_map(|before| sequence.kept(before)).collect()
+        };
+        let named = |ticks: &[u32]| -> Vec<PathBuf> {
+            ticks.iter().map(|tick| PathBuf::from(format!("shots/walk.day-{tick:05}.png"))).collect()
+        };
+        assert_eq!(kept(13, 90, (1, 6), 12), named(&[78, 84, 90]), "the first and the last");
+        assert_eq!(kept(12, 90, (1, 6), 11), named(&[84, 90]), "the first that plays, 79, isn't a sixth one");
+        assert_eq!(kept(600, 600, (1, 6), 599).len(), 100, "ten seconds, ten a second");
+        assert_eq!(kept(300, 600, (2, 6), 299).len(), 100, "and at 30 frames a second");
+        assert_eq!(kept(7, 90, (2, 6), 6), named(&[78, 84, 90]), "by tick, not by frame");
+        assert_eq!(kept(4, 90, (1, 1), 3), named(&[87, 88, 89, 90]), "every frame");
+        assert_eq!(kept(4, 90, (1, 2), 8), named(&[88, 90]), "none of the overlay's warm-up");
+    }
+
+    /// A folder that holds frames of this name that a sequence wouldn't write over stops it, naming the first (M6
+    /// W25): an earlier run's of other ticks. Its own frames, other names and other files are no reason to.
+    #[test]
+    fn another_runs_frames_are_found_and_left() {
+        let dir = std::env::temp_dir().join(format!("sapphire-sequence-{}", std::process::id()));
+        let path = dir.join("walk.png");
+        let every = NonZeroU32::new(6).expect("six");
+        let sequence = Sequence { path: &path, every, step: 1, ticks: 90, count: 13 };
+        assert_eq!(sequence.anothers_frame().expect("no folder"), None);
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let put = |name: &str| std::fs::write(dir.join(name), name).expect("a file");
+        let fine = ["walk.png", "walk-00078.png", "walk-00090.png", "walk-0001.png", "walk-00001.txt"];
+        fine.into_iter().chain(["walk-day-00001.png", "walks-00001.png", "walk-0000a.png"]).for_each(put);
+        assert_eq!(sequence.anothers_frame().expect("a folder"), None);
+        ["walk-00085.png", "walk-00080.png", "walk-100000.png"].into_iter().for_each(put);
+        assert_eq!(sequence.anothers_frame().expect("a folder"), Some(dir.join("walk-00080.png")));
+        assert_eq!(std::fs::read(dir.join("walk-00080.png")).expect("still there"), b"walk-00080.png");
+        std::fs::remove_dir_all(&dir).expect("the test's own folder");
     }
 
     #[test]

@@ -61,6 +61,11 @@ Common options:
   --version                 Print the version and exit before platform initialization
   --frames <count>          Exit after this many frames
   --size <width>x<height>    Offscreen image size
+  --capture-every <ticks>    With --capture and --capture-frames, also writes one frame in <ticks>
+                            as <name>-NNNNN.png, by tick, at the tier's frame rate (Mobile-Low's 30,
+                            a frame every 2 ticks) unless --capture-step says. A zone's streaming
+                            settles between frames, so nothing comes in late; a place still appears
+                            whole as it comes within reach
   --tier <tier>             desktop-high, desktop-low, mobile-high or mobile-low
   --compute-threads <n>     The job system's compute threads (at least 1), not the machine's
   --worker-class on|off     The job system's workers' classes (on), or none, as before M6 J3
@@ -1390,8 +1395,9 @@ pub(crate) struct Offscreen {
 pub(crate) enum OffscreenMode {
     /// `--capture <png> [--capture-ticks N] [--capture-frames F [--capture-step S]]`: simulate
     /// to tick `ticks`, render `frames` frames and write the last to `path` (see
-    /// [`CaptureFrames`]).
-    Capture { path: PathBuf, ticks: u32, frames: CaptureFrames },
+    /// [`CaptureFrames`]). With `--capture-every` (M6 W25) the frames play at the tier's rate, `every` says which are
+    /// written beside `path` too, and a zone's streaming settles between them ([`crate::capture`]).
+    Capture { path: PathBuf, ticks: u32, frames: CaptureFrames, every: Option<KeepEvery> },
     /// `--bench <frames>`: run the per-frame CPU path `frames` times and log its cost.
     Bench { frames: u32 },
     /// `--contact-sheet <clip> <png> [--sheet-cells N] [--sheet-ticks a,b,..] [--sheet-views a,b,..]
@@ -1582,6 +1588,14 @@ impl Options {
     /// read a game's timing on purpose (exit test 2). Never the game, a timed bench or a capture.
     pub fn counts_by_steps(&self) -> bool {
         self.counts_only() && self.texture_streaming != Some(true) && self.bench_pace.is_none()
+    }
+
+    /// Whether the run is a capture's sequence (`--capture-every`, M6 W25), whose every frame is owed to be the same
+    /// on every run: its zone streams by steps as a counting walk's does ([`Self::counts_by_steps`]), since the order
+    /// places land in seeds the world's own effects.
+    pub fn captures_a_sequence(&self) -> bool {
+        let mode = self.offscreen.as_ref().map(|run| &run.mode);
+        matches!(mode, Some(OffscreenMode::Capture { every: Some(_), .. }))
     }
 
     /// Whether the scene is the look-dev town: `--look-dev`, or `--arena`, which fights in it.
@@ -1896,7 +1910,7 @@ impl Options {
         let (mut capture, mut bench, mut capture_ticks, mut size) = (None, None, None, None);
         let mut serve = false;
         let (mut cue, mut cue_repeat) = (None, None);
-        let (mut capture_frames, mut capture_step) = (None, None);
+        let (mut capture_frames, mut capture_step, mut capture_every) = (None, None, None);
         let (mut ik, mut ik_ground, mut ik_look) = (false, None, None);
         let (mut faces, mut face_layout) = (false, None);
         let (mut replay, mut record, mut scenario, mut script) = (None, None, None, None);
@@ -3901,6 +3915,13 @@ impl Options {
                     capture_frames = Some(count);
                 }
                 "--capture-step" => capture_step = Some(number(&value("--capture-step")?, "--capture-step")?),
+                "--capture-every" => {
+                    let raw = value("--capture-every")?;
+                    let every = raw.parse().map_err(|_| {
+                        format!("--capture-every expects a number of ticks, at least 1, got {raw:?}")
+                    })?;
+                    capture_every = Some(every);
+                }
                 "--capture-through-trips" => options.capture_through_trips = true,
                 "--size" => size = Some(parse_size(&value("--size")?)?),
                 "--replay" => replay = Some(in_home(&value("--replay")?, std::env::var_os("HOME"))),
@@ -4257,7 +4278,16 @@ impl Options {
                 return Err("--ragdoll-drop stands the character on its own bed: not with --ik on".to_owned());
             }
         }
-        let frames = CaptureFrames { count: capture_frames.unwrap_or(1), step: capture_step.unwrap_or(0) };
+        // A sequence plays (M6 W25), so its frames are a tick apart at the least; the tier's rate, once the stage is
+        // known, may put them further ([`KeepEvery::frames`]).
+        let step = capture_step.unwrap_or(u32::from(capture_every.is_some()));
+        let frames = CaptureFrames { count: capture_frames.unwrap_or(1), step };
+        let every = match capture_every {
+            Some(ticks) if capture.is_some() && options.game.is_none() => {
+                Some(plays_a_sequence(ticks, frames.count, capture_step, options.draw_every)?)
+            }
+            _ => None,
+        };
         if usize::from(capture.is_some()) + usize::from(bench.is_some()) + usize::from(serve) > 1 {
             return Err(format!("{CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG} are exclusive"));
         }
@@ -4286,7 +4316,7 @@ impl Options {
                         frames.count, frames.step
                     ));
                 }
-                Some(OffscreenMode::Capture { path, ticks, frames })
+                Some(OffscreenMode::Capture { path, ticks, frames, every })
             }
             (None, Some(frames)) => Some(OffscreenMode::Bench { frames }),
             (None, None) => None,
@@ -4308,6 +4338,7 @@ impl Options {
             for (given, flag) in [
                 (capture_frames.is_some(), "--capture-frames"),
                 (capture_step.is_some(), "--capture-step"),
+                (capture_every.is_some(), "--capture-every"),
                 (options.draw_every.is_some(), "--draw-every"),
                 (options.in_town(), "--look-dev or --arena"),
                 (options.zone.is_some(), "--zone"),
@@ -4604,6 +4635,7 @@ impl Options {
             (capture_ticks.is_some(), "--capture-ticks"),
             (capture_frames.is_some(), "--capture-frames"),
             (capture_step.is_some(), "--capture-step"),
+            (capture_every.is_some(), "--capture-every"),
         ] {
             if given && !capturing {
                 return Err(format!("{flag} needs {CAPTURE_FLAG}"));
@@ -4696,6 +4728,73 @@ impl Options {
             under(path);
         }
     }
+}
+
+/// `--capture-every <ticks>` (M6 W25): a capture's frames kept as a sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KeepEvery {
+    /// One frame is kept every this many ticks.
+    pub ticks: NonZeroU32,
+    /// `--capture-step`, the ticks between its frames; `None` for the tier's own rate, known once the stage is.
+    pub step: Option<NonZeroU32>,
+}
+
+impl KeepEvery {
+    /// The frames the sequence plays, `count` of them: `--capture-step`'s ticks apart, or the ticks a frame takes at
+    /// `rate`, the tier's frames a second (2 at Mobile-Low's 30). An error where frames that far apart keep none but
+    /// the last, or don't land on the ticks to keep.
+    pub fn frames(self, count: u32, rate: Option<NonZeroU32>) -> Result<CaptureFrames, String> {
+        let (step, whose) = match self.step {
+            Some(step) => (step.get(), "--capture-step's".to_owned()),
+            None => {
+                let rate = rate.map_or(sapphire_time::TICK_HZ, NonZeroU32::get);
+                (crate::fight_bench::steps_a_frame(rate), format!("the tier's, at {rate} frames a second"))
+            }
+        };
+        let every = self.ticks.get();
+        if !every.is_multiple_of(step) {
+            return Err(format!(
+                "--capture-every {every} isn't a multiple of the ticks between frames, {step} ({whose}): no frame lands \
+                 on some of the ticks it would keep"
+            ));
+        }
+        if every > step.saturating_mul(count.saturating_sub(1)) {
+            return Err(format!(
+                "--capture-every {every} would keep the last frame alone: {count} frames, {step} ticks apart \
+                 ({whose}), play fewer ticks than that. Give more --capture-frames"
+            ));
+        }
+        Ok(CaptureFrames { count, step })
+    }
+}
+
+/// What `--capture-every` asks of a capture of `count` frames, or an error saying why it can't keep a sequence of
+/// them: it needs frames that play, every one of them drawn. What the tier's rate decides waits for the stage
+/// ([`KeepEvery::frames`]).
+fn plays_a_sequence(
+    ticks: NonZeroU32,
+    count: u32,
+    step: Option<u32>,
+    draw_every: Option<NonZeroU32>,
+) -> Result<KeepEvery, String> {
+    if count < 2 {
+        let why =
+            "--capture-every needs --capture-frames, at least 2, for how many frames the sequence plays";
+        return Err(why.to_owned());
+    }
+    if step == Some(0) {
+        return Err(
+            "--capture-every plays the scene: not with --capture-step 0, which holds it still".to_owned()
+        );
+    }
+    if draw_every.is_some() {
+        return Err("--capture-every draws every frame, as a game does: not with --draw-every".to_owned());
+    }
+    let keep = KeepEvery { ticks, step: step.and_then(NonZeroU32::new) };
+    if keep.step.is_some() {
+        keep.frames(count, None)?;
+    }
+    Ok(keep)
 }
 
 /// `<first>-<last>`: a fight's ticks, both counted, the first no later than the last.
@@ -6645,6 +6744,7 @@ mod tests {
         for (flag, value) in [
             ("--capture-frames", "4"),
             ("--capture-step", "2"),
+            ("--capture-every", "6"),
             ("--draw-every", "50"),
             ("--look-dev", "hero"),
             ("--zone", "lantern_ward"),
@@ -7020,7 +7120,8 @@ mod tests {
                 mode: OffscreenMode::Capture {
                     path: "out.png".into(),
                     ticks: 5,
-                    frames: CaptureFrames::default()
+                    frames: CaptureFrames::default(),
+                    every: None
                 },
                 width: 640,
                 height: 360
@@ -7033,7 +7134,8 @@ mod tests {
                 mode: OffscreenMode::Capture {
                     path: "a.png".into(),
                     ticks: 90,
-                    frames: CaptureFrames::default()
+                    frames: CaptureFrames::default(),
+                    every: None
                 },
                 width: 1920,
                 height: 1080
@@ -7099,6 +7201,66 @@ mod tests {
         );
         assert!(parse(&["--bench", "10", "--capture-frames", "4"]).is_err(), "needs --capture");
         assert!(parse(&["--capture-step", "1"]).is_err(), "needs --capture");
+    }
+
+    /// `--capture-every` (M6 W25) plays at the tier's frame rate unless `--capture-step` says, and refuses in words
+    /// what it can't reach.
+    #[test]
+    fn a_sequence_plays_at_the_tiers_rate_and_says_what_it_refuses() {
+        let sequence = ["--capture", "a.png", "--capture-ticks", "90", "--capture-frames", "31"];
+        let every = |more: &[&str]| {
+            let (options, _) = parse(&[&sequence[..], more].concat()).unwrap();
+            match options.offscreen.map(|run| run.mode) {
+                Some(OffscreenMode::Capture {
+                    ticks: 90,
+                    frames: CaptureFrames { count: 31, .. },
+                    every,
+                    ..
+                }) => every,
+                mode => panic!("a capture: {mode:?}"),
+            }
+        };
+        assert_eq!(every(&[]), None);
+        let plays = |more: &[&str], rate: u32| {
+            every(more).expect("a sequence").frames(31, NonZeroU32::new(rate)).map(|frames| frames.step)
+        };
+        let six = ["--capture-every", "6"];
+        assert_eq!((plays(&six, 60), plays(&six, 30)), (Ok(1), Ok(2)), "the tier's rate");
+        assert_eq!(plays(&[&six[..], &["--capture-step", "1"]].concat(), 30), Ok(1), "or the other");
+        assert_eq!(plays(&[&six[..], &["--capture-step", "2"]].concat(), 60), Ok(2));
+        assert_eq!(plays(&["--capture-every", "5"], 60), Ok(1));
+        let error = plays(&["--capture-every", "5"], 30).expect_err("between a 30 fps tier's frames");
+        assert!(error.contains("multiple") && error.contains("30 frames a second"), "{error}");
+        let error = plays(&["--capture-every", "31"], 60).expect_err("only the last");
+        assert!(error.contains("the last frame alone"), "{error}");
+        assert_eq!(plays(&["--capture-every", "30"], 60), Ok(1), "the first and the last");
+        let refused = |args: &[&str], word: &str| {
+            let error = parse(args).expect_err("refused");
+            assert!(error.contains("--capture-every") && error.contains(word), "{args:?}: {error}");
+        };
+        for every in ["0", "-6", "often"] {
+            refused(&[&sequence[..], &["--capture-every", every]].concat(), "at least 1");
+        }
+        refused(
+            &[&sequence[..], &["--capture-every", "6", "--capture-step", "0"]].concat(),
+            "--capture-step 0",
+        );
+        refused(&[&sequence[..], &["--capture-every", "5", "--capture-step", "2"]].concat(), "multiple");
+        refused(
+            &[&sequence[..], &["--capture-every", "62", "--capture-step", "2"]].concat(),
+            "the last frame alone",
+        );
+        refused(&[&sequence[..], &["--capture-every", "6", "--draw-every", "4"]].concat(), "--draw-every");
+        refused(&["--capture", "a.png", "--capture-every", "6"], "--capture-frames");
+        refused(&["--capture", "a.png", "--capture-frames", "1", "--capture-every", "6"], "at least 2");
+        refused(&["--bench", "10", "--capture-every", "6"], "needs --capture");
+        refused(&["--offscreen", "--capture-every", "6"], "needs --capture");
+        refused(&["--contact-sheet", "Hit_A", "a.png", "--capture-every", "6"], "needs --capture");
+        refused(&["--capture-every", "6"], "needs --capture");
+        refused(&["--game", "title", "--capture", "a.png", "--capture-every", "6"], "a frame a tick");
+        let early = ["--capture", "a.png", "--capture-ticks", "10", "--capture-frames", "12"];
+        let error = parse(&[&early[..], &["--capture-every", "2"]].concat()).expect_err("refused");
+        assert!(error.contains("before tick 0"), "{error}");
     }
 
     #[test]

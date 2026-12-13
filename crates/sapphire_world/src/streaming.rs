@@ -57,9 +57,9 @@
 //! run want that. A counting walk, whose rows CI holds exactly on every machine, wants what a frame does to follow
 //! from its fixed steps alone: [`StreamPace::Steps`] stops only at the entities, and a frame that went over the
 //! time still counts in [`StreamStats::over_budget_frames`], reported and not acted on. The stage sets it for a
-//! counting walk and for nothing else, and lands what a frame asked for by the next while it fits the tier's upload
-//! budget a frame (`sapphire_stage`'s `Content::set_stream_pace`); this module reads no clock but the
-//! [`Stopwatch`] it always had.
+//! counting walk, and for a capture's sequence (M6 W25), whose every run is owed the same pictures, and lands what
+//! a frame asked for by the next while it fits the tier's upload budget a frame (`sapphire_stage`'s
+//! `Content::set_stream_pace`); this module reads no clock but the [`Stopwatch`] it always had.
 //!
 //! # Held
 //!
@@ -129,7 +129,8 @@ pub enum StreamPace {
     /// The wall clock too, at [`StreamBudget::micros`]: a game, a bench and a timed run.
     #[default]
     Clock,
-    /// Nothing else: a counting walk, whose every frame does what its fixed steps ask, however long it takes.
+    /// Nothing else: a counting walk or a capture's sequence, whose every frame does what its fixed steps ask,
+    /// however long it takes.
     /// [`StreamStats::over_budget_frames`] still counts the frames that took longer than the time.
     Steps,
 }

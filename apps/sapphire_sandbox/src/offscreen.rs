@@ -95,11 +95,18 @@ impl App for OffscreenApp {
                     (quality, options.shadow_cache, options.local_air, options.spring_wind),
                 )?;
             }
-            OffscreenMode::Capture { path, ticks, frames } => {
+            OffscreenMode::Capture { path, ticks, frames, every } => {
                 let mut stage = stage(platform, &options)?;
+                // A sequence's frames are as far apart as the tier's own (M6 W25).
+                let frames = match every {
+                    Some(every) => {
+                        every.frames(frames.count, stage.quality.frame_rate()).map_err(AppInitError::msg)?
+                    }
+                    None => *frames,
+                };
                 let ticks = match (&stage.show.fight.combat, &options.combat) {
                     (Some(combat), Some(option)) => {
-                        combat.capture_ticks(option, *ticks, *frames).map_err(AppInitError::msg)?
+                        combat.capture_ticks(option, *ticks, frames).map_err(AppInitError::msg)?
                     }
                     _ => *ticks,
                 };
@@ -109,7 +116,7 @@ impl App for OffscreenApp {
                     &mut stage,
                     path,
                     (ticks, through_trips),
-                    (*frames, options.draw_every),
+                    (frames, options.draw_every, every.map(|every| every.ticks)),
                     width,
                     height,
                 )?;
@@ -494,8 +501,9 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             (false, _) => CaptureTextures::Stream,
         };
         // Nor what it streams on when a read lands or how long a frame's streaming took (M6 fix): a counting walk's
-        // zone streams by steps, and what it asked for lands before the next frame's update.
-        stage.content.set_stream_pace(match options.counts_by_steps() {
+        // zone streams by steps, and what it asked for lands before the next frame's update. So does a capture's
+        // sequence (M6 W25), in the order that gives.
+        stage.content.set_stream_pace(match options.counts_by_steps() || options.captures_a_sequence() {
             true => StreamPace::Steps,
             false => StreamPace::Clock,
         });

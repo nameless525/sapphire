@@ -904,6 +904,7 @@ jobs:
           tests --package sapphire_sandbox --features dev --test live_tuning
           tests --package sapphire_sandbox --features dev --test flashes
           tests --package sapphire_sandbox --features dev --test terrain_link
+          tests --package sapphire_sandbox --features dev --test capture_sequence
           tests --package sapphire_editor --test preview --test sandbox_push --test play_in_game --test viewport_stage
           cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
       # The desktop cook (`target/content/desktop`) and the `ci` district beside it, as the golden producers
@@ -1257,6 +1258,15 @@ jobs:
           path: target/tmp/viewport_graph_*.png
           if-no-files-found: ignore
           retention-days: 7
+      # A capture's sequence (M6 W25): two runs of a walk through the `ci` nature zone write the same frames byte
+      # for byte, on Desktop-High and on Mobile-Low at its 30 frames a second, having streamed by steps and settled
+      # between frames; and a fight's last is a plain capture's. 24 s on an M5's Metal (2026-12-12), so 7 to 10
+      # minutes here by what the lane's other tests take, not yet timed. After the graph's, whatever came of it, as
+      # the session's: not yet run here, so a miss hides none of the lane's long-standing steps (line 48's review).
+      - name: A capture's sequence (dev sandbox, offscreen, the nature zone)
+        if: ${{ !cancelled() && matrix.lane == 'the-rest' }}
+        timeout-minutes: 20
+        run: python3 .github/scripts/app_tests_bundle.py run capture_sequence -- --ignored --test-threads=1
       # Play in game from a script with no window (M6 T19): the dev sandbox plays the arena's fight, takes a graph's,
       # a cue table's and an effect's edit over live link, draws a frame after them, and leaves at Stop and at its
       # input's end. It had failed on main for days unseen, since only a local run had it. 7 s on an M5's Metal; the

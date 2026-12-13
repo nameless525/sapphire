@@ -1807,13 +1807,14 @@ impl Content {
 
     /// Paces the zones opened or coming from here on by `pace` (M6 fix): [`StreamPace::Clock`], the default, for
     /// the game, a bench and a timed run; [`StreamPace::Steps`] for a counting walk, whose count rows CI holds
-    /// exactly on every machine. At steps a zone's streamer stops a frame only at its entities, whatever the time
+    /// exactly on every machine, and a capture's sequence (M6 W25), whose every run draws the same pictures. At
+    /// steps a zone's streamer stops a frame only at its entities, whatever the time
     /// (`sapphire_world::streaming`, "Paced by steps"), and each [`Self::update`] first waits, aside from play
     /// (exit test 2's count), for every read and decode in flight: so a mesh a frame's streaming asked for is
     /// uploaded at the next update and placed at the next streaming, however slow the machine's reads, while what a
     /// frame lands fits the tier's `upload_per_frame` (the walks upload a few KiB a frame). A trip's coming zone
-    /// streams by steps too, but its look's parse isn't waited for: it lands when the parse finishes, so a walk
-    /// that takes a trip isn't frame-exact (none does).
+    /// streams by steps too, but its look's parse isn't waited for: it lands when the parse finishes, so the
+    /// frames around a trip aren't exact.
     pub fn set_stream_pace(&mut self, pace: StreamPace) {
         if pace != self.stream_pace {
             tracing::info!(target: LOG_TARGET, ?pace, "zones stream at this pace");
@@ -2179,7 +2180,7 @@ impl Content {
         self.zone_field.follow_atlases(&|id| textures.get(&id).map(|held| &held.object), renderer);
     }
 
-    /// Waits for every read and decode in flight ([`StreamPace::Steps`], a counting walk's): what the last frame asked
+    /// Waits for every read and decode in flight ([`StreamPace::Steps`]): what the last frame asked
     /// for, its zone's meshes above all, is then applied by this update and uploaded within its budget, on the
     /// frame its steps say rather than when the machine's reads finish, while what lands fits the tier's
     /// `upload_per_frame`: past it, which assets wait for the next frame follows the order the reads finished in.
@@ -2190,7 +2191,7 @@ impl Content {
         while self.server.wait(LANDS_WITHIN) {}
         let in_flight = self.server.stats().reads_in_flight;
         if in_flight > 0 {
-            tracing::warn!(target: LOG_TARGET, in_flight, "reads still in flight after a counting walk's wait");
+            tracing::warn!(target: LOG_TARGET, in_flight, "reads still in flight after an update's wait for them");
         }
     }
 

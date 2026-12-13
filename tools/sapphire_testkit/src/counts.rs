@@ -629,7 +629,7 @@ pub fn read_log(text: &str) -> BTreeMap<String, Reading> {
 
 /// What `sapphire_stage`'s `Content` warns when a counting walk's update stops waiting for the reads in flight
 /// (M6 fix, `Content::set_stream_pace`): from there on its counts follow when the reads land, not its steps.
-const LANDED_LATE: &str = "reads still in flight after a counting walk's wait";
+const LANDED_LATE: &str = "reads still in flight after an update's wait for them";
 
 /// How many times a walk's updates gave up waiting for the reads in flight ([`LANDED_LATE`]), from its log.
 fn landed_late(text: &str) -> usize {
@@ -707,8 +707,8 @@ mod tests {
     fn a_walk_whose_update_gave_up_on_its_reads_is_named() {
         let log = "\
 2026-12-11T03:00:00.000000Z  INFO sapphire::stage: zones stream at this pace pace=Steps
-2026-12-11T03:00:01.000000Z  WARN sapphire::stage: reads still in flight after a counting walk's wait in_flight=2
-2026-12-11T03:00:31.000000Z  WARN sapphire::stage: reads still in flight after a counting walk's wait in_flight=1
+2026-12-11T03:00:01.000000Z  WARN sapphire::stage: reads still in flight after an update's wait for them in_flight=2
+2026-12-11T03:00:31.000000Z  WARN sapphire::stage: reads still in flight after an update's wait for them in_flight=1
 2026-12-11T03:01:00.000000Z  INFO sapphire::sandbox: zone walk frames=3780 over_budget_frames=0
 ";
         assert_eq!(landed_late(log), 2);

@@ -11,9 +11,12 @@
 //!
 //! # How many motes
 //!
-//! Each kind lays whole copies of its effect, an instance each, laid at the eye and all wrapping about it (the
-//! world's wrap centre, which the stage sets each frame), so a copy's first frame, drawn before its bound is
-//! measured, is never thinned by the world's levels for its distance from the zone's origin: as many as fit in its
+//! Each kind lays whole copies of its effect, an instance each, all wrapping about the eye (the world's wrap centre,
+//! which the stage sets each frame). A copy is laid at the whole number of wrap boxes from the world's origin nearest
+//! the eye, seeded from its kind's and its own places in their lists and aged by the world's clock (M6 N16). So where
+//! a copy's motes are depends on the world's clock and the eye that looks, never on where the eye was as it was laid,
+//! the step that laid it or which of the world's slots it took; and its first frame, drawn before its bound is measured, is near the eye and never
+//! thinned by the world's levels for its distance from the origin. A kind lays as many as fit in its
 //! `motes` and in what the tier has left after the kinds ranked before it ([`AmbientLife::set_motes`],
 //! `QualityTier::ambient_motes`: 1,500, 1,000, 600 and 250). A kind whose copy has more slots than it's left lays
 //! none, and what a kind asks for past its whole copies is counted left out. The copies are effects of the world's,
@@ -28,6 +31,8 @@
 //! its last mote's life ends, so it stays counted ([`AmbienceStats::fading`]) and its slots stay taken from the
 //! tier's motes until then, new copies laid only in what's spare: the motes drawn never pass the tier's, a kind
 //! that still ranks keeps its copies, and a kind arriving as another leaves fills in as the old one drains. A kind
+//! chosen again while its copies fade takes them back, emitting again ([`WorldEffects::resume`]), rather than lay
+//! copies of their keys, which would draw each of their live motes twice (Z3's W2). A kind
 //! whose effect the library hasn't, or whose effect has no stateless emitter, takes no place among the three and
 //! is counted missing.
 //!
@@ -225,14 +230,57 @@ impl Candidate {
 #[derive(Debug, Default)]
 struct Slot {
     kind: Option<usize>,
-    effect: Option<EffectId>,
-    /// A copy's slots: its stateless emitters' together.
+    /// Its effect, none where the library hasn't it.
+    effect: Option<Found>,
+    /// A copy's slots, 0 with no effect.
     slots: u32,
     copies: Vec<EffectHandle>,
 }
 
-/// A kind's effect as the world's library has it: the effect and a copy's slots, none if it's missing.
-type Found = Option<(EffectId, u32)>;
+/// A kind's effect as the world's library has it.
+#[derive(Clone, Copy, Debug)]
+struct Found {
+    effect: EffectId,
+    /// A copy's slots: its stateless emitters' together.
+    slots: u32,
+    /// The whole box its motes wrap through, in metres: 0 where it wraps through none, or its emitters through
+    /// different ones.
+    span: Vec3,
+}
+
+impl Found {
+    fn of(effects: &WorldEffects, name: &str) -> Option<Self> {
+        let effect = effects.find(name)?;
+        let emitters = &effects.library().effect(effect)?.emitters;
+        let slots = emitters.iter().filter_map(EmitterDesc::stateless).map(|motes| motes.slots()).sum();
+        let mut wraps = emitters.iter().filter_map(EmitterDesc::stateless).map(|motes| motes.wrap());
+        let half = wraps.next().flatten().filter(|&first| wraps.all(|wrap| wrap == Some(first)));
+        (slots > 0).then_some(Self { effect, slots, span: half.map_or(Vec3::ZERO, |half| half * 2.0) })
+    }
+
+    /// Where a copy is laid for `eye`: the nearest whole number of wrap boxes from the world's origin on each axis.
+    /// Motes wrap, so a copy laid any whole boxes away draws the same ones, and what it draws doesn't depend on
+    /// where the eye was at the step that laid it. At the eye for an effect that wraps through no one box.
+    fn lay(&self, eye: Vec3) -> Vec3 {
+        if self.span.cmpgt(Vec3::ZERO).all() { (eye / self.span).round() * self.span } else { eye }
+    }
+}
+
+/// A stopped copy still drawing.
+#[derive(Clone, Copy, Debug)]
+struct Fading {
+    copy: EffectHandle,
+    slots: u32,
+    effect: EffectId,
+    /// Its key ([`WorldEffects::set_key`]): a kind chosen again takes it back rather than lay a copy of its key,
+    /// which would draw each of its live motes twice (Z3's W2).
+    key: u32,
+}
+
+/// A copy's key: its kind and its place among the kind's copies.
+fn copy_key(kind: usize, copy: usize) -> u32 {
+    (kind as u32) << 8 | copy as u32
+}
 
 /// A zone's ambient life: see the [module docs](self).
 #[derive(Debug, Default)]
@@ -242,9 +290,9 @@ pub struct AmbientLife {
     motes: u32,
     slots: [Slot; LIVE_KINDS],
     /// Each of the zone's kinds' effects, found at the first step after the zone changed.
-    found: Vec<Found>,
-    /// Stopped copies still drawing, and their slots.
-    fading: Vec<(EffectHandle, u32)>,
+    found: Vec<Option<Found>>,
+    /// Stopped copies still drawing: each with its slots, its effect and its key.
+    fading: Vec<Fading>,
     arm: AmbienceArm,
     /// Whether the zone changed since the last step, whose kinds then all stop.
     zone_changed: bool,
@@ -350,11 +398,8 @@ impl AmbientLife {
         if changed {
             self.found.clear();
             for ambience in &self.zone.kinds {
-                let effect = effects.find(&ambience.effect);
-                let slots = effect.and_then(|id| effects.library().effect(id)).map_or(0, |effect| {
-                    effect.emitters.iter().filter_map(EmitterDesc::stateless).map(|motes| motes.slots()).sum()
-                });
-                if slots == 0 {
+                let found = Found::of(effects, &ambience.effect);
+                if found.is_none() {
                     // Once a zone, whether or not it plays: a misspelled ambience lays nothing (counted missing).
                     tracing::warn!(
                         target: LOG_TARGET,
@@ -362,16 +407,24 @@ impl AmbientLife {
                         "a zone's ambience names an effect the world's library hasn't, or one with nothing stateless"
                     );
                 }
-                self.found.push(effect.filter(|_| slots > 0).map(|id| (id, slots)));
+                self.found.push(found);
             }
         }
         let (chosen, missing) = self.choose_counting(air);
         // Kinds no longer chosen stop, what they put out playing out; all of them when the zone changed.
         for slot in &mut self.slots {
-            if slot.kind.is_some_and(|kind| changed || !chosen.contains(&Some(kind))) {
-                for copy in slot.copies.drain(..) {
+            if let Some(kind) = slot.kind.filter(|&kind| changed || !chosen.contains(&Some(kind))) {
+                let effect = slot.effect.map(|found| found.effect);
+                for (index, copy) in slot.copies.drain(..).enumerate() {
                     effects.stop(copy);
-                    self.fading.push((copy, slot.slots));
+                    if let Some(effect) = effect {
+                        self.fading.push(Fading {
+                            copy,
+                            slots: slot.slots,
+                            effect,
+                            key: copy_key(kind, index),
+                        });
+                    }
                 }
                 *slot = Slot { copies: std::mem::take(&mut slot.copies), ..Slot::default() };
             }
@@ -383,15 +436,15 @@ impl AmbientLife {
             }
             let slot =
                 self.slots.iter_mut().find(|slot| slot.kind.is_none()).expect("as many slots as kinds");
-            let (effect, slots) = self.found.get(kind).copied().flatten().unzip();
             slot.kind = Some(kind);
-            (slot.effect, slot.slots) = (effect, slots.unwrap_or(0));
+            slot.effect = self.found.get(kind).copied().flatten();
+            slot.slots = slot.effect.map_or(0, |effect| effect.slots);
         }
         // Each kind's whole copies within what the tier has left after the kinds ranked before it, and within
         // ambient life's share of the world's effects; a kind past them stops its extras, which then fade. What's
         // fading holds no kind's share, only room (below): a kind that still ranks keeps its copies while another
         // drains.
-        self.fading.retain(|&(copy, _)| effects.is_playing(copy));
+        self.fading.retain(|fading| effects.is_playing(fading.copy));
         let mut stats = AmbienceStats { missing, ..AmbienceStats::default() };
         let share = match self.arm {
             // The dev arm prices the tier's motes, so it passes the share: the world's own caps still hold.
@@ -418,15 +471,19 @@ impl AmbientLife {
             left -= copies * slot.slots;
             copies_left -= copies;
             slot.copies.retain(|&copy| effects.is_playing(copy));
+            let effect = slot.effect.map(|found| found.effect);
             while slot.copies.len() > copies as usize {
                 let copy = slot.copies.pop().expect("more than none");
                 effects.stop(copy);
-                self.fading.push((copy, slot.slots));
+                if let Some(effect) = effect {
+                    let key = copy_key(kind, slot.copies.len());
+                    self.fading.push(Fading { copy, slots: slot.slots, effect, key });
+                }
             }
         }
         // New copies only in what's spare once every copy kept and fading is counted, so the motes drawn never
         // pass the tier's, nor the copies ambient life's share of the world's effects.
-        let fading: u32 = self.fading.iter().map(|&(_, slots)| slots).sum();
+        let fading: u32 = self.fading.iter().map(|fading| fading.slots).sum();
         let kept: u32 = self.slots.iter().map(|slot| slot.copies.len() as u32 * slot.slots).sum();
         let mut spare = self.motes.saturating_sub(fading + kept);
         let held =
@@ -439,14 +496,28 @@ impl AmbientLife {
                 self.slots.iter_mut().find(|slot| slot.kind == Some(kind)).expect("chosen kinds hold a slot");
             let Some(effect) = slot.effect else { continue };
             while slot.copies.len() < targets[place] as usize {
+                // A copy of this key still fading is taken back, its slots and its room already counted.
+                let key = copy_key(kind, slot.copies.len());
+                if let Some(at) =
+                    self.fading.iter().position(|fading| fading.effect == effect.effect && fading.key == key)
+                {
+                    let back = self.fading.swap_remove(at);
+                    if effects.resume(back.copy) {
+                        stats.fading -= back.slots;
+                        slot.copies.push(back.copy);
+                        continue;
+                    }
+                }
                 if slot.slots > spare || room == 0 {
                     stats.waiting += targets[place] - slot.copies.len() as u32;
                     break;
                 }
-                let Some(copy) = effects.spawn(effect, Placement::at(air.eye)) else {
+                let Some(copy) = effects.spawn(effect.effect, Placement::at(effect.lay(air.eye))) else {
                     stats.waiting += targets[place] - slot.copies.len() as u32;
                     break;
                 };
+                effects.set_key(copy, key);
+                effects.set_world_aged(copy);
                 spare -= slot.slots;
                 room -= 1;
                 slot.copies.push(copy);

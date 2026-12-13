@@ -348,3 +348,115 @@ fn ambient_life_leaves_the_placed_effects_the_rest_of_the_world() {
     let stats = life.stats();
     assert!(stats.left_out > 0, "what's past the share is counted left out: {stats:?}");
 }
+
+/// The bright places of the motes `life`'s world draws with its eye at `eye`: each live particle's, by its instance
+/// and its slot.
+fn motes(effects: &mut WorldEffects, eye: Vec3) -> Vec<Option<Vec3>> {
+    let mut frame = sapphire_look::VfxFrame::default();
+    effects.set_wrap_center(eye);
+    effects.append_frame(&mut frame, 1.0);
+    let mut places = Vec::new();
+    for instance in &frame.stateless {
+        let emitter = frame.stateless_emitters[instance.emitter() as usize].emitter;
+        let particles = (0..emitter.slots()).map(|slot| emitter.particle(instance, slot));
+        places.extend(particles.map(|mote| mote.alive.then_some(mote.position)));
+    }
+    places
+}
+
+/// M6 N16: where the motes are depends on the world's clock and the eye that sees them, never on where the eye was as
+/// they were laid, on the step that laid them, or on what else the world was playing. Every shipped ambient kind, laid
+/// by an eye on its way, by one a tick further on at a walk's 8 m/s and a tick later, by one metres off, ten steps
+/// later, and into a world whose first slots are taken, draws the same motes in the same places to the one eye that
+/// then looks at the same tick, each slot of each copy matched with its own (so a mote born or gone a tick apart
+/// fails). Laid at the eye itself, the first pair stood 0.13 m apart, 80 pixels a half metre from the camera; seeded
+/// from its slot, a copy laid after one other effect drew motes of other places altogether; and aged from its own
+/// start, a copy laid a tick later stood 3 to 15 mm off at the median, some born or gone (the fresh review, 12-13).
+#[test]
+fn neither_the_eye_the_step_nor_the_slot_that_laid_them_moves_a_mote() {
+    let kinds = ["pollen", "fireflies", "cave_dust", "diamond_dust", "embers", "shrine_sparks"];
+    for kind in kinds.map(|kind| format!("ambient_{kind}")) {
+        let seen = |laid_at: Vec3, wait: u32, others: u32| {
+            let library = EffectLibrary::default_effects();
+            let mut effects = WorldEffects::new(library, world_budget(TierId::DesktopHigh));
+            let mut life = AmbientLife::new(1_500);
+            life.set_zone(ZoneAmbience {
+                kinds: vec![ambience(&kind, 200, 0.0)],
+                own: Some(0),
+                volumes: Vec::new(),
+            });
+            let air = |eye: Vec3| night(eye.to_array());
+            let other = effects.find("torch_flame").expect("shipped");
+            for _ in 0..others {
+                effects.spawn(other, Placement::at(Vec3::ZERO)).expect("room");
+            }
+            for _ in 0..wait {
+                effects.step(TICK);
+            }
+            life.step(&mut effects, &air(laid_at));
+            effects.step(TICK);
+            let end = Vec3::new(678.3, 4.1, 512.2);
+            for _ in wait..480 {
+                life.step(&mut effects, &air(end));
+                effects.step(TICK);
+            }
+            motes(&mut effects, end)
+        };
+        let first = Vec3::new(661.42, 3.7, 512.0);
+        let expected = seen(first, 0, 0);
+        let live = expected.iter().flatten().count();
+        assert!(live > 20, "{kind}: {live} motes live");
+        let tick = Vec3::new(8.0 * TICK, 0.0, 0.0);
+        let cases =
+            [(tick, 1, 0), (Vec3::new(-11.0, 1.9, 7.3), 0, 0), (tick * 10.0, 10, 0), (Vec3::ZERO, 0, 3)];
+        for (moved, wait, others) in cases {
+            let found = seen(first + moved, wait, others);
+            assert_eq!(expected.len(), found.len(), "{kind}");
+            let born = |motes: &[Option<Vec3>]| motes.iter().map(Option::is_some).collect::<Vec<_>>();
+            assert_eq!(
+                born(&expected),
+                born(&found),
+                "{kind}: laid {moved} off, {wait} steps later: born or gone"
+            );
+            let pairs = expected.iter().zip(&found).filter_map(|(a, b)| a.zip(*b));
+            let apart = pairs.map(|(a, b)| a.distance(b)).fold(0.0, f32::max);
+            assert!(
+                apart < 2e-3,
+                "{kind}: laid {moved} off, {wait} steps later, {others} slots on: {apart} m"
+            );
+        }
+    }
+}
+
+/// Z3's W2: a kind chosen again while its copies fade takes them back rather than lay copies of their keys, so no
+/// mote draws twice. The pollen plays in the open, stops for a step in the cave, and is chosen again back in the
+/// open: no two instances of one emitter share a seed, and its six copies play. Laid anew, its first copy took
+/// the key of a fading one and drew each of its live motes twice, at double brightness.
+#[test]
+fn a_kind_chosen_again_while_it_fades_takes_its_copies_back() {
+    let mut effects = WorldEffects::new(EffectLibrary::default_effects(), world_budget(TierId::DesktopHigh));
+    let mut life = AmbientLife::new(1_500);
+    life.set_zone(zone());
+    let (open, cave) = (night([0.0, 0.0, 20.0]), night([0.0, 0.0, 6.0]));
+    for _ in 0..120 {
+        life.step(&mut effects, &open);
+        effects.step(TICK);
+    }
+    life.step(&mut effects, &cave);
+    effects.step(TICK);
+    assert!(life.stats().fading >= 500, "the pollen fades: {:?}", life.stats());
+    for _ in 0..30 {
+        life.step(&mut effects, &open);
+        effects.step(TICK);
+    }
+    let mut frame = sapphire_look::VfxFrame::default();
+    effects.append_frame(&mut frame, 1.0);
+    let mut seeds: Vec<(u32, u32)> =
+        frame.stateless.iter().map(|instance| (instance.emitter(), instance.seed())).collect();
+    let all = seeds.len();
+    seeds.sort_unstable();
+    seeds.dedup();
+    assert_eq!(seeds.len(), all, "no two instances of one emitter share a seed");
+    let pollen = life.stats().live.iter().flatten().find(|live| live.kind == 0).map(|live| live.copies);
+    assert_eq!(pollen, Some(6), "the pollen's six copies play: {:?}", life.stats());
+}

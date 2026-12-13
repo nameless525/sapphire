@@ -306,8 +306,8 @@ fn only_the_leaves_take_the_wind() {
         run(&mut shedding, &mut effects, wind, 0, 120);
         let mut frame = VfxFrame::default();
         effects.append_frame(&mut frame, 1.0);
-        // The leaves are mesh particles (M6 N16), the mist's haze and droplets stateless instances, whose wind
-        // is in each.
+        // The leaves are mesh particles (M6 N16), the mist's haze, droplets and far haze (M6 H8b) stateless
+        // instances, whose wind is in each, so the mist's whole draw is compared.
         let leaves: Vec<Vec3> = frame.mesh_particles.iter().map(|leaf| leaf.position).collect();
         (leaves, frame.stateless.clone())
     };

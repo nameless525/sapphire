@@ -217,6 +217,8 @@ struct Slot {
     world_aged: Option<f64>,
     /// Its stateless emitters draw every second slot however near it is ([`VfxWorld::set_thinned`], M6 N16).
     thinned: bool,
+    /// It plays thinned past its tier's stop line, never stopped ([`VfxWorld::keep_in_sight`], M6 H8b).
+    in_sight: bool,
 }
 
 impl Slot {
@@ -250,6 +252,7 @@ impl Slot {
             key: None,
             world_aged: None,
             thinned: false,
+            in_sight: false,
             level: VfxLevel::Whole,
             mesh_room: 0,
             mesh_admission: MeshAdmission::Waiting,
@@ -901,6 +904,15 @@ impl VfxWorld {
         }
     }
 
+    /// Keeps `handle`'s effect in sight however far the eye goes (M6 H8b): past its tier's stop line (N10's levels) it
+    /// plays thinned, never stopped. For the few effects that mark a place from across a zone, a fall's mist, which
+    /// the world's own effects keep so. Until its effect ends; a new one starts without it.
+    pub fn keep_in_sight(&mut self, handle: EffectHandle) {
+        if let Some(slot) = self.slot_mut(handle) {
+            slot.in_sight = true;
+        }
+    }
+
     /// Where the frames from now on are seen from, until it's set again: the centre stateless emitters that wrap
     /// keep their particles about (M6 N8b), so ambient motes fill the box round the camera wherever it goes. The
     /// caller sets it before writing each frame; the origin until then. A centre that isn't finite is ignored.
@@ -1448,7 +1460,8 @@ impl VfxWorld {
             slot.level = eye.map_or(VfxLevel::Whole, |eye| {
                 let at = slot.placement.position;
                 let nearest = eye.max(at + slot.reach[0]).min(at + slot.reach[1]);
-                levels.next(slot.level, nearest.distance(eye))
+                let level = levels.next(slot.level, nearest.distance(eye));
+                if slot.in_sight { level.min(VfxLevel::Thinned) } else { level }
             });
         }
     }

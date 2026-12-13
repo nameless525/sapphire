@@ -12,7 +12,9 @@
 //!   its place is active; one that isn't plays once each time its place comes in. One with a window of hours starts
 //!   only inside it and is stopped as it closes, by the hour the caller gives ([`WorldEffects::set_hour`]).
 //!   A river's sites cook in among them (M6 H3b, `sapphire_zone::water::river`): each its kind's effect, looped,
-//!   counted apart as the water's sites ([`WorldEffectStats::water_sites`]).
+//!   counted apart as the water's sites ([`WorldEffectStats::water_sites`]). A fall's mist is kept in sight past
+//!   its tier's stop line, played thinned (M6 H8b, [`VfxWorld::keep_in_sight`]), so the fall reads from across a
+//!   valley; a rapids' spray stops there.
 //! - **What other systems start in the world** ([`WorldEffects::spawn`]): a lightning bolt, a splash where something
 //!   meets water, spray off a fall, leaves, motes, breath. Each is an effect of the world's library by its
 //!   [`EffectId`] ([`WorldEffects::find`] looks one up by name), at a [`Placement`] in the world, on the world's
@@ -99,6 +101,9 @@ struct Resident {
     looped: bool,
     /// It's a river's site (M6 H3b).
     site: bool,
+    /// It's a fall's mist, which plays thinned however far the eye goes, never stopped (M6 H8b): it marks the fall
+    /// from across the valley.
+    in_sight: bool,
     /// It has started since its place came in: one that isn't looped starts once a stay.
     started: bool,
     /// It found its world full when it was to start, which counted it dropped: it waits for room, and isn't
@@ -287,6 +292,7 @@ impl WorldEffects {
             hours: effect.hours(),
             looped: effect.looped,
             site: [RAPIDS_EFFECT, FALL_FOOT_EFFECT].contains(&name),
+            in_sight: name == FALL_FOOT_EFFECT,
             started: false,
             waiting: false,
             playing: None,
@@ -350,6 +356,9 @@ impl WorldEffects {
                         continue;
                     }
                     resident.playing = world.spawn(effect, OwnerId::WORLD, resident.placement);
+                    if let Some(handle) = resident.playing.filter(|_| resident.in_sight) {
+                        world.keep_in_sight(handle);
+                    }
                     resident.waiting = resident.playing.is_none();
                     if let Some(handle) = resident.playing {
                         // Seeded by its placement, and a looped one aged by the world's clock: a cell that streams

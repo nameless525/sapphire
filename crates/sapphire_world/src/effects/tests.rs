@@ -278,7 +278,8 @@ fn a_rivers_sites_fire_while_their_cells_are_resident_under_the_worlds_cap() {
     assert!(middle.water_sites > cap, "{middle:?}");
     assert!(middle.water_sites_playing <= cap && middle.vfx.effects <= cap, "{middle:?}");
     assert!(middle.vfx.dropped_effects > 0, "those past the cap are counted: {middle:?}");
-    // Gone again: every site stopped as its cell went, and what they put out played out (the mist lives 2.8 s).
+    // Gone again: every site stopped as its cell went, and what they put out played out (the spray lives 0.9 s, the
+    // mist's sheets 4.2 s and its far haze 4.4 s: settling and the frames after it are 5 s at least).
     stage.settle(FAR);
     for _ in 0..PLAY_OUT {
         stage.frame(FAR);
@@ -289,7 +290,8 @@ fn a_rivers_sites_fire_while_their_cells_are_resident_under_the_worlds_cap() {
 }
 
 /// A site past its tier's stop line keeps its slot but fires nothing, so it counts as a site and not as firing
-/// (M6 H3b's counter under N10's levels); the eye gone, every site plays whole and fires again.
+/// (M6 H3b's counter under N10's levels), but for a fall's mist, which plays on thinned however far (M6 H8b); the eye
+/// gone, every site plays whole and fires again.
 #[test]
 fn a_site_stopped_by_its_distance_isnt_counted_firing() {
     let mut effects = world();
@@ -298,27 +300,46 @@ fn a_site_stopped_by_its_distance_isnt_counted_firing() {
         let cooked = WaterSite { kind, position: [x, 0.0, 0.0], strength: 0.5 }.cooked(None);
         rkyv::to_bytes::<rkyv::rancor::Error>(&cooked).expect("writes")
     };
-    let (near, far) = (site(WaterSiteKind::Rapids, 0.0), site(WaterSiteKind::FallFoot, 4.0 * stop));
+    let (near, far) = (site(WaterSiteKind::Rapids, 0.0), site(WaterSiteKind::Rapids, 4.0 * stop));
+    let mist = site(WaterSiteKind::FallFoot, 4.0 * stop);
     effects.set_eye(Some(Vec3::ZERO));
-    let placed =
-        [effects.place(archived(&near), Mat4::IDENTITY), effects.place(archived(&far), Mat4::IDENTITY)];
+    let placed = [
+        effects.place(archived(&near), Mat4::IDENTITY),
+        effects.place(archived(&far), Mat4::IDENTITY),
+        effects.place(archived(&mist), Mat4::IDENTITY),
+    ];
     let (stats, _) = run_frames(&mut effects, 60);
     assert_eq!(
         (stats.water_sites, stats.water_sites_playing, stats.vfx.effects, stats.vfx.stopped_effects),
-        (2, 1, 2, 1),
-        "both play, the far one stopped: {stats:?}"
+        (3, 2, 3, 1),
+        "all play, the far spray stopped, the far mist not: {stats:?}"
     );
+    assert_eq!(stats.vfx.thinned_effects, 1, "the far mist plays thinned: {stats:?}");
     effects.set_eye(None);
     let (stats, _) = run_frames(&mut effects, 1);
     assert_eq!(
-        (stats.water_sites, stats.water_sites_playing, stats.vfx.stopped_effects),
-        (2, 2, 0),
+        (stats.water_sites, stats.water_sites_playing, stats.vfx.stopped_effects, stats.vfx.thinned_effects),
+        (3, 3, 0, 0),
         "{stats:?}"
     );
     for placed in placed {
         effects.release(placed);
     }
     assert_eq!(run_frames(&mut effects, 1).0.water_sites, 0);
+    // What each far site draws, alone (M6 H8b's review): the far mist every emitter on the stateless path, its haze,
+    // droplets and far haze, at the thinned stride (2); the far spray nothing.
+    let drawn = |site: &rkyv::util::AlignedVec| {
+        let mut effects = world();
+        effects.set_eye(Some(Vec3::ZERO));
+        effects.place(archived(site), Mat4::IDENTITY);
+        run_frames(&mut effects, 60).1
+    };
+    let spray = drawn(&far);
+    assert!(spray.stateless.is_empty() && spray.sprites.is_empty(), "the far spray draws nothing");
+    let thinned = drawn(&mist);
+    let strides: Vec<u32> = thinned.stateless.iter().map(|instance| instance.stride()).collect();
+    assert_eq!(strides, [2, 2, 2], "the far mist's three emitters, thinned");
+    assert!(thinned.sprites.is_empty(), "none of the far mist on the CPU");
 }
 
 fn effect(name: &str, hours: Option<Hours>, looped: bool) -> rkyv::util::AlignedVec {

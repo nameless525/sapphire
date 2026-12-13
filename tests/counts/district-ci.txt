@@ -6274,7 +6274,7 @@ nature-all-mobile-high-dusk | zone scatter plants held | p50 6688 p95 12498 wors
 nature-all-mobile-low-dusk | adaptation passes | not exercised
 nature-all-mobile-low-dusk | ambient characters in view | not exercised
 nature-all-mobile-low-dusk | ambient characters spawned | not exercised
-nature-all-mobile-low-dusk | ambient dispatches | p50 2 p95 5 worst 20 total 4215
+nature-all-mobile-low-dusk | ambient dispatches | p50 5 p95 5 worst 20 total 4425
 nature-all-mobile-low-dusk | ambient in the far band | not exercised
 nature-all-mobile-low-dusk | ambient in the middle band | not exercised
 nature-all-mobile-low-dusk | ambient kinds | p50 0 p95 1 worst 1 total 68
@@ -6495,7 +6495,7 @@ nature-all-mobile-low-dusk | precipitation passes | not exercised
 nature-all-mobile-low-dusk | precipitation pipelines | p50 1 p95 1 worst 1 total 1200
 nature-all-mobile-low-dusk | precipitation sheets | p50 1 p95 1 worst 1 total 976
 nature-all-mobile-low-dusk | precipitation shelter bytes | p50 73728 p95 73728 worst 73728 total 88473600
-nature-all-mobile-low-dusk | probe dispatches | p50 0 p95 0 worst 15 total 15
+nature-all-mobile-low-dusk | probe dispatches | p50 0 p95 0 worst 15 total 225
 nature-all-mobile-low-dusk | probe key bytes | p50 1966080 p95 1966080 worst 1966080 total 2359296000
 nature-all-mobile-low-dusk | probe lookups at an edge | not exercised
 nature-all-mobile-low-dusk | probe lookups by class | not exercised
@@ -6504,7 +6504,7 @@ nature-all-mobile-low-dusk | probe lookups outside the grid | not exercised
 nature-all-mobile-low-dusk | probe lookups read whole | not exercised
 nature-all-mobile-low-dusk | probe set read unmade | not exercised
 nature-all-mobile-low-dusk | probe sets held | p50 1 p95 1 worst 1 total 1200
-nature-all-mobile-low-dusk | probes composed | p50 0 p95 0 worst 5 total 5
+nature-all-mobile-low-dusk | probes composed | p50 0 p95 0 worst 5 total 75
 nature-all-mobile-low-dusk | ragdoll contacts | not exercised
 nature-all-mobile-low-dusk | ragdoll ground dropped | not exercised
 nature-all-mobile-low-dusk | ragdoll joint solves | not exercised

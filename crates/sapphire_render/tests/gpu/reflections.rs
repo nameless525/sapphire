@@ -307,6 +307,7 @@ struct Harness {
     target: wgpu::Texture,
     camera: CameraData,
     keys: ProbeKeys,
+    sky: SkyGradient,
     added: Vec<MeshInstance>,
     characters: Vec<CharacterInstance>,
     balls: Vec<MeshHandle>,
@@ -338,6 +339,11 @@ impl Harness {
             target,
             camera: CameraData::look_at(Vec3::new(0.0, 2.0, 2.5), Vec3::ZERO, Vec3::Y, 0.9, 1.0, 0.05),
             keys: ProbeKeys::single(0),
+            sky: SkyGradient {
+                zenith: Vec3::new(0.05, 0.15, 0.6),
+                horizon: Vec3::new(0.2, 0.3, 0.5),
+                ground: Vec3::new(0.05, 0.05, 0.05),
+            },
             added: Vec::new(),
             characters: Vec::new(),
             balls: Vec::new(),
@@ -445,11 +451,7 @@ impl Harness {
         let packet = self.packets.begin();
         packet.views.push(ViewData::new(self.camera));
         packet.sun = DirectionalLight { direction: Vec3::NEG_Y, color: Vec3::ONE, intensity: 0.0 };
-        packet.sky = SkyGradient {
-            zenith: Vec3::new(0.05, 0.15, 0.6),
-            horizon: Vec3::new(0.2, 0.3, 0.5),
-            ground: Vec3::new(0.05, 0.05, 0.05),
-        };
+        packet.sky = self.sky;
         packet.ambient =
             AmbientLight { sky: Vec3::new(0.1, 0.2, 0.5), ground: Vec3::splat(0.05), intensity: 1.0 };
         packet.probe_keys = ProbeKeys::single(0);
@@ -784,6 +786,52 @@ fn a_set_shown_under_a_cover_reads_the_sky_until_the_frame_that_makes_it_whole()
     let frame = all.settle(1);
     assert_eq!((frame.stats.ambient.composed_probes, frame.stats.ambient.probes_making), (6, false));
     assert_near(frame.at(Vec3::ZERO), red, "all of it on its first frame");
+}
+
+/// M6 Z3: a trip's set whose probes are in before the sky cube has turned to the new zone's sky is composed against
+/// faces of the last one's, so it's composed once more when the cube has turned, and ends as the set of a trip whose
+/// sky had settled first, to the byte, which composes each probe once as ever. So does one under a sky that's the
+/// same in both zones.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_set_shown_before_the_sky_cube_has_turned_ends_as_one_shown_after() {
+    // Two open rooms, which reflect the sky alone.
+    let open = |x: f32| {
+        (Vec3::new(x, 1.0, 0.0), Vec3::new(x - 4.0, 0.0, -4.0), Vec3::new(x + 4.0, 4.0, 4.0), Vec3::ZERO)
+    };
+    let mut probes = rooms(&[open(0.0), open(30.0)]);
+    for alpha in probes.texels.iter_mut().skip(3).step_by(4) {
+        *alpha = f16::from_f32(1.0).to_bits();
+    }
+    let dusk = SkyGradient {
+        zenith: Vec3::new(0.5, 0.1, 0.2),
+        horizon: Vec3::new(0.7, 0.35, 0.1),
+        ground: Vec3::new(0.1, 0.05, 0.05),
+    };
+    // Frames the new sky has been drawn when the set shows, whether it's another sky, and the compositions.
+    let cases =
+        [("early", 0, true, 4), ("half turned", 3, true, 4), ("settled", 12, true, 2), ("same", 0, false, 2)];
+    let mut ends = Vec::new();
+    for (case, drawn, other, compositions) in cases {
+        let mut harness = Harness::new(desktop(), 0.0, false);
+        // In the zone left, with the set's pipelines built.
+        let left = if other { harness.sky } else { dusk };
+        harness.sky = left;
+        harness.frames(8);
+        let handle = harness.upload(&probes);
+        harness.sky = dusk;
+        harness.frames(drawn);
+        harness.renderer.set_reflection_probes_covered(Some(handle)).expect("shown");
+        harness.frames(1);
+        assert!(harness.renderer.reflection_probes_whole(), "{case}: the wipe waits no longer than it did");
+        let end = harness.settle(24);
+        assert_eq!(end.stats.ambient.compositions, compositions, "{case}: compositions");
+        ends.push((case, end));
+    }
+    let (_, settled) = &ends[2];
+    for (case, end) in &ends {
+        assert_eq!(end.differs_from(settled), 0, "{case}: the reflections of the sky as it settled");
+    }
 }
 
 #[test]

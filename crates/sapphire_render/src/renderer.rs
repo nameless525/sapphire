@@ -5585,7 +5585,7 @@ impl Renderer {
             (scene.instance_buffer().clone(), materials.buffer(MaterialFamily::FogCard).clone());
         let (scene_uploads, draw_list, records) = scene.split_for_record();
         let (material_uploads, material_records) = materials.split_for_record();
-        let (sky_uniforms, sky_buffer, sky_draw, sky_cube) = sky.record(material_records);
+        let (sky_uniforms, sky_buffer, sky_draw, sky_cube, cube_turning) = sky.record(material_records);
         // Whether the scene prepass runs for the renderer's own readers this frame: temporal AA, GTAO, or light
         // shafts, which on Mobile-High are its one reader and draw on some frames alone (M6 F3).
         let shafts = post.draws_shafts();
@@ -5594,7 +5594,8 @@ impl Renderer {
         // character prepass's (M6 F4): on a renderer built for it, on a frame whose scene prepass runs for
         // the renderer's own readers. Any other frame draws the two passes apart.
         let shared = pipelines.shares_characters() && prepass_runs;
-        let ambient = ambient.split_for_record(sky_cube.as_ref().map_or(0..0, |cube| cube.faces()));
+        let ambient =
+            ambient.split_for_record(sky_cube.as_ref().map_or(0..0, |cube| cube.faces()), cube_turning);
         let ambient_upload = ambient.upload;
         let (light_uploads, cluster_pass) = lights.split_for_record();
         let (character_uploads, character_slots) = characters.split_for_record();

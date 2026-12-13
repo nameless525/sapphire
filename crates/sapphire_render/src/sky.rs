@@ -164,6 +164,7 @@ use sapphire_assets::texture::Swizzle;
 use sapphire_rhi::{GpuContext, wgpu};
 use serde::{Deserialize, Serialize};
 
+use crate::ambient::SKY_JUMP;
 use crate::materials::{MaterialHandle, Materials};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{FrameGroup, Layouts, SCENE_COLOR_FORMAT};
@@ -406,6 +407,91 @@ struct PreparedSky {
     layers: Layers,
     /// The storm deck's drift without the camera's place, in tiles, which the cloud shadows read (M6 V12).
     deck: [f32; 2],
+    look: SkyLook,
+}
+
+/// What tells one sky from another for the cube's faces (M6 Z3): what they draw, without what moves on its own from
+/// frame to frame (the clouds' drift, the stars' twinkle), compared with the last recorded frame's
+/// ([`Self::jumped`]). A lightning flash keys the sky's gradient and the clouds' tones, so it is a jump, and what was
+/// composed while it turned is composed again (a probe composed mid-flash holds the flash); the flash's direction
+/// (`storm_flash`) and the storm cells' glow are not in the look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SkyLook {
+    material: MaterialHandle,
+    /// The gradient, and the clouds' lit, shade and rim tones and the bodies' glows over it, in linear RGB.
+    gradient: [Vec3; 3],
+    over: [Vec3; 5],
+    /// Toward the key light, the sun and the moon.
+    toward: [Vec3; 3],
+    /// How much of each layer shows: the card clouds, the cirrus, the stars, the storm's deck and its darkness, the
+    /// rainbow, the halo and the aurora.
+    layers: [f32; 8],
+}
+
+impl SkyLook {
+    fn new(packet: &FramePacket, uniforms: &SkyUniforms, material: MaterialHandle) -> Self {
+        let rgb = |color: &[f32; 4]| Vec3::new(color[0], color[1], color[2]);
+        Self {
+            material,
+            gradient: [packet.sky.zenith, packet.sky.horizon, packet.sky.ground],
+            over: [
+                rgb(&uniforms.cloud_lit),
+                rgb(&uniforms.cloud_shade),
+                rgb(&uniforms.cloud_rim),
+                rgb(&uniforms.sun_glow),
+                rgb(&uniforms.moon_glow),
+            ],
+            toward: [-packet.sun.direction, rgb(&uniforms.sun), rgb(&uniforms.moon)],
+            layers: [
+                uniforms.cloud_lit[3],
+                uniforms.cloud_shade[3],
+                uniforms.stars[0],
+                uniforms.storm[0],
+                uniforms.storm[1],
+                uniforms.rainbow[3],
+                uniforms.halo[3],
+                uniforms.aurora[0],
+            ],
+        }
+    }
+
+    /// Whether this sky jumps from `last`, the frame before's: another material, or a tone changed by more than
+    /// [`SKY_JUMP`] of the brightest the gradient has, or a direction or a layer by as much of 1. An hour skip, a
+    /// trip, a layer set at once and a lightning flash jump; weather turning over seconds and the hour's drift don't.
+    fn jumped(&self, last: &Self) -> bool {
+        let most = |a: &[Vec3], b: &[Vec3]| {
+            a.iter().zip(b).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max)
+        };
+        let brightest = self.gradient.iter().chain(&last.gradient).map(|tone| tone.max_element());
+        let tones = most(&self.gradient, &last.gradient).max(most(&self.over, &last.over));
+        let layers = self.layers.iter().zip(last.layers).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        self.material != last.material
+            || tones > SKY_JUMP * brightest.fold(0.0, f32::max)
+            || most(&self.toward, &last.toward).max(layers) > SKY_JUMP
+    }
+}
+
+/// Which of the cube's faces still show a sky that was there before a jump (M6 Z3): every one from the frame the sky
+/// jumps, less those drawn since.
+#[derive(Clone, Copy, Debug, Default)]
+struct FaceTurn {
+    /// The last recorded frame's sky.
+    look: Option<SkyLook>,
+    /// The faces that show the sky before a jump, as bits.
+    old: u8,
+}
+
+impl FaceTurn {
+    /// A recorded frame of the sky `look`, whose cube draws `faces`.
+    fn follow(&mut self, look: SkyLook, faces: Range<u32>) {
+        if self.look.is_some_and(|last| look.jumped(&last)) {
+            self.old = 0b11_1111;
+        }
+        self.look = Some(look);
+        for face in faces {
+            self.old &= !(1 << face);
+        }
+    }
 }
 
 /// What a sky material can draw beyond the plainest sky, which decides the variants its frames
@@ -640,9 +726,10 @@ struct SkyCube {
     /// The whole cube, for readers.
     view: wgpu::TextureView,
     schedule: FaceSchedule,
-    /// [`Self::schedule`] before the last recorded frame took its faces, and the counters of
+    turn: FaceTurn,
+    /// [`Self::schedule`] and [`Self::turn`] before the last recorded frame took its faces, and the counters of
     /// [`SkyStats`] that followed, for [`Sky::frame_lost`].
-    before: (FaceSchedule, u64, Option<u8>),
+    before: (FaceSchedule, FaceTurn, u64, Option<u8>),
 }
 
 /// Which cube faces each recorded frame draws: all six the first time, then one every
@@ -1239,25 +1326,31 @@ impl Sky {
         self.stats.halo = uniforms.halo[3] > 0.0;
         self.stats.aurora = uniforms.aurora[0] > 0.0;
         self.stats.moon_phase = uniforms.moon_phase[3] > 0.0;
-        self.prepared = Some(PreparedSky { uniforms, material, layers, deck: drift });
+        let look = SkyLook::new(packet, &uniforms, material);
+        self.prepared = Some(PreparedSky { uniforms, material, layers, deck: drift, look });
     }
 
     /// The prepared frame's uniforms, the main pass's draw, and the cube faces this frame
-    /// updates (none unless one is due), for [`Renderer::record`](crate::Renderer::record).
+    /// updates (none unless one is due), for [`Renderer::record`](crate::Renderer::record), and whether the cube,
+    /// with those, still shows the sky from before it last jumped on some face (M6 Z3).
     /// Without a prepared frame (a bug the renderer's own `record` catches first), it draws the
     /// default sky with every layer off.
     pub(crate) fn record<'a>(
         &'a mut self,
         materials: &'a [crate::materials::MaterialRecord],
-    ) -> (SkyUniforms, &'a wgpu::Buffer, SkyDraw<'a>, Option<CubePass<'a>>) {
+    ) -> (SkyUniforms, &'a wgpu::Buffer, SkyDraw<'a>, Option<CubePass<'a>>, bool) {
         let prepared = self.prepared.take();
+        let look = prepared.as_ref().map(|prepared| prepared.look);
         let (uniforms, material, layers) = prepared
             .map_or((SkyUniforms::zeroed(), self.default_material, Layers::default()), |p| {
                 (p.uniforms, p.material, p.layers)
             });
         let material = materials[material.index()].bind_group();
-        self.cube.before = (self.cube.schedule, self.stats.cube_faces, self.stats.last_face);
+        self.cube.before = (self.cube.schedule, self.cube.turn, self.stats.cube_faces, self.stats.last_face);
         let faces = self.cube.schedule.faces_due();
+        if let Some(look) = look {
+            self.cube.turn.follow(look, faces.clone());
+        }
         self.stats.last_face = None;
         if !faces.is_empty() {
             self.stats.cube_faces += u64::from(faces.len() as u32);
@@ -1273,13 +1366,14 @@ impl Sky {
             bind_group: &self.bind_group,
             material,
         });
-        (uniforms, &self.uniforms, draw, cube)
+        (uniforms, &self.uniforms, draw, cube, self.cube.turn.old != 0)
     }
 
     /// The frame [`Self::record`] took its cube faces for never ran: they are due again.
     pub(crate) fn frame_lost(&mut self) {
-        let (schedule, cube_faces, last_face) = self.cube.before;
+        let (schedule, turn, cube_faces, last_face) = self.cube.before;
         self.cube.schedule.restore(schedule);
+        self.cube.turn = turn;
         (self.stats.cube_faces, self.stats.last_face) = (cube_faces, last_face);
     }
 
@@ -1394,7 +1488,8 @@ impl SkyCube {
             ..Default::default()
         });
         let schedule = FaceSchedule::new(settings.cube_interval);
-        Self { texture, faces, view, schedule, before: (schedule, 0, None) }
+        let turn = FaceTurn::default();
+        Self { texture, faces, view, schedule, turn, before: (schedule, turn, 0, None) }
     }
 
     fn format(&self) -> wgpu::TextureFormat {
@@ -1770,6 +1865,48 @@ mod tests {
             Mat3::from_cols_array_2d(&uniforms.celestial.map(|column| [column[0], column[1], column[2]]));
         let star = Vec3::new(0.3, 0.5, 0.8).normalize();
         assert!((celestial * (packet.celestial.sphere * star)).abs_diff_eq(star, 1e-6));
+    }
+
+    /// The cube's faces are old from the frame its sky jumps until each is drawn again (M6 Z3): a trip's other sky, a
+    /// light or a layer that jumps, another material; never for a sky that moves slowly or comes back the same.
+    #[test]
+    fn a_jump_of_the_sky_leaves_the_cubes_faces_old_until_theyre_drawn() {
+        let packet = FramePacket::default();
+        let look = SkyLook::new(&packet, &SkyUniforms::zeroed(), MaterialHandle::from_raw(0));
+        let mut turn = FaceTurn::default();
+        turn.follow(look, 0..6);
+        assert_eq!(turn.old, 0, "the first frame fills the cube");
+        turn.follow(look, 0..1);
+        assert_eq!(turn.old, 0, "the same sky");
+        // An hour that turns the whole sky over, a hundredth a frame.
+        let mut slow = look;
+        for _ in 0..200 {
+            slow.gradient[0] += Vec3::splat(0.01 * slow.gradient[1].max_element());
+            slow.layers[0] += 0.01;
+            turn.follow(slow, 0..0);
+            assert_eq!(turn.old, 0, "a slow change jumps nowhere");
+        }
+        let jumps: [fn(&mut SkyLook); 5] = [
+            |look| look.gradient[1] *= 0.5,
+            |look| look.over[0] = look.gradient[1],
+            |look| look.toward[0] = -look.toward[0],
+            |look| look.layers[3] = 0.6,
+            |look| look.material = MaterialHandle::from_raw(1),
+        ];
+        for (case, jump) in jumps.iter().enumerate() {
+            let mut turn = FaceTurn::default();
+            turn.follow(look, 0..6);
+            let mut other = look;
+            jump(&mut other);
+            turn.follow(other, 2..3);
+            assert_eq!(turn.old, 0b11_1011, "{case}: every face but the one this frame draws");
+            for face in [3, 4, 5, 0] {
+                turn.follow(other, face..face + 1);
+                assert_ne!(turn.old, 0, "{case}");
+            }
+            turn.follow(other, 1..2);
+            assert_eq!(turn.old, 0, "{case}: each is drawn again");
+        }
     }
 
     #[test]

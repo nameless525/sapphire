@@ -546,6 +546,8 @@ struct Suspended {
     hub: [u32; 2],
     /// The run's step at the end, and its state's checksum.
     stands: (u64, u64),
+    /// The hub's reflection probes, and the compositions made of them.
+    probes: (u32, u64),
 }
 
 /// The longest the hub may take to come under a pause.
@@ -578,14 +580,18 @@ fn resume(stage: &mut Stage<GameShow>, seconds: u64) {
 
 /// A run paused in the fight, then out through the proving ground's exit, the app sent to the background while the
 /// trip waits under its wipe for the hub, and back once the hub's in, on a renderer that holds the scene or not.
-/// On Mobile-Low, whose frame is what it draws and not what came before it: no temporal history, and no ground that
-/// reads the reflection probes, which keep the sky cube's faces as they stood when the hub's set was composed (M6
-/// E4). Its textures are whole, so how long they took to load doesn't show.
-fn suspend_mid_trip(platform: &mut Platform, holds: bool) -> Result<Suspended, AppInitError> {
+/// On `tier`, which has no temporal history, so a frame is what it draws and not what came before it, its textures
+/// whole, so how long they took to load doesn't show; and `after` frames played once the trip has ended.
+fn suspend_mid_trip(
+    platform: &mut Platform,
+    tier: TierId,
+    holds: bool,
+    after: u32,
+) -> Result<Suspended, AppInitError> {
     let gpu = headless_gpu()?;
     let documents = FightDocuments::read(platform.content()).map_err(AppInitError::msg)?;
     let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
-    let player = QualitySettings { tier: Some(TierId::MobileLow), ..QualitySettings::default() };
+    let player = QualitySettings { tier: Some(tier), ..QualitySettings::default() };
     let mut desc = fight_stage(StageDesc::new(platform.host(), &gpu, FORMAT, player));
     assert!(!desc.settings.temporal, "a tier with no history");
     desc.settings.hold_scene = holds;
@@ -604,6 +610,7 @@ fn suspend_mid_trip(platform: &mut Platform, holds: bool) -> Result<Suspended, A
     stage.capture_textures = CaptureTextures::Whole;
     stage.show.open_fight();
     let ground = stage.scene.zone_on_stage();
+    let composed = stage.renderer.stats().ambient.compositions;
     for _ in 0..10 {
         play(&mut stage)?;
     }
@@ -652,8 +659,8 @@ fn suspend_mid_trip(platform: &mut Platform, holds: bool) -> Result<Suspended, A
 
     resume(&mut stage, 2);
     let mut frames = Vec::new();
-    let mut after = 0;
-    while after < 10 {
+    let mut ended = 0;
+    while ended < after {
         assert!(frames.len() < MOST_FRAMES as usize, "the trip never ended");
         // While the trip still waits under its wipe, frames with no time in them, so both runs' clocks agree after.
         let arriving = phase(&stage).is_some_and(TripPhase::holds_simulation);
@@ -671,26 +678,37 @@ fn suspend_mid_trip(platform: &mut Platform, holds: bool) -> Result<Suspended, A
         }
         let drew = [stats.instances, stats.draws, stats.skinning.instances].map(u64::from);
         frames.push((pixels, drew));
-        after += u32::from(phase(&stage).is_none());
+        ended += u32::from(phase(&stage).is_none());
     }
     let last = stage.show.shown.fight.show.last_trip().expect("it went");
     assert!(last.error.is_none(), "{last:?}");
     let combat = stage.show.shown.fight.combat.as_ref().expect("the run stands");
     let stands = (combat.simulation().tick(), combat.simulation().checksum());
-    Ok(Suspended { frames, waited, fight, hub, stands })
+    let ambient = stage.renderer.stats().ambient;
+    let probes = (ambient.reflection_probes, ambient.compositions - composed);
+    Ok(Suspended { frames, waited, fight, hub, stands, probes })
 }
 
 /// The app sent to the background in the middle of a trip (M4 S6), while its wipe covers and the hub's still to
 /// come: the hub swaps in under the pause, whose screen holds the scene (M6 F7), and every frame from the return on
-/// is the one a renderer that never holds draws. And a still pause costs nothing of the world, in the fight and in
-/// the hub with its crowd.
+/// is the one a renderer that never holds draws. On Mobile-High, whose ground reads the hub's reflection probes,
+/// that's once the sky cube has turned to the hub's sky and the probes composed before it had are composed again.
+/// And a still pause costs nothing of the world, in the fight and in the hub with its crowd.
 fn suspended_mid_trip(platform: &mut Platform) -> Result<(), AppInitError> {
-    let held = suspend_mid_trip(platform, true)?;
-    let drawn = suspend_mid_trip(platform, false)?;
+    for (tier, after) in [(TierId::MobileLow, 10), (TierId::MobileHigh, 60)] {
+        suspended_mid_trip_on(platform, tier, after)?;
+    }
+    Ok(())
+}
+
+fn suspended_mid_trip_on(platform: &mut Platform, tier: TierId, after: u32) -> Result<(), AppInitError> {
+    let held = suspend_mid_trip(platform, tier, true, after)?;
+    let drawn = suspend_mid_trip(platform, tier, false, after)?;
     println!(
-        "zone_trip: suspended mid-trip; of {PAUSED} paused frames, held and unprepared: {:?} in the fight, {:?} \
-         in the hub; the trip's own frames: {} held, {} drawn",
-        held.fight, held.hub, held.waited, drawn.waited
+        "zone_trip: suspended mid-trip on {tier}; of {PAUSED} paused frames, held and unprepared: {:?} in the fight, {:?} \
+         in the hub; the trip's own frames: {} held, {} drawn; the hub's probes and their compositions: {:?} held, \
+         {:?} drawn",
+        held.fight, held.hub, held.waited, drawn.waited, held.probes, drawn.probes
     );
     assert_eq!((drawn.fight, drawn.hub), ([0; 2], [0; 2]), "its renderer never holds");
     assert!(held.fight[0] >= PAUSED - 2 && held.fight[1] >= held.fight[0] - 1, "{:?}", held.fight);
@@ -700,7 +718,15 @@ fn suspended_mid_trip(platform: &mut Platform) -> Result<(), AppInitError> {
     for (index, (held, drawn)) in held.frames.iter().zip(&drawn.frames).enumerate() {
         assert_eq!(held.1, drawn.1, "frame {index} from the return: instances, draws and skinned instances");
         let differ = held.0.iter().zip(&drawn.0).filter(|(a, b)| a != b).count();
-        assert_eq!(differ, 0, "frame {index} from the return is the one a renderer that never holds draws");
+        let most = held.0.iter().zip(&drawn.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+        // But on Mobile-High for a few bytes a code apart: the hub's probe is composed again at another moment of
+        // the clouds' drift, which the sky cube's faces show, since the run paused at the trip plays on sooner.
+        let (bytes, codes) = if tier == TierId::MobileHigh { (8, 1) } else { (0, 0) };
+        assert!(
+            differ <= bytes && most <= codes,
+            "frame {index} from the return is the one a renderer that never holds draws: {differ} bytes, {most} \
+             codes apart"
+        );
     }
     Ok(())
 }

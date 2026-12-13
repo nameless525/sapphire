@@ -453,7 +453,7 @@ const RELIGHT_SLICES: u32 = 4;
 /// relights every brick at once: the summed change of the keys' weights, and the authored ambient
 /// sky's largest change in a channel, relative to its larger value.
 const KEY_JUMP: f32 = 0.05;
-const SKY_JUMP: f32 = 0.05;
+pub(crate) const SKY_JUMP: f32 = 0.05;
 /// Bricks along a row and a column of the atlas.
 const ATLAS_ROW: u32 = 64;
 /// The atlas's sub-volumes along z (WGSL `ATLAS_SUB_VOLUMES`).
@@ -2314,10 +2314,11 @@ impl Ambient {
         true
     }
 
-    /// Splits the ambient work of a frame whose sky cube draws `faces` into its uploads and its
-    /// pass, for [`Renderer::record`](crate::Renderer::record); [`Self::fit`] first. The uniforms
-    /// are staged only when they changed since they last were.
-    pub(crate) fn split_for_record(&mut self, faces: Range<u32>) -> AmbientRecord<'_> {
+    /// Splits the ambient work of a frame whose sky cube draws `faces`, and is `turning` while another still shows
+    /// the sky from before a jump, into its uploads and its pass, for
+    /// [`Renderer::record`](crate::Renderer::record); [`Self::fit`] first. The uniforms are staged only when they
+    /// changed since they last were.
+    pub(crate) fn split_for_record(&mut self, faces: Range<u32>, turning: bool) -> AmbientRecord<'_> {
         self.before = (self.schedule, self.frames, self.stats.prefiltered_faces);
         let shown_schedule = self.shown.as_ref().map(|shown| (shown.handle, shown.schedule));
         self.probes_before = (shown_schedule, self.stats.compositions, self.projected);
@@ -2361,6 +2362,7 @@ impl Ambient {
         if let (Some(active), Some(_)) = (shown.as_mut(), &pipelines.compose) {
             let frozen = probe_mode == ProbeMode::CharactersOnce;
             let keys = reflection_probes::composed_keys(reflection_keys, frozen);
+            active.schedule.follow_cube(turning);
             composing = active.schedule.frame(keys, sky, faces.len() as u32, eye, &active.boxes);
             if composing != 0 {
                 block.compose = active.compose_uniforms(keys);

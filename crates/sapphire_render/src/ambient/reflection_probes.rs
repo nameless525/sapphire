@@ -26,7 +26,9 @@
 //! A probe is out of date when the keys' weights change, when the authored sky jumps, and while the sky
 //! cube redraws its faces after a jump ([`ComposeSchedule`]); one is composed a frame, the oldest first and
 //! the nearest the camera among equals, so after a jump the nearest goes first and a slowly moving hour
-//! turns through them all. Nothing is dispatched while every probe is current. Mobile-Low composes each probe
+//! turns through them all. A probe composed while a face of the sky cube still showed the sky from before a
+//! jump, as a trip's set that comes in with its zone's sky, is out of date once no face does
+//! ([`ComposeSchedule::follow_cube`]). Nothing is dispatched while every probe is current. Mobile-Low composes each probe
 //! once at the tier's 32 from its nearest key and again only when the hour or the sky jumps
 //! ([`ProbeMode::CharactersOnce`]).
 //!
@@ -334,6 +336,10 @@ pub(crate) struct ComposeSchedule {
     sky: Vec3,
     /// Sky cube faces still to redraw since the sky jumped, while every frame is a change.
     settling: u32,
+    /// The sky cube still shows the sky from before a jump on some face ([`Self::follow_cube`]), and the probes
+    /// last composed while it did, as bits (M6 Z3).
+    turning: bool,
+    stale: u64,
     /// Mobile-Low's: the hour's slow moves change nothing; only jumps do.
     frozen: bool,
     /// Compose every probe out of date in the next frame: a set just shown, or a capture's.
@@ -357,6 +363,8 @@ impl ComposeSchedule {
             keys: ProbeKeys::default(),
             sky: Vec3::ZERO,
             settling: 0,
+            turning: false,
+            stale: 0,
             frozen,
             finish: true,
             unmade: (1 << count) - 1,
@@ -393,9 +401,25 @@ impl ComposeSchedule {
         self.composed[..self.count].iter().any(|&composed| composed < self.epoch)
     }
 
-    /// The probes a frame composes, as bits (probe `i` at bit `i`): the frame blends `keys` under the
-    /// authored ambient sky `sky`, its sky cube drew `faces` faces, and its camera is at `eye`; `boxes` are
-    /// the probes'.
+    /// Before [`Self::frame`]: whether the sky cube, with the faces this frame draws, still shows the sky from before
+    /// a jump on some face, `turning` (M6 Z3). A probe composed while it does keeps part of that sky, so it's out of
+    /// date once none does, and no other is: a set shown as the sky jumps with it, a trip's whose probes were in
+    /// first, is made again where it was made too early, and one shown under a sky that had settled isn't.
+    pub(crate) fn follow_cube(&mut self, turning: bool) {
+        self.turning = turning;
+        if turning || self.stale == 0 {
+            return;
+        }
+        let stale = std::mem::take(&mut self.stale);
+        self.epoch += 1;
+        for (probe, composed) in self.composed[..self.count].iter_mut().enumerate() {
+            if *composed + 1 == self.epoch && stale & (1 << probe) == 0 {
+                *composed = self.epoch;
+            }
+        }
+    }
+
+    /// The probes a frame composes, as bits (probe `i` at bit `i`), after [`Self::follow_cube`].
     pub(crate) fn frame(
         &mut self,
         keys: ProbeKeys,
@@ -404,6 +428,15 @@ impl ComposeSchedule {
         eye: Option<Vec3>,
         boxes: &[ProbeBox],
     ) -> u64 {
+        let bits = self.due(keys, sky, faces, eye, boxes);
+        self.stale = if self.turning { self.stale | bits } else { self.stale & !bits };
+        bits
+    }
+
+    /// The probes a frame composes: the frame blends `keys` under the
+    /// authored ambient sky `sky`, its sky cube drew `faces` faces, and its camera is at `eye`; `boxes` are
+    /// the probes'.
+    fn due(&mut self, keys: ProbeKeys, sky: Vec3, faces: u32, eye: Option<Vec3>, boxes: &[ProbeBox]) -> u64 {
         let first = self.composed[..self.count].iter().all(|&composed| composed == 0);
         let sky_jump =
             !first && (sky - self.sky).abs().max_element() > SKY_JUMP * sky.max(self.sky).max_element();
@@ -1132,6 +1165,43 @@ mod tests {
         let rest: Vec<u64> =
             (0..3).map(|_| schedule.frame(keys(2, 3, 0.0), Vec3::splat(4.0), 1, eye, &boxes)).collect();
         assert_eq!(rest, [0b010, 0b100, 0]);
+    }
+
+    /// M6 Z3: a set shown while the sky cube still shows the last zone's sky composes each probe made too early once
+    /// more, when the cube has turned, and no other; one shown under a settled sky composes each once, as ever.
+    #[test]
+    fn a_probe_composed_while_the_cube_turned_is_composed_again_once_it_has() {
+        let boxes: Vec<ProbeBox> = (0..8)
+            .map(|i| {
+                let x = 4.0 * i as f32;
+                probe(Vec3::new(x, 1.0, 0.0), Vec3::new(x - 2.0, 0.0, -2.0), Vec3::new(x + 2.0, 3.0, 2.0))
+            })
+            .collect();
+        let eye = Some(Vec3::new(-1.0, 1.0, 0.0));
+        // Per way to show it and the frames the cube still turns: the probes composed, in all.
+        for frozen in [false, true] {
+            for (turning, composed) in [(0, 8), (1, 8 + 4), (2, 8 + 8), (6, 8 + 8)] {
+                let mut schedule = ComposeSchedule::spread(8, frozen, 4);
+                let mut frames = Vec::new();
+                for frame in 0..40 {
+                    schedule.follow_cube(frame < turning);
+                    frames.push(schedule.frame(keys(0, 1, 0.3), Vec3::ONE, 1, eye, &boxes));
+                }
+                let case = format!("frozen {frozen}, {turning} frames turning: {frames:?}");
+                assert_eq!(&frames[..2], [0b1111, 0b1111_0000], "{case}: made as fast as ever");
+                assert_eq!(frames.iter().map(|bits| bits.count_ones()).sum::<u32>(), composed, "{case}");
+                assert!(frames[2..].iter().all(|bits| bits.count_ones() <= 1), "{case}: one a frame after");
+                assert!(frames[2..turning.max(2)].iter().all(|&bits| bits == 0), "{case}: none too early");
+                assert!(!schedule.any_due() && schedule.stale == 0, "{case}");
+            }
+        }
+        // Made at once, as a capture or a stand makes it, it's the same.
+        let mut schedule = ComposeSchedule::new(8, false);
+        schedule.follow_cube(true);
+        assert_eq!(schedule.frame(keys(0, 1, 0.3), Vec3::ONE, 1, eye, &boxes), 0xff);
+        schedule.follow_cube(false);
+        let again = (0..8).map(|_| schedule.frame(keys(0, 1, 0.3), Vec3::ONE, 1, eye, &boxes));
+        assert_eq!(again.fold(0, |all, bits| all | bits), 0xff);
     }
 
     #[test]

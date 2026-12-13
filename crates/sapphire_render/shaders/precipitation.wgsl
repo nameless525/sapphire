@@ -5,7 +5,8 @@
 // wrap through, so the camera moving moves none of them; it falls and drifts in the frame's wind
 // (`wind.wgsl`) for one cycle of its slot and is born again elsewhere, so a gust bends the rain without
 // any drop leaping. Below the shelter's height it collapses, a splash on the occluder's top standing in
-// for the first moments of its fall past it, and a hailstone hops once off it. A layer's first instances
+// for the first moments of its fall past it, and a hailstone hops once off it; below the water's surface it
+// collapses with no splash, the water's own rain rings standing in for one. A layer's first instances
 // are its far sheets: large veils behind the box, facing the camera, under its drops. The program is
 // frame.wgsl, materials.wgsl, wind.wgsl, procedural_particles.wgsl, then this file.
 
@@ -22,6 +23,10 @@ override PRECIP_CURL: bool = false;
 // `precipitation::SPLASHES_CONSTANT` (the tier's, M6 Z3): rain splashes and hail hops on what it lands
 // on. Off on Mobile-Low, where the drops beneath the shelter's top collapse and nothing compiles in.
 override PRECIPITATION_SPLASHES: bool = true;
+// `precipitation::WATER_CONSTANT` (M6 H6b): a drop ends at the water's rest surface, the stage's map of it about
+// the eye (`precipitation_water`). Set where the pipeline takes the water's fog, so a zone without water compiles
+// none of it.
+override PRECIPITATION_WATER: bool = false;
 
 // A layer's kind (`PrecipitationKind`'s order).
 const PRECIPITATION_RAIN: u32 = 0u;
@@ -104,6 +109,8 @@ struct PrecipitationLayer {
     // M6 Y5: the wind's two carries of the sheets' pattern, m (xy the first, zw the second), each
     // bounded and set back while its weight is nought.
     carries: vec4<f32>,
+    // M6 H6b: the water's map's place, as `shelter` is the shelter's (`frame.wgsl`'s `shelter_height`).
+    water: vec4<f32>,
 }
 
 @group(2) @binding(8) var<uniform> precipitation: PrecipitationLayer;
@@ -112,6 +119,9 @@ struct PrecipitationLayer {
 @group(2) @binding(10) var precipitation_shelter: texture_2d<u32>;
 // Read only after the resolve.
 @group(2) @binding(11) var precipitation_scene_depth: texture_depth_2d;
+// The water's rest surface about the eye (M6 H6b), in the shelter's encoding: read by the drops under
+// PRECIPITATION_WATER alone.
+@group(2) @binding(12) var precipitation_water: texture_2d<u32>;
 // Froxel fog's gathered light and its sampler (M6 V14b, `froxel_lookup.wgsl`), which only
 // `fs_precipitation_froxels` reads: its pipeline's group 3 alone binds them.
 @group(3) @binding(0) var precipitation_froxels: texture_3d<f32>;
@@ -317,6 +327,15 @@ fn vs_precipitation(
             low = fallen;
             back = fallen_back;
             roof = fallen_roof;
+        }
+    }
+    if PRECIPITATION_WATER {
+        // Under the water's rest surface, where no roof stands over it: collapsed whole, as under a roof, its
+        // splash the rings the rain draws on the water itself (M6 H6 and H6b). A drop is tested by its lowest point
+        // at its own column, so a streak touching the surface ends there.
+        let surface = shelter_height(precipitation_water, layer.water, position.xz);
+        if low < surface && surface >= roof {
+            return precipitation_none();
         }
     }
     if low < roof {

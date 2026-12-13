@@ -855,6 +855,9 @@ pub struct Scene {
     froxel_lookups: bool,
     /// The zone's shelter tiles about the camera, laid into the map the frame's rain and snow stop at (M6 W6).
     shelter: shelter::ShelterWindow,
+    /// The water's rest surface about the camera, laid into the map the frame's rain and snow end at (M6 H6b): boxed,
+    /// since only a zone with water lays it and a scene keeps to `a_scene_is_small_enough_to_move_on_the_main_thread`.
+    water_heights: Box<water_heights::WaterWindow>,
     /// Whether a dev arm lays the shipped stateless motes (`drift_motes`) in the world's own effects about the
     /// camera (`--stateless on`, M6 N8b), and the handles of the copies playing: as many as fill the tier's
     /// stateless particles ([`Self::follow_render_settings`]), started again whenever they aren't (a tier's
@@ -1132,6 +1135,7 @@ impl Scene {
             froxel_sun_share: None,
             froxel_lookups: true,
             shelter: shelter::ShelterWindow::default(),
+            water_heights: Box::default(),
             stateless_motes: false,
             motes: Vec::new(),
             walk_camps: None,
@@ -4287,6 +4291,7 @@ impl Scene {
         let storm_sky_on = self.storm_sky_on;
         let (sky_optics_on, moon_phase) = (self.sky_optics_on && !plain_sky, self.moon_phase);
         let shelter = self.shelter.map().cloned();
+        let water_heights = &mut self.water_heights;
         // What falls on the characters (M6 W9), and what fills the footprints back in (M6 V7): the layers drawn,
         // none with them off; and the air's temperature, none with the cold characters off (M6 Y7).
         let mut falling = soaking::Falling::default();
@@ -4489,6 +4494,15 @@ impl Scene {
             if precipitation_on {
                 packet.precipitation.layers = weather_frame.precipitation;
                 packet.precipitation.rings = weather_frame.environment.rings;
+                // And the water's rest surface about the eye, where drops end (M6 H6b): none where the stage draws
+                // no water or nothing falls.
+                let falls = weather_frame.precipitation.iter().flatten().any(|layer| layer.density > 0.0);
+                if wakes.water_drawn && falls {
+                    water_heights.follow(water_twin, eye, zone_stand);
+                } else {
+                    water_heights.clear();
+                }
+                packet.precipitation.water = water_heights.map().cloned();
                 falling = soaking::Falling::of(&weather_frame.precipitation, weather_frame.temperature);
                 fills = footprints::Fills::of(&weather_frame.precipitation, weather_frame.temperature);
             }
@@ -4968,6 +4982,8 @@ mod held;
 pub use held::{Grip, HeldItem};
 // The shelter about the camera (M6 W6).
 mod shelter;
+// The water's rest surface about the camera (M6 H6b).
+mod water_heights;
 // The weather on the characters (M6 W9).
 mod soaking;
 pub use layout::{LaidOut, Layout};

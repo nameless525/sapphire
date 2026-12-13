@@ -74,10 +74,31 @@
 //! the renderer's shelter texture and its place (`ShelterTexture::{view, place}`) as they like. With no map,
 //! everything is open.
 //!
+//! # The water
+//!
+//! **A drop ends at the water's surface (M6 H6b).** The stage lays the zone's bodies' rest surfaces about the camera
+//! into a second map in the shelter's encoding (`sapphire_stage`'s water window: 64 m a side at 1 m texels, from each
+//! body's shape as the swim and the water twin read it, open where none lies), and the renderer keeps it in a texture
+//! of its own that only these draws bind (binding 12, the vertex stage). A drop whose lowest point lies under the
+//! surface at its column, where no roof stands over the water, collapses whole, with no splash: the water's own rain
+//! rings (M6 H6) stand for it. A moving surface ends drops at its rest height, up to its waves' amplitude off the
+//! drawn surface, which a thin streak over a storm's grey sea doesn't show. The far sheets stand past the map and
+//! take none of it. **None falls with the camera under the surface** (the packet's `underwater`, the eye below its
+//! surface): the frame draws no layer, the rain over the surface seen from below and the far sheets dropped with
+//! the drops; with the eye over it, within the waterline's reach, it falls as ever.
+//!
+//! **By override constant** (`PRECIPITATION_WATER`), set where the pipelines take the water's fog
+//! (`FOG_UNDER_WATER`, M6 W4 and V17), which a load that declares water or a sea, or the first frame under water,
+//! gives them: no pipeline is added, and a zone without water builds them as before and pays nothing but the 2-byte
+//! stand-in it binds. **A zone with both water and dry ground** draws every frame through the pipelines that read
+//! the map, which reads open over dry ground: one texel read a drop's vertex. [`PrecipitationSettings::water`] off
+//! (the `rain-meets-water` probe's arm) builds them without it and draws the rain under water too.
+//!
 //! # Counters (R9)
 //!
 //! [`PrecipitationStats`] in `RenderStats::precipitation`: the layers, drops and far sheets drawn, whether the
-//! pass drew this frame, the shelter map's bytes resident and the pipelines built. The pass's GPU time is
+//! pass drew this frame, the shelter map's bytes resident and the pipelines built; the drops that end at the water
+//! (each layer's box's share under its rest surface) and the water's map's bytes (M6 H6b). The pass's GPU time is
 //! `precipitation` under temporal AA; in the main pass its time is the main pass's.
 
 use std::sync::{Arc, Mutex, PoisonError};
@@ -109,6 +130,9 @@ const CURL_CONSTANT: &str = "PRECIP_CURL";
 /// The pipeline constant that splashes rain and hops hail on what they land on (the tier's
 /// [`PrecipitationSettings::splashes`]): a pipeline constant, never the uniform (M6 Z3, pillar 15).
 const SPLASHES_CONSTANT: &str = "PRECIPITATION_SPLASHES";
+/// The pipeline constant that ends drops at the water's surface (M6 H6b): set where its pipelines take the water's
+/// fog ([`crate::fog::override_constant::UNDER_WATER`]), which a load that declares water or a sea builds them with.
+const WATER_CONSTANT: &str = "PRECIPITATION_WATER";
 
 /// The most layers a frame draws: the weather frame's (`WeatherFrame::precipitation`).
 pub const MAX_LAYERS: usize = 3;
@@ -188,12 +212,22 @@ pub struct PrecipitationSettings {
     pub curl: bool,
     /// Which kinds draw (M6 Y5): every one but for the probe's arm and the golden scenes from before Y5.
     pub kinds: PrecipitationKinds,
+    /// Whether drops end at the water's surface and none draws while the camera is under it (M6 H6b): on every
+    /// tier, off only for the `rain-meets-water` probe's arm, which draws as before H6b.
+    pub water: bool,
 }
 
 impl Default for PrecipitationSettings {
     /// Desktop-High's.
     fn default() -> Self {
-        Self { drops: 8_000, splashes: true, far_sheets: 3, curl: true, kinds: PrecipitationKinds::All }
+        Self {
+            drops: 8_000,
+            splashes: true,
+            far_sheets: 3,
+            curl: true,
+            kinds: PrecipitationKinds::All,
+            water: true,
+        }
     }
 }
 
@@ -338,6 +372,9 @@ pub struct PrecipitationFrame {
     /// How much the rain rings puddles, 0 to 1: the weather's `rings` share (`WeatherEnvironment::rings`), which
     /// the rain's density scales (M6 W7, the [`rain_surfaces`](crate::rain_surfaces) module).
     pub rings: f32,
+    /// The water's rest surface about the camera (M6 H6b, see the [module docs](self#the-water)), in the shelter's
+    /// encoding, open where no body lies: the renderer uploads a map only when it is a new one (by its pointer).
+    pub water: Option<Arc<ShelterMap>>,
 }
 
 impl PrecipitationFrame {
@@ -346,6 +383,7 @@ impl PrecipitationFrame {
         self.layers = [None; MAX_LAYERS];
         self.shelter = None;
         self.rings = 0.0;
+        self.water = None;
     }
 }
 
@@ -367,6 +405,13 @@ pub struct PrecipitationStats {
     /// Pipelines built for it: 0 until a load declares it or a frame first has drops, then 1; 2 with froxel fog's
     /// lookups (M6 V14b).
     pub pipelines: u32,
+    /// Drops that end at the water's surface (M6 H6b): of each layer's, its box's share under the water's rest
+    /// surface by the map about the camera (the module's "The water"); none where its pipelines don't read the water.
+    pub at_water: u32,
+    /// Bytes of the water's map the GPU holds for this frame (M6 H6b): none until a stage hands it one, and none
+    /// again once it hands none, though the texture stays resident until a larger map replaces it, as the
+    /// shelter's does.
+    pub water_bytes: u64,
 }
 
 /// What a kind looks like at its authored size and speed: the look a layer's size and speed scale.
@@ -493,6 +538,8 @@ pub(crate) struct GpuLayer {
     phases: [f32; 4],
     /// The far sheets' two carries ([`SheetPhase::at`]).
     carries: [f32; 4],
+    /// The water's map's place (M6 H6b), as `shelter` is the shelter's: w 0 with no map.
+    water: [f32; 4],
 }
 
 const _: () = assert!(size_of::<GpuLayer>() as u64 <= LAYER_STRIDE);
@@ -522,6 +569,7 @@ impl GpuLayer {
             storm: [look.curl, sheets as f32, look.sheet * sheet_share(density), look.bounce * fall],
             phases: [0.0; 4],
             carries: [0.0; 4],
+            water: [0.0; 4],
         }
     }
 }
@@ -589,6 +637,11 @@ impl ShelterTexture {
     /// Its bytes resident: none while it holds no map.
     pub(crate) fn bytes(&self) -> u64 {
         self.map.as_ref().map_or(0, |map| map.bytes())
+    }
+
+    /// The map it holds, and where it lies: none while it holds none.
+    pub(crate) fn map(&self) -> Option<(&ShelterMap, [f32; 4])> {
+        self.map.as_deref().map(|map| (map, self.place))
     }
 }
 
@@ -673,6 +726,8 @@ struct LayerDraw {
     drops_offset: u32,
     drops: u32,
     sheets: u32,
+    /// Of its drops, those that end at the water's surface ([`drops_at_water`], M6 H6b).
+    at_water: u32,
 }
 
 /// What the pass's one pipeline is built for (see the [module docs](self#where-it-draws)).
@@ -686,6 +741,9 @@ pub(crate) struct PipelineKey {
     pub constants: Vec<(&'static str, f64)>,
     /// The fog's constants, as the fogged pipelines take them (M6 V17).
     pub fog: Vec<(&'static str, f64)>,
+    /// Whether drops may end at the water's surface (M6 H6b, [`PrecipitationSettings::water`]): they do where `fog`
+    /// holds the water's ([`Self::reads_water`]).
+    pub water: bool,
 }
 
 impl PipelineKey {
@@ -697,7 +755,14 @@ impl PipelineKey {
         wind: &WindSettings,
         fog: Vec<(&'static str, f64)>,
     ) -> Self {
-        Self { target, after_resolve, constants: settings.constants(wind), fog }
+        Self { target, after_resolve, constants: settings.constants(wind), fog, water: settings.water }
+    }
+
+    /// Whether its pipelines read the water's map (M6 H6b, [`WATER_CONSTANT`]): where they take the water's fog,
+    /// which a load that declares water or a sea, or a first frame under water, gives them (M6 W4, V17), so a zone
+    /// without water builds them as before and pays nothing.
+    pub(crate) fn reads_water(&self) -> bool {
+        self.water && self.fog.iter().any(|(name, _)| *name == crate::fog::override_constant::UNDER_WATER)
     }
 }
 
@@ -706,6 +771,7 @@ impl PipelineKey {
 struct BindKey {
     wind: wgpu::Buffer,
     shelter: wgpu::TextureView,
+    water: wgpu::TextureView,
     depth: Option<wgpu::TextureView>,
 }
 
@@ -738,6 +804,17 @@ impl PrecipitationDraw {
                 binding: 10,
                 // The drops' in the vertex stage, the far sheets' in the fragment stage (M6 Y5).
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Uint,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            // The water's map (M6 H6b), which only a pipeline that reads the water reads, in the vertex stage.
+            wgpu::BindGroupLayoutEntry {
+                binding: 12,
+                visibility: wgpu::ShaderStages::VERTEX,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Uint,
                     view_dimension: wgpu::TextureViewDimension::D2,
@@ -796,7 +873,13 @@ impl PrecipitationDraw {
         profiling::scope!("PrecipitationDraw::prepare");
         self.draws.clear();
         let mut slots = 0..2 * MAX_LAYERS as u64;
-        for (gpu, drops, sheets) in pack(&mut self.phases, frame).into_iter().flatten() {
+        for (layer, packed) in frame.layers.iter().zip(pack(&mut self.phases, frame)) {
+            let (Some(layer), Some((mut gpu, drops, sheets))) = (layer, packed) else { continue };
+            let look = frame.settings.look(layer.kind).expect("a packed layer has its kind's look");
+            // The water's map where its pipelines read it (M6 H6b), and the drops it ends.
+            let water = frame.water.filter(|_| self.key.reads_water());
+            gpu.water = water.map_or([0.0; 4], |(_, place)| place);
+            let at_water = water.map_or(0, |(map, _)| drops_at_water(map, frame.eye, &look, drops));
             let mut write = |gpu: &GpuLayer| {
                 let offset = slots.next().expect("two slots a layer") * LAYER_STRIDE;
                 queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(gpu));
@@ -809,7 +892,7 @@ impl PrecipitationDraw {
             } else {
                 offset
             };
-            self.draws.push(LayerDraw { offset, drops_offset, drops, sheets });
+            self.draws.push(LayerDraw { offset, drops_offset, drops, sheets, at_water });
         }
     }
 
@@ -951,7 +1034,7 @@ impl PrecipitationDraw {
     }
 
     /// The frame's counters, with `shelter_bytes` resident.
-    pub(crate) fn stats(&self, shelter_bytes: u64) -> PrecipitationStats {
+    pub(crate) fn stats(&self, (shelter_bytes, water_bytes): (u64, u64)) -> PrecipitationStats {
         PrecipitationStats {
             layers: self.draws.len() as u32,
             drops: self.draws.iter().map(|draw| draw.drops).sum(),
@@ -959,6 +1042,8 @@ impl PrecipitationDraw {
             passes: u32::from(self.key.after_resolve && self.has_drops()),
             shelter_bytes,
             pipelines: 1 + u32::from(self.lookups.is_some()),
+            at_water: self.draws.iter().map(|draw| draw.at_water).sum(),
+            water_bytes,
         }
     }
 
@@ -991,7 +1076,10 @@ impl PrecipitationDraw {
     fn bind(&self, inputs: &DrawInputs<'_>, depth: Option<&wgpu::TextureView>) -> wgpu::BindGroup {
         let mut bound = self.bound.lock().unwrap_or_else(PoisonError::into_inner);
         let same = |key: &BindKey| {
-            key.wind == *inputs.wind && key.shelter == *inputs.shelter && key.depth.as_ref() == depth
+            key.wind == *inputs.wind
+                && key.shelter == *inputs.shelter
+                && key.water == *inputs.water
+                && key.depth.as_ref() == depth
         };
         if let Some((_, group)) = bound.as_ref().filter(|(key, _)| same(key)) {
             return group.clone();
@@ -1008,6 +1096,7 @@ impl PrecipitationDraw {
                 binding: 10,
                 resource: wgpu::BindingResource::TextureView(inputs.shelter),
             },
+            wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(inputs.water) },
             wgpu::BindGroupEntry {
                 binding: 11,
                 resource: wgpu::BindingResource::TextureView(depth.unwrap_or(inputs.shelter)),
@@ -1016,10 +1105,14 @@ impl PrecipitationDraw {
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(PASS),
             layout: &self.layout,
-            entries: &entries[..if depth.is_some() { 4 } else { 3 }],
+            entries: &entries[..if depth.is_some() { 5 } else { 4 }],
         });
-        let key =
-            BindKey { wind: inputs.wind.clone(), shelter: inputs.shelter.clone(), depth: depth.cloned() };
+        let key = BindKey {
+            wind: inputs.wind.clone(),
+            shelter: inputs.shelter.clone(),
+            water: inputs.water.clone(),
+            depth: depth.cloned(),
+        };
         *bound = Some((key, group.clone()));
         group
     }
@@ -1170,6 +1263,33 @@ pub(crate) struct FrameLayers<'a> {
     pub settings: PrecipitationSettings,
     /// The shelter's place ([`ShelterTexture::place`]).
     pub place: [f32; 4],
+    /// The water's map and its place (M6 H6b), where the stage handed one.
+    pub water: Option<(&'a ShelterMap, [f32; 4])>,
+    /// The main view's eye, in the world.
+    pub eye: [f32; 3],
+}
+
+/// The share of a box of `look`'s about `eye` under the water's rest surface on `map`, of its `drops` (M6 H6b): the
+/// drops that end at the water, since the hash spreads a layer's drops evenly through its box. Read at its columns a
+/// metre apart, each column's share its height under the surface; a column off the map or over no water holds none.
+/// An estimate of what the vertex stage ends, which tests each drop's lowest point against the map's texel and any
+/// roof over it: it counts for the stats alone.
+fn drops_at_water(map: &ShelterMap, eye: [f32; 3], look: &KindLook, drops: u32) -> u32 {
+    let [half, half_height] = look.half_box;
+    let floor = eye[1] + look.lift - half_height;
+    let columns = (2.0 * half).ceil() as i32;
+    let mut under = 0.0_f64;
+    for row in 0..columns {
+        for column in 0..columns {
+            let x = eye[0] - half + column as f32 + 0.5;
+            let z = eye[2] - half + row as f32 + 0.5;
+            if let Some(surface) = map.height_at(x, z) {
+                under += f64::from(((surface - floor) / (2.0 * half_height)).clamp(0.0, 1.0));
+            }
+        }
+    }
+    let share = under / f64::from((columns * columns).max(1));
+    (share * f64::from(drops)).round() as u32
 }
 
 /// How far a far sheet's pattern scrolls before it repeats, meters: `precipitation.wgsl`'s streak length (7) and
@@ -1248,11 +1368,12 @@ impl SheetPhase {
     }
 }
 
-/// What the draws bind beside their own: the frame's wind and the shelter.
+/// What the draws bind beside their own: the frame's wind, the shelter and the water's map (M6 H6b).
 #[derive(Clone, Copy)]
 pub(crate) struct DrawInputs<'a> {
     pub wind: &'a wgpu::Buffer,
     pub shelter: &'a wgpu::TextureView,
+    pub water: &'a wgpu::TextureView,
 }
 
 /// What blends premultiplied light over what's behind, and keeps scene color's alpha (post's character mask).
@@ -1290,6 +1411,9 @@ fn build_pipeline(
     let mut constants = vec![(AFTER_RESOLVE_CONSTANT, if after_resolve { 1.0 } else { 0.0 })];
     constants.extend_from_slice(&key.constants);
     constants.extend_from_slice(&key.fog);
+    if key.reads_water() {
+        constants.push((WATER_CONSTANT, 1.0));
+    }
     let compilation_options =
         wgpu::PipelineCompilationOptions { constants: &constants, ..Default::default() };
     let depth_stencil = (!after_resolve).then(|| wgpu::DepthStencilState {
@@ -1578,6 +1702,8 @@ mod tests {
                     air: [2.0, -1.0],
                     settings: PrecipitationSettings::default(),
                     place: [0.0; 4],
+                    water: None,
+                    eye: [0.0; 3],
                 };
                 let mut kinds = [None; 4];
                 for (gpu, ..) in pack(&mut phases, &frame).into_iter().flatten() {
@@ -1634,8 +1760,15 @@ mod tests {
                 let rain = Layer { speed: speed(time), ..layer(PrecipitationKind::Rain, 1.0) };
                 let layers = [Some(rain), None, None];
                 let settings = PrecipitationSettings::default();
-                let frame_layers =
-                    FrameLayers { layers: &layers, time, air: [0.0; 2], settings, place: [0.0; 4] };
+                let frame_layers = FrameLayers {
+                    layers: &layers,
+                    time,
+                    air: [0.0; 2],
+                    settings,
+                    place: [0.0; 4],
+                    water: None,
+                    eye: [0.0; 3],
+                };
                 let (gpu, ..) = pack(&mut phases, &frame_layers)[0].expect("rain falls");
                 let drops: Vec<_> = units.iter().map(|&unit| drop_cycle(&gpu, unit)).collect();
                 for (slot, ((cycle, age), (was, aged))) in drops.iter().zip(last.iter().flatten()).enumerate()
@@ -1670,8 +1803,15 @@ mod tests {
                     far_sheets: 2,
                     ..tier.render_settings().precipitation
                 };
-                let frame =
-                    FrameLayers { layers: &layers, time: 10.0, air: [1.0, 0.5], settings, place: [0.0; 4] };
+                let frame = FrameLayers {
+                    layers: &layers,
+                    time: 10.0,
+                    air: [1.0, 0.5],
+                    settings,
+                    place: [0.0; 4],
+                    water: None,
+                    eye: [0.0; 3],
+                };
                 pack(&mut [SheetPhase::default(); KIND_COUNT], &frame)[0].expect("rain falls").0
             })
             .collect();
@@ -1686,9 +1826,47 @@ mod tests {
         }
     }
 
+    /// M6 H6b: a box's drops at the water are its share under the rest surface, column by column; none over open
+    /// ground or off the map.
+    #[test]
+    fn the_drops_at_water_are_the_boxs_share_under_its_surface() {
+        let look = KindLook::RAIN;
+        let height = 2.0 * look.half_box[1];
+        // The eye 1 m up: the rain's box from 3 + 1 - 9 = -5 m to 13 m.
+        let eye = [0.0, 1.0, 0.0];
+        let mut map = ShelterMap::open([-64.0, -64.0], 1.0, 128);
+        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 0, "no water");
+        map.heights.fill(encode_height(-5.0 + 0.25 * height));
+        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 2_000, "a quarter of the box under it");
+        map.heights.fill(encode_height(40.0));
+        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 8_000, "the whole box");
+        // Water over the box's western half alone, its every column under it.
+        for (index, texel) in map.heights.iter_mut().enumerate() {
+            if (index % 128) as f32 - 64.0 >= 0.0 {
+                *texel = SHELTER_OPEN;
+            }
+        }
+        assert_eq!(drops_at_water(&map, eye, &look, 8_000), 4_000);
+        assert_eq!(drops_at_water(&map, [500.0, 1.0, 0.0], &look, 8_000), 0, "off the map");
+    }
+
+    /// M6 H6b: the pipelines read the water's map where they take the water's fog and the tier's setting is on: so a
+    /// zone without water, whose load gives them no water's fog, builds them as before.
+    #[test]
+    fn the_pipelines_read_the_water_where_they_take_its_fog() {
+        let wind = WindSettings { volumes: 4, cpu_volumes: 4 };
+        let target = (1, wgpu::TextureFormat::Depth32Float);
+        let under = vec![(crate::fog::override_constant::UNDER_WATER, 1.0)];
+        let settings = PrecipitationSettings::default();
+        assert!(PipelineKey::new(target, true, &settings, &wind, under.clone()).reads_water());
+        assert!(!PipelineKey::new(target, true, &settings, &wind, Vec::new()).reads_water(), "a dry zone");
+        let off = PrecipitationSettings { water: false, ..settings };
+        assert!(!PipelineKey::new(target, true, &off, &wind, under).reads_water(), "the probe's `off` arm");
+    }
+
     #[test]
     fn a_layer_packs_as_the_shader_reads_it() {
-        assert_eq!(size_of::<GpuLayer>(), 128);
+        assert_eq!(size_of::<GpuLayer>(), 144);
         let rain = layer(PrecipitationKind::Rain, 0.5);
         let look = KindLook::RAIN;
         let gpu = GpuLayer::new(&rain, &look, (4_000, 3), [1.0, 2.0, 2.0, 64.0]);

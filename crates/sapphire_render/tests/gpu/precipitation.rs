@@ -18,7 +18,7 @@ use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{
     Fog, FogLayer, FramePacket, HeightFog, PipelineInventory, PrecipitationKinds, PrecipitationSettings,
-    RenderSettings, ShelterMap, WindSettings,
+    RenderSettings, ShelterMap, Underwater, WindSettings,
 };
 
 use super::vfx::{Harness, flat_settings, paths, temporal_settings};
@@ -530,4 +530,119 @@ fn floor_at(height: f32) -> ShelterMap {
     let mut map = ShelterMap::open([-5000.0, -5000.0], 0.01, 100);
     map.heights.fill(encode_height(height));
     map
+}
+
+/// `settings` with the rain ending at the water (M6 H6b) on or off, no far sheets.
+fn meets_water(settings: RenderSettings, water: bool) -> RenderSettings {
+    let precipitation =
+        PrecipitationSettings { water, ..storm(settings, PrecipitationKinds::All, 0).precipitation };
+    RenderSettings { precipitation, ..settings }
+}
+
+/// A load that declares rain and water (M6 H6b: the rain's pipelines then read the water's map).
+fn wet_load() -> PipelineInventory {
+    PipelineInventory { precipitation: true, water: true, ..PipelineInventory::default() }
+}
+
+/// A frame 3 s into heavy rain in calm air over `water`, the water's rest surface about the eye (M6 H6b).
+fn rain_over(water: Option<&Arc<ShelterMap>>) -> impl FnOnce(&mut FramePacket) {
+    let water = water.cloned();
+    move |packet| {
+        weather(RAIN, calm(), None)(packet);
+        packet.precipitation.water = water;
+    }
+}
+
+/// M6 H6b: where a load declared water, a drop ends at the water's surface: under water 200 m up over everything about
+/// the eye no drop shows, and the stats count every one of the box's drops at the water; under water below the box,
+/// every drop shows and none ends there. A load that declared no water builds the pipeline as before, which reads no
+/// map, nor does the probe's `off` arm: the drops fall through the water.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_drop_ends_at_the_waters_surface_where_the_load_declared_water() {
+    let (flooded, low) = (Arc::new(floor_at(200.0)), Arc::new(floor_at(-50.0)));
+    for (path, settings) in paths() {
+        for (what, water, declared) in [("on", true, true), ("off", false, true), ("undeclared", true, false)]
+        {
+            // A load without water declares the rain alone. A twin sees the same frames with no rain falling, so
+            // after the resolve its history matches frame for frame.
+            let dry_load = PipelineInventory { precipitation: true, ..PipelineInventory::default() };
+            let load = if declared { wet_load() } else { dry_load };
+            let [mut harness, mut twin] = [(); 2].map(|()| {
+                let mut harness = Harness::new(meets_water(settings, water));
+                harness.add_wall(-5.0, Vec3::new(0.05, 0.1, 0.05));
+                harness.renderer.prewarm(&load);
+                harness
+            });
+            harness.render(weather(falling(PrecipitationKind::Rain, 0.0), calm(), None));
+            twin.render(weather(falling(PrecipitationKind::Rain, 0.0), calm(), None));
+            let pipelines = harness.render_pipelines();
+            let under = harness.render(rain_over(Some(&flooded)));
+            let still = twin.render(weather(falling(PrecipitationKind::Rain, 0.0), calm(), None));
+            let stats = harness.renderer.stats().precipitation;
+            assert_eq!(harness.render_pipelines(), pipelines, "{path}, {what}: nothing built");
+            assert_eq!((stats.drops, stats.pipelines), (8_000, 1), "{path}, {what}");
+            assert_eq!(stats.water_bytes, if water { 20_000 } else { 0 }, "{path}, {what}: the map's texels");
+            let ends = what == "on";
+            assert_eq!(stats.at_water, if ends { 8_000 } else { 0 }, "{path}, {what}");
+            let shown = differing(&under.pixels, &still.pixels);
+            assert_eq!(shown == 0, ends, "{path}, {what}: {shown} pixels of rain in the water");
+            let over = harness.render(rain_over(Some(&low)));
+            assert_eq!(harness.renderer.stats().precipitation.at_water, 0, "{path}, {what}");
+            let still = twin.render(weather(falling(PrecipitationKind::Rain, 0.0), calm(), None));
+            assert!(
+                differing(&over.pixels, &still.pixels) > 0,
+                "{path}, {what}: the rain over the water shows"
+            );
+        }
+    }
+}
+
+/// M6 H6b: with the camera under the water's surface none falls, the rain over the surface seen from below and the far
+/// sheets dropped with it: no pass, no drop, and the frame byte for byte a twin's that saw no rain. With the eye just
+/// over the surface it falls, and the probe's `off` arm draws it under water too.
+#[test]
+#[ignore = "needs a GPU"]
+fn none_falls_with_the_camera_under_the_water() {
+    let below = Underwater { surface_y: 10.0, tint: Vec3::new(0.05, 0.2, 0.25), density: 0.1 };
+    let over = Underwater { surface_y: -0.2, ..below };
+    for (path, settings) in paths() {
+        let sheets = storm(settings, PrecipitationKinds::All, 3);
+        let frames = |settings: RenderSettings, water: Underwater, rains: bool| {
+            let mut harness = Harness::new(settings);
+            harness.add_wall(-5.0, Vec3::new(0.05, 0.1, 0.05));
+            harness.renderer.prewarm(&wet_load());
+            let frames: Vec<_> = (0..3)
+                .map(|_| {
+                    harness.render(|packet| {
+                        weather(
+                            falling(PrecipitationKind::Rain, if rains { 1.0 } else { 0.0 }),
+                            calm(),
+                            None,
+                        )(packet);
+                        packet.underwater = Some(water);
+                    })
+                })
+                .collect();
+            (frames, harness.renderer.stats().precipitation)
+        };
+        let (rained, stats) = frames(sheets, below, true);
+        let (dry, _) = frames(sheets, below, false);
+        assert_eq!(
+            (stats.drops, stats.sheets, stats.passes, stats.layers),
+            (0, 0, 0, 0),
+            "{path}: {stats:?}"
+        );
+        for (rained, dry) in rained.iter().zip(&dry) {
+            assert_eq!(differing(&rained.pixels, &dry.pixels), 0, "{path}: nothing of the rain under water");
+        }
+        let (_, stats) = frames(sheets, over, true);
+        assert_eq!((stats.drops, stats.sheets), (8_000, 3), "{path}: over the surface it falls");
+        let off = RenderSettings {
+            precipitation: PrecipitationSettings { water: false, ..sheets.precipitation },
+            ..sheets
+        };
+        let (_, stats) = frames(off, below, true);
+        assert_eq!(stats.drops, 8_000, "{path}: the `off` arm draws it under water");
+    }
 }

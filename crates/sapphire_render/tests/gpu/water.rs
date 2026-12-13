@@ -2407,7 +2407,12 @@ fn a_tier_change_carries_the_waters_fog_and_adds_none_to_a_dry_load() {
 /// Rain at its heaviest, ringing every surface it falls on (M6 H6), past `shelter`.
 fn raining(shelter: Option<ShelterMap>) -> PrecipitationFrame {
     let rain = Precipitation { kind: PrecipitationKind::Rain, density: 1.0, size: 1.0, speed: 1.0 };
-    PrecipitationFrame { layers: [Some(rain), None, None], shelter: shelter.map(Arc::new), rings: 1.0 }
+    PrecipitationFrame {
+        layers: [Some(rain), None, None],
+        shelter: shelter.map(Arc::new),
+        rings: 1.0,
+        water: None,
+    }
 }
 
 /// A roof 3 m over the whole lake: a shelter map from -4 m to 4 m on both sides, in 0.5 m texels.

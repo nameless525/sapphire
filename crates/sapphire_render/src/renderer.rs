@@ -1236,6 +1236,9 @@ pub struct Renderer {
     froxels: Option<Box<FroxelDraw>>,
     /// The shelter's exposure map, which every reader of it binds (M6 W6): 2 bytes until a stage hands it a map.
     shelter: ShelterTexture,
+    /// The water's rest surface about the camera, which falling weather alone reads (M6 H6b), in the shelter's
+    /// encoding: 2 bytes until a stage hands it a map, which only a zone with water does.
+    water_heights: ShelterTexture,
     /// Screen-space reflections' march and target (M6 W10): made with the renderer where it traces them, `None`
     /// elsewhere.
     screen_reflections: Option<Box<ScreenReflectionPass>>,
@@ -1731,6 +1734,7 @@ impl Renderer {
         let meshes = MeshPool::new(&device, gpu.lost_flag());
         ambient.set_character_buffer(characters.buffer());
         let shelter = ShelterTexture::new(&device, gpu.queue());
+        let water_heights = ShelterTexture::new(&device, gpu.queue());
         let no_screen_reflections = crate::screen_reflections::stand_in(&device);
         // Deep snow's press only where the device renders its format as a target (M6 V8a): the 16-bit norm feature
         // alone promises sampling, not a render attachment (Vulkan turns it on without one).
@@ -1844,6 +1848,7 @@ impl Renderer {
             beams: None,
             froxels: None,
             shelter,
+            water_heights,
             screen_reflections,
             no_screen_reflections,
             planar_reflection,
@@ -4942,14 +4947,22 @@ impl Renderer {
             || debug_draw::stats_without_pass(&packet.debug),
             |draw| draw.stats(packet.debug.stats),
         );
-        // Rain and snow (M6 W6), past the shelter's map taken above: a comparison while nothing falls.
-        let falls = packet
-            .precipitation
-            .layers
-            .iter()
-            .flatten()
-            .any(|layer| self.settings.precipitation.drops(layer) > 0);
-        if falls && packet.main_view().is_some() {
+        // Rain and snow (M6 W6), past the shelter's map taken above: a comparison while nothing falls. With the
+        // camera under water none falls, the rain over the surface seen from below dropped with the rest (M6 H6b);
+        // and the water's map when the stage hands a new one, which ends drops at the surface.
+        let water = packet.precipitation.water.as_ref().filter(|_| self.settings.precipitation.water);
+        self.water_heights.prepare(&self.device, &self.queue, water);
+        let eye = packet.main_view().map(|view| view.camera.position);
+        let submerged = self.settings.precipitation.water
+            && packet.underwater.as_ref().zip(eye).is_some_and(|(water, eye)| eye.y < water.surface_y);
+        let falls = !submerged
+            && packet
+                .precipitation
+                .layers
+                .iter()
+                .flatten()
+                .any(|layer| self.settings.precipitation.drops(layer) > 0);
+        if let Some(eye) = eye.filter(|_| falls) {
             self.checked_build(|renderer| renderer.make_precipitation());
             let air = sapphire_look::WindState::new(&packet.wind.global, packet.time_seconds).direction;
             let frame = FrameLayers {
@@ -4958,6 +4971,8 @@ impl Renderer {
                 air: [air[0] * air[3], air[2] * air[3]],
                 settings: self.settings.precipitation,
                 place: self.shelter.place(),
+                water: self.water_heights.map(),
+                eye: eye.to_array(),
             };
             let draw = self.precipitation.as_mut().expect("made above");
             draw.prepare(&self.queue, &frame);
@@ -4977,13 +4992,11 @@ impl Renderer {
             draw.skip();
         }
         self.stats.froxels = self.froxels.as_ref().map_or_else(FroxelStats::default, |draw| draw.stats());
-        let shelter_bytes = self.shelter.bytes();
-        self.stats.precipitation = self
-            .precipitation
-            .as_ref()
-            .map_or(PrecipitationStats { shelter_bytes, ..PrecipitationStats::default() }, |draw| {
-                draw.stats(shelter_bytes)
-            });
+        let (shelter_bytes, water_bytes) = (self.shelter.bytes(), self.water_heights.bytes());
+        self.stats.precipitation = self.precipitation.as_ref().map_or(
+            PrecipitationStats { shelter_bytes, water_bytes, ..PrecipitationStats::default() },
+            |draw| draw.stats((shelter_bytes, water_bytes)),
+        );
         // The scene held under a modal screen (M6 F7, the `held` module): where the packet asks and the frame can
         // be held as it is, with the interface's pass to put it back, no inset drawing, and nothing of a
         // development build's drawing over the world.
@@ -5547,6 +5560,7 @@ impl Renderer {
             ref beams,
             ref froxels,
             ref shelter,
+            ref water_heights,
             ref mut screen_reflections,
             ref planar_reflection,
             ref color_vision_draw,
@@ -5786,7 +5800,8 @@ impl Renderer {
         let falling = precipitation.as_deref().filter(|draw| draw.has_drops());
         let falls_after = falling.filter(|draw| draw.after_resolve());
         let falls_in_main = falling.filter(|draw| !draw.after_resolve());
-        let fall_inputs = DrawInputs { wind: wind.buffer(), shelter: shelter.view() };
+        let fall_inputs =
+            DrawInputs { wind: wind.buffer(), shelter: shelter.view(), water: water_heights.view() };
         // The frame's light beams (M6 V10), if any: after the resolve under temporal AA, at the end of the main pass
         // without it, as the rain.
         let beaming = beams.as_deref().filter(|draw| draw.has_beams());

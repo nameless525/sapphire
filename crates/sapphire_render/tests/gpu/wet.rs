@@ -670,7 +670,12 @@ fn the_puddle_mask_holds_still_as_the_camera_moves() {
 /// Rain at its heaviest, ringing every puddle it falls in (M6 W7), past `shelter`.
 fn raining(shelter: Option<ShelterMap>) -> PrecipitationFrame {
     let rain = Precipitation { kind: PrecipitationKind::Rain, density: 1.0, size: 1.0, speed: 1.0 };
-    PrecipitationFrame { layers: [Some(rain), None, None], shelter: shelter.map(Arc::new), rings: 1.0 }
+    PrecipitationFrame {
+        layers: [Some(rain), None, None],
+        shelter: shelter.map(Arc::new),
+        rings: 1.0,
+        water: None,
+    }
 }
 
 /// A shelter map over the floor, 0.5 m texels from -4 m to 4 m on both sides, a roof 3 m up wherever

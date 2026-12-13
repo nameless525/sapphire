@@ -677,11 +677,28 @@ impl Editor {
         self.documents.end_gesture();
     }
 
-    /// Takes back every gesture under way, to where each began.
+    /// Whether a drag holds a gesture Escape takes back: the gizmo's handle, a timeline's entry, a day's key on the
+    /// look or weather pane or the look pane's key light dial, an effects curve's key, or the sequencer's key or a
+    /// camera key's target.
+    pub(super) fn holds_a_drag(&self) -> bool {
+        self.zone.drag_document().is_some()
+            || self.drag.is_some()
+            || self.look_holds_a_key()
+            || self.weather_holds_a_key()
+            || self.effects_holds_a_key()
+            || self.sequencer.holds()
+    }
+
+    /// Takes back every gesture under way, to where each began, and lets go of what each pane's drag holds, so the
+    /// rest of the press neither writes nor begins it again (Z3b's restart is for a gesture an undo or a save ended).
     pub(super) fn cancel_gestures(&mut self) {
         self.drag_label = None;
         self.typing_number = None;
-        self.zone.let_go();
+        self.drag = None;
+        self.zone.take_back();
+        self.let_go_of_keys();
+        self.effects_let_go();
+        self.sequencer.let_go();
         if self.documents.cancel_gesture() {
             self.after_history();
         }

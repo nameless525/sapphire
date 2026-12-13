@@ -293,6 +293,8 @@ pub(super) struct ZonePanel {
     /// The handle the pointer pressed, and where it last asked to drag it to: the interface's share of a drag,
     /// until the release.
     held: Option<(Handle, egui::Pos2)>,
+    /// A drag taken back while its press is still down: the rest of the press is the gizmo's, and does nothing.
+    taken_back: bool,
     /// The handle under the pointer.
     hot: Option<Handle>,
     /// Where a box being drawn started, and where the pointer is now, in the pane.
@@ -544,6 +546,10 @@ impl ZonePanel {
         }
         let pointer = response.ctx.input(|input| input.pointer.clone());
         let modifiers = response.ctx.input(|input| input.modifiers);
+        if self.taken_back {
+            self.taken_back = pointer.primary_down();
+            return true;
+        }
         if let Some(taken) = self.draw_box(&pointer, modifiers, camera, rect, asked) {
             return taken;
         }
@@ -644,6 +650,13 @@ impl ZonePanel {
 
     /// Lets go of the handle held: the drag's gesture has ended, or been taken back.
     pub(super) fn let_go(&mut self) {
+        self.drag = None;
+    }
+
+    /// Lets go of the handle held as its drag is taken back (Escape): the rest of the press, if the pointer still
+    /// holds it, neither drags nor turns the view, as the sequencer's target does.
+    pub(super) fn take_back(&mut self) {
+        self.taken_back = self.held.take().is_some();
         self.drag = None;
     }
 }

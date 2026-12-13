@@ -531,6 +531,21 @@ mod ui {
         );
     }
 
+    /// The kittest's Escape is `Cancel`: the window's end goes back with no step.
+    #[test]
+    fn escape_mid_drag_takes_a_timeline_windows_end_back() {
+        let dir = TestDir::new("tl_escape");
+        let path = dir.write("player.moves.ron", PLAYER);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(r#"Begin("drag a window"), SetWindow(entry: {HIT}, from: 7, to: 13), Cancel"#),
+        );
+        assert_same(&text_of(&editor), PLAYER, "taken back");
+        assert_eq!(editor.current().expect("the moves").document().history(), (0, 0), "no step");
+    }
+
     #[test]
     fn an_entry_added_and_deleted_leaves_the_file_as_it_was() {
         let dir = TestDir::new("add");
@@ -1996,6 +2011,85 @@ mod panes {
         assert_eq!(day.keys()[4].time, 13.5, "the stage takes the key where it's dragged");
         run(&mut editor, &dir, "Undo");
         assert_same(&text_of(&editor), LOOKDEV_DAY, "one step of undo");
+    }
+
+    /// The kittest's Escape is `Cancel`, after the sequencer key's move.
+    #[test]
+    fn escape_mid_drag_takes_a_sequencer_key_back() {
+        let dir = TestDir::new("seq_escape");
+        let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a key"), MoveKey(key: (lane: Post(Exposure), index: 1), to: 90), Cancel"#,
+        );
+        assert_same(&text_of(&editor), SQUARE_LOOK, "taken back");
+        assert_eq!(editor.current().expect("the timeline").document().history(), (0, 0), "no step");
+    }
+
+    /// The kittest's Escape is `Cancel`, after the curve key's move.
+    #[test]
+    fn escape_mid_drag_takes_an_effect_curves_key_back() {
+        let dir = TestDir::new("curve_escape");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        let alpha = r#"curve: "effects[0].emitters[0].alpha""#;
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("move a curve's key"), MoveCurveKey({alpha}, key: 1, at: 0.5, value: [0.5]), Cancel"#
+            ),
+        );
+        assert_same(&text_of(&editor), EFFECTS, "taken back");
+        assert_eq!(editor.current().expect("the effects").document().history(), (0, 0), "no step");
+    }
+
+    /// The kittest's Escape is `Cancel`, after the state's key moved.
+    #[test]
+    fn escape_mid_drag_takes_a_weather_key_back() {
+        let dir = TestDir::new("weather_escape");
+        let path = dir.write("w/presets.weather.ron", PRESETS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a key of the day"), SetProperty(path: "states[1].look?.keys[2].time", value: "13.0"), Cancel"#,
+        );
+        assert_same(&text_of(&editor), PRESETS, "taken back");
+        assert_eq!(editor.current().expect("the presets").document().history(), (0, 0), "no step");
+    }
+
+    /// The kittest's Escape is `Cancel`, after the dial's turn.
+    #[test]
+    fn escape_mid_turn_takes_the_key_lights_dial_back() {
+        let dir = TestDir::new("dial_escape");
+        let path = dir.write("l/town_rigs.ron", LOOKDEV_RIGS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("turn a rig's key light"), SetProperty(path: "rigs[0].rig.key.camera_direction.azimuth", value: "-20.0"), Cancel"#,
+        );
+        assert_same(&text_of(&editor), LOOKDEV_RIGS, "taken back");
+        assert_eq!(editor.current().expect("the rigs").document().history(), (0, 0), "no step");
+    }
+
+    /// The kittest's Escape is `Cancel`: the drag's writes are taken back with no step, and nothing is held after.
+    #[test]
+    fn escape_mid_drag_takes_a_days_key_back() {
+        let dir = TestDir::new("look_escape");
+        let path = dir.write("l/town_day.ron", LOOKDEV_DAY);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"Begin("move a key of the day"), SetProperty(path: "keys[4].time", value: "13.25"), Cancel"#,
+        );
+        assert_same(&text_of(&editor), LOOKDEV_DAY, "taken back");
+        assert_eq!(editor.current().expect("the day").document().history(), (0, 0), "no step of undo");
+        assert!(!editor.current().expect("the day").in_gesture());
     }
 
     /// The document's side of the kittest of this name: a recorded drag split by a save is two steps. The script

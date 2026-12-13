@@ -118,7 +118,8 @@ pub enum Command {
     Begin(String),
     /// Ends every gesture.
     End,
-    /// Takes back the gesture under way on the current document, as Escape does a number's typing.
+    /// Takes back the gesture under way on the current document, as Escape does a number's typing or a held drag (the
+    /// gizmo's, a timeline entry's, a day's, curve's or sequencer's key, a camera key's target, the key light's dial).
     Cancel,
     /// Sets a property of the current document, as RON spelled as typed.
     SetProperty { path: String, value: String },
@@ -761,7 +762,9 @@ const COMMANDS: &[Registered] = registry! {
     "ShowTyped", "ShowTyped", None, "Shows where a refused typed value belongs";
     "Begin", r#"Begin("a gesture")"#, None, "Starts a gesture: one step of undo until End";
     "End", "End", None, "Ends the gesture";
-    "Cancel", "Cancel", Some("Escape"), "Takes back the gesture under way";
+    "Cancel", "Cancel", Some("Escape"),
+        "Takes back the gesture under way: a number being typed, or a drag of the gizmo, a timeline entry, a day's, \
+         curve's or sequencer's key, a camera key's target or the key light's dial";
     "SetProperty", r#"SetProperty(path: "", value: "")"#, None, "Sets a property of the current document";
     "SetOption", r#"SetOption(path: "", on: true)"#, None, "Turns an option on or off";
     "PickVariant", r#"PickVariant(path: "", variant: "")"#, None, "Picks an enum's variant";

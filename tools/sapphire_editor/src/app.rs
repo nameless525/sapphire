@@ -2260,6 +2260,11 @@ impl Editor {
         if typing {
             return;
         }
+        // Escape takes back the drag under way, as `Cancel`: its writes since it began, with no step of undo. A
+        // number being typed takes it back where its typing settles, and the brush and the node canvas their own.
+        if self.holds_a_drag() && pressed(Modifiers::NONE, Key::Escape) {
+            self.act(Command::Cancel);
+        }
         // The timeline's keys edit and play its document, so they're its own only while that's current or a pane of
         // the moves (the list, the timeline, the preview) was pressed last; Delete otherwise takes out what's selected
         // in a current zone.

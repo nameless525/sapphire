@@ -100,6 +100,11 @@ impl Editor {
         &mut self.weather.keys
     }
 
+    /// Whether the weather pane's curves hold a key being dragged.
+    pub(super) fn weather_holds_a_key(&self) -> bool {
+        self.weather.keys.dragging.is_some()
+    }
+
     /// The library the pane works on and the zone whose plan names it: with a library current, it and the zone the
     /// pane followed if that still names it, else the first open zone that does; with a zone current whose plan names
     /// a library, that zone and its library, open or not.

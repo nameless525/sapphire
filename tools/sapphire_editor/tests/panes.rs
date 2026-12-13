@@ -1639,6 +1639,7 @@ fn the_screen_pane_reads_its_model_file_again_when_it_changes_on_disk() {
 }
 
 const LOOKDEV_DAY: &str = include_str!("../../../content/lookdev/lookdev_day.ron");
+const LOOKDEV_RIGS: &str = include_str!("../../../content/lookdev/lookdev_light_rigs.ron");
 
 /// A day opens the look pane, whose curves hold its keys: one dragged along the day is one step of undo, and the
 /// stage takes the key where it's dropped (M6 T15a).
@@ -1670,6 +1671,40 @@ fn a_days_key_dragged_on_the_look_pane_is_one_step_of_undo() {
     assert_ne!(text_of(&harness), LOOKDEV_DAY);
     undo(&mut harness);
     assert_eq!(text_of(&harness), LOOKDEV_DAY, "one step");
+}
+
+/// Escape in the middle of a day's key drag takes the drag back (`Cancel`, Z3's fix): the day is its bytes again with
+/// no step of undo, and the rest of the drag, held and dropped, neither begins it again nor writes.
+#[test]
+fn escape_mid_drag_takes_a_days_key_back() {
+    let dir = TestDir::new("look_escape");
+    let path = dir.write("l/town_day.ron", LOOKDEV_DAY);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    harness.get_by_label("Day curves").scroll_to_me();
+    harness.run_steps(2);
+    let curves = harness.get_by_label("Day curves").rect();
+    let key = egui::pos2(curves.left() + curves.width() * 13.0 / 24.0, curves.bottom() - 6.0);
+    let later = key + egui::vec2(curves.width() / 24.0, 0.0);
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(later);
+    harness.run_steps(1);
+    assert_ne!(text_of(&harness), LOOKDEV_DAY, "the key dragged");
+    harness.key_press(Key::Escape);
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), LOOKDEV_DAY, "taken back");
+    let history = harness.state().current().expect("the day").document().history();
+    assert_eq!(history, (0, 0), "no step of undo");
+    harness.hover_at(later + egui::vec2(curves.width() / 24.0, 0.0));
+    harness.run_steps(2);
+    harness.drop_at(later + egui::vec2(curves.width() / 24.0, 0.0));
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), LOOKDEV_DAY, "the rest of the drag writes nothing");
+    assert_eq!(harness.state().current().expect("the day").document().history(), (0, 0));
+    assert!(!harness.state().current().expect("the day").in_gesture(), "and begins nothing");
 }
 
 /// A save in the middle of a key's drag ends the drag's gesture under it (M6 Z3b): the rest of the drag is a step of
@@ -3654,4 +3689,124 @@ fn a_sheet_picked_in_the_effects_pane_is_one_step() {
         harness.query(By::new().role(Role::ComboBox).value(&shown)).is_some(),
         "shown by its ID: {shown}"
     );
+}
+
+/// Escape in the middle of a sequencer key's drag takes it back (Z3's fix): the timeline is its bytes again with no step
+/// of undo, and the rest of the press holds nothing.
+#[test]
+fn escape_mid_drag_takes_a_sequencer_key_back() {
+    let dir = TestDir::new("seq_escape");
+    let (mut harness, at) = on_the_square_look(&dir);
+    let (from, to) = (at(2, 1.0), at(2, 1.5));
+    harness.hover_at(from);
+    harness.run_steps(2);
+    harness.drag_at(from);
+    harness.step();
+    for part in 1..=2 {
+        harness.hover_at(from.lerp(to, part as f32 / 4.0));
+        harness.step();
+    }
+    assert_ne!(text_of(&harness), SQUARE_LOOK, "dragged");
+    harness.key_press(Key::Escape);
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), SQUARE_LOOK, "taken back");
+    for part in 3..=4 {
+        harness.hover_at(from.lerp(to, part as f32 / 4.0));
+        harness.step();
+    }
+    harness.drop_at(to);
+    harness.run_steps(3);
+    assert_eq!(text_of(&harness), SQUARE_LOOK, "rest writes nothing");
+    assert_eq!(harness.state().current().expect("t").document().history(), (0, 0));
+    assert!(!harness.state().current().expect("t").in_gesture());
+}
+
+/// Escape in the middle of an effects curve key's drag takes it back (Z3's fix), and the rest of the drag writes nothing.
+#[test]
+fn escape_mid_drag_takes_an_effect_curves_key_back() {
+    let dir = TestDir::new("curve_escape");
+    let mut harness = on_the_effects_pane(&dir);
+    let (key, between, later) =
+        (on_size(&harness, 0.3, 0.3), on_size(&harness, 0.4, 0.2), on_size(&harness, 0.5, 0.12));
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(between);
+    harness.run_steps(1);
+    assert_ne!(text_of(&harness), EFFECTS, "dragged");
+    harness.key_press(Key::Escape);
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), EFFECTS, "taken back");
+    harness.hover_at(later);
+    harness.run_steps(1);
+    harness.drop_at(later);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), EFFECTS, "rest writes nothing");
+    assert_eq!(harness.state().current().expect("fx").document().history(), (0, 0));
+    assert!(!harness.state().current().expect("fx").in_gesture());
+}
+
+/// Escape in the middle of a weather state's key drag takes it back (Z3's fix), and the rest of the drag writes nothing.
+#[test]
+fn escape_mid_drag_takes_a_weather_key_back() {
+    let dir = TestDir::new("weather_escape");
+    let path = dir.write("w/presets.weather.ron", PRESETS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    press(&mut harness, "overcast");
+    bring(&mut harness, "State curves");
+    let curves = harness.get_by_label("State curves").rect();
+    let key = egui::pos2(curves.left() + curves.width() * 12.0 / 24.0, curves.bottom() - 6.0);
+    let later = key + egui::vec2(curves.width() / 24.0, 0.0);
+    harness.hover_at(key);
+    harness.run_steps(1);
+    harness.drag_at(key);
+    harness.run_steps(1);
+    harness.hover_at(later);
+    harness.run_steps(1);
+    assert_ne!(text_of(&harness), PRESETS, "dragged");
+    harness.key_press(Key::Escape);
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), PRESETS, "taken back");
+    harness.hover_at(later + egui::vec2(curves.width() / 24.0, 0.0));
+    harness.run_steps(1);
+    harness.drop_at(later + egui::vec2(curves.width() / 24.0, 0.0));
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), PRESETS, "rest writes nothing");
+    assert_eq!(harness.state().current().expect("w").document().history(), (0, 0));
+    assert!(!harness.state().current().expect("w").in_gesture());
+}
+
+/// Escape in the middle of a turn of the key light's dial takes it back (Z3's fix): the rigs are their bytes again with
+/// no step of undo, and the rest of the turn neither writes nor begins again.
+#[test]
+fn escape_mid_turn_takes_the_key_lights_dial_back() {
+    let dir = TestDir::new("dial_escape");
+    let path = dir.write("l/town_rigs.ron", LOOKDEV_RIGS);
+    let mut harness = harness(&path);
+    harness.run_steps(2);
+    bring(&mut harness, "Key light dial");
+    let dial = harness.get_by_label("Key light dial").rect();
+    let (from, to) = (
+        dial.center() + egui::vec2(dial.width() * 0.2, 0.0),
+        dial.center() + egui::vec2(0.0, -dial.height() * 0.3),
+    );
+    harness.hover_at(from);
+    harness.run_steps(1);
+    harness.drag_at(from);
+    harness.run_steps(1);
+    harness.hover_at(from.lerp(to, 0.5));
+    harness.run_steps(1);
+    assert_ne!(text_of(&harness), LOOKDEV_RIGS, "turned");
+    harness.key_press(Key::Escape);
+    harness.run_steps(1);
+    assert_eq!(text_of(&harness), LOOKDEV_RIGS, "taken back");
+    harness.hover_at(to);
+    harness.run_steps(1);
+    harness.drop_at(to);
+    harness.run_steps(2);
+    assert_eq!(text_of(&harness), LOOKDEV_RIGS, "the rest of the turn writes nothing");
+    assert_eq!(harness.state().current().expect("the rigs").document().history(), (0, 0));
+    assert!(!harness.state().current().expect("the rigs").in_gesture());
 }

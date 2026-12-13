@@ -2057,3 +2057,33 @@ fn a_prefabs_row_drags_a_ghost_and_lists_where_its_used() {
     assert_eq!(harness.state().current().expect("a file").file_name(), "place.zone.ron");
     assert_eq!(text_of(&harness), PLACE_ZONE);
 }
+
+/// Escape in the middle of a window end's drag on the timeline takes it back (Z3's fix), and the rest of the drag
+/// writes nothing.
+#[test]
+fn escape_mid_drag_takes_a_timeline_windows_end_back() {
+    let dir = TestDir::new("tl_escape");
+    let path = dir.write("player.moves.ron", PLAYER);
+    let mut harness = harness(&path);
+    harness.run_steps(3);
+    let (_, end, per_tick) = handles(&harness, "hit volumes light_1_hit 7..11", 4);
+    let to = end + egui::vec2(2.0 * per_tick, 0.0);
+    harness.hover_at(end);
+    harness.run_steps(1);
+    harness.drag_at(end);
+    harness.run_steps(1);
+    harness.hover_at(end.lerp(to, 0.5));
+    harness.run_steps(1);
+    harness.hover_at(to);
+    harness.run_steps(1);
+    assert_ne!(text_of(&harness), PLAYER, "dragged");
+    harness.key_press(Key::Escape);
+    harness.run_steps(1);
+    assert_same(&text_of(&harness), PLAYER, "taken back");
+    harness.hover_at(to + egui::vec2(2.0 * per_tick, 0.0));
+    harness.run_steps(1);
+    harness.drop_at(to + egui::vec2(2.0 * per_tick, 0.0));
+    harness.run_steps(2);
+    assert_same(&text_of(&harness), PLAYER, "rest writes nothing");
+    assert_eq!(harness.state().current().expect("m").document().history(), (0, 0));
+}

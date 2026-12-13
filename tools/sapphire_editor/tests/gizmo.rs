@@ -7,6 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use egui::Key;
+use egui_kittest::Harness;
 use sapphire_colliders::{ColliderDocument, Rotation};
 use sapphire_editor::commands::{Command, SCRIPT_SUFFIX, Script};
 use sapphire_editor::gizmo::{Spot, ViewCamera};
@@ -227,6 +229,40 @@ fn a_move_along_the_worlds_axis_writes_its_one_number() {
     assert_eq!(zone.editor.current().expect("open").undo_label(), Some("move a placement"));
     assert_eq!(collider(&zone.colliders(), "post").position, [1.0, 5.0, 0.0], "its collider went with it");
     zone.undo_is_the_files();
+}
+
+/// Escape while the gizmo holds a handle takes the drag back (`Cancel`, Z3's fix): the zone is its bytes again with no
+/// step of undo, and nothing is held for the next frame to drag again.
+#[test]
+fn escape_mid_drag_takes_the_gizmos_move_back() {
+    let mut zone = Zone::new("escape");
+    zone.select(r#"placements["post"]"#);
+    let Zone { dir, editor, .. } = zone;
+    let mut harness = Harness::builder()
+        .with_size((1400.0, 900.0))
+        .with_accessibility_check(false)
+        .with_step_dt(0.5)
+        .build_ui_state(|ui, editor: &mut Editor| editor.ui(ui), editor);
+    // Run as the viewport runs them, between passes: a pass with no stage to look through lets go of the handle.
+    let grab = format!("Grab(handle: Move(X), {})", ray_through(Vec3::new(0.5, 3.0, 0.0)));
+    let drag = format!("DragTo({})", ray_through(Vec3::new(1.5, 3.0, 0.0)));
+    for command in [grab, drag] {
+        let command = Command::parse(&command).unwrap_or_else(|error| panic!("{error}"));
+        harness.state_mut().run(command).unwrap_or_else(|why| panic!("{why}"));
+    }
+    assert_ne!(harness.state().current().expect("the zone").text(), ZONE, "the post moved");
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    let current = harness.state().current().expect("the zone");
+    assert_eq!(current.text(), ZONE, "taken back");
+    assert_eq!(current.document().history(), (0, 0), "no step of undo");
+    assert!(!current.in_gesture());
+    let why = harness
+        .state_mut()
+        .run(Command::DragTo { from: [0.0, 10.0, 0.0], toward: [0.0, -1.0, 0.0] })
+        .expect_err("nothing held");
+    assert!(why.contains("no handle is held"), "{why}");
+    drop(dir);
 }
 
 /// With the object's own axes, the gate turned 30 degrees moves along its own X: whole grid steps along it, every

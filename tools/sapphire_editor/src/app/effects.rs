@@ -71,6 +71,16 @@ struct Drag {
 const MOVE_CURVE_KEY: &str = "move a curve's key";
 
 impl Editor {
+    /// Whether the effects pane's curve holds a key being dragged.
+    pub(super) fn effects_holds_a_key(&self) -> bool {
+        self.effects.drag.is_some()
+    }
+
+    /// Lets go of the curve's key being dragged: the drag was taken back.
+    pub(super) fn effects_let_go(&mut self) {
+        self.effects.drag = None;
+    }
+
     /// How the effects pane shows the stage.
     #[must_use]
     pub fn effects_view(&self) -> &EffectsView {

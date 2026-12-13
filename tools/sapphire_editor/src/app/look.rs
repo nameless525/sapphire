@@ -38,6 +38,8 @@ pub(super) struct LookPanel {
     keys: KeyHold,
     /// The preset whose key light the dial turns.
     rig: usize,
+    /// The dial is being turned: a drag of it holds its gesture until it's let go or taken back.
+    turning: bool,
 }
 
 /// The key of a day a pane's curves have hold of: the one last picked and the one being dragged, by their places.
@@ -377,6 +379,19 @@ impl Editor {
         });
     }
 
+    /// Whether the look pane's curves hold a key being dragged.
+    pub(super) fn look_holds_a_key(&self) -> bool {
+        self.look.keys.dragging.is_some() || self.look.turning
+    }
+
+    /// Lets go of the key being dragged on the look and weather panes' curves, keeping each pane's pick: the drag
+    /// was taken back.
+    pub(super) fn let_go_of_keys(&mut self) {
+        self.look.keys.dragging = None;
+        self.look.turning = false;
+        self.weather_keys().dragging = None;
+    }
+
     /// The key a pane's curves have hold of.
     fn key_hold(&mut self, hold: Hold) -> &mut KeyHold {
         match hold {
@@ -423,8 +438,10 @@ impl Editor {
         let began = response.drag_started();
         if began {
             asked.push(Command::Begin(TURN_KEY_LIGHT.to_owned()));
+            self.look.turning = true;
         }
         if response.dragged()
+            && self.look.turning
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let (azimuth, elevation) = dial_angles(rect, pointer);
@@ -442,7 +459,7 @@ impl Editor {
                 asked.push(Command::SetProperty { path, value: format!("{elevation:?}") });
             }
         }
-        if response.drag_stopped() {
+        if response.drag_stopped() && std::mem::take(&mut self.look.turning) {
             asked.push(Command::End);
         }
         egui::Grid::new("look rig").num_columns(2).show(ui, |ui| {

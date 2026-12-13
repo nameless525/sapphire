@@ -148,6 +148,22 @@ fn frames_of(length: f32) -> u32 {
 }
 
 impl SequencerPanel {
+    /// Whether a press holds a key on the tracks or a camera key's target on the viewport.
+    pub(super) fn holds(&self) -> bool {
+        matches!(self.held, Some(Held::Key { .. })) || matches!(self.target, Some(Grip::Target(_)))
+    }
+
+    /// Lets go of a key or a target held, its drag taken back: the rest of the press holds nothing, as when its
+    /// timeline goes.
+    pub(super) fn let_go(&mut self) {
+        if matches!(self.held, Some(Held::Key { .. })) {
+            self.held = Some(Held::Nothing);
+        }
+        if matches!(self.target, Some(Grip::Target(_))) {
+            self.target = Some(Grip::LetGo);
+        }
+    }
+
     /// The playhead on `timeline`, in frames.
     fn frame_on(&self, timeline: AssetId) -> u32 {
         self.playhead.filter(|(id, _)| *id == timeline).map_or(0, |(_, frame)| frame)

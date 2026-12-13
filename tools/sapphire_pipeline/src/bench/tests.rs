@@ -75,12 +75,12 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "f4ffa2f7ce381b5c1f7a1a8e4aa64fee6e72614dc050053d9c87019369ec60bd"),
+        ("nature", "6c6407d8bacc8ddfb9b6e8f23d84a6f3ed9775d9c13bfa62dd9d037f47adf6a5"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/ground", "4727ab912cb3ebfc43b934f5905603706335b126c6c3766040c531fb834c2b35"),
-        ("nature/materials", "6318e2cb47ac9035bd7863b0017237416f0714778fb1e621f6ee069bfa80280c"),
-        ("nature/prefabs", "27f514c8bf9c455fa02bcdcf403acb208b0d36e40d93c98dc8193c451f430308"),
+        ("nature/materials", "67c98e81f453b30d8645f12991ddd3918695d3d0ed2a078dfaa287ffb2a091f0"),
+        ("nature/prefabs", "658c41cb9be3f1419ed8a6812757239e7eba96940dd09434a414dfbd01ede5d6"),
         ("nature/ring", "af7f8661c2190d8146b568c6edb0f9831c2368a9a5ffed6f70d817dcfd9c39bd"),
         ("nature/terrain", "e6a5ccaf11aae3c6c33243c39abf9fb19536cf9f25ba254e74f4f457ea9f95c6"),
         ("nature/textures", "41e66b0ba694bf5a7e9dbebe8d61a65cd055dd7b234b5d6d9edd533979e45c43"),
@@ -113,24 +113,24 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// lengths and bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and
 /// cover are integer hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A
 /// package that fills one of its areas moves them on purpose (m6-plan, W1): pin them again then, and the
-/// orchestrator re-baselines the units the change moves. W22's land and horizon moved them last (the land's shaping,
-/// the rocks and outcrops, the far ring and the markers gone), after N16's mist, then G11's meadow (its cover, the
-/// clearing's short grass, its grass rules and groves, and W1's tufts gone), after W21's ground look (its surfaces,
-/// rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's foliage documents (`FoliageDocument`
-/// 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning key, H5's floaters,
-/// V9's ambient life and V10's lamps along the walk.
+/// orchestrator re-baselines the units the change moves. V10c's lamp posts and light moved them last, after W22's land
+/// and horizon (the land's shaping, the rocks and outcrops, the far ring and the markers gone), after N16's mist, then
+/// G11's meadow (its cover, the clearing's short grass, its grass rules and groves, and W1's tufts gone), after W21's
+/// ground look (its surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's foliage
+/// documents (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days'
+/// morning key, H5's floaters, V9's ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "1834a22ec8c0f708effba53cbad824e292b5a7874403e7c6a2fdd26096e627c4 \
-             902c8913e6c5f9ae5255653d66c40560ac5d30470f7a2cbc7a618b697c2828d9",
+            "33c453390f4597496dc953a70f47292e3abe88f1b42daa1747a12b8cff74f360 \
+             e1889bb7d7233087be82ca0fd7ba9f168b765314a9012ac32c307f21ae4d1dac",
         ),
         (
             Preset::Budget,
-            "4a3e6d39ba49dc20fc0bff1623996edcf9474f681ba643e8bb8ed3e97cb9e10d \
-             22e0aa013c3ed4d0480f3ecadc0832fea0e0a5838968deb76a387102d427e595",
+            "44793d99e80ba51bfed981bd070e0c6822578b2e13597f01070c405c89fbb3e6 \
+             2a96380d37fd5c3e370185588a01ae8e5ad5b3971a4c026d445256318e20b13c",
         ),
     ];
     let dir = TempDir::new("bench_nature");

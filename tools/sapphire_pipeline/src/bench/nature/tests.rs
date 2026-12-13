@@ -218,9 +218,9 @@ fn the_named_areas_are_reserved() {
     let lining: Vec<_> = placed(PIT_PREFAB).collect();
     assert_eq!(lining.len(), 1);
     assert!(nature.areas[2].contains([lining[0].at[0], lining[0].at[2]]));
-    // Then the walk lamps' heads (M6 V10b).
+    // Then the walk lamps (M6 V10b, V10c): a head, a post and a footing each.
     assert_eq!(
-        zone.placements.len() - placed(LAMP_HEAD_PREFAB).count(),
+        zone.placements.len() - 3 * placed(LAMP_PREFAB).count(),
         3,
         "the forest's marker, the cave and the lining"
     );
@@ -233,18 +233,20 @@ fn the_named_areas_are_reserved() {
 #[test]
 fn each_walk_lamp_hangs_a_glowing_head_lit_by_night_alone() {
     let (sources, zone) = generated(Preset::Ci);
-    let head = asset_id(PART, LAMP_HEAD_PREFAB);
+    let lamp = asset_id(PART, LAMP_PREFAB);
     let heads: Vec<[f32; 3]> = zone
         .placements
         .iter()
-        .filter(|placement| placement.prefab == head)
+        .filter(|placement| placement.prefab == lamp)
         .map(|placement| placement.at)
         .collect();
     let lamps: Vec<[f32; 3]> =
         zone.lights.iter().filter(|light| light.at_night).map(|light| light.position).collect();
     assert!(lamps.len() > 4, "the walk's lamps: {}", lamps.len());
     assert_eq!(heads, lamps, "a head about each lamp's light");
-    assert!(sources.contains_key(LAMP_HEAD_PREFAB) && sources.contains_key(LAMP_HEAD_MATERIAL));
+    assert!(sources.contains_key(LAMP_PREFAB) && sources.contains_key(LAMP_HEAD_MATERIAL));
+    let [(size, at, slot), ..] = lamp_pieces();
+    assert_eq!((size, at, slot), ([LAMP_HEAD; 3], [0.0; 3], "glow"), "the head is the cube about the light");
     let material = lamp_head_material();
     material.validate().unwrap();
     assert_eq!(material.emission_steady, 0.0, "all of it keyed");
@@ -257,6 +259,159 @@ fn each_walk_lamp_hangs_a_glowing_head_lit_by_night_alone() {
         |key: f32, stops: f32| material.emission.iter().fold(0.0_f32, |a, &b| a.max(b)) * key * stops.exp2();
     assert!(brightest(0.08, -0.2) < 0.5 * 1.0, "by day: {}", brightest(0.08, -0.2));
     assert!(brightest(1.0, 0.8) > 4.0 * 0.75, "by night: {}", brightest(1.0, 0.8));
+}
+
+/// Every walk lamp stands on something (M6 V10c; V10 hung lights with no post, and V10b's heads floated): an arm
+/// reaches from over its head to the top of a post beyond the light from the walk, outside the spot's cone of V10's
+/// inner 26° at the ground, which rises from under the land's height there (`land::height`, so a change to the land
+/// moves it) to the arm; a footing about its foot shows above the ground at each corner, however it slopes. No lamp
+/// stands on the clearing's fight ground, and no walk's rail passes within 1.5 m of a post, so none needs a collider;
+/// none is dropped for it either (the ones there slide to a clear spot), and two with beams stand by the clearing,
+/// the `all` walk's. Nothing
+/// but the head's core glows.
+#[test]
+fn each_walk_lamp_stands_on_a_post_beyond_its_light_from_the_walk() {
+    let (sources, zone) = generated(Preset::Ci);
+    let nature = document();
+    let land = Land;
+    let rail = &nature.walks.iter().find(|walk| walk.name == WALK).unwrap().points;
+    // The nearest any point of `points` is to `at`, seen from above.
+    let off = |points: &[[f32; 2]], at: [f32; 2]| {
+        points.windows(2).map(|leg| segment(at, leg[0], leg[1]).1).fold(f32::INFINITY, f32::min)
+    };
+    let pieces = lamp_pieces();
+    assert!(pieces[1..].iter().all(|&(_, _, slot)| slot == "iron"), "iron but the core");
+    let (arm, arm_at, _) = pieces[4];
+    assert!(
+        arm_at[0] - 0.5 * arm[0] <= 0.0 && arm_at[0] + 0.5 * arm[0] >= LAMP_POST_OUT,
+        "the arm reaches the post"
+    );
+    assert!((arm_at[1] + 0.5 * arm[1] - LAMP_ARM_TOP).abs() < 1e-5, "the post ends at the arm's top");
+    let [(post, post_at, _)] = lamp_post_pieces();
+    assert_eq!((post_at[1] - 0.5 * post[1], post_at[1] + 0.5 * post[1]), (0.0, 1.0), "a metre from its foot");
+    let [(footing, footing_at, _)] = lamp_foot_pieces();
+    let of = |path: &str| {
+        let id = asset_id(PART, path);
+        zone.placements.iter().filter(move |placement| placement.prefab == id).collect::<Vec<_>>()
+    };
+    let (heads, posts, feet) = (of(LAMP_PREFAB), of(LAMP_POST_PREFAB), of(LAMP_FOOT_PREFAB));
+    // A lamp every LAMP_SPACING of the walk, none dropped: those the clearing or another walk would meet slide to a
+    // clear spot.
+    let length: f32 = rail.windows(2).map(|leg| distance(leg[0], leg[1])).sum();
+    let places = (length / LAMP_SPACING).floor() as usize + 1;
+    assert!(
+        heads.len() == places && posts.len() == places && feet.len() == places,
+        "{} of {places}",
+        heads.len()
+    );
+    // The clearing's edges keep their lamps, and their beams (the `all` walk's, M6 W1b).
+    let by_the_clearing = zone
+        .lights
+        .iter()
+        .filter(|light| {
+            let [x, _, z] = light.position;
+            let far = (x - simulation::CLEARING[0]).abs().max((z - simulation::CLEARING[1]).abs());
+            light.beam.is_some() && far < simulation::FLAT_HALF + 12.0
+        })
+        .count();
+    assert!(by_the_clearing >= 2, "{by_the_clearing} beams by the clearing");
+    let inner = 26f32.to_radians().tan();
+    for ((head, upright), footing_placed) in heads.iter().zip(&posts).zip(&feet) {
+        let light = head.at;
+        let [x, foot, z] = upright.at;
+        let ground = land.height([x, z]);
+        assert!(
+            foot < ground - 0.1,
+            "the post at {:?} meets the ground: its foot {foot}, the ground {ground}",
+            [x, z]
+        );
+        let top = foot + upright.scale[1];
+        assert!((top - (light[1] + LAMP_ARM_TOP)).abs() < 1e-3, "the post reaches the arm: {top}");
+        assert_eq!((upright.scale[0], upright.scale[2]), (1.0, 1.0));
+        // Where the head's turn takes the arm's far end: the post.
+        let reach = head.orientation() * glam::Vec3::new(LAMP_POST_OUT, 0.0, 0.0);
+        assert!((light[0] + reach.x - x).abs() < 1e-3 && (light[2] + reach.z - z).abs() < 1e-3);
+        // Beyond the light from the walk, by about the arm's reach (less where the walk turns by a lamp), and
+        // outside V10's inner cone on its way down to the ground.
+        let (post_off, light_off) = (off(rail, [x, z]), off(rail, [light[0], light[2]]));
+        assert!(
+            post_off > light_off + 0.5 * LAMP_POST_OUT && post_off < light_off + LAMP_POST_OUT + 0.01,
+            "the post {post_off} m from the walk, the light {light_off} m"
+        );
+        let near = distance([x, z], [light[0], light[2]]) - 0.5 * LAMP_POST_WIDTH;
+        assert!(near > inner * (light[1] - ground), "the post at {near} m stands in the inner cone");
+        // The footing about the foot, on the ground; at each of its corners the ground lies between its bottom and
+        // a hand under its top, so it neither floats nor sinks from sight, however the ground slopes under it.
+        assert_eq!(footing_placed.at, [x, ground, z]);
+        let turned = footing_placed.orientation();
+        let (bottom, top) = (footing_at[1] - 0.5 * footing[1], footing_at[1] + 0.5 * footing[1]);
+        let half = 0.5 * footing[0];
+        for [cx, cz] in [[-half, -half], [half, -half], [-half, half], [half, half]] {
+            let corner = |y: f32| glam::Vec3::from(footing_placed.at) + turned * glam::Vec3::new(cx, y, cz);
+            let (low, high) = (corner(bottom), corner(top));
+            let under = land.height([high.x, high.z]);
+            assert!(
+                low.y < under - 0.05 && high.y > under + 0.15,
+                "the footing at {:?}: a corner's ground {under} against {} to {}",
+                [x, z],
+                low.y,
+                high.y
+            );
+        }
+        let up = turned * glam::Vec3::Y;
+        assert!(up.y > 0.95, "the footing leans {up}");
+        // Off the fight's ground, and out of every walk's way.
+        assert!(!on_the_clearing([x, z]) && !on_the_clearing([light[0], light[2]]));
+        for walk in &nature.walks {
+            assert!(
+                off(&walk.points, [x, z]) > LAMP_WALK_CLEAR,
+                "the {} walk passes the post at {:?}",
+                walk.name,
+                [x, z]
+            );
+        }
+    }
+    assert!(sources.contains_key(LAMP_IRON_MATERIAL));
+    let iron = lamp_iron_material();
+    iron.validate().unwrap();
+    assert_eq!(iron.emission, [0.0; 3], "the iron doesn't glow");
+}
+
+/// The walk lamps' light (M6 V10c): about the district lanterns' brightness, warmer than V10's, and soft from near
+/// its axis to the outer angle, its beams as bright as V10's at strength 1 (colour × intensity × strength by
+/// luminance), so the beams' order for the cap is unchanged; its head glows its colour at V10b's luminance, so bloom
+/// and glare see it as before; the pool's falloff is the renderer's GPU
+/// test's (`terrain::the_walk_lamps_pool_fades_into_the_ground_warm`).
+#[test]
+fn the_walk_lamps_light_is_soft_warm_and_its_beams_as_bright_as_before() {
+    let (_, zone) = generated(Preset::Ci);
+    let lamps: Vec<_> = zone.lights.iter().filter(|light| light.at_night).collect();
+    assert!(lamps.len() > 4);
+    let v10 = luminance([8.0, 5.76, 3.36]);
+    let glow = lamp_head_material().emission;
+    assert!(
+        (luminance(glow) / luminance([3.0, 2.16, 1.26]) - 1.0).abs() < 1e-5,
+        "the head as bright: {glow:?}"
+    );
+    for light in lamps {
+        let LightShape::Spot { inner_degrees, outer_degrees, shadow, .. } = light.shape else {
+            panic!("a spot")
+        };
+        assert!(inner_degrees < 0.2 * outer_degrees && !shadow, "soft from near the axis: {inner_degrees}");
+        let [r, g, b] = light.color;
+        assert!(r > g && g > b && r / g > 2.4, "amber: {:?}", light.color);
+        let tint = glow.map(|channel| channel / glow[0]);
+        assert!(
+            tint.iter().zip(light.color).all(|(a, b)| (a - b / r).abs() < 1e-5),
+            "the head glows its light: {tint:?}"
+        );
+        assert!(light.intensity <= 2.5, "about a district lantern's: {}", light.intensity);
+        if let Some(beam) = &light.beam {
+            let now = luminance(light.color) * light.intensity * beam.strength;
+            assert!((now / v10 - 1.0).abs() < 1e-5, "the beam's light {now} against V10's {v10}");
+            assert!(beam.strength <= sapphire_zone::beams::MAX_STRENGTH);
+        }
+    }
 }
 
 /// What each preset scatters: the budget's denser than `ci`'s, every tree one of the trees part's models, and
@@ -1366,7 +1521,7 @@ fn each_rocks_collider_is_inside_its_stone() {
             .collect();
         let scale = rock.width / size;
         let foot = glam::Vec3::new(rock.at[0], rock.foot(), rock.at[1]);
-        let (sin, cos) = sapphire_math::det::sin_cos(rock.turn.to_radians());
+        let (sin, cos) = det::sin_cos(rock.turn.to_radians());
         // Into the stone's own space: unplaced, unturned, unscaled.
         let local = |world: glam::Vec3| {
             let d = world - foot;
@@ -1374,7 +1529,7 @@ fn each_rocks_collider_is_inside_its_stone() {
         };
         let boxes = rock.colliders();
         for (name, middle, half, turn) in &boxes {
-            let (box_sin, box_cos) = sapphire_math::det::sin_cos(turn.to_radians());
+            let (box_sin, box_cos) = det::sin_cos(turn.to_radians());
             for corner in 0..8 {
                 let sign = |bit: u32| if corner >> bit & 1 == 1 { 1.0 } else { -1.0 };
                 // The box's own corner, turned about +Y as the collider's rotation turns it.
@@ -1398,7 +1553,7 @@ fn each_rocks_collider_is_inside_its_stone() {
         let knee = foot + glam::Vec3::Y * 0.4;
         let mut widest = 0.0f32;
         for step in 0..36 {
-            let (s, c) = sapphire_math::det::sin_cos((step as f32 * 10.0).to_radians());
+            let (s, c) = det::sin_cos((step as f32 * 10.0).to_radians());
             let way = glam::Vec3::new(c, 0.0, s);
             let (from, toward) = (local(knee), (local(knee + way) - local(knee)).normalize());
             let face = faces
@@ -1411,7 +1566,7 @@ fn each_rocks_collider_is_inside_its_stone() {
                 .iter()
                 .filter(|(_, middle, half, _)| (knee.y - middle[1]).abs() < half[1])
                 .map(|(_, middle, half, turn)| {
-                    let (box_sin, box_cos) = sapphire_math::det::sin_cos(turn.to_radians());
+                    let (box_sin, box_cos) = det::sin_cos(turn.to_radians());
                     let d = knee - glam::Vec3::from(*middle);
                     // The way and the start in the box's own frame; the ray leaves its slab x or z first.
                     let own = |v: glam::Vec3| {

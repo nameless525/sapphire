@@ -6411,8 +6411,7 @@
                 ci_seconds: (lavapipe: 51.1, warp: 103.8),
             ),
             // Light beams (M6 V10): the nature zone's walk at 22:00 in its plan's rain, its lamps lit: each a light
-            // hung where a lamp would stand, with no post (the bench has no lamp mesh), and a soft cone of warm light
-            // under it, thickened by the fog. One beam is in view; the tiers' caps are the GPU tests'. The probe grid,
+            // in a glowing head on an arm and post (M6 V10b, V10c), and a soft cone of warm light under it, thickened by the fog. One beam is in view; the tiers' caps are the GPU tests'. The probe grid,
             // reflection probes and fog volumes are pinned off, as the zone's other scenes' are, and on the three
             // tiers whose foliage the rain wets the weather on foliage too (M6 G4, `--foliage-weather off`, `dev`),
             // as they drew before; Mobile-Low takes no wet on foliage. The plan's rain pins W6's draw

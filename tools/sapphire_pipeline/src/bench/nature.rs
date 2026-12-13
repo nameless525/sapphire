@@ -82,8 +82,8 @@
 //!   probe grid over the walks' ground ([`NatureGrid`]); reflection probes over the water, the
 //!   clearing and the meadow, each body's named as the body is, which its surface reflects. Fog volumes
 //!   (`fog_volumes`) and lights (`lights`) are the zone's own, each standing its `position.y` over the terrain at
-//!   its `x, z`. The walk's lamps (M6 V10) hang a warm light each, and each a small glowing head (M6 V10b,
-//!   `prefabs/lamp_head.assembly.ron`) about it.
+//!   its `x, z`. The walk's lamps (M6 V10) hang a warm light each, in a small glowing head (M6 V10b) from the arm
+//!   of an iron post on a footing (M6 V10c, `prefabs/walk_lamp*.assembly.ron`).
 //! - **Ambient life** (M6 V9, [`AMBIENCES`]): three atmosphere volumes at no strength, which tint nothing and
 //!   carry an ambience each: pollen by day over the meadow the walk crosses, the lake's fireflies by night, over
 //!   it and its shores, and dust in the cave's area, about its cave (M6 V3). No ambience of the zone's
@@ -122,6 +122,7 @@ use sapphire_assets::material::{
     DetailNormal, DistanceStylization, EnvironmentMaterial, GerstnerWave, MaterialDocument, Terminator,
     TerrainMaterial, TerrainSlope, WaterMaterial, Waves,
 };
+use sapphire_math::det;
 use sapphire_reflect::Versioned;
 use sapphire_synthetic_zone::nature as simulation;
 use sapphire_synthetic_zone::nature::land::{self, distance, seed, segment, unit};
@@ -204,23 +205,57 @@ const WALK_STEP: f32 = 8.0;
 const WATER_CLEAR: f32 = 4.0;
 /// The lamps along the nature walk (M6 V10): one every this many metres of it, from its start.
 const LAMP_SPACING: f32 = 40.0;
-/// How far to the walk's left a lamp stands, inside the corridor trees keep clear of, and how high it hangs over
-/// the terrain, in metres.
+/// How far to the walk's left a lamp's light hangs, inside the corridor trees keep clear of, and how high over the
+/// terrain, in metres.
 const LAMP_SIDE: f32 = 2.0;
 const LAMP_HEIGHT: f32 = 4.5;
 /// How far a lamp's beam reaches, short of flat ground under it by half a metre, so its far cap doesn't lie on the
 /// terrain (where the phones' main pass would draw it against the ground's depth).
 const LAMP_BEAM: f32 = 4.0;
+/// A walk lamp's light (M6 V10, retuned by M6 V10c): a deep amber, at about the district lanterns' brightness,
+/// since a light here is as bright wherever it reaches (no inverse square). The meadow's turf is about twice as green
+/// as red (linear 0.175, 0.361, 0.070), so the light's green must be well under half its red for what it adds to the
+/// turf to read redder than green: at 0.38 it adds red about 1.3 times its green, amber; at 0.48 the two were equal,
+/// a pale olive. V10's pale warm `[1.0, 0.72, 0.42]` × 8 stood the pool ten to twenty times over the dusk meadow's
+/// light, so the tone curve flattened it into a yellow-green plateau whose visible rim was the cone's last few
+/// degrees.
+const LAMP_COLOR: [f32; 3] = [1.0, 0.38, 0.12];
+const LAMP_INTENSITY: f32 = 2.0;
+/// The lamp's reach, short enough that its smooth window falls across the pool too (to about a quarter of the
+/// middle's light at the cone's edge on flat ground), and its spot's cone: soft from near the axis to the outer
+/// angle, so the pool falls from its middle to nothing with no flat top and no rim. The outer angle is V10's, so the
+/// beams keep their cones.
+const LAMP_RANGE: f32 = 8.0;
+const LAMP_INNER_DEGREES: f32 = 6.0;
+const LAMP_OUTER_DEGREES: f32 = 40.0;
+/// A beam's strength: what keeps the beams' light (colour × intensity × strength) at V10's luminance, whose light
+/// was `[1.0, 0.72, 0.42]` × 8 at strength 1, so the beams are as bright and their order for the cap's slots as
+/// it was.
+const LAMP_BEAM_STRENGTH: f32 = luminance([8.0, 5.76, 3.36]) / (LAMP_INTENSITY * luminance(LAMP_COLOR));
+/// A lamp's post (M6 V10c): this far beyond its light from the walk, under an arm that reaches back over the head,
+/// so on flat ground its near face stands outside the spot's cone of V10's inner 26° (`tan 26° × 4.5`, about 2.2 m)
+/// and the light and its beam leave it mostly dark; and its iron's thickness, in metres.
+const LAMP_POST_OUT: f32 = 2.3;
+const LAMP_POST_WIDTH: f32 = 0.14;
+/// How far from every walk's rail a lamp's post stands, in metres, so no walking body meets it and it needs no
+/// collider: a body's radius and a margin.
+const LAMP_WALK_CLEAR: f32 = 1.5;
+/// How far along the walk a lamp may slide from its place every [`LAMP_SPACING`] to a clear spot (M6 V10c), and how
+/// near the lamp before it on its side it may come, in metres: far enough for the walk's last lamp, whose place is
+/// on the clearing where the walk ends, to come back to where the walk enters it.
+const LAMP_SLIDE: f32 = 1.5 * LAMP_SPACING;
+const LAMP_GAP: f32 = 15.0;
 /// A lamp's glowing head (M6 V10b): a cube this many metres a side about its light. Glare's star (M6 V15) needs a
 /// light about 10 to 40 output pixels across at 640 × 360, and one much smaller throws none whatever its brightness
 /// (its surround's blur takes it): this is about 13 px from 16 m, the lamp ahead as the walk nears it, and 7 px from
 /// 30 m, the next one on.
 const LAMP_HEAD: f32 = 0.6;
-/// The head's emission, linear, before time of day's emission key: the lamp light's own warm colour × 3. At night
-/// (key 1, exposure +0.8) it reads about 5 exposed, well past bloom's threshold and glare's; at 13:00 (key 0.08) 0.24,
-/// and at 10:00, which blends from the night (key about 0.28, exposure about 0), 0.83, both under bloom's threshold
-/// there, so it throws no glare by day.
-const LAMP_HEAD_EMISSION: [f32; 3] = [3.0, 2.16, 1.26];
+/// The head's emission, linear, before time of day's emission key: the lamp's own colour ([`LAMP_COLOR`], M6 V10c) at
+/// the luminance of V10b's `[3.0, 2.16, 1.26]`, so the head, its beam and its pool read as one amber, and bloom and
+/// glare see the head as bright as before. At night (key 1, exposure +0.8) it reads about 5 exposed, well past bloom's
+/// threshold and glare's; at 13:00 (key 0.08) 0.24, and at 10:00, which blends from the night (key about 0.28,
+/// exposure about 0), 0.83, both under bloom's threshold there, so it throws no glare by day (by luminance).
+const LAMP_HEAD_EMISSION: [f32; 3] = scaled(LAMP_COLOR, luminance([3.0, 2.16, 1.26]) / luminance(LAMP_COLOR));
 /// The head's housing, linear base colour: a lantern's dark iron, so by day the sun on it adds little to its glow.
 const LAMP_HEAD_BASE: [f32; 4] = [0.13, 0.12, 0.11, 1.0];
 
@@ -482,20 +517,36 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
         ImportSettings::Material(MaterialSettings::default()),
     ));
 
-    // The walk lamps' heads (M6 V10b): a glowing cube about each lamp's light, in its own emissive material.
-    sources.push(Source::asset(
-        LAMP_HEAD_MATERIAL,
-        document_bytes(&lamp_head_material()),
-        ImportSettings::Material(MaterialSettings::default()),
-    ));
-    sources.push(Source::uncooked(
-        LAMP_HEAD_PREFAB,
-        lamp_head_prefab(),
-        ImportSettings::Assembly(MeshSettings {
-            materials: BTreeMap::from([("glow".to_owned(), asset_id(PART, LAMP_HEAD_MATERIAL))]),
-            ..MeshSettings::default()
-        }),
-    ));
+    // The walk lamps (M6 V10b, V10c): a glowing head about each lamp's light, in its own emissive material, hung
+    // from an iron post's arm.
+    for (path, material) in
+        [(LAMP_HEAD_MATERIAL, lamp_head_material()), (LAMP_IRON_MATERIAL, lamp_iron_material())]
+    {
+        sources.push(Source::asset(
+            path,
+            document_bytes(&material),
+            ImportSettings::Material(MaterialSettings::default()),
+        ));
+    }
+    for (path, what, pieces) in [
+        (LAMP_PREFAB, "A walk lamp's head and arm", &lamp_pieces()[..]),
+        (LAMP_POST_PREFAB, "A walk lamp's post", &lamp_post_pieces()),
+        (LAMP_FOOT_PREFAB, "A walk lamp's footing", &lamp_foot_pieces()),
+    ] {
+        // Each binds the slots its pieces use, as a sidecar may bind no slot its assembly lacks.
+        let materials = pieces
+            .iter()
+            .map(|&(_, _, slot)| {
+                let material = if slot == "glow" { LAMP_HEAD_MATERIAL } else { LAMP_IRON_MATERIAL };
+                (slot.to_owned(), asset_id(PART, material))
+            })
+            .collect();
+        sources.push(Source::uncooked(
+            path,
+            lamp_assembly(what, pieces),
+            ImportSettings::Assembly(MeshSettings { materials, ..MeshSettings::default() }),
+        ));
+    }
 
     // The forest's marker: a stone block at its middle, merged into its cell, which G10's vines hang on; the cave's
     // mound has the cave there (M6 V3), and the other areas none since their fills came (M6 W22).
@@ -545,9 +596,9 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
     ));
     let pit = land::PIT.middle();
     placements.push(placed(PIT_PREFAB, [pit[0], 0.0, pit[1]]));
-    // A head about each walk lamp's light (M6 V10b).
+    // A lamp at each walk lamp's light (M6 V10b, V10c): its head about the light, its post beyond it from the walk.
     let lamps = walk_lamps(&nature, &land);
-    placements.extend(lamps.iter().map(|lamp| placed(LAMP_HEAD_PREFAB, lamp.position)));
+    placements.extend(lamps.iter().flat_map(|lamp| lamp_placements(lamp, &land, &placed)));
 
     // The simulation half, as `sapphire_synthetic_zone::nature` builds it, and the look.
     let encounter = asset_id(PART, ENCOUNTER);
@@ -578,7 +629,7 @@ pub fn generate(dir: &Path, preset: Preset, _cook: Cook) -> Result<Vec<Source>, 
                 let [x, lift, z] = light.position;
                 Light { position: [x, land.height([x, z]) + lift, z], ..light.clone() }
             })
-            .chain(lamps)
+            .chain(lamps.into_iter().map(|lamp| lamp.light))
             .collect(),
         probes: Some(asset_id(PART, PROBES)),
         reflections: nature.reflections.clone(),
@@ -778,7 +829,7 @@ fn placed_effects(nature: &BenchNature, land: &Land) -> Vec<EffectPlacement> {
     };
     // A bank lies along its own +X, turned to the zone's wind, so it creeps the way the wind would take it.
     let wind = nature.wind.as_ref().map_or([1.0, 0.0, 0.0], |wind| wind.direction);
-    let along = sapphire_math::det::atan2(-wind[2], wind[0]).to_degrees();
+    let along = det::atan2(-wind[2], wind[0]).to_degrees();
     let bank = |site: [f32; 2]| {
         let on_ground = at(MIST, site);
         let [x, y, z] = on_ground.position;
@@ -1010,58 +1061,133 @@ impl Land {
     }
 }
 
+/// A walk lamp (M6 V10): its light, and how its post's prefab turns about +Y so the post stands beyond the light
+/// from the walk (M6 V10c), in degrees.
+struct WalkLamp {
+    light: Light,
+    turn: f32,
+}
+
 /// The lamps along the nature walk (M6 V10): one every [`LAMP_SPACING`] metres of the [`WALK`] rail, to its left,
-/// a warm spot straight down that lights by night, two of every three with a beam in the air under it. Each is a
-/// light hung where a lamp would stand, in a small glowing head (M6 V10b, [`LAMP_HEAD_PREFAB`]) with no post: a post
-/// is content for later. The beam's [`LAMP_BEAM`] keeps its end above flat ground; ground sloping past about 8° rises into its
-/// far cap's footprint on the uphill side. Plain arithmetic on the rail's points, so every machine places them
-/// alike; without the walk there are none.
-fn walk_lamps(nature: &BenchNature, land: &Land) -> Vec<Light> {
+/// a warm spot straight down that lights by night ([`walk_lamp`]), two of every three with a beam in the air under
+/// it. Each hangs in a small glowing head (M6 V10b) from an arm on a post (M6 V10c, [`lamp_placements`]) standing
+/// [`LAMP_POST_OUT`] further from the walk, turned so: the prefab's +X is the walk's left there. A lamp whose light or
+/// post would stand on the clearing's flat ground or within 4 m of it (the fight's ground, where no tree stands and
+/// a post, having no collider, mustn't), or whose post would stand within [`LAMP_WALK_CLEAR`] of any walk's rail,
+/// slides along the walk to the nearest clear spot, a metre at a time, up to [`LAMP_SLIDE`] either way and no
+/// nearer than [`LAMP_GAP`] to the lamp before on its side; with none on the left, it stands so on the right. The
+/// clearing's two stand where the walk comes to it, one either side, where the `all` walk sees their beams, and the
+/// one the `day` walk crosses a few metres on. Which lamps have a beam follows their places
+/// along the walk, not which were kept. The beam's [`LAMP_BEAM`] keeps its end above flat ground; ground sloping
+/// past about 8° rises into its far cap's footprint on the uphill side. Plain arithmetic on the rail's points and
+/// [`det`]'s, so every machine places them alike; without the walk there are none.
+fn walk_lamps(nature: &BenchNature, land: &Land) -> Vec<WalkLamp> {
     let Some(walk) = nature.walks.iter().find(|walk| walk.name == WALK) else { return Vec::new() };
+    let rail = &walk.points;
+    let length: f32 = rail.windows(2).map(|leg| distance(leg[0], leg[1])).sum();
+    // A lamp's light and post `along` metres down the rail on its left (`side` 1) or right (−1), and its turn, if
+    // both stand clear.
+    let spot = |along: f32, side: f32| {
+        let (on, left) = rail_at(rail, along)?;
+        let left = [left[0] * side, left[1] * side];
+        let at = [on[0] + left[0] * LAMP_SIDE, on[1] + left[1] * LAMP_SIDE];
+        let post = [at[0] + left[0] * LAMP_POST_OUT, at[1] + left[1] * LAMP_POST_OUT];
+        let clear = nature.walks.iter().all(|walk| from_polyline(post, &walk.points) > LAMP_WALK_CLEAR);
+        // A turn of θ about +Y takes +X to (cos θ, −sin θ) in (x, z): the left's when θ is atan2(−left.z, left.x).
+        (clear && !on_the_clearing(at) && !on_the_clearing(post))
+            .then(|| (at, det::atan2(-left[1], left[0]).to_degrees()))
+    };
     let mut lamps = Vec::new();
-    // How far along the rail the next lamp stands, from the start of the leg in hand.
-    let mut next = 0.0;
-    for leg in walk.points.windows(2) {
+    // Where along the rail the last lamp on each side stood.
+    let mut last = [f32::NEG_INFINITY; 2];
+    let mut index = 0;
+    while index as f32 * LAMP_SPACING <= length {
+        let place = index as f32 * LAMP_SPACING;
+        // Its place on the left, then a metre on, a metre back, two on, and so on; failing all, the same on the right.
+        let found = [(0, 1.0), (1, -1.0)].into_iter().find_map(|(which, side)| {
+            (0..=2 * LAMP_SLIDE as u32)
+                .map(|step| {
+                    let by = step.div_ceil(2) as f32;
+                    if step % 2 == 1 { place + by } else { place - by }
+                })
+                .filter(|&along| (0.0..=length).contains(&along) && along - last[which] >= LAMP_GAP)
+                .find_map(|along| spot(along, side).map(|found| (which, along, found)))
+        });
+        if let Some((which, along, (at, turn))) = found {
+            last[which] = along;
+            lamps.push(WalkLamp {
+                light: walk_lamp([at[0], land.height(at) + LAMP_HEIGHT, at[1]], index % 3 != 2),
+                turn,
+            });
+        }
+        index += 1;
+    }
+    lamps
+}
+
+/// The point `along` metres down `rail` and the rail's left there, seen from above (up × its direction, +Y up),
+/// if `along` is on it.
+fn rail_at(rail: &[[f32; 2]], along: f32) -> Option<([f32; 2], [f32; 2])> {
+    let mut rest = along;
+    for leg in rail.windows(2) {
         let length = distance(leg[0], leg[1]);
         if length <= 0.0 {
             continue;
         }
-        let along = [(leg[1][0] - leg[0][0]) / length, (leg[1][1] - leg[0][1]) / length];
-        // The walk's left, seen from above: up × along, with +Y up.
-        let left = [along[1], -along[0]];
-        while next <= length {
-            let at = [
-                leg[0][0] + along[0] * next + left[0] * LAMP_SIDE,
-                leg[0][1] + along[1] * next + left[1] * LAMP_SIDE,
-            ];
-            let beam = lamps.len() % 3 != 2;
-            lamps.push(Light {
-                id: String::new(),
-                position: [at[0], land.height(at) + LAMP_HEIGHT, at[1]],
-                color: [1.0, 0.72, 0.42],
-                intensity: 8.0,
-                range: 12.0,
-                shape: LightShape::Spot {
-                    direction: [0.0, -1.0, 0.0],
-                    inner_degrees: 26.0,
-                    outer_degrees: 40.0,
-                    shadow: false,
-                },
-                at_night: true,
-                backdrop: false,
-                flicker: None,
-                beam: beam.then_some(LightBeam {
-                    length: LAMP_BEAM,
-                    radius: 0.15,
-                    softness: 0.6,
-                    strength: 1.0,
-                }),
-            });
-            next += LAMP_SPACING;
+        if rest <= length {
+            let direction = [(leg[1][0] - leg[0][0]) / length, (leg[1][1] - leg[0][1]) / length];
+            let on = [leg[0][0] + direction[0] * rest, leg[0][1] + direction[1] * rest];
+            return Some((on, [direction[1], -direction[0]]));
         }
-        next -= length;
+        rest -= length;
     }
-    lamps
+    None
+}
+
+/// A walk lamp's light at `position` (M6 V10, retuned by M6 V10c): a warm spot straight down that lights by night,
+/// casting no shadow (its post and head stand in it), with a beam in the air under it if `beam`. Public for the
+/// renderer's GPU test of its pool's falloff (`terrain::the_walk_lamps_pool_fades_into_the_ground_warm`).
+#[must_use]
+pub fn walk_lamp(position: [f32; 3], beam: bool) -> Light {
+    Light {
+        id: String::new(),
+        position,
+        color: LAMP_COLOR,
+        intensity: LAMP_INTENSITY,
+        range: LAMP_RANGE,
+        shape: LightShape::Spot {
+            direction: [0.0, -1.0, 0.0],
+            inner_degrees: LAMP_INNER_DEGREES,
+            outer_degrees: LAMP_OUTER_DEGREES,
+            shadow: false,
+        },
+        at_night: true,
+        backdrop: false,
+        flicker: None,
+        beam: beam.then_some(LightBeam {
+            length: LAMP_BEAM,
+            radius: 0.15,
+            softness: 0.6,
+            strength: LAMP_BEAM_STRENGTH,
+        }),
+    }
+}
+
+/// Whether `at` stands on the clearing's flat ground or within 4 m of it, where nothing is placed in the fight's
+/// way.
+fn on_the_clearing(at: [f32; 2]) -> bool {
+    (at[0] - simulation::CLEARING[0]).abs().max((at[1] - simulation::CLEARING[1]).abs())
+        <= simulation::FLAT_HALF + 4.0
+}
+
+/// Rec. 709 luminance of linear RGB.
+const fn luminance([r, g, b]: [f32; 3]) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// Linear RGB times `by`.
+const fn scaled([r, g, b]: [f32; 3], by: f32) -> [f32; 3] {
+    [r * by, g * by, b * by]
 }
 
 /// Whether the quad `step` metres a side from `corner` (`(x, z)`, its −X −Z) meets the terrain's cut
@@ -1805,28 +1931,142 @@ fn ambience_volumes() -> Vec<AtmosphereVolume> {
     ]
 }
 
-/// A walk lamp's head (M6 V10b): a cube [`LAMP_HEAD`] a side about the light, in the `glow` slot, which
-/// [`LAMP_HEAD_MATERIAL`] fills. The light, with no shadow, shines through it.
-const LAMP_HEAD_PREFAB: &str = "prefabs/lamp_head.assembly.ron";
+/// A walk lamp's head and arm (M6 V10b, V10c), about its light at the origin, its +X away from the walk: a glowing
+/// core [`LAMP_HEAD`] a side in the `glow` slot, which [`LAMP_HEAD_MATERIAL`] fills, under a stepped iron roof, hung
+/// by a short rod from an arm that reaches [`LAMP_POST_OUT`] along +X to the top of its post ([`LAMP_POST_PREFAB`]),
+/// all but the core in the `iron` slot ([`LAMP_IRON_MATERIAL`]). The light, with no shadow, shines through it all.
+const LAMP_PREFAB: &str = "prefabs/walk_lamp.assembly.ron";
+/// A walk lamp's post (M6 V10c): an iron upright a metre tall from its foot, which each lamp's placement stretches
+/// from under the ground at the post to its arm ([`LAMP_ARM_TOP`] over the light), so it stands on the land as
+/// [`land::height`] has it there.
+const LAMP_POST_PREFAB: &str = "prefabs/walk_lamp_post.assembly.ron";
+/// A walk lamp's footing (M6 V10c): an iron block about the post's foot, turned to the ground's slope there.
+const LAMP_FOOT_PREFAB: &str = "prefabs/walk_lamp_foot.assembly.ron";
 const LAMP_HEAD_MATERIAL: &str = "materials/lamp_head.material.ron";
+const LAMP_IRON_MATERIAL: &str = "materials/lamp_iron.material.ron";
+/// How far over the light the lamp's arm's top stands, where the post ends, in metres.
+const LAMP_ARM_TOP: f32 = 0.5 * LAMP_HEAD + 0.06 + 0.1 + 0.2 + 0.08;
+/// How far under the ground at the post its foot stands, in metres, so the ground's samples between the land's
+/// heights never show a gap under it.
+const LAMP_POST_SINK: f32 = 0.15;
+/// The footing's height, and how much of it stands under the ground at its middle, in metres.
+const LAMP_FOOTING: [f32; 2] = [0.5, 0.2];
 
-fn lamp_head_prefab() -> Vec<u8> {
+/// A piece of a generated assembly: a `#box` `scale` in size about `at`, in `slot`.
+type Piece = ([f32; 3], [f32; 3], &'static str);
+
+/// The lamp's head and arm, in the frame of [`LAMP_PREFAB`]'s docs: the core first.
+fn lamp_pieces() -> [Piece; 5] {
+    let half = 0.5 * LAMP_HEAD;
+    let width = LAMP_POST_WIDTH;
+    // The roof's eave and its top, the rod from the roof to the arm, and the arm from over the head to the post.
+    let (eave, top, rod, arm) = (0.06, 0.1, 0.2, 0.08);
+    let rod_foot = half + eave + top;
+    let reach = LAMP_POST_OUT + 0.5 * width;
+    [
+        ([LAMP_HEAD; 3], [0.0; 3], "glow"),
+        ([LAMP_HEAD + 0.24, eave, LAMP_HEAD + 0.24], [0.0, half + 0.5 * eave, 0.0], "iron"),
+        ([LAMP_HEAD - 0.1, top, LAMP_HEAD - 0.1], [0.0, half + eave + 0.5 * top, 0.0], "iron"),
+        ([0.05, rod, 0.05], [0.0, rod_foot + 0.5 * rod, 0.0], "iron"),
+        ([reach, arm, arm], [0.5 * reach, LAMP_ARM_TOP - 0.5 * arm, 0.0], "iron"),
+    ]
+}
+
+/// The post's piece: a metre tall from its foot at the origin.
+fn lamp_post_pieces() -> [Piece; 1] {
+    [([LAMP_POST_WIDTH, 1.0, LAMP_POST_WIDTH], [0.0, 0.5, 0.0], "iron")]
+}
+
+/// The footing's piece, about the ground at the origin.
+fn lamp_foot_pieces() -> [Piece; 1] {
+    let [height, under] = LAMP_FOOTING;
+    let width = 2.0 * LAMP_FOOTING_HALF;
+    [([width, height, width], [0.0, 0.5 * height - under, 0.0], "iron")]
+}
+
+/// An assembly of `pieces` in the slots its pieces name, as the generator writes one, with `what` its comment.
+fn lamp_assembly(what: &str, pieces: &[Piece]) -> Vec<u8> {
+    let mut slots: Vec<&str> = pieces.iter().map(|&(_, _, slot)| slot).collect();
+    slots.sort_unstable();
+    slots.dedup();
+    let slots = slots
+        .iter()
+        .map(|slot| {
+            let tile = if *slot == "glow" { LAMP_HEAD } else { 1.0 };
+            format!("(name: \"{slot}\", tile: ({tile:?}, {tile:?}))")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let place = pieces
+        .iter()
+        .map(|([sx, sy, sz], [x, y, z], slot)| {
+            format!("(piece: \"#box\", scale: ({sx:?}, {sy:?}, {sz:?}), at: ({x:?}, {y:?}, {z:?}), slot: Some(\"{slot}\"))")
+        })
+        .collect::<Vec<_>>()
+        .join(",\n            ");
     format!(
-        "// A walk lamp's glowing head, generated by the benchmark's nature zone (`sapphire_pipeline::bench::nature`).
+        "// {what}, generated by the benchmark's nature zone (`sapphire_pipeline::bench::nature`).
 (
     type: \"sapphire::pipeline::Assembly\",
     version: 1,
     data: (
         kits: {{}},
-        slots: [(name: \"glow\", tile: ({LAMP_HEAD:?}, {LAMP_HEAD:?}))],
+        slots: [{slots}],
         surfaces: [],
-        place: [(piece: \"#box\", scale: ({LAMP_HEAD:?}, {LAMP_HEAD:?}, {LAMP_HEAD:?}), at: (0.0, 0.0, 0.0), slot: \
-         Some(\"glow\"))],
+        place: [
+            {place},
+        ],
     ),
 )
 "
     )
     .into_bytes()
+}
+
+/// A walk lamp's placements (M6 V10c): its head and arm about its light, turned so its +X is the walk's left; its
+/// post beyond it, from under the ground there to the arm; and the footing about the post's foot, turned to the
+/// ground's slope. Each reads the land's height where it stands.
+fn lamp_placements(
+    lamp: &WalkLamp,
+    land: &Land,
+    placed: &dyn Fn(&str, [f32; 3]) -> Placement,
+) -> [Placement; 3] {
+    let [x, y, z] = lamp.light.position;
+    let (sin, cos) = det::sin_cos(lamp.turn.to_radians());
+    // The turn takes +X to (cos, −sin) in (x, z).
+    let post = [x + cos * LAMP_POST_OUT, z - sin * LAMP_POST_OUT];
+    let ground = land.height(post);
+    let foot = ground - LAMP_POST_SINK;
+    let head = Placement { turn: lamp.turn, ..placed(LAMP_PREFAB, lamp.light.position) };
+    let upright = Placement {
+        turn: lamp.turn,
+        scale: [1.0, y + LAMP_ARM_TOP - foot, 1.0],
+        ..placed(LAMP_POST_PREFAB, [post[0], foot, post[1]])
+    };
+    // The footing's up is the ground's normal under it (over its own half-width, so a step a metre off doesn't tip
+    // it), or straight up where the ground under its corners lies within a few centimetres: in the lamp's turned
+    // frame (the turn taken back off), a roll about Z then a pitch about X take +Y to it (`orientation`'s order, yaw
+    // last).
+    let [nx, ny, nz] = lamp_footing_up(land, post);
+    let (along, across) = (nx * cos - nz * sin, nx * sin + nz * cos);
+    let rotation = [det::atan2(across, ny).to_degrees(), lamp.turn, -det::asin(along).to_degrees()];
+    let footing =
+        Placement { rotation: Some(rotation), ..placed(LAMP_FOOT_PREFAB, [post[0], ground, post[1]]) };
+    [head, upright, footing]
+}
+
+/// The footing's half-width, in metres.
+const LAMP_FOOTING_HALF: f32 = 1.2 * LAMP_POST_WIDTH;
+
+/// The up of a lamp's footing at `post`: straight up where the ground under its corners lies within 3 cm, else the
+/// ground's normal over the footing's half-width.
+fn lamp_footing_up(land: &Land, post: [f32; 2]) -> [f32; 3] {
+    let h = LAMP_FOOTING_HALF;
+    let corners =
+        [[-h, -h], [h, -h], [-h, h], [h, h]].map(|[dx, dz]| land.height([post[0] + dx, post[1] + dz]));
+    let (low, high) =
+        corners.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &y| (low.min(y), high.max(y)));
+    if high - low < 0.03 { [0.0, 1.0, 0.0] } else { land.normal(post, h) }
 }
 
 /// The lamp head's material: a dark housing, a lantern's iron ([`LAMP_HEAD_BASE`]), whose glow is all time of day's
@@ -1839,6 +2079,12 @@ fn lamp_head_material() -> EnvironmentMaterial {
         emission: LAMP_HEAD_EMISSION,
         ..EnvironmentMaterial::default()
     }
+}
+
+/// The lamp's post, footing, arm and roof (M6 V10c): the head's dark iron ([`LAMP_HEAD_BASE`]) with no glow, so the post
+/// reads as a dark line against the dusk sky and the head as the one bright thing.
+fn lamp_iron_material() -> EnvironmentMaterial {
+    EnvironmentMaterial { base_color: LAMP_HEAD_BASE, roughness: 0.6, ..EnvironmentMaterial::default() }
 }
 
 fn marker_prefab() -> Vec<u8> {

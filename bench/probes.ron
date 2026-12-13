@@ -2240,7 +2240,7 @@
             // (8/6 at the worst), rough because a beam costs by the pixels it covers (the nearest most), not by the
             // count. The count rows say what each arm drew. The moon's shafts aren't read: the walk's 22:00 is in the
             // plan's rain, which asks for no shafts look, so `moon shafts` would read 0 whatever they cost. Each lamp
-            // is a light hung where a lamp would stand, with no post.
+            // hangs from an arm on a post (M6 V10c).
             (
                 name: "night-lamps",
                 about: "the nature walk at night with its lamps lit, their beams drawn or none",

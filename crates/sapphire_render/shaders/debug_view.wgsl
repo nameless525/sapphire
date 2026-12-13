@@ -87,7 +87,7 @@ const DEBUG_DRAWN_WATER: f32 = 4.0;
 const DEBUG_DRAWN_WATER_ARROW: f32 = 5.0;
 // The water views' tops (`debug_view::WATER_DEPTH_SCALE`, `WATER_SHORE_SCALE`, `WATER_FLOW_SCALE`), each in
 // DEBUG_WATER_CELLS cells of its legend, and the bank's tone (`debug_view::WATER_BANK`).
-const DEBUG_WATER_DEPTH_SCALE: f32 = 4.0;
+const DEBUG_WATER_DEPTH_SCALE: f32 = 8.0;
 const DEBUG_WATER_SHORE_SCALE: f32 = 8.0;
 const DEBUG_WATER_FLOW_SCALE: f32 = 4.0;
 const DEBUG_WATER_CELLS: u32 = 8u;

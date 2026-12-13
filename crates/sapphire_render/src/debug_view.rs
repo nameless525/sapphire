@@ -414,8 +414,9 @@ pub const BAND_TONES: [[f32; 3]; 2] = [[0.75; 3], [0.5; 3]];
 pub const OUTLINE_WIDTH_SCALE: u32 = 8;
 
 /// The water depth view's top (M6 H7), metres: red; deeper shows white. Its legend has a cell per
-/// half metre ([`WATER_CELLS`]).
-pub const WATER_DEPTH_SCALE: u32 = 4;
+/// metre ([`WATER_CELLS`]). 8 m since M6 H8b, so a fall's sheet over its pool and the pool itself (a river's bed and
+/// the fall's height under it, then a pool sunk deeper) read on the ramp instead of white.
+pub const WATER_DEPTH_SCALE: u32 = 8;
 
 /// The water shore view's top (M6 H7), metres from the shore: red; further shows white.
 pub const WATER_SHORE_SCALE: u32 = 8;

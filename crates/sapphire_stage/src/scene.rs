@@ -3624,11 +3624,12 @@ impl Scene {
         }
     }
 
-    /// One step of the world's own effects (M6 N9) by the world clock's last step, their windows of hours read at
-    /// the hour time of day stands at, in calm air, and the zone's ambient life laid about the eye before it (M6
-    /// V9), its kinds chosen by that hour and what fell in the last frame; then the zone's trees shed into them
-    /// (M6 G5), after the placed effects have taken their places, in the last packet's wind field at the world
-    /// clock's presented time, which carries what falls and nothing else. Allocates nothing.
+    /// One step of the world's own effects (M6 N9) by the world clock's last step, their windows of hours
+    /// read at the hour time of day stands at, in the field's air at the eye (set as the packet is built),
+    /// and the zone's ambient life laid about the eye before it (M6 V9), its kinds chosen by that hour and
+    /// what fell in the last frame; then the zone's trees shed into them (M6 G5), after the placed effects
+    /// have taken their places, in the last packet's wind field at the world clock's presented time, which
+    /// carries what falls and nothing else. Allocates nothing.
     fn step_world_effects(&mut self) {
         let world = self.ecs.world();
         let clock = &world.resource::<WorldClock>().0;

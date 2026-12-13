@@ -17,7 +17,8 @@
 //!   effect there, its ground the plant's root, in its kind's leaf colour ([`Shed::color`], else [`LEAF_COLOR`])
 //!   warmed a little toward autumn's by the same hash.
 //! - **In what air:** each leaf is carried by the wind field's air where it was loosed, set on its play at every step
-//!   ([`WorldEffects::set_air`]): the world's other effects stay in calm air.
+//!   ([`WorldEffects::set_air`]): the world's other effects drift in the field's air at the eye, which the stage
+//!   sets on them each frame (M6 V9).
 //! - **For how long:** a leaf lives its fall, fading as it meets the ground (its effect's own), and is let go at once
 //!   ([`WorldEffects::end`]) when its chunk's canopies are past [`LET_GO_REACH`] (35 m) from the eye, so the cap goes
 //!   to leaves near the eye; the 5 m past the reach keep a leaf shed at its edge from being let go at the next step.

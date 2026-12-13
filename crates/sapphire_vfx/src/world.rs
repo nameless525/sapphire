@@ -203,7 +203,8 @@ struct Slot {
     /// so two near-tied lights at the cap don't swap with each small move of the eye.
     lights_kept: u8,
     /// The wind its particles' `Wind` forces carry them by in place of the world's, where its owner said
-    /// ([`VfxWorld::set_air`], M6 G5): a falling leaf's, in a world whose own air is calm.
+    /// ([`VfxWorld::set_air`], M6 G5): a falling leaf's, the air where it was loosed, in place of the world's one
+    /// sample at the eye ([`VfxWorld::set_wind`]).
     air: Option<WindSample>,
     /// What its coloured layers are multiplied by ([`VfxWorld::set_tint`], M6 G5, N15): white unless said.
     tint: Vec3,
@@ -807,8 +808,9 @@ impl VfxWorld {
     }
 
     /// The wind `handle`'s particles with a `Wind` force are carried by from the next step, in place of the world's
-    /// ([`Self::set_wind`]), until it's said again (M6 G5): what a play that asks for the air sets each step, where
-    /// the world's own stays calm for every other. A sample that isn't finite is calm.
+    /// ([`Self::set_wind`]), until it's said again (M6 G5): what a play that asks for the air where it is sets each
+    /// step, where every other takes the world's one sample (the stage's, at the eye). A sample that isn't finite is
+    /// calm.
     pub fn set_air(&mut self, handle: EffectHandle, wind: WindSample) {
         if let Some(slot) = self.slot_mut(handle) {
             slot.air = Some(wind.finite());

@@ -216,8 +216,9 @@ impl WorldEffects {
         self.world.end(handle);
     }
 
-    /// The wind `handle`'s particles are carried by from the next step ([`VfxWorld::set_air`]): a falling leaf's, the
-    /// only plays the world's effects carry in the air (M6 G5), every other's staying calm.
+    /// The wind `handle`'s particles are carried by from the next step ([`VfxWorld::set_air`]): a falling leaf's, in
+    /// the air where it was loosed (M6 G5), where every other play drifts in the field's air at the eye, which the
+    /// stage sets each frame (M6 V9).
     pub fn set_air(&mut self, handle: EffectHandle, wind: WindSample) {
         self.world.set_air(handle, wind);
     }

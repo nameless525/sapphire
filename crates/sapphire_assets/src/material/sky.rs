@@ -39,7 +39,7 @@ pub struct SkyMaterial {
     /// about 60°, where its texels are twice as tall as wide. Only `scroll[0]` applies, a drift
     /// around the horizon in repeats per second.
     pub clouds: CloudLayer,
-    /// A high layer (cirrus) on a plane over the camera, scrolled in both directions by the wind:
+    /// A high layer (cirrus) on a plane over the camera, drifting in both directions at its own speeds (`scroll`):
     /// linear RGBA in the painted scheme ([`CloudShading::Painted`]), tiling. `scale` is how many
     /// times the map repeats across the plane within about 45° of the zenith.
     pub cirrus: CloudLayer,

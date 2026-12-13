@@ -52,6 +52,7 @@ fn proving_ground_zone() -> sapphire_serialize::cooked::AlignedVec {
         proxies: BTreeMap::new(),
         shelter: None,
         ambience: Vec::new(),
+        far_trees: None,
     };
     document.cook(geometry).expect("it cooks").to_cooked().expect("it writes")
 }

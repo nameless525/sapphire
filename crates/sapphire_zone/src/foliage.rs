@@ -95,6 +95,16 @@
 //! or change its ID. A cook calls [`place_rules`] for each cell ([`scatter_set`]); grass is placed at run time,
 //! in chunks about the camera ([`ring`], M6 W15a), and never cooked, so a zone's grass is placed once.
 //!
+//! # Far trees
+//!
+//! A zone whose foliage has a kind with an impostor atlas (M6 W16) cooks its far trees (M6 W16c,
+//! [`ScatterSet::far_trees`]): every tree of those kinds its cells' sets place, the same bytes and IDs, in one set
+//! of its own, a sub-asset of the zone ([`FAR_TREES_PART`]) that the zone names
+//! ([`ZonePresentation::far_trees`](crate::ZonePresentation::far_trees)) and holds for as long as it's on stage. It's
+//! made from the cooked sets, never placed again, so it can't disagree with them, and nothing of it joins the
+//! zone's colliders: a trunk is its cell's set's alone. A renderer draws a cell's far trees, as impostors, where it
+//! holds no set of that cell (`sapphire_world::field`).
+//!
 //! # Stable IDs
 //!
 //! Each instance has a 64-bit ID, a hash of its rule's name and its lattice square: an edit elsewhere in the
@@ -1445,9 +1455,56 @@ impl ScatterSet {
         }
         set
     }
+
+    /// A zone's far trees (M6 W16c, the [module docs](self#far-trees)): every plant of `sets` whose kind
+    /// `impostor` says has an impostor atlas, with the bytes and the ID it has in its own cell's set, as one set over
+    /// the zone's whole ground (its `coord` [0, 0], read by no one). Its order is [`Self::from_placed`]'s, so each
+    /// cell's plants of a kind lie in the order they lie in that cell's set.
+    ///
+    /// # Errors
+    ///
+    /// When they're more than [`MAX_SET_INSTANCES`].
+    pub fn far_trees<'a>(
+        sets: impl IntoIterator<Item = &'a ArchivedScatterSet>,
+        impostor: impl Fn(u32) -> bool,
+    ) -> Result<Self, ZoneError> {
+        let mut placed = Vec::new();
+        for set in sets {
+            placed.extend(set.plants().filter(|plant| impostor(plant.kind)));
+        }
+        if placed.len() > MAX_SET_INSTANCES {
+            let problem = format!(
+                "{} trees is more than the {MAX_SET_INSTANCES} a zone's far trees hold",
+                placed.len()
+            );
+            return Err(ZoneError::invalid("foliage: far trees", problem));
+        }
+        Ok(Self::from_placed([0, 0], placed))
+    }
 }
 
+/// The part a zone's far trees ([`ScatterSet::far_trees`], M6 W16c) are among its sub-assets: `far trees`. Never
+/// changed: its ID is derived from it.
+pub const FAR_TREES_PART: &str = "far trees";
+
 impl ArchivedScatterSet {
+    /// Each plant it holds, with its kind and its ID, in its order: by kind, then chunk, then ID.
+    pub fn plants(&self) -> impl Iterator<Item = Placed> + '_ {
+        self.runs.iter().flat_map(move |run| {
+            let first = run.first_chunk.to_native() as usize;
+            let chunks = &self.chunks[first..first + run.chunk_count.to_native() as usize];
+            let kind = run.kind.to_native();
+            chunks.iter().flat_map(move |chunk| {
+                let start = chunk.first.to_native() as usize;
+                (start..start + chunk.count.to_native() as usize).map(move |index| Placed {
+                    kind,
+                    id: self.ids[index].to_native(),
+                    instance: self.instance(index),
+                })
+            })
+        })
+    }
+
     /// Checks everything a reader leans on, whatever wrote these bytes: one ID an instance; runs by ascending
     /// kind sharing out the chunks, and chunks sharing out the instances, exactly and in order; each root
     /// finite and inside its chunk's square and bounds, and each chunk within the grid's coordinates; IDs

@@ -72,6 +72,7 @@ mod v28;
 mod v29;
 mod v30;
 mod v31;
+mod v32;
 mod v8;
 mod v9;
 
@@ -104,8 +105,9 @@ impl Versioned for Zone {
     /// beams, in the presentation's (M6 V10). 28: ambience, in the presentation's (M6 V9). 29: a weather plan's
     /// story flags' overrides, in the presentation's (M6 Y6). 30: floaters, in the presentation's (M6 H5). 31:
     /// whether its air is lit in froxels, in the presentation's (M6 V14a). 32: which instances are far dressing, in
-    /// the presentation's (M6 W22b). Versions 8 to 31 are still read ([`Zone::upgrade`]).
-    const VERSION: u32 = 32;
+    /// the presentation's (M6 W22b). 33: its far trees, in the presentation's (M6 W16c). Versions 8 to 32 are still
+    /// read ([`Zone::upgrade`]).
+    const VERSION: u32 = 33;
 }
 
 impl Versioned for ZoneSimulation {
@@ -298,6 +300,10 @@ pub struct ZonePresentation {
     /// What grows on it (M6 G1a): its foliage's kinds and a scatter set for each cell its layers reach, the
     /// [`foliage`](crate::foliage) module.
     pub foliage: Option<CookedZoneFoliage>,
+    /// Its far trees (M6 W16c): every cell's trees of its foliage's kinds with an impostor atlas, in one scatter set
+    /// a renderer draws where it holds no cell's own ([`ScatterSet::far_trees`](crate::foliage::ScatterSet::far_trees)).
+    /// `None` for a zone without foliage or whose foliage has no such kind.
+    pub far_trees: Option<AssetId>,
     /// Its atmosphere volumes and the looks they name (M6 V1): the [`atmosphere`](crate::atmosphere) module.
     pub atmosphere: CookedAtmosphere,
     /// Its terrain's layer table and a tile a cell at the cook's spacing (M6 W12a), one for each of
@@ -471,9 +477,11 @@ impl Zone {
     /// version 22 as one with no shelter tiles, version 23 as one with no fog volumes, version 24 as one whose
     /// surfaces name no terrain layer's kind, version 25 as one whose fog volumes have no darkness and whose
     /// lights don't flicker, version 26 as one with no beams, version 27 as one with no ambience, version 28 as
-    /// one whose weather plan has no story flags' overrides, version 29 as one with no floaters and version 30 as
-    /// one whose air isn't lit in froxels, each with the digest it had (cooker rule 2, for one release); an old
-    /// zone's air isn't lit in froxels, one before 30 has no floaters, one before 29 a plan with no overrides,
+    /// one whose weather plan has no story flags' overrides, version 29 as one with no floaters, version 30 as
+    /// one whose air isn't lit in froxels, version 31 as one with no far dressing and no far trees and version 32 as
+    /// one with no far trees, each with the digest it had (cooker rule 2, for one release); an old zone has no far
+    /// trees, none before 32 far dressing, none before 31 air lit in froxels, none before 30 floaters, none before 29
+    /// a plan with overrides,
     /// none before 28 names ambience, none before 27 has beams, none before 26 darkness or flicker, none before
     /// 25 surfaces that name a layer's kind, none before 24 fog volumes, none before 23 shelter (rain and snow
     /// fall through it as through open sky), none before 22 proxies, none before 21 placed effects, none before
@@ -511,6 +519,7 @@ impl Zone {
             v29::VERSION => v29::read(bytes)?,
             v30::VERSION => v30::read(bytes)?,
             v31::VERSION => v31::read(bytes)?,
+            v32::VERSION => v32::read(bytes)?,
             _ => return Err(sapphire_serialize::CookedError::Stale { found, current: Self::VERSION }.into()),
         };
         let cooked = zone.to_cooked()?;
@@ -766,7 +775,8 @@ impl ArchivedZone {
 
     /// What the zone names without holding: the meshes of its cells and instances, its probe grid, its
     /// reflection probes, its sky material, its water's materials and meshes, its foliage's kinds and scatter
-    /// sets, its terrain's layer table and tiles, and its shelter tiles (M6 W6), for the world to ask for and let go
+    /// sets and its far trees (M6 W16c), its terrain's layer table and tiles, and its shelter tiles (M6 W6), for
+    /// the world to ask for and let go
     /// of, and for a packer to place. Sorted, without repeats.
     pub fn presentation_references(&self) -> Vec<AssetId> {
         let presentation = &self.presentation;
@@ -786,6 +796,7 @@ impl ArchivedZone {
         let foliage = presentation.foliage.as_ref().into_iter().flat_map(|foliage| {
             std::iter::once(foliage.foliage).chain(foliage.cells.iter().map(|cell| cell.scatter))
         });
+        let far_trees = presentation.far_trees.as_ref().copied();
         let terrain =
             presentation.terrain.as_ref().into_iter().flat_map(ArchivedCookedZoneTerrain::references);
         let shelter = presentation.shelter.as_ref().into_iter().flat_map(|shelter| shelter.cells.iter());
@@ -797,6 +808,7 @@ impl ArchivedZone {
             .chain(sky)
             .chain(water)
             .chain(foliage)
+            .chain(far_trees)
             .chain(terrain)
             .chain(shelter)
             .collect();
@@ -1123,9 +1135,14 @@ impl ArchivedZone {
     }
 
     /// Whether its scatter sets are at most [`MAX_CELLS`](crate::foliage::MAX_CELLS), by ascending cell, each
-    /// once.
+    /// once, and its far trees (M6 W16c) are a foliage's.
     fn validate_foliage(&self) -> Result<(), ZoneError> {
-        let Some(foliage) = self.presentation.foliage.as_ref() else { return Ok(()) };
+        let Some(foliage) = self.presentation.foliage.as_ref() else {
+            if self.presentation.far_trees.is_some() {
+                return Err(ZoneError::invalid("far_trees", "a zone without foliage has no far trees"));
+            }
+            return Ok(());
+        };
         if foliage.cells.len() > crate::foliage::MAX_CELLS {
             let problem = format!("{} scatter sets is more than a zone may hold", foliage.cells.len());
             return Err(ZoneError::invalid("foliage", problem));
@@ -1537,6 +1554,7 @@ mod tests {
             terrain_layers: Vec::new(),
             proxies: std::collections::BTreeMap::new(),
             shelter: None,
+            far_trees: None,
         }
     }
 
@@ -4406,20 +4424,42 @@ mod tests {
         assert_eq!(digest(&dropped), digest(&lit.to_cooked().expect("write")), "the digest it had");
     }
 
-    /// A version 31 zone (M6 V14a's) is stale, and upgrades to today's: one with no far dressing, whose bytes are
-    /// those it had at this version, its floaters kept.
+    /// A version 31 zone (M6 V14a's) is stale, and upgrades to today's: one with no far dressing and no far trees,
+    /// whose bytes are those it had at this version, its floaters kept.
     #[test]
-    fn a_version_31_zone_upgrades_to_one_without_far_dressing() {
+    fn a_version_31_zone_upgrades_to_one_without_far_dressing_or_far_trees() {
         let current = floater_zone();
         let old = v31::write(&current);
         let message = Zone::read(&old).expect_err("stale").to_string();
         assert!(message.contains("schema version 31") && message.contains("recook"), "{message}");
         let upgraded = Zone::upgrade(&old).expect("reads").expect("version 31 bytes are rewritten");
         assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let read = Zone::read(&upgraded).expect("read");
+        assert!(read.presentation.far_trees.is_none(), "no far trees");
+        assert_eq!(read.presentation.floaters.len(), 1, "its floaters kept");
         let mut document = document();
         document.instances[2].far = true;
         let dropped = Zone::upgrade(&v31::write(&cook(&document))).expect("reads").expect("rewritten");
         let read = Zone::read(&dropped).expect("read");
         assert!(read.presentation.far.is_empty(), "no far dressing");
+    }
+
+    /// A version 32 zone (M6 W22b's) is stale, and upgrades to today's: one with no far trees, whose bytes are those
+    /// it had at this version, its far dressing and floaters kept.
+    #[test]
+    fn a_version_32_zone_upgrades_to_one_without_far_trees() {
+        let current = floater_zone();
+        let old = v32::write(&current);
+        let message = Zone::read(&old).expect_err("stale").to_string();
+        assert!(message.contains("schema version 32") && message.contains("recook"), "{message}");
+        let upgraded = Zone::upgrade(&old).expect("reads").expect("version 32 bytes are rewritten");
+        assert_eq!(upgraded.as_slice(), current.to_cooked().expect("write").as_slice(), "today's very bytes");
+        let read = Zone::read(&upgraded).expect("read");
+        assert!(read.presentation.far_trees.is_none(), "no far trees");
+        assert_eq!(read.presentation.floaters.len(), 1, "its floaters kept");
+        let mut document = document();
+        document.instances[2].far = true;
+        let kept = Zone::upgrade(&v32::write(&cook(&document))).expect("reads").expect("rewritten");
+        assert_eq!(Zone::read(&kept).expect("read").presentation.far.len(), 1, "its far dressing kept");
     }
 }

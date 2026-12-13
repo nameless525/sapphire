@@ -98,6 +98,7 @@ impl Small {
                 floaters: Vec::new(),
                 far: Vec::new(),
                 froxels: None,
+                far_trees: None,
             },
         };
         let encounter = format!(

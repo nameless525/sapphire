@@ -1,5 +1,5 @@
 //! Version 31 of the cooked zone (M6 V14a), frozen, read for one release after version 32 (cooker rule 2): the
-//! same halves with no far dressing (M6 W22b's `far`).
+//! same halves with no far dressing (M6 W22b's `far`) and no far trees (M6 W16c's `far_trees`).
 
 use bevy_reflect::TypePath;
 use sapphire_reflect::Versioned;
@@ -41,7 +41,7 @@ impl Versioned for ZoneV31 {
     const VERSION: u32 = VERSION;
 }
 
-/// [`ZonePresentation`] as version 31 wrote it: no far dressing.
+/// [`ZonePresentation`] as version 31 wrote it: no far dressing and no far trees.
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub(super) struct PresentationV31 {
     pub cell_size: f32,
@@ -145,11 +145,12 @@ impl From<PresentationV31> for ZonePresentation {
             ambience,
             floaters,
             far: Vec::new(),
+            far_trees: None,
         }
     }
 }
 
-/// `presentation` as version 31 wrote it, for tests: its far dressing dropped.
+/// `presentation` as version 31 wrote it, for tests: its far dressing and far trees dropped.
 #[cfg(test)]
 impl From<ZonePresentation> for PresentationV31 {
     fn from(presentation: ZonePresentation) -> Self {
@@ -186,6 +187,7 @@ impl From<ZonePresentation> for PresentationV31 {
             ambience,
             floaters,
             far: _,
+            far_trees: _,
         } = presentation;
         Self {
             cell_size,
@@ -232,7 +234,7 @@ pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
     Ok(Zone { simulation: old.simulation, presentation: old.presentation.into() })
 }
 
-/// `zone` written as version 31 would have, for tests: its far dressing dropped.
+/// `zone` written as version 31 would have, for tests: its far dressing and far trees dropped.
 #[cfg(test)]
 pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
     let Zone { simulation, presentation } = zone.clone();

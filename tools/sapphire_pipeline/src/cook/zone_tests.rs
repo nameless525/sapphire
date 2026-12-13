@@ -3127,6 +3127,73 @@ fn a_moved_placement_that_moves_no_tree_leaves_the_navmesh_alone() {
     );
 }
 
+fn far_trees_id() -> AssetId {
+    ZONE.sub_asset(sapphire_zone::foliage::FAR_TREES_PART)
+}
+
+/// A zone whose foliage has a kind with an impostor atlas (the grove's oak) cooks its far trees (M6 W16c): one
+/// scatter set the presentation names, holding each cell's trees of those kinds and nothing else, each cell's in its
+/// own set's order, the same bytes on one worker or eight. Its trunks never read them: they're joined from the cells'
+/// sets alone.
+#[test]
+fn a_zones_far_trees_are_its_cells_impostor_trees_in_their_order() {
+    let (tree, _, foliage) = foliage_tree("zone-far-trees", &placements());
+    tree.write_at(&foliage, trunked_grove().as_bytes());
+    let report = tree.cook();
+    let far = by_id(&report, far_trees_id());
+    assert!(far.output.ends_with("town.far.sscatter"), "{}", far.output.display());
+    let zone_bytes = read_zone(&report);
+    let zone = Zone::read(&zone_bytes).unwrap();
+    assert_eq!(zone.presentation.far_trees.as_ref(), Some(&far_trees_id()));
+    let bytes = read_aligned(&far.output);
+    let far_set = ScatterSet::read(&bytes).unwrap();
+    let kinds: BTreeSet<u32> = far_set.runs.iter().map(|run| run.kind.to_native()).collect();
+    assert_eq!(kinds, BTreeSet::from([0]), "the oaks alone, no fern or grass");
+
+    // Exactly the cells' oaks: each cell's, picked out of the list by where they stand, in its own set's order.
+    let all = plants_of(&bytes, 0);
+    let oaks = grove_plants(&report, 0);
+    assert!(oaks.len() > 10, "{} oaks", oaks.len());
+    let ids = |plants: &[(u64, [f32; 3])]| plants.iter().map(|(id, _)| *id).collect::<BTreeSet<u64>>();
+    assert_eq!((all.len(), ids(&all)), (oaks.len(), ids(&oaks)));
+    for cell in grove_cells() {
+        let own = plants_of(&read_aligned(&by_id(&report, scatter_id(cell.x, cell.z)).output), 0);
+        let held: Vec<(u64, [f32; 3])> = (all.iter())
+            .filter(|(_, [x, _, z])| {
+                [(x / 16.0).floor() as i32, (z / 16.0).floor() as i32] == [cell.x, cell.z]
+            })
+            .copied()
+            .collect();
+        assert_eq!(held, own, "cell {cell:?}");
+    }
+
+    // The trunks are joined from the sets: a capsule an oak, none twice for its far tree.
+    let joined = ColliderSet::from_cooked(&read_aligned(&by_id(&report, trunks_id()).output)).unwrap();
+    assert_eq!(trunks_of(&joined).len(), oaks.len());
+
+    // The same bytes on one worker or eight.
+    let cooked = |workers: usize| {
+        let out = tree.dir.path().join(format!("out-{workers}"));
+        let options = CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false };
+        let report = cook_dir_on(&tree.content(), &out, &options, workers).unwrap();
+        [far_trees_id(), ZONE].map(|id| fs::read(&by_id(&report, id).output).unwrap())
+    };
+    assert_eq!(cooked(1), cooked(8));
+    assert_eq!(cooked(1)[0], fs::read(&far.output).unwrap());
+}
+
+/// A zone whose foliage has no kind with an impostor atlas cooks no far trees and names none: its field draws as
+/// before them.
+#[test]
+fn a_zone_without_impostor_kinds_cooks_no_far_trees() {
+    let (tree, _, foliage) = foliage_tree("zone-no-far-trees", &placements());
+    tree.write_at(&foliage, grove_text().replace(", impostor: true", "").as_bytes());
+    let report = tree.cook();
+    assert!(report.assets.iter().all(|asset| asset.id != far_trees_id()), "no far trees cooked");
+    let zone_bytes = read_zone(&report);
+    assert_eq!(Zone::read(&zone_bytes).unwrap().presentation.far_trees.as_ref(), None);
+}
+
 /// [`placements`] at version 2 (M6 T8a), each with an ID of its own.
 fn placements_with_ids() -> String {
     let mut text = placements();

@@ -52,7 +52,9 @@ use crate::nav::{self, Triangle};
 /// The `.sscatter` writer. Bump the version whenever it changes output for the same document and ground, as a
 /// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b). 3: strokes (M6 G7).
 /// 4: standing on terrain (M6 G2b). 5: no grass, which the run time places about the camera (M6 W15a).
-/// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c).
+/// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c). It is also the only version
+/// stage of a zone's far trees (M6 W16c), cooked by the same recipe: a change to how they're gathered from the sets
+/// bumps it too.
 pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 6 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.

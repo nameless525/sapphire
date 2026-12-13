@@ -1,0 +1,245 @@
+//! Version 32 of the cooked zone (M6 W22b), frozen, read for one release after version 33 (cooker rule 2): the
+//! same halves with no far trees (M6 W16c's `far_trees`).
+
+use bevy_reflect::TypePath;
+use sapphire_reflect::Versioned;
+use sapphire_serialize::AssetId;
+
+use super::{
+    CookedInstance, CookedLight, CookedSpline, CookedZoneFoliage, PlaceContents, Zone, ZoneCell, ZoneError,
+    ZonePresentation, ZoneSimulation,
+};
+use crate::ambience::CookedZoneAmbience;
+use crate::atmosphere::CookedAtmosphere;
+use crate::beams::CookedBeam;
+use crate::effects::CookedEffect;
+use crate::floaters::CookedFloater;
+use crate::fog_volumes::CookedFogVolume;
+use crate::look::{ZoneFog, ZoneFroxels, ZoneWeather, ZoneWind};
+use crate::rooms::CookedRoom;
+use crate::shelter::CookedZoneShelter;
+use crate::sounds::CookedZoneSounds;
+use crate::surfaces::CookedSurfaces;
+use crate::terrain::CookedZoneTerrain;
+use crate::water::CookedWaterSurface;
+use crate::weather::CookedWeatherPlan;
+use crate::wind_volumes::CookedWindVolume;
+
+/// The version this reads.
+pub(super) const VERSION: u32 = 32;
+
+/// [`Zone`] as version 32 wrote it, under its name.
+#[derive(Clone, Debug, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+#[type_path = "sapphire::zone"]
+#[type_name = "Zone"]
+pub(super) struct ZoneV32 {
+    pub simulation: ZoneSimulation,
+    pub presentation: PresentationV32,
+}
+
+impl Versioned for ZoneV32 {
+    const VERSION: u32 = VERSION;
+}
+
+/// [`ZonePresentation`] as version 32 wrote it: no far trees.
+#[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
+pub(super) struct PresentationV32 {
+    pub cell_size: f32,
+    pub backdrop: Option<PlaceContents>,
+    pub cells: Vec<ZoneCell>,
+    pub instances: Vec<CookedInstance>,
+    pub lights: Vec<CookedLight>,
+    pub probes: Option<AssetId>,
+    pub reflections: Option<AssetId>,
+    pub day: Option<String>,
+    pub rigs: Option<String>,
+    pub splines: Vec<CookedSpline>,
+    pub sky: Option<AssetId>,
+    pub wind: Option<ZoneWind>,
+    pub weather: Option<ZoneWeather>,
+    pub fog: Option<ZoneFog>,
+    pub froxels: Option<ZoneFroxels>,
+    pub water: Vec<CookedWaterSurface>,
+    pub rooms: Vec<CookedRoom>,
+    pub weather_plan: Option<CookedWeatherPlan>,
+    pub foliage: Option<CookedZoneFoliage>,
+    pub atmosphere: CookedAtmosphere,
+    pub terrain: Option<CookedZoneTerrain>,
+    pub wind_volumes: Vec<CookedWindVolume>,
+    pub surfaces: Option<CookedSurfaces>,
+    pub sounds: CookedZoneSounds,
+    pub effects: Vec<CookedEffect>,
+    pub proxies: Vec<Option<AssetId>>,
+    pub shelter: Option<CookedZoneShelter>,
+    pub fog_volumes: Vec<CookedFogVolume>,
+    pub beams: Vec<CookedBeam>,
+    pub ambience: CookedZoneAmbience,
+    pub floaters: Vec<CookedFloater>,
+    pub far: Vec<u32>,
+}
+
+impl From<PresentationV32> for ZonePresentation {
+    fn from(old: PresentationV32) -> Self {
+        let PresentationV32 {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            froxels,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+            sounds,
+            effects,
+            proxies,
+            shelter,
+            fog_volumes,
+            beams,
+            ambience,
+            floaters,
+            far,
+        } = old;
+        Self {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            froxels,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+            sounds,
+            effects,
+            proxies,
+            shelter,
+            fog_volumes,
+            beams,
+            ambience,
+            floaters,
+            far,
+            far_trees: None,
+        }
+    }
+}
+
+/// `presentation` as version 32 wrote it, for tests: its far trees dropped.
+#[cfg(test)]
+impl From<ZonePresentation> for PresentationV32 {
+    fn from(presentation: ZonePresentation) -> Self {
+        let ZonePresentation {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            froxels,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+            sounds,
+            effects,
+            proxies,
+            shelter,
+            fog_volumes,
+            beams,
+            ambience,
+            floaters,
+            far,
+            far_trees: _,
+        } = presentation;
+        Self {
+            cell_size,
+            backdrop,
+            cells,
+            instances,
+            lights,
+            probes,
+            reflections,
+            day,
+            rigs,
+            splines,
+            sky,
+            wind,
+            weather,
+            fog,
+            froxels,
+            water,
+            rooms,
+            weather_plan,
+            foliage,
+            atmosphere,
+            terrain,
+            wind_volumes,
+            surfaces,
+            sounds,
+            effects,
+            proxies,
+            shelter,
+            fog_volumes,
+            beams,
+            ambience,
+            floaters,
+            far,
+        }
+    }
+}
+
+/// Version 32 bytes as a zone of today's version, unchecked past the archive: the caller writes and reads it
+/// back.
+pub(super) fn read(bytes: &[u8]) -> Result<Zone, ZoneError> {
+    let archived = sapphire_serialize::access::<ZoneV32>(bytes)?;
+    let old = rkyv::deserialize::<ZoneV32, rkyv::rancor::Error>(archived)
+        .map_err(|error| ZoneError::Cooked(error.into()))?;
+    Ok(Zone { simulation: old.simulation, presentation: old.presentation.into() })
+}
+
+/// `zone` written as version 32 would have, for tests: its far trees dropped.
+#[cfg(test)]
+pub(super) fn write(zone: &Zone) -> sapphire_serialize::cooked::AlignedVec {
+    let Zone { simulation, presentation } = zone.clone();
+    sapphire_serialize::to_cooked(&ZoneV32 { simulation, presentation: presentation.into() }).expect("writes")
+}

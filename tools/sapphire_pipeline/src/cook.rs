@@ -1347,6 +1347,7 @@ impl TextureOf {
             | Part::Ambient
             | Part::Scatter(_)
             | Part::Trunks
+            | Part::FarTrees
             | Part::Water(_)
             | Part::Terrain(_)
             | Part::ProxyMaterial
@@ -1693,6 +1694,7 @@ fn cook_held(
                 }
                 Part::Scatter(cell) => zone::scatter_path(&source_relative, *cell, recipe.extension),
                 Part::Trunks => zone::trunks_path(&source_relative, recipe.extension),
+                Part::FarTrees => zone::far_trees_path(&source_relative, recipe.extension),
                 Part::Water(body) => zone::water_path(&source_relative, *body, recipe.extension),
                 Part::Shelter(cell) => zone::shelter_path(&source_relative, *cell, recipe.extension),
                 Part::Terrain(cell) => zone::terrain::tile_path(&source_relative, *cell, recipe.extension),
@@ -1777,14 +1779,14 @@ fn cook_held(
     // kinds' palettes (M6 G4b) are resolved against their models' material slots, read cooked meshes and
     // their materials; variants and terrain layer tables read what they name; a
     // zone's scatter sets and water surfaces read cooked colliders, its colliders
-    // with trunks joined read its sets, its navmesh reads those or its document's, and a zone's `.szone` reads its
+    // with trunks joined and its far trees (M6 W16c) read its sets, its navmesh reads those or its document's, and a zone's `.szone` reads its
     // meshes and holds its navmesh's key, so those cook last, in that order. `others` read none of what those cook.
     let (own_zones, rest): (Vec<usize>, Vec<usize>) =
         (0..plan.len()).partition(|&index| plan[index].is_own_zone());
     let (scatter, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| matches!(plan[index].part, Part::Scatter(_) | Part::Water(_)));
     let (trunks, rest): (Vec<usize>, Vec<usize>) =
-        rest.into_iter().partition(|&index| plan[index].part == Part::Trunks);
+        rest.into_iter().partition(|&index| matches!(plan[index].part, Part::Trunks | Part::FarTrees));
     let (navigation, rest): (Vec<usize>, Vec<usize>) =
         rest.into_iter().partition(|&index| plan[index].part == Part::Navigation);
     let (mesh_readers, rest): (Vec<usize>, Vec<usize>) = rest.into_iter().partition(|&index| {
@@ -2287,6 +2289,8 @@ enum Part {
     Scatter(CellCoord),
     /// A zone's colliders with its trees' trunks joined (M6 G1b).
     Trunks,
+    /// A zone's far trees, gathered from its scatter sets (M6 W16c).
+    FarTrees,
     /// A zone's drawn surface of one lake or river, by its body's ID (M6 W3a).
     Water(u64),
     /// A zone's tile of terrain for one cell, at the cook's spacing (M6 W12a).
@@ -2609,6 +2613,11 @@ fn sub_assets(
                 part: Part::Trunks,
                 recipe: Recipe::zone_trunks(),
             });
+            let far_trees = plan.far_trees_id().map(|id| PlannedPart {
+                id,
+                part: Part::FarTrees,
+                recipe: Recipe::zone_scatter(),
+            });
             let water: Vec<PlannedPart> = (plan.water_bodies())
                 .map(|body| PlannedPart {
                     id: plan.water_id(body),
@@ -2636,6 +2645,7 @@ fn sub_assets(
                 .chain(terrain)
                 .chain(shelter)
                 .chain(colliders)
+                .chain(far_trees)
                 .collect();
             zones.insert(path.clone(), plan);
             Ok(parts)
@@ -3585,6 +3595,9 @@ fn asset_key(
         Part::Ambient => assets.zones[path].ambient_recipe(),
         Part::Scatter(cell) => assets.zones[path].scatter_recipe(*cell),
         Part::Trunks => assets.zones[path].foliage_recipe().expect("only a zone with foliage joins trunks"),
+        Part::FarTrees => {
+            assets.zones[path].foliage_recipe().expect("only a zone with foliage gathers far trees")
+        }
         Part::Water(body) => assets.zones[path].water_recipe(*body, cook),
         Part::Shelter(cell) => assets.zones[path].shelter_recipe(*cell, cook),
         Part::Terrain(cell) => {
@@ -3602,6 +3615,7 @@ fn asset_key(
         | Part::Ambient
         | Part::Scatter(_)
         | Part::Trunks
+        | Part::FarTrees
         | Part::Water(_)
         | Part::Terrain(_)
         | Part::Shelter(_)
@@ -3891,6 +3905,7 @@ fn cook_source(
         Part::Navigation => return cook_navigation(path, assets),
         Part::Scatter(cell) => return cook_scatter(path, *cell, assets),
         Part::Trunks => return cook_trunks(path, assets),
+        Part::FarTrees => return cook_far_trees(path, assets),
         Part::Water(body) => return cook_water(path, *body, cook, assets),
         Part::Shelter(cell) => {
             let plan = &assets.zones[path];
@@ -4343,6 +4358,16 @@ fn cook_trunks(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
         .collect::<Result<Vec<_>, CookError>>()?;
     let sets: Vec<&[u8]> = sets.iter().map(|set| set.as_slice()).collect();
     plan.cook_trunks(&colliders, &sets).map_err(plan_error(path, plan))
+}
+
+/// A zone's far trees (M6 W16c), from its cooked scatter sets.
+fn cook_far_trees(path: &Path, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
+    let plan = &assets.zones[path];
+    let sets = (plan.scatter_cells().iter())
+        .map(|&cell| cooked_part(path, plan.scatter_id(cell), "foliage", "a scatter set", assets))
+        .collect::<Result<Vec<_>, CookError>>()?;
+    let sets: Vec<&[u8]> = sets.iter().map(|set| set.as_slice()).collect();
+    plan.cook_far_trees(&sets).map_err(plan_error(path, plan))
 }
 
 /// The cooked bytes of the zone at `path`'s own part `id`, which cooked before what asks.
@@ -5919,6 +5944,14 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
             }
         }
         return Ok(dependencies);
+    }
+    // Its sets' bytes and the foliage document, which says which kinds have an atlas (M6 W16c).
+    if *part == Part::FarTrees {
+        let mut dependencies = Vec::new();
+        for &cell in plan.scatter_cells() {
+            dependencies.push(cooked_bytes(plan.scatter_id(cell), "foliage".to_owned(), "a scatter set")?);
+        }
+        return Ok(dependencies.into_iter().chain(foliage).collect());
     }
     // Its document's colliders, its sets' bytes and the foliage document (M6 G1b).
     if *part == Part::Trunks {

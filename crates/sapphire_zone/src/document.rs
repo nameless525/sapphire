@@ -695,6 +695,8 @@ pub struct ZoneGeometry {
     pub reflections: Option<AssetId>,
     /// The scatter sets planned for the document's `foliage`, if it names one.
     pub foliage: Option<CookedZoneFoliage>,
+    /// Its far trees (M6 W16c), a sub-asset of the zone, if its foliage has a kind with an impostor atlas.
+    pub far_trees: Option<AssetId>,
     /// The text of each look its atmosphere volumes name, in [`ZoneDocument::volume_looks`]' order.
     pub volume_looks: Vec<String>,
     /// Each ambience it and its volumes name, in [`ZoneDocument::named_ambience`]' order (M6 V9).
@@ -1274,6 +1276,7 @@ impl ZoneDocument {
             rooms: rooms::cook(&self.rooms),
             weather_plan,
             foliage: geometry.foliage,
+            far_trees: geometry.far_trees,
             atmosphere,
             terrain,
             wind_volumes: wind_volumes::cook(&self.wind_volumes)?,

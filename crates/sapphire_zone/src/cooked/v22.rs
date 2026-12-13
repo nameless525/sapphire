@@ -129,6 +129,7 @@ impl From<PresentationV22> for ZonePresentation {
             floaters: Vec::new(),
             froxels: None,
             far: Vec::new(),
+            far_trees: None,
         }
     }
 }
@@ -170,6 +171,7 @@ impl From<ZonePresentation> for PresentationV22 {
             floaters: _,
             froxels: _,
             far: _,
+            far_trees: _,
         } = presentation;
         Self {
             cell_size,

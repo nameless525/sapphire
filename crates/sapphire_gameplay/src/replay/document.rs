@@ -1050,6 +1050,7 @@ fn archive(
             floaters: Vec::new(),
             far: Vec::new(),
             froxels: None,
+            far_trees: None,
         },
     };
     Ok(zone.to_cooked()?)

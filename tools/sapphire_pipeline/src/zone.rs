@@ -617,6 +617,11 @@ pub fn trunks_path(relative: &Path, extension: &str) -> PathBuf {
     relative.with_file_name(format!("{}.trunks.{extension}", stem(relative)))
 }
 
+/// The file its far trees cook to (M6 W16c): `town.zone.ron` → `town.far.sscatter`.
+pub fn far_trees_path(relative: &Path, extension: &str) -> PathBuf {
+    relative.with_file_name(format!("{}.far.{extension}", stem(relative)))
+}
+
 /// The file a cell's shelter tile cooks to (M6 W6): `town.zone.ron` → `town.shelter.2.-1.sshelter`.
 pub fn shelter_path(relative: &Path, cell: CellCoord, extension: &str) -> PathBuf {
     relative.with_file_name(format!("{}.shelter.{}.{}.{extension}", stem(relative), cell.x, cell.z))
@@ -831,6 +836,8 @@ struct FoliagePlan {
     cells: Vec<CellCoord>,
     /// Whether a rule places a tree with a trunk, so the zone joins trunks to its colliders ([`trunks`]).
     trunks: bool,
+    /// Whether a kind has an impostor atlas, so the zone gathers its far trees from its sets (M6 W16c).
+    far: bool,
     /// What of the zone its rules keep off, as the scatter sets' keys hold it ([`ScatterRecipe::around`]).
     around: blake3::Hash,
     /// The ground the sets stand on, made by the first that cooks.
@@ -884,6 +891,8 @@ struct FoliageRecipe {
     id: AssetId,
     cells: Vec<[i32; 2]>,
     trunks: bool,
+    /// Whether it gathers far trees (M6 W16c).
+    far: bool,
 }
 
 /// What a piece in a cell adds to the scatter sets' keys when they keep off its footprint.
@@ -1351,14 +1360,41 @@ impl ZonePlan {
             .then(|| self.id.sub_asset(trunks::TRUNKS_PART))
     }
 
+    /// The ID of its far trees (M6 W16c, `sapphire_zone::foliage::ScatterSet::far_trees`), which it has if its
+    /// foliage has a kind with an impostor atlas, whatever its sets place: none for a zone without.
+    pub fn far_trees_id(&self) -> Option<AssetId> {
+        let far = self.foliage.as_ref().is_some_and(|foliage| foliage.far);
+        far.then(|| self.id.sub_asset(sapphire_zone::foliage::FAR_TREES_PART))
+    }
+
+    /// Gathers its far trees from its cooked scatter `sets` (M6 W16c): every plant of a kind with an impostor atlas,
+    /// its bytes and its ID as its set has them. They never reach its colliders: each trunk is joined once, from its
+    /// own cell's set ([`Self::cook_trunks`]).
+    pub fn cook_far_trees(&self, sets: &[&[u8]]) -> Result<Vec<u8>, ZoneCookError> {
+        let foliage = self.foliage.as_ref().expect("only a zone with impostor kinds gathers far trees");
+        let kinds = &foliage.document.kinds;
+        let impostor = |kind: u32| kinds.get(kind as usize).is_some_and(|kind| kind.impostor);
+        let read: Vec<&sapphire_zone::ArchivedScatterSet> = (sets.iter())
+            .map(|bytes| sapphire_zone::ScatterSet::read(bytes))
+            .collect::<Result<_, _>>()
+            .map_err(|error| foliage.error(error.into()))?;
+        let far = sapphire_zone::ScatterSet::far_trees(read, impostor)
+            .map_err(|error| foliage.error(error.into()))?;
+        let cooked = far.to_cooked().map_err(|error| foliage.error(error.into()))?;
+        sapphire_zone::ScatterSet::read(&cooked).map_err(|error| foliage.error(error.into()))?;
+        Ok(cooked.into_vec())
+    }
+
     /// What the key of its joined colliders, and of its `.szone`, holds of its foliage in place of the foliage
-    /// document's bytes: the document, the cells it plans and whether it has trunks. The sets' keys hold the rest.
+    /// document's bytes: the document, the cells it plans and whether it has trunks and far trees (M6 W16c). The sets'
+    /// keys hold the rest.
     pub fn foliage_recipe(&self) -> Option<blake3::Hash> {
         let foliage = self.foliage.as_ref()?;
         let recipe = FoliageRecipe {
             id: foliage.id,
             cells: foliage.cells.iter().map(|cell| [cell.x, cell.z]).collect(),
             trunks: foliage.trunks,
+            far: foliage.far,
         };
         Some(blake3::hash(&postcard::to_allocvec(&recipe).expect("a foliage recipe always encodes")))
     }
@@ -2224,12 +2260,14 @@ impl FoliagePlan {
         // Its value's every field, exactly (`f32`s round-trip through `Debug`), the strokes apart.
         let unstroked = FoliageDocument { strokes: Vec::new(), ..document.clone() };
         let unstroked = blake3::hash(format!("{unstroked:?}").as_bytes());
+        let far = document.impostor_kinds().next().is_some();
         Ok(Self {
             id,
             hash,
             unstroked,
             path,
             trunks: document.has_trunks(),
+            far,
             document,
             cells,
             around,
@@ -2956,6 +2994,7 @@ pub fn cook(
     let reflections = plan.reflections_id();
     let foliage = plan.cooked_foliage();
     let joined_colliders = plan.trunks_id();
+    let far_trees = plan.far_trees_id();
     let geometry = ZoneGeometry {
         meshes,
         instances,
@@ -2966,6 +3005,7 @@ pub fn cook(
         exit_packs,
         reflections,
         foliage,
+        far_trees,
         volume_looks,
         ambience: plan.ambience.iter().map(|file| file.ambience.clone()).collect(),
         joined_colliders,

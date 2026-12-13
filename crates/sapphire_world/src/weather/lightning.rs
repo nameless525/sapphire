@@ -28,6 +28,16 @@
 //!   ([`TimeOfDay::set_lightning_flash`](crate::tod::TimeOfDay::set_lightning_flash)), so a cave's volume keeps
 //!   it out. The flash's weight is also what V3's darkness is lifted by
 //!   ([`TimeOfDay::lightning_flash`](crate::tod::TimeOfDay::lightning_flash)).
+//! - **Its screen flash and the flash limiter** (M6 Z3, the particles review's R2): the flash over the whole frame
+//!   is a full-screen flash, so a fight's flash limiter rules it as it rules the cues' (WCAG 2.3.1, M4 A3). A stage
+//!   whose fight limits flashes sets a [`ScreenRule`] each frame ([`Lightning::set_screen_rule`]): each strike
+//!   that falls under it waits ([`Lightning::unruled`]) for the limiter to take it as one ordinary flash, its
+//!   stroke and return stroke together ([`Lightning::rule`]). At reduced flashes a strike is held as it falls and
+//!   never asks, so it spends none of the limiter's room on a flash it never draws. One the limiter holds, one
+//!   still waiting, and every one at reduced flashes is drawn under the flash threshold: its weight on the look
+//!   held to [`HELD_FLASH`] ([`Lightning::flash`]), and one swell everywhere: the clouds it lights over where it
+//!   fell ([`Lightning::flashes`]) take its pulse's swell ([`flash_swell`]: up, held over the dip, and away), never
+//!   a stroke and a return stroke. With no rule, as a stage without a fight has, every strike shows whole.
 //! - **The bolt** ([`Lightning::bolts`]): where it fell and turned to face the camera, for the stage to spawn as
 //!   one of the world's effects ([`BOLT_EFFECT`], a mesh effect of the world's library).
 //! - **The thunder** ([`Lightning::thunders`]): the strike's place, due [`Strike::thunder_delay`] after it (sound's
@@ -76,6 +86,34 @@ pub const LONGEST_STEP: f64 = 10.0;
 pub const MAX_FRAME_STRIKES: usize = 4;
 pub const MAX_THUNDERS: usize = 16;
 
+/// The most a held strike's flash weighs on the look over the whole frame (M6 Z3): reduced flashes' swing
+/// ([`EffectScale::SAFE_FLASH_SWING`](sapphire_look::post::EffectScale::SAFE_FLASH_SWING)), so the frame moves at
+/// most that share of its way to the flash's partial day, under WCAG 2.3.1's threshold of 0.1, and the pulse's dip
+/// between its stroke and return stroke (0.35 of its peak, at the farthest a third of [`FLASH_PEAK`]) never falls
+/// below it: one swell, never two.
+pub const HELD_FLASH: f32 = sapphire_look::post::EffectScale::SAFE_FLASH_SWING;
+
+/// How the next [`Lightning::update`] draws a strike's flash over the whole frame (M6 Z3): set each frame by a stage
+/// whose fight limits flashes, and gone after the update it rules, so a stage that stops setting it shows every
+/// strike whole.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScreenRule {
+    /// Reduced flashes (M4 A3): every strike's screen flash is held to [`HELD_FLASH`].
+    pub reduced: bool,
+}
+
+/// Whether a strike's flash shows over the whole frame (M6 Z3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Screen {
+    /// Whole: no rule, or the limiter let it through.
+    #[default]
+    Shown,
+    /// Fallen under a rule and not yet taken by the limiter: held, as it would be if the limiter held it.
+    Waiting,
+    /// The limiter held it: held to [`HELD_FLASH`].
+    Held,
+}
+
 /// The pulse's shape, `(seconds since the strike, weight)`, straight between: up at once, half down, up again on
 /// the return stroke, and away.
 const PULSE: [(f32, f32); 6] =
@@ -102,6 +140,15 @@ pub fn flash_pulse(since: f32) -> f32 {
     let next = PULSE.iter().position(|&(at, _)| at > since).unwrap_or(PULSE.len() - 1);
     let ((from, a), (to, b)) = (PULSE[next - 1], PULSE[next]);
     a + (b - a) * (since - from) / (to - from)
+}
+
+/// The flash's pulse as one swell (M6 Z3): [`flash_pulse`] with its dip between the stroke and the return stroke
+/// filled to the return stroke's height, so it rises once and falls once. What a held strike lights the clouds by.
+#[must_use]
+pub fn flash_swell(since: f32) -> f32 {
+    let ((stroke, _), (back, height)) = (PULSE[1], PULSE[3]);
+    let pulse = flash_pulse(since);
+    if since > stroke && since < back { pulse.max(height) } else { pulse }
 }
 
 /// The cell of the ground `position` stands over, [`CELL_METRES`] a side: what seeds its strikes beside the clock.
@@ -150,6 +197,12 @@ impl Strike {
     #[must_use]
     pub fn flash(&self, now: f64) -> f32 {
         flash_pulse((now - self.at) as f32) * self.strength()
+    }
+
+    /// Its flash's weight at `now` as one swell ([`flash_swell`]): a held strike's (M6 Z3).
+    #[must_use]
+    pub fn swell(&self, now: f64) -> f32 {
+        flash_swell((now - self.at) as f32) * self.strength()
     }
 }
 
@@ -249,6 +302,9 @@ pub struct LightningStats {
     /// Thunders that came due, handed to the audio: those it asked the mixer for are the stage audio's own count
     /// (`DeviceAudio::thunders_asked`), short of these while the mixer hasn't the thunder's cue.
     pub thunders: u64,
+    /// Strikes whose flash over the whole frame the flash limiter held (M6 Z3), drawn under the flash threshold. Those
+    /// held at reduced flashes, which never ask it, aren't counted.
+    pub held: u64,
     /// Strikes in a region's state that fell outside the region, which fell nowhere.
     pub outside: u64,
     /// Strikes past [`MAX_FRAME_STRIKES`] in a frame, and thunders past [`MAX_THUNDERS`] waiting.
@@ -275,8 +331,13 @@ pub struct LightningView {
 pub struct Lightning {
     /// The clock the last frame read, none before the first.
     last: Option<f64>,
-    /// The latest strikes, still flashing or done, with where each fell: a new one takes the oldest's place.
-    flashing: [Option<(Strike, Vec3)>; MAX_FRAME_STRIKES],
+    /// The latest strikes, still flashing or done, with where each fell and how their screen flash shows: a new one
+    /// takes the oldest's place.
+    flashing: [Option<(Strike, Vec3, Screen)>; MAX_FRAME_STRIKES],
+    /// The rule the next update draws strikes' screen flashes by, if a stage set one (M6 Z3).
+    rule: Option<ScreenRule>,
+    /// The rule the last update drew them by.
+    ruled: Option<ScreenRule>,
     /// Where each strike still flashing fell, and its flash's weight this frame.
     lit: [Option<(Vec3, f32)>; MAX_FRAME_STRIKES],
     /// Thunders on their way, with when they're due.
@@ -304,10 +365,51 @@ impl Lightning {
         *self = Self { stats, ..Self::default() };
     }
 
+    /// Sets the rule the next [`Self::update`] draws strikes' flashes over the whole frame by (M6 Z3, see the
+    /// [module docs](self)): a stage whose fight limits flashes sets it each frame. At reduced flashes any strike
+    /// still waiting is settled as held, unasked and uncounted in [`LightningStats::held`].
+    pub fn set_screen_rule(&mut self, rule: ScreenRule) {
+        self.rule = Some(rule);
+        if rule.reduced {
+            for (_, _, screen) in self.flashing.iter_mut().flatten() {
+                if *screen == Screen::Waiting {
+                    *screen = Screen::Held;
+                }
+            }
+        }
+    }
+
+    /// The strikes still flashing that fell under a rule and wait for the flash limiter to take them
+    /// ([`Self::rule`]), oldest first.
+    pub fn unruled(&self) -> impl Iterator<Item = Strike> + '_ {
+        let mut waiting = [None; MAX_FRAME_STRIKES];
+        for (slot, flashing) in waiting.iter_mut().zip(&self.flashing) {
+            *slot = flashing.filter(|&(_, _, screen)| screen == Screen::Waiting).map(|(strike, _, _)| strike);
+        }
+        waiting.sort_by(|a, b| {
+            let at = |strike: &Option<Strike>| strike.map_or(f64::INFINITY, |strike| strike.at);
+            at(a).total_cmp(&at(b))
+        });
+        waiting.into_iter().flatten()
+    }
+
+    /// The flash limiter's word on the waiting strike that fell at `at` ([`Self::unruled`]): `shown`, its flash
+    /// shows whole over the whole frame from the next update; held, under the flash threshold. A strike no longer
+    /// waiting is left as it is.
+    pub fn rule(&mut self, at: f64, shown: bool) {
+        for flashing in self.flashing.iter_mut().flatten() {
+            if flashing.0.at == at && flashing.2 == Screen::Waiting {
+                flashing.2 = if shown { Screen::Shown } else { Screen::Held };
+                self.stats.held += u64::from(!shown);
+            }
+        }
+    }
+
     /// One frame: the strikes the clock passed since the last frame, the flash at `view`'s time, and the thunders now
     /// due. `inside` says whether a place lies in the region whose state strikes, if one does. Allocates nothing.
     pub fn update(&mut self, view: LightningView, inside: Option<&dyn Fn(Vec3) -> bool>) {
         let now = view.seconds;
+        self.ruled = self.rule.take();
         self.bolts = [None; MAX_FRAME_STRIKES];
         self.thunders = [None; MAX_THUNDERS];
         let last = self.last.replace(now);
@@ -341,15 +443,21 @@ impl Lightning {
             }
         }
         self.flash = 0.0;
+        let reduced = self.ruled.is_some_and(|rule| rule.reduced);
         for (flashing, lit) in self.flashing.iter_mut().zip(&mut self.lit) {
             *lit = None;
-            if let Some((strike, place)) = *flashing {
+            if let Some((strike, place, screen)) = flashing {
                 if now - strike.at >= f64::from(FLASH_SECONDS) {
                     *flashing = None;
                 } else {
-                    let weight = strike.flash(now);
-                    self.flash = self.flash.max(weight);
-                    *lit = Some((place, weight));
+                    // A strike left waiting by a stage that no longer rules shows whole.
+                    if *screen == Screen::Waiting && self.ruled.is_none() {
+                        *screen = Screen::Shown;
+                    }
+                    let held = reduced || *screen != Screen::Shown;
+                    let weight = if held { strike.swell(now) } else { strike.flash(now) };
+                    self.flash = self.flash.max(if held { weight.min(HELD_FLASH) } else { weight });
+                    *lit = Some((*place, weight));
                 }
             }
         }
@@ -368,8 +476,8 @@ impl Lightning {
         let (Some(bolt), Some(flashing)) = (
             self.bolts.iter_mut().find(|bolt| bolt.is_none()),
             self.flashing.iter_mut().min_by(|a, b| {
-                let at = |strike: &Option<(Strike, Vec3)>| {
-                    strike.map_or(f64::NEG_INFINITY, |(strike, _)| strike.at)
+                let at = |strike: &Option<(Strike, Vec3, Screen)>| {
+                    strike.map_or(f64::NEG_INFINITY, |(strike, _, _)| strike.at)
                 };
                 at(a).total_cmp(&at(b))
             }),
@@ -381,7 +489,13 @@ impl Lightning {
         let toward = view.camera - place;
         let facing = det::quat_from_rotation_y(det::atan2(toward.x, toward.z));
         *bolt = Some(Bolt { strike, place, facing });
-        *flashing = Some((strike, place));
+        // At reduced flashes it's held as it falls, never asking the limiter (M6 Z3).
+        let screen = match self.ruled {
+            None => Screen::Shown,
+            Some(rule) if rule.reduced => Screen::Held,
+            Some(_) => Screen::Waiting,
+        };
+        *flashing = Some((strike, place, screen));
         self.stats.strikes += 1;
         let thunder = Thunder { place, distance: strike.distance };
         match self.waiting.iter_mut().find(|waiting| waiting.is_none()) {
@@ -403,15 +517,17 @@ impl Lightning {
         None
     }
 
-    /// The flash's weight this frame, 0 to [`FLASH_PEAK`]: what
-    /// [`TimeOfDay::set_lightning_flash`](crate::tod::TimeOfDay::set_lightning_flash) lays.
+    /// The flash's weight over the whole frame this frame, 0 to [`FLASH_PEAK`]: what
+    /// [`TimeOfDay::set_lightning_flash`](crate::tod::TimeOfDay::set_lightning_flash) lays. A strike the flash
+    /// limiter held or hasn't taken yet, and every strike at reduced flashes, weighs [`HELD_FLASH`] at most (M6 Z3).
     #[must_use]
     pub fn flash(&self) -> f32 {
         self.flash
     }
 
     /// Where each strike still flashing fell and its flash's weight this frame, at most [`MAX_FRAME_STRIKES`]: what
-    /// lights the storm deck from within over it and the storm cells near it (M6 Y4), read, never stepped.
+    /// lights the storm deck from within over it and the storm cells near it (M6 Y4), read, never stepped. Its
+    /// whole pulse while its flash over the whole frame shows, and one swell while that is held (M6 Z3).
     pub fn flashes(&self) -> impl Iterator<Item = (Vec3, f32)> + '_ {
         self.lit.iter().flatten().copied()
     }

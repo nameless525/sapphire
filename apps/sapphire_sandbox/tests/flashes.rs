@@ -12,6 +12,13 @@
 //! (the scripted fight about 70 s a setting on Metal here; CI's nightly run takes them on lavapipe). It
 //! captures at 480 × 270, as A3 measured: the analyser sizes its field by the height, so a smaller capture
 //! judges the same frame.
+//!
+//! `SAPPHIRE_FLASH_WEATHER=<state>` plays each fight under that weather state (`--weather-state`, M6 Z3): `storm`
+//! strikes lightning through the fight, whose flash over the whole frame the cues' flash limiter rules as one
+//! ordinary flash a strike, and holds under the flash threshold at reduced flashes (the particles review's R2).
+//! `SAPPHIRE_FLASH_STRIKE=<seconds>` forces a strike then too (`--strike <seconds>,0,300`, the nearest), and prints
+//! the transitions the general test found in its second: a strike let through, its stroke and return stroke
+//! together, measures as one flash (two transitions, its rise and its fall), which is how the limiter counts it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,6 +78,14 @@ fn the_fight_at(fight: &Fight, flashes: &str) -> FlashReport {
     let capture = temp.0.join("last.png");
     let workspace = workspace();
     let ticks = fight.ticks.to_string();
+    let weather = std::env::var("SAPPHIRE_FLASH_WEATHER").ok().filter(|state| !state.is_empty());
+    let weather = weather.iter().flat_map(|state| ["--weather-state", state.as_str()]);
+    let strike: Option<f32> = std::env::var("SAPPHIRE_FLASH_STRIKE")
+        .ok()
+        .filter(|seconds| !seconds.is_empty())
+        .map(|seconds| seconds.parse().expect("SAPPHIRE_FLASH_STRIKE is in seconds"));
+    let forced = strike.map(|seconds| format!("{seconds},0,300"));
+    let forced = forced.iter().flat_map(|strike| ["--strike", strike.as_str()]);
     let output = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
         .current_dir(&workspace)
         .args([
@@ -102,6 +117,8 @@ fn the_fight_at(fight: &Fight, flashes: &str) -> FlashReport {
             "--live-link",
             "off",
         ])
+        .args(weather)
+        .args(forced)
         .env("SAPPHIRE_LOG", "info")
         .env_remove("RUST_LOG")
         .env("SAPPHIRE_CONTENT_DIR", workspace.join("target").join("content").join("desktop"))
@@ -111,6 +128,13 @@ fn the_fight_at(fight: &Fight, flashes: &str) -> FlashReport {
     let log =
         format!("{}{}", String::from_utf8_lossy(&output.stderr), String::from_utf8_lossy(&output.stdout));
     assert!(output.status.success(), "it exited with {}:\n{log}", output.status);
+    // What the weather's lightning struck and the limiter held (M6 Z3), with `SAPPHIRE_FLASH_WEATHER`.
+    if let Some(line) = log.lines().find(|line| line.contains("the weather's lightning at the capture")) {
+        #[allow(clippy::print_stdout, reason = "read with --nocapture beside the scores")]
+        {
+            println!("{flashes}: {}: {}", fight.name, line.trim());
+        }
+    }
     let mut paths: Vec<PathBuf> = fs::read_dir(&frames)
         .expect("the frames")
         .map(|entry| entry.expect("a frame").path())
@@ -121,6 +145,23 @@ fn the_fight_at(fight: &Fight, flashes: &str) -> FlashReport {
     let mut analyser = FlashAnalyser::new(first.width, first.height, RATE).expect("a size and rate it reads");
     for path in &paths {
         analyser.push(&Image::read_png(path).expect("a PNG")).expect("the sequence's size");
+    }
+    if let Some(seconds) = strike {
+        // The general test's transitions in the forced strike's second (frames from its fall).
+        let first = (seconds * RATE as f32).round() as usize;
+        let transitions = analyser.trace()[0]
+            .iter()
+            .skip(first)
+            .take(RATE as usize)
+            .filter(|frame| frame.transition)
+            .count();
+        #[allow(clippy::print_stdout, reason = "read with --nocapture beside the scores")]
+        {
+            println!(
+                "{flashes}: {}: the strike at {seconds} s: {transitions} transitions in its second",
+                fight.name
+            );
+        }
     }
     analyser.report(Some(fight.ticks)).expect("every frame of the fight")
 }

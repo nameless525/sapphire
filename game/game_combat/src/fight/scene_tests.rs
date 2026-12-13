@@ -2398,3 +2398,50 @@ fn a_tier_change_reaches_the_trips_streaming() {
     scene.show.tier_changed(&mut scene.scene, TierId::MobileLow, phone);
     assert_eq!(scene.show.trips.settings, Some(phone));
 }
+
+/// A lightning strike in a fight at reduced flashes is held as it falls and never asks the cues' flash limiter
+/// (M6 Z3, the weather fixes' review S1), so a flash of the fight's own 0.3 s later still shows; at the default
+/// the strike, let through, is a flash of the fight's, and a shorter one of the cues' near it is held. Either way
+/// a held strike weighs no more than `HELD_FLASH` on the frame.
+#[test]
+fn a_strike_at_reduced_flashes_spends_none_of_the_fights_flashes() {
+    use sapphire_render::EffectScale;
+    use sapphire_world::weather::lightning::{FLASH_SECONDS, HELD_FLASH, NEAREST, Strike};
+
+    // The fight's cue flash `after` ticks past the strike's fall, 0.3 s long: whether it shows, and the frame's
+    // heaviest lightning flash.
+    let run = |reduced: bool, after: u32| {
+        let mut staged = scene();
+        staged.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table resolves");
+        if reduced {
+            staged
+                .show
+                .set_effect_scale(EffectScale { flash_swing: EffectScale::SAFE_FLASH_SWING, motion: 1.0 });
+        }
+        staged.scene.strike(Strike { at: 0.5, bearing: 0.0, distance: NEAREST });
+        let (mut fell, mut shown, mut heaviest) = (None, None, 0.0_f32);
+        for tick in 0..120 {
+            staged.step();
+            staged.end_cue_frame(1.0 / TICK_HZ as f32, 1.0 / TICK_HZ as f32, 1.0, &mut ());
+            staged.frame_packet(1.0, Some((64, 36)));
+            staged.end_frame();
+            heaviest = heaviest.max(staged.scene.lightning().flash());
+            if fell.is_none() && staged.scene.lightning_stats().strikes > 0 {
+                fell = Some(tick);
+            }
+            if fell.is_some_and(|fell| tick == fell + after) {
+                shown = Some(staged.show.cues.as_mut().expect("cues").admit_flash(0.3));
+            }
+        }
+        (shown.expect("the strike fell, and the cue came after it"), heaviest)
+    };
+    let quarter = (0.3 * TICK_HZ as f32) as u32;
+    let (shown, heaviest) = run(true, quarter);
+    assert!(shown, "at reduced, the fight's flash 0.3 s after a strike shows");
+    assert!(heaviest > 0.0 && heaviest <= HELD_FLASH, "{heaviest}");
+    // At the default, past the strike's own flash and within its second: shorter, so held.
+    let past = (FLASH_SECONDS * TICK_HZ as f32) as u32 + 6;
+    let (shown, heaviest) = run(false, past);
+    assert!(!shown && heaviest > HELD_FLASH, "the strike was a flash of the fight's: {heaviest}");
+    assert!(run(true, past).0, "and at reduced it wasn't");
+}

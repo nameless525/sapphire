@@ -758,6 +758,13 @@ impl CueDispatcher {
         self.flashes.note(self.seconds, length, FlashRank::Ordinary);
         self.flashes.cutin = Some(self.seconds);
     }
+
+    /// Asks the limiter for a full-screen flash from outside the table, `length` seconds long from now, ruled as an
+    /// ordinary flash of the table's is ([`FlashRank::Ordinary`]), and taken as let through if it may show: a
+    /// lightning strike's, its stroke and return stroke together (M6 Z3).
+    pub fn admit_flash(&mut self, length: f32) -> bool {
+        self.flashes.admit(self.seconds, length, FlashRank::Ordinary)
+    }
 }
 
 /// The last two full-screen flashes let through, oldest first, each by when it started and ended in real
@@ -1806,6 +1813,34 @@ mod tests {
         }
         // At N15's lengths the skill's flash and the lines aren't flashes; W27's longer ones may make them so.
         assert!(shipped.iter().flatten().count() >= 2, "the shipped ladder has flashes: {shipped:?}");
+    }
+
+    /// A lightning strike asked of the limiter as an ordinary flash (M6 Z3, the particles review's R2): a strike
+    /// alone shows; within a second of a flash shown it shows only if it's longer or blends into it; and near two
+    /// it's held, so a storm in a fight never makes a third flash in a second.
+    #[test]
+    fn lightning_asks_the_limiter_as_an_ordinary_flash() {
+        let run = |dispatcher: &mut CueDispatcher, seconds: f32| {
+            for _ in 0..(seconds / TICK).round() as u32 {
+                dispatcher.end_frame(TICK, &mut ());
+            }
+        };
+        let strike = 0.55;
+        let mut storm = dispatcher(Vec::new());
+        assert!(storm.admit_flash(strike), "a strike alone shows");
+        // Past its flash, within its second, and no longer: held (one starting while it shows blends into it).
+        run(&mut storm, 0.6);
+        assert!(!storm.admit_flash(strike), "one no longer within its second is held");
+        run(&mut storm, 1.2);
+        assert!(storm.admit_flash(strike), "and one past its second shows");
+        // A cut-in's panel, then two strikes: the first shows as the panel's second flash, longer; the next, near
+        // two, is held whatever its length.
+        let mut fight = dispatcher(Vec::new());
+        fight.note_cutin(0.3);
+        run(&mut fight, 0.25);
+        assert!(fight.admit_flash(strike), "the second flash of its second");
+        run(&mut fight, 0.25);
+        assert!(!fight.admit_flash(1.0), "never a third");
     }
 
     /// Every ink the shipped table's cues take the world to keeps its hue on screen (M6 N15): its luminance, each channel

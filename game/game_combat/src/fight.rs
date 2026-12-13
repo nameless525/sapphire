@@ -57,6 +57,7 @@ use sapphire_world::light_rig::{CharacterLightRig, LightRigId};
 #[cfg(feature = "dev")]
 use sapphire_world::screen_effects::EffectLibrary;
 use sapphire_world::streaming::StreamSettings;
+use sapphire_world::weather::lightning::ScreenRule;
 use sapphire_zone::{SurfaceMap, TerrainTile};
 
 use crate::LOG_TARGET;
@@ -1766,6 +1767,10 @@ impl FightShow {
         rumble: &mut dyn RumbleSink,
     ) {
         let Some(cues) = &mut self.cues else { return };
+        // The weather's lightning flashes over the whole frame under the cues' flash limiter, as one ordinary flash a
+        // strike, and under the flash threshold at reduced flashes (M6 Z3, the particles review's R2).
+        let rule = ScreenRule { reduced: self.effect_scale.flash_swing < 1.0 };
+        scene.rule_lightning(rule, |seconds| cues.admit_flash(seconds));
         if let Some(cutins) = &mut self.cutins {
             // Asked for by this frame's steps, before the frame's end clears them, then moved on by the view's time.
             let player = self.fixed_fighters[0].as_ref().map(|fixed| fixed.actor);

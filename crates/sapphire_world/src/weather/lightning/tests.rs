@@ -140,6 +140,11 @@ fn a_flash_pulses_by_its_strikes_distance() {
     assert_eq!(flash_pulse(-1.0), 0.0);
     assert_eq!(flash_pulse(0.02), 1.0);
     assert!((flash_pulse(0.05) - 0.675).abs() < 1e-6);
+    assert_eq!(
+        (flash_swell(0.05), flash_swell(0.02), flash_swell(0.2)),
+        (0.85, 1.0, flash_pulse(0.2)),
+        "one swell"
+    );
     assert!(flash_pulse(0.13) > flash_pulse(0.08), "a return stroke");
     assert_eq!(flash_pulse(FLASH_SECONDS), 0.0);
     assert_eq!(flash_pulse(f32::NAN), 0.0);
@@ -236,4 +241,87 @@ fn the_flash_keys_the_sky_clouds_ambient_and_the_characters_key() {
     let groups: Vec<TodGroup> = flash_look().groups().iter().collect();
     assert_eq!(groups, [TodGroup::Sky, TodGroup::Ambient, TodGroup::Character, TodGroup::Clouds]);
     assert_eq!(flash_look().keys().len(), 1, "the same at every hour");
+}
+
+/// Under a stage's rule (M6 Z3, the particles review's R2): a strike waits for the flash limiter, held under the
+/// flash threshold over the whole frame until it's taken; one let through shows whole, one held stays a single
+/// swell under it, and at reduced flashes every one does. The clouds over where it fell take the same swell while
+/// it's held, as high as a shown strike's two strokes, and a stage that stops ruling shows every strike whole.
+#[test]
+fn the_flash_limiter_rules_a_strikes_flash_over_the_whole_frame() {
+    // Between two frames, so the frame it falls on shows its flash.
+    let near = Strike { at: 1.005, bearing: 0.0, distance: NEAREST };
+    let frames = |lightning: &mut Lightning, rule: Option<ScreenRule>, shown: Option<bool>| {
+        let (mut screen, mut clouds) = (Vec::new(), Vec::new());
+        lightning.update(view(0.9, 0.0), None);
+        lightning.strike(near);
+        for frame in 0..40 {
+            if let Some(rule) = rule {
+                lightning.set_screen_rule(rule);
+            }
+            // The limiter takes the strike a frame after it fell.
+            let waiting = lightning.unruled().next();
+            if let Some(shown) = shown
+                && let Some(strike) = waiting
+            {
+                lightning.rule(strike.at, shown);
+            }
+            lightning.update(view(1.0 + f64::from(frame) / 60.0, 0.0), None);
+            screen.push(lightning.flash());
+            clouds.push(lightning.flashes().map(|(_, weight)| weight).fold(0.0, f32::max));
+        }
+        (screen, clouds)
+    };
+    let peak = |weights: &[f32]| weights.iter().copied().fold(0.0, f32::max);
+    // No rule: whole.
+    let (whole, whole_clouds) = frames(&mut Lightning::default(), None, None);
+    assert!(peak(&whole) > 0.5 && peak(&whole) <= FLASH_PEAK, "{whole:?}");
+    // Let through: whole from the frame after it fell, which waits under the threshold.
+    let (shown, shown_clouds) = frames(&mut Lightning::default(), Some(ScreenRule::default()), Some(true));
+    assert!(shown[1] > 0.0 && shown[1] <= HELD_FLASH && peak(&shown) > 0.5, "{shown:?}");
+    assert_eq!(shown_clouds, whole_clouds, "the clouds' pulse whole");
+    // Held, and every strike at reduced flashes: never past the threshold, and one swell: up, level, down.
+    let mut held_lightning = Lightning::default();
+    let (held, held_clouds) = frames(&mut held_lightning, Some(ScreenRule::default()), Some(false));
+    // At reduced flashes a strike is held as it falls and never waits for the limiter (M6 Z3), so it spends none
+    // of its room; the limiter's `held` counts it not.
+    let reduced = ScreenRule { reduced: true };
+    let mut low_lightning = Lightning::default();
+    low_lightning.update(view(0.9, 0.0), None);
+    low_lightning.strike(near);
+    low_lightning.set_screen_rule(reduced);
+    low_lightning.update(view(1.01, 0.0), None);
+    assert_eq!((low_lightning.unruled().count(), low_lightning.stats().held), (0, 0), "never asks");
+    // One that fell under the default rule, still waiting, is settled as held, unasked and uncounted, when the
+    // rule turns to reduced.
+    let mut turned = Lightning::default();
+    turned.update(view(0.9, 0.0), None);
+    turned.strike(near);
+    turned.set_screen_rule(ScreenRule::default());
+    turned.update(view(1.01, 0.0), None);
+    assert_eq!(turned.unruled().count(), 1, "waiting under the default rule");
+    turned.set_screen_rule(reduced);
+    assert_eq!((turned.unruled().count(), turned.stats().held), (0, 0), "settled, unasked");
+    let (low, _) = frames(&mut Lightning::default(), Some(reduced), Some(true));
+    for weights in [&held, &low] {
+        assert!(peak(weights) <= HELD_FLASH && peak(weights) > 0.0, "{weights:?}");
+        let turns = weights.windows(3).filter(|w| (w[1] - w[0]) * (w[2] - w[1]) < 0.0).count();
+        assert_eq!(turns, 0, "no return stroke over the frame: {weights:?}");
+    }
+    // A held strike still lights the clouds, as high, but as one swell (M6 Z3): up, then down, never up again.
+    assert_eq!(peak(&held_clouds), peak(&whole_clouds), "as high");
+    let falls = held_clouds.iter().position(|&w| w == peak(&held_clouds)).expect("a peak");
+    assert!(held_clouds[falls..].windows(2).all(|w| w[1] <= w[0]), "one swell: {held_clouds:?}");
+    let whole_turns = whole_clouds.windows(3).filter(|w| (w[1] - w[0]) * (w[2] - w[1]) < 0.0).count();
+    assert!(whole_turns >= 2, "a shown strike's clouds keep both strokes: {whole_clouds:?}");
+    assert_eq!(held_lightning.stats().held, 1);
+    // A rule that stops: the strike waiting shows whole.
+    let mut stopped = Lightning::default();
+    stopped.update(view(0.9, 0.0), None);
+    stopped.strike(near);
+    stopped.set_screen_rule(ScreenRule::default());
+    stopped.update(view(1.01, 0.0), None);
+    assert_eq!(stopped.unruled().count(), 1);
+    stopped.update(view(1.02, 0.0), None);
+    assert!(stopped.flash() > 0.5 && stopped.unruled().count() == 0, "{}", stopped.flash());
 }

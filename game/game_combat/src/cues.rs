@@ -1018,6 +1018,12 @@ impl CueShow {
         self.dispatcher.note_cutin(seconds);
     }
 
+    /// Asks the flash limiter for an ordinary flash from outside the table, `seconds` long from now: a lightning
+    /// strike's (M6 Z3, [`sapphire_cues::CueDispatcher::admit_flash`]).
+    pub(crate) fn admit_flash(&mut self, seconds: f32) -> bool {
+        self.dispatcher.admit_flash(seconds)
+    }
+
     /// The names of the cut-ins its table's rows ask for, each once.
     pub(crate) fn cutin_names(&self) -> &[Box<str>] {
         self.dispatcher.cutin_names()

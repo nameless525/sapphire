@@ -138,7 +138,8 @@ use sapphire_world::shed::{ShedStats, Shedding, leaf_budget};
 use sapphire_world::tod::weather::{WeatherBlend, WeatherDocument, WeatherError};
 use sapphire_world::tod::{self, TimeOfDay, tick_time_of_day};
 use sapphire_world::weather::lightning::{
-    BOLT_EFFECT, Lightning, LightningStats, LightningView, Strike, Thunder,
+    BOLT_EFFECT, FLASH_SECONDS, Lightning, LightningStats, LightningView, MAX_FRAME_STRIKES, ScreenRule,
+    Strike, Thunder,
 };
 use sapphire_world::weather::{
     Temperature, WeatherAudio, WeatherClock, WeatherOverride, WeatherPlan, WeatherSetup, WeatherSystem,
@@ -3693,6 +3694,28 @@ impl Scene {
     /// forces a strike (the sandbox's `--strike`).
     pub fn strike(&mut self, strike: Strike) {
         self.lightning.strike(strike);
+    }
+
+    /// Rules the weather's lightning's flash over the whole frame by a fight's flash limiter (M6 Z3, the particles
+    /// review's R2; [`Lightning::set_screen_rule`]), for a stage to call each frame its fight's cues play: `rule` for
+    /// the next frame's strikes, and `admit` asked of each strike waiting whether its flash, stroke and return stroke
+    /// together ([`FLASH_SECONDS`] long), may show as one ordinary flash. One it holds, and every one under a rule
+    /// at reduced flashes, still lights the clouds as one swell, its flash over the frame drawn under the flash
+    /// threshold. At reduced flashes nothing is asked: a strike drawn under the threshold takes none of the
+    /// limiter's room from the fight's own flashes (M6 Z3, the weather fixes' review S1).
+    pub fn rule_lightning(&mut self, rule: ScreenRule, mut admit: impl FnMut(f32) -> bool) {
+        if rule.reduced {
+            self.lightning.set_screen_rule(rule);
+            return;
+        }
+        let mut waiting = [None; MAX_FRAME_STRIKES];
+        for (slot, strike) in waiting.iter_mut().zip(self.lightning.unruled()) {
+            *slot = Some(strike.at);
+        }
+        for at in waiting.into_iter().flatten() {
+            self.lightning.rule(at, admit(FLASH_SECONDS));
+        }
+        self.lightning.set_screen_rule(rule);
     }
 
     /// Keeps the motes' arm's copies of `drift_motes` playing (M6 N8b): ceil(the tier's stateless particles / a

@@ -38,6 +38,7 @@
 //! | `non-ascii-path` | error | A source whose path under the root isn't ASCII: file systems store such names in different forms (macOS decomposes them), so a tree checked out elsewhere can name another file. |
 //! | `misplaced-role` | error | A role on a sidecar that isn't a mesh's. |
 //! | `unchecked-map` | warning | A role mesh binding a material or map that isn't in the tree checked (a check of a subfolder): `map-size` judges none of them, and one warning names them all (M6 Z3). |
+//! | `input-outside-tree` | warning | An image a map document names (an ILM's, a face SDF's or a layer mask's) that `..` takes out of the tree checked: it cooks where the file is, and on no checkout of the tree alone (M6 Z3). |
 //! | `unbound-slot` | warning | A role mesh's slot no material document is bound to: it draws the material its importer made. |
 //! | `vroid-eye-layer` | warning | A VRM's unbound slot named as VRoid Studio names an eye's part (`EyeExtra_00_EYE`) that [`vroid_eye_layer`] doesn't know: it fell back to drawing no eye layer. |
 //! | `vroid-region-light` | warning | A VRM's unbound slot named as VRoid names hair or skin but without its group (`Hair_00_hair`): it fell back to no region light ([`vroid_region_gi`]). |
@@ -162,6 +163,7 @@ use crate::{audit, character_maps, merge, procedural};
 /// 7, too: each row rule's message names the sidecar field that meets it, or its waiver.
 /// 7, too: `terrain-document` names a layers or tile file by its path under the root.
 /// 7, too: `unchecked-map`, of a role mesh's materials and maps outside the tree checked.
+/// 7, too: `input-outside-tree`, of a map document's image that `..` takes out of the tree.
 pub const CHECKER: Stage = Stage { name: "content check", version: 7 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
@@ -360,6 +362,7 @@ pub enum Rule {
     TerrainDocument,
     VineOffFace,
     UncheckedMap,
+    InputOutsideTree,
 }
 
 impl Rule {
@@ -392,6 +395,7 @@ impl Rule {
             Self::TerrainDocument => "terrain-document",
             Self::VineOffFace => "vine-off-face",
             Self::UncheckedMap => "unchecked-map",
+            Self::InputOutsideTree => "input-outside-tree",
         }
     }
 
@@ -405,7 +409,8 @@ impl Rule {
             | Self::UnmarkedExport
             | Self::VineOffFace
             | Self::IdleStrokes
-            | Self::UncheckedMap => Severity::Warning,
+            | Self::UncheckedMap
+            | Self::InputOutsideTree => Severity::Warning,
             Self::Triangles
             | Self::Joints
             | Self::Slots
@@ -619,6 +624,7 @@ pub fn check_resolved(
     }
     let character_maps = check.character_maps(&assets)?;
     check.device_sizes(&assets)?;
+    check.inputs_outside(&assets)?;
     let mut meshes = Vec::new();
     // The bases some variant names, whose cooks and figures the variants are judged over: kept for those alone.
     let variants: Vec<&SourceAsset> = assets
@@ -969,6 +975,33 @@ impl<'a> Checker<'a> {
     fn device_sizes(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
         for asset in assets {
             self.shape(asset.meta.id)?;
+        }
+        Ok(())
+    }
+
+    /// `input-outside-tree`: each image a map document names that `..` takes out of the tree checked. It cooks
+    /// here, where the file is, and on no checkout of the tree alone.
+    fn inputs_outside(&mut self, assets: &[&SourceAsset]) -> Result<(), CheckError> {
+        for asset in assets {
+            let ImportSettings::CharacterMap(settings, _) = &asset.meta.importer else { continue };
+            // A document that doesn't read is its cook's to refuse.
+            let Ok(inputs) = character_maps::inputs(settings.kind(), &read(asset, self.files)?) else {
+                continue;
+            };
+            for input in inputs {
+                let Ok(resolved) = character_maps::resolve_input(&asset.path, &input) else { continue };
+                // Under the root with no `..` left: a root of `.` keeps the `..` that leaves it.
+                let inside = resolved.strip_prefix(self.root).is_ok_and(|under| {
+                    !under.components().any(|component| component == std::path::Component::ParentDir)
+                });
+                if !inside {
+                    let message = format!(
+                        "it names {input:?}, outside the tree checked: if that is the content root, a checkout \
+                         hasn't the image, so move it in, beside the document; if not, check the content root"
+                    );
+                    self.find(asset, Rule::InputOutsideTree, None, message);
+                }
+            }
         }
         Ok(())
     }

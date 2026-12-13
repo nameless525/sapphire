@@ -1316,6 +1316,50 @@ fn a_check_of_a_subfolder_names_the_maps_it_skipped() {
     assert!(message.contains("`map-size`") && report.passes(), "a warning: {message}");
 }
 
+/// An image a map document names outside its content tree (`..`) is warned of (M6 Z3): it cooks here, and a
+/// checkout of the tree alone hasn't it.
+#[test]
+fn a_map_input_outside_the_tree_is_warned_of() {
+    let tree = Tree::new("outside_input");
+    let ids = tree.root().join("art/ids.png");
+    fs::create_dir_all(ids.parent().unwrap()).unwrap();
+    fs::write(&ids, samples::png(8, |_, _| [0, 0, 0, 255])).unwrap();
+    let ilm = r#"(type: "sapphire::pipeline::IlmMap", version: 1, data: (material_id: Image(path: "../../art/ids.png")))"#;
+    let settings = MapKind::Ilm.default_settings();
+    tree.source(
+        "content/body/body.ilm.ron",
+        ilm.as_bytes(),
+        ImportSettings::CharacterMap(settings, MaxSize::NONE),
+        None,
+    );
+
+    let report = check(&tree.root().join("content")).unwrap();
+    assert_eq!(found(&report), [("body/body.ilm.ron", Rule::InputOutsideTree, None, false)], "{report}");
+    let message = &report.findings[0].message;
+    assert!(
+        message.contains("\"../../art/ids.png\"") && message.contains("outside the tree checked"),
+        "{message}"
+    );
+
+    // An image inside the content tree, named from a subfolder checked alone: outside that subfolder, and the
+    // message doesn't say it's outside the content tree; a check of the content root is quiet.
+    let shared = tree.root().join("content/shared/ids.png");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(&shared, samples::png(8, |_, _| [0, 0, 0, 255])).unwrap();
+    let inside = r#"(type: "sapphire::pipeline::IlmMap", version: 1, data: (material_id: Image(path: "../shared/ids.png")))"#;
+    fs::write(tree.root().join("content/body/body.ilm.ron"), inside).unwrap();
+    assert!(check(&tree.root().join("content")).unwrap().findings.is_empty());
+    let report = check(&tree.root().join("content/body")).unwrap();
+    assert_eq!(found(&report), [("body.ilm.ron", Rule::InputOutsideTree, None, false)], "{report}");
+    let message = &report.findings[0].message;
+    assert!(
+        message.contains("outside the tree checked: if that is the content root")
+            && message.contains("if not, check the content root")
+            && !message.contains("outside the content tree"),
+        "{message}"
+    );
+}
+
 /// A terrain (M6 W12a) is held by its field as a cook holds it: a zone whose cells don't fit its tiles, a document
 /// naming a tile that isn't one of the tree's, and a tile whose header is malformed; the same terrain under a zone
 /// of the right cells passes.

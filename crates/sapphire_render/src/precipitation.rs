@@ -106,6 +106,35 @@ const CURL_CONSTANT: &str = "PRECIP_CURL";
 /// The most layers a frame draws: the weather frame's (`WeatherFrame::precipitation`).
 pub const MAX_LAYERS: usize = 3;
 
+/// How many kinds fall ([`PrecipitationKind`]): a frame's layers are each a kind, and each kind's draw keeps its
+/// seed and its sheets' phases wherever the frame lists it (M6 Z3).
+const KIND_COUNT: usize = 4;
+
+/// Where `kind`'s draw keeps its sheets' phases, below [`KIND_COUNT`] (M6 Z3): what [`pack`] indexes by. The match
+/// is exhaustive, so a new kind doesn't compile until it's placed, and the check under it fails the build unless
+/// every place is the kind's own number and its look's (its seed's), each below `KIND_COUNT`.
+const fn kind_place(kind: PrecipitationKind) -> usize {
+    match kind {
+        PrecipitationKind::Rain => 0,
+        PrecipitationKind::Snow => 1,
+        PrecipitationKind::Hail => 2,
+        PrecipitationKind::Dust => 3,
+    }
+}
+
+const _: () = {
+    let kinds =
+        [PrecipitationKind::Rain, PrecipitationKind::Snow, PrecipitationKind::Hail, PrecipitationKind::Dust];
+    let mut index = 0;
+    while index < kinds.len() {
+        let kind = kinds[index];
+        let place = kind_place(kind);
+        assert!(place < KIND_COUNT && place == kind as usize && place == KindLook::of(kind).kind as usize);
+        index += 1;
+    }
+    assert!(kinds.len() == KIND_COUNT);
+};
+
 /// The most drops a tier may draw at a layer's full density.
 pub const MAX_DROPS: u32 = 65_536;
 
@@ -424,7 +453,7 @@ impl KindLook {
     };
 
     /// The look of `kind`.
-    fn of(kind: PrecipitationKind) -> Self {
+    const fn of(kind: PrecipitationKind) -> Self {
         match kind {
             PrecipitationKind::Rain => Self::RAIN,
             PrecipitationKind::Snow => Self::SNOW,
@@ -456,11 +485,10 @@ pub(crate) struct GpuLayer {
 const _: () = assert!(size_of::<GpuLayer>() as u64 <= LAYER_STRIDE);
 
 impl GpuLayer {
-    /// Layer `index` of a frame, drawing `sheets` and `drops` over them, under the shelter at `place`.
+    /// A layer of a frame, drawing `sheets` and `drops` over them, under the shelter at `place`.
     fn new(
         layer: &Layer,
         look: &KindLook,
-        index: usize,
         (drops, sheets): (u32, u32),
         splashes: bool,
         place: [f32; 4],
@@ -471,8 +499,10 @@ impl GpuLayer {
         let floor = look.opacity_floor;
         let fall = look.fall * speed;
         Self {
-            // A seed of its own a layer, so two layers of one kind don't fall as one.
-            counts: [look.kind, drops, u32::from(splashes), 0x9E37_79B9_u32.wrapping_mul(index as u32 + 1)],
+            // A seed of its own a kind, never its place in the frame's list (M6 Z3): a change of kinds ending, or
+            // turned back, reorders the list, and moves no drop. Two layers are never of one kind
+            // (`WeatherDocument::frame_of` merges them), so two kinds never fall as one.
+            counts: [look.kind, drops, u32::from(splashes), 0x9E37_79B9_u32.wrapping_mul(look.kind + 1)],
             motion: [fall, look.drift, look.half_width * size, look.streak],
             shape: [
                 look.half_box[0],
@@ -594,8 +624,8 @@ pub(crate) struct PrecipitationDraw {
     uniforms: wgpu::Buffer,
     /// The frame's draws: each layer's offsets into the uniforms, its drops and its far sheets.
     draws: Vec<LayerDraw>,
-    /// Each layer's far sheets' phases, summed from frame to frame (M6 Y5).
-    phases: [SheetPhase; MAX_LAYERS],
+    /// Each kind's far sheets' phases, summed from frame to frame (M6 Y5), by its kind (M6 Z3).
+    phases: [SheetPhase; KIND_COUNT],
     /// The group its draws last read and what it was made of, made again only when one of those changes.
     bound: Mutex<Option<(BindKey, wgpu::BindGroup)>>,
 }
@@ -748,7 +778,7 @@ impl PrecipitationDraw {
             key,
             uniforms,
             draws: Vec::with_capacity(MAX_LAYERS),
-            phases: [SheetPhase::default(); MAX_LAYERS],
+            phases: [SheetPhase::default(); KIND_COUNT],
             bound: Mutex::new(None),
         }
     }
@@ -759,19 +789,7 @@ impl PrecipitationDraw {
         profiling::scope!("PrecipitationDraw::prepare");
         self.draws.clear();
         let mut slots = 0..2 * MAX_LAYERS as u64;
-        for (index, layer) in frame.layers.iter().enumerate() {
-            let Some(layer) = layer else { continue };
-            let Some(look) = frame.settings.look(layer.kind) else { continue };
-            let drops = frame.settings.drops(layer);
-            if drops == 0 {
-                continue;
-            }
-            let sheets = frame.settings.sheets(layer);
-            let mut gpu =
-                GpuLayer::new(layer, &look, index, (drops, sheets), frame.settings.splashes, frame.place);
-            let drift = gpu.motion[1];
-            let carry = [frame.air[0] * drift, frame.air[1] * drift];
-            (gpu.phases, gpu.carries) = self.phases[index].at(frame.time, gpu.motion[0], carry);
+        for (gpu, drops, sheets) in pack(&mut self.phases, frame).into_iter().flatten() {
             let mut write = |gpu: &GpuLayer| {
                 let offset = slots.next().expect("two slots a layer") * LAYER_STRIDE;
                 queue.write_buffer(&self.uniforms, offset, bytemuck::bytes_of(gpu));
@@ -1110,6 +1128,30 @@ impl PrecipitationDraw {
     }
 }
 
+/// The frame's layers as their draws read them, in the frame's order, each with its drops and far sheets: none
+/// for a layer that draws no drop. Sums each kind's phases in `phases`, by its kind (M6 Z3).
+fn pack(
+    phases: &mut [SheetPhase; KIND_COUNT],
+    frame: &FrameLayers<'_>,
+) -> [Option<(GpuLayer, u32, u32)>; MAX_LAYERS] {
+    let mut packed = [None; MAX_LAYERS];
+    for (layer, packed) in frame.layers.iter().zip(&mut packed) {
+        let Some(layer) = layer else { continue };
+        let Some(look) = frame.settings.look(layer.kind) else { continue };
+        let drops = frame.settings.drops(layer);
+        if drops == 0 {
+            continue;
+        }
+        let sheets = frame.settings.sheets(layer);
+        let mut gpu = GpuLayer::new(layer, &look, (drops, sheets), frame.settings.splashes, frame.place);
+        let drift = gpu.motion[1];
+        let carry = [frame.air[0] * drift, frame.air[1] * drift];
+        (gpu.phases, gpu.carries) = phases[look.kind as usize].at(frame.time, gpu.motion[0], carry);
+        *packed = Some((gpu, drops, sheets));
+    }
+    packed
+}
+
 /// What a frame's layers are drawn with ([`PrecipitationDraw::prepare`]).
 pub(crate) struct FrameLayers<'a> {
     pub layers: &'a [Option<Layer>; MAX_LAYERS],
@@ -1355,8 +1397,7 @@ mod tests {
     #[test]
     fn hail_hops_short_and_snow_and_dust_curl_most() {
         let looks = KINDS.map(KindLook::of);
-        let hail =
-            GpuLayer::new(&layer(PrecipitationKind::Hail, 1.0), &looks[2], 0, (100, 3), true, [0.0; 4]);
+        let hail = GpuLayer::new(&layer(PrecipitationKind::Hail, 1.0), &looks[2], (100, 3), true, [0.0; 4]);
         let speed = hail.storm[3];
         let (height, lasts) = (speed * speed / (2.0 * 9.81), 2.0 * speed / 9.81);
         assert!((0.15..0.5).contains(&height) && (0.2..0.7).contains(&lasts), "{height} m over {lasts} s");
@@ -1365,7 +1406,7 @@ mod tests {
         // And a stone is a pellet, its half length at most three half widths.
         for speed in [1.0, 1.2, 1.5] {
             let stones = Layer { speed, ..layer(PrecipitationKind::Hail, 1.0) };
-            let gpu = GpuLayer::new(&stones, &looks[2], 0, (100, 3), true, [0.0; 4]);
+            let gpu = GpuLayer::new(&stones, &looks[2], (100, 3), true, [0.0; 4]);
             let (fall, hop, half_height) = (gpu.motion[0], gpu.storm[3], gpu.shape[1]);
             let (lasts, period) = (2.0 * hop / 9.81, 2.0 * half_height / fall);
             assert!(lasts < period, "at {speed}: a hop of {lasts} s in a fall of {period} s");
@@ -1373,7 +1414,7 @@ mod tests {
             assert!(half_length <= 3.0 * gpu.motion[2], "at {speed}: {half_length} m long");
         }
         for (look, kind) in looks.iter().zip(KINDS) {
-            let gpu = GpuLayer::new(&layer(kind, 1.0), look, 0, (100, 3), true, [0.0; 4]);
+            let gpu = GpuLayer::new(&layer(kind, 1.0), look, (100, 3), true, [0.0; 4]);
             assert_eq!(gpu.storm[3] > 0.0, kind == PrecipitationKind::Hail, "{kind:?} hops");
         }
         let [rain, snow, hail, dust] = looks;
@@ -1490,32 +1531,84 @@ mod tests {
         }
     }
 
+    /// The weather frames of `blends` at 60 Hz from `start` seconds, through the presets' document, each frame's
+    /// layers packed by kind: what each kind's draw reads, frame by frame.
+    fn packed_by_kind(blends: &[(&str, &str, f32)], start: f64) -> Vec<[Option<GpuLayer>; 4]> {
+        let document = sapphire_tod::weather::WeatherDocument::from_ron(include_str!(
+            "../../../content/weather/presets.weather.ron"
+        ))
+        .expect("the presets read");
+        let state = |name: &str| document.state(name).expect("a preset");
+        let mut phases = [SheetPhase::default(); KIND_COUNT];
+        blends
+            .iter()
+            .enumerate()
+            .map(|(frame, &(from, to, weight))| {
+                let blend =
+                    sapphire_tod::weather::WeatherBlend { from: Some(state(from)), to: state(to), weight };
+                let layers = document.frame_over(Some(blend), None).precipitation;
+                let frame = FrameLayers {
+                    layers: &layers,
+                    time: start + frame as f64 / 60.0,
+                    air: [2.0, -1.0],
+                    settings: PrecipitationSettings::default(),
+                    place: [0.0; 4],
+                };
+                let mut kinds = [None; 4];
+                for (gpu, ..) in pack(&mut phases, &frame).into_iter().flatten() {
+                    kinds[gpu.counts[0] as usize] = Some(gpu);
+                }
+                kinds
+            })
+            .collect()
+    }
+
+    /// Z3 1a: a layer is its kind's, wherever the frame lists it. Rain to snow ending (weight 0.999, then the
+    /// snow alone) keeps the snow's seed and its sheets' phases where a snow that was alone all along has them;
+    /// and a change turned back, which swaps the two layers' places in the frame, moves neither.
+    #[test]
+    fn a_layer_keeps_its_seed_and_phases_by_kind_through_a_change() {
+        const SNOW: usize = 1;
+        let ending = packed_by_kind(&[("rain", "snow", 0.999), ("rain", "snow", 1.0)], 1_800.0);
+        let alone = packed_by_kind(&[("snow", "snow", 1.0), ("snow", "snow", 1.0)], 1_800.0);
+        for frame in 0..2 {
+            let (a, b) = (ending[frame][SNOW].expect("snow falls"), alone[frame][SNOW].expect("snow falls"));
+            assert_eq!(a.counts[3], b.counts[3], "frame {frame}: the snow's seed");
+            assert_eq!((a.phases, a.carries), (b.phases, b.carries), "frame {frame}: the snow's sheets");
+        }
+        let onward = packed_by_kind(&[("rain", "snow", 0.75), ("rain", "snow", 0.75)], 1_800.0);
+        let turned = packed_by_kind(&[("rain", "snow", 0.75), ("snow", "rain", 0.25)], 1_800.0);
+        assert_eq!(onward[1], turned[1], "a change turned back moves no layer");
+        assert!(onward[1][0].is_some() && onward[1][SNOW].is_some());
+    }
+
     #[test]
     fn a_layer_packs_as_the_shader_reads_it() {
         assert_eq!(size_of::<GpuLayer>(), 128);
         let rain = layer(PrecipitationKind::Rain, 0.5);
         let look = KindLook::RAIN;
-        let gpu = GpuLayer::new(&rain, &look, 1, (4_000, 3), true, [1.0, 2.0, 2.0, 64.0]);
+        let gpu = GpuLayer::new(&rain, &look, (4_000, 3), true, [1.0, 2.0, 2.0, 64.0]);
         assert_eq!(gpu.counts[..3], [0, 4_000, 1]);
         assert_eq!(gpu.motion[0], KindLook::RAIN.fall);
         assert_eq!(gpu.shelter, [1.0, 2.0, 2.0, 64.0]);
         // W6's opacity, to the bit: half the kind's at no density, all of it at full.
         assert_eq!(gpu.shape[3], look.opacity * (0.5 + 0.5 * 0.5));
         assert_eq!(gpu.storm, [look.curl, 3.0, look.sheet * sheet_share(0.5), 0.0]);
-        let other = GpuLayer::new(&rain, &look, 2, (4_000, 0), true, [0.0; 4]);
-        assert_ne!(gpu.counts[3], other.counts[3], "each layer its own seed");
+        let snow =
+            GpuLayer::new(&layer(PrecipitationKind::Snow, 0.5), &KindLook::SNOW, (4_000, 0), true, [0.0; 4]);
+        assert_ne!(gpu.counts[3], snow.counts[3], "each kind its own seed");
         // Each kind as `precipitation.wgsl` numbers it, its fall at the layer's speed; dust builds its opacity
         // with its density from a little of it.
         for (index, kind) in KINDS.into_iter().enumerate() {
             let look = KindLook::of(kind);
             let fast = Layer { speed: 1.5, ..layer(kind, 1.0) };
-            let gpu = GpuLayer::new(&fast, &look, 0, (10, 1), false, [0.0; 4]);
+            let gpu = GpuLayer::new(&fast, &look, (10, 1), false, [0.0; 4]);
             assert_eq!((gpu.counts[0], gpu.counts[2]), (index as u32, 0), "{kind:?}");
             assert_eq!(gpu.motion[0], look.fall * 1.5, "{kind:?}");
             assert_eq!(gpu.shape[3], look.opacity, "{kind:?} at full density");
         }
         let thin =
-            GpuLayer::new(&layer(PrecipitationKind::Dust, 0.0), &KindLook::DUST, 0, (1, 0), true, [0.0; 4]);
+            GpuLayer::new(&layer(PrecipitationKind::Dust, 0.0), &KindLook::DUST, (1, 0), true, [0.0; 4]);
         assert!(thin.shape[3] < 0.2 * KindLook::DUST.opacity && thin.storm[2] == 0.0);
     }
 }

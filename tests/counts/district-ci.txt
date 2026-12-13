@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: 53f12e65c0f08115 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 33e8f3ffcecf0a41 (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 2aefe338571f0bab (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: 217c57e2af909e4b (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook
@@ -380,6 +380,7 @@ desktop-high-dusk | vertices skinned again with the same pose | p50 0 p95 0 wors
 desktop-high-dusk | vfx mesh particles | not exercised
 desktop-high-dusk | vfx mesh runs | not exercised
 desktop-high-dusk | vfx ribbon points | not exercised
+desktop-high-dusk | water bank draws | not exercised
 desktop-high-dusk | water bound pixels | not exercised
 desktop-high-dusk | water dive passes | not exercised
 desktop-high-dusk | water draws | not exercised
@@ -388,6 +389,7 @@ desktop-high-dusk | water frames under water | not exercised
 desktop-high-dusk | water grid draws | not exercised
 desktop-high-dusk | water grid vertices | not exercised
 desktop-high-dusk | water info bytes | not exercised
+desktop-high-dusk | water look draws | not exercised
 desktop-high-dusk | water rain ring layers | not exercised
 desktop-high-dusk | water refraction bytes | not exercised
 desktop-high-dusk | water refraction copies | not exercised
@@ -799,6 +801,7 @@ desktop-high-night | vertices skinned again with the same pose | p50 0 p95 0 wor
 desktop-high-night | vfx mesh particles | not exercised
 desktop-high-night | vfx mesh runs | not exercised
 desktop-high-night | vfx ribbon points | not exercised
+desktop-high-night | water bank draws | not exercised
 desktop-high-night | water bound pixels | not exercised
 desktop-high-night | water dive passes | not exercised
 desktop-high-night | water draws | not exercised
@@ -807,6 +810,7 @@ desktop-high-night | water frames under water | not exercised
 desktop-high-night | water grid draws | not exercised
 desktop-high-night | water grid vertices | not exercised
 desktop-high-night | water info bytes | not exercised
+desktop-high-night | water look draws | not exercised
 desktop-high-night | water rain ring layers | not exercised
 desktop-high-night | water refraction bytes | not exercised
 desktop-high-night | water refraction copies | not exercised
@@ -1218,6 +1222,7 @@ desktop-low-dusk | vertices skinned again with the same pose | p50 0 p95 0 worst
 desktop-low-dusk | vfx mesh particles | not exercised
 desktop-low-dusk | vfx mesh runs | not exercised
 desktop-low-dusk | vfx ribbon points | not exercised
+desktop-low-dusk | water bank draws | not exercised
 desktop-low-dusk | water bound pixels | not exercised
 desktop-low-dusk | water dive passes | not exercised
 desktop-low-dusk | water draws | not exercised
@@ -1226,6 +1231,7 @@ desktop-low-dusk | water frames under water | not exercised
 desktop-low-dusk | water grid draws | not exercised
 desktop-low-dusk | water grid vertices | not exercised
 desktop-low-dusk | water info bytes | not exercised
+desktop-low-dusk | water look draws | not exercised
 desktop-low-dusk | water rain ring layers | not exercised
 desktop-low-dusk | water refraction bytes | not exercised
 desktop-low-dusk | water refraction copies | not exercised
@@ -1637,6 +1643,7 @@ desktop-low-night | vertices skinned again with the same pose | p50 0 p95 0 wors
 desktop-low-night | vfx mesh particles | not exercised
 desktop-low-night | vfx mesh runs | not exercised
 desktop-low-night | vfx ribbon points | not exercised
+desktop-low-night | water bank draws | not exercised
 desktop-low-night | water bound pixels | not exercised
 desktop-low-night | water dive passes | not exercised
 desktop-low-night | water draws | not exercised
@@ -1645,6 +1652,7 @@ desktop-low-night | water frames under water | not exercised
 desktop-low-night | water grid draws | not exercised
 desktop-low-night | water grid vertices | not exercised
 desktop-low-night | water info bytes | not exercised
+desktop-low-night | water look draws | not exercised
 desktop-low-night | water rain ring layers | not exercised
 desktop-low-night | water refraction bytes | not exercised
 desktop-low-night | water refraction copies | not exercised
@@ -3712,6 +3720,7 @@ mobile-high-dusk | vertices skinned again with the same pose | not exercised
 mobile-high-dusk | vfx mesh particles | not exercised
 mobile-high-dusk | vfx mesh runs | not exercised
 mobile-high-dusk | vfx ribbon points | not exercised
+mobile-high-dusk | water bank draws | not exercised
 mobile-high-dusk | water bound pixels | not exercised
 mobile-high-dusk | water dive passes | not exercised
 mobile-high-dusk | water draws | not exercised
@@ -3720,6 +3729,7 @@ mobile-high-dusk | water frames under water | not exercised
 mobile-high-dusk | water grid draws | not exercised
 mobile-high-dusk | water grid vertices | not exercised
 mobile-high-dusk | water info bytes | not exercised
+mobile-high-dusk | water look draws | not exercised
 mobile-high-dusk | water rain ring layers | not exercised
 mobile-high-dusk | water refraction bytes | not exercised
 mobile-high-dusk | water refraction copies | not exercised
@@ -4131,6 +4141,7 @@ mobile-high-night | vertices skinned again with the same pose | not exercised
 mobile-high-night | vfx mesh particles | not exercised
 mobile-high-night | vfx mesh runs | not exercised
 mobile-high-night | vfx ribbon points | not exercised
+mobile-high-night | water bank draws | not exercised
 mobile-high-night | water bound pixels | not exercised
 mobile-high-night | water dive passes | not exercised
 mobile-high-night | water draws | not exercised
@@ -4139,6 +4150,7 @@ mobile-high-night | water frames under water | not exercised
 mobile-high-night | water grid draws | not exercised
 mobile-high-night | water grid vertices | not exercised
 mobile-high-night | water info bytes | not exercised
+mobile-high-night | water look draws | not exercised
 mobile-high-night | water rain ring layers | not exercised
 mobile-high-night | water refraction bytes | not exercised
 mobile-high-night | water refraction copies | not exercised
@@ -4550,6 +4562,7 @@ mobile-low-dusk | vertices skinned again with the same pose | not exercised
 mobile-low-dusk | vfx mesh particles | not exercised
 mobile-low-dusk | vfx mesh runs | not exercised
 mobile-low-dusk | vfx ribbon points | not exercised
+mobile-low-dusk | water bank draws | not exercised
 mobile-low-dusk | water bound pixels | not exercised
 mobile-low-dusk | water dive passes | not exercised
 mobile-low-dusk | water draws | not exercised
@@ -4558,6 +4571,7 @@ mobile-low-dusk | water frames under water | not exercised
 mobile-low-dusk | water grid draws | not exercised
 mobile-low-dusk | water grid vertices | not exercised
 mobile-low-dusk | water info bytes | not exercised
+mobile-low-dusk | water look draws | not exercised
 mobile-low-dusk | water rain ring layers | not exercised
 mobile-low-dusk | water refraction bytes | not exercised
 mobile-low-dusk | water refraction copies | not exercised
@@ -4969,6 +4983,7 @@ mobile-low-night | vertices skinned again with the same pose | not exercised
 mobile-low-night | vfx mesh particles | not exercised
 mobile-low-night | vfx mesh runs | not exercised
 mobile-low-night | vfx ribbon points | not exercised
+mobile-low-night | water bank draws | not exercised
 mobile-low-night | water bound pixels | not exercised
 mobile-low-night | water dive passes | not exercised
 mobile-low-night | water draws | not exercised
@@ -4977,6 +4992,7 @@ mobile-low-night | water frames under water | not exercised
 mobile-low-night | water grid draws | not exercised
 mobile-low-night | water grid vertices | not exercised
 mobile-low-night | water info bytes | not exercised
+mobile-low-night | water look draws | not exercised
 mobile-low-night | water rain ring layers | not exercised
 mobile-low-night | water refraction bytes | not exercised
 mobile-low-night | water refraction copies | not exercised
@@ -5206,27 +5222,27 @@ nature-all-desktop-high-dusk | lod1+ draws | p50 0 p95 947 worst 1146 total 2169
 nature-all-desktop-high-dusk | longest run | p50 5 p95 23 worst 39 total 7840
 nature-all-desktop-high-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 84859200
 nature-all-desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
-nature-all-desktop-high-dusk | main draws | p50 81 p95 121 worst 147 total 98793
-nature-all-desktop-high-dusk | main draws above level 0 | p50 0 p95 184 worst 258 total 39972
-nature-all-desktop-high-dusk | main draws in cells past 128 m | p50 24 p95 46 worst 70 total 28353
-nature-all-desktop-high-dusk | main draws in cells past 32 m | p50 36 p95 60 worst 85 total 38479
-nature-all-desktop-high-dusk | main draws in cells past 64 m | p50 34 p95 56 worst 85 total 36319
-nature-all-desktop-high-dusk | main draws past 128 m | p50 28 p95 48 worst 76 total 30419
-nature-all-desktop-high-dusk | main draws past 32 m | p50 36 p95 60 worst 85 total 38875
-nature-all-desktop-high-dusk | main draws past 64 m | p50 34 p95 58 worst 85 total 37027
-nature-all-desktop-high-dusk | main instances | p50 4534 p95 8713 worst 9770 total 5355554
-nature-all-desktop-high-dusk | main mesh draws | p50 4131 p95 8260 worst 9324 total 4854272
-nature-all-desktop-high-dusk | main triangles | p50 1498652 p95 2658675 worst 2852417 total 1699141525
-nature-all-desktop-high-dusk | main triangles in cells past 128 m | p50 55947 p95 118939 worst 170067 total 67769504
-nature-all-desktop-high-dusk | main triangles in cells past 32 m | p50 69233 p95 153879 worst 207047 total 89739313
-nature-all-desktop-high-dusk | main triangles in cells past 64 m | p50 67471 p95 148935 worst 207047 total 84879322
-nature-all-desktop-high-dusk | main triangles past 128 m | p50 57128 p95 124449 worst 184132 total 71288448
-nature-all-desktop-high-dusk | main triangles past 32 m | p50 70196 p95 155940 worst 207047 total 90714704
-nature-all-desktop-high-dusk | main triangles past 64 m | p50 67471 p95 150354 worst 207047 total 86541976
-nature-all-desktop-high-dusk | median run | p50 2 p95 3 worst 39 total 3190
-nature-all-desktop-high-dusk | mesh draws considered | p50 1400 p95 2120 worst 2274 total 1647976
-nature-all-desktop-high-dusk | mesh pool capacity | p50 10584064 p95 13828096 worst 13828096 total 13818036224
-nature-all-desktop-high-dusk | mesh pool floor | p50 10584064 p95 13828096 worst 13828096 total 13818036224
+nature-all-desktop-high-dusk | main draws | p50 80 p95 152 worst 190 total 107870
+nature-all-desktop-high-dusk | main draws above level 0 | p50 0 p95 224 worst 328 total 46828
+nature-all-desktop-high-dusk | main draws in cells past 128 m | p50 24 p95 93 worst 164 total 34586
+nature-all-desktop-high-dusk | main draws in cells past 32 m | p50 36 p95 112 worst 179 total 45143
+nature-all-desktop-high-dusk | main draws in cells past 64 m | p50 34 p95 109 worst 179 total 42926
+nature-all-desktop-high-dusk | main draws past 128 m | p50 28 p95 100 worst 172 total 36966
+nature-all-desktop-high-dusk | main draws past 32 m | p50 36 p95 112 worst 179 total 45703
+nature-all-desktop-high-dusk | main draws past 64 m | p50 34 p95 109 worst 179 total 43663
+nature-all-desktop-high-dusk | main instances | p50 553 p95 3464 worst 4831 total 1164125
+nature-all-desktop-high-dusk | main mesh draws | p50 82 p95 3062 worst 4327 total 662795
+nature-all-desktop-high-dusk | main triangles | p50 361495 p95 1108504 worst 1216319 total 525130634
+nature-all-desktop-high-dusk | main triangles in cells past 128 m | p50 56153 p95 118551 worst 177003 total 67799048
+nature-all-desktop-high-dusk | main triangles in cells past 32 m | p50 68664 p95 154735 worst 213701 total 89351252
+nature-all-desktop-high-dusk | main triangles in cells past 64 m | p50 67580 p95 146516 worst 213701 total 84585486
+nature-all-desktop-high-dusk | main triangles past 128 m | p50 57020 p95 123805 worst 197462 total 71316587
+nature-all-desktop-high-dusk | main triangles past 32 m | p50 68757 p95 155105 worst 213701 total 90339971
+nature-all-desktop-high-dusk | main triangles past 64 m | p50 68205 p95 148152 worst 213701 total 86208852
+nature-all-desktop-high-dusk | median run | p50 2 p95 4 worst 39 total 3200
+nature-all-desktop-high-dusk | mesh draws considered | p50 1896 p95 4976 worst 5515 total 2690721
+nature-all-desktop-high-dusk | mesh pool capacity | p50 10534912 p95 13697024 worst 13697024 total 13494304768
+nature-all-desktop-high-dusk | mesh pool floor | p50 10534912 p95 13697024 worst 13697024 total 13494304768
 nature-all-desktop-high-dusk | moon shafts | not exercised
 nature-all-desktop-high-dusk | moving shadow casters | p50 0 p95 0 worst 10 total 140
 nature-all-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
@@ -5370,8 +5386,8 @@ nature-all-desktop-high-dusk | texture pool bytes | p50 116020360 p95 116284064 
 nature-all-desktop-high-dusk | texture tail bytes | p50 20863338 p95 20928954 worst 20928954 total 25068682368
 nature-all-desktop-high-dusk | textured sprites | not exercised
 nature-all-desktop-high-dusk | textures in debt | not exercised
-nature-all-desktop-high-dusk | triangles | p50 4482275 p95 5696152 worst 6330952 total 3986928106
-nature-all-desktop-high-dusk | triangles past 64 m | p50 229788 p95 514430 worst 610976 total 282541462
+nature-all-desktop-high-dusk | triangles | p50 945278 p95 4488283 worst 5152471 total 1733176043
+nature-all-desktop-high-dusk | triangles past 64 m | p50 231062 p95 511475 worst 607653 total 280963487
 nature-all-desktop-high-dusk | ui draws | not exercised
 nature-all-desktop-high-dusk | ui quads | not exercised
 nature-all-desktop-high-dusk | uncovered draws | not exercised
@@ -5388,14 +5404,16 @@ nature-all-desktop-high-dusk | vertices skinned again with the same pose | not e
 nature-all-desktop-high-dusk | vfx mesh particles | not exercised
 nature-all-desktop-high-dusk | vfx mesh runs | not exercised
 nature-all-desktop-high-dusk | vfx ribbon points | not exercised
-nature-all-desktop-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-desktop-high-dusk | water bank draws | p50 1 p95 3 worst 3 total 1941
+nature-all-desktop-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117909 total 78217368
 nature-all-desktop-high-dusk | water dive passes | not exercised
 nature-all-desktop-high-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-desktop-high-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-desktop-high-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
 nature-all-desktop-high-dusk | water grid draws | p50 8 p95 8 worst 16 total 9632
 nature-all-desktop-high-dusk | water grid vertices | p50 24065 p95 24065 worst 24065 total 28878000
-nature-all-desktop-high-dusk | water info bytes | p50 346224 p95 346224 worst 346224 total 415468800
+nature-all-desktop-high-dusk | water info bytes | p50 687184 p95 687184 worst 687184 total 824620800
+nature-all-desktop-high-dusk | water look draws | p50 1 p95 3 worst 3 total 1941
 nature-all-desktop-high-dusk | water rain ring layers | p50 3 p95 3 worst 3 total 3240
 nature-all-desktop-high-dusk | water refraction bytes | p50 115200 p95 115200 worst 115200 total 135936000
 nature-all-desktop-high-dusk | water refraction copies | p50 1 p95 1 worst 1 total 1180
@@ -5625,27 +5643,27 @@ nature-all-desktop-low-dusk | lod1+ draws | p50 0 p95 900 worst 1074 total 20034
 nature-all-desktop-low-dusk | longest run | p50 5 p95 23 worst 39 total 7506
 nature-all-desktop-low-dusk | main character triangles | p50 70716 p95 70716 worst 70716 total 84859200
 nature-all-desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
-nature-all-desktop-low-dusk | main draws | p50 80 p95 122 worst 146 total 97657
-nature-all-desktop-low-dusk | main draws above level 0 | p50 0 p95 185 worst 258 total 40142
-nature-all-desktop-low-dusk | main draws in cells past 128 m | p50 24 p95 46 worst 70 total 28353
-nature-all-desktop-low-dusk | main draws in cells past 32 m | p50 36 p95 60 worst 85 total 38479
-nature-all-desktop-low-dusk | main draws in cells past 64 m | p50 34 p95 56 worst 85 total 36319
-nature-all-desktop-low-dusk | main draws past 128 m | p50 28 p95 48 worst 76 total 30419
-nature-all-desktop-low-dusk | main draws past 32 m | p50 36 p95 60 worst 85 total 38875
-nature-all-desktop-low-dusk | main draws past 64 m | p50 34 p95 58 worst 85 total 37027
-nature-all-desktop-low-dusk | main instances | p50 3707 p95 5886 worst 7101 total 3779353
-nature-all-desktop-low-dusk | main mesh draws | p50 3299 p95 5440 worst 6685 total 3294105
-nature-all-desktop-low-dusk | main triangles | p50 1161348 p95 1853738 worst 2109509 total 1213510075
-nature-all-desktop-low-dusk | main triangles in cells past 128 m | p50 55947 p95 118939 worst 170067 total 67769504
-nature-all-desktop-low-dusk | main triangles in cells past 32 m | p50 69233 p95 153879 worst 207047 total 89739313
-nature-all-desktop-low-dusk | main triangles in cells past 64 m | p50 67471 p95 148935 worst 207047 total 84879322
-nature-all-desktop-low-dusk | main triangles past 128 m | p50 57128 p95 124449 worst 184132 total 71288448
-nature-all-desktop-low-dusk | main triangles past 32 m | p50 70196 p95 155940 worst 207047 total 90714704
-nature-all-desktop-low-dusk | main triangles past 64 m | p50 67471 p95 150354 worst 207047 total 86541976
-nature-all-desktop-low-dusk | median run | p50 2 p95 3 worst 39 total 3133
-nature-all-desktop-low-dusk | mesh draws considered | p50 1400 p95 2113 worst 2274 total 1647944
-nature-all-desktop-low-dusk | mesh pool capacity | p50 10584064 p95 13828096 worst 13828096 total 13818036224
-nature-all-desktop-low-dusk | mesh pool floor | p50 10584064 p95 13828096 worst 13828096 total 13818036224
+nature-all-desktop-low-dusk | main draws | p50 79 p95 154 worst 189 total 106923
+nature-all-desktop-low-dusk | main draws above level 0 | p50 0 p95 226 worst 328 total 47022
+nature-all-desktop-low-dusk | main draws in cells past 128 m | p50 24 p95 93 worst 164 total 34586
+nature-all-desktop-low-dusk | main draws in cells past 32 m | p50 36 p95 112 worst 179 total 45143
+nature-all-desktop-low-dusk | main draws in cells past 64 m | p50 34 p95 109 worst 179 total 42926
+nature-all-desktop-low-dusk | main draws past 128 m | p50 28 p95 100 worst 172 total 36966
+nature-all-desktop-low-dusk | main draws past 32 m | p50 36 p95 112 worst 179 total 45703
+nature-all-desktop-low-dusk | main draws past 64 m | p50 34 p95 109 worst 179 total 43663
+nature-all-desktop-low-dusk | main instances | p50 537 p95 3362 worst 4814 total 1130487
+nature-all-desktop-low-dusk | main mesh draws | p50 82 p95 2954 worst 4327 total 645209
+nature-all-desktop-low-dusk | main triangles | p50 314258 p95 1008799 worst 1143248 total 460211601
+nature-all-desktop-low-dusk | main triangles in cells past 128 m | p50 56153 p95 118551 worst 177003 total 67799048
+nature-all-desktop-low-dusk | main triangles in cells past 32 m | p50 68664 p95 154735 worst 213701 total 89351252
+nature-all-desktop-low-dusk | main triangles in cells past 64 m | p50 67580 p95 146516 worst 213701 total 84585486
+nature-all-desktop-low-dusk | main triangles past 128 m | p50 57020 p95 123805 worst 197462 total 71316587
+nature-all-desktop-low-dusk | main triangles past 32 m | p50 68757 p95 155105 worst 213701 total 90339971
+nature-all-desktop-low-dusk | main triangles past 64 m | p50 68205 p95 148152 worst 213701 total 86208852
+nature-all-desktop-low-dusk | median run | p50 2 p95 3 worst 39 total 3126
+nature-all-desktop-low-dusk | mesh draws considered | p50 1896 p95 4976 worst 5515 total 2688717
+nature-all-desktop-low-dusk | mesh pool capacity | p50 10534912 p95 13697024 worst 13697024 total 13494304768
+nature-all-desktop-low-dusk | mesh pool floor | p50 10534912 p95 13697024 worst 13697024 total 13494304768
 nature-all-desktop-low-dusk | moon shafts | not exercised
 nature-all-desktop-low-dusk | moving shadow casters | p50 0 p95 0 worst 9 total 101
 nature-all-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 16800
@@ -5789,8 +5807,8 @@ nature-all-desktop-low-dusk | texture pool bytes | p50 65687848 p95 65951552 wor
 nature-all-desktop-low-dusk | texture tail bytes | p50 4085802 p95 4151418 worst 4151418 total 4935639168
 nature-all-desktop-low-dusk | textured sprites | not exercised
 nature-all-desktop-low-dusk | textures in debt | not exercised
-nature-all-desktop-low-dusk | triangles | p50 3216759 p95 4107497 worst 4791236 total 2957472283
-nature-all-desktop-low-dusk | triangles past 64 m | p50 213571 p95 470390 worst 555526 total 260667143
+nature-all-desktop-low-dusk | triangles | p50 836208 p95 4010197 worst 4572529 total 1547487941
+nature-all-desktop-low-dusk | triangles past 64 m | p50 211619 p95 469031 worst 550407 total 259081818
 nature-all-desktop-low-dusk | ui draws | not exercised
 nature-all-desktop-low-dusk | ui quads | not exercised
 nature-all-desktop-low-dusk | uncovered draws | not exercised
@@ -5807,14 +5825,16 @@ nature-all-desktop-low-dusk | vertices skinned again with the same pose | not ex
 nature-all-desktop-low-dusk | vfx mesh particles | not exercised
 nature-all-desktop-low-dusk | vfx mesh runs | not exercised
 nature-all-desktop-low-dusk | vfx ribbon points | not exercised
-nature-all-desktop-low-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-desktop-low-dusk | water bank draws | p50 1 p95 3 worst 3 total 1941
+nature-all-desktop-low-dusk | water bound pixels | p50 57600 p95 115200 worst 117909 total 78217368
 nature-all-desktop-low-dusk | water dive passes | not exercised
 nature-all-desktop-low-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-desktop-low-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-desktop-low-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
 nature-all-desktop-low-dusk | water grid draws | p50 7 p95 7 worst 14 total 8428
 nature-all-desktop-low-dusk | water grid vertices | p50 11953 p95 11953 worst 11953 total 14343600
-nature-all-desktop-low-dusk | water info bytes | p50 346224 p95 346224 worst 346224 total 415468800
+nature-all-desktop-low-dusk | water info bytes | p50 687184 p95 687184 worst 687184 total 824620800
+nature-all-desktop-low-dusk | water look draws | p50 1 p95 3 worst 3 total 1941
 nature-all-desktop-low-dusk | water rain ring layers | p50 3 p95 3 worst 3 total 3240
 nature-all-desktop-low-dusk | water refraction bytes | p50 115200 p95 115200 worst 115200 total 135936000
 nature-all-desktop-low-dusk | water refraction copies | p50 1 p95 1 worst 1 total 1180
@@ -6044,27 +6064,27 @@ nature-all-mobile-high-dusk | lod1+ draws | p50 0 p95 234 worst 312 total 46761
 nature-all-mobile-high-dusk | longest run | p50 3 p95 7 worst 39 total 3515
 nature-all-mobile-high-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 50649600
 nature-all-mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
-nature-all-mobile-high-dusk | main draws | p50 74 p95 101 worst 111 total 87584
-nature-all-mobile-high-dusk | main draws above level 0 | p50 0 p95 68 worst 86 total 14381
-nature-all-mobile-high-dusk | main draws in cells past 128 m | p50 0 p95 10 worst 18 total 2891
-nature-all-mobile-high-dusk | main draws in cells past 32 m | p50 10 p95 24 worst 39 total 12408
-nature-all-mobile-high-dusk | main draws in cells past 64 m | p50 8 p95 20 worst 39 total 10252
-nature-all-mobile-high-dusk | main draws past 128 m | p50 2 p95 12 worst 24 total 4388
-nature-all-mobile-high-dusk | main draws past 32 m | p50 10 p95 24 worst 39 total 12804
-nature-all-mobile-high-dusk | main draws past 64 m | p50 8 p95 20 worst 39 total 10960
-nature-all-mobile-high-dusk | main instances | p50 3167 p95 6919 worst 7674 total 4972487
-nature-all-mobile-high-dusk | main mesh draws | p50 1884 p95 4517 worst 5249 total 2551859
-nature-all-mobile-high-dusk | main triangles | p50 759510 p95 1465744 worst 1664901 total 898252721
-nature-all-mobile-high-dusk | main triangles in cells past 128 m | p50 0 p95 22968 worst 51576 total 6701315
-nature-all-mobile-high-dusk | main triangles in cells past 32 m | p50 17911 p95 62567 worst 84093 total 28447918
-nature-all-mobile-high-dusk | main triangles in cells past 64 m | p50 15516 p95 52880 worst 84093 total 23594492
-nature-all-mobile-high-dusk | main triangles past 128 m | p50 5007 p95 27350 worst 68305 total 10083915
-nature-all-mobile-high-dusk | main triangles past 32 m | p50 20176 p95 63270 worst 84093 total 29423309
-nature-all-mobile-high-dusk | main triangles past 64 m | p50 16805 p95 55168 worst 84093 total 25257146
-nature-all-mobile-high-dusk | median run | p50 2 p95 7 worst 39 total 2609
-nature-all-mobile-high-dusk | mesh draws considered | p50 294 p95 459 worst 685 total 323448
-nature-all-mobile-high-dusk | mesh pool capacity | p50 10551296 p95 10551296 worst 10551296 total 12642418688
-nature-all-mobile-high-dusk | mesh pool floor | p50 10551296 p95 10551296 worst 10551296 total 12642418688
+nature-all-mobile-high-dusk | main draws | p50 52 p95 94 worst 102 total 69428
+nature-all-mobile-high-dusk | main draws above level 0 | p50 0 p95 70 worst 103 total 14817
+nature-all-mobile-high-dusk | main draws in cells past 128 m | p50 0 p95 10 worst 29 total 3124
+nature-all-mobile-high-dusk | main draws in cells past 32 m | p50 10 p95 26 worst 54 total 13079
+nature-all-mobile-high-dusk | main draws in cells past 64 m | p50 8 p95 22 worst 46 total 10866
+nature-all-mobile-high-dusk | main draws past 128 m | p50 2 p95 13 worst 35 total 4937
+nature-all-mobile-high-dusk | main draws past 32 m | p50 10 p95 27 worst 61 total 13638
+nature-all-mobile-high-dusk | main draws past 64 m | p50 8 p95 22 worst 48 total 11602
+nature-all-mobile-high-dusk | main instances | p50 2440 p95 2975 worst 3456 total 2672954
+nature-all-mobile-high-dusk | main mesh draws | p50 44 p95 1159 worst 1569 total 252292
+nature-all-mobile-high-dusk | main triangles | p50 151672 p95 500463 worst 584261 total 225998245
+nature-all-mobile-high-dusk | main triangles in cells past 128 m | p50 0 p95 22394 worst 47352 total 6661735
+nature-all-mobile-high-dusk | main triangles in cells past 32 m | p50 17122 p95 60345 worst 84050 total 28026224
+nature-all-mobile-high-dusk | main triangles in cells past 64 m | p50 16091 p95 51965 worst 84050 total 23260986
+nature-all-mobile-high-dusk | main triangles past 128 m | p50 5085 p95 27572 worst 67811 total 10058435
+nature-all-mobile-high-dusk | main triangles past 32 m | p50 20336 p95 61523 worst 84050 total 29014847
+nature-all-mobile-high-dusk | main triangles past 64 m | p50 16555 p95 54688 worst 84050 total 24884256
+nature-all-mobile-high-dusk | median run | p50 2 p95 7 worst 39 total 2607
+nature-all-mobile-high-dusk | mesh draws considered | p50 297 p95 714 worst 1179 total 396270
+nature-all-mobile-high-dusk | mesh pool capacity | p50 10518528 p95 10534912 worst 10534912 total 12616026112
+nature-all-mobile-high-dusk | mesh pool floor | p50 10518528 p95 10534912 worst 10534912 total 12616026112
 nature-all-mobile-high-dusk | moon shafts | not exercised
 nature-all-mobile-high-dusk | moving shadow casters | p50 0 p95 0 worst 5 total 34
 nature-all-mobile-high-dusk | outline draws | p50 7 p95 14 worst 14 total 8953
@@ -6208,8 +6228,8 @@ nature-all-mobile-high-dusk | texture pool bytes | p50 44366324 p95 44630028 wor
 nature-all-mobile-high-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23340436848
 nature-all-mobile-high-dusk | textured sprites | not exercised
 nature-all-mobile-high-dusk | textures in debt | not exercised
-nature-all-mobile-high-dusk | triangles | p50 1198882 p95 1601854 worst 1805934 total 1099267231
-nature-all-mobile-high-dusk | triangles past 64 m | p50 48182 p95 117639 worst 137994 total 63538920
+nature-all-mobile-high-dusk | triangles | p50 259969 p95 1188290 worst 1492953 total 446100089
+nature-all-mobile-high-dusk | triangles past 64 m | p50 38520 p95 104473 worst 125995 total 51819328
 nature-all-mobile-high-dusk | ui draws | not exercised
 nature-all-mobile-high-dusk | ui quads | not exercised
 nature-all-mobile-high-dusk | uncovered draws | not exercised
@@ -6226,14 +6246,16 @@ nature-all-mobile-high-dusk | vertices skinned again with the same pose | not ex
 nature-all-mobile-high-dusk | vfx mesh particles | not exercised
 nature-all-mobile-high-dusk | vfx mesh runs | not exercised
 nature-all-mobile-high-dusk | vfx ribbon points | not exercised
-nature-all-mobile-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-mobile-high-dusk | water bank draws | p50 1 p95 3 worst 3 total 1941
+nature-all-mobile-high-dusk | water bound pixels | p50 57600 p95 115200 worst 117909 total 78217368
 nature-all-mobile-high-dusk | water dive passes | not exercised
 nature-all-mobile-high-dusk | water draws | p50 1 p95 3 worst 3 total 1941
 nature-all-mobile-high-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-mobile-high-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
 nature-all-mobile-high-dusk | water grid draws | p50 6 p95 6 worst 12 total 7224
 nature-all-mobile-high-dusk | water grid vertices | p50 4673 p95 4673 worst 4673 total 5607600
-nature-all-mobile-high-dusk | water info bytes | p50 283088 p95 283088 worst 283088 total 339705600
+nature-all-mobile-high-dusk | water info bytes | p50 560912 p95 560912 worst 560912 total 673094400
+nature-all-mobile-high-dusk | water look draws | p50 1 p95 3 worst 3 total 1941
 nature-all-mobile-high-dusk | water rain ring layers | p50 1 p95 1 worst 1 total 1080
 nature-all-mobile-high-dusk | water refraction bytes | not exercised
 nature-all-mobile-high-dusk | water refraction copies | not exercised
@@ -6463,27 +6485,27 @@ nature-all-mobile-low-dusk | lod1+ draws | p50 0 p95 154 worst 212 total 33503
 nature-all-mobile-low-dusk | longest run | p50 3 p95 7 worst 39 total 3386
 nature-all-mobile-low-dusk | main character triangles | p50 42208 p95 42208 worst 42208 total 50649600
 nature-all-mobile-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2400
-nature-all-mobile-low-dusk | main draws | p50 72 p95 94 worst 104 total 84905
-nature-all-mobile-low-dusk | main draws above level 0 | p50 0 p95 56 worst 77 total 12206
-nature-all-mobile-low-dusk | main draws in cells past 128 m | p50 0 p95 10 worst 18 total 2891
-nature-all-mobile-low-dusk | main draws in cells past 32 m | p50 10 p95 24 worst 39 total 12402
-nature-all-mobile-low-dusk | main draws in cells past 64 m | p50 8 p95 20 worst 39 total 10250
-nature-all-mobile-low-dusk | main draws past 128 m | p50 2 p95 12 worst 24 total 4388
-nature-all-mobile-low-dusk | main draws past 32 m | p50 10 p95 24 worst 39 total 12798
-nature-all-mobile-low-dusk | main draws past 64 m | p50 8 p95 20 worst 39 total 10956
-nature-all-mobile-low-dusk | main instances | p50 1425 p95 2390 worst 2619 total 1941917
-nature-all-mobile-low-dusk | main mesh draws | p50 856 p95 1254 worst 1626 total 773347
-nature-all-mobile-low-dusk | main triangles | p50 359696 p95 498456 worst 584366 total 352968170
-nature-all-mobile-low-dusk | main triangles in cells past 128 m | p50 0 p95 22968 worst 51576 total 6701315
-nature-all-mobile-low-dusk | main triangles in cells past 32 m | p50 17911 p95 62567 worst 84093 total 28431344
-nature-all-mobile-low-dusk | main triangles in cells past 64 m | p50 15516 p95 52880 worst 84093 total 23589653
-nature-all-mobile-low-dusk | main triangles past 128 m | p50 5007 p95 27350 worst 68305 total 10083915
-nature-all-mobile-low-dusk | main triangles past 32 m | p50 20176 p95 63270 worst 84093 total 29406735
-nature-all-mobile-low-dusk | main triangles past 64 m | p50 16805 p95 55168 worst 84093 total 25246801
-nature-all-mobile-low-dusk | median run | p50 2 p95 7 worst 39 total 2554
-nature-all-mobile-low-dusk | mesh draws considered | p50 291 p95 462 worst 528 total 316965
-nature-all-mobile-low-dusk | mesh pool capacity | p50 10551296 p95 10551296 worst 10551296 total 12642418688
-nature-all-mobile-low-dusk | mesh pool floor | p50 10551296 p95 10551296 worst 10551296 total 12642418688
+nature-all-mobile-low-dusk | main draws | p50 51 p95 77 worst 91 total 64818
+nature-all-mobile-low-dusk | main draws above level 0 | p50 0 p95 32 worst 99 total 9111
+nature-all-mobile-low-dusk | main draws in cells past 128 m | p50 0 p95 10 worst 29 total 3119
+nature-all-mobile-low-dusk | main draws in cells past 32 m | p50 10 p95 26 worst 54 total 13066
+nature-all-mobile-low-dusk | main draws in cells past 64 m | p50 8 p95 22 worst 46 total 10855
+nature-all-mobile-low-dusk | main draws past 128 m | p50 2 p95 13 worst 35 total 4932
+nature-all-mobile-low-dusk | main draws past 32 m | p50 10 p95 27 worst 61 total 13625
+nature-all-mobile-low-dusk | main draws past 64 m | p50 8 p95 22 worst 48 total 11589
+nature-all-mobile-low-dusk | main instances | p50 1190 p95 1439 worst 2331 total 1401481
+nature-all-mobile-low-dusk | main mesh draws | p50 44 p95 1046 worst 1434 total 232911
+nature-all-mobile-low-dusk | main triangles | p50 136053 p95 406535 worst 491643 total 194337152
+nature-all-mobile-low-dusk | main triangles in cells past 128 m | p50 0 p95 22394 worst 47352 total 6652157
+nature-all-mobile-low-dusk | main triangles in cells past 32 m | p50 17122 p95 60345 worst 84050 total 27999536
+nature-all-mobile-low-dusk | main triangles in cells past 64 m | p50 16091 p95 51965 worst 84050 total 23239804
+nature-all-mobile-low-dusk | main triangles past 128 m | p50 5085 p95 27572 worst 67811 total 10048857
+nature-all-mobile-low-dusk | main triangles past 32 m | p50 20336 p95 61523 worst 84050 total 28988159
+nature-all-mobile-low-dusk | main triangles past 64 m | p50 16555 p95 54301 worst 84050 total 24857568
+nature-all-mobile-low-dusk | median run | p50 2 p95 7 worst 39 total 2546
+nature-all-mobile-low-dusk | mesh draws considered | p50 297 p95 690 worst 1179 total 389406
+nature-all-mobile-low-dusk | mesh pool capacity | p50 10518528 p95 10534912 worst 10534912 total 12616026112
+nature-all-mobile-low-dusk | mesh pool floor | p50 10518528 p95 10534912 worst 10534912 total 12616026112
 nature-all-mobile-low-dusk | moon shafts | not exercised
 nature-all-mobile-low-dusk | moving shadow casters | p50 0 p95 0 worst 4 total 23
 nature-all-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 8400
@@ -6627,8 +6649,8 @@ nature-all-mobile-low-dusk | texture pool bytes | p50 44366324 p95 44630028 wors
 nature-all-mobile-low-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23340436848
 nature-all-mobile-low-dusk | textured sprites | not exercised
 nature-all-mobile-low-dusk | textures in debt | not exercised
-nature-all-mobile-low-dusk | triangles | p50 494928 p95 792601 worst 969612 total 515686647
-nature-all-mobile-low-dusk | triangles past 64 m | p50 45735 p95 103095 worst 126815 total 56421787
+nature-all-mobile-low-dusk | triangles | p50 226975 p95 885571 worst 1094572 total 361460731
+nature-all-mobile-low-dusk | triangles past 64 m | p50 34943 p95 89035 worst 120260 total 44778495
 nature-all-mobile-low-dusk | ui draws | not exercised
 nature-all-mobile-low-dusk | ui quads | not exercised
 nature-all-mobile-low-dusk | uncovered draws | not exercised
@@ -6645,14 +6667,16 @@ nature-all-mobile-low-dusk | vertices skinned again with the same pose | not exe
 nature-all-mobile-low-dusk | vfx mesh particles | not exercised
 nature-all-mobile-low-dusk | vfx mesh runs | not exercised
 nature-all-mobile-low-dusk | vfx ribbon points | not exercised
-nature-all-mobile-low-dusk | water bound pixels | p50 57600 p95 115200 worst 117522 total 78193431
+nature-all-mobile-low-dusk | water bank draws | p50 1 p95 3 worst 3 total 1939
+nature-all-mobile-low-dusk | water bound pixels | p50 57600 p95 115200 worst 117909 total 78217368
 nature-all-mobile-low-dusk | water dive passes | not exercised
 nature-all-mobile-low-dusk | water draws | p50 1 p95 3 worst 3 total 1939
 nature-all-mobile-low-dusk | water flowing | p50 0 p95 1 worst 1 total 449
 nature-all-mobile-low-dusk | water frames under water | p50 0 p95 0 worst 1 total 22
 nature-all-mobile-low-dusk | water grid draws | p50 5 p95 5 worst 5 total 6000
 nature-all-mobile-low-dusk | water grid vertices | p50 1073 p95 1073 worst 1073 total 1287600
-nature-all-mobile-low-dusk | water info bytes | p50 283088 p95 283088 worst 283088 total 339705600
+nature-all-mobile-low-dusk | water info bytes | p50 560912 p95 560912 worst 560912 total 673094400
+nature-all-mobile-low-dusk | water look draws | p50 1 p95 3 worst 3 total 1939
 nature-all-mobile-low-dusk | water rain ring layers | not exercised
 nature-all-mobile-low-dusk | water refraction bytes | not exercised
 nature-all-mobile-low-dusk | water refraction copies | not exercised
@@ -6884,25 +6908,25 @@ nature-desktop-high-dusk | main character triangles | p50 70716 p95 70716 worst 
 nature-desktop-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-desktop-high-dusk | main draws | p50 92 p95 103 worst 106 total 104076
 nature-desktop-high-dusk | main draws above level 0 | not exercised
-nature-desktop-high-dusk | main draws in cells past 128 m | p50 42 p95 54 worst 59 total 48392
-nature-desktop-high-dusk | main draws in cells past 32 m | p50 58 p95 67 worst 75 total 65287
-nature-desktop-high-dusk | main draws in cells past 64 m | p50 54 p95 62 worst 66 total 61351
-nature-desktop-high-dusk | main draws past 128 m | p50 46 p95 55 worst 59 total 51550
-nature-desktop-high-dusk | main draws past 32 m | p50 60 p95 69 worst 75 total 66573
-nature-desktop-high-dusk | main draws past 64 m | p50 56 p95 65 worst 71 total 63181
-nature-desktop-high-dusk | main instances | p50 6635 p95 8056 worst 8596 total 7562021
-nature-desktop-high-dusk | main mesh draws | p50 6093 p95 7572 worst 8133 total 6949422
-nature-desktop-high-dusk | main triangles | p50 2106288 p95 2400846 worst 2565555 total 2389034518
-nature-desktop-high-dusk | main triangles in cells past 128 m | p50 96768 p95 129209 worst 136870 total 109861959
-nature-desktop-high-dusk | main triangles in cells past 32 m | p50 125797 p95 152021 worst 160451 total 141080288
-nature-desktop-high-dusk | main triangles in cells past 64 m | p50 119072 p95 144469 worst 155948 total 133972682
-nature-desktop-high-dusk | main triangles past 128 m | p50 104037 p95 130839 worst 136870 total 116296008
-nature-desktop-high-dusk | main triangles past 32 m | p50 128769 p95 153656 worst 160451 total 143953919
-nature-desktop-high-dusk | main triangles past 64 m | p50 121677 p95 149026 worst 160283 total 137853788
-nature-desktop-high-dusk | median run | p50 3 p95 3 worst 4 total 2938
-nature-desktop-high-dusk | mesh draws considered | p50 1700 p95 2096 worst 2442 total 1956755
-nature-desktop-high-dusk | mesh pool capacity | p50 10616832 p95 10616832 worst 10616832 total 12103188480
-nature-desktop-high-dusk | mesh pool floor | p50 10616832 p95 10616832 worst 10616832 total 12103188480
+nature-desktop-high-dusk | main draws in cells past 128 m | p50 206 p95 237 worst 300 total 198266
+nature-desktop-high-dusk | main draws in cells past 32 m | p50 321 p95 421 worst 427 total 347647
+nature-desktop-high-dusk | main draws in cells past 64 m | p50 314 p95 329 worst 385 total 297655
+nature-desktop-high-dusk | main draws past 128 m | p50 244 p95 303 worst 320 total 246151
+nature-desktop-high-dusk | main draws past 32 m | p50 392 p95 445 worst 469 total 395384
+nature-desktop-high-dusk | main draws past 64 m | p50 343 p95 397 worst 422 total 347044
+nature-desktop-high-dusk | main instances | p50 950 p95 1046 worst 1073 total 1057951
+nature-desktop-high-dusk | main mesh draws | p50 438 p95 494 worst 517 total 445611
+nature-desktop-high-dusk | main triangles | p50 407777 p95 445815 worst 467158 total 453915979
+nature-desktop-high-dusk | main triangles in cells past 128 m | p50 104730 p95 143828 worst 154403 total 120091597
+nature-desktop-high-dusk | main triangles in cells past 32 m | p50 142225 p95 185028 worst 197168 total 164336238
+nature-desktop-high-dusk | main triangles in cells past 64 m | p50 133486 p95 162801 worst 178145 total 152311905
+nature-desktop-high-dusk | main triangles past 128 m | p50 113705 p95 154364 worst 161207 total 133751086
+nature-desktop-high-dusk | main triangles past 32 m | p50 152715 p95 189369 worst 204962 total 173932029
+nature-desktop-high-dusk | main triangles past 64 m | p50 142822 p95 179939 worst 197168 total 163741309
+nature-desktop-high-dusk | median run | p50 3 p95 4 worst 4 total 3189
+nature-desktop-high-dusk | mesh draws considered | p50 6176 p95 7934 worst 9379 total 6927176
+nature-desktop-high-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10534912 total 11973820416
+nature-desktop-high-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10534912 total 11973820416
 nature-desktop-high-dusk | moon shafts | not exercised
 nature-desktop-high-dusk | moving shadow casters | p50 0 p95 10 worst 13 total 796
 nature-desktop-high-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
@@ -7046,8 +7070,8 @@ nature-desktop-high-dusk | texture pool bytes | p50 115492952 p95 115756656 wors
 nature-desktop-high-dusk | texture tail bytes | p50 20732106 p95 20797722 worst 20797722 total 23653235784
 nature-desktop-high-dusk | textured sprites | not exercised
 nature-desktop-high-dusk | textures in debt | not exercised
-nature-desktop-high-dusk | triangles | p50 4300464 p95 4912935 worst 5294532 total 4878624409
-nature-desktop-high-dusk | triangles past 64 m | p50 280285 p95 457577 worst 539304 total 328103313
+nature-desktop-high-dusk | triangles | p50 820919 p95 1120853 worst 1297705 total 959936968
+nature-desktop-high-dusk | triangles past 64 m | p50 324526 p95 523778 worst 640490 total 384851933
 nature-desktop-high-dusk | ui draws | not exercised
 nature-desktop-high-dusk | ui quads | not exercised
 nature-desktop-high-dusk | uncovered draws | not exercised
@@ -7064,14 +7088,16 @@ nature-desktop-high-dusk | vertices skinned again with the same pose | not exerc
 nature-desktop-high-dusk | vfx mesh particles | not exercised
 nature-desktop-high-dusk | vfx mesh runs | not exercised
 nature-desktop-high-dusk | vfx ribbon points | not exercised
-nature-desktop-high-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-desktop-high-dusk | water bank draws | p50 3 p95 3 worst 3 total 2875
+nature-desktop-high-dusk | water bound pixels | p50 115273 p95 119448 worst 172800 total 119077054
 nature-desktop-high-dusk | water dive passes | not exercised
 nature-desktop-high-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-desktop-high-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-desktop-high-dusk | water frames under water | not exercised
 nature-desktop-high-dusk | water grid draws | p50 8 p95 8 worst 8 total 9120
 nature-desktop-high-dusk | water grid vertices | p50 24065 p95 24065 worst 24065 total 27434100
-nature-desktop-high-dusk | water info bytes | p50 346224 p95 346224 worst 346224 total 394695360
+nature-desktop-high-dusk | water info bytes | p50 687184 p95 687184 worst 687184 total 783389760
+nature-desktop-high-dusk | water look draws | p50 3 p95 3 worst 3 total 2875
 nature-desktop-high-dusk | water rain ring layers | p50 3 p95 3 worst 3 total 3420
 nature-desktop-high-dusk | water refraction bytes | p50 115200 p95 115200 worst 115200 total 131328000
 nature-desktop-high-dusk | water refraction copies | p50 1 p95 1 worst 1 total 1140
@@ -7303,25 +7329,25 @@ nature-desktop-low-dusk | main character triangles | p50 70716 p95 70716 worst 7
 nature-desktop-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-desktop-low-dusk | main draws | p50 91 p95 102 worst 105 total 102702
 nature-desktop-low-dusk | main draws above level 0 | not exercised
-nature-desktop-low-dusk | main draws in cells past 128 m | p50 42 p95 54 worst 59 total 48392
-nature-desktop-low-dusk | main draws in cells past 32 m | p50 58 p95 67 worst 75 total 65287
-nature-desktop-low-dusk | main draws in cells past 64 m | p50 54 p95 62 worst 66 total 61351
-nature-desktop-low-dusk | main draws past 128 m | p50 46 p95 55 worst 59 total 51550
-nature-desktop-low-dusk | main draws past 32 m | p50 60 p95 69 worst 75 total 66573
-nature-desktop-low-dusk | main draws past 64 m | p50 56 p95 65 worst 71 total 63181
-nature-desktop-low-dusk | main instances | p50 4426 p95 5363 worst 5908 total 5036680
-nature-desktop-low-dusk | main mesh draws | p50 3916 p95 4899 worst 5450 total 4462836
-nature-desktop-low-dusk | main triangles | p50 1431615 p95 1676858 worst 1772292 total 1638747694
-nature-desktop-low-dusk | main triangles in cells past 128 m | p50 96768 p95 129209 worst 136870 total 109861959
-nature-desktop-low-dusk | main triangles in cells past 32 m | p50 125797 p95 152021 worst 160451 total 141080288
-nature-desktop-low-dusk | main triangles in cells past 64 m | p50 119072 p95 144469 worst 155948 total 133972682
-nature-desktop-low-dusk | main triangles past 128 m | p50 104037 p95 130839 worst 136870 total 116296008
-nature-desktop-low-dusk | main triangles past 32 m | p50 128769 p95 153656 worst 160451 total 143953919
-nature-desktop-low-dusk | main triangles past 64 m | p50 121677 p95 149026 worst 160283 total 137853788
-nature-desktop-low-dusk | median run | p50 3 p95 3 worst 4 total 2921
-nature-desktop-low-dusk | mesh draws considered | p50 1720 p95 2225 worst 2442 total 1981989
-nature-desktop-low-dusk | mesh pool capacity | p50 10616832 p95 10616832 worst 10616832 total 12103188480
-nature-desktop-low-dusk | mesh pool floor | p50 10616832 p95 10616832 worst 10616832 total 12103188480
+nature-desktop-low-dusk | main draws in cells past 128 m | p50 206 p95 237 worst 300 total 198266
+nature-desktop-low-dusk | main draws in cells past 32 m | p50 321 p95 421 worst 427 total 347647
+nature-desktop-low-dusk | main draws in cells past 64 m | p50 314 p95 329 worst 385 total 297655
+nature-desktop-low-dusk | main draws past 128 m | p50 244 p95 303 worst 320 total 246151
+nature-desktop-low-dusk | main draws past 32 m | p50 392 p95 445 worst 469 total 395384
+nature-desktop-low-dusk | main draws past 64 m | p50 343 p95 397 worst 422 total 347044
+nature-desktop-low-dusk | main instances | p50 918 p95 1028 worst 1070 total 1019285
+nature-desktop-low-dusk | main mesh draws | p50 438 p95 494 worst 517 total 445611
+nature-desktop-low-dusk | main triangles | p50 361261 p95 399351 worst 420696 total 400871967
+nature-desktop-low-dusk | main triangles in cells past 128 m | p50 104730 p95 143828 worst 154403 total 120091597
+nature-desktop-low-dusk | main triangles in cells past 32 m | p50 142225 p95 185028 worst 197168 total 164336238
+nature-desktop-low-dusk | main triangles in cells past 64 m | p50 133486 p95 162801 worst 178145 total 152311905
+nature-desktop-low-dusk | main triangles past 128 m | p50 113705 p95 154364 worst 161207 total 133751086
+nature-desktop-low-dusk | main triangles past 32 m | p50 152715 p95 189369 worst 204962 total 173932029
+nature-desktop-low-dusk | main triangles past 64 m | p50 142822 p95 179939 worst 197168 total 163741309
+nature-desktop-low-dusk | median run | p50 3 p95 4 worst 4 total 3224
+nature-desktop-low-dusk | mesh draws considered | p50 6180 p95 7982 worst 9379 total 7020145
+nature-desktop-low-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10534912 total 11973820416
+nature-desktop-low-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10534912 total 11973820416
 nature-desktop-low-dusk | moon shafts | not exercised
 nature-desktop-low-dusk | moving shadow casters | not exercised
 nature-desktop-low-dusk | outline draws | p50 14 p95 14 worst 14 total 15960
@@ -7465,8 +7491,8 @@ nature-desktop-low-dusk | texture pool bytes | p50 65160440 p95 65424144 worst 6
 nature-desktop-low-dusk | texture tail bytes | p50 3954570 p95 4020186 worst 4020186 total 4526844744
 nature-desktop-low-dusk | textured sprites | not exercised
 nature-desktop-low-dusk | textures in debt | not exercised
-nature-desktop-low-dusk | triangles | p50 2960181 p95 3432664 worst 3796425 total 3388439532
-nature-desktop-low-dusk | triangles past 64 m | p50 273521 p95 422782 worst 497693 total 320021756
+nature-desktop-low-dusk | triangles | p50 766784 p95 1023938 worst 1175055 total 889933534
+nature-desktop-low-dusk | triangles past 64 m | p50 317987 p95 487503 worst 592702 total 376741549
 nature-desktop-low-dusk | ui draws | not exercised
 nature-desktop-low-dusk | ui quads | not exercised
 nature-desktop-low-dusk | uncovered draws | not exercised
@@ -7483,14 +7509,16 @@ nature-desktop-low-dusk | vertices skinned again with the same pose | not exerci
 nature-desktop-low-dusk | vfx mesh particles | not exercised
 nature-desktop-low-dusk | vfx mesh runs | not exercised
 nature-desktop-low-dusk | vfx ribbon points | not exercised
-nature-desktop-low-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-desktop-low-dusk | water bank draws | p50 3 p95 3 worst 3 total 2875
+nature-desktop-low-dusk | water bound pixels | p50 115273 p95 119448 worst 172800 total 119077054
 nature-desktop-low-dusk | water dive passes | not exercised
 nature-desktop-low-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-desktop-low-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-desktop-low-dusk | water frames under water | not exercised
 nature-desktop-low-dusk | water grid draws | p50 7 p95 7 worst 7 total 7980
 nature-desktop-low-dusk | water grid vertices | p50 11953 p95 11953 worst 11953 total 13626420
-nature-desktop-low-dusk | water info bytes | p50 346224 p95 346224 worst 346224 total 394695360
+nature-desktop-low-dusk | water info bytes | p50 687184 p95 687184 worst 687184 total 783389760
+nature-desktop-low-dusk | water look draws | p50 3 p95 3 worst 3 total 2875
 nature-desktop-low-dusk | water rain ring layers | p50 3 p95 3 worst 3 total 3420
 nature-desktop-low-dusk | water refraction bytes | p50 115200 p95 115200 worst 115200 total 131328000
 nature-desktop-low-dusk | water refraction copies | p50 1 p95 1 worst 1 total 1140
@@ -7721,25 +7749,25 @@ nature-mobile-high-dusk | main character triangles | p50 42208 p95 42208 worst 4
 nature-mobile-high-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-mobile-high-dusk | main draws | p50 64 p95 72 worst 77 total 72105
 nature-mobile-high-dusk | main draws above level 0 | not exercised
-nature-mobile-high-dusk | main draws in cells past 128 m | p50 4 p95 12 worst 22 total 4663
-nature-mobile-high-dusk | main draws in cells past 32 m | p50 18 p95 33 worst 42 total 21425
-nature-mobile-high-dusk | main draws in cells past 64 m | p50 14 p95 29 worst 36 total 17492
-nature-mobile-high-dusk | main draws past 128 m | p50 6 p95 16 worst 24 total 7731
-nature-mobile-high-dusk | main draws past 32 m | p50 18 p95 34 worst 42 total 22709
-nature-mobile-high-dusk | main draws past 64 m | p50 16 p95 31 worst 38 total 19319
-nature-mobile-high-dusk | main instances | p50 5786 p95 6677 worst 6930 total 6635020
-nature-mobile-high-dusk | main mesh draws | p50 3236 p95 4091 worst 4498 total 3677579
-nature-mobile-high-dusk | main triangles | p50 1096446 p95 1306615 worst 1401226 total 1253516632
-nature-mobile-high-dusk | main triangles in cells past 128 m | p50 7493 p95 29087 worst 42315 total 10214697
-nature-mobile-high-dusk | main triangles in cells past 32 m | p50 33598 p95 60630 worst 75633 total 41192141
-nature-mobile-high-dusk | main triangles in cells past 64 m | p50 28265 p95 58872 worst 75633 total 34084619
-nature-mobile-high-dusk | main triangles past 128 m | p50 12337 p95 34004 worst 55352 total 16500084
-nature-mobile-high-dusk | main triangles past 32 m | p50 36094 p95 60630 worst 75633 total 44062711
-nature-mobile-high-dusk | main triangles past 64 m | p50 32065 p95 58872 worst 75633 total 37965641
-nature-mobile-high-dusk | median run | p50 2 p95 2 worst 3 total 2196
-nature-mobile-high-dusk | mesh draws considered | p50 284 p95 432 worst 480 total 343208
-nature-mobile-high-dusk | mesh pool capacity | p50 10616832 p95 10616832 worst 10616832 total 12084740096
-nature-mobile-high-dusk | mesh pool floor | p50 10616832 p95 10616832 worst 10616832 total 12084740096
+nature-mobile-high-dusk | main draws in cells past 128 m | p50 2 p95 32 worst 105 total 7522
+nature-mobile-high-dusk | main draws in cells past 32 m | p50 115 p95 216 worst 229 total 156053
+nature-mobile-high-dusk | main draws in cells past 64 m | p50 97 p95 146 worst 191 total 106073
+nature-mobile-high-dusk | main draws past 128 m | p50 47 p95 94 worst 110 total 54735
+nature-mobile-high-dusk | main draws past 32 m | p50 190 p95 243 worst 268 total 203778
+nature-mobile-high-dusk | main draws past 64 m | p50 141 p95 198 worst 220 total 155446
+nature-mobile-high-dusk | main instances | p50 2787 p95 3117 worst 3267 total 3211929
+nature-mobile-high-dusk | main mesh draws | p50 236 p95 290 worst 319 total 253972
+nature-mobile-high-dusk | main triangles | p50 171763 p95 201895 worst 220859 total 194447383
+nature-mobile-high-dusk | main triangles in cells past 128 m | p50 5085 p95 19544 worst 37967 total 7746695
+nature-mobile-high-dusk | main triangles in cells past 32 m | p50 42882 p95 78174 worst 92422 total 51742148
+nature-mobile-high-dusk | main triangles in cells past 64 m | p50 30871 p95 58714 worst 84075 total 39725221
+nature-mobile-high-dusk | main triangles past 128 m | p50 16888 p95 40850 worst 63651 total 21187995
+nature-mobile-high-dusk | main triangles past 32 m | p50 51121 p95 79008 worst 95590 total 61329877
+nature-mobile-high-dusk | main triangles past 64 m | p50 42066 p95 73632 worst 91654 total 51139925
+nature-mobile-high-dusk | median run | p50 2 p95 11 worst 22 total 3369
+nature-mobile-high-dusk | mesh draws considered | p50 1358 p95 2241 worst 2358 total 1661101
+nature-mobile-high-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10502144 total 11971698688
+nature-mobile-high-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10502144 total 11971698688
 nature-mobile-high-dusk | moon shafts | not exercised
 nature-mobile-high-dusk | moving shadow casters | not exercised
 nature-mobile-high-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
@@ -7883,8 +7911,8 @@ nature-mobile-high-dusk | texture pool bytes | p50 43575212 p95 43575212 worst 4
 nature-mobile-high-dusk | texture tail bytes | p50 19268389 p95 19268389 worst 19268389 total 21965963460
 nature-mobile-high-dusk | textured sprites | not exercised
 nature-mobile-high-dusk | textures in debt | not exercised
-nature-mobile-high-dusk | triangles | p50 1146846 p95 1350146 worst 1458254 total 1307730382
-nature-mobile-high-dusk | triangles past 64 m | p50 39131 p95 78921 worst 117082 total 48408102
+nature-mobile-high-dusk | triangles | p50 213989 p95 309229 worst 344071 total 254743316
+nature-mobile-high-dusk | triangles past 64 m | p50 51539 p95 100345 worst 141502 total 63831727
 nature-mobile-high-dusk | ui draws | not exercised
 nature-mobile-high-dusk | ui quads | not exercised
 nature-mobile-high-dusk | uncovered draws | not exercised
@@ -7901,14 +7929,16 @@ nature-mobile-high-dusk | vertices skinned again with the same pose | not exerci
 nature-mobile-high-dusk | vfx mesh particles | not exercised
 nature-mobile-high-dusk | vfx mesh runs | not exercised
 nature-mobile-high-dusk | vfx ribbon points | not exercised
-nature-mobile-high-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-mobile-high-dusk | water bank draws | p50 3 p95 3 worst 3 total 2875
+nature-mobile-high-dusk | water bound pixels | p50 115273 p95 119448 worst 172800 total 119077054
 nature-mobile-high-dusk | water dive passes | not exercised
 nature-mobile-high-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-high-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-mobile-high-dusk | water frames under water | not exercised
 nature-mobile-high-dusk | water grid draws | p50 6 p95 6 worst 6 total 6840
 nature-mobile-high-dusk | water grid vertices | p50 4673 p95 4673 worst 4673 total 5327220
-nature-mobile-high-dusk | water info bytes | p50 283088 p95 283088 worst 283088 total 322720320
+nature-mobile-high-dusk | water info bytes | p50 560912 p95 560912 worst 560912 total 639439680
+nature-mobile-high-dusk | water look draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-high-dusk | water rain ring layers | p50 1 p95 1 worst 1 total 1140
 nature-mobile-high-dusk | water refraction bytes | not exercised
 nature-mobile-high-dusk | water refraction copies | not exercised
@@ -8139,25 +8169,25 @@ nature-mobile-low-dusk | main character triangles | p50 42208 p95 42208 worst 42
 nature-mobile-low-dusk | main control map draws | p50 2 p95 2 worst 2 total 2280
 nature-mobile-low-dusk | main draws | p50 62 p95 71 worst 76 total 70402
 nature-mobile-low-dusk | main draws above level 0 | not exercised
-nature-mobile-low-dusk | main draws in cells past 128 m | p50 4 p95 12 worst 22 total 4661
-nature-mobile-low-dusk | main draws in cells past 32 m | p50 18 p95 33 worst 42 total 21411
-nature-mobile-low-dusk | main draws in cells past 64 m | p50 14 p95 29 worst 36 total 17480
-nature-mobile-low-dusk | main draws past 128 m | p50 6 p95 16 worst 24 total 7723
-nature-mobile-low-dusk | main draws past 32 m | p50 18 p95 34 worst 42 total 22695
-nature-mobile-low-dusk | main draws past 64 m | p50 16 p95 31 worst 38 total 19305
-nature-mobile-low-dusk | main instances | p50 2052 p95 2479 worst 2591 total 2387177
-nature-mobile-low-dusk | main mesh draws | p50 804 p95 1029 worst 1190 total 917549
-nature-mobile-low-dusk | main triangles | p50 371790 p95 430090 worst 465057 total 421510153
-nature-mobile-low-dusk | main triangles in cells past 128 m | p50 7493 p95 29087 worst 42315 total 10208962
-nature-mobile-low-dusk | main triangles in cells past 32 m | p50 33598 p95 60630 worst 75633 total 41157122
-nature-mobile-low-dusk | main triangles in cells past 64 m | p50 28265 p95 58872 worst 75633 total 34055775
-nature-mobile-low-dusk | main triangles past 128 m | p50 12337 p95 34004 worst 55352 total 16480220
-nature-mobile-low-dusk | main triangles past 32 m | p50 36094 p95 60630 worst 75633 total 44027692
-nature-mobile-low-dusk | main triangles past 64 m | p50 32065 p95 58872 worst 75633 total 37930622
-nature-mobile-low-dusk | median run | p50 2 p95 2 worst 3 total 2201
-nature-mobile-low-dusk | mesh draws considered | p50 288 p95 438 worst 480 total 352782
-nature-mobile-low-dusk | mesh pool capacity | p50 10616832 p95 10616832 worst 10616832 total 12084740096
-nature-mobile-low-dusk | mesh pool floor | p50 10616832 p95 10616832 worst 10616832 total 12084740096
+nature-mobile-low-dusk | main draws in cells past 128 m | p50 2 p95 32 worst 105 total 7522
+nature-mobile-low-dusk | main draws in cells past 32 m | p50 115 p95 216 worst 229 total 156035
+nature-mobile-low-dusk | main draws in cells past 64 m | p50 97 p95 146 worst 191 total 106059
+nature-mobile-low-dusk | main draws past 128 m | p50 47 p95 94 worst 110 total 54731
+nature-mobile-low-dusk | main draws past 32 m | p50 190 p95 243 worst 268 total 203746
+nature-mobile-low-dusk | main draws past 64 m | p50 141 p95 198 worst 220 total 155431
+nature-mobile-low-dusk | main instances | p50 1464 p95 1805 worst 2005 total 1724006
+nature-mobile-low-dusk | main mesh draws | p50 236 p95 289 worst 319 total 253845
+nature-mobile-low-dusk | main triangles | p50 155902 p95 185837 worst 205033 total 176325562
+nature-mobile-low-dusk | main triangles in cells past 128 m | p50 5085 p95 19544 worst 37967 total 7746695
+nature-mobile-low-dusk | main triangles in cells past 32 m | p50 42882 p95 78174 worst 92422 total 51712954
+nature-mobile-low-dusk | main triangles in cells past 64 m | p50 30715 p95 58714 worst 84075 total 39703029
+nature-mobile-low-dusk | main triangles past 128 m | p50 16792 p95 40850 worst 63651 total 21182269
+nature-mobile-low-dusk | main triangles past 32 m | p50 51121 p95 79008 worst 95590 total 61293997
+nature-mobile-low-dusk | main triangles past 64 m | p50 42024 p95 73632 worst 91654 total 51117637
+nature-mobile-low-dusk | median run | p50 2 p95 3 worst 17 total 3045
+nature-mobile-low-dusk | mesh draws considered | p50 1448 p95 2250 worst 2358 total 1710889
+nature-mobile-low-dusk | mesh pool capacity | p50 10502144 p95 10502144 worst 10502144 total 11971698688
+nature-mobile-low-dusk | mesh pool floor | p50 10502144 p95 10502144 worst 10502144 total 11971698688
 nature-mobile-low-dusk | moon shafts | not exercised
 nature-mobile-low-dusk | moving shadow casters | not exercised
 nature-mobile-low-dusk | outline draws | p50 7 p95 7 worst 7 total 7980
@@ -8301,8 +8331,8 @@ nature-mobile-low-dusk | texture pool bytes | p50 43575212 p95 43575212 worst 43
 nature-mobile-low-dusk | texture tail bytes | p50 19268389 p95 19268389 worst 19268389 total 21965963460
 nature-mobile-low-dusk | textured sprites | not exercised
 nature-mobile-low-dusk | textures in debt | not exercised
-nature-mobile-low-dusk | triangles | p50 414244 p95 487256 worst 556208 total 474661594
-nature-mobile-low-dusk | triangles past 64 m | p50 39131 p95 72572 worst 106175 total 47210836
+nature-mobile-low-dusk | triangles | p50 199845 p95 278623 worst 313914 total 235146041
+nature-mobile-low-dusk | triangles past 64 m | p50 51645 p95 90490 worst 127483 total 62242857
 nature-mobile-low-dusk | ui draws | not exercised
 nature-mobile-low-dusk | ui quads | not exercised
 nature-mobile-low-dusk | uncovered draws | not exercised
@@ -8319,14 +8349,16 @@ nature-mobile-low-dusk | vertices skinned again with the same pose | not exercis
 nature-mobile-low-dusk | vfx mesh particles | not exercised
 nature-mobile-low-dusk | vfx mesh runs | not exercised
 nature-mobile-low-dusk | vfx ribbon points | not exercised
-nature-mobile-low-dusk | water bound pixels | p50 115273 p95 119330 worst 172800 total 119010159
+nature-mobile-low-dusk | water bank draws | p50 3 p95 3 worst 3 total 2875
+nature-mobile-low-dusk | water bound pixels | p50 115273 p95 119448 worst 172800 total 119077054
 nature-mobile-low-dusk | water dive passes | not exercised
 nature-mobile-low-dusk | water draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-low-dusk | water flowing | p50 1 p95 1 worst 1 total 849
 nature-mobile-low-dusk | water frames under water | not exercised
 nature-mobile-low-dusk | water grid draws | p50 5 p95 5 worst 5 total 5700
 nature-mobile-low-dusk | water grid vertices | p50 1073 p95 1073 worst 1073 total 1223220
-nature-mobile-low-dusk | water info bytes | p50 283088 p95 283088 worst 283088 total 322720320
+nature-mobile-low-dusk | water info bytes | p50 560912 p95 560912 worst 560912 total 639439680
+nature-mobile-low-dusk | water look draws | p50 3 p95 3 worst 3 total 2875
 nature-mobile-low-dusk | water rain ring layers | not exercised
 nature-mobile-low-dusk | water refraction bytes | not exercised
 nature-mobile-low-dusk | water refraction copies | not exercised

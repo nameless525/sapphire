@@ -1524,7 +1524,7 @@
                        "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
                        "--caustics", "off", "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
                 dev: true,
-                ci_seconds: (lavapipe: 12.9, warp: 71.2),
+                ci_seconds: (lavapipe: 16.7, warp: 49.7),
             ),
             (
                 name: "water-wake",
@@ -1533,7 +1533,7 @@
                        "tests/replays/course-swim.sreplay", "--time-of-day", "10", "--tier", "desktop-high", "--ao", "off",
                        "--caustics", "off", "--capture-frames", "66", "--capture-step", "1", "--draw-every", "4"],
                 dev: true,
-                ci_seconds: (lavapipe: 9.6, warp: 43.8),
+                ci_seconds: (lavapipe: 13.9, warp: 104.7),
             ),
             (
                 name: "water-wake-mobile-low",
@@ -4827,7 +4827,7 @@
                 args: ["--zone", "district", "--zone-walk", "tour", "--time-of-day", "19.75",
                        "--tier", "mobile-high", "--mount", "zone_proving_hub", "--capture-frames", "32",
                        "--no-probe-grid", "--no-reflection-probes"],
-                ci_seconds: (lavapipe: 32.2, warp: 68.5),
+                ci_seconds: (lavapipe: 38.7, warp: 49.0),
             ),
             // The nature zone's ground drawn as terrain (M6 W13a), from where the player arrives, at mid-morning, on
             // each tier: the CDLOD patches from their pages with W13b's look (the layers' textures met at painted
@@ -5034,7 +5034,7 @@
                        "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--fog", "off"],
-                ci_seconds: (lavapipe: 23.2, warp: 80.2),
+                ci_seconds: (lavapipe: 22.3, warp: 80.2),
             ),
             (
                 name: "ocean-storm-rain-mobile-low",
@@ -5044,7 +5044,7 @@
                        "--weather-state", "storm", "--weather", "1,1", "--sea", "storm", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--fog", "off"],
-                ci_seconds: (lavapipe: 85.4, warp: 70.4),
+                ci_seconds: (lavapipe: 76.4, warp: 58.7),
             ),
             // Wet surfaces (M5 L4). The proving ground's yard at night after rain: its paving darkened, glossed
             // and standing in puddles that mirror the yard's probe (its lanterns and the shelter) and the night
@@ -5734,6 +5734,7 @@
                 args: ["--zone", "water_garden:pond_shore", "--caustics", "on", "--time-of-day", "12",
                        "--tier", "desktop-high", "--ao", "off", "--view", "180,-9", "--fov", "90", "--zoom", "3.58",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 31.6, warp: 41.7),
             ),
             (
                 name: "water-caustics-dive-desktop-low",
@@ -5741,6 +5742,7 @@
                 args: ["--zone", "water_garden:pond_shore", "--caustics", "on", "--time-of-day", "12",
                        "--tier", "desktop-low", "--ao", "off", "--view", "180,-9", "--fov", "90", "--zoom", "3.58",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 8.9, warp: 34.0),
             ),
             // And through the surface: from above, the character over the pond by its edge, the lines on the shelf, the
             // steps and the basin's floor, fading with the depth and none on the bank, on Desktop-High and Mobile-High.
@@ -5750,6 +5752,7 @@
                 args: ["--zone", "water_garden:0,0,-4.5,180", "--caustics", "on", "--time-of-day", "12",
                        "--tier", "desktop-high", "--ao", "off", "--view", "180,45", "--zoom", "0.6",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 16.8, warp: 54.9),
             ),
             (
                 name: "water-caustics-shelf-mobile-high",
@@ -5757,6 +5760,7 @@
                 args: ["--zone", "water_garden:0,0,-4.5,180", "--caustics", "on", "--time-of-day", "12",
                        "--tier", "mobile-high", "--ao", "off", "--view", "180,45", "--zoom", "0.6",
                        "--capture-frames", "32"],
+                ci_seconds: (lavapipe: 22.2, warp: 48.3),
             ),
             // The foliage field (M6 G2a) by day: the grove's two trees and three bushes and a bed of grass
             // round the character, every plant one of the field's instances, drawn one instanced call a kind,
@@ -5832,7 +5836,7 @@
                        "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--tier",
                        "desktop-high", "--ao", "off", "--capture-frames", "150", "--capture-step", "1", "--draw-every",
                        "4"],
-                ci_seconds: (lavapipe: 30.8, warp: 92.9),
+                ci_seconds: (lavapipe: 29.1, warp: 101.4),
             ),
             (
                 name: "water-wading-mobile-low",
@@ -5842,7 +5846,7 @@
                        "--zone-walk", "shelf_wade:2", "--time-of-day", "12", "--tier",
                        "mobile-low", "--ao", "off", "--capture-frames", "150", "--capture-step", "1", "--draw-every",
                        "4"],
-                ci_seconds: (lavapipe: 22.4, warp: 58.7),
+                ci_seconds: (lavapipe: 20.8, warp: 77.5),
             ),
             // Rain on the pond (M6 H6): the water garden under the tool's rain (`--weather-state rain`; it has no
             // weather plan), its sea calm, the player at the pond's shallow shelf's edge, seen from above the deeper
@@ -5858,7 +5862,7 @@
                        "--time-of-day", "12", "--tier", "desktop-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain", "--sea", "calm",
                        "--view", "180,70", "--zoom", "0.25"],
-                ci_seconds: (lavapipe: 42.6, warp: 142.4),
+                ci_seconds: (lavapipe: 40.2, warp: 178.2),
             ),
             // Local fog volumes (M6 V2): the benchmark's nature zone (its `ci` preset, which the golden jobs cook beside
             // the content) walked from the valley's rim down into its mist, at 17:00 before the plan's rain: the
@@ -5905,7 +5909,7 @@
             // a camp's embers (`--walk-camps on`, a dev placement: the valley places neither). They dim and take the
             // mist's light as the ground beside them does, by at most 17 codes here against the layers' fog alone
             // (`--late-fog-volumes off`), so it's `late_fog::`'s GPU tests that hold how much. The four tiers, the
-            // phones drawing them in the main pass; Mobile-Low's four volumes have one density throughout. Metal only.
+            // phones drawing them in the main pass; Mobile-Low's four volumes have one density throughout.
             (
                 name: "fog-volume-effects-desktop-high",
                 ticks: 240,
@@ -5913,6 +5917,7 @@
                        "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
                        "--tier", "desktop-high", "--walk-camps", "on", "--capture-frames", "32"],
                 dev: true,
+                ci_seconds: (lavapipe: 22.0, warp: 131.9),
             ),
             (
                 name: "fog-volume-effects-desktop-low",
@@ -5921,6 +5926,7 @@
                        "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
                        "--tier", "desktop-low", "--walk-camps", "on", "--capture-frames", "32"],
                 dev: true,
+                ci_seconds: (lavapipe: 35.2, warp: 133.8),
             ),
             (
                 name: "fog-volume-effects-mobile-high",
@@ -5929,6 +5935,7 @@
                        "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
                        "--tier", "mobile-high", "--walk-camps", "on", "--capture-frames", "32"],
                 dev: true,
+                ci_seconds: (lavapipe: 144.7, warp: 115.8),
             ),
             (
                 name: "fog-volume-effects-mobile-low",
@@ -5937,11 +5944,12 @@
                        "--shedding", "off", "--zone-walk", "valley:19.5", "--time-of-day", "21",
                        "--tier", "mobile-low", "--walk-camps", "on", "--capture-frames", "32"],
                 dev: true,
+                ci_seconds: (lavapipe: 67.3, warp: 90.2),
             ),
             // The same view in clear weather on Desktop-High, where the mist thickens the beam that crosses it
             // (`BeamFogVolumes::Full`): up to 29 codes brighter than dimmed alone (`Dim`, `--late-fog-volumes
             // beams-dim` against `beams`), 17,652 pixels by more than 8. The four above can't tell the two apart,
-            // since the plan's rain has a fog that holds a beam's thickening at its cap already. Metal only.
+            // since the plan's rain has a fog that holds a beam's thickening at its cap already.
             (
                 name: "fog-volume-beams-clear",
                 ticks: 240,
@@ -5950,6 +5958,7 @@
                        "--tier", "desktop-high", "--walk-camps", "on", "--weather-state", "clear",
                        "--capture-frames", "32"],
                 dev: true,
+                ci_seconds: (lavapipe: 28.2, warp: 116.2),
             ),
             // Rain on surfaces (M6 W7): `rain-shelter` soaked through (wetness and puddles full) in the tool's rain.
             // The yard's paving darkens and floods, the rain ringing its puddles and streaking the shelter's
@@ -5984,6 +5993,7 @@
                 ticks: 90,
                 args: ["--look-dev", "face", "--time-of-day", "13", "--tier", "desktop-high", "--ao", "off",
                        "--capture-frames", "32", "--weather-state", "rain", "--precipitation-kinds", "rain-snow"],
+                ci_seconds: (lavapipe: 31.5, warp: 54.7),
             ),
             (
                 name: "rain-face-wet-mobile-high",
@@ -5991,6 +6001,7 @@
                 args: ["--look-dev", "face", "--view", "30,0", "--time-of-day", "13", "--tier", "mobile-high",
                        "--ao", "off", "--capture-frames", "32", "--weather-state", "rain",
                        "--precipitation-kinds", "rain-snow"],
+                ci_seconds: (lavapipe: 47.4, warp: 56.2),
             ),
             // `snow-shelter`'s frame with the weather on the character: snow's white settled over what faces the
             // sky (her shoulders, her hair's crown), lit by the same split. Its snow is `Cold`, and it keeps her
@@ -6763,7 +6774,7 @@
                        "--shedding", "off", "--time-of-day", "15", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "storm", "--weather", "1,1"],
-                ci_seconds: (lavapipe: 30.4, warp: 183.3),
+                ci_seconds: (lavapipe: 39.7, warp: 146.7),
             ),
             (
                 name: "weather-preset-snow",
@@ -6893,7 +6904,7 @@
                        "--zone-walk", "tufts", "--time-of-day", "16", "--tier", "desktop-high",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
-                ci_seconds: (lavapipe: 53.5, warp: 192.3),
+                ci_seconds: (lavapipe: 58.0, warp: 211.4),
             ),
             // Mobile-Low's, which takes no wet on foliage (its weather is snow alone): the meadow's grass and
             // flowers, half as dense, as dry ones over the wet ground.
@@ -6904,7 +6915,7 @@
                        "--zone-walk", "tufts", "--time-of-day", "16", "--tier", "mobile-low",
                        "--capture-frames", "32", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes", "--weather-state", "rain", "--weather", "1,0.4", "--shedding", "off"],
-                ci_seconds: (lavapipe: 55.2, warp: 84.2),
+                ci_seconds: (lavapipe: 80.7, warp: 74.8),
             ),
             // Foliage palettes (M6 G4b): `forest-impostor-switch`'s overlook at midday, every field kind drawing its
             // materials' first palette, one white tint (`--foliage-palette 0`, `dev` builds), in place of the zone's

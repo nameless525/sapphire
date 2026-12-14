@@ -1040,10 +1040,12 @@ jobs:
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$DISTRICT_PLAY"
       # Exit test 7's other half (M6 Z1c): twenty loads by the dev sandbox's bench, the nature zone under its own
       # weather and under its exit day's, the district, the town and the arena on four tiers, a few frames each at
-      # 64x36, none building a pipeline twice. Beside the district's play, the shortest lane that reads the
-      # benchmark. 3.6 minutes on a Mac Studio under other builds, untimed here until its first run.
+      # 64x36, none building a pipeline twice, and only a zone bench's first frame drawn: all drawn, it ran 85
+      # minutes here in line 48's CI and the lane was cancelled. Beside the district's play, the shortest lane that
+      # reads the benchmark. 67 s on a Mac Studio; 45 minutes of its own, so a stall names this step.
       - name: Each load's pipelines built once (dev sandbox, offscreen)
         if: matrix.lane == 'district-play'
+        timeout-minutes: 45
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$LOADS_ONCE"
       # Exit test 7's hitches in W1's zone (M6 W1b): the every-feature walk with a trip into the nature zone from the
       # district, rain starting and the camera going under the sea, counted by the dev sandbox's zone walk bench cold

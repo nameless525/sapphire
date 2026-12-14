@@ -1438,7 +1438,10 @@ fn walked_with_no_hitch(content: &Path, what: &str, tier: &str, args: &[&str]) -
 /// zone decides (its fog volumes', its water's fog, its probe grid's, the storm deck's shadow), naming it
 /// (`check_built_once`); and as a name can't tell every pipeline from another, the load's builds are the pipelines
 /// its device holds after it, since one built again is dropped for its second. The phones read the desktop cook, as
-/// the encounters do.
+/// the encounters do. What a load built is counted before its first frame, so of a zone's bench frames only the first
+/// runs its graph ([`DRAW_EVERY`]), which also makes it a bench by counts, its textures whole and its zone streamed by
+/// steps: all 61 frames drawn, the test ran 85 minutes on lavapipe in line 48's CI and was cancelled. 67 s on the Mac
+/// Studio.
 #[cfg(feature = "dev")]
 #[test]
 #[ignore = "needs a GPU and the `ci` benchmark beside the cooked content (`cargo xtask bench-content --preset ci --with-content`)"]
@@ -1459,6 +1462,10 @@ fn a_load_builds_each_pipeline_once_on_every_tier() {
         for (load, flags) in loads {
             let mut args = vec!["--bench", "1", "--tier", tier, "--size", "64x36"];
             args.extend(flags);
+            // A zone's bench may lose frames; the town's and the arena's are the cheap ones.
+            if flags.contains(&"--zone") {
+                args.extend(["--draw-every", DRAW_EVERY]);
+            }
             args.extend(["--no-hot-reload", "--live-link", "off"]);
             let log = log_of(&{
                 let output = sandbox(&args, &content);

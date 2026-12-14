@@ -1052,7 +1052,10 @@ impl BuildOn {
 
 /// A test-local compute expression, with fixed input/uniform sizes and reusable buffers.
 /// Bindings not reached by `expression` remain unbound. Inputs arrive through storage writes,
-/// preventing the compiler from folding the values under test.
+/// preventing the compiler from folding the values under test. The uniform bytes are bound at
+/// group 0, binding 0, from a buffer that is both a uniform and a storage buffer, so a program may
+/// declare them `var<storage, read>` for a table past a device's uniform binding size (a test's
+/// table can't be literals in the source: D3D12's FXC refuses more than 4,096 of them).
 #[cfg(test)]
 pub(crate) struct GpuEvaluator {
     gpu: sapphire_rhi::GpuContext,
@@ -1122,7 +1125,9 @@ fn cs_evaluate(@builtin(global_invocation_id) id: vec3<u32>) {{
             ],
         });
         let uniforms = uniform_bytes.map(|size| {
-            let buffer = buffer(size as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+            let usage =
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+            let buffer = buffer(size as u64, usage);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),

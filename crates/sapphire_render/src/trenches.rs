@@ -631,16 +631,23 @@ mod tests {
         assert!(after.marks.is_empty());
     }
 
-    /// `trench.wgsl` as the library's GPU evaluator runs it: the press's buffer a private one of 128 texels a side that
-    /// holds `texels`, over frame.wgsl's one function cover.wgsl reads.
-    fn program(texels: &[u16], uniforms: &PressUniforms, bounds: [f32; 4]) -> String {
-        let words = texels.as_chunks::<2>().0.iter();
-        let words: Vec<String> =
-            words.map(|pair| format!("{}u", u32::from(pair[0]) | (u32::from(pair[1]) << 16))).collect();
+    /// `trench.wgsl` as the library's GPU evaluator runs it, and the evaluator's uniform bytes: the press's header a
+    /// private value and its words, 128 texels a side, read from the evaluator's group 0 buffer as storage, over
+    /// frame.wgsl's one function cover.wgsl reads. Not literals in the source: D3D12's FXC refuses more than 4,096
+    /// indexable literal values in a shader, and 128 a side is 8,192 words (X4600, on WARP's GPU tests).
+    fn program(texels: &[u16], uniforms: &PressUniforms, bounds: [f32; 4]) -> (String, Vec<u8>) {
+        let words: Vec<u32> = texels
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u32::from(pair[0]) | (u32::from(pair[1]) << 16))
+            .collect();
         let source = crate::shaders::ShaderFile::Trench.compiled_in();
         let held = format!(
             "var<private> snow_trench: SnowTrench = SnowTrench(vec2<i32>({}, {}), {:?}, {}u, \
-             vec4<f32>({:?}, {:?}, {:?}, {:?}), array<vec4<u32>, 30>(), array<u32, {}>({}));",
+             vec4<f32>({:?}, {:?}, {:?}, {:?}), array<vec4<u32>, 30>());\n\
+             @group(0) @binding(0) var<storage, read> trench_words: array<u32, {}>;\n\
+             fn trench_word(at: u32) -> u32 {{ return trench_words[at]; }}",
             uniforms.origin[0],
             uniforms.origin[1],
             uniforms.grid[0],
@@ -650,18 +657,32 @@ mod tests {
             bounds[2],
             bounds[3],
             words.len(),
-            words.join(", ")
         );
         let bound = "@group(0) @binding(26) var<storage, read> snow_trench: SnowTrench;";
-        assert!(source.contains(bound) && source.contains("words: array<u32>,"));
-        let source = source
-            .replace(bound, &held)
-            .replace("words: array<u32>,", &format!("words: array<u32, {}>,", words.len()));
-        format!(
+        let reads = [
+            ("snow_trench.words[row * words + at];", "trench_word(row * words + at);"),
+            (
+                "snow_trench.words[row * words + ((at + 1u) & (words - 1u))];",
+                "trench_word(row * words + ((at + 1u) & (words - 1u)));",
+            ),
+        ];
+        assert!(source.contains(bound) && source.contains("    words: array<u32>,\n"));
+        assert_eq!(
+            source.matches("snow_trench.words[").count(),
+            reads.len(),
+            "every read of the words is replaced"
+        );
+        let mut source = source.replace(bound, &held).replace("    words: array<u32>,\n", "");
+        for (read, replaced) in reads {
+            assert!(source.contains(read), "{read}");
+            source = source.replace(read, replaced);
+        }
+        let program = format!(
             "fn shelter_height(map: texture_2d<u32>, shelter: vec4<f32>, xz: vec2<f32>) -> f32 {{ return -1.0e30; }}\n\
              {}\n{source}",
             crate::shaders::ShaderFile::Cover.compiled_in()
-        )
+        );
+        (program, words.iter().flat_map(|word| word.to_le_bytes()).collect())
     }
 
     /// The include's press, its slope and the snow's lift match the CPU's, on a trench, beside it, at the square's
@@ -681,9 +702,10 @@ mod tests {
                 }
             }
             inputs.extend((0..40).map(|i| [eye + 13.0 + 0.1 * i as f32, 0.1, 0.0, 0.0]));
+            let (source, words) = program(&texels, &uniforms, bounds);
             let results = crate::shaders::evaluate_on_gpu(
-                &program(&texels, &uniforms, bounds),
-                None,
+                &source,
+                Some(&words),
                 "vec4<f32>(trench_press(input.xy), trench_lift(trench_press(input.xy).x, trench_press(input.xy).yz).x)",
                 &inputs,
             );
@@ -699,9 +721,10 @@ mod tests {
             assert!(pressed > 100, "{pressed} points on the trench");
             // Every texel pressed whole: inside the bounds the press reads it, past them nothing is read.
             let poisoned = vec![u16::MAX; texels.len()];
+            let (source, words) = program(&poisoned, &uniforms, bounds);
             let results = crate::shaders::evaluate_on_gpu(
-                &program(&poisoned, &uniforms, bounds),
-                None,
+                &source,
+                Some(&words),
                 "vec4<f32>(trench_press(input.xy), 0.0)",
                 &inputs,
             );

@@ -574,12 +574,12 @@ jobs:
           retention-days: 14
 
   golden-windows:
-    name: Golden images (dx12-warp ${{ matrix.shard }}/18)
+    name: Golden images (dx12-warp ${{ matrix.shard }}/20)
     needs: golden-build-windows
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: windows-2025
     # Twelve shards since M6 (2026-12-01): main's five green runs from 11-28 to 11-30 took 284 to 328 minutes
     # of scenes, their shards 35 to 44.5 minutes, and a PR's run lost two shards at this limit. Eight since
@@ -592,7 +592,9 @@ jobs:
     # left. Sixteen deal 34.2 a shard by the table, 41.0 on that run's times: 1.7 times the table still fits.
     # Eighteen since M6 line 47 (2026-12-13): run 49101939645's shard 5 spent 47.9 minutes on scenes and three
     # more 44 to 45; on the refreshed table the worst of sixteen comes to 38.1, and 1.7 times that is 64.7, past
-    # this limit. Eighteen deal about 33.9 a shard, 57.6 at 1.7 times.
+    # this limit. Eighteen deal about 33.9 a shard, 57.6 at 1.7 times. Twenty since M6 line 49 (2026-12-14): line
+    # 48's run spent 47.2, 45.7 and 45.1 minutes of scenes in three of eighteen, and the table has grown to 703
+    # minutes, 34.8 a shard in eighteen (59.1 at 1.7 times, at this limit); twenty deal 31.3, 53.2 at 1.7 times.
     timeout-minutes: 60
     env:
       SAPPHIRE_GPU_BACKEND: dx12
@@ -604,7 +606,7 @@ jobs:
         with:
           family: dx12-warp
           shard: ${{ matrix.shard }}
-          shards: '18'
+          shards: '20'
           artifact: golden-inputs-dx12-warp
       - name: Gather crash diagnostics
         if: failure() || cancelled()
@@ -624,7 +626,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: golden-dx12-warp-${{ matrix.shard }}of18
+          name: golden-dx12-warp-${{ matrix.shard }}of20
           path: target/golden/
           if-no-files-found: ignore
           retention-days: 7

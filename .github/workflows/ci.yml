@@ -960,8 +960,11 @@ jobs:
     # line the Desktop-Low walk began 21 minutes in and needs about 17 more. 90 since M6 line 45 (2026-12-12):
     # run 48946940234's `app-replays` took 71 minutes of 75 and `nature-walks` 64. Exit test 15's day walks
     # four times 7,000 frames, a frame in seven drawn; all four in one lane outran 75 minutes there, so it runs
-    # a tier a lane, with 120 until its times are known.
-    timeout-minutes: ${{ startsWith(matrix.lane, 'exit-day-') && 120 || 90 }}
+    # a tier a lane. Its times (M6 lines 45 to 48): Desktop-High 21 to 35 minutes, so 60; Mobile-Low 82 to 115,
+    # and cut off at 120 still in its test three times (line 47's dispatch, main's nightly at 4aee1aaee, line
+    # 48's top), so 180. If a Mobile-Low run passes 150, split its day cold and warm, the warm lane filling the
+    # driver's cache with a short cold run first.
+    timeout-minutes: ${{ (matrix.lane == 'exit-day-mobile-low' && 180) || (matrix.lane == 'exit-day-desktop-high' && 60) || 90 }}
     env:
       SAPPHIRE_GPU_BACKEND: vulkan
       SAPPHIRE_GPU_DEBUG: none

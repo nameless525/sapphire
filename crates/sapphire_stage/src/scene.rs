@@ -883,8 +883,9 @@ pub struct Scene {
     /// The zone's ambient life (M6 V9): the kinds of mote its ambience lays about the eye in the world's own
     /// effects, within the world tier's motes ([`Self::set_world_tier`]: none until a tier is set), and how
     /// much of each kind falls as of the last frame, which a kind may shun. Plain fields, as the world's effects
-    /// are.
-    ambient_life: AmbientLife,
+    /// are. Boxed, since only a zone with ambience lays any, so a scene keeps to
+    /// `a_scene_is_small_enough_to_move_on_the_main_thread` (M6 line 49's growth took a scene past it).
+    ambient_life: Box<AmbientLife>,
     life_falling: [f32; 4],
     /// Whether a frame has resolved the weather yet: before one, a step reads what falls from the state the weather
     /// heads for (a capture steps before it draws).
@@ -1148,7 +1149,7 @@ impl Scene {
             stateless_particles: 0,
             wet_characters_on: true,
             soaking: soaking::Soaking::default(),
-            ambient_life: AmbientLife::new(0),
+            ambient_life: Box::new(AmbientLife::new(0)),
             life_falling: [0.0; 4],
             life_falling_framed: false,
             cold_characters_on: true,
@@ -5647,7 +5648,9 @@ mod tests {
     /// as a renderer does (`a_renderer_is_small_enough_to_move_on_the_main_thread`). What only some
     /// runs use is boxed: box the next one rather than raise this. The limit binds only with `dev` and
     /// the game crates' features on (the orchestrator's `dev-libs` gate, not a package's own tests):
-    /// since M6 V14a a scene there is about 12,144 bytes, so about 144 to spare. It prints its size.
+    /// M6 line 49 (N16's ambient-life slots, Z3's weather clock, two new boxes) took it to 12,304
+    /// bytes, and boxing the zone's ambient life brought it back to about 11,904, so about 384 to
+    /// spare. It prints its size.
     #[test]
     #[allow(clippy::print_stdout, reason = "the size a package reads before it adds a field")]
     fn a_scene_is_small_enough_to_move_on_the_main_thread() {

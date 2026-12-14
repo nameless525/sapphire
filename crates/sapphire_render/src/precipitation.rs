@@ -132,7 +132,7 @@ const CURL_CONSTANT: &str = "PRECIP_CURL";
 const SPLASHES_CONSTANT: &str = "PRECIPITATION_SPLASHES";
 /// The pipeline constant that ends drops at the water's surface (M6 H6b): set where its pipelines take the water's
 /// fog ([`crate::fog::override_constant::UNDER_WATER`]), which a load that declares water or a sea builds them with.
-const WATER_CONSTANT: &str = "PRECIPITATION_WATER";
+pub(crate) const WATER_CONSTANT: &str = "PRECIPITATION_WATER";
 
 /// The most layers a frame draws: the weather frame's (`WeatherFrame::precipitation`).
 pub const MAX_LAYERS: usize = 3;

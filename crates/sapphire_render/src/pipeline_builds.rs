@@ -239,10 +239,11 @@ impl fmt::Display for BuiltPipeline {
 
 /// The constants a load decides, which every pipeline that takes one is built with once the renderer knows them and
 /// keeps from then on: the zone's fog volumes' (M6 V2), the beams' own of them (V17) and its water's fog (W4), its
-/// probe grid's (M3 C1) and reflection probes' (M5 L3), the storm deck's shadow (V12), and grass's interaction buffer
-/// and ring (W15b, G4b). One that a load builds both with and without (the wet and covered surfaces', the sky's storm)
-/// isn't here.
-pub const LOAD_CONSTANTS: [&str; 11] = [
+/// probe grid's (M3 C1) and reflection probes' (M5 L3), the storm deck's shadow (V12), grass's interaction buffer
+/// and ring (W15b, G4b), and the rain's end at the water (H6b), set wherever the water's fog is and the tier's rain
+/// meets water. One that a load builds both with and without (the wet and covered surfaces', the sky's storm) isn't
+/// here.
+pub const LOAD_CONSTANTS: [&str; 12] = [
     crate::fog::override_constant::VOLUMES,
     crate::fog::override_constant::VOLUME_FALLOFF,
     crate::fog::override_constant::UNDER_WATER,
@@ -254,6 +255,7 @@ pub const LOAD_CONSTANTS: [&str; 11] = [
     crate::shadows::override_constant::CLOUDS,
     crate::grass_trail::TRAIL_CONSTANT,
     crate::foliage::override_constant::GRASS_EDGE,
+    crate::precipitation::WATER_CONSTANT,
 ];
 
 /// Every first-use build a renderer has made, and the mesh keys they were for, which no prewarm had listed; and

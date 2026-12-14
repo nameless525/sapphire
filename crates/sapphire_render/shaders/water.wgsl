@@ -1369,44 +1369,96 @@ fn water_bank(margin: WaterMargin, dir: vec3<f32>, footprint: f32) -> vec4<f32> 
     return water_fogged(vec4<f32>(light * gloss, 1.0 - (1.0 - film) * (1.0 - gloss)), position);
 }
 
-@fragment
-fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
-    let params = water_body.params;
+// What a water pixel's shading takes in uniform control flow, before the bank's copy of the margin leaves it (M6
+// H8a): the maps' and the surface's derivatives, how wide the pixel is, metres, its ray, and what the frame's depth
+// holds behind it.
+struct WaterPixel {
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    along_x: vec3<f32>,
+    along_y: vec3<f32>,
+    footprint: f32,
+    surface_dx: f32,
+    surface_dy: f32,
+    dir: vec3<f32>,
+    // View depth to what the frame's depth holds behind the pixel, the sky's where nothing does.
+    scene: f32,
+    // Metres along the ray for a metre of view depth.
+    slant: f32,
+}
+
+fn water_pixel(vertex: WaterVaryings) -> WaterPixel {
+    var pixel: WaterPixel;
     // Derivatives first, in uniform control flow: the maps are sampled on branches.
-    let uv_dx = dpdx(vertex.uv);
-    let uv_dy = dpdy(vertex.uv);
-    let along_x = dpdx(vertex.world_position);
-    let along_y = dpdy(vertex.world_position);
-    let footprint = max(length(along_x), length(along_y));
+    pixel.uv_dx = dpdx(vertex.uv);
+    pixel.uv_dy = dpdy(vertex.uv);
+    pixel.along_x = dpdx(vertex.world_position);
+    pixel.along_y = dpdy(vertex.world_position);
+    pixel.footprint = max(length(pixel.along_x), length(pixel.along_y));
     // Reverse-Z with an infinite far plane: view depth is near / depth.
     let near = view.clip_from_view[3][2];
     let vertex_surface = near / vertex.clip_position.z;
-    let surface_dx = dpdx(vertex_surface);
-    let surface_dy = dpdy(vertex_surface);
+    pixel.surface_dx = dpdx(vertex_surface);
+    pixel.surface_dy = dpdy(vertex_surface);
 
     let vertex_offset = vertex.world_position - view.position.xyz;
     let vertex_distance = max(length(vertex_offset), 1e-6);
-    let dir = vertex_offset / vertex_distance;
-    var scene = FOG_SKY_DISTANCE;
+    pixel.dir = vertex_offset / vertex_distance;
+    pixel.scene = FOG_SKY_DISTANCE;
     if WATER_SCENE_DEPTH {
         // A pixel nothing covered (depth 0) is as far as the sky.
         let behind = textureLoad(water_scene_depth, vec2<i32>(vertex.clip_position.xy), 0);
-        scene = select(FOG_SKY_DISTANCE, near / behind, behind > 0.0);
+        pixel.scene = select(FOG_SKY_DISTANCE, near / behind, behind > 0.0);
     }
-    // Metres along the ray for a metre of view depth.
-    let slant = vertex_distance / max(vertex_surface, 1e-6);
-    let in = vertex;
+    pixel.slant = vertex_distance / max(vertex_surface, 1e-6);
+    return pixel;
+}
+
+@fragment
+fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
+    let pixel = water_pixel(vertex);
     if vertex.copy != 0u {
         // The bank's copy draws the wet bank where its ray meets the bank before the water's plane, and nothing else:
         // where the ray reaches the water, the flat surface draws it, once.
+        let dir = pixel.dir;
+        let footprint = pixel.footprint;
         if WATER_LOOK && vertex.bank > 0.0 {
-            let margin = water_margin(vertex, dir, view.position.xyz + dir * (scene * slant));
+            let margin = water_margin(vertex, dir, view.position.xyz + dir * (pixel.scene * pixel.slant));
             if margin.on_bank {
                 return water_bank(margin, dir, footprint);
             }
         }
         discard;
     }
+    return water_surface(vertex, pixel);
+}
+
+// The water's own surface alone, with none of the bank's code (M6 line 49): WARP's, Windows' software D3D12
+// rasterizer, whose shader compiler crashes on `fs_water`'s bank (`water_margin` and `water_bank`) on the first frame
+// with water, whether or not a pixel reaches it. Its surface draws no bank's copy (`water.rs`'s
+// `draws_no_bank`); one that came would draw nothing.
+@fragment
+fn fs_water_flat(vertex: WaterVaryings) -> @location(0) vec4<f32> {
+    let pixel = water_pixel(vertex);
+    if vertex.copy != 0u {
+        discard;
+    }
+    return water_surface(vertex, pixel);
+}
+
+// The water's own surface at a pixel: `fs_water`'s, past the bank's copy.
+fn water_surface(in: WaterVaryings, pixel: WaterPixel) -> vec4<f32> {
+    let params = water_body.params;
+    let uv_dx = pixel.uv_dx;
+    let uv_dy = pixel.uv_dy;
+    let along_x = pixel.along_x;
+    let along_y = pixel.along_y;
+    let footprint = pixel.footprint;
+    let surface_dx = pixel.surface_dx;
+    let surface_dy = pixel.surface_dy;
+    let dir = pixel.dir;
+    let scene = pixel.scene;
+    let slant = pixel.slant;
     let offset = in.world_position - view.position.xyz;
     let distance = max(length(offset), 1e-6);
     let surface = distance / slant;

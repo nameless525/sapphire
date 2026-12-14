@@ -121,7 +121,9 @@
 //!   second instance ([`WaterStats::bank_draws`]), whose vertices on the land past the shore climb onto the ground the
 //!   info texture holds there (at most `BANK_CLIMB`), where it darkens and glosses what the water wets and draws
 //!   nothing else: half a metre of a lake's or a river's bank, the sea's beach as far as its swash runs. The water's
-//!   own surface lies flat, so each of its pixels is drawn once. Off (`--water-look off`), Mobile-High's bed band,
+//!   own surface lies flat, so each of its pixels is drawn once. WARP draws no bank ([`draws_no_bank`]): its shader
+//!   compiler crashes on the bank's fragment code, so its surface draws `fs_water_flat`, the surface without it.
+//!   Off (`--water-look off`), Mobile-High's bed band,
 //!   W10's bend, the rings' lip and the dive's light are as they were before it too. What a body's own colours,
 //!   ripples and glint are is its material's: the presets under `content/water/`.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
@@ -825,6 +827,16 @@ pub(crate) struct WaterBuilder {
     /// The cooked bodies' rest surfaces' depth pipeline's layout, the view's group alone, where the renderer traces
     /// screen-space reflections (M6 W10), which start water's rays there.
     rest_layout: Option<wgpu::PipelineLayout>,
+    /// The device is WARP ([`draws_no_bank`]): the surface draws `fs_water_flat` and no bank's copy.
+    no_bank: bool,
+}
+
+/// Whether `adapter` is WARP, Windows' software D3D12 rasterizer, whose shader compiler crashes on the bank's
+/// fragment code (M6 line 49: `d3d10warp.dll` on the first frame with water, whether or not a pixel reaches the bank):
+/// there the surface draws `fs_water_flat`, its own pixels without the bank, and no bank's copy, so WARP's images
+/// show no wet bank. lavapipe, the other software rasterizer, draws it.
+pub fn draws_no_bank(adapter: &wgpu::AdapterInfo) -> bool {
+    adapter.backend == wgpu::Backend::Dx12 && adapter.device_type == wgpu::DeviceType::Cpu
 }
 
 /// What of the water's pipelines a renderer builds: the cooked bodies' pair, the sea's grid's pair (M6 H1b), or
@@ -1152,7 +1164,11 @@ impl WaterBuilder {
                 multisample: wgpu::MultisampleState { count: self.samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module,
-                    entry_point: Some(if underside { "fs_water_underside" } else { "fs_water" }),
+                    entry_point: Some(match (underside, self.no_bank) {
+                        (true, _) => "fs_water_underside",
+                        (false, false) => "fs_water",
+                        (false, true) => "fs_water_flat",
+                    }),
                     compilation_options,
                     targets: &[Some(wgpu::ColorTargetState {
                         format: SCENE_COLOR_FORMAT,
@@ -1627,6 +1643,7 @@ impl Water {
                 constants,
                 grid_constants,
                 rest_layout,
+                no_bank: draws_no_bank(&device.adapter_info()),
             },
             group_layout,
             sampler,
@@ -2034,9 +2051,10 @@ impl Water {
     }
 
     /// Whether `surface` draws the bank's copy of its margin (M6 H8a): with the look, a cooked body's, and the sea's
-    /// where it has a coast the tier draws.
+    /// where it has a coast the tier draws; never on WARP ([`draws_no_bank`]).
     fn banks(&self, surface: &Surface) -> bool {
         self.settings.look
+            && !self.builder.no_bank
             && match *surface {
                 Surface::Mesh { .. } => true,
                 Surface::Sea { coast, .. } => coast && self.ocean.shore_code() > 0,
@@ -3080,6 +3098,15 @@ mod tests {
         directx::perspective(0.9, 1.0, 0.05, 100.0)
     }
 
+    /// WARP alone draws no bank (M6 line 49): lavapipe, the other software rasterizer, and D3D12 on a GPU draw it.
+    #[test]
+    fn only_warp_draws_no_bank() {
+        use wgpu::{AdapterInfo, Backend, DeviceType};
+        assert!(draws_no_bank(&AdapterInfo::new(DeviceType::Cpu, Backend::Dx12)));
+        assert!(!draws_no_bank(&AdapterInfo::new(DeviceType::Cpu, Backend::Vulkan)));
+        assert!(!draws_no_bank(&AdapterInfo::new(DeviceType::DiscreteGpu, Backend::Dx12)));
+        assert!(!draws_no_bank(&AdapterInfo::new(DeviceType::IntegratedGpu, Backend::Metal)));
+    }
     #[test]
     fn a_body_in_view_covers_its_box_and_one_outside_none() {
         let pixels = bound_pixels(view(), Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 0.0, 1.0), (100, 100));

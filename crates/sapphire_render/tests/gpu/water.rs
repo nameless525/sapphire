@@ -809,8 +809,10 @@ fn the_underside_draws_only_from_below() {
     harness.lake(&lake, None);
     let above = harness.settle(2);
     assert_eq!((above.stats.water.draws, above.stats.water.underside_draws), (1, 0));
-    assert_eq!(above.stats.water.bank_draws, 1);
-    assert_eq!(above.stats.water.triangles, 2 * (lake.indices.len() as u64 / 3));
+    // WARP draws no bank (`water::draws_no_bank`).
+    let banks = u32::from(!sapphire_render::water::draws_no_bank(&harness.gpu.adapter().get_info()));
+    assert_eq!(above.stats.water.bank_draws, banks);
+    assert_eq!(above.stats.water.triangles, u64::from(1 + banks) * (lake.indices.len() as u64 / 3));
     assert!(above.covered() > 100, "the surface drawn from above");
     assert!(above.stats.water.bound_pixels > 0);
 
@@ -3208,6 +3210,11 @@ fn every_water_pixel_on_a_shore_is_drawn_once() {
             "fn fs_water_shaded(vertex: WaterVaryings) -> vec4<f32> {",
         ),
         ("return water_bank(margin, dir, footprint);", "return vec4<f32>(-1.0);"),
+        // WARP's surface (`water::draws_no_bank`), marked the same.
+        (
+            "@fragment\nfn fs_water_flat(vertex: WaterVaryings) -> @location(0) vec4<f32> {",
+            "fn fs_water_flat_shaded(vertex: WaterVaryings) -> vec4<f32> {",
+        ),
     ] {
         assert_eq!(water.matches(from).count(), 1, "{from}");
         water = water.replace(from, to);
@@ -3218,6 +3225,12 @@ fn every_water_pixel_on_a_shore_is_drawn_once() {
 fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
     let shaded = fs_water_shaded(vertex);
     return select(vec4<f32>(0.5, 0.0, 0.0, 0.5), vec4<f32>(0.0, 0.5, 0.0, 0.5), shaded.a < 0.0);
+}
+
+@fragment
+fn fs_water_flat(vertex: WaterVaryings) -> @location(0) vec4<f32> {
+    _ = fs_water_flat_shaded(vertex);
+    return vec4<f32>(0.5, 0.0, 0.0, 0.5);
 }
 ",
     );
@@ -3288,7 +3301,10 @@ fn fs_water(vertex: WaterVaryings) -> @location(0) vec4<f32> {
                 tier.id
             );
             assert_eq!(twice, 0, "{:?}, {shore}: water drawn twice at {twice} pixels of {once}", tier.id);
-            if !settings.water.scene_depth {
+            // WARP draws no bank (`water::draws_no_bank`).
+            if !settings.water.scene_depth
+                && !sapphire_render::water::draws_no_bank(&gpu.adapter().get_info())
+            {
                 assert!(film > 0, "{:?}, {shore}: the bank's copy draws the film", tier.id);
             }
         }

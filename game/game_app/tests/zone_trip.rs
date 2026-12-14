@@ -719,9 +719,12 @@ fn suspended_mid_trip_on(platform: &mut Platform, tier: TierId, after: u32) -> R
         assert_eq!(held.1, drawn.1, "frame {index} from the return: instances, draws and skinned instances");
         let differ = held.0.iter().zip(&drawn.0).filter(|(a, b)| a != b).count();
         let most = held.0.iter().zip(&drawn.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-        // But on Mobile-High for a few bytes a code apart: the hub's probe is composed again at another moment of
-        // the clouds' drift, which the sky cube's faces show, since the run paused at the trip plays on sooner.
-        let (bytes, codes) = if tier == TierId::MobileHigh { (8, 1) } else { (0, 0) };
+        // But for a code apart in a few bytes, on either tier: the hub's probes, which Mobile-High's ground reads and
+        // Mobile-Low's characters (the player and the crowd), are composed again once the sky cube has turned, at a
+        // moment of the clouds' drift that rides on how long the paused hub took to come in real time. Line 48's two
+        // lavapipe runs of one commit drew Mobile-Low 3 bytes apart in one and Mobile-High 9 in the other. A tenth of
+        // a percent of the frame, at most a code: the stale sky that recomposition cured left up to 7 codes.
+        let (bytes, codes) = (held.0.len() / 1000, 1);
         assert!(
             differ <= bytes && most <= codes,
             "frame {index} from the return is the one a renderer that never holds draws: {differ} bytes, {most} \

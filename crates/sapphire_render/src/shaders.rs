@@ -1358,7 +1358,17 @@ mod tests {
             Program::Froxels,
             &["cs_froxel_light", "cs_froxel_integrate", "vs_froxel_composite", "fs_froxel_composite"],
         ),
-        (Program::Water, &["vs_water", "fs_water", "fs_water_underside", "vs_water_dive", "fs_water_dive"]),
+        (
+            Program::Water,
+            &[
+                "vs_water",
+                "fs_water",
+                "fs_water_flat",
+                "fs_water_underside",
+                "vs_water_dive",
+                "fs_water_dive",
+            ],
+        ),
         (
             Program::Terrain,
             &[

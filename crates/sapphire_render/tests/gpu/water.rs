@@ -3196,7 +3196,8 @@ fn froxel_fog_stops_at_the_seas_plane() {
 /// one, a river's and the sea's beach, seen from the land out over the water. The surface's own shading is swapped
 /// for a fixed half-transparent red over the black frame, so a pixel drawn once holds 0.5 and one drawn twice 0.75
 /// or more; the wet bank's film is green. The bank's copy of the margin draws the film alone: where its ray reaches
-/// the water, the flat surface draws it. Where the frame reads no scene depth, the film shows on the bank.
+/// the water, the flat surface draws it. Where the frame reads no scene depth, the film shows on the bank, except on
+/// WARP, which draws no bank (`water::draws_no_bank`).
 #[test]
 #[ignore = "needs a GPU"]
 fn every_water_pixel_on_a_shore_is_drawn_once() {

@@ -121,11 +121,11 @@
 //!   second instance ([`WaterStats::bank_draws`]), whose vertices on the land past the shore climb onto the ground the
 //!   info texture holds there (at most `BANK_CLIMB`), where it darkens and glosses what the water wets and draws
 //!   nothing else: half a metre of a lake's or a river's bank, the sea's beach as far as its swash runs. The water's
-//!   own surface lies flat, so each of its pixels is drawn once. WARP draws no bank ([`draws_no_bank`]): its shader
-//!   compiler crashes on the bank's fragment code, so its surface draws `fs_water_flat`, the surface without it.
-//!   Off (`--water-look off`), Mobile-High's bed band,
-//!   W10's bend, the rings' lip and the dive's light are as they were before it too. What a body's own colours,
-//!   ripples and glint are is its material's: the presets under `content/water/`.
+//!   own surface lies flat, so each of its pixels is drawn once. Off (`--water-look off`), Mobile-High's bed band,
+//!   W10's bend, the rings' lip and the dive's light are as they were before it too. WARP draws no bank
+//!   ([`draws_no_bank`]): its shader compiler crashes on the bank's fragment code, so its surface draws
+//!   `fs_water_flat`, the surface without it. What a body's own colours, ripples and glint are is its material's: the
+//!   presets under `content/water/`.
 //! - **Counters** ([`WaterStats`], rule R9): bodies, draws, triangles, the screen pixels the drawn bodies'
 //!   bounds cover (an upper bound of what the water shades), the bytes of the info textures and meshes, the
 //!   info textures' also a row of the memory ledger, the waves the drawn bodies sum, the sea's rings and
@@ -2393,9 +2393,10 @@ impl Water {
                 None => body.bounds,
             };
             let (min, max) = (bounds.0 - grow, bounds.1 + grow);
-            // Its margin stands on the bank beside it (M6 H8a): in view while that is.
+            // Its margin stands on the bank beside it (M6 H8a): in view while that is, where the bank draws.
             let climb = if sea.is_some() { BANK_CLIMB[1] } else { BANK_CLIMB[0] };
-            let seen = max + Vec3::Y * if self.settings.look { climb } else { 0.0 };
+            let banked = self.settings.look && !self.builder.no_bank;
+            let seen = max + Vec3::Y * if banked { climb } else { 0.0 };
             let pixels = bound_pixels(clip_from_world, min, seen, size);
             if pixels == 0 {
                 continue;

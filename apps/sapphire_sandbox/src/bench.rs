@@ -204,7 +204,9 @@ pub(crate) fn check_first_uses(stage: &Stage) -> Result<(), AppInitError> {
 
 /// Exit test 7's other half (M6 Z1c): a load builds each pipeline once. One built before the load knew a constant it
 /// takes, its zone's fog volumes' say, is built again when it does, which costs the load as much as another pipeline
-/// would. Says how many it built, and how many the device holds.
+/// would. Says how many it built, and how many the device holds. A load whose inventory missed a family is named for
+/// that first, since a miss can be why one was built twice (built before the load knew the family's constants); the
+/// pipelines built twice are named after it.
 fn check_built_once(stage: &Stage) -> Result<(), AppInitError> {
     let built = stage.renderer.built_pipelines();
     let twice = sapphire_render::built_twice(&built);
@@ -219,10 +221,14 @@ fn check_built_once(stage: &Stage) -> Result<(), AppInitError> {
         return Ok(());
     }
     let names: String = twice.iter().map(|built| format!("\n  {built}")).collect();
-    Err(AppInitError::msg(format!(
-        "the load built {} pipeline(s) twice, the first time as:{names}",
-        twice.len()
-    )))
+    let twice = format!("the load built {} pipeline(s) twice, the first time as:{names}", twice.len());
+    if stage.renderer.stats().pipelines.first_use_builds > 0 {
+        let report = stage.renderer.first_use_report();
+        return Err(AppInitError::msg(format!(
+            "the load's pipeline inventory missed: {report}\nand {twice}"
+        )));
+    }
+    Err(AppInitError::msg(twice))
 }
 
 /// Exit test 1 for a zone walk (M5 Z3): a frame that waited on the pipelines' warm-up stalled as surely as one

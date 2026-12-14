@@ -886,8 +886,10 @@ jobs:
   app-tests-build:
     name: Prepare app tests (vulkan-lavapipe)
     runs-on: ubuntu-24.04
-    # 18 to 31 minutes with every dependency compiled (M3's last runs), about 11 with them cached.
-    timeout-minutes: 45
+    # 18 to 31 minutes with every dependency compiled (M3's last runs), about 11 with them cached. By M6
+    # line 49 the build alone took 18.5 minutes on main and 27 to 37.5 on a PR whose crates the cache
+    # held old, and the cook 10 to 11 more: one PR run passed 45 still cooking (2026-12-14).
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install SDL3 build dependencies

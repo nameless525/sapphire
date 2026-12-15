@@ -3002,11 +3002,58 @@ fn golden_aspect(aspect: Aspect) -> &'static str {
     }
 }
 
+/// How far a screen's preview may stand from its committed Metal golden, which an M5 took, inside a 3D inset (M3
+/// U6): the largest difference of a channel and how many pixels may differ. Outside an inset nothing may: a screen's
+/// text and panels draw to the pixel on every Metal device seen. An inset shades the character in 3D, which another
+/// GPU draws a code value apart on a few pixels: on CI's Apple Paravirtual device (the nightly run 49481128722,
+/// 2026-12-15) the pane's previews of all six character screens differed from these goldens by 3 pixels at 1 code
+/// value, as its log says, and the sandbox's own captures of them by the same: the sandbox's 18, each in the inset, on
+/// the character's skin and hair. All 24 flat screens matched to the pixel there, the sandbox's and the pane's. So
+/// that spread is allowed in an inset, with room for a few pixels more, and nowhere else.
+const INSET_SPREAD: (u8, usize) = (1, 8);
+
+/// Where the insets the screens over `view`'s stage last showed lie in its frame, `width` pixels wide: left, top,
+/// right and bottom in pixels, each widened to whole pixels.
+fn inset_pixels(view: &mut StageView, width: u32) -> Vec<[u32; 4]> {
+    let stage = view.stage().expect("stood");
+    let Some(stack) = &stage.show.screen else { return Vec::new() };
+    (0..stack.len())
+        .map(|index| stack.tree(index))
+        .flat_map(|tree| {
+            let per_point = width as f32 / tree.size().x;
+            tree.insets().map(move |shot| {
+                let rect = tree.screen_rect(shot.node);
+                let (min, max) = (rect.min * per_point, rect.max * per_point);
+                [min.x.floor() as u32, min.y.floor() as u32, max.x.ceil() as u32, max.y.ceil() as u32]
+            })
+        })
+        .collect()
+}
+
+/// [`against`] each side of `insets`: the largest difference of a channel and how many pixels differ outside them,
+/// then the same within them.
+fn against_beside(frame: &Image, other: &Image, insets: &[[u32; 4]]) -> ((u8, usize), (u8, usize)) {
+    assert_eq!((frame.width, frame.pixels.len()), (other.width, other.pixels.len()), "one size");
+    let (mut outside, mut inside) = ((0, 0), (0, 0));
+    for (at, (a, b)) in frame.pixels.chunks(4).zip(other.pixels.chunks(4)).enumerate() {
+        let (x, y) = (at as u32 % frame.width, at as u32 / frame.width);
+        let within = insets
+            .iter()
+            .any(|&[left, top, right, bottom]| (left..right).contains(&x) && (top..bottom).contains(&y));
+        let side: &mut (u8, usize) = if within { &mut inside } else { &mut outside };
+        let difference = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap_or(0);
+        side.0 = side.0.max(difference);
+        side.1 += usize::from(difference > 0);
+    }
+    (outside, inside)
+}
+
 /// Each of the game's screens at each of the pane's three aspects, in English and in Japanese, is what the sandbox's
-/// capture of it at that size is (`--ui-plain --ui-game <screen>`): the committed Metal golden. The title draws its
-/// name from the display face's field (M3 U8), and the character screen shows the character in its inset (M3 U6).
-/// The pane shows the frame whole, its shape kept. Opening a screen built what it draws through, and changing
-/// aspect or language builds nothing more.
+/// capture of it at that size is (`--ui-plain --ui-game <screen>`): the committed Metal golden, to the pixel outside
+/// the character's inset and within the devices' spread in it ([`INSET_SPREAD`]). The title draws its name from the
+/// display face's field (M3 U8), and the character screen shows the character in its inset (M3 U6). The pane shows
+/// the frame whole, its shape kept. Opening a screen built what it draws through, and changing aspect or language
+/// builds nothing more.
 #[test]
 #[ignore = "needs a GPU and a cook"]
 fn a_screen_shows_what_its_golden_does() {
@@ -3027,10 +3074,16 @@ fn a_screen_shows_what_its_golden_does() {
                 let frame = read_texture(&gpu, view.frame().expect("drawn"));
                 // A screen on a flat color has few colours: the golden says what it is.
                 keep(&frame, &name);
-                let (most, count) = against(&frame, &golden(&name));
+                let insets = inset_pixels(&mut view, frame.width);
+                assert!(stem != "character" || !insets.is_empty(), "{name}: the character shows in an inset");
+                let (outside, inside) = against_beside(&frame, &golden(&name), &insets);
                 let all = frame.pixels.len() / 4;
-                println!("{name}: {count} of {all} pixels differ from the golden, by at most {most}");
-                if count > 0 {
+                println!(
+                    "{name}: {} of {all} pixels differ from the golden outside its insets {insets:?}, by at most {}; {} \
+                     within, by at most {}",
+                    outside.1, outside.0, inside.1, inside.0
+                );
+                if outside != (0, 0) || inside.0 > INSET_SPREAD.0 || inside.1 > INSET_SPREAD.1 {
                     differing.push(name.clone());
                 }
                 let shown = harness.state_mut().viewport().frame_rect().expect("shown");
@@ -3044,7 +3097,7 @@ fn a_screen_shows_what_its_golden_does() {
             }
         }
     }
-    assert_eq!(differing, Vec::<String>::new(), "each preview is its capture");
+    assert_eq!(differing, Vec::<String>::new(), "each preview is its capture, within the device's spread");
 }
 
 /// An edit of the screen's document shows in the preview as the document reads, with nothing loaded or built, and

@@ -1,6 +1,7 @@
 use glam::{Vec2, Vec3, Vec4};
 
 use super::*;
+use crate::texture::mips::{self, Level, MipFilter};
 
 /// A small tree: a trunk's box, and a crown of crossed cards, one cut out in its map's left half.
 fn tree() -> ImpostorScene {
@@ -194,9 +195,7 @@ fn one_cast_cooks_both_maps_to_the_bytes_of_a_cast_a_map() {
     let scene = tree();
     let frame = frame(&scene);
     for cook in [Cook::Desktop, Cook::Mobile] {
-        let cooked = |map: AtlasMap, atlas: &mut Atlas| {
-            crate::texture::cook(&map.take_image(atlas), &map.settings(), cook).expect("an atlas cooks")
-        };
+        let cooked = |map: AtlasMap, atlas: &mut Atlas| map.cook(atlas, cook).expect("an atlas cooks");
         let mut once = bake(&scene, frame, 256);
         let both = AtlasMap::ALL.map(|map| cooked(map, &mut once));
         for map in AtlasMap::ALL {
@@ -219,4 +218,96 @@ fn one_cast_cooks_both_maps_to_the_bytes_of_a_cast_a_map() {
             assert_eq!((level.texture(), level.level(), level.data()), (id, 0, &whole.levels[0][..]));
         }
     }
+}
+
+/// Each cell's share of texels a level's coverage passes, by cell, as `levels` assigns texels to cells.
+fn passing_shares(level: &Level, size: u32) -> Vec<f64> {
+    passing(level, size)
+        .into_iter()
+        .map(|(passed, texels)| f64::from(passed) / f64::from(texels.max(1)))
+        .collect()
+}
+
+/// Each cell's texels a level's coverage passes and its texels, by cell.
+fn passing(level: &Level, size: u32) -> Vec<(u32, u32)> {
+    let edges = cell_edges(size);
+    let side = tiles(size, level.width, &edges);
+    let width = level.width as usize;
+    let (mut passed, mut texels) = (vec![0u32; 144], vec![0u32; 144]);
+    for (index, texel) in level.pixels.iter().enumerate() {
+        if let Some(cell) = cell_of(&side, index % width, index / width) {
+            texels[cell] += 1;
+            passed[cell] += u32::from(texel[3] >= COVERAGE_CUTOFF);
+        }
+    }
+    passed.into_iter().zip(texels).collect()
+}
+
+/// M6 W16d: an atlas's levels keep each view's coverage, to within a texel or two and a hundredth of a cell's
+/// texels at its levels of 16 and 8 texels a side, where the plain chain's thin a crown's (its leaves averaged
+/// with the gaps between them) and mix the views at their borders; and a level holds only its own view's texels.
+#[test]
+fn an_atlas_level_keeps_each_views_coverage_and_mixes_no_views() {
+    let scene = tree();
+    // 12 × 32 texels and 5 more past the cells: a cell of 32, 8 texels at the third level.
+    let size = 12 * 32 + 5;
+    let atlas = bake(&scene, frame(&scene), size);
+    let level0 = Level { width: size, height: size, pixels: atlas.albedo.clone() };
+    let kept = levels(level0.clone(), MipFilter::Color, u32::MAX, true);
+    let plain = mips::chain(level0, MipFilter::Color, u32::MAX);
+    let base = passing_shares(&kept[0], size);
+    let mut plain_past = 0;
+    for level in 1..=2 {
+        let (ours, theirs) = (passing(&kept[level], size), passing(&plain[level], size));
+        let (mut kept_off, mut plain_off) = (0.0f64, 0.0f64);
+        for (cell_index, &share) in base.iter().enumerate() {
+            // Within a texel or two of the cell's base share and a hundredth of its texels, since texels of one
+            // coverage pass or fail together.
+            let (passed, texels) = ours[cell_index];
+            let within = 2.0 + 0.01 * f64::from(texels);
+            let off = (f64::from(passed) - share * f64::from(texels)).abs();
+            assert!(off <= within, "level {level} cell {cell_index}: {passed} of {texels} for {share}");
+            let theirs = (f64::from(theirs[cell_index].0) - share * f64::from(texels)).abs();
+            plain_past += usize::from(theirs > within);
+            (kept_off, plain_off) = (kept_off + off, plain_off + theirs);
+        }
+        assert!(
+            kept_off < plain_off,
+            "level {level}: kept off by {kept_off} texels, the plain chain {plain_off}"
+        );
+    }
+    assert!(plain_past > 0, "the plain chain keeps every view's coverage too: the test would show nothing");
+    // A view with no coverage at its base has none at any level, and colour never crosses a view's border: the
+    // surface map's levels, filtered as data, hold at each texel only its own cell's texels' range.
+    let surface = Level { width: size, height: size, pixels: atlas.surface };
+    let edges = cell_edges(size);
+    let filtered = levels(surface.clone(), MipFilter::Data, u32::MAX, false);
+    for level in &filtered[1..4] {
+        let side = tiles(size, level.width, &edges);
+        let width = level.width as usize;
+        for (index, texel) in level.pixels.iter().enumerate() {
+            let Some(cell) = cell_of(&side, index % width, index / width) else { continue };
+            let (ci, cj) = ((cell % 12) as u32 * 32, (cell / 12) as u32 * 32);
+            let own = (cj..cj + 32).flat_map(|y| (ci..ci + 32).map(move |x| (y * size + x) as usize));
+            let (low, high) = own
+                .map(|at| surface.pixels[at][3])
+                .fold((f32::MAX, f32::MIN), |(low, high), v| (low.min(v), high.max(v)));
+            assert!(
+                (low - 1e-6..=high + 1e-6).contains(&texel[3]),
+                "cell {cell}: {} outside {low}..{high}",
+                texel[3]
+            );
+        }
+    }
+    for (cell_index, &share) in base.iter().enumerate() {
+        if share == 0.0 {
+            for level in &kept[1..4] {
+                assert_eq!(passing_shares(level, size)[cell_index], 0.0, "cell {cell_index}");
+            }
+        }
+    }
+    // The same bits again.
+    let again =
+        levels(Level { width: size, height: size, pixels: atlas.albedo }, MipFilter::Color, u32::MAX, true);
+    assert_eq!(again, kept);
 }

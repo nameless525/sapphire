@@ -14,12 +14,15 @@ use sapphire_zone::foliage::FoliageModel;
 use sapphire_zone::{Foliage, FoliageDocument, ZoneError};
 use serde::{Deserialize, Serialize};
 
-use crate::bake::foliage::impostor::Atlas;
+use crate::bake::foliage::impostor::{self, Atlas};
 use crate::cache::Stage;
 use crate::cook::Cook;
 use crate::import::image::{ChannelLayout, SourceImage};
 use crate::material::TextureKind;
-use crate::texture::{ColorSettings, MaskChannels, MaskSettings, TextureClass, TextureSettings};
+use crate::texture::{
+    self, ColorSettings, CookedTexture, MaskChannels, MaskSettings, TextureClass, TextureError,
+    TextureSettings,
+};
 
 /// Reads and checks the document. Bump the version whenever that changes output for the same document.
 pub const IMPORTER: Stage = Stage { name: "foliage document", version: 1 };
@@ -97,8 +100,8 @@ pub fn cook(
 
 /// Bakes a tree kind's impostor atlas (M6 W16, [`crate::bake::foliage::impostor`]) beside its document. Bump the version whenever
 /// that changes output for the same mesh and materials: 2 since M6 W16b, whose desktop cook splits a map into a
-/// tail and the level above it.
-pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 2 };
+/// tail and the level above it; 3 since M6 W16d, whose levels filter each view's cell alone and keep its coverage.
+pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 3 };
 
 /// One map of a tree kind's impostor atlas: a texture of its own, a sub-asset of the kind's foliage document
 /// ([`sapphire_zone::foliage::ImpostorAtlas`]).
@@ -146,6 +149,16 @@ impl AtlasMap {
             Self::Albedo => 0,
             Self::Surface => 1,
         }
+    }
+
+    /// Cooks it from `atlas`, taking its texels out of it, on `cook`: as the cook's other textures of its class, but
+    /// for its levels, each view's cell filtered alone and the albedo's coverage kept (M6 W16d,
+    /// [`crate::bake::foliage::impostor::levels`]).
+    pub fn cook(self, atlas: &mut Atlas, cook: Cook) -> Result<CookedTexture, TextureError> {
+        let image = self.take_image(atlas);
+        texture::cook_with_chain(&image, &self.settings(), cook, |level0, filter, count| {
+            impostor::levels(level0, filter, count, self == Self::Albedo)
+        })
     }
 
     /// Its texels of `atlas`, taken out of it, as an image the texture cook reads (M6 W16b: one cast feeds both

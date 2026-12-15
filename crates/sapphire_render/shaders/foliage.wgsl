@@ -1164,7 +1164,8 @@ const IMPOSTOR_CORNERS: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0),
     vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0),
 );
-// Coverage under this is cut out: the atlas's coverage is 0 or 1 at its base, filtered between.
+// Coverage under this is cut out: the atlas's coverage is 0 or 1 at its base, filtered between, and each level's
+// scaled so as many of a view's texels pass this as at its base (the bake's `COVERAGE_CUTOFF`, M6 W16d).
 const IMPOSTOR_CUTOFF: f32 = 0.5;
 
 struct ImpostorVaryings {
@@ -1260,7 +1261,10 @@ fn vs_foliage_impostor(
 }
 
 // What one view `cell` of the atlas holds where the card's point `card` falls in it: its albedo with coverage,
-// and its surface.
+// and its surface. `inside` reaches the cell's edge, so at the sampler's held level (a cell 10.6 texels on
+// every atlas) a bilinear tap there reads half a texel of the neighbouring view (M6 W16d): left so, since each view
+// frames the mesh's bounding sphere, whose disc meets the cell's side at its middle alone, so the ring a tap reaches
+// holds next to no coverage.
 struct ImpostorTexel {
     albedo: vec4<f32>,
     surface: vec4<f32>,

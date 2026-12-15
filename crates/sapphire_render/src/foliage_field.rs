@@ -318,6 +318,44 @@ pub struct FieldImpostor {
     pub skipped: u32,
 }
 
+/// Texels a side of a view's cell at the last level an impostor's sampler reads (M6 W16d): past it a cell no
+/// longer holds a tree, and its levels are a blur of the views'.
+pub const IMPOSTOR_CELL_TEXELS: f32 = 8.0;
+
+/// [`FieldImpostor::held_level`] of an atlas whose cooked base is `size` texels a side, its views' top `above`
+/// levels under it.
+fn held_level(size: u32, above: u32) -> u32 {
+    let cell = (size / IMPOSTOR_VIEWS) as f32 / (1u64 << above.min(63)) as f32;
+    let mut level = 0;
+    while cell / (2u64 << level) as f32 >= IMPOSTOR_CELL_TEXELS {
+        level += 1;
+    }
+    level
+}
+
+impl FieldImpostor {
+    /// The last level of its views (counted from their top) its sampler reads (M6 W16d): the last whose cell is at
+    /// least [`IMPOSTOR_CELL_TEXELS`] a side; 4 for the desktops' 2048² atlas (a cell of 170 texels, 10.6 there),
+    /// 3 for Desktop-Low's and the phones' 1024².
+    #[must_use]
+    pub fn held_level(&self) -> u32 {
+        held_level(self.size, self.skipped / 2)
+    }
+
+    /// Its sampler: trilinear and clamped, so a far card reads its atlas's filtered levels, and held to
+    /// [`Self::held_level`], since the bake filters each view's cell alone and keeps its coverage only so far.
+    fn sampler(&self, device: &wgpu::Device) -> wgpu::Sampler {
+        device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("foliage impostor atlas"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            lod_max_clamp: self.held_level() as f32,
+            ..Default::default()
+        })
+    }
+}
+
 /// One chunk of a cell: one kind's plants whose roots lie in one chunk square, and the box around
 /// their roots (`sapphire_zone::foliage::ScatterChunk`).
 #[derive(Clone, Copy, Debug)]
@@ -1017,7 +1055,6 @@ struct FieldGpu {
     /// The impostor atlases' group layout, and each kind's group (none for a kind without an atlas), made
     /// again when kinds are set.
     atlas_layout: wgpu::BindGroupLayout,
-    atlas_sampler: wgpu::Sampler,
     atlases: Vec<Option<wgpu::BindGroup>>,
     atlases_stale: bool,
 }
@@ -2045,14 +2082,6 @@ impl FoliageField {
             ],
             immediate_size: 0,
         });
-        // Trilinear and clamped: a far card reads its atlas's filtered levels, and a view never its neighbour.
-        let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("foliage impostor atlas"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
         // The refill's group 2 alone: groups 0 and 1 are left out, and its pass draws nothing else.
         let refill_layout = grass_trail::refill_layout(device);
         let trail_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2083,7 +2112,6 @@ impl FoliageField {
                 impostor_layout,
                 trail_layout,
                 atlas_layout,
-                atlas_sampler,
                 atlases: Vec::new(),
                 atlases_stale: false,
             },
@@ -2617,7 +2645,7 @@ impl FoliageField {
                         },
                         wgpu::BindGroupEntry {
                             binding: 8,
-                            resource: wgpu::BindingResource::Sampler(&gpu.atlas_sampler),
+                            resource: wgpu::BindingResource::Sampler(&atlas.sampler(device)),
                         },
                     ],
                 })

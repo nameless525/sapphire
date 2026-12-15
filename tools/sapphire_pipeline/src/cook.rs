@@ -4264,7 +4264,7 @@ impl LastImpostor {
         let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
         drop(scene);
         let mut cook_map = |map: foliage::AtlasMap| {
-            texture::cook(&map.take_image(&mut atlas), &map.settings(), cook)
+            map.cook(&mut atlas, cook)
                 .map_err(|source| CookError::Texture { path: path.to_owned(), source: Box::new(source) })
         };
         let maps = Rc::new([cook_map(foliage::AtlasMap::Albedo)?, cook_map(foliage::AtlasMap::Surface)?]);

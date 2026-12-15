@@ -684,9 +684,15 @@ pub fn prepare(
     settings: &TextureSettings,
     cook: Cook,
 ) -> Result<PreparedTexture, TextureError> {
-    prepare_pixels(image.width, image.height, image.layout, settings, cook, |texel| {
-        image.pixels.iter().map(|&pixel| prepare_texel(texel, image.layout, pixel)).collect()
-    })
+    prepare_pixels(
+        image.width,
+        image.height,
+        image.layout,
+        settings,
+        cook,
+        |texel| image.pixels.iter().map(|&pixel| prepare_texel(texel, image.layout, pixel)).collect(),
+        mips::chain,
+    )
 }
 
 /// The source cook already owns the decoded storage; transform it in place before mip filtering.
@@ -695,12 +701,20 @@ fn prepare_owned(
     settings: &TextureSettings,
     cook: Cook,
 ) -> Result<PreparedTexture, TextureError> {
-    prepare_pixels(image.width, image.height, image.layout, settings, cook, |texel| {
-        for pixel in &mut image.pixels {
-            *pixel = prepare_texel(texel, image.layout, *pixel);
-        }
-        image.pixels
-    })
+    prepare_pixels(
+        image.width,
+        image.height,
+        image.layout,
+        settings,
+        cook,
+        |texel| {
+            for pixel in &mut image.pixels {
+                *pixel = prepare_texel(texel, image.layout, *pixel);
+            }
+            image.pixels
+        },
+        mips::chain,
+    )
 }
 
 fn prepare_pixels(
@@ -710,6 +724,7 @@ fn prepare_pixels(
     settings: &TextureSettings,
     cook: Cook,
     pixels: impl FnOnce(Texel) -> Vec<[f32; 4]>,
+    chain: impl FnOnce(Level, MipFilter, u32) -> Vec<Level>,
 ) -> Result<PreparedTexture, TextureError> {
     let plan = plan(&settings.class, cook, layout)?;
     // Before any work: a size the format can't hold, or a cap the chain can't meet, fails here, not
@@ -717,7 +732,7 @@ fn prepare_pixels(
     let (desc, dropped) = shape(&plan, settings, cook, width, height)?;
     let level0 = Level { width, height, pixels: pixels(plan.texel) };
     // The source's whole chain, less the levels over the cap: the levels an uncapped cook keeps there.
-    let mut levels = mips::chain(level0, plan.filter, desc.mip_level_count + dropped);
+    let mut levels = chain(level0, plan.filter, desc.mip_level_count + dropped);
     levels.drain(..dropped as usize);
     if let Texel::Normal { .. } = plan.texel {
         // Back from unit vectors to the stored X and Y.
@@ -770,6 +785,19 @@ pub fn cook(
     cook: Cook,
 ) -> Result<CookedTexture, TextureError> {
     prepare(image, settings, cook)?.encode()
+}
+
+/// Cooks `image` for `cook` with levels of its own: `chain(level0, filter, count)` makes the whole chain, level 0
+/// first, as [`mips::chain`] would (M6 W16d: an impostor atlas's views filtered each alone).
+pub fn cook_with_chain(
+    image: &SourceImage,
+    settings: &TextureSettings,
+    cook: Cook,
+    chain: impl FnOnce(Level, MipFilter, u32) -> Vec<Level>,
+) -> Result<CookedTexture, TextureError> {
+    let pixels =
+        |texel| image.pixels.iter().map(|&pixel| prepare_texel(texel, image.layout, pixel)).collect();
+    prepare_pixels(image.width, image.height, image.layout, settings, cook, pixels, chain)?.encode()
 }
 
 /// Imports a texture source read from `path`, as its class reads it.

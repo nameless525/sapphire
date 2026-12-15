@@ -16,6 +16,12 @@
 //!   near side. A ray passes where a card is cut out, as the renderer's alpha test cuts it.
 //! - **Edges:** a texel no ray hit takes its hit neighbours' colour and surface over [`DILATE`] steps
 //!   (its coverage stays 0), so the maps' filtering and mips don't darken a crown's rim.
+//! - **Levels (M6 W16d, [`levels`]):** each view's cell is filtered alone (`texture::mips::chain_within`), so no
+//!   level mixes a view with its neighbours, though a cell's side (170 texels at 2048) halves to no whole number
+//!   from the second level on; and the albedo's coverage is kept, a cell's alpha at each level scaled so as many
+//!   of its texels pass [`COVERAGE_CUTOFF`] as at its base, so a far crown doesn't thin as its levels average its
+//!   leaves with the gaps between them. The renderer holds its sampler to the last level whose cell is at least 8
+//!   texels (`foliage_field::FieldImpostor::held_level`), past which a cell no longer holds a tree.
 //!
 //! One ray a texel, through its centre. Every step is `+ − × ÷ sqrt` in a fixed order on `f32`, and the
 //! ray caster's hits are the same on every target, so an atlas is the same bytes on every machine; rows
@@ -24,12 +30,19 @@
 use glam::{Vec2, Vec3, Vec4};
 
 use crate::probes::bvh::{Bvh, Hit};
+use crate::texture::mips::{self, Level, MipFilter};
 
 /// Views a side: 12 × 12 over the hemisphere.
 pub const VIEWS: u32 = 12;
 
 /// Steps of dilation into the texels no ray hit.
 pub const DILATE: u32 = 4;
+
+/// Coverage under this is cut out: `foliage.wgsl`'s `IMPOSTOR_CUTOFF`.
+pub const COVERAGE_CUTOFF: f32 = 0.5;
+
+/// Halvings of a coverage scale's search: within 2⁻²⁰ of its range.
+const COVERAGE_STEPS: u32 = 20;
 
 /// One triangle of the mesh in object space, counter-clockwise from the side it faces, with its corners'
 /// volume normals, texture coordinates, vertex AO and gradient coordinate.
@@ -279,6 +292,98 @@ fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
         }
     }
     filled.into_iter().map(|texel| texel.unwrap_or(MISS)).collect()
+}
+
+/// A map's `count` levels from its base `level0` (see the [module docs](self)), filtered as `filter` says, each
+/// view's cell alone; with `coverage`, the albedo's, each cell's coverage kept at every level. The same bits on
+/// every machine: `f64` sums in a fixed order, and `f32` products and halvings.
+pub fn levels(level0: Level, filter: MipFilter, count: u32, coverage: bool) -> Vec<Level> {
+    let size = level0.width;
+    let edges = cell_edges(size);
+    let mut levels = mips::chain_within(level0, filter, count, &edges);
+    if coverage && levels.len() > 1 {
+        let (base, smaller) = levels.split_first_mut().expect("level 0");
+        let base_tiles = tiles(size, size, &edges);
+        let mut passed = vec![0u64; (VIEWS * VIEWS) as usize];
+        for (index, texel) in base.pixels.iter().enumerate() {
+            let (x, y) = (index % size as usize, index / size as usize);
+            if let Some(cell) = cell_of(&base_tiles, x, y)
+                && texel[3] >= COVERAGE_CUTOFF
+            {
+                passed[cell] += 1;
+            }
+        }
+        let cell = u64::from(cell_size(size));
+        let shares: Vec<f64> = passed.iter().map(|&count| count as f64 / (cell * cell) as f64).collect();
+        for level in smaller {
+            keep_coverage(level, size, &edges, &shares);
+        }
+    }
+    levels
+}
+
+/// The cells' borders along a side of an atlas of `size`: a cell's side apart from 0, then the unused texels
+/// past the last cell, if any, as a tile of their own.
+fn cell_edges(size: u32) -> Vec<u32> {
+    let cell = cell_size(size);
+    let mut edges: Vec<u32> = (0..=VIEWS).map(|index| index * cell).collect();
+    if *edges.last().expect("cells") < size {
+        edges.push(size);
+    }
+    edges
+}
+
+/// Each texel of a side of a level `width` wide, of an atlas of `size`: its tile of `edges`.
+fn tiles(size: u32, width: u32, edges: &[u32]) -> Vec<usize> {
+    (0..width as usize).map(|k| mips::tile_of(k, size as usize, width as usize, edges)).collect()
+}
+
+/// The view's cell a texel `(x, y)` of a level whose sides' tiles are `tiles` is in, by index (row by row), or
+/// `None` past the cells.
+fn cell_of(tiles: &[usize], x: usize, y: usize) -> Option<usize> {
+    let views = VIEWS as usize;
+    (tiles[x] < views && tiles[y] < views).then(|| tiles[y] * views + tiles[x])
+}
+
+/// Scales each cell's alpha in `level` of an atlas of `size`, so the share of its texels at or over
+/// [`COVERAGE_CUTOFF`] is as near its base's as a scale makes it, `shares` by cell: of the least scale that
+/// reaches it and the greatest that falls short, found by halving their range, the nearer (texels of one alpha
+/// pass together), or the most where none reaches it (a level with too few texels in the cell).
+fn keep_coverage(level: &mut Level, size: u32, edges: &[u32], shares: &[f64]) {
+    let side = tiles(size, level.width, edges);
+    let width = level.width as usize;
+    let mut cells: Vec<Vec<usize>> = vec![Vec::new(); shares.len()];
+    for index in 0..level.pixels.len() {
+        if let Some(cell) = cell_of(&side, index % width, index / width) {
+            cells[cell].push(index);
+        }
+    }
+    for (texels, &share) in cells.iter().zip(shares) {
+        if texels.is_empty() {
+            continue;
+        }
+        let alphas: Vec<f32> = texels.iter().map(|&index| level.pixels[index][3]).collect();
+        let wanted = (share * texels.len() as f64).round() as usize;
+        let passing =
+            |scale: f32| alphas.iter().filter(|&&alpha| (alpha * scale).min(1.0) >= COVERAGE_CUTOFF).count();
+        // Past this every alpha over 0 passes.
+        let least = alphas.iter().copied().filter(|&alpha| alpha > 0.0).fold(f32::INFINITY, f32::min);
+        let most = if least.is_finite() { COVERAGE_CUTOFF / least } else { 1.0 };
+        let scale = if passing(most) <= wanted {
+            most
+        } else {
+            let (mut low, mut high) = (0.0f32, most);
+            for _ in 0..COVERAGE_STEPS {
+                let middle = (low + high) * 0.5;
+                if passing(middle) >= wanted { high = middle } else { low = middle }
+            }
+            if passing(high) - wanted <= wanted - passing(low) { high } else { low }
+        };
+        for &index in texels {
+            let alpha = &mut level.pixels[index][3];
+            *alpha = (*alpha * scale).min(1.0);
+        }
+    }
 }
 
 #[cfg(test)]

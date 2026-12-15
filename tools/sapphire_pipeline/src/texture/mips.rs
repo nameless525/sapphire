@@ -71,20 +71,71 @@ pub fn chain(level0: Level, filter: MipFilter, count: u32) -> Vec<Level> {
     levels
 }
 
+/// [`chain`]'s levels of a square `level0` cut into tiles that never mix (M6 W16d: an impostor atlas's views):
+/// `edges` the tiles' borders along each axis, from 0 to the side, rising. Each texel of a smaller level belongs to
+/// the tile its footprint's centre lies in and averages only the part of its footprint inside that tile, so no
+/// level carries a tile's texels into its neighbour's, whatever the tiles' sizes; a tile's texels at a level are
+/// those whose centres it holds. With `edges` `[0, side]` it is [`chain`]'s levels. `count` as [`chain`]'s.
+pub fn chain_within(level0: Level, filter: MipFilter, count: u32, edges: &[u32]) -> Vec<Level> {
+    assert_eq!(level0.width, level0.height, "tiles cut a square");
+    assert!(
+        edges.first() == Some(&0)
+            && edges.last() == Some(&level0.width)
+            && edges.windows(2).all(|pair| pair[0] < pair[1]),
+        "tile edges run from 0 to the side, rising"
+    );
+    let count = count.clamp(1, full_mip_count(level0.width, level0.height));
+    let wide = (filter == MipFilter::Color).then(|| widen(&level0));
+    let side = level0.width;
+    let mut levels = vec![];
+    for i in 1..count {
+        let to = (side >> i).max(1);
+        let taps = footprints_within(side as usize, to as usize, edges);
+        let pixels = match &wide {
+            Some(wide) => narrow(resample_by(wide, (side, side), (to, to), &taps, &taps)),
+            None => {
+                let averaged = resample_by(&level0.pixels, (side, side), (to, to), &taps, &taps);
+                match filter {
+                    MipFilter::Normal => renormalized(averaged),
+                    _ => averaged,
+                }
+            }
+        };
+        levels.push(Level { width: to, height: to, pixels });
+    }
+    levels.insert(0, level0);
+    levels
+}
+
+/// The tile of `edges` ([`chain_within`]) that texel `k` of `to` along an axis of `from` belongs to: the one its
+/// footprint's centre, `(k + ½) · from / to`, lies in.
+pub fn tile_of(k: usize, from: usize, to: usize, edges: &[u32]) -> usize {
+    // `2 · edge · to ≤ (2k + 1) · from`, in integers.
+    let centre = (2 * k + 1) * from;
+    edges[1..].iter().position(|&edge| centre < 2 * edge as usize * to).unwrap_or(edges.len() - 2)
+}
+
 /// The area average of `source` at `width × height`.
 pub fn downsample(source: &Level, width: u32, height: u32, filter: MipFilter) -> Level {
     let pixels = match filter {
         MipFilter::Color => narrow(resample(&widen(source), (source.width, source.height), (width, height))),
-        MipFilter::Normal => resample(&source.pixels, (source.width, source.height), (width, height))
-            .into_iter()
-            .map(|[x, y, z, w]| {
-                let [x, y, z] = normalize([x, y, z]);
-                [x, y, z, w]
-            })
-            .collect(),
+        MipFilter::Normal => {
+            renormalized(resample(&source.pixels, (source.width, source.height), (width, height)))
+        }
         MipFilter::Data => resample(&source.pixels, (source.width, source.height), (width, height)),
     };
     Level { width, height, pixels }
+}
+
+/// Averaged unit vectors in XYZ, each scaled back to unit length ([`MipFilter::Normal`]).
+fn renormalized(pixels: Vec<[f32; 4]>) -> Vec<[f32; 4]> {
+    pixels
+        .into_iter()
+        .map(|[x, y, z, w]| {
+            let [x, y, z] = normalize([x, y, z]);
+            [x, y, z, w]
+        })
+        .collect()
 }
 
 /// A color level's texels as [`MipFilter::Color`] averages them: premultiplied RGB, alpha, and
@@ -114,10 +165,21 @@ pub fn normalize([x, y, z]: [f32; 3]) -> [f32; 3] {
 
 /// Area-weighted resampling of a `from` image to `to`, rows then columns.
 fn resample<const N: usize>(pixels: &[[f32; N]], from: (u32, u32), to: (u32, u32)) -> Vec<[f32; N]> {
+    let columns = footprints(from.0 as usize, to.0 as usize);
+    let rows = footprints(from.1 as usize, to.1 as usize);
+    resample_by(pixels, from, to, &columns, &rows)
+}
+
+/// Resampling of a `from` image to `to` by each output column's and row's taps, rows then columns.
+fn resample_by<const N: usize>(
+    pixels: &[[f32; N]],
+    from: (u32, u32),
+    to: (u32, u32),
+    columns: &[Vec<(usize, f64)>],
+    rows: &[Vec<(usize, f64)>],
+) -> Vec<[f32; N]> {
     let (from_width, from_height) = (from.0 as usize, from.1 as usize);
     let (to_width, to_height) = (to.0 as usize, to.1 as usize);
-    let columns = footprints(from_width, to_width);
-    let rows = footprints(from_height, to_height);
 
     // Rows: `from_height × to_width`.
     let mut narrow = vec![[0.0; N]; from_height * to_width];
@@ -166,6 +228,25 @@ fn footprints(from: usize, to: usize) -> Vec<Vec<(usize, f64)>> {
                 .collect();
             // Each footprint spans `from` scaled units.
             taps.into_iter().map(|(i, overlap)| (i, overlap as f64 / from as f64)).collect()
+        })
+        .collect()
+}
+
+/// [`footprints`] within tiles ([`chain_within`]): each output texel's footprint cut to the tile of `edges` its
+/// centre lies in ([`tile_of`]), its weights normalized over what is left.
+fn footprints_within(from: usize, to: usize, edges: &[u32]) -> Vec<Vec<(usize, f64)>> {
+    (0..to)
+        .map(|k| {
+            let tile = tile_of(k, from, to, edges);
+            // In units scaled by `to`, as `footprints`' edges.
+            let (low, high) = (edges[tile] as usize * to, edges[tile + 1] as usize * to);
+            let (start, end) = ((k * from).max(low), ((k + 1) * from).min(high));
+            let taps: Vec<(usize, u64)> = (start / to..end.div_ceil(to))
+                .map(|i| (i, (end.min((i + 1) * to) - start.max(i * to)) as u64))
+                .filter(|&(_, overlap)| overlap > 0)
+                .collect();
+            let span = (end - start) as f64;
+            taps.into_iter().map(|(i, overlap)| (i, overlap as f64 / span)).collect()
         })
         .collect()
 }
@@ -301,6 +382,50 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// M6 W16d: tiles that never mix. Two tiles of a constant each, their border off every level's grid: each
+    /// level's texel holds its own tile's constant exactly, on every filter; with one tile the chain is
+    /// [`chain`]'s, bit for bit.
+    #[test]
+    fn a_chain_within_tiles_never_mixes_them_and_with_one_tile_is_the_chain() {
+        let (red, green) = ([1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 0.5]);
+        for edge in [1, 5, 13, 21, 23] {
+            let edges = [0, edge, 24];
+            let image = level(24, 24, |x, y| if x < edge && y < edge { red } else { green });
+            for filter in [MipFilter::Color, MipFilter::Data] {
+                let levels = chain_within(image.clone(), filter, u32::MAX, &edges);
+                assert_eq!(levels.len() as u32, full_mip_count(24, 24));
+                for found in &levels[1..] {
+                    let to = found.width as usize;
+                    for y in 0..to {
+                        for x in 0..to {
+                            let ours = tile_of(x, 24, to, &edges) == 0 && tile_of(y, 24, to, &edges) == 0;
+                            let pixel = found.pixels[y * to + x];
+                            assert!(
+                                close(pixel, if ours { red } else { green }, 1e-6),
+                                "{edge} {to} {x} {y}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        let texel =
+            |x: u32, y: u32| [((x * 13 + y * 3) % 7) as f32 / 7.0, 0.2, 0.3, ((x + y) % 3) as f32 / 2.0];
+        for filter in [MipFilter::Color, MipFilter::Data, MipFilter::Normal] {
+            let image = level(37, 37, texel);
+            let bits = |levels: Vec<Level>| -> Vec<Vec<[u32; 4]>> {
+                levels
+                    .iter()
+                    .map(|level| level.pixels.iter().map(|p| p.map(f32::to_bits)).collect())
+                    .collect()
+            };
+            assert_eq!(
+                bits(chain_within(image.clone(), filter, u32::MAX, &[0, 37])),
+                bits(chain(image, filter, u32::MAX))
+            );
         }
     }
 

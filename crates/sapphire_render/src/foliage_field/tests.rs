@@ -1470,3 +1470,16 @@ fn a_kind_draws_its_palette_by_its_meshs_slot() {
     let drawn: Vec<u32> = [0, 1, 2, 15, 16, u32::MAX].iter().map(|&slot| kind.palette_of(slot)).collect();
     assert_eq!(drawn, [0, 1, 0, 3, 0, 0]);
 }
+
+/// M6 W16d: an impostor's sampler reads its views' levels while a cell is at least 8 texels: to level 4 of the
+/// desktops' 2048² (a cell of 170 texels, 10.6 there), level 3 from Desktop-Low's top of it and of the phones'
+/// 1024², and none past the base where a cell has fewer than 16.
+#[test]
+fn an_impostors_sampler_holds_to_the_last_level_a_cell_is_eight_texels() {
+    assert_eq!(held_level(2048, 0), 4);
+    assert_eq!(held_level(2048, 1), 3);
+    assert_eq!(held_level(1024, 0), 3);
+    assert_eq!(held_level(12 * 16, 0), 1);
+    assert_eq!(held_level(12 * 15, 0), 0);
+    assert_eq!(held_level(12, 0), 0);
+}

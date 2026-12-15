@@ -273,6 +273,13 @@ impl WeatherPlan {
     pub fn may_strike(&self, document: &WeatherDocument) -> bool {
         self.states().any(|state| strikes(document, state))
     }
+
+    /// Whether any state the plan may show is cold enough for breath to show (M6 Y7, [`Temperature::is_cold`]):
+    /// what a stage declares the characters' breath's pipelines by, for a zone on stage or one a trip brings (M6
+    /// line 51).
+    pub fn may_chill(&self, document: &WeatherDocument) -> bool {
+        self.states().any(|state| chills(document, state))
+    }
 }
 
 /// Whether `state` of `document` lets anything fall (M6 W6 and Y5, [`WeatherState::lets_fall`]).
@@ -552,6 +559,11 @@ impl WeatherSetup {
     /// Whether a state its plan may show strikes lightning (M6 W8b, [`WeatherPlan::may_strike`]).
     pub fn may_strike(&self) -> bool {
         self.plan.may_strike(&self.document)
+    }
+
+    /// Whether a state its plan may show is cold enough for breath (M6 Y7, [`WeatherPlan::may_chill`]).
+    pub fn may_chill(&self) -> bool {
+        self.plan.may_chill(&self.document)
     }
 }
 
@@ -1079,14 +1091,23 @@ impl WeatherSystem {
     /// resolve's cutscene's is `Cold` or `Freezing`, as [`Self::may_strike`] asks of the lightning. What a stage
     /// declares the characters' breath's pipelines by.
     pub fn may_chill(&self) -> bool {
-        let chills = |state: usize| chills(&self.document, state);
-        self.plan.as_ref().is_some_and(|plan| plan.states().any(chills))
-            || self.request.as_ref().is_some_and(|(request, _)| chills(request.state))
-            || self.shot.is_some_and(|(state, _)| chills(state))
-            || self
-                .tool
-                .as_ref()
-                .is_some_and(|(blend, ..)| blend.from.into_iter().chain([blend.to]).any(chills))
+        self.plan.as_ref().is_some_and(|plan| plan.may_chill(&self.document))
+            || self.override_chills()
+            || self.shot.is_some_and(|(state, _)| chills(&self.document, state))
+            || self.tool_chills()
+    }
+
+    /// Whether the override's state is cold enough for breath (M6 Y7), as [`Self::override_strikes`]: a trip keeps
+    /// it, so it declares the breath by it beside the coming zone's own weather (M6 line 51).
+    pub fn override_chills(&self) -> bool {
+        self.request.as_ref().is_some_and(|(request, _)| chills(&self.document, request.state))
+    }
+
+    /// Whether either state of the tool's blend is cold enough for breath (M6 Y7), as [`Self::tool_strikes`].
+    pub fn tool_chills(&self) -> bool {
+        self.tool().is_some_and(|blend| {
+            blend.from.is_some_and(|state| chills(&self.document, state)) || chills(&self.document, blend.to)
+        })
     }
 
     /// Whether a storm deck may draw here (M6 Y4): a state the plan may show, the override's, the tool's or the

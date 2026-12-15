@@ -77,6 +77,7 @@ use sapphire_zone::{
 };
 use sapphire_zone::{CookedZoneSounds, Floats};
 
+use super::breath;
 use super::footprints::{self, Footfall};
 use super::{Figure, LOG_TARGET, Lamp, Scene};
 use crate::content::{
@@ -437,18 +438,28 @@ impl NextZone {
                 let carried = carried(cooked.presentation.weather_plan.is_some());
                 let air = reach(&cooked.presentation, parsed.as_ref().ok(), tool_weather, carried);
                 let mut draws = content.zone_draws(pack, cooked, air);
-                // And its placed effects' (M6 N9), and the lightning's bolt where its weather may strike (M6 W8b,
-                // Z3), so the first strike after the arrival builds nothing, as a load declares it
-                // (`Scene::declared_pipelines`). A zone that can't strike declares none of it.
+                // And what its arrival or its weather may start among the world's effects, as a load declares each
+                // (`Scene::declared_pipelines`), so the first of each after the arrival builds nothing: its placed
+                // effects and its ambience's motes (M6 N9, V9), the lightning's bolt where its weather may strike
+                // (M6 W8b, Z3), the characters' breath where it may turn cold (M6 Y7) and a swimmer's splashes where
+                // it holds water the stage draws (M6 W5; line 51 for these two). A zone that may start none of them
+                // declares none.
+                let twin = twin_water(cooked);
                 EffectPipelines::placed(&cooked.presentation, library).declare(&mut draws);
                 if air.strikes {
                     EffectPipelines::of([BOLT_EFFECT], library).declare(&mut draws);
+                }
+                if air.chills {
+                    EffectPipelines::of([breath::BREATH, breath::BREATH_FAINT], library).declare(&mut draws);
+                }
+                if draws_water && !twin.is_empty() {
+                    EffectPipelines::of(crate::wakes::SPLASHES, library).declare(&mut draws);
                 }
                 self.strikes = air.strikes;
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
                 let cooked = server.get(zone).expect("the zone is ready");
-                let (presentation, twin) = (&cooked.presentation, twin_water(cooked));
+                let presentation = &cooked.presentation;
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
                 let probes = presentation.probes.as_ref().copied().filter(|_| grids);
                 let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
@@ -843,6 +854,8 @@ pub(crate) struct Carried {
     pub covers: bool,
     /// Lightning may strike (M6 W8b, Z3).
     pub strikes: bool,
+    /// The air may turn cold enough for breath (M6 Y7, line 51).
+    pub chills: bool,
 }
 
 /// Which of the weather's questions a trip asks of the plan it keeps (`Carried`).
@@ -854,6 +867,7 @@ enum Air {
     Optics,
     Covers,
     Strikes,
+    Chills,
 }
 
 /// What a zone's weather may bring to its frames (M6 W6, Y4), read from its plan once: what a load or a trip
@@ -878,6 +892,10 @@ pub(crate) struct WeatherReach {
     /// bolt's pipelines by it beside the zone's own, and the stage loads the thunder while the zone comes; a load
     /// declares the bolt by the stage's weather (`Scene::declared_pipelines`), so its inventory doesn't read it.
     pub strikes: bool,
+    /// The air may turn cold enough for breath in it (M6 Y7, line 51): a state its plan may show is `Cold` or
+    /// `Freezing`. A trip declares the breath's pipelines by it beside the zone's own, as it does the bolt's; a load
+    /// declares them by the stage's weather (`Scene::may_breathe`), so its inventory doesn't read it.
+    pub chills: bool,
 }
 
 /// What a zone's weather may bring ([`WeatherReach`]): a load's or a boot's, which parses its plan, day and looks on a
@@ -924,6 +942,7 @@ pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherR
             || looks(TodTimeline::keys_a_moon_phase),
         covers: asks(WeatherSetup::may_cover),
         strikes: asks(WeatherSetup::may_strike),
+        chills: asks(WeatherSetup::may_chill),
     }
 }
 
@@ -960,6 +979,7 @@ fn reach(
             || day(TodTimeline::keys_a_moon_phase),
         covers: plan(WeatherSetup::may_cover) || carried.covers,
         strikes: plan(WeatherSetup::may_strike) || carried.strikes,
+        chills: plan(WeatherSetup::may_chill) || carried.chills,
     }
 }
 
@@ -2248,6 +2268,7 @@ impl Scene {
                     Air::Optics => plan.may_show_halo_or_aurora(document),
                     Air::Covers => plan.may_cover(document),
                     Air::Strikes => plan.may_strike(document),
+                    Air::Chills => plan.may_chill(document),
                 };
                 let stage_plan = !names_a_plan
                     && match own {
@@ -2266,6 +2287,7 @@ impl Scene {
                     || own_plan(Air::Optics),
                 covers: system.override_covers() || system.tool_covers() || own_plan(Air::Covers),
                 strikes: system.override_strikes() || system.tool_strikes() || own_plan(Air::Strikes),
+                chills: system.override_chills() || system.tool_chills() || own_plan(Air::Chills),
             }
         };
         let library = self.world_effects.library();

@@ -1025,7 +1025,8 @@ fn lightning_may_strike_by_any_state_that_could_show() {
 }
 
 /// The air may turn cold by any state that could show (M6 Y7), as lightning may strike: the plan's, the override's,
-/// the tool's, and a cutscene's from the shot's first resolve; `Cold` and `Freezing` both, `Mild` neither.
+/// the tool's, and a cutscene's from the shot's first resolve; `Cold` and `Freezing` both, `Mild` neither. The plan's,
+/// the override's and the tool's each answer alone too, as a trip asks them of what it keeps (M6 line 51).
 #[test]
 fn the_air_may_chill_by_any_state_that_could_show() {
     let document = default_weather();
@@ -1035,18 +1036,23 @@ fn the_air_may_chill_by_any_state_that_could_show() {
     let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(clear)));
     system.resolve(at, Vec3::ZERO, None);
     assert!(!system.may_chill(), "a mild clear day");
+    assert!(!WeatherPlan::always(clear).may_chill(&document));
     for cold in [snow, blizzard] {
         assert!(WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(cold))).may_chill());
+        assert!(WeatherPlan::always(cold).may_chill(&document));
     }
     system.resolve(at, Vec3::ZERO, Some(("blizzard", 0.5)));
     assert!(system.may_chill(), "a freezing shot");
     system.resolve(at, Vec3::ZERO, None);
     assert!(!system.may_chill(), "the shot over");
+    assert!(!system.override_chills() && !system.tool_chills());
     system.set_override(Some(WeatherOverride { state: snow, seconds: None })).expect("a state");
-    assert!(system.may_chill(), "a story flag's snow");
+    assert!(system.may_chill() && system.override_chills(), "a story flag's snow");
     system.set_override(None).expect("none");
+    assert!(!system.override_chills());
     system.set_tool(Some(WeatherBlend::settled(blizzard))).expect("a state");
-    assert!(system.may_chill(), "the tool's");
+    assert!(system.may_chill() && system.tool_chills(), "the tool's");
+    assert!(!system.override_chills());
 }
 
 /// The rainbow's condition reads the world's shares and the frame's rain: none while it pours, a bow

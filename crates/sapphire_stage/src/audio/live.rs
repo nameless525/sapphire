@@ -185,6 +185,9 @@ fn reload<B: AudioBackend>(
     renderer: &mut Renderer,
     gpu: &GpuContext,
 ) -> Result<AudioReloaded, AppInitError> {
+    // What the mixer let go since it was noted (a zone's ambience leaving, M6 line 51, on the frame the pack lands)
+    // isn't added again: it reads again when asked.
+    note(system, score, content, desk, false);
     let mut changed: Vec<(AssetId, Noted, [u8; 32])> = desk
         .noted
         .iter()

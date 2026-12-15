@@ -2874,8 +2874,10 @@ impl Walk {
 /// the lightning's bolt (M6 W8b), the breath (M6 Y7), a swimmer's splash (M6 W5), the leaves and petals (M6 G5,
 /// N16), the motes (M6 V9) and the placed effect (M6 N9), with the rain, snow, hail, sand, cover, wet and sky its
 /// weather draws. Before line 51 a trip into the cold built the breath on first use, and one into a pond the splash.
-/// Every tier on a hardware GPU (68 walks, about 20 to 30 s on Metal); on a software rasterizer (CI's lavapipe and WARP
-/// shards) Desktop-High's alone, the tier with the most to declare, a quarter of the walks.
+/// Each kind's Desktop-High trip also holds the effects a renderer made after it declares to those one made after the
+/// zone's load declares, a load beside each. Every tier on a hardware GPU (68 trips and 17 loads, about 20 to 30 s on
+/// Metal); on a software rasterizer (CI's lavapipe and WARP shards, where the stage's GPU tests run) Desktop-High's
+/// alone, the tier with the most to declare: 17 trips and 17 loads.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trip_into_each_kind_of_zone_builds_nothing_for_what_it_starts() {
@@ -2892,11 +2894,15 @@ fn a_trip_into_each_kind_of_zone_builds_nothing_for_what_it_starts() {
             let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
             walk.on_tier(tier);
             walk.look_from(Vec3::new(16.0, 0.0, 16.0));
-            // Once, the effects a renderer made after the trip declares, against one made after its load.
+            // The bare stage's own first frames, which nothing warmed.
+            walk.frame();
+            walk.frame();
+            let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+            walk.trip(0, settings);
+            // Once, the effects a renderer made after this trip declares, against one made after the zone's load.
             if tier == TierId::DesktopHigh {
-                let mut tripped = Walk::dressed_rooms(SMALL, &looks, no_limits());
-                tripped.trip(0, settings);
                 let mut loaded = Walk::dressed_rooms(SMALL, &looks, no_limits());
+                loaded.on_tier(tier);
                 let figure = loaded.scene.figure();
                 let show = ZoneShow {
                     stem: "room_0",
@@ -2909,13 +2915,8 @@ fn a_trip_into_each_kind_of_zone_builds_nothing_for_what_it_starts() {
                 let stood =
                     loaded.scene.stand_in_zone(show, &mut loaded.content, &mut loaded.renderer, &loaded.gpu);
                 stood.expect("stood in");
-                assert_eq!(tripped.declared_effects(), loaded.declared_effects(), "into {kind}");
+                assert_eq!(walk.declared_effects(), loaded.declared_effects(), "into {kind}");
             }
-            // The bare stage's own first frames, which nothing warmed.
-            walk.frame();
-            walk.frame();
-            let first_uses = walk.renderer.stats().pipelines.first_use_builds;
-            walk.trip(0, settings);
             let played = walk.play_what_it_starts();
             let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
             let report = walk.renderer.first_use_report();

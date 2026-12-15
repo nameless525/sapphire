@@ -4,8 +4,8 @@
 # Rewrite it with `cargo xtask counts --update` when a count moves on purpose, and say why in the change.
 #
 # preset: ci
-# sources: a4037d72388439f2 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
-# sources-mobile: 42a146938c57fb6e (the phones' benchmark, which the phone tiers' walks read, the same digest)
+# sources: 8741b9bf6e8da2b8 (the generated benchmark, FNV-1a 64 over paths, lengths and bytes)
+# sources-mobile: 21237eb73a52323c (the phones' benchmark, which the phone tiers' walks read, the same digest)
 # walks: --bench 3720 --draw-every 7 --size 320x180 --zone district --zone-walk tour --compute-threads 3 --mount zone_proving_hub --ambient on --no-probe-grid --no-reflection-probes, at each tier's settings and cook
 # nature-walks: --bench 7980 --draw-every 7 --size 320x180 --zone nature --zone-walk walk --compute-threads 3, at each tier's settings and cook
 # nature-all-walks: --bench 8400 --draw-every 7 --size 320x180 --zone nature --zone-walk all:32 --compute-threads 3 --day-length 1440, at each tier's settings and cook
@@ -382,6 +382,7 @@ desktop-high-dusk | unseen triangles tested | not exercised
 desktop-high-dusk | upscale draws | not exercised
 desktop-high-dusk | upscale groups | not exercised
 desktop-high-dusk | vertices skinned again with the same pose | p50 0 p95 0 worst 3788 total 15007
+desktop-high-dusk | vfx mesh layers | not exercised
 desktop-high-dusk | vfx mesh particles | not exercised
 desktop-high-dusk | vfx mesh runs | not exercised
 desktop-high-dusk | vfx ribbon points | not exercised
@@ -808,6 +809,7 @@ desktop-high-night | unseen triangles tested | not exercised
 desktop-high-night | upscale draws | not exercised
 desktop-high-night | upscale groups | not exercised
 desktop-high-night | vertices skinned again with the same pose | p50 0 p95 0 worst 3788 total 15007
+desktop-high-night | vfx mesh layers | not exercised
 desktop-high-night | vfx mesh particles | not exercised
 desktop-high-night | vfx mesh runs | not exercised
 desktop-high-night | vfx ribbon points | not exercised
@@ -1234,6 +1236,7 @@ desktop-low-dusk | unseen triangles tested | not exercised
 desktop-low-dusk | upscale draws | not exercised
 desktop-low-dusk | upscale groups | not exercised
 desktop-low-dusk | vertices skinned again with the same pose | p50 0 p95 0 worst 3788 total 3788
+desktop-low-dusk | vfx mesh layers | not exercised
 desktop-low-dusk | vfx mesh particles | not exercised
 desktop-low-dusk | vfx mesh runs | not exercised
 desktop-low-dusk | vfx ribbon points | not exercised
@@ -1660,6 +1663,7 @@ desktop-low-night | unseen triangles tested | not exercised
 desktop-low-night | upscale draws | not exercised
 desktop-low-night | upscale groups | not exercised
 desktop-low-night | vertices skinned again with the same pose | p50 0 p95 0 worst 3788 total 3788
+desktop-low-night | vfx mesh layers | not exercised
 desktop-low-night | vfx mesh particles | not exercised
 desktop-low-night | vfx mesh runs | not exercised
 desktop-low-night | vfx ribbon points | not exercised
@@ -1800,9 +1804,9 @@ exit-desktop-high-day | culled by view | p50 362 p95 580 worst 620 total 361266
 exit-desktop-high-day | culled past outline cutoff | not exercised
 exit-desktop-high-day | dark fog volumes drawn | p50 0 p95 1 worst 1 total 287
 exit-desktop-high-day | decals drawn | not exercised
-exit-desktop-high-day | draw calls | p50 274 p95 426 worst 476 total 289746
-exit-desktop-high-day | draw instances | p50 17512 p95 26279 worst 29418 total 16577249
-exit-desktop-high-day | draws past 64 m | p50 180 p95 270 worst 342 total 172330
+exit-desktop-high-day | draw calls | p50 274 p95 426 worst 476 total 289748
+exit-desktop-high-day | draw instances | p50 17512 p95 26279 worst 29418 total 16577253
+exit-desktop-high-day | draws past 64 m | p50 180 p95 270 worst 342 total 172334
 exit-desktop-high-day | draws proxies stood in for | not exercised
 exit-desktop-high-day | draws untested for unseen | not exercised
 exit-desktop-high-day | effect atlas bytes | not exercised
@@ -1848,7 +1852,7 @@ exit-desktop-high-day | field plants cast as cards | p50 0 p95 744 worst 1230 to
 exit-desktop-high-day | field plants cast as proxies | p50 0 p95 144 worst 189 total 31427
 exit-desktop-high-day | field repacks | not exercised
 exit-desktop-high-day | field resident bytes | p50 548864 p95 606208 worst 606208 total 538880000
-exit-desktop-high-day | field runs | p50 172 p95 462 worst 665 total 222149
+exit-desktop-high-day | field runs | p50 172 p95 462 worst 668 total 222690
 exit-desktop-high-day | field spot chunks | not exercised
 exit-desktop-high-day | field spot draws | not exercised
 exit-desktop-high-day | field spot draws over the cap | not exercised
@@ -1904,17 +1908,17 @@ exit-desktop-high-day | lod1+ draws | p50 249 p95 747 worst 1259 total 332613
 exit-desktop-high-day | longest run | p50 5 p95 10 worst 12 total 5623
 exit-desktop-high-day | main character triangles | p50 70716 p95 70716 worst 70716 total 70716000
 exit-desktop-high-day | main control map draws | p50 2 p95 2 worst 2 total 2000
-exit-desktop-high-day | main draws | p50 107 p95 146 worst 165 total 110083
+exit-desktop-high-day | main draws | p50 107 p95 146 worst 165 total 110085
 exit-desktop-high-day | main draws above level 0 | p50 127 p95 719 worst 883 total 239528
 exit-desktop-high-day | main draws in cells past 128 m | p50 34 p95 50 worst 67 total 30327
 exit-desktop-high-day | main draws in cells past 32 m | p50 44 p95 64 worst 81 total 40846
 exit-desktop-high-day | main draws in cells past 64 m | p50 42 p95 60 worst 72 total 38296
-exit-desktop-high-day | main draws past 128 m | p50 57 p95 75 worst 104 total 52728
-exit-desktop-high-day | main draws past 32 m | p50 67 p95 93 worst 115 total 62336
-exit-desktop-high-day | main draws past 64 m | p50 65 p95 88 worst 110 total 60206
-exit-desktop-high-day | main instances | p50 7269 p95 9064 worst 9826 total 5705567
-exit-desktop-high-day | main mesh draws | p50 6807 p95 8659 worst 9413 total 5254486
-exit-desktop-high-day | main triangles | p50 2255195 p95 2745383 worst 2936193 total 1782041363
+exit-desktop-high-day | main draws past 128 m | p50 57 p95 75 worst 104 total 52730
+exit-desktop-high-day | main draws past 32 m | p50 67 p95 93 worst 115 total 62338
+exit-desktop-high-day | main draws past 64 m | p50 65 p95 88 worst 110 total 60208
+exit-desktop-high-day | main instances | p50 7269 p95 9064 worst 9826 total 5705569
+exit-desktop-high-day | main mesh draws | p50 6807 p95 8659 worst 9413 total 5254488
+exit-desktop-high-day | main triangles | p50 2255195 p95 2745383 worst 2936193 total 1782042437
 exit-desktop-high-day | main triangles in cells past 128 m | p50 81213 p95 123019 worst 158195 total 74162663
 exit-desktop-high-day | main triangles in cells past 32 m | p50 108719 p95 156764 worst 190400 total 98207376
 exit-desktop-high-day | main triangles in cells past 64 m | p50 102015 p95 147952 worst 176868 total 92522472
@@ -2071,8 +2075,8 @@ exit-desktop-high-day | texture pool bytes | p50 116295776 p95 116295776 worst 1
 exit-desktop-high-day | texture tail bytes | p50 20939930 p95 20939930 worst 20939930 total 20909798640
 exit-desktop-high-day | textured sprites | not exercised
 exit-desktop-high-day | textures in debt | not exercised
-exit-desktop-high-day | triangles | p50 4817327 p95 5976320 worst 6333544 total 3873916846
-exit-desktop-high-day | triangles past 64 m | p50 344539 p95 540217 worst 613319 total 330507501
+exit-desktop-high-day | triangles | p50 4817327 p95 5976320 worst 6333544 total 3873918994
+exit-desktop-high-day | triangles past 64 m | p50 344539 p95 540217 worst 613319 total 330509649
 exit-desktop-high-day | ui draws | not exercised
 exit-desktop-high-day | ui quads | not exercised
 exit-desktop-high-day | uncovered draws | not exercised
@@ -2227,9 +2231,9 @@ exit-mobile-low-day | culled by view | p50 90 p95 126 worst 138 total 85266
 exit-mobile-low-day | culled past outline cutoff | not exercised
 exit-mobile-low-day | dark fog volumes drawn | p50 0 p95 1 worst 1 total 286
 exit-mobile-low-day | decals drawn | not exercised
-exit-mobile-low-day | draw calls | p50 117 p95 172 worst 183 total 122498
-exit-mobile-low-day | draw instances | p50 2030 p95 3239 worst 3523 total 2127701
-exit-mobile-low-day | draws past 64 m | p50 39 p95 53 worst 72 total 38685
+exit-mobile-low-day | draw calls | p50 117 p95 172 worst 183 total 122499
+exit-mobile-low-day | draw instances | p50 2030 p95 3239 worst 3523 total 2127702
+exit-mobile-low-day | draws past 64 m | p50 39 p95 53 worst 72 total 38686
 exit-mobile-low-day | draws proxies stood in for | not exercised
 exit-mobile-low-day | draws untested for unseen | not exercised
 exit-mobile-low-day | effect atlas bytes | not exercised
@@ -2275,7 +2279,7 @@ exit-mobile-low-day | field plants cast as cards | p50 0 p95 81 worst 144 total 
 exit-mobile-low-day | field plants cast as proxies | p50 0 p95 37 worst 45 total 6402
 exit-mobile-low-day | field repacks | not exercised
 exit-mobile-low-day | field resident bytes | p50 143360 p95 172032 worst 172032 total 144920576
-exit-mobile-low-day | field runs | p50 69 p95 346 worst 394 total 130351
+exit-mobile-low-day | field runs | p50 70 p95 346 worst 394 total 130540
 exit-mobile-low-day | field spot chunks | not exercised
 exit-mobile-low-day | field spot draws | not exercised
 exit-mobile-low-day | field spot draws over the cap | not exercised
@@ -2331,17 +2335,17 @@ exit-mobile-low-day | lod1+ draws | p50 99 p95 691 worst 790 total 223157
 exit-mobile-low-day | longest run | p50 2 p95 4 worst 12 total 2273
 exit-mobile-low-day | main character triangles | p50 42208 p95 42208 worst 42208 total 42208000
 exit-mobile-low-day | main control map draws | p50 2 p95 2 worst 2 total 2000
-exit-mobile-low-day | main draws | p50 77 p95 102 worst 114 total 79461
+exit-mobile-low-day | main draws | p50 77 p95 102 worst 114 total 79462
 exit-mobile-low-day | main draws above level 0 | p50 83 p95 691 worst 790 total 211431
 exit-mobile-low-day | main draws in cells past 128 m | p50 2 p95 10 worst 26 total 3312
 exit-mobile-low-day | main draws in cells past 32 m | p50 14 p95 26 worst 39 total 13528
 exit-mobile-low-day | main draws in cells past 64 m | p50 12 p95 22 worst 33 total 10988
-exit-mobile-low-day | main draws past 128 m | p50 21 p95 35 worst 59 total 22562
-exit-mobile-low-day | main draws past 32 m | p50 31 p95 48 worst 70 total 32070
-exit-mobile-low-day | main draws past 64 m | p50 29 p95 46 worst 65 total 29951
-exit-mobile-low-day | main instances | p50 1793 p95 3069 worst 3236 total 1939680
-exit-mobile-low-day | main mesh draws | p50 1056 p95 1699 worst 1980 total 956157
-exit-mobile-low-day | main triangles | p50 405304 p95 535923 worst 601477 total 347532787
+exit-mobile-low-day | main draws past 128 m | p50 21 p95 35 worst 59 total 22563
+exit-mobile-low-day | main draws past 32 m | p50 31 p95 48 worst 70 total 32071
+exit-mobile-low-day | main draws past 64 m | p50 29 p95 46 worst 65 total 29952
+exit-mobile-low-day | main instances | p50 1793 p95 3069 worst 3236 total 1939681
+exit-mobile-low-day | main mesh draws | p50 1056 p95 1699 worst 1980 total 956158
+exit-mobile-low-day | main triangles | p50 405304 p95 535923 worst 601477 total 347533346
 exit-mobile-low-day | main triangles in cells past 128 m | p50 5735 p95 26483 worst 65360 total 8063033
 exit-mobile-low-day | main triangles in cells past 32 m | p50 34254 p95 61070 worst 97565 total 31844966
 exit-mobile-low-day | main triangles in cells past 64 m | p50 27770 p95 53251 worst 84093 total 26199911
@@ -2498,8 +2502,8 @@ exit-mobile-low-day | texture pool bytes | p50 44366324 p95 44630028 worst 44630
 exit-mobile-low-day | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 19461562504
 exit-mobile-low-day | textured sprites | not exercised
 exit-mobile-low-day | textures in debt | not exercised
-exit-mobile-low-day | triangles | p50 484865 p95 690470 worst 773349 total 436880494
-exit-mobile-low-day | triangles past 64 m | p50 55726 p95 91390 worst 122383 total 54163597
+exit-mobile-low-day | triangles | p50 484865 p95 690470 worst 773349 total 436881053
+exit-mobile-low-day | triangles past 64 m | p50 55726 p95 91390 worst 122383 total 54164156
 exit-mobile-low-day | ui draws | not exercised
 exit-mobile-low-day | ui quads | not exercised
 exit-mobile-low-day | uncovered draws | not exercised
@@ -2932,6 +2936,7 @@ fight-effects-heavy-desktop-high-noon | unseen triangles tested | not exercised
 fight-effects-heavy-desktop-high-noon | upscale draws | not exercised
 fight-effects-heavy-desktop-high-noon | upscale groups | not exercised
 fight-effects-heavy-desktop-high-noon | vertices skinned again with the same pose | p50 0 p95 0 worst 3643 total 7286
+fight-effects-heavy-desktop-high-noon | vfx mesh layers | p50 9 p95 14 worst 21 total 1957
 fight-effects-heavy-desktop-high-noon | vfx mesh particles | p50 136 p95 195 worst 220 total 28896
 fight-effects-heavy-desktop-high-noon | vfx mesh runs | p50 122 p95 172 worst 195 total 25278
 fight-effects-heavy-desktop-high-noon | vfx ribbon points | p50 914 p95 1210 worst 1309 total 173748
@@ -3350,6 +3355,7 @@ fight-effects-heavy-mobile-low-noon | unseen triangles tested | not exercised
 fight-effects-heavy-mobile-low-noon | upscale draws | not exercised
 fight-effects-heavy-mobile-low-noon | upscale groups | not exercised
 fight-effects-heavy-mobile-low-noon | vertices skinned again with the same pose | not exercised
+fight-effects-heavy-mobile-low-noon | vfx mesh layers | p50 2 p95 6 worst 8 total 554
 fight-effects-heavy-mobile-low-noon | vfx mesh particles | p50 16 p95 36 worst 46 total 3942
 fight-effects-heavy-mobile-low-noon | vfx mesh runs | p50 11 p95 26 worst 40 total 2775
 fight-effects-heavy-mobile-low-noon | vfx ribbon points | p50 208 p95 314 worst 349 total 39016
@@ -3776,6 +3782,7 @@ mobile-high-dusk | unseen triangles tested | not exercised
 mobile-high-dusk | upscale draws | not exercised
 mobile-high-dusk | upscale groups | not exercised
 mobile-high-dusk | vertices skinned again with the same pose | not exercised
+mobile-high-dusk | vfx mesh layers | not exercised
 mobile-high-dusk | vfx mesh particles | not exercised
 mobile-high-dusk | vfx mesh runs | not exercised
 mobile-high-dusk | vfx ribbon points | not exercised
@@ -4202,6 +4209,7 @@ mobile-high-night | unseen triangles tested | not exercised
 mobile-high-night | upscale draws | not exercised
 mobile-high-night | upscale groups | not exercised
 mobile-high-night | vertices skinned again with the same pose | not exercised
+mobile-high-night | vfx mesh layers | not exercised
 mobile-high-night | vfx mesh particles | not exercised
 mobile-high-night | vfx mesh runs | not exercised
 mobile-high-night | vfx ribbon points | not exercised
@@ -4628,6 +4636,7 @@ mobile-low-dusk | unseen triangles tested | not exercised
 mobile-low-dusk | upscale draws | not exercised
 mobile-low-dusk | upscale groups | not exercised
 mobile-low-dusk | vertices skinned again with the same pose | not exercised
+mobile-low-dusk | vfx mesh layers | not exercised
 mobile-low-dusk | vfx mesh particles | not exercised
 mobile-low-dusk | vfx mesh runs | not exercised
 mobile-low-dusk | vfx ribbon points | not exercised
@@ -5054,6 +5063,7 @@ mobile-low-night | unseen triangles tested | not exercised
 mobile-low-night | upscale draws | not exercised
 mobile-low-night | upscale groups | not exercised
 mobile-low-night | vertices skinned again with the same pose | not exercised
+mobile-low-night | vfx mesh layers | not exercised
 mobile-low-night | vfx mesh particles | not exercised
 mobile-low-night | vfx mesh runs | not exercised
 mobile-low-night | vfx ribbon points | not exercised
@@ -5242,7 +5252,7 @@ nature-all-desktop-high-dusk | field plants cast as cards | p50 0 p95 2688 worst
 nature-all-desktop-high-dusk | field plants cast as proxies | p50 0 p95 440 worst 483 total 85246
 nature-all-desktop-high-dusk | field repacks | not exercised
 nature-all-desktop-high-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 815005696
-nature-all-desktop-high-dusk | field runs | p50 105 p95 936 worst 1092 total 274350
+nature-all-desktop-high-dusk | field runs | p50 105 p95 945 worst 1100 total 275263
 nature-all-desktop-high-dusk | field spot chunks | not exercised
 nature-all-desktop-high-dusk | field spot draws | not exercised
 nature-all-desktop-high-dusk | field spot draws over the cap | not exercised
@@ -5480,6 +5490,7 @@ nature-all-desktop-high-dusk | unseen triangles tested | not exercised
 nature-all-desktop-high-dusk | upscale draws | not exercised
 nature-all-desktop-high-dusk | upscale groups | not exercised
 nature-all-desktop-high-dusk | vertices skinned again with the same pose | not exercised
+nature-all-desktop-high-dusk | vfx mesh layers | not exercised
 nature-all-desktop-high-dusk | vfx mesh particles | p50 0 p95 0 worst 3 total 6
 nature-all-desktop-high-dusk | vfx mesh runs | p50 0 p95 0 worst 1 total 2
 nature-all-desktop-high-dusk | vfx ribbon points | not exercised
@@ -5667,8 +5678,8 @@ nature-all-desktop-low-dusk | field plants at level 3 | p50 0 p95 34 worst 83 to
 nature-all-desktop-low-dusk | field plants cast as cards | p50 0 p95 2210 worst 2461 total 398231
 nature-all-desktop-low-dusk | field plants cast as proxies | p50 0 p95 397 worst 444 total 76542
 nature-all-desktop-low-dusk | field repacks | not exercised
-nature-all-desktop-low-dusk | field resident bytes | p50 671744 p95 671744 worst 671744 total 787038208
-nature-all-desktop-low-dusk | field runs | p50 74 p95 874 worst 1005 total 239735
+nature-all-desktop-low-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 804855808
+nature-all-desktop-low-dusk | field runs | p50 74 p95 876 worst 1014 total 240648
 nature-all-desktop-low-dusk | field spot chunks | not exercised
 nature-all-desktop-low-dusk | field spot draws | not exercised
 nature-all-desktop-low-dusk | field spot draws over the cap | not exercised
@@ -5906,6 +5917,7 @@ nature-all-desktop-low-dusk | unseen triangles tested | not exercised
 nature-all-desktop-low-dusk | upscale draws | not exercised
 nature-all-desktop-low-dusk | upscale groups | not exercised
 nature-all-desktop-low-dusk | vertices skinned again with the same pose | not exercised
+nature-all-desktop-low-dusk | vfx mesh layers | not exercised
 nature-all-desktop-low-dusk | vfx mesh particles | p50 0 p95 0 worst 3 total 6
 nature-all-desktop-low-dusk | vfx mesh runs | p50 0 p95 0 worst 1 total 2
 nature-all-desktop-low-dusk | vfx ribbon points | not exercised
@@ -6094,7 +6106,7 @@ nature-all-mobile-high-dusk | field plants cast as cards | p50 0 p95 612 worst 8
 nature-all-mobile-high-dusk | field plants cast as proxies | p50 0 p95 117 worst 167 total 23232
 nature-all-mobile-high-dusk | field repacks | not exercised
 nature-all-mobile-high-dusk | field resident bytes | p50 606208 p95 606208 worst 606208 total 703643648
-nature-all-mobile-high-dusk | field runs | p50 62 p95 496 worst 608 total 146262
+nature-all-mobile-high-dusk | field runs | p50 62 p95 497 worst 609 total 146824
 nature-all-mobile-high-dusk | field spot chunks | not exercised
 nature-all-mobile-high-dusk | field spot draws | not exercised
 nature-all-mobile-high-dusk | field spot draws over the cap | not exercised
@@ -6332,6 +6344,7 @@ nature-all-mobile-high-dusk | unseen triangles tested | not exercised
 nature-all-mobile-high-dusk | upscale draws | not exercised
 nature-all-mobile-high-dusk | upscale groups | not exercised
 nature-all-mobile-high-dusk | vertices skinned again with the same pose | not exercised
+nature-all-mobile-high-dusk | vfx mesh layers | not exercised
 nature-all-mobile-high-dusk | vfx mesh particles | p50 0 p95 0 worst 3 total 6
 nature-all-mobile-high-dusk | vfx mesh runs | p50 0 p95 0 worst 1 total 2
 nature-all-mobile-high-dusk | vfx ribbon points | not exercised
@@ -6520,7 +6533,7 @@ nature-all-mobile-low-dusk | field plants cast as cards | p50 0 p95 463 worst 63
 nature-all-mobile-low-dusk | field plants cast as proxies | p50 0 p95 108 worst 147 total 21022
 nature-all-mobile-low-dusk | field repacks | not exercised
 nature-all-mobile-low-dusk | field resident bytes | p50 180224 p95 180224 worst 180224 total 212312064
-nature-all-mobile-low-dusk | field runs | p50 36 p95 467 worst 574 total 124654
+nature-all-mobile-low-dusk | field runs | p50 36 p95 467 worst 575 total 124873
 nature-all-mobile-low-dusk | field spot chunks | not exercised
 nature-all-mobile-low-dusk | field spot draws | not exercised
 nature-all-mobile-low-dusk | field spot draws over the cap | not exercised
@@ -6758,6 +6771,7 @@ nature-all-mobile-low-dusk | unseen triangles tested | not exercised
 nature-all-mobile-low-dusk | upscale draws | not exercised
 nature-all-mobile-low-dusk | upscale groups | not exercised
 nature-all-mobile-low-dusk | vertices skinned again with the same pose | not exercised
+nature-all-mobile-low-dusk | vfx mesh layers | not exercised
 nature-all-mobile-low-dusk | vfx mesh particles | not exercised
 nature-all-mobile-low-dusk | vfx mesh runs | not exercised
 nature-all-mobile-low-dusk | vfx ribbon points | not exercised
@@ -7184,6 +7198,7 @@ nature-desktop-high-dusk | unseen triangles tested | not exercised
 nature-desktop-high-dusk | upscale draws | not exercised
 nature-desktop-high-dusk | upscale groups | not exercised
 nature-desktop-high-dusk | vertices skinned again with the same pose | not exercised
+nature-desktop-high-dusk | vfx mesh layers | not exercised
 nature-desktop-high-dusk | vfx mesh particles | not exercised
 nature-desktop-high-dusk | vfx mesh runs | not exercised
 nature-desktop-high-dusk | vfx ribbon points | not exercised
@@ -7610,6 +7625,7 @@ nature-desktop-low-dusk | unseen triangles tested | not exercised
 nature-desktop-low-dusk | upscale draws | not exercised
 nature-desktop-low-dusk | upscale groups | not exercised
 nature-desktop-low-dusk | vertices skinned again with the same pose | not exercised
+nature-desktop-low-dusk | vfx mesh layers | not exercised
 nature-desktop-low-dusk | vfx mesh particles | not exercised
 nature-desktop-low-dusk | vfx mesh runs | not exercised
 nature-desktop-low-dusk | vfx ribbon points | not exercised
@@ -8036,6 +8052,7 @@ nature-mobile-high-dusk | unseen triangles tested | not exercised
 nature-mobile-high-dusk | upscale draws | not exercised
 nature-mobile-high-dusk | upscale groups | not exercised
 nature-mobile-high-dusk | vertices skinned again with the same pose | not exercised
+nature-mobile-high-dusk | vfx mesh layers | not exercised
 nature-mobile-high-dusk | vfx mesh particles | not exercised
 nature-mobile-high-dusk | vfx mesh runs | not exercised
 nature-mobile-high-dusk | vfx ribbon points | not exercised
@@ -8462,6 +8479,7 @@ nature-mobile-low-dusk | unseen triangles tested | not exercised
 nature-mobile-low-dusk | upscale draws | not exercised
 nature-mobile-low-dusk | upscale groups | not exercised
 nature-mobile-low-dusk | vertices skinned again with the same pose | not exercised
+nature-mobile-low-dusk | vfx mesh layers | not exercised
 nature-mobile-low-dusk | vfx mesh particles | not exercised
 nature-mobile-low-dusk | vfx mesh runs | not exercised
 nature-mobile-low-dusk | vfx ribbon points | not exercised
@@ -8888,6 +8906,7 @@ nature-moon-desktop-high-night | unseen triangles tested | not exercised
 nature-moon-desktop-high-night | upscale draws | not exercised
 nature-moon-desktop-high-night | upscale groups | not exercised
 nature-moon-desktop-high-night | vertices skinned again with the same pose | not exercised
+nature-moon-desktop-high-night | vfx mesh layers | p50 0 p95 0 worst 1 total 5
 nature-moon-desktop-high-night | vfx mesh particles | not exercised
 nature-moon-desktop-high-night | vfx mesh runs | not exercised
 nature-moon-desktop-high-night | vfx ribbon points | not exercised
@@ -9314,6 +9333,7 @@ nature-moon-desktop-low-night | unseen triangles tested | not exercised
 nature-moon-desktop-low-night | upscale draws | not exercised
 nature-moon-desktop-low-night | upscale groups | not exercised
 nature-moon-desktop-low-night | vertices skinned again with the same pose | not exercised
+nature-moon-desktop-low-night | vfx mesh layers | p50 0 p95 0 worst 1 total 5
 nature-moon-desktop-low-night | vfx mesh particles | not exercised
 nature-moon-desktop-low-night | vfx mesh runs | not exercised
 nature-moon-desktop-low-night | vfx ribbon points | not exercised
@@ -9740,6 +9760,7 @@ nature-moon-mobile-high-night | unseen triangles tested | not exercised
 nature-moon-mobile-high-night | upscale draws | not exercised
 nature-moon-mobile-high-night | upscale groups | not exercised
 nature-moon-mobile-high-night | vertices skinned again with the same pose | not exercised
+nature-moon-mobile-high-night | vfx mesh layers | p50 0 p95 0 worst 1 total 5
 nature-moon-mobile-high-night | vfx mesh particles | not exercised
 nature-moon-mobile-high-night | vfx mesh runs | not exercised
 nature-moon-mobile-high-night | vfx ribbon points | not exercised
@@ -10166,6 +10187,7 @@ nature-moon-mobile-low-night | unseen triangles tested | not exercised
 nature-moon-mobile-low-night | upscale draws | not exercised
 nature-moon-mobile-low-night | upscale groups | not exercised
 nature-moon-mobile-low-night | vertices skinned again with the same pose | not exercised
+nature-moon-mobile-low-night | vfx mesh layers | p50 0 p95 0 worst 1 total 5
 nature-moon-mobile-low-night | vfx mesh particles | not exercised
 nature-moon-mobile-low-night | vfx mesh runs | not exercised
 nature-moon-mobile-low-night | vfx ribbon points | not exercised

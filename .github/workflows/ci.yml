@@ -1434,7 +1434,9 @@ jobs:
   # `.github/ignored-tests.txt`. On an M5's Metal the tests take about 10 minutes (the viewport on the stage 4.9 of
   # them, the ward 1.9, the look-dev captures 1.2, the loads 1.1); a hosted runner's paravirtual GPU and three cores are slower, an
   # estimated 3 to 5 times, and its builds and cooks about 35 to 50 minutes cold, as a golden shard's take 31 with
-  # fewer targets: an estimated 65 to 95 minutes, so it has 150. Not timed here until its first night. It reads the
+  # fewer targets: an estimated 65 to 95 minutes. Its first night (49481128722, 2026-12-15) took 128: the viewport
+  # on the stage 33 (6.6 times an M5's), the builds and cooks at least 45, each other step 1 to 9. So it has 180
+  # (M6 line 51), about 1.4 times that with the phones' cook it gained after; past 150 a night, split it. It reads the
   # Metal golden shards' Rust cache (`golden`) and saves none, so it adds no cache of its own to the repository's.
   # Its first night may fail on the device rather than the code: the runner's Apple Paravirtual GPU, where an M5
   # took every figure here. The tiers the bounds were measured on are pinned (photo mode's Desktop-High; the
@@ -1445,7 +1447,7 @@ jobs:
     name: Nightly GPU tests (metal)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-26
-    timeout-minutes: 150
+    timeout-minutes: 180
     env:
       SAPPHIRE_GPU_BACKEND: metal
       SAPPHIRE_GPU_DEBUG: none

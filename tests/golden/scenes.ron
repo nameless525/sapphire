@@ -6181,12 +6181,16 @@
             // held breeze. The cascades draw each crown's proxy in its cards' place, so the courtyard shows
             // soft painted blobs where `forest-field-day`'s shadows are every card's alpha test, and past
             // the first cascade the casters drop leaf flutter. Its pair with `--tree-proxies off` (`dev`
-            // builds) is where G3's FLIP bound at 30 m is read.
+            // builds) is where G3's FLIP bound at 30 m is read. The proxies cast into every cascade
+            // (`--tree-proxies 0`, `dev`), as G3 built them: since M6 line 51 a cascade whose slice begins
+            // nearer than 20 m casts the cards, and the courtyard 30 m off reads the third.
             (
                 name: "forest-proxy-shadows",
                 ticks: 90,
                 args: ["--plain-post", "--fog", "off", "--ao", "off", "--foliage", "proxies",
-                       "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off"],
+                       "--tier", "desktop-high", "--aa", "taa", "--capture-frames", "32", "--local-air", "off",
+                       "--tree-proxies", "0"],
+                dev: true,
                 ci_seconds: (lavapipe: 17.5, warp: 36.0),
             ),
             // The field's plants by a lamp at night (M6 G2d): the field's stand at 22:00 under the sandbox's street

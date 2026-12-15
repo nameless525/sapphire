@@ -3223,4 +3223,47 @@ mod tests {
         assert_eq!(biased_level(0), 0);
         assert_eq!(biased_level(3), u8::from(texel(3) >= 4.0 * (texel(0) * texel(1)).sqrt()));
     }
+
+    /// M6 line 51: the shipped tiers' cascades, fitted by the plan as a frame fits them, take a field kind's canopy
+    /// proxy where `FieldSettings::proxy_distance` says, a cascade whose slice of the view begins that far off or
+    /// farther: the desktops' last cascade alone, so the ground near the eye never reads the hull's facets (W25's
+    /// hard edge), and none of the phones'. At the game camera's 5 cm near plane (`sapphire_stage`'s
+    /// `OrbitCamera`, `orbit::NEAR`), where the desktops' last slices begin at 31.7 and 27.0 m, and a cut-in's 2 cm
+    /// (`cutin::NEAR`), 28.9 and 24.5 m. A tiers.ron change that moves a slice across the distance (a shorter
+    /// shadow distance, another cascade) fails here.
+    #[test]
+    fn the_shipped_tiers_cast_canopy_proxies_into_the_desktops_last_cascade_alone() {
+        let table = crate::quality::TierTable::shipped();
+        for near in [0.05, 0.02] {
+            let camera = CameraData::look_at(
+                Vec3::new(0.0, 1.6, 4.0),
+                Vec3::new(0.0, 1.4, 0.0),
+                Vec3::Y,
+                0.9,
+                16.0 / 9.0,
+                near,
+            );
+            let packet = FramePacket { views: vec![ViewData::new(camera)], ..packet(Vec::new()) };
+            for id in crate::quality::TierId::ALL {
+                let tier = table.get(id);
+                let mut plan = ShadowPlan::default();
+                update(&mut plan, &tier.shadows, &packet, &mut slots(&[]));
+                let cascades = tier.shadows.cascades as usize;
+                let starts = &plan.starts[..cascades];
+                let distance = tier.foliage_field.proxy_distance;
+                let cast = |start: f32| tier.foliage_field.proxies && start >= distance as f32;
+                let proxied: Vec<bool> = starts.iter().map(|&start| cast(start)).collect();
+                let desktop =
+                    matches!(id, crate::quality::TierId::DesktopHigh | crate::quality::TierId::DesktopLow);
+                let expected: Vec<bool> =
+                    (0..cascades).map(|index| desktop && index + 1 == cascades).collect();
+                assert_eq!(
+                    proxied, expected,
+                    "{id} at a {near} m near plane: its {cascades} cascades' slices begin at {starts:?} m \
+                     (shadow distance {} m), and a kind casts its proxy from {distance} m (proxies {})",
+                    tier.shadows.distance, tier.foliage_field.proxies,
+                );
+            }
+        }
+    }
 }

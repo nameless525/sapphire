@@ -4,6 +4,9 @@
 //! change in the simulation that runs them.
 //!
 //!
+//! And the other way about (M6 line 51): a golden scene's capture listens nowhere, so a tool dialing live link's
+//! default address while it draws, as an editor's test or another checkout's run does, never reaches it.
+//!
 //! They need a `dev` build, a GPU and cooked content: `cargo xtask content`, then
 //! `cargo test -p sapphire_sandbox --features dev --test live_tuning -- --ignored --test-threads=1`. CI's
 //! `App tests` job runs them on lavapipe. Unix only, for the clean quit a `kill -TERM` gives, which is
@@ -11,6 +14,7 @@
 #![cfg(all(feature = "dev", unix))]
 
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -20,7 +24,7 @@ use sapphire_gameplay::replay::{
     LiveMoves, Player, Replay, SCENARIOS, compile_document, find_scenario, find_script, player_moves,
 };
 use sapphire_livelink::protocol::{DeviceStatus, MoveAttempt};
-use sapphire_livelink::{Client, LinkError};
+use sapphire_livelink::{Client, DEFAULT_PORT, LinkError};
 use sapphire_moves::MoveSetDocument;
 use sapphire_time::Stopwatch;
 
@@ -729,4 +733,69 @@ fn the_documents_that_were_code_take_the_route_the_others_do() {
     });
     drop(client);
     app.quit();
+}
+
+/// A golden scene's capture plays in the dev sandbox listening nowhere (M6 line 51): a second client dials live
+/// link's default address all through it, as an editor's test or another checkout's tool does, and never reaches
+/// it. A golden that listened there took what any tool on the machine pushed into what it drew: once a zone document
+/// came, refused only by luck of its contents. The capture's log says in its own words that its link is off because
+/// nobody asked, and holds neither a link that listened nor a connection; whatever else answers on that address (a
+/// person's own app) is no part of it. The scene is the dev goldens' quickest on CI, run as the golden runner runs it.
+#[test]
+#[ignore = "needs a dev build, a GPU and cooked content (`cargo xtask content`)"]
+fn a_golden_captures_sandbox_takes_no_connection_on_the_default_address() {
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scenes =
+        sapphire_testkit::scenes::scenes(&workspace.join("tests/golden")).expect("the goldens' scenes");
+    let lavapipe =
+        |scene: &&sapphire_testkit::scenes::Scene| scene.ci_seconds.map_or(f32::MAX, |ci| ci.lavapipe);
+    let scene = scenes
+        .iter()
+        .filter(|scene| scene.dev && scene.cook == sapphire_testkit::scenes::Cook::Desktop)
+        .min_by(|a, b| lavapipe(a).total_cmp(&lavapipe(b)))
+        .expect("a golden in the development sandbox");
+    assert!(!scene.has("--live-link"), "{}: no golden says where to listen", scene.name);
+    let temp = Temp::new("golden");
+    let log = temp.path("capture.log");
+    let file = fs::File::create(&log).expect("a log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
+        .current_dir(&workspace)
+        .arg("--capture")
+        .arg(temp.path("capture.png"))
+        .args(&scene.args)
+        .env("SAPPHIRE_LOG", "info")
+        .env_remove("RUST_LOG")
+        .env("SAPPHIRE_CONTENT_DIR", workspace.join("target/content/desktop"))
+        .stdout(file.try_clone().expect("the log"))
+        .stderr(Stdio::from(file))
+        .spawn()
+        .expect("the sandbox starts");
+    let default = SocketAddr::from(([127, 0, 0, 1], DEFAULT_PORT));
+    let started = Stopwatch::start();
+    let mut dials = 0_u32;
+    let exit = loop {
+        if let Some(exit) = child.try_wait().expect("the capture's status") {
+            break exit;
+        }
+        assert!(started.elapsed() < STARTUP, "{}: the capture never ended", scene.name);
+        // As an editor's link does: connect, and ask what's playing.
+        dials += 1;
+        if let Ok(mut client) = Client::connect(default) {
+            let _ = client.status();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    assert!(exit.success(), "{}: the capture exited with {exit}:\n{text}", scene.name);
+    assert!(temp.path("capture.png").is_file(), "{}: no capture", scene.name);
+    assert!(dials > 1, "{}: the second client dialed {dials} times while it ran", scene.name);
+    assert!(
+        text.contains(
+            "live link off: a capture, a bench or a contact sheet listens only where --live-link says"
+        ),
+        "{}: its link isn't off for want of asking:\n{text}",
+        scene.name
+    );
+    assert!(!text.contains("live link listening"), "{}: its link listened:\n{text}", scene.name);
+    assert!(!text.contains("live link connection"), "{}: a connection reached it:\n{text}", scene.name);
 }

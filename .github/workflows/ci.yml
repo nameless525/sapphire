@@ -1148,7 +1148,8 @@ jobs:
             --skip "$DISTRICT_PLAY" --skip "$EVERY_FEATURE_WALK" --skip "$EXIT_RUNS_DAY" \
             --skip "$LOADS_ONCE"
       # An edit of a move reaches a running fight's next attempt, over live link and through hot
-      # reload, and a bad one changes nothing (m2-plan T2, exit test 2).
+      # reload, and a bad one changes nothing (m2-plan T2, exit test 2). And a golden scene's capture
+      # listens nowhere: a client dialing the default address all through it never reaches it (M6 line 51).
       - name: Live tuning (dev sandbox, offscreen)
         if: matrix.lane == 'the-rest'
         run: python3 .github/scripts/app_tests_bundle.py run live_tuning -- --ignored --test-threads=1

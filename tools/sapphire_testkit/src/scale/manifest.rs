@@ -1848,6 +1848,28 @@ mod tests {
         assert_eq!(arms, [("on", vec!["--stateless", "on"]), ("off", vec!["--stateless", "off"])]);
     }
 
+    /// M6 V8a's and V8b's probe saw its subject only if the `on` arm's press wrote texels and the main view held
+    /// trenches, each at its median, on both its tiers: a walk whose bodies never reached the snow, or whose
+    /// trenches stood out of view, reads the trail's pass and the snow's draw at near nothing whatever they cost.
+    #[test]
+    fn the_snow_press_probe_sees_the_press_and_its_trenches() {
+        let probes = ScaleBench::parse(PROBES).unwrap();
+        let probe = probes.run("snow-press").unwrap();
+        assert_eq!(probe.tiers, ["desktop-high", "mobile-high"]);
+        let seen: Vec<(&str, Option<&str>, u64, SeenAt, bool)> = (probe.seen.iter())
+            .map(|seen| (seen.row.as_str(), seen.arm.as_deref(), seen.least, seen.at, seen.counted))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("snow press texels", Some("on"), 32_000, SeenAt::P50, false),
+                ("snow trenches in view", Some("on"), 1, SeenAt::P50, false),
+            ]
+        );
+        assert!(probe.seen.iter().all(|seen| seen.tier_least.is_empty()), "the same least on both tiers");
+        assert!(probe.seen.iter().all(|seen| probe.rows.contains(&seen.row)), "each a row it reads");
+    }
+
     /// M6 N10's combat unit is B5's fight that ships by its exact arguments and frames with the heavy load laid on,
     /// on every tier, read as that fight is.
     #[test]

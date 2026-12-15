@@ -225,6 +225,9 @@ pub(crate) struct ShadowPlan {
     turn: u64,
     /// Per cascade: drawn this frame.
     pub drawn: [Option<CascadeFit>; MAX_CASCADES],
+    /// Per cascade: where its slice of the view begins this frame, in metres from the eye along it (M6 line 51),
+    /// what the foliage field chooses a cascade's canopy proxies by.
+    pub starts: [f32; MAX_CASCADES],
     /// Per cascade: the fit its casters are tested in this frame, drawn or not. Drawing in turns,
     /// only those drawn have one; a cache that keeps tests every cascade's, to see what changed.
     fits: [Option<CascadeFit>; MAX_CASCADES],
@@ -543,6 +546,7 @@ impl ShadowPlan {
         let mut from = frustum.near;
         for (index, &to) in splits.iter().enumerate().take(cascades) {
             let sphere = fit::slice_sphere(camera, &frustum, from, to);
+            self.starts[index] = from;
             from = to;
             let desired = CascadeFit::new(light, sphere, settings.resolution);
             if index >= fresh && self.cached[index] == Some(desired) {
@@ -585,6 +589,7 @@ impl ShadowPlan {
         let mut from = frustum.near;
         for (index, &to) in splits.iter().enumerate().take(cascades) {
             let sphere = fit::slice_sphere(camera, &frustum, from, to);
+            self.starts[index] = from;
             from = to;
             let desired = CascadeFit::new(light, sphere, settings.resolution);
             let refit = match self.cached[index] {

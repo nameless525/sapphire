@@ -1902,6 +1902,14 @@ impl Shadows {
         if self.pipelines.is_none() || !self.plan.active { [None; MAX_CASCADES] } else { self.plan.drawn }
     }
 
+    /// Where each cascade's slice of the main view begins this frame, in metres from the eye along it (M6 line
+    /// 51): the foliage field casts a canopy proxy only into a cascade whose receivers begin far enough off for its
+    /// hull's facets not to read (`FieldSettings::proxy_distance`). Meaningful for the cascades
+    /// [`Self::drawn_fits`] gives.
+    pub(crate) fn slice_starts(&self) -> [f32; MAX_CASCADES] {
+        self.plan.starts
+    }
+
     /// The view of cascade `index` (below [`MAX_CASCADES`]), of character map `index −
     /// MAX_CASCADES` (below [`SPOT_VIEW`]), or of spot tile `index − SPOT_VIEW`, among the shadows'
     /// views.

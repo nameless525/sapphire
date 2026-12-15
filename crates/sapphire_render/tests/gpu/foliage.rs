@@ -1876,8 +1876,9 @@ fn crown(harness: &mut Harness, proxy: bool) -> MeshHandle {
 }
 
 /// The crown of [`crown`] (with its proxy) as two field plants on lit ground, the sun low from the
-/// left, the field casting proxies or not: the frame and its stats, at the second frame.
-fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
+/// left, the field casting proxies or not, into the cascades whose slices begin `distance` metres off or
+/// farther: the frame and its stats, at the second frame.
+fn crown_shadows(proxies: bool, distance: u32) -> (Frame, sapphire_render::RenderStats) {
     let mut settings = RenderSettings {
         msaa: Msaa::Off,
         temporal: false,
@@ -1885,6 +1886,7 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
         ..RenderSettings::default()
     };
     settings.foliage_field.proxies = proxies;
+    settings.foliage_field.proxy_distance = distance;
     let mut harness = Harness::new(settings);
     harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
     harness.shadow_tint = Vec3::splat(0.2);
@@ -1932,13 +1934,14 @@ fn crown_shadows(proxies: bool) -> (Frame, sapphire_render::RenderStats) {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_canopy_proxy_casts_the_cards_shadow_within_the_bound_on_lit_ground() {
-    let (cards, stats) = crown_shadows(false);
+    let (cards, stats) = crown_shadows(false, 0);
     let counters = stats.foliage_field;
     assert!(
         counters.proxy_casters == 0 && counters.card_casters >= 2,
         "proxies off, cards cast: {counters:?}"
     );
-    let (proxies, stats) = crown_shadows(true);
+    // Into every cascade, as G3 built them: this ground is a few metres off, nearer than the tiers cast them.
+    let (proxies, stats) = crown_shadows(true, 0);
     let counters = stats.foliage_field;
     assert!(counters.proxy_casters >= 2 && counters.card_casters == 0, "{counters:?}");
     // The main view draws the cards either way; only the shadows differ.
@@ -1961,6 +1964,18 @@ fn a_canopy_proxy_casts_the_cards_shadow_within_the_bound_on_lit_ground() {
     assert!(both * 10 >= either * 8, "overlap {both} of {either}");
     let ratio = proxy_count as f32 / card_count as f32;
     assert!((0.9..=1.3).contains(&ratio), "the proxy's shadow {ratio}× the cards'");
+
+    // The tiers' distance (M6 line 51): the cascades this ground reads begin nearer than it, so they cast the
+    // cards, and the ground is shadowed as by the cards.
+    let (tiers, stats) = crown_shadows(true, sapphire_render::foliage_field::PROXY_DISTANCE);
+    assert!(stats.foliage_field.card_casters >= 2, "{:?}", stats.foliage_field);
+    let by_tiers = shadowed(&tiers);
+    let alike = by_tiers.iter().zip(&by_cards).filter(|(a, b)| a == b).count();
+    assert!(
+        alike * 1000 >= by_cards.len() * 999,
+        "{alike} of {} pixels shadowed as by the cards",
+        by_cards.len()
+    );
 }
 
 /// An upright card 2 m tall in the plane x = 0 as a field plant (or, not `field`, as an entity), alpha-tested to a

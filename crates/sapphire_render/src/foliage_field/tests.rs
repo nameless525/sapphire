@@ -85,6 +85,7 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         cut: false,
         time: 0.0,
         cascades: [None; MAX_CASCADES],
+        cascade_starts: [0.0; MAX_CASCADES],
         spots: [None; MAX_SPOT_SHADOWS],
         lights: None,
         sink_grid: 0.0,
@@ -1173,7 +1174,9 @@ fn a_previews_proxies_draw_the_main_view_as_the_cascades_cast_it_and_count_no_ca
     let everything = |_: &Sphere| true;
     let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool), None, None, None];
     let camera = camera();
-    let tier = CullFrame { cascades, ..frame(&camera, FieldSettings::default()) };
+    // A far cascade's, which casts the proxies.
+    let cascade_starts = [34.0; MAX_CASCADES];
+    let tier = CullFrame { cascades, cascade_starts, ..frame(&camera, FieldSettings::default()) };
     cull(&mut lists, &tier);
     let (cards, casters) = (main_draws(&lists), lists.draws[lists.cascades[0].clone()].to_vec());
     let counted = (lists.stats.proxy_casters, lists.stats.card_casters, lists.stats.caster_draws);
@@ -1193,9 +1196,68 @@ fn a_previews_proxies_draw_the_main_view_as_the_cascades_cast_it_and_count_no_ca
 
     // Proxies off on the tier: the cascade casts the cards, whatever the preview shows.
     let settings = FieldSettings { proxies: false, ..FieldSettings::default() };
-    cull(&mut lists, &CullFrame { preview, cascades, ..frame(&camera, settings) });
+    cull(&mut lists, &CullFrame { preview, cascades, cascade_starts, ..frame(&camera, settings) });
     assert_eq!(main_draws(&lists), [(0, 0), (0, 800)]);
     assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (0, 4));
+}
+
+#[test]
+fn a_cascade_casts_canopy_proxies_only_where_its_slice_begins_at_the_proxy_distance() {
+    // Desktop-High's four cascades, all holding the stand: their slices begin at the game camera's 5 cm near plane
+    // and at the practical split's 6.3, 14.0 and 31.7 m.
+    let mut lists = lists(&[true], vec![proxied_tree()]);
+    let trees = chunk_plants(-2.0, -12.0, 4);
+    lists.place([0, 0], &[chunk(0, &trees)]).unwrap();
+    let everything = |_: &Sphere| true;
+    let cascades = [Some(&everything as &dyn Fn(&Sphere) -> bool); MAX_CASCADES];
+    let cascade_starts = [0.05, 6.3, 14.0, 31.7];
+    let camera = camera();
+    let cast = |lists: &FieldLists, cascade: usize| {
+        lists.draws[lists.cascades[cascade].clone()].iter().map(|draw| draw.indices.start).collect::<Vec<_>>()
+    };
+
+    // The tier's 20 m: the three near cascades cast the wood and the cards, the last the wood and the proxy.
+    let tier = CullFrame { cascades, cascade_starts, ..frame(&camera, FieldSettings::default()) };
+    cull(&mut lists, &tier);
+    for cascade in 0..3 {
+        assert_eq!(cast(&lists, cascade), [0, 100], "cascade {cascade} casts the cards");
+    }
+    assert_eq!(cast(&lists, 3), [0, 800], "the last cascade casts the proxy");
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (4, 12));
+
+    // At the slice's start exactly, the proxy; 0 casts it into every cascade, as G3 built them.
+    let settings = FieldSettings { proxy_distance: 15, ..FieldSettings::default() };
+    cull(
+        &mut lists,
+        &CullFrame { cascades, cascade_starts: [0.05, 6.3, 15.0, 31.7], ..frame(&camera, settings) },
+    );
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (8, 8));
+    let settings = FieldSettings { proxy_distance: 0, ..FieldSettings::default() };
+    cull(&mut lists, &CullFrame { cascades, cascade_starts, ..frame(&camera, settings) });
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (16, 0));
+    assert!((0..MAX_CASCADES).all(|cascade| cast(&lists, cascade) == [0, 800]));
+
+    // Mobile-High's two cascades begin at 0.05 and 6.3 m from the game camera: both cast the cards.
+    let phone = [Some(&everything as &dyn Fn(&Sphere) -> bool), Some(&everything), None, None];
+    cull(&mut lists, &CullFrame { cascades: phone, cascade_starts: [0.05, 6.3, 50.0, 50.0], ..tier });
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (0, 8));
+}
+
+#[test]
+fn a_spot_tile_casts_the_cards_of_a_kind_with_a_canopy_proxy() {
+    // M6 line 51: a lamp's ground is a few metres from its casters, so its tile casts the cards even where every
+    // cascade would cast the proxy.
+    let mut lists = lists(&[true], vec![proxied_tree()]);
+    let under = chunk_plants(-1.0, 0.0, 2);
+    lists.place([0, 0], &[chunk(0, &under)]).unwrap();
+    let camera = camera();
+    let mut spots = [None; MAX_SPOT_SHADOWS];
+    spots[0] = Some(spot_fit());
+    let settings = FieldSettings { proxy_distance: 0, ..FieldSettings::default() };
+    cull(&mut lists, &CullFrame { spots, ..frame(&camera, settings) });
+    let cast = lists.draws[lists.spots[0].clone()].iter().map(|draw| draw.indices.start).collect::<Vec<_>>();
+    assert_eq!(cast, [0, 100], "the wood and the cards");
+    assert_eq!((lists.stats.proxy_casters, lists.stats.card_casters), (0, 2));
 }
 
 /// `foliage.wgsl`'s `field_fade_rank`: a pixel's rank in the 4 × 4 ordered dither.

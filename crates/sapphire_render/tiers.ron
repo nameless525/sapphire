@@ -94,7 +94,9 @@
 //   left out past it. Phones switch nearer, as their frames are fewer rows. Proposals until the
 //   `foliage-field` probe and the forest's walks measure them. `proxies` (M6 G3): a tree kind with
 //   a canopy proxy casts it in the cascades in its leaves' place, on every tier (spec §3.3's "Trees
-//   near" row: 1.2, 1.0, 0.9 and 0.6 ms with the field's draws); its levels are its mesh's four,
+//   near" row: 1.2, 1.0, 0.9 and 0.6 ms with the field's draws), but only into a cascade whose slice
+//   of the view begins `proxy_distance` (unset, 20 m; M6 line 51) or farther off: the desktops' last,
+//   none of the phones', since nearer receivers read the hull's facets; its levels are its mesh's four,
 //   chosen at these distances. `grass_ring` (M6 W15a): how far from the camera, in whole metres, a
 //   zone's grass is placed at run time, in 16 m chunks on the jobs pool, none past it (the macro tint
 //   carries the ground beyond, and the blades take the ground's colour over the ring's last 8 m,

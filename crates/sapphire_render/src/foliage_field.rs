@@ -38,7 +38,11 @@
 //! - **Canopy proxies in the cascades (M6 G3):** where the tier's [`FieldSettings::proxies`] is on,
 //!   a kind whose mesh carries a canopy proxy (`Mesh::proxy`, a tree's foliage bake) casts it,
 //!   opaque, in place of its alpha-tested submeshes at every level; its wood casts as itself. A
-//!   crown's shadow is then a few soft hulls rather than every card's alpha test.
+//!   crown's shadow is then a few soft hulls rather than every card's alpha test. Only into a cascade
+//!   whose slice of the view begins [`FieldSettings::proxy_distance`] or farther from the eye (M6 line
+//!   51; 20 m, the desktops' last cascade): on nearer receivers a hull's 80 triangles read as a hard
+//!   polygon edge where the cards' shadow is dappled (the nature walk's path in a forest's shadow under
+//!   a low sun), so a nearer cascade casts the cards, as the main view draws them.
 //! - **One instanced draw a view, kind, level and submesh:** the chunks of a kind at a level make
 //!   runs of the plant buffer (neighbouring chunks merged), listed with how many of the draw's
 //!   plants come before each; `instance_index` counts from 0 across the draw, and the vertex stage
@@ -48,8 +52,9 @@
 //!   ([`FieldSettings::max_draws`]) are left out, coarsest first, and counted; in the main view a tree the cap
 //!   has no room for draws as its impostors instead (M6 G2f, below).
 //! - **Spot lights' tiles (M6 G2d):** each spot tile a frame draws lists the casting kinds' chunks
-//!   whose boxes its view holds (`SpotFit::holds`), at the level they cast at in the cascades, through
-//!   their canopy proxies where the tier casts them, and draws them after the instances; grass casts into
+//!   whose boxes its view holds (`SpotFit::holds`), at the level they cast at in the cascades, always
+//!   through their cards (a lamp's ground is a few metres off, where a canopy proxy's hull reads as a hard
+//!   polygon, M6 line 51), and draws them after the instances; grass casts into
 //!   none, and the phones have no spot shadows. Before the shadow plan, the field signs each chosen tile's
 //!   casters (each chunk's cell, that cell's placing, its place and its casting level, and the casting
 //!   kinds' texture turns), which the plan folds into the tile's signature: a plant arriving or leaving,
@@ -87,7 +92,7 @@
 //! `vs_foliage_impostor`, six vertices a plant, no vertex streams), its card the square of the sphere around
 //! the mesh's bounds, blending the four views nearest the eye's direction and lit by foliage's light split
 //! with the frame's key, ambient and fog, so it follows the hour. Impostors cast nothing (the kind's coarsest
-//! level casts, its canopy proxy where proxies are on) and draw in neither the scene prepass nor a cascade. The
+//! level casts, its canopy proxy in the far cascades) and draw in neither the scene prepass nor a cascade. The
 //! switch from the last level to the impostor crossfades as a level switch does (below) where the tier's
 //! [`FieldSettings::crossfade`] is on, the desktops, and pops on both phones, as their level switches do: the
 //! impostor's own pipeline takes the same dither, and its cut is the impostor's one discard. Its one pipeline
@@ -121,7 +126,7 @@
 //!   setting ([`Renderer::set_field_preview`](crate::Renderer::set_field_preview)), forces every
 //!   chunk's level, clamped to its kind's last (a tree drawn as impostors has the tier's levels, its
 //!   last the impostor's), in the main view and the cascades alike, and can
-//!   draw the main view as the cascades cast it: a kind with a canopy proxy as its opaque submeshes
+//!   draw the main view as the far cascades cast it: a kind with a canopy proxy as its opaque submeshes
 //!   and its proxy, in place of its cut-out cards. The cascades' lists and counters are the tier's
 //!   whatever the preview. A preview's view stands still (the editor steps no clock), so it never
 //!   crossfades, and shows each chunk's level steady, as a capture does.
@@ -195,6 +200,11 @@ pub const LEVEL_RETURN: f32 = 0.9;
 const LEVELS: usize = crate::counts::MESH_LEVELS;
 /// How long a chunk's level switch crossfades, in seconds (M6 G2c).
 pub const CROSSFADE_SECONDS: f64 = 0.25;
+/// [`FieldSettings::proxy_distance`] on every tier (M6 line 51): under the desktops' last cascade's start (31.7 m on
+/// Desktop-High and 27.0 m on Desktop-Low from the game camera's 5 cm near plane, 28.9 and 24.5 m from a cut-in's
+/// 2 cm, as the shadow plan fits them) and G3's 30 m bound, over every nearer cascade's (14.0 m and less) and the
+/// phones' last (6.3 m on Mobile-High and 5.1 m on Mobile-Low from the game camera, 5.8 and 4.7 m from a cut-in).
+pub const PROXY_DISTANCE: u32 = 20;
 /// The crossfade's dither: a 4 × 4 ordered dither's 16 ranks, `foliage.wgsl`'s `field_fade_rank`.
 pub(crate) const FADE_RANKS: u32 = 16;
 /// A fade word's flag for the level fading out, which covers the ranks at or past its step; the
@@ -428,6 +438,13 @@ pub struct FieldSettings {
     /// Whether a kind with a canopy proxy casts it in the cascades in its leaves' place (M6 G3, the
     /// sandbox's `--tree-proxies`); off, its cards cast as they draw.
     pub proxies: bool,
+    /// How far from the eye, in whole metres, a cascade's slice of the view must begin for a kind to cast its
+    /// canopy proxy into it (M6 line 51; the sandbox's `--tree-proxies <metres>`, `dev`): a nearer cascade's
+    /// receivers see the proxy's hull as a hard polygon where the leaves' shadow is dappled, so the kind casts its
+    /// cards there. [`PROXY_DISTANCE`] on every tier: the desktops' last cascade alone, and none of the phones'.
+    /// 0 casts the proxies into every cascade, as G3 built them. A spot light's tile always takes the cards.
+    #[serde(skip_serializing_if = "is_proxy_distance")]
+    pub proxy_distance: u32,
     /// The grass ring's radius, in whole metres (M6 W15a): a zone's grass is placed in the chunks whose square
     /// comes nearer the camera than this, and none past it (0 places none, the sandbox's `--grass off`). 60,
     /// 45, 40 and 25 a tier.
@@ -489,19 +506,25 @@ fn is_whole(percent: &u32) -> bool {
     *percent == 100
 }
 
+fn is_proxy_distance(metres: &u32) -> bool {
+    *metres == PROXY_DISTANCE
+}
+
 fn is_on(value: &bool) -> bool {
     *value
 }
 
 impl Default for FieldSettings {
-    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast, impostors past 160 m, grass
-    /// to 60 m, the spot tiles cast into, switches crossfaded, and vines as far as the field reaches.
+    /// Desktop-High's: on, levels from 40, 90 and 160 m, 150 draws, proxies cast into the cascades from 20 m,
+    /// impostors past 160 m, grass to 60 m, the spot tiles cast into, switches crossfaded, and vines as far as the
+    /// field reaches.
     fn default() -> Self {
         Self {
             enabled: true,
             level_distances: [40, 90, 160],
             max_draws: 150,
             proxies: true,
+            proxy_distance: PROXY_DISTANCE,
             grass_ring: 60,
             grass_density: 100,
             impostors: true,
@@ -558,8 +581,8 @@ impl FieldSettings {
 pub struct FieldPreview {
     /// Every chunk draws and casts this level, clamped to its kind's last, whatever its distance.
     pub level: Option<u8>,
-    /// The main view draws each kind with a canopy proxy as the cascades cast it: its opaque
-    /// submeshes and its proxy, in place of its cut-out cards.
+    /// The main view draws each kind with a canopy proxy as the far cascades cast it (those past
+    /// [`FieldSettings::proxy_distance`]): its opaque submeshes and its proxy, in place of its cut-out cards.
     pub proxies: bool,
     /// The view's clock stands still (an editor's viewport, which draws a few frames after each move
     /// without stepping its stage): a level switch never crossfades, so the view shows each chunk's
@@ -627,7 +650,8 @@ pub struct FieldStats {
     pub spot_draws: u32,
     pub spot_draws_over_cap: u32,
     /// Over the cascades and spot tiles drawn (M6 G3): plants cast through their kind's canopy proxy,
-    /// and plants cast with their leaf cards (a kind without a proxy, or proxies off).
+    /// and plants cast with their leaf cards (a kind without a proxy, proxies off, a cascade nearer than
+    /// [`FieldSettings::proxy_distance`] or a spot tile, M6 line 51).
     pub proxy_casters: u32,
     pub card_casters: u32,
     /// On the per-object light path (M6 G2d): the main view's chunks whose lights were chosen again, the
@@ -869,6 +893,9 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub margin: &'a dyn Fn(&MeshRecord) -> f32,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
+    /// Where each cascade's slice of the main view begins, in metres from the eye (M6 line 51): a kind casts its
+    /// canopy proxy only into one that begins [`FieldSettings::proxy_distance`] or farther off.
+    pub cascade_starts: [f32; MAX_CASCADES],
     /// Foliage's material blocks and the wind, which the field's group 2 binds.
     pub foliage_materials: &'a wgpu::Buffer,
     pub wind: &'a wgpu::Buffer,
@@ -1146,6 +1173,8 @@ struct CullFrame<'a> {
     /// The frame's time in seconds, which a crossfade runs by.
     time: f64,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
+    /// [`FieldFrameInputs::cascade_starts`] (M6 line 51).
+    cascade_starts: [f32; MAX_CASCADES],
     /// The spot tiles drawn this frame, by tile (M6 G2d).
     spots: [Option<SpotFit>; MAX_SPOT_SHADOWS],
     /// On the per-object light path (M6 G2d).
@@ -1714,7 +1743,10 @@ impl FieldLists {
                 });
             }
             let start = self.draws.len();
-            let view = ListView::Cascade { proxies: settings.proxies };
+            // A canopy proxy only where the cascade's receivers lie far enough off for its hull's facets not to read
+            // (M6 line 51): nearer, its shadow's edge is a hard polygon where the leaves' is dappled.
+            let far = frame.cascade_starts[index] >= settings.proxy_distance as f32;
+            let view = ListView::Cascade { proxies: settings.proxies && far };
             self.stats.caster_draws_over_cap += self.list_draws(settings.max_draws, view);
             self.cascades[index] = start..self.draws.len();
             Self::reads(&self.draws[self.cascades[index].clone()], true, &mut self.cascade_reads[index]);
@@ -1740,7 +1772,9 @@ impl FieldLists {
                 self.listed.push(Listed { level, kind, crossfade: 0, order, first, count, near, list: 0 });
             }
             let start = self.draws.len();
-            let view = ListView::Cascade { proxies: settings.proxies };
+            // Cards, never the canopy proxies (M6 line 51): a lamp's receivers are a few metres from its
+            // casters, where the proxy's hull reads as a hard polygon, as in a near cascade.
+            let view = ListView::Cascade { proxies: false };
             self.stats.spot_draws_over_cap += self.list_draws(settings.max_draws, view);
             self.spots[tile] = start..self.draws.len();
             self.stats.spot_draws += self.spots[tile].len() as u32;
@@ -2681,6 +2715,7 @@ impl FoliageField {
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),
+            cascade_starts: inputs.cascade_starts,
             spots,
             lights,
             sink_grid: inputs.sink_grid,

@@ -7222,6 +7222,7 @@ impl Renderer {
             preview: self.field_preview,
             margin: &margin,
             cascades: self.shadows.drawn_fits(),
+            cascade_starts: self.shadows.slice_starts(),
             spots: if settings.spot_casters {
                 self.shadows.drawn_spot_fits()
             } else {

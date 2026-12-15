@@ -1475,7 +1475,9 @@ jobs:
         run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
       # once, not at every step); the long CPU runs after them run whatever happened above.
-      # By name what `the-rest` runs on lavapipe, so nothing runs twice.
+      # By name what `the-rest` runs on lavapipe, so nothing runs twice. Every other test of the file runs here,
+      # the panes' among them: G2c's cell, H7's views, and W14c's stroke against a capture of its cook and its
+      # layout again of the `ci` nature zone, which reads the district cooked above (12 and 6 s on a Mac Studio).
       - name: The editor's viewport on the stage
         if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-

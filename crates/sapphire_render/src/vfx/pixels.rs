@@ -469,6 +469,8 @@ mod tests {
             light: VfxLight::Emissive,
             additive: 1.0,
             soft: 0.0,
+            far_alpha: 1.0,
+            far_line: None,
         };
         let emitter = VfxStatelessEmitter { emitter: StatelessEmitter::new(&params), sheet: None };
         let instance = |age: f32| StatelessInstance::new(Vec3::ZERO, glam::Quat::IDENTITY, age, 7, 0);

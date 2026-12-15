@@ -20,7 +20,12 @@ const COLOR: [(f32, [f32; 3]); 1] = [(0.0, [0.5, 0.3, 0.1])];
 
 /// A burst of twelve that rises, falls and drifts through a noise, each a glowing dot, additive, as a mote is.
 fn emitter() -> StatelessEmitter {
-    StatelessEmitter::new(&StatelessParams {
+    StatelessEmitter::new(&params())
+}
+
+/// [`emitter`]'s.
+fn params() -> StatelessParams<'static> {
+    StatelessParams {
         spawn: StatelessSpawn::Burst { count: 12 },
         delay: 0.0,
         lifetime: (0.9, 2.6),
@@ -42,7 +47,9 @@ fn emitter() -> StatelessEmitter {
         light: VfxLight::Emissive,
         additive: 1.0,
         soft: 1e-3,
-    })
+        far_alpha: 1.0,
+        far_line: None,
+    }
 }
 
 /// Where the burst plays: straight ahead, 7 m off.
@@ -235,4 +242,50 @@ fn a_thinned_instance_draws_every_second_slot() {
     assert!(lit > 0 && dark > 0, "{lit} even particles lit, {dark} odd ones left dark");
     let stats = harness.renderer.stats().vfx;
     assert_eq!((stats.stateless_instances, stats.stateless_particles), (1, emitter.slots().div_ceil(2)));
+}
+
+/// A far emitter's particles (M6 line 51, `StatelessEmitter::far_alpha`) show their opacity times its factor at their
+/// distance from the eye, through the renderer's draw, on both paths: one still additive dot 7 m off, a quarter
+/// opaque, with a far opacity of 2, adds twice its light over the sky where its far line ends nearer than it, one and
+/// a half times where the dot stands halfway along the line, and where the line starts beyond it the same bytes as a
+/// plain emitter's dot, whose far opacity is 1 along any line.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_emitters_particles_grow_more_opaque_along_its_far_line() {
+    let dot = |far_alpha| {
+        StatelessEmitter::new(&StatelessParams {
+            spawn: StatelessSpawn::Burst { count: 1 },
+            lifetime: (2.0, 2.0),
+            source: StatelessSource::Point,
+            speed: (0.0, 0.0),
+            gravity: 0.0,
+            drag: 0.0,
+            noise: None,
+            alpha: &[(0.0, 0.25)],
+            far_alpha,
+            ..params()
+        })
+    };
+    let camera = camera_for((SIDE, SIDE));
+    let pixel = pixel_of(&camera, PLACE).expect("on the frame");
+    let instance = StatelessInstance::new(PLACE, Quat::IDENTITY, 0.5, 0x5EED_0003, 0);
+    for (path, settings) in paths() {
+        let mut harness = Harness::new(settings);
+        let mut draw = |emitter: StatelessEmitter| {
+            let frame = harness.render(|packet| packet.vfx = frame_of(emitter, &[instance]));
+            let shown = frame.linear(pixel) - Vec3::splat(GREY);
+            (frame.pixels, shown)
+        };
+        let (near_pixels, near) = draw(dot(2.0).with_far_line(20.0, 40.0));
+        let (_, far) = draw(dot(2.0).with_far_line(1.0, 3.0));
+        let (_, halfway) = draw(dot(2.0).with_far_line(5.0, 9.0));
+        let (plain_pixels, _) = draw(dot(1.0).with_far_line(1.0, 3.0));
+        assert!(near.x > 0.05, "{path}: the near dot shows {near}");
+        assert!((far - near * 2.0).abs().max_element() < TOLERANCE, "{path}: {far} far against {near} near");
+        assert!(
+            (halfway - near * 1.5).abs().max_element() < TOLERANCE,
+            "{path}: {halfway} halfway, {near} near"
+        );
+        assert!(near_pixels == plain_pixels, "{path}: a factor of 1 draws the plain emitter's bytes");
+    }
 }

@@ -22,6 +22,10 @@
 //!   linear equation, whose solution is exact for an instance's wind held constant. Noise is the push of a
 //!   curl field (an ABC flow, the curl of sines, in one or two octaves) where the particle is, as if it had
 //!   felt it all its life: no state, and a swirl that drifts with the instance's age.
+//! - **Far opacity** (M6 line 51): an emitter may grow more (or less) opaque with each particle's distance from
+//!   the eye, along a line of its own in meters ([`StatelessParams::far_line`]), so the look at a distance is the
+//!   same on every tier. The vertex stage multiplies the particle's opacity by it, outside the closed form, so
+//!   [`StatelessEmitter::particle`] leaves it out and [`StatelessEmitter::far_alpha`] is its twin.
 //! - **What it can't do:** a particle's path is fixed at birth but for the instance, so moving an instance
 //!   moves its living particles whole, and a change of wind bends every living particle's path at once.
 //!   There is no collision, attractor, speed limit or spawn along a move: those need state (the CPU path's).
@@ -226,6 +230,14 @@ pub struct StatelessParams<'a> {
     pub additive: f32,
     /// Over how many meters it fades into the surface behind it.
     pub soft: f32,
+    /// What its opacity is multiplied by far from the eye (M6 line 51): 1 the same at every distance; else from 1
+    /// to this along [`Self::far_line`], by each particle's own distance, so a haze that must stay faint near can
+    /// read from afar.
+    pub far_alpha: f32,
+    /// Where its far opacity grows, meters from the eye (M6 line 51): from 1 at the first to `far_alpha` at the
+    /// second, linear between ([`StatelessEmitter::with_far_line`]). `None`, or a line that isn't finite or doesn't
+    /// grow, leaves its opacity its own at every distance.
+    pub far_line: Option<[f32; 2]>,
 }
 
 /// A stateless emitter as the GPU reads it (WGSL `StatelessEmitter`, 448 bytes; see the module docs).
@@ -250,12 +262,15 @@ pub struct StatelessEmitter {
     /// Gravity, drag, the wind's response, the noise's strength.
     motion: [f32; 4],
     /// The noise's frequency and drift.
-    noise: [f32; 4],
+    noise: [f32; 2],
+    /// Where its far opacity starts to grow, meters from the eye, and 1 over the meters it grows over (M6 line 51,
+    /// [`Self::with_far_line`]); 0 and 0 for none.
+    far: [f32; 2],
     /// The size factor's ends, then the spin's.
     scale_spin: [f32; 4],
     /// xyz: the wrap box's half extents; w: 1 if it wraps.
     wrap: [f32; 4],
-    /// Additive, soft, a velocity facing's stretch.
+    /// Additive, soft, a velocity facing's stretch, and its far opacity less 1 (M6 line 51, 0 for none).
     look: [f32; 4],
     /// Size keys, two `(t, value)` a vector.
     size: [[f32; 4]; 4],
@@ -506,7 +521,7 @@ impl StatelessEmitter {
         let period = alive * step;
         // An endless emitter's age wraps (`wrapped_age`), so its noise's drift is packed to repeat with it.
         let drift = if end > 0.0 { noise.drift } else { whole_drift(noise.drift, period) };
-        Self {
+        let emitter = Self {
             counts: [
                 slots,
                 group.max(1),
@@ -520,14 +535,17 @@ impl StatelessEmitter {
             across_y: across_y.extend(0.0).to_array(),
             source,
             motion: [params.gravity, params.drag, params.wind, noise.strength],
-            noise: [noise.frequency, drift, 0.0, 0.0],
+            noise: [noise.frequency, drift],
+            far: [0.0, 0.0],
             scale_spin: [params.size_scale.0, params.size_scale.1, spin.0, spin.1],
             wrap,
-            look: [params.additive, params.soft, stretch, 0.0],
+            look: [params.additive, params.soft, stretch, params.far_alpha - 1.0],
             size,
             alpha,
             color,
-        }
+        };
+        let [from, to] = params.far_line.unwrap_or([0.0; 2]);
+        emitter.with_far_line(from, to)
     }
 
     /// How many particles it keeps: the instanced draw's count for an instance of it.
@@ -561,6 +579,26 @@ impl StatelessEmitter {
             (false, None) => return None,
         };
         Some(delay + births.max(0.0) + self.lifetime_speed[1])
+    }
+
+    /// With its far opacity ([`StatelessParams::far_alpha`]) reached between `from` and `to` meters from the eye
+    /// (M6 line 51, [`StatelessParams::far_line`]): its own opacity nearer than `from`, `far_alpha` times it at `to`
+    /// and past, linear between, by each particle's distance. Distances that aren't finite or don't grow, or grow by
+    /// too little to divide by, leave its opacity its own at every distance; an emitter whose `far_alpha` is 1 is the
+    /// same with any.
+    #[must_use]
+    pub fn with_far_line(mut self, from: f32, to: f32) -> Self {
+        let rate = (to - from).recip();
+        self.far = if from.is_finite() && rate.is_finite() && rate > 0.0 { [from, rate] } else { [0.0; 2] };
+        self
+    }
+
+    /// What its particles' opacity is multiplied by `distance` meters from the eye: the vertex stage's factor, op
+    /// for op (`vfx_stateless.wgsl`), 1 where it has no far opacity or no far line.
+    #[must_use]
+    pub fn far_alpha(&self, distance: f32) -> f32 {
+        let [from, rate] = self.far;
+        1.0 + self.look[3] * ((distance - from) * rate).clamp(0.0, 1.0)
     }
 
     /// The age before which an instance shows nothing: its delay. Until then a frame needn't hold it (M6 N8b).
@@ -703,7 +741,7 @@ impl StatelessEmitter {
         let velocity = launch * z.exp() + pull * reach;
         let octaves = (kinds >> 8) & 3;
         if octaves > 0 {
-            let [frequency, drift, _, _] = self.noise;
+            let [frequency, drift] = self.noise;
             let cells = position * frequency + Vec3::new(0.0, -drift, drift * 0.5) * time;
             let mut flow = abc_flow(cells);
             if octaves > 1 {

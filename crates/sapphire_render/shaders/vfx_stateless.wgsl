@@ -125,7 +125,10 @@ fn vs_vfx_stateless(@builtin(vertex_index) vertex: u32, @builtin(instance_index)
         color = particle.color * (ambient_light(vec3<f32>(0.0, 0.5, 0.0)) + frame.sun_radiance.rgb * VFX_LIT_KEY);
     }
     out.clip_position = vfx_clip(world);
-    out.color.a = particle.alpha;
+    // Its far opacity (M6 line 51, `StatelessEmitter::far_alpha`): its own nearer than the emitter's far line's start,
+    // `look.w + 1` times it at its end and past, by the particle's distance from the eye; 1 for an emitter with none.
+    let far = clamp((distance(particle.position, view.position.xyz) - emitter.far.x) * emitter.far.y, 0.0, 1.0);
+    out.color.a = particle.alpha * (1.0 + emitter.look.w * far);
     out.air.a = emitter.look.y;
     vfx_fogged(&out, world, color, vec3<f32>(0.0), emitter.look.x);
     out.layer = (kinds >> 12u) & 15u;

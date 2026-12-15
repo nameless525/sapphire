@@ -163,6 +163,38 @@ fn a_far_stateless_effect_draws_every_second_slot_then_none() {
     assert_eq!(frame.stateless[0].stride(), 1);
 }
 
+/// A far emitter's copy in the frame carries its own far line on every tier, whatever its levels (M6 line 51): its
+/// dots at their own opacity to 100 m, four times it from 130 m on, with an eye or without, so the look at a distance
+/// is the same on a phone as on a desktop.
+#[test]
+fn a_far_emitters_line_is_its_own_on_every_tier() {
+    let mut effect = stream(Sim::Stateless);
+    effect.emitters[0].alpha = Curve(vec![(0.0, 0.25)]);
+    effect.emitters[0].far_alpha = 4.0;
+    effect.emitters[0].far_line = Some([100.0, 130.0]);
+    let plain = Effect { name: "plain".to_owned(), ..stream(Sim::Stateless) };
+    let tiers =
+        [VfxBudget::DESKTOP_HIGH, VfxBudget::DESKTOP_LOW, VfxBudget::MOBILE_HIGH, VfxBudget::MOBILE_LOW];
+    for budget in tiers {
+        let mut world = world_of(vec![effect.clone(), plain.clone()], budget);
+        world.spawn(EffectId(0), OwnerId(1), Placement::default()).expect("spawned");
+        world.spawn(EffectId(1), OwnerId(1), Placement::default()).expect("spawned");
+        let factors = |frame: &VfxFrame, place: usize| {
+            [10.0, 45.0, 100.0, 115.0, 130.0, 500.0]
+                .map(|distance| frame.stateless_emitters[place].emitter.far_alpha(distance))
+        };
+        let frame = walk(&mut world, 10.0, 2);
+        assert_eq!(frame.stateless_emitters.len(), 2);
+        let grown = factors(&frame, 0);
+        let want = [1.0, 1.0, 1.0, 2.5, 4.0, 4.0];
+        assert!(grown.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-6), "{budget:?}: {grown:?}");
+        assert_eq!(factors(&frame, 1), [1.0; 6], "a plain emitter's opacity is its own anywhere");
+        world.set_eye(None);
+        world.advance(&ALL_RUN);
+        assert_eq!(factors(&frame_of(&mut world), 0), grown, "the same with no eye");
+    }
+}
+
 /// A frame's events are those its steps fired since the frame before, where `events` is the total: a burst of 4
 /// whose births each fire a flash, written after one step and then after two more with nothing new.
 #[test]

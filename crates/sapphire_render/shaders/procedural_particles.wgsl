@@ -55,12 +55,15 @@ struct StatelessEmitter {
     // Gravity, drag, the wind's response, the noise's strength.
     motion: vec4<f32>,
     // The noise's frequency and drift.
-    noise: vec4<f32>,
+    noise: vec2<f32>,
+    // Where its far opacity starts to grow, meters from the eye, and 1 over the meters it grows over (M6 line 51);
+    // 0 and 0 for none.
+    far: vec2<f32>,
     // The size factor's ends, then the spin's.
     scale_spin: vec4<f32>,
     // xyz: the wrap box's half extents; w: 1 if it wraps.
     wrap: vec4<f32>,
-    // Additive, soft, a velocity facing's stretch.
+    // Additive, soft, a velocity facing's stretch, and its far opacity less 1 (M6 line 51, 0 for none).
     look: vec4<f32>,
     // Size and opacity keys, two (t, value) a vector; color keys, t then the color.
     size: array<vec4<f32>, 4>,

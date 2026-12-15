@@ -43,6 +43,8 @@ fn dots(name: &str, spawn: Spawn) -> EmitterDesc {
         size: Curve(vec![(0.0, 0.1)]),
         color: Curve(vec![(0.0, [1.0, 1.0, 1.0])]),
         alpha: Curve(vec![(0.0, 1.0), (1.0, 0.0)]),
+        far_alpha: 1.0,
+        far_line: None,
         forces: Vec::new(),
         collide: None,
         sim: Sim::Cpu,

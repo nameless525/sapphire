@@ -97,6 +97,8 @@ impl Arm {
             size: Curve(vec![(0.0, 0.02)]),
             color: Curve(vec![(0.0, [2.0, 1.0, 0.4])]),
             alpha: Curve(vec![(0.0, 1.0)]),
+            far_alpha: 1.0,
+            far_line: None,
             forces,
             collide,
             sim: Sim::Cpu,

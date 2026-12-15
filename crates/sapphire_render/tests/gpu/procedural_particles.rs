@@ -82,6 +82,8 @@ fn emitters() -> Vec<(&'static str, StatelessEmitter, [StatelessEmitter; 2])> {
         light: VfxLight::Emissive,
         additive: 0.8,
         soft: 0.05,
+        far_alpha: 1.0,
+        far_line: None,
     };
     let noise = |octaves| Some(StatelessNoise { strength: 3.0, frequency: 0.7, octaves, drift: 0.4 });
     let rate = StatelessSpawn::Rate { per_second: 30.0, duration: 0.0 };

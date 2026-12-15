@@ -61,6 +61,9 @@ const MAX_BURST: u32 = 4096;
 /// The most particles a [`Spawn::PerMeter`] fires a meter: a particle a millimeter. Past this it's a typo.
 const MAX_PER_METER: f32 = 1000.0;
 
+/// The most an emitter's opacity is multiplied by far from the eye ([`EmitterDesc::far_alpha`], M6 line 51).
+const MAX_FAR_ALPHA: f32 = 16.0;
+
 /// The most particles a rate fires a second: a burst's worth every tick at 60 Hz, which fills the
 /// largest budget in one. Past this it's a typo.
 pub(crate) const MAX_RATE: f32 = 245_760.0;
@@ -500,6 +503,11 @@ fn is_no(value: &bool) -> bool {
     !*value
 }
 
+/// Whether a factor left at 1 by default is 1: written only where it isn't.
+fn is_one(value: &f32) -> bool {
+    *value == 1.0
+}
+
 /// An emitter: its modules (when, from where, how they move, how they look) and its curves over a
 /// particle's life.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -549,6 +557,20 @@ pub struct EmitterDesc {
     /// Its opacity over its life.
     #[serde(default = "one")]
     pub alpha: Curve<f32>,
+    /// What its opacity is multiplied by far from the eye (M6 line 51), a stateless emitter's alone: 1, as left out,
+    /// the same at every distance; else from 1 at its `far_line`'s first distance to this at its second and past, by
+    /// each particle's distance from the eye, so a haze that must stay faint near reads from across a zone, alike on
+    /// every tier. 0 to 16, and its opacity times it at most 1. Above 1 only for an effect its world keeps in sight
+    /// ([`VfxWorld::keep_in_sight`](crate::VfxWorld::keep_in_sight)): any other stops at its tier's stop line (M6
+    /// N10, from its bound's nearest point), so its peak would land where it stops, or past. Written only where it
+    /// isn't 1.
+    #[serde(default = "one_share", skip_serializing_if = "is_one")]
+    pub far_alpha: f32,
+    /// Where its far opacity grows (M6 line 51): from and to, meters from the eye, its own and the same on every
+    /// tier, as N10's levels by distance trade cost, not look. Given with a `far_alpha` other than 1, and only then;
+    /// 0 or more, and growing. Left out where its opacity is its own at every distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub far_line: Option<[f32; 2]>,
     /// What else moves its particles as they live, at most [`MAX_FORCES`], in order (M6 N2): after gravity,
     /// before drag. Left out of a document that has none, as an effect's `meshes` are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1163,6 +1185,8 @@ impl EmitterDesc {
             light: self.light.into(),
             additive: self.additive,
             soft: self.soft,
+            far_alpha: self.far_alpha,
+            far_line: self.far_line,
         }))
     }
 
@@ -1284,6 +1308,34 @@ impl EmitterDesc {
         require(self.color.never_negative(), "color", "can't be negative")?;
         curve_ok(&self.alpha, "alpha")?;
         require(self.alpha.never_negative() && self.alpha.at_most_one(), "alpha", "must be 0 to 1")?;
+        require(
+            self.far_alpha.is_finite() && (0.0..=MAX_FAR_ALPHA).contains(&self.far_alpha),
+            "far_alpha",
+            "must be 0 to 16",
+        )?;
+        require(
+            self.alpha.0.iter().all(|&(_, alpha)| alpha * self.far_alpha <= 1.0),
+            "far_alpha",
+            "its opacity times `far_alpha` must be at most 1",
+        )?;
+        require(
+            is_one(&self.far_alpha) || self.is_stateless(),
+            "far_alpha",
+            "only a stateless emitter's opacity grows with distance",
+        )?;
+        require(
+            is_one(&self.far_alpha) != self.far_line.is_some(),
+            "far_line",
+            "a `far_alpha` other than 1 needs its far line, and only it has one",
+        )?;
+        require(
+            self.far_line.is_none_or(|[from, to]| {
+                let rate = (to - from).recip();
+                from.is_finite() && from >= 0.0 && rate.is_finite() && rate > 0.0
+            }),
+            "far_line",
+            "must be (from, to), meters from the eye, 0 or more and growing",
+        )?;
         require(self.forces.len() <= MAX_FORCES, "forces", "an emitter has at most 6")?;
         for force in &self.forces {
             force.problem()?;
@@ -1579,6 +1631,8 @@ mod tests {
             size: Curve(vec![(0.0, 0.05)]),
             color: Curve(vec![(0.0, [1.0, 1.0, 1.0])]),
             alpha: Curve(vec![(0.0, 1.0), (1.0, 0.0)]),
+            far_alpha: 1.0,
+            far_line: None,
             forces: Vec::new(),
             collide: None,
             sim: Sim::Cpu,
@@ -1936,6 +1990,60 @@ mod tests {
             ..stateless()
         };
         assert!(library_of(full).is_ok());
+    }
+
+    /// A far opacity (M6 line 51) is a stateless emitter's, finite, 0 to 16, and its opacity times it at most 1, along
+    /// a far line of its own, 0 or more and growing, which it alone has; both are written only where it isn't 1, read
+    /// back as they were, and reach the stateless form.
+    #[test]
+    fn a_far_opacity_is_a_stateless_emitters_along_its_own_line() {
+        let faint = || EmitterDesc {
+            sim: Sim::Stateless,
+            spawn: Spawn::Rate { per_second: 2.0, duration: 0.0 },
+            alpha: Curve(vec![(0.0, 0.0), (0.3, 0.1), (1.0, 0.0)]),
+            ..emitter()
+        };
+        let far = |far_alpha| EmitterDesc { far_alpha, far_line: Some([20.0, 40.0]), ..faint() };
+        let library = library_of(far(8.0)).expect("valid");
+        let text = library.to_ron().expect("written");
+        assert!(text.contains("far_alpha: 8.0") && text.contains("far_line: Some((20.0, 40.0))"), "{text}");
+        assert_eq!(EffectLibrary::from_ron(&text).expect("reads"), library);
+        let resolved = library.effects[0].emitters[0].stateless().expect("stateless");
+        let (near, halfway, beyond) =
+            (resolved.far_alpha(10.0), resolved.far_alpha(30.0), resolved.far_alpha(50.0));
+        assert!(
+            near == 1.0 && halfway == 4.5 && beyond == 8.0,
+            "{near} near, {halfway} halfway, {beyond} beyond"
+        );
+        for plain in [faint(), emitter()] {
+            let text = library_of(plain).expect("valid").to_ron().expect("written");
+            assert!(!text.contains("far_"), "written only where it isn't 1: {text}");
+        }
+        let error = |far_alpha| emitter_error(|e| *e = far(far_alpha));
+        for far_alpha in [f32::NAN, f32::INFINITY, -1.0, 16.5] {
+            assert_eq!(error(far_alpha), "far_alpha", "{far_alpha}");
+        }
+        assert_eq!(error(10.5), "far_alpha", "0.1 × 10.5 is past 1");
+        assert!(library_of(far(0.0)).is_ok(), "fading out far");
+        assert!(library_of(far(10.0)).is_ok(), "0.1 × 10 is 1");
+        let cpu = EmitterDesc { sim: Sim::Cpu, ..far(4.0) };
+        assert_eq!(emitter_error(|e| *e = cpu.clone()), "far_alpha", "only a stateless emitter's");
+        let line = |far_line| emitter_error(|e| *e = EmitterDesc { far_line, ..far(4.0) });
+        assert_eq!(line(None), "far_line", "a far opacity needs its line");
+        assert_eq!(
+            emitter_error(|e| *e = EmitterDesc { far_line: Some([20.0, 40.0]), ..faint() }),
+            "far_line"
+        );
+        let tiny = f32::from_bits(1);
+        for bad in
+            [[f32::NAN, 40.0], [-1.0, 40.0], [20.0, f32::INFINITY], [40.0, 20.0], [20.0, 20.0], [0.0, tiny]]
+        {
+            assert_eq!(line(Some(bad)), "far_line", "{bad:?}");
+        }
+        assert!(
+            library_of(EmitterDesc { far_line: Some([0.0, 0.5]), ..far(4.0) }).is_ok(),
+            "from the eye on"
+        );
     }
 
     /// What N8a adds is written only where an emitter has it, and reads back as it was.

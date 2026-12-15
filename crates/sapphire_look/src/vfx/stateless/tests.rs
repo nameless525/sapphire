@@ -28,6 +28,8 @@ fn params() -> StatelessParams<'static> {
         light: VfxLight::Emissive,
         additive: 1.0,
         soft: 0.02,
+        far_alpha: 1.0,
+        far_line: None,
     }
 }
 
@@ -485,5 +487,38 @@ fn a_wrapping_instance_is_bound_by_its_box_and_renumbering_moves_nothing() {
     assert_eq!(moved.emitter(), 9);
     for index in 0..plain.slots() {
         assert_eq!(plain.particle(&playing, index), plain.particle(&moved, index));
+    }
+}
+
+/// M6 line 51: a far emitter's opacity factor is 1 nearer than its far line's start, its `far_alpha` at the line's end
+/// and past, linear between, its line its own ([`StatelessParams::far_line`]); with no line, a line that isn't finite,
+/// doesn't grow or grows by too little to divide by, or a `far_alpha` of 1, it's 1 at every distance. Its particles'
+/// own opacity, the closed form's, is the same with a line or without.
+#[test]
+fn a_far_emitters_opacity_grows_along_its_far_line() {
+    let far = StatelessEmitter::new(&StatelessParams { far_alpha: 4.0, ..params() });
+    let lined =
+        StatelessEmitter::new(&StatelessParams { far_alpha: 4.0, far_line: Some([60.0, 100.0]), ..params() });
+    assert_eq!(lined, far.with_far_line(60.0, 100.0), "its own line, as `with_far_line` sets it");
+    let at = |emitter: &StatelessEmitter, distances: [f32; 6]| distances.map(|d| emitter.far_alpha(d));
+    let distances = [0.0, 59.0, 60.0, 80.0, 100.0, 1e4];
+    let grown = at(&lined, distances);
+    let want = [1.0, 1.0, 1.0, 2.5, 4.0, 4.0];
+    assert!(grown.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-6), "{grown:?}");
+    let tiny = far.with_far_line(0.0, f32::from_bits(1));
+    for unlined in [far, far.with_far_line(f32::INFINITY, f32::INFINITY), far.with_far_line(50.0, 50.0), tiny]
+    {
+        assert_eq!(at(&unlined, distances), [1.0; 6], "no far line");
+    }
+    let plain = StatelessEmitter::new(&params()).with_far_line(60.0, 100.0);
+    assert_eq!(at(&plain, distances), [1.0; 6], "a far opacity of 1");
+    let fading =
+        StatelessEmitter::new(&StatelessParams { far_alpha: 0.0, ..params() }).with_far_line(10.0, 20.0);
+    let faded = at(&fading, [5.0, 15.0, 20.0, 30.0, 0.0, 0.0]);
+    let want = [1.0, 0.5, 0.0, 0.0, 1.0, 1.0];
+    assert!(faded.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-6), "{faded:?}");
+    let playing = instance(0.6);
+    for index in 0..far.slots() {
+        assert_eq!(far.particle(&playing, index), lined.particle(&playing, index));
     }
 }

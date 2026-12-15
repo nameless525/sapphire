@@ -7482,7 +7482,13 @@ mod tests {
             let line: Vec<&str> =
                 ["--capture", "x.png"].into_iter().chain(scene.args.iter().map(String::as_str)).collect();
             let (options, _) = parse(&line).unwrap_or_else(|error| panic!("{}: {error}", scene.name));
-            assert_eq!(options.live_link_choice(), LiveLinkChoice::Unasked, "{}", scene.name);
+            // Unasked, or a row's own pin of `--live-link off`; never a link.
+            let choice = options.live_link_choice();
+            assert!(
+                matches!(choice, LiveLinkChoice::Unasked | LiveLinkChoice::Given(LiveLinkOption::Off)),
+                "{}: {choice:?}",
+                scene.name
+            );
         }
     }
 

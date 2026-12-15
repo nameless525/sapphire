@@ -795,6 +795,8 @@ fn an_agent_runs_a_fight_offscreen_by_its_script() {
         "--fight",
         "--script",
         "idle",
+        "--live-link",
+        "off",
     ]);
     let log = log_of(&output);
     assert!(output.status.success(), "{log}");

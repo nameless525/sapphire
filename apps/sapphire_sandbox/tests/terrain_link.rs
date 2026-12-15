@@ -235,6 +235,8 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // The address goes with the app; its log stays for a failure to show.
+        let _ = fs::remove_file(&self.said);
     }
 }
 

@@ -3,7 +3,6 @@
 //! Each test reads what the fight's next attempt plays back through the status, so it sees the windows
 //! change in the simulation that runs them.
 //!
-//!
 //! And the other way about (M6 line 51): a golden scene's capture listens nowhere, so a tool dialing live link's
 //! default address while it draws, as an editor's test or another checkout's run does, never reaches it.
 //!

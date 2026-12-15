@@ -2936,6 +2936,40 @@ fn a_trip_into_each_kind_of_zone_builds_nothing_for_what_it_starts() {
     }
 }
 
+/// A trip into a zone naming no weather of its own keeps the cold a story flag's override or a tool's plan holds
+/// (M6 Y7, line 51: `Carried::chills`), and declares the breath for it: the first puff after its arrival builds
+/// nothing. The camera stands far off while it comes, so no character breathes on the bare stage's frames and builds
+/// the breath before the zone is in.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_declares_the_breath_of_the_cold_it_keeps() {
+    let settings = small_settings();
+    let looks = [RoomLook::default(), RoomLook::default()];
+    let shipped = sapphire_world::weather::default_weather();
+    for kept in ["an override", "a tool's plan"] {
+        let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+        let snow = shipped.state("snow").expect("shipped");
+        if kept == "an override" {
+            let held = WeatherOverride { state: snow, seconds: None };
+            walk.scene.weather_system_mut().set_override(Some(held)).expect("a state");
+        } else {
+            let plan = WeatherPlan::always(snow);
+            walk.scene.set_tool_weather_plan(Some(WeatherSetup { document: Arc::clone(&shipped), plan }));
+        }
+        let far = Vec3::new(400.0, 60.0, 400.0);
+        walk.scene.camera_mut().set_view(far, Vec3::NEG_Y, 0.9);
+        walk.trip(0, settings);
+        assert_eq!(walk.scene.breath_stats().puffs, 0, "{kept}: nobody breathed while it came");
+        assert!(walk.scene.may_breathe(), "{kept}: the cold kept");
+        let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+        let played = walk.play_what_it_starts();
+        assert!(played.breathed && played.banded_sprites > 0, "{kept}: the breath drew: {played:?}");
+        let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+        let report = walk.renderer.first_use_report();
+        assert_eq!(built, 0, "{kept}: the breath built as the zone came\n{report}");
+    }
+}
+
 /// A trip into a zone whose lights have beams (M6 V10) declares their pipeline, so its first frames build nothing;
 /// and each cooked beam reaches the frame as its light's: at its place, a point light's straight down, lit as the
 /// light is times its strength (V10's review).

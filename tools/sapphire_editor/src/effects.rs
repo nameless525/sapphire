@@ -14,10 +14,13 @@
 //!   sub-emitters ([`events_added`]), its painted sheet, its path and wrap box ([`source_numbers`],
 //!   [`WRAP_NUMBERS`]), its stepped timing and its light, and the light it casts (M6 N13, [`LIGHT_NUMBERS`],
 //!   [`light_added`]), and whether its particles bend the picture rather than draw, and which way ([`bend_added`],
-//!   [`BENDS`]). A list the pane adds to or reorders is written whole,
+//!   [`BENDS`]); and a stateless emitter's far opacity and the line it grows along (M6 line 51, [`FAR_LINE`],
+//!   [`far_numbers`]), turned off with its far opacity back to 1 as one step. A list the pane adds to or reorders is
+//!   written whole,
 //!   through reflection as every value is, as a curve is; everything else is a splice of one value. What the library
-//!   refuses (a seventh force, a ground on a stateless emitter, an event naming an emitter that isn't a burst) is
-//!   refused by the document, in its own words, and the text stays.
+//!   refuses (a seventh force, a ground on a stateless emitter, an event naming an emitter that isn't a burst, a far
+//!   opacity with no far line or past what its opacity allows) is refused by the document, in its own words, and the
+//!   text stays.
 //! - **What an emitter draws as (M6 N11, [`RENDERS`]):** a quad, a ribbon, a beam, a mesh particle or a bend, picked
 //!   whole ([`render_picked`]); a mesh's shape, spin and turning edited in place. Each pick the library would refuse
 //!   says so beside it before it's made ([`render_refused`]): a mesh emitter, or an effect's mesh emitters together,
@@ -31,8 +34,8 @@ use sapphire_stage::lookdev::Shot;
 use sapphire_stage::vfx::{EffectAt, EffectPlace, MAX_TICKS};
 use sapphire_vfx::{
     BeamEnd, Bend, Curve, Distortion, Effect, EffectLibrary, EffectLight, EmitterDesc, EventTrigger, Force,
-    Light, MAX_BEND, MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_KEYS, MeshAlign, MeshShape,
-    ParticleEvent, Render, RibbonUv, Sim, Source, Stepping, VfxBudget,
+    Light, MAX_BEND, MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_FAR_ALPHA, MAX_KEYS, MeshAlign,
+    MeshShape, ParticleEvent, Render, RibbonUv, Sim, Source, Stepping, VfxBudget,
 };
 use serde::{Deserialize, Serialize};
 
@@ -542,6 +545,35 @@ pub const WRAP_NUMBERS: [(&str, &str); 3] =
 /// A wrap box an emitter starts with when the pane turns it on: a room's worth about the centre.
 pub const WRAP: [f32; 3] = [2.0, 2.0, 2.0];
 
+/// The far line a stateless emitter starts with when the pane turns its far opacity on (M6 line 51): the falls'
+/// haze's, from 80 to 140 m, inert until its far opacity moves from 1.
+pub const FAR_LINE: [f32; 2] = [80.0, 140.0];
+
+/// A stateless emitter's far opacity and its far line's ends under the emitter (M6 line 51), each by its name, its
+/// field, its value and what it may be, while it has a line; none while it hasn't. The far opacity is held to what
+/// the library takes, to the f32: 0 to [`MAX_FAR_ALPHA`], and its opacity curve's highest key times it at most 1. The
+/// line's ends are the pane's convention, inside the library's rule that a line grows: a thousandth apart at least, or
+/// a step of their own precision where a thousandth is finer than that, so the gap never closes.
+#[must_use]
+pub fn far_numbers(emitter: &EmitterDesc) -> Vec<(&'static str, &'static str, f32, Bounds)> {
+    let Some([from, to]) = emitter.far_line else { return Vec::new() };
+    let peak = emitter.alpha.0.iter().fold(0.0_f32, |peak, &(_, alpha)| peak.max(alpha));
+    let mut most = MAX_FAR_ALPHA.min(peak.recip());
+    // The library multiplies in f32, and the rounded inverse can land either side of its top: step down to a value
+    // whose product with the peak is at most 1, then up to the last one.
+    while peak * most > 1.0 {
+        most = most.next_down();
+    }
+    while most.next_up() <= MAX_FAR_ALPHA && peak * most.next_up() <= 1.0 {
+        most = most.next_up();
+    }
+    vec![
+        ("Far opacity", "far_alpha", emitter.far_alpha, Bounds::to(most)),
+        ("Far from", "far_line?[0]", from, Bounds::to((to - 0.001).min(to.next_down()))),
+        ("Far to", "far_line?[1]", to, Bounds::new((from + 0.001).max(from.next_up()), f32::MAX)),
+    ]
+}
+
 /// The light an emitter casts (M6 N13)'s numbers under the emitter, each by its name and what it may be.
 pub const LIGHT_NUMBERS: [(&str, &str, Bounds); 5] = [
     ("Light intensity", "point_light?.intensity", Bounds::to(MAX_EFFECT_LIGHT_INTENSITY)),
@@ -704,6 +736,12 @@ pub fn emitter_terms(emitter: &EmitterDesc) -> Vec<String> {
     }
     if emitter.render.is_bend() {
         has.push("a bend".to_owned());
+    }
+    // A line beside a far opacity of 1 changes nothing, so it's left unsaid.
+    if let Some([from, to]) = emitter.far_line
+        && emitter.far_alpha.to_bits() != 1.0_f32.to_bits()
+    {
+        has.push(format!("opacity times {} from {from} to {to} m", emitter.far_alpha));
     }
     has
 }
@@ -1174,6 +1212,67 @@ mod tests {
             assert_eq!(ForceKind::of(&effects[hit].emitters[0].forces[0]), kind);
             EffectLibrary::new(effects.clone()).unwrap_or_else(|error| panic!("{}: {error}", kind.name()));
         }
+    }
+
+    /// A stateless emitter's far numbers (M6 line 51) show while it has a far line: the falls' haze's are within their
+    /// bounds, whose far opacity's top the library takes and the next value up it refuses, as its opacity peaks at a
+    /// tenth, and at 0.08 too, whose rounded inverse falls short; a line's ends past 32,768 m stay apart and read; the
+    /// line the pane turns on reads on the flash made stateless, inert until its far opacity moves, and unsaid.
+    #[test]
+    fn the_far_numbers_hold_what_the_library_allows() {
+        let library = EffectLibrary::default_effects();
+        let mut effects = library.effects().to_vec();
+        let falls = effects.iter().position(|effect| effect.name == "fall_mist").expect("shipped");
+        let haze =
+            effects[falls].emitters.iter().position(|emitter| emitter.name == "far_haze").expect("there");
+        let numbers = far_numbers(&effects[falls].emitters[haze]);
+        assert_eq!(
+            numbers.iter().map(|(name, ..)| *name).collect::<Vec<_>>(),
+            ["Far opacity", "Far from", "Far to"]
+        );
+        for (name, _, value, bounds) in &numbers {
+            assert_eq!(bounds.clamp(*value), *value, "{name}: {value} in {bounds:?}");
+        }
+        let top = numbers[0].3.high;
+        effects[falls].emitters[haze].far_alpha = top;
+        EffectLibrary::new(effects.clone()).unwrap_or_else(|error| panic!("{top}: {error}"));
+        effects[falls].emitters[haze].far_alpha = top.next_up();
+        let error = EffectLibrary::new(effects.clone()).expect_err("past a tenth's inverse").to_string();
+        assert!(error.contains("far_alpha"), "{error}");
+        effects[falls].emitters[haze].far_alpha = top;
+        // A peak whose rounded inverse, 12.5, is one value short of the library's top, 12.500001.
+        let mut fainter = effects.clone();
+        fainter[falls].emitters[haze].alpha = Curve(vec![(0.0, 0.0), (0.3, 0.08), (1.0, 0.0)]);
+        let top = far_numbers(&fainter[falls].emitters[haze])[0].3.high;
+        assert_eq!(top, 12.5_f32.next_up());
+        fainter[falls].emitters[haze].far_alpha = top;
+        EffectLibrary::new(fainter.clone()).unwrap_or_else(|error| panic!("{top}: {error}"));
+        fainter[falls].emitters[haze].far_alpha = top.next_up();
+        assert!(EffectLibrary::new(fainter).is_err(), "past 0.08's inverse");
+        // Past 32,768 m a thousandth is finer than an f32 there: the ends are held a step of it apart, which reads.
+        let mut far = effects.clone();
+        far[falls].emitters[haze].far_line = Some([40_000.0, 40_000.0_f32.next_up()]);
+        let numbers = far_numbers(&far[falls].emitters[haze]);
+        let (from_most, to_least) = (numbers[1].3.high, numbers[2].3.low);
+        assert!(from_most < 40_000.0_f32.next_up() && to_least > 40_000.0, "{from_most}, {to_least}");
+        for line in [[from_most, 40_000.0_f32.next_up()], [40_000.0, to_least]] {
+            far[falls].emitters[haze].far_line = Some(line);
+            EffectLibrary::new(far.clone()).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        }
+        let hit = effects.iter().position(|effect| effect.name == "hit_spark").expect("shipped");
+        assert!(far_numbers(&effects[hit].emitters[0]).is_empty(), "no line, no numbers");
+        effects[hit].emitters[0].sim = Sim::Stateless;
+        effects[hit].emitters[0].far_line = Some(FAR_LINE);
+        let said = |emitter: &EmitterDesc| {
+            emitter_terms(emitter).iter().any(|term| term.starts_with("opacity times"))
+        };
+        assert!(
+            said(&effects[falls].emitters[haze]) && !said(&effects[hit].emitters[0]),
+            "an inert line goes unsaid"
+        );
+        let opaque = far_numbers(&effects[hit].emitters[0]);
+        assert_eq!(opaque[0].3, Bounds::to(1.0), "the flash peaks at 1, so its far opacity can only fade it");
+        EffectLibrary::new(effects).unwrap_or_else(|error| panic!("the pane's line on the flash: {error}"));
     }
 
     /// A list of forces reorders by places in it, and refuses places it hasn't; an event added fires its

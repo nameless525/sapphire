@@ -11,8 +11,10 @@
 //! ([`write::canonical`]); one taken out is [`Command::RemoveEntry`]; a ground, a wrap box, a step or a sheet turned
 //! off is [`Command::SetOption`], and so is a cast light (M6 N13), turned on whole; a light, a path, a source or a
 //! trigger picked is [`Command::PickVariant`]; each a step of undo, and what the library refuses is refused in its
-//! words. How the stage shows is the pane's: [`Command::PickEffect`], [`Command::EffectTime`], [`Command::PlayEffect`],
-//! [`Command::EffectLoop`], [`Command::EffectsShot`], [`Command::EffectsTier`] and [`Command::EffectsPlace`]. Nothing
+//! words. A stateless emitter's far line (M6 line 51) turns on whole and off as one gesture, its far opacity set back
+//! to 1 before the line goes, so the library reads between the two. How the stage shows is the pane's:
+//! [`Command::PickEffect`], [`Command::EffectTime`], [`Command::PlayEffect`], [`Command::EffectLoop`],
+//! [`Command::EffectsShot`], [`Command::EffectsTier`] and [`Command::EffectsPlace`]. Nothing
 //! cooks: the stage takes the library as it reads. [`Command::FireInFight`] plays it in the game's fight instead (M6
 //! T19's child).
 
@@ -26,17 +28,18 @@ use sapphire_render::quality::TierId;
 use sapphire_stage::scene::TownLook;
 use sapphire_stage::vfx::MAX_TICKS;
 use sapphire_vfx::{
-    Curve, Distortion, Effect, EffectLibrary, EventTrigger, Force, MAX_EVENTS, MAX_FORCES, Render, Sim,
+    Curve, Distortion, Effect, EffectLibrary, EmitterDesc, EventTrigger, Force, MAX_EVENTS, MAX_FORCES,
+    Render, Sim,
 };
 
 use super::Editor;
 use crate::commands::{Command, Picked};
 use crate::effects::{
-    BENDS, Bounds, EffectsView, ForceKind, GROUND_NUMBERS, HOUR, KeyBounds, Keys, LIGHT_NUMBERS, LIGHTS,
-    Layer, MESH_ALIGNS, MESH_SHAPES, Place, RENDERS, SOURCES, SPIN_NUMBERS, STEPS, TRIGGERS, WRAP,
-    WRAP_NUMBERS, bend_added, budget_line, emitter_terms, events_added, force_numbers, forces_added,
-    forces_moved, light_added, light_values, render_name, render_picked, render_refused, sheet_name,
-    source_name, source_numbers, takes_light,
+    BENDS, Bounds, EffectsView, FAR_LINE, ForceKind, GROUND_NUMBERS, HOUR, KeyBounds, Keys, LIGHT_NUMBERS,
+    LIGHTS, Layer, MESH_ALIGNS, MESH_SHAPES, Place, RENDERS, SOURCES, SPIN_NUMBERS, STEPS, TRIGGERS, WRAP,
+    WRAP_NUMBERS, bend_added, budget_line, emitter_terms, events_added, far_numbers, force_numbers,
+    forces_added, forces_moved, light_added, light_values, render_name, render_picked, render_refused,
+    sheet_name, source_name, source_numbers, takes_light,
 };
 use crate::game::GameTarget;
 use crate::look::{LookShot, LookShown, LookView, Side};
@@ -370,6 +373,39 @@ impl Editor {
         ));
     }
 
+    /// A stateless emitter's far opacity (M6 line 51): turned on with [`FAR_LINE`], its opacity its own until the far
+    /// opacity moves, then its far opacity and line's ends dragged ([`far_numbers`]); turned off as one step, the far
+    /// opacity set back to 1 first, as the library refuses a far opacity with no line.
+    fn far_ui(
+        &mut self,
+        ui: &mut Ui,
+        id: AssetId,
+        path: &str,
+        emitter: &EmitterDesc,
+        asked: &mut Vec<Command>,
+        whole: &mut Vec<(String, Box<dyn PartialReflect>)>,
+    ) {
+        let mut far = emitter.far_line.is_some();
+        if ui.checkbox(&mut far, "Grows more opaque far off").changed() {
+            if far {
+                whole.push((format!("{path}.far_line"), Box::new(Some(FAR_LINE))));
+            } else {
+                asked.push(Command::Begin("turn off its far opacity".to_owned()));
+                if emitter.far_alpha.to_bits() != 1.0_f32.to_bits() {
+                    let path = format!("{path}.far_alpha");
+                    asked.push(Command::SetProperty { path, value: "1.0".to_owned() });
+                }
+                asked.push(Command::SetOption { path: format!("{path}.far_line"), on: false });
+                asked.push(Command::End);
+            }
+        }
+        egui::Grid::new("effect far opacity").num_columns(2).show(ui, |ui| {
+            for (name, field, was, bounds) in far_numbers(emitter) {
+                self.number_row(ui, id, (name, &format!("{path}.{field}")), was, bounds, asked);
+            }
+        });
+    }
+
     /// What an emitter draws as (M6 N11, N7's picker): a quad, a ribbon, a beam, a mesh particle or a bend (M6 N13),
     /// each picked whole and one step; a mesh's shape and turning picked and its spin dragged in place. A pick the
     /// library would refuse says why beside the picker before it's made, and is refused in the same words if it's made.
@@ -498,9 +534,9 @@ impl Editor {
         ui.end_row();
     }
 
-    /// An emitter's schema-5 terms (M6 N12): its path and wrap box, where it's born, its light, step and painted
-    /// sheet, its forces, its ground and its events. What's written whole (a list, an option with a value) goes to
-    /// `whole` by its path, to be spelled through reflection.
+    /// An emitter's schema-5 terms (M6 N12): its path and wrap box, where it's born, its light, step, far opacity (M6
+    /// line 51) and painted sheet, its forces, its ground and its events. What's written whole (a list, an option
+    /// with a value) goes to `whole` by its path, to be spelled through reflection.
     fn emitter_ui(
         &mut self,
         ui: &mut Ui,
@@ -574,6 +610,9 @@ impl Editor {
                 }
             }
         });
+        if emitter.sim == Sim::Stateless {
+            self.far_ui(ui, id, path, emitter, asked, whole);
+        }
         self.sheet_ui(ui, path, emitter.sheet, asked, whole);
         self.render_ui(ui, id, (path, effect, at), asked, whole);
         // The light it casts on the world round it (M6 N13): its curve over its particles' life is with the others.

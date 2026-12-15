@@ -3606,6 +3606,52 @@ fn stateless_picked_in_the_effects_pane_wraps_and_is_one_step() {
     assert_eq!(text_of(&harness), EFFECTS, "a step each");
 }
 
+/// A stateless emitter's far opacity in the effects pane (M6 line 51): turned on, its line is the falls' haze's,
+/// written through reflection as its command writes it, one step, its rows showing; a far opacity past what the
+/// flash's opacity allows is refused in the library's words with the text as it was; turned off with its far opacity
+/// moved, the opacity goes back to 1 and the line goes as one step; a far opacity with no line is refused; and every
+/// step undoes, to the byte.
+#[test]
+fn a_far_opacity_set_in_the_effects_pane_is_one_step() {
+    let dir = TestDir::new("effects_far");
+    let mut harness = on_the_effects_pane(&dir);
+    press(&mut harness, "Stateless");
+    press(&mut harness, "Grows more opaque far off");
+    let line = Some(sapphire_editor::effects::FAR_LINE);
+    assert_eq!(flash(&harness).far_line, line, "{:?}", harness.state().notice());
+    let path = "effects[0].emitters[0].far_line".to_owned();
+    same_as(&mut harness, Command::SetProperty { path, value: "Some((80.0, 140.0))".to_owned() });
+    assert!(harness.query_by_label_contains("Far opacity").is_some(), "its numbers show");
+    let far_alpha = |value: &str| Command::SetProperty {
+        path: "effects[0].emitters[0].far_alpha".to_owned(),
+        value: value.to_owned(),
+    };
+    harness.state_mut().run(far_alpha("0.5")).expect("half as opaque far off");
+    harness.run_steps(2);
+    assert_eq!(flash(&harness).far_alpha, 0.5);
+    let set = text_of(&harness);
+    let why = harness.state_mut().run(far_alpha("2.0")).expect_err("the flash's opacity peaks at 1");
+    assert!(why.contains("its opacity times `far_alpha` must be at most 1"), "{why}");
+    assert_eq!(text_of(&harness), set, "refused");
+    harness.run_steps(2);
+    press(&mut harness, "Grows more opaque far off");
+    assert_eq!(
+        (flash(&harness).far_alpha, flash(&harness).far_line),
+        (1.0, None),
+        "{:?}",
+        harness.state().notice()
+    );
+    let why = harness.state_mut().run(far_alpha("0.5")).expect_err("no line");
+    assert!(why.contains("a `far_alpha` other than 1 needs its far line"), "{why}");
+    harness.run_steps(2);
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), set, "turned off as one step");
+    for _ in 0..3 {
+        undo(&mut harness);
+    }
+    assert_eq!(text_of(&harness), EFFECTS, "a step each");
+}
+
 /// What an emitter draws as, picked in the effects pane (M6 N11, N7's picker): a mesh particle, then its shape and
 /// its turning, each one step, as their commands write them.
 #[test]

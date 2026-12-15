@@ -3404,6 +3404,49 @@ mod panes {
         assert_same(&text_of(&editor), EFFECTS, "a step each");
     }
 
+    /// What the effects pane's "Grows more opaque far off" sends, on, and off as one gesture with its far opacity
+    /// back to 1 first, and the far opacity's row between, a step each; a far opacity past what the flash's opacity
+    /// allows, and one with no line, refused by the library in its words with the text as it was (M6 line 51).
+    #[test]
+    fn a_far_opacity_set_in_the_effects_pane_is_one_step() {
+        let dir = TestDir::new("effects_far");
+        let path = dir.write("fx/default_effects.ron", EFFECTS);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"PickVariant(path: "{FLASH}.sim", variant: "Stateless"),
+                SetProperty(path: "{FLASH}.far_line", value: "Some((80.0, 140.0))"),
+                SetProperty(path: "{FLASH}.far_alpha", value: "0.5")"#
+            ),
+        );
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        let flash = &library.effects()[0].emitters[0];
+        assert_eq!((flash.far_alpha, flash.far_line), (0.5, Some(sapphire_editor::effects::FAR_LINE)));
+        let set = text_of(&editor);
+        let why = refused(&mut editor, &format!(r#"SetProperty(path: "{FLASH}.far_alpha", value: "2.0")"#));
+        assert!(why.contains("its opacity times `far_alpha` must be at most 1"), "{why}");
+        assert_same(&text_of(&editor), &set, "refused");
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Begin("turn off its far opacity"), SetProperty(path: "{FLASH}.far_alpha", value: "1.0"),
+                SetOption(path: "{FLASH}.far_line", on: false), End"#
+            ),
+        );
+        let library = sapphire_vfx::EffectLibrary::from_ron(&text_of(&editor)).expect("it reads");
+        let flash = &library.effects()[0].emitters[0];
+        assert_eq!((flash.far_alpha, flash.far_line), (1.0, None));
+        let why = refused(&mut editor, &format!(r#"SetProperty(path: "{FLASH}.far_alpha", value: "0.5")"#));
+        assert!(why.contains("a `far_alpha` other than 1 needs its far line"), "{why}");
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &set, "turned off as one step");
+        run(&mut editor, &dir, "Undo, Undo, Undo");
+        assert_same(&text_of(&editor), EFFECTS, "a step each");
+    }
+
     /// What the effects pane's render picker sends (M6 N11): the flash drawn as a mesh particle, written whole, then
     /// its shape and its turning picked, a step each.
     #[test]

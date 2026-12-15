@@ -960,6 +960,61 @@ fn cues_no_zone_followed_names_leave_the_mixer() {
     assert!(mixer.streams.is_empty(), "no stream held: {:?}", mixer.streams);
 }
 
+/// A cue leaving the mixer that a zone names again before its last voice ends stays, with nothing read again, and
+/// one let go leaves on a frame that allocates nothing (M6 line 51's review): the meadow, left for a zone without
+/// it, fades out; going back before it's silent keeps it, and leaving again lets it go once its fade has ended.
+#[test]
+fn a_leaving_cue_named_again_stays_and_one_let_go_allocates_nothing() {
+    let mut walk = Walk { mixer: Mixer::empty(), ..Walk::new() };
+    walk.stand(Vec3::ZERO, 30);
+    walk.mixer.land();
+    walk.stand(Vec3::ZERO, 90);
+    assert!(walk.mixer.system.cue_voices(MEADOW).0 > 0, "the meadow plays");
+    let here = Arc::clone(&walk.sounds);
+    let beds = here.beds.iter().filter(|bed| bed.cue != MEADOW).cloned().collect();
+    let without = Arc::new(CookedZoneSounds { beds, ..(*here).clone() });
+    // Left for a zone without the meadow, and back before its fade has ended.
+    walk.sounds = Arc::clone(&without);
+    walk.stand(Vec3::ZERO, 10);
+    assert!(walk.mixer.zone_cues.leaving.contains(&MEADOW), "the meadow fades, leaving");
+    walk.mixer.asked.clear();
+    walk.sounds = Arc::clone(&here);
+    walk.stand(Vec3::ZERO, 120);
+    let cues = &walk.mixer.zone_cues;
+    assert!(cues.held.contains(&MEADOW) && cues.leaving.is_empty(), "held again: {:?}", cues.leaving);
+    assert!(
+        walk.mixer.landing.is_none() && walk.mixer.asked.is_empty(),
+        "read again: {:?}",
+        walk.mixer.asked
+    );
+    assert!(walk.mixer.system.holds_cue(MEADOW) && walk.mixer.streams.contains(&MEADOW));
+    // Left again, for good: the frame after its fade has ended lets it go, allocating nothing.
+    walk.sounds = without;
+    let mut gone = None;
+    for frame in 0..600 {
+        walk.scene.step();
+        let _packet = walk.scene.frame_packet(1.0, None, &mut ());
+        walk.scene.end_frame();
+        let sound = SceneSound {
+            ambience: Some(Arc::clone(&walk.sounds)),
+            listener: Listener { position: Vec3::ZERO, ..Listener::default() },
+            ..walk.scene.sound()
+        };
+        let held = walk.mixer.system.holds_cue(MEADOW);
+        // The mock records what it's asked; a real backend's taking a sound out allocates nothing.
+        walk.mixer.system.backend_mut().reserve_calls(8);
+        let ((), counts) = sapphire_core::alloc::count_in_scope(|| walk.mixer.follow(Some(&walk.sounds)));
+        if held && !walk.mixer.system.holds_cue(MEADOW) {
+            assert_eq!(counts.allocations, 0, "the frame the meadow left the mixer");
+            gone = Some(frame);
+            break;
+        }
+        walk.mixer.update(&sound);
+    }
+    assert!(gone.is_some_and(|frame| frame > 0), "the meadow left once silent: {gone:?}");
+    assert!(!walk.mixer.streams.contains(&MEADOW), "and its stream");
+}
+
 /// Round 5 of the review: a zone's missing cues are read together, so a sound a looped bed and a scatterer share is
 /// held whole, as an effect's wins, whichever cue's ID sorts first; read alone, the bed's would be a loop's.
 #[test]

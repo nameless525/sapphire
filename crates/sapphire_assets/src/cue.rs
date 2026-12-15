@@ -821,6 +821,21 @@ impl CueNode {
         })
     }
 
+    /// Whether its tree can play `sound`: what [`Cue::sounds`] would list, asked with nothing allocated (M6 line 51:
+    /// whether a sound another cue leaves is still used).
+    #[must_use]
+    pub fn plays(&self, sound: AssetId) -> bool {
+        matches!(self, Self::Sound(own) if *own == sound) || self.children().any(|child| child.plays(sound))
+    }
+
+    /// Calls `each` with every sound under it, as often as its tree names it, with nothing allocated (M6 line 51).
+    pub fn each_sound<F: FnMut(AssetId)>(&self, each: &mut F) {
+        match self {
+            Self::Sound(sound) => each(*sound),
+            _ => self.children().for_each(|child| child.each_sound(each)),
+        }
+    }
+
     /// Adds each sound under it to `sounds`, the first time it's met.
     fn sounds_into(&self, sounds: &mut Vec<AssetId>) {
         match self {

@@ -1160,7 +1160,7 @@ impl<B: AudioBackend> AudioSystem<B> {
 
     /// Takes one language's voice lines out of the mixer (M6 U13b: its pack is to be deleted), with every voice they
     /// play, stopped at once as [`Self::stop_voices`] stops them (the conversation's line too, if it's one of theirs),
-    /// their cues, and each sound and mouth curve no cue left uses. A streamed sound's cooked file goes from the
+    /// their cues, and each sound and mouth curve no cue left and no score uses. A streamed sound's cooked file goes from the
     /// backend here, and from a stream playing it when its ring is let go. The language stays chosen, so the next
     /// line asked for in it is the base language's, counted in `lines_in_base`. Whether it had lines. Load-time work,
     /// on the caller's thread: the audio thread only finishes the stopped voices.
@@ -1173,23 +1173,26 @@ impl<B: AudioBackend> AudioSystem<B> {
         true
     }
 
-    /// Takes cues out of the mixer (M6 line 51: a zone's ambience it no longer stands in or is coming to), as
-    /// [`Self::remove_voice_lines`] takes a language's: every voice they play stopped at once, the cues, and each sound
-    /// no cue left uses. A cue a voice line names stays, and one it hasn't is passed over. How many it took out.
-    /// Load-time work, on the caller's thread.
+    /// Takes cues out of the mixer (M6 line 51: a zone's ambience it no longer stands in or is coming to), each as
+    /// [`Self::remove_cue`] does. How many it took out.
     pub fn remove_cues(&mut self, cues: &[AssetId]) -> usize {
-        let cues: Vec<AssetId> = cues
-            .iter()
-            .copied()
-            .filter(|&cue| self.cues.contains_key(&cue) && !self.voice.speaks_by(cue))
-            .collect();
-        if !cues.is_empty() {
-            self.drop_cues(&cues);
-        }
-        cues.len()
+        cues.iter().filter(|&&cue| self.remove_cue(cue)).count()
     }
 
-    /// Stops every voice of `cues` and takes them out, with each sound and mouth curve no cue left uses.
+    /// Takes cue `id` out of the mixer (M6 line 51), as [`Self::remove_voice_lines`] takes a language's: every voice
+    /// it plays stopped at once, the cue, and each sound and mouth curve no cue left and no score uses. Whether it
+    /// had it; one a voice line names stays. Allocates nothing, so a frame may let go of a cue whose last voice has
+    /// ended: load-time work, on the caller's thread, the audio thread only finishing the voices it stopped.
+    pub fn remove_cue(&mut self, id: AssetId) -> bool {
+        if !self.cues.contains_key(&id) || self.voice.speaks_by(id) {
+            return false;
+        }
+        self.drop_cues(&[id]);
+        true
+    }
+
+    /// Stops every voice of `cues` and takes them out, with each sound and mouth curve no cue left and no score uses.
+    /// Allocates nothing.
     fn drop_cues(&mut self, cues: &[AssetId]) {
         for index in 0..self.voices.len() {
             if cues.contains(&self.voices[index].cue) {
@@ -1202,22 +1205,22 @@ impl<B: AudioBackend> AudioSystem<B> {
         {
             speech.cut();
         }
-        let mut sounds: Vec<AssetId> = Vec::new();
-        for cue in cues {
-            if let Some((cue, _)) = self.cues.remove(cue) {
-                sounds.extend(cue.sounds());
-                self.generation += 1;
-            }
-        }
-        sounds.sort_unstable();
-        sounds.dedup();
-        let kept: HashSet<AssetId> = self.cues.values().flat_map(|(cue, _)| cue.sounds()).collect();
-        for sound in sounds.into_iter().filter(|sound| !kept.contains(sound)) {
-            self.backend.remove_sound(sound);
-            self.lengths.remove(&sound);
-            self.streamed.remove(&sound);
-            self.mouths.remove(&sound);
+        for id in cues {
+            let Some((cue, _)) = self.cues.remove(id) else { continue };
             self.generation += 1;
+            cue.play.each_sound(&mut |sound| {
+                // A sound a cue left, or a score's stem, uses stays: a stem may share a sound with an ambience loop
+                // (`SoundUses::of`), and its next start would find it gone (line 51's review). One met before is gone.
+                let used = self.cues.values().any(|(other, _)| other.play.plays(sound))
+                    || self.music.scores().any(|(_, score)| score.sounds().any(|stem| stem == sound));
+                if used || self.lengths.remove(&sound).is_none() {
+                    return;
+                }
+                self.backend.remove_sound(sound);
+                self.streamed.remove(&sound);
+                self.mouths.remove(&sound);
+                self.generation += 1;
+            });
         }
         self.stats.decoded_bytes = self.backend.decoded_bytes();
         self.stats.streams = self.backend.streams();

@@ -1829,4 +1829,21 @@ mod tests {
         let calls = update(&mut system, None, &[]);
         assert!(calls.contains(&MockCall::StopVoice { slot: waiting, fade: STOP_FADE }), "{calls:?}");
     }
+
+    /// Line 51's review: cues taken out of the mixer (a zone's ambience left, a voice language's lines) leave a sound
+    /// a score's stem shares, which `SoundUses::of` allows, so the score's next start still finds it; a sound no score
+    /// holds goes with its cue.
+    #[test]
+    fn cues_taken_out_keep_the_sounds_a_score_holds() {
+        let mut system = system();
+        assert_eq!(system.remove_cues(&[STEMS[0], LINE_EN]), 2);
+        let calls = system.backend_mut().take_calls();
+        assert!(calls.contains(&MockCall::RemoveSound(LINE_EN)), "{calls:?}");
+        assert!(
+            !calls.contains(&MockCall::RemoveSound(STEMS[0])),
+            "the pad's sound, a stem's, stays: {calls:?}"
+        );
+        assert!(!system.holds_cue(STEMS[0]) && !system.holds_cue(LINE_EN), "both cues out");
+        assert!(matches!(update(&mut system, Some("running"), &[])[..], [MockCall::LoadMusic { .. }]));
+    }
 }

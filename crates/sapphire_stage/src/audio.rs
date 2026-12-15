@@ -536,7 +536,7 @@ impl DeviceAudio {
     /// once neither the zone on stage nor any coming names one, it leaves the mixer as soon as no voice plays it (line
     /// 51), so a neighbour prefetched and not gone to, or a storm left, keeps nothing, and a bed fading out fades to
     /// its end. Call once a frame, before [`Self::update`]: a frame with nothing new allocates nothing and waits for
-    /// nothing.
+    /// nothing, the frame a leaving cue's last voice ends included ([`AudioSystem::remove_cue`]).
     pub fn follow_zone(
         &mut self,
         scene: &Scene,
@@ -1896,21 +1896,17 @@ fn evict_unfollowed<B: AudioBackend>(
 
 /// Takes the cues leaving that no voice plays any more out of the mixer and out of `streams` (M6 line 51): a
 /// prefetched neighbour that wasn't gone to, or a zone left, holds nothing once its last voice has ended. Allocates
-/// nothing unless one leaves.
+/// nothing ([`AudioSystem::remove_cue`]), on whichever frame that is.
 fn let_go_of_silent<B: AudioBackend>(
     system: &mut AudioSystem<B>,
     streams: &mut Vec<AssetId>,
     follow: &mut ZoneCues,
 ) {
-    let silent = |cue: &AssetId| system.cue_voices(*cue).0 == 0;
-    if !follow.leaving.iter().any(silent) {
-        return;
+    while let Some(at) = follow.leaving.iter().position(|&cue| system.cue_voices(cue).0 == 0) {
+        let cue = follow.leaving.swap_remove(at);
+        streams.retain(|&stream| stream != cue);
+        system.remove_cue(cue);
     }
-    let gone: Vec<AssetId> = follow.leaving.iter().copied().filter(silent).collect();
-    follow.leaving.retain(|cue| !gone.contains(cue));
-    streams.retain(|stream| !gone.contains(stream));
-    let cues = system.remove_cues(&gone);
-    tracing::info!(target: LOG_TARGET, cues, "ambience no zone followed names left the mixer");
 }
 
 /// What [`load`] loaded.

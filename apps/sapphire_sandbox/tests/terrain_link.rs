@@ -14,7 +14,6 @@
 #![cfg(all(feature = "dev", unix))]
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -111,23 +110,26 @@ fn nature(content: &Path) -> Result<Nature, String> {
 /// The dev sandbox, offscreen on the nature zone, listening on a port of its own.
 struct App {
     child: Child,
-    address: SocketAddr,
+    /// Where it says it listens (`--live-link-address`), once it does.
+    said: PathBuf,
     log: PathBuf,
 }
 
 impl App {
     fn start(content: &Path, log: PathBuf) -> Self {
-        let address = {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-            listener.local_addr().expect("its address")
-        };
         let file = fs::File::create(&log).expect("a log");
+        // A port the OS hands it, said in a file beside the log once it listens, so no other run's tool meets it
+        // (M6 line 51).
+        let said = log.with_extension("address");
+        let _ = fs::remove_file(&said);
         // As still as the zone stands: the hour pinned, no wind, no temporal antialiasing, a sky with no clouds,
         // none of the world's own effects (the ambient life's motes fly about the eye, M6 V9), and the passes the
         // `terrain-nature-*` goldens pin off.
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
             .args(["--offscreen", "--size", &format!("{}x{}", SIZE.0, SIZE.1), "--frames", "72000"])
-            .args(["--no-hot-reload", "--live-link", &address.to_string(), "--zone", "nature"])
+            .args(["--no-hot-reload", "--live-link", "listen=127.0.0.1:0", "--live-link-address"])
+            .arg(&said)
+            .args(["--zone", "nature"])
             .args([
                 "--time-of-day",
                 "10",
@@ -150,7 +152,7 @@ impl App {
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
-        Self { child, address, log }
+        Self { child, said, log }
     }
 
     fn log(&self) -> String {
@@ -166,7 +168,8 @@ impl App {
     fn connect(&mut self) -> Client {
         let started = Stopwatch::start();
         loop {
-            if let Ok(mut client) = Client::connect(self.address)
+            if let Some(address) = fs::read_to_string(&self.said).ok().and_then(|text| text.parse().ok())
+                && let Ok(mut client) = Client::connect(address)
                 && client.status().is_ok()
             {
                 return client;

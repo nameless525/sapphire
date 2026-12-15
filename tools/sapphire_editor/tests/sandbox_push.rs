@@ -1,4 +1,4 @@
-//! Save and push against a real fight: a dev sandbox offscreen on a private port, its fight running from a
+//! Save and push against a real fight: a dev sandbox offscreen on a port the OS hands it, its fight running from a
 //! script, and the editor's own link, `Editor::save_and_push` and undo. What the device says comes back
 //! through the status the fight's attempts write, so this sees the windows change in the simulation that
 //! runs them.
@@ -16,7 +16,7 @@
 #![cfg(unix)]
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -83,15 +83,15 @@ impl Sandbox {
             "no dev sandbox at {}: cargo build -p sapphire_sandbox --features dev",
             binary.display()
         );
-        let address = {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-            listener.local_addr().expect("its address")
-        };
         let log = temp.0.join("sandbox.log");
         let file = fs::File::create(&log).expect("a log");
-        let child = Command::new(binary)
-            .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload", "--live-link"])
-            .arg(address.to_string())
+        // A port the OS hands it, which it writes to a file once it listens: no other run's tool meets this app,
+        // nor this test's editor another run's (M6 line 51).
+        let said = temp.0.join("link.address");
+        let mut child = Command::new(binary)
+            .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload"])
+            .args(["--live-link", "listen=127.0.0.1:0", "--live-link-address"])
+            .arg(&said)
             .args(["--scenario", "duel", "--script", "attempts", "--record"])
             .arg(temp.0.join("session.sreplay"))
             .env("SAPPHIRE_CONTENT_DIR", repo().join("target/content/desktop"))
@@ -99,6 +99,21 @@ impl Sandbox {
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
+        let started = Stopwatch::start();
+        let address = loop {
+            if let Some(address) = fs::read_to_string(&said).ok().and_then(|text| text.parse().ok()) {
+                break address;
+            }
+            if let Some(status) = child.try_wait().expect("the sandbox's status") {
+                panic!("the sandbox exited with {status}:\n{}", fs::read_to_string(&log).unwrap_or_default());
+            }
+            assert!(
+                started.elapsed() < STARTUP,
+                "it never said where it listens:\n{}",
+                fs::read_to_string(&log).unwrap_or_default()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        };
         Self { child, address, log }
     }
 

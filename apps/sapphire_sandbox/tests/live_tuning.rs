@@ -1,7 +1,8 @@
 //! Live tuning end to end (M2 T2, exit test 2): a dev sandbox offscreen, its fight running from a script,
-//! and an edited document reaching it over live link on a private port, or through hot reload's watcher.
+//! and an edited document reaching it over live link on a port the OS hands it, or through hot reload's watcher.
 //! Each test reads what the fight's next attempt plays back through the status, so it sees the windows
 //! change in the simulation that runs them.
+//!
 //!
 //! They need a `dev` build, a GPU and cooked content: `cargo xtask content`, then
 //! `cargo test -p sapphire_sandbox --features dev --test live_tuning -- --ignored --test-threads=1`. CI's
@@ -10,7 +11,6 @@
 #![cfg(all(feature = "dev", unix))]
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -82,23 +82,31 @@ impl Drop for Temp {
 /// The dev sandbox, running offscreen, listening on a port of its own.
 struct App {
     child: Child,
-    address: SocketAddr,
+    /// Where it says it listens (`--live-link-address`), once it does.
+    said: PathBuf,
     log: PathBuf,
 }
 
 impl App {
     fn start(temp: &Temp, args: &[&str]) -> Self {
-        let address = {
-            // A port nobody has, so two runs never talk to each other's app on the default one.
-            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-            listener.local_addr().expect("its address")
-        };
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let log = temp.path("sandbox.log");
         let file = fs::File::create(&log).expect("a log");
+        // A port the OS hands it, which it writes to a file once it listens: no other run's tool meets this app,
+        // nor this test another run's, on the default port or any other (M6 line 51).
+        let said = temp.path("link.address");
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
-            .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--live-link"])
-            .arg(address.to_string())
+            .args([
+                "--offscreen",
+                "--size",
+                "160x90",
+                "--frames",
+                "72000",
+                "--live-link",
+                "listen=127.0.0.1:0",
+            ])
+            .arg("--live-link-address")
+            .arg(&said)
             .args(args)
             .env("SAPPHIRE_LOG", "info")
             .env_remove("RUST_LOG")
@@ -107,7 +115,7 @@ impl App {
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
-        Self { child, address, log }
+        Self { child, said, log }
     }
 
     fn log(&self) -> String {
@@ -118,7 +126,8 @@ impl App {
     fn connect(&mut self) -> Client {
         let started = Stopwatch::start();
         loop {
-            if let Ok(mut client) = Client::connect(self.address)
+            if let Some(address) = fs::read_to_string(&self.said).ok().and_then(|text| text.parse().ok())
+                && let Ok(mut client) = Client::connect(address)
                 && client.status().is_ok()
             {
                 return client;

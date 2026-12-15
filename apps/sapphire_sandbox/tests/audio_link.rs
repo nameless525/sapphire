@@ -12,7 +12,6 @@
 #![cfg(all(feature = "dev", unix))]
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
@@ -37,23 +36,25 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The dev sandbox, offscreen, mixing `--cue swing` offline, listening on a port of its own.
 struct App {
     child: Child,
-    address: SocketAddr,
+    /// Where it says it listens (`--live-link-address`), once it does.
+    said: PathBuf,
     log: PathBuf,
 }
 
 impl App {
     /// The sandbox with `extra` after the fixed flags: a zone, say.
     fn start(log: PathBuf, extra: &[&str]) -> Self {
-        let address = {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-            listener.local_addr().expect("its address")
-        };
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let file = fs::File::create(&log).expect("a log");
+        // A port the OS hands it, said in a file beside the log once it listens, so no other run's tool meets it
+        // (M6 line 51).
+        let said = log.with_extension("address");
+        let _ = fs::remove_file(&said);
         // A swing every tenth of a second, each a few tenths long: voices of it overlap, so one plays across a push.
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
-            .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload", "--live-link"])
-            .arg(address.to_string())
+            .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload"])
+            .args(["--live-link", "listen=127.0.0.1:0", "--live-link-address"])
+            .arg(&said)
             .args(["--offline-audio", "--cue", "swing", "--cue-repeat", "0.1"])
             .args(extra)
             .env("SAPPHIRE_LOG", "info")
@@ -63,7 +64,7 @@ impl App {
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
-        Self { child, address, log }
+        Self { child, said, log }
     }
 
     fn log(&self) -> String {
@@ -73,7 +74,8 @@ impl App {
     fn connect(&mut self) -> Client {
         let started = Stopwatch::start();
         loop {
-            if let Ok(mut client) = Client::connect(self.address)
+            if let Some(address) = fs::read_to_string(&self.said).ok().and_then(|text| text.parse().ok())
+                && let Ok(mut client) = Client::connect(address)
                 && client.status().is_ok()
             {
                 return client;

@@ -1426,21 +1426,23 @@ jobs:
               python3 .github/scripts/app_tests_bundle.py run flashes_in_the_ward -- --ignored --nocapture
           fi
 
-  # The ignored tests no other lane runs, on Metal, nightly and on a dispatch (M6 Z3): the editor's cook, its
-  # viewport and its viewport on the stage (all but the five `the-rest` runs), the sandbox's audio link and look-dev
-  # captures, each load's pipelines built once (Z1c's twenty loads), the game's photo mode and the ward won on two tiers, the pipeline's tests on the cooks and the long CPU
-  # runs, a step each. Each stood unrun since it landed but on a local run (Z3's review);
-  # `.github/scripts/test_ignored_tests.py` holds every ignored test to a lane, this one or the table
-  # `.github/ignored-tests.txt`. On an M5's Metal the tests take about 10 minutes (the viewport on the stage 4.9 of
-  # them, the ward 1.9, the look-dev captures 1.2, the loads 1.1); a hosted runner's paravirtual GPU and three cores are slower, an
-  # estimated 3 to 5 times, and its builds and cooks about 35 to 50 minutes cold, as a golden shard's take 31 with
-  # fewer targets: an estimated 65 to 95 minutes. Its first night (49481128722, 2026-12-15) took 128: the viewport
-  # on the stage 33 (6.6 times an M5's), the builds and cooks at least 45, each other step 1 to 9. So it has 180
-  # (M6 line 51), about 1.4 times that with the phones' cook it gained after; past 150 a night, split it. It reads the
-  # Metal golden shards' Rust cache (`golden`) and saves none, so it adds no cache of its own to the repository's.
-  # Its first night may fail on the device rather than the code: the runner's Apple Paravirtual GPU, where an M5
-  # took every figure here. The tiers the bounds were measured on are pinned (photo mode's Desktop-High; the
-  # editor's screen stage stands on Desktop-High, as its goldens do; the ward names its two). The editor's
+  # The ignored tests no other lane runs, on Metal, nightly and on a dispatch (M6 Z3): the editor's cook, its viewport
+  # and its viewport on the stage (all but four of the five `the-rest` runs: the graph edit's runs in both), the
+  # sandbox's audio link and look-dev captures, each load's pipelines built once (Z1c's twenty loads), the game's
+  # photo mode and the ward won on two tiers, the pipeline's tests on the cooks and the long CPU runs, a step each.
+  # Each stood unrun since it landed but on a local run (Z3's review); `.github/scripts/test_ignored_tests.py` holds
+  # every ignored test to a lane, this one or the table `.github/ignored-tests.txt`. On an M5's Metal the tests take
+  # about 10 minutes (the viewport on the stage 4.9 of them, the ward 1.9, the look-dev captures 1.2, the loads 1.1);
+  # a hosted runner's paravirtual GPU and three cores are slower, an estimated 3 to 5 times, and its builds and cooks
+  # about 35 to 50 minutes cold, as a golden shard's take 31 with fewer targets: an estimated 65 to 95 minutes. Its
+  # first night (49481128722, 2026-12-15) took 128: the viewport on the stage 33 (6.6 times an M5's), the builds and
+  # cooks at least 45, each other step 1 to 9. So it has 180 (M6 line 51), about 1.4 times that with the phones' cook
+  # and the graph edit's six stands it gained after (8 to 14 minutes on lavapipe, not yet timed here: the first night
+  # after line 51 measures them); past 150 a night, split it. It reads the Metal golden shards' Rust cache (`golden`)
+  # and saves none, so it adds no cache of its own to the repository's. Its first night may fail on the device rather
+  # than the code: the runner's Apple Paravirtual GPU, where an M5 took every figure here. The tiers the bounds were
+  # measured on are pinned (photo mode's Desktop-High; the editor's screen stage stands on Desktop-High, as its
+  # goldens do; the ward names its two). The editor's
   # `every_shipped_assembly_has_a_thumbnail_with_no_first_use_pipeline` needs Z1c's thumbnail fix (the stage warmed
   # before its first upload, `m6-z1c-thumbnail-warm`), which lands before this job.
   nightly-metal:
@@ -1480,16 +1482,17 @@ jobs:
         run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
       # once, not at every step); the long CPU runs after them run whatever happened above.
-      # By name what `the-rest` runs on lavapipe, so nothing runs twice. Every other test of the file runs here,
-      # the panes' among them: G2c's cell, H7's views, and W14c's stroke against a capture of its cook and its
-      # layout again of the `ci` nature zone, which reads the district cooked above (12 and 6 s on a Mac Studio).
+      # By name what `the-rest` runs on lavapipe, so nothing runs twice, but the graph edit's test, which runs in
+      # both: its first frames once raced the asset server only in a whole suite (M6 line 51). Every other test of
+      # the file runs here, the panes' among them: G2c's cell, H7's views, and W14c's stroke against a capture of
+      # its cook and its layout again of the `ci` nature zone, which reads the district cooked above (12 and 6 s on
+      # a Mac Studio).
       - name: The editor's viewport on the stage
         if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-
           cargo test --package sapphire_editor --locked --test viewport_stage -- --ignored --test-threads=1 --exact
           --skip a_lost_device_takes_the_stage_and_leaves_the_documents --skip a_short_run_leaves_the_documents_alone
           --skip a_still_view_draws_its_textures_whole_from_its_first_frame --skip an_edit_shows_in_the_preview
-          --skip a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook
       - name: The sandbox's audio link and look-dev captures (dev)
         if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-

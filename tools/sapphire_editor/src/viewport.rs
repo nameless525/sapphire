@@ -1432,7 +1432,7 @@ impl StageView {
     /// holds a run's frame to a capture's. A streamed first frame draws the levels whose reads and raises have
     /// finished by then, which the asset server's threads decide, and the frame's histories keep a trace of it for
     /// as long as a run goes on: on a run of 151 frames, a streamed first frame against a whole one left 4,879
-    /// pixels up to 29 codes apart on the last (M6 line 51).
+    /// pixels up to 29 codes apart on the last (M6 line 51). Closing the pane sets it back to the default.
     pub fn set_run_textures(&mut self, textures: CaptureTextures) {
         self.run_textures = textures;
     }

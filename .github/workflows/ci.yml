@@ -1319,7 +1319,8 @@ jobs:
   # in a blob-less clone (trees alone: seconds), with no 300-file limit as GitHub's `paths` and the compare API
   # have. Every flash lane on the nightly run and on a dispatch; on a pull request whose change can reach a judged
   # fight's frames (`flash_lanes.py`'s `NO_FRAME` lists what can't), the default setting's; WARP's GPU suites on a
-  # pull request whose change touches what they test (`WARP_PATHS`).
+  # pull request whose change touches what they test (`WARP_PATHS`); neither on Dependabot's actions bump while
+  # every line it changes is a pinned `uses:` (read from the few blobs of its workflows, fetched then).
   pr-gates:
     name: PR gates
     runs-on: ubuntu-24.04
@@ -1337,10 +1338,11 @@ jobs:
         id: choose
         env:
           HEAD: ${{ github.event.pull_request.head.sha }}
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           if [ -n "$HEAD" ]; then
             python3 .github/scripts/pr_gates.py --event "$GITHUB_EVENT_NAME" --against origin/main --head "$HEAD" \
-              >> "$GITHUB_OUTPUT"
+              --head-ref "$HEAD_REF" >> "$GITHUB_OUTPUT"
           else
             python3 .github/scripts/pr_gates.py --event "$GITHUB_EVENT_NAME" >> "$GITHUB_OUTPUT"
           fi
@@ -1372,9 +1374,10 @@ jobs:
   # Z3: the garden's ultimate failed on `main` from the nightly of 2026-12-12 while every pull request passed). A
   # pull request's lanes are about 350 to 540 runner-minutes; the account runs 20 jobs at once, and replayed under
   # that cap with WARP they added 6 to 14 minutes to a pull request's wall (M6 Z3's review, on lines 45 and 46's
-  # runs). The nightly's lanes come to about 1,070 to 1,190 job-minutes (947 to 951 before the boss fight). Dependabot's
-  # weekly actions group takes them too, and WARP (it touches the workflows and the actions, which can change a
-  # runner): about 620 to 850 runner-minutes a week.
+  # runs). The nightly's lanes come to about 1,070 to 1,190 job-minutes (947 to 951 before the boss fight).
+  # Dependabot's weekly actions bump takes none of them, nor WARP (`pr_gates.py`'s `actions_bump`, M6 line 50): a pin
+  # can't change a frame, and the pull request's other jobs run every action these use. Any other line on its branch
+  # takes them.
   app-tests-flashes:
     name: App tests (vulkan-lavapipe, flashes ${{ matrix.flashes }}, ${{ matrix.fights }})
     needs: [app-tests-build, pr-gates]

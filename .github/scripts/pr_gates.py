@@ -14,17 +14,29 @@ compare API read at most are no limit).
   manifests and lock file (wgpu is pinned there), and WARP's workflow and scripts. On `main` its own workflow runs on
   every push, as before.
 - **The flash lanes** are `flash_lanes.lanes`'s.
+- **Dependabot's weekly actions bump takes neither** (`actions_bump`, M6 line 50): its branch is
+  `dependabot/github_actions/…`, it changes only files in `.github/workflows` and `.github/actions`, and every line
+  it changes there is a `uses:` pinned to a commit (`git diff -U0`, whose blobs the clone fetches then, for those
+  files alone). A hand edit pushed to its branch, or a run that gave only the paths, takes the gates as usual.
+  Both gates would take it, as ci.yml and the actions are `flash_lanes.FRAME_KEEP` and the setup action is in
+  `WARP_PATHS`, at about 620 to 850 runner-minutes a week, for nothing either gate can see: a pin can't change a
+  frame, and every action the flash lanes and WARP's workflow use (checkout, the Rust cache, the artifacts' upload and
+  download, the repository's own setup and lavapipe actions) runs in the pull request's other jobs, on Linux, macOS
+  and Windows. After it lands, WARP runs on `main`'s push and every flash lane on the nightly.
 
-`python3 pr_gates.py --event <event> [--against origin/main --head <sha> | --changed <file>]` prints
-`lanes=<json>` and `warp=<true|false>` for `$GITHUB_OUTPUT`; `<file>` lists the changed paths, one a line. A run with
-neither (a push, the nightly) changes nothing to choose by. A path may hold spaces: git's names are read
-NUL-separated.
+`python3 pr_gates.py --event <event> [--against origin/main --head <sha> | --changed <file>] [--head-ref <branch>]`
+prints `lanes=<json>` and `warp=<true|false>` for `$GITHUB_OUTPUT`; `<file>` lists the changed paths, one a line,
+and `<branch>` is the pull request's head branch (a listing holds no lines, so it never reads as the actions bump). A run with neither (a push, the nightly) changes nothing to choose
+by. A path may hold spaces: git's names are read NUL-separated.
 """
 
 import argparse
+from collections.abc import Callable
 from fnmatch import fnmatchcase
+from functools import partial
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -65,9 +77,49 @@ def changed_against(main: str, head: str, cwd: Path | None = None) -> list[str]:
     return [path for path in result.stdout.split("\0") if path]
 
 
+def changed_lines(main: str, head: str, cwd: Path | None = None) -> list[str]:
+    """The lines `head` adds or removes since its merge base with `main`, each with its `+` or `-`, a binary file's
+    as text: what the actions bump must hold to nothing but its pins. Split at line feeds alone, so a carriage return
+    stays in its line, where no pin matches it."""
+    result = subprocess.run(
+        ["git", "diff", "-U0", "--text", "--no-renames", "--no-color", f"{main}...{head}"],
+        cwd=cwd, capture_output=True, check=True,
+    )
+    lines, in_hunk = [], False
+    for line in result.stdout.decode("utf-8", errors="replace").split("\n"):
+        if line.startswith("diff --git "):
+            in_hunk = False
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif in_hunk and line[:1] in ("+", "-"):
+            lines.append(line)
+    return lines
+
+
 def warp(event: str, changed: list[str]) -> bool:
     """Whether a run for `event` changing `changed` against `main` takes WARP's GPU suites."""
     return event == "pull_request" and any(fnmatchcase(path, pattern) for path in changed for pattern in WARP_PATHS)
+
+
+# Dependabot's branches for the `github-actions` ecosystem (`.github/dependabot.yml`), and what its bumps edit.
+ACTIONS_BUMP_BRANCH = "dependabot/github_actions/"
+ACTIONS_BUMP_PATHS = (".github/workflows/*", ".github/actions/*")
+# A step's action, pinned to a commit, with the version Dependabot writes after it: spaces, never another blank.
+ACTIONS_BUMP_LINE = re.compile(r" *(- +)?uses: \S+@[0-9a-f]{40}( #[^\r\n]*)?")
+
+
+def actions_bump(head_ref: str, changed: list[str], lines: Callable[[], list[str]]) -> bool:
+    """Whether a pull request from `head_ref` changing `changed` is Dependabot's actions bump and nothing else: every
+    line `lines()` gives (as `changed_lines`'s, read only for such a branch and paths) a pinned `uses:`. Any other
+    branch, a path outside the workflows and actions, or any other line on Dependabot's takes the gates as usual."""
+    if not (
+        head_ref.startswith(ACTIONS_BUMP_BRANCH)
+        and bool(changed)
+        and all(any(fnmatchcase(path, pattern) for pattern in ACTIONS_BUMP_PATHS) for path in changed)
+    ):
+        return False
+    edited = lines()
+    return bool(edited) and all(ACTIONS_BUMP_LINE.fullmatch(line[1:]) for line in edited)
 
 
 def main() -> int:
@@ -76,15 +128,19 @@ def main() -> int:
     parser.add_argument("--against", help="the ref the change is read against: origin/main")
     parser.add_argument("--head", help="the pull request's head commit")
     parser.add_argument("--changed", type=Path, help="instead, the change's paths, one a line")
+    parser.add_argument("--head-ref", default="", help="the pull request's head branch")
     args = parser.parse_args()
     if args.against and args.head:
         changed = changed_against(args.against, args.head)
+        lines = partial(changed_lines, args.against, args.head)
     elif args.changed:
-        changed = [line for line in args.changed.read_text().splitlines() if line]
+        changed, lines = [line for line in args.changed.read_text().splitlines() if line], list
     else:
-        changed = []
-    chosen = flash_lanes.lanes(args.event, changed)
-    takes_warp = warp(args.event, changed)
+        changed, lines = [], list
+    if actions_bump(args.head_ref, changed, lines):
+        chosen, takes_warp = [], False
+    else:
+        chosen, takes_warp = flash_lanes.lanes(args.event, changed), warp(args.event, changed)
     print(f"lanes={json.dumps(chosen)}")
     print(f"warp={json.dumps(takes_warp)}")
     print(

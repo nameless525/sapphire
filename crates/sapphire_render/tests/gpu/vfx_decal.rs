@@ -143,11 +143,18 @@ fn decal(shape: VfxDecalShape, rotation: Quat, color: Vec3) -> VfxDecal {
     }
 }
 
-/// A frame of `decal` over the harness's surfaces; under temporal AA the fourth alike, so the history holds
-/// nothing of the frames before.
+/// A frame of `decal` over the harness's surfaces; under temporal AA the fourth alike, the first a camera cut, so the
+/// history holds nothing of the frames before. A decal writes no depth and the camera stands still, so nothing
+/// disoccludes the last step's decal, at another offset: without the cut the history kept it wherever a pixel's
+/// 3 × 3 straddled the decal's edge, its clip box spanning lit and unlit, and on WARP a 12 m decal 150 m away at 60°,
+/// about 6 pixels across, read as showing whole only from the ground up (line 50's CI). On Metal every reading is the
+/// same with the cut as without.
 fn settled(harness: &mut Harness, temporal: bool, decal: VfxDecal) -> super::vfx::Frame {
     let frames = if temporal { 4 } else { 1 };
-    let mut frame = harness.render(|packet| packet.vfx.decals.push(decal));
+    let mut frame = harness.render(|packet| {
+        packet.views[0].cut = true;
+        packet.vfx.decals.push(decal);
+    });
     for _ in 1..frames {
         frame = harness.render(|packet| packet.vfx.decals.push(decal));
     }

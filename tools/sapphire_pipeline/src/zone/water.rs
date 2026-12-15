@@ -76,8 +76,9 @@ use crate::cook::Cook;
 
 /// The `.swater` writer. Bump the version whenever it changes output for the same body, sizes and colliders.
 /// 2: M6 H2, the sea's coast. 3: M6 H8a, the info texture in metres, its shore between its texels. 5: M6 H8b, a fall's
-/// sheet curving past its lip, cut finely (4 was its unlanded first draft's).
-pub const WATER_COOKER: Stage = Stage { name: "swater", version: 5 };
+/// sheet curving past its lip, cut finely (4 was its unlanded first draft's). 6: M6 Z3 (H8b's owed), a turned lip's
+/// sheet leaving along the reach above.
+pub const WATER_COOKER: Stage = Stage { name: "swater", version: 6 };
 
 /// What a texel of an info texture costs, in bytes: four half floats.
 pub const TEXEL_BYTES: u64 = size_of::<drawn::InfoTexel>() as u64;
@@ -117,6 +118,10 @@ pub const FALL_STRAY: f64 = 0.3;
 
 /// How far a fall's inner points may stand off the line from its lip to its foot for its sheet to curve, metres.
 const FALL_ON_LINE: f64 = 0.01;
+
+/// How far sideways a fall's sheet must be thrown at the most for its lip to count as turned in plan, metres: a turn
+/// too small to throw it a millimetre aside (a river whose points round to a hair off one line) runs straight on.
+const FALL_ASIDE: f64 = 0.001;
 
 /// How far a lake's grown outline mitres a corner before it bevels it, as a share of its margin.
 const MITRE_LIMIT: f64 = 2.0;
@@ -1058,11 +1063,12 @@ struct Fall {
 
 /// A fall's sheet, curving (M6 H8b, see [`sapphire_zone::water::drawn`]): `w` metres down the straight line from its
 /// lip to its foot, it stands at [`Curve::at`], thrown out in front of the line by `w (1 − w/length) g(w)`, where
-/// `g(w) = sin a / (cos a + w sin a / throw)` and `a` is the turn from the reach above into the line. So where the
-/// river runs straight on over its lip it leaves the lip along the reach above, level where that is (where it turns
-/// in plan at the lip it leaves at the turn's slope, its throw in the line's own upright plane, and its first row
-/// against the lip's mitred one a crease in the light; past a quarter turn it isn't thrown at all), is never more than
-/// `throw` in front of the line, and comes back to it at the foot steeper than it. Nothing upstream of the lip moves:
+/// `g(w) = sin a / (cos a + w sin a / throw)` and `a` is the turn from the reach above into the line, toward the
+/// reach above square to the line (`out`). So it leaves the lip along the reach above, level where that is: where the
+/// river runs straight on over its lip the throw stays in the line's own upright plane, and where it turns in plan
+/// there the throw leans aside with the reach (its first row against the lip's mitred one still a faint crease in the
+/// light, the rows square to the line; past a quarter turn it isn't thrown at all). It is never more than `throw` in
+/// front of the line, and comes back to it at the foot steeper than it. Nothing upstream of the lip moves:
 /// the water stands level to the brink, as the simulation's does. `throw` is small enough on a steep fall that the
 /// sheet always moves on downstream, never back under itself, and no row is thrown more than halfway to the foot's
 /// turned row (`bend`'s `stop`).
@@ -1071,7 +1077,7 @@ struct Curve {
     /// The lip's and the foot's places along the ribbon's `v`, metres across the ground.
     along: [f64; 2],
     /// The way down the straight line from lip to foot, a unit vector, the way out of it away from the cliff, square
-    /// to it and up, and its length.
+    /// to it, up and toward the reach above, and its length.
     down: [f64; 3],
     out: [f64; 3],
     length: f64,
@@ -1195,10 +1201,20 @@ fn falls(points: &[RiverPoint], stretches: &[([f64; 2], f64)]) -> Vec<Fall> {
                 let reach = level(into).max(1e-9);
                 [into[0] / reach, into[2] / reach]
             };
-            // Square to the line, up and away from the cliff.
-            let out = [sideways[0] * drop, flat, sideways[1] * drop];
+            // Square to the line, up and away from the cliff, in its upright plane.
+            let upright = [sideways[0] * drop, flat, sideways[1] * drop];
             let cos = dot(into, down).clamp(-1.0, 1.0);
             let sin = (1.0 - cos * cos).max(0.0).sqrt();
+            // Leaning aside toward the reach above where the river turns in plan at the lip: `into` is `down cos a`
+            // and `out sin a`, so the sheet leaves along it. `aside` is level and square to the line.
+            let aside = [-sideways[1], 0.0, sideways[0]];
+            let lean = if sin > 0.0 { (dot(into, aside) / sin).clamp(-1.0, 1.0) } else { 0.0 };
+            let out = if (lean * FALL_THROW).abs() < FALL_ASIDE {
+                upright
+            } else {
+                let stand = (1.0 - lean * lean).sqrt();
+                [0, 1, 2].map(|k| upright[k] * stand + aside[k] * lean)
+            };
             // On a steep fall the throw is held to half what keeps the sheet moving on downstream at its foot,
             // where the curve comes back to the line by `throw / length` a metre.
             let forward = if drop > 0.0 { 0.5 * length * flat / drop } else { FALL_THROW };
@@ -2113,6 +2129,39 @@ mod tests {
         }
         assert!(down.is_empty(), "a triangle faces down at {down:#?}");
         assert!(cooked > 100, "most of the turned falls cook: {cooked}");
+    }
+
+    /// A fall turned in plan at its lip leaves it along the reach above, level, as an unturned one does (H8b's owed
+    /// item: it left in the line's own upright plane, so at the turn's slope and along the line's way, rising over the
+    /// brink): its curve's way at the lip is the reach's to a thousandth, turned either way, and its mesh cooks with
+    /// every triangle facing up on both cooks; a river whose points lie a hair off one line throws its sheet in the
+    /// line's plane, as it did.
+    #[test]
+    fn a_fall_turned_at_its_lip_leaves_it_along_the_reach_above() {
+        for degrees in [10.0f32, 20.0, 30.0, -30.0] {
+            let body = bent_race(2.683, degrees, 0.0);
+            let WaterShape::River { points } = &body.shape else { unreachable!() };
+            let falls = falls(points, &stretches(points));
+            let curve = falls[0].curve.as_ref().expect("a curve");
+            let w = 1e-4;
+            let at = curve.at(w, f64::INFINITY);
+            let way = [(at[0] - curve.lip[0]) / w, (at[1] - curve.lip[1]) / w, (at[2] - curve.lip[2]) / w];
+            let way = way.map(|value| value / magnitude(way));
+            let reach = [f64::from(degrees.to_radians().cos()), 0.0, f64::from(degrees.to_radians().sin())];
+            let off = magnitude(along3(way, reach, -1.0));
+            assert!(off < 1e-3, "{degrees}°: the sheet leaves {off} off the reach's way, {way:?}");
+            for spacing in [2.0, 4.0] {
+                let mesh = cook(&body, WaterGround::NONE, Sizes { spacing, texel: 1.0 }).expect("cooks");
+                let worst = facing(&mesh).into_iter().fold(f64::INFINITY, f64::min);
+                assert!(worst > 0.0, "{degrees}°, {spacing} m: a triangle faces down");
+            }
+        }
+        // Turned a hair at the lip: in the line's upright plane, as before.
+        let body = bent_race(2.683, 0.01, 0.0);
+        let WaterShape::River { points } = &body.shape else { unreachable!() };
+        let curve = falls(points, &stretches(points)).remove(0).curve.expect("a curve");
+        let across = curve.out[0] * curve.down[2] - curve.out[2] * curve.down[0];
+        assert!(across.abs() < 1e-12, "{:?} leans aside of {:?}", curve.out, curve.down);
     }
 
     /// A fall turned at its lip more than its short run of ground allows is refused at the lip, by a message that names

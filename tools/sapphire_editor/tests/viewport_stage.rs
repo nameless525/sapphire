@@ -3216,9 +3216,38 @@ fn day_look(text: &str) -> TownLook {
     TownLook { day: TodTimeline::from_ron(text).expect("a day"), ..TownLook::default() }
 }
 
-/// Passes and engine frames as a window runs them, until the look pane has settled: until whatever builds off the
-/// frame (a tier's renderer, its history's new start, what a new look draws) has landed and the frames after it
-/// have drawn, however many passes that takes, within [`MOST_SETTLE`]. The pass after is what shows.
+/// The frames the editor's window lets the CPU draw ahead of the GPU: its FIFO surface asks for a frame latency of 2
+/// (`sapphire_rhi`'s `surface.rs`), so taking a third frame waits for the first to finish.
+const FRAMES_AHEAD: usize = 2;
+
+/// A run of the window's frames with no window: after each frame, the GPU is waited for down to [`FRAMES_AHEAD`]
+/// frames, as the window's surface holds it. Without it a test's frames run as far ahead of the GPU as the CPU
+/// outpaces it, which no window does, and what the pane reads back a few frames late (eye adaptation's reading) may
+/// not have landed when its sixteen still frames end: on CI's Apple Paravirtual GPU (the nightly run 49481128722,
+/// 2026-12-15) `the_weather_panes_switch_turns_eye_adaptation_on` found no reading with the switch on. A GPU kept
+/// about two seconds a frame behind on an M5 does the same without this pace, and reads frame 13 of 16 with it.
+#[derive(Default)]
+struct WindowPace {
+    in_flight: std::collections::VecDeque<wgpu::SubmissionIndex>,
+}
+
+impl WindowPace {
+    /// After a frame: everything submitted so far is its, and the oldest frame past [`FRAMES_AHEAD`] is waited for.
+    fn frame(&mut self, gpu: &GpuContext) {
+        self.in_flight.push_back(gpu.queue().submit([]));
+        while self.in_flight.len() > FRAMES_AHEAD {
+            let index = self.in_flight.pop_front().expect("a frame in flight");
+            gpu.device()
+                .poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: None })
+                .expect("the GPU finishes a frame");
+        }
+    }
+}
+
+/// Passes and engine frames as a window runs them, at its pace ([`WindowPace`]), until the look pane has settled:
+/// until whatever builds off the frame (a tier's renderer, its history's new start, what a new look draws) has landed
+/// and the frames after it have drawn, however many passes that takes, within [`MOST_SETTLE`]. The pass after is what
+/// shows.
 fn settle_look(
     harness: &mut Harness<'_, Editor>,
     view: &mut StageView,
@@ -3226,12 +3255,15 @@ fn settle_look(
     painter: &Painter,
 ) {
     let waited = Stopwatch::start();
+    let mut pace = WindowPace::default();
     loop {
         harness.step();
         view.draw(gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        pace.frame(gpu);
         if !harness.state_mut().viewport().is_settling() {
             harness.step();
             view.draw(gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+            pace.frame(gpu);
             return;
         }
         assert!(

@@ -154,7 +154,8 @@ Measuring the character pixel (dev builds; never a shipping look):
   --terrain-broad-slope on|off   Terrain's slope rule from the broad slope (the tier's), or each vertex's normal
   --terrain-object-lights on|off Terrain's local lights on the per-object path (the tier's), or none
   --terrain-wet on|off           The rain's wet on terrain in a wet frame (the tier's), or none
-  --tree-proxies on|off          Field trees cast their canopy proxies (the tier's), or their cards
+  --tree-proxies on|off|<m>      Field trees cast their canopy proxies into the cascades from the tier's
+                                 distance, from <m> metres (0: every cascade), or their cards (off)
   --grass on|off                 A zone's grass placed about the camera (the tier's ring), or none
   --field-spot-casters on|off    Field plants cast into spot lights' shadows (the tier's), or not
   --tree-impostors on|off        Far field trees drawn as impostors (the tier's), or at their coarsest level
@@ -991,10 +992,13 @@ pub(crate) struct Options {
     /// wet without shelter (`TerrainSettings::wet_open`). `None`, the default, is the tier's (the covered wet but on
     /// Mobile-Low, which takes the open one).
     pub terrain_wet: Option<bool>,
-    /// `--tree-proxies on|off` (`dev` builds): whether a field kind with a canopy proxy casts it in the cascades
-    /// in its leaves' place (M6 G3, `FieldSettings::proxies`), the `tree-proxies` probe's two arms. `None`, the
-    /// default, is the tier's (on).
+    /// `--tree-proxies on|off|<metres>` (`dev` builds): whether a field kind with a canopy proxy casts it in the
+    /// cascades in its leaves' place (M6 G3, `FieldSettings::proxies`), the `tree-proxies` probe's three arms. `None`,
+    /// the default, is the tier's (on); a number is on too.
     pub tree_proxies: Option<bool>,
+    /// `--tree-proxies <metres>`: how far off a cascade's slice must begin for the proxies to cast into it (M6 line
+    /// 51, `FieldSettings::proxy_distance`); 0 casts them into every cascade, as G3 built them. `None`, the tier's.
+    pub tree_proxy_distance: Option<u32>,
     /// `--grass on|off` (`dev` builds): whether a zone's grass is placed about the camera, out to the tier's ring
     /// (M6 W15a, `FieldSettings::grass_ring`), or none, the `grass-ring-forest` probe's two arms. `None`, the default,
     /// is the tier's (on).
@@ -1927,6 +1931,7 @@ impl Options {
             foliage_field: FieldSettings {
                 enabled: self.foliage_field.unwrap_or(tier.foliage_field.enabled),
                 proxies: self.tree_proxies.unwrap_or(tier.foliage_field.proxies),
+                proxy_distance: self.tree_proxy_distance.unwrap_or(tier.foliage_field.proxy_distance),
                 grass_ring: if self.grass == Some(false) { 0 } else { tier.foliage_field.grass_ring },
                 spot_casters: self.field_spot_casters.unwrap_or(tier.foliage_field.spot_casters),
                 impostors: self.tree_impostors.unwrap_or(tier.foliage_field.impostors),
@@ -3779,10 +3784,17 @@ impl Options {
                              `dev` builds measure (`--features dev`)"
                         ));
                     }
-                    options.tree_proxies = Some(match value(name)?.as_str() {
+                    let raw = value(name)?;
+                    options.tree_proxies = Some(match raw.as_str() {
                         "on" => true,
                         "off" => false,
-                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                        other => {
+                            let metres = other.parse::<u32>().map_err(|_| {
+                                format!("{name} expects on, off or a distance in whole metres, got {other:?}")
+                            })?;
+                            options.tree_proxy_distance = Some(metres);
+                            true
+                        }
                     });
                 }
                 "--field-spot-casters" => {
@@ -8179,7 +8191,7 @@ mod tests {
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 76] = [
+        let flags: [&[&str]; 77] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8212,6 +8224,7 @@ mod tests {
             &["--terrain-object-lights", "off"],
             &["--terrain-wet", "off"],
             &["--tree-proxies", "off"],
+            &["--tree-proxies", "0"],
             &["--grass", "off"],
             &["--field-spot-casters", "off"],
             &["--tree-impostors", "off"],
@@ -8431,6 +8444,13 @@ mod tests {
             // M6 F4: `shared`, the shipping pass, is the default; anything else but `separate` is refused.
             assert!(!parse(&["--character-prepass", "shared"]).expect("shared").0.separate_prepasses);
             assert!(parse(&["--character-prepass", "both"]).unwrap_err().contains("separate or shared"));
+            // M6 line 51: a number casts the proxies from that distance, and is on.
+            let (options, _) = parse(&["--tree-proxies", "40"]).expect("a distance");
+            let field = options.render_settings_quietly(RenderSettings::default()).foliage_field;
+            assert_eq!((field.proxies, field.proxy_distance), (true, 40));
+            let field = plain.render_settings_quietly(RenderSettings::default()).foliage_field;
+            assert_eq!(field.proxy_distance, sapphire_render::foliage_field::PROXY_DISTANCE, "the tier's");
+            assert!(parse(&["--tree-proxies", "near"]).unwrap_err().contains("whole metres"));
             // M6 E1: `on`, the shipping test, is the default; off restores every effect drawn.
             assert!(!parse(&["--effects-view-test", "on"]).expect("on").0.effects_view_test_off);
             assert!(parse(&["--effects-view-test", "some"]).unwrap_err().contains("on or off"));

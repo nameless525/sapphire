@@ -1978,12 +1978,14 @@
             ),
             // G3: field trees casting their canopy proxies against their cards, on the sandbox's proxies stand
             // (`--foliage proxies`: the field's stand with its two trees cooked with levels and a proxy, seen from 30 m
-            // off the big tree). `proxies` is the tiers' (every tier casts them); `cards` (`--tree-proxies off`, `dev`
-            // builds alone) casts every leaf card's alpha test, as before G3. The kill line (G3's row: proxies save
-            // under 0.2 ms of Desktop-High's shadow pass) reads `gpu_shadows_us` on Desktop-High, here on a plain
-            // bench's fields, and `gpu shadows` on `tree-proxies-forest`, the same arms on `nature-forest`'s walk into
-            // the block, a forest's casters rather than two trees'. `field plants cast as proxies` and `as cards` say
-            // which arm cast what.
+            // off the big tree). `proxies` is the tiers': since line 51 only into a cascade whose slice of the view
+            // begins 20 m off or farther (the desktops' last; a nearer one's receivers read the hull's facets), so the
+            // phones cast their cards; `every` (`--tree-proxies 0`, `dev` builds alone) casts them into every cascade,
+            // as G3 built them; `cards` (`--tree-proxies off`) casts every leaf card's alpha test, as before G3. The
+            // kill line (G3's row: proxies save under 0.2 ms of Desktop-High's shadow pass) reads `gpu_shadows_us` on
+            // Desktop-High, here on a plain bench's fields, and `gpu shadows` on `tree-proxies-forest`, the same arms
+            // on `nature-forest`'s walk into the block, a forest's casters rather than two trees'. `field plants cast
+            // as proxies` and `as cards` say which arm cast what.
             (
                 name: "tree-proxies",
                 about: "field trees casting their canopy proxies into the cascades against their leaf cards",
@@ -1994,12 +1996,13 @@
                 read: [Gpu, Counts],
                 variants: [
                     (name: "proxies", args: []),
+                    (name: "every", args: ["--tree-proxies", "0"]),
                     (name: "cards", args: ["--tree-proxies", "off"]),
                 ],
                 rows: ["gpu_frame_us", "gpu_main_us", "gpu_shadows_us", "field plants cast as proxies", "field plants cast as cards"],
                 settles: ["G3"],
                 seen: [
-                    (row: "field plants cast as proxies", arm: Some("proxies"), least: 1),
+                    (row: "field plants cast as proxies", arm: Some("every"), least: 1),
                     (row: "field plants cast as cards", arm: Some("cards"), least: 1),
                 ],
             ),
@@ -2028,7 +2031,7 @@
                 seen: [(row: "field draws", least: 46)],
             ),
 
-            // G3's line where a forest casts: `tree-proxies`' two arms on `nature-forest`'s walk into the block.
+            // G3's line where a forest casts: `tree-proxies`' three arms on `nature-forest`'s walk into the block.
             (
                 name: "tree-proxies-forest",
                 about: "the forest's trees casting their canopy proxies into the cascades against their leaf cards",
@@ -2041,12 +2044,13 @@
                 read: [Gpu, Counts],
                 variants: [
                     (name: "proxies", args: []),
+                    (name: "every", args: ["--tree-proxies", "0"]),
                     (name: "cards", args: ["--tree-proxies", "off"]),
                 ],
                 rows: ["gpu frame", "gpu main", "gpu shadows", "field plants cast as proxies", "field plants cast as cards"],
                 settles: ["G3"],
                 seen: [
-                    (row: "field plants cast as proxies", arm: Some("proxies"), least: 71),
+                    (row: "field plants cast as proxies", arm: Some("every"), least: 71),
                     (row: "field plants cast as cards", arm: Some("cards"), least: 510),
                 ],
             ),

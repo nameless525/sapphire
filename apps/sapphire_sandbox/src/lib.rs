@@ -816,9 +816,10 @@
 //!   through its covered pipelines, or the ground stays dry in the rain and draws through its bare ones (`off`, as
 //!   before W24). Unset, the tier's: on but on Mobile-Low, whose ground darkens in the plain pipelines with no
 //!   shelter read, which either value clears. The `terrain-wet` probe's two arms.
-//! - `--tree-proxies on|off`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in the
-//!   cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
-//!   probe's two arms.
+//! - `--tree-proxies on|off|<metres>`: whether a field tree whose mesh carries a canopy proxy (M6 G3) casts it in
+//!   the cascades in its leaves' place (`on`), or casts its cards (`off`). Unset, the tier's: on. The `tree-proxies`
+//!   probe's three arms. A number is on, casting the proxies only into the cascades whose slice of the view begins
+//!   that many metres from the eye or farther (M6 line 51; the tier's 20, `0` every cascade, as G3 built them).
 //! - `--field-spot-casters on|off`: whether the foliage field's plants cast into the spot lights' shadow tiles (M6
 //!   G2d, `on`), or into the cascades alone (`off`). Unset, the tier's: on. The `field-spot-lights` probe's two arms.
 //! - `--tree-impostors on|off`: whether a field tree with an impostor atlas (M6 W16) draws impostors in its

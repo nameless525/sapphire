@@ -239,8 +239,8 @@ counted (the table's `walks:` line names the flags). Since M6 W1 the nature zone
 its probe grid and reflection probes; the `nature-walks:` line), and CI walks its two desktop walks beside the
 district's four, and nightly Desktop-Low's every-feature walk (`nature-all-desktop-low-dusk`, M6 W1b, Z3). Two
 local walks count what no rail reaches (M6 Z3): exit test 15's day (`exit-<tier>-day`, the `day` rail under
-`bench/nature/day.weather_plan.ron`: the storm, the snow and the aurora; it meets no strike yet, which Y9 and W8b
-owe) and the fight that ships with
+`bench/nature/day.weather_plan.ron`: the storm, a strike it lays at noon with `--strike`, the snow and the aurora)
+and the fight that ships with
 combat's effects at their caps (`fight-effects-heavy-<tier>-noon`, `bench/scale.ron`'s `fight-effects-heavy`, which
 needs the sandbox's dev build, so `cargo xtask counts` builds it too), each on Desktop-High and Mobile-Low.
 Since M6 V16b CI walks one more, `nature-moon-desktop-high-night` (the `nature-moon-walks:` line: the walk's first

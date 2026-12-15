@@ -345,6 +345,10 @@ pub(crate) struct Counted {
     /// `dropped_mesh_particles`, counted each frame).
     pub vfx_mesh_particles: u32,
     pub vfx_mesh_runs: u32,
+    /// Effect mesh layers the renderer drew (M6 Z3): its effect meshes less the mesh particles among them
+    /// (`VfxRenderStats::meshes` − `mesh_particles`), each an effect's shape at its age, a lightning strike's bolt
+    /// among them, which exit test 15's day holds.
+    pub vfx_mesh_layers: u32,
     pub combat_mesh_particles: u32,
     pub combat_mesh_particles_dropped: u64,
     pub world_mesh_particles: u32,
@@ -790,6 +794,7 @@ impl Counted {
             combat_ribbon_points_dropped: render.vfx.simulation.dropped_ribbon_points,
             vfx_ribbon_points: render.vfx.ribbon_points,
             vfx_mesh_particles: render.vfx.mesh_particles,
+            vfx_mesh_layers: render.vfx.meshes.saturating_sub(render.vfx.mesh_particles),
             vfx_mesh_runs: render.vfx.mesh_runs,
             combat_mesh_particles: render.vfx.simulation.mesh_particles,
             combat_mesh_particles_dropped: render.vfx.simulation.dropped_mesh_particles,
@@ -1107,7 +1112,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 421] = [
+pub(crate) static COUNT_ROWS: [CountRow; 422] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1421,6 +1426,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 421] = [
     // Mesh particles (M6 N7): those drawn and their runs' calls, and each world's written and dropped past the
     // tier's cap, which the `mesh-particles` probe reads on against off.
     row(EFFECTS, "vfx mesh particles", |c| u64::from(c.vfx_mesh_particles)),
+    // And the mesh layers drawn beside them (M6 Z3): an effect's own shapes, a strike's bolt among them, which exit
+    // test 15's day holds above 0 (`lightning flash` alone is the frame's light, lit with the bolt dropped).
+    row(EFFECTS, "vfx mesh layers", |c| u64::from(c.vfx_mesh_layers)),
     row(EFFECTS, "vfx mesh runs", |c| u64::from(c.vfx_mesh_runs)),
     row(EFFECTS, "combat mesh particles", |c| u64::from(c.combat_mesh_particles)),
     row(EFFECTS, "combat mesh particles dropped", |c| c.combat_mesh_particles_dropped),
@@ -1506,8 +1514,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 421] = [
     row(SKY, "storm cells", |c| u64::from(c.storm_cells)),
     row(SKY, "sky pipelines", |c| u64::from(c.sky_pipelines)),
     row(SKY, "sky optics", |c| u64::from(c.sky_optics)),
-    // The weather's lightning (M6 W8b, Z3): the frames a strike's flash lit. Exit test 15's day meets none yet
-    // (owed by Y9 and W8b), so every walk reads it not exercised.
+    // The weather's lightning (M6 W8b, Z3): the frames a strike's flash lit. Exit test 15's day lays one in its storm
+    // (`--strike`, since none of the plan's strikes falls on the walk at its seed); the `nature-moon-*-night` walks'
+    // storm strikes on its own; every other walk reads it not exercised.
     row(SKY, "lightning flash", |c| u64::from(c.lightning_flash)),
     // The storm deck's shadow on the world (M6 V12): the frames whose receivers took it, which the `cloud-shadows`
     // probe reads.

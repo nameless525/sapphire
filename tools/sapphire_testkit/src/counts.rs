@@ -182,13 +182,15 @@ pub const NATURE_ALL: Tour = Tour {
 /// Exit test 15's day (M6 Y9, Z3): the nature zone's `day` rail at 32 m/s from 07:00 at 600x under
 /// `bench/nature/day.weather_plan.ron`, through a storm starting, a cave entered, the blizzard, a snow region entered
 /// and an aurora night, as the sandbox's `exit_runs_day` holds it for hitches. It's what makes the storm's cells, the
-/// snow's cover and press, the cloud deck's shadows and the sky's optics count here: no other walk reaches them. It
-/// meets no strike yet (`world events` and `lightning flash` read not exercised): Y9 and W8b owe one.
+/// snow's cover and press, the cloud deck's shadows and the sky's optics count here: no other walk reaches them. And
+/// the same strike as `exit_runs_day` lays (`--strike 30,0,600`: 12:00, the storm's middle, straight ahead 600 m out,
+/// M6 Z3), since none of the plan's strikes falls on the walk at its seed: `lightning flash` counts its flash, and
+/// `vfx mesh layers` its bolt. `world events` stays not exercised: the bolt fires no events.
 pub const EXIT_DAY: Tour = Tour {
     course: Course::Zone { zone: "nature", rail: "day:32" },
     frames: 7_000,
     prefix: "exit-",
-    extra: &["--day-length", "144"],
+    extra: &["--day-length", "144", "--strike", "30,0,600"],
     files: &[("--weather-plan", "bench/nature/day.weather_plan.ron")],
     dev: false,
 };
@@ -920,7 +922,8 @@ mod tests {
         let args = [day.args(), day.file_args(root)].concat().join(" ");
         assert!(args.contains("--zone nature --zone-walk day:32 --time-of-day 7"), "{args}");
         let plan = root.join("bench/nature/day.weather_plan.ron");
-        assert!(args.ends_with(&format!("--day-length 144 --weather-plan {}", plan.display())), "{args}");
+        let tail = format!("--day-length 144 --strike 30,0,600 --weather-plan {}", plan.display());
+        assert!(args.ends_with(&tail), "the day's own strike, and its plan: {args}");
         let fight = select(&["fight-effects-heavy-mobile-low-noon".to_owned()]).unwrap()[0];
         let args = [fight.args(), fight.file_args(root)].concat().join(" ");
         assert!(!args.contains("--zone"), "{args}");

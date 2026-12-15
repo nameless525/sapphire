@@ -1568,16 +1568,11 @@ fn the_every_feature_walk_plays_with_no_hitch_cold_and_warm() {
 }
 
 /// Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): the zone's `day` rail at 600x under
-/// `bench/nature/day.weather_plan.ron`, from 07:00 through a storm starting, a cave entered, the blizzard, a snow
-/// region entered and an aurora night, counted cold and then warm on Desktop-High and Mobile-Low.
+/// `bench/nature/day.weather_plan.ron`, from 07:00 through a storm starting, a strike, a cave entered, the blizzard, a
+/// snow region entered and an aurora night, counted cold and then warm on Desktop-High and Mobile-Low.
 /// Each run's row reads no first use, nothing built on the frame's thread, no wait and nothing rebuilt; and its count
-/// rows show precipitation fell, the snow covered, the cave's dark drew and the sky's optics drew (M6 Z3: the
-/// aurora, from 21:30). The strike isn't held: `world events` counts the world's effects' own events, and the
-/// strike's bolt is a spawned effect with none, which no row counts as spawned either (`world effects spawned` is
-/// the zone's placed effects); and `lightning flash`, the frames a strike's flash lit, reads not exercised on this
-/// walk's drawn frames at the plan's seed (M6 Z3, on Metal), so no strike in view falls on one. **This walk meets
-/// no strike yet:** exit test 15's first strike is owed by Y9 and W8b (a `--strike` in the walk's storm, and the
-/// bolt's pipelines prewarmed at a trip, which W8b left unbuilt).
+/// rows show precipitation fell, the snow covered, the cave's dark drew, the sky's optics drew (M6 Z3: the aurora,
+/// from 21:30) and a strike's flash lit drawn frames ([`EXIT_DAY_STRIKE`]).
 ///
 /// One in seven drawn, as Y9's walk: the shortest of them, the lightning's flash, lives 33 frames. A frame not drawn
 /// misses no pipeline (M6 Z3): it steps, prepares and records as a drawn one does, and only skips executing the graph
@@ -1601,7 +1596,21 @@ fn the_exit_runs_day_plays_with_no_hitch_cold_and_warm_on_mobile_low() {
     exit_runs_day("mobile-low");
 }
 
-/// Exit test 15's day walked cold and then warm on `tier`, each run held to no hitch, with its count rows.
+/// The strike laid in exit test 15's day (M6 Z3, `--strike`): at 12:00, 30 s of the world's clock after 07:00 at 600x
+/// (tick 1,800), straight ahead of the camera and 600 m out. The plan's own strikes are a pure function of its seed,
+/// the clock and the camera's 200 m cell, and at seed 7 none of them falls on the walk (M6 Z3, on Metal), so the
+/// walk lays its own. Noon is the storm's middle: settled since 10:30 (tick 1,260) and an hour and twenty minutes
+/// before the cave (13:20), so the camera is out under the deck and the bolt stands in the open, inside the
+/// weather's own band (300 to 1,600 m) on its near side. Its flash lives 0.55 s, so drawn frames see it on both
+/// tiers (four or five: 33 ticks lit, a tick a frame, a frame in seven drawn), and its bolt draws through the load's
+/// declared `lightning_bolt` (`vfx mesh layers`). The counted tour of the same day lays the same strike
+/// (`sapphire_testkit`'s `counts::EXIT_DAY`).
+#[cfg(feature = "dev")]
+const EXIT_DAY_STRIKE: &str = "30,0,600";
+
+/// Exit test 15's day walked cold and then warm on `tier`, each run held to no hitch, with its count rows. The
+/// strike's own events aren't held: `world events` counts the world's effects' own events, and the bolt, a mesh
+/// effect, fires none.
 #[cfg(feature = "dev")]
 fn exit_runs_day(tier: &str) {
     let content = district_content();
@@ -1624,9 +1633,16 @@ fn exit_runs_day(tier: &str) {
             "144",
             "--weather-plan",
             plan.to_str().expect("UTF-8"),
+            "--strike",
+            EXIT_DAY_STRIKE,
         ];
         let log = walked_with_no_hitch(&content, &what, tier, &args);
-        for row in ["precipitation drops", "cover snow", "dark fog volumes drawn", "sky optics"] {
+        // The strike's flash, and its bolt drawn (`lightning flash` is the frame's light, lit with the bolt dropped).
+        let strike = ["lightning flash", "vfx mesh layers"];
+        for row in ["precipitation drops", "cover snow", "dark fog volumes drawn", "sky optics"]
+            .into_iter()
+            .chain(strike)
+        {
             assert!(count_row(&log, row, "total") > 0, "{what}: no {row}");
         }
     }

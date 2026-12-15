@@ -3515,8 +3515,10 @@ impl Content {
         self.zone_terrain = None;
     }
 
-    /// Declares the arriving zone's `draws`, what its trip warmed up for it, in place of the last zone's
-    /// ([`Self::pipeline_inventory`], M6 Z1c): what a renderer made from here on builds for it.
+    /// Declares the arriving zone's `draws` ([`Self::zone_draws`]) in place of the last zone's
+    /// ([`Self::pipeline_inventory`], M6 Z1c): what a renderer made from here on builds for it. Its trip warmed these
+    /// and what the zone may start among the world's effects, which the stage declares itself once it has arrived,
+    /// as after a load (`scene::EffectPipelines::zone_starts`, line 51).
     /// Leaves out what `--inventory-without` does, as the trip's warm-up did.
     pub(crate) fn arrive_zone_draws(&mut self, mut draws: PipelineInventory) {
         if let Some(entry) = &self.left_out_of_zones {

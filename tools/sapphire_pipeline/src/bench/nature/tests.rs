@@ -521,11 +521,6 @@ fn a_preset_scatters_trees() {
     assert!(ci_trees > 300 && budget_trees > 2 * ci_trees, "{ci_trees} against {budget_trees}");
 }
 
-/// The forest block is a foliage document the zone names (M6 G2b): every species of the trees part at every age
-/// the zone lists, as trees, and G6b's plants and grass clumps as cover, each a model the parts make; placed clear of
-/// the walks and the water; checked as the cook checks it; the same bytes each time it's generated, and `budget`'s
-/// cover four times `ci`'s, its grass the same (M6 G11: no cook holds it). The meadow's grass and flowers are grass
-/// rules on its own layer.
 /// Every effect the forest's trees shed (M6 G5) is mesh particles in banded light and nothing else: the two families
 /// a trip into a zone with plants warms before its foliage can be read, which names them (`Content::zone_draws`, M6
 /// N16, line 51). A shed of sprites, strips, stateless particles, mesh layers, decals or bends would build on its first
@@ -552,6 +547,11 @@ fn what_the_forest_sheds_is_banded_mesh_particles_alone() {
     }
 }
 
+/// The forest block is a foliage document the zone names (M6 G2b): every species of the trees part at every age
+/// the zone lists, as trees, and G6b's plants and grass clumps as cover, each a model the parts make; placed clear of
+/// the walks and the water; checked as the cook checks it; the same bytes each time it's generated, and `budget`'s
+/// cover four times `ci`'s, its grass the same (M6 G11: no cook holds it). The meadow's grass and flowers are grass
+/// rules on its own layer.
 #[test]
 fn the_forest_is_a_foliage_document_the_zone_names() {
     use sapphire_zone::foliage::{Avoid, FoliageModel};

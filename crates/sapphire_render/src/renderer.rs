@@ -2565,12 +2565,14 @@ impl Renderer {
         self.mip_streaming.replaced(old, last_read, how, copied, rebinds);
     }
 
-    /// Notes that texture `id` changed in place (hot reload): the shadows of what casts reading it.
+    /// Notes that texture `id` changed in place (hot reload): the shadows of what casts reading it, and the sky
+    /// cube's faces if the sky draws with it (M6 line 51).
     fn texture_rewritten(&mut self, id: AssetId) {
-        let (shadows, field) = (&mut self.shadows, &mut self.field);
+        let (shadows, field, sky) = (&mut self.shadows, &mut self.field, &mut self.sky);
         self.materials.binding(id, |material| {
             shadows.texture_changed(material);
             field.texture_changed(material);
+            sky.texture_rewritten(material);
         });
     }
 

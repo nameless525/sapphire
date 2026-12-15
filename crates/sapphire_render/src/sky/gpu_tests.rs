@@ -10,7 +10,7 @@ use glam::{Quat, Vec3, Vec4};
 use half::f16;
 use sapphire_assets::AssetId;
 use sapphire_assets::material::{CloudLayer, CloudShading, Material, MaterialDocument, SkyMaterial};
-use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat};
+use sapphire_assets::texture::{Swizzle, Texture, TextureDesc, TextureFormat, TextureTail};
 use sapphire_look::{HALO_RING, PRIMARY_BOW, SECONDARY_BOW};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -180,23 +180,9 @@ impl Harness {
 
     /// Uploads a linear `Rgba16Float` texture `width` × `height`, each texel `texel(u, v)` at its
     /// center.
-    fn texture(&self, (width, height): (u32, u32), texel: impl Fn(f32, f32) -> [f32; 4]) -> GpuTexture {
-        let mut bytes = Vec::with_capacity((width * height * 8) as usize);
-        for y in 0..height {
-            for x in 0..width {
-                let value = texel((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
-                for channel in value {
-                    bytes.extend_from_slice(&f16::from_f32(channel).to_le_bytes());
-                }
-            }
-        }
-        let desc = TextureDesc {
-            format: TextureFormat::Rgba16Float,
-            width,
-            height,
-            mip_level_count: 1,
-            swizzle: Swizzle::IDENTITY,
-        };
+    fn texture(&self, size: (u32, u32), texel: impl Fn(f32, f32) -> [f32; 4]) -> GpuTexture {
+        let bytes = texels(size, texel);
+        let desc = texels_desc(size);
         GpuTexture::upload(&self.gpu, &Texture { desc, levels: vec![&bytes] }, "sky test").expect("texture")
     }
 
@@ -222,6 +208,31 @@ impl Harness {
         cirrus: &GpuTexture,
     ) -> MaterialHandle {
         self.sky_material(material, &[(material.clouds.map, clouds), (material.cirrus.map, cirrus)])
+    }
+}
+
+/// A `width` × `height` `Rgba16Float` level of `texel` at each texel's center (u right, v down, 0 to 1).
+fn texels((width, height): (u32, u32), texel: impl Fn(f32, f32) -> [f32; 4]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity((width * height * 8) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            let value = texel((x as f32 + 0.5) / width as f32, (y as f32 + 0.5) / height as f32);
+            for channel in value {
+                bytes.extend_from_slice(&f16::from_f32(channel).to_le_bytes());
+            }
+        }
+    }
+    bytes
+}
+
+/// [`texels`]' shape: one level.
+fn texels_desc((width, height): (u32, u32)) -> TextureDesc {
+    TextureDesc {
+        format: TextureFormat::Rgba16Float,
+        width,
+        height,
+        mip_level_count: 1,
+        swizzle: Swizzle::IDENTITY,
     }
 }
 
@@ -990,7 +1001,7 @@ fn the_sky_cube_draws_no_face_while_the_sky_stands_still() {
         let handle = harness.upload_clouds(&cloud_material([0.01, 0.02]), &clouds, &cirrus);
         (harness, handle, [clouds, cirrus])
     };
-    let (mut harness, handle, _maps) = new_harness();
+    let (mut harness, handle, maps) = new_harness();
     let sky = |handle: MaterialHandle, seconds: f64, stars: f32| {
         move |packet: &mut FramePacket| {
             packet.time_seconds = seconds;
@@ -1045,6 +1056,22 @@ fn the_sky_cube_draws_no_face_while_the_sky_stands_still() {
     }
     harness.render(sky(handle, 3.0, 0.9));
     assert_eq!(faces(&harness), (20, None), "caught up again");
+    // The clouds' map written over in place, as hot reload writes it: its group is the same object, yet all six are
+    // drawn again from the new map, in turn, then none.
+    let still = read_faces(&harness);
+    let clouds = cloud_material([0.01, 0.02]).clouds.map.expect("a map");
+    let bytes = texels((16, 16), |u, v| [1.0 - v, 0.5, u, 1.0 - u]);
+    let tail =
+        TextureTail { texture: Texture { desc: texels_desc((16, 16)), levels: vec![&bytes] }, above: 0 };
+    harness.renderer.rewrite_texture_tail(clouds, &maps[0], &tail).expect("rewritten");
+    for face in 0..CUBE_FACES as u8 {
+        harness.render(sky(handle, 3.0, 0.9));
+        assert_eq!(faces(&harness), (21 + u64::from(face), Some(face)), "the turn after a rewrite");
+    }
+    harness.render(sky(handle, 3.0, 0.9));
+    assert_eq!(faces(&harness), (26, None), "caught up with the new map");
+    let rewritten = read_faces(&harness);
+    assert!(rewritten != still, "the faces show the new map");
 }
 
 /// Samples `cube` the way its readers will, through a cube view: a `width` × `height`

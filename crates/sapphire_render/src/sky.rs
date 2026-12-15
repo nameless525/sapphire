@@ -111,7 +111,8 @@
 //!   clouds) draws none once the six have caught up. A cube that has caught up starts its next turn
 //!   at +X, so two renderers that reach the same still sky by different ways turn alike from there.
 //!   The first frame drawn after held ones (M6 F7) draws every face still due at once, as the held
-//!   frames would have under their still sky.
+//!   frames would have under their still sky. A texture of the material written over in place (hot
+//!   reload) is a change too, though its group compares the same.
 //! - **Faces** are WebGPU's (+X, −X, +Y, −Y, +Z, −Z), each oriented as a cube-map lookup reads
 //!   it; the face pass draws the same shader through a view of the face (`cube_face_camera`).
 //! - It is a persistent texture, outside the frame graph like the renderer's buffers: its pass
@@ -763,23 +764,64 @@ struct SkyCube {
     faces: [wgpu::TextureView; 6],
     /// The whole cube, for readers.
     view: wgpu::TextureView,
-    schedule: FaceSchedule,
+    history: CubeHistory<CubeInputs>,
     turn: FaceTurn,
-    /// What the last recorded frame drew its faces from, or would have.
-    drawn_from: Option<CubeInputs>,
     /// What the last recorded frame changed, for [`Sky::frame_lost`].
     before: CubeBefore,
 }
 
-/// [`SkyCube`]'s schedule, turn and inputs before the last recorded frame took its faces, and the counters of
-/// [`SkyStats`] that followed.
+/// [`SkyCube`]'s turn before the last recorded frame took its faces, and the counters of [`SkyStats`] that followed.
 #[derive(Clone, Debug)]
 struct CubeBefore {
-    schedule: FaceSchedule,
     turn: FaceTurn,
-    drawn_from: Option<CubeInputs>,
     cube_faces: u64,
     last_face: Option<u8>,
+}
+
+/// What the cube's faces were drawn from and the schedule that follows it (M6 line 51), and both as they were before
+/// the last recorded frame, for [`Sky::frame_lost`]. Generic only so the unit tests can draw from a material's index
+/// alone: the sky draws from [`CubeInputs`].
+#[derive(Clone, Debug)]
+struct CubeHistory<I> {
+    schedule: FaceSchedule,
+    /// What the last recorded frame drew its faces from, or would have.
+    drawn_from: Option<I>,
+    /// The schedule and what was drawn from before the last recorded frame.
+    before: (FaceSchedule, Option<I>),
+}
+
+impl<I: Clone + PartialEq> CubeHistory<I> {
+    fn new(interval: u32) -> Self {
+        let schedule = FaceSchedule::new(interval);
+        Self { schedule, drawn_from: None, before: (schedule, None) }
+    }
+
+    /// The faces a frame drawing from `inputs` draws as it's recorded.
+    fn record(&mut self, inputs: I) -> Range<u32> {
+        let changed = self.drawn_from.as_ref() != Some(&inputs);
+        self.before = (self.schedule, self.drawn_from.replace(inputs));
+        self.schedule.faces_due(changed)
+    }
+
+    /// A texture was written over in place, which the inputs that `bind` it read: every face is due again if the last
+    /// recorded frame drew from them, and if the frame before it did, in the schedule a lost frame gives back (the
+    /// last frame drew from other inputs, the texture changed under those it gives back).
+    fn rewritten(&mut self, binds: impl Fn(&I) -> bool) {
+        if self.drawn_from.as_ref().is_some_and(&binds) {
+            self.schedule.rewritten();
+        }
+        if self.before.1.as_ref().is_some_and(&binds) {
+            self.before.0.rewritten();
+        }
+    }
+
+    /// The last recorded frame never ran: its faces are due again, and the next frame compares with what the last
+    /// that ran drew from.
+    fn frame_lost(&mut self) {
+        let (schedule, drawn_from) = self.before.clone();
+        self.schedule.restore(schedule);
+        self.drawn_from = drawn_from;
+    }
 }
 
 /// What the cube's faces are drawn from (M6 line 51): the cube's share of the sky's uniforms and of the frame's,
@@ -791,8 +833,10 @@ struct CubeInputs {
     frame: CubeFrame,
     /// The variant, which new shaders replace.
     pipeline: wgpu::RenderPipeline,
-    /// The material's group 3, made again when a texture of it is raised or lowered, or its payload replaced.
+    /// The material's group 3, made again when a texture of it is raised or lowered, or its payload replaced (a
+    /// texture written over in place keeps it: [`Sky::texture_rewritten`]), and the material's index.
     material: wgpu::BindGroup,
+    material_index: u32,
     /// The sky's group 2, made again when the storm's noise is first made.
     group: wgpu::BindGroup,
 }
@@ -803,6 +847,7 @@ impl PartialEq for CubeInputs {
             && bytemuck::bytes_of(&self.frame) == bytemuck::bytes_of(&other.frame)
             && self.pipeline == other.pipeline
             && self.material == other.material
+            && self.material_index == other.material_index
             && self.group == other.group
     }
 }
@@ -835,6 +880,7 @@ impl CubeFrame {
 /// has caught up starts again at the first face (+X), as the first fill leaves it, so a cube that has caught up
 /// turns the same way whatever came before (the relight's slices too, `ambient`'s `RelightSchedule`). The first
 /// frame drawn after held ones ([`Self::held`]) draws every face at once if any is due, and the cube has caught up.
+/// A texture written over in place counts as a change ([`Self::rewritten`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FaceSchedule {
     interval: u32,
@@ -847,11 +893,21 @@ struct FaceSchedule {
     filled: bool,
     /// Frames were held since the last recorded one ([`Self::held`]).
     held: bool,
+    /// A texture the faces read was written over in place since the last recorded frame ([`Self::rewritten`]).
+    rewritten: bool,
 }
 
 impl FaceSchedule {
     fn new(interval: u32) -> Self {
-        Self { interval: interval.max(1), waited: 0, next_face: 0, due: 0, filled: false, held: false }
+        Self {
+            interval: interval.max(1),
+            waited: 0,
+            next_face: 0,
+            due: 0,
+            filled: false,
+            held: false,
+            rewritten: false,
+        }
     }
 
     /// A frame held the scene under a modal screen (M6 F7) and drew no face: the frames a hold skips would have
@@ -861,9 +917,17 @@ impl FaceSchedule {
         self.held = true;
     }
 
+    /// A texture the faces read was written over in place (hot reload, `Renderer::rewrite_texture_level` and
+    /// `_tail`): its group is the same object, so [`CubeInputs`] can't tell, and the next recorded frame counts as a
+    /// change.
+    fn rewritten(&mut self) {
+        self.rewritten = true;
+    }
+
     /// The faces the next recorded frame draws, whose inputs `changed` since the last recorded frame's.
     fn faces_due(&mut self, changed: bool) -> Range<u32> {
         let held = std::mem::take(&mut self.held);
+        let changed = changed | std::mem::take(&mut self.rewritten);
         if !self.filled {
             *self = Self { filled: true, ..Self::new(self.interval) };
             return 0..CUBE_FACES;
@@ -895,12 +959,14 @@ impl FaceSchedule {
     }
 
     /// Goes back to `before`, as the last call to [`Self::faces_due`] found it, since the frame
-    /// it was for never ran, but keeps a fresh start since (new shaders: every face is due) and a hold.
+    /// it was for never ran, but keeps a fresh start since (new shaders: every face is due), a hold and a texture
+    /// rewritten.
     fn restore(&mut self, before: Self) {
-        let (filled, held) = (self.filled, self.held);
+        let (filled, held, rewritten) = (self.filled, self.held, self.rewritten);
         *self = before;
         self.filled &= filled;
         self.held |= held;
+        self.rewritten |= rewritten;
     }
 }
 
@@ -1257,15 +1323,15 @@ impl Sky {
     pub(crate) fn set_cube_interval(&mut self, interval: u32) {
         let interval = interval.clamp(1, SkySettings::MAX_CUBE_INTERVAL);
         self.settings.cube_interval = interval;
-        self.cube.schedule.interval = interval;
-        self.cube.before.schedule.interval = interval;
+        self.cube.history.schedule.interval = interval;
+        self.cube.history.before.0.interval = interval;
     }
 
     /// Draws with `pipelines` from the next frame, which draws every face of the cube again, as
     /// the first frame does, so the cube shows the new shaders at once.
     pub(crate) fn set_pipelines(&mut self, pipelines: SkyPipelines) {
         self.pipelines = pipelines;
-        self.cube.schedule = FaceSchedule::new(self.settings.cube_interval);
+        self.cube.history.schedule = FaceSchedule::new(self.settings.cube_interval);
     }
 
     /// Sets the fog volumes' constants (M6 V2) and builds the main pass's variants built so far again with
@@ -1478,6 +1544,7 @@ impl Sky {
             .map_or((SkyUniforms::zeroed(), self.default_material, Layers::default()), |p| {
                 (p.uniforms, p.material, p.layers)
             });
+        let material_index = material.index() as u32;
         let material = materials[material.index()].bind_group();
         let built = "`prepare` builds every variant its sky material can draw, the plainest at creation";
         let pipeline = self.pipelines.main[layers.index()].as_ref().expect(built);
@@ -1487,19 +1554,17 @@ impl Sky {
             frame: CubeFrame::of(frame),
             pipeline: cube_pipeline.clone(),
             material: material.clone(),
+            material_index,
             group: self.bind_group.clone(),
         };
-        let changed = self.cube.drawn_from.as_ref() != Some(&inputs);
         self.cube.before = CubeBefore {
-            schedule: self.cube.schedule,
             turn: self.cube.turn,
-            drawn_from: self.cube.drawn_from.replace(inputs),
             cube_faces: self.stats.cube_faces,
             last_face: self.stats.last_face,
         };
-        let faces = self.cube.schedule.faces_due(changed);
+        let faces = self.cube.history.record(inputs);
         if let Some(look) = look {
-            self.cube.turn.follow(look, faces.clone(), self.cube.schedule.caught_up());
+            self.cube.turn.follow(look, faces.clone(), self.cube.history.schedule.caught_up());
         }
         self.stats.last_face = None;
         if !faces.is_empty() {
@@ -1520,16 +1585,22 @@ impl Sky {
     /// A frame held the scene (M6 F7) and recorded nothing of the sky: the next that records draws every cube face
     /// due at once, as the frames held would have under their still sky (M6 line 51).
     pub(crate) fn follow_hold(&mut self) {
-        self.cube.schedule.held();
+        self.cube.history.schedule.held();
+    }
+
+    /// Texture data of material `material` (its index) was written over in place (hot reload): if the cube was last
+    /// drawn with it, or the frame before was and the last is lost, every face is due again, since its group, the
+    /// same object, compares the same (M6 line 51).
+    pub(crate) fn texture_rewritten(&mut self, material: u32) {
+        self.cube.history.rewritten(|inputs| inputs.material_index == material);
     }
 
     /// The frame [`Self::record`] took its cube faces for never ran: they are due again, and what it drew them
     /// from is forgotten, so the next frame compares with the last that ran.
     pub(crate) fn frame_lost(&mut self) {
-        let CubeBefore { schedule, turn, drawn_from, cube_faces, last_face } = self.cube.before.clone();
-        self.cube.schedule.restore(schedule);
+        let CubeBefore { turn, cube_faces, last_face } = self.cube.before.clone();
+        self.cube.history.frame_lost();
         self.cube.turn = turn;
-        self.cube.drawn_from = drawn_from;
         (self.stats.cube_faces, self.stats.last_face) = (cube_faces, last_face);
     }
 
@@ -1650,10 +1721,10 @@ impl SkyCube {
             dimension: Some(wgpu::TextureViewDimension::Cube),
             ..Default::default()
         });
-        let schedule = FaceSchedule::new(settings.cube_interval);
+        let history = CubeHistory::new(settings.cube_interval);
         let turn = FaceTurn::default();
-        let before = CubeBefore { schedule, turn, drawn_from: None, cube_faces: 0, last_face: None };
-        Self { texture, faces, view, schedule, turn, drawn_from: None, before }
+        let before = CubeBefore { turn, cube_faces: 0, last_face: None };
+        Self { texture, faces, view, history, turn, before }
     }
 
     fn format(&self) -> wgpu::TextureFormat {
@@ -2244,6 +2315,42 @@ mod tests {
         assert_eq!(faces, expected);
         assert!(schedule.caught_up());
         assert_eq!([false, true, false].map(|changed| schedule.faces_due(changed)), [0..0, 0..0, 0..1]);
+    }
+
+    #[test]
+    fn a_texture_rewritten_in_place_makes_every_face_due() {
+        let mut schedule = FaceSchedule::new(1);
+        assert_eq!([true, false].map(|changed| schedule.faces_due(changed)), [0..6, 0..0]);
+        schedule.rewritten();
+        let before = schedule;
+        assert_eq!(schedule.faces_due(false), 0..1, "a change, though the inputs compare the same");
+        // A lost frame gives it back.
+        schedule.restore(before);
+        let faces: Vec<_> = (0..7).map(|_| schedule.faces_due(false)).collect();
+        assert_eq!(faces, [0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 0..0]);
+    }
+
+    #[test]
+    fn a_texture_rewritten_under_a_lost_frame_redraws_what_the_last_frame_run_drew() {
+        // Materials by index, as `Sky::texture_rewritten` tells them: 1 and 2.
+        let mut history = CubeHistory::new(1);
+        assert_eq!([1, 1].map(|material| history.record(material)), [0..6, 0..0], "frame N-1 draws from 1");
+        assert_eq!(history.record(2), 0..1, "frame N records 2");
+        history.rewritten(|&material| material == 1);
+        history.frame_lost();
+        let faces: Vec<_> = (0..7).map(|_| history.record(1)).collect();
+        assert_eq!(
+            faces,
+            [0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 0..0],
+            "1's new texture, though 1 compares the same"
+        );
+        // Had frame N run, 2's faces go on with no more due; nor does a rewrite of a material drawn from by neither.
+        assert_eq!(history.record(2), 0..1);
+        history.rewritten(|&material| material == 1);
+        let faces: Vec<_> = (0..6).map(|_| history.record(2)).collect();
+        assert_eq!(faces, [1..2, 2..3, 3..4, 4..5, 5..6, 0..0]);
+        history.rewritten(|&material| material == 1);
+        assert_eq!(history.record(2), 0..0);
     }
 
     #[test]

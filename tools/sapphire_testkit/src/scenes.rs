@@ -1694,11 +1694,19 @@ mod tests {
         assert!(!needs(Selection::Scene(&shipping.name)));
         let dev: Vec<&Scene> = scenes.iter().filter(|scene| scene.dev).collect();
         assert_eq!(needs(Selection::All), !dev.is_empty());
+        let adapter = Adapter::of_this_run();
         for scene in dev {
             assert!(needs(Selection::Scene(&scene.name)), "{}", scene.name);
             let refused =
                 run(&paths, Mode::Compare, Selection::Scene(&scene.name), DEFAULT_SCENE_TIMEOUT).unwrap_err();
-            assert!(refused.contains("--dev-sandbox"), "{refused}");
+            // A backend that can't sample the mobile cook refuses such a scene for that first, as it selects it,
+            // before asking for a sandbox (`cook-deform-trench-mobile-high` on lavapipe and WARP).
+            let why = if scene.cook == Cook::Mobile && !adapter.mobile_cook {
+                CANT_DRAW_MOBILE
+            } else {
+                "--dev-sandbox"
+            };
+            assert!(refused.contains(why), "{refused}");
         }
     }
 

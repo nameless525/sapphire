@@ -98,8 +98,9 @@
 //!   clearing, out of every volume's reach; CI's backends hold those goldens too.
 //! - **Walks** (`walks`): rails a zone walk follows (`--zone-walk <name>`), each point at the terrain's height:
 //!   `walk` along the river and the lake to the clearing, `forest` into the forest block, `overlook` standing
-//!   over it, `edge` along its east edge where the meadow meets its floor (W13b), `shore_edge` along the coast's
-//!   west edge where the meadow meets the sand (W21), `coast` along the shore,
+//!   over it, `overlook_turn` turning in place there, west to east, in 4 s at 0.7854 m/s (M6 W25), `edge`
+//!   along its east edge where the meadow meets its floor (W13b), `shore_edge` along the coast's west edge where
+//!   the meadow meets the sand (W21), `coast` along the shore,
 //!   `coast_dive` down the beach, `lake_shore` on the lake's west shore facing its floaters (M6 H5), `valley` down into
 //!   the valley's mist and out across its floor (M6 V2), `cave` up the mound and through the tunnel into the cave's
 //!   chamber (M6 V3), `pit` along the cave mound's foot to the cut (W13c), `trail` out across the frozen pond's snow

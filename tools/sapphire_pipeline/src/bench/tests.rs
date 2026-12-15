@@ -75,7 +75,7 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "f4266659e884a0f14f849a6b282aa13f794cc50ece9d29cd166fdea6526a85ab"),
+        ("nature", "d0dcbe5407b734b2655201553e1aa73eed723e9c15df9469a9a3bdc5ca02c75e"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/ground", "b63397d0656c8ed69601c884a78275aab252a10786328d49cac7c406beebc8c2"),
@@ -113,25 +113,26 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and cover are integer
 /// hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A package that fills one of
 /// its areas moves them on purpose (m6-plan, W1): pin them again then, and the orchestrator re-baselines the units the
-/// change moves. W22b's scale cues (the ruins, the fences and the worn path), the rocks' keep-offs and the far rocks
-/// flagged as far dressing moved them last, after H8a's water presets and info textures, after V10c's lamp posts and
-/// light, after W22's land and horizon (the land's shaping, the rocks and outcrops, the far ring and the markers gone),
-/// after N16's mist, then G11's meadow (its cover, the clearing's short grass, its grass rules and groves, and W1's
-/// tufts gone), after W21's ground look (its surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather
-/// states, G4b's foliage documents (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail
-/// and the bench days' morning key, H5's floaters, V9's ambient life and V10's lamps along the walk.
+/// change moves. W25's `overlook_turn` rail moved them last (the zone document's splines alone), after W22b's scale
+/// cues (the ruins, the fences and the worn path), the rocks' keep-offs and the far rocks flagged as far dressing,
+/// after H8a's water presets and info textures, after V10c's lamp posts and light, after W22's land and horizon (the
+/// land's shaping, the rocks and outcrops, the far ring and the markers gone), after N16's mist, then G11's meadow (its
+/// cover, the clearing's short grass, its grass rules and groves, and W1's tufts gone), after W21's ground look (its
+/// surfaces, rock, tint and layer order), N15's bloom scatter, W24's weather states, G4b's foliage documents
+/// (`FoliageDocument` 5), W1b's `all` rail, W20's day and desaturation, Y9's `day` rail and the bench days' morning
+/// key, H5's floaters, V9's ambient life and V10's lamps along the walk.
 #[test]
 fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "66860acdee58dd44a401509a7ce398abd99387293cf07edabc9145a8b0ca8fde \
-             2395122f89e53d06f13ba2ef8d63c960e4e36addcea9ee47e52ddf0d46966dcb",
+            "471070cbd2bc6d95d472fa96b29d41598c40d150b71c04d70a6a5c5e0091632e \
+             93c713071cc79d6c47801a33fdac303adba56c7df81c4b21fadf88243d9072c2",
         ),
         (
             Preset::Budget,
-            "517eb47252b0ca422d27e93d6fd77f3703b03310df38ce70f45f6f49c46cefed \
-             60602b9e7d68e0324bbe75c5aaaa07a4be3656bc0ace7be8eda0d68b814b61fc",
+            "0c50b41993dfb31be65924e921b70bee82faede22151c353322367b703f40857 \
+             6e1d5e2ecef110d1903639a3ee5e9c34c083da5b872ca30565287c1c1bd8236b",
         ),
     ];
     let dir = TempDir::new("bench_nature");

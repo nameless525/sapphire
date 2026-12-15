@@ -66,7 +66,7 @@ hand the district's builder over, so a `dev` sandbox plays it, with the hub's pe
 The nature zone (M6 W1) cooks beside the district, as `zone_nature.spack`, and opens the same way: `--zone nature
 --zone-walk walk --time-of-day 19.75` walks its 790 m from the north meadow down the river's west bank, past the lake's
 west shore into the clearing, in the rain its weather plan has from 19:00 (`--weather-state <state>` holds another of
-its states); `forest`, `overlook`, `afar` (the forest from the meadow 120 m off its edge, M6 W16), `edge`, `shore_edge`, `coast`,
+its states); `forest`, `overlook`, `overlook_turn` (a half turn in place over it, west to east, 4 s at `:0.7854`, M6 W25), `afar` (the forest from the meadow 120 m off its edge, M6 W16), `edge`, `shore_edge`, `coast`,
 `coast_dive`, `valley` (down into the valley's mist, M6 V2), `pit` (along the cave mound's foot to its cut, M6
 W13c) and `all` (the every-feature walk, M6 W1b: forest, pond, cave, valley, coast and under the sea, `nature-all`)
 are its other walks. Its fight is

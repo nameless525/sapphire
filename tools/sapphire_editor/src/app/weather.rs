@@ -235,16 +235,24 @@ impl Editor {
         Some(self.capture_of(&scrubbed, &view))
     }
 
+    /// Whether eye adaptation's reading of the stage at `view` is still to come (M6 V4): the stage hasn't drawn the
+    /// view and look the pane shows, or nothing it has drawn since is read back. None with the preview off.
+    fn eye_to_come(&self, view: &WeatherView) -> bool {
+        let look = self.weather.shown.as_ref().and_then(|shown| shown.look.clone());
+        let look = look.unwrap_or_else(|| Arc::new(TownLook::default()));
+        self.viewport.adaptation_to_come(&view.look_view(), &look)
+    }
+
     /// The sandbox's flags for `scrubbed` at `view`, or why there are none: the library isn't the presets the sandbox
-    /// was built with, eye adaptation's preview draws an offset no flag reproduces, or the look of the volume it
-    /// stands in has edits its file hasn't, which `--day` would miss. The library is asked first, since saving the
-    /// look wouldn't make a command of it.
+    /// was built with, eye adaptation's preview draws an offset no flag reproduces or hasn't been read back to say
+    /// whether it does, or the look of the volume it stands in has edits its file hasn't, which `--day` would miss.
+    /// The library is asked first, since saving the look wouldn't make a command of it.
     fn capture_of(&self, scrubbed: &Scrubbed, view: &WeatherView) -> Result<Vec<String>, String> {
         let args = scrubbed.sandbox_args(view).ok_or_else(|| {
             "--weather-state names the presets the sandbox was built with, and this library differs from them."
                 .to_owned()
         })?;
-        adapted_away(view, self.viewport.adaptation())?;
+        adapted_away(view, self.viewport.adaptation(), self.eye_to_come(view))?;
         let mut args = args;
         args.extend(view_flags(DEBUG_VIEW.get(), COLOR_VISION.get()));
         if let Some((look, _)) = &scrubbed.over {
@@ -401,7 +409,7 @@ impl Editor {
         if let Some(Ok(scrubbed)) = self.weather.shown.as_ref().map(|shown| &shown.scrubbed) {
             readout(ui, scrubbed, &view, self.capture_of(scrubbed, &view));
             if view.adaptation {
-                adaptation_readout(ui, self.viewport.adaptation());
+                adaptation_readout(ui, self.viewport.adaptation(), self.eye_to_come(&view));
             }
         }
         if let (Some(id), Some(zone_path)) = (pair.zone, &zone_path) {
@@ -728,9 +736,24 @@ fn readout(ui: &mut Ui, scrubbed: &Scrubbed, view: &WeatherView, capture: Result
 
 /// Why the pane prints no capture while eye adaptation's preview is on and its stage drew an offset (M6 V4): a capture
 /// starts at the authored exposure and steps from there, and no flag reproduces the pane's settle at once, so its
-/// flags would draw another exposure than the stage shows. With the preview off, or at an offset of 0, nothing.
-fn adapted_away(view: &WeatherView, reading: Option<sapphire_render::AdaptationStats>) -> Result<(), String> {
-    match reading.filter(|reading| view.adaptation && reading.offset_milli_ev != 0) {
+/// flags would draw another exposure than the stage shows. While a reading is still `to_come`, whether the stage
+/// draws an offset isn't known yet, so the pane holds its command until one lands. With the preview off, at an
+/// offset of 0, or on a tier without it (Mobile-Low, no reading and none to come), nothing.
+fn adapted_away(
+    view: &WeatherView,
+    reading: Option<sapphire_render::AdaptationStats>,
+    to_come: bool,
+) -> Result<(), String> {
+    if !view.adaptation {
+        return Ok(());
+    }
+    if to_come {
+        let why = "Eye adaptation's preview hasn't read the stage back yet, so the exposure it draws isn't known: \
+                   wait for its reading. If none comes (the stage failed to stand or to draw, the device was lost, \
+                   or it settled its most frames without one), turn it off to print a command.";
+        return Err(why.to_owned());
+    }
+    match reading.filter(|reading| reading.offset_milli_ev != 0) {
         Some(reading) => Err(format!(
             "Eye adaptation's preview draws {:+.2} EV here, which no capture flag reproduces: turn it off to print \
              a command.",
@@ -755,8 +778,9 @@ fn view_flags(view: DebugView, vision: ColorVision) -> Vec<String> {
 }
 
 /// Eye adaptation at the scrub (M6 V4): where the scene's exposure stands against the key, the offset the eye
-/// settles at within its band and the one the stage drew, or that the tier keeps the authored exposure.
-fn adaptation_readout(ui: &mut Ui, stats: Option<sapphire_render::AdaptationStats>) {
+/// settles at within its band and the one the stage drew, that its reading is still `to_come`, or that the tier keeps
+/// the authored exposure.
+fn adaptation_readout(ui: &mut Ui, stats: Option<sapphire_render::AdaptationStats>, to_come: bool) {
     let ev = |milli: i32| f64::from(milli) / 1000.0;
     let line = match stats {
         Some(stats) => format!(
@@ -769,7 +793,8 @@ fn adaptation_readout(ui: &mut Ui, stats: Option<sapphire_render::AdaptationStat
             sapphire_render::ADAPTATION_BAND,
             ev(stats.offset_milli_ev),
         ),
-        None => "Eye adaptation: none at this tier (Mobile-Low), or not yet read".to_owned(),
+        None if to_come => "Eye adaptation: not read back yet".to_owned(),
+        None => "Eye adaptation: none at this tier (Mobile-Low)".to_owned(),
     };
     ui.label(RichText::new(line).weak());
 }
@@ -828,18 +853,21 @@ mod tests {
     use super::*;
 
     /// The pane prints a capture only while what it would draw is what the stage shows (M6 V4): with eye adaptation's
-    /// preview on and an offset drawn, it says why not.
+    /// preview on and an offset drawn, or no reading landed yet to say, it says why not.
     #[test]
     fn an_adapted_stage_prints_no_capture() {
         let on = WeatherView { adaptation: true, ..WeatherView::default() };
         let off = WeatherView { adaptation: false, ..on.clone() };
         let closed = sapphire_render::AdaptationStats { offset_milli_ev: -420, ..Default::default() };
-        let why = adapted_away(&on, Some(closed)).expect_err("an offset no flag draws");
+        let why = adapted_away(&on, Some(closed), false).expect_err("an offset no flag draws");
         assert!(why.contains("-0.42 EV") && why.contains("turn it off"), "{why}");
-        assert_eq!(adapted_away(&off, Some(closed)), Ok(()), "the preview off");
+        assert_eq!(adapted_away(&off, Some(closed), false), Ok(()), "the preview off");
         let settled = sapphire_render::AdaptationStats { offset_milli_ev: 0, ..closed };
-        assert_eq!(adapted_away(&on, Some(settled)), Ok(()), "at the authored exposure");
-        assert_eq!(adapted_away(&on, None), Ok(()), "no reading (Mobile-Low)");
+        assert_eq!(adapted_away(&on, Some(settled), false), Ok(()), "at the authored exposure");
+        assert_eq!(adapted_away(&on, None, false), Ok(()), "no reading and none to come (Mobile-Low)");
+        let why = adapted_away(&on, None, true).expect_err("a reading still to come");
+        assert!(why.contains("hasn't read") && why.contains("turn it off"), "{why}");
+        assert_eq!(adapted_away(&off, None, true), Ok(()), "the preview off, whatever's to come");
     }
 
     /// Sets the renderer's debug view and colour vision back to off when dropped, an assertion's unwinding too: the

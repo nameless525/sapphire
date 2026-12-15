@@ -199,12 +199,15 @@ impl Mode {
 
 const STATE_BYTES: u64 = size_of::<AdaptationState>() as u64;
 
-/// What eye adaptation did, read back a few frames late for stats alone (R9): all zero before the first reading and
-/// on a tier without it. Milli-EV, so the renderer's stats stay comparable for equality.
+/// What eye adaptation did, read back a few frames late for stats alone (R9): all zero on a tier without it, and all
+/// but [`Self::prepared`] before the first reading. Milli-EV, so the renderer's stats stay comparable for equality.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdaptationStats {
     /// The frame read, numbered from 1 by the renderer's post; 0 before any reading.
     pub frame: u64,
+    /// The frames the renderer's post has prepared, numbered as [`Self::frame`] is: a reading of a frame prepared
+    /// after a change, its `frame` past the count at the change, is one of what the change draws.
+    pub prepared: u64,
     /// The offset from the authored exposure, in thousandths of an EV.
     pub offset_milli_ev: i32,
     /// The frame's exposed log-mean luminance, in thousandths of an EV: on a frame with nothing finite to read
@@ -444,6 +447,7 @@ impl EyeAdaptation {
                     let read: AdaptationState = bytemuck::pod_read_unaligned(&bytes[..STATE_BYTES as usize]);
                     self.latest = AdaptationStats {
                         frame: readback.frame,
+                        prepared: self.frames,
                         offset_milli_ev: milli(read.offset),
                         exposed_milli_ev: milli(read.exposed),
                         wanted_milli_ev: milli(read.wanted),
@@ -478,9 +482,9 @@ impl EyeAdaptation {
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
     }
 
-    /// The newest frame read back.
+    /// The newest frame read back, with the frames prepared so far.
     pub(crate) fn latest(&self) -> AdaptationStats {
-        self.latest
+        AdaptationStats { prepared: self.frames, ..self.latest }
     }
 
     /// Adds the pass to `graph`, reading `input`, the frame post reads, before the passes that read post's constants.

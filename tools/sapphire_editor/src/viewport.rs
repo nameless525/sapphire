@@ -91,8 +91,8 @@ use sapphire_platform::{AppInitError, Event, Host, Timestamp, WindowEvent};
 use sapphire_render::quality::{OcclusionSetting, QualitySettings, Switch, TierId};
 
 use sapphire_render::{
-    AdaptationStats, CameraData, DebugView, Msaa, PipelineInventory, PostVariants, RenderSettings, TierBuild,
-    TierRefused, VfxFrame, VfxRenderStats, WarmUpRequest,
+    AdaptationStats, CameraData, DebugView, Msaa, PipelineInventory, PostVariants, RenderSettings, Renderer,
+    TierBuild, TierRefused, VfxFrame, VfxRenderStats, WarmUpRequest,
 };
 use sapphire_rhi::GpuContext;
 use sapphire_rhi::wgpu;
@@ -237,6 +237,30 @@ struct LookState {
     /// draws.
     effect: Option<EffectAt>,
     budget: VfxBudget,
+    /// Where eye adaptation's reading stands against the last change to what it reads (M6 V4).
+    eye: EyeMark,
+}
+
+/// The last change to what the look-dev stage's eye adaptation reads (M6 V4).
+#[derive(Debug, Default)]
+struct EyeMark {
+    /// The frames the renderer had prepared at it: only a reading of a frame after them is one of what the stage draws
+    /// now.
+    read_after: u64,
+    /// Frames settled past [`SETTLING_FRAMES`] since, waiting on a reading.
+    waited: u32,
+}
+
+impl EyeMark {
+    /// What the stage draws has changed: a reading of a frame `renderer` prepared before says nothing of it, so only
+    /// one after counts, and the pane has none till then.
+    fn moved(&mut self, renderer: &Renderer, pane: &mut ViewportPane) {
+        *self = Self { read_after: renderer.stats().adaptation.prepared, waited: 0 };
+        pane.adaptation = None;
+        if let Some(eye) = &mut pane.eye {
+            eye.drew = None;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -756,7 +780,7 @@ pub fn stand_zone_fight(
 
 /// The debug lines a pilot's marks draw through ([`ShotMarks`], M6 T16b), built here rather than on the frame the
 /// first one shows.
-fn prewarm_marks(renderer: &mut sapphire_render::Renderer) {
+fn prewarm_marks(renderer: &mut Renderer) {
     renderer.prewarm(&PipelineInventory { debug_draw: true, ..PipelineInventory::default() });
 }
 
@@ -997,10 +1021,22 @@ pub struct ViewportPane {
     /// Eye adaptation's reading of the look-dev stage, read back from its last frames drawn (M6 V4): none on a tier
     /// without it.
     adaptation: Option<AdaptationStats>,
+    /// How the look-dev stage stands for eye adaptation (M6 V4), while one does: what says whether a reading is still
+    /// to come.
+    eye: Option<EyeStood>,
     /// What the last frame of a zone drew of its overlay (M6 T11).
     overlay_drawn: Option<OverlayDrawn>,
     /// The pilot's view over a timeline, as the last frame drew it (M6 T16b).
     pilot: Option<OutsideView>,
+}
+
+/// What the look-dev stage last drew for eye adaptation's reading (M6 V4).
+#[derive(Clone, Debug, Default)]
+struct EyeStood {
+    /// The view and look its last frame drew, at the tier that drew it, none since a change it has yet to draw.
+    drew: Option<(LookView, Arc<TownLook>)>,
+    /// Whether its tier runs the pass, as its last frame drawn said.
+    runs: Option<bool>,
 }
 
 /// Where the viewport's live graph state came from in its last pass, or why there's none (M6 T17b).
@@ -1220,6 +1256,20 @@ impl ViewportPane {
     #[must_use]
     pub const fn adaptation(&self) -> Option<AdaptationStats> {
         self.adaptation
+    }
+
+    /// Whether eye adaptation's reading of the look-dev stage (M6 V4) is still to come for `view` over `look`, with its
+    /// preview on: no stage stands, its last frame didn't draw them, or it did and none of a frame since has been read
+    /// back while its tier runs the pass or hasn't drawn to say. On a tier without it (Mobile-Low) none comes.
+    #[must_use]
+    pub fn adaptation_to_come(&self, view: &LookView, look: &Arc<TownLook>) -> bool {
+        view.adaptation
+            && self.eye.as_ref().is_none_or(|eye| {
+                let drew = eye.drew.as_ref().is_some_and(|(drew, drawn)| {
+                    drew == view && (Arc::ptr_eq(drawn, look) || **drawn == **look)
+                });
+                !drew || (self.adaptation.is_none() && eye.runs != Some(false))
+            })
     }
 
     /// The GPU's gone, and egui's textures with it.
@@ -2164,8 +2214,14 @@ impl StageView {
             self.cooked = cooked;
         }
         let stood = self.look.is_none();
-        if stood && !self.stand_look(gpu, content, (&view, character), &look, effect.clone(), pane) {
-            return;
+        if stood {
+            // A reading of the stage this one stands for says nothing of it, nor of none, if it fails.
+            pane.adaptation = None;
+            pane.eye = None;
+            if !self.stand_look(gpu, content, (&view, character), &look, effect.clone(), pane) {
+                return;
+            }
+            pane.eye = Some(EyeStood::default());
         }
         let Some(state) = &mut self.look else { return };
         let new_look = !Arc::ptr_eq(&state.look, &look) && state.look != look;
@@ -2178,6 +2234,7 @@ impl StageView {
             state.hour = view.hour;
             state.changed = true;
             self.settling = SETTLING_FRAMES;
+            state.eye.moved(&state.stage.renderer, pane);
         }
         state.look = look;
         let stage = &mut state.stage;
@@ -2224,6 +2281,7 @@ impl StageView {
                 state.tier = None;
                 state.changed = false;
                 self.settling = SETTLING_FRAMES;
+                state.eye.moved(&stage.renderer, pane);
             } else if !stage.tier_change_coming() {
                 // Its renderer can't be built: quality stays with the tier that draws, and the picker goes back.
                 let settings = stage.quality.settings();
@@ -2265,6 +2323,7 @@ impl StageView {
             state.budget = budget;
             state.changed |= !landed;
             self.settling = SETTLING_FRAMES;
+            state.eye.moved(&stage.renderer, pane);
         }
         // Kept even when it's equal, so the next frame's compare is the pointer's: a library read again at a new
         // revision with the same value is the same effect, compared field by field once.
@@ -2306,6 +2365,7 @@ impl StageView {
                         Ok(true) => {
                             state.changed = false;
                             self.settling = SETTLING_FRAMES;
+                            state.eye.moved(&stage.renderer, pane);
                         }
                         Ok(false) => {}
                         Err(why) => {
@@ -2314,6 +2374,8 @@ impl StageView {
                                 "The view's history can't start again here ({why}): it rests on the frames it has"
                             ));
                             state.changed = false;
+                            // A frame more, so eye adaptation's reading of the frames it rests on lands (M6 V4).
+                            self.settling = self.settling.max(1);
                         }
                     }
                 }
@@ -2329,6 +2391,7 @@ impl StageView {
                 && !stood
             {
                 state.changed = true;
+                state.eye.moved(&state.stage.renderer, pane);
             }
         }
         let Some(state) = &mut self.look else { return };
@@ -2342,15 +2405,41 @@ impl StageView {
             // would never step: they settle at once, each frame, at what the frame wants. The flares draw on every
             // tier, with eye adaptation's preview or without.
             state.stage.renderer.settle_eye();
-            if let Err(error) = state.stage.render(&target.render_view, 1.0, |_, _| {}) {
+            let drawn = state.stage.render(&target.render_view, 1.0, |_, _| {});
+            if let Err(error) = &drawn {
                 pane.note = Some(error.to_string());
                 self.settling = 0;
             }
             state.stage.scene.end_frame();
             pane.effect_counts = state.effect.is_some().then(|| state.stage.renderer.stats().vfx);
             let stats = state.stage.renderer.stats();
-            pane.adaptation =
-                (stats.post.adaptation && stats.adaptation.frame > 0).then_some(stats.adaptation);
+            let (runs, reading) = (stats.post.adaptation, stats.adaptation);
+            // A renderer counting afresh (a tier taken, the history started again) prepared each of its frames since.
+            if reading.prepared < state.eye.read_after {
+                state.eye.read_after = 0;
+            }
+            // Until the history starts again after a change, the frame blends the frames before it: temporal AA's
+            // resolve, which the eye reads on the desktop tiers, isn't yet what a capture starting there draws.
+            let read = runs && !state.changed && reading.frame > state.eye.read_after;
+            pane.adaptation = read.then_some(reading);
+            if let Some(eye) = &mut pane.eye {
+                // The tier that drew, which isn't the view's while the one it asks for builds.
+                let tier = state.stage.quality.active().id;
+                eye.drew = Some((LookView { tier, ..view }, Arc::clone(&state.look)));
+                eye.runs = Some(runs);
+            }
+            // The reading lands a few frames late, more on a slow device: the stage settles on for it, a while. A
+            // change still to start the history again settles once more when it does.
+            if drawn.is_ok()
+                && self.settling == 0
+                && runs
+                && !read
+                && !state.changed
+                && state.eye.waited < SETTLING_FRAMES
+            {
+                state.eye.waited += 1;
+                self.settling = 1;
+            }
         }
         if state.tier.is_none() {
             pane.look_status = note.or_else(|| state.said.clone());
@@ -2398,6 +2487,7 @@ impl StageView {
                     said: None,
                     effect,
                     budget,
+                    eye: EyeMark::default(),
                 });
                 self.stands += 1;
                 self.failed = false;
@@ -2430,6 +2520,7 @@ impl StageView {
         pane.look_status = None;
         pane.effect_counts = None;
         pane.adaptation = None;
+        pane.eye = None;
     }
 }
 
@@ -2470,6 +2561,36 @@ mod tests {
     use sapphire_stage::orbit::OrbitCamera;
 
     use super::*;
+
+    /// Eye adaptation's reading is still to come (M6 V4) while no stage stands, its last frame didn't draw the view and
+    /// look asked for, or it did and none since is read back on a tier that runs the pass or before a frame has said
+    /// whether it does; on a tier without it, none comes. With the preview off, none is asked for.
+    #[test]
+    fn a_reading_is_to_come_until_one_lands() {
+        let view = LookView { adaptation: true, ..LookView::default() };
+        let look = Arc::new(TownLook::default());
+        let mut pane = ViewportPane::default();
+        assert!(!pane.adaptation_to_come(&LookView { adaptation: false, ..view }, &look), "not asked for");
+        assert!(pane.adaptation_to_come(&view, &look), "no stage");
+        pane.eye = Some(EyeStood::default());
+        assert!(pane.adaptation_to_come(&view, &look), "stood, nothing drawn");
+        let drew =
+            |view: LookView, runs| Some(EyeStood { drew: Some((view, Arc::clone(&look))), runs: Some(runs) });
+        pane.eye = drew(LookView { adaptation: false, ..view }, false);
+        assert!(pane.adaptation_to_come(&view, &look), "drawn without the preview");
+        pane.eye = drew(LookView { hour: 23.5, ..view }, true);
+        pane.adaptation = Some(AdaptationStats { frame: 3, ..AdaptationStats::default() });
+        assert!(pane.adaptation_to_come(&view, &look), "a reading of another hour");
+        pane.eye = drew(view, true);
+        let other = Arc::new(TownLook { over: Some(look.day.clone()), ..TownLook::default() });
+        assert!(pane.adaptation_to_come(&view, &other), "a reading of another look");
+        assert!(!pane.adaptation_to_come(&view, &look), "read back");
+        assert!(!pane.adaptation_to_come(&view, &Arc::new(TownLook::default())), "an equal look");
+        pane.adaptation = None;
+        assert!(pane.adaptation_to_come(&view, &look), "drawn, nothing read back since");
+        pane.eye = drew(view, false);
+        assert!(!pane.adaptation_to_come(&view, &look), "a tier without it (Mobile-Low)");
+    }
     use crate::gizmo::{Axis, Spot};
     use crate::handles::Handle;
     use crate::markers::{ObjectKind, SELECTED, ZoneObject, keyed};

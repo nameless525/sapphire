@@ -5044,7 +5044,10 @@ fn the_weather_pane_draws_a_look_dev_capture_at_each_point_of_a_scrub() {
 
 /// Eye adaptation's preview on the weather pane (M6 V4): its stage keeps adaptation off by default, as the capture
 /// whose flags the pane prints does, so the pass doesn't run and the pane reads nothing; `WeatherAdaptation(true)`
-/// stands the stage again with the pass running on Desktop-High and its reading read back; off again, none.
+/// stands the stage again with the pass running on Desktop-High and its reading read back; off again, none. Switched
+/// on, and after each scrub, the pane holds its capture command until a reading of what the stage draws now lands,
+/// since till then it can't know the offset: before the stage draws the change, and on its first frame, whose reading
+/// comes back a few frames late while the old one's is in. A tier picked and picked back holds it only meanwhile.
 #[test]
 #[ignore = "needs a GPU and a cook"]
 fn the_weather_panes_switch_turns_eye_adaptation_on() {
@@ -5062,7 +5065,14 @@ fn the_weather_panes_switch_turns_eye_adaptation_on() {
     let mut view = StageView::default();
     for on in [false, true, false] {
         harness.state_mut().run(Command::WeatherAdaptation(on)).expect("the switch");
+        if on {
+            // The stage still stands without the preview: no reading says what it will draw.
+            let why = harness.state_mut().weather_capture().expect("a scrub").expect_err("no reading yet");
+            assert!(why.contains("hasn't read"), "{why}");
+        }
         settle_look(&mut harness, &mut view, &gpu, &painter);
+        // At noon in the town the eye draws no offset, so with its reading landed the pane prints a command.
+        harness.state_mut().weather_capture().expect("a scrub").expect("the authored exposure drawn");
         let stage = view.look_stage().expect("the look-dev stage");
         assert_eq!(stage.quality.active().id, TierId::DesktopHigh);
         assert_eq!(stage.renderer.stats().post.adaptation, on, "the pass runs only with the switch on");
@@ -5084,6 +5094,13 @@ fn the_weather_panes_switch_turns_eye_adaptation_on() {
     ] {
         let script = format!("(version: 1, commands: [{commands}])");
         harness.state_mut().run_script(&Script::parse(&script).expect("a script")).expect("runs");
+        for drawn in ["before a frame", "on the first frame"] {
+            let why =
+                harness.state_mut().weather_capture().expect("a scrub").expect_err("no reading of it yet");
+            assert!(why.contains("hasn't read"), "{name}, {drawn}: {why}");
+            harness.step();
+            view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        }
         settle_look(&mut harness, &mut view, &gpu, &painter);
         let reading = harness.state_mut().viewport().adaptation().expect("a reading");
         assert!(!reading.non_finite && reading.dropped == 0 && reading.resets == 0, "{name}: {reading:?}");
@@ -5095,9 +5112,35 @@ fn the_weather_panes_switch_turns_eye_adaptation_on() {
     assert!(exposed > -3_000 + 1_250 && offset < 0, "the lifted cave closes the eye: {read:?}");
     // There the pane prints no capture, whose flags would draw the authored exposure; with the preview off, it does.
     let why = harness.state_mut().weather_capture().expect("a scrub").expect_err("an offset drawn");
-    assert!(why.contains("Eye adaptation"), "{why}");
+    assert!(why.contains("Eye adaptation's preview draws"), "{why}");
     harness.state_mut().run(Command::WeatherAdaptation(false)).expect("the switch");
     harness.state_mut().weather_capture().expect("a scrub").expect("the preview off");
+
+    // A tier picked and picked back before it lands (M6 T15a) draws no frame of its own: the frames drawn meanwhile
+    // are the tier's that draws, so once it's picked back their reading stands for the view, with no frame more.
+    settle_look(&mut harness, &mut view, &gpu, &painter);
+    let script = "(version: 1, commands: [WeatherStand(None), WeatherScrub(13.0), WeatherAdaptation(true)])";
+    harness.state_mut().run_script(&Script::parse(script).expect("a script")).expect("runs");
+    let mut pace = WindowPace::default();
+    let mut pass = |harness: &mut Harness<'_, Editor>, view: &mut StageView| {
+        harness.step();
+        view.draw(&gpu, &mut painter.renderer.write(), harness.state_mut().viewport_frame());
+        pace.frame(&gpu);
+    };
+    // Stood again with the preview, it settles on while a build that never lands is in flight.
+    pass(&mut harness, &mut view);
+    view.look_stage().expect("the look-dev stage").slow_tier_builds(u32::MAX);
+    harness.state_mut().run(Command::WeatherTier(TierId::MobileHigh)).expect("a tier");
+    for _ in 0..2 * SETTLING_FRAMES + 8 {
+        pass(&mut harness, &mut view);
+    }
+    assert!(view.look_stage().expect("the look-dev stage").tier_change_coming(), "building");
+    let why = harness.state_mut().weather_capture().expect("a scrub").expect_err("a tier not drawn");
+    assert!(why.contains("hasn't read"), "{why}");
+    harness.state_mut().run(Command::WeatherTier(TierId::DesktopHigh)).expect("back");
+    pass(&mut harness, &mut view);
+    assert!(!harness.state_mut().viewport().is_settling(), "nothing more to draw");
+    harness.state_mut().weather_capture().expect("a scrub").expect("the reading of the tier that drew");
 }
 
 /// The grove's document with the shipped foliage samples' meshes for its kinds (`sapphire_stage::foliage`'s

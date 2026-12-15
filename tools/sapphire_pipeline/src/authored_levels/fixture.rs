@@ -7,7 +7,8 @@
 //! 8 × 4 and 4 × 2, each a shape the simplifier would never make (every ring kept evenly spaced). The glTF names
 //! them `Limb`, `Limb_LOD1` and `Limb_LOD2`; the FBX puts them under a level group (`LodGroup`), as Maya's LOD
 //! group does, named `Limb_high`, `Limb_mid` and `Limb_low`, so its levels come from the group alone. Both share
-//! one skin and its inverse binds, so each level holds to LOD0.
+//! one skin and its inverse binds, so each level holds to LOD0. `nested_level_group.fbx` is the FBX with its level
+//! group inside another, which the FBX importer's level reading refuses.
 //!
 //! The committed files are the generator's byte for byte (`the_committed_fixtures_are_the_generators`); after a
 //! change here, write them again with
@@ -101,17 +102,49 @@ pub(super) fn write_gltf() -> Vec<u8> {
 
 /// The glTF fixture with each level's vertices at region ID `ids[level]` (`_MATERIAL_ID`), where it's `Some`.
 pub(crate) fn gltf_with_region_ids(ids: [Option<f32>; 3]) -> Vec<u8> {
+    limb_gltf(ids, LEVELS.len()).to_glb()
+}
+
+/// The limb's clips file, as a levelled character's animations are kept beside it (M6 C14's recipe): the rig and
+/// one clip, [`CLIP`], that bends `Tip` a quarter turn about X and back over a second; with the first `levels` of
+/// the limb's levels too, as an export of the armature with its child meshes makes it (0: the rig alone).
+pub(super) fn write_clips_gltf(levels: usize) -> Vec<u8> {
+    let mut writer = limb_gltf([None; 3], levels);
+    let quarter = det::sin(std::f32::consts::FRAC_PI_4);
+    let rotations = [0.0, 0.0, 0.0, 1.0, quarter, 0.0, 0.0, quarter, 0.0, 0.0, 0.0, 1.0];
+    let times = writer.add_floats("SCALAR", &[0.0, 0.5, 1.0]);
+    let values = writer.add_floats("VEC4", &rotations);
+    writer.add_animation(json!({
+        "name": CLIP,
+        "channels": [{ "sampler": 0, "target": { "node": TIP_NODE, "path": "rotation" } }],
+        "samplers": [{ "input": times, "output": values, "interpolation": "LINEAR" }],
+    }));
+    writer.to_glb()
+}
+
+/// The clips file's one clip.
+pub(super) const CLIP: &str = "Bend";
+/// `Tip`'s node in the glTF: the first written.
+const TIP_NODE: usize = 0;
+
+/// The glTF's rig, and the first `levels` of the limb's levels on it, each named for its level; with none, no
+/// material or skin either, as an export of an armature alone.
+fn limb_gltf(ids: [Option<f32>; 3], levels: usize) -> GltfWriter {
     let mut writer = GltfWriter::default();
-    let materials = SLOTS.map(|name| {
-        writer.add_material(
-            json!({ "name": name, "pbrMetallicRoughness": { "baseColorFactor": [0.8, 0.6, 0.5, 1.0] } }),
-        )
+    let materials = (levels > 0).then(|| {
+        SLOTS.map(|name| {
+            writer.add_material(
+                json!({ "name": name, "pbrMetallicRoughness": { "baseColorFactor": [0.8, 0.6, 0.5, 1.0] } }),
+            )
+        })
     });
     let tip = writer.add_node(json!({ "name": "Tip", "translation": [0.0, TIP, 0.0] }));
+    assert_eq!(tip, TIP_NODE);
     let root = writer.add_node(json!({ "name": "Root", "children": [tip] }));
-    let skin = writer.add_skin(&[root, tip], Some(&inverse_binds()));
+    let skin = (levels > 0).then(|| writer.add_skin(&[root, tip], Some(&inverse_binds())));
     writer.add_root(root);
-    for (level, name) in ["Limb", "Limb_LOD1", "Limb_LOD2"].into_iter().enumerate() {
+    let (Some(materials), Some(skin)) = (materials, skin) else { return writer };
+    for (level, name) in ["Limb", "Limb_LOD1", "Limb_LOD2"].into_iter().enumerate().take(levels) {
         let geometries = halves(level).map(|half| Geometry {
             normals: half.normals.clone(),
             uvs: half.uvs.clone(),
@@ -132,7 +165,7 @@ pub(crate) fn gltf_with_region_ids(ids: [Option<f32>; 3]) -> Vec<u8> {
         let node = writer.add_node(json!({ "name": name, "mesh": mesh, "skin": skin }));
         writer.add_root(node);
     }
-    writer.to_glb()
+    writer
 }
 
 /// An `f32` as the fewest digits that read back to it through `f64`, as ufbx reads it.
@@ -147,6 +180,18 @@ fn join(values: impl IntoIterator<Item = String>) -> String {
 
 /// The FBX fixture: levels by a level group, ASCII FBX 7.4.
 pub(super) fn write_fbx() -> String {
+    fbx_in_groups(false)
+}
+
+/// The nested-group fixture (`nested_level_group.fbx`): the same limb, its level group put inside another, as an
+/// artist who groups a character's parts in a level group of their own would make it. A group's children are its
+/// levels, so a group among them has no one level: the FBX importer's level reading refuses it, naming both groups.
+pub(super) fn write_nested_fbx() -> String {
+    fbx_in_groups(true)
+}
+
+/// The limb's levels in a level group at the scene's root, or, `nested`, in one inside `Character_LODGroup`.
+fn fbx_in_groups(nested: bool) -> String {
     let mut next = 2_000_000u64;
     let mut id = || {
         next += 1;
@@ -192,16 +237,21 @@ pub(super) fn write_fbx() -> String {
         })
         .collect();
 
-    // The level group, at the scene's root.
-    let (group, group_attribute) = (id(), id());
-    let _ = write!(
-        objects,
-        "\tNodeAttribute: {group_attribute}, \"NodeAttribute::Limb_LODGroup\", \"LodGroup\" {{\n\
-         \t\tTypeFlags: \"LodGroup\"\n\t}}\n\
-         \tModel: {group}, \"Model::Limb_LODGroup\", \"LodGroup\" {{\n\t\tVersion: 232\n\t}}\n"
-    );
-    let _ = writeln!(connections, "\tC: \"OO\",{group_attribute},{group}");
-    let _ = writeln!(connections, "\tC: \"OO\",{group},0");
+    // The level group, at the scene's root or inside the outer one.
+    let mut level_group = |name: &str, parent: u64| {
+        let (group, attribute) = (id(), id());
+        let _ = write!(
+            objects,
+            "\tNodeAttribute: {attribute}, \"NodeAttribute::{name}\", \"LodGroup\" {{\n\
+             \t\tTypeFlags: \"LodGroup\"\n\t}}\n\
+             \tModel: {group}, \"Model::{name}\", \"LodGroup\" {{\n\t\tVersion: 232\n\t}}\n"
+        );
+        let _ = writeln!(connections, "\tC: \"OO\",{attribute},{group}");
+        let _ = writeln!(connections, "\tC: \"OO\",{group},{parent}");
+        group
+    };
+    let outer = if nested { level_group("Character_LODGroup", 0) } else { 0 };
+    let group = level_group("Limb_LODGroup", outer);
 
     for (level, name) in ["Limb_high", "Limb_mid", "Limb_low"].into_iter().enumerate() {
         // The halves' vertices are the control points, in order, each corner its own normal and UV.
@@ -322,9 +372,10 @@ pub(super) fn write_fbx() -> String {
         let _ = writeln!(connections, "\tC: \"OO\",{shape},{channel}");
     }
 
+    let about = if nested { "a level group inside another" } else { "a level group" };
     format!(
         "; FBX 7.4.0 project file\n\
-         ; A limb modelled at three levels in a level group (M6 C14), written by\n\
+         ; A limb modelled at three levels in {about} (M6 C14), written by\n\
          ; tools/sapphire_pipeline/src/authored_levels/fixture.rs.\n\
          FBXHeaderExtension:  {{\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7400\n\
          \tCreator: \"Sapphire test fixture\"\n}}\n\

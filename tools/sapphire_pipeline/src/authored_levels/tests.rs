@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::PathBuf;
 
 use super::fixture::{self, LEVELS, SLOTS, TARGET};
 use super::*;
@@ -9,6 +10,7 @@ use crate::import::{fbx, gltf};
 use crate::meta::{self, AssetMeta, ImportSettings, MeshSettings};
 use crate::optimize::{self, LodSettings};
 use crate::test_util::TempDir;
+use sapphire_assets::AssetId;
 use sapphire_assets::mesh::PositionFormat;
 use sapphire_math::det;
 use sapphire_serialize::{from_ron, to_ron};
@@ -20,6 +22,7 @@ fn the_committed_fixtures_are_the_generators() {
     let generated = [
         ("levelled_limb.glb", fixture::write_gltf()),
         ("levelled_limb.fbx", fixture::write_fbx().into_bytes()),
+        ("nested_level_group.fbx", fixture::write_nested_fbx().into_bytes()),
     ];
     for (name, bytes) in generated {
         let path = fixture::folder().join(name);
@@ -408,6 +411,33 @@ fn a_level_without_lod0s_data_sets_is_refused() {
     assert_eq!(error, LevelError::DataSet { level: 1, slot: "Skin".into(), set: OUTLINE_NORMALS });
 }
 
+/// A level group inside another has no one level (its place among the outer group's children, or its own
+/// children's places?), so the FBX is refused by both groups' names: by the levels' reading, and by a cook that
+/// asks for authored levels.
+#[test]
+fn a_level_group_inside_another_is_refused_by_name() {
+    let path = fixture::folder().join("nested_level_group.fbx");
+    let bytes = fs::read(&path).unwrap();
+    let error = fbx::mesh_levels(&bytes).unwrap_err();
+    assert!(
+        matches!(&error, fbx::FbxImportError::NestedLevelGroup { group, outer }
+            if group == "Limb_LODGroup" && outer == "Character_LODGroup"),
+        "{error:?}"
+    );
+    let error = cook::cook_mesh(&path, &authored(), Cook::Desktop).unwrap_err();
+    let text = std::iter::successors(Some(&error as &dyn std::error::Error), |error| error.source())
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+    assert!(
+        text.contains("level group Limb_LODGroup is inside level group Character_LODGroup")
+            && text.contains("take it out of Character_LODGroup"),
+        "{text}"
+    );
+    // The same limb, its group at the scene's root, reads.
+    assert_eq!(fbx::mesh_levels(&fbx_bytes()).unwrap(), [0, 1, 2]);
+}
+
 /// Without a LOD0 node, a source asking for authored levels is told where LOD0 goes.
 #[test]
 fn authored_levels_need_a_lod0() {
@@ -429,4 +459,121 @@ fn deviation_is_the_farthest_vertex_from_the_other_surface() {
     let square = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0)];
     let above = square.map(|p| p + Vec3::Z * 0.5);
     assert_eq!(deviation(&square, &[[0, 1, 2], [2, 1, 3]], &above, &[[0, 1, 2], [2, 1, 3]]), 0.5);
+}
+
+/// A cook of `files` (name, bytes, importer, ID) in one folder on `cook`, through its audit: the folder it cooked to
+/// and what it made; or its error, with every cause.
+fn cook_folder(
+    dir: &TempDir,
+    files: &[(&str, Vec<u8>, ImportSettings, AssetId)],
+    cook: Cook,
+) -> Result<(PathBuf, cook::CookReport), String> {
+    let source = dir.path().join("content");
+    fs::create_dir_all(source.join("limb")).unwrap();
+    for (file, bytes, importer, id) in files {
+        let path = source.join("limb").join(file);
+        fs::write(&path, bytes).unwrap();
+        fs::write(meta::sidecar_path(&path), to_ron(&AssetMeta::new(*id, importer.clone())).unwrap())
+            .unwrap();
+    }
+    let out = dir.path().join(cook.name());
+    let options = CookOptions { cook, cache: None, locked: false, editor: false };
+    let causes = |error: &dyn std::error::Error| {
+        std::iter::successors(Some(error), |error| error.source())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ")
+    };
+    let report = cook::cook_dir(&source, &out, &options).map_err(|error| causes(&error))?;
+    crate::audit::write(&source, &out, cook, None, &report).map_err(|error| causes(&error))?;
+    Ok((out, report))
+}
+
+/// What a cook made, by file name.
+fn outputs(report: &cook::CookReport) -> Vec<String> {
+    let mut names: Vec<String> = (report.assets.iter())
+        .map(|asset| asset.output.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The handoff's recipe for a levelled character (docs/m6-handoff.md, "With levels you modelled"), walked: its
+/// clips in a file of their own (`limb_clips.glb`) whose sidecar makes it an animation source (`GltfClips`, with
+/// the `clips` settings, and `humanoid` where there is one, the model's sidecar can't hold), the levelled model's
+/// sidecar naming that file's ID as its `skeleton`. It cooks, on both cooks and through the audit: the clips
+/// file's skeleton and clip, and the model's levels on that skeleton, as authored. An animation source never cooks
+/// a mesh, so whether the export took the rig alone, LOD0 with it, or every level, each cook writes the same files
+/// to the byte.
+#[test]
+fn a_levelled_characters_clips_cook_from_a_file_of_their_own() {
+    let clips_id = meta::IdSource::seeded(7).next_id().unwrap();
+    let limb_id = meta::IdSource::seeded(8).next_id().unwrap();
+    let model = ImportSettings::Gltf(MeshSettings { skeleton: Some(clips_id), ..authored() });
+    let animations = ImportSettings::GltfClips(crate::clip::ClipSettings::default());
+    let skeleton_id = meta::sub_asset_id(clips_id, cook::SKELETON);
+    // Each cook's skeleton, clip and mesh bytes from the rig alone, which every other export must write too.
+    let mut alone: [Option<[Vec<u8>; 3]>; 2] = [None, None];
+    for along in [0, 1, LEVELS.len()] {
+        for (at, cook) in [Cook::Desktop, Cook::Mobile].into_iter().enumerate() {
+            let dir = TempDir::new(&format!("split_clips_{along}_{}", cook.name()));
+            let files = [
+                ("limb.glb", glb(), model.clone(), limb_id),
+                ("limb_clips.glb", fixture::write_clips_gltf(along), animations.clone(), clips_id),
+            ];
+            let (_, report) = cook_folder(&dir, &files, cook).unwrap();
+            let what = format!("{along} levels along, {}", cook.name());
+            assert_eq!(
+                outputs(&report),
+                ["limb.smesh", &format!("limb_clips.{}.sclip", fixture::CLIP), "limb_clips.sskel"],
+                "{what}: no mesh from the clips file"
+            );
+            let read = |id: AssetId| {
+                let asset = report.assets.iter().find(|asset| asset.id == id).expect("cooked");
+                crate::test_util::read_aligned(&asset.output)
+            };
+            let skeleton_bytes = read(skeleton_id);
+            let skeleton = sapphire_assets::skeleton::Skeleton::read(&skeleton_bytes).unwrap();
+            let mesh_bytes = read(limb_id);
+            let mesh = sapphire_assets::mesh::Mesh::read(&mesh_bytes).unwrap();
+            let levels = if cook == Cook::Mobile { LEVELS.len() - 1 } else { LEVELS.len() };
+            assert_eq!(mesh.lods.len(), levels, "{what}: the model's levels, as authored");
+            assert_eq!(mesh.skin.as_ref().unwrap().skeleton.as_ref().copied(), Some(skeleton_id), "{what}");
+            let clip_id =
+                report.assets.iter().find(|asset| asset.name == fixture::CLIP).expect("the clip").id;
+            let clip_bytes = read(clip_id);
+            let clip = sapphire_assets::clip::Clip::read(&clip_bytes).unwrap();
+            assert_eq!(clip.skeleton.as_ref().copied(), Some(skeleton_id), "{what}");
+            clip.check_skeleton(skeleton).unwrap();
+            let written = [skeleton_bytes.to_vec(), clip_bytes.to_vec(), mesh_bytes.to_vec()];
+            let first = alone[at].get_or_insert_with(|| written.clone());
+            for (name, (a, b)) in ["skeleton", "clip", "mesh"].into_iter().zip(first.iter().zip(&written)) {
+                assert!(a == b, "{what}: the {name} isn't the bytes the rig alone cooks");
+            }
+        }
+    }
+}
+
+/// The clips file read as a model instead (`Gltf` with `clips`), which the recipe doesn't ask for: with the rig
+/// alone it's refused, having no triangles; with LOD0 along, LOD0 cooks a second time, as a mesh of the clips
+/// file's own.
+#[test]
+fn a_clips_file_read_as_a_model_is_refused_or_cooks_a_second_mesh() {
+    let clips_id = meta::IdSource::seeded(7).next_id().unwrap();
+    let limb_id = meta::IdSource::seeded(8).next_id().unwrap();
+    let model = ImportSettings::Gltf(MeshSettings { skeleton: Some(clips_id), ..authored() });
+    let as_a_model =
+        ImportSettings::Gltf(MeshSettings { clips: Some(Default::default()), ..MeshSettings::default() });
+    let files = |along| {
+        [
+            ("limb.glb", glb(), model.clone(), limb_id),
+            ("limb_clips.glb", fixture::write_clips_gltf(along), as_a_model.clone(), clips_id),
+        ]
+    };
+    let dir = TempDir::new("split_clips_as_a_model_alone");
+    let error = cook_folder(&dir, &files(0), Cook::Desktop).unwrap_err();
+    assert!(error.contains("limb_clips.glb") && error.contains("the scene contains no triangles"), "{error}");
+    let dir = TempDir::new("split_clips_as_a_model_with_lod0");
+    let (_, report) = cook_folder(&dir, &files(1), Cook::Desktop).unwrap();
+    assert!(outputs(&report).contains(&"limb_clips.smesh".to_owned()), "{:?}", outputs(&report));
 }

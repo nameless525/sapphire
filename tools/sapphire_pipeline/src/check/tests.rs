@@ -1556,6 +1556,28 @@ fn levels_a_sidecar_doesnt_ask_for_are_a_warning() {
     assert!(report.findings.iter().filter(|f| f.rule == Rule::LodNames).all(|f| !f.fails()), "warnings");
 }
 
+/// `lod-names` on an FBX whose level group sits inside another (`fixtures/levels/nested_level_group.fbx`): its
+/// sidecar doesn't ask, so the cook draws every level together, and the warning names both groups and why.
+#[test]
+fn a_level_group_inside_another_is_a_warning_naming_both() {
+    let tree = Tree::new("lod_names_nested");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/levels");
+    let nested = fs::read(fixtures.join("nested_level_group.fbx")).unwrap();
+    tree.source("nested.fbx", &nested, ImportSettings::Fbx(MeshSettings::default()), None);
+    let report = tree.check();
+    let found: Vec<(&str, &str, bool)> = (report.findings.iter())
+        .filter(|finding| finding.rule == Rule::LodNames)
+        .map(|finding| (finding.source.as_str(), finding.message.as_str(), finding.fails()))
+        .collect();
+    let [(source, message, fails)] = found[..] else { panic!("one finding: {report}") };
+    assert_eq!((source, fails), ("nested.fbx", false), "a warning: {report}");
+    assert!(
+        message.contains("its level groups don't read")
+            && message.contains("level group Limb_LODGroup is inside level group Character_LODGroup"),
+        "{message}"
+    );
+}
+
 /// A lone far level (`Rock_LOD1` alone) draws alone, and isn't warned of; a node named near a level (`_lod1`) is
 /// read as LOD0, and is, asked or not.
 #[test]

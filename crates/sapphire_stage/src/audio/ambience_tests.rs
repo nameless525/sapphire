@@ -155,13 +155,27 @@ impl Mixer {
 
     /// Follows the zone on stage as `DeviceAudio::follow_zone` does, its load held until [`Self::land`].
     fn follow(&mut self, sounds: Option<&Arc<CookedZoneSounds>>) {
+        self.follow_coming(sounds, &[]);
+    }
+
+    /// [`Self::follow`], with the sounds of the zones `coming` (M6 line 51, `Scene::coming_sounds`).
+    fn follow_coming(&mut self, sounds: Option<&Arc<CookedZoneSounds>>, coming: &[Arc<CookedZoneSounds>]) {
         let (asked, landing) = (&mut self.asked, &mut self.landing);
-        follow_zone(&mut self.system, &mut self.streams, &mut self.zone_cues, sounds, false, |missing| {
-            let (sender, receiver) = mpsc::channel();
-            *asked = missing.ambience;
-            *landing = Some(sender);
-            Ok(receiver)
-        })
+        let zone_cues = &mut self.zone_cues;
+        follow_zone(
+            &mut self.system,
+            &mut self.streams,
+            zone_cues,
+            sounds,
+            coming.iter(),
+            false,
+            |missing| {
+                let (sender, receiver) = mpsc::channel();
+                *asked = missing.ambience;
+                *landing = Some(sender);
+                Ok(receiver)
+            },
+        )
         .expect("follows");
     }
 
@@ -816,7 +830,8 @@ fn a_zone_load_that_fails_is_asked_again_after_a_wait() {
     let sounds = sounds();
     let mut asked = Vec::new();
     let follow = |mixer: &mut Mixer, sounds: &Arc<CookedZoneSounds>, frame: u32, asked: &mut Vec<u32>| {
-        follow_zone(&mut mixer.system, &mut mixer.streams, &mut mixer.zone_cues, Some(sounds), false, |_| {
+        let (zone_cues, none) = (&mut mixer.zone_cues, std::iter::empty());
+        follow_zone(&mut mixer.system, &mut mixer.streams, zone_cues, Some(sounds), none, false, |_| {
             asked.push(frame);
             Err(AppInitError::msg("unreadable"))
         })
@@ -846,6 +861,45 @@ fn a_zone_load_that_fails_is_asked_again_after_a_wait() {
     mixer.follow(Some(&sounds));
     assert_eq!(mixer.asked, [NIGHT]);
     assert!(mixer.system.cue_reach(MEADOW).is_some());
+}
+
+/// M6 line 51: the cues of a zone coming are asked for while it comes, beside the zone on stage's and those of its
+/// that the mixer hasn't, as the thunder of a storm coming is (M6 Z3), so its arrival asks for nothing and its beds
+/// play from its first frame.
+#[test]
+fn a_zone_coming_has_its_cues_asked_for_before_it_arrives() {
+    let mut mixer = Mixer::empty();
+    let coming = sounds();
+    mixer.follow(None);
+    assert!(mixer.landing.is_none(), "nothing on stage, nothing coming");
+    mixer.follow_coming(None, std::slice::from_ref(&coming));
+    assert_eq!(mixer.asked, coming.cues(), "the coming zone's cues, before it's on stage");
+    mixer.land();
+    mixer.follow_coming(None, std::slice::from_ref(&coming));
+    for cue in coming.cues() {
+        assert!(mixer.system.cue_reach(cue).is_some(), "{cue} in the mixer");
+    }
+    // It arrives: on stage, its own sounds, nothing coming. Nothing more is asked for.
+    mixer.asked.clear();
+    mixer.follow(Some(&coming));
+    assert!(
+        mixer.landing.is_none() && mixer.asked.is_empty(),
+        "its arrival asks for nothing: {:?}",
+        mixer.asked
+    );
+    // A zone on stage with another coming: the other's cues alone, those it hasn't, are asked for.
+    let mut mixer = Mixer::empty();
+    let here = sounds();
+    mixer.follow(Some(&here));
+    mixer.land();
+    mixer.follow(Some(&here));
+    const SURF: AssetId = AssetId::from_text("a7000000-0000-4000-8000-000000000009");
+    let other = Arc::new(CookedZoneSounds {
+        beds: vec![CookedSoundBed { cue: SURF, ..here.beds[0].clone() }],
+        ..CookedZoneSounds::default()
+    });
+    mixer.follow_coming(Some(&here), std::slice::from_ref(&other));
+    assert_eq!(mixer.asked, [SURF], "the coming zone's own cue alone");
 }
 
 /// Round 5 of the review: a zone's missing cues are read together, so a sound a looped bed and a scatterer share is

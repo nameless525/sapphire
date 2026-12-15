@@ -4824,12 +4824,15 @@ impl Scene {
         }
     }
 
-    /// The cues the zone on stage's ambience names (M6 U7), and the weather's thunder while its weather, or a zone
-    /// coming's, may strike (M6 W8b, Z3; [`Self::may_thunder`]), sorted, without repeats: what an app's
-    /// [`ShowSounds::ambience`](crate::audio::ShowSounds::ambience) loads for it. Empty with no zone and no lightning.
+    /// The cues the zone on stage's ambience names (M6 U7) and those of the zones coming ([`Self::coming_sounds`],
+    /// line 51), and the weather's thunder while its weather, or a zone coming's, may strike (M6 W8b, Z3;
+    /// [`Self::may_thunder`]), sorted, without repeats: what an app's
+    /// [`ShowSounds::ambience`](crate::audio::ShowSounds::ambience) loads for it. Empty with no zone, none coming
+    /// with a sound and no lightning.
     pub fn ambience_cues(&self) -> Vec<sapphire_assets::AssetId> {
         let sounds = self.zone.as_ref().map(|_| self.zone_air.sounds.as_ref());
-        crate::audio::ambience_cues(sounds, self.may_thunder())
+        let coming = self.coming_sounds().map(Arc::as_ref);
+        crate::audio::ambience_cues(sounds.into_iter().chain(coming), self.may_thunder())
     }
 
     /// The world clock, for lifecycle pauses and time controls.

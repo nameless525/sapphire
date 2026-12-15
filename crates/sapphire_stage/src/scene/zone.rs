@@ -1659,6 +1659,19 @@ impl Scene {
         self.weather_system.may_strike() || self.next_zones.iter().any(coming)
     }
 
+    /// The ambience of each zone coming next whose look is read and makes a sound (M6 U7, line 51), until it fails or
+    /// arrives, when it's the stage's own ([`Self::sound`]): what an app's audio loads the cues of while they come
+    /// ([`Self::ambience_cues`], `DeviceAudio::follow_zone`), as it does the thunder ([`Self::may_thunder`]), so a trip
+    /// hears its zone's beds, emitters and scatterers from the arrival, where they were read on the arrival's frame and
+    /// went unheard until they'd decoded.
+    pub fn coming_sounds(&self) -> impl Iterator<Item = &Arc<CookedZoneSounds>> + Clone {
+        self.next_zones
+            .iter()
+            .filter(|next| !matches!(next.coming, Coming::Failed(_)))
+            .filter_map(|next| next.look.read.as_ref().map(|read| &read.sounds))
+            .filter(|sounds| !sounds.is_empty())
+    }
+
     /// Someone's waiting for zone `zone`, under a wipe: from now on it goes as fast as it can.
     pub fn hurry_zone(&mut self, zone: AssetId) {
         if let Some(next) = self.next_zones.iter_mut().find(|next| next.target.zone == zone) {

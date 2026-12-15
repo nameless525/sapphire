@@ -527,12 +527,14 @@ impl DeviceAudio {
         said(&self.system)
     }
 
-    /// Follows the zone on stage (M6 U7, after its review): on the frame a zone arrives (a trip, a reload, or the
-    /// first after the device opened) whose ambience names cues the mixer hasn't, reads them and starts their
-    /// decode on the warm-up pool; on the frame that takes them, adds them. Until then those cues play nothing and
-    /// take no place. A cue that doesn't read or decode is logged, the rest play, and it's asked for again after a
-    /// wait. Every zone's cues stay loaded once visited, as a voice language's lines do: nothing evicts them. Call
-    /// once a frame, before [`Self::update`]: a frame with nothing new allocates nothing and waits for nothing.
+    /// Follows the zone on stage (M6 U7, after its review): on the frame a zone arrives (a reload, or the first after
+    /// the device opened) or a zone coming is read (a trip's, M6 line 51: `Scene::coming_sounds`) whose ambience
+    /// names cues the mixer hasn't, reads them and starts their decode on the warm-up pool; on the frame that takes
+    /// them, adds them. Until then those cues play nothing and take no place, so a trip's zone plays its ambience
+    /// from its arrival. A cue that doesn't read or decode is logged, the rest play, and it's asked for again after a
+    /// wait. Every zone's cues stay loaded once visited or coming, as a voice language's lines do: nothing evicts
+    /// them. Call once a frame, before [`Self::update`]: a frame with nothing new allocates nothing and waits for
+    /// nothing.
     pub fn follow_zone(
         &mut self,
         scene: &Scene,
@@ -546,6 +548,7 @@ impl DeviceAudio {
             &mut self.ambience_streams,
             &mut self.zone_cues,
             sounds.as_ref(),
+            scene.coming_sounds(),
             scene.may_thunder(),
             |missing| begin_zone_cues(&missing, content, renderer, gpu),
         )
@@ -1639,6 +1642,9 @@ fn remove_voice_language<B: AudioBackend>(
 /// after the next failure.
 struct ZoneCues {
     zone: Option<Arc<CookedZoneSounds>>,
+    /// The sounds of the zones coming as last seen (M6 U7, line 51: `Scene::coming_sounds`): their cues are asked for
+    /// with the zone's, so a trip's arrival has them.
+    coming: Vec<Arc<CookedZoneSounds>>,
     /// Whether the thunder may be heard as last seen (M6 W8b, Z3: `Scene::may_thunder`): it is asked for with the
     /// zone's cues.
     strikes: bool,
@@ -1652,7 +1658,8 @@ struct ZoneCues {
 impl ZoneCues {
     /// Following no zone yet, `held` (sorted) the ambience cues the load gave the mixer.
     const fn holding(held: Vec<AssetId>) -> Self {
-        Self { zone: None, strikes: false, held, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
+        let coming = Vec::new();
+        Self { zone: None, coming, strikes: false, held, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
     }
 
     /// A load that failed, or left some of the zone's cues out: wait, and wait twice as long after the next.
@@ -1670,14 +1677,19 @@ const ZONE_CUES_RETRY: u32 = 300;
 /// read and a log line that often while its zone is on stage, in case its pack is mounted later.
 const ZONE_CUES_MOST_WAIT: u32 = 1_800;
 
-/// The ambience's cues (M6 U7, M6 W8b): those `sounds` (the zone on stage's) name, and the weather's thunder
-/// ([`THUNDER_CUE`]) while the weather may strike, sorted, without repeats. What `Scene::ambience_cues` names and
-/// [`follow_zone`] loads.
-pub(crate) fn ambience_cues(sounds: Option<&CookedZoneSounds>, strikes: bool) -> Vec<AssetId> {
-    let mut cues = sounds.map_or_else(Vec::new, CookedZoneSounds::cues);
-    if strikes && let Err(at) = cues.binary_search(&THUNDER_CUE) {
-        cues.insert(at, THUNDER_CUE);
+/// The ambience's cues (M6 U7, M6 W8b): those each of `sounds` (the zone on stage's, and those of the zones coming,
+/// line 51) names, and the weather's thunder ([`THUNDER_CUE`]) while the weather may strike, sorted, without repeats.
+/// What `Scene::ambience_cues` names and [`follow_zone`] loads.
+pub(crate) fn ambience_cues<'a>(
+    sounds: impl IntoIterator<Item = &'a CookedZoneSounds>,
+    strikes: bool,
+) -> Vec<AssetId> {
+    let mut cues: Vec<AssetId> = sounds.into_iter().flat_map(CookedZoneSounds::cues).collect();
+    if strikes {
+        cues.push(THUNDER_CUE);
     }
+    cues.sort_unstable();
+    cues.dedup();
     cues
 }
 
@@ -1752,17 +1764,21 @@ fn decode_each(reads: Vec<Read>) -> Result<Loaded, String> {
 /// polled and, once done, added; then, if the zone on stage is another than the one last seen, `begin` asked for
 /// the cues its sounds name that `system` hasn't, with the weather's thunder ([`THUNDER_CUE`]) while `strikes`
 /// (M6 W8b, Z3: the stage's `Scene::may_thunder`, its weather's or a zone coming's), zone or none:
-/// [`ambience_cues`], as `Scene::ambience_cues` names them. Whether the thunder may be heard turning is seen as
-/// another zone arriving is, so a trip into a storm loads it while the zone comes. A zone that arrives
+/// [`ambience_cues`], as `Scene::ambience_cues` names them; and those of the zones `coming` (M6 line 51,
+/// `Scene::coming_sounds`), whose cues are asked for with its. Whether the thunder may be heard
+/// turning, or which zones are coming, is seen as another zone arriving is, so a trip loads its zone's ambience and,
+/// into a storm, the thunder while the zone comes, and its arrival asks for nothing more. A zone that arrives
 /// while a decode is in flight is seen once it's added. A load that failed, or left some of the cues out, is logged
 /// and tried again for the cues still missing after [`ZONE_CUES_RETRY`] frames, twice that after the next failure
 /// and so on up to [`ZONE_CUES_MOST_WAIT`], or at once if another zone arrives, whose first wait is
-/// [`ZONE_CUES_RETRY`] again. Allocates only on the frame a zone arrives, the weather turns or cues land.
-fn follow_zone<B: AudioBackend>(
+/// [`ZONE_CUES_RETRY`] again. Allocates only on the frame a zone arrives or starts or stops coming, the weather turns
+/// or cues land.
+fn follow_zone<'a, B: AudioBackend>(
     system: &mut AudioSystem<B>,
     streams: &mut Vec<AssetId>,
     follow: &mut ZoneCues,
-    sounds: Option<&Arc<CookedZoneSounds>>,
+    sounds: Option<&'a Arc<CookedZoneSounds>>,
+    coming: impl Iterator<Item = &'a Arc<CookedZoneSounds>> + Clone,
     strikes: bool,
     begin: impl FnOnce(ShowSounds) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError>,
 ) -> Result<(), AppInitError> {
@@ -1787,9 +1803,9 @@ fn follow_zone<B: AudioBackend>(
             }
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load"),
         }
-        let left_out = ambience_cues(follow.zone.as_deref(), follow.strikes)
-            .into_iter()
-            .any(|cue| system.cue_reach(cue).is_none());
+        let followed = follow.zone.iter().chain(&follow.coming).map(Arc::as_ref);
+        let left_out =
+            ambience_cues(followed, follow.strikes).into_iter().any(|cue| system.cue_reach(cue).is_none());
         if left_out {
             follow.failed();
             tracing::warn!(target: LOG_TARGET, frames = follow.wait, "the ambience is missing cues: asked again after a wait");
@@ -1806,15 +1822,19 @@ fn follow_zone<B: AudioBackend>(
             (Some(sounds), Some(seen)) => Arc::ptr_eq(sounds, seen),
             (None, None) => true,
             _ => false,
-        };
+        }
+        && coming.clone().count() == follow.coming.len()
+        && coming.clone().zip(&follow.coming).all(|(coming, seen)| Arc::ptr_eq(coming, seen));
     if same && !again {
         return Ok(());
     }
     if !same {
         (follow.zone, follow.strikes, follow.wait, follow.backoff) =
             (sounds.cloned(), strikes, 0, ZONE_CUES_RETRY);
+        follow.coming.clear();
+        follow.coming.extend(coming.clone().cloned());
     }
-    let missing: Vec<AssetId> = ambience_cues(sounds.map(Arc::as_ref), strikes)
+    let missing: Vec<AssetId> = ambience_cues(sounds.into_iter().chain(coming).map(Arc::as_ref), strikes)
         .into_iter()
         .filter(|&cue| system.cue_reach(cue).is_none())
         .collect();
@@ -2042,6 +2062,7 @@ impl OfflineAudio {
             &mut self.ambience_streams,
             &mut self.zone_cues,
             sounds.as_ref(),
+            scene.coming_sounds(),
             strikes,
             begin,
         )

@@ -14,8 +14,10 @@
 //! - **A fight starting over** happens as the game's does (M6 J2): a replay's next [`Combat`] (which reads the file
 //!   a fight with no file doesn't) is prepared on the warm-up pool (`Fight::prepare_run_off_frame`) from the
 //!   frame after the last one ends, and stands on the first frame it's ready; a fight with no file starts over
-//!   in place (`Combat::restart`). Each frame of it is a restart frame, with its own share of the restart. The
-//!   fight's checksums are held to the headless run's at the end of each, after the frame that ended it.
+//!   in place (`Combat::restart`). Each frame of it is a restart frame, with its own share of the restart. A
+//!   counting walk waits for the next fight on the restart's first frame, so its frames follow the fight alone
+//!   (M6 line 50). The fight's checksums are held to the headless run's at the end of each, after the frame that
+//!   ended it.
 //! - **Sound** runs through `OfflineAudio`: the real mixer and the fight's real cues, with no device, so
 //!   §3.2's audio row is measured and no run that draws opens a device. The mix runs after the frame's
 //!   CPU time, since a phone mixes on the audio callback.
@@ -848,6 +850,9 @@ struct Run<'a> {
     next_run: Option<NextRun>,
     /// Whether the fight stood on the arena (`--arena`), so its next run is checked for it as its first was.
     on_the_arena: bool,
+    /// Whether a restart waits for its next run on its first frame ([`Options::counts_by_steps`]), so it takes one
+    /// frame however long the pool takes, rather than as many as that takes.
+    restart_waits: bool,
     /// Ragdolls refused, lost and come to rest on frames not drawn since the last drawn one (M6 A11), for
     /// the next.
     ragdoll_events: [u32; 7],
@@ -908,6 +913,7 @@ pub(crate) fn run(
         waits: GpuWait::new(options.bench_overlap),
         next_run: None,
         on_the_arena: options.arena.is_some(),
+        restart_waits: options.counts_by_steps(),
         ragdoll_events: [0; 7],
         reshow: options.reflection_reshow,
     };
@@ -1045,15 +1051,19 @@ impl Run<'_> {
             match self.option {
                 // As a game's run starts over under its wipe (M4 H4): the next fight is prepared on the warm-up pool
                 // while the frames go on, each holding only its share of asking for it, and stands on the first
-                // frame it's ready (M6 J2).
+                // frame it's ready (M6 J2). A counting walk waits for it on its first frame instead (M6 line 50):
+                // how many frames the pool took rode on the machine's load, and moved every frame drawn after.
                 Some(option @ CombatOption::Replay { .. }) => {
                     let on_the_arena = self.on_the_arena;
                     let next = self
                         .next_run
                         .get_or_insert_with(|| stage.show.fight.prepare_run_off_frame(option, on_the_arena));
-                    let ready = next
-                        .poll(&mut stage.show.fight, || Ok(&mut stage.content))
-                        .map_err(AppInitError::msg)?;
+                    let ready = if self.restart_waits {
+                        next.wait(&mut stage.show.fight, || Ok(&mut stage.content)).map(Some)
+                    } else {
+                        next.poll(&mut stage.show.fight, || Ok(&mut stage.content))
+                    };
+                    let ready = ready.map_err(AppInitError::msg)?;
                     if let Some(combat) = ready {
                         self.next_run = None;
                         ended = stage.show.fight.combat.take();

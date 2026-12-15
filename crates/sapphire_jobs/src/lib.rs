@@ -20,6 +20,10 @@
 //! where a frame helps; one opened anywhere else runs on the compute pool, and never runs a warm-up
 //! task.
 //!
+//! One frame does wait on it: a counting walk's restart (`game_combat`'s `NextRun::wait`, M6 line 50), which
+//! parks until the pool has prepared the next fight, so its counts follow the fight alone. It times nothing; never
+//! a timed or shipped frame.
+//!
 //! # Starting the workers
 //!
 //! [`init_with_starts`] runs an app's start hook for each pool ([`ThreadStarts`]) first on each of its

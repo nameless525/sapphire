@@ -240,15 +240,15 @@ enum PreparedRun {
 
 /// A run starting over off the frame (M4 H4, M6 J2), from [`Fight::prepare_run_off_frame`]: set up and checked on
 /// the warm-up pool, while the frames go on (a game's under its restart's wipe, a bench's after its fight's end),
-/// and taken by [`Self::poll`] on the first frame it's ready. What's left on that frame is standing it, which
-/// is the caller's. It answers once, with the run or why there's none, and is spent after; dropping it before
-/// then lets go of the run the pool's preparing.
+/// and taken by [`Self::poll`] on the first frame it's ready, or waited for ([`Self::wait`]). What's left on that
+/// frame is standing it, which is the caller's. It answers once, with the run or why there's none, and is spent
+/// after; dropping it before then lets go of the run the pool's preparing.
 pub struct NextRun {
     prepared: mpsc::Receiver<PreparedRun>,
     option: CombatOption,
     /// Whether the run is checked for the arena ([`crate::arena::check_scenario`]), as its first stand was.
     on_the_arena: bool,
-    /// Whether [`Self::poll`] has answered, after which it's spent.
+    /// Whether [`Self::poll`] or [`Self::wait`] has answered, after which it's spent.
     answered: bool,
 }
 
@@ -265,10 +265,43 @@ impl NextRun {
         fight: &mut Fight,
         content: impl FnOnce() -> Result<&'a mut Content, AppInitError>,
     ) -> Result<Option<Box<Combat>>, String> {
+        let received = self.prepared.try_recv();
+        self.answer(fight, content, received)
+    }
+
+    /// The run, waiting on this thread until the pool has prepared it: for a caller whose frames mustn't follow how
+    /// long the preparation takes, a counting walk's (M6 line 50), which counts a fight's restart as one frame
+    /// whatever the machine's load. As [`Self::poll`] otherwise. It's the one wait of a frame on the warm-up pool,
+    /// the exception `sapphire_jobs`' docs name: never for a timed or shipped frame.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::poll`]'s.
+    pub fn wait<'a>(
+        &mut self,
+        fight: &mut Fight,
+        content: impl FnOnce() -> Result<&'a mut Content, AppInitError>,
+    ) -> Result<Box<Combat>, String> {
+        // A spent one answers that it's spent, rather than wait on a pool that has sent all it will.
+        let received = if self.answered {
+            Err(mpsc::TryRecvError::Disconnected)
+        } else {
+            self.prepared.recv().map_err(|_| mpsc::TryRecvError::Disconnected)
+        };
+        self.answer(fight, content, received)?
+            .ok_or_else(|| "the run's preparation answered nothing".to_owned())
+    }
+
+    /// What the pool sent, `received`, as the run, `Ok(None)` while there's nothing yet.
+    fn answer<'a>(
+        &mut self,
+        fight: &mut Fight,
+        content: impl FnOnce() -> Result<&'a mut Content, AppInitError>,
+        received: Result<PreparedRun, mpsc::TryRecvError>,
+    ) -> Result<Option<Box<Combat>>, String> {
         if self.answered {
             return Err("the run was already taken or refused".to_owned());
         }
-        let received = self.prepared.try_recv();
         self.answered = !matches!(received, Err(mpsc::TryRecvError::Empty));
         let combat = match received {
             Ok(PreparedRun::Ready(combat)) => return Ok(Some(combat)),
@@ -3653,6 +3686,25 @@ mod restart_tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         panic!("still preparing after ten seconds");
+    }
+
+    /// M6 line 50: a counting walk waits for its next run rather than polling it across frames, and takes the run a
+    /// poll would, to its checksum; once taken, waiting again answers that it's spent rather than block.
+    #[test]
+    fn waiting_for_a_run_takes_the_one_a_poll_would() {
+        let option = CombatOption::Fight { script: Some("fight-back".to_owned()), party: true };
+        let mut fight = Fight::default();
+        let polled = taken(&mut fight.prepare_run_off_frame(&option, true), &mut fight).expect("it stands");
+        let mut next = fight.prepare_run_off_frame(&option, true);
+        let waited = next
+            .wait(&mut fight, || Err(AppInitError::msg("the party's fight reads no content")))
+            .expect("it stands");
+        assert_eq!(waited.simulation().tables_hash(), polled.simulation().tables_hash());
+        assert_eq!(waited.simulation().checksum(), polled.simulation().checksum());
+        assert!(
+            next.wait(&mut fight, || Err(AppInitError::msg("a spent run reads no content"))).is_err(),
+            "a run once taken is spent"
+        );
     }
 
     /// A run starting over is checked for the arena only where its first stand was: a bench of a scenario off the

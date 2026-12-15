@@ -6439,8 +6439,9 @@
             ),
             // The fall's mist from far off (M6 Z3, line 50): `water-falls-far`'s stand on the low bank 136 m down the
             // valley, its frames 8 ticks apart so the world's effects play the foot's `fall_mist` past its stop line,
-            // thinned: N16's sheets whiten the sheet's foot (`water-falls-far` plays no mist). H8b's `far_haze` adds at
-            // most 5 code values here and doesn't read (H8b's row). On Desktop-High.
+            // thinned: N16's sheets whiten the sheet's foot (`water-falls-far` plays no mist), and H8b's `far_haze`,
+            // most of the way along its own 80 to 140 m far line here (M6 line 51), lays a faint soft veil over the
+            // cliff's foot round the sheet. On Desktop-High.
             (
                 name: "fall-mist-far-desktop-high",
                 ticks: 400,
@@ -6449,6 +6450,17 @@
                        "--capture-step", "8", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 49.0, warp: 170.4),
+            ),
+            // The same far stand on Mobile-High (M6 line 51): past the phones' 75 m stop line the mist plays thinned,
+            // and `far_haze`'s own far line, the same on every tier, hazes the fall's foot 135 m off as on
+            // Desktop-High. Metal only.
+            (
+                name: "fall-mist-far-mobile-high",
+                ticks: 400,
+                args: ["--zone", "nature:330,-0.99,-340,230", "--caustics", "off",
+                       "--shedding", "off", "--time-of-day", "10", "--tier", "mobile-high", "--capture-frames", "40",
+                       "--capture-step", "8", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
+                       "--no-fog-volumes"],
             ),
             // The sun's caustics in the nature zone (M6 H8b, line 48's review): from the lake's west bank a metre from
             // the water at noon, looking east down the shallows to the lake's 3 m middle, caustics on: lines on the

@@ -6870,6 +6870,29 @@
                        "--no-reflection-probes", "--no-fog-volumes"],
                 ci_seconds: (lavapipe: 130.3, warp: 125.6),
             ),
+            // The far trees' ridge in clear air (M6 W16d): 30 m up 660 m into the forest, looking west over the canopy
+            // at the west rim at 10:00 with the fog off, so nothing hides how the rim's far trees, 250 to 370 m off
+            // on its slope, meet its ground. They stand against the slope and the hills past it, none on a crest
+            // against the sky: the scene holds that no card sinks visibly into a slope, and the renderer's CPU test
+            // that none floats. Each card sinks by its ground's error at its distance (the cook's byte a tree, read
+            // at the grid the terrain draws there). Desktop-High and Mobile-Low; the Mobile-Low scene draws the
+            // desktop cook, as every phone golden does (C18's), not the phones' 2 m ground.
+            (
+                name: "far-ridge-desktop-high",
+                ticks: 300,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "ridge", "--time-of-day", "10", "--fog", "off",
+                       "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
+            (
+                name: "far-ridge-mobile-low",
+                ticks: 300,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "ridge", "--time-of-day", "10", "--fog", "off",
+                       "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
+                       "--no-reflection-probes", "--no-fog-volumes"],
+            ),
             // Footprints (M6 V7): the benchmark's nature zone (its `ci` preset) in the snow at 13:00, its shares
             // laid by the tool (`--weather`, the `nature-rain` snow arm's), walked at 3 m/s along `trail`, out east
             // across the frozen pond's snow, whose kind takes a boot's print (grass takes none), and back west 2.5 m

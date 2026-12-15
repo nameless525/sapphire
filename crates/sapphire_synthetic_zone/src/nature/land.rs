@@ -231,7 +231,7 @@ fn clear(at: [f32; 2], height: f32) -> f32 {
 /// The paths through the zone (M6 W22): where the land stands as W13a made it, so the walks laid along them
 /// (`bench/nature/nature.ron`'s, each one of these, point for point), the lamps beside the nature walk and what
 /// stands on them hold. Each `(x, z)` in turn.
-pub const PATHS: [(&str, &[[f32; 2]]); 21] = [
+pub const PATHS: [(&str, &[[f32; 2]]); 22] = [
     (
         "walk",
         &[
@@ -532,6 +532,7 @@ pub const PATHS: [(&str, &[[f32; 2]]); 21] = [
     ("pond", &[[-560.0, 512.0], [-521.0, 512.0]]),
     ("tufts", &[[322.5, -64.0], [322.7, -32.4], [323.5, -22.9]]),
     ("vines", &[[-498.0, -126.0], [-504.0, -127.0]]),
+    ("ridge", &[[-644.0, -118.0], [-660.0, -120.0]]),
     (
         "day",
         &[

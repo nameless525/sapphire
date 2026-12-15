@@ -196,6 +196,10 @@
             // face: the vines two wall strokes hang down its east (+X) and −Z faces, and the forest's willows about it,
             // for `forest-hanging-wind`.
             (name: "vines", points: [(-498.0, -126.0), (-504.0, -127.0)]),
+            // 30 m up 660 m into the forest, a few steps west, then still, looking west over the canopy at the west
+            // rim (M6 W16d): its far trees on the rim's slope 250 to 370 m off, seen against the slope and the hills
+            // past it (none on a crest against the sky), for `far-ridge-*`, judged in clear air.
+            (name: "ridge", points: [(-644.0, -118.0), (-660.0, -120.0)], corridor: false, lift: 30.0),
             // The exit run's day (M6 Y9, exit test 15), about 3,705 m, walked at 32 m/s from 07:00 at 600× (`--zone-walk
             // day:32 --time-of-day 7 --day-length 144`) under `day.weather_plan.ron`: down `valley` into its mist from
             // its far end, south past the lake's east (60 m clear) to the cave's mound and up `cave`'s way into the

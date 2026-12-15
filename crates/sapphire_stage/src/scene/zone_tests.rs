@@ -2698,7 +2698,10 @@ fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() 
     // Arrived in, a strike straight ahead draws its bolt with nothing built on its frames.
     let first_uses = walk.renderer.stats().pipelines.first_use_builds;
     walk.trip(0, settings);
-    assert!(walk.content.pipeline_inventory().effect_meshes, "the bolt declared with the zone's draws");
+    // Arrived, the stage's weather is the zone's, and declares the bolt for a renderer made from here on, as a load's
+    // does (`EffectPipelines::zone_starts`); the zone's draws keep none of it.
+    assert!(walk.scene.declared_pipelines(&()).effect_meshes, "the bolt declared by the stage's weather");
+    assert!(!walk.content.pipeline_inventory().effect_meshes, "and not kept with the zone's draws");
     let mut now = 0.0;
     walk.frame_seeing(|packet| now = packet.time_seconds);
     walk.scene.strike(Strike { at: now + 0.01, bearing: 0.0, distance: 400.0 });
@@ -2715,7 +2718,7 @@ fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() 
 
     // A zone naming no plan gives the stage's own back, which can't strike: no bolt declared, no thunder asked.
     walk.trip(1, settings);
-    assert!(!walk.content.pipeline_inventory().effect_meshes, "no bolt declared with its draws");
+    assert!(!walk.scene.declared_pipelines(&()).effect_meshes, "no bolt declared");
     assert!(!walk.scene.may_thunder());
     assert!(!walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE));
 }
@@ -2787,6 +2790,23 @@ impl Walk {
         self.scene.follow_render_settings(&tier.render_settings());
     }
 
+    /// The effects' families a renderer made now declares, as `[effects, bands, mesh bands, strip bands, meshes,
+    /// decals, distortion, stateless]`: the content's and the stage's together, as the app declares them.
+    fn declared_effects(&self) -> [bool; 8] {
+        let mut declared = self.content.pipeline_inventory();
+        declared.add(&self.scene.declared_pipelines(&()));
+        [
+            declared.effects,
+            declared.effect_bands,
+            declared.effect_mesh_bands,
+            declared.effect_strip_bands,
+            declared.effect_meshes,
+            declared.decals,
+            declared.distortion,
+            declared.stateless_effects,
+        ]
+    }
+
     /// Plays what the zone on stage may start where a camera sees it, from 3 m behind and 2 m over the character
     /// at its stand (the zone's origin) toward its pond: a strike ahead where its weather may strike, the
     /// character's breath where the air may turn cold (frames until it puffs, and five after), a swimmer splashing
@@ -2854,17 +2874,43 @@ impl Walk {
 /// the lightning's bolt (M6 W8b), the breath (M6 Y7), a swimmer's splash (M6 W5), the leaves and petals (M6 G5,
 /// N16), the motes (M6 V9) and the placed effect (M6 N9), with the rain, snow, hail, sand, cover, wet and sky its
 /// weather draws. Before line 51 a trip into the cold built the breath on first use, and one into a pond the splash.
+/// Every tier on a hardware GPU (68 walks, about 20 to 30 s on Metal); on a software rasterizer (CI's lavapipe and WARP
+/// shards) Desktop-High's alone, the tier with the most to declare, a quarter of the walks.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trip_into_each_kind_of_zone_builds_nothing_for_what_it_starts() {
     let settings = small_settings();
-    for tier in TierId::ALL {
+    let bare = Walk::dressed_rooms(SMALL, &[RoomLook::default(), RoomLook::default()], no_limits());
+    let software = bare.gpu.caps().adapter.device_type == wgpu::DeviceType::Cpu;
+    drop(bare);
+    let tiers = if software { &TierId::ALL[..1] } else { &TierId::ALL[..] };
+    assert_eq!(tiers[0], TierId::DesktopHigh);
+    for &tier in tiers {
         for (kind, look) in kinds_of_zone() {
             let (motes, placed) = (look.motes.is_some(), look.placed.is_some());
             let looks = [look, RoomLook::default()];
             let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
             walk.on_tier(tier);
             walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+            // Once, the effects a renderer made after the trip declares, against one made after its load.
+            if tier == TierId::DesktopHigh {
+                let mut tripped = Walk::dressed_rooms(SMALL, &looks, no_limits());
+                tripped.trip(0, settings);
+                let mut loaded = Walk::dressed_rooms(SMALL, &looks, no_limits());
+                let figure = loaded.scene.figure();
+                let show = ZoneShow {
+                    stem: "room_0",
+                    at: "16, 0, 16, 0",
+                    walk: None,
+                    settings,
+                    pose: RenderPose::default(),
+                    figure,
+                };
+                let stood =
+                    loaded.scene.stand_in_zone(show, &mut loaded.content, &mut loaded.renderer, &loaded.gpu);
+                stood.expect("stood in");
+                assert_eq!(tripped.declared_effects(), loaded.declared_effects(), "into {kind}");
+            }
             // The bare stage's own first frames, which nothing warmed.
             walk.frame();
             walk.frame();

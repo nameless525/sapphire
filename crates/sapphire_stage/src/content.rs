@@ -3100,7 +3100,8 @@ impl Content {
     ) -> PipelineInventory {
         let presentation = &zone.presentation;
         // Lightning's bolt and the characters' breath are the world's effects, whose library is the stage's: a trip
-        // declares them beside this, and a load by the stage's weather (M6 Z3, line 51).
+        // warms them beside this and a load declares them by the stage's weather, by one rule
+        // (`scene::EffectPipelines::zone_starts`, M6 Z3, line 51).
         let scene::WeatherReach { wet, falls, storms, optics, covers, strikes: _, chills: _ } = air;
         // Each water body's drawn surface, and how it draws (M6 W3b), and its sea (H1b).
         let water = if self.water { drawn_water(zone) } else { Vec::new() };

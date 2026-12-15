@@ -4017,9 +4017,19 @@ impl Scene {
         self.breathing.stats()
     }
 
+    /// The switches over what a zone may start among the world's effects (M6 line 51,
+    /// [`zone::EffectPipelines::zone_starts`]).
+    pub(crate) const fn effects_on(&self) -> zone::EffectsOn {
+        zone::EffectsOn {
+            world: self.world_effects_on,
+            cold_characters: self.cold_characters_on,
+            wakes: self.wakes.on,
+        }
+    }
+
     /// Whether a character's breath may show in this scene's frames (M6 Y7): the cold characters and the world's
-    /// effects are on and the weather may show a cold state ([`WeatherSystem::may_chill`]). What it declares the
-    /// breath's pipelines by.
+    /// effects are on and the weather may show a cold state ([`WeatherSystem::may_chill`]). What its breathing
+    /// steps by; the breath's pipelines are declared by the same test (`zone::EffectPipelines::zone_starts`).
     pub fn may_breathe(&self) -> bool {
         self.cold_characters_on && self.world_effects_on && self.weather_system.may_chill()
     }
@@ -4134,22 +4144,16 @@ impl Scene {
             froxels: self.lights_froxels(),
             ..PipelineInventory::default()
         };
-        self.zone_air.effects.declare(&mut inventory);
-        // The lightning's bolt (M6 W8b), while the weather may strike and the world's effects play.
-        if self.world_effects_on && self.weather_system.may_strike() {
-            zone::EffectPipelines::of([BOLT_EFFECT], self.world_effects.library()).declare(&mut inventory);
-        }
-        // The characters' breath (M6 Y7), while the weather may turn cold.
-        if self.may_breathe() {
-            let breaths = [breath::BREATH, breath::BREATH_FAINT];
-            zone::EffectPipelines::of(breaths, self.world_effects.library()).declare(&mut inventory);
-        }
-        // A swimmer's splashes (M6 W5), while the world's effects play and the stage draws water to swim in.
+        // What the zone may start among the world's effects (M6 Z1c, line 51), by the rule a trip declares them by as
+        // it comes: its placed effects and motes (M6 N9, V9), the lightning's bolt while the weather may strike (M6
+        // W8b), the characters' breath while it may turn cold (M6 Y7) and a swimmer's splashes while the stage draws
+        // water to swim in (M6 W5).
         let water = self.wakes.water_drawn && (self.wakes.zone_water || !self.water_twin.bodies().is_empty());
-        if self.world_effects_on && self.wakes.on && water {
-            zone::EffectPipelines::of(crate::wakes::SPLASHES, self.world_effects.library())
-                .declare(&mut inventory);
-        }
+        let system = &self.weather_system;
+        let starts = zone::ZoneStarts { strikes: system.may_strike(), chills: system.may_chill(), water };
+        let library = self.world_effects.library();
+        zone::EffectPipelines::zone_starts(self.zone_air.effects, starts, self.effects_on(), library)
+            .declare(&mut inventory);
         // What the zone's trees shed (M6 G5), while they may.
         if self.world_effects_on && self.shedding_on {
             self.zone_air.sheds.declare(&mut inventory);

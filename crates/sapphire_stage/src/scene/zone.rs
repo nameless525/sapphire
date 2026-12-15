@@ -372,7 +372,7 @@ impl NextZone {
         content: &mut Content,
         tool_weather: bool,
         carried: &dyn Fn(bool) -> Carried,
-        library: &sapphire_vfx::EffectLibrary,
+        (library, on): (&sapphire_vfx::EffectLibrary, EffectsOn),
     ) {
         let pack = self.target.pack.as_str();
         match &self.coming {
@@ -437,24 +437,20 @@ impl NextZone {
                 let cooked = content.read(zone).expect("the zone is ready");
                 let carried = carried(cooked.presentation.weather_plan.is_some());
                 let air = reach(&cooked.presentation, parsed.as_ref().ok(), tool_weather, carried);
-                let mut draws = content.zone_draws(pack, cooked, air);
-                // And what its arrival or its weather may start among the world's effects, as a load declares each
-                // (`Scene::declared_pipelines`), so the first of each after the arrival builds nothing: its placed
-                // effects and its ambience's motes (M6 N9, V9), the lightning's bolt where its weather may strike
-                // (M6 W8b, Z3), the characters' breath where it may turn cold (M6 Y7) and a swimmer's splashes where
-                // it holds water the stage draws (M6 W5; line 51 for these two). A zone that may start none of them
-                // declares none.
+                let draws = content.zone_draws(pack, cooked, air);
+                // And what its arrival or its weather may start among the world's effects, by the rule a load
+                // declares them by (`EffectPipelines::zone_starts`, M6 Z1c), so the first of each after the arrival
+                // builds nothing. Its warm-up builds them; what it keeps declared for a renderer made after the
+                // arrival is its draws alone, as a load's, the stage's own declaring the rest by its weather then.
                 let twin = twin_water(cooked);
-                EffectPipelines::placed(&cooked.presentation, library).declare(&mut draws);
-                if air.strikes {
-                    EffectPipelines::of([BOLT_EFFECT], library).declare(&mut draws);
-                }
-                if air.chills {
-                    EffectPipelines::of([breath::BREATH, breath::BREATH_FAINT], library).declare(&mut draws);
-                }
-                if draws_water && !twin.is_empty() {
-                    EffectPipelines::of(crate::wakes::SPLASHES, library).declare(&mut draws);
-                }
+                let placed = EffectPipelines::placed(&cooked.presentation, library);
+                let starts = ZoneStarts {
+                    strikes: air.strikes,
+                    chills: air.chills,
+                    water: draws_water && !twin.is_empty(),
+                };
+                let mut warmed = draws.clone();
+                EffectPipelines::zone_starts(placed, starts, on, library).declare(&mut warmed);
                 self.strikes = air.strikes;
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
@@ -485,7 +481,7 @@ impl NextZone {
                     ComingLook::ask(server, names, (&water, sea), twin, priority).map(|look| ComingLook {
                         read: Some(read),
                         terrain,
-                        draws: draws.clone(),
+                        draws,
                         ..look
                     })
                 }) {
@@ -496,7 +492,7 @@ impl NextZone {
                     }
                     Err(error) => Coming::Failed(error),
                 };
-                content.queue_zone_prewarm(pack, draws);
+                content.queue_zone_prewarm(pack, warmed);
             }
             Coming::Near(_) | Coming::Failed(_) => {}
         }
@@ -1043,6 +1039,45 @@ impl EffectPipelines {
         })
     }
 
+    /// What a zone on stage, or one a trip brings, may start among the world's effects (M6 Z1c's rule, line 51): its
+    /// `placed` effects and its ambience's motes ([`Self::placed`]), the lightning's bolt where `starts` says its
+    /// weather may strike and the world's effects play (M6 W8b, Z3), the characters' breath where it may turn cold
+    /// and cold characters are on too (M6 Y7), and a swimmer's splashes where it holds water the stage draws and the
+    /// wakes are on too (M6 W5). The one rule a load's declaration (`Scene::declared_pipelines`, by the stage's
+    /// weather and water) and a trip's warm-up (by the zone coming's) both declare by, so a renderer made after a trip
+    /// declares what one made after a load does. What its plants shed is its draws' (`Content::zone_draws`).
+    pub(crate) fn zone_starts(
+        placed: Self,
+        starts: ZoneStarts,
+        on: EffectsOn,
+        library: &sapphire_vfx::EffectLibrary,
+    ) -> Self {
+        let world = |starts: bool| on.world && starts;
+        let breaths = [breath::BREATH, breath::BREATH_FAINT];
+        [
+            world(starts.strikes).then(|| Self::of([BOLT_EFFECT], library)),
+            world(on.cold_characters && starts.chills).then(|| Self::of(breaths, library)),
+            world(on.wakes && starts.water).then(|| Self::of(crate::wakes::SPLASHES, library)),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(placed, Self::with)
+    }
+
+    /// Both's.
+    fn with(self, other: Self) -> Self {
+        Self {
+            bands: self.bands || other.bands,
+            mesh_bands: self.mesh_bands || other.mesh_bands,
+            strip_bands: self.strip_bands || other.strip_bands,
+            effects: self.effects || other.effects,
+            meshes: self.meshes || other.meshes,
+            decals: self.decals || other.decals,
+            distortion: self.distortion || other.distortion,
+            stateless: self.stateless || other.stateless,
+        }
+    }
+
     pub(crate) fn declare(self, inventory: &mut PipelineInventory) {
         inventory.effect_bands |= self.bands;
         inventory.effect_mesh_bands |= self.mesh_bands;
@@ -1053,6 +1088,28 @@ impl EffectPipelines {
         inventory.distortion |= self.distortion;
         inventory.stateless_effects |= self.stateless;
     }
+}
+
+/// What a zone may start among the world's effects past its placed ones (M6 Z1c, line 51), which
+/// [`EffectPipelines::zone_starts`] declares by: a load's read of the stage's weather and water, a trip's of the zone
+/// coming's ([`WeatherReach`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ZoneStarts {
+    /// Its weather may strike (M6 W8b, Z3).
+    pub strikes: bool,
+    /// Its weather may turn cold enough for breath (M6 Y7).
+    pub chills: bool,
+    /// It holds water the stage draws, which a swimmer may splash in (M6 W5).
+    pub water: bool,
+}
+
+/// The stage's switches over what a zone may start among the world's effects ([`EffectPipelines::zone_starts`]):
+/// `--world-effects`, `--cold-characters` and the wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct EffectsOn {
+    pub world: bool,
+    pub cold_characters: bool,
+    pub wakes: bool,
 }
 
 /// Whether a zone's own weather may wet it: whether its weather `plan` may, if it has one, whose shares lie over
@@ -2303,9 +2360,9 @@ impl Scene {
                 chills: system.override_chills() || system.tool_chills() || own_plan(Air::Chills),
             }
         };
-        let library = self.world_effects.library();
+        let (library, on) = (self.world_effects.library(), self.effects_on());
         for next in &mut self.next_zones {
-            next.advance(content, tool_weather, &carried, library);
+            next.advance(content, tool_weather, &carried, (library, on));
         }
         self.prefetch_time = stopwatch.elapsed();
     }

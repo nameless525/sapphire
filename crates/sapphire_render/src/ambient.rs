@@ -53,7 +53,9 @@
 //!    projection of a face, the keys drifting with the hour) a quarter of the bricks a frame in
 //!    turn, until every quarter has relit since the last change; nothing while nothing changes, and
 //!    the next change then starts again at the first quarter, as the sky cube's faces start again at
-//!    +X (M6 line 51), so a still sky leaves no trace on how the grid turns after it.
+//!    +X (M6 line 51), so a still sky leaves no trace on how the grid turns after it. The first frame
+//!    drawn after held ones (M6 F7) relights every brick if any slice is due, as the held frames would
+//!    have under their still sky.
 //!    A brick's light is then at most three frames older than its neighbors', while the sky cube
 //!    itself takes six (or twelve) frames to catch up with the sky, and draws nothing while it stands still.
 //! 4. **The characters** (below).
@@ -869,7 +871,8 @@ struct GpuGrid {
 /// while nothing changes. A change while slices are still due goes on from the next; one after
 /// every slice has relit starts again at the first (M6 line 51), as the sky cube's faces start again
 /// at +X (`sky`'s `FaceSchedule`): a grid that has caught up relights the same way whatever came
-/// before, so the slices and the faces a change sets turning stay in step.
+/// before, so the slices and the faces a change sets turning stay in step. The first frame after
+/// held ones ([`Self::held`]) relights every brick if any slice is due, as the cube draws every face.
 #[derive(Clone, Copy, Debug, Default)]
 struct RelightSchedule {
     /// Every brick is due: a grid arrived.
@@ -882,6 +885,8 @@ struct RelightSchedule {
     /// Slices still due since the last change, and the slice the next one is.
     remaining: u32,
     next: u32,
+    /// Frames were held since the last recorded one ([`Self::held`]).
+    held: bool,
 }
 
 /// A frame's share of the grid's light: whether the sky's projection runs, the cube faces it
@@ -905,13 +910,22 @@ impl RelightSchedule {
         self.reproject = true;
     }
 
+    /// A frame held the scene under a modal screen (M6 F7) and relit nothing: the frames a hold
+    /// skips would have relit what was due under its still sky, so the next frame recorded relights
+    /// every brick if any is due, and the grid has caught up as a renderer that never held would
+    /// leave it (M6 line 51).
+    fn held(&mut self) {
+        self.held = true;
+    }
+
     /// Goes back to `before`, as the last call to [`Self::frame`] found it, since the frame it was
-    /// for never ran, but keeps what was asked for since (a new grid: every brick is due).
+    /// for never ran, but keeps what was asked for since (a new grid: every brick is due; a hold).
     fn restore(&mut self, before: Self) {
-        let (all, reproject) = (self.all, self.reproject);
+        let (all, reproject, held) = (self.all, self.reproject, self.held);
         *self = before;
         self.all |= all;
         self.reproject |= reproject;
+        self.held |= held;
     }
 
     /// The work of a frame of a grid of `kept` bricks whose sky cube drew `faces`, which blends
@@ -920,15 +934,18 @@ impl RelightSchedule {
     fn frame(&mut self, kept: u32, faces: Range<u32>, keys: ProbeKeys, sky: Vec3) -> RelightWork {
         let arrived = std::mem::take(&mut self.all);
         let reproject = std::mem::take(&mut self.reproject);
+        let held = std::mem::take(&mut self.held);
         let faces = if arrived || reproject { 0..6 } else { faces };
         let sky_jump =
             arrived || (sky - self.sky).abs().max_element() > SKY_JUMP * sky.max(self.sky).max_element();
-        let jump = sky_jump || keys_change(&self.keys, &keys) > KEY_JUMP;
         let project = sky_jump || !faces.is_empty();
+        let changed = project || keys != self.keys;
+        let jump = sky_jump
+            || keys_change(&self.keys, &keys) > KEY_JUMP
+            || (held && (changed || self.remaining > 0));
         if project {
             self.sky = sky;
         }
-        let changed = project || keys != self.keys;
         self.keys = keys;
         if jump {
             (self.remaining, self.next) = (0, 0);
@@ -2506,6 +2523,12 @@ impl Ambient {
         }
     }
 
+    /// A frame held the scene (M6 F7) and recorded nothing of the grid's light: the next that records
+    /// relights every brick due at once, as the sky cube draws every face (M6 line 51).
+    pub(crate) fn follow_hold(&mut self) {
+        self.schedule.held();
+    }
+
     /// The frame [`Self::split_for_record`] split never ran: the uniforms it staged were never
     /// written, and the work it took from the schedule is due again.
     pub(crate) fn frame_lost(&mut self) {
@@ -3357,6 +3380,19 @@ mod tests {
         }
         assert_eq!(schedule.frame(10, 2..3, drift(0.1), sky * 1.21), work(true, 2..3, 0..3));
         assert_eq!(schedule.frame(0, 3..4, keys, sky), work(true, 3..4, 0..0), "no grid: faces alone");
+
+        // After held frames, every brick at once if any slice is due (M6 line 51), and then from the first.
+        let mut schedule = RelightSchedule::all();
+        schedule.frame(10, 0..6, keys, sky);
+        assert_eq!(schedule.frame(10, 1..2, keys, sky), work(true, 1..2, 0..3));
+        schedule.held();
+        assert_eq!(schedule.frame(10, 0..0, keys, sky), work(false, 0..0, 0..10), "three slices were due");
+        assert_eq!(schedule.frame(10, 0..0, keys, sky), work(false, 0..0, 0..0));
+        schedule.held();
+        assert_eq!(schedule.frame(10, 0..0, keys, sky), work(false, 0..0, 0..0), "none was");
+        assert_eq!(schedule.frame(10, 2..3, keys, sky), work(true, 2..3, 0..3), "the hold is spent");
+        schedule.held();
+        assert_eq!(schedule.frame(10, 0..6, keys, sky), work(true, 0..6, 0..10), "the cube caught up too");
 
         // A lost frame's work is due again, in the slice it would have relit.
         let mut schedule = RelightSchedule::all();

@@ -6953,6 +6953,10 @@ impl Renderer {
         output: (u32, u32),
     ) -> Option<PrepassTargets> {
         profiling::scope!("Renderer::record_held");
+        // The sky cube's faces and the grid's relight due under the hold are drawn at once on the next frame that
+        // records the world (M6 line 51).
+        self.sky.follow_hold();
+        self.ambient.follow_hold();
         let holds = self.hold.holds(output);
         if holds {
             self.hold.held();

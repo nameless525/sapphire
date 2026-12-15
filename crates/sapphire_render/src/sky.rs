@@ -110,6 +110,8 @@
 //!   six due, drawn at the tier's rate in turn; a still sky (a pause, a held hour without drifting
 //!   clouds) draws none once the six have caught up. A cube that has caught up starts its next turn
 //!   at +X, so two renderers that reach the same still sky by different ways turn alike from there.
+//!   The first frame drawn after held ones (M6 F7) draws every face still due at once, as the held
+//!   frames would have under their still sky.
 //! - **Faces** are WebGPU's (+X, −X, +Y, −Y, +Z, −Z), each oriented as a cube-map lookup reads
 //!   it; the face pass draws the same shader through a view of the face (`cube_face_camera`).
 //! - It is a persistent texture, outside the frame graph like the renderer's buffers: its pass
@@ -831,7 +833,8 @@ impl CubeFrame {
 /// the last change; and none while it stands still. A change while faces are still due goes on from the next
 /// one, so a sky that moves every frame turns a face every `interval` frames as it always did; one after the cube
 /// has caught up starts again at the first face (+X), as the first fill leaves it, so a cube that has caught up
-/// turns the same way whatever came before (the relight's slices too, `ambient`'s `RelightSchedule`).
+/// turns the same way whatever came before (the relight's slices too, `ambient`'s `RelightSchedule`). The first
+/// frame drawn after held ones ([`Self::held`]) draws every face at once if any is due, and the cube has caught up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FaceSchedule {
     interval: u32,
@@ -842,15 +845,25 @@ struct FaceSchedule {
     due: u32,
     /// Whether every face has been drawn once.
     filled: bool,
+    /// Frames were held since the last recorded one ([`Self::held`]).
+    held: bool,
 }
 
 impl FaceSchedule {
     fn new(interval: u32) -> Self {
-        Self { interval: interval.max(1), waited: 0, next_face: 0, due: 0, filled: false }
+        Self { interval: interval.max(1), waited: 0, next_face: 0, due: 0, filled: false, held: false }
+    }
+
+    /// A frame held the scene under a modal screen (M6 F7) and drew no face: the frames a hold skips would have
+    /// drawn what was due under its still sky, so the next frame recorded draws it all at once, as the first frame
+    /// does, and leaves the cube caught up as a renderer that never held would leave it (M6 line 51).
+    fn held(&mut self) {
+        self.held = true;
     }
 
     /// The faces the next recorded frame draws, whose inputs `changed` since the last recorded frame's.
     fn faces_due(&mut self, changed: bool) -> Range<u32> {
+        let held = std::mem::take(&mut self.held);
         if !self.filled {
             *self = Self { filled: true, ..Self::new(self.interval) };
             return 0..CUBE_FACES;
@@ -860,6 +873,10 @@ impl FaceSchedule {
         }
         if self.due == 0 {
             return 0..0;
+        }
+        if held {
+            *self = Self { filled: true, ..Self::new(self.interval) };
+            return 0..CUBE_FACES;
         }
         self.waited += 1;
         if self.waited < self.interval {
@@ -878,11 +895,12 @@ impl FaceSchedule {
     }
 
     /// Goes back to `before`, as the last call to [`Self::faces_due`] found it, since the frame
-    /// it was for never ran, but keeps a fresh start since (new shaders: every face is due).
+    /// it was for never ran, but keeps a fresh start since (new shaders: every face is due) and a hold.
     fn restore(&mut self, before: Self) {
-        let filled = self.filled;
+        let (filled, held) = (self.filled, self.held);
         *self = before;
         self.filled &= filled;
+        self.held |= held;
     }
 }
 
@@ -1497,6 +1515,12 @@ impl Sky {
             material,
         });
         (uniforms, &self.uniforms, draw, cube, self.cube.turn.old != 0)
+    }
+
+    /// A frame held the scene (M6 F7) and recorded nothing of the sky: the next that records draws every cube face
+    /// due at once, as the frames held would have under their still sky (M6 line 51).
+    pub(crate) fn follow_hold(&mut self) {
+        self.cube.schedule.held();
     }
 
     /// The frame [`Self::record`] took its cube faces for never ran: they are due again, and what it drew them
@@ -2220,6 +2244,37 @@ mod tests {
         assert_eq!(faces, expected);
         assert!(schedule.caught_up());
         assert_eq!([false, true, false].map(|changed| schedule.faces_due(changed)), [0..0, 0..0, 0..1]);
+    }
+
+    #[test]
+    fn the_first_frame_after_a_hold_draws_every_face_due() {
+        let mut schedule = FaceSchedule::new(2);
+        assert_eq!(
+            [true, true, false, false].map(|changed| schedule.faces_due(changed)),
+            [0..6, 0..0, 0..1, 0..0]
+        );
+        // Held with five faces due: the next frame draws them all, and the cube has caught up, as a renderer that
+        // never held would leave it under the hold's still sky.
+        schedule.held();
+        assert_eq!(schedule.faces_due(false), 0..6);
+        assert!(schedule.caught_up());
+        assert_eq!([false, true, false].map(|changed| schedule.faces_due(changed)), [0..0, 0..0, 0..1]);
+        // So does a sky that changed under the hold; held with nothing due and nothing changed, nothing is drawn.
+        schedule.held();
+        assert_eq!(schedule.faces_due(true), 0..6);
+        schedule.held();
+        assert_eq!(schedule.faces_due(false), 0..0);
+        assert_eq!(schedule.faces_due(true), 0..0, "the hold is spent");
+        // A lost frame gives back the hold it caught up for, and keeps one since.
+        schedule.held();
+        let before = schedule;
+        assert_eq!(schedule.faces_due(false), 0..6);
+        schedule.restore(before);
+        assert_eq!(schedule.faces_due(false), 0..6);
+        let before = FaceSchedule { held: false, ..before };
+        schedule.held();
+        schedule.restore(before);
+        assert_eq!(schedule.faces_due(false), 0..6);
     }
 
     #[test]

@@ -63,6 +63,9 @@ Common options:
   --version                 Print the version and exit before platform initialization
   --frames <count>          Exit after this many frames
   --size <width>x<height>    Offscreen image size
+  --live-link <how>         Live link: off, <addr>, listen=<addr> or connect=<addr> (dev). The window
+                            and --offscreen listen on 127.0.0.1:7811 unless told; --capture, --bench
+                            and --contact-sheet only where told, so no tool on the machine reaches them
   --capture-every <ticks>    With --capture and --capture-frames, also writes one frame in <ticks>
                             as <name>-NNNNN.png, by tick, at the tier's frame rate (Mobile-Low's 30,
                             a frame every 2 ticks) unless --capture-step says. A zone's streaming
@@ -1360,8 +1363,8 @@ pub(crate) struct Options {
     pub no_audio: bool,
     /// `--combat-input`: the windowed app's input is combat's bindings alone.
     pub combat_input: bool,
-    /// `--live-link <mode>`: how live link takes connections, instead of listening on the
-    /// loopback interface. Only `dev` builds have it.
+    /// `--live-link <mode>`: how live link takes connections, instead of the run's own way
+    /// (`Self::live_link_choice`). Only `dev` builds have it.
     pub live_link: Option<LiveLinkOption>,
     /// `--live-link-address <file>`: writes the address live link listens at, its port as bound, to this file
     /// once it listens (M6 T19), so a link on `listen=127.0.0.1:0` takes a port the OS hands it and whoever
@@ -1406,6 +1409,21 @@ pub(crate) enum LiveLinkOption {
     Listen(SocketAddr),
     /// `connect=<addr>`: dial a tool listening there (behind `adb reverse`).
     Connect(SocketAddr),
+}
+
+/// How live link takes connections in a run, `--live-link` read against what the run is (M6 line 51).
+#[cfg(feature = "dev")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveLinkChoice {
+    /// As `--live-link` says.
+    Given(LiveLinkOption),
+    /// Not said, in a run a person drives (the window, `--offscreen`): listening on the loopback interface at the
+    /// default port, 127.0.0.1:7811, where `cargo xtask link` and the editor's window dial.
+    Loopback,
+    /// Not said, in a run that draws or times something and exits (`--capture`, `--bench`, `--contact-sheet`): no
+    /// link, so no other process's tool (an editor's test, another checkout's run, a person's editor) reaches what
+    /// a golden draws or a bench times.
+    Unasked,
 }
 
 impl std::str::FromStr for LiveLinkOption {
@@ -1458,6 +1476,15 @@ pub(crate) enum OffscreenMode {
     /// changes and live link's pushes, and answering live link's captures. The desktop's way to
     /// run what a device runs, without a window.
     Serve,
+}
+
+impl OffscreenMode {
+    /// Whether live link listens at its default address when `--live-link` doesn't say (`LiveLinkChoice`, `dev`
+    /// builds): only `--offscreen`, which serves a person's tools; a capture, a bench and a contact sheet draw or
+    /// time something and exit, and listen only where they're told (M6 line 51).
+    pub fn listens_unasked(&self) -> bool {
+        matches!(self, Self::Serve)
+    }
 }
 
 /// An antialiasing technique (`--aa`), over the quality tier's.
@@ -1644,6 +1671,19 @@ impl Options {
     pub fn captures_a_sequence(&self) -> bool {
         let mode = self.offscreen.as_ref().map(|run| &run.mode);
         matches!(mode, Some(OffscreenMode::Capture { every: Some(_), .. }))
+    }
+
+    /// How live link takes connections in this run (`dev` builds, M6 line 51): as `--live-link` says, or else on the
+    /// loopback interface's default port in a run a person drives, and not at all in a capture, a bench or a contact
+    /// sheet, which draw or time something and exit: a golden scene or a bench that listened there took whatever any
+    /// tool on the machine pushed.
+    #[cfg(feature = "dev")]
+    pub fn live_link_choice(&self) -> LiveLinkChoice {
+        match (self.live_link, &self.offscreen) {
+            (Some(given), _) => LiveLinkChoice::Given(given),
+            (None, Some(run)) if !run.mode.listens_unasked() => LiveLinkChoice::Unasked,
+            (None, _) => LiveLinkChoice::Loopback,
+        }
     }
 
     /// Whether the scene is the look-dev town: `--look-dev`, or `--arena`, which fights in it.
@@ -4668,6 +4708,16 @@ impl Options {
                 "--live-link-address writes where live link listens: it needs a link that listens".to_owned()
             );
         }
+        if options.live_link_address.is_some()
+            && options.live_link.is_none()
+            && mode.as_ref().is_some_and(|mode| !mode.listens_unasked())
+        {
+            return Err(
+                "--live-link-address writes where live link listens, and a capture, a bench or a contact sheet listens \
+                 only where --live-link says (--live-link listen=127.0.0.1:0 for a port of its own)"
+                    .to_owned(),
+            );
+        }
         if options.cues && options.combat.is_none() {
             return Err("--cues needs --replay or --record: it fires a fight's cues".to_owned());
         }
@@ -7388,6 +7438,52 @@ mod tests {
             assert!(parse(&["--quit-on-stdin-eof"]).unwrap_err().contains("dev"));
         }
         assert!(live_link("dial=127.0.0.1:7811").is_err());
+    }
+
+    /// A run a person drives listens on the default address unless told otherwise; a capture, a bench and a
+    /// contact sheet only where `--live-link` says (M6 line 51), so no tool another process points there reaches
+    /// what they draw or time.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn only_a_run_a_person_drives_listens_unasked() {
+        let choice = |args: &[&str]| parse(args).unwrap().0.live_link_choice();
+        assert_eq!(choice(&[]), LiveLinkChoice::Loopback, "the window");
+        assert_eq!(choice(&["--offscreen"]), LiveLinkChoice::Loopback);
+        let own = LiveLinkChoice::Given(LiveLinkOption::Listen("127.0.0.1:0".parse().unwrap()));
+        assert_eq!(choice(&["--offscreen", "--live-link", "listen=127.0.0.1:0"]), own);
+        for run in [&["--capture", "x.png"][..], &["--bench", "10"], &["--contact-sheet", "idle", "x.png"]] {
+            assert_eq!(choice(run), LiveLinkChoice::Unasked, "{run:?}");
+            assert_eq!(choice(&[run, &["--live-link", "listen=127.0.0.1:0"]].concat()), own, "{run:?}");
+            let off = choice(&[run, &["--live-link", "off"]].concat());
+            assert_eq!(off, LiveLinkChoice::Given(LiveLinkOption::Off), "{run:?}");
+            let refused = parse(&[run, &["--live-link-address", "link.txt"]].concat()).unwrap_err();
+            assert!(refused.contains("listens only where --live-link says"), "{run:?}: {refused}");
+            let asked =
+                [run, &["--live-link", "listen=127.0.0.1:0", "--live-link-address", "link.txt"]].concat();
+            assert_eq!(
+                parse(&asked).unwrap().0.live_link_address,
+                Some(PathBuf::from("link.txt")),
+                "{run:?}"
+            );
+        }
+        assert!(parse(&["--offscreen", "--live-link-address", "link.txt"]).is_ok(), "on the default address");
+    }
+
+    /// No golden scene's capture listens (M6 line 51): every scene of `tests/golden/scenes.ron`, its command line
+    /// as the golden runner gives it, has no link for a tool on this machine to reach, the editor's tests' and
+    /// another checkout's included.
+    #[cfg(feature = "dev")]
+    #[test]
+    fn no_golden_scene_listens() {
+        let goldens = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden");
+        let scenes = sapphire_testkit::scenes::scenes(&goldens).expect("the goldens' scenes");
+        assert!(scenes.iter().any(|scene| scene.dev), "some play in the development sandbox");
+        for scene in &scenes {
+            let line: Vec<&str> =
+                ["--capture", "x.png"].into_iter().chain(scene.args.iter().map(String::as_str)).collect();
+            let (options, _) = parse(&line).unwrap_or_else(|error| panic!("{}: {error}", scene.name));
+            assert_eq!(options.live_link_choice(), LiveLinkChoice::Unasked, "{}", scene.name);
+        }
     }
 
     #[test]

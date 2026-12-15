@@ -112,7 +112,8 @@ impl DevTools {
     /// The overlay, drawing into `format` targets, shown from the start if `--debug-overlay`
     /// asked for it (with its panel list); hot reload of the packs in the platform's content
     /// root and the engine's sources, unless `--no-hot-reload` turned it off; and live link,
-    /// serving pushed packs through `content`'s source, as `--live-link` says.
+    /// serving pushed packs through `content`'s source, as `Options::live_link_choice` says: none
+    /// in a capture, a bench or a contact sheet unless `--live-link` asks.
     pub fn new(
         gpu: &GpuContext,
         format: wgpu::TextureFormat,
@@ -150,7 +151,7 @@ impl DevTools {
                 tuning.watched(&options.watch_documents),
             ),
             link: Link::start(
-                options.live_link,
+                options.live_link_choice(),
                 options.live_link_address.as_deref(),
                 content.live_packs(),
                 platform.system_info(),

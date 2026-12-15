@@ -26,9 +26,11 @@
 //! asset server won't mount) keeps what it had; the tool hears why, and the overlay's stats panel
 //! lists it.
 //!
-//! On by default in `dev` builds, listening on the loopback interface (127.0.0.1:7811), which the
-//! desktop, the iOS Simulator and USB forwards reach; `--live-link` listens elsewhere, dials a
-//! tool (`connect=<addr>`, behind `adb reverse`) or turns it off.
+//! On by default in `dev` builds that a person drives (the window, `--offscreen`), listening on the loopback
+//! interface (127.0.0.1:7811), which the desktop, the iOS Simulator and USB forwards reach; `--live-link` listens
+//! elsewhere, dials a tool (`connect=<addr>`, behind `adb reverse`) or turns it off. A capture, a bench or a contact
+//! sheet listens only where `--live-link` says (M6 line 51): one listening there took whatever any tool on the
+//! machine pushed, an editor's test or another checkout's run, into what a golden draws or a bench times.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -55,7 +57,7 @@ use sapphire_time::Stopwatch;
 use crate::LOG_TARGET;
 use crate::app::SandboxApp;
 use crate::capture::{compress, readback_fits};
-use crate::options::LiveLinkOption;
+use crate::options::{LiveLinkChoice, LiveLinkOption};
 use crate::shader_edits::{Origin, ShaderEdits};
 use game_combat::combat::Combat;
 use game_combat::fight::Fight;
@@ -79,6 +81,10 @@ const WAITING_CAPTURES: usize = 8;
 
 /// The most audio reports waiting for the frame's audio (M6 U12b), as [`WAITING_CAPTURES`] for captures.
 const WAITING_AUDIO: usize = 8;
+
+/// Why a capture, a bench or a contact sheet has no link when `--live-link` doesn't ask for one (M6 line 51), in its
+/// log and on the overlay.
+const UNASKED: &str = "a capture, a bench or a contact sheet listens only where --live-link says";
 
 /// Live link's state in the app.
 pub(crate) struct Link {
@@ -129,13 +135,14 @@ pub(crate) struct LinkFrame<'a> {
 }
 
 impl Link {
-    /// Starts taking connections as `option` says (listening on the loopback interface by
-    /// default), serving pushed packs through `packs`, and writes where it listens to `address`
-    /// once it does (`--live-link-address`). If it can't listen, it says why and stays off: the
-    /// app runs on. `Err` only when it was asked for its address and can't listen or say where: whoever
-    /// asked is waiting for it, and sees an app that didn't start, with its log, rather than waiting on.
+    /// Starts taking connections as `choice` says (`Options::live_link_choice`: `--live-link`'s word, or the
+    /// loopback interface's default port in a run a person drives, or none in a capture, a bench or a contact
+    /// sheet), serving pushed packs through `packs`, and writes where it listens to `address` once it does
+    /// (`--live-link-address`). If it can't listen, it says why and stays off: the app runs on. `Err` only when it
+    /// was asked for its address and can't listen or say where: whoever asked is waiting for it, and sees an app
+    /// that didn't start, with its log, rather than waiting on.
     pub fn start(
-        option: Option<LiveLinkOption>,
+        choice: LiveLinkChoice,
         address: Option<&Path>,
         packs: Arc<LivePacks>,
         info: &SystemInfo,
@@ -172,14 +179,19 @@ impl Link {
             terrain_grass: 0,
             encoding: Arc::default(),
         };
-        let mode = match option {
-            Some(LiveLinkOption::Off) => {
+        let mode = match choice {
+            LiveLinkChoice::Given(LiveLinkOption::Off) => {
                 link.state = "off (--live-link off)".to_owned();
                 return Ok(link);
             }
-            Some(LiveLinkOption::Listen(address)) => LinkMode::Listen(address),
-            Some(LiveLinkOption::Connect(address)) => LinkMode::Connect(address),
-            None => LinkMode::LOOPBACK,
+            LiveLinkChoice::Unasked => {
+                link.state = format!("off ({UNASKED})");
+                tracing::info!(target: LOG_TARGET, "live link off: {UNASKED}");
+                return Ok(link);
+            }
+            LiveLinkChoice::Given(LiveLinkOption::Listen(address)) => LinkMode::Listen(address),
+            LiveLinkChoice::Given(LiveLinkOption::Connect(address)) => LinkMode::Connect(address),
+            LiveLinkChoice::Loopback => LinkMode::LOOPBACK,
         };
         match LiveLink::start(mode, packs) {
             Ok(started) => {

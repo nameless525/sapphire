@@ -47,10 +47,10 @@
 //! changed assets replaced in place, edited WGSL rebuilds the renderer's pipelines, an edited
 //! `default_day.ron` replaces time of day's timeline and an edited `default_light_rigs.ron` the
 //! character light rig presets, all without a restart; and live link (`link.rs`, M1 A9), on by default on every
-//! platform, listening on the loopback interface (127.0.0.1:7811): `cargo xtask link` pushes
-//! the same edits from the desktop (packs, sending only the assets that changed; the two
+//! platform in the window and `--offscreen`, listening on the loopback interface (127.0.0.1:7811): `cargo xtask link`
+//! pushes the same edits from the desktop (packs, sending only the assets that changed; the two
 //! documents; WGSL sources), sets cvars and captures the next frame drawn, on a phone as on the
-//! desktop.
+//! desktop. A capture, a bench or a contact sheet listens only where `--live-link` says (M6 line 51).
 //! Without the feature none of it is compiled.
 //!
 //! # Arguments
@@ -597,13 +597,18 @@
 //! - `--combat-input`: the windowed app's input is combat's bindings alone: every verb on the pad
 //!   and the keyboard, its camera on `look`, and `Esc` pausing rather than quitting.
 //! - `--live-link off|<addr>|listen=<addr>|connect=<addr>` (`dev` builds): how live link takes
-//!   connections instead of listening on 127.0.0.1:7811: listening at another address (one
+//!   connections instead of the run's own way: listening at another address (one
 //!   beyond loopback, such as `0.0.0.0:7811`, takes pushes from the network: an opt-in, logged as
-//!   a warning), dialing a tool listening at `<addr>` (behind `adb reverse`), or not at all.
+//!   a warning), dialing a tool listening at `<addr>` (behind `adb reverse`), or not at all. Unsaid,
+//!   the window and `--offscreen`, which a person drives, listen on 127.0.0.1:7811, and a capture, a
+//!   bench or a contact sheet doesn't listen at all (M6 line 51): a golden scene or a bench that
+//!   listened there took whatever any tool on the machine pushed, an editor's test or another
+//!   checkout's run, into what it drew or timed. Its log and overlay say why its link is off.
 //! - `--live-link-address <file>` (`dev` builds): once live link listens, write its address, with
 //!   the port it bound, to `<file>`: with `--live-link listen=127.0.0.1:0` the OS picks a free port,
-//!   and whoever started the app reads which (the editor's Play in game, M6 T19). If the link can't
-//!   start there or the file can't be written, the app doesn't start.
+//!   and whoever started the app reads which (the editor's Play in game, M6 T19, and every test that
+//!   talks to a sandbox it starts). If the link can't start there or the file can't be written, the
+//!   app doesn't start. A capture, a bench or a contact sheet refuses it without `--live-link`.
 //! - `--quit-on-stdin-eof` (`dev` builds): `--offscreen` quits, as Ctrl-C quits it, once its standard
 //!   input ends, so a child goes when its parent does, however the parent goes (M6 T19).
 //! - `--offline-audio` (`dev` builds, with `--offscreen`): plays `--cue`'s cue through the real mixer into

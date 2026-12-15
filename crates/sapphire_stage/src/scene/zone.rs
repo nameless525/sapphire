@@ -1045,7 +1045,8 @@ impl EffectPipelines {
     /// and cold characters are on too (M6 Y7), and a swimmer's splashes where it holds water the stage draws and the
     /// wakes are on too (M6 W5). The one rule a load's declaration (`Scene::declared_pipelines`, by the stage's
     /// weather and water) and a trip's warm-up (by the zone coming's) both declare by, so a renderer made after a trip
-    /// declares what one made after a load does. What its plants shed is its draws' (`Content::zone_draws`).
+    /// declares what one made after a load does. What its plants shed is declared apart: by name on a load and once
+    /// arrived (`Scene::take_zone_sheds`), and by its having plants in a trip's draws (`Content::zone_draws`).
     pub(crate) fn zone_starts(
         placed: Self,
         starts: ZoneStarts,

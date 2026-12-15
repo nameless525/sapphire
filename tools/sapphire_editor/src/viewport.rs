@@ -1390,6 +1390,9 @@ pub struct StageView {
     piloted: bool,
     /// The renderer's debug view its last frames drew (`r.debug_view`, M6 H7): a new one is a change to settle.
     debug_view: DebugView,
+    /// How a run's stage brings its textures in from its first frame: streamed, as the game's, unless a test asked
+    /// otherwise ([`Self::set_run_textures`]).
+    run_textures: CaptureTextures,
 }
 
 /// What a screen on the stage shows.
@@ -1422,6 +1425,16 @@ impl StageView {
     #[must_use]
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.run.as_ref().map(|run| &run.snapshot)
+    }
+
+    /// How the stage of each run started from now on brings its textures in, from its first frame:
+    /// [`CaptureTextures::Stream`] (the default), as the game's do, or [`CaptureTextures::Whole`] for a test that
+    /// holds a run's frame to a capture's. A streamed first frame draws the levels whose reads and raises have
+    /// finished by then, which the asset server's threads decide, and the frame's histories keep a trace of it for
+    /// as long as a run goes on: on a run of 151 frames, a streamed first frame against a whole one left 4,879
+    /// pixels up to 29 codes apart on the last (M6 line 51).
+    pub fn set_run_textures(&mut self, textures: CaptureTextures) {
+        self.run_textures = textures;
     }
 
     /// A platform event, which the bindings of a run take: only the keyboard's and a pad's, since a mouse over the
@@ -1639,7 +1652,8 @@ impl StageView {
             Ok(stage)
         });
         match started {
-            Ok(stage) => {
+            Ok(mut stage) => {
+                stage.capture_textures = self.run_textures;
                 self.stage = Some(stage);
                 pane.note = None;
                 pane.playing = true;

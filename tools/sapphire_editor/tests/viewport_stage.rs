@@ -4766,9 +4766,12 @@ fn land_cooks(
 }
 
 /// A run the viewport played with no key held, for a stage of its own to play again: its moves and documents, and
-/// each frame's time and size. Its textures were brought whole from its second frame: a run streams them as the game
-/// does, a level landing on whichever frame its read finishes, and temporal AA carries the difference, so two captures
-/// of one streamed run differed in up to 3,435 pixels by up to 8 codes.
+/// each frame's time and size. Its textures were whole from its first frame ([`StageView::set_run_textures`]): a run
+/// streams them as the game does, a level landing on whichever frame its read and raise finish, and the frame's
+/// histories carry the difference to the run's end. Two captures of one streamed run differed in up to 3,435 pixels
+/// by up to 8 codes; with only the first frame streamed, a run of 151 frames still ended 4,879 pixels up to 29 codes
+/// from one whole throughout, and under load the pane and a capture of its run ended 11 or 21 pixels apart, as the
+/// levels the first frames drew differed (M6 line 51).
 struct Ran {
     moves: LiveMoves,
     documents: FightDocuments,
@@ -4776,13 +4779,14 @@ struct Ran {
 }
 
 /// The frame `ran` ended on, as a stage stood on `host`'s cook draws it: the run from its first step, a frame for
-/// each of its frames, over the same times and at the same sizes, its textures whole from its second frame, as the
+/// each of its frames, over the same times and at the same sizes, its textures whole from its first frame, as the
 /// run's are ([`Ran`]).
 fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
     let option = CombatOption::Fight { script: None, party: false };
     let mut stage =
         stand_fight(host, gpu, &option, ran.documents.clone(), ran.moves.clone()).expect("the run stands");
     stage.show.controls = Some(controls_of(&ran.documents).expect("the game's bindings"));
+    stage.capture_textures = CaptureTextures::Whole;
     let mut driver = FixedStepDriver::new(FixedStepConfig::default());
     let mut last = ran.frames[0].0;
     let mut image = None;
@@ -4807,7 +4811,6 @@ fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
             stage.render(&view, steps.alpha, |_, _| {}).expect("draws");
         }
         stage.scene.end_frame();
-        stage.capture_textures = CaptureTextures::Whole;
     }
     image.expect("a frame")
 }
@@ -4853,7 +4856,8 @@ fn assert_draws_the_run(
 #[test]
 #[ignore = "needs a GPU, the desktop cook and this tree's pipeline (cargo xtask content makes both); its cooks fill the cache"]
 fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
-    // Long enough that temporal AA holds nothing of the first frame, whose textures streamed ([`Ran`]).
+    // How far each run plays, a step a frame. Each of its frames draws its textures whole, the first too ([`Ran`]):
+    // 150 ticks didn't wear out a streamed first frame in the frame's histories (M6 line 51).
     const TICK: u64 = 150;
     let (dir, plan) = cooked_copy("graph_edit");
     let graph = dir.join("content/lookdev/character/character.animgraph.ron");
@@ -4874,6 +4878,7 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     editor.shell_mut().open(Pane::Viewport);
     let mut harness = harness_on(&painter, editor, (1400.0, 900.0), 1.0);
     let mut view = StageView::default();
+    view.set_run_textures(CaptureTextures::Whole);
     harness.state_mut().run(Command::Open(graph.clone())).expect("the heroine's graph opens");
     harness.state_mut().run(Command::GraphScope(vec!["locomotion".to_owned()])).expect("its machine");
     settle(&mut harness, &mut view, &gpu, &painter);
@@ -4891,7 +4896,8 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
             assert_eq!(harness.state_mut().viewport().note(), None);
             let drawn = view.frame().expect("drawn").size();
             frames.push((now, (drawn.width, drawn.height)));
-            view.stage().expect("stood").capture_textures = CaptureTextures::Whole;
+            let content = &view.stage().expect("stood").content;
+            assert!(content.textures_settled(), "frame {} drew every texture whole", frames.len());
             let tick = simulated(view).tick();
             assert!(tick <= TICK, "a step a frame");
             if tick == TICK {

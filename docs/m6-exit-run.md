@@ -376,7 +376,7 @@ Read: the editor exits 0 (no refused command, no refused cook) and its log holds
 | `cargo xtask replay` | 0 | `52 replays reach their checksums on aarch64`, `editor-zone` among them |
 | The real run | 0, then 0 | The editor exited 0, its cook landed with `editor.cooks_failed=0`, `git status` printed nothing under `content/`, and the kept recording reached the committed checksums over its 122 ticks |
 
-The graph's test brings the run's textures whole from its second frame: a run streams them as the game does, a level landing on whichever frame its read finishes, and temporal AA keeps the difference, so two captures of one streamed run stood up to 3,435 pixels apart by up to 8 codes.
+The graph's test brings the run's textures whole from its first frame (`StageView::set_run_textures`; from its second until M6 line 51): a run streams them as the game does, a level landing on whichever frame its read and raise finish, and the frame's histories keep the difference, so two captures of one streamed run stood up to 3,435 pixels apart by up to 8 codes. With the first frame alone streamed, the whole suite's run failed now and then, the pane 11 or 21 pixels by one code from the capture (twice in the whole `viewport_stage` suite, passing alone), as the levels the two first frames drew differed: a capture whose first frame had every level in stood 4,874 pixels by up to 12 codes from the pane, every time.
 
 ## Exit test 10: an authored character goes from a modelling tool to the screen
 

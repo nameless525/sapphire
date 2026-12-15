@@ -24,7 +24,7 @@ use sapphire_assets::{
 use sapphire_livelink::LivePacks;
 use sapphire_platform::Os;
 use sapphire_render::graph::{FrameGraph, GraphExecutor};
-use sapphire_render::quality::TierTable;
+use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::{RenderSettings, Renderer};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_synthetic_zone::SyntheticZone;
@@ -610,6 +610,13 @@ struct RoomLook {
     froxels: Option<ZoneFroxels>,
     /// A roof [`ROOF_HEIGHT`] up over the −X half of its first cell, in its shelter tiles of 1 m texels (M6 W6).
     roof: bool,
+    /// Its own ambience's motes (M6 V9), by the name of a stateless effect of the world's library.
+    motes: Option<&'static str>,
+    /// An effect of the world's library it places in its backdrop, looped, all day (M6 N9), by name: 2 m from its
+    /// stand toward its pond's corner, a metre up.
+    placed: Option<&'static str>,
+    /// Its ambience's one bed, all over it, by its cue (M6 U7): no cue a pack holds, so nothing reads it.
+    bed: Option<AssetId>,
 }
 
 /// How high a room's [`RoomLook::roof`] stands.
@@ -866,6 +873,46 @@ impl RoomLook {
             presentation.wind_volumes.clone_from(&look.wind_volumes);
             presentation.fog_volumes.clone_from(&look.fog_volumes);
             presentation.froxels = look.froxels;
+            if let Some(effect) = look.motes {
+                let ambience = sapphire_zone::Ambience {
+                    effect: effect.to_owned(),
+                    motes: 200,
+                    hours: None,
+                    shuns: Vec::new(),
+                    reach: 0.0,
+                };
+                let id = SyntheticZone::room_id(room).sub_asset("ambience");
+                presentation.ambience = sapphire_zone::CookedZoneAmbience {
+                    kinds: vec![sapphire_zone::CookedAmbienceKind { id, ambience }],
+                    zone: Some(0),
+                    volumes: Vec::new(),
+                };
+            }
+            if let Some(cue) = look.bed {
+                presentation.sounds = sapphire_zone::CookedZoneSounds {
+                    beds: vec![sapphire_zone::sounds::CookedSoundBed {
+                        id: sapphire_core::Name::new("bed").as_u64(),
+                        name: "bed".to_owned(),
+                        position: [0.0; 3],
+                        shape: sapphire_zone::ZoneShape::Sphere { radius: 200.0 },
+                        edge: 0.0,
+                        cue,
+                        hours: None,
+                    }],
+                    ..sapphire_zone::CookedZoneSounds::default()
+                };
+            }
+            if let Some(effect) = look.placed {
+                presentation.effects = vec![sapphire_zone::CookedEffect {
+                    cell: None,
+                    effect: effect.to_owned(),
+                    // Between the stand and the pond, where `Walk::play_what_it_starts` looks.
+                    position: [2.0, 1.0, 2.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    hours: None,
+                    looped: true,
+                }];
+            }
             if look.beams {
                 presentation.beams = (0..presentation.lights.len() as u32)
                     .map(|light| sapphire_zone::CookedBeam {
@@ -2604,7 +2651,8 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
 /// A trip into a zone whose weather may strike (M6 W8b, Z3) declares the lightning's bolt with the zone's own draws,
 /// so a strike on its first frames builds nothing, and from the frame its plan is read the stage asks for the
 /// thunder ([`Scene::may_thunder`]), so an app's audio has it decoding while the zone comes rather than from the
-/// arrival. A trip into a zone that can't strike declares none of it and asks for no thunder.
+/// arrival; and for its ambience's cues (M6 U7, line 51: [`Scene::coming_sounds`]), as it does the thunder. A trip
+/// into a zone that can't strike declares none of it and asks for no thunder.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() {
@@ -2621,13 +2669,15 @@ fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() 
             regions: Vec::new(),
             overrides: Vec::new(),
         }),
+        bed: Some(BED),
         ..RoomLook::default()
     };
+    const BED: AssetId = AssetId::from_bytes([0x7a; 16]);
     let looks = [storm, RoomLook::default()];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
     walk.look_from(Vec3::new(16.0, 0.0, 16.0));
     assert!(!walk.scene.may_thunder(), "no weather that strikes yet");
-    assert!(!walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE));
+    assert!(walk.scene.ambience_cues().is_empty(), "no thunder, and no zone's sound");
 
     // The storm's zone coming: the thunder is asked for before it's arrived in.
     walk.scene.prefetch_zone(room(0), settings);
@@ -2640,7 +2690,10 @@ fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() 
     }
     assert!(!walk.scene.weather_system().may_strike(), "the stage's own weather still can't strike");
     assert!(walk.scene.may_thunder(), "the zone coming may");
-    assert!(walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE), "so the thunder is asked for");
+    assert!(walk.scene.sound().ambience.is_none(), "its sounds aren't the stage's yet");
+    assert_eq!(walk.scene.coming_sounds().count(), 1);
+    let asked = [crate::audio::THUNDER_CUE, BED];
+    assert_eq!(walk.scene.ambience_cues(), asked, "so the thunder and its bed are asked for");
 
     // Arrived in, a strike straight ahead draws its bolt with nothing built on its frames.
     let first_uses = walk.renderer.stats().pipelines.first_use_builds;
@@ -2665,6 +2718,176 @@ fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() 
     assert!(!walk.content.pipeline_inventory().effect_meshes, "no bolt declared with its draws");
     assert!(!walk.scene.may_thunder());
     assert!(!walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE));
+}
+
+/// The kinds of zone a trip may go into (M6 line 51), one of each: a zone whose plan always shows one of the shipped
+/// weather states, for each (the cold's snow, blizzard, hail and aurora; the storm's and the hail's lightning; the
+/// wet's drizzle and rain; and the rest), one wet by its fixed weather alone (the proving hub's), one with a pond,
+/// one with plants, one whose ambience lays motes (the lantern ward's pollen) and one that places an effect (the
+/// ward's embers).
+fn kinds_of_zone() -> Vec<(String, RoomLook)> {
+    let always = |state: &str| CookedWeatherPlan {
+        states: include_str!("../../../../content/weather/presets.weather.ron").to_owned(),
+        seed: 0,
+        schedule: vec![WeatherSlot {
+            from: 0.0,
+            states: vec![WeatherChoice { state: state.to_owned(), weight: 1 }],
+        }],
+        regions: Vec::new(),
+        overrides: Vec::new(),
+    };
+    let shipped = sapphire_world::weather::default_weather();
+    let mut kinds: Vec<(String, RoomLook)> = shipped
+        .states()
+        .iter()
+        .map(|state| {
+            let look = RoomLook { weather_plan: Some(always(&state.name)), ..RoomLook::default() };
+            (state.name.clone(), look)
+        })
+        .collect();
+    let wet = ZoneWeather { wetness: 0.7, puddles: 0.3 };
+    kinds.push(("wet".to_owned(), RoomLook { weather: Some(wet), ..RoomLook::default() }));
+    kinds.push(("pond".to_owned(), RoomLook { water: true, ..RoomLook::default() }));
+    kinds.push(("plants".to_owned(), RoomLook { foliage: true, ..RoomLook::default() }));
+    kinds.push(("motes".to_owned(), RoomLook { motes: Some("ambient_pollen"), ..RoomLook::default() }));
+    kinds.push(("placed".to_owned(), RoomLook { placed: Some("ember_drift"), ..RoomLook::default() }));
+    kinds
+}
+
+/// What [`Walk::play_what_it_starts`] saw: whether it laid each thing the zone may start, and the most of each the
+/// renderer drew in a frame of it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Played {
+    /// A strike, a breath, a swimmer's splash and the shipped leaves and petals, as the zone may start them.
+    struck: bool,
+    breathed: bool,
+    splashed: bool,
+    shed: bool,
+    sprites: u32,
+    banded_sprites: u32,
+    meshes: u32,
+    mesh_particles: u32,
+    stateless: u32,
+}
+
+impl Walk {
+    /// The walk on `tier`, as an app's change of tier makes it: a renderer of its settings, warmed for nothing yet,
+    /// with the character on it, the content's budgets and the world's caps.
+    fn on_tier(&mut self, tier: TierId) {
+        let tiers = TierTable::shipped();
+        let tier = tiers.get(tier);
+        let _old = self.content.renderer_rebuilt();
+        let mut renderer = Renderer::new(&self.gpu, FORMAT, tier.render_settings()).expect("renderer");
+        let (mesh, _) = self.content.character(&mut renderer, &self.gpu).expect("the character");
+        self.scene.set_character_mesh(mesh);
+        self.renderer = renderer;
+        self.content.set_tier(tier);
+        self.scene.resend_instances();
+        self.scene.set_world_tier(tier.id);
+        self.scene.follow_render_settings(&tier.render_settings());
+    }
+
+    /// Plays what the zone on stage may start where a camera sees it, from 3 m behind and 2 m over the character
+    /// at its stand (the zone's origin) toward its pond: a strike ahead where its weather may strike, the
+    /// character's breath where the air may turn cold (frames until it puffs, and five after), a swimmer splashing
+    /// into the pond where it has one, the shipped leaves and petals ahead where it has plants that may shed (the
+    /// synthetic ones name none of their own, and a trip declares what plants shed by their having any), and its
+    /// motes and placed effects as they come, over at least ten frames.
+    fn play_what_it_starts(&mut self) -> Played {
+        let eye = Vec3::new(-3.0, 2.0, -3.0);
+        let looking = (Vec3::new(8.0, 0.5, 8.0) - eye).normalize();
+        self.scene.camera_mut().set_view(eye, looking, 0.9);
+        let mut played = Played::default();
+        let mut now = 0.0;
+        self.frame_seeing(|packet| now = packet.time_seconds);
+        if self.scene.weather_system().may_strike() {
+            self.scene.strike(Strike { at: now + 0.01, bearing: 0.0, distance: 400.0 });
+            played.struck = true;
+        }
+        // The middle of the pond, 8 m across at the room's corner, its surface half a metre up (`pond`).
+        let pond = Vec3::new(8.0, 0.5, 8.0);
+        if self.scene.draws_water_at(pond) {
+            self.scene.mark_water(WaterMark::Enter, pond, 0.0);
+            played.splashed = true;
+        }
+        let zone = self.scene.zone.as_ref().expect("a zone").streamer.zone();
+        let planted = self.content.read(zone).is_some_and(|zone| zone.presentation.foliage.is_some());
+        if planted && self.scene.shedding_on {
+            for effect in ["falling_leaf", "petal"] {
+                let id = self.scene.world_effects.find(effect).expect("a shipped effect");
+                let at = sapphire_vfx::Placement::at(eye + looking * 3.0);
+                assert!(self.scene.world_effects.spawn(id, at).is_some(), "room for {effect}");
+            }
+            played.shed = true;
+        }
+        played.breathed = self.scene.may_breathe();
+        let (mut puffed, mut splashes) = (None, 0);
+        for frame in 0..600 {
+            self.frame();
+            let vfx = self.renderer.stats().vfx;
+            played.sprites = played.sprites.max(vfx.sprites);
+            played.banded_sprites = played.banded_sprites.max(vfx.banded_sprites);
+            played.meshes = played.meshes.max(vfx.meshes);
+            played.mesh_particles = played.mesh_particles.max(vfx.mesh_particles);
+            played.stateless = played.stateless.max(vfx.stateless_written);
+            splashes = splashes.max(self.scene.wake_stats().splashes);
+            if self.scene.breath_stats().puffs > 0 {
+                puffed = puffed.or(Some(frame));
+            }
+            if frame >= 10 && (!played.breathed || puffed.is_some_and(|at| frame >= at + 5)) {
+                break;
+            }
+        }
+        if played.struck {
+            assert!(self.scene.lightning_stats().strikes > 0, "the strike fell: {played:?}");
+        }
+        if played.splashed {
+            assert!(splashes > 0, "the splash spawned: {played:?}");
+        }
+        played
+    }
+}
+
+/// Everything a zone's arrival or its weather may start is declared before its first use (M6 Z1c's rule, line 51):
+/// a trip into each kind of zone ([`kinds_of_zone`]) from a stage with none open, on each tier's renderer, builds
+/// nothing on first use as it arrives and then plays what it may ([`Walk::play_what_it_starts`]), each seen drawn:
+/// the lightning's bolt (M6 W8b), the breath (M6 Y7), a swimmer's splash (M6 W5), the leaves and petals (M6 G5,
+/// N16), the motes (M6 V9) and the placed effect (M6 N9), with the rain, snow, hail, sand, cover, wet and sky its
+/// weather draws. Before line 51 a trip into the cold built the breath on first use, and one into a pond the splash.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_into_each_kind_of_zone_builds_nothing_for_what_it_starts() {
+    let settings = small_settings();
+    for tier in TierId::ALL {
+        for (kind, look) in kinds_of_zone() {
+            let (motes, placed) = (look.motes.is_some(), look.placed.is_some());
+            let looks = [look, RoomLook::default()];
+            let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+            walk.on_tier(tier);
+            walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+            // The bare stage's own first frames, which nothing warmed.
+            walk.frame();
+            walk.frame();
+            let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+            walk.trip(0, settings);
+            let played = walk.play_what_it_starts();
+            let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+            let report = walk.renderer.first_use_report();
+            assert_eq!(built, 0, "{tier}, into {kind}: {played:?}\n{report}");
+            // Each thing it may start drew, so what it draws through was asked for.
+            let drew = [
+                (played.struck, played.meshes > 0, "the bolt"),
+                (played.breathed, played.banded_sprites > 0, "the breath"),
+                (played.splashed, played.sprites > 0, "the splash"),
+                (played.shed, played.mesh_particles > 0, "the leaves"),
+                (motes, played.stateless > 0, "the motes"),
+                (placed, played.sprites > 0, "the placed effect"),
+            ];
+            for (started, drawn, what) in drew {
+                assert!(!started || drawn, "{tier}, into {kind}: {what} drew nothing: {played:?}");
+            }
+        }
+    }
 }
 
 /// A trip into a zone whose lights have beams (M6 V10) declares their pipeline, so its first frames build nothing;

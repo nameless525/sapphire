@@ -1465,12 +1465,15 @@ jobs:
       # The dev sandbox the editor's stage and the sandbox's tests start, with the live-link tool.
       - name: Build the dev sandbox
         run: cargo build --package sapphire_sandbox --package sapphire_livelink --features sapphire_sandbox/dev --locked
-      # The desktop cook (`target/content/desktop`) with the `ci` district beside it, and the editor's cook.
-      - name: Cook the content, the district and the editor's cook
+      # The desktop cook (`target/content/desktop`) with the `ci` district beside it, the editor's cook and the
+      # phones' cook (`target/content/mobile`), whose probe grids the pipeline's room test reads (it failed for want
+      # of it on the first night, 49481128722).
+      - name: Cook the content, the district, the editor's cook and the phones'
         id: cook
         run: |
           cargo --locked xtask --locked bench-content --with-content
           cargo --locked xtask --locked content --cook editor
+          cargo --locked xtask --locked content --cook mobile
       - name: The editor's cook and viewport
         run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
@@ -1509,8 +1512,9 @@ jobs:
       - name: The ward won (dev)
         if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: cargo test --package game_app --features dev --locked --test wins_the_ward -- --ignored
-      # The pipeline's tests that read the cooks above: the asset index, the probe grids' room and the ward cooked
-      # from three layers to the same packs (over the cook's cache).
+      # The pipeline's tests that read the cooks above: the asset index, the probe grids' room (the desktop and the
+      # phones' cooks, and the district's desktop one) and the ward cooked from three layers to the same packs (over
+      # the cook's cache).
       - name: The pipeline's tests on the cooks
         if: ${{ !cancelled() && steps.cook.outcome == 'success' }}
         run: >-

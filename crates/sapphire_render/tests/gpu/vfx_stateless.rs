@@ -270,8 +270,10 @@ fn a_far_emitters_particles_grow_more_opaque_along_its_far_line() {
     let pixel = pixel_of(&camera, PLACE).expect("on the frame");
     let instance = StatelessInstance::new(PLACE, Quat::IDENTITY, 0.5, 0x5EED_0003, 0);
     for (path, settings) in paths() {
-        let mut harness = Harness::new(settings);
-        let mut draw = |emitter: StatelessEmitter| {
+        // Each dot on a renderer of its own, so each is its first frame: on one renderer temporal AA would blend
+        // the frames before into the sky under it, which a software adapter rounds differently from frame to frame.
+        let draw = |emitter: StatelessEmitter| {
+            let mut harness = Harness::new(settings);
             let frame = harness.render(|packet| packet.vfx = frame_of(emitter, &[instance]));
             let shown = frame.linear(pixel) - Vec3::splat(GREY);
             (frame.pixels, shown)

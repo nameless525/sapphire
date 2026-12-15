@@ -90,7 +90,11 @@ impl LiveAudio for DeviceAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<AudioReloaded, AppInitError> {
-        let ambience = Ambience { held: &self.zone_cues.held, streams: &mut self.ambience_streams };
+        let ambience = Ambience {
+            held: &self.zone_cues.held,
+            leaving: &self.zone_cues.leaving,
+            streams: &mut self.ambience_streams,
+        };
         reload(&mut self.system, self.score, &mut self.desk, ambience, content, renderer, gpu)
     }
 
@@ -110,7 +114,11 @@ impl LiveAudio for OfflineAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<AudioReloaded, AppInitError> {
-        let ambience = Ambience { held: &self.zone_cues.held, streams: &mut self.ambience_streams };
+        let ambience = Ambience {
+            held: &self.zone_cues.held,
+            leaving: &self.zone_cues.leaving,
+            streams: &mut self.ambience_streams,
+        };
         reload(&mut self.system, self.score, &mut self.desk, ambience, content, renderer, gpu)
     }
 
@@ -123,6 +131,8 @@ impl LiveAudio for OfflineAudio {
 /// stream, counted again after.
 struct Ambience<'a> {
     held: &'a [AssetId],
+    /// Those of them leaving the mixer once silent (M6 line 51): a zone's still, until they've gone.
+    leaving: &'a [AssetId],
     streams: &'a mut Vec<AssetId>,
 }
 
@@ -252,7 +262,7 @@ fn reload<B: AudioBackend>(
     let role = |id: AssetId| {
         if stingers.contains(&id) {
             CueRole::Effect
-        } else if ambience.held.binary_search(&id).is_ok() {
+        } else if ambience.held.binary_search(&id).is_ok() || ambience.leaving.contains(&id) {
             CueRole::Ambience
         } else if system.voice_route().speaks_by(id) {
             CueRole::Line
@@ -310,9 +320,10 @@ fn reload<B: AudioBackend>(
     // The ambience's cues that stream, as the mixer holds them now: a bed pushed long enough to stream counts toward
     // the ambience's rings, and one pushed short enough to be held whole no longer does.
     let streams_any = |cue: &Cue| cue.sounds().into_iter().any(|id| system.streams_sound(id) == Some(true));
-    *ambience.streams = (ambience.held.iter().copied())
+    *ambience.streams = (ambience.held.iter().chain(ambience.leaving).copied())
         .filter(|&id| system.held_cues().any(|(held, cue)| held == id && streams_any(cue)))
         .collect();
+    ambience.streams.sort_unstable();
     note(system, score, content, desk, true);
     for (id, kind, hash) in stale {
         desk.noted.insert(id, (kind, hash));

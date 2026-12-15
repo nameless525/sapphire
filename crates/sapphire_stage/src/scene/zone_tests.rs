@@ -31,6 +31,7 @@ use sapphire_synthetic_zone::SyntheticZone;
 use sapphire_time::Stopwatch;
 use sapphire_world::streaming::{StreamBudget, StreamPace, StreamSettings};
 use sapphire_world::weather::WeatherOverride;
+use sapphire_world::weather::lightning::Strike;
 use sapphire_zone::grid::CellCoord;
 use sapphire_zone::terrain::{
     Control, CookedTerrainCell, CookedTerrainField, CookedTerrainLayer, CookedZoneTerrain, HeightRange,
@@ -2598,6 +2599,72 @@ fn a_trip_declares_the_wet_surfaces_of_the_weather_it_keeps() {
     assert!(arrived.storm.deck.cover > 0.0, "the storm's deck draws");
     let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
     assert_eq!(built, 0, "the override's wet surfaces, rain or storm sky built as the zone came");
+}
+
+/// A trip into a zone whose weather may strike (M6 W8b, Z3) declares the lightning's bolt with the zone's own draws,
+/// so a strike on its first frames builds nothing, and from the frame its plan is read the stage asks for the
+/// thunder ([`Scene::may_thunder`]), so an app's audio has it decoding while the zone comes rather than from the
+/// arrival. A trip into a zone that can't strike declares none of it and asks for no thunder.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_into_a_storm_declares_the_bolt_and_asks_for_the_thunder_as_it_comes() {
+    let settings = small_settings();
+    let storm = RoomLook {
+        // Always the storm, from the shipped states: its lightning strikes.
+        weather_plan: Some(CookedWeatherPlan {
+            states: include_str!("../../../../content/weather/presets.weather.ron").to_owned(),
+            seed: 0,
+            schedule: vec![WeatherSlot {
+                from: 0.0,
+                states: vec![WeatherChoice { state: "storm".to_owned(), weight: 1 }],
+            }],
+            regions: Vec::new(),
+            overrides: Vec::new(),
+        }),
+        ..RoomLook::default()
+    };
+    let looks = [storm, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    walk.look_from(Vec3::new(16.0, 0.0, 16.0));
+    assert!(!walk.scene.may_thunder(), "no weather that strikes yet");
+    assert!(!walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE));
+
+    // The storm's zone coming: the thunder is asked for before it's arrived in.
+    walk.scene.prefetch_zone(room(0), settings);
+    let mut frames = 0;
+    while walk.scene.zone_load(room(0).zone) != ZoneLoad::Ready {
+        walk.frame();
+        frames += 1;
+        assert!(frames < 100_000, "it never came");
+        std::thread::sleep(Duration::from_micros(100));
+    }
+    assert!(!walk.scene.weather_system().may_strike(), "the stage's own weather still can't strike");
+    assert!(walk.scene.may_thunder(), "the zone coming may");
+    assert!(walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE), "so the thunder is asked for");
+
+    // Arrived in, a strike straight ahead draws its bolt with nothing built on its frames.
+    let first_uses = walk.renderer.stats().pipelines.first_use_builds;
+    walk.trip(0, settings);
+    assert!(walk.content.pipeline_inventory().effect_meshes, "the bolt declared with the zone's draws");
+    let mut now = 0.0;
+    walk.frame_seeing(|packet| now = packet.time_seconds);
+    walk.scene.strike(Strike { at: now + 0.01, bearing: 0.0, distance: 400.0 });
+    let mut bolts = 0;
+    for _ in 0..10 {
+        walk.frame();
+        bolts = bolts.max(walk.renderer.stats().vfx.meshes);
+    }
+    assert!(walk.scene.lightning_stats().strikes > 0, "the strike fell");
+    assert!(bolts > 0, "and its bolt drew");
+    let built = walk.renderer.stats().pipelines.first_use_builds - first_uses;
+    assert_eq!(built, 0, "the bolt's pipelines built as the zone came");
+    assert!(walk.scene.may_thunder());
+
+    // A zone naming no plan gives the stage's own back, which can't strike: no bolt declared, no thunder asked.
+    walk.trip(1, settings);
+    assert!(!walk.content.pipeline_inventory().effect_meshes, "no bolt declared with its draws");
+    assert!(!walk.scene.may_thunder());
+    assert!(!walk.scene.ambience_cues().contains(&crate::audio::THUNDER_CUE));
 }
 
 /// A trip into a zone whose lights have beams (M6 V10) declares their pipeline, so its first frames build nothing;

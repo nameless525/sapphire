@@ -546,7 +546,7 @@ impl DeviceAudio {
             &mut self.ambience_streams,
             &mut self.zone_cues,
             sounds.as_ref(),
-            scene.weather_system().may_strike(),
+            scene.may_thunder(),
             |missing| begin_zone_cues(&missing, content, renderer, gpu),
         )
     }
@@ -1639,7 +1639,8 @@ fn remove_voice_language<B: AudioBackend>(
 /// after the next failure.
 struct ZoneCues {
     zone: Option<Arc<CookedZoneSounds>>,
-    /// Whether the weather may strike as last seen (M6 W8b): the thunder is asked for with the zone's cues.
+    /// Whether the thunder may be heard as last seen (M6 W8b, Z3: `Scene::may_thunder`): it is asked for with the
+    /// zone's cues.
     strikes: bool,
     /// The ambience cues the mixer was given, sorted: what a pushed pack's reload holds as a zone's (M6 U12b).
     held: Vec<AssetId>,
@@ -1750,8 +1751,9 @@ fn decode_each(reads: Vec<Read>) -> Result<Loaded, String> {
 /// [`DeviceAudio::follow_zone`] for `system`, whose ambience's streamed cues are `streams`: the decode in flight
 /// polled and, once done, added; then, if the zone on stage is another than the one last seen, `begin` asked for
 /// the cues its sounds name that `system` hasn't, with the weather's thunder ([`THUNDER_CUE`]) while `strikes`
-/// (M6 W8b, the stage's `WeatherSystem::may_strike`), zone or none: [`ambience_cues`], as `Scene::ambience_cues`
-/// names them. Whether the weather may strike turning is seen as another zone arriving is. A zone that arrives
+/// (M6 W8b, Z3: the stage's `Scene::may_thunder`, its weather's or a zone coming's), zone or none:
+/// [`ambience_cues`], as `Scene::ambience_cues` names them. Whether the thunder may be heard turning is seen as
+/// another zone arriving is, so a trip into a storm loads it while the zone comes. A zone that arrives
 /// while a decode is in flight is seen once it's added. A load that failed, or left some of the cues out, is logged
 /// and tried again for the cues still missing after [`ZONE_CUES_RETRY`] frames, twice that after the next failure
 /// and so on up to [`ZONE_CUES_MOST_WAIT`], or at once if another zone arrives, whose first wait is
@@ -2034,7 +2036,7 @@ impl OfflineAudio {
         begin: impl FnOnce(ShowSounds) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError>,
     ) -> Result<(), AppInitError> {
         let sounds = scene.sound().ambience;
-        let strikes = scene.weather_system().may_strike();
+        let strikes = scene.may_thunder();
         follow_zone(
             &mut self.system,
             &mut self.ambience_streams,

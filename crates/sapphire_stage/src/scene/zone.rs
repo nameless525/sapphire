@@ -68,6 +68,7 @@ use sapphire_world::streaming::{CellHost, InCell, StreamBudget, StreamSettings, 
 use sapphire_world::tod::weather::WeatherDocument;
 use sapphire_world::tod::{KeyedWeather, TimeOfDay, TodTimeline, TodVolume, TodVolumeId};
 use sapphire_world::tod::{TodError, TodGroups};
+use sapphire_world::weather::lightning::BOLT_EFFECT;
 use sapphire_world::weather::{WeatherPlan, WeatherSetup, WeatherSystem};
 use sapphire_zone::{
     ArchivedCookedBeam, ArchivedCookedEffect, ArchivedCookedLight, ArchivedScatterSet,
@@ -206,6 +207,9 @@ pub(super) struct NextZone {
     focus: [f32; 3],
     /// Its probe grid, sky, reflection probes, water and foliage, coming with it.
     look: ComingLook,
+    /// Whether lightning may strike in it, once it's read (M6 Z3, [`WeatherReach::strikes`]): the stage loads the
+    /// thunder while it comes ([`Scene::may_thunder`]).
+    strikes: bool,
 }
 
 /// What of a zone's look comes in with it, ahead of its arrival: its probe grid, whose bytes wait aside in the
@@ -433,8 +437,14 @@ impl NextZone {
                 let carried = carried(cooked.presentation.weather_plan.is_some());
                 let air = reach(&cooked.presentation, parsed.as_ref().ok(), tool_weather, carried);
                 let mut draws = content.zone_draws(pack, cooked, air);
-                // And its placed effects' (M6 N9).
+                // And its placed effects' (M6 N9), and the lightning's bolt where its weather may strike (M6 W8b,
+                // Z3), so the first strike after the arrival builds nothing, as a load declares it
+                // (`Scene::declared_pipelines`). A zone that can't strike declares none of it.
                 EffectPipelines::placed(&cooked.presentation, library).declare(&mut draws);
+                if air.strikes {
+                    EffectPipelines::of([BOLT_EFFECT], library).declare(&mut draws);
+                }
+                self.strikes = air.strikes;
                 let (server, _) = content.streaming_parts();
                 self.focus = arrival(server, zone, self.target.arrive);
                 let cooked = server.get(zone).expect("the zone is ready");
@@ -831,6 +841,8 @@ pub(crate) struct Carried {
     pub optics: bool,
     /// A cover may lie (M6 V5).
     pub covers: bool,
+    /// Lightning may strike (M6 W8b, Z3).
+    pub strikes: bool,
 }
 
 /// Which of the weather's questions a trip asks of the plan it keeps (`Carried`).
@@ -841,6 +853,7 @@ enum Air {
     Storms,
     Optics,
     Covers,
+    Strikes,
 }
 
 /// What a zone's weather may bring to its frames (M6 W6, Y4), read from its plan once: what a load or a trip
@@ -861,6 +874,10 @@ pub(crate) struct WeatherReach {
     /// A cover may lie in it (M6 V5): a state its plan may show lays snow, sand, ice or frost
     /// (`PipelineInventory::cover_surfaces`). A zone's fixed weather is wetness and puddles alone.
     pub covers: bool,
+    /// Lightning may strike in it (M6 W8b, Z3): a state its plan may show has a rate above 0. A trip declares the
+    /// bolt's pipelines by it beside the zone's own, and the stage loads the thunder while the zone comes; a load
+    /// declares the bolt by the stage's weather (`Scene::declared_pipelines`), so its inventory doesn't read it.
+    pub strikes: bool,
 }
 
 /// What a zone's weather may bring ([`WeatherReach`]): a load's or a boot's, which parses its plan, day and looks on a
@@ -906,6 +923,7 @@ pub(crate) fn weather_reach(presentation: &ArchivedZonePresentation) -> WeatherR
             || day().is_some_and(TodTimeline::keys_a_moon_phase)
             || looks(TodTimeline::keys_a_moon_phase),
         covers: asks(WeatherSetup::may_cover),
+        strikes: asks(WeatherSetup::may_strike),
     }
 }
 
@@ -941,6 +959,7 @@ fn reach(
             || carried.optics
             || day(TodTimeline::keys_a_moon_phase),
         covers: plan(WeatherSetup::may_cover) || carried.covers,
+        strikes: plan(WeatherSetup::may_strike) || carried.strikes,
     }
 }
 
@@ -1605,7 +1624,19 @@ impl Scene {
             hurried: false,
             focus: [0.0; 3],
             look: ComingLook::default(),
+            strikes: false,
         });
+    }
+
+    /// Whether the weather's thunder may be heard soon (M6 W8b, Z3): lightning may strike here
+    /// ([`WeatherSystem::may_strike`]), or in a zone coming next whose weather, with what a trip keeps beside it, may
+    /// strike ([`WeatherReach::strikes`], from the frame it's read, until it fails). What an app's audio loads the
+    /// thunder by, so a trip into a storm has it decoded before its first strike, where it was asked for on the
+    /// arrival's frame and the first thunders within the decode's time of it went unheard.
+    #[must_use]
+    pub fn may_thunder(&self) -> bool {
+        let coming = |next: &NextZone| next.strikes && !matches!(next.coming, Coming::Failed(_));
+        self.weather_system.may_strike() || self.next_zones.iter().any(coming)
     }
 
     /// Someone's waiting for zone `zone`, under a wipe: from now on it goes as fast as it can.
@@ -2216,6 +2247,7 @@ impl Scene {
                     Air::Storms => plan.may_storm(document),
                     Air::Optics => plan.may_show_halo_or_aurora(document),
                     Air::Covers => plan.may_cover(document),
+                    Air::Strikes => plan.may_strike(document),
                 };
                 let stage_plan = !names_a_plan
                     && match own {
@@ -2233,6 +2265,7 @@ impl Scene {
                     || system.tool_halo_or_aurora()
                     || own_plan(Air::Optics),
                 covers: system.override_covers() || system.tool_covers() || own_plan(Air::Covers),
+                strikes: system.override_strikes() || system.tool_strikes() || own_plan(Air::Strikes),
             }
         };
         let library = self.world_effects.library();

@@ -267,6 +267,12 @@ impl WeatherPlan {
     pub fn may_show_halo_or_aurora(&self, document: &WeatherDocument) -> bool {
         self.states().any(|state| halo_or_aurora(document, state))
     }
+
+    /// Whether any state the plan may show strikes lightning (M6 W8b, its rate above 0): what a stage declares the
+    /// bolt's pipelines and loads the thunder by, for a zone on stage or one a trip brings (M6 Z3).
+    pub fn may_strike(&self, document: &WeatherDocument) -> bool {
+        self.states().any(|state| strikes(document, state))
+    }
 }
 
 /// Whether `state` of `document` lets anything fall (M6 W6 and Y5, [`WeatherState::lets_fall`]).
@@ -541,6 +547,11 @@ impl WeatherSetup {
     /// Whether a state its plan may show draws a halo or an aurora (M6 V11, [`WeatherPlan::may_show_halo_or_aurora`]).
     pub fn may_show_halo_or_aurora(&self) -> bool {
         self.plan.may_show_halo_or_aurora(&self.document)
+    }
+
+    /// Whether a state its plan may show strikes lightning (M6 W8b, [`WeatherPlan::may_strike`]).
+    pub fn may_strike(&self) -> bool {
+        self.plan.may_strike(&self.document)
     }
 }
 
@@ -1044,14 +1055,24 @@ impl WeatherSystem {
     /// resolve's cutscene's (from the shot's first frame) has a rate above 0. What a stage declares the bolt's
     /// pipelines and loads the thunder by.
     pub fn may_strike(&self) -> bool {
-        let strikes = |state: usize| strikes(&self.document, state);
-        self.plan.as_ref().is_some_and(|plan| plan.states().any(strikes))
-            || self.request.as_ref().is_some_and(|(request, _)| strikes(request.state))
-            || self.shot.is_some_and(|(state, _)| strikes(state))
-            || self
-                .tool
-                .as_ref()
-                .is_some_and(|(blend, ..)| blend.from.into_iter().chain([blend.to]).any(strikes))
+        self.plan.as_ref().is_some_and(|plan| plan.may_strike(&self.document))
+            || self.override_strikes()
+            || self.shot.is_some_and(|(state, _)| strikes(&self.document, state))
+            || self.tool_strikes()
+    }
+
+    /// Whether the override's state strikes lightning (M6 W8b), as [`Self::override_storms`]: a trip keeps it, so
+    /// it declares the bolt by it beside the coming zone's own weather (M6 Z3).
+    pub fn override_strikes(&self) -> bool {
+        self.request.as_ref().is_some_and(|(request, _)| strikes(&self.document, request.state))
+    }
+
+    /// Whether either state of the tool's blend strikes lightning (M6 W8b), as [`Self::tool_storms`].
+    pub fn tool_strikes(&self) -> bool {
+        self.tool().is_some_and(|blend| {
+            blend.from.is_some_and(|state| strikes(&self.document, state))
+                || strikes(&self.document, blend.to)
+        })
     }
 
     /// Whether the air may turn cold here (M6 Y7): a state the plan may show, the override's, the tool's or the last

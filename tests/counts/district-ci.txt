@@ -1848,8 +1848,8 @@ exit-desktop-high-day | field plants at level 0 | p50 5365 p95 6798 worst 7132 t
 exit-desktop-high-day | field plants at level 1 | p50 0 p95 8 worst 22 total 1127
 exit-desktop-high-day | field plants at level 2 | p50 0 p95 14 worst 24 total 2781
 exit-desktop-high-day | field plants at level 3 | p50 0 p95 23 worst 65 total 5440
-exit-desktop-high-day | field plants cast as cards | p50 0 p95 744 worst 1230 total 162233
-exit-desktop-high-day | field plants cast as proxies | p50 0 p95 144 worst 189 total 31427
+exit-desktop-high-day | field plants cast as cards | p50 0 p95 813 worst 1326 total 172665
+exit-desktop-high-day | field plants cast as proxies | p50 0 p95 79 worst 111 total 20995
 exit-desktop-high-day | field repacks | not exercised
 exit-desktop-high-day | field resident bytes | p50 548864 p95 606208 worst 606208 total 538880000
 exit-desktop-high-day | field runs | p50 172 p95 462 worst 668 total 222690
@@ -1936,7 +1936,7 @@ exit-desktop-high-day | pipelines built on first use | not exercised
 exit-desktop-high-day | pipelines built on the frame's thread | not exercised
 exit-desktop-high-day | pipelines prewarmed | p50 173 p95 173 worst 173 total 173
 exit-desktop-high-day | pipelines rebuilt | not exercised
-exit-desktop-high-day | pipelines set | p50 47 p95 125 worst 141 total 64898
+exit-desktop-high-day | pipelines set | p50 47 p95 170 worst 208 total 73278
 exit-desktop-high-day | planar characters | not exercised
 exit-desktop-high-day | planar frames | not exercised
 exit-desktop-high-day | poses evaluated | not exercised
@@ -1998,7 +1998,7 @@ exit-desktop-high-day | shadow lookups classified shadowed | not exercised
 exit-desktop-high-day | shadow lookups filtered | not exercised
 exit-desktop-high-day | shadow lookups past the cascades | not exercised
 exit-desktop-high-day | shadow mesh draws | p50 119 p95 1683 worst 2547 total 425695
-exit-desktop-high-day | shadow triangles | p50 382483 p95 835196 worst 948908 total 410740884
+exit-desktop-high-day | shadow triangles | p50 382483 p95 807655 worst 900302 total 407688800
 exit-desktop-high-day | shadow triangles in cells past 64 m | p50 111284 p95 226458 worst 307320 total 108270500
 exit-desktop-high-day | shadow triangles past 128 m | p50 86996 p95 173962 worst 259161 total 81968270
 exit-desktop-high-day | shadow triangles past 32 m | p50 146433 p95 283644 worst 351778 total 138149235
@@ -2075,7 +2075,7 @@ exit-desktop-high-day | texture pool bytes | p50 116295776 p95 116295776 worst 1
 exit-desktop-high-day | texture tail bytes | p50 20939930 p95 20939930 worst 20939930 total 20909798640
 exit-desktop-high-day | textured sprites | not exercised
 exit-desktop-high-day | textures in debt | not exercised
-exit-desktop-high-day | triangles | p50 4817327 p95 5976320 worst 6333544 total 3873918994
+exit-desktop-high-day | triangles | p50 4817327 p95 5980566 worst 6296794 total 3870866910
 exit-desktop-high-day | triangles past 64 m | p50 344539 p95 540217 worst 613319 total 330509649
 exit-desktop-high-day | ui draws | not exercised
 exit-desktop-high-day | ui quads | not exercised
@@ -2275,8 +2275,8 @@ exit-mobile-low-day | field plants at level 0 | p50 717 p95 1042 worst 1173 tota
 exit-mobile-low-day | field plants at level 1 | p50 0 p95 3 worst 14 total 497
 exit-mobile-low-day | field plants at level 2 | p50 0 p95 7 worst 17 total 1139
 exit-mobile-low-day | field plants at level 3 | p50 0 p95 9 worst 20 total 1486
-exit-mobile-low-day | field plants cast as cards | p50 0 p95 81 worst 144 total 10537
-exit-mobile-low-day | field plants cast as proxies | p50 0 p95 37 worst 45 total 6402
+exit-mobile-low-day | field plants cast as cards | p50 0 p95 114 worst 185 total 16939
+exit-mobile-low-day | field plants cast as proxies | not exercised
 exit-mobile-low-day | field repacks | not exercised
 exit-mobile-low-day | field resident bytes | p50 143360 p95 172032 worst 172032 total 144920576
 exit-mobile-low-day | field runs | p50 70 p95 346 worst 394 total 130540
@@ -2363,7 +2363,7 @@ exit-mobile-low-day | pipelines built on first use | not exercised
 exit-mobile-low-day | pipelines built on the frame's thread | not exercised
 exit-mobile-low-day | pipelines prewarmed | p50 136 p95 136 worst 136 total 136
 exit-mobile-low-day | pipelines rebuilt | not exercised
-exit-mobile-low-day | pipelines set | p50 27 p95 59 worst 68 total 32771
+exit-mobile-low-day | pipelines set | p50 28 p95 81 worst 101 total 38188
 exit-mobile-low-day | planar characters | not exercised
 exit-mobile-low-day | planar frames | not exercised
 exit-mobile-low-day | poses evaluated | not exercised
@@ -2425,7 +2425,7 @@ exit-mobile-low-day | shadow lookups classified shadowed | not exercised
 exit-mobile-low-day | shadow lookups filtered | not exercised
 exit-mobile-low-day | shadow lookups past the cascades | not exercised
 exit-mobile-low-day | shadow mesh draws | p50 18 p95 226 worst 331 total 48374
-exit-mobile-low-day | shadow triangles | p50 53382 p95 158894 worst 224538 total 67555707
+exit-mobile-low-day | shadow triangles | p50 52483 p95 141412 worst 219384 total 64476421
 exit-mobile-low-day | shadow triangles in cells past 64 m | p50 12268 p95 31962 worst 51686 total 13278633
 exit-mobile-low-day | shadow triangles past 128 m | p50 688 p95 15204 worst 31226 total 3822093
 exit-mobile-low-day | shadow triangles past 32 m | p50 25042 p95 49729 worst 78116 total 25340503
@@ -2502,7 +2502,7 @@ exit-mobile-low-day | texture pool bytes | p50 44366324 p95 44630028 worst 44630
 exit-mobile-low-day | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 19461562504
 exit-mobile-low-day | textured sprites | not exercised
 exit-mobile-low-day | textures in debt | not exercised
-exit-mobile-low-day | triangles | p50 484865 p95 690470 worst 773349 total 436881053
+exit-mobile-low-day | triangles | p50 484450 p95 674826 worst 760965 total 433801767
 exit-mobile-low-day | triangles past 64 m | p50 55726 p95 91390 worst 122383 total 54164156
 exit-mobile-low-day | ui draws | not exercised
 exit-mobile-low-day | ui quads | not exercised
@@ -5248,8 +5248,8 @@ nature-all-desktop-high-dusk | field plants at level 0 | p50 3215 p95 6635 worst
 nature-all-desktop-high-dusk | field plants at level 1 | p50 0 p95 13 worst 24 total 2285
 nature-all-desktop-high-dusk | field plants at level 2 | p50 0 p95 25 worst 37 total 5172
 nature-all-desktop-high-dusk | field plants at level 3 | p50 0 p95 34 worst 83 total 8409
-nature-all-desktop-high-dusk | field plants cast as cards | p50 0 p95 2688 worst 3059 total 494089
-nature-all-desktop-high-dusk | field plants cast as proxies | p50 0 p95 440 worst 483 total 85246
+nature-all-desktop-high-dusk | field plants cast as cards | p50 0 p95 2900 worst 3237 total 530887
+nature-all-desktop-high-dusk | field plants cast as proxies | p50 0 p95 234 worst 279 total 48448
 nature-all-desktop-high-dusk | field repacks | not exercised
 nature-all-desktop-high-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 815005696
 nature-all-desktop-high-dusk | field runs | p50 105 p95 945 worst 1100 total 275263
@@ -5336,7 +5336,7 @@ nature-all-desktop-high-dusk | pipelines built on first use | not exercised
 nature-all-desktop-high-dusk | pipelines built on the frame's thread | not exercised
 nature-all-desktop-high-dusk | pipelines prewarmed | p50 148 p95 148 worst 148 total 148
 nature-all-desktop-high-dusk | pipelines rebuilt | not exercised
-nature-all-desktop-high-dusk | pipelines set | p50 44 p95 165 worst 191 total 81043
+nature-all-desktop-high-dusk | pipelines set | p50 44 p95 299 worst 340 total 107728
 nature-all-desktop-high-dusk | planar characters | not exercised
 nature-all-desktop-high-dusk | planar frames | not exercised
 nature-all-desktop-high-dusk | poses evaluated | not exercised
@@ -5398,7 +5398,7 @@ nature-all-desktop-high-dusk | shadow lookups classified shadowed | not exercise
 nature-all-desktop-high-dusk | shadow lookups filtered | not exercised
 nature-all-desktop-high-dusk | shadow lookups past the cascades | not exercised
 nature-all-desktop-high-dusk | shadow mesh draws | p50 108 p95 5494 worst 6091 total 1088641
-nature-all-desktop-high-dusk | shadow triangles | p50 366934 p95 1999772 worst 2164654 total 649206713
+nature-all-desktop-high-dusk | shadow triangles | p50 366934 p95 2017066 worst 2162534 total 647889759
 nature-all-desktop-high-dusk | shadow triangles in cells past 64 m | p50 54017 p95 229902 worst 295123 total 103425501
 nature-all-desktop-high-dusk | shadow triangles past 128 m | p50 38919 p95 175578 worst 220414 total 76368109
 nature-all-desktop-high-dusk | shadow triangles past 32 m | p50 70672 p95 291616 worst 337327 total 130831898
@@ -5475,7 +5475,7 @@ nature-all-desktop-high-dusk | texture pool bytes | p50 116020360 p95 116295776 
 nature-all-desktop-high-dusk | texture tail bytes | p50 20863338 p95 20939930 worst 20939930 total 25071821504
 nature-all-desktop-high-dusk | textured sprites | not exercised
 nature-all-desktop-high-dusk | textures in debt | not exercised
-nature-all-desktop-high-dusk | triangles | p50 4554603 p95 5771416 worst 6401488 total 4074882735
+nature-all-desktop-high-dusk | triangles | p50 4540866 p95 5767508 worst 6394322 total 4073565781
 nature-all-desktop-high-dusk | triangles past 64 m | p50 253714 p95 542894 worst 636072 total 307656571
 nature-all-desktop-high-dusk | ui draws | not exercised
 nature-all-desktop-high-dusk | ui quads | not exercised
@@ -5675,8 +5675,8 @@ nature-all-desktop-low-dusk | field plants at level 0 | p50 2403 p95 4401 worst 
 nature-all-desktop-low-dusk | field plants at level 1 | p50 0 p95 13 worst 23 total 2257
 nature-all-desktop-low-dusk | field plants at level 2 | p50 0 p95 25 worst 37 total 5215
 nature-all-desktop-low-dusk | field plants at level 3 | p50 0 p95 34 worst 83 total 8409
-nature-all-desktop-low-dusk | field plants cast as cards | p50 0 p95 2210 worst 2461 total 398231
-nature-all-desktop-low-dusk | field plants cast as proxies | p50 0 p95 397 worst 444 total 76542
+nature-all-desktop-low-dusk | field plants cast as cards | p50 0 p95 2382 worst 2645 total 432435
+nature-all-desktop-low-dusk | field plants cast as proxies | p50 0 p95 207 worst 256 total 42338
 nature-all-desktop-low-dusk | field repacks | not exercised
 nature-all-desktop-low-dusk | field resident bytes | p50 688128 p95 688128 worst 688128 total 804855808
 nature-all-desktop-low-dusk | field runs | p50 74 p95 876 worst 1014 total 240648
@@ -5763,7 +5763,7 @@ nature-all-desktop-low-dusk | pipelines built on first use | not exercised
 nature-all-desktop-low-dusk | pipelines built on the frame's thread | not exercised
 nature-all-desktop-low-dusk | pipelines prewarmed | p50 148 p95 148 worst 148 total 148
 nature-all-desktop-low-dusk | pipelines rebuilt | not exercised
-nature-all-desktop-low-dusk | pipelines set | p50 43 p95 165 worst 191 total 80003
+nature-all-desktop-low-dusk | pipelines set | p50 43 p95 293 worst 336 total 105247
 nature-all-desktop-low-dusk | planar characters | not exercised
 nature-all-desktop-low-dusk | planar frames | not exercised
 nature-all-desktop-low-dusk | poses evaluated | not exercised
@@ -5825,7 +5825,7 @@ nature-all-desktop-low-dusk | shadow lookups classified shadowed | not exercised
 nature-all-desktop-low-dusk | shadow lookups filtered | not exercised
 nature-all-desktop-low-dusk | shadow lookups past the cascades | not exercised
 nature-all-desktop-low-dusk | shadow mesh draws | p50 86 p95 4562 worst 5075 total 895565
-nature-all-desktop-low-dusk | shadow triangles | p50 307710 p95 1703843 worst 1919266 total 565093767
+nature-all-desktop-low-dusk | shadow triangles | p50 307710 p95 1728061 worst 1930318 total 564500265
 nature-all-desktop-low-dusk | shadow triangles in cells past 64 m | p50 39691 p95 182249 worst 268868 total 82291152
 nature-all-desktop-low-dusk | shadow triangles past 128 m | p50 25356 p95 133288 worst 197076 total 58225325
 nature-all-desktop-low-dusk | shadow triangles past 32 m | p50 55259 p95 237799 worst 280052 total 106502590
@@ -5902,7 +5902,7 @@ nature-all-desktop-low-dusk | texture pool bytes | p50 65687848 p95 65963264 wor
 nature-all-desktop-low-dusk | texture tail bytes | p50 4085802 p95 4162394 worst 4162394 total 4938778304
 nature-all-desktop-low-dusk | textured sprites | not exercised
 nature-all-desktop-low-dusk | textures in debt | not exercised
-nature-all-desktop-low-dusk | triangles | p50 3268572 p95 4155690 worst 4837112 total 3017168437
+nature-all-desktop-low-dusk | triangles | p50 3268572 p95 4155690 worst 4832248 total 3016574935
 nature-all-desktop-low-dusk | triangles past 64 m | p50 237488 p95 498969 worst 577320 total 284755347
 nature-all-desktop-low-dusk | ui draws | not exercised
 nature-all-desktop-low-dusk | ui quads | not exercised
@@ -6102,8 +6102,8 @@ nature-all-mobile-high-dusk | field plants at level 0 | p50 1542 p95 3690 worst 
 nature-all-mobile-high-dusk | field plants at level 1 | p50 0 p95 10 worst 20 total 1582
 nature-all-mobile-high-dusk | field plants at level 2 | p50 0 p95 16 worst 26 total 2973
 nature-all-mobile-high-dusk | field plants at level 3 | p50 0 p95 9 worst 27 total 2058
-nature-all-mobile-high-dusk | field plants cast as cards | p50 0 p95 612 worst 846 total 107042
-nature-all-mobile-high-dusk | field plants cast as proxies | p50 0 p95 117 worst 167 total 23232
+nature-all-mobile-high-dusk | field plants cast as cards | p50 0 p95 727 worst 1011 total 130274
+nature-all-mobile-high-dusk | field plants cast as proxies | not exercised
 nature-all-mobile-high-dusk | field repacks | not exercised
 nature-all-mobile-high-dusk | field resident bytes | p50 606208 p95 606208 worst 606208 total 703643648
 nature-all-mobile-high-dusk | field runs | p50 62 p95 497 worst 609 total 146824
@@ -6190,7 +6190,7 @@ nature-all-mobile-high-dusk | pipelines built on first use | not exercised
 nature-all-mobile-high-dusk | pipelines built on the frame's thread | not exercised
 nature-all-mobile-high-dusk | pipelines prewarmed | p50 135 p95 135 worst 135 total 135
 nature-all-mobile-high-dusk | pipelines rebuilt | not exercised
-nature-all-mobile-high-dusk | pipelines set | p50 28 p95 79 worst 87 total 43958
+nature-all-mobile-high-dusk | pipelines set | p50 28 p95 159 worst 169 total 60182
 nature-all-mobile-high-dusk | planar characters | p50 0 p95 1 worst 1 total 79
 nature-all-mobile-high-dusk | planar frames | p50 0 p95 1 worst 1 total 79
 nature-all-mobile-high-dusk | poses evaluated | not exercised
@@ -6252,7 +6252,7 @@ nature-all-mobile-high-dusk | shadow lookups classified shadowed | not exercised
 nature-all-mobile-high-dusk | shadow lookups filtered | not exercised
 nature-all-mobile-high-dusk | shadow lookups past the cascades | not exercised
 nature-all-mobile-high-dusk | shadow mesh draws | p50 28 p95 1264 worst 1689 total 244570
-nature-all-mobile-high-dusk | shadow triangles | p50 85722 p95 500159 worst 605778 total 161217794
+nature-all-mobile-high-dusk | shadow triangles | p50 85264 p95 495803 worst 609172 total 160862872
 nature-all-mobile-high-dusk | shadow triangles in cells past 64 m | p50 18633 p95 49589 worst 65895 total 23265483
 nature-all-mobile-high-dusk | shadow triangles past 128 m | p50 1148 p95 27033 worst 33787 total 8230624
 nature-all-mobile-high-dusk | shadow triangles past 32 m | p50 29240 p95 77618 worst 111635 total 36858300
@@ -6329,7 +6329,7 @@ nature-all-mobile-high-dusk | texture pool bytes | p50 44366324 p95 44630028 wor
 nature-all-mobile-high-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23361499584
 nature-all-mobile-high-dusk | textured sprites | not exercised
 nature-all-mobile-high-dusk | textures in debt | not exercised
-nature-all-mobile-high-dusk | triangles | p50 1207074 p95 1612423 worst 1814126 total 1110594846
+nature-all-mobile-high-dusk | triangles | p50 1210799 p95 1608550 worst 1814126 total 1110239924
 nature-all-mobile-high-dusk | triangles past 64 m | p50 48182 p95 115817 worst 130803 total 63199985
 nature-all-mobile-high-dusk | ui draws | not exercised
 nature-all-mobile-high-dusk | ui quads | not exercised
@@ -6529,8 +6529,8 @@ nature-all-mobile-low-dusk | field plants at level 0 | p50 623 p95 1002 worst 12
 nature-all-mobile-low-dusk | field plants at level 1 | p50 0 p95 8 worst 15 total 1102
 nature-all-mobile-low-dusk | field plants at level 2 | p50 0 p95 13 worst 23 total 2275
 nature-all-mobile-low-dusk | field plants at level 3 | p50 0 p95 12 worst 27 total 2643
-nature-all-mobile-low-dusk | field plants cast as cards | p50 0 p95 463 worst 634 total 82162
-nature-all-mobile-low-dusk | field plants cast as proxies | p50 0 p95 108 worst 147 total 21022
+nature-all-mobile-low-dusk | field plants cast as cards | p50 0 p95 571 worst 777 total 103184
+nature-all-mobile-low-dusk | field plants cast as proxies | not exercised
 nature-all-mobile-low-dusk | field repacks | not exercised
 nature-all-mobile-low-dusk | field resident bytes | p50 180224 p95 180224 worst 180224 total 212312064
 nature-all-mobile-low-dusk | field runs | p50 36 p95 467 worst 575 total 124873
@@ -6617,7 +6617,7 @@ nature-all-mobile-low-dusk | pipelines built on first use | not exercised
 nature-all-mobile-low-dusk | pipelines built on the frame's thread | not exercised
 nature-all-mobile-low-dusk | pipelines prewarmed | p50 103 p95 103 worst 103 total 103
 nature-all-mobile-low-dusk | pipelines rebuilt | not exercised
-nature-all-mobile-low-dusk | pipelines set | p50 28 p95 65 worst 71 total 40248
+nature-all-mobile-low-dusk | pipelines set | p50 28 p95 124 worst 129 total 52206
 nature-all-mobile-low-dusk | planar characters | not exercised
 nature-all-mobile-low-dusk | planar frames | not exercised
 nature-all-mobile-low-dusk | poses evaluated | not exercised
@@ -6679,7 +6679,7 @@ nature-all-mobile-low-dusk | shadow lookups classified shadowed | not exercised
 nature-all-mobile-low-dusk | shadow lookups filtered | not exercised
 nature-all-mobile-low-dusk | shadow lookups past the cascades | not exercised
 nature-all-mobile-low-dusk | shadow mesh draws | p50 22 p95 937 worst 1233 total 185434
-nature-all-mobile-low-dusk | shadow triangles | p50 69944 p95 390311 worst 461506 total 126052352
+nature-all-mobile-low-dusk | shadow triangles | p50 69865 p95 387609 worst 465859 total 126656774
 nature-all-mobile-low-dusk | shadow triangles in cells past 64 m | p50 12764 p95 39321 worst 49770 total 17286656
 nature-all-mobile-low-dusk | shadow triangles past 128 m | p50 918 p95 21691 worst 31658 total 6667836
 nature-all-mobile-low-dusk | shadow triangles past 32 m | p50 22554 p95 63591 worst 91824 total 28883542
@@ -6756,7 +6756,7 @@ nature-all-mobile-low-dusk | texture pool bytes | p50 44366324 p95 44630028 wors
 nature-all-mobile-low-dusk | texture tail bytes | p50 19465237 p95 19530853 worst 19530853 total 23361499584
 nature-all-mobile-low-dusk | textured sprites | not exercised
 nature-all-mobile-low-dusk | textures in debt | not exercised
-nature-all-mobile-low-dusk | triangles | p50 496313 p95 784836 worst 959185 total 516287916
+nature-all-mobile-low-dusk | triangles | p50 496179 p95 785613 worst 949663 total 516892338
 nature-all-mobile-low-dusk | triangles past 64 m | p50 44027 p95 96395 worst 114383 total 54175878
 nature-all-mobile-low-dusk | ui draws | not exercised
 nature-all-mobile-low-dusk | ui quads | not exercised

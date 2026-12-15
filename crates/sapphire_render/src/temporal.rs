@@ -303,8 +303,12 @@ mod tuning {
     /// How much nearer, as a fraction of its distance, a surface must be to count as another:
     /// to lend a neighbor its motion (velocity dilation), or to make a pixel it covered last
     /// frame disoccluded. Wide enough for one surface's own curvature across a few pixels and
-    /// for objects' motion in depth between frames.
-    pub const DEPTH_MARGIN: f32 = 0.1;
+    /// for objects' motion in depth between frames. A quarter since W25: at a tenth a one-pixel
+    /// gap between grass blades, opened for a frame by the jitter and the sway, read as
+    /// disoccluded and showed its one sample (28 dark specks a frame in the meadow); at a quarter
+    /// 1.2 are left, with no ghosting behind a fighter or a walker. At a half a house wall's
+    /// history crosses the edge of a tree trunk just in front of it.
+    pub const DEPTH_MARGIN: f32 = 0.25;
 }
 
 /// The responsive mask's value on characters and on lines: the share of the moving cap each

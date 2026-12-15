@@ -2993,10 +2993,10 @@ fight-effects-heavy-desktop-high-noon | zone scatter cells taken out | not exerc
 fight-effects-heavy-desktop-high-noon | zone scatter plants held | not exercised
 
 fight-effects-heavy-mobile-low-noon | adaptation passes | not exercised
-fight-effects-heavy-mobile-low-noon | ambient characters in view | p50 4 p95 10 worst 12 total 864
-fight-effects-heavy-mobile-low-noon | ambient characters spawned | p50 30 p95 30 worst 30 total 6900
-fight-effects-heavy-mobile-low-noon | ambient dispatches | p50 2 p95 5 worst 77 total 876
-fight-effects-heavy-mobile-low-noon | ambient in the far band | p50 4 p95 6 worst 9 total 761
+fight-effects-heavy-mobile-low-noon | ambient characters in view | p50 4 p95 10 worst 12 total 859
+fight-effects-heavy-mobile-low-noon | ambient characters spawned | p50 30 p95 30 worst 30 total 6870
+fight-effects-heavy-mobile-low-noon | ambient dispatches | p50 5 p95 5 worst 77 total 874
+fight-effects-heavy-mobile-low-noon | ambient in the far band | p50 4 p95 6 worst 9 total 755
 fight-effects-heavy-mobile-low-noon | ambient in the middle band | p50 0 p95 2 worst 5 total 59
 fight-effects-heavy-mobile-low-noon | ambient kinds | not exercised
 fight-effects-heavy-mobile-low-noon | ambient kinds missing | not exercised
@@ -3007,9 +3007,9 @@ fight-effects-heavy-mobile-low-noon | ambient motes left out | not exercised
 fight-effects-heavy-mobile-low-noon | ambient motes second kind | not exercised
 fight-effects-heavy-mobile-low-noon | ambient motes third kind | not exercised
 fight-effects-heavy-mobile-low-noon | ambient spring rigs | not exercised
-fight-effects-heavy-mobile-low-noon | animation jobs | p50 7 p95 7 worst 7 total 938
-fight-effects-heavy-mobile-low-noon | ao capsules | p50 43 p95 43 worst 44 total 9293
-fight-effects-heavy-mobile-low-noon | banded sprites | p50 18 p95 32 worst 44 total 3960
+fight-effects-heavy-mobile-low-noon | animation jobs | p50 7 p95 7 worst 7 total 926
+fight-effects-heavy-mobile-low-noon | ao capsules | p50 43 p95 43 worst 44 total 9247
+fight-effects-heavy-mobile-low-noon | banded sprites | p50 18 p95 32 worst 44 total 3896
 fight-effects-heavy-mobile-low-noon | banded strips drawn | not exercised
 fight-effects-heavy-mobile-low-noon | beam passes | not exercised
 fight-effects-heavy-mobile-low-noon | beams drawn | not exercised
@@ -3021,69 +3021,69 @@ fight-effects-heavy-mobile-low-noon | bytes decoded waiting | not exercised
 fight-effects-heavy-mobile-low-noon | bytes given back | not exercised
 fight-effects-heavy-mobile-low-noon | bytes over budget in use | not exercised
 fight-effects-heavy-mobile-low-noon | cached cascades redrawn | not exercised
-fight-effects-heavy-mobile-low-noon | capsule bits in fullest cluster | p50 24 p95 35 worst 38 total 5469
-fight-effects-heavy-mobile-low-noon | capsule bits set | p50 2153 p95 5044 worst 5781 total 532148
-fight-effects-heavy-mobile-low-noon | capsule clusters marked | p50 603 p95 1338 worst 1361 total 168253
+fight-effects-heavy-mobile-low-noon | capsule bits in fullest cluster | p50 24 p95 35 worst 38 total 5437
+fight-effects-heavy-mobile-low-noon | capsule bits set | p50 2139 p95 5055 worst 5847 total 528566
+fight-effects-heavy-mobile-low-noon | capsule clusters marked | p50 594 p95 1338 worst 1361 total 166878
 fight-effects-heavy-mobile-low-noon | carried lights drawn | not exercised
-fight-effects-heavy-mobile-low-noon | cascade 0 draws | p50 15 p95 39 worst 45 total 4484
-fight-effects-heavy-mobile-low-noon | cascade 1 draws | p50 0 p95 235 worst 244 total 16759
+fight-effects-heavy-mobile-low-noon | cascade 0 draws | p50 15 p95 40 worst 45 total 4465
+fight-effects-heavy-mobile-low-noon | cascade 1 draws | p50 0 p95 235 worst 244 total 17227
 fight-effects-heavy-mobile-low-noon | cascade 2 draws | not exercised
 fight-effects-heavy-mobile-low-noon | cascade 3 draws | not exercised
 fight-effects-heavy-mobile-low-noon | cascade bounds reduced | not exercised
-fight-effects-heavy-mobile-low-noon | cascades drawn | p50 1 p95 2 worst 2 total 306
+fight-effects-heavy-mobile-low-noon | cascades drawn | p50 1 p95 2 worst 2 total 307
 fight-effects-heavy-mobile-low-noon | cells drawn as proxies | not exercised
 fight-effects-heavy-mobile-low-noon | character map draws | not exercised
 fight-effects-heavy-mobile-low-noon | character pixels | not exercised
-fight-effects-heavy-mobile-low-noon | character prepass draws | p50 20 p95 26 worst 27 total 4468
-fight-effects-heavy-mobile-low-noon | character prepass triangles | p50 91736 p95 108344 worst 110512 total 18326232
-fight-effects-heavy-mobile-low-noon | characters animated | p50 43 p95 43 worst 43 total 9261
+fight-effects-heavy-mobile-low-noon | character prepass draws | p50 20 p95 26 worst 26 total 4452
+fight-effects-heavy-mobile-low-noon | character prepass triangles | p50 91736 p95 108344 worst 108344 total 18233116
+fight-effects-heavy-mobile-low-noon | characters animated | p50 43 p95 43 worst 43 total 9216
 fight-effects-heavy-mobile-low-noon | characters breathing | not exercised
-fight-effects-heavy-mobile-low-noon | characters thinned | p50 30 p95 42 worst 42 total 7483
-fight-effects-heavy-mobile-low-noon | clearance parts solved | p50 0 p95 15 worst 19 total 620
-fight-effects-heavy-mobile-low-noon | clearance solves | p50 0 p95 1 worst 1 total 107
+fight-effects-heavy-mobile-low-noon | characters thinned | p50 30 p95 42 worst 42 total 7451
+fight-effects-heavy-mobile-low-noon | clearance parts solved | p50 0 p95 15 worst 19 total 627
+fight-effects-heavy-mobile-low-noon | clearance solves | p50 0 p95 1 worst 1 total 106
 fight-effects-heavy-mobile-low-noon | clearance whole solves | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shadows | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shaft pipelines | not exercised
 fight-effects-heavy-mobile-low-noon | cloud shafts | not exercised
 fight-effects-heavy-mobile-low-noon | combat effect lights | not exercised
-fight-effects-heavy-mobile-low-noon | combat effect pixels | p50 5795 p95 15279 worst 24658 total 1448233
-fight-effects-heavy-mobile-low-noon | combat effects | p50 26 p95 33 worst 37 total 5770
+fight-effects-heavy-mobile-low-noon | combat effect pixels | p50 5795 p95 15118 worst 24658 total 1434238
+fight-effects-heavy-mobile-low-noon | combat effects | p50 26 p95 34 worst 37 total 5725
 fight-effects-heavy-mobile-low-noon | combat effects stopped by distance | not exercised
-fight-effects-heavy-mobile-low-noon | combat effects thinned | p50 0 p95 10 worst 12 total 291
-fight-effects-heavy-mobile-low-noon | combat events | p50 0 p95 4 worst 7 total 216
-fight-effects-heavy-mobile-low-noon | combat mesh particles | p50 24 p95 40 worst 46 total 5405
-fight-effects-heavy-mobile-low-noon | combat mesh particles dropped | p50 10808 p95 15826 worst 16264 total 2332318
-fight-effects-heavy-mobile-low-noon | combat particles | p50 439 p95 512 worst 512 total 101443
+fight-effects-heavy-mobile-low-noon | combat effects thinned | p50 0 p95 9 worst 13 total 288
+fight-effects-heavy-mobile-low-noon | combat events | p50 0 p95 4 worst 11 total 212
+fight-effects-heavy-mobile-low-noon | combat mesh particles | p50 24 p95 40 worst 46 total 5332
+fight-effects-heavy-mobile-low-noon | combat mesh particles dropped | p50 10808 p95 15647 worst 16208 total 2313772
+fight-effects-heavy-mobile-low-noon | combat particles | p50 437 p95 512 worst 512 total 100685
 fight-effects-heavy-mobile-low-noon | combat ribbon points dropped | not exercised
-fight-effects-heavy-mobile-low-noon | combat stateless | p50 2 p95 4 worst 5 total 565
-fight-effects-heavy-mobile-low-noon | combat strip points | p50 239 p95 321 worst 349 total 53440
-fight-effects-heavy-mobile-low-noon | combat strips | p50 12 p95 17 worst 19 total 2694
+fight-effects-heavy-mobile-low-noon | combat stateless | p50 2 p95 4 worst 5 total 560
+fight-effects-heavy-mobile-low-noon | combat strip points | p50 241 p95 318 worst 349 total 53013
+fight-effects-heavy-mobile-low-noon | combat strips | p50 11 p95 17 worst 19 total 2659
 fight-effects-heavy-mobile-low-noon | cover frames | not exercised
 fight-effects-heavy-mobile-low-noon | cover frost | not exercised
 fight-effects-heavy-mobile-low-noon | cover glints | not exercised
 fight-effects-heavy-mobile-low-noon | cover sand | not exercised
 fight-effects-heavy-mobile-low-noon | cover snow | not exercised
-fight-effects-heavy-mobile-low-noon | culled by a pass | p50 570 p95 858 worst 928 total 147983
+fight-effects-heavy-mobile-low-noon | culled by a pass | p50 570 p95 858 worst 928 total 147932
 fight-effects-heavy-mobile-low-noon | culled by distance | not exercised
 fight-effects-heavy-mobile-low-noon | culled by size | not exercised
-fight-effects-heavy-mobile-low-noon | culled by view | p50 389 p95 435 worst 455 total 86503
+fight-effects-heavy-mobile-low-noon | culled by view | p50 389 p95 435 worst 455 total 86115
 fight-effects-heavy-mobile-low-noon | culled past outline cutoff | not exercised
 fight-effects-heavy-mobile-low-noon | dark fog volumes drawn | not exercised
-fight-effects-heavy-mobile-low-noon | decals drawn | p50 2 p95 3 worst 5 total 391
-fight-effects-heavy-mobile-low-noon | draw calls | p50 483 p95 670 worst 817 total 109252
-fight-effects-heavy-mobile-low-noon | draw instances | p50 1345 p95 1720 worst 2031 total 296474
-fight-effects-heavy-mobile-low-noon | draws past 64 m | p50 150 p95 315 worst 342 total 42105
+fight-effects-heavy-mobile-low-noon | decals drawn | p50 2 p95 3 worst 5 total 388
+fight-effects-heavy-mobile-low-noon | draw calls | p50 484 p95 670 worst 809 total 108841
+fight-effects-heavy-mobile-low-noon | draw instances | p50 1350 p95 1728 worst 2035 total 294500
+fight-effects-heavy-mobile-low-noon | draws past 64 m | p50 153 p95 316 worst 342 total 42181
 fight-effects-heavy-mobile-low-noon | draws proxies stood in for | not exercised
 fight-effects-heavy-mobile-low-noon | draws untested for unseen | not exercised
 fight-effects-heavy-mobile-low-noon | effect atlas bytes | not exercised
 fight-effects-heavy-mobile-low-noon | effect atlas layers | not exercised
 fight-effects-heavy-mobile-low-noon | effect lights refused | not exercised
-fight-effects-heavy-mobile-low-noon | effect mesh particle pixels | p50 13 p95 71 worst 212 total 5089
-fight-effects-heavy-mobile-low-noon | effect pixels | p50 5795 p95 15279 worst 24658 total 1448233
-fight-effects-heavy-mobile-low-noon | effect sprites | p50 176 p95 259 worst 276 total 36102
-fight-effects-heavy-mobile-low-noon | effect stateless pixels | p50 11 p95 37 worst 51 total 3032
-fight-effects-heavy-mobile-low-noon | effects culled | p50 1 p95 16 worst 23 total 1129
-fight-effects-heavy-mobile-low-noon | effects tested | p50 25 p95 32 worst 36 total 5497
+fight-effects-heavy-mobile-low-noon | effect mesh particle pixels | p50 13 p95 71 worst 204 total 5046
+fight-effects-heavy-mobile-low-noon | effect pixels | p50 5795 p95 15118 worst 24658 total 1434238
+fight-effects-heavy-mobile-low-noon | effect sprites | p50 174 p95 257 worst 276 total 35680
+fight-effects-heavy-mobile-low-noon | effect stateless pixels | p50 11 p95 37 worst 48 total 2996
+fight-effects-heavy-mobile-low-noon | effects culled | p50 1 p95 16 worst 24 total 1126
+fight-effects-heavy-mobile-low-noon | effects tested | p50 25 p95 32 worst 35 total 5430
 fight-effects-heavy-mobile-low-noon | face clips refused | not exercised
 fight-effects-heavy-mobile-low-noon | field atlas bytes | not exercised
 fight-effects-heavy-mobile-low-noon | field atlas levels skipped | not exercised
@@ -3132,8 +3132,8 @@ fight-effects-heavy-mobile-low-noon | fog volumes in the zone | not exercised
 fight-effects-heavy-mobile-low-noon | foliage weather frames | not exercised
 fight-effects-heavy-mobile-low-noon | foliage weather pipelines | not exercised
 fight-effects-heavy-mobile-low-noon | frame thread loads | not exercised
-fight-effects-heavy-mobile-low-noon | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 242880
-fight-effects-heavy-mobile-low-noon | frames with effects tested | p50 1 p95 1 worst 1 total 230
+fight-effects-heavy-mobile-low-noon | frame uniform bytes | p50 1056 p95 1056 worst 1056 total 241824
+fight-effects-heavy-mobile-low-noon | frames with effects tested | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-mobile-low-noon | frames with every effect culled | not exercised
 fight-effects-heavy-mobile-low-noon | froxel frame lights | not exercised
 fight-effects-heavy-mobile-low-noon | froxel lights left to beams | not exercised
@@ -3145,7 +3145,7 @@ fight-effects-heavy-mobile-low-noon | grass trail refills | not exercised
 fight-effects-heavy-mobile-low-noon | grass trail starts | not exercised
 fight-effects-heavy-mobile-low-noon | grass trail texels brought in | not exercised
 fight-effects-heavy-mobile-low-noon | grass trail writes | not exercised
-fight-effects-heavy-mobile-low-noon | held off screen | p50 26 p95 30 worst 32 total 6070
+fight-effects-heavy-mobile-low-noon | held off screen | p50 26 p95 30 worst 32 total 6045
 fight-effects-heavy-mobile-low-noon | hull pixels | not exercised
 fight-effects-heavy-mobile-low-noon | ice bound pixels | not exercised
 fight-effects-heavy-mobile-low-noon | ice draws | not exercised
@@ -3155,51 +3155,51 @@ fight-effects-heavy-mobile-low-noon | inset drawn bytes | p50 0 p95 0 worst 1612
 fight-effects-heavy-mobile-low-noon | inset draws | p50 0 p95 0 worst 35 total 280
 fight-effects-heavy-mobile-low-noon | inset held bytes | p50 0 p95 0 worst 345600 total 2764800
 fight-effects-heavy-mobile-low-noon | instances proxies stood in for | not exercised
-fight-effects-heavy-mobile-low-noon | joints | p50 516 p95 654 worst 940 total 116931
+fight-effects-heavy-mobile-low-noon | joints | p50 521 p95 654 worst 940 total 116627
 fight-effects-heavy-mobile-low-noon | leaf bursts | not exercised
 fight-effects-heavy-mobile-low-noon | leaves live | not exercised
-fight-effects-heavy-mobile-low-noon | level switches | p50 0 p95 0 worst 2 total 5
+fight-effects-heavy-mobile-low-noon | level switches | p50 0 p95 0 worst 2 total 3
 fight-effects-heavy-mobile-low-noon | light steps | not exercised
 fight-effects-heavy-mobile-low-noon | light steps held | not exercised
 fight-effects-heavy-mobile-low-noon | lightning flash | not exercised
 fight-effects-heavy-mobile-low-noon | lights | not exercised
 fight-effects-heavy-mobile-low-noon | lights dropped | not exercised
 fight-effects-heavy-mobile-low-noon | lights lifting darkness | not exercised
-fight-effects-heavy-mobile-low-noon | lod0 draws | p50 139 p95 463 worst 481 total 53234
-fight-effects-heavy-mobile-low-noon | lod1+ draws | p50 185 p95 273 worst 306 total 45860
-fight-effects-heavy-mobile-low-noon | longest run | p50 3 p95 3 worst 3 total 687
-fight-effects-heavy-mobile-low-noon | main character triangles | p50 183472 p95 215328 worst 219664 total 36498400
-fight-effects-heavy-mobile-low-noon | main control map draws | p50 2 p95 6 worst 6 total 556
-fight-effects-heavy-mobile-low-noon | main draws | p50 334 p95 507 worst 551 total 81175
-fight-effects-heavy-mobile-low-noon | main draws above level 0 | p50 169 p95 232 worst 257 total 40340
+fight-effects-heavy-mobile-low-noon | lod0 draws | p50 139 p95 461 worst 481 total 53691
+fight-effects-heavy-mobile-low-noon | lod1+ draws | p50 185 p95 273 worst 306 total 45785
+fight-effects-heavy-mobile-low-noon | longest run | p50 3 p95 3 worst 3 total 684
+fight-effects-heavy-mobile-low-noon | main character triangles | p50 183472 p95 215328 worst 215328 total 36310808
+fight-effects-heavy-mobile-low-noon | main control map draws | p50 2 p95 6 worst 6 total 554
+fight-effects-heavy-mobile-low-noon | main draws | p50 333 p95 508 worst 547 total 80340
+fight-effects-heavy-mobile-low-noon | main draws above level 0 | p50 169 p95 232 worst 257 total 40174
 fight-effects-heavy-mobile-low-noon | main draws in cells past 128 m | not exercised
-fight-effects-heavy-mobile-low-noon | main draws in cells past 32 m | p50 212 p95 292 worst 307 total 50811
-fight-effects-heavy-mobile-low-noon | main draws in cells past 64 m | p50 44 p95 257 worst 257 total 15616
+fight-effects-heavy-mobile-low-noon | main draws in cells past 32 m | p50 212 p95 292 worst 307 total 50604
+fight-effects-heavy-mobile-low-noon | main draws in cells past 64 m | p50 44 p95 257 worst 257 total 15475
 fight-effects-heavy-mobile-low-noon | main draws past 128 m | p50 0 p95 0 worst 10 total 35
-fight-effects-heavy-mobile-low-noon | main draws past 32 m | p50 220 p95 297 worst 320 total 51952
-fight-effects-heavy-mobile-low-noon | main draws past 64 m | p50 142 p95 257 worst 267 total 35105
-fight-effects-heavy-mobile-low-noon | main instances | p50 1191 p95 1568 worst 1625 total 248010
-fight-effects-heavy-mobile-low-noon | main mesh draws | p50 270 p95 382 worst 420 total 64493
-fight-effects-heavy-mobile-low-noon | main triangles | p50 417662 p95 453068 worst 481223 total 95069765
+fight-effects-heavy-mobile-low-noon | main draws past 32 m | p50 220 p95 297 worst 320 total 51737
+fight-effects-heavy-mobile-low-noon | main draws past 64 m | p50 142 p95 257 worst 267 total 35000
+fight-effects-heavy-mobile-low-noon | main instances | p50 1190 p95 1544 worst 1643 total 245464
+fight-effects-heavy-mobile-low-noon | main mesh draws | p50 270 p95 382 worst 420 total 64242
+fight-effects-heavy-mobile-low-noon | main triangles | p50 418618 p95 453656 worst 481223 total 94645627
 fight-effects-heavy-mobile-low-noon | main triangles in cells past 128 m | not exercised
-fight-effects-heavy-mobile-low-noon | main triangles in cells past 32 m | p50 227474 p95 296700 worst 305320 total 53950792
-fight-effects-heavy-mobile-low-noon | main triangles in cells past 64 m | p50 48490 p95 260278 worst 260278 total 16306514
+fight-effects-heavy-mobile-low-noon | main triangles in cells past 32 m | p50 227474 p95 296700 worst 305320 total 53724676
+fight-effects-heavy-mobile-low-noon | main triangles in cells past 64 m | p50 48490 p95 260278 worst 260278 total 16158934
 fight-effects-heavy-mobile-low-noon | main triangles past 128 m | p50 0 p95 0 worst 3758 total 12928
-fight-effects-heavy-mobile-low-noon | main triangles past 32 m | p50 243327 p95 303564 worst 330264 total 56917270
-fight-effects-heavy-mobile-low-noon | main triangles past 64 m | p50 131071 p95 260278 worst 265129 total 31926107
-fight-effects-heavy-mobile-low-noon | median run | p50 2 p95 2 worst 2 total 460
-fight-effects-heavy-mobile-low-noon | mesh draws considered | p50 1252 p95 1869 worst 1904 total 333580
-fight-effects-heavy-mobile-low-noon | mesh pool capacity | p50 54525968 p95 54525968 worst 54525968 total 12540972640
-fight-effects-heavy-mobile-low-noon | mesh pool floor | p50 54525968 p95 54525968 worst 54525968 total 12540972640
+fight-effects-heavy-mobile-low-noon | main triangles past 32 m | p50 243327 p95 303564 worst 330264 total 56673074
+fight-effects-heavy-mobile-low-noon | main triangles past 64 m | p50 131071 p95 260278 worst 265129 total 31797521
+fight-effects-heavy-mobile-low-noon | median run | p50 2 p95 2 worst 2 total 458
+fight-effects-heavy-mobile-low-noon | mesh draws considered | p50 1252 p95 1869 worst 1904 total 333523
+fight-effects-heavy-mobile-low-noon | mesh pool capacity | p50 54525968 p95 54525968 worst 54525968 total 12486446672
+fight-effects-heavy-mobile-low-noon | mesh pool floor | p50 54525968 p95 54525968 worst 54525968 total 12486446672
 fight-effects-heavy-mobile-low-noon | moon shafts | not exercised
 fight-effects-heavy-mobile-low-noon | moving shadow casters | not exercised
-fight-effects-heavy-mobile-low-noon | outline draws | p50 19 p95 22 worst 28 total 4048
-fight-effects-heavy-mobile-low-noon | pipelines set | p50 20 p95 29 worst 40 total 4915
+fight-effects-heavy-mobile-low-noon | outline draws | p50 19 p95 22 worst 28 total 4028
+fight-effects-heavy-mobile-low-noon | pipelines set | p50 20 p95 29 worst 40 total 4903
 fight-effects-heavy-mobile-low-noon | planar characters | not exercised
 fight-effects-heavy-mobile-low-noon | planar frames | not exercised
-fight-effects-heavy-mobile-low-noon | poses evaluated | p50 13 p95 15 worst 17 total 2467
-fight-effects-heavy-mobile-low-noon | poses held | p50 28 p95 39 worst 42 total 6734
-fight-effects-heavy-mobile-low-noon | post draws | p50 8 p95 8 worst 9 total 1848
+fight-effects-heavy-mobile-low-noon | poses evaluated | p50 13 p95 15 worst 16 total 2455
+fight-effects-heavy-mobile-low-noon | poses held | p50 28 p95 39 worst 42 total 6710
+fight-effects-heavy-mobile-low-noon | post draws | p50 8 p95 8 worst 9 total 1840
 fight-effects-heavy-mobile-low-noon | powered forced | not exercised
 fight-effects-heavy-mobile-low-noon | powered held | p50 0 p95 0 worst 1 total 8
 fight-effects-heavy-mobile-low-noon | powered late | p50 0 p95 0 worst 1 total 4
@@ -3213,63 +3213,63 @@ fight-effects-heavy-mobile-low-noon | precipitation pipelines | not exercised
 fight-effects-heavy-mobile-low-noon | precipitation sheets | not exercised
 fight-effects-heavy-mobile-low-noon | precipitation shelter bytes | not exercised
 fight-effects-heavy-mobile-low-noon | probe dispatches | p50 0 p95 0 worst 72 total 72
-fight-effects-heavy-mobile-low-noon | probe key bytes | p50 4718592 p95 4718592 worst 4718592 total 1085276160
+fight-effects-heavy-mobile-low-noon | probe key bytes | p50 4718592 p95 4718592 worst 4718592 total 1080557568
 fight-effects-heavy-mobile-low-noon | probe lookups at an edge | not exercised
 fight-effects-heavy-mobile-low-noon | probe lookups by class | not exercised
 fight-effects-heavy-mobile-low-noon | probe lookups in open cells | not exercised
 fight-effects-heavy-mobile-low-noon | probe lookups outside the grid | not exercised
 fight-effects-heavy-mobile-low-noon | probe lookups read whole | not exercised
 fight-effects-heavy-mobile-low-noon | probe set read unmade | not exercised
-fight-effects-heavy-mobile-low-noon | probe sets held | p50 1 p95 1 worst 1 total 230
+fight-effects-heavy-mobile-low-noon | probe sets held | p50 1 p95 1 worst 1 total 229
 fight-effects-heavy-mobile-low-noon | probes composed | p50 0 p95 0 worst 24 total 24
-fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 64 total 229
+fight-effects-heavy-mobile-low-noon | ragdoll contacts | p50 0 p95 0 worst 48 total 167
 fight-effects-heavy-mobile-low-noon | ragdoll ground dropped | not exercised
-fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 624 total 2652
-fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 8 total 34
+fight-effects-heavy-mobile-low-noon | ragdoll joint solves | p50 0 p95 0 worst 546 total 2106
+fight-effects-heavy-mobile-low-noon | ragdoll sub-steps | p50 0 p95 0 worst 7 total 27
 fight-effects-heavy-mobile-low-noon | ragdolls held | p50 0 p95 0 worst 1 total 9
 fight-effects-heavy-mobile-low-noon | ragdolls lost | not exercised
 fight-effects-heavy-mobile-low-noon | ragdolls meeting | not exercised
 fight-effects-heavy-mobile-low-noon | ragdolls refused | p50 0 p95 0 worst 1 total 2
 fight-effects-heavy-mobile-low-noon | ragdolls rested | not exercised
 fight-effects-heavy-mobile-low-noon | reads held | not exercised
-fight-effects-heavy-mobile-low-noon | received capsule slots | p50 24 p95 26 worst 26 total 3468
+fight-effects-heavy-mobile-low-noon | received capsule slots | p50 24 p95 26 worst 26 total 3436
 fight-effects-heavy-mobile-low-noon | received map slots | not exercised
 fight-effects-heavy-mobile-low-noon | received slots traded | not exercised
-fight-effects-heavy-mobile-low-noon | run instances | p50 170 p95 490 worst 610 total 57990
-fight-effects-heavy-mobile-low-noon | runs | p50 80 p95 225 worst 275 total 26530
-fight-effects-heavy-mobile-low-noon | scene instances | p50 154 p95 154 worst 155 total 34847
+fight-effects-heavy-mobile-low-noon | run instances | p50 170 p95 500 worst 610 total 58245
+fight-effects-heavy-mobile-low-noon | runs | p50 80 p95 230 worst 275 total 26645
+fight-effects-heavy-mobile-low-noon | scene instances | p50 154 p95 154 worst 155 total 34691
 fight-effects-heavy-mobile-low-noon | scene prepass character triangles | not exercised
 fight-effects-heavy-mobile-low-noon | scene prepass draws | not exercised
 fight-effects-heavy-mobile-low-noon | scene prepass draws in cells past 64 m | not exercised
 fight-effects-heavy-mobile-low-noon | scene prepass draws past 64 m | not exercised
 fight-effects-heavy-mobile-low-noon | scene prepass triangles in cells past 64 m | not exercised
 fight-effects-heavy-mobile-low-noon | scene prepass triangles past 64 m | not exercised
-fight-effects-heavy-mobile-low-noon | shadow capsules | p50 22 p95 29 worst 30 total 5077
+fight-effects-heavy-mobile-low-noon | shadow capsules | p50 22 p95 29 worst 30 total 5047
 fight-effects-heavy-mobile-low-noon | shadow character triangles | not exercised
-fight-effects-heavy-mobile-low-noon | shadow draws above level 0 | p50 7 p95 62 worst 66 total 5472
-fight-effects-heavy-mobile-low-noon | shadow draws in cells past 64 m | p50 0 p95 55 worst 70 total 1863
+fight-effects-heavy-mobile-low-noon | shadow draws above level 0 | p50 7 p95 62 worst 66 total 5563
+fight-effects-heavy-mobile-low-noon | shadow draws in cells past 64 m | p50 0 p95 55 worst 70 total 1871
 fight-effects-heavy-mobile-low-noon | shadow draws past 128 m | not exercised
-fight-effects-heavy-mobile-low-noon | shadow draws past 32 m | p50 0 p95 307 worst 320 total 20215
-fight-effects-heavy-mobile-low-noon | shadow draws past 64 m | p50 0 p95 115 worst 127 total 6833
+fight-effects-heavy-mobile-low-noon | shadow draws past 32 m | p50 0 p95 307 worst 320 total 20755
+fight-effects-heavy-mobile-low-noon | shadow draws past 64 m | p50 0 p95 115 worst 127 total 7016
 fight-effects-heavy-mobile-low-noon | shadow lookups classified lit | not exercised
 fight-effects-heavy-mobile-low-noon | shadow lookups classified shadowed | not exercised
 fight-effects-heavy-mobile-low-noon | shadow lookups filtered | not exercised
 fight-effects-heavy-mobile-low-noon | shadow lookups past the cascades | not exercised
-fight-effects-heavy-mobile-low-noon | shadow mesh draws | p50 20 p95 385 worst 418 total 29853
-fight-effects-heavy-mobile-low-noon | shadow triangles | p50 36480 p95 476053 worst 525227 total 37431105
-fight-effects-heavy-mobile-low-noon | shadow triangles in cells past 64 m | p50 0 p95 82470 worst 112460 total 2851167
+fight-effects-heavy-mobile-low-noon | shadow mesh draws | p50 20 p95 385 worst 418 total 30502
+fight-effects-heavy-mobile-low-noon | shadow triangles | p50 36480 p95 469584 worst 525227 total 38154913
+fight-effects-heavy-mobile-low-noon | shadow triangles in cells past 64 m | p50 0 p95 83699 worst 112460 total 2861621
 fight-effects-heavy-mobile-low-noon | shadow triangles past 128 m | not exercised
-fight-effects-heavy-mobile-low-noon | shadow triangles past 32 m | p50 0 p95 341259 worst 374460 total 22672724
-fight-effects-heavy-mobile-low-noon | shadow triangles past 64 m | p50 0 p95 126856 worst 152856 total 7415508
+fight-effects-heavy-mobile-low-noon | shadow triangles past 32 m | p50 0 p95 341259 worst 374460 total 23291739
+fight-effects-heavy-mobile-low-noon | shadow triangles past 64 m | p50 0 p95 125573 worst 152856 total 7597043
 fight-effects-heavy-mobile-low-noon | shedding chunks | not exercised
 fight-effects-heavy-mobile-low-noon | skinned again with the same pose | not exercised
-fight-effects-heavy-mobile-low-noon | skinned instances | p50 15 p95 17 worst 17 total 2884
+fight-effects-heavy-mobile-low-noon | skinned instances | p50 15 p95 17 worst 17 total 2866
 fight-effects-heavy-mobile-low-noon | skinned instances above level 0 | p50 0 p95 1 worst 1 total 24
-fight-effects-heavy-mobile-low-noon | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 20
-fight-effects-heavy-mobile-low-noon | skinned vertices | p50 174806 p95 184295 worst 205662 total 32269505
-fight-effects-heavy-mobile-low-noon | skinned vertices that held still | p50 0 p95 1448 worst 4651 total 35403
+fight-effects-heavy-mobile-low-noon | skinned instances with vertices that held still | p50 0 p95 1 worst 2 total 16
+fight-effects-heavy-mobile-low-noon | skinned vertices | p50 174806 p95 184295 worst 205662 total 32089510
+fight-effects-heavy-mobile-low-noon | skinned vertices that held still | p50 0 p95 624 worst 4651 total 29822
 fight-effects-heavy-mobile-low-noon | sky optics | not exercised
-fight-effects-heavy-mobile-low-noon | sky pipelines | p50 11 p95 11 worst 11 total 2530
+fight-effects-heavy-mobile-low-noon | sky pipelines | p50 11 p95 11 worst 11 total 2519
 fight-effects-heavy-mobile-low-noon | snow press bodies | not exercised
 fight-effects-heavy-mobile-low-noon | snow press bytes | not exercised
 fight-effects-heavy-mobile-low-noon | snow press copied bytes | not exercised
@@ -3281,10 +3281,10 @@ fight-effects-heavy-mobile-low-noon | spot draws | not exercised
 fight-effects-heavy-mobile-low-noon | spot load bytes | not exercised
 fight-effects-heavy-mobile-low-noon | spot tiles cached | not exercised
 fight-effects-heavy-mobile-low-noon | spot tiles redrawn | not exercised
-fight-effects-heavy-mobile-low-noon | spring chains in wind | p50 18 p95 29 worst 29 total 4117
+fight-effects-heavy-mobile-low-noon | spring chains in wind | p50 18 p95 29 worst 29 total 4041
 fight-effects-heavy-mobile-low-noon | spring entries | p50 0 p95 0 worst 1 total 2
-fight-effects-heavy-mobile-low-noon | spring rigs in wind | p50 1 p95 1 worst 1 total 207
-fight-effects-heavy-mobile-low-noon | spring rigs stepped | p50 1 p95 1 worst 1 total 209
+fight-effects-heavy-mobile-low-noon | spring rigs in wind | p50 1 p95 1 worst 1 total 204
+fight-effects-heavy-mobile-low-noon | spring rigs stepped | p50 1 p95 1 worst 1 total 206
 fight-effects-heavy-mobile-low-noon | ssr fallbacks | not exercised
 fight-effects-heavy-mobile-low-noon | ssr frames | not exercised
 fight-effects-heavy-mobile-low-noon | ssr hits | not exercised
@@ -3296,18 +3296,18 @@ fight-effects-heavy-mobile-low-noon | stamps drawn | not exercised
 fight-effects-heavy-mobile-low-noon | stamps laid | not exercised
 fight-effects-heavy-mobile-low-noon | stamps live | not exercised
 fight-effects-heavy-mobile-low-noon | stamps refilled | not exercised
-fight-effects-heavy-mobile-low-noon | stateless bytes | p50 624 p95 704 worst 704 total 131968
-fight-effects-heavy-mobile-low-noon | stateless culled | p50 0 p95 3 worst 5 total 116
-fight-effects-heavy-mobile-low-noon | stateless draws | p50 1 p95 1 worst 1 total 207
-fight-effects-heavy-mobile-low-noon | stateless instances | p50 2 p95 3 worst 3 total 449
+fight-effects-heavy-mobile-low-noon | stateless bytes | p50 624 p95 704 worst 704 total 130480
+fight-effects-heavy-mobile-low-noon | stateless culled | p50 0 p95 3 worst 5 total 118
+fight-effects-heavy-mobile-low-noon | stateless draws | p50 1 p95 1 worst 1 total 205
+fight-effects-heavy-mobile-low-noon | stateless instances | p50 2 p95 3 worst 3 total 442
 fight-effects-heavy-mobile-low-noon | stateless left out | not exercised
-fight-effects-heavy-mobile-low-noon | stateless particles | p50 108 p95 162 worst 162 total 22572
+fight-effects-heavy-mobile-low-noon | stateless particles | p50 108 p95 162 worst 162 total 22221
 fight-effects-heavy-mobile-low-noon | stateless particles left out | not exercised
-fight-effects-heavy-mobile-low-noon | stateless written | p50 2 p95 4 worst 5 total 565
-fight-effects-heavy-mobile-low-noon | stepped sprites | p50 90 p95 141 worst 174 total 21620
+fight-effects-heavy-mobile-low-noon | stateless written | p50 2 p95 4 worst 5 total 560
+fight-effects-heavy-mobile-low-noon | stepped sprites | p50 88 p95 143 worst 174 total 21387
 fight-effects-heavy-mobile-low-noon | storm cells | not exercised
 fight-effects-heavy-mobile-low-noon | storm deck | not exercised
-fight-effects-heavy-mobile-low-noon | streamed texture bytes | p50 33371823 p95 33371823 worst 33371823 total 7675519290
+fight-effects-heavy-mobile-low-noon | streamed texture bytes | p50 33371823 p95 33371823 worst 33371823 total 7642147467
 fight-effects-heavy-mobile-low-noon | streamed texture pool | not exercised
 fight-effects-heavy-mobile-low-noon | temporal draws | not exercised
 fight-effects-heavy-mobile-low-noon | terrain cast patches | not exercised
@@ -3329,14 +3329,14 @@ fight-effects-heavy-mobile-low-noon | texture bytes wanted | not exercised
 fight-effects-heavy-mobile-low-noon | texture levels lowered | not exercised
 fight-effects-heavy-mobile-low-noon | texture levels raised | p50 0 p95 0 worst 108 total 108
 fight-effects-heavy-mobile-low-noon | texture lowers waiting | not exercised
-fight-effects-heavy-mobile-low-noon | texture pool bytes | p50 33414040 p95 33414040 worst 33414040 total 7685229200
-fight-effects-heavy-mobile-low-noon | texture tail bytes | p50 7202479 p95 7202479 worst 7202479 total 1656570170
+fight-effects-heavy-mobile-low-noon | texture pool bytes | p50 33414040 p95 33414040 worst 33414040 total 7651815160
+fight-effects-heavy-mobile-low-noon | texture tail bytes | p50 7202479 p95 7202479 worst 7202479 total 1649367691
 fight-effects-heavy-mobile-low-noon | textured sprites | not exercised
 fight-effects-heavy-mobile-low-noon | textures in debt | not exercised
-fight-effects-heavy-mobile-low-noon | triangles | p50 570619 p95 981513 worst 1068709 total 151364916
-fight-effects-heavy-mobile-low-noon | triangles past 64 m | p50 140530 p95 326753 worst 369164 total 39737159
-fight-effects-heavy-mobile-low-noon | ui draws | p50 1 p95 1 worst 2 total 238
-fight-effects-heavy-mobile-low-noon | ui quads | p50 55 p95 63 worst 64 total 12015
+fight-effects-heavy-mobile-low-noon | triangles | p50 570551 p95 988986 worst 1068709 total 151571356
+fight-effects-heavy-mobile-low-noon | triangles past 64 m | p50 140530 p95 326753 worst 369164 total 39785772
+fight-effects-heavy-mobile-low-noon | ui draws | p50 1 p95 1 worst 2 total 237
+fight-effects-heavy-mobile-low-noon | ui quads | p50 55 p95 63 worst 64 total 11962
 fight-effects-heavy-mobile-low-noon | uncovered draws | not exercised
 fight-effects-heavy-mobile-low-noon | uncovered triangles | not exercised
 fight-effects-heavy-mobile-low-noon | unseen draws | not exercised
@@ -3348,9 +3348,9 @@ fight-effects-heavy-mobile-low-noon | unseen triangles tested | not exercised
 fight-effects-heavy-mobile-low-noon | upscale draws | not exercised
 fight-effects-heavy-mobile-low-noon | upscale groups | not exercised
 fight-effects-heavy-mobile-low-noon | vertices skinned again with the same pose | not exercised
-fight-effects-heavy-mobile-low-noon | vfx mesh particles | p50 16 p95 38 worst 46 total 3995
-fight-effects-heavy-mobile-low-noon | vfx mesh runs | p50 11 p95 26 worst 39 total 2813
-fight-effects-heavy-mobile-low-noon | vfx ribbon points | p50 206 p95 309 worst 349 total 39503
+fight-effects-heavy-mobile-low-noon | vfx mesh particles | p50 16 p95 36 worst 46 total 3942
+fight-effects-heavy-mobile-low-noon | vfx mesh runs | p50 11 p95 26 worst 40 total 2775
+fight-effects-heavy-mobile-low-noon | vfx ribbon points | p50 208 p95 314 worst 349 total 39016
 fight-effects-heavy-mobile-low-noon | water bank draws | not exercised
 fight-effects-heavy-mobile-low-noon | water bound pixels | not exercised
 fight-effects-heavy-mobile-low-noon | water dive passes | not exercised

@@ -2384,6 +2384,340 @@ mod tests {
         assert_eq!(schedule.faces_due(false), 0..6);
     }
 
+    /// What the cube's variants read (M6 line 51): of the frame's uniforms only what `CubeFrame::of` copies, of the
+    /// sky's only what `SkyUniforms::cube_share` keeps, of group 0 nothing else, and of the groups compared by
+    /// identity no buffer, so no change the cube draws goes unseen by [`CubeInputs`]. It walks `vs_sky`, `fs_sky`
+    /// and what they call as `Builder::pipeline` builds the cube's variants (no discs, stars, nebula or optics, no
+    /// fog volumes or water; every other layer either way, so every variant), leaving out what those constants
+    /// switch off; a read added where the cube sees it, of anything its inputs don't compare, fails here.
+    #[test]
+    fn the_cubes_variants_read_only_what_its_inputs_compare() {
+        use std::collections::{BTreeMap, HashMap, HashSet};
+
+        use sapphire_rhi::wgpu::naga::{self, Expression as E, Handle, Statement as S};
+
+        use crate::fog::override_constant;
+        use crate::shaders::{self, Program, ShaderSources};
+
+        #[derive(Clone, Copy, PartialEq)]
+        enum Value {
+            Bool(bool),
+            U32(u32),
+        }
+        // The constants every cube variant is built with: `Builder::pipeline`'s with `cube`, and the fog's left at
+        // their defaults (`fog_volumes` joins only the main pipelines').
+        let fixed: BTreeMap<&str, Option<Value>> = [
+            (DISCS_CONSTANT, Some(Value::Bool(false))),
+            (STARS_CONSTANT, Some(Value::Bool(false))),
+            (NEBULA_CONSTANT, Some(Value::Bool(false))),
+            (OPTICS_CONSTANT, Some(Value::Bool(false))),
+            (override_constant::VOLUMES, None),
+            (override_constant::VOLUME_FALLOFF, None),
+            (override_constant::UNDER_WATER, None),
+        ]
+        .into();
+        let module =
+            shaders::validate(Program::Sky, &ShaderSources::compiled_in()).expect("the sky validates");
+        let literal = |expression: &E| match *expression {
+            E::Literal(naga::Literal::Bool(value)) => Some(Value::Bool(value)),
+            E::Literal(naga::Literal::U32(value)) => Some(Value::U32(value)),
+            _ => None,
+        };
+        let constant = |handle: Handle<naga::Override>| {
+            let r#override = &module.overrides[handle];
+            let value = *fixed.get(r#override.name.as_deref()?)?;
+            value.or_else(|| literal(&module.global_expressions[r#override.init?]))
+        };
+
+        struct Walk<'m, F: Fn(Handle<naga::Override>) -> Option<Value>> {
+            module: &'m naga::Module,
+            constant: F,
+            walked: HashSet<Handle<naga::Function>>,
+            /// Globals read, with the member read (`None`: the whole of it).
+            reads: Vec<(Handle<naga::GlobalVariable>, Option<u32>)>,
+            /// The walked function's locals whose value is known where the walk is: WGSL's `&&` and `||` short-circuit
+            /// through a local (naga's `logical`), so `SKY_OPTICS && …` lands in one.
+            locals: HashMap<Handle<naga::LocalVariable>, Value>,
+        }
+        impl<F: Fn(Handle<naga::Override>) -> Option<Value>> Walk<'_, F> {
+            fn known(&self, function: &naga::Function, handle: Handle<E>) -> Option<Value> {
+                use naga::BinaryOperator as B;
+                match function.expressions[handle] {
+                    E::Literal(naga::Literal::Bool(value)) => Some(Value::Bool(value)),
+                    E::Literal(naga::Literal::U32(value)) => Some(Value::U32(value)),
+                    E::Override(handle) => (self.constant)(handle),
+                    E::Load { pointer } => match function.expressions[pointer] {
+                        E::LocalVariable(local) => self.locals.get(&local).copied(),
+                        _ => None,
+                    },
+                    E::Unary { op: naga::UnaryOperator::LogicalNot, expr } => {
+                        match self.known(function, expr)? {
+                            Value::Bool(value) => Some(Value::Bool(!value)),
+                            Value::U32(_) => None,
+                        }
+                    }
+                    E::Binary { op, left, right } => {
+                        let (left, right) = (self.known(function, left), self.known(function, right));
+                        let bools = |value: Option<Value>| match value {
+                            Some(Value::Bool(value)) => Some(value),
+                            _ => None,
+                        };
+                        match (op, left, right) {
+                            (B::LogicalAnd, _, _)
+                                if bools(left) == Some(false) || bools(right) == Some(false) =>
+                            {
+                                Some(Value::Bool(false))
+                            }
+                            (B::LogicalOr, _, _)
+                                if bools(left) == Some(true) || bools(right) == Some(true) =>
+                            {
+                                Some(Value::Bool(true))
+                            }
+                            (B::LogicalAnd | B::LogicalOr, Some(Value::Bool(a)), Some(Value::Bool(b))) => {
+                                Some(Value::Bool(if op == B::LogicalAnd { a && b } else { a || b }))
+                            }
+                            (_, Some(Value::U32(a)), Some(Value::U32(b))) => Some(Value::Bool(match op {
+                                B::Equal => a == b,
+                                B::NotEqual => a != b,
+                                B::Less => a < b,
+                                B::LessEqual => a <= b,
+                                B::Greater => a > b,
+                                B::GreaterEqual => a >= b,
+                                _ => return None,
+                            })),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+
+            /// What `handle` reads to give its value, leaving out what a known condition makes no part of it.
+            fn expression(&mut self, function: &naga::Function, handle: Handle<E>) {
+                use naga::BinaryOperator as B;
+                let each = |walk: &mut Self, handles: &[Option<Handle<E>>]| {
+                    for &handle in handles.iter().flatten() {
+                        walk.expression(function, handle);
+                    }
+                };
+                match function.expressions[handle] {
+                    E::AccessIndex { base, index } => match function.expressions[base] {
+                        E::GlobalVariable(global) => self.reads.push((global, Some(index))),
+                        _ => each(self, &[Some(base)]),
+                    },
+                    E::GlobalVariable(global) => self.reads.push((global, None)),
+                    E::Binary { op: op @ (B::LogicalAnd | B::LogicalOr), left, right } => {
+                        let decides = Value::Bool(op == B::LogicalOr);
+                        if self.known(function, left) == Some(decides) {
+                            each(self, &[Some(left)]);
+                        } else if self.known(function, right) == Some(decides) {
+                            each(self, &[Some(right)]);
+                        } else {
+                            each(self, &[Some(left), Some(right)]);
+                        }
+                    }
+                    E::Select { condition, accept, reject } => match self.known(function, condition) {
+                        Some(Value::Bool(true)) => each(self, &[Some(accept)]),
+                        Some(Value::Bool(false)) => each(self, &[Some(reject)]),
+                        _ => each(self, &[Some(condition), Some(accept), Some(reject)]),
+                    },
+                    E::Compose { ref components, .. } => {
+                        let components: Vec<_> = components.iter().copied().map(Some).collect();
+                        each(self, &components);
+                    }
+                    E::Access { base, index } => each(self, &[Some(base), Some(index)]),
+                    E::Splat { value: expr, .. }
+                    | E::Swizzle { vector: expr, .. }
+                    | E::Load { pointer: expr }
+                    | E::Unary { expr, .. }
+                    | E::Derivative { expr, .. }
+                    | E::Relational { argument: expr, .. }
+                    | E::As { expr, .. }
+                    | E::ArrayLength(expr) => each(self, &[Some(expr)]),
+                    E::Binary { left, right, .. } => each(self, &[Some(left), Some(right)]),
+                    E::Math { arg, arg1, arg2, arg3, .. } => each(self, &[Some(arg), arg1, arg2, arg3]),
+                    E::ImageSample {
+                        image,
+                        sampler,
+                        coordinate,
+                        array_index,
+                        offset,
+                        level,
+                        depth_ref,
+                        ..
+                    } => {
+                        let (a, b) = match level {
+                            naga::SampleLevel::Exact(h) | naga::SampleLevel::Bias(h) => (Some(h), None),
+                            naga::SampleLevel::Gradient { x, y } => (Some(x), Some(y)),
+                            _ => (None, None),
+                        };
+                        let handles = [
+                            Some(image),
+                            Some(sampler),
+                            Some(coordinate),
+                            array_index,
+                            offset,
+                            depth_ref,
+                            a,
+                            b,
+                        ];
+                        each(self, &handles);
+                    }
+                    E::ImageLoad { image, coordinate, array_index, sample, level } => {
+                        each(self, &[Some(image), Some(coordinate), array_index, sample, level]);
+                    }
+                    E::ImageQuery { image, query } => {
+                        let level = match query {
+                            naga::ImageQuery::Size { level } => level,
+                            _ => None,
+                        };
+                        each(self, &[Some(image), level]);
+                    }
+                    _ => {}
+                }
+            }
+
+            fn block(&mut self, function: &naga::Function, block: &naga::Block) {
+                for statement in block.iter() {
+                    match *statement {
+                        S::Block(ref block) => self.block(function, block),
+                        S::If { condition, ref accept, ref reject } => {
+                            match self.known(function, condition) {
+                                Some(Value::Bool(true)) => self.block(function, accept),
+                                Some(Value::Bool(false)) => self.block(function, reject),
+                                _ => {
+                                    // Either way: a local stays known after only if both ways leave it the same.
+                                    self.expression(function, condition);
+                                    let before = self.locals.clone();
+                                    self.block(function, accept);
+                                    let accepted = std::mem::replace(&mut self.locals, before);
+                                    self.block(function, reject);
+                                    self.locals.retain(|local, value| accepted.get(local) == Some(value));
+                                }
+                            }
+                        }
+                        S::Switch { selector, ref cases } => {
+                            self.expression(function, selector);
+                            for case in cases {
+                                self.block(function, &case.body);
+                            }
+                            self.locals.clear();
+                        }
+                        S::Loop { ref body, ref continuing, break_if } => {
+                            self.locals.clear();
+                            self.block(function, body);
+                            self.block(function, continuing);
+                            if let Some(condition) = break_if {
+                                self.expression(function, condition);
+                            }
+                            self.locals.clear();
+                        }
+                        S::Return { value: Some(value) } => self.expression(function, value),
+                        S::Store { pointer, value } => {
+                            self.expression(function, pointer);
+                            self.expression(function, value);
+                            if let E::LocalVariable(local) = function.expressions[pointer] {
+                                match self.known(function, value) {
+                                    Some(known) => self.locals.insert(local, known),
+                                    None => self.locals.remove(&local),
+                                };
+                            }
+                        }
+                        S::Call { function: callee, ref arguments, .. } => {
+                            for &argument in arguments {
+                                self.expression(function, argument);
+                            }
+                            if self.walked.insert(callee) {
+                                let callee = &self.module.functions[callee];
+                                let caller = std::mem::take(&mut self.locals);
+                                self.block(callee, &callee.body);
+                                self.locals = caller;
+                            }
+                        }
+                        S::Emit(_) | S::Break | S::Continue | S::Return { value: None } | S::Kill => {}
+                        ref other => {
+                            panic!("the sky's shader uses a statement this walk can't read: {other:?}")
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut walk = Walk {
+            module: &module,
+            constant,
+            walked: HashSet::new(),
+            reads: Vec::new(),
+            locals: HashMap::new(),
+        };
+        for entry in &module.entry_points {
+            walk.locals.clear();
+            walk.block(&entry.function, &entry.function.body);
+        }
+        // A member covered is one whose bytes reach what the cube compares: written over, it changes it.
+        let covers = |members: &[naga::StructMember],
+                      member: u32,
+                      compared: &dyn Fn(&[u8]) -> Vec<u8>,
+                      size: usize| {
+            let member = &members[member as usize];
+            let bytes = module.types[member.ty].inner.size(module.to_ctx()) as usize;
+            let mut written = vec![0u8; size];
+            written[member.offset as usize..member.offset as usize + bytes].fill(0x3f);
+            compared(&written) != compared(&vec![0u8; size])
+        };
+        let frame = |bytes: &[u8]| {
+            bytemuck::bytes_of(&CubeFrame::of(bytemuck::from_bytes::<FrameUniforms>(bytes))).to_vec()
+        };
+        let sky = |bytes: &[u8]| {
+            bytemuck::bytes_of(&bytemuck::from_bytes::<SkyUniforms>(bytes).cube_share()).to_vec()
+        };
+        /// What the cube compares of a uniform's bytes.
+        type Compared<'c> = &'c dyn Fn(&[u8]) -> Vec<u8>;
+        let mut members_read = BTreeMap::<String, Vec<String>>::new();
+        for (global, member) in walk.reads {
+            let variable = &module.global_variables[global];
+            let name = variable.name.clone().unwrap_or_default();
+            // A global with no binding is the shader's own (`var<private>`).
+            let Some(binding) = variable.binding.as_ref() else { continue };
+            // What tells the cube a binding changed: an allow-list, so a binding read that nothing tells fails.
+            let (compared, size): (Compared<'_>, usize) = match (binding.group, binding.binding) {
+                // The frame's uniforms: what `CubeFrame::of` copies.
+                (0, 0) => (&frame, size_of::<FrameUniforms>()),
+                // The face's view: its own, written once as the cube is made.
+                (1, 0) => continue,
+                // The sky's uniforms: what `SkyUniforms::cube_share` keeps.
+                (2, 2) => (&sky, size_of::<SkyUniforms>()),
+                // The storm's noise and its sampler: made once, with a new group 2, which `CubeInputs` compares.
+                (2, 3 | 4) => continue,
+                // The material's maps, sampler and payload: its group 3, compared, is made again when a map is raised
+                // or lowered or the payload replaced, and a map written over in place says so
+                // (`Sky::texture_rewritten`).
+                (3, _) => continue,
+                // Anything else, the frame's other bindings, a view's, the scene group's: nothing tells the cube.
+                (group, binding) => panic!("the cube reads `{name}` (group {group}, binding {binding})"),
+            };
+            let naga::TypeInner::Struct { ref members, span } = module.types[variable.ty].inner else {
+                panic!("`{name}` is a uniform struct");
+            };
+            assert_eq!(span as usize, size, "`{name}`'s size");
+            let member = member.unwrap_or_else(|| panic!("the cube reads the whole of `{name}`"));
+            let member_name = members[member as usize].name.clone().unwrap_or_default();
+            assert!(
+                covers(members, member, compared, span as usize),
+                "the cube reads `{name}.{member_name}`, which `CubeInputs` doesn't compare"
+            );
+            members_read.entry(name).or_default().push(member_name);
+        }
+        // What the walk found, so it can't pass on reading nothing: the frame's gradient, key and fog, and the sky's
+        // layers.
+        let frame_read = members_read.values().flatten().collect::<BTreeSet<_>>();
+        for member in
+            ["sky_zenith", "sky_horizon", "sky_ground", "sun_direction", "fog", "cloud_lit", "storm"]
+        {
+            assert!(frame_read.contains(&member.to_owned()), "the walk found `{member}`: {members_read:?}");
+        }
+    }
+
     #[test]
     fn settings_are_checked() {
         assert_eq!(SkySettings::default().validate(), Ok(()));

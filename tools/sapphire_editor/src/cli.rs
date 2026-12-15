@@ -5,7 +5,7 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use crate::app::{Editor, Options};
+use crate::app::{DEFAULT_LINK, Editor, Options};
 use crate::capture::{self, Textures};
 use crate::commands::{SCRIPT_SUFFIX, Script};
 
@@ -30,7 +30,8 @@ names or the one `cargo xtask content` builds beside it, and the viewport takes 
 rewrites; a script waits for its saves' cooks before it ends, and fails if the last was refused.
 Play in game starts the dev sandbox --game names, or the one beside the editor, with no window,
 on the cook folder's packs: every save goes to it over live link, and a script waits for its
-answers.";
+answers. --link names the device a save and push goes to: a window's is 127.0.0.1:7811 unless
+told otherwise, and --capture and --run talk to no device unless told one.";
 
 /// What a capture draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,9 +133,17 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
         }
         (None, record) => Ok(match capture {
             Some(capture) => Launch::Capture(options, capture),
-            None => Launch::Window { options, record, journal },
+            None => Launch::Window { options: window(options), record, journal },
         }),
     }
+}
+
+/// A window's options: a person at the machine, whose saves go to the device on [`DEFAULT_LINK`] unless `--link` names
+/// another. Nothing with no window dials one it wasn't given (M6 line 51): a capture or a script's saves never reach
+/// a game another process runs there.
+fn window(mut options: Options) -> Options {
+    options.link.get_or_insert_with(|| DEFAULT_LINK.parse().expect("a good default"));
+    options
 }
 
 /// A script's path, which says what it is by its suffix: a script of commands, or, if `luau` allows it, an editor
@@ -328,11 +337,12 @@ mod tests {
         assert_eq!(options.pipeline, Some(PathBuf::from("cooker")));
         assert_eq!(options.game, Some(PathBuf::from("sandbox")));
 
-        let Ok(Launch::Capture(_, capture)) =
+        let Ok(Launch::Capture(options, capture)) =
             parse(&args("a.moves.ron --capture out.png --size 800x600 --move light_1 --tick 7"))
         else {
             panic!("a capture")
         };
+        assert_eq!(options.link, None, "a capture talks to no device");
         assert_eq!(
             capture,
             CaptureArgs {
@@ -343,6 +353,28 @@ mod tests {
                 tick: 7
             }
         );
+    }
+
+    /// A window talks to the device on the default address unless told another; a capture and a script to none
+    /// unless told one (M6 line 51), so a test's or a walk's saves reach no game another process runs there.
+    #[test]
+    fn only_a_window_talks_to_the_default_device_unasked() {
+        let default = Some(DEFAULT_LINK.parse().expect("an address"));
+        let Ok(Launch::Window { options, .. }) = parse(&args("a.moves.ron")) else { panic!("a window") };
+        assert_eq!(options.link, default);
+        let Ok(Launch::Run(options, _)) = parse(&args("a.zone.ron --run a.commands.ron")) else {
+            panic!("a run")
+        };
+        assert_eq!(options.link, None);
+        let Ok(Launch::Run(options, _)) = parse(&args("--run a.edit.luau --link 127.0.0.1:7811")) else {
+            panic!("a run told its device")
+        };
+        assert_eq!(options.link, default);
+        let Ok(Launch::Capture(options, _)) = parse(&args("a.moves.ron --capture x.png")) else {
+            panic!("a capture")
+        };
+        assert_eq!(options.link, None);
+        assert_eq!(Options::default().link, None, "an editor a test makes");
     }
 
     #[test]

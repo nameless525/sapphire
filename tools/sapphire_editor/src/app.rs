@@ -91,7 +91,7 @@ const POLL_SECONDS: f64 = 1.0;
 const RESCAN_SECONDS: f64 = 5.0;
 /// The speeds "play" offers.
 const SPEEDS: [(f32, &str); 4] = [(1.0, "1×"), (0.5, "0.5×"), (0.25, "0.25×"), (0.1, "0.1×")];
-/// A device's live link, unless told otherwise.
+/// The device a window's live link talks to, unless told otherwise (`--link`).
 pub const DEFAULT_LINK: &str = "127.0.0.1:7811";
 
 /// How an editor starts.
@@ -101,7 +101,9 @@ pub struct Options {
     pub file: Option<PathBuf>,
     /// The folder of a cook's packs: `target/content/desktop`. Found from the file's folder if not given.
     pub content: Option<PathBuf>,
-    /// A device's live link. Not given, [`DEFAULT_LINK`].
+    /// A device's live link, or none: an editor talks to no device it wasn't given (M6 line 51), so a test's or a
+    /// script's saves reach nobody's game on the machine. A window's command line gives [`DEFAULT_LINK`] when
+    /// `--link` doesn't say ([`crate::cli::parse`]).
     pub link: Option<SocketAddr>,
     /// The pipeline a save's cook runs: the one `cargo xtask content` builds beside the cook if not given
     /// ([`crate::cook::CookPlan::for_cook`]).
@@ -457,7 +459,6 @@ enum ViewFit {
 impl Editor {
     #[must_use]
     pub fn new(options: Options) -> Self {
-        let address = options.link.unwrap_or_else(|| DEFAULT_LINK.parse().expect("a good default"));
         let mut editor = Self {
             documents: DocumentSet::new(Vec::new()),
             moves: None,
@@ -525,8 +526,8 @@ impl Editor {
             drag: None,
             drag_label: None,
             show_all_tracks: false,
-            link: Link::new(Some(address)),
-            address_text: address.to_string(),
+            link: Link::new(options.link),
+            address_text: options.link.map(|address| address.to_string()).unwrap_or_default(),
             notice: None,
             last_poll: 0.0,
             next_rescan: RESCAN_SECONDS,

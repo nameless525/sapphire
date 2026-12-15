@@ -3108,7 +3108,9 @@ impl Content {
         // Foliage reads grass's interaction buffer wherever a zone has plants (M6 W15b): its grass rules are in its
         // foliage document, which nothing before its load can read. So are what its plants shed (M6 N16): leaves and
         // petals are banded mesh particles, declared wherever it has plants and shedding is on, so a trip warms them
-        // with the zone's own constants (a zone whose plants shed nothing builds the two families for nothing).
+        // with the zone's own constants (a zone whose plants shed nothing builds the two families for nothing). Every
+        // shed shipped is those alone (the pipeline's `what_the_forest_sheds_is_banded_mesh_particles_alone`, line
+        // 51); once arrived the stage declares them by name, as a load does (`Scene::take_zone_sheds`).
         let foliage_field = presentation.foliage.is_some();
         let sheds = foliage_field && self.shedding;
         PipelineInventory {

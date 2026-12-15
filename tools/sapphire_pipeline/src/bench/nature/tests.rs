@@ -526,6 +526,32 @@ fn a_preset_scatters_trees() {
 /// the walks and the water; checked as the cook checks it; the same bytes each time it's generated, and `budget`'s
 /// cover four times `ci`'s, its grass the same (M6 G11: no cook holds it). The meadow's grass and flowers are grass
 /// rules on its own layer.
+/// Every effect the forest's trees shed (M6 G5) is mesh particles in banded light and nothing else: the two families
+/// a trip into a zone with plants warms before its foliage can be read, which names them (`Content::zone_draws`, M6
+/// N16, line 51). A shed of sprites, strips, stateless particles, mesh layers, decals or bends would build on its first
+/// fall after a trip; a load declares them by name.
+#[test]
+fn what_the_forest_sheds_is_banded_mesh_particles_alone() {
+    let nature = document();
+    let read = forest::document(&nature, *nature.presets.get(Preset::Ci));
+    let library = sapphire_vfx::EffectLibrary::default_effects();
+    let mut sheds: Vec<&str> =
+        read.kinds.iter().filter_map(|kind| Some(kind.shed.as_ref()?.effect.as_str())).collect();
+    sheds.sort_unstable();
+    sheds.dedup();
+    assert_eq!(sheds, ["falling_leaf", "petal"]);
+    for name in sheds {
+        let effect = library.find(name).and_then(|id| library.effect(id));
+        let effect = effect.unwrap_or_else(|| panic!("{name} is shipped"));
+        assert!(effect.meshes.is_empty() && effect.decals.is_empty(), "{name} has no layers");
+        assert!(!effect.emitters.is_empty(), "{name}");
+        for emitter in &effect.emitters {
+            let banded_mesh = emitter.render.is_mesh() && emitter.light == sapphire_vfx::Light::Banded;
+            assert!(banded_mesh && !emitter.is_stateless(), "{name}'s {}", emitter.name);
+        }
+    }
+}
+
 #[test]
 fn the_forest_is_a_foliage_document_the_zone_names() {
     use sapphire_zone::foliage::{Avoid, FoliageModel};

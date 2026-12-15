@@ -532,8 +532,10 @@ impl DeviceAudio {
     /// names cues the mixer hasn't, reads them and starts their decode on the warm-up pool; on the frame that takes
     /// them, adds them. Until then those cues play nothing and take no place, so a trip's zone plays its ambience
     /// from its arrival. A cue that doesn't read or decode is logged, the rest play, and it's asked for again after a
-    /// wait. Every zone's cues stay loaded once visited or coming, as a voice language's lines do: nothing evicts
-    /// them. Call once a frame, before [`Self::update`]: a frame with nothing new allocates nothing and waits for
+    /// wait. A zone's cues stay loaded while it's on stage or coming, and the thunder while the weather may strike;
+    /// once neither the zone on stage nor any coming names one, it leaves the mixer as soon as no voice plays it (line
+    /// 51), so a neighbour prefetched and not gone to, or a storm left, keeps nothing, and a bed fading out fades to
+    /// its end. Call once a frame, before [`Self::update`]: a frame with nothing new allocates nothing and waits for
     /// nothing.
     pub fn follow_zone(
         &mut self,
@@ -1650,6 +1652,9 @@ struct ZoneCues {
     strikes: bool,
     /// The ambience cues the mixer was given, sorted: what a pushed pack's reload holds as a zone's (M6 U12b).
     held: Vec<AssetId>,
+    /// Those of them no zone followed names any more (M6 line 51), each let go of once no voice plays it, so a bed
+    /// fading out fades to its end.
+    leaving: Vec<AssetId>,
     decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
     wait: u32,
     backoff: u32,
@@ -1658,8 +1663,16 @@ struct ZoneCues {
 impl ZoneCues {
     /// Following no zone yet, `held` (sorted) the ambience cues the load gave the mixer.
     const fn holding(held: Vec<AssetId>) -> Self {
-        let coming = Vec::new();
-        Self { zone: None, coming, strikes: false, held, decoding: None, wait: 0, backoff: ZONE_CUES_RETRY }
+        Self {
+            zone: None,
+            coming: Vec::new(),
+            strikes: false,
+            held,
+            leaving: Vec::new(),
+            decoding: None,
+            wait: 0,
+            backoff: ZONE_CUES_RETRY,
+        }
     }
 
     /// A load that failed, or left some of the zone's cues out: wait, and wait twice as long after the next.
@@ -1803,14 +1816,15 @@ fn follow_zone<'a, B: AudioBackend>(
             }
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load"),
         }
-        let followed = follow.zone.iter().chain(&follow.coming).map(Arc::as_ref);
-        let left_out =
-            ambience_cues(followed, follow.strikes).into_iter().any(|cue| system.cue_reach(cue).is_none());
+        // What was asked for before the zones followed changed is let go as it lands.
+        let wanted = evict_unfollowed(system, streams, follow);
+        let left_out = wanted.into_iter().any(|cue| system.cue_reach(cue).is_none());
         if left_out {
             follow.failed();
             tracing::warn!(target: LOG_TARGET, frames = follow.wait, "the ambience is missing cues: asked again after a wait");
         }
     }
+    let_go_of_silent(system, streams, follow);
     // The wait over, what the zone still misses is asked for again.
     let mut again = false;
     if follow.wait > 0 {
@@ -1833,6 +1847,7 @@ fn follow_zone<'a, B: AudioBackend>(
             (sounds.cloned(), strikes, 0, ZONE_CUES_RETRY);
         follow.coming.clear();
         follow.coming.extend(coming.clone().cloned());
+        evict_unfollowed(system, streams, follow);
     }
     let missing: Vec<AssetId> = ambience_cues(sounds.into_iter().chain(coming).map(Arc::as_ref), strikes)
         .into_iter()
@@ -1848,6 +1863,54 @@ fn follow_zone<'a, B: AudioBackend>(
         }
     }
     Ok(())
+}
+
+/// Sets the ambience cues `follow` holds that neither the zone on stage nor one coming names, nor the thunder while
+/// the weather may strike, to leave the mixer (M6 line 51), and takes back those named again before they left; those
+/// no voice plays leave at once ([`let_go_of_silent`]). What `follow` follows wants, sorted.
+fn evict_unfollowed<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    streams: &mut Vec<AssetId>,
+    follow: &mut ZoneCues,
+) -> Vec<AssetId> {
+    let followed = follow.zone.iter().chain(&follow.coming).map(Arc::as_ref);
+    let wanted = ambience_cues(followed, follow.strikes);
+    let named = |cue: &AssetId| wanted.binary_search(cue).is_ok();
+    let (held, leaving) = (&mut follow.held, &mut follow.leaving);
+    leaving.retain(|&cue| {
+        !named(&cue) || {
+            held.push(cue);
+            false
+        }
+    });
+    held.retain(|&cue| {
+        named(&cue) || {
+            leaving.push(cue);
+            false
+        }
+    });
+    held.sort_unstable();
+    let_go_of_silent(system, streams, follow);
+    wanted
+}
+
+/// Takes the cues leaving that no voice plays any more out of the mixer and out of `streams` (M6 line 51): a
+/// prefetched neighbour that wasn't gone to, or a zone left, holds nothing once its last voice has ended. Allocates
+/// nothing unless one leaves.
+fn let_go_of_silent<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    streams: &mut Vec<AssetId>,
+    follow: &mut ZoneCues,
+) {
+    let silent = |cue: &AssetId| system.cue_voices(*cue).0 == 0;
+    if !follow.leaving.iter().any(silent) {
+        return;
+    }
+    let gone: Vec<AssetId> = follow.leaving.iter().copied().filter(silent).collect();
+    follow.leaving.retain(|cue| !gone.contains(cue));
+    streams.retain(|stream| !gone.contains(stream));
+    let cues = system.remove_cues(&gone);
+    tracing::info!(target: LOG_TARGET, cues, "ambience no zone followed names left the mixer");
 }
 
 /// What [`load`] loaded.

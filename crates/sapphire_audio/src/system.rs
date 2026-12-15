@@ -1168,6 +1168,29 @@ impl<B: AudioBackend> AudioSystem<B> {
         let Some(mut cues) = self.voice.remove(locale) else { return false };
         // A cue another language's line names stays.
         cues.retain(|&cue| !self.voice.speaks_by(cue));
+        self.drop_cues(&cues);
+        tracing::info!(target: LOG_TARGET, locale, cues = cues.len(), "a voice language's lines left the mixer");
+        true
+    }
+
+    /// Takes cues out of the mixer (M6 line 51: a zone's ambience it no longer stands in or is coming to), as
+    /// [`Self::remove_voice_lines`] takes a language's: every voice they play stopped at once, the cues, and each sound
+    /// no cue left uses. A cue a voice line names stays, and one it hasn't is passed over. How many it took out.
+    /// Load-time work, on the caller's thread.
+    pub fn remove_cues(&mut self, cues: &[AssetId]) -> usize {
+        let cues: Vec<AssetId> = cues
+            .iter()
+            .copied()
+            .filter(|&cue| self.cues.contains_key(&cue) && !self.voice.speaks_by(cue))
+            .collect();
+        if !cues.is_empty() {
+            self.drop_cues(&cues);
+        }
+        cues.len()
+    }
+
+    /// Stops every voice of `cues` and takes them out, with each sound and mouth curve no cue left uses.
+    fn drop_cues(&mut self, cues: &[AssetId]) {
         for index in 0..self.voices.len() {
             if cues.contains(&self.voices[index].cue) {
                 self.end_voice(index, STOP_FADE);
@@ -1180,7 +1203,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             speech.cut();
         }
         let mut sounds: Vec<AssetId> = Vec::new();
-        for cue in &cues {
+        for cue in cues {
             if let Some((cue, _)) = self.cues.remove(cue) {
                 sounds.extend(cue.sounds());
                 self.generation += 1;
@@ -1198,8 +1221,6 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         self.stats.decoded_bytes = self.backend.decoded_bytes();
         self.stats.streams = self.backend.streams();
-        tracing::info!(target: LOG_TARGET, locale, cues = cues.len(), "a voice language's lines left the mixer");
-        true
     }
 
     /// Chooses the voice language, apart from the text's; whether any lines are in it. The next line asked for

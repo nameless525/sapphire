@@ -123,6 +123,8 @@ struct Mixer {
     /// The cues a zone's arrival last asked to load, and where their load lands.
     asked: Vec<AssetId>,
     landing: Option<mpsc::Sender<Result<Loaded, String>>>,
+    /// Whether the weather may strike, as `Scene::may_thunder` says.
+    strikes: bool,
 }
 
 impl Mixer {
@@ -150,6 +152,7 @@ impl Mixer {
             zone_cues: ZoneCues::holding(Vec::new()),
             asked: Vec::new(),
             landing: None,
+            strikes: false,
         }
     }
 
@@ -168,7 +171,7 @@ impl Mixer {
             zone_cues,
             sounds,
             coming.iter(),
-            false,
+            self.strikes,
             |missing| {
                 let (sender, receiver) = mpsc::channel();
                 *asked = missing.ambience;
@@ -775,6 +778,14 @@ fn a_zone_arriving_after_audio_opened_loads_its_cues_and_plays_them() {
     let raining = walk.stand(Vec3::ZERO, 30);
     assert_eq!(raining.did.started, [sound_of(RAIN)]);
     assert_eq!(raining.stats.beds, 1);
+    // The last zone's cues have left the mixer once no voice plays them (M6 line 51): its meadow faded out, its
+    // streamed meadow with them; a chirp the mock never ends keeps its own.
+    for cue in [MEADOW, NIGHT, BROOK] {
+        assert!(!walk.mixer.system.holds_cue(cue), "{cue} left");
+    }
+    let chirping = walk.mixer.system.cue_voices(CHIRP).0 > 0;
+    assert_eq!(walk.mixer.system.holds_cue(CHIRP), chirping, "the birds' cue, while a chirp plays");
+    assert_eq!(walk.mixer.streams, [] as [AssetId; 0]);
 }
 
 /// Round 4 of the review: a trip to a zone without sounds fades what was handed over over [`AMBIENCE_FADE`], as a
@@ -900,6 +911,53 @@ fn a_zone_coming_has_its_cues_asked_for_before_it_arrives() {
     });
     mixer.follow_coming(Some(&here), std::slice::from_ref(&other));
     assert_eq!(mixer.asked, [SURF], "the coming zone's own cue alone");
+}
+
+/// A zone's cues leave the mixer once neither the zone on stage nor any coming names them (M6 line 51), and the
+/// thunder once the weather can't strike: a neighbour prefetched and not gone to keeps nothing, while the zone on
+/// stage keeps its own; left, it keeps nothing either, its streamed bed included.
+#[test]
+fn cues_no_zone_followed_names_leave_the_mixer() {
+    let mut mixer = Mixer::empty();
+    let here = sounds();
+    mixer.follow(Some(&here));
+    mixer.land();
+    mixer.follow(Some(&here));
+    assert!(mixer.streams.contains(&MEADOW), "its bed streams");
+    const SURF: AssetId = AssetId::from_text("a7000000-0000-4000-8000-00000000000a");
+    let other = Arc::new(CookedZoneSounds {
+        beds: vec![CookedSoundBed { cue: SURF, ..here.beds[0].clone() }],
+        ..CookedZoneSounds::default()
+    });
+    // A neighbour coming under a sky that may strike: its cue and the thunder are asked for, and held.
+    mixer.strikes = true;
+    mixer.follow_coming(Some(&here), std::slice::from_ref(&other));
+    let mut asked = vec![SURF, THUNDER_CUE];
+    asked.sort_unstable();
+    assert_eq!(mixer.asked, asked);
+    mixer.land();
+    mixer.follow_coming(Some(&here), std::slice::from_ref(&other));
+    assert!(mixer.system.holds_cue(SURF) && mixer.system.holds_cue(THUNDER_CUE));
+    // It isn't gone to, and the sky clears: both leave, the zone's own stay, and nothing is asked for.
+    mixer.strikes = false;
+    mixer.asked.clear();
+    mixer.follow(Some(&here));
+    assert!(!mixer.system.holds_cue(SURF), "the neighbour's cue left");
+    assert!(!mixer.system.holds_cue(THUNDER_CUE), "the thunder left");
+    for cue in here.cues() {
+        assert!(mixer.system.holds_cue(cue), "{cue} stays");
+    }
+    assert!(mixer.landing.is_none() && mixer.asked.is_empty(), "asked for {:?}", mixer.asked);
+    // Coming again, it's asked for again.
+    mixer.follow_coming(Some(&here), std::slice::from_ref(&other));
+    assert_eq!(mixer.asked, [SURF]);
+    mixer.land();
+    // The zone left for nowhere: its cues leave too, its streamed bed with them.
+    mixer.follow(None);
+    for cue in here.cues().into_iter().chain([SURF]) {
+        assert!(!mixer.system.holds_cue(cue), "{cue} left");
+    }
+    assert!(mixer.streams.is_empty(), "no stream held: {:?}", mixer.streams);
 }
 
 /// Round 5 of the review: a zone's missing cues are read together, so a sound a looped bed and a scatterer share is

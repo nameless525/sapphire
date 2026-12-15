@@ -308,6 +308,8 @@ struct Harness {
     camera: CameraData,
     keys: ProbeKeys,
     sky: SkyGradient,
+    /// The ambient light's intensity.
+    ambient: f32,
     added: Vec<MeshInstance>,
     characters: Vec<CharacterInstance>,
     balls: Vec<MeshHandle>,
@@ -344,6 +346,7 @@ impl Harness {
                 horizon: Vec3::new(0.2, 0.3, 0.5),
                 ground: Vec3::new(0.05, 0.05, 0.05),
             },
+            ambient: 1.0,
             added: Vec::new(),
             characters: Vec::new(),
             balls: Vec::new(),
@@ -452,8 +455,11 @@ impl Harness {
         packet.views.push(ViewData::new(self.camera));
         packet.sun = DirectionalLight { direction: Vec3::NEG_Y, color: Vec3::ONE, intensity: 0.0 };
         packet.sky = self.sky;
-        packet.ambient =
-            AmbientLight { sky: Vec3::new(0.1, 0.2, 0.5), ground: Vec3::splat(0.05), intensity: 1.0 };
+        packet.ambient = AmbientLight {
+            sky: Vec3::new(0.1, 0.2, 0.5),
+            ground: Vec3::splat(0.05),
+            intensity: self.ambient,
+        };
         packet.probe_keys = ProbeKeys::single(0);
         packet.reflection_keys = self.keys;
         packet.post = passthrough();
@@ -614,6 +620,26 @@ fn keys_blend_as_the_frame_names_them() {
     let compositions = blended.stats.ambient.compositions;
     let still = harness.settle(3);
     assert_eq!(still.stats.ambient.compositions, compositions, "nothing composed while the keys hold");
+}
+
+/// M6 line 51: the ambient's sky stepped by half again under a still sky, which the sky cube doesn't draw, composes
+/// each probe once and then nothing, though the cube draws no face to say it has the sky the probes compose with.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_ambient_step_under_a_still_sky_composes_each_probe_once() {
+    let (red, blue) = (Vec3::new(0.5, 0.02, 0.02), Vec3::new(0.02, 0.02, 0.5));
+    let mut harness = Harness::new(desktop(), 0.0, false);
+    harness.show(&rooms(&[
+        (Vec3::new(-2.5, 1.5, 0.0), Vec3::new(-3.0, 0.0, -3.0), Vec3::new(1.0, 3.0, 3.0), red),
+        (Vec3::new(1.3, 1.5, 0.0), Vec3::new(1.0, 0.0, -3.0), Vec3::new(4.0, 3.0, 3.0), blue),
+    ]));
+    let settled = harness.settle(10);
+    let (compositions, faces) = (settled.stats.ambient.compositions, settled.stats.sky.cube_faces);
+    assert_eq!(harness.settle(5).stats.ambient.compositions, compositions, "nothing while the sky stands");
+    harness.ambient = 1.5;
+    let stepped = harness.settle(30);
+    assert_eq!(stepped.stats.ambient.compositions, compositions + 2, "each of the set's two once");
+    assert_eq!(stepped.stats.sky.cube_faces, faces, "the cube drew no face");
 }
 
 /// Under a lid (M6 Z3) the weather's share of the key light dims a probe's baked scene, which the clear day's sun

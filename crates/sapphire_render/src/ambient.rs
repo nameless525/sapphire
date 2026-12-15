@@ -253,6 +253,7 @@ use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::Layouts;
 use crate::shader_builds::Step;
 use crate::shaders::{self, ProbeRead, Program, ShaderSources};
+use crate::sky::CubeState;
 use crate::{CharacterBody, FramePacket, LOG_TARGET, RenderError};
 
 pub(crate) mod reflection_probes;
@@ -2365,11 +2366,11 @@ impl Ambient {
         true
     }
 
-    /// Splits the ambient work of a frame whose sky cube draws `faces`, and is `turning` while another still shows
-    /// the sky from before a jump, into its uploads and its pass, for
-    /// [`Renderer::record`](crate::Renderer::record); [`Self::fit`] first. The uniforms are staged only when they
-    /// changed since they last were.
-    pub(crate) fn split_for_record(&mut self, faces: Range<u32>, turning: bool) -> AmbientRecord<'_> {
+    /// Splits the ambient work of a frame whose sky cube draws `faces` and then stands as `cube` says (turning while
+    /// another face still shows the sky from before a jump, caught up once none is due), into its uploads and its
+    /// pass, for [`Renderer::record`](crate::Renderer::record); [`Self::fit`] first. The uniforms are staged only
+    /// when they changed since they last were.
+    pub(crate) fn split_for_record(&mut self, faces: Range<u32>, cube: CubeState) -> AmbientRecord<'_> {
         self.before = (self.schedule, self.frames, self.stats.prefiltered_faces);
         let shown_schedule = self.shown.as_ref().map(|shown| (shown.handle, shown.schedule));
         self.probes_before = (shown_schedule, self.stats.compositions, self.projected);
@@ -2413,8 +2414,9 @@ impl Ambient {
         if let (Some(active), Some(_)) = (shown.as_mut(), &pipelines.compose) {
             let frozen = probe_mode == ProbeMode::CharactersOnce;
             let keys = reflection_probes::composed_keys(reflection_keys, frozen);
-            active.schedule.follow_cube(turning);
-            composing = active.schedule.frame(keys, sky, faces.len() as u32, eye, &active.boxes);
+            active.schedule.follow_cube(cube.turning);
+            let faces = faces.len() as u32;
+            composing = active.schedule.frame(keys, sky, faces, cube.caught_up, eye, &active.boxes);
             if composing != 0 {
                 block.compose = active.compose_uniforms(keys);
                 if !*projected {

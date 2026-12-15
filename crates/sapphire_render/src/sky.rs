@@ -971,6 +971,16 @@ impl FaceSchedule {
     }
 }
 
+/// Where the sky cube stands once a frame has taken its faces, for the reflection probes (`ambient`'s
+/// `ComposeSchedule`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CubeState {
+    /// Some face still shows the sky from before the cube last jumped (M6 Z3, `FaceTurn`).
+    pub turning: bool,
+    /// No face is due: each shows what the frame draws them from (M6 line 51, `FaceSchedule::caught_up`).
+    pub caught_up: bool,
+}
+
 /// What a frame's sky needs from the renderer to record: borrowed for the frame graph's lifetime.
 #[derive(Clone, Copy)]
 pub(crate) struct SkyDraw<'a> {
@@ -1530,15 +1540,15 @@ impl Sky {
 
     /// The prepared frame's uniforms, the main pass's draw, and the cube faces this frame
     /// updates (none unless one is due: the first frame, or what they're drawn from changed, `frame` among it),
-    /// for [`Renderer::record`](crate::Renderer::record), and whether the cube, with those, still shows the sky
-    /// from before it last jumped on some face (M6 Z3).
+    /// for [`Renderer::record`](crate::Renderer::record), and where the cube stands with those: whether it still
+    /// shows the sky from before it last jumped on some face (M6 Z3), and whether it has caught up (M6 line 51).
     /// Without a prepared frame (a bug the renderer's own `record` catches first), it draws the
     /// default sky with every layer off.
     pub(crate) fn record<'a>(
         &'a mut self,
         materials: &'a [crate::materials::MaterialRecord],
         frame: &FrameUniforms,
-    ) -> (SkyUniforms, &'a wgpu::Buffer, SkyDraw<'a>, Option<CubePass<'a>>, bool) {
+    ) -> (SkyUniforms, &'a wgpu::Buffer, SkyDraw<'a>, Option<CubePass<'a>>, CubeState) {
         let prepared = self.prepared.take();
         let look = prepared.as_ref().map(|prepared| prepared.look);
         let (uniforms, material, layers) = prepared
@@ -1580,7 +1590,9 @@ impl Sky {
             bind_group: &self.bind_group,
             material,
         });
-        (uniforms, &self.uniforms, draw, cube, self.cube.turn.old != 0)
+        let state =
+            CubeState { turning: self.cube.turn.old != 0, caught_up: self.cube.history.schedule.caught_up() };
+        (uniforms, &self.uniforms, draw, cube, state)
     }
 
     /// A frame held the scene (M6 F7) and recorded nothing of the sky: the next that records draws every cube face
@@ -2244,7 +2256,8 @@ mod tests {
         schedule = FaceSchedule::new(2);
         schedule.restore(before);
         assert_eq!(schedule.faces_due(false), 0..6);
-        // A change only the lost frame saw: nothing came of it (`Sky::frame_lost` compares the next with the last that ran).
+        // A change only the lost frame saw: nothing came of it (`Sky::frame_lost` compares the next with the last that
+        // ran).
         let before = schedule;
         assert_eq!(schedule.faces_due(true), 0..0);
         schedule.restore(before);

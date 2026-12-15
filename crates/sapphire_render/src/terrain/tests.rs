@@ -482,3 +482,85 @@ fn pages_hold_every_tile_in_reach_and_give_one_back_only_past_the_margin() {
     let small = TerrainSettings { pages: needed - 1, ..SETTINGS };
     assert!(matches!(Pages::new(wide, &small), Err(TerrainError::Pages { .. })));
 }
+
+/// M6 W16d: every tier's levels morph within the spread the cook's sink allows for
+/// (`sapphire_zone::foliage::sink::MORPH_SPREAD`).
+#[test]
+fn every_tiers_levels_morph_within_the_sinks_spread() {
+    use sapphire_zone::foliage::sink::MORPH_SPREAD;
+    for tier in crate::quality::TierTable::shipped().tiers() {
+        let terrain = tier.terrain;
+        let spread = std::f32::consts::SQRT_2 / (terrain.morph * terrain.near * terrain.patch as f32);
+        assert!(spread <= MORPH_SPREAD * 1.0001, "{:?}: {spread}", tier.id);
+    }
+}
+
+/// M6 W16d: no impostor tree's card stands above the drawn ground at its distance. A tree's root stands on the
+/// height field (the finest level's surface); sunk by its cooked byte (`sapphire_zone::foliage::sink`) read at the
+/// coarsest grid [`TerrainSettings::sink_grid`] bounds at its distance, it stands at or under the surface the
+/// CPU's model of the vertex stage draws there, morph and all, from every eye, at every root past half the finest
+/// level's range; and the renderer's decode is the cook's. Over this rolling ground, many roots would float
+/// unsunk.
+#[test]
+fn no_sunk_card_stands_above_the_drawn_ground_at_its_distance() {
+    use sapphire_zone::foliage::sink::{GRIDS, TerrainSink, sink_metres};
+    use sapphire_zone::terrain::{CookedFieldCell, CookedTerrainField};
+
+    use crate::foliage_field::impostor_sink;
+    let tree = tree(SHAPE, SETTINGS, raw);
+    let side = SHAPE.side();
+    let mut cells: Vec<CookedFieldCell> = tiles(&SHAPE, raw)
+        .into_iter()
+        .enumerate()
+        .map(|(index, heights)| {
+            let (x, z) = (index as u32 % SHAPE.cells[0], index as u32 / SHAPE.cells[0]);
+            let coord = [SHAPE.first[0] + x as i32, SHAPE.first[1] + z as i32];
+            CookedFieldCell {
+                coord,
+                heights,
+                holes: vec![0; ((side - 1) * (side - 1)).div_ceil(32) as usize],
+            }
+        })
+        .collect();
+    // The field holds its cells by ascending `[x, z]`.
+    cells.sort_by_key(|cell| cell.coord);
+    let (height_min, height_max) = (SHAPE.height_min, SHAPE.height_max);
+    let field = CookedTerrainField { spacing: SHAPE.spacing, side, height_min, height_max, cells };
+    // These levels morph over 8 grid steps, not the tiers' 16: their shares spread twice as far.
+    let spread = std::f32::consts::SQRT_2 / (SETTINGS.morph * SETTINGS.near * SETTINGS.patch as f32);
+    let sink = TerrainSink::with_spread(&field, spread).expect("cells");
+    for byte in 0..=255u8 {
+        for grid in GRIDS {
+            let cooked = sink_metres(byte, grid);
+            let drawn = impostor_sink(byte, grid / SETTINGS.sink_grid(), SETTINGS.sink_grid());
+            assert!((cooked - drawn).abs() <= 1e-5 * cooked.max(1.0), "{byte} at {grid} m");
+        }
+    }
+    let (corner, far) = (SHAPE.corner(), SHAPE.far());
+    let roots: Vec<[f32; 2]> = (0..61)
+        .flat_map(|j| (0..83).map(move |i| [i, j]))
+        .map(|[i, j]| [corner[0] + 0.3 + i as f32 * 1.537, corner[1] + 0.2 + j as f32 * 1.571])
+        .filter(|&[x, z]| x < far[0] && z < far[1])
+        .collect();
+    let bytes: Vec<u8> =
+        roots.iter().map(|&[x, z]| sink.byte([x, field.height_at(x, z).expect("on the field"), z])).collect();
+    let (mut floated, mut checked) = (0, 0);
+    let mut selection = Selection::default();
+    for eye in eyes() {
+        tree.select(eye, None, 0, &mut selection);
+        let triangles = triangles(&tree, &selection, [eye[0], eye[2]]);
+        for ((&[x, z], &byte), drawn) in roots.iter().zip(&bytes).zip(drawn_heights(&triangles, &roots)) {
+            let distance = ((x - eye[0]).powi(2) + (z - eye[2]).powi(2)).sqrt();
+            if distance < SETTINGS.range(SHAPE.spacing, 0) / 2.0 {
+                continue;
+            }
+            let drawn = drawn.expect("every point is drawn");
+            let root = field.height_at(x, z).expect("on the field");
+            let sunk = root - impostor_sink(byte, distance, SETTINGS.sink_grid());
+            assert!(sunk <= drawn + 1e-3, "at ({x}, {z}) from {eye:?}: {sunk} over {drawn}, byte {byte}");
+            floated += usize::from(root > drawn + 0.05);
+            checked += 1;
+        }
+    }
+    assert!(floated > checked / 20, "{floated} of {checked} roots would float unsunk");
+}

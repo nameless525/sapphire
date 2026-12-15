@@ -7233,6 +7233,13 @@ impl Renderer {
             // The ground the grass ring's edge reads (M6 G4b), where the zone has terrain.
             ground: self.terrain.as_ref().map(|terrain| terrain.gpu.ground()),
             weathered: self.pipelines.foliage_weathered(),
+            // An impostor tree sinks by the ground's error (M6 W16d) only where the zone has terrain, and the tier
+            // sinks them (every tier's does; `--impostor-sink off` prices it).
+            sink_grid: if self.terrain.is_some() && self.settings.foliage_field.impostor_sink {
+                self.settings.terrain.sink_grid()
+            } else {
+                0.0
+            },
         };
         // Grass's interaction buffer first (M6 W15b): the field's group binds what it fits.
         let trail = TrailFrameInputs {

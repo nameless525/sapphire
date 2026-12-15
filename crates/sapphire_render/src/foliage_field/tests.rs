@@ -87,6 +87,7 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         cascades: [None; MAX_CASCADES],
         spots: [None; MAX_SPOT_SHADOWS],
         lights: None,
+        sink_grid: 0.0,
     }
 }
 
@@ -139,7 +140,7 @@ fn a_plants_transform_is_its_scale_then_yaw_then_root() {
         Vec3::new(3.0, 1.0, -2.0),
     );
     assert!(plant.world_from_object().abs_diff_eq(expected, 1e-6), "{}", plant.world_from_object());
-    // Its bytes are the cooked instance's layout: position, then yaw, scale, tint and flags.
+    // Its bytes are the cooked instance's layout: position, then yaw, scale, tint and sink.
     let bytes = bytemuck::bytes_of(&plant);
     assert_eq!(&bytes[12..], &[64, 255, 9, 0]);
 }
@@ -570,14 +571,16 @@ fn past_the_last_level_a_tree_draws_impostors_with_the_levels_hysteresis() {
     };
     let main = |lists: &FieldLists| lists.draws[lists.main.clone()].to_vec();
 
-    // Past the last switch: one impostor draw of its plant, in its cards' material, framed by its sphere.
-    cull(&mut lists, &frame(&at(last + 10.0), settings));
+    // Past the last switch: one impostor draw of its plant, in its cards' material, framed by its sphere, its
+    // block carrying the frame's sink grid (M6 W16d).
+    cull(&mut lists, &CullFrame { sink_grid: 0.05, ..frame(&at(last + 10.0), settings) });
     let draws = main(&lists);
     assert_eq!(draws.len(), 1);
     assert_eq!((draws[0].impostor, draws[0].plants, draws[0].indices.clone()), (Some(0), 1, 0..6));
     assert_eq!(draws[0].material, MaterialHandle::from_raw(2));
     let block = lists.blocks[draws[0].block as usize];
     assert_eq!((block.position_offset, block.position_scale[0], block.material), ([0.0, 4.0, 0.0], 6.0, 9));
+    assert_eq!(block.position_scale[2], 0.05);
     assert_eq!(
         (lists.stats.impostors, lists.stats.impostor_draws, lists.stats.plants_by_level),
         (1, 1, [0; 4])
@@ -593,6 +596,28 @@ fn past_the_last_level_a_tree_draws_impostors_with_the_levels_hysteresis() {
     cull(&mut lists, &frame(&at(last * LEVEL_RETURN - 2.0), settings));
     let draws = main(&lists);
     assert_eq!((draws[0].impostor, draws[0].level), (None, 2));
+    // With a sink grid, its block carries it and its run all of its sink past the ramp's end (M6 W16d), and none at
+    // the switch to it; without one, neither.
+    let [from, to] = [settings.level_distances[1] as f32, last * LEVEL_RETURN];
+    for (d, share) in [(to + 1.0, 1.0), ((from + to) / 2.0 + 1.0, 0.5 + 1.0 / (to - from)), (from - 2.0, 0.0)]
+    {
+        cull(&mut lists, &CullFrame { sink_grid: 0.05, cut: true, ..frame(&at(d), settings) });
+        let draws = main(&lists);
+        assert_eq!(
+            (draws[0].impostor, lists.blocks[draws[0].block as usize].sink_grid),
+            (None, 0.05),
+            "{d} m"
+        );
+        let run = lists.runs[lists.blocks[draws[0].block as usize].first_run as usize];
+        assert!(
+            (f32::from_bits(run[3]) - share).abs() < 1e-4,
+            "{d} m: {} for {share}",
+            f32::from_bits(run[3])
+        );
+    }
+    cull(&mut lists, &CullFrame { cut: true, ..frame(&at(to + 1.0), settings) });
+    let block = lists.blocks[main(&lists)[0].block as usize];
+    assert_eq!((block.sink_grid, lists.runs[block.first_run as usize][3]), (0.0, 0));
     // Out again past the switch: an impostor at once; and a cut inside the band chooses afresh, level 2.
     cull(&mut lists, &frame(&at(last + 1.0), settings));
     assert_eq!(main(&lists)[0].impostor, Some(0));
@@ -605,6 +630,10 @@ fn past_the_last_level_a_tree_draws_impostors_with_the_levels_hysteresis() {
     cull(&mut lists, &CullFrame { cut: true, ..frame(&at(last + 10.0), off) });
     let draws = main(&lists);
     assert_eq!((draws[0].impostor, draws[0].level, lists.stats.impostors), (None, 3, 0));
+    // It sinks none (M6 W16d): no card draws for its meshes to meet, however the frame's sink grid reads.
+    cull(&mut lists, &CullFrame { sink_grid: 0.05, cut: true, ..frame(&at(last + 10.0), off) });
+    let block = lists.blocks[main(&lists)[0].block as usize];
+    assert_eq!((block.sink_grid, lists.runs[block.first_run as usize][3]), (0.0, 0), "impostors off");
 }
 
 #[test]

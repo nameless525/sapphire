@@ -21,7 +21,8 @@
 //! [`CookedTerrainField::height_at`], whose answer is the same on every machine, so a plant on the terrain
 //! stands where a character's feet do. Its normal is the field's heights a sample either side, by plain `f32`
 //! sums ([`sapphire_zone::foliage::terrain_point`], which the run time's grass stands by too). A hole grows
-//! nothing where no collider is.
+//! nothing where no collider is. Each tree of a kind with an impostor that stands on the field takes its card's
+//! sink byte, a bound of the coarse levels' error under its root (M6 W16d, `sapphire_zone::foliage::sink`).
 //!
 //! # Keys
 //!
@@ -41,6 +42,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use sapphire_colliders::{ColliderSet, Group};
 use sapphire_zone::FoliageDocument;
+use sapphire_zone::foliage::sink::TerrainSink;
 use sapphire_zone::foliage::{Ground, GroundPoint, StrokeTile, Surroundings, scatter_set};
 use sapphire_zone::grid::{CellCoord, Grid};
 use sapphire_zone::terrain::CookedTerrainField;
@@ -52,10 +54,10 @@ use crate::nav::{self, Triangle};
 /// The `.sscatter` writer. Bump the version whenever it changes output for the same document and ground, as a
 /// change to placement in `sapphire_zone::foliage` does. 2: keeping off the zone (M6 G1b). 3: strokes (M6 G7).
 /// 4: standing on terrain (M6 G2b). 5: no grass, which the run time places about the camera (M6 W15a).
-/// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c). It is also the only version
-/// stage of a zone's far trees (M6 W16c), cooked by the same recipe: a change to how they're gathered from the sets
-/// bumps it too.
-pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 6 };
+/// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c). 7: each impostor tree's
+/// sink byte (M6 W16d). It is also the only version stage of a zone's far trees (M6 W16c), cooked by the same
+/// recipe: a change to how they're gathered from the sets bumps it too.
+pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 7 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
 const BUCKET: f64 = 8.0;
@@ -396,19 +398,53 @@ impl SharedGround {
 
 /// Cooks the cell `cell`'s set of `foliage`, on `grid`, standing on `ground`, kept off what of the zone `around`
 /// its rules say and less what the cell's tile of `strokes` took out (M6 G7): the `.sscatter`'s bytes, read back
-/// through the runtime's check.
+/// through the runtime's check. With the zone's terrain's `sink`, each tree of a kind with an impostor takes its
+/// card's sink (M6 W16d, `sapphire_zone::foliage::sink`); every other plant's byte is 0. Beside the bytes, a note
+/// of the trees whose ground errs past what a sink byte holds, if any do.
 pub fn cook(
     foliage: &FoliageDocument,
     ground: &impl Ground,
+    sink: Option<&TerrainSink<'_>>,
     around: &Surroundings,
     grid: Grid,
     cell: CellCoord,
     strokes: Option<&StrokeTile<'_>>,
-) -> Result<Vec<u8>, ZoneCookError> {
-    let set = scatter_set(foliage, ground, around, grid, cell, strokes)?;
+) -> Result<(Vec<u8>, Option<String>), ZoneCookError> {
+    let mut set = scatter_set(foliage, ground, around, grid, cell, strokes)?;
+    let mut note = None;
+    if let Some(sink) = sink {
+        // A tree whose ground errs past what the byte holds sinks its most alone, and may float: said, not hidden.
+        let mut past = (0u32, 0.0f32);
+        for run in &set.runs {
+            if !foliage.kinds[run.kind as usize].impostor {
+                continue;
+            }
+            let chunks = &set.chunks[run.first_chunk as usize..][..run.chunk_count as usize];
+            for chunk in chunks {
+                for instance in &mut set.instances[chunk.first as usize..][..chunk.count as usize] {
+                    let (byte, most) = sink.bound(instance.position);
+                    if most > sapphire_zone::foliage::sink::MOST {
+                        past = (past.0 + 1, past.1.max(most));
+                    }
+                    *instance = instance.with_sink(byte);
+                }
+            }
+        }
+        note = (past.0 > 0).then(|| {
+            format!(
+                "cell ({}, {}): {} trees' ground errs up to {:.1} m under their roots, past the {} m an impostor's \
+                 sink holds, so their cards may float",
+                cell.x,
+                cell.z,
+                past.0,
+                past.1,
+                sapphire_zone::foliage::sink::MOST
+            )
+        });
+    }
     let cooked = set.to_cooked()?;
     sapphire_zone::ScatterSet::read(&cooked)?;
-    Ok(cooked.into_vec())
+    Ok((cooked.into_vec(), note))
 }
 
 #[cfg(test)]
@@ -475,6 +511,76 @@ mod tests {
         }
         assert_eq!(bare.at(0.5, 0.5), None, "in the hole");
         assert_eq!(bare.at(25.0, 5.0), None, "off the field");
+    }
+
+    /// M6 W16d: on rolling terrain each tree of a kind with an impostor (the grove's oaks) takes its sink byte,
+    /// some of them one that sinks, and every other plant 0; the same bytes twice.
+    #[test]
+    fn an_impostor_trees_instance_carries_its_sink_and_no_other_plants_does() {
+        use sapphire_zone::foliage::sink::TerrainSink;
+        use sapphire_zone::terrain::CookedFieldCell;
+        let to_aligned = |bytes: &[u8]| {
+            let mut aligned: sapphire_serialize::cooked::AlignedVec =
+                sapphire_serialize::cooked::AlignedVec::new();
+            aligned.extend_from_slice(bytes);
+            aligned
+        };
+        let grove = FoliageDocument::from_ron(include_str!(
+            "../../../../crates/sapphire_zone/testdata/grove.foliage.ron"
+        ))
+        .expect("reads");
+        // Four 32 m cells about the grove's middle, rolling 1.5 m either way about 1 m, where its ferns grow.
+        let side = 33u32;
+        let cells = [[-1, -1], [-1, 0], [0, -1], [0, 0]]
+            .into_iter()
+            .map(|coord: [i32; 2]| {
+                let heights = (0..side * side)
+                    .map(|index| {
+                        let x = (coord[0] * 32 + (index % side) as i32) as f32;
+                        let z = (coord[1] * 32 + (index / side) as i32) as f32;
+                        let metres = 1.0 + 1.5 * (x / 7.0).sin() * (z / 9.0).cos();
+                        ((metres + 10.0) / 20.0 * 65535.0).round() as u16
+                    })
+                    .collect();
+                CookedFieldCell {
+                    coord,
+                    heights,
+                    holes: vec![0; ((side - 1) * (side - 1)).div_ceil(32) as usize],
+                }
+            })
+            .collect();
+        let field = CookedTerrainField { spacing: 1.0, side, height_min: -10.0, height_max: 10.0, cells };
+        let bare = ColliderGround::new(&[]).expect("empty");
+        let ground = TerrainGround { colliders: &bare, field: &field };
+        let sink = TerrainSink::new(&field).expect("cells");
+        let grid = Grid { cell_size: 32.0 };
+        let around = Surroundings::default();
+        let (mut oaks, mut others, mut sunk) = (0, 0, 0);
+        for cell in [CellCoord { x: 0, z: -1 }, CellCoord { x: -1, z: -1 }] {
+            let (cooked, note) =
+                cook(&grove, &ground, Some(&sink), &around, grid, cell, None).expect("cooks");
+            assert_eq!(note, None, "no tree's ground errs past 16 m");
+            assert_eq!(
+                cooked,
+                cook(&grove, &ground, Some(&sink), &around, grid, cell, None).expect("cooks").0
+            );
+            let aligned = to_aligned(&cooked);
+            let set = sapphire_zone::ScatterSet::read(&aligned).expect("reads");
+            for placed in set.plants() {
+                let instance = placed.instance;
+                let expected = if placed.kind == 0 { sink.byte(instance.position) } else { 0 };
+                assert_eq!(instance.sink(), expected, "kind {} at {:?}", placed.kind, instance.position);
+                oaks += usize::from(placed.kind == 0);
+                others += usize::from(placed.kind != 0);
+                sunk += usize::from(instance.sink() != 0);
+            }
+            // Without the terrain's sink, as on a zone without terrain, no plant's byte is set.
+            let (flat, _) = cook(&grove, &ground, None, &around, grid, cell, None).expect("cooks");
+            let aligned = to_aligned(&flat);
+            let flat = sapphire_zone::ScatterSet::read(&aligned).expect("reads");
+            assert!(flat.plants().all(|placed| placed.instance.sink() == 0));
+        }
+        assert!(oaks > 4 && others > 4 && sunk > 0, "{sunk} of {oaks} oaks sink, {others} other plants");
     }
 
     #[test]

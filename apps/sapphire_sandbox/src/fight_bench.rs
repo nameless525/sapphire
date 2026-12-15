@@ -1872,6 +1872,7 @@ mod tests {
                                 || arg.starts_with("--tree-impostors")
                                 || arg == "--cap-impostors"
                                 || arg == "--far-trees"
+                                || arg == "--impostor-sink"
                                 || arg.starts_with("--field-crossfade")
                                 || arg == "--vines"
                                 || arg == "--grass-edge"

@@ -2478,7 +2478,8 @@ fn a_zones_foliage_cooks_to_a_set_a_cell_that_ships_with_it() {
         assert!(asset.output.ends_with(&name), "{}", asset.output.display());
         let bytes = read_aligned(&asset.output);
         assert_eq!(AssetKind::Scatter.references(&bytes).unwrap(), []);
-        let alone = zone::scatter::cook(&document, &ground, &Default::default(), grid, cell, None).unwrap();
+        let alone =
+            zone::scatter::cook(&document, &ground, None, &Default::default(), grid, cell, None).unwrap().0;
         assert_eq!(&bytes[..], &alone[..], "the cook is placement on the zone's colliders, and nothing else");
         let set = ScatterSet::read(&bytes).unwrap();
         for index in 0..set.len() {
@@ -2619,12 +2620,13 @@ fn a_cells_strokes_cook_into_its_set_and_recook_only_it() {
     let alone = zone::scatter::cook(
         &document,
         &ground,
+        None,
         &Default::default(),
         grid,
         CellCoord { x: 0, z: 0 },
         Some(&strokes),
     );
-    assert_eq!(&after[..], &alone.unwrap()[..], "the cook is placement less the cell's strokes");
+    assert_eq!(&after[..], &alone.unwrap().0[..], "the cook is placement less the cell's strokes");
 
     // Half back, into the same tile: only that cell's set cooks.
     let back = edit::Stroke { density: 128, radius: 3.0, ..out };

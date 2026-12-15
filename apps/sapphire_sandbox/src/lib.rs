@@ -825,6 +825,8 @@
 //! - `--far-trees on|off`: whether a zone's far trees (M6 W16c), its trees of kinds with an impostor atlas past its
 //!   held cells, draw (`on`), or none past the cells (`off`). Unset, the tier's: on. The `tree-impostors` probe's arm
 //!   without them.
+//! - `--impostor-sink on|off`: whether an impostor tree's card sinks by its ground's error (M6 W16d, `on`), or stands
+//!   on its root (`off`, as before). Unset, the tier's: on. The `far-trees-sink` probe's `no-sink` arm.
 //! - `--field-crossfade on|off`: whether a field chunk's level switch crossfades by dither over 0.25 s, its
 //!   two levels alpha-tested (`on`, M6 G2c), or pops (`off`). Unset, the tier's: on on the
 //!   desktops, off on the phones. The `field-crossfade` probe's two arms.

@@ -3865,7 +3865,8 @@ fn ragdoll_warning(
 }
 
 /// Imports, bakes and cooks one source, or the sub-asset `part` of it: the bytes of its cooked file. What
-/// the report should say of the cook beside them goes in `note` (a probe grid's growth).
+/// the report should say of the cook beside them goes in `note` (a probe grid's growth, a scatter set's trees
+/// whose ground errs past what a sink byte holds).
 #[expect(clippy::too_many_arguments, reason = "a source, its part, the tree it cooks in and its note")]
 fn cook_source(
     path: &Path,
@@ -3903,7 +3904,11 @@ fn cook_source(
         Part::ProxyMap(map) => return cook_proxy_palette(path, *map, cook, assets),
         Part::ProxyMaterial => return cook_proxy_material(path, assets),
         Part::Navigation => return cook_navigation(path, assets),
-        Part::Scatter(cell) => return cook_scatter(path, *cell, assets),
+        Part::Scatter(cell) => {
+            let (cooked, sink) = cook_scatter(path, *cell, assets)?;
+            *note = sink;
+            return Ok(cooked);
+        }
         Part::Trunks => return cook_trunks(path, assets),
         Part::FarTrees => return cook_far_trees(path, assets),
         Part::Water(body) => return cook_water(path, *body, cook, assets),
@@ -4389,7 +4394,11 @@ fn cooked_part(
 
 /// A zone's scatter set for `cell`, on its cooked colliders (M6 G1a), kept off its mesh instances by their
 /// cooked meshes' bounds (M6 G2c).
-fn cook_scatter(path: &Path, cell: CellCoord, assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
+fn cook_scatter(
+    path: &Path,
+    cell: CellCoord,
+    assets: &Assets<'_>,
+) -> Result<(Vec<u8>, Option<String>), CookError> {
     let plan = &assets.zones[path];
     let bytes = zone_colliders(path, assets)?;
     let meshes = |id: AssetId| {

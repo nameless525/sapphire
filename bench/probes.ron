@@ -2565,6 +2565,32 @@
                 settles: [],
                 seen: [(row: "field far trees drawn", arm: Some("on"), least: 1)],
             ),
+            // W16d: the far trees sunk by their ground's error against standing on their roots, from W16c's overlook
+            // by its exact arguments. `on` is the tiers'; `no-sink` (`--impostor-sink off`, `dev` builds alone) zeroes
+            // the frame's sink grid, so every card and last mesh level stands on its root, as before W16d. Both arms
+            // run the same instructions (the decode runs either way, read at a grid of 0), so this prices placement,
+            // not the sink's cost: that is bounded analytically (about ten instructions a vertex, six a card and a
+            // last level's vertices, a few thousand a frame, well under a microsecond), and W16d's kill line, over
+            // 0.05 ms of `gpu main` on Mobile-Low, is met by construction. Both arms draw the same impostors.
+            (
+                name: "far-trees-sink",
+                about: "the forest's far trees placed sunk by their ground's error or on their roots, from its overlook",
+                args: [
+                    "--zone", "nature", "--zone-walk", "overlook", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-low"],
+                frames: Lap,
+                stands: Some("over the forest from its overlook, its canopy filling the view"),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "on", args: ["--impostor-sink", "on"]),
+                    (name: "no-sink", args: ["--impostor-sink", "off"]),
+                ],
+                rows: ["gpu frame", "gpu main", "render", "field impostors drawn"],
+                settles: [],
+                seen: [(row: "field impostors drawn", arm: Some("on"), least: 1)],
+            ),
             // G2c: the field's level crossfade against popping, on `nature-forest`'s walk into the forest
             // (its trees, cover and grass in the field, switching levels at the tier's distances as the
             // camera walks). `crossfade` (`--field-crossfade on`) fades on every tier, the phones' included,

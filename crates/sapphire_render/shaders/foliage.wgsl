@@ -828,6 +828,10 @@ struct FieldDraw {
     crossfade: u32,
     // Its kind's palette (M6 G4b, `foliage_tint`).
     palette: u32,
+    // The terrain's coarsest grid a metre of distance for the main view's mesh draws of a kind whose impostors
+    // draw, 0 for any other draw (`FieldDrawBlock::sink_grid`, M6 W16d): its runs' ramp shares sink its last mesh
+    // level toward its cards (`field_placed`).
+    sink_grid: f32,
 }
 
 // The share of a grass plant standing at `root` (M6 W15a): 1 short of the ring's last band, falling
@@ -882,7 +886,8 @@ fn foliage_trailed(world: vec3<f32>, root: vec3<f32>, weight: f32, push: vec4<f3
 }
 
 // A plant: its root in world space, and its yaw (bits 0 to 7, `yaw · 2π / 256` about +Y), scale (8
-// to 15, `0.5 · 4^(byte / 255)`), tint and flags (`sapphire_zone::foliage::ScatterInstance`).
+// to 15, `0.5 · 4^(byte / 255)`), tint (16 to 23) and an impostor tree's sink (24 to 31, `impostor_sink`;
+// `sapphire_zone::foliage::ScatterInstance`).
 struct FieldPlant {
     position: vec3<f32>,
     packed: u32,
@@ -1038,6 +1043,19 @@ fn field_normal_from_object(world_from_object: mat4x4<f32>) -> mat3x3<f32> {
     );
 }
 
+// A field plant's transform as the main view draws it (M6 W16d): a kind whose impostors draw sinks its last mesh
+// level toward its cards, by its sink at its distance times its run's ramp share (`FieldLists::sink_ramp`: 0 at the
+// switch to that level, all of it at the impostors' return distance), so neither switch moves a tree. Casters
+// stand on their roots.
+fn field_placed(run: vec4<u32>, plant: FieldPlant) -> mat4x4<f32> {
+    var world_from_object = field_world_from_object(plant);
+    if field_draw.sink_grid > 0.0 {
+        let along = distance(plant.position.xz, view.position.xz);
+        world_from_object[3].y -= impostor_sink(plant.packed >> 24u, along, field_draw.sink_grid) * bitcast<f32>(run.w);
+    }
+    return world_from_object;
+}
+
 // `vs_foliage` for a field plant.
 @vertex
 fn vs_foliage_field(
@@ -1050,7 +1068,7 @@ fn vs_foliage_field(
     let vertex = decode_vertex(packed, draw);
     let run = field_run(plant_index);
     let plant = field_plant_in(run, plant_index);
-    let world_from_object = field_world_from_object(plant);
+    let world_from_object = field_placed(run, plant);
     let root = world_from_object[3].xyz;
     let response = foliage_materials[draw.material].wind;
     let swayed = foliage_position(wind.current, 0u, world_from_object, vertex.position, foliage.wind, foliage.shape.y, response);
@@ -1088,7 +1106,8 @@ fn vs_foliage_field_prepass(
 ) -> FoliagePrepassVaryings {
     let draw = field_record();
     let vertex = decode_vertex(packed, draw);
-    let world_from_object = field_world_from_object(field_plant(plant_index));
+    let run = field_run(plant_index);
+    let world_from_object = field_placed(run, field_plant_in(run, plant_index));
     let root = world_from_object[3].xyz;
     let share = field_grass_share(root);
     let response = foliage_materials[draw.material].wind;
@@ -1156,7 +1175,9 @@ fn vs_foliage_field_caster(
 // edge. No local lights (impostors are far) and no casting (the kind's coarsest level casts). The card sways
 // with the trunk alone. Its group 3 is the atlas: the albedo with coverage in the material group's colour
 // slot, the surface (octahedral normal, occlusion, depth) in its mask slot, and a trilinear sampler in its
-// sampler slot.
+// sampler slot, held to the last level whose view's cell is 8 texels or more (M6 W16d,
+// `FieldImpostor::held_level`), down to which the bake filters each cell alone and keeps its coverage. Each card
+// sinks by its ground's error at its distance (`impostor_sink`).
 
 const IMPOSTOR_VIEWS: f32 = 12.0;
 // A card's corners, two triangles counter-clockwise from the eye.
@@ -1226,6 +1247,18 @@ fn impostor_unturn(v: vec3<f32>, yaw: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(yaw.x * v.x - yaw.y * v.z, v.y, yaw.y * v.x + yaw.x * v.z);
 }
 
+// How far a tree's card sinks into the drawn ground (M6 W16d, `foliage_field::impostor_sink`, which a test holds to
+// the cook's `sapphire_zone::foliage::sink`): its instance's sink byte `byte` (the worst error of the coarse levels'
+// ground under its root in bits 0 to 4, `16 · (c / 31)²` metres, and the grid it reaches it by, `2^(k + 1)` metres,
+// in 5 to 7), read at the coarsest grid the terrain draws `distance` metres from the eye across the ground,
+// `grid_per_metre` a metre of distance (0 where the zone has no terrain): an impostor draw block's
+// `position_scale.z`, a mesh draw's `sink_grid`.
+fn impostor_sink(byte: u32, distance: f32, grid_per_metre: f32) -> f32 {
+    let step = f32(byte & 31u) / 31.0;
+    let knee = f32(2u << (byte >> 5u));
+    return 16.0 * step * step * min(grid_per_metre * distance / knee, 1.0);
+}
+
 @vertex
 fn vs_foliage_impostor(
     @builtin(vertex_index) index: u32,
@@ -1236,8 +1269,12 @@ fn vs_foliage_impostor(
     let scale = world_from_object[1].y;
     let yaw = vec2<f32>(world_from_object[0].x, world_from_object[2].x) / scale;
     let radius = field_draw.position_scale.x;
-    let origin = world_from_object[3].xyz;
-    let centre = (world_from_object * vec4<f32>(field_draw.position_offset, 1.0)).xyz;
+    // Down by its ground's error at its distance, never up: the card and its sway with it.
+    let root = world_from_object[3].xyz;
+    let sunk = impostor_sink(plant.packed >> 24u, distance(root.xz, view.position.xz), field_draw.position_scale.z);
+    let sink = vec3<f32>(0.0, sunk, 0.0);
+    let origin = root - sink;
+    let centre = (world_from_object * vec4<f32>(field_draw.position_offset, 1.0)).xyz - sink;
     let to_eye = safe_normalize(view.position.xyz - centre);
     let right = impostor_right(to_eye);
     let up = cross(to_eye, right);

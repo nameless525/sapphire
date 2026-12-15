@@ -2664,6 +2664,150 @@ fn a_far_tree_with_an_atlas_draws_an_impostor_and_builds_its_one_pipeline() {
     assert!(drawn(&level) > 0 && drawn(&card) > 0);
 }
 
+/// The frame's sink grid a metre of distance (M6 W16d): the default terrain's, `4 / (near · patch)`.
+fn sink_grid() -> f32 {
+    RenderSettings::default().terrain.sink_grid()
+}
+
+/// A far tree's sink, end to end (M6 W16d): [`far_tree`]'s green disc, its kind with an impostor atlas, in a zone
+/// whose terrain is flat ground at 0 m, out of the narrow lens's view, so the frame's sink grid is the terrain's
+/// ([`sink_grid`]). Its plant carries the sink byte `sink` and stands ahead of the eye at each distance of
+/// `distances` in turn, a frame at each, through a lens `lens` radians tall. Returns the last frame's covered rows,
+/// top and bottom, and how many impostors it drew.
+fn sunk_tree(sink: u8, sinking: bool, distances: &[f32], lens: f32) -> (u32, u32, u32) {
+    let defaults = RenderSettings::default();
+    let mut harness = Harness::new(RenderSettings {
+        msaa: Msaa::Off,
+        temporal: false,
+        scene_velocity: true,
+        foliage_field: FieldSettings { impostor_sink: sinking, crossfade: false, ..defaults.foliage_field },
+        ..defaults
+    });
+    harness.renderer.set_terrain(Some(red_ground())).expect("the ground");
+    let plant = plant(&mut harness);
+    let side = 48;
+    let disc = |u: f32, v: f32| {
+        let (x, y) = ((u * 12.0).fract() - 0.5, (v * 12.0).fract() - 0.5);
+        x * x + y * y < 0.16
+    };
+    let albedo =
+        half_texture(&harness.gpu, side, |u, v| if disc(u, v) { [0.1, 0.6, 0.1, 1.0] } else { [0.0; 4] });
+    let surface = half_texture(&harness.gpu, side, |_, _| [0.5, 0.5, 1.0, 0.5]);
+    let impostor = Some(FieldImpostor {
+        albedo: albedo.view().clone(),
+        surface: surface.view().clone(),
+        size: side,
+        bytes: albedo.bytes() + surface.bytes(),
+        skipped: 0,
+    });
+    let kinds = [FieldKind {
+        mesh: plant,
+        casts_shadows: false,
+        ring_grass: false,
+        impostor,
+        vine: false,
+        palettes: 0,
+    }];
+    harness.renderer.set_field_kinds(&kinds).expect("kinds");
+    let plants = [FieldInstance::new(Vec3::new(0.0, 0.0, -200.0), 0, 255, 0, sink)];
+    let at = Vec3::from(plants[0].position);
+    let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    let mut frame = None;
+    for &distance in distances {
+        let eye = Vec3::new(0.0, 1.0, distance - 200.0);
+        harness.camera = CameraData::look_at(eye, eye - Vec3::Z, Vec3::Y, lens, 1.0, 0.05);
+        harness.render();
+        frame = Some(harness.render());
+    }
+    let (_, top, _, bottom) = frame.expect("a distance").drawn_bounds();
+    (top, bottom, harness.renderer.stats().foliage_field.impostors)
+}
+
+/// [`sunk_tree`]'s card 200 m ahead through a lens of 0.02 radians: its covered rows.
+fn sunk_far_tree(sink: u8, sinking: bool) -> (u32, u32) {
+    let (top, bottom, impostors) = sunk_tree(sink, sinking, &[200.0], 0.02);
+    assert_eq!(impostors, 1);
+    (top, bottom)
+}
+
+/// The card's covered rows move down by its sink byte's metres at its distance, decoded as the cook encodes them
+/// (`sapphire_zone::foliage::sink`), in pixels through the lens: none for byte 0 or with the sink off
+/// (`--impostor-sink off`), and for a byte whose knee is past the grid, its share.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_trees_card_sinks_by_its_byte_at_its_distance() {
+    let (top, bottom) = sunk_far_tree(0, true);
+    assert!(
+        top > 0 && bottom < SIDE - 1 && bottom > top,
+        "the disc whole in the frame: rows {top} to {bottom}"
+    );
+    assert_eq!(sunk_far_tree(255, false), (top, bottom), "the sink off: no row moves");
+    // A pixel is `2 · 200 · tan(0.01) / 128` m tall at 200 m. The grid there is the sink grid's 200 m (10 m by
+    // default), past every byte's knee but 256 and 64 m.
+    let metre = 128.0 / (2.0 * 200.0 * 0.01f32.tan());
+    let grid = sink_grid() * 200.0;
+    for (byte, metres) in [
+        // The most, 16 m, under a knee of 256 m: its share.
+        (255u8, 16.0 * grid / 256.0),
+        // 16 · (4 / 31)² m, whole: its knee of 2 m is under the grid.
+        (4, 16.0 * (4.0f32 / 31.0).powi(2)),
+        // 16 · (14 / 31)² m by its share of the knee of 64 m.
+        (14 | 5 << 5, 16.0 * (14.0f32 / 31.0).powi(2) * grid / 64.0),
+    ] {
+        assert!(
+            (sapphire_render::foliage_field::impostor_sink(byte, 200.0, sink_grid()) - metres).abs() < 1e-5,
+            "{byte}: the CPU's decode"
+        );
+        let expected = (metres * metre).round() as u32;
+        let (sunk_top, sunk_bottom) = sunk_far_tree(byte, true);
+        eprintln!(
+            "byte {byte}: {metres} m, {expected} px; rows {top}..{bottom} to {sunk_top}..{sunk_bottom}"
+        );
+        assert!(expected >= 3, "{byte}: a sink the frame can tell");
+        for (row, sunk) in [(top, sunk_top), (bottom, sunk_bottom)] {
+            assert!(
+                sunk.abs_diff(row + expected) <= 1,
+                "{byte}: row {row} to {sunk}, not {expected} px down"
+            );
+        }
+    }
+}
+
+/// The last mesh level's ramp (M6 W16d): a far tree drawn as its mesh sinks by its share of its card's sink, by
+/// its chunk's distance between the switch to that level (90 m by default) and the impostors' return distance (160
+/// m within the levels' return share, 144 m). At 150 m, all of it: as its card would, in pixels through the lens.
+/// Walked in from 100 m to 85 m, held at that level by the levels' hysteresis, none: the frame is the unsunk one.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_far_trees_last_mesh_level_sinks_by_its_ramp_share() {
+    let byte = 4u8;
+    let lens = 0.03;
+    // Past the ramp, a mesh (no impostor), its rows down by the card's sink at its distance.
+    let (top, bottom, impostors) = sunk_tree(byte, false, &[100.0, 150.0], lens);
+    assert_eq!(impostors, 0, "the mesh's last level draws at 150 m");
+    assert!(
+        top > 0 && bottom < SIDE - 1 && bottom > top,
+        "the tree whole in the frame: rows {top} to {bottom}"
+    );
+    let (sunk_top, sunk_bottom, _) = sunk_tree(byte, true, &[100.0, 150.0], lens);
+    let metres = sapphire_render::foliage_field::impostor_sink(byte, 150.0, sink_grid());
+    let metre = 128.0 / (2.0 * 150.0 * (lens / 2.0).tan());
+    let expected = (metres * metre).round() as u32;
+    eprintln!("150 m: {metres} m, {expected} px; rows {top}..{bottom} to {sunk_top}..{sunk_bottom}");
+    assert!(expected >= 3, "a sink the frame can tell");
+    for (row, sunk) in [(top, sunk_top), (bottom, sunk_bottom)] {
+        assert!(sunk.abs_diff(row + expected) <= 1, "row {row} to {sunk}, not {expected} px down");
+    }
+    // Inside the switch to the last level, held there: no share, no row moves.
+    let walked = [100.0, 85.0];
+    assert_eq!(
+        sunk_tree(byte, true, &walked, lens),
+        sunk_tree(byte, false, &walked, lens),
+        "none at the switch"
+    );
+}
+
 /// A far forest's handover (M6 W16c): two cells of trees 200 m ahead through a narrow lens, the nearer's set held
 /// throughout, the farther's drawn by its far trees and then by its own set (in two chunks, with a ground cover
 /// kind the far list never holds, out of view), and back. Each frame is the same bytes: the streamer swapping a cell's far trees

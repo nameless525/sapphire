@@ -120,7 +120,8 @@
 //! [`ScatterInstance`] is 16 bytes, what the GPU reads per plant (G2a): its root's position as three `f32`s in
 //! the zone's space, at full precision so a root sits on the ground it was cast to, and one `u32` packing yaw
 //! (8 bits, 1.4° steps, more than a plant shows), scale (8 bits, a geometric step of 0.54% from 0.5 to 2),
-//! tint (8 bits, chosen now for G4's palettes) and flags (8 bits, zero, for G and W's later levels and cuts).
+//! tint (8 bits, chosen now for G4's palettes) and a tree's impostor sink (8 bits, M6 W16d, [`sink`]; zero for any
+//! other plant).
 //! The ID stays beside it in the set, never uploaded: what draws needs no identity, and what edits needs no
 //! GPU.
 
@@ -130,6 +131,7 @@ pub mod place;
 pub mod ring;
 #[cfg(test)]
 mod ring_tests;
+pub mod sink;
 #[cfg(test)]
 mod stroke_tests;
 #[cfg(test)]
@@ -1302,7 +1304,7 @@ impl ArchivedFoliage {
 pub struct ScatterInstance {
     /// Its root, in metres in the zone's space.
     pub position: [f32; 3],
-    /// Yaw in bits 0 to 7, scale in 8 to 15, tint in 16 to 23, flags in 24 to 31.
+    /// Yaw in bits 0 to 7, scale in 8 to 15, tint in 16 to 23, sink in 24 to 31.
     pub packed: u32,
 }
 
@@ -1312,8 +1314,8 @@ const _: () = assert!(size_of::<ScatterInstance>() == 16);
 impl ScatterInstance {
     /// An instance at `position`, packed from its four bytes.
     #[must_use]
-    pub fn new(position: [f32; 3], yaw: u8, scale: u8, tint: u8, flags: u8) -> Self {
-        let packed = u32::from_le_bytes([yaw, scale, tint, flags]);
+    pub fn new(position: [f32; 3], yaw: u8, scale: u8, tint: u8, sink: u8) -> Self {
+        let packed = u32::from_le_bytes([yaw, scale, tint, sink]);
         Self { position, packed }
     }
 
@@ -1335,10 +1337,18 @@ impl ScatterInstance {
         self.packed.to_le_bytes()[2]
     }
 
-    /// Its flags, all zero until a later row gives one a meaning.
+    /// How far its impostor's card sinks into the drawn ground, by the grid its distance draws at (M6 W16d,
+    /// [`sink::sink_metres`]): written by the cook for a tree of a kind with an impostor that stands on the
+    /// terrain, 0 for every other plant.
     #[must_use]
-    pub fn flags(self) -> u8 {
+    pub fn sink(self) -> u8 {
         self.packed.to_le_bytes()[3]
+    }
+
+    /// This instance with its sink byte `sink`.
+    #[must_use]
+    pub fn with_sink(self, sink: u8) -> Self {
+        Self { packed: self.packed & 0x00ff_ffff | u32::from(sink) << 24, ..self }
     }
 
     /// Its yaw, in radians.

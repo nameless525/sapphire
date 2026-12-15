@@ -286,6 +286,17 @@ impl TerrainSettings {
     pub fn range(&self, spacing: f32, level: u32) -> f32 {
         self.near * self.side(spacing, level)
     }
+
+    /// A bound of the grid, in metres, the drawn ground stands on at a metre of distance from the eye across the
+    /// ground, at any spacing (M6 W16d: what an impostor tree's sink reads, `foliage_field::impostor_sink`). A point
+    /// `d` metres off is drawn by a level-`L` node only if the node's nearest point lies past the next finer
+    /// level's range, `range(L − 1) < d`, so `range(L) < 2d`; its vertices may morph toward level `L + 1`'s grid,
+    /// twice `L`'s; and a level's grid is its range over `near × patch`. So the coarsest grid at `d` is under
+    /// `4d / (near × patch)`, wherever `d` is at least half the finest level's range (an impostor is drawn past it).
+    #[must_use]
+    pub fn sink_grid(&self) -> f32 {
+        4.0 / (self.near * self.patch as f32)
+    }
 }
 
 /// Where a zone's terrain lies, in the renderer's terms: the rectangle of cells its tiles cover, at this

@@ -96,6 +96,15 @@
 //! atlases again from the new one ([`Renderer::set_field_atlases`](crate::Renderer::set_field_atlases)), keeping
 //! the plants and building nothing.
 //!
+//! **The faults of distance (M6 W16d):** past its finest level the drawn ground is a coarser level's, which on a
+//! convex rise lies under the height field a tree's root stands on. So each card sinks, never rises, by its
+//! instance's sink byte ([`impostor_sink`]: the cook's bound of the coarse levels' error under its root, by grid)
+//! read at the coarsest grid the terrain draws at its distance ([`crate::terrain::TerrainSettings::sink_grid`],
+//! carried in the impostor draw's block): no card stands above the drawn ground, and a tree on flat ground or on a
+//! hollow's floor doesn't sink. No draw is added. Each atlas's sampler is held to the last level whose view's cell
+//! is 8 texels or more ([`FieldImpostor::held_level`]), down to which the bake filters each cell alone and keeps its
+//! coverage, so a far crown neither thins nor takes its neighbouring views' texels.
+//!
 //! **Under the cap (M6 G2f):** where the main view lists more draws than the cap and a kind there has an atlas
 //! ([`FieldSettings::cap_impostors`], every tier's), the impostor draws are kept first, a draw a kind, and the cap
 //! cuts its list (finest and nearest first; within a level, the kinds with an atlas last, since they have
@@ -213,14 +222,26 @@ const IMPOSTOR_LEVEL: u8 = LEVELS as u8;
 /// Views a side of an impostor atlas (`sapphire_pipeline::bake::foliage::impostor::VIEWS`).
 const IMPOSTOR_VIEWS: u32 = 12;
 
-/// One plant: its root and its packed yaw, scale, tint and flags, byte for byte the cooked
+/// How far an impostor tree's card sinks, in metres, its instance's sink byte `byte` (M6 W16d,
+/// `sapphire_zone::foliage::sink`) read at `distance` metres from the eye across the ground, where the terrain's
+/// coarsest grid there is `grid_per_metre · distance` ([`crate::terrain::TerrainSettings::sink_grid`]):
+/// `foliage.wgsl`'s `impostor_sink`, which a test holds to the cook's `sink_metres`.
+#[must_use]
+pub fn impostor_sink(byte: u8, distance: f32, grid_per_metre: f32) -> f32 {
+    let step = f32::from(byte & 31) / 31.0;
+    let knee = f32::from(2u16 << (byte >> 5));
+    16.0 * step * step * (grid_per_metre * distance / knee).min(1.0)
+}
+
+/// One plant: its root and its packed yaw, scale, tint and sink, byte for byte the cooked
 /// `sapphire_zone::foliage::ScatterInstance` (a cooked set's instances cast to these).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct FieldInstance {
     /// Its root, in metres in the world.
     pub position: [f32; 3],
-    /// Yaw in bits 0 to 7, scale in 8 to 15, tint in 16 to 23, flags in 24 to 31.
+    /// Yaw in bits 0 to 7, scale in 8 to 15, tint in 16 to 23, an impostor tree's sink in 24 to 31 (M6 W16d,
+    /// [`impostor_sink`]).
     pub packed: u32,
 }
 
@@ -229,8 +250,8 @@ const _: () = assert!(size_of::<FieldInstance>() == 16);
 impl FieldInstance {
     /// A plant at `position`, packed from its four bytes.
     #[must_use]
-    pub fn new(position: Vec3, yaw: u8, scale: u8, tint: u8, flags: u8) -> Self {
-        Self { position: position.to_array(), packed: u32::from_le_bytes([yaw, scale, tint, flags]) }
+    pub fn new(position: Vec3, yaw: u8, scale: u8, tint: u8, sink: u8) -> Self {
+        Self { position: position.to_array(), packed: u32::from_le_bytes([yaw, scale, tint, sink]) }
     }
 
     /// Its yaw about +Y, `byte · 2π / 256` radians.
@@ -435,6 +456,11 @@ pub struct FieldSettings {
     /// without them): off, the field holds a cell's far chunks and draws none of them. Every tier's is on.
     #[serde(skip_serializing_if = "is_on")]
     pub far_trees: bool,
+    /// Whether an impostor tree's card sinks by its ground's error (M6 W16d, the sandbox's `--impostor-sink`,
+    /// `dev`, the `far-trees-sink` probe's arm pricing it): off, every card stands on its root, as before W16d. Every
+    /// tier's is on.
+    #[serde(skip_serializing_if = "is_on")]
+    pub impostor_sink: bool,
     /// How near, in whole metres from the camera to a chunk's nearest point, a vine kind's chunks draw and
     /// cast, each at its coarsest level (M6 G10): Mobile-Low's 30. 0 (the default) draws vines as every other
     /// kind, at the level their distance chooses, as far as the field reaches. A preview's forced level (M6 G2c,
@@ -483,6 +509,7 @@ impl Default for FieldSettings {
             crossfade: true,
             cap_impostors: true,
             far_trees: true,
+            impostor_sink: true,
             vine_reach: 0,
             vines: true,
             grass_edge: true,
@@ -696,7 +723,12 @@ pub(crate) struct FieldDrawBlock {
     pub crossfade: u32,
     /// Its kind's palette (by its mesh slot, [`FieldKind::palette_of`], M6 G4b).
     pub palette: u32,
-    pub padding: [u32; 3],
+    /// The frame's sink grid ([`FieldFrameInputs::sink_grid`]) for the main view's mesh draws of a kind whose
+    /// impostors draw (an atlas, the tier's impostors on and no preview's forced level), whose runs' ramp shares
+    /// sink its last mesh level toward its cards (M6 W16d); 0 for every other draw (an impostor draw carries it
+    /// in `position_scale`'s z).
+    pub sink_grid: f32,
+    pub padding: [u32; 2],
 }
 
 /// The band inside the grass ring's edge over which a grass kind's plants shrink into the ground,
@@ -709,7 +741,8 @@ const _: () = assert!(size_of::<FieldDrawBlock>() == 80);
 
 /// A run of the plant buffer in a draw: its first plant, how many of the draw's plants come before
 /// it, the light list its plants take on the per-object path (M6 G2d; 0 on the clustered path), and
-/// a word of padding, as `foliage.wgsl` reads a `vec4<u32>`.
+/// the share of their sink its trees take at the last mesh level (M6 W16d, [`FieldLists::sink_ramp`]; an `f32`'s
+/// bits, 0 for every other run), as `foliage.wgsl` reads a `vec4<u32>`.
 type Run = [u32; 4];
 
 /// A placed chunk.
@@ -844,6 +877,10 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub ground: Option<FieldGround<'a>>,
     /// The frame draws foliage weathered (M6 G4, [`Pipelines::foliage_weathered`]).
     pub weathered: bool,
+    /// The terrain's coarsest grid a metre of distance from the eye (M6 W16d,
+    /// [`crate::terrain::TerrainSettings::sink_grid`]), which an impostor tree's sink reads; 0 where the zone has
+    /// no terrain, so no card sinks.
+    pub sink_grid: f32,
 }
 
 /// What the grass ring's edge reads of the ground (M6 G4b, `foliage.wgsl`'s `field_edge`), bound in the field's
@@ -984,6 +1021,15 @@ struct FieldLists {
     resolved: Vec<KindDraws>,
     /// The frame's grass ring, in metres: its grass kinds' draws fade toward it (M6 W15a).
     grass_ring: f32,
+    /// The frame's [`FieldFrameInputs::sink_grid`] (M6 W16d), which its impostor draws' blocks carry.
+    sink_grid: f32,
+    /// Where the last mesh level's sink ramps in, in metres of a chunk's nearest distance (M6 W16d): from 0 at
+    /// the tier's switch to it to all of it at the impostors' return distance, `level_distances`' last over
+    /// [`LEVEL_RETURN`] in ([`Self::sink_ramp`]).
+    sink_band: [f32; 2],
+    /// Whether the frame's last mesh levels ramp into their cards' sink (M6 W16d): where the tier draws
+    /// impostors ([`FieldSettings::impostors`]) and no preview forces a level, as the cap's impostors.
+    ramps: bool,
     /// The frame's [`FieldSettings::palette`].
     palette: Option<u8>,
     /// Whether the frame's tier draws vines only within a reach (M6 G10): their coarsest level is then near
@@ -1104,6 +1150,8 @@ struct CullFrame<'a> {
     spots: [Option<SpotFit>; MAX_SPOT_SHADOWS],
     /// On the per-object light path (M6 G2d).
     lights: Option<RoomLights<'a>>,
+    /// [`FieldFrameInputs::sink_grid`] (M6 W16d).
+    sink_grid: f32,
 }
 
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and
@@ -1435,6 +1483,10 @@ impl FieldLists {
     fn cull(&mut self, frame: &CullFrame<'_>) {
         let (eye, settings, preview) = (frame.eye, frame.settings, frame.preview);
         self.grass_ring = settings.grass_ring as f32;
+        self.sink_grid = frame.sink_grid;
+        let distances = settings.level_distances;
+        self.sink_band = [distances[LEVELS - 3] as f32, distances[LEVELS - 2] as f32 * LEVEL_RETURN];
+        self.ramps = settings.impostors && preview.level.is_none();
         self.vines_near = settings.vine_reach > 0;
         self.palette = settings.palette;
         // A preview's forced level (M6 G2c) shows that level, so its cap leaves out as it always did.
@@ -1708,6 +1760,15 @@ impl FieldLists {
         }
     }
 
+    /// The share of its sink a chunk's trees take at a mesh level (M6 W16d), by the chunk's nearest distance
+    /// `near`, the distance that chose its level: 0 up to the switch to the last mesh level (so that switch
+    /// moves no tree), rising to all of it at the impostors' return distance and past it, where the switch to
+    /// and from the card (each tree's sink read at its own distance in both) moves none either.
+    fn sink_ramp(&self, near: f32) -> f32 {
+        let [from, to] = self.sink_band;
+        ((near - from) / (to - from).max(1.0)).clamp(0.0, 1.0)
+    }
+
     /// Turns [`Self::listed`] into draws, at most `cap` of them: one a kind, level and submesh, over
     /// its chunks' plants merged into runs. Finest levels first (a tier's near vines with them, M6
     /// G10), and within a level the groups nearest the eye first (by their nearest chunk), so the cap
@@ -1755,14 +1816,21 @@ impl FieldLists {
             let Listed { kind, crossfade, .. } = self.listed[at];
             let first_run = self.runs.len() as u32;
             let mut before = 0u32;
+            // The main view's mesh levels of a kind whose impostors draw sink toward its cards (M6 W16d).
+            let sinks = matches!(view, ListView::Main { .. })
+                && level != IMPOSTOR_LEVEL
+                && self.ramps
+                && self.sink_grid > 0.0
+                && self.resolved[kind as usize].impostor.is_some();
             for listed in &self.listed[at..end] {
-                // A chunk right after the last run's plants, taking its lights, extends it.
+                let ramp = if sinks { self.sink_ramp(f32::from_bits(listed.near)).to_bits() } else { 0 };
+                // A chunk right after the last run's plants, taking its lights and its ramp, extends it.
                 let extends = self.runs.len() as u32 > first_run
                     && self.runs.last().is_some_and(|run| {
-                        run[0] + (before - run[1]) == listed.first && run[2] == listed.list
+                        run[0] + (before - run[1]) == listed.first && run[2] == listed.list && run[3] == ramp
                     });
                 if !extends {
-                    self.runs.push([listed.first, before, listed.list, 0]);
+                    self.runs.push([listed.first, before, listed.list, ramp]);
                 }
                 before += listed.count;
             }
@@ -1786,7 +1854,7 @@ impl FieldLists {
                 self.blocks.push(FieldDrawBlock {
                     position_offset: frame.center.to_array(),
                     material: submesh.slot,
-                    position_scale: [frame.radius, share, 0.0],
+                    position_scale: [frame.radius, share, self.sink_grid],
                     first_run,
                     uv_transform: [0.0; 4],
                     run_count,
@@ -1796,7 +1864,8 @@ impl FieldLists {
                     palette: self
                         .palette
                         .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
-                    padding: [0; 3],
+                    sink_grid: 0.0,
+                    padding: [0; 2],
                 });
                 self.draws.push(FieldDraw {
                     block,
@@ -1847,7 +1916,8 @@ impl FieldLists {
                     palette: self
                         .palette
                         .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
-                    padding: [0; 3],
+                    sink_grid: if sinks { self.sink_grid } else { 0.0 },
+                    padding: [0; 2],
                 });
                 // A fading level's dither discards, which only the alpha-tested variants do.
                 let faded = crossfade != 0 && submesh.coverage == Coverage::Opaque;
@@ -2613,6 +2683,7 @@ impl FoliageField {
             }),
             spots,
             lights,
+            sink_grid: inputs.sink_grid,
         };
         lists.cull(&frame);
         lists.stats.cull_time = stopwatch.elapsed();

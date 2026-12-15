@@ -1433,13 +1433,13 @@ impl ZonePlan {
     /// the zone its rules say: its splines and its water from its document, its placements' footprints from
     /// each piece's box in its prefab's space, each turned and placed as its placement is, and its mesh
     /// instances' from the bounds `meshes` gives of each of [`Self::kept_meshes`] cooked (M6 G2c), or why it
-    /// can't.
+    /// can't; beside its bytes, [`scatter::cook`]'s note of trees past what a sink byte holds (M6 W16d).
     pub fn cook_scatter(
         &self,
         cell: CellCoord,
         colliders: &[u8],
         meshes: &dyn Fn(AssetId) -> Result<Bounds, String>,
-    ) -> Result<Vec<u8>, ZoneCookError> {
+    ) -> Result<(Vec<u8>, Option<String>), ZoneCookError> {
         let foliage = self.foliage.as_ref().expect("only a zone that names `foliage` plans scatter sets");
         let ground = foliage.ground.of(colliders)?;
         let around = self.surroundings(foliage, meshes)?;
@@ -1448,10 +1448,19 @@ impl ZonePlan {
         let grid = self.document.grid;
         let cooked = match self.terrain_field()? {
             Some(field) => {
-                let ground = scatter::TerrainGround { colliders: &ground, field: &field };
-                scatter::cook(&foliage.document, &ground, &around, grid, cell, strokes.as_ref())
+                let terrain = scatter::TerrainGround { colliders: &ground, field: &field };
+                let sink = sapphire_zone::foliage::sink::TerrainSink::new(&field);
+                scatter::cook(
+                    &foliage.document,
+                    &terrain,
+                    sink.as_ref(),
+                    &around,
+                    grid,
+                    cell,
+                    strokes.as_ref(),
+                )
             }
-            None => scatter::cook(&foliage.document, &*ground, &around, grid, cell, strokes.as_ref()),
+            None => scatter::cook(&foliage.document, &*ground, None, &around, grid, cell, strokes.as_ref()),
         };
         cooked.map_err(|error| foliage.error(error))
     }

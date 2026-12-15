@@ -84,9 +84,13 @@ fn the_grove_reads_and_plans_the_cells_its_layers_reach() {
 fn an_instance_is_sixteen_bytes_and_unpacks() {
     let instance = ScatterInstance::new([1.0, 2.0, 3.0], 64, 255, 7, 0);
     assert_eq!(
-        (instance.yaw_byte(), instance.scale_byte(), instance.tint(), instance.flags()),
+        (instance.yaw_byte(), instance.scale_byte(), instance.tint(), instance.sink()),
         (64, 255, 7, 0)
     );
+    // M6 W16d: the sink byte is the last, and writing it leaves the others.
+    let sunk = instance.with_sink(0xa5);
+    assert_eq!((sunk.yaw_byte(), sunk.scale_byte(), sunk.tint(), sunk.sink()), (64, 255, 7, 0xa5));
+    assert_eq!(sunk.with_sink(0), instance);
     assert!((instance.yaw() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
     assert!((instance.scale() - MAX_SCALE).abs() < 1e-5);
     assert!((ScatterInstance::new([0.0; 3], 0, 0, 0, 0).scale() - MIN_SCALE).abs() < 1e-6);

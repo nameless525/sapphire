@@ -691,9 +691,10 @@ fn suspend_mid_trip(
 
 /// The app sent to the background in the middle of a trip (M4 S6), while its wipe covers and the hub's still to
 /// come: the hub swaps in under the pause, whose screen holds the scene (M6 F7), and every frame from the return on
-/// is the one a renderer that never holds draws. On Mobile-High, whose ground reads the hub's reflection probes,
-/// that's once the sky cube has turned to the hub's sky and the probes composed before it had are composed again.
-/// And a still pause costs nothing of the world, in the fight and in the hub with its crowd.
+/// is the one a renderer that never holds draws, but for a code in a few bytes (see the comparison). On Mobile-High,
+/// whose ground reads the hub's reflection probes, that's once the sky cube has turned to the hub's sky and the
+/// probes composed before it had are composed again. And a still pause costs nothing of the world, in the fight and
+/// in the hub with its crowd.
 fn suspended_mid_trip(platform: &mut Platform) -> Result<(), AppInitError> {
     for (tier, after) in [(TierId::MobileLow, 10), (TierId::MobileHigh, 60)] {
         suspended_mid_trip_on(platform, tier, after)?;
@@ -719,11 +720,21 @@ fn suspended_mid_trip_on(platform: &mut Platform, tier: TierId, after: u32) -> R
         assert_eq!(held.1, drawn.1, "frame {index} from the return: instances, draws and skinned instances");
         let differ = held.0.iter().zip(&drawn.0).filter(|(a, b)| a != b).count();
         let most = held.0.iter().zip(&drawn.0).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
-        // But for a code apart in a few bytes, on either tier: the hub's probes, which Mobile-High's ground reads and
-        // Mobile-Low's characters (the player and the crowd), are composed again once the sky cube has turned, at a
-        // moment of the clouds' drift that rides on how long the paused hub took to come in real time. Line 48's two
-        // lavapipe runs of one commit drew Mobile-Low 3 bytes apart in one and Mobile-High 9 in the other. A tenth of
-        // a percent of the frame, at most a code: the stale sky that recomposition cured left up to 7 codes.
+        // But for a code apart in a few bytes, on either tier. The renderer that never holds draws every frame under
+        // the pause, and so turns its time-sliced work on (the sky cube's faces, a face a frame or every other, and
+        // the probe grid's relight, a quarter a frame) where the held one doesn't; how many frames that is rides on
+        // how long the hub took to come in, in real time. Once the run steps again each face and quarter is drawn at
+        // another tick of the clouds' drift in the two runs, and what reads the cube and the grid differs by a code:
+        // Mobile-High's ground and, on Mobile-Low, the characters (the player and the crowd). Reproduced on an M5
+        // Max's Metal (M6 line 50): every count of frames drawn under the pause moves the difference (Mobile-High up
+        // to 8 bytes a frame), and no count brings both rotations into step, so frames that equal exactly are out of
+        // the test's reach: the relight starts its slices over when the hub's grid arrives (`RelightSchedule::all`)
+        // and the cube's faces never start over, so on Mobile-High (a face and a slice a frame, of 6 and 4) which of
+        // them lead by a frame, their phase modulo 2, is fixed at the arrival, under the pause in one run and on the
+        // return in the other, and every frame after moves both together. Lavapipe's two runs of one commit on line
+        // 48 drew Mobile-Low 0 bytes apart and Mobile-High 9 at frame 26 in the first (job 151221113127), and
+        // Mobile-Low 3 at frame 30 in the second (151225378763). A tenth of a percent of the frame, at most a code:
+        // the stale sky that recomposition cured left up to 7 codes.
         let (bytes, codes) = (held.0.len() / 1000, 1);
         assert!(
             differ <= bytes && most <= codes,

@@ -879,8 +879,9 @@ impl CubeFrame {
 /// one, so a sky that moves every frame turns a face every `interval` frames as it always did; one after the cube
 /// has caught up starts again at the first face (+X), as the first fill leaves it, so a cube that has caught up
 /// turns the same way whatever came before (the relight's slices too, `ambient`'s `RelightSchedule`). The first
-/// frame drawn after held ones ([`Self::held`]) draws every face at once if any is due, and the cube has caught up.
-/// A texture written over in place counts as a change ([`Self::rewritten`]).
+/// frame drawn after held ones ([`Self::held`]) draws every face at once if any is due, and the cube has caught up:
+/// as a renderer that never held, when that frame doesn't move the sky (where it does, this one turns a face behind
+/// for as long as the sky moves). A texture written over in place counts as a change ([`Self::rewritten`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FaceSchedule {
     interval: u32,

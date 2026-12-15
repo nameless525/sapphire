@@ -582,6 +582,9 @@ struct RoomLook {
     frozen: bool,
     /// In place of a pond, a river with a fall ([`falls`], Z3's Q7): its surface drawn as the pond's.
     falls: bool,
+    /// In place of a pond, the nature zone's river round its fall on that zone's own land there, as its terrain
+    /// ([`nature_falls`], Z3's routed S1).
+    nature_falls: bool,
     /// Its pond names a water material its pack doesn't hold (M6 H7's review): a layout with its water fails to
     /// mount partway.
     lost_material: bool,
@@ -650,8 +653,10 @@ impl RoomLook {
     }
 
     /// A room's terrain (M6 W13c): one cell at the zone's origin, flat at 0, its −X half the first of two layers and
-    /// its +X half the second, each a white texel; and its field, which the simulation stands on.
-    fn terrain(cell_size: f32) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
+    /// its +X half the second, each a white texel; and its field, which the simulation stands on. With `nature`,
+    /// its heights are the nature zone's land from [`NATURE_CORNER`] as its tiles hold them (Z3's routed S1).
+    fn terrain(cell_size: f32, nature: bool) -> (TerrainLayers, TerrainTile, CookedTerrainField) {
+        use sapphire_synthetic_zone::nature::land;
         let side = cell_size as u32 + 1;
         let mut file = TileFile::filled(side, Control::default(), [255; 4], 0, [0, 0]);
         for j in 0..side {
@@ -660,7 +665,18 @@ impl RoomLook {
                 file.control[index] = Control { base: 1, ..Control::default() }.pack();
             }
         }
-        let range = HeightRange { min: 0.0, max: 1.0 };
+        let range = if nature {
+            for j in 0..side {
+                for i in 0..side {
+                    let index = file.index_of(i, j);
+                    let at = [NATURE_CORNER[0] + i as f32, NATURE_CORNER[1] + j as f32];
+                    file.heights[index] = land::quantize(land::height(at));
+                }
+            }
+            land::HEIGHTS
+        } else {
+            HeightRange { min: 0.0, max: 1.0 }
+        };
         let field = CookedTerrainField::of_tiles(side, range, [(CellCoord { x: 0, z: 0 }, &file)]);
         let tile = TerrainTile::of(CellCoord { x: 0, z: 0 }, file, 1, [range.min, range.max], None);
         // A format the renderer reads, so a stage draws it (M6 W14c: a layout of the room stands it).
@@ -713,7 +729,13 @@ impl RoomLook {
                 .push(PackAsset::encode(id, AssetKind::Material, Codec::Lz4, &bytes, Vec::new(), 3).unwrap());
         }
         let frozen = self.frozen;
-        let pond = if self.falls { Some(falls()) } else { self.water.then(|| pond(frozen)) };
+        let pond = if self.nature_falls {
+            Some(nature_falls())
+        } else if self.falls {
+            Some(falls())
+        } else {
+            self.water.then(|| pond(frozen))
+        };
         if let Some((_, mesh)) = &pond {
             let bytes = mesh.to_cooked().expect("a water mesh").into_vec();
             let id = Self::water_id(room);
@@ -763,8 +785,8 @@ impl RoomLook {
             }
             id
         });
-        let terrain = self.terrain.then(|| {
-            let (layers, tile, field) = Self::terrain(SMALL.cell_size);
+        let terrain = (self.terrain || self.nature_falls).then(|| {
+            let (layers, tile, field) = Self::terrain(SMALL.cell_size, self.nature_falls);
             let (layers_id, tile_id) = Self::terrain_ids(room);
             let bytes = layers.to_cooked().expect("a table").into_vec();
             assets.push(
@@ -968,6 +990,54 @@ fn falls() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
     (volume, mesh)
 }
 
+/// Where a room's [`RoomLook::nature_falls`] stands in the nature zone: its origin's `(x, z)` there, 16 m west and
+/// 12 m north of the fall's lip, so its first cell holds the lip, the step, the reach's last metres and the pool.
+const NATURE_CORNER: [f32; 2] = [210.0, -440.0];
+
+/// The nature zone's river moved into a room by [`NATURE_CORNER`] (Z3's routed S1), and its drawn surface: one
+/// triangle over its plunge pool, as [`falls`] draws its own.
+fn nature_falls() -> (sapphire_zone::CookedWaterVolume, sapphire_zone::WaterMesh) {
+    use sapphire_zone::water::{InfoTexture, WaterVertex};
+    let [x, z] = NATURE_CORNER;
+    let body = sapphire_synthetic_zone::nature::water()
+        .into_iter()
+        .find(|body| matches!(body.shape, sapphire_zone::WaterShape::River { .. }))
+        .expect("the nature zone's river");
+    let sapphire_zone::WaterShape::River { mut points } = body.shape else { unreachable!() };
+    for point in &mut points {
+        point.at = [point.at[0] - x, point.at[1], point.at[2] - z];
+    }
+    let shape = sapphire_zone::WaterShape::River { points };
+    let (bounds_min, bounds_max) = shape.bounds();
+    let volume = sapphire_zone::CookedWaterVolume {
+        id: sapphire_core::Name::new("nature falls").as_u64(),
+        name: "nature falls".to_owned(),
+        shape,
+        surface: sapphire_zone::WaterSurface::Liquid,
+        swim: true,
+        bounds_min,
+        bounds_max,
+    };
+    let vertex = |x: f32, z: f32| WaterVertex { position: [x, -0.5, z], uv: [x, z] };
+    let mesh = sapphire_zone::WaterMesh {
+        body: volume.id,
+        kind: sapphire_zone::WaterKind::River,
+        vertices: vec![vertex(14.0, 14.0), vertex(22.0, 14.0), vertex(22.0, 22.0)],
+        indices: vec![0, 1, 2],
+        bounds_min: [14.0, -0.5, 14.0],
+        bounds_max: [22.0, -0.5, 22.0],
+        info: InfoTexture {
+            origin: [12.0, 12.0],
+            texel: 4.0,
+            width: 3,
+            height: 3,
+            flow_scale: 0.0,
+            texels: vec![sapphire_zone::water::drawn::texel(1.0, -32.0, [0.0; 2]); 9],
+        },
+    };
+    (volume, mesh)
+}
+
 /// `count` atmosphere volumes, spheres of 4 m 8 m apart along +X from the room's middle, each lifting the
 /// exposure, cooked.
 fn atmosphere(count: usize) -> sapphire_zone::CookedAtmosphere {
@@ -1097,7 +1167,7 @@ fn the_zone_walks_prints_go_by_the_layer_under_each_step() {
     let zone = server.load_with::<Zone>(SyntheticZone::room_id(0), LoadPriority::Critical).expect("loading");
     let read = server.finish_cpu(&zone, &|| Duration::from_secs(30)).expect("it loads");
     let presentation = &read.view().presentation;
-    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size);
+    let (_, tile, _) = RoomLook::terrain(SMALL.cell_size, false);
     let cooked = tile.to_cooked().expect("a tile");
     let layers = sapphire_zone::GroundLayers::of_tiles([TerrainTile::read(&cooked).expect("it reads")]);
     let layers = layers.expect("one tile");
@@ -2147,6 +2217,77 @@ fn a_camera_at_a_fall_and_under_ice_dives_where_the_water_holds_it_and_the_sun_r
             let bends = packet.vfx.distortions.len();
             assert_eq!(bends, usize::from(dives && at.y < surface.unwrap_or(0.0)), "at {at}: the wobble");
         }
+    }
+}
+
+/// A camera at the nature zone's fall on its own land (Z3's routed S1), at exact points, the stage standing on the
+/// zone's statics as a trip's fight stands it: where the land once left a hollow under the upper reach's last 2 m,
+/// a camera 2 m behind a player under the sheet is under the reach's bed, in no water, so no fog and no dive; behind
+/// the curtain, over the plunge pool and under the sheet, in none either; in the sheet and in the pool, the water's
+/// fog and, by day on Desktop-Low, the dive's caustics.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hollow() {
+    use sapphire_synthetic_zone::nature::land;
+    let settings = small_settings();
+    let looks = [RoomLook { nature_falls: true, ..RoomLook::default() }];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    let tiers = TierTable::shipped();
+    let tier = tiers.tiers().iter().find(|tier| tier.id == TierId::DesktopLow).expect("a tier");
+    let _old = walk.content.renderer_rebuilt();
+    let mut renderer = Renderer::new(&walk.gpu, FORMAT, tier.render_settings()).expect("renderer");
+    walk.content.character(&mut renderer, &walk.gpu).expect("the character");
+    walk.renderer = renderer;
+    walk.scene.resend_instances();
+    walk.scene.set_world_tier(tier.id);
+    walk.scene.set_day(12.0, None);
+    walk.look_from(Vec3::new(16.0, 2.0, 16.0));
+    walk.trip(0, settings);
+    walk.holds();
+    // The zone's statics, its terrain among them, as a trip's fight stands the stage on them.
+    let bytes = walk.content.cooked_bytes(room(0).zone).expect("the room's zone");
+    let read = Zone::read(bytes).expect("it reads");
+    let simulation = &read.simulation;
+    let statics = sapphire_gameplay::zone::zone_statics(None, simulation.terrain.as_ref(), &simulation.water)
+        .expect("the statics");
+    walk.scene.stand_on(Arc::new(PhysicsWorld::new(statics, 0).expect("a world")));
+    walk.frame();
+    walk.frame();
+    // `s` metres down the river from the lip and `y` up, in the room: the reach's surface at 3.5 m, the sheet's at
+    // 1.26 m 1.5 m down its run and reaching 0.75 m under that, the pool's at −0.5 m.
+    let land::Cliff { lip, along, .. } = land::CLIFF;
+    let at = |s: f32, y: f32| {
+        Vec3::new(lip[0] + along[0] * s - NATURE_CORNER[0], y, lip[1] + along[1] * s - NATURE_CORNER[1])
+    };
+    let sheet = 3.5 - 4.0 * 1.5 / 1.2f32.hypot(2.4);
+    let eyes = [
+        (at(-1.5, 1.5), None),
+        (at(-0.6, 1.8), None),
+        (at(1.5, 0.2), None),
+        (at(1.5, 1.0), Some(sheet)),
+        (at(1.5, -1.0), Some(-0.5)),
+    ];
+    let stand = walk.scene.zone.as_ref().expect("a zone").stand;
+    for (at, surface) in eyes {
+        let eye = at - stand;
+        walk.scene.camera_mut().set_view(eye, Vec3::new(1.0, 0.0, 0.2), 0.75);
+        let mut seen = None;
+        walk.frame_seeing(|packet| seen = Some(packet.clone()));
+        let packet = seen.expect("a packet");
+        let seconds = shader_time(packet.time_seconds);
+        let camera = packet.main_view().expect("a view").camera;
+        let twin = walk.scene.water_twin().under(camera.position + stand, seconds, walk.scene.water_floor());
+        let near = |got: Option<f32>| match (got, surface) {
+            (Some(got), Some(surface)) => (got - surface).abs() < 1e-3,
+            (got, surface) => got.is_none() && surface.is_none(),
+        };
+        let twin = twin.map(|twin| twin.surface_y);
+        assert!(near(twin), "the twin at {at}: {twin:?}, not {surface:?}");
+        let packet_surface = packet.underwater.map(|water| water.surface_y + stand.y);
+        assert!(near(packet_surface), "the packet at {at}: {packet_surface:?}, not {surface:?}");
+        let stats = walk.renderer.stats();
+        assert_eq!(stats.fog.underwater, surface.is_some(), "at {at}: the water's fog");
+        assert_eq!(stats.water.dive_passes, u32::from(surface.is_some()), "at {at}: the sun's caustics");
     }
 }
 

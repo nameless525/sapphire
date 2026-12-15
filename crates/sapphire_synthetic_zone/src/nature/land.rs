@@ -653,8 +653,8 @@ pub const RIM_RISE: f32 = 16.0;
 pub const RIM_WIDTH: f32 = 120.0;
 
 /// The falls' cliff (M6 W22): the river's upper reach stands on a shelf [`FALL_DROP`](super::FALL_DROP) over the
-/// rest, ending in one step across the river [`CLIFF_BACK`] metres above its lip, so the water goes over a ledge
-/// of rock, the pool at its foot.
+/// rest, ending in one step across the river at its lip ([`cliff_step`]), so the water goes over a ledge of rock,
+/// the pool at its foot.
 pub struct Cliff {
     /// The fall's lip `(x, z)` and the way the river runs over it, a unit vector.
     pub lip: [f32; 2],
@@ -669,9 +669,12 @@ pub struct Cliff {
     pub pool_depth: f32,
 }
 
-/// How far above the lip, along the river, the cliff's step stands, and how wide the step is, in metres: the
-/// ground drops a sample upstream of the sheet's top on both cooks, so no ground crosses the falling water.
-pub const CLIFF_BACK: f32 = 2.0;
+/// How far down the river the cliff's step falls from its shelf to the land below, in metres, from the step's line
+/// ([`cliff_step`]). Over the river that line is the lip's, so the upper reach stands on its bed to the brink and
+/// none of it hangs over air (Z3's routed S1: the step stood 2 m upstream before, leaving the reach's last 2 m over
+/// a hollow 4 m high that the simulation read as the reach's water). The step falls past the lip faster than the
+/// sheet does, on the desktops' 1 m samples and the phones' 2 m, so no ground crosses its surface
+/// (`the_falls_reach_stands_on_its_bed_to_the_lip_and_its_sheet_clears_the_step`).
 pub const CLIFF_STEP: f32 = 1.0;
 
 /// The falls' cliff: 14 m to the west of the river whole, where the nature walk's start keeps its ground, 28 m
@@ -790,7 +793,7 @@ fn cliff(at: [f32; 2], ground: f32, reach: f32, original: f32) -> f32 {
     below -= pool_depth * sunk * (1.0 - smoothstep(-1.0, 0.5, reach));
     let above = wet(ground + super::FALL_DROP, reach, upper);
     let step = cliff_step(t);
-    let up = 1.0 - smoothstep(step - CLIFF_STEP, step, s);
+    let up = 1.0 - smoothstep(step, step + CLIFF_STEP, s);
     let target = below + (above - below) * up;
     (target - original) * weight
 }
@@ -798,14 +801,14 @@ fn cliff(at: [f32; 2], ground: f32, reach: f32, original: f32) -> f32 {
 /// How far the falls' cliff wanders upstream of its step over the river, in metres, away from the river.
 pub const CLIFF_WANDER: f32 = 2.0;
 
-/// Where along the river the falls' cliff steps down `t` metres across it, east positive: [`CLIFF_BACK`] above the
-/// lip within 6 m of the river, so the fall's lip, its sheet and its pool stand as H8b measured them, and
-/// wandering up to [`CLIFF_WANDER`] further upstream past 12 m, on noise across the cliff, so its face isn't a rule's
-/// straight line.
+/// Where along the river, from the lip, the falls' cliff steps down `t` metres across it, east positive: the shelf
+/// holds to this line and falls over [`CLIFF_STEP`] past it. At the lip within 6 m of the river, so the reach's bed
+/// holds to the brink and the fall's lip, its sheet and its pool stand as H8b measured them, and wandering up to
+/// [`CLIFF_WANDER`] upstream past 12 m, on noise across the cliff, so its face isn't a rule's straight line.
 #[must_use]
 pub fn cliff_step(t: f32) -> f32 {
     let wander = 0.5 + 0.5 * value_noise(t / 9.0, 0.5, 0x7c1f);
-    -CLIFF_BACK - CLIFF_WANDER * wander * smoothstep(6.0, 12.0, t.abs())
+    -CLIFF_WANDER * wander * smoothstep(6.0, 12.0, t.abs())
 }
 
 /// A cut in the terrain (M6 W13c): every square whose −X −Z sample lies in it, `min` to `max` `(x, z)` in whole
@@ -1171,10 +1174,10 @@ mod tests {
         assert!(checked > 500_000, "{checked} samples");
     }
 
-    /// The falls' cliff (M6 W22): across the river and either side of it, the land a few metres above the step
-    /// stands 3 to 5 m over the land a few metres below it, whole within the cliff's width, with the step a sample
-    /// or two upstream of the fall's lip on both cooks and wandering further upstream away from the river; the
-    /// pool at its foot lies deeper than the bed.
+    /// The falls' cliff (M6 W22): across the river and either side of it, the land a metre above the step stands
+    /// 3 to 6 m over the land a metre below it (the most beside the river, over the pool), whole within the cliff's
+    /// width, with the step at the fall's lip over the river and wandering upstream away from it; the pool at its
+    /// foot lies deeper than the bed.
     #[test]
     fn the_falls_stand_on_a_cliff_over_their_pool() {
         let Cliff { lip, along, west, east, pool, pool_depth, .. } = CLIFF;
@@ -1183,23 +1186,102 @@ mod tests {
             |s: f32, t: f32| [lip[0] + along[0] * s + across[0] * t, lip[1] + along[1] * s + across[1] * t];
         for t in [-west + 2.0, -8.0, -5.0, 0.0, 5.0, 10.0, 20.0, east - 2.0] {
             let step = cliff_step(t);
-            assert!((-CLIFF_BACK - CLIFF_WANDER..=-CLIFF_BACK).contains(&step), "the step at {step} m");
+            assert!((-CLIFF_WANDER..=0.0).contains(&step), "the step at {step} m");
             if t.abs() <= 6.0 {
-                assert_eq!(step, -CLIFF_BACK, "the step over the river");
+                assert_eq!(step, 0.0, "the step over the river, at the lip");
             }
-            let (above, below) = (height(at(step - CLIFF_STEP - 1.0, t)), height(at(step + 1.0, t)));
+            let (above, below) = (height(at(step - 1.0, t)), height(at(step + CLIFF_STEP + 1.0, t)));
             let drop = above - below;
-            assert!((3.0..=5.5).contains(&drop), "the cliff drops {drop} m {t} m across");
-        }
-        // Downstream of the step, nothing stands over the fall's sheet's top or the lower reach's surface beside it.
-        for t in [-3.0, 0.0, 3.0] {
-            for s in [-CLIFF_BACK + 0.5, 0.0, 1.5, 2.7] {
-                let ground = height(at(s, t));
-                assert!(ground < WATER_HEIGHT, "{ground} m under the fall at {s}, {t}");
-            }
+            assert!((3.0..=6.0).contains(&drop), "the cliff drops {drop} m {t} m across");
         }
         let bed = height(at(14.0, 0.0));
         assert!(height(pool) < bed - pool_depth * 0.5, "the pool at {} m, the bed at {bed} m", height(pool));
+    }
+
+    /// The falls' reach on its bed and its sheet clear of the step (Z3's routed S1), on the ground as the cooks hold
+    /// it: the simulation's field (the desktops' 1 m samples) and the phones' drawn tiles (every second sample).
+    ///
+    /// - **The reach holds its bed to the lip:** over its last 2 m, where the step once left a hollow 4 m high under
+    ///   it, its water stands no deeper on the field than the bed's metre (`wet`); within the metre before the
+    ///   lip, under 2.5 m, where a triangle reaches across the lip's line to a sample past it.
+    /// - **No ground crosses the falling water:** the sheet leaves the lip at the river's speed there, `v`, and falls
+    ///   `g x² / (2 v²)` past it, while the simulation reads its surface on the line from lip to foot; the lower of
+    ///   the two (the line, over the whole run, at the nature fall's 3 m/s) stands over both cooks' ground across
+    ///   the river by [`SHEET_CLEAR`], the step falling its 4 to 5 m over a sample or two where the sheet falls
+    ///   0.5 m. Past the brink, the ground stands under the sheet's whole thickness too ([`FALL_SHEET`] square to
+    ///   it), clear of the banks; at the brink the sheet runs over its ledge.
+    #[test]
+    fn the_falls_reach_stands_on_its_bed_to_the_lip_and_its_sheet_clears_the_step() {
+        use sapphire_zone::terrain::halve;
+        use sapphire_zone::water::FALL_SHEET;
+        use sapphire_zone::water::river::stretch_falls;
+        const GRAVITY: f32 = 9.81;
+        /// How far over both cooks' ground the sheet's surface stands at the least, and from how far past the lip
+        /// the ground stands under its whole thickness, in metres.
+        const SHEET_CLEAR: f32 = 0.4;
+        const BRINK: f32 = 0.3;
+        let Cliff { lip, along, .. } = CLIFF;
+        let across = [along[1], -along[0]];
+        let at =
+            |s: f32, t: f32| [lip[0] + along[0] * s + across[0] * t, lip[1] + along[1] * s + across[1] * t];
+        let points = water()
+            .into_iter()
+            .find_map(|body| match body.shape {
+                WaterShape::River { points } => Some(points),
+                _ => None,
+            })
+            .expect("the river");
+        let fall =
+            (0..points.len() - 1).find(|&k| stretch_falls(points[k].at, points[k + 1].at)).expect("a fall");
+        let (top, foot) = (points[fall], points[fall + 1]);
+        assert_eq!([top.at[0], top.at[2]], lip, "the cliff's lip is the fall's");
+        let run = (foot.at[0] - top.at[0]).hypot(foot.at[2] - top.at[2]);
+        // The cliff's way is the line's in plan, and the river is narrow enough that the step holds at the lip all
+        // across it and a metre past either bank (`cliff_step` is 0 within 6 m of the river).
+        let way = [(foot.at[0] - top.at[0]) / run, (foot.at[2] - top.at[2]) / run];
+        assert!(
+            (way[0] - along[0]).hypot(way[1] - along[1]) < 1e-3,
+            "the cliff's way {along:?}, the line's {way:?}"
+        );
+        let half = top.width / 2.0;
+        assert!(half + 1.0 <= 6.0, "a river {} m wide at the lip", top.width);
+        let drop = top.at[1] - foot.at[1];
+        let reach = FALL_SHEET * run.hypot(drop) / run;
+        let line = |s: f32| top.at[1] - drop * s / run;
+        let arc = |s: f32| top.at[1] - GRAVITY * s * s / (2.0 * top.speed * top.speed);
+        let desktop = terrain_field();
+        let cell =
+            CellCoord { x: (lip[0] / CELL_SIZE).floor() as i32, z: (lip[1] / CELL_SIZE).floor() as i32 };
+        let mut phones =
+            CookedTerrainField::of_tiles(TILE_SIDE / 2 + 1, HEIGHTS, [(cell, &halve(&tile(cell)))]);
+        phones.spacing = 2.0 * SPACING;
+        let (mut deepest, mut clear, mut under) = ([0.0f32; 2], f32::MAX, f32::MAX);
+        let steps = (half * 10.0).round() as i32;
+        for k in -steps..=steps {
+            let t = k as f32 * 0.1;
+            for m in -300..=300 {
+                let s = m as f32 * 0.01;
+                let [x, z] = at(s, t);
+                let ground = desktop.height_at(x, z).expect("the field");
+                if (-2.0..=0.0).contains(&s) {
+                    let band = usize::from(s > -1.0);
+                    deepest[band] = deepest[band].max(top.at[1] - ground);
+                }
+                if s > 0.0 && s <= run {
+                    let sheet = line(s).min(arc(s));
+                    let drawn = phones.height_at(x, z).expect("the phones' tile");
+                    clear = clear.min(sheet - ground).min(sheet - drawn);
+                    if s >= BRINK && t.abs() <= half - 0.5 {
+                        under = under.min(sheet - reach - ground);
+                    }
+                }
+            }
+        }
+        assert!(deepest[0] <= 1.0 && deepest[1] <= 2.5, "the reach's water over its bed: {deepest:?} m");
+        assert!(clear >= SHEET_CLEAR, "the sheet over the ground by {clear} m");
+        assert!(under >= 0.25, "past the brink, the sheet's underside over the ground by {under} m");
+        // The arc at the lip's speed stands over the line over the whole run, so the line is the sheet that binds.
+        assert!((1..=100).all(|k| arc(run * k as f32 / 100.0) >= line(run * k as f32 / 100.0)));
     }
 
     /// The rim (M6 W22) stands the zone's edge higher than the land inside it, but toward the coast's sea and

@@ -901,6 +901,87 @@ mod tests {
         }
     }
 
+    /// The nature zone's terrain as the simulation's rays read it: the first ground straight down from a height
+    /// within the reach, and ground over a height within it, the underside of the one-sided field.
+    #[derive(Clone, Copy)]
+    struct Land<'a>(&'a sapphire_zone::terrain::CookedTerrainField);
+
+    impl Floor for Land<'_> {
+        fn below(&self, x: f32, from_y: f32, z: f32, reach: f32) -> Option<f32> {
+            self.0.height_at(x, z).filter(|&ground| ground <= from_y && from_y - ground <= reach)
+        }
+
+        fn ground_over(&self, x: f32, y: f32, z: f32, reach: f32) -> bool {
+            self.0.height_at(x, z).is_some_and(|ground| ground > y && ground - y <= reach)
+        }
+    }
+
+    /// The nature zone's fall on its own land (Z3's routed S1): the cliff steps down at the lip, so the upper reach
+    /// stands on its bed to the brink and none of it hangs over air. Where the land once left a hollow under the
+    /// reach's last 2 m, an eye (an orbit camera behind a player under the sheet) is under ground, in no water;
+    /// behind the curtain, over the plunge pool's surface and under the sheet, in none either; and across the fall
+    /// the twin answers what the simulation does over the zone's terrain.
+    #[test]
+    fn the_nature_falls_stand_on_their_cliff_with_no_water_behind_the_curtain() {
+        use sapphire_synthetic_zone::nature::{self, land};
+        let field = land::terrain_field();
+        let floor = Land(&field);
+        let shapes: Vec<WaterShape> = nature::water().into_iter().map(|body| body.shape).collect();
+        let twin = WaterTwin::new(shapes.iter().cloned().map(calm).collect::<Vec<_>>());
+        let kept = kept(&shapes);
+        let volumes = WaterVolumes::over(&kept, floor);
+        // `s` metres down the river from the lip, `t` across it, east positive.
+        let land::Cliff { lip, along, .. } = land::CLIFF;
+        let at = |s: f32, t: f32| {
+            Vec2::new(lip[0] + along[0] * s + along[1] * t, lip[1] + along[1] * s - along[0] * t)
+        };
+        let under =
+            |p: Vec2, y: f32| twin.under(Vec3::new(p.x, y, p.y), 0.0, floor).map(|under| under.surface_y);
+        let wet = |p: Vec2, y: f32| volumes.at(p.x, y, p.y).map(|sample| sample.surface_y);
+        // The sheet's surface `s` metres down its 2.68 m run, falling 4 m, and how far it reaches under that.
+        let run = 1.2f32.hypot(2.4);
+        let reach = sapphire_zone::water::FALL_SHEET * run.hypot(4.0) / run;
+        let top = |s: f32| 3.5 - 4.0 * s / run;
+        let (mut hollow, mut behind) = (0, 0);
+        for i in -30..=30 {
+            let s = i as f32 * 0.1;
+            for k in -6..=6 {
+                let t = k as f32 * 0.5;
+                let p = at(s, t);
+                let ground = field.height_at(p.x, p.y).expect("the zone's terrain");
+                for j in -30..=45 {
+                    let y = j as f32 * 0.1;
+                    let (sample, got) = (wet(p, y), under(p, y));
+                    match (sample, got) {
+                        (Some(wanted), got) => assert_eq!(got, Some(wanted), "in the water at {s}, {t}, {y}"),
+                        (None, Some(surface)) => {
+                            assert!(y <= surface + UNDER_REACH, "in reach at {s}, {t}, {y}: {surface}");
+                            assert_eq!(wet(p, surface), Some(surface), "a surface the simulation holds");
+                        }
+                        (None, None) => {}
+                    }
+                    // The old hollow: a camera's height over the pool, under the reach's last 2 m.
+                    if (-2.0..=-0.5).contains(&s) && (-0.4..=2.0).contains(&y) {
+                        assert!(y < ground, "the reach's bed at {s}, {t} stands at {ground} m, under {y}");
+                        assert_eq!((sample, got), (None, None), "under the reach's bed at {s}, {t}, {y}");
+                        hollow += 1;
+                    }
+                    // Behind the curtain: over the ground and past the near plane's reach over the pool's surface,
+                    // under the sheet.
+                    let pool = -0.5 + UNDER_REACH;
+                    if (0.5..=2.5).contains(&s) && y > ground.max(pool) + 0.05 && y < top(s) - reach - 0.05 {
+                        assert_eq!((sample, got), (None, None), "behind the curtain at {s}, {t}, {y}");
+                        behind += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            hollow > 3000 && behind > 1000,
+            "{hollow} points in the old hollow, {behind} behind the curtain"
+        );
+    }
+
     /// Where bodies overlap, the eye is in the one the simulation answers (Z3's F1): the highest surface over it
     /// first, whatever the zone's order, unless the eye is under that body's floor (an aqueduct's bed over a lake).
     #[test]

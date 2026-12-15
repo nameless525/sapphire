@@ -970,6 +970,83 @@ fn the_sky_cube_draws_every_face_first_then_one_a_frame() {
     }
 }
 
+/// M6 line 51: the cube draws no face while what it's drawn from stands still, nor for what it doesn't draw (the
+/// stars, the discs, the optics); a change draws all six in turn from +X, then none; and a face drawn again from
+/// the same inputs is the same face, so the cube that has caught up holds, to the byte, what a fresh renderer's
+/// first frame draws of the same sky.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_sky_cube_draws_no_face_while_the_sky_stands_still() {
+    let size = 32;
+    let settings = RenderSettings {
+        sky: SkySettings { cube_size: size, ..SkySettings::default() },
+        ..RenderSettings::default()
+    };
+    let new_harness = || {
+        let mut harness = Harness::new(settings, (64, 64));
+        harness.sky = tricolor();
+        let cirrus = harness.texture((16, 16), |u, v| [u, 0.0, v, 1.0]);
+        let clouds = harness.texture((16, 16), |u, v| [v, 0.0, u, u]);
+        let handle = harness.upload_clouds(&cloud_material([0.01, 0.02]), &clouds, &cirrus);
+        (harness, handle, [clouds, cirrus])
+    };
+    let (mut harness, handle, _maps) = new_harness();
+    let sky = |handle: MaterialHandle, seconds: f64, stars: f32| {
+        move |packet: &mut FramePacket| {
+            packet.time_seconds = seconds;
+            packet.sky_material = Some(handle);
+            packet.sky_layers.clouds =
+                CloudLight { lit: Vec3::X, cirrus: 0.8, coverage: 0.6, ..CloudLight::default() };
+            packet.sky_layers.stars = stars;
+            packet.sky_layers.sun = disc(Vec3::ONE, 5.0 + stars, Vec3::splat(0.2), 20.0);
+            packet.celestial.sphere = Quat::from_rotation_y(stars);
+        }
+    };
+    let read_faces = |harness: &Harness| {
+        let cube = harness.renderer.sky().cube_texture();
+        let bytes = cube.format().block_copy_size(None).expect("an uncompressed format");
+        let faces = std::array::from_fn::<_, { CUBE_FACES as usize }, _>(|face| face as u32);
+        read_layers(&harness.gpu, cube, &faces, bytes)
+    };
+    let faces = |harness: &Harness| {
+        let stats = harness.renderer.stats().sky;
+        (stats.cube_faces, stats.last_face)
+    };
+    harness.render(sky(handle, 0.0, 0.0));
+    assert_eq!(faces(&harness), (6, Some(5)), "the first frame fills the cube");
+    // The same sky, then one whose stars, sun disc and turn of the celestial sphere change, none of which the cube
+    // draws: no face.
+    for stars in [0.0, 0.0, 0.0, 0.5, 0.9] {
+        harness.render(sky(handle, 0.0, stars));
+        assert_eq!(faces(&harness), (6, None), "the sky stands still for the cube, stars at {stars}");
+    }
+    // The clouds drift a step: all six in turn, from +X, then none while the sky holds.
+    for face in 0..CUBE_FACES as u8 {
+        harness.render(sky(handle, 1.0, 0.9));
+        assert_eq!(faces(&harness), (7 + u64::from(face), Some(face)), "the turn after a change");
+    }
+    for _ in 0..3 {
+        harness.render(sky(handle, 1.0, 0.9));
+        assert_eq!(faces(&harness), (12, None), "caught up");
+    }
+    // The same sky drawn whole on a fresh renderer's first frame: every face the same, to the byte.
+    let turned = read_faces(&harness);
+    let (mut fresh, fresh_handle, _fresh_maps) = new_harness();
+    fresh.render(sky(fresh_handle, 1.0, 0.0));
+    assert!(read_faces(&fresh) == turned, "a face drawn again from the same inputs is the same face");
+    // A change two faces in: all six again, going on from the third, as a sky that moves every frame turns.
+    harness.render(sky(handle, 2.0, 0.9));
+    harness.render(sky(handle, 2.0, 0.9));
+    harness.render(sky(handle, 3.0, 0.9));
+    assert_eq!(faces(&harness), (15, Some(2)));
+    for face in [3, 4, 5, 0, 1] {
+        harness.render(sky(handle, 3.0, 0.9));
+        assert_eq!(faces(&harness).1, Some(face));
+    }
+    harness.render(sky(handle, 3.0, 0.9));
+    assert_eq!(faces(&harness), (20, None), "caught up again");
+}
+
 /// Samples `cube` the way its readers will, through a cube view: a `width` × `height`
 /// equirectangular panorama (u around +Y from +X toward +Z, v down from +Y), in `Rgba16Float`.
 fn panorama(gpu: &GpuContext, cube: &wgpu::TextureView, (width, height): (u32, u32)) -> Vec<Vec3> {

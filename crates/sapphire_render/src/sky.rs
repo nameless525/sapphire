@@ -102,6 +102,14 @@
 //!   Mobile-High, a face every frame; 64² on Mobile-Low, a face every other frame (a full cube
 //!   every 0.4 s at 30 fps). The first recorded frame draws all six faces, so the cube is never
 //!   empty.
+//! - **Only while the sky moves** (M6 line 51, `FaceSchedule`): a face drawn again from the same
+//!   inputs is the same face, so faces are due only once what they're drawn from changes (the cube's
+//!   share of the sky's uniforms and of the frame's, which carry the hour, the weather, the look's
+//!   sky, the clouds' drift and a zone's sky and fog; the material's group, the sky's own and the
+//!   variant, which carry a texture streamed in, a storm's noise and new shaders). A change makes all
+//!   six due, drawn at the tier's rate in turn; a still sky (a pause, a held hour without drifting
+//!   clouds) draws none once the six have caught up. A cube that has caught up starts its next turn
+//!   at +X, so two renderers that reach the same still sky by different ways turn alike from there.
 //! - **Faces** are WebGPU's (+X, −X, +Y, −Y, +Z, −Z), each oriented as a cube-map lookup reads
 //!   it; the face pass draws the same shader through a view of the face (`cube_face_camera`).
 //! - It is a persistent texture, outside the frame graph like the renderer's buffers: its pass
@@ -167,6 +175,8 @@ use sapphire_rhi::{GpuContext, wgpu};
 use serde::{Deserialize, Serialize};
 
 use crate::ambient::SKY_JUMP;
+use crate::fog::GpuFog;
+use crate::gpu_types::FrameUniforms;
 use crate::materials::{MaterialHandle, Materials};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::{FrameGroup, Layouts, SCENE_COLOR_FORMAT};
@@ -477,7 +487,8 @@ impl SkyLook {
 }
 
 /// Which of the cube's faces still show a sky that was there before a jump (M6 Z3): every one from the frame the sky
-/// jumps, less those drawn since.
+/// jumps, less those drawn since, and none once the cube has caught up with what it's drawn from (M6 line 51: a jump
+/// in what the cube doesn't draw, the stars or the optics, leaves every face as it was).
 #[derive(Clone, Copy, Debug, Default)]
 struct FaceTurn {
     /// The last recorded frame's sky.
@@ -487,14 +498,18 @@ struct FaceTurn {
 }
 
 impl FaceTurn {
-    /// A recorded frame of the sky `look`, whose cube draws `faces`.
-    fn follow(&mut self, look: SkyLook, faces: Range<u32>) {
+    /// A recorded frame of the sky `look`, whose cube draws `faces`, and after them has `caught_up`
+    /// ([`FaceSchedule::caught_up`]).
+    fn follow(&mut self, look: SkyLook, faces: Range<u32>, caught_up: bool) {
         if self.look.is_some_and(|last| look.jumped(&last)) {
             self.old = 0b11_1111;
         }
         self.look = Some(look);
         for face in faces {
             self.old &= !(1 << face);
+        }
+        if caught_up {
+            self.old = 0;
         }
     }
 }
@@ -748,33 +763,103 @@ struct SkyCube {
     view: wgpu::TextureView,
     schedule: FaceSchedule,
     turn: FaceTurn,
-    /// [`Self::schedule`] and [`Self::turn`] before the last recorded frame took its faces, and the counters of
-    /// [`SkyStats`] that followed, for [`Sky::frame_lost`].
-    before: (FaceSchedule, FaceTurn, u64, Option<u8>),
+    /// What the last recorded frame drew its faces from, or would have.
+    drawn_from: Option<CubeInputs>,
+    /// What the last recorded frame changed, for [`Sky::frame_lost`].
+    before: CubeBefore,
 }
 
-/// Which cube faces each recorded frame draws: all six the first time, then one every
-/// `interval` frames, in order.
+/// [`SkyCube`]'s schedule, turn and inputs before the last recorded frame took its faces, and the counters of
+/// [`SkyStats`] that followed.
+#[derive(Clone, Debug)]
+struct CubeBefore {
+    schedule: FaceSchedule,
+    turn: FaceTurn,
+    drawn_from: Option<CubeInputs>,
+    cube_faces: u64,
+    last_face: Option<u8>,
+}
+
+/// What the cube's faces are drawn from (M6 line 51): the cube's share of the sky's uniforms and of the frame's,
+/// the variant and the groups it binds. A face drawn again from the same is the same face, so a face is due only
+/// once these change ([`FaceSchedule`]). The uniforms compare as bits, so a NaN is the same input every frame.
+#[derive(Clone, Debug)]
+struct CubeInputs {
+    uniforms: SkyUniforms,
+    frame: CubeFrame,
+    /// The variant, which new shaders replace.
+    pipeline: wgpu::RenderPipeline,
+    /// The material's group 3, made again when a texture of it is raised or lowered, or its payload replaced.
+    material: wgpu::BindGroup,
+    /// The sky's group 2, made again when the storm's noise is first made.
+    group: wgpu::BindGroup,
+}
+
+impl PartialEq for CubeInputs {
+    fn eq(&self, other: &Self) -> bool {
+        bytemuck::bytes_of(&self.uniforms) == bytemuck::bytes_of(&other.uniforms)
+            && bytemuck::bytes_of(&self.frame) == bytemuck::bytes_of(&other.frame)
+            && self.pipeline == other.pipeline
+            && self.material == other.material
+            && self.group == other.group
+    }
+}
+
+/// The frame's uniforms a cube face reads (`sky.wgsl` through `sky_color` and `fogged_sky`, `frame.wgsl`): toward
+/// the key light, the gradient and the fog's layers. Not the frame's time, which only the stars read, nor its fog
+/// volumes or the water the camera is in, which the cube's variants are built without (`Builder::pipeline`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct CubeFrame {
+    sun_direction: [f32; 4],
+    sky: [[f32; 4]; 3],
+    fog: GpuFog,
+}
+
+impl CubeFrame {
+    fn of(frame: &FrameUniforms) -> Self {
+        Self {
+            sun_direction: frame.sun_direction,
+            sky: [frame.sky_zenith, frame.sky_horizon, frame.sky_ground],
+            fog: frame.fog,
+        }
+    }
+}
+
+/// Which cube faces each recorded frame draws: all six the first time; then, once what they're drawn from
+/// changes (M6 line 51, [`CubeInputs`]), one every `interval` frames in turn until all six have been drawn since
+/// the last change; and none while it stands still. A change while faces are still due goes on from the next
+/// one, so a sky that moves every frame turns a face every `interval` frames as it always did; one after the cube
+/// has caught up starts again at the first face (+X), as the first fill leaves it, so a cube that has caught up
+/// turns the same way whatever came before (the relight's slices too, `ambient`'s `RelightSchedule`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FaceSchedule {
     interval: u32,
-    /// Frames recorded since the last face was drawn.
+    /// Frames recorded with a face due since the last face was drawn.
     waited: u32,
     next_face: u32,
+    /// Faces still to draw since what they're drawn from last changed, 0 to [`CUBE_FACES`].
+    due: u32,
     /// Whether every face has been drawn once.
     filled: bool,
 }
 
 impl FaceSchedule {
     fn new(interval: u32) -> Self {
-        Self { interval: interval.max(1), waited: 0, next_face: 0, filled: false }
+        Self { interval: interval.max(1), waited: 0, next_face: 0, due: 0, filled: false }
     }
 
-    /// The faces the next recorded frame draws.
-    fn faces_due(&mut self) -> Range<u32> {
+    /// The faces the next recorded frame draws, whose inputs `changed` since the last recorded frame's.
+    fn faces_due(&mut self, changed: bool) -> Range<u32> {
         if !self.filled {
-            self.filled = true;
-            return 0..6;
+            *self = Self { filled: true, ..Self::new(self.interval) };
+            return 0..CUBE_FACES;
+        }
+        if changed {
+            self.due = CUBE_FACES;
+        }
+        if self.due == 0 {
+            return 0..0;
         }
         self.waited += 1;
         if self.waited < self.interval {
@@ -782,8 +867,14 @@ impl FaceSchedule {
         }
         self.waited = 0;
         let face = self.next_face;
-        self.next_face = (face + 1) % 6;
+        self.due -= 1;
+        self.next_face = if self.due == 0 { 0 } else { (face + 1) % CUBE_FACES };
         face..face + 1
+    }
+
+    /// Every face shows what the last recorded frame drew them from.
+    fn caught_up(&self) -> bool {
+        self.filled && self.due == 0
     }
 
     /// Goes back to `before`, as the last call to [`Self::faces_due`] found it, since the frame
@@ -1149,7 +1240,7 @@ impl Sky {
         let interval = interval.clamp(1, SkySettings::MAX_CUBE_INTERVAL);
         self.settings.cube_interval = interval;
         self.cube.schedule.interval = interval;
-        self.cube.before.0.interval = interval;
+        self.cube.before.schedule.interval = interval;
     }
 
     /// Draws with `pipelines` from the next frame, which draws every face of the cube again, as
@@ -1353,13 +1444,15 @@ impl Sky {
     }
 
     /// The prepared frame's uniforms, the main pass's draw, and the cube faces this frame
-    /// updates (none unless one is due), for [`Renderer::record`](crate::Renderer::record), and whether the cube,
-    /// with those, still shows the sky from before it last jumped on some face (M6 Z3).
+    /// updates (none unless one is due: the first frame, or what they're drawn from changed, `frame` among it),
+    /// for [`Renderer::record`](crate::Renderer::record), and whether the cube, with those, still shows the sky
+    /// from before it last jumped on some face (M6 Z3).
     /// Without a prepared frame (a bug the renderer's own `record` catches first), it draws the
     /// default sky with every layer off.
     pub(crate) fn record<'a>(
         &'a mut self,
         materials: &'a [crate::materials::MaterialRecord],
+        frame: &FrameUniforms,
     ) -> (SkyUniforms, &'a wgpu::Buffer, SkyDraw<'a>, Option<CubePass<'a>>, bool) {
         let prepared = self.prepared.take();
         let look = prepared.as_ref().map(|prepared| prepared.look);
@@ -1368,34 +1461,51 @@ impl Sky {
                 (p.uniforms, p.material, p.layers)
             });
         let material = materials[material.index()].bind_group();
-        self.cube.before = (self.cube.schedule, self.cube.turn, self.stats.cube_faces, self.stats.last_face);
-        let faces = self.cube.schedule.faces_due();
+        let built = "`prepare` builds every variant its sky material can draw, the plainest at creation";
+        let pipeline = self.pipelines.main[layers.index()].as_ref().expect(built);
+        let cube_pipeline = self.pipelines.cube[layers.cube_index()].as_ref().expect(built);
+        let inputs = CubeInputs {
+            uniforms: uniforms.cube_share(),
+            frame: CubeFrame::of(frame),
+            pipeline: cube_pipeline.clone(),
+            material: material.clone(),
+            group: self.bind_group.clone(),
+        };
+        let changed = self.cube.drawn_from.as_ref() != Some(&inputs);
+        self.cube.before = CubeBefore {
+            schedule: self.cube.schedule,
+            turn: self.cube.turn,
+            drawn_from: self.cube.drawn_from.replace(inputs),
+            cube_faces: self.stats.cube_faces,
+            last_face: self.stats.last_face,
+        };
+        let faces = self.cube.schedule.faces_due(changed);
         if let Some(look) = look {
-            self.cube.turn.follow(look, faces.clone());
+            self.cube.turn.follow(look, faces.clone(), self.cube.schedule.caught_up());
         }
         self.stats.last_face = None;
         if !faces.is_empty() {
             self.stats.cube_faces += u64::from(faces.len() as u32);
             self.stats.last_face = Some((faces.end - 1) as u8);
         }
-        let built = "`prepare` builds every variant its sky material can draw, the plainest at creation";
-        let pipeline = self.pipelines.main[layers.index()].as_ref().expect(built);
         let draw = SkyDraw { pipeline, bind_group: &self.bind_group, material };
-        let cube = (!faces.is_empty()).then(|| CubePass {
+        let cube = (!faces.is_empty()).then_some(CubePass {
             faces,
             views: &self.cube.faces,
-            pipeline: self.pipelines.cube[layers.cube_index()].as_ref().expect(built),
+            pipeline: cube_pipeline,
             bind_group: &self.bind_group,
             material,
         });
         (uniforms, &self.uniforms, draw, cube, self.cube.turn.old != 0)
     }
 
-    /// The frame [`Self::record`] took its cube faces for never ran: they are due again.
+    /// The frame [`Self::record`] took its cube faces for never ran: they are due again, and what it drew them
+    /// from is forgotten, so the next frame compares with the last that ran.
     pub(crate) fn frame_lost(&mut self) {
-        let (schedule, turn, cube_faces, last_face) = self.cube.before;
+        let CubeBefore { schedule, turn, drawn_from, cube_faces, last_face } = self.cube.before.clone();
         self.cube.schedule.restore(schedule);
         self.cube.turn = turn;
+        self.cube.drawn_from = drawn_from;
         (self.stats.cube_faces, self.stats.last_face) = (cube_faces, last_face);
     }
 
@@ -1518,7 +1628,8 @@ impl SkyCube {
         });
         let schedule = FaceSchedule::new(settings.cube_interval);
         let turn = FaceTurn::default();
-        Self { texture, faces, view, schedule, turn, before: (schedule, turn, 0, None) }
+        let before = CubeBefore { schedule, turn, drawn_from: None, cube_faces: 0, last_face: None };
+        Self { texture, faces, view, schedule, turn, drawn_from: None, before }
     }
 
     fn format(&self) -> wgpu::TextureFormat {
@@ -1586,6 +1697,30 @@ fn cirrus_drawn(uniforms: &SkyUniforms, settings: SkySettings) -> bool {
 }
 
 impl SkyUniforms {
+    /// What of the block the cube's faces read (M6 line 51, [`CubeInputs`]): all of it but the discs, the night
+    /// sky and the optics, which its variants are built without (`Builder::pipeline`), so a twinkle, the hour's
+    /// turn of the stars or an aurora's drift redraws no face.
+    fn cube_share(&self) -> Self {
+        let none = [0.0; 4];
+        Self {
+            sun_disc: none,
+            moon_disc: none,
+            moon_right: none,
+            moon_up: none,
+            celestial: [none; 3],
+            stars: none,
+            nebula_clouds: none,
+            nebula_wisps: none,
+            nebula_accents: none,
+            rainbow: none,
+            halo: none,
+            halo_color: none,
+            aurora: none,
+            moon_phase: none,
+            ..*self
+        }
+    }
+
     /// The block for `packet`'s sky drawn with `params` (a sky material's block), its storm's
     /// ([`storm::uniforms`]) and its optics' ([`optics::apply`]) included: the same on every tier, whose
     /// differences are the pipelines' constants (M6 Z3, pillar 15).
@@ -1953,16 +2088,16 @@ mod tests {
         let packet = FramePacket::default();
         let look = SkyLook::new(&packet, &SkyUniforms::zeroed(), MaterialHandle::from_raw(0));
         let mut turn = FaceTurn::default();
-        turn.follow(look, 0..6);
+        turn.follow(look, 0..6, true);
         assert_eq!(turn.old, 0, "the first frame fills the cube");
-        turn.follow(look, 0..1);
+        turn.follow(look, 0..1, false);
         assert_eq!(turn.old, 0, "the same sky");
         // An hour that turns the whole sky over, a hundredth a frame.
         let mut slow = look;
         for _ in 0..200 {
             slow.gradient[0] += Vec3::splat(0.01 * slow.gradient[1].max_element());
             slow.layers[0] += 0.01;
-            turn.follow(slow, 0..0);
+            turn.follow(slow, 0..0, false);
             assert_eq!(turn.old, 0, "a slow change jumps nowhere");
         }
         let jumps: [fn(&mut SkyLook); 5] = [
@@ -1974,17 +2109,23 @@ mod tests {
         ];
         for (case, jump) in jumps.iter().enumerate() {
             let mut turn = FaceTurn::default();
-            turn.follow(look, 0..6);
+            turn.follow(look, 0..6, true);
             let mut other = look;
             jump(&mut other);
-            turn.follow(other, 2..3);
+            turn.follow(other, 2..3, false);
             assert_eq!(turn.old, 0b11_1011, "{case}: every face but the one this frame draws");
             for face in [3, 4, 5, 0] {
-                turn.follow(other, face..face + 1);
+                turn.follow(other, face..face + 1, false);
                 assert_ne!(turn.old, 0, "{case}");
             }
-            turn.follow(other, 1..2);
+            turn.follow(other, 1..2, true);
             assert_eq!(turn.old, 0, "{case}: each is drawn again");
+            // A jump of what the cube doesn't draw (M6 line 51: the stars, the optics) leaves it caught up, every
+            // face as it was.
+            let mut turn = FaceTurn::default();
+            turn.follow(look, 0..6, true);
+            turn.follow(other, 0..0, true);
+            assert_eq!(turn.old, 0, "{case}: nothing to draw again");
         }
     }
 
@@ -1992,21 +2133,26 @@ mod tests {
     fn lost_frames_give_their_faces_back() {
         let mut schedule = FaceSchedule::new(2);
         let before = schedule;
-        assert_eq!(schedule.faces_due(), 0..6);
+        assert_eq!(schedule.faces_due(true), 0..6);
         schedule.restore(before);
         assert_eq!(schedule, FaceSchedule::new(2), "the first fill is due again");
-        assert_eq!(schedule.faces_due(), 0..6);
-        assert_eq!(schedule.faces_due(), 0..0);
+        assert_eq!(schedule.faces_due(true), 0..6);
+        assert_eq!(schedule.faces_due(true), 0..0);
         let before = schedule;
-        assert_eq!(schedule.faces_due(), 0..1);
+        assert_eq!(schedule.faces_due(true), 0..1);
         schedule.restore(before);
-        assert_eq!(schedule.faces_due(), 0..1, "the same face is due again");
+        assert_eq!(schedule.faces_due(false), 0..1, "the same face is due again");
         // New shaders between the lost frame and the next: every face is due.
         let before = schedule;
-        assert_eq!(schedule.faces_due(), 0..0);
+        assert_eq!(schedule.faces_due(true), 0..0);
         schedule = FaceSchedule::new(2);
         schedule.restore(before);
-        assert_eq!(schedule.faces_due(), 0..6);
+        assert_eq!(schedule.faces_due(false), 0..6);
+        // A change only the lost frame saw: nothing came of it (`Sky::frame_lost` compares the next with the last that ran).
+        let before = schedule;
+        assert_eq!(schedule.faces_due(true), 0..0);
+        schedule.restore(before);
+        assert!(schedule.caught_up(), "nothing came of it");
     }
 
     #[test]
@@ -2037,10 +2183,43 @@ mod tests {
     fn faces_update_in_turn_after_a_full_first_frame() {
         let faces = |interval: u32, frames: usize| {
             let mut schedule = FaceSchedule::new(interval);
-            (0..frames).map(|_| schedule.faces_due()).collect::<Vec<_>>()
+            (0..frames).map(|_| schedule.faces_due(true)).collect::<Vec<_>>()
         };
         assert_eq!(faces(1, 9), [0..6, 0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 0..1, 1..2]);
         assert_eq!(faces(2, 6), [0..6, 0..0, 0..1, 0..0, 1..2, 0..0]);
+    }
+
+    /// M6 line 51: a still sky draws no face once the cube has caught up; a change makes all six due in turn, from
+    /// the next one while some are due and from +X once none is, so a cube that has caught up turns alike after it.
+    #[test]
+    fn faces_are_drawn_only_while_what_they_show_changes() {
+        fn run(schedule: &mut FaceSchedule, changes: &[bool]) -> Vec<Range<u32>> {
+            changes.iter().map(|&changed| schedule.faces_due(changed)).collect()
+        }
+        let mut schedule = FaceSchedule::new(1);
+        assert_eq!(
+            run(&mut schedule, &[true, false, false]),
+            [0..6, 0..0, 0..0],
+            "the fill, then a still sky"
+        );
+        // A change, then the sky stands still: every face once, in turn, then none.
+        let turned = [0..1, 1..2, 2..3, 3..4, 4..5, 5..6, 0..0, 0..0];
+        assert_eq!(run(&mut schedule, &[true, false, false, false, false, false, false, false]), turned);
+        // Two faces in, another change: all six due again, going on from the third.
+        assert_eq!(run(&mut schedule, &[true, false, true]), [0..1, 1..2, 2..3]);
+        assert_eq!(run(&mut schedule, &[false; 6]), [3..4, 4..5, 5..6, 0..1, 1..2, 0..0]);
+        assert!(schedule.caught_up());
+        // Caught up, a change starts again at +X, whichever face came last.
+        assert_eq!(schedule.faces_due(true), 0..1);
+        // Every other frame on a slower tier, the frames between counting only while a face is due.
+        let mut schedule = FaceSchedule::new(2);
+        let faces =
+            [true, true, false, false, false, false, false, false, false, false, false, false, false, false]
+                .map(|changed| schedule.faces_due(changed));
+        let expected = [0..6, 0..0, 0..1, 0..0, 1..2, 0..0, 2..3, 0..0, 3..4, 0..0, 4..5, 0..0, 5..6, 0..0];
+        assert_eq!(faces, expected);
+        assert!(schedule.caught_up());
+        assert_eq!([false, true, false].map(|changed| schedule.faces_due(changed)), [0..0, 0..0, 0..1]);
     }
 
     #[test]

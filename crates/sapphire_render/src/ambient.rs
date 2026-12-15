@@ -51,9 +51,11 @@
 //!    a grid arrives, or the keys' weights or the authored sky jump (5% from one frame to the
 //!    next, when the projection also runs at once for the sky's); after a smaller change (the
 //!    projection of a face, the keys drifting with the hour) a quarter of the bricks a frame in
-//!    turn, until every quarter has relit since the last change; nothing while nothing changes.
+//!    turn, until every quarter has relit since the last change; nothing while nothing changes, and
+//!    the next change then starts again at the first quarter, as the sky cube's faces start again at
+//!    +X (M6 line 51), so a still sky leaves no trace on how the grid turns after it.
 //!    A brick's light is then at most three frames older than its neighbors', while the sky cube
-//!    itself takes six (or twelve) frames to catch up with the sky.
+//!    itself takes six (or twelve) frames to catch up with the sky, and draws nothing while it stands still.
 //! 4. **The characters** (below).
 //! 5. **GTAO** (below, "Ambient occlusion").
 //!
@@ -864,7 +866,10 @@ struct GpuGrid {
 /// sky's scale alone when it jumps; every brick when the light jumps; after a small change of
 /// what the relight reads (the sky's projection, or the keys' weights), a [`RELIGHT_SLICES`]th
 /// of the bricks a frame in turn until every slice has relit since the last change; and nothing
-/// while nothing changes.
+/// while nothing changes. A change while slices are still due goes on from the next; one after
+/// every slice has relit starts again at the first (M6 line 51), as the sky cube's faces start again
+/// at +X (`sky`'s `FaceSchedule`): a grid that has caught up relights the same way whatever came
+/// before, so the slices and the faces a change sets turning stay in step.
 #[derive(Clone, Copy, Debug, Default)]
 struct RelightSchedule {
     /// Every brick is due: a grid arrived.
@@ -926,7 +931,7 @@ impl RelightSchedule {
         let changed = project || keys != self.keys;
         self.keys = keys;
         if jump {
-            self.remaining = 0;
+            (self.remaining, self.next) = (0, 0);
             return RelightWork { project, faces, bricks: 0..kept };
         }
         if changed {
@@ -937,7 +942,7 @@ impl RelightSchedule {
         }
         self.remaining -= 1;
         let slice = self.next;
-        self.next = (slice + 1) % RELIGHT_SLICES;
+        self.next = if self.remaining == 0 { 0 } else { (slice + 1) % RELIGHT_SLICES };
         let per_slice = kept.div_ceil(RELIGHT_SLICES);
         let bricks = (slice * per_slice).min(kept)..((slice + 1) * per_slice).min(kept);
         RelightWork { project, faces, bricks }
@@ -3325,8 +3330,8 @@ mod tests {
         for bricks in [3..6, 6..9, 9..10, 0..0] {
             assert_eq!(schedule.frame(10, 0..0, keys, sky), work(false, 0..0, bricks));
         }
-        // The keys' weights drift a little: slices again from where they left off, every slice
-        // after the last change.
+        // The keys' weights drift a little: slices again, from the first since every slice had relit (M6 line 51),
+        // every slice after the last change.
         let drift = |by: f32| ProbeKeys { weights: [0.5 - by, 0.5 + by, 0.0, 0.0], ..keys };
         assert_eq!(schedule.frame(10, 0..0, drift(0.001), sky), work(false, 0..0, 0..3));
         assert_eq!(schedule.frame(10, 0..0, drift(0.002), sky), work(false, 0..0, 3..6));
@@ -3341,9 +3346,16 @@ mod tests {
         assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(false, 0..0, 0..0));
         // A key entering at no weight is no change of the blend's light.
         // A reflective character's prefilter starting again (M1 C7): every face, and the bricks
-        // in slices, as after any projection.
+        // in slices, as after any projection: from the first, since the jumps relit every brick.
         schedule.reproject();
-        assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(true, 0..6, 3..6));
+        assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(true, 0..6, 0..3));
+        // A change while slices are due goes on from the next; once every slice has relit, the next change
+        // starts again at the first, whichever slice came last.
+        assert_eq!(schedule.frame(10, 1..2, drift(0.1), sky * 1.21), work(true, 1..2, 3..6));
+        for bricks in [6..9, 9..10, 0..3, 0..0] {
+            assert_eq!(schedule.frame(10, 0..0, drift(0.1), sky * 1.21), work(false, 0..0, bricks));
+        }
+        assert_eq!(schedule.frame(10, 2..3, drift(0.1), sky * 1.21), work(true, 2..3, 0..3));
         assert_eq!(schedule.frame(0, 3..4, keys, sky), work(true, 3..4, 0..0), "no grid: faces alone");
 
         // A lost frame's work is due again, in the slice it would have relit.

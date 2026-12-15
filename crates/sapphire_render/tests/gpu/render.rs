@@ -982,9 +982,9 @@ fn skinning_and_prepasses_run_at_any_size_and_msaa() {
             let camera = framing_camera(38.0, size, 0.3);
             let error = frames.render_reading(&gpu, &view, camera, &std::mem::take(&mut add), &[], &reads);
             assert!(error.is_none(), "{msaa:?} at {size:?}: {error:?}");
-            // Uploads, skinning, both prepasses, the sky cube's face, main, the composite (no
-            // bloom) and the readback.
-            let expected = 8;
+            // Uploads, skinning, both prepasses, main, the composite (no bloom) and the readback, and the sky
+            // cube's faces on the first frame alone: the sky stands still after it (M6 line 51).
+            let expected = 7 + u32::from(frame == 0);
             assert_eq!(frames.graph.stats().passes, expected, "{msaa:?} at {size:?}");
             let stats = frames.renderer.stats().skinning;
             assert_eq!((stats.instances, stats.skinned, stats.ignored_poses), (2, 2, 0));
@@ -1290,15 +1290,17 @@ fn post_runs_at_any_size_bloom_length_and_msaa() {
             frames.post =
                 PostParams { grade_b: strong_grade(0.3), grade_blend: 0.5, ..PostParams::default() };
             let mut add = vec![instance(0, handle, Mat4::IDENTITY)];
-            for size in [(1, 1), (3, 2), (17, 1000), (641, 359)] {
+            for (frame, size) in [(1, 1), (3, 2), (17, 1000), (641, 359)].into_iter().enumerate() {
                 let texture = target(&gpu, FORMAT, size);
                 let view = texture.create_view(&Default::default());
                 let camera = framing_camera(38.0, size, 0.5);
                 let error = frames.render(&gpu, &view, camera, &std::mem::take(&mut add), &[]);
                 assert!(error.is_none(), "{settings:?} at {size:?}: {error:?}");
-                // Uploads, the sky cube's face, the character prepass, main, the bloom chain (a
-                // prefilter, then a down and an up pass per further level) and the composite.
-                let expected = 5 + if bloom_levels > 0 { 2 * bloom_levels - 1 } else { 0 };
+                // Uploads, the character prepass, main, the bloom chain (a prefilter, then a down and an up pass
+                // per further level) and the composite, and the sky cube's faces on the first frame alone: the
+                // sky stands still after it (M6 line 51).
+                let cube = u32::from(frame == 0);
+                let expected = 4 + cube + if bloom_levels > 0 { 2 * bloom_levels - 1 } else { 0 };
                 assert_eq!(frames.graph.stats().passes, expected, "{settings:?}");
             }
         }
@@ -1512,15 +1514,15 @@ fn local_lights_run_at_any_size_and_msaa_on_both_paths() {
                 },
             ];
             let mut add = vec![instance(0, handle, Mat4::IDENTITY)];
-            for size in [(1, 1), (3, 2), (17, 1000), (641, 359)] {
+            for (frame, size) in [(1, 1), (3, 2), (17, 1000), (641, 359)].into_iter().enumerate() {
                 let texture = target(&gpu, FORMAT, size);
                 let view = texture.create_view(&Default::default());
                 let camera = framing_camera(38.0, size, 0.5);
                 let error = frames.render(&gpu, &view, camera, &std::mem::take(&mut add), &[]);
                 assert!(error.is_none(), "{settings:?} at {size:?}: {error:?}");
-                // Uploads, the sky cube's face, the character prepass, main and the composite (no
-                // bloom), plus the cluster pass.
-                let expected = 5 + u32::from(light_path == LightPath::Clustered);
+                // Uploads, the character prepass, main and the composite (no bloom), plus the cluster pass, and
+                // the sky cube's faces on the first frame alone: the sky stands still after it (M6 line 51).
+                let expected = 4 + u32::from(frame == 0) + u32::from(light_path == LightPath::Clustered);
                 assert_eq!(frames.graph.stats().passes, expected, "{settings:?}");
                 let stats = frames.renderer.stats().lights;
                 let capacity = if light_path == LightPath::Clustered { 64 } else { 4 };

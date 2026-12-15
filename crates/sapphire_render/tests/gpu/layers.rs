@@ -683,8 +683,13 @@ fn the_reflection_add_shows_the_sky_at_the_ambients_strength_above_the_gate() {
         let expected = add(plain.at(point), sky.to_array());
         assert_near(reflecting.at(point), expected, &format!("the sky along {direction:?}"));
     }
-    // The next frames prefilter the face the sky cube draws.
+    // The next frames prefilter the faces the sky cube draws: none while the sky stands still (M6 line 51), then
+    // one a frame once it moves.
+    assert_eq!(harness.render().stats.ambient.prefiltered_faces, 6);
+    let sky = harness.sky;
+    harness.sky.zenith *= 0.99;
     assert_eq!(harness.render().stats.ambient.prefiltered_faces, 7);
+    harness.sky = sky;
     // A rough metal reads a rougher mip: the gradient between the zenith and below the horizon
     // blurs toward its mean.
     harness.update(material, &metal(albedo, 1.0, 1.0));

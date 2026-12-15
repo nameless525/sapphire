@@ -62,7 +62,7 @@ const MAX_BURST: u32 = 4096;
 const MAX_PER_METER: f32 = 1000.0;
 
 /// The most an emitter's opacity is multiplied by far from the eye ([`EmitterDesc::far_alpha`], M6 line 51).
-const MAX_FAR_ALPHA: f32 = 16.0;
+pub const MAX_FAR_ALPHA: f32 = 16.0;
 
 /// The most particles a rate fires a second: a burst's worth every tick at 60 Hz, which fills the
 /// largest budget in one. Past this it's a typo.
@@ -567,8 +567,9 @@ pub struct EmitterDesc {
     #[serde(default = "one_share", skip_serializing_if = "is_one")]
     pub far_alpha: f32,
     /// Where its far opacity grows (M6 line 51): from and to, meters from the eye, its own and the same on every
-    /// tier, as N10's levels by distance trade cost, not look. Given with a `far_alpha` other than 1, and only then;
-    /// 0 or more, and growing. Left out where its opacity is its own at every distance.
+    /// tier, as N10's levels by distance trade cost, not look. A stateless emitter's alone, needed with a `far_alpha`
+    /// other than 1 and inert with 1 (so the effects pane can turn it on before the opacity moves); 0 or more, and
+    /// growing. Left out where it has none; one beside a `far_alpha` of 1 is written but changes nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far_line: Option<[f32; 2]>,
     /// What else moves its particles as they live, at most [`MAX_FORCES`], in order (M6 N2): after gravity,
@@ -1324,9 +1325,14 @@ impl EmitterDesc {
             "only a stateless emitter's opacity grows with distance",
         )?;
         require(
-            is_one(&self.far_alpha) != self.far_line.is_some(),
+            is_one(&self.far_alpha) || self.far_line.is_some(),
             "far_line",
-            "a `far_alpha` other than 1 needs its far line, and only it has one",
+            "a `far_alpha` other than 1 needs its far line",
+        )?;
+        require(
+            self.far_line.is_none() || self.is_stateless(),
+            "far_line",
+            "only a stateless emitter's opacity grows with distance",
         )?;
         require(
             self.far_line.is_none_or(|[from, to]| {
@@ -1993,8 +1999,8 @@ mod tests {
     }
 
     /// A far opacity (M6 line 51) is a stateless emitter's, finite, 0 to 16, and its opacity times it at most 1, along
-    /// a far line of its own, 0 or more and growing, which it alone has; both are written only where it isn't 1, read
-    /// back as they were, and reach the stateless form.
+    /// a far line of its own, 0 or more and growing, which a stateless emitter alone has, inert at a far opacity of
+    /// 1; both are written only where they're set, read back as they were, and reach the stateless form.
     #[test]
     fn a_far_opacity_is_a_stateless_emitters_along_its_own_line() {
         let faint = || EmitterDesc {
@@ -2030,10 +2036,11 @@ mod tests {
         assert_eq!(emitter_error(|e| *e = cpu.clone()), "far_alpha", "only a stateless emitter's");
         let line = |far_line| emitter_error(|e| *e = EmitterDesc { far_line, ..far(4.0) });
         assert_eq!(line(None), "far_line", "a far opacity needs its line");
-        assert_eq!(
-            emitter_error(|e| *e = EmitterDesc { far_line: Some([20.0, 40.0]), ..faint() }),
-            "far_line"
-        );
+        let inert = library_of(EmitterDesc { far_line: Some([20.0, 40.0]), ..faint() }).expect("a line at 1");
+        let inert = inert.effects[0].emitters[0].stateless().expect("stateless");
+        assert_eq!([10.0, 30.0, 50.0].map(|distance| inert.far_alpha(distance)), [1.0; 3], "inert at 1");
+        let cpu_line = EmitterDesc { sim: Sim::Cpu, far_line: Some([20.0, 40.0]), ..faint() };
+        assert_eq!(emitter_error(|e| *e = cpu_line.clone()), "far_line", "a stateless emitter's alone");
         let tiny = f32::from_bits(1);
         for bad in
             [[f32::NAN, 40.0], [-1.0, 40.0], [20.0, f32::INFINITY], [40.0, 20.0], [20.0, 20.0], [0.0, tiny]]

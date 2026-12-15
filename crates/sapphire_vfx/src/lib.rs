@@ -119,8 +119,9 @@ pub use document::{
     BeamEnd, DEFAULT_LIBRARY_FILE, Effect, EffectId, EffectLibrary, EffectLibraryError, EffectLight,
     EmitterDesc, Facing, LIBRARY_SUFFIX, Light, MAX_BEAM_JITTER, MAX_BEAM_SEGMENTS,
     MAX_EFFECT_LIGHT_INTENSITY, MAX_EFFECT_LIGHT_RADIUS, MAX_EMITTER_MESH_PARTICLES, MAX_EMITTERS,
-    MAX_STRIP_POINTS, MAX_TRAIL_SAMPLES, MOST_COUNTED_INTERVAL, MOST_ROOMED_LIFE, MeshAlign, Motion, Range,
-    Render, RibbonUv, Shape, Sim, Source, Spawn, Stepping, TrailCore, TrailDesc, is_library_file,
+    MAX_FAR_ALPHA, MAX_STRIP_POINTS, MAX_TRAIL_SAMPLES, MOST_COUNTED_INTERVAL, MOST_ROOMED_LIFE, MeshAlign,
+    Motion, Range, Render, RibbonUv, Shape, Sim, Source, Spawn, Stepping, TrailCore, TrailDesc,
+    is_library_file,
 };
 pub use events::{EventTrigger, MAX_EVENT_DEPTH, MAX_EVENTS, ParticleEvent};
 pub use forces::{Force, Ground, MAX_FORCES, MAX_NOISE_OCTAVES};

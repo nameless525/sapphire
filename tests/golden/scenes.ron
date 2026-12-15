@@ -1323,7 +1323,6 @@
             ),
             // A blow the player takes (M6 W27), from `arena-fight-still`, its tint at the frame's edge at its
             // fullest: the corners alone, on the desktop and on a phone, with no lines, ink or pull over the fight.
-            // Metal only, until the line's first CI run bootstraps lavapipe's and WARP's.
             (
                 name: "arena-hit-taken",
                 ticks: 127,
@@ -6437,8 +6436,7 @@
             // The fall's mist from far off (M6 Z3, line 50): `water-falls-far`'s stand on the low bank 136 m down the
             // valley, its frames 8 ticks apart so the world's effects play the foot's `fall_mist` past its stop line,
             // thinned: N16's sheets whiten the sheet's foot (`water-falls-far` plays no mist). H8b's `far_haze` adds at
-            // most 5 code values here and doesn't read (H8b's row). On Desktop-High. Metal only, until the line's first
-            // CI run bootstraps lavapipe's and WARP's.
+            // most 5 code values here and doesn't read (H8b's row). On Desktop-High.
             (
                 name: "fall-mist-far-desktop-high",
                 ticks: 400,
@@ -6446,6 +6444,7 @@
                        "--shedding", "off", "--time-of-day", "10", "--tier", "desktop-high", "--capture-frames", "40",
                        "--capture-step", "8", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 49.0, warp: 170.4),
             ),
             // The sun's caustics in the nature zone (M6 H8b, line 48's review): from the lake's west bank a metre from
             // the water at noon, looking east down the shallows to the lake's 3 m middle, caustics on: lines on the
@@ -6884,6 +6883,7 @@
                        "--shedding", "off", "--zone-walk", "ridge", "--time-of-day", "10", "--fog", "off",
                        "--tier", "desktop-high", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 44.0, warp: 144.6),
             ),
             (
                 name: "far-ridge-mobile-low",
@@ -6892,6 +6892,7 @@
                        "--shedding", "off", "--zone-walk", "ridge", "--time-of-day", "10", "--fog", "off",
                        "--tier", "mobile-low", "--capture-frames", "32", "--ao", "off", "--no-probe-grid",
                        "--no-reflection-probes", "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 73.9, warp: 110.9),
             ),
             // Footprints (M6 V7): the benchmark's nature zone (its `ci` preset) in the snow at 13:00, its shares
             // laid by the tool (`--weather`, the `nature-rain` snow arm's), walked at 3 m/s along `trail`, out east

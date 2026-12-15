@@ -7426,6 +7426,19 @@
                        "--no-reflection-probes", "--no-fog-volumes"],
                 cook: mobile,
             ),
+            // The nature trail's trench in deep snow (M6 V8b) on Mobile-High's own press: the furrow drawn over the
+            // mobile cook's 2 m terrain and its snow cover, the walker's body pressing the same 256 texels.
+            (
+                name: "cook-deform-trench-mobile-high",
+                ticks: 440,
+                args: ["--zone", "nature", "--caustics", "off",
+                       "--shedding", "off", "--zone-walk", "trail:3", "--time-of-day", "16.5",
+                       "--tier", "mobile-high", "--capture-frames", "430", "--capture-step", "1", "--draw-every", "10",
+                       "--ao", "off", "--no-probe-grid", "--no-reflection-probes", "--no-fog-volumes", "--weather-state",
+                       "snow", "--weather", "0.1,0,0.8,0,0.2", "--foliage-weather", "off", "--footprints", "off"],
+                dev: true,
+                cook: mobile,
+            ),
         ],
     ),
 )

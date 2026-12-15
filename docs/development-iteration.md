@@ -218,7 +218,7 @@ the original FLIP path. Captures, scene isolation, thresholds, golden references
 unchanged. This optimization helps the comparison stage; it does not accelerate scene rendering.
 
 Two cooks feed the goldens. A phone tier's scene draws the desktop cook, on every family, unless its row says
-`cook: mobile`: the seven `cook-` scenes (M6 C18) draw the mobile cook, on Metal alone, each another scene's frame so
+`cook: mobile`: the eight `cook-` scenes (M6 C18; V8b's trench since line 50) draw the mobile cook, on Metal alone, each another scene's frame so
 the two images side by side show what the cook does. **A look change on terrain, water or foliage is judged on both
 cooks:** `cargo xtask golden --scene cook-falls-mobile-high`, `cook-falls-mobile-low` and `cook-pit-mobile-low` beside
 their twins `water-falls-mobile-high`, `water-falls-mobile-low` and `terrain-hole-mobile-low`; and one on snow, rain or

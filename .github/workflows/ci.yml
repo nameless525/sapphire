@@ -660,7 +660,7 @@ jobs:
     # per-scene costs (`scenes/costs.rs`), so the scenes split by count. A build job that fans a bundle
     # out to the shards, as Linux's and Windows' do, would drop the build each shard repeats.
     # The last shard also draws the scenes that say `cook: mobile` (M6 C18), which no other family can: it alone
-    # cooks the mobile content and district, an estimated 3 to 6 minutes when cold, and draws the seven in about
+    # cooks the mobile content and district, an estimated 3 to 6 minutes when cold, and draws the eight in about
     # 1.5. Its log's last line has both figures.
     timeout-minutes: 90
     env:

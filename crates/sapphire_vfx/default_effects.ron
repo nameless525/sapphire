@@ -1050,8 +1050,9 @@
                 // fresh review, 12-13). Both on the stateless path, seeded by its placement and aged by the world's
                 // clock, so the frame its cell streams in never moves it. Over them a wide, soft far haze, faint dots six or
                 // seven at a time overlapping so it never blinks out, stateless too (H8b's review), which the world keeps in sight past its tier's stop line
-                // (M6 H8b, the whole effect thinned), so the fall's foot reads from across the valley. It plays until it's
-                // stopped.
+                // (M6 H8b, the whole effect thinned), so the fall's foot reads from across the valley. Its dots grow up to ten
+                // times as opaque from 80 to 140 m from the eye, the same on every tier (M6 line 51), so the haze reads from
+                // afar and stays faint near. It plays until it's stopped.
                 name: "fall_mist",
                 emitters: [
                     (
@@ -1100,6 +1101,8 @@
                         size: [(0.0, 5.0), (1.0, 9.0)],
                         color: [(0.0, (0.92, 0.96, 1.0))],
                         alpha: [(0.0, 0.0), (0.3, 0.1), (1.0, 0.0)],
+                        far_alpha: 10.0,
+                        far_line: Some((80.0, 140.0)),
                         forces: [Wind(response: 0.3)],
                         sim: Stateless,
                     ),

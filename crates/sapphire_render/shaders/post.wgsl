@@ -371,13 +371,15 @@ const GLARE_SURROUND: f32 = 3.0;
 // The point-like light of this size's down level at `uv` past the glare's threshold: its brightness less three times
 // its surround's, the next level's up result (`texture0`, a wider blur of the same light, bilinear here), so a flat
 // bright area and its edges throw next to nothing and a hot point most of it; the whole color scaled so it keeps its
-// hue.
+// hue. A tap past the frame's edge weighs nothing, as the flare's do (`flare_tap`): the clamping sampler would read the
+// edge's light again there, once for every farther tap of an arm square to the edge (M6 Z3).
 fn glare_tap(uv: vec2<f32>) -> vec3<f32> {
     let light = textureSampleLevel(texture1, linear_clamp, uv, 0.0).rgb;
     let surround = max3(textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb);
     let brightness = max3(light);
     let point = max(brightness - GLARE_SURROUND * surround - GLARE_THRESHOLD, 0.0);
-    return light * (point / max(brightness, 1e-4));
+    let on_screen = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
+    return select(vec3<f32>(0.0), light * (point / max(brightness, 1e-4)), on_screen);
 }
 
 // One arm through the pixel: the light `step` back along it, then twice as far and on to six steps, each weighed

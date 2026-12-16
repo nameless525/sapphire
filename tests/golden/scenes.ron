@@ -6453,7 +6453,7 @@
             ),
             // The same far stand on Mobile-High (M6 line 51): past the phones' 75 m stop line the mist plays thinned,
             // and `far_haze`'s own far line, the same on every tier, hazes the fall's foot 135 m off as on
-            // Desktop-High. Metal only.
+            // Desktop-High.
             (
                 name: "fall-mist-far-mobile-high",
                 ticks: 400,
@@ -6461,6 +6461,7 @@
                        "--shedding", "off", "--time-of-day", "10", "--tier", "mobile-high", "--capture-frames", "40",
                        "--capture-step", "8", "--ao", "off", "--no-probe-grid", "--no-reflection-probes",
                        "--no-fog-volumes"],
+                ci_seconds: (lavapipe: 153.7, warp: 136.4),
             ),
             // The sun's caustics in the nature zone (M6 H8b, line 48's review): from the lake's west bank a metre from
             // the water at noon, looking east down the shallows to the lake's 3 m middle, caustics on: lines on the

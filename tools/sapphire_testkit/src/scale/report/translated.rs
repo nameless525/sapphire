@@ -517,6 +517,11 @@ fn factor_text(factor: &Factor<'_>) -> String {
                 tier.map(|tier| format!(" on {}", title(tier))).unwrap_or_default(),
                 how_text(how)
             ),
+            How::Fallback { from, instead_of, how } => format!(
+                "borrowed from `{from}` in place of `{instead_of}`, which has no Mac Studio figure here: weaker, \
+                 another unit's frame ({})",
+                how_text(how)
+            ),
         }
     }
     let at = factor.at.map(|commit| format!(" at {commit}")).unwrap_or_default();

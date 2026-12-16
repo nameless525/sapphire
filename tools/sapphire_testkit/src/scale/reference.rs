@@ -11,7 +11,10 @@
 //! 2. **A class ratio:** a class of rows on the tier whose saving B0's validation pairs showed scaling off the
 //!    frame's factor, measured as a pair on both machines.
 //! 3. **The frame's:** the unit's own `gpu frame` for a GPU pass row, `cpu frame` for a CPU row.
-//! 4. **Borrowed:** a unit the MacBook never ran takes a named unit's factor, by the same steps.
+//! 4. **Borrowed:** a unit the MacBook never ran takes a named unit's factor, by the same steps. Where that unit
+//!    has the MacBook's figure for the row but no Mac Studio one (every round void here), the borrower takes,
+//!    on that tier, the first of the lender's `fallback` units that has one, marked as such (M6 B0): a weaker
+//!    reading, since the fallback draws another place.
 //!
 //! A figure the Mac Studio hasn't read yet is a factor not measured, and judges nothing; a row with none at all
 //! has no factor. Figures are milliseconds, as the plan and the spec write them.
@@ -39,6 +42,9 @@ pub struct Reference {
     /// Units the MacBook never ran, each with the unit whose factor it takes.
     #[serde(default)]
     pub borrowed: Vec<Borrowed>,
+    /// Lenders with units to take in their place, in order, on a tier where the lender has no Mac Studio figure.
+    #[serde(default)]
+    pub fallback: Vec<Fallback>,
 }
 
 impl Versioned for Reference {
@@ -130,6 +136,18 @@ pub struct Borrowed {
     pub why: String,
 }
 
+/// What a lender's borrowers take, in order, where the lender has no Mac Studio figure for a row (M6 B0).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fallback {
+    /// The lender.
+    pub run: String,
+    /// The units to try in its place, first first: the same zone's measured unit, then the district's walk.
+    pub then: Vec<String>,
+    /// Why each is near enough, and how much weaker, in the report's words.
+    pub why: String,
+}
+
 /// A factor found for a row, and how.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Factor<'a> {
@@ -151,6 +169,13 @@ pub enum How<'a> {
     Borrowed {
         from: &'a str,
         tier: Option<&'a str>,
+        how: Box<How<'a>>,
+    },
+    /// A fallback's: the lender (`instead_of`) had no Mac Studio figure for the row, so `from`, the first of its
+    /// fallback units with one, lent instead.
+    Fallback {
+        from: &'a str,
+        instead_of: &'a str,
         how: Box<How<'a>>,
     },
 }
@@ -244,6 +269,23 @@ impl Reference {
                 ));
             }
         }
+        // Two borrowings of one run may split its tiers (a tier each its own lender), never share one.
+        for (at, first) in self.borrowed.iter().enumerate() {
+            let overlap = self.borrowed[at + 1..].iter().any(|second| {
+                second.run == first.run
+                    && (first.tiers.is_empty()
+                        || second.tiers.is_empty()
+                        || first.tiers.iter().any(|tier| second.tiers.contains(tier)))
+            });
+            if overlap {
+                return Err(format!("{} borrows twice on one tier", first.run));
+            }
+        }
+        for fallback in &self.fallback {
+            if fallback.then.is_empty() || fallback.then.contains(&fallback.run) {
+                return Err(format!("{}'s fallback needs units other than itself", fallback.run));
+            }
+        }
         Ok(())
     }
 
@@ -283,7 +325,18 @@ impl Reference {
                 && (borrowed.tiers.is_empty() || borrowed.tiers.iter().any(|t| t == key.tier))
         })?;
         let tier = borrowed.from_tier.as_deref().unwrap_or(key.tier);
-        let lender = self.find(Key { run: &borrowed.from, arm: None, tier, ..key }, depth + 1)?;
+        let lender = self.find(Key { run: &borrowed.from, arm: None, tier, ..key }, depth + 1);
+        if lender.as_ref().is_some_and(|lender| lender.value().is_none())
+            && let Some(fallback) = self.fallback.iter().find(|fallback| fallback.run == borrowed.from)
+            && let Some((from, found)) = fallback.then.iter().find_map(|then| {
+                let found = self.find(Key { run: then, arm: None, tier, ..key }, depth + 1)?;
+                found.value().map(|_| (then, found))
+            })
+        {
+            let how = How::Fallback { from, instead_of: &borrowed.from, how: Box::new(found.how) };
+            return Some(Factor { how, ..found });
+        }
+        let lender = lender?;
         let how = How::Borrowed {
             from: &borrowed.from,
             tier: borrowed.from_tier.as_deref(),
@@ -395,6 +448,47 @@ mod tests {
         assert!(reference.factor(key("rain", "desktop-low", "gpu frame", Percentile::P95)).is_none());
     }
 
+    /// Where the lender has no Mac Studio figure for the row, its borrowers take the first of its fallback units
+    /// with one, marked as a fallback; with none measured either, the lender's unmeasured factor stands.
+    #[test]
+    fn a_lender_with_no_studio_figure_falls_back_in_order() {
+        let text = document(&format!(
+            "anchors: [(commit: \"a\", about: \"\", figures: [{}, {}, {}, {}, {}, {}, {}])], borrowed: [\
+             (run: \"rain\", from: \"walk\", why: \"the walk, wet\"), \
+             (run: \"brawl\", tiers: [\"desktop-high\"], from: \"fight\", why: \"the zone's fight\"), \
+             (run: \"brawl\", tiers: [\"desktop-low\", \"mobile-low\"], from: \"walk\", why: \"the zone's walk\")], \
+             fallback: [(run: \"walk\", then: [\"fight\", \"tour\"], why: \"weaker\")]",
+            figure("walk", "desktop-high", "gpu frame", "P95", 10.0, None),
+            figure("walk", "desktop-low", "gpu frame", "P95", 6.0, None),
+            figure("fight", "desktop-high", "gpu frame", "P95", 10.0, Some(3.0)),
+            figure("tour", "desktop-high", "gpu frame", "P95", 10.0, Some(2.0)),
+            figure("tour", "desktop-low", "gpu frame", "P95", 8.0, Some(2.0)),
+            figure("walk", "mobile-high", "gpu frame", "P95", 4.0, None),
+            figure("tour", "mobile-low", "gpu frame", "P95", 2.0, Some(1.0)),
+        ));
+        let reference = Reference::parse(&text).unwrap();
+        let factor = |run, tier| reference.factor(key(run, tier, "gpu main", Percentile::P95));
+        // The zone's own measured unit first, then the district's walk.
+        let high = factor("rain", "desktop-high").unwrap();
+        let instead =
+            |from| How::Fallback { from, instead_of: "walk", how: Box::new(How::Frame("gpu frame")) };
+        assert_eq!((high.value(), high.how), (Some(0.3), instead("fight")));
+        let low = factor("rain", "desktop-low").unwrap();
+        assert_eq!((low.value(), low.how), (Some(0.25), instead("tour")));
+        // Tiered borrowings: the fight's on Desktop-High, the walk's (falling back) on Desktop-Low.
+        let brawl = factor("brawl", "desktop-high").unwrap();
+        assert!(matches!(brawl.how, How::Borrowed { from: "fight", .. }), "{brawl:?}");
+        assert_eq!(factor("brawl", "desktop-low").unwrap().how, instead("tour"));
+        // No fallback measured on the tier: the lender's unmeasured factor stands, marked as the lender's.
+        let high = factor("rain", "mobile-high").unwrap();
+        assert_eq!(high.value(), None);
+        assert!(matches!(high.how, How::Borrowed { from: "walk", .. }), "{high:?}");
+        // A lender with no figure at all on the tier lends nothing and falls back to nothing, though a fallback
+        // unit has a Mac Studio figure there: only a lender the Mac Studio hasn't read falls back.
+        assert!(factor("rain", "mobile-low").is_none());
+        assert!(factor("brawl", "mobile-low").is_none());
+    }
+
     /// A reference that is wrong is an error naming what is wrong, never a panic.
     #[test]
     fn a_malformed_reference_is_refused() {
@@ -419,6 +513,18 @@ mod tests {
         refused(
             format!("{}, borrowed: [(run: \"walk\", from: \"walk\", why: \"\")]", anchors(&one)),
             "from itself",
+        );
+        refused(
+            format!(
+                "{}, borrowed: [(run: \"walk\", from: \"fight\", why: \"\"), \
+                 (run: \"walk\", tiers: [\"desktop-low\"], from: \"tour\", why: \"\")]",
+                anchors(&one)
+            ),
+            "twice on one tier",
+        );
+        refused(
+            format!("{}, fallback: [(run: \"walk\", then: [\"walk\"], why: \"\")]", anchors(&one)),
+            "other than itself",
         );
         let wrong_type = document(&anchors(&one)).replace("Reference", "ScaleBench");
         assert!(Reference::parse(&wrong_type).is_err());
@@ -487,5 +593,17 @@ mod tests {
                 "{borrowed:?}"
             );
         }
+        for fallback in &reference.fallback {
+            for run in std::iter::once(&fallback.run).chain(&fallback.then) {
+                assert!(manifests.iter().flat_map(|m| &m.runs).any(|r| &r.name == run), "{fallback:?}");
+            }
+        }
+        // `nature-walk` has no figure here on Desktop-High, so a nature probe takes `nature-fight`'s, marked.
+        let rain =
+            reference.factor(key("nature-rain", "desktop-high", "gpu frame", Percentile::P95)).unwrap();
+        assert!(
+            matches!(rain.how, How::Fallback { from: "nature-fight", instead_of: "nature-walk", .. }),
+            "{rain:?}"
+        );
     }
 }

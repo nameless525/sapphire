@@ -187,7 +187,9 @@ impl Round {
 
     /// The round's restart's own time in µs (the restart row, M6 B3): the worst of its CPU phase's restarts (`fight
     /// excluded … reason="restart"`), or in a log from before B3 its one restart (`fight phase`'s `restart_us`).
-    /// `None` in a round that didn't restart: a walk's phase line reads a restart of 0.
+    /// `None` where neither line reads above 0. A walk's phase line reads a few tenths of a µs, the cost of
+    /// restarting nothing, so this is `Some` on a walk too: only the restart row's own gate, a run that replays
+    /// (`translated`'s `--replay`), keeps walks out of it.
     fn restart(&self) -> Option<f64> {
         let excluded =
             self.log.excluded.iter().find(|((phase, reason), _)| phase == "cpu" && reason == studio::RESTART);
@@ -2882,7 +2884,7 @@ mod tests {
         // A long unit: 0.10 over 600 frames is a lock chance reads under one time in a hundred, void.
         assert!(lock(0.10, 600).void() && lock(0.10, 600).chance().unwrap() < 0.01);
         assert!(!lock(0.08, 600).void());
-        // With no slow-frame count, a log from before M6 B1, the fixed rule: void at 0.10.
+        // With no slow-frame count, a log from before M5 Z2, the fixed rule: void at 0.10.
         assert!(!lock(0.099, 0).void() && lock(0.10, 0).void());
         assert_eq!(
             lock(0.205, 154).describe(),
@@ -2922,7 +2924,8 @@ mod tests {
     /// A void round's GPU figures are no figure a verdict could rest on (M6 B1): a GPU row reads the valid round,
     /// whole, and the least of every round, which takes the void round's lesser p95, shows beside it only as the
     /// diagnostic. A CPU row reads every round, the display's lock voiding none. Mobile-Low's district-fight at
-    /// f4efa213e: round 1 valid at 3.65 ms, round 2 void at 3.63 (its lock here made one chance can't read).
+    /// f4efa213e: round 1 valid at 3.65 ms, round 2 at 3.63 made void here by a lock of 0.260, one chance can't
+    /// read. The real round 2 (0.126 over 75 slow frames) was void by M5's fixed rule and is valid by M6 B0's.
     #[test]
     fn a_void_round_shows_only_in_the_diagnostic() {
         let fight = rounds(&[

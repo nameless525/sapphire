@@ -481,7 +481,7 @@ pub(super) fn judge(test: u32, run: &Run, name: &str, tier: &Tier, rounds: &Roun
 }
 
 /// The display's lock (`fight gpu reading`'s `lock`) at or over which a round is void in a log with no slow-frame
-/// count, from before M6 B1, as every round was until M6 B0 (M5 Z2). Quiet sittings on an M5 read 0.03 and 0.07;
+/// count, from before M5 Z2, as every round was until M6 B0 (M5 Z2's rule). Quiet sittings on an M5 read 0.03 and 0.07;
 /// sittings with a video playing beside them 0.14 to 0.43, with 13 to 24% of their frames with no upload in flight
 /// slow in TAA against none quiet.
 pub(super) const LOCK_VOID: f64 = 0.10;
@@ -489,7 +489,8 @@ pub(super) const LOCK_VOID: f64 = 0.10;
 /// The chance with no lock (`Lock::chance`) under which a round is void (M6 B0, m6-plan §3 "Void rounds"): a lock
 /// that frames spread evenly read less than one time in a hundred. B0's rounds on the Mac Studio showed it and
 /// the fixed rule agreeing on every round of every long unit (at least 461 slow frames, where 0.10 is itself this
-/// chance), while the fixed rule voided short units' rounds by chance alone.
+/// chance; the void side of that agreement is one unit's, `nature-walk`'s four rounds), while the fixed rule voided
+/// short units' rounds whose lock isn't significant at that chance.
 pub(super) const LOCK_CHANCE: f64 = 0.01;
 
 /// The rows judged as one depth-only row where the backend overlaps its passes, and the row they're judged as.
@@ -545,8 +546,12 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
                     Some(Entry::Read(timed)) => format!(", its GPU frame p95 {} ms", ms(timed.p95)),
                     _ => String::new(),
                 };
+                let rule = match lock.chance() {
+                    Some(_) => format!("void under a chance of {LOCK_CHANCE}"),
+                    None => format!("void at {LOCK_VOID} or more with no slow-frame count"),
+                };
                 findings.notes.push(format!(
-                    "{name} r{} void: the display's 60 Hz lock {}, void under a chance of {LOCK_CHANCE}{frame}",
+                    "{name} r{} void: the display's 60 Hz lock {}, {rule}{frame}",
                     round.round,
                     lock.describe()
                 ));

@@ -91,9 +91,11 @@ Usage:
   sapphire_testkit scale studio --manifest <file> --out <dir> --commit <anchor> --reference <file>
                                 [--write]
       The Mac Studio's side of the reference (M6 B0): for each figure of the anchor --commit
-      names whose unit is the manifest's, the median of <out>'s valid rounds (the display's lock
-      under 0.10 and a quiet machine, on every row), named as the manifest's units. Prints each
-      figure with its factor and rounds; --write writes them into the reference as `studio`.
+      names whose unit is the manifest's, the median of <out>'s valid rounds (a display lock its
+      slow frames read with a chance of 0.01 or more, and a quiet machine, on every row; rounds
+      past the manifest's count the folder holds count too), named as the manifest's units. Prints
+      each figure with its factor and rounds; --write writes them into the reference as `studio`,
+      and drops the `studio` of a figure whose row rounds here read, every one of them void.
   sapphire_testkit phone run --session <file> --probes <file> --out <dir> --os ios|android
                              --target <name> [--phone] [--quick] --replays <path on the device>
                              --tool <program> [<argument>...]

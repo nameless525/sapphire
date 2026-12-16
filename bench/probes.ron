@@ -2890,7 +2890,9 @@
             // passes` says against `water frames under water`) and bend the picture (in `gpu effects`); the phones sway
             // the camera, which costs no pass. The kill line (H4's row): the pass, `gpu dive`, over 0.15 ms at 1440p on
             // Desktop-High. The bend is outside that line, so `gpu effects` (its card and the copy it bends) and `gpu
-            // post` (which bends the picture) stand beside it, on against off.
+            // post` (which bends the picture) stand beside it, on against off. The camera is under the sea for about a
+            // quarter of the walk (1,009 of 3,799 frames on Mobile-High's `ci` walk, 505 of 1,899 on Mobile-Low's), so
+            // `water frames under water`, 1 on each such frame, reads 1 at p95 and 0 at the median.
             (
                 name: "water-caustics",
                 about: "the coast's dive in the midday sun with the caustics' pass and the wobble under water and without",
@@ -3171,8 +3173,10 @@
             // events`, `water ring events dropped`, `water splashes`, `water splashes dropped` and `world effects` are
             // the counts' rows, with the waders' own `water waders`, `water wading marks` and `water wading wake
             // points`. The garden's settles H6b's part A, characters in water (the beach's wades for about 8% of its
-            // frames, so it is read and settles nothing); its part B, rain meeting water, is `rain-meets-water`'s,
-            // below.
+            // frames, so it is read and settles nothing; its rings live on few of them, so its `seen` reads their
+            // most: Mobile-High's `ci` walk counted 1,080 over 2,399 frames, 8 at most and 4 at p95, Mobile-Low's 300
+            // over 1,199, 4 and 2, Desktop-High's 2,040, 15 and 8); its part B, rain meeting water, is
+            // `rain-meets-water`'s, below.
             (
                 name: "water-interaction",
                 about: "the pond's shelf waded at a walk, the water ringed at the legs and waked behind, or left unmarked",
@@ -3209,7 +3213,7 @@
                     "water splashes dropped", "world effects", "water wading marks",
                 ],
                 settles: [],
-                seen: [(row: "water ring events", arm: Some("on"), least: 1, at: P95)],
+                seen: [(row: "water ring events", arm: Some("on"), least: 2, at: Worst)],
             ),
             // H6b's part B: rain meeting water. The water garden's pond at noon in the tool's storm (its rain at full
             // density), the camera held still over the deeper water looking down across it (`water-rain-rings`'

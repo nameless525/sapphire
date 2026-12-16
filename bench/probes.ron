@@ -1689,7 +1689,7 @@
             // `gpu clustering and ao`; `--bench-trace` gives each frame's `probe_dispatches`, which names the show
             // frames. The kill line (E4's row): the show frame's ambient pass under 1 ms on Desktop-High under `all`
             // (40 probes here, B4's 24 on `ci`) retires the spread. The count rows `probes composed` and `probe set read unmade` (0 on every frame)
-            // say what each arm made.
+            // say what each arm made. Its `seen` asks the dispatches' most, since a show is one frame in 30.
             (
                 name: "e4-probe-show",
                 about: "the district's encounter at midday with its reflection probes shown again every 30 frames, composed whole or spread",
@@ -1709,7 +1709,7 @@
                 rows: ["cpu frame", "gpu frame", "gpu clustering and ao", "probe dispatches", "probes composed",
                     "probe set read unmade"],
                 settles: ["E4"],
-                seen: [(row: "probe dispatches", arm: Some("all"), least: 60, at: P95)],
+                seen: [(row: "probe dispatches", arm: Some("all"), least: 60, at: Worst)],
             ),
             // N5: the look's terms on the painted sheets, B5's fight that ships by its exact arguments. Both arms lay
             // N4b's placeholder sheets (`--effect-sheets on`, `dev` builds alone); `terms` lays N5's terms over them

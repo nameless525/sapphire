@@ -166,3 +166,43 @@ fn a_beam_draws_with_the_eye_inside_it_or_at_its_hull() {
         }
     }
 }
+
+/// The output's last column reads the scene's depth inside the scene (M6 Z3): at 1280×540 drawn from 853×360 under
+/// temporal AA, column 1279 lands on texel 853, one past the scene's edge, which Vulkan's robust access and D3D12
+/// read as 0, the sky, so a beam behind a wall showed through it there. A beam wholly behind a wall a metre off, on
+/// the right edge's line of sight, draws nothing anywhere, the last column too; without the wall it shows there.
+/// Metal clamps the load on its own, so this fails only on lavapipe and WARP (CI).
+#[test]
+#[ignore = "needs a GPU"]
+fn a_beam_behind_a_wall_stays_hidden_in_the_last_column() {
+    const SIZE: (u32, u32) = (1280, 540);
+    // Column 1279's centre looks along x = 2.3685 × depth (90° high, 1280 / 540 wide): a cone from 0.6 m up, 3 m
+    // ahead, 1.2 m long and 0.35 wide at its foot, wholly behind the wall at z = -1.
+    let behind = Beam { position: Vec3::new(7.1, 0.6, -3.0), half_angle: 0.3, length: 1.2, ..lamp(0.0, 8.0) };
+    let mut shown = Vec::new();
+    for wall in [true, false] {
+        let mut clean = Harness::sized(temporal_settings(), SIZE);
+        let mut lit = Harness::sized(temporal_settings(), SIZE);
+        for harness in [&mut clean, &mut lit] {
+            harness.renderer.set_render_scale(2.0 / 3.0);
+            if wall {
+                harness.add_wall(-1.0, Vec3::new(0.05, 0.1, 0.05));
+            }
+        }
+        let (mut a, mut b) = (clean.render(|_| {}), lit.render(|_| {}));
+        for _ in 0..3 {
+            a = clean.render(|_| {});
+            b = lit.render(|packet| packet.beams.push(behind));
+        }
+        assert_eq!(lit.renderer.stats().beams.drawn, 1, "the beam is offered and drawn");
+        let edge = |frame: &super::vfx::Frame, y: u32| frame.pixels[(y * SIZE.0 + SIZE.0 - 1) as usize];
+        let column = (0..SIZE.1).filter(|&y| edge(&a, y) != edge(&b, y)).count();
+        shown.push((differing(&a.pixels, &b.pixels), column));
+    }
+    let (behind_the_wall, open) = (shown[0], shown[1]);
+    assert_eq!(
+        behind_the_wall.0, 0,
+        "nothing in front of the wall, the last column too: {behind_the_wall:?}"
+    );
+    assert!(open.1 > 0, "without the wall the beam shows in the last column: {open:?}");
+}

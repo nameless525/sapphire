@@ -399,6 +399,93 @@ mod tests {
         assert_eq!(view((640, 299), (1280, 592), 4)[..2], [592.0 / 299.0, 0.25], "4× MSAA's spacing");
     }
 
+    /// `lines.x` is the heights' ratio alone and each side of the scene rounds on its own (`scaled_size`), so
+    /// where the width rounds down against the height the output's last columns fall past the scene's edge:
+    /// Desktop-High on a 5120×2160 output at its base scale draws a 3413×1440 scene, and column 5119 lands on texel
+    /// 3413; at 2532×1170 and 0.95 the height rounds up as well, and column 2531 lands two past. Vulkan's robust
+    /// access and D3D12 read that as 0, the sky, a bright line down the frame's right edge (Metal clamps). This holds
+    /// the mapping's arithmetic, as the passes drawn at the output's size find the texel (`fs_froxel_composite`,
+    /// `fs_beam_resolved`: the pixel's centre over `lines.x`): over every tier's base scale, dynamic resolution's steps
+    /// and its ladder's scale rungs on common outputs, rows never pass the scene and columns pass it by two texels at
+    /// most, so holding the texel to the scene's last one is enough (M6 Z3). The GPU tests hold the shaders'
+    /// clamp (`froxels::the_last_column_reads_the_scenes_depth_inside_the_scene`,
+    /// `beams::a_beam_behind_a_wall_stays_hidden_in_the_last_column`).
+    #[test]
+    fn the_scene_texel_under_every_output_pixel_passes_the_scene_by_two_at_most() {
+        use crate::quality::TierTable;
+        use crate::quality::dynamic::STEP;
+        use crate::quality::ladder::{LadderState, Rung};
+        use crate::renderer::{MIN_RENDER_SCALE, scaled_size};
+        const OUTPUTS: [(u32, u32); 30] = [
+            (1280, 720),
+            (1280, 800),
+            (1366, 768),
+            (1440, 900),
+            (1536, 864),
+            (1600, 900),
+            (1680, 1050),
+            (1920, 1080),
+            (1920, 1200),
+            (2560, 1080),
+            (2560, 1440),
+            (2560, 1600),
+            (2880, 1800),
+            (3024, 1964),
+            (3440, 1440),
+            (3456, 2234),
+            (3840, 1600),
+            (3840, 2160),
+            (5120, 1440),
+            (5120, 2160),
+            (5120, 2880),
+            (1280, 590),
+            (1600, 740),
+            (2400, 1080),
+            (2532, 1170),
+            (2556, 1179),
+            (2796, 1290),
+            (3120, 1440),
+            (2388, 1668),
+            (2732, 2048),
+        ];
+        let camera = CameraData::look_at(Vec3::Z, Vec3::ZERO, Vec3::Y, 0.8, 16.0 / 9.0, 0.05);
+        let table = TierTable::shipped();
+        let mut past_the_edge = Vec::new();
+        for tier in table.tiers() {
+            let floor = tier.resolution.dynamic_floor;
+            let mut factors: Vec<f32> = (0..=20).map(|step| (1.0 - step as f32 * STEP).max(floor)).collect();
+            factors.extend(tier.ladder.iter().filter_map(|rung| match rung {
+                Rung::Scale(scale) => Some(*scale),
+                _ => None,
+            }));
+            factors.push(LadderState::of(&tier.ladder).scale);
+            for output in OUTPUTS {
+                let base = tier.resolution.base_scale(output.1);
+                for &factor in &factors {
+                    let scale = (base * factor).clamp(MIN_RENDER_SCALE, 1.0);
+                    let scene = scaled_size(output, scale);
+                    let ratio = ViewUniforms::new(&camera, scene, Mat4::IDENTITY, [0.0; 2])
+                        .upscaled_to(output, 1)
+                        .lines[0];
+                    let last = (output.0 - 1, output.1 - 1);
+                    let unheld =
+                        (((last.0 as f32 + 0.5) / ratio) as u32, ((last.1 as f32 + 0.5) / ratio) as u32);
+                    let what = format!("{} at {output:?}, scale {scale}: scene {scene:?}", tier.id);
+                    assert!(unheld.1 < scene.1, "{what}: the last row lands on {}", unheld.1);
+                    assert!(unheld.0 <= scene.0 + 1, "{what}: the last column lands on {}", unheld.0);
+                    if unheld.0 >= scene.0 {
+                        past_the_edge.push((tier.id, output, scene));
+                    }
+                }
+            }
+        }
+        let desktop_high = crate::quality::TierId::DesktopHigh;
+        assert!(
+            past_the_edge.contains(&(desktop_high, (5120, 2160), (3413, 1440))),
+            "the review's case: {past_the_edge:?}"
+        );
+    }
+
     #[test]
     fn normal_matrix_handles_non_uniform_and_degenerate_scale() {
         let data = InstanceData::new(Mat4::from_scale(Vec3::new(2.0, 1.0, 1.0)));

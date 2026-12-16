@@ -317,7 +317,9 @@ fn fs_beam(in: BeamVaryings, @builtin(front_facing) front: bool) -> @location(0)
 // The pipeline culls front faces, so each pixel the hull covers draws once, from its far side.
 @fragment
 fn fs_beam_resolved(in: BeamVaryings) -> @location(0) vec4<f32> {
-    let texel = vec2<i32>(in.clip_position.xy / view.lines.x);
+    // Held inside the scene: where its width rounds down against its height, the last column or two land one or
+    // two texels past it (M6 Z3).
+    let texel = min(vec2<u32>(in.clip_position.xy / view.lines.x), textureDimensions(beam_scene_depth) - 1u);
     let depth = textureLoad(beam_scene_depth, texel, 0);
     let near = view.clip_from_view[3][2];
     let v = view.view_from_world;

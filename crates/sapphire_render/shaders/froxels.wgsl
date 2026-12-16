@@ -301,13 +301,17 @@ fn vs_froxel_composite(@builtin(vertex_index) index: u32) -> FroxelVaryings {
 // plane seen from above it. The air's light stops there, and none is added through the water to its bed.
 @fragment
 fn fs_froxel_composite(in: FroxelVaryings) -> @location(0) vec4<f32> {
-    let texel = vec2<i32>(in.clip_position.xy / view.lines.x);
+    // The scene's texel under the pixel, held inside the scene: `lines.x` is the heights' ratio alone and each side
+    // of the scene rounds on its own, so where the width rounds down the last column or two land one or two texels
+    // past the edge, which Vulkan's robust access and D3D12 read as 0, the sky (M6 Z3).
+    let unheld = vec2<u32>(in.clip_position.xy / view.lines.x);
+    let texel = min(unheld, textureDimensions(froxel_scene_depth) - 1u);
     // The scene's texture coordinates: the resolved frame is the output's size, the scene's `lines.x` smaller.
     let uv = in.clip_position.xy / view.lines.x * view.viewport.zw;
     let water_size = textureDimensions(froxel_water_depth);
     let water_texel = min(vec2<u32>(uv * vec2<f32>(water_size)), water_size - 1u);
     let depth = max(textureLoad(froxel_scene_depth, texel, 0), textureLoad(froxel_water_depth, water_texel, 0));
-    let character = textureLoad(froxel_character_depth, texel, 0);
+    let character = textureLoad(froxel_character_depth, min(unheld, textureDimensions(froxel_character_depth) - 1u), 0);
     var z = select(froxels.depth.y, min(froxels.view.x / max(depth, 1e-30), froxels.depth.y), depth > 0.0);
     if froxels.view.z > 0.0 {
         // The sea's plane, where this pixel's ray falls to it from above.

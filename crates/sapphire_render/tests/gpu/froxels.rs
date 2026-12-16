@@ -258,6 +258,54 @@ fn a_column_the_key_light_cannot_reach_takes_back_the_analytic_lobe() {
     assert!(taken.max_element() > 0.02, "a lobe to take back: {taken}");
 }
 
+/// The output's last column reads the scene's depth inside the scene (M6 Z3): at 1280×540 drawn from 853×360, the
+/// heights' ratio 1.5, column 1279 lands on texel 853, one past the scene's edge, which Vulkan's robust access and
+/// D3D12 read as 0, the sky, so the column took a lamp's air from behind a wall. A lamp wholly behind a wall a metre
+/// off, on the right edge's line of sight, adds nothing anywhere, the last column too; without the wall its air
+/// shows there. Metal clamps the load on its own, so this fails only on lavapipe and WARP (CI).
+#[test]
+#[ignore = "needs a GPU"]
+fn the_last_column_reads_the_scenes_depth_inside_the_scene() {
+    const SIZE: (u32, u32) = (1280, 540);
+    // Column 1279's centre looks along x = 2.3685 × depth (90° high, 1280 / 540 wide); the lamp's air spans
+    // z = -1.5 to -4.5, wholly behind the wall at z = -1.
+    let behind = lamp(Vec3::new(7.1, 0.0, -3.0), 1.5);
+    let mut differences = Vec::new();
+    for wall in [true, false] {
+        let mut off = Harness::sized(froxel_settings(), SIZE);
+        let mut on = Harness::sized(froxel_settings(), SIZE);
+        for harness in [&mut off, &mut on] {
+            harness.renderer.set_render_scale(2.0 / 3.0);
+            if wall {
+                harness.add_wall(-1.0, WALL);
+            }
+        }
+        let (mut a, mut b) = (off.render(|_| {}), on.render(|_| {}));
+        for _ in 0..3 {
+            a = off.render(|packet| {
+                foggy(false)(packet);
+                packet.lights.push(behind);
+            });
+            b = on.render(|packet| {
+                foggy(true)(packet);
+                packet.lights.push(behind);
+            });
+        }
+        assert_eq!(on.renderer.stats().froxels.passes, 2, "lit");
+        let last = |frame: &Frame| frame.linear((SIZE.0 - 1, SIZE.1 / 2));
+        differences.push((differing(&a.pixels, &b.pixels), last(&b) - last(&a)));
+    }
+    let (behind_the_wall, open) = (differences[0], differences[1]);
+    assert_eq!(
+        behind_the_wall.0, 0,
+        "nothing in front of the wall, the last column too: {behind_the_wall:?}"
+    );
+    assert!(
+        open.1.min_element() > 0.01,
+        "without the wall the lamp's air shows in the last column: {open:?}"
+    );
+}
+
 /// The composite draws after the resolve, so the history never holds it: once froxels go, the frame is byte for
 /// byte what a renderer that never lit them shows.
 #[test]

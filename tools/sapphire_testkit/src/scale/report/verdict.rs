@@ -480,10 +480,17 @@ pub(super) fn judge(test: u32, run: &Run, name: &str, tier: &Tier, rounds: &Roun
     findings
 }
 
-/// The display's lock (`fight gpu reading`'s `lock`) at or over which a round is void (M5 Z2). Quiet sittings on
-/// an M5 read 0.03 and 0.07; sittings with a video playing beside them 0.14 to 0.43, with 13 to 24% of their
-/// frames with no upload in flight slow in TAA against none quiet.
+/// The display's lock (`fight gpu reading`'s `lock`) at or over which a round is void in a log with no slow-frame
+/// count, from before M6 B1, as every round was until M6 B0 (M5 Z2). Quiet sittings on an M5 read 0.03 and 0.07;
+/// sittings with a video playing beside them 0.14 to 0.43, with 13 to 24% of their frames with no upload in flight
+/// slow in TAA against none quiet.
 pub(super) const LOCK_VOID: f64 = 0.10;
+
+/// The chance with no lock (`Lock::chance`) under which a round is void (M6 B0, m6-plan §3 "Void rounds"): a lock
+/// that frames spread evenly read less than one time in a hundred. B0's rounds on the Mac Studio showed it and
+/// the fixed rule agreeing on every round of every long unit (at least 461 slow frames, where 0.10 is itself this
+/// chance), while the fixed rule voided short units' rounds by chance alone.
+pub(super) const LOCK_CHANCE: f64 = 0.01;
 
 /// The rows judged as one depth-only row where the backend overlaps its passes, and the row they're judged as.
 pub(super) const DEPTH_ROWS: [&str; 2] = ["gpu prepasses", "gpu shadows"];
@@ -539,7 +546,7 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
                     _ => String::new(),
                 };
                 findings.notes.push(format!(
-                    "{name} r{} void: the display's 60 Hz lock {}, void at {LOCK_VOID:.2}{frame}",
+                    "{name} r{} void: the display's 60 Hz lock {}, void under a chance of {LOCK_CHANCE}{frame}",
                     round.round,
                     lock.describe()
                 ));
@@ -1227,7 +1234,11 @@ mod tests {
         );
         assert!(findings.notes[0].contains("r1 void: the display's 60 Hz lock 0.270"), "{findings:?}");
         assert!(findings.notes[0].contains("(floor 0.105 for 90 slow frames, chance 0.001"), "{findings:?}");
+        // 0.10 over 90 frames, the fixed rule's void, is read by chance more than one time in a hundred (M6 B0):
+        // valid, and its 15 ms over the line.
         let findings = judge(1, run, "exit-walk", &tier, &rounds(&[&locked, &round(15_000.0, "0.100")]));
+        assert_eq!(findings.failed, ["exit-walk gpu frame p95 15.00 ms over 14.00 ms"], "{findings:?}");
+        let findings = judge(1, run, "exit-walk", &tier, &rounds(&[&locked, &round(15_000.0, "0.300")]));
         assert_eq!(Verdict::of(&findings), Verdict::NotJudged, "{findings:?}");
         assert_eq!(findings.unjudged, ["exit-walk gpu frame: every round void"]);
         // A lock too few frames read voids nothing.

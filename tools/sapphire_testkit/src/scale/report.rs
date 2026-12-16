@@ -230,9 +230,14 @@ struct Lock {
 }
 
 impl Lock {
-    /// The voiding rule, unchanged until B0's rounds show the significance reading agrees with it.
+    /// The voiding rule (M6 B0, m6-plan §3 "Void rounds"): a lock chance alone reads less than one time in a
+    /// hundred ([`verdict::LOCK_CHANCE`]), and in a log with no slow-frame count the fixed 0.10. The bench takes the
+    /// highest lock of the periods it tries, so the chance is understated, which voids more, the safe side.
     fn void(self) -> bool {
-        self.lock >= verdict::LOCK_VOID
+        match self.chance() {
+            Some(chance) => chance < verdict::LOCK_CHANCE,
+            None => self.lock >= verdict::LOCK_VOID,
+        }
     }
 
     /// What N slow frames spread evenly by chance read, about 1/√N (the root mean square of the mean resultant
@@ -1654,13 +1659,14 @@ fn overlap_table(out: &mut String, rounds: &Rounds) {
 fn rounds_table(out: &mut String, rounds: &Rounds) {
     let _ = writeln!(
         out,
-        "Rounds: the display's 60 Hz lock voids a round at {:.2} (the exit run's rule), as does a busy machine, \
-         which voids its CPU rows too, and a void round's GPU \
-         rows are judged on nothing and read only in the diagnostic. Beside each lock, its floor, about 1/√N for \
-         the N slow frames it is read over, which chance alone reads, and the chance N frames spread evenly read \
-         a lock this high at one period (Rayleigh's test; the bench takes the highest of the periods it tries, so \
-         the chance at any of them is somewhat higher): a reading beside the rule, not the rule (m6-plan §3, \
-         \"Void rounds\").\n",
+        "Rounds: the display's 60 Hz lock voids a round where N frames spread evenly read a lock this high at one \
+         period with a chance under {} (Rayleigh's test; m6-plan §3, \"Void rounds\", since M6 B0), and at {:.2} \
+         in a log with no slow-frame count; a busy machine voids a round too, its CPU rows with it, and a void \
+         round's GPU rows are judged on nothing and read only in the diagnostic. Beside each lock, its floor, \
+         about 1/√N for the N slow frames it is read over, which chance alone reads. The bench takes the highest \
+         lock of the periods it tries, so the chance at any one of them is somewhat higher than the one shown: the \
+         rule voids on the safe side.\n",
+        verdict::LOCK_CHANCE,
         verdict::LOCK_VOID
     );
     let _ = writeln!(out, "| Round | Lock | Floor | Chance with no lock | Gpu frame |");
@@ -2855,7 +2861,8 @@ mod tests {
     }
 
     /// The lock's floor is about 1/√N for N slow frames, and its chance with no lock is Rayleigh's: near
-    /// e^(−N·lock²), 1 at no lock, and small far above the floor. The rule still voids at 0.10.
+    /// e^(−N·lock²), 1 at no lock, and small far above the floor. A round is void under a chance of 0.01 (M6 B0),
+    /// and at 0.10 where its log has no slow-frame count.
     #[test]
     fn a_lock_reads_beside_its_floor_and_its_chance() {
         let lock = |lock, slow_frames| Lock { lock, slow_frames };
@@ -2867,10 +2874,16 @@ mod tests {
         let valid = lock(0.094, 154).chance().unwrap();
         assert!((valid - (-154.0 * 0.094_f64.powi(2)).exp()).abs() < 0.01, "{valid}");
         assert!(lock(0.205, 154).chance().unwrap() < 0.002);
-        // A phone's short unit: 0.126 over 120 frames is void by the rule, and chance reads it one time in seven.
+        // A phone's short unit: 0.126 over 120 frames, which chance reads one time in seven, is valid; so is 0.15
+        // over 80 frames, the fixed rule's void, read by chance one time in six.
         let phone = lock(0.126, 120);
-        assert!(phone.void() && (0.14..0.16).contains(&phone.chance().unwrap()));
-        assert!(!lock(0.099, 120).void() && lock(0.10, 120).void());
+        assert!(!phone.void() && (0.14..0.16).contains(&phone.chance().unwrap()));
+        assert!(!lock(0.15, 80).void() && lock(0.15, 80).chance().unwrap() > 0.1);
+        // A long unit: 0.10 over 600 frames is a lock chance reads under one time in a hundred, void.
+        assert!(lock(0.10, 600).void() && lock(0.10, 600).chance().unwrap() < 0.01);
+        assert!(!lock(0.08, 600).void());
+        // With no slow-frame count, a log from before M6 B1, the fixed rule: void at 0.10.
+        assert!(!lock(0.099, 0).void() && lock(0.10, 0).void());
         assert_eq!(
             lock(0.205, 154).describe(),
             "0.205 (floor 0.081 for 154 slow frames, chance 0.001 with no lock)"
@@ -2909,12 +2922,12 @@ mod tests {
     /// A void round's GPU figures are no figure a verdict could rest on (M6 B1): a GPU row reads the valid round,
     /// whole, and the least of every round, which takes the void round's lesser p95, shows beside it only as the
     /// diagnostic. A CPU row reads every round, the display's lock voiding none. Mobile-Low's district-fight at
-    /// f4efa213e: round 1 valid at 3.65 ms, round 2 void at 3.63.
+    /// f4efa213e: round 1 valid at 3.65 ms, round 2 void at 3.63 (its lock here made one chance can't read).
     #[test]
     fn a_void_round_shows_only_in_the_diagnostic() {
         let fight = rounds(&[
             &fight_round(1_480.0, [2_900.0, 3_650.0, 4_100.0], Some(("0.041", 160))),
-            &fight_round(1_470.0, [2_950.0, 3_631.0, 3_900.0], Some(("0.126", 120))),
+            &fight_round(1_470.0, [2_950.0, 3_631.0, 3_900.0], Some(("0.260", 120))),
         ]);
         let table = |phase: &str| {
             let mut out = String::new();

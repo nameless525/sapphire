@@ -453,7 +453,7 @@ mod tests {
         assert!((0.25..0.35).contains(&exit_two), "{exit_two}");
         let restart =
             reference.factor(key("district-fight", "desktop-low", "restart", Percentile::Worst)).unwrap();
-        assert_eq!((restart.at, restart.macbook, restart.studio), (Some("f4efa213e"), 7.88, Some(7.5461)));
+        assert_eq!((restart.at, restart.macbook, restart.studio), (Some("f4efa213e"), 7.88, Some(7.5494)));
         let shadows =
             reference.factor(key("tour-dusk", "desktop-high", "gpu shadows", Percentile::P95)).unwrap();
         assert!(matches!(shadows.how, How::Class("shadow cascades redrawn")), "{shadows:?}");

@@ -82,12 +82,14 @@ use crate::run::{Frame, Run, Setup};
 use crate::shell::{Pane, PaneUi, Shell};
 use crate::thumbs::{ThumbnailFrame, Thumbnails};
 use crate::timeline::{self, Action, Drag, Part, PhaseEdge, Problem, TimelineView};
+use crate::timing::Span;
 use crate::viewport::{ViewportFrame, ViewportPane};
 
 /// How often the file and the cook are looked at again.
 const POLL_SECONDS: f64 = 1.0;
 /// How often what's under the roots is looked at again, for the browser and for a copy of what's open. A look
 /// at this repository takes about 15 ms in a debug build, so it isn't for every frame, and it waits for a drag.
+/// The files open are read whole at the same pace, whatever their lengths and modified times say (M6 T12b).
 const RESCAN_SECONDS: f64 = 5.0;
 /// The speeds "play" offers.
 const SPEEDS: [(f32, &str); 4] = [(1.0, "1×"), (0.5, "0.5×"), (0.25, "0.25×"), (0.1, "0.1×")];
@@ -350,6 +352,8 @@ pub struct Editor {
     notice: Option<Notice>,
     last_poll: f64,
     next_rescan: f64,
+    /// When the files open are next read whole, whatever their lengths and modified times say (M6 T12b).
+    next_whole_look: f64,
     quit: Quit,
     /// A close the window couldn't ask about has been heard since the last pass.
     closed_unseen: bool,
@@ -531,6 +535,7 @@ impl Editor {
             notice: None,
             last_poll: 0.0,
             next_rescan: RESCAN_SECONDS,
+            next_whole_look: RESCAN_SECONDS,
             quit: Quit::No,
             closed_unseen: false,
             closing: None,
@@ -2137,7 +2142,17 @@ impl Editor {
         }
         self.last_poll = now;
         if self.typed.is_none() {
-            let noticed = self.documents.refresh();
+            // A file is read whole when its length or modified time moved, and every one at the rescan's pace
+            // whatever they say: a 4 MB zone read and compared each second was a tenth of a district's passes
+            // (M6 T12b).
+            let look = Stopwatch::start();
+            let noticed = if now >= self.next_whole_look {
+                self.next_whole_look = now + RESCAN_SECONDS;
+                self.documents.refresh()
+            } else {
+                self.documents.refresh_moved()
+            };
+            self.timings.span(Span::Files, &look);
             self.say_noticed(noticed);
         }
         self.screen.poll_models(&self.documents);
@@ -2145,7 +2160,9 @@ impl Editor {
             || self.documents.ids().any(|id| self.documents.file(id).is_some_and(|file| file.in_gesture()));
         if now >= self.next_rescan && !in_gesture && self.typed.is_none() {
             let look = Stopwatch::start();
-            match self.documents.rescan() {
+            let rescanned = self.documents.rescan();
+            self.timings.span(Span::Roots, &look);
+            match rescanned {
                 Ok(noticed) => self.say_noticed(noticed),
                 Err(error) => tracing::warn!(%error, "couldn't look at what's under the roots"),
             }
@@ -2198,7 +2215,9 @@ impl Editor {
         self.closed_unseen = false;
         let now = ui.input(|input| input.time);
         self.now = now;
+        let polled = Stopwatch::start();
         self.poll(now);
+        self.timings.span(Span::Poll, &polled);
         self.audio_poll(ui.ctx());
         self.advance_playback(now);
         self.keys(ui);
@@ -2322,6 +2341,7 @@ impl PaneUi for Editor {
         if ui.input(|input| input.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
             self.pressed_pane = Some(pane);
         }
+        let drawn = Stopwatch::start();
         let margin = egui::Frame::new().inner_margin(4);
         margin.show(ui, |ui| match pane {
             Pane::Browser => self.browser_panel(ui),
@@ -2381,6 +2401,7 @@ impl PaneUi for Editor {
                 });
             }
         });
+        self.timings.span(Span::Pane(pane), &drawn);
     }
 
     fn close_asked(&mut self, pane: Pane) -> bool {

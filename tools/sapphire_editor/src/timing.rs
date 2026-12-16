@@ -13,6 +13,9 @@
 //!   made; a stage stood for it is the viewport's, and isn't in it.
 //! - [`SAVE_TO_PIXEL_MS`]: a save that cooks, from the save to the end of the first pass after its cook landed.
 //!
+//! A pass at rest is also timed by part ([`Span`]): each pane's draw, the poll and, inside it, the look at the files
+//! and the look at the roots, so a stats line says where a slow pass's time went (M6 T12b).
+//!
 //! Journal writes a step are the journal's own counters: `editor.journal_writes` whole, and `editor.journal_changes`
 //! appended (M6 T12f).
 //!
@@ -23,6 +26,8 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 
 use sapphire_time::Stopwatch;
+
+use crate::shell::Pane;
 
 /// One pass of the interface, in milliseconds (its last, as a counter).
 pub const PASS_MS: &str = "editor.pass_ms";
@@ -119,6 +124,10 @@ pub struct Work {
     pub key_steps: u64,
     /// Files the audio pane read.
     pub files_read: u64,
+    /// The browser's rows built in a pass: those that show (M6 T12b).
+    pub browser_rows: u64,
+    /// Files open that a look at the files read whole (`sapphire_document::DocumentStats::reads`, M6 T12b).
+    pub documents_read: u64,
 }
 
 impl Work {
@@ -133,6 +142,8 @@ impl Work {
             nodes_made: self.nodes_made - earlier.nodes_made,
             key_steps: self.key_steps - earlier.key_steps,
             files_read: self.files_read - earlier.files_read,
+            browser_rows: self.browser_rows - earlier.browser_rows,
+            documents_read: self.documents_read - earlier.documents_read,
         }
     }
 
@@ -147,12 +158,14 @@ impl Work {
             nodes_made: self.nodes_made.max(other.nodes_made),
             key_steps: self.key_steps.max(other.key_steps),
             files_read: self.files_read.max(other.files_read),
+            browser_rows: self.browser_rows.max(other.browser_rows),
+            documents_read: self.documents_read.max(other.documents_read),
         }
     }
 
     /// Each count by name, as a stats line prints them.
     #[must_use]
-    pub const fn counts(&self) -> [(&'static str, u64); 7] {
+    pub const fn counts(&self) -> [(&'static str, u64); 9] {
         [
             ("objects_made", self.objects_made),
             ("handles_indexed", self.handles_indexed),
@@ -161,6 +174,8 @@ impl Work {
             ("nodes_made", self.nodes_made),
             ("key_steps", self.key_steps),
             ("files_read", self.files_read),
+            ("browser_rows", self.browser_rows),
+            ("documents_read", self.documents_read),
         ]
     }
 }
@@ -194,12 +209,124 @@ pub struct Timings {
     pub at_rest: Tally,
     /// Drag frames, each its command and the pass after.
     pub drag_frames: Tally,
+    /// The pass under way's time by part.
+    spans: Spans,
+    /// Each pass at rest's time, whole and by part, the newest [`KEPT`].
+    rest_spans: VecDeque<(u64, Spans)>,
+}
+
+/// A part of a pass that's timed on its own (M6 T12b): a pane's draw, the poll, and two parts of the poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// A pane's draw, egui's layout of its widgets with it.
+    Pane(Pane),
+    /// [`Editor::poll`](crate::app::Editor::poll): the files, the cook and live link looked at again.
+    Poll,
+    /// The look at the files open, in the poll: `DocumentSet::refresh_moved` each second, `DocumentSet::refresh`
+    /// each 5 s.
+    Files,
+    /// The look at what's under the roots (`DocumentSet::rescan`), in the poll.
+    Roots,
+}
+
+/// How many parts a pass is timed by.
+const SPANS: usize = Pane::ALL.len() + 3;
+
+impl Span {
+    fn index(self) -> usize {
+        match self {
+            Self::Pane(pane) => {
+                Pane::ALL.iter().position(|of| *of == pane).expect("every pane is in `Pane::ALL`")
+            }
+            Self::Poll => Pane::ALL.len(),
+            Self::Files => Pane::ALL.len() + 1,
+            Self::Roots => Pane::ALL.len() + 2,
+        }
+    }
+
+    fn name(at: usize) -> String {
+        match at.checked_sub(Pane::ALL.len()) {
+            None => format!("{} pane", Pane::ALL[at].title()),
+            Some(0) => "the poll".to_owned(),
+            Some(1) => "(of it, the files)".to_owned(),
+            _ => "(of it, the roots)".to_owned(),
+        }
+    }
+
+    /// Whether it's inside another part, so not to be taken from the pass's whole again.
+    const fn nested(at: usize) -> bool {
+        at > Pane::ALL.len()
+    }
+}
+
+/// A pass's time by part, in microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Spans([u64; SPANS]);
+
+impl Default for Spans {
+    fn default() -> Self {
+        Self([0; SPANS])
+    }
 }
 
 impl Timings {
     /// Counts a pass that did `work`: at rest unless `edit` (a drag's frame, its command's work in `work` too).
     pub(crate) fn passed(&mut self, work: Work, edit: bool) {
         if edit { self.drag_frames.add(work) } else { self.at_rest.add(work) }
+    }
+
+    /// Adds what `watch` has run to the pass under way's `span`.
+    pub(crate) fn span(&mut self, span: Span, watch: &Stopwatch) {
+        let micros = u64::try_from(watch.elapsed().as_micros()).unwrap_or(u64::MAX);
+        let at = &mut self.spans.0[span.index()];
+        *at = at.saturating_add(micros);
+    }
+
+    /// A pass ended, which took `micros`: its parts are kept if it was at rest, and the next pass's start at none.
+    pub(crate) fn pass_spans(&mut self, micros: u64, at_rest: bool) {
+        let spans = std::mem::take(&mut self.spans);
+        if at_rest {
+            if self.rest_spans.len() == KEPT {
+                self.rest_spans.pop_front();
+            }
+            self.rest_spans.push_back((micros, spans));
+        }
+    }
+
+    /// A pass at rest's parts, each a mean in microseconds over the passes about the median (ranks 45% to 55%) and
+    /// over those at or past the 95th percentile, with what no part holds last: `(name, median's, slowest's)`.
+    #[must_use]
+    pub fn rest_by_part(&self) -> Vec<(String, f64, f64)> {
+        let mut passes: Vec<&(u64, Spans)> = self.rest_spans.iter().collect();
+        if passes.is_empty() {
+            return Vec::new();
+        }
+        passes.sort_by_key(|(micros, _)| *micros);
+        let count = passes.len();
+        let rank = |share: f64| ((share * count as f64).ceil() as usize).clamp(1, count) - 1;
+        let means = |from: usize, to: usize| {
+            let chosen = &passes[from..=to.max(from)];
+            let mut sums = [0.0f64; SPANS + 1];
+            for (micros, spans) in chosen {
+                let mut parted = 0;
+                for (at, span) in spans.0.iter().enumerate() {
+                    sums[at] += *span as f64;
+                    if !Span::nested(at) {
+                        parted += span;
+                    }
+                }
+                sums[SPANS] += micros.saturating_sub(parted) as f64;
+            }
+            sums.map(|sum| sum / chosen.len() as f64)
+        };
+        let (median, slowest) = (means(rank(0.45), rank(0.55)), means(rank(0.95), count - 1));
+        (0..=SPANS)
+            .filter(|at| median[*at] > 0.0 || slowest[*at] > 0.0)
+            .map(|at| {
+                let name = if at == SPANS { "the rest".to_owned() } else { Span::name(at) };
+                (name, median[at], slowest[at])
+            })
+            .collect()
     }
 
     /// The counters by name (R9): each measure's newest, in its own unit.
@@ -242,6 +369,20 @@ impl Timings {
                 unit(summary.p95),
                 unit(summary.worst),
                 summary.count
+            );
+        }
+        let parts = self.rest_by_part();
+        if !parts.is_empty() {
+            let parts: Vec<String> = parts
+                .iter()
+                .map(|(name, median, slowest)| {
+                    format!("{name} {:.3} | {:.3}", median / 1000.0, slowest / 1000.0)
+                })
+                .collect();
+            let _ = writeln!(
+                text,
+                "{PASS_MS} by part, mean ms over the passes about its p50 | from its p95: {}",
+                parts.join(", ")
             );
         }
         for (what, tally) in [("a pass at rest", &self.at_rest), ("a drag frame", &self.drag_frames)] {

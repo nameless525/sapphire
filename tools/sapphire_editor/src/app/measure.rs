@@ -73,6 +73,8 @@ impl Editor {
             nodes_made: self.properties.made,
             key_steps: walk::key_steps(),
             files_read: self.audio.files_read(),
+            browser_rows: self.browser.built,
+            documents_read: self.documents.reads(),
         }
     }
 
@@ -136,6 +138,8 @@ impl Editor {
             }
         }
         let now = self.work_done();
+        let at_rest = self.waiting.edit.is_none() && !self.waiting.ran && self.waiting.save.is_none();
+        self.timings.pass_spans(micros, at_rest);
         match self.waiting.edit.take() {
             Some((edit, then)) => {
                 self.timings.edit_frame.take(&edit);

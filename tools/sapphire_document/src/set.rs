@@ -7,7 +7,9 @@
 //! The file on disk is a person's too. [`DocumentSet::refresh`] looks in passing, and is tolerant, since a
 //! file can be mid-save in someone's editor: a change is taken if there's nothing here to lose, and waits in
 //! [`DocumentSet::conflict`] if there is. A file that's gone is looked for by its ID, so a rename with its
-//! sidecar costs nothing. [`DocumentSet::save`] looks harder, and writes over nothing it hasn't checked.
+//! sidecar costs nothing. [`DocumentSet::refresh_moved`] looks the same way but reads only a file whose length or
+//! modified time moved, for a timer that looks often (M6 T12b: a district's zone is 4 MB). [`DocumentSet::save`]
+//! looks harder, and writes over nothing it hasn't checked.
 //!
 //! It keeps its last look at the sidecars, so opening a file walks nothing if that look knows the file's
 //! sidecar and nothing else claims its ID. Anything else that look says is checked by another before it's
@@ -532,6 +534,9 @@ pub struct DocumentStats {
     pub bytes: usize,
     /// How many times it has walked the roots.
     pub scans: u64,
+    /// How many times a look at the files ([`DocumentSet::refresh`] or [`DocumentSet::refresh_moved`]) has read an
+    /// open file whole (M6 T12b).
+    pub reads: u64,
     /// Steps of several documents at once that a document open still holds a part of.
     pub set_steps: usize,
 }
@@ -551,6 +556,23 @@ struct OpenFile {
     gone: bool,
     /// The same of [`Noticed::Duplicated`].
     duplicated: bool,
+    /// The file's length and modified time when a look at the files last read it whole, taken before the read:
+    /// [`DocumentSet::refresh_moved`] reads it again only once they move. `None` until a look reads it.
+    stamp: Option<Stamp>,
+}
+
+/// What a file's metadata says of it, which moves when it's written: its length, and its modified time where the
+/// file system keeps one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self { len: metadata.len(), modified: metadata.modified().ok() }
+    }
 }
 
 impl std::fmt::Debug for DocumentSet {
@@ -565,6 +587,8 @@ pub struct DocumentSet {
     /// The last look at the sidecars under the roots.
     sidecars: Sidecars,
     scans: u64,
+    /// [`DocumentStats::reads`].
+    reads: u64,
     files: BTreeMap<AssetId, OpenFile>,
     /// Steps of several documents at once, oldest first: see [`steps`].
     steps: Vec<SetStep>,
@@ -582,6 +606,7 @@ impl DocumentSet {
             roots,
             sidecars: Sidecars::default(),
             scans: 0,
+            reads: 0,
             files: BTreeMap::new(),
             steps: Vec::new(),
             gesture: None,
@@ -834,6 +859,7 @@ impl DocumentSet {
             base_unknown: false,
             gone: false,
             duplicated: false,
+            stamp: None,
         };
         self.files.insert(id, open);
     }
@@ -941,13 +967,36 @@ impl DocumentSet {
         Ok(())
     }
 
-    /// Looks at every file. A file mid-gesture waits, and so does one that's unreadable or not text just
-    /// now. A save looks harder.
+    /// Looks at every file, each read whole. A file mid-gesture waits, and so does one that's unreadable or not
+    /// text just now. A save looks harder.
     pub fn refresh(&mut self) -> Vec<Noticed> {
+        self.look_at_files(true)
+    }
+
+    /// Looks at every file as [`Self::refresh`] does, but reads one whole only if its length or modified time
+    /// moved since a look last read it, or no look has (M6 T12b): what a timer calls often, with a
+    /// [`Self::refresh`] at a slower pace for a write that moved neither (a file system whose times are coarse).
+    /// A file that's gone is noticed as [`Self::refresh`] notices it.
+    pub fn refresh_moved(&mut self) -> Vec<Noticed> {
+        self.look_at_files(false)
+    }
+
+    /// How many times a look at the files has read an open file whole: [`DocumentStats::reads`].
+    #[must_use]
+    pub const fn reads(&self) -> u64 {
+        self.reads
+    }
+
+    fn look_at_files(&mut self, whole: bool) -> Vec<Noticed> {
         let mut noticed = Vec::new();
         let mut looked = false;
         for (id, file) in &mut self.files {
             if file.document.in_gesture() {
+                continue;
+            }
+            // Taken before the read, so a write between the two moves it again and the next look reads that.
+            let mut stamp = fs::metadata(&file.path).ok().map(|metadata| Stamp::of(&metadata));
+            if !whole && stamp.is_some() && stamp == file.stamp {
                 continue;
             }
             let on_disk = match fs::read(&file.path) {
@@ -967,6 +1016,8 @@ impl DocumentSet {
                             let from = std::mem::replace(&mut file.path, now.clone());
                             noticed.push(Noticed::Moved { id: *id, from, to: now });
                             file.gone = false;
+                            // Its stamp is the file's where it is now, so the next look doesn't read it again.
+                            stamp = fs::metadata(&file.path).ok().map(|metadata| Stamp::of(&metadata));
                             match fs::read(&file.path) {
                                 Ok(on_disk) => on_disk,
                                 Err(_) => continue,
@@ -977,6 +1028,8 @@ impl DocumentSet {
                                 noticed.push(Noticed::Gone { id: *id });
                             }
                             file.gone = true;
+                            // A file put back as it was (its length and time too) is read at the next look.
+                            file.stamp = None;
                             continue;
                         }
                     }
@@ -984,12 +1037,16 @@ impl DocumentSet {
                 Err(_) => continue,
             };
             file.gone = false;
+            self.reads += 1;
             // Bytes it knows settle without a reading: a binary kind's check may read the whole file, and a look
             // reads every file open.
             let known = on_disk == file.document.disk() || on_disk == file.document.bytes();
             if !known && !file.document.reads(&on_disk) {
+                // Not taken, so not stamped: the next look reads it again, whatever its stamp.
+                file.stamp = None;
                 continue;
             }
+            file.stamp = stamp;
             settle(*id, file, on_disk, Some(&mut noticed));
         }
         noticed
@@ -1323,6 +1380,7 @@ impl DocumentSet {
         let mut stats = DocumentStats {
             open: self.files.len(),
             scans: self.scans,
+            reads: self.reads,
             set_steps: self.set_steps().len(),
             ..DocumentStats::default()
         };

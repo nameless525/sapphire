@@ -10,6 +10,10 @@
 //! says what to draw it from and a frame has drawn it ([`crate::thumbs`]); a row asks only while it's on the
 //! screen. With no cook, rows are names alone.
 //!
+//! **The rows (M6 T12b)** are kept by kind, sorted, each with its ID, once a look at the roots, a filter and what's
+//! open ([`Listing`]), and a pass builds only those that show (`ScrollArea::show_rows`, every row one height): a
+//! district's folder has thousands.
+//!
 //! **Drag to place (M6 T10):** an assembly's row can be dragged onto the viewport of a zone, which places it
 //! there ([`super::place`]).
 
@@ -33,6 +37,12 @@ const THUMB: f32 = 24.0;
 #[derive(Debug, Default)]
 pub(super) struct Browser {
     filter: String,
+    /// The rows, as the last look, filter and documents open list them.
+    listing: Listing,
+    /// Whether the other assets are listed: their heading's toggle.
+    others_open: bool,
+    /// Rows built, over every pass: those that showed ([`crate::timing::Work::browser_rows`]).
+    pub(super) built: u64,
     /// The asset clicked last, whose ID is shown.
     picked: Option<(PathBuf, AssetId)>,
     /// An assembly being dragged from its row.
@@ -41,101 +51,182 @@ pub(super) struct Browser {
     pub(super) where_used: Option<WhereUsed>,
 }
 
+/// What a listing is made from: when any of it differs, it's made again.
+#[derive(Debug, PartialEq, Eq)]
+struct MadeOf {
+    /// The set's looks at the roots ([`sapphire_document::DocumentSet::scans`]).
+    scans: u64,
+    filter: String,
+    others_open: bool,
+    /// What's open, by ID and path: listed even if it's outside the roots.
+    open: Vec<(AssetId, PathBuf)>,
+}
+
+/// The browser's rows, in order, and what they were made from.
+#[derive(Debug, Default)]
+pub(super) struct Listing {
+    made_of: Option<MadeOf>,
+    rows: Vec<Row>,
+}
+
+/// One of the browser's rows.
+#[derive(Debug)]
+enum Row {
+    /// A kind's heading, or that of what's open but of no kind.
+    Kind(Option<Kind>),
+    /// A document, with its sidecar's ID if it has one: an assembly's row shows a thumbnail and drags.
+    Document { path: PathBuf, id: Option<AssetId>, assembly: bool },
+    /// The other assets' heading, with how many there are.
+    Others(usize),
+    /// An asset with a sidecar that's no document.
+    Other { path: PathBuf, id: AssetId },
+}
+
 impl Editor {
+    /// The browser's rows, made again only when the look at the roots, the filter or what's open has changed.
+    fn browser_listing(&mut self) {
+        let made_of = MadeOf {
+            scans: self.documents.scans(),
+            filter: self.browser.filter.to_lowercase(),
+            others_open: self.browser.others_open,
+            open: self
+                .documents
+                .ids()
+                .filter_map(|id| Some((id, self.documents.path(id)?.to_owned())))
+                .collect(),
+        };
+        if self.browser.listing.made_of.as_ref() == Some(&made_of) {
+            return;
+        }
+        let filter = &made_of.filter;
+        let shows = |path: &std::path::Path| {
+            filter.is_empty() || path.to_string_lossy().to_lowercase().contains(filter)
+        };
+        let sidecars = self.documents.sidecars();
+        let mut found: Vec<(Option<Kind>, &std::path::Path)> = sidecars
+            .documents()
+            .filter(|(path, _)| shows(path))
+            .map(|(path, kind)| (Some(kind), path))
+            .collect();
+        // What's open is listed even if it's outside the roots, or the last look is older than it: one whose
+        // name and text say no kind (a material's family the editor doesn't edit, say) apart, not as moves.
+        for (id, path) in &made_of.open {
+            if sidecars.kind(path).is_none() && shows(path) && !found.iter().any(|(_, listed)| listed == path)
+            {
+                let text = || self.documents.any(*id).map(|document| document.text().to_owned());
+                found.push((Kind::of_text(path, text), path));
+            }
+        }
+        // Sorted by kind in the browser's order, then by path.
+        let order = |kind: Option<Kind>| {
+            kind.map_or(Kind::ALL.len(), |kind| {
+                Kind::ALL.iter().position(|of| *of == kind).unwrap_or(Kind::ALL.len())
+            })
+        };
+        found.sort_by(|(a, at), (b, bt)| order(*a).cmp(&order(*b)).then_with(|| at.cmp(bt)));
+        let ids: std::collections::BTreeMap<PathBuf, AssetId> = sidecars.assets().collect();
+        let mut rows = Vec::with_capacity(found.len() + Kind::ALL.len());
+        let mut heading = None;
+        for (kind, path) in found {
+            if heading != Some(kind) {
+                heading = Some(kind);
+                rows.push(Row::Kind(kind));
+            }
+            let id = ids.get(path).copied();
+            rows.push(Row::Document { path: path.to_owned(), id, assembly: kind == Some(Kind::Assembly) });
+        }
+        let others: Vec<(PathBuf, AssetId)> =
+            ids.into_iter().filter(|(path, _)| sidecars.kind(path).is_none() && shows(path)).collect();
+        if !others.is_empty() {
+            rows.push(Row::Others(others.len()));
+            if made_of.others_open {
+                rows.extend(others.into_iter().map(|(path, id)| Row::Other { path, id }));
+            }
+        }
+        self.browser.listing = Listing { made_of: Some(made_of), rows };
+    }
+
     pub(super) fn browser_panel(&mut self, ui: &mut Ui) {
         self.thumbnails.follow(self.content.as_deref(), self.cooks_landed(), &self.documents);
         ui.horizontal(|ui| {
             ui.label("Find");
             ui.add(egui::TextEdit::singleline(&mut self.browser.filter).desired_width(f32::INFINITY));
         });
-        let filter = self.browser.filter.to_lowercase();
-        let shows = |path: &std::path::Path| {
-            filter.is_empty() || path.to_string_lossy().to_lowercase().contains(&filter)
-        };
-        let mut rows: Vec<(Option<Kind>, PathBuf)> = self
-            .documents
-            .sidecars()
-            .documents()
-            .filter(|(path, _)| shows(path))
-            .map(|(path, kind)| (Some(kind), path.to_owned()))
-            .collect();
-        // What's open is listed even if it's outside the roots, or the last look is older than it: one whose
-        // name and text say no kind (a material's family the editor doesn't edit, say) apart, not as moves.
-        for id in self.documents.ids() {
-            if let Some(path) = self.documents.path(id)
-                && !rows.iter().any(|(_, listed)| listed == path)
-                && shows(path)
-            {
-                let text = || self.documents.any(id).map(|document| document.text().to_owned());
-                rows.push((Kind::of_text(path, text), path.to_owned()));
-            }
-        }
-        let sidecars = self.documents.sidecars();
-        let ids: std::collections::BTreeMap<PathBuf, AssetId> = sidecars.assets().collect();
-        let others: Vec<(PathBuf, AssetId)> =
-            sidecars.assets().filter(|(path, _)| sidecars.kind(path).is_none() && shows(path)).collect();
-
+        self.browser_listing();
+        let listing = std::mem::take(&mut self.browser.listing);
         let mut open = None;
         let mut pick = None;
         let mut carried = None;
+        let mut others_open = self.browser.others_open;
         let bottom = ui.spacing().interact_size.y * 2.5;
         let list_height = if self.browser.where_used.is_some() { 0.6 } else { 1.0 };
+        // Every row one height, a thumbnail's, so the list scrolls by rows and builds only those that show.
+        let height = THUMB.max(ui.spacing().interact_size.y);
         egui::ScrollArea::vertical()
             .id_salt("browser")
             .auto_shrink([false, false])
             .max_height(((ui.available_height() - bottom) * list_height).max(40.0))
-            .show(ui, |ui| {
-                for kind in Kind::ALL.map(Some).into_iter().chain([None]) {
-                    let mut listed: Vec<&PathBuf> =
-                        rows.iter().filter(|(of, _)| *of == kind).map(|(_, path)| path).collect();
-                    if listed.is_empty() {
-                        continue;
-                    }
-                    listed.sort();
-                    ui.label(RichText::new(kind.map_or(NO_KIND, Kind::title)).small().strong());
-                    let assembly = kind == Some(Kind::Assembly);
-                    for path in listed {
-                        let (text, current) = self.browser_row(path);
-                        let id = ids.get(path).copied();
-                        let response = ui
-                            .horizontal(|ui| {
-                                if assembly && let Some(id) = id {
-                                    self.thumbnail(ui, id);
-                                }
-                                ui.selectable_label(current, text).on_hover_text(path.display().to_string())
-                            })
-                            .inner;
-                        let response = if assembly { response.interact(Sense::drag()) } else { response };
-                        if response.clicked() {
-                            open = Some(path.clone());
-                            pick = id.map(|id| (path.clone(), id));
+            .show_rows(ui, height, listing.rows.len(), |ui, shown| {
+                self.browser.built += shown.len() as u64;
+                // A row's height whatever it holds, so the rows below stand where the scroll counts them.
+                let row_ui = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui) -> egui::Response| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(height);
+                        add(ui)
+                    })
+                    .inner
+                };
+                for row in &listing.rows[shown] {
+                    match row {
+                        Row::Kind(kind) => {
+                            row_ui(ui, &mut |ui| {
+                                ui.label(RichText::new(kind.map_or(NO_KIND, Kind::title)).small().strong())
+                            });
                         }
-                        if let (true, true, Some(id)) = (assembly, response.drag_started(), id) {
-                            carried = Some(Carried { prefab: id, name: file_name(path) });
-                        }
-                    }
-                }
-                if !others.is_empty() {
-                    egui::CollapsingHeader::new(format!("Other assets ({})", others.len()))
-                        .id_salt("other assets")
-                        .show_unindented(ui, |ui| {
-                            for (path, id) in &others {
-                                let picked = self.browser.picked.as_ref().is_some_and(|(at, _)| at == path);
-                                let clicked = ui
-                                    .horizontal(|ui| {
-                                        self.thumbnail(ui, *id);
-                                        ui.selectable_label(picked, file_name(path))
-                                            .on_hover_text(path.display().to_string())
-                                    })
-                                    .inner
-                                    .clicked();
-                                if clicked {
-                                    pick = Some((path.clone(), *id));
+                        Row::Document { path, id, assembly } => {
+                            let (text, current) = self.browser_row(path);
+                            let response = row_ui(ui, &mut |ui| {
+                                if *assembly && let Some(id) = id {
+                                    self.thumbnail(ui, *id);
                                 }
+                                ui.selectable_label(current, text.clone())
+                                    .on_hover_text(path.display().to_string())
+                            });
+                            let response =
+                                if *assembly { response.interact(Sense::drag()) } else { response };
+                            if response.clicked() {
+                                open = Some(path.clone());
+                                pick = id.map(|id| (path.clone(), id));
                             }
-                        });
+                            if let (true, true, Some(id)) = (*assembly, response.drag_started(), id) {
+                                carried = Some(Carried { prefab: *id, name: file_name(path) });
+                            }
+                        }
+                        Row::Others(count) => {
+                            row_ui(ui, &mut |ui| {
+                                ui.toggle_value(
+                                    &mut others_open,
+                                    RichText::new(format!("Other assets ({count})")).small().strong(),
+                                )
+                            });
+                        }
+                        Row::Other { path, id } => {
+                            let picked = self.browser.picked.as_ref().is_some_and(|(at, _)| at == path);
+                            let clicked = row_ui(ui, &mut |ui| {
+                                self.thumbnail(ui, *id);
+                                ui.selectable_label(picked, file_name(path))
+                                    .on_hover_text(path.display().to_string())
+                            })
+                            .clicked();
+                            if clicked {
+                                pick = Some((path.clone(), *id));
+                            }
+                        }
+                    }
                 }
             });
+        self.browser.listing = listing;
+        self.browser.others_open = others_open;
         if let Some(pick) = pick {
             self.browser.picked = Some(pick);
         }

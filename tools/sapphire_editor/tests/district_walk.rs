@@ -191,7 +191,7 @@ fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
     assert_eq!(rest.frames, 4, "the passes after the first, which ended the open");
     assert_eq!(
         rest.most,
-        Work { rows_shown: rest.most.rows_shown, ..Work::default() },
+        Work { rows_shown: rest.most.rows_shown, browser_rows: rest.most.browser_rows, ..Work::default() },
         "a pass at rest makes nothing of the zone, looks nothing up by key and reads no file"
     );
     assert!(rest.most.rows_shown > 0 && rest.most.rows_shown < 100, "only the rows that show: {rest:?}");
@@ -227,8 +227,13 @@ fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
     let rested = editor.work_done().since(before);
     assert_eq!(
         rested,
-        Work { rows_shown: rested.rows_shown, ..Work::default() },
-        "at rest, with hundreds selected"
+        Work {
+            rows_shown: rested.rows_shown,
+            browser_rows: rested.browser_rows,
+            documents_read: rested.documents_read.min(1),
+            ..Work::default()
+        },
+        "at rest, with hundreds selected (a whole look at the files may fall in it, which reads the zone)"
     );
 
     // A placement dragged along X, a pass a frame.
@@ -376,4 +381,51 @@ fn a_district_drag_journals_each_frames_change_and_a_crash_loses_nothing() {
     let moved = zone.placements[at].at[0] - x;
     assert!((moved - 37.0).abs() < 1e-3, "the second drag's 5 m on the first's 32: {moved}");
     assert_eq!(fs::read_to_string(&path).expect("the file"), zone_text(), "no source written");
+}
+
+/// The district's folder at rest (M6 T12b): beside the zone, as many documents as the `budget` district's folder
+/// has sidecars, every one a row of the browser's, which builds only the rows that show; and the zone open is read
+/// whole by the look at the files only at the rescan's pace, or when its length or modified time moved, never at
+/// each second's poll.
+#[test]
+fn a_district_folder_at_rest_builds_the_rows_that_show_and_reads_the_zone_only_when_it_moved() {
+    const DOCUMENTS: usize = 2302;
+    let (dir, mut editor) = editor_on("district_folder", &zone_text());
+    for at in 0..DOCUMENTS {
+        fs::write(dir.0.join(format!("prefab-{at:04}.assembly.ron")), "()\n").expect("a prefab");
+    }
+    // Opened, then a pass past the first rescan, which finds the prefabs.
+    run(&mut editor, vec![idle(60)]);
+    let listed = editor.documents().sidecars().documents().count();
+    assert_eq!(listed, DOCUMENTS + 1, "the prefabs and the zone, under the roots");
+
+    // Ten seconds at rest: two whole looks at the files at most, and the rows that show built in each pass.
+    let before = editor.work_done();
+    let rest_before = editor.timings().at_rest;
+    run(&mut editor, vec![idle(100)]);
+    let rested = editor.work_done().since(before);
+    let passes = editor.timings().at_rest.frames - rest_before.frames;
+    assert_eq!(passes, 100);
+    let most = editor.timings().at_rest.most;
+    assert!(most.browser_rows > 0 && most.browser_rows < 100, "a pass builds the rows that show: {most:?}");
+    assert!(
+        rested.browser_rows < DOCUMENTS as u64,
+        "a hundred passes build fewer rows than one pass of every row: {rested:?}"
+    );
+    // A whole look falls at the first poll 5 s after the last, and a poll at the first pass a second after the last,
+    // so whole looks are 5 s apart or a little over, and ten seconds hold one or two of them by where they start.
+    assert!(
+        (1..=2).contains(&rested.documents_read),
+        "the zone read whole at the rescan's pace, not at each of nine polls: {rested:?}"
+    );
+
+    // Someone's save, a line longer, past a whole look: read by the next poll's look by length and time.
+    run(&mut editor, vec![idle(3)]);
+    let path = editor.current().expect("the zone").path().to_owned();
+    let theirs = format!("// someone's note\n{}", zone_text());
+    fs::write(&path, &theirs).expect("someone's save");
+    let before = editor.work_done();
+    run(&mut editor, vec![idle(11)]);
+    assert_eq!(editor.work_done().since(before).documents_read, 1, "its length moved: read once, then not");
+    assert_eq!(editor.current().expect("the zone").text(), theirs, "and it's taken");
 }

@@ -694,3 +694,78 @@ fn a_header_write_is_refused_and_a_binary_document_is_no_text() {
     assert!(set.any(id).is_none() && set.edit(id).is_none(), "a text's half isn't there");
     assert!(set.file(id).expect("a file").as_text().is_none());
 }
+
+/// The look a timer makes often (M6 T12b) reads a file whole only once its length or modified time moved, or when
+/// no look has read it yet; a write that moved neither (a coarse file system's times) waits for a whole look,
+/// which reads every file whatever they say; and a file that goes is noticed as a whole look notices it.
+#[test]
+fn a_look_by_stamp_reads_only_what_moved() {
+    let dir = TestDir::new("stamped");
+    let (path, mut set, id) = dir.opened("moves.ron", &player());
+    let reads = |set: &DocumentSet| set.stats().reads;
+    assert_eq!(reads(&set), 0, "an open reads through its own way");
+    assert!(set.refresh_moved().is_empty());
+    assert_eq!(reads(&set), 1, "never read by a look: read once");
+    for _ in 0..3 {
+        assert!(set.refresh_moved().is_empty());
+    }
+    assert_eq!(reads(&set), 1, "nothing moved: nothing read");
+
+    // The same length, and the modified time put back: only a whole look sees it.
+    let modified = fs::metadata(&path).and_then(|metadata| metadata.modified()).expect("a modified time");
+    let same_length = player().replacen("startup: 5", "startup: 6", 1);
+    assert_eq!(same_length.len(), player().len());
+    fs::write(&path, &same_length).expect("someone's save");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)))
+        .expect("the time put back");
+    assert!(set.refresh_moved().is_empty());
+    assert_eq!((reads(&set), text(&set, id)), (1, player()), "neither moved: not read");
+    assert_eq!(set.refresh(), [Noticed::Taken { id }]);
+    assert_eq!((reads(&set), text(&set, id)), (2, same_length.clone()), "a whole look reads it anyway");
+
+    // The same length again, its modified time moved (the common case): read at the next look.
+    let moved_on = player().replacen("startup: 5", "startup: 7", 1);
+    assert_eq!(moved_on.len(), player().len());
+    fs::write(&path, &moved_on).expect("someone's save");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| {
+            file.set_times(fs::FileTimes::new().set_modified(modified + std::time::Duration::from_secs(2)))
+        })
+        .expect("the time moved on");
+    assert_eq!(set.refresh_moved(), [Noticed::Taken { id }]);
+    assert_eq!((reads(&set), text(&set, id)), (3, moved_on.clone()), "its time moved: read");
+
+    // Another length, its time kept where it was: read, and taken.
+    let longer = format!("{moved_on}// someone's note\n");
+    fs::write(&path, &longer).expect("someone's save");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| {
+            file.set_times(fs::FileTimes::new().set_modified(modified + std::time::Duration::from_secs(2)))
+        })
+        .expect("the time kept");
+    assert_eq!(set.refresh_moved(), [Noticed::Taken { id }]);
+    assert_eq!((reads(&set), text(&set, id)), (4, longer.clone()), "its length moved: read");
+    assert!(set.refresh_moved().is_empty());
+    assert_eq!(reads(&set), 4);
+
+    // Gone, and said once; then put back as it was, its time too: read at the next look all the same.
+    let was = fs::metadata(&path).and_then(|metadata| metadata.modified()).expect("a modified time");
+    fs::remove_file(&path).expect("gone");
+    assert_eq!(set.refresh_moved(), [Noticed::Gone { id }]);
+    assert!(set.refresh_moved().is_empty());
+    fs::write(&path, &longer).expect("put back");
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(was)))
+        .expect("its time put back");
+    assert!(set.refresh_moved().is_empty());
+    assert_eq!(reads(&set), 5, "a file that went is read when it's back, whatever its stamp");
+}

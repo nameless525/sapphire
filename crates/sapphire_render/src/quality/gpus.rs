@@ -272,14 +272,20 @@ mod tests {
     /// from the vendors' naming: not read from these devices.
     #[test]
     fn the_shipped_table_knows_each_family_by_its_reported_names() {
+        const LAPTOP: &str = "GeForce laptop, Fermi to Maxwell";
+        const WORKSTATION: &str = "Quadro and NVIDIA workstation, before 2018, under 8 GB or entry";
         let table = GpuTable::shipped();
         let known =
             |vendor, name| table.find(vendor, name).map(|family| (family.family.as_str(), family.ceiling));
         use TierId::{DesktopHigh as High, DesktopLow as Low};
-        let cases: [(u32, &str, &str, TierId); 22] = [
+        let cases: [(u32, &str, &str, TierId); 85] = [
             (NVIDIA, "NVIDIA GeForce GTX 1060 6GB", "GeForce GTX", Low),
             (NVIDIA, "NVIDIA GeForce GTX 1080 Ti", "GeForce GTX", Low),
             (NVIDIA, "NVIDIA GeForce GTX 1660 SUPER", "GeForce GTX", Low),
+            // GP102, the 1080 Ti's chip, as the drivers spell its TITANs; Maxwell's is a GTX.
+            (NVIDIA, "NVIDIA TITAN Xp", "TITAN, Pascal", Low),
+            (NVIDIA, "NVIDIA TITAN X (Pascal)", "TITAN, Pascal", Low),
+            (NVIDIA, "NVIDIA GeForce GTX TITAN X", "GeForce GTX", Low),
             (NVIDIA, "NVIDIA GeForce MX450", "GeForce GT and MX", Low),
             (NVIDIA, "NVIDIA GeForce GT 1030", "GeForce GT and MX", Low),
             (NVIDIA, "NVIDIA GeForce RTX 2060", "GeForce RTX, under 8 GB or entry", Low),
@@ -299,10 +305,95 @@ mod tests {
             (INTEL, "Intel(R) Arc(TM) B580 Graphics", "Arc", High),
             (0, "Apple M1", "Apple M1 and M2", Low),
             (0, "Apple M2 Pro", "Apple M1 and M2 Pro, Max and Ultra", High),
+            // The weak discrete GPUs the frame review found taking Desktop-High on RAM alone (M6 Z3), and
+            // their close relatives, as their drivers name them.
+            (NVIDIA, "NVIDIA GeForce 940MX", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 940M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 920M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 930MX", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 840M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 705M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 710M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 800M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 820M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce 825M", LAPTOP, Low),
+            (NVIDIA, "NVIDIA GeForce GTS 450", "GeForce GT and MX", Low),
+            (NVIDIA, "Quadro P2000", WORKSTATION, Low),
+            (NVIDIA, "Quadro K620", WORKSTATION, Low),
+            (NVIDIA, "Quadro M1200", WORKSTATION, Low),
+            (NVIDIA, "Quadro T1000", WORKSTATION, Low),
+            (NVIDIA, "Quadro RTX 3000", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA T1000 8GB", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX A2000 12GB", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX A1000 Laptop GPU", WORKSTATION, Low),
+            // Their successors (Ada, Blackwell): each generation's entry, the desktop RTX 2000 Ada's 16 GB too; the
+            // laptop 2000s are the GeForce RTX 4060 and 5060 Laptop GPUs' class, left to the rules (below).
+            (NVIDIA, "NVIDIA RTX 500 Ada Generation Laptop GPU", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX 1000 Ada Generation Laptop GPU", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX 2000 Ada Generation", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX 2000E Ada Generation", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX PRO 500 Blackwell Generation Laptop GPU", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX PRO 1000 Blackwell Generation Laptop GPU", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA RTX PRO 2000 Blackwell Generation", WORKSTATION, Low),
+            (NVIDIA, "Quadro GP100", WORKSTATION, Low),
+            // Fermi's Quadros by number and the NVS boards; the Quadro 4000 is not the Quadro RTX 4000 (below).
+            (NVIDIA, "Quadro 4000", WORKSTATION, Low),
+            (NVIDIA, "Quadro 600", WORKSTATION, Low),
+            (NVIDIA, "Quadro 1000M", WORKSTATION, Low),
+            (NVIDIA, "Quadro 5010M", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA Quadro NVS 295", WORKSTATION, Low),
+            (NVIDIA, "NVIDIA NVS 510", WORKSTATION, Low),
+            (AMD, "AMD Radeon RX 6550M", "Radeon RDNA, under 8 GB or entry", Low),
+            (AMD, "AMD Radeon RX 6450M", "Radeon RDNA, under 8 GB or entry", Low),
+            (AMD, "AMD Radeon PRO W6500M", "Radeon RDNA, under 8 GB or entry", Low),
+            (AMD, "AMD Radeon PRO W6300M", "Radeon RDNA, under 8 GB or entry", Low),
+            (AMD, "Radeon RX 540", "Radeon GCN", Low),
+            (AMD, "AMD Radeon RX 640", "Radeon GCN", Low),
+            (AMD, "AMD Radeon 530", "Radeon GCN", Low),
+            (AMD, "AMD Radeon 540X Series", "Radeon GCN", Low),
+            (AMD, "AMD Radeon 610", "Radeon GCN", Low),
+            (AMD, "AMD Radeon 630", "Radeon GCN", Low),
+            // The 610M is the Ryzen 7020's integrated RDNA 2, not the 610: named so, and left to the rules.
+            (AMD, "AMD Radeon(TM) 610M", "Radeon integrated, RDNA", High),
+            (AMD, "AMD Radeon HD 7700 Series", "Radeon HD", Low),
+            (AMD, "AMD FirePro W9100", "FirePro", Low),
+            (0, "AMD FirePro D700", "FirePro", Low),
+            (0, "AMD Radeon Pro 560X", "Radeon GCN", Low),
+            (0, "AMD Radeon Pro 5500M", "Radeon RDNA, under 8 GB or entry", Low),
+            (INTEL, "Intel(R) Arc(TM) A530M Graphics", "Arc, under 8 GB or entry", Low),
+            // The strong workstation boards, listed so the log names them, and left to the rules.
+            (NVIDIA, "NVIDIA RTX A4000", "Quadro and NVIDIA workstation", High),
+            (NVIDIA, "Quadro RTX 5000", "Quadro and NVIDIA workstation", High),
+            (NVIDIA, "Quadro RTX 4000", "Quadro and NVIDIA workstation", High),
+            (NVIDIA, "NVIDIA RTX 2000 Ada Generation Laptop GPU", "Quadro and NVIDIA workstation", High),
+            (
+                NVIDIA,
+                "NVIDIA RTX PRO 2000 Blackwell Generation Laptop GPU",
+                "Quadro and NVIDIA workstation",
+                High,
+            ),
+            (NVIDIA, "NVIDIA RTX 3000 Ada Generation Laptop GPU", "Quadro and NVIDIA workstation", High),
+            (
+                NVIDIA,
+                "NVIDIA RTX PRO 3000 Blackwell Generation Laptop GPU",
+                "Quadro and NVIDIA workstation",
+                High,
+            ),
+            (NVIDIA, "NVIDIA RTX 4000 SFF Ada Generation", "Quadro and NVIDIA workstation", High),
+            (
+                NVIDIA,
+                "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "Quadro and NVIDIA workstation",
+                High,
+            ),
+            (0, "AMD Radeon Pro W6800", "Radeon RDNA", High),
         ];
         for (vendor, name, family, ceiling) in cases {
             assert_eq!(known(vendor, name), Some((family, ceiling)), "{name}");
         }
+        // The Arc 5 laptop line's entry (M6 Z3), below the A570M.
+        assert_eq!(known(INTEL, "Intel(R) Arc(TM) A550M Graphics"), Some(("Arc, under 8 GB or entry", Low)));
+        assert_eq!(known(INTEL, "Intel(R) Arc(TM) A570M Graphics"), Some(("Arc", High)));
         // Unknown: integrated GPUs (the rules already keep them off Desktop-High but on Apple silicon),
         // Apple's newer chips, the software and paravirtual adapters, and a GTX on another vendor's id.
         for (vendor, name) in [
@@ -315,6 +406,9 @@ mod tests {
             (0x1414, "Microsoft Basic Render Driver"),
             (AMD, "NVIDIA GeForce GTX 1060 6GB"),
             (AMD, "AMD Radeon RX 5800"),
+            // TITANs that aren't Pascal's: Turing's and Volta's are left to the rules.
+            (NVIDIA, "NVIDIA TITAN RTX"),
+            (NVIDIA, "NVIDIA TITAN V"),
         ] {
             assert_eq!(known(vendor, name), None, "{name}");
         }

@@ -7,23 +7,39 @@
 // numbers are. A family takes Desktop-Low when its vendor's specs put it below Desktop-High's reference
 // class (RTX 3070, RX 6700 XT, M2 Pro; spec §3.1):
 //
-// - an architecture from before 2018: NVIDIA's GTX, GT and MX boards (Maxwell, Pascal, and Turing's GTX
-//   16 series), AMD's GCN boards (R7, R9, Polaris, Vega, Radeon VII);
+// - an architecture from before 2018: NVIDIA's GTX, GT, GTS and MX boards (Maxwell, Pascal, and Turing's
+//   GTX 16 series) and Pascal's TITAN X and Xp, the laptop GeForce 700M to 900M parts named without GTX
+//   (Fermi, Kepler and Maxwell: the 705M to 720M, the 800M to 845M, the 910M to 945M and the MX among
+//   them), the Quadro K, M, P (and GP100) and FX boards, the Fermi Quadros named by number (400 to 7000,
+//   the laptops' 500M to 5010M) and the NVS; AMD's GCN boards (R5, R7, R9, Polaris, Vega, Radeon VII),
+//   the laptop GCN parts named without RX (Radeon 520 to 550, 540X, and the 610 to 630 that renamed
+//   them), the Radeon Pro WX, Vega and Mac 400 and 500 series, and the Radeon HD and FirePro boards
+//   (TeraScale and GCN);
 // - under 8 GB of memory on the vendor's standard board (RTX 2060 at 6 GB, the RTX 3060 Laptop GPU at
-//   6 GB, the RX 5600 XT at 6 GB, Arc A380 at 6 GB); Desktop-High's budget is 6 GB of VRAM, which
-//   leaves a 6 GB board no headroom for the driver and the OS;
-// - each generation's entry boards, whatever their memory: NVIDIA's x050, AMD's RX 5300, 5500, 6300,
-//   6400 and 6500, Intel's A310 to A380;
+//   6 GB, the RX 5600 XT at 6 GB, Arc A380 at 6 GB, Quadro RTX 3000 and RTX A2000 and A3000 at 6 GB, Arc
+//   A530M at 4 GB); Desktop-High's budget is 6 GB of VRAM, which leaves a 6 GB board no headroom for the
+//   driver and the OS;
+// - each generation's entry boards, whatever their memory: NVIDIA's x050, the Turing T400 to T1200, the
+//   RTX A400 to A1000, the RTX 500 to 2000 Ada and the RTX PRO 500 to 2000 (Blackwell) on the desktop and
+//   the 500 and 1000 in laptops (the laptop 2000s are the GeForce RTX 4060 and 5060 Laptop GPUs' chips
+//   and memory, 8 GB, and are listed at Desktop-High with them), AMD's RX 5300, 5500, 6300, 6400, 6450,
+//   6500 and 6550 and their Radeon Pro twins (5300, 5500, W5500, W6300, W6400, W6500), Intel's A310 to
+//   A380, the Arc Pro A30M to A50 and the laptop A530M and A550M (the Arc 5 laptop line's entry, below
+//   the A570M);
 // - Apple's base M1 and M2, the chips below the M2 Pro (spec §3.1 names "M1 8 GB" a Desktop-Low
 //   reference).
 //
-// The rest of each vendor's families are listed at Desktop-High, which leaves them to the rules, so the
-// log names them and a longer name can override a shorter one (`GeForce RTX 2060 SUPER`, 8 GB, over
-// `GeForce RTX 2060`). Integrated GPUs other than Apple's need no row: the rules never give them
-// Desktop-High. Apple's M3 and later are left to the rules: Apple publishes core counts but no figure a
-// line across generations could be drawn on, and the M5 is where every golden and bench here ran on
-// Desktop-High's settings. The software and paravirtual adapters CI draws goldens on (lavapipe, WARP,
-// Apple's paravirtual device) match no row.
+// The rest of each vendor's families are listed at Desktop-High, the workstation boards of the reference
+// class and above too (Quadro RTX 4000 to 8000, RTX A4000 to A6000, RTX 3000 to 6000 Ada, RTX PRO 3000 to
+// 6000, Radeon Pro W5700 and W6600 to W7900), which leaves them to the rules, so the log names them and a
+// longer name can override a shorter one (`GeForce RTX 2060 SUPER`, 8 GB, over `GeForce RTX 2060`).
+// Integrated GPUs other than Apple's need no row: the rules never give them Desktop-High. One has a row
+// all the same, where its name holds a discrete family's: AMD's Radeon 610M (RDNA 2, in the Ryzen 7020,
+// 7045HX and 9000HX) over the Radeon 610, a laptop GCN part, listed at Desktop-High so the rules decide
+// and the log names it truly. Apple's M3 and later are left to the rules: Apple publishes core counts but
+// no figure a line across generations could be drawn on, and the M5 is where every golden and bench here
+// ran on Desktop-High's settings. The software and paravirtual adapters CI draws goldens on (lavapipe,
+// WARP, Apple's paravirtual device) match no row.
 (
     type: "sapphire::render::GpuTable",
     version: 1,
@@ -36,10 +52,120 @@
                 ceiling: DesktopLow,
             ),
             (
+                family: "TITAN, Pascal",
+                vendor: Nvidia,
+                names: ["TITAN Xp", "TITAN X Pascal"],
+                ceiling: DesktopLow,
+            ),
+            (
                 family: "GeForce GT and MX",
                 vendor: Nvidia,
-                names: ["GeForce GT", "GeForce MX"],
+                names: ["GeForce GT", "GeForce GTS", "GeForce MX"],
                 ceiling: DesktopLow,
+            ),
+            (
+                family: "GeForce laptop, Fermi to Maxwell",
+                vendor: Nvidia,
+                names: [
+                    "GeForce 705",
+                    "GeForce 710",
+                    "GeForce 720",
+                    "GeForce 800",
+                    "GeForce 810",
+                    "GeForce 820",
+                    "GeForce 830",
+                    "GeForce 825",
+                    "GeForce 840",
+                    "GeForce 845",
+                    "GeForce 910",
+                    "GeForce 920",
+                    "GeForce 930",
+                    "GeForce 940",
+                    "GeForce 945",
+                ],
+                ceiling: DesktopLow,
+            ),
+            (
+                family: "Quadro and NVIDIA workstation, before 2018, under 8 GB or entry",
+                vendor: Nvidia,
+                names: [
+                    "Quadro FX",
+                    "Quadro GP100",
+                    "Quadro 400",
+                    "Quadro 410",
+                    "Quadro 500",
+                    "Quadro 600",
+                    "Quadro 1000",
+                    "Quadro 2000",
+                    "Quadro 3000",
+                    "Quadro 4000",
+                    "Quadro 5000",
+                    "Quadro 5010",
+                    "Quadro 6000",
+                    "Quadro 7000",
+                    "Quadro NVS",
+                    "NVIDIA NVS",
+                    "Quadro K",
+                    "Quadro M",
+                    "Quadro P",
+                    "Quadro T",
+                    "Quadro RTX 3000",
+                    "NVIDIA T400",
+                    "NVIDIA T500",
+                    "NVIDIA T550",
+                    "NVIDIA T600",
+                    "NVIDIA T1000",
+                    "NVIDIA T1200",
+                    "RTX A400",
+                    "RTX A500",
+                    "RTX A1000",
+                    "RTX A2000",
+                    "RTX A3000",
+                    // The Ada boards by the vendor's prefix, as their drivers report them: `RTX 3000 Ada`
+                    // alone could meet `Quadro RTX 3000` in one name, which the table refuses.
+                    "NVIDIA RTX 500 Ada",
+                    "NVIDIA RTX 1000 Ada",
+                    "NVIDIA RTX 2000 Ada",
+                    "NVIDIA RTX 2000E Ada",
+                    "RTX PRO 500",
+                    "RTX PRO 1000",
+                    "RTX PRO 2000",
+                ],
+                ceiling: DesktopLow,
+            ),
+            (
+                family: "Quadro and NVIDIA workstation",
+                vendor: Nvidia,
+                names: [
+                    "Quadro RTX 4000",
+                    "Quadro RTX 5000",
+                    "Quadro RTX 6000",
+                    "Quadro RTX 8000",
+                    "RTX A4000",
+                    "RTX A4500",
+                    "RTX A5000",
+                    "RTX A5500",
+                    "RTX A6000",
+                    // The laptop RTX 2000s, longer than the desktop entry's names they hold: the GeForce RTX
+                    // 4060 and 5060 Laptop GPUs' chips and memory (8 GB), left to the rules.
+                    "NVIDIA RTX 2000 Ada Generation Laptop",
+                    "RTX PRO 2000 Blackwell Generation Laptop",
+                    // By the vendor's prefix, as the entry Ada boards are.
+                    "NVIDIA RTX 3000 Ada",
+                    "NVIDIA RTX 3500 Ada",
+                    "NVIDIA RTX 4000 Ada",
+                    "NVIDIA RTX 4000 SFF Ada",
+                    "NVIDIA RTX 4500 Ada",
+                    "NVIDIA RTX 5000 Ada",
+                    "NVIDIA RTX 5880 Ada",
+                    "NVIDIA RTX 6000 Ada",
+                    "RTX PRO 3000",
+                    "RTX PRO 4000",
+                    "RTX PRO 4500",
+                    "RTX PRO 5000",
+                    "RTX PRO 6000",
+                ],
+                ceiling: DesktopHigh,
             ),
             (
                 family: "GeForce RTX, under 8 GB or entry",
@@ -80,8 +206,18 @@
                 family: "Radeon GCN",
                 vendor: Amd,
                 names: [
+                    "Radeon R5",
                     "Radeon R7",
                     "Radeon R9",
+                    "Radeon 520",
+                    "Radeon 530",
+                    "Radeon 535",
+                    "Radeon 540",
+                    "Radeon 550",
+                    "Radeon 610",
+                    "Radeon 620",
+                    "Radeon 625",
+                    "Radeon 630",
                     "Radeon RX 460",
                     "Radeon RX 470",
                     "Radeon RX 480",
@@ -90,9 +226,39 @@
                     "Radeon RX 570",
                     "Radeon RX 580",
                     "Radeon RX 590",
+                    "Radeon RX 540",
+                    "Radeon RX 640",
                     "Radeon RX Vega",
                     "Radeon VII",
+                    "Radeon Pro WX",
+                    "Radeon Pro Vega",
+                    "Radeon Pro 450",
+                    "Radeon Pro 455",
+                    "Radeon Pro 460",
+                    "Radeon Pro 555",
+                    "Radeon Pro 560",
+                    "Radeon Pro 570",
+                    "Radeon Pro 575",
+                    "Radeon Pro 580",
                 ],
+                ceiling: DesktopLow,
+            ),
+            (
+                family: "Radeon integrated, RDNA",
+                vendor: Amd,
+                names: ["Radeon 610M"],
+                ceiling: DesktopHigh,
+            ),
+            (
+                family: "FirePro",
+                vendor: Amd,
+                names: ["FirePro"],
+                ceiling: DesktopLow,
+            ),
+            (
+                family: "Radeon HD",
+                vendor: Amd,
+                names: ["Radeon HD"],
                 ceiling: DesktopLow,
             ),
             (
@@ -104,7 +270,15 @@
                     "Radeon RX 5600",
                     "Radeon RX 6300",
                     "Radeon RX 6400",
+                    "Radeon RX 6450",
                     "Radeon RX 6500",
+                    "Radeon RX 6550",
+                    "Radeon Pro 5300",
+                    "Radeon Pro 5500",
+                    "Radeon Pro W5500",
+                    "Radeon Pro W6300",
+                    "Radeon Pro W6400",
+                    "Radeon Pro W6500",
                 ],
                 ceiling: DesktopLow,
             ),
@@ -128,13 +302,31 @@
                     "Radeon RX 7900",
                     "Radeon RX 9060",
                     "Radeon RX 9070",
+                    "Radeon Pro W5700",
+                    "Radeon Pro W6600",
+                    "Radeon Pro W6800",
+                    "Radeon Pro W6900",
+                    "Radeon Pro W7600",
+                    "Radeon Pro W7700",
+                    "Radeon Pro W7800",
+                    "Radeon Pro W7900",
                 ],
                 ceiling: DesktopHigh,
             ),
             (
                 family: "Arc, under 8 GB or entry",
                 vendor: Intel,
-                names: ["Arc A310", "Arc A350", "Arc A370", "Arc A380"],
+                names: [
+                    "Arc A310",
+                    "Arc A350",
+                    "Arc A370",
+                    "Arc A380",
+                    "Arc A530",
+                    "Arc A550",
+                    "Arc Pro A30",
+                    "Arc Pro A40",
+                    "Arc Pro A50",
+                ],
                 ceiling: DesktopLow,
             ),
             (

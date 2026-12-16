@@ -2720,6 +2720,22 @@ mod tests {
         assert_eq!(pick(rtx_3070(8)), Selection { tier: TierId::DesktopLow, by: rules(Some("GeForce RTX")) });
         let rx_6700 = discrete(16, 0x1002, "AMD Radeon RX 6700 XT");
         assert_eq!(pick(rx_6700).tier, TierId::DesktopHigh);
+        // The weak discrete GPUs the frame review found taking Desktop-High on 14 GB of RAM or more (M6 Z3).
+        for (vendor, name) in [
+            (0x10DE, "NVIDIA GeForce 940MX"),
+            (0x10DE, "Quadro P1000"),
+            (0x10DE, "NVIDIA RTX A2000"),
+            (0x1002, "AMD Radeon RX 6550M"),
+            (0x1002, "AMD Radeon RX 640"),
+            (0x1002, "AMD Radeon 540X"),
+            (0x1002, "AMD Radeon HD 8790M"),
+            (0x1002, "AMD Radeon Pro WX 4100"),
+            (0x8086, "Intel(R) Arc(TM) A550M Graphics"),
+        ] {
+            let selection = pick(discrete(16, vendor, name));
+            assert_eq!(selection.tier, TierId::DesktopLow, "{name}");
+            assert!(matches!(selection.by, SelectedBy::Gpu { rules: TierId::DesktopHigh, .. }), "{name}");
+        }
         // An adapter the table doesn't know falls to the rules unchanged.
         let unknown = discrete(16, 0x10DE, "NVIDIA GeForce RTX 6090");
         assert_eq!(pick(unknown), Selection { tier: TierId::DesktopHigh, by: rules(None) });

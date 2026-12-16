@@ -215,11 +215,12 @@ fn a_point_on_the_frames_edge_throws_its_inward_arm_as_one_in_the_middle_does() 
     // The same hot point in the frame's first rows and in its middle, at the same phase to the quarter's texels
     // (M6 Z3): the arm reaching down from it holds the same light at each distance. A tap past the frame's edge
     // once read the edge row, the point again, through the clamping sampler, so every farther tap of that arm
-    // counted it (Metal: 3.2 times the middle's light 12 to 36 pixels down, 6 to 7 times past that). Past 36 pixels
-    // the two agree as near as the point's own light does (Metal: 1.12 and 1.18). Nearer, the edge's stays brighter
-    // (1.5): the point's light at the quarter is brighter in the frame's first rows, where bloom's down chain
-    // clamps too (its arm along the edge, with no tap past it, is 1.26 to 1.38 times the middle's), and the near
-    // taps read it most. An arm crosses half the frame's height, so its taps above the edge reach far out.
+    // counted it (Metal: 3.2 times the middle's light 12 to 36 pixels down, 6 to 7 times past that). A tap landing
+    // on the edge itself, half its footprint off screen, then read the edge texel whole where its coordinate rounded
+    // to 0 (Metal: 1.5 times the middle's 12 to 36 pixels down) and nothing where it rounded just under (lavapipe:
+    // 0.46), so a tap weighs its footprint's share on screen. Now each band agrees as near as the point's own light
+    // at the quarter does, a little brighter in the frame's first rows where bloom's down chain clamps (Metal: 1.15,
+    // 1.12 and 1.11). An arm crosses half the frame's height, so its taps above the edge reach far out.
     let long = GlareSettings { arms: 4, length: 0.5 };
     // The point's centre in row 2 (the camera's 0.8 rad high at 5 m), whole on screen, in the quarter's first row.
     let half_height = (0.4f32).tan() * 5.0;
@@ -244,8 +245,7 @@ fn a_point_on_the_frames_edge_throws_its_inward_arm_as_one_in_the_middle_does() 
     for (band, (edge, middle)) in edge.iter().zip(&middle).enumerate() {
         assert!(*middle > 0.05, "band {band}: an arm to compare: {middle}");
         let ratio = edge / middle;
-        let within = if band == 0 { 0.8..=2.0 } else { 0.8..=1.3 };
-        assert!(within.contains(&ratio), "band {band}: {edge} from the edge against {middle} ({ratio})");
+        assert!((0.8..=1.3).contains(&ratio), "band {band}: {edge} from the edge against {middle} ({ratio})");
     }
 }
 

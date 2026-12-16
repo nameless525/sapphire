@@ -371,23 +371,26 @@ const GLARE_SURROUND: f32 = 3.0;
 // The point-like light of this size's down level at `uv` past the glare's threshold: its brightness less three times
 // its surround's, the next level's up result (`texture0`, a wider blur of the same light, bilinear here), so a flat
 // bright area and its edges throw next to nothing and a hot point most of it; the whole color scaled so it keeps its
-// hue. A tap past the frame's edge weighs nothing, as the flare's do (`flare_tap`): the clamping sampler would read the
-// edge's light again there, once for every farther tap of an arm square to the edge (M6 Z3).
-fn glare_tap(uv: vec2<f32>) -> vec3<f32> {
+// hue. A tap's light past the threshold is weighed by the share of its bilinear footprint on screen (`size`, the
+// level's texels), much as a zero border would make it; the surround still reads through the clamp. Unweighed,
+// the clamping sampler reads the edge's light again past the edge, once for every farther tap of an arm square to it
+// (M6 Z3). The share falls from 1 half a texel inside the edge to 0 half a texel outside, so a tap on the edge itself
+// reads half the edge texel's light on every backend, not all of it or none as its coordinate happens to round.
+fn glare_tap(uv: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
     let light = textureSampleLevel(texture1, linear_clamp, uv, 0.0).rgb;
     let surround = max3(textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb);
     let brightness = max3(light);
     let point = max(brightness - GLARE_SURROUND * surround - GLARE_THRESHOLD, 0.0);
-    let on_screen = all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0));
-    return select(vec3<f32>(0.0), light * (point / max(brightness, 1e-4)), on_screen);
+    let on_screen = saturate(min(uv, 1.0 - uv) * size + 0.5);
+    return light * (point / max(brightness, 1e-4)) * (on_screen.x * on_screen.y);
 }
 
 // One arm through the pixel: the light `step` back along it, then twice as far and on to six steps, each weighed
 // (1 - j / 7)², so the arm fades to nothing at its tip. Unrolled: Metal won't unroll a loop under wgpu's bound.
-fn glare_arm(uv: vec2<f32>, step: vec2<f32>) -> vec3<f32> {
-    return glare_tap(uv - step) * 0.734694 + glare_tap(uv - 2.0 * step) * 0.510204
-        + glare_tap(uv - 3.0 * step) * 0.326531 + glare_tap(uv - 4.0 * step) * 0.183673
-        + glare_tap(uv - 5.0 * step) * 0.081633 + glare_tap(uv - 6.0 * step) * 0.020408;
+fn glare_arm(uv: vec2<f32>, step: vec2<f32>, size: vec2<f32>) -> vec3<f32> {
+    return glare_tap(uv - step, size) * 0.734694 + glare_tap(uv - 2.0 * step, size) * 0.510204
+        + glare_tap(uv - 3.0 * step, size) * 0.326531 + glare_tap(uv - 4.0 * step, size) * 0.183673
+        + glare_tap(uv - 5.0 * step, size) * 0.081633 + glare_tap(uv - 6.0 * step, size) * 0.020408;
 }
 
 // Arm `arm`'s step in texture coordinates, of `reach` (one tap's reach, round in frame heights): the first points up
@@ -401,13 +404,13 @@ fn glare_step(arm: u32, reach: vec2<f32>) -> vec2<f32> {
 fn glare(uv: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(textureDimensions(texture1));
     let reach = GLARE_LENGTH / GLARE_TAPS * vec2<f32>(size.y / size.x, 1.0);
-    var light = glare_arm(uv, glare_step(0u, reach)) + glare_arm(uv, glare_step(1u, reach))
-        + glare_arm(uv, glare_step(2u, reach)) + glare_arm(uv, glare_step(3u, reach));
+    var light = glare_arm(uv, glare_step(0u, reach), size) + glare_arm(uv, glare_step(1u, reach), size)
+        + glare_arm(uv, glare_step(2u, reach), size) + glare_arm(uv, glare_step(3u, reach), size);
     if GLARE_ARMS >= 6u {
-        light += glare_arm(uv, glare_step(4u, reach)) + glare_arm(uv, glare_step(5u, reach));
+        light += glare_arm(uv, glare_step(4u, reach), size) + glare_arm(uv, glare_step(5u, reach), size);
     }
     if GLARE_ARMS >= 8u {
-        light += glare_arm(uv, glare_step(6u, reach)) + glare_arm(uv, glare_step(7u, reach));
+        light += glare_arm(uv, glare_step(6u, reach), size) + glare_arm(uv, glare_step(7u, reach), size);
     }
     return light * GLARE_GAIN;
 }

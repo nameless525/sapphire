@@ -88,6 +88,12 @@ Usage:
       as the runs they stand beside, and fails on counts that moved where they must be exact.
       With --reference (bench/reference.ron, M6 B10) it judges every budgeted row at its line
       times its factor on the Mac Studio too, and fails on a row over it.
+  sapphire_testkit scale studio --manifest <file> --out <dir> --commit <anchor> --reference <file>
+                                [--write]
+      The Mac Studio's side of the reference (M6 B0): for each figure of the anchor --commit
+      names whose unit is the manifest's, the median of <out>'s valid rounds (the display's lock
+      under 0.10 and a quiet machine, on every row), named as the manifest's units. Prints each
+      figure with its factor and rounds; --write writes them into the reference as `studio`.
   sapphire_testkit phone run --session <file> --probes <file> --out <dir> --os ios|android
                              --target <name> [--phone] [--quick] --replays <path on the device>
                              --tool <program> [<argument>...]
@@ -356,7 +362,7 @@ fn phone(mut args: Vec<String>) -> Result<Vec<String>, String> {
 #[allow(clippy::print_stdout, reason = "the plan and the report's path are the command's output")]
 fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
     if args.is_empty() {
-        return Err("scale expects `plan`, `run`, `calibrate`, `preset` or `report`".into());
+        return Err("scale expects `plan`, `run`, `calibrate`, `preset`, `report` or `studio`".into());
     }
     let command = args.remove(0);
     // `--launch` takes every argument after it, its program's own.
@@ -486,9 +492,43 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
             println!("{}", written.display());
             Ok(failures)
         }
+        ("studio", None) => {
+            let out = out.ok_or("missing --out")?;
+            let commit =
+                value("--commit")?.ok_or("missing --commit, the anchor the folder's rounds are of")?;
+            let path = value("--reference")?.ok_or("missing --reference")?;
+            let write = flag_in(&mut args, "--write");
+            finish(&args)?;
+            let text = std::fs::read_to_string(&path).map_err(|e| format!("failed to read {path}: {e}"))?;
+            let reference = scale::reference::Reference::parse(&text).map_err(|e| format!("{path}: {e}"))?;
+            let inputs = scale::report::Inputs {
+                manifest: &manifest,
+                logs: &out,
+                baseline: None,
+                reference: None,
+                commit: &commit,
+                smoke: false,
+            };
+            let filled = scale::report::studio::fill(&inputs, &reference, &text)?;
+            print!("{}", filled.table);
+            if write {
+                scale::reference::Reference::parse(&filled.text)
+                    .map_err(|e| format!("the filled reference: {e}"))?;
+                std::fs::write(&path, &filled.text).map_err(|e| format!("failed to write {path}: {e}"))?;
+                println!("wrote {path}");
+            }
+            Ok(Vec::new())
+        }
         (_, Some(_)) => Err("--device goes with `run` and `preset`".into()),
-        (other, None) => Err(format!("scale expects `plan`, `run`, `preset` or `report`, not {other:?}")),
+        (other, None) => Err(format!(
+            "scale expects `plan`, `run`, `calibrate`, `preset`, `report` or `studio`, not {other:?}"
+        )),
     }
+}
+
+/// Takes a flag from `args`, saying whether it was there.
+fn flag_in(args: &mut Vec<String>, name: &str) -> bool {
+    args.iter().position(|arg| arg == name).map(|i| args.remove(i)).is_some()
 }
 
 /// Fails on an argument nothing took.

@@ -444,7 +444,19 @@ mod tests {
         assert_eq!(figure("desktop-high", "cpu frame", Percentile::P95), Some(2.9827));
         // Desktop-High's district fight at p95, the median of B9's 13 valid rounds.
         let exit_two = reference.factor(key("district-fight", "desktop-high", "gpu frame", Percentile::P95));
-        assert_eq!(exit_two.map(|factor| (factor.at, factor.macbook)), Some((Some("4cf2a9c84"), 11.36)));
+        assert_eq!(
+            exit_two.as_ref().map(|factor| (factor.at, factor.macbook)),
+            Some((Some("4cf2a9c84"), 11.36))
+        );
+        // B0's side: the Mac Studio's figure there, both its rounds valid, and exit test 4's restart divisor.
+        let exit_two = exit_two.and_then(|factor| factor.value()).expect("B0 measured exit test 2's factor");
+        assert!((0.25..0.35).contains(&exit_two), "{exit_two}");
+        let restart =
+            reference.factor(key("district-fight", "desktop-low", "restart", Percentile::Worst)).unwrap();
+        assert_eq!((restart.at, restart.macbook, restart.studio), (Some("f4efa213e"), 7.88, Some(7.5461)));
+        let shadows =
+            reference.factor(key("tour-dusk", "desktop-high", "gpu shadows", Percentile::P95)).unwrap();
+        assert!(matches!(shadows.how, How::Class("shadow cascades redrawn")), "{shadows:?}");
         // Every figure is a run, arm and tier of the batch's or the probes' manifest, as is every lender; a unit
         // that borrows may be one still to come.
         let manifests: Vec<_> = ["bench/scale.ron", "bench/probes.ron"]

@@ -274,6 +274,9 @@ pub struct Log {
     pub zone_closed: Option<ZoneClosed>,
     /// Each phase's `walk stood still` line (M6 Z3): the frames its walk stood still in, of how many.
     pub stood: BTreeMap<String, (u64, u64)>,
+    /// Each phase's restart's own time in µs, from its `fight phase` line's `restart_us`: a fight's one restart a
+    /// phase in a log from before M6 B3, which reads it as a row of left-out frames ([`Self::excluded`]) since.
+    pub restart_us: BTreeMap<String, f64>,
     /// The load's time, from the bench's first line.
     pub startup_ms: Option<f64>,
     /// Whether it is a plain bench's log (a `bench` or `bench gpu` line, M5 Z2): one that holds the camera and
@@ -562,6 +565,9 @@ impl Log {
                     },
                 ));
             } else if has(line, "fight phase") {
+                if let (Some(phase), Some(restart)) = (field("phase"), float("restart_us")) {
+                    log.restart_us.insert(phase.to_owned(), restart);
+                }
                 // The share of the GPU phase's frames whose main pass took the prepass's depth (M6 B9, F5's
                 // probes), read as a field so a pair's table can show it beside its times.
                 if field("phase") == Some("gpu")
@@ -845,6 +851,19 @@ mod tests {
         assert!(!log.plain_bench);
         let older = "x  INFO sapphire::sandbox: fight phase phase=\"gpu\" frames=600 post_first_use=0\n";
         assert!(Log::parse(older).fields.is_empty());
+    }
+
+    /// v0.2.0's fight bench logs each phase's one restart on its `fight phase` line (M6 B0 reads the restart row's
+    /// divisor there); a phase that logs none reads none.
+    #[test]
+    fn a_phases_restart_is_read_from_its_phase_line() {
+        let log = Log::parse(
+            "x  INFO sapphire::sandbox: fight phase phase=\"cpu\" frames=1600 restart_us=7546.1 \
+             restart_frame_us=9789.5\n\
+             x  INFO sapphire::sandbox: fight phase phase=\"gpu\" frames=1600 post_first_use=0\n",
+        );
+        assert_eq!(log.restart_us.get("cpu"), Some(&7546.1));
+        assert!(!log.restart_us.contains_key("gpu"));
     }
 
     #[test]

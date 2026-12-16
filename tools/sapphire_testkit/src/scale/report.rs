@@ -33,6 +33,7 @@
 //! - **On the Mac Studio** (the `translated` module, M6 B10): with a reference, every budgeted row judged at its
 //!   line times its factor (`scale::reference`), and the report fails on any over it.
 
+pub mod studio;
 mod translated;
 mod verdict;
 

@@ -112,27 +112,8 @@ fn facing_normal(normal: vec3<f32>, front: bool) -> vec3<f32> {
 
 // Whether the plain scene prepass and the character section ask for traced reflections (M6 W10,
 // `screen_reflections::override_constant::ASK`): set on a renderer that traces them, which keeps the
-// ask in the outline mask's G.
+// ask in the outline mask's G (`reflection_ask` in frame.wgsl; the environment's cut prepass has its own).
 override REFLECTION_ASK: bool = false;
-// The upward facing (the normal's y) from which a wet frame's surfaces ask: environment.wgsl's
-// `PUDDLE_FACING.x`, where puddles begin to stand.
-const REFLECTION_ASK_FACING: f32 = 0.95;
-// The roughness a wet frame asks at: environment.wgsl's `PUDDLE_ROUGHNESS` where puddles stand,
-// else its `WET_FILM_ROUGHNESS`.
-const REFLECTION_ASK_PUDDLE: f32 = 0.06;
-const REFLECTION_ASK_FILM: f32 = 0.15;
-
-// The reflection ask of a surface facing `normal` (M6 W10): on a wet frame (the weather's wetness or
-// puddles, as `Weather::is_wet`), a surface facing up asks at the roughness its film or puddle may
-// bring it to; on a dry frame nothing asks. The surfaces that read the trace fade it by their own
-// roughness, so a surface that stays dry (sheltered, or of a family that doesn't wet) only costs its
-// march.
-fn reflection_ask(normal: vec3<f32>) -> f32 {
-    let wet = frame.weather.x > 0.0 || frame.weather.y > 0.0;
-    let roughness = select(REFLECTION_ASK_FILM, REFLECTION_ASK_PUDDLE, frame.weather.y > 0.0);
-    return select(0.0, roughness, wet && normal.y >= REFLECTION_ASK_FACING);
-}
-
 // The metallic from which a character's region reflects (anime_character.wgsl's `REFLECTS`), and
 // the roughness past which a surface takes none of the trace (reflections.wgsl's
 // `SCREEN_REFLECTION_ROUGHNESS.y`).

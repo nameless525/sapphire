@@ -227,12 +227,12 @@ fn a_frame_the_prepass_cant_stand_in_for_keeps_its_own_depth() {
     let settings = desktop_settings();
     let gpu = gpu();
     let colors = colors_asserted(&gpu, "a frame that keeps its own depth");
-    // An environment alpha-tested surface among the scattered meshes: the prepass draws it uncut.
+    // An environment alpha-tested surface among the scattered meshes: it has no `Equal` twin (the prepass cuts it through its own pipeline, M6 Z3).
     let mut meshes = scene_meshes();
     let cut = environment_sphere(AlphaMode::Mask { cutoff: 0.5 }).to_cooked().expect("cook");
     meshes.insert(meshes.len() - 5, cut);
     let (stats, _) = compare(&gpu, settings, &meshes, (1.0, colors), "an environment alpha-tested draw");
-    assert_eq!(stats.main_depth, MainDepth::Own, "an uncut surface keeps its own");
+    assert_eq!(stats.main_depth, MainDepth::Own, "a surface without a twin keeps its own");
 }
 
 /// A square facing away from the camera, two-sided, whose hull's vertices lie exactly on its own: no

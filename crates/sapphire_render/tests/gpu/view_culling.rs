@@ -503,7 +503,7 @@ fn foliage_the_wind_carries_into_view_is_drawn() {
 /// behind it is unseen, and one beside the wall and one 107 m off to the left aren't, under MSAA, under temporal
 /// AA, and under temporal AA with the main pass testing `Equal` against the scene prepass's depth and its tie
 /// stencil (M6 F5) under each kind of runs, so the counter's pipelines take that depth's format, and on such a
-/// renderer's frame that keeps its own depth (an alpha-tested square in view, which the prepass draws uncut). A
+/// renderer's frame that keeps its own depth (an alpha-tested square in view, which has no `Equal` twin). A
 /// box just
 /// past the view's right edge, which the view test's padding keeps, is unseen and covers no sample at all. The
 /// far split counts the two boxes past 64 m in the main pass, whatever the counter. With the counter off, no

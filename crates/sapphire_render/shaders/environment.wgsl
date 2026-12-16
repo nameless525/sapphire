@@ -350,6 +350,72 @@ fn fs_ice_prepass(in: ScenePrepassVaryings) -> ScenePrepassTargets {
     return scene_prepass_targets(in);
 }
 
+// The environment's alpha-tested surfaces in the scene prepass (M6 Z3; `pipelines::Piece::EnvironmentPrepass`):
+// the scene prepass's targets where the main pass keeps the pixel, cut by `fs_environment`'s alpha test, so what
+// reads the prepass's depth sees through their holes: the water and the fog cards where they refract and test that
+// depth, temporal AA, GTAO, the froxels and the beams. Before it they drew through the plain scene prepass, uncut.
+// A pipeline of its own on the family's layout (its blocks and its base color map), built at warm-up where a load
+// declares such a material and else on its first use.
+struct EnvironmentPrepassVaryings {
+    @builtin(position) @invariant clip_position: vec4<f32>,
+    @location(0) world_normal: vec3<f32>,
+    @location(1) current: vec4<f32>,
+    @location(2) previous: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat) material: u32,
+}
+
+// Whether the cut prepass asks for traced reflections as the plain one does (prepass.wgsl's `REFLECTION_ASK`, the same
+// constant): set on a renderer that traces them.
+override REFLECTION_ASK: bool = false;
+
+@vertex
+fn vs_environment_prepass(
+    @location(0) position: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(10) previous_position: vec4<f32>,
+    draw: DrawRecord,
+) -> EnvironmentPrepassVaryings {
+    let instance = instances[draw.instance];
+    let world_position = instance.world_from_object * vec4<f32>(object_position(position, draw), 1.0);
+    var out: EnvironmentPrepassVaryings;
+    out.clip_position = view.clip_from_world * world_position;
+    if SCENE_PREPASS_VELOCITY {
+        let previous_world =
+            instance.previous_world_from_object * vec4<f32>(object_position(previous_position, draw), 1.0);
+        out.current = view.unjittered_clip_from_world * world_position;
+        out.previous = view.previous_clip_from_world * previous_world;
+    }
+    out.world_normal = instance.normal_from_object * oct_decode(normal);
+    out.uv = draw.uv_transform.xy + draw.uv_transform.zw * uv;
+    out.material = draw.material;
+    return out;
+}
+
+// The targets where `fs_environment` keeps the pixel: the base color's alpha × its map's at the cutoff, read as the
+// main pass reads them. One exit.
+@fragment
+fn fs_environment_prepass(in: EnvironmentPrepassVaryings) -> ScenePrepassTargets {
+    let material = in.material;
+    let modes = environment_materials[material].modes;
+    let uv = MaterialUv(in.uv, dpdx(in.uv), dpdy(in.uv));
+    let swizzles = environment_materials[material].swizzles;
+    var alpha = environment_materials[material].base_color.a;
+    if material_has_texture(modes, ENVIRONMENT_BASE_COLOR) {
+        alpha *= sample_material(base_color_map, swizzles, ENVIRONMENT_BASE_COLOR, uv).a;
+    }
+    let surface = ScenePrepassVaryings(in.clip_position, in.world_normal, in.current, in.previous);
+    var targets = scene_prepass_targets(surface);
+    if REFLECTION_ASK {
+        targets.outline.y = reflection_ask(safe_normalize(in.world_normal));
+    }
+    if alpha < environment_materials[material].shaping.z {
+        discard;
+    }
+    return targets;
+}
+
 // Everything the lighting stages need about one shaded point.
 struct EnvironmentSurface {
     // What diffuse light multiplies: the albedo, less what metals reflect instead.

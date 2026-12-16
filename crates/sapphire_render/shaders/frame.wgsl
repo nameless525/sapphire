@@ -535,7 +535,7 @@ struct ScenePrepassTargets {
     // x: the outline mask. Every nearest surface replaces the previous mask, including opaque
     // surfaces drawn after a fading surface in another format or two-sided variant. y: the
     // reflection ask (M6 W10, `screen_reflections`): 0 for none, else the roughness the surface may
-    // reach, which only the plain scene prepass writes (`reflection_ask` in prepass.wgsl), and only
+    // reach, which only the plain scene prepass and the environment's cut one write (`reflection_ask`), and only
     // a renderer that traces reflections keeps (`Rg8Unorm`; elsewhere the target is `R8Unorm`).
     @location(2) outline: vec2<f32>,
 }
@@ -552,6 +552,25 @@ fn scene_prepass_targets(in: ScenePrepassVaryings) -> ScenePrepassTargets {
         out.velocity = (current - previous) * vec2<f32>(0.5, -0.5);
     }
     return out;
+}
+
+// The upward facing (the normal's y) from which a wet frame's surfaces ask in the scene prepass (M6 W10):
+// environment.wgsl's `PUDDLE_FACING.x`, where puddles begin to stand.
+const REFLECTION_ASK_FACING: f32 = 0.95;
+// The roughness a wet frame asks at: environment.wgsl's `PUDDLE_ROUGHNESS` where puddles stand,
+// else its `WET_FILM_ROUGHNESS`.
+const REFLECTION_ASK_PUDDLE: f32 = 0.06;
+const REFLECTION_ASK_FILM: f32 = 0.15;
+
+// The reflection ask of a surface facing `normal` (M6 W10): on a wet frame (the weather's wetness or
+// puddles, as `Weather::is_wet`), a surface facing up asks at the roughness its film or puddle may
+// bring it to; on a dry frame nothing asks. The surfaces that read the trace fade it by their own
+// roughness, so a surface that stays dry (sheltered, or of a family that doesn't wet) only costs its
+// march.
+fn reflection_ask(normal: vec3<f32>) -> f32 {
+    let wet = frame.weather.x > 0.0 || frame.weather.y > 0.0;
+    let roughness = select(REFLECTION_ASK_FILM, REFLECTION_ASK_PUDDLE, frame.weather.y > 0.0);
+    return select(0.0, roughness, wet && normal.y >= REFLECTION_ASK_FACING);
 }
 
 // A mesh vertex as stored: the packed streams of `sapphire_assets::mesh::VertexStreams`, in

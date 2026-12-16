@@ -192,11 +192,11 @@ pub enum MainDepth {
     Own,
     /// The main pass loads the scene prepass's depth and tests `Equal` against it, with the stencil's tie
     /// bit, where the frame can: on a renderer with temporal AA and one sample (the desktop tiers) on a
-    /// device with 32-bit depth and a stencil, on every frame whose main view draws no surface the prepass
-    /// doesn't draw as the main pass keeps it (an environment surface that alpha-tests, which the prepass
-    /// draws uncut). Any other frame draws as [`Self::Own`] does ([`RenderStats::main_depth`] says which a
-    /// frame took). A tier's or its GPU family's choice (`tiers.ron`), or the sandbox's `--main-depth
-    /// prepass`.
+    /// device with 32-bit depth and a stencil, on every frame whose main view draws no surface without an
+    /// `Equal` twin (an environment surface that alpha-tests, which the prepass cuts through a pipeline of its
+    /// own since M6 Z3, or the foliage field). Any other frame draws as [`Self::Own`] does
+    /// ([`RenderStats::main_depth`] says which a frame took). A tier's or its GPU family's choice
+    /// (`tiers.ron`), or the sandbox's `--main-depth prepass`.
     FromPrepass,
 }
 
@@ -5715,24 +5715,26 @@ impl Renderer {
         // Where the main pass takes its depth from (M5 D10, the crate docs' "A depth-equal main pass"):
         // the scene prepass's, testing `Equal` against it with the stencil keeping ties (M6 F5), where the
         // renderer may (the settings take it and the device has the stencil), the prepass's depth is temporal
-        // AA's (one sample, the scene's size, the same jittered view) and nothing in the main view's list is
-        // uncut in the prepass (the environment's alpha-tested surfaces); else its own, as before. Runs compose
-        // with it: the stencil keeps ties in the pass's own order, whatever draws them.
-        let uncut = lists.list(Walk::Main).is_some_and(|list| {
-            let variant = SurfaceVariant::UNCUT_IN_PREPASS;
+        // AA's (one sample, the scene's size, the same jittered view) and nothing in the main view's list has no
+        // `Equal` twin (the environment's alpha-tested surfaces, which the prepass cuts through their own pipeline,
+        // M6 Z3); else its own, as before. Runs compose with it: the stencil keeps ties in the pass's own order,
+        // whatever draws them.
+        let no_equal_twin = lists.list(Walk::Main).is_some_and(|list| {
+            let variant = SurfaceVariant::ENVIRONMENT_ALPHA_TEST;
             list.has(Source::Deformed, variant)
                 || PositionFormat::ALL.into_iter().any(|format| list.has(Source::Static(format), variant))
         });
         // The foliage field (M6 G2a) has no `Equal` twins: a frame that draws it keeps its own depth.
-        let uncut = uncut || field.draws_main();
+        let no_equal_twin = no_equal_twin || field.draws_main();
         let main_depth =
-            if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !uncut {
+            if wants_prepass_depth && temporal_targets.is_some() && pipelines.equal_depth() && !no_equal_twin
+            {
                 MainDepth::FromPrepass
             } else {
                 MainDepth::Own
             };
         if wants_prepass_depth && stats.main_depth != main_depth {
-            tracing::debug!(target: LOG_TARGET, ?main_depth, uncut, "the main pass's depth changed");
+            tracing::debug!(target: LOG_TARGET, ?main_depth, no_equal_twin, "the main pass's depth changed");
         }
         stats.main_depth = main_depth;
         // The main pass's own depth, under `MainDepth::Own` alone.
@@ -5928,6 +5930,7 @@ impl Renderer {
         // casters bind the anime character family's scene group, as the prepasses do, and
         // foliage's casters foliage's (M1 W6).
         let foliage_group = Shading::Foliage.scene_group();
+        let environment_group = Shading::Environment.scene_group();
         let casters = CasterBindings {
             scene_group: &scene_bind_groups[0],
             foliage_group: &scene_bind_groups[foliage_group],
@@ -6053,10 +6056,9 @@ impl Renderer {
             // Opaque and alpha-tested surfaces of every family but foliage, through one
             // pipeline per format, but the alpha-tested anime character surfaces (fading
             // characters' among them), which draw through the masked one (M1 C7), cut out
-            // as the main pass cuts them. The environment's alpha-tested surfaces aren't cut
-            // out yet (crate docs, "Later milestones"). Two-sided anime character surfaces
-            // draw through their own, which cull nothing (M1 C8). Transparent surfaces write
-            // no depth.
+            // as the main pass cuts them, and the environment's alpha-tested ones (below).
+            // Two-sided anime character surfaces draw through their own, which cull nothing
+            // (M1 C8). Transparent surfaces write no depth.
             let set = DrawSet::Surfaces;
             for format in PositionFormat::ALL {
                 let Some(mesh) = pipelines.mesh(format) else { continue };
@@ -6077,6 +6079,34 @@ impl Renderer {
                             scene_draws.draw_deformed(&mut pass, kind, variant, set);
                         }
                     }
+                }
+            }
+            // The environment's alpha-tested surfaces (M6 Z3) through their own pipeline per format, on their
+            // family's layout (the world's frame group, its scene group) and each draw's group 3, cut out as the
+            // main pass cuts them, so the water's and the fog cards' test, temporal AA and GTAO see through their
+            // holes. Deformed ones through the f32 format's.
+            let environment = SurfaceVariant::ENVIRONMENT_ALPHA_TEST;
+            let mut environment_bound = false;
+            let cut = MeshPass::MaskedScenePrepass;
+            for format in PositionFormat::ALL {
+                let Some(mesh) = pipelines.mesh(format) else { continue };
+                let static_draws = scene_draws.has_static(format, environment);
+                let deformed_draws =
+                    format == PositionFormat::Float32 && scene_draws.has_deformed(environment);
+                if !static_draws && !deformed_draws {
+                    continue;
+                }
+                if !environment_bound {
+                    pass.set_bind_group(0, groups.frame.get(FrameGroup::World), &[]);
+                    pass.set_bind_group(2, &scene_bind_groups[environment_group], &[]);
+                    environment_bound = true;
+                }
+                scene_draws.set_pipeline(&mut pass, mesh.environment_prepass().expect(SCENE_PREPASS_READ));
+                if static_draws {
+                    scene_draws.draw_static(&mut pass, cut, format, environment, DrawSet::Surfaces);
+                }
+                if deformed_draws {
+                    scene_draws.draw_deformed(&mut pass, cut, environment, DrawSet::Surfaces);
                 }
             }
             // Foliage (M1 W6) through its own pipelines per coverage, on its family's layout
@@ -6107,7 +6137,7 @@ impl Renderer {
                 field_draws.record(&mut pass, Some(groups.frame.get(FrameGroup::World)), &scene_draws);
                 foliage_bound = true;
             }
-            if foliage_bound {
+            if foliage_bound || environment_bound {
                 pass.set_bind_group(0, characters, &[]);
                 pass.set_bind_group(2, &scene_bind_groups[0], &[]);
             }

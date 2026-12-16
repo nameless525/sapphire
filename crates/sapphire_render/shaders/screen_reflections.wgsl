@@ -2,7 +2,7 @@
 // "As built (M6 W10)"). One compute pass between the scene prepass and the main pass, at half the scene's width and
 // height on Desktop-High and a quarter on Desktop-Low, over the pixels that ask for a traced reflection:
 // - **the outline mask's G**, which the scene prepass writes where a surface asks, at the roughness it may come to:
-//   on a wet frame where a surface faces up (`reflection_ask` in prepass.wgsl), and where a character's material
+//   on a wet frame where a surface faces up (`reflection_ask` in frame.wgsl), and where a character's material
 //   has a metal smooth enough to take the trace (`character_reflection_ask`);
 // - **water**, which draws after the opaques and so isn't in the prepass: where the lakes' and rivers' rest
 //   surfaces lie nearer than the prepass's depth (`reflection_water_depth`, drawn by `screen_reflections`'s own

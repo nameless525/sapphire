@@ -1,6 +1,6 @@
 //! Cutouts over a background that isn't black (M1, the Metal discard audit): on every shipped
 //! tier, the holes an alpha test cuts in an environment surface and in a foliage card show what
-//! lies behind them, and foliage's scene prepass cuts the same holes. Apple's Metal compiler has
+//! lies behind them, and the scene prepass cuts the same holes in both (the environment's since M6 Z3). Apple's Metal compiler has
 //! miscompiled a fragment stage's per-pixel `discard`, writing the pixels it cut black, with their
 //! depth (docs/conventions.md, "Fragment stages that cut pixels out"); the other GPU tests draw
 //! their cutouts over a black sky, where such a hole passes. Run with
@@ -408,11 +408,21 @@ fn holes_show_what_lies_behind(frame: &Frame, what: &str) {
 
 #[test]
 #[ignore = "needs a GPU"]
-fn holes_in_alpha_tested_environment_surfaces_show_what_lies_behind() {
+fn holes_in_alpha_tested_environment_surfaces_show_what_lies_behind_and_the_prepass_cuts_them_too() {
     for (tier, settings) in tiers() {
         let frames = if settings.temporal { 4 } else { 1 };
         let frame = render(settings, Card::Environment, frames);
         holes_show_what_lies_behind(&frame, &format!("{tier}: environment"));
+    }
+    // The scene prepass cuts the same holes (M6 Z3, through its own pipeline; it drew the card uncut before), so
+    // without antialiasing it holds the card's depth exactly where the main pass draws the card.
+    let settings = RenderSettings { msaa: Msaa::Off, temporal: false, ..RenderSettings::default() };
+    let frame = render(settings, Card::Environment, 1);
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let at_card = frame.depth[(y * SIDE + x) as usize] > BETWEEN_DEPTHS;
+            assert_eq!(at_card, frame.card(x, y), "({x}, {y}): the prepass and the main pass disagree");
+        }
     }
 }
 

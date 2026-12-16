@@ -307,10 +307,10 @@
 //!   ([`RenderSettings::main_depth_from_prepass`]: the desktop tiers' settings; a phone, MSAA, `--aa off`
 //!   and the insets keep their own), on a device with 32-bit depth and a stencil (`Depth32FloatStencil8`:
 //!   Metal and DX12 (WARP too) have it, Vulkan where the driver does; without it the renderer keeps its own depth and
-//!   logs a warning once a process). A frame keeps its own depth too where the prepass can't stand in for it: an
-//!   environment alpha-tested draw in the main view's list, which the prepass draws uncut
-//!   (`SurfaceVariant::UNCUT_IN_PREPASS`; no shipped content has one). [`RenderStats::main_depth`] says
-//!   which a frame took. The main view's runs ([`DrawRuns::EveryView`], [`DrawRuns::EveryViewOpaque`])
+//!   logs a warning once a process). A frame keeps its own depth too where the main pass has no `Equal` twin for
+//!   a draw: an environment alpha-tested draw in the main view's list (`SurfaceVariant::ENVIRONMENT_ALPHA_TEST`,
+//!   which the prepass cuts through a pipeline of its own since M6 Z3; no shipped content has one).
+//!   [`RenderStats::main_depth`] says which a frame took. The main view's runs ([`DrawRuns::EveryView`], [`DrawRuns::EveryViewOpaque`])
 //!   compose with it: a run's instances draw in the order its draws would.
 //! - **Who has a twin:** every depth-writing variant of the main pass draws in the prepass with the same
 //!   clip position, `@invariant` in both and built by the same expression: the anime character surfaces
@@ -918,9 +918,9 @@
 //!   selected LOD's prefix; exact normals for
 //!   non-uniformly scaled joints; outline-normal deltas for morph targets that bend hard edges;
 //!   vertex pulling for multi-draw-indirect of skinned instances.
-//! - **Prepasses:** cutting the environment's alpha-tested surfaces out of the scene prepass (the anime
-//!   character family's are, M1 C7, and foliage's, M1 W6), so a frame that draws one can test `Equal`
-//!   too (see "A depth-equal main pass").
+//! - **Prepasses:** an `Equal` twin for the environment's alpha-tested surfaces, which the scene prepass
+//!   cuts since M6 Z3 (the anime character family's since M1 C7, foliage's since M1 W6), so a frame that
+//!   draws one can test `Equal` too (see "A depth-equal main pass").
 //! - **Local lights** (see the `lights` module): cluster occupancy counted on the GPU, light
 //!   layers (VFX lights kept off faces and rims), local-light shadows, and two-level culling for
 //!   hundreds of lights.

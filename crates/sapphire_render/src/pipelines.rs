@@ -792,21 +792,25 @@ impl SurfaceVariant {
     pub(crate) const TWO_SIDED_HAIR_ALPHA_TEST: [Self; 2] =
         Self::character_parts_but_hair(Coverage::AlphaTest, true, true);
     /// The variants the scene prepass draws through its plain pipeline: [`Self::SHARED_DEPTH`]
-    /// but the alpha-tested anime character variants, which it draws masked (M1 C7), and the
-    /// two-sided ones, which it draws without culling (M1 C8).
-    pub(crate) const UNMASKED_SHARED_DEPTH: [Self; 9] = {
-        let mut variants = [Self::OPAQUE; 9];
+    /// but the alpha-tested anime character variants, which it draws masked (M1 C7), the
+    /// two-sided ones, which it draws without culling (M1 C8), and the environment's alpha-tested
+    /// one, which it draws cut through its own (M6 Z3, [`Self::ENVIRONMENT_ALPHA_TEST`]).
+    pub(crate) const UNMASKED_SHARED_DEPTH: [Self; 8] = {
+        let mut variants = [Self::OPAQUE; 8];
         let (mut from, mut to) = (0, 0);
         while from < Self::SHARED_DEPTH.len() {
             let variant = Self::SHARED_DEPTH[from];
             let character = matches!(variant.shading, Shading::Character(_));
-            if !(character && (matches!(variant.coverage, Coverage::AlphaTest) || variant.two_sided)) {
+            let masked = character && (matches!(variant.coverage, Coverage::AlphaTest) || variant.two_sided);
+            let environment_cut = matches!(variant.shading, Shading::Environment)
+                && matches!(variant.coverage, Coverage::AlphaTest);
+            if !masked && !environment_cut {
                 variants[to] = variant;
                 to += 1;
             }
             from += 1;
         }
-        assert!(to == variants.len(), "every shared depth variant but the masked or two-sided characters'");
+        assert!(to == variants.len(), "every shared depth variant but the masked, two-sided or cut ones");
         variants
     };
 
@@ -869,11 +873,11 @@ impl SurfaceVariant {
         }
         variants
     };
-    /// The environment's alpha-tested surfaces, which the scene prepass draws through its plain
-    /// pipeline, uncut (the crate docs' "Later milestones"): the one depth-writing variant whose
-    /// prepass depth isn't the main pass's where it cuts, so a frame that draws it keeps its own depth
-    /// (M5 D10, [`MainDepth`]).
-    pub(crate) const UNCUT_IN_PREPASS: Self = Self {
+    /// The environment's alpha-tested surfaces, which the scene prepass draws through a pipeline of
+    /// their own, cut as the main pass cuts them (M6 Z3, [`MeshPipelines::environment_prepass`]; uncut
+    /// through the plain one before): the one depth-writing variant with no `Equal` twin in the main
+    /// pass, so a frame that draws it keeps its own depth (M5 D10, [`MainDepth`]).
+    pub(crate) const ENVIRONMENT_ALPHA_TEST: Self = Self {
         coverage: Coverage::AlphaTest,
         shading: Shading::Environment,
         layers: false,
@@ -918,9 +922,9 @@ impl SurfaceVariant {
 
     /// Whether its surfaces have a twin in the scene prepass whose depth is the main pass's, so the
     /// main pass can test them `Equal` against it (M5 D10): every depth-writing variant but
-    /// [`Self::UNCUT_IN_PREPASS`].
+    /// [`Self::ENVIRONMENT_ALPHA_TEST`].
     pub(crate) fn shares_prepass_depth(self) -> bool {
-        self != Self::UNCUT_IN_PREPASS && Self::DEPTH_WRITING.contains(&self)
+        self != Self::ENVIRONMENT_ALPHA_TEST && Self::DEPTH_WRITING.contains(&self)
     }
 
     /// The anime character variant of `coverage` and `part` without the layers, but an eye's,
@@ -1535,6 +1539,9 @@ pub(crate) struct MeshPipelines {
     /// built with the format's first of them: cut out as the main pass cuts them, but for the
     /// proximity fade.
     masked_caster: Option<wgpu::RenderPipeline>,
+    /// The environment's alpha-tested surfaces into the scene prepass (`environment.wgsl`, M6 Z3), built
+    /// with the format's first of them where the scene prepass runs: cut out as the main pass cuts them.
+    environment_prepass: Option<wgpu::RenderPipeline>,
 }
 
 /// A prepass pipeline (none until built), the mesh pass it draws and the variants it draws.
@@ -1686,6 +1693,8 @@ enum Piece {
     MaskedCaster,
     /// Its entry in [`SurfaceVariant::THROUGH_HAIR`].
     ThroughHair(usize),
+    /// The environment's alpha-tested surfaces in the scene prepass, cut (M6 Z3).
+    EnvironmentPrepass,
 }
 
 /// A [`Piece`], built.
@@ -1760,6 +1769,7 @@ impl Piece {
             }
             Self::FoliageCaster(coverage) => build_foliage_caster(device, target, modules, format, coverage),
             Self::MaskedCaster => build_masked_caster(device, target, modules, format),
+            Self::EnvironmentPrepass => build_environment_prepass(device, target, modules, format),
             Self::ThroughHair(index) => {
                 build_through_hair(device, target, modules, format, SurfaceVariant::THROUGH_HAIR[index])
             }
@@ -1912,6 +1922,9 @@ impl MeshPipelines {
         if variant.shading == Shading::Foliage {
             add(self.foliage_prepass(coverage).is_some(), Piece::FoliagePrepass(coverage));
         }
+        if variant == SurfaceVariant::ENVIRONMENT_ALPHA_TEST {
+            add(self.environment_prepass.is_some(), Piece::EnvironmentPrepass);
+        }
         if variant.two_sided && coverage != Coverage::Transparent {
             add(self.two_sided[coverage.index()].scene.is_some(), Piece::TwoSidedScenePrepass(coverage));
         }
@@ -1958,6 +1971,7 @@ impl MeshPipelines {
             (self.masked_scene.is_some(), Piece::MaskedScenePrepass),
             (self.masked_outline.is_some(), Piece::MaskedOutlinePrepass),
             (self.masked_caster.is_some(), Piece::MaskedCaster),
+            (self.environment_prepass.is_some(), Piece::EnvironmentPrepass),
         ];
         pieces.extend(built.into_iter().filter(|&(built, _)| built).map(|(_, piece)| piece));
         pieces.extend(
@@ -2004,6 +2018,7 @@ impl MeshPipelines {
             Piece::FoliagePrepass(coverage) => self.foliage_prepass[coverage.index()] = built,
             Piece::FoliageCaster(coverage) => self.foliage_casters[coverage.index()] = built,
             Piece::MaskedCaster => self.masked_caster = built,
+            Piece::EnvironmentPrepass => self.environment_prepass = built,
             Piece::ThroughHair(index) => self.through_hair[index] = built,
         }
     }
@@ -2157,6 +2172,12 @@ impl MeshPipelines {
         self.masked_caster.as_ref()
     }
 
+    /// The environment's alpha-tested surfaces' scene prepass pipeline (M6 Z3), once one of them was
+    /// prepared where the scene prepass runs.
+    pub(crate) fn environment_prepass(&self) -> Option<&wgpu::RenderPipeline> {
+        self.environment_prepass.as_ref()
+    }
+
     /// Where the surface pipeline of `variant` for `depth` is kept: `None` for an `Equal` twin of a
     /// variant that has none.
     fn surface_slot(
@@ -2217,6 +2238,7 @@ impl MeshPipelines {
             MaterialFamily::Foliage => {
                 self.foliage_prepass.iter().flatten().count() + self.foliage_casters.iter().flatten().count()
             }
+            MaterialFamily::Environment => usize::from(self.environment_prepass.is_some()),
             _ => 0,
         };
         (surfaces + equal_surfaces + own) as u32
@@ -3820,6 +3842,11 @@ impl Pipelines {
                 masked_caster: old.masked_caster.as_ref().map(|old| {
                     rebuild(Program::Prepass, old, &|| build_masked_caster(device, target, &modules, format))
                 }),
+                environment_prepass: old.environment_prepass.as_ref().map(|old| {
+                    rebuild(Program::Environment, old, &|| {
+                        build_environment_prepass(device, target, &modules, format)
+                    })
+                }),
             };
             for (index, variant) in SurfaceVariant::THROUGH_HAIR.into_iter().enumerate() {
                 if let Some(old) = &old.through_hair[index] {
@@ -3961,6 +3988,7 @@ impl Pipelines {
             foliage_prepass: Default::default(),
             foliage_casters: Default::default(),
             masked_caster: None,
+            environment_prepass: None,
         };
         for &piece in &pieces[2..] {
             mesh.store(piece, next());
@@ -5004,6 +5032,29 @@ fn build_foliage_prepass(
     )
 }
 
+/// The environment's alpha-tested surfaces' scene prepass pipeline for meshes in `format` (M6 Z3): one-sided, on the
+/// family's layout for its blocks and its base color map, which `fs_environment_prepass` cuts by as `fs_environment`
+/// does; the plain scene prepass's reflection ask where the renderer traces reflections.
+fn build_environment_prepass(
+    device: &wgpu::Device,
+    target: &PipelineTarget,
+    modules: &MeshModules,
+    format: PositionFormat,
+) -> wgpu::RenderPipeline {
+    let mut constants = vec![target.velocity_constant()];
+    if target.screen_reflections {
+        constants.push((crate::screen_reflections::override_constant::ASK, 1.0));
+    }
+    target.build_prepass(
+        device,
+        ("environment prepass", Sides::One.cull(), target.depth_format()),
+        &modules.environment,
+        &MeshPass::MaskedScenePrepass.buffers(format),
+        &target.scene_prepass_targets(None),
+        (&target.family_layouts[Shading::Environment.scene_group()], &constants),
+    )
+}
+
 /// Foliage's shadow caster pipeline of `coverage` for meshes in `format` (shadows on): displaced
 /// by the wind as the main pass draws it, two-sided with the shared casters' raster bias, and for
 /// alpha-tested cards a fragment stage that cuts them out.
@@ -5737,6 +5788,7 @@ mod tests {
                 &SurfaceVariant::ONE_SIDED_ALPHA_TEST,
                 &SurfaceVariant::TWO_SIDED_OPAQUE,
                 &SurfaceVariant::TWO_SIDED_ALPHA_TEST,
+                &[SurfaceVariant::ENVIRONMENT_ALPHA_TEST],
             ];
             let drawn = scene.iter().filter(|set| set.contains(&variant)).count();
             let shared = depth && !matches!(variant.shading, Shading::Foliage | Shading::FogCard);

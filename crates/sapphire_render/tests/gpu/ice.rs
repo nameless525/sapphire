@@ -258,7 +258,7 @@ fn the_prepass_depth_over_the_ice_is_the_ice_plane() {
 }
 
 /// On a renderer whose main pass may take the scene prepass's depth (`equal_depth`, M6 F5), a frame that keeps its
-/// own depth (an alpha-tested surface in view, which the prepass draws uncut) draws the ice through its main
+/// own depth (an alpha-tested surface in view, which has no `Equal` twin) draws the ice through its main
 /// pipeline, writing depth: the sky, which draws where the depth is clear, leaves it shown, and a liquid body half a
 /// metre under the sheet, drawn after the ice, stays hidden, the frame within 1% of the one without it. Its three
 /// pipelines are built: the main pass's, its twin and the prepass's. (Writing no depth there, the frame showed 628
@@ -302,7 +302,11 @@ fn a_frame_keeping_its_own_depth_hides_what_lies_under_the_ice() {
         })
         .collect();
     for frame in &frames {
-        assert_eq!(frame.stats.main_depth, MainDepth::Own, "an uncut surface keeps the frame's own depth");
+        assert_eq!(
+            frame.stats.main_depth,
+            MainDepth::Own,
+            "a surface without a twin keeps the frame's own depth"
+        );
         let ice = frame.stats.ice_surfaces;
         assert_eq!(
             (ice.draws, ice.pipelines),

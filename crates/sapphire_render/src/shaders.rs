@@ -1232,7 +1232,10 @@ mod tests {
                 "fs_through_hair_covered",
             ],
         ),
-        (Program::Environment, &["vs_environment", "fs_environment"]),
+        (
+            Program::Environment,
+            &["vs_environment", "fs_environment", "vs_environment_prepass", "fs_environment_prepass"],
+        ),
         (Program::FogCard, &["vs_fog_card", "fs_fog_card"]),
         (
             Program::Outline,
@@ -1389,10 +1392,11 @@ mod tests {
     ];
 
     /// Every mesh pass's vertex entry point and the pipeline layout it is built with.
-    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 21] = [
+    const MESH_ENTRY_POINTS: [(Program, &str, MeshPass); 22] = [
         (Program::AnimeCharacter, "vs_anime_character", MeshPass::Main),
         (Program::AnimeCharacter, "vs_through_hair", MeshPass::Main),
         (Program::Environment, "vs_environment", MeshPass::Main),
+        (Program::Environment, "vs_environment_prepass", MeshPass::MaskedScenePrepass),
         (Program::FogCard, "vs_fog_card", MeshPass::Main),
         (Program::Outline, "vs_outline", MeshPass::Main),
         (Program::Outline, "vs_outline_prepass", MeshPass::OutlinePrepass),
@@ -2689,6 +2693,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 ambient::GTAO,
                 // The traced reflections' read (M6 W10), in the wet surfaces.
                 crate::screen_reflections::override_constant::READ,
+                // The cut scene prepass's reflection ask (M6 Z3), the plain one's constant.
+                crate::screen_reflections::override_constant::ASK,
             ]
         );
         // Group 3: the texture slots at their own indices, then the samplers it reads; group 2

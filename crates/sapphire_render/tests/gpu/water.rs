@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::material::{
-    AnimeCharacterMaterial, CharacterRegion, DepthBands, DetailNormal, EnvironmentMaterial, Foam,
+    AlphaMode, AnimeCharacterMaterial, CharacterRegion, DepthBands, DetailNormal, EnvironmentMaterial, Foam,
     GerstnerWave, LightSplit, Material, MaterialDocument, Outline, Rim, Sparkles, WaterMaterial, Waves,
     band_color, depth_alpha,
 };
@@ -2229,6 +2229,127 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
         assert!(off_covered.abs_diff(on_covered) * 100 <= off_covered, "{main_depth:?}: {frames:?}");
         assert!((off_light - on_light).abs() <= off_light * 0.02, "{main_depth:?}: {frames:?}");
     }
+}
+
+/// The environment's alpha-tested surfaces in the scene prepass (M6 Z3, the frame review's F12): where the water
+/// refracts it draws, and the fog cards with it, in a pass of their own that tests the scene prepass's depth, which drew
+/// those surfaces uncut, so in their holes the water failed its test and the dry bed showed. A card cut wholly away
+/// (its alpha under its cutoff everywhere) a metre over a refracting lake leaves the frame and the scene prepass's
+/// depth those of the lake alone, byte for byte. Asked for the prepass's depth on a device that can take it, the lake
+/// alone takes it and the frame with the card keeps its own, as the card's variant has no `Equal` twin.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_water_shows_through_an_alpha_tested_cards_holes_where_it_refracts() {
+    let lake = Lake::new([(2, 128), (6, 136), (14, 200), (255, 200)], 4);
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let mut settings =
+        RenderSettings { temporal: true, msaa: Msaa::Off, shadows: None, ..RenderSettings::default() };
+    settings.water.refraction = true;
+    let card = EnvironmentMaterial {
+        base_color: [1.0, 1.0, 1.0, 0.0],
+        alpha: AlphaMode::Mask { cutoff: 0.5 },
+        ..EnvironmentMaterial::default()
+    };
+    let draw = |with_card: bool, settings: RenderSettings| {
+        let mut harness = Harness::on(gpu.clone(), settings, AMBIENT);
+        harness.lake(&lake, None);
+        if with_card {
+            let y = 1.0;
+            let corners = [
+                Vec3::new(-1.0, y, 1.0),
+                Vec3::new(1.0, y, 1.0),
+                Vec3::new(1.0, y, -1.0),
+                Vec3::new(-1.0, y, -1.0),
+            ];
+            harness.quad(corners, Vec3::Y, &card);
+        }
+        harness.settle(3);
+        harness.settle_reading_depth()
+    };
+    let (alone, alone_depth) = draw(false, settings);
+    let (through, through_depth) = draw(true, settings);
+    assert_eq!(through.stats.water.refraction_copies, 1, "the water refracts");
+    let differing = alone.pixels.iter().zip(&through.pixels).filter(|(a, b)| a != b).count();
+    assert!(alone.covered() > 100, "a lake in view");
+    assert_eq!(differing, 0, "the water shows through the card's holes");
+    let moved = alone_depth.iter().zip(&through_depth).filter(|(a, b)| a != b).count();
+    assert_eq!(moved, 0, "the prepass's depth sees through the card");
+    // The main pass's depth, asked for the prepass's (M6 F5), where the device has 32-bit depth with a stencil.
+    if gpu.caps().depth32float_stencil8 {
+        let asked = RenderSettings { main_depth: MainDepth::FromPrepass, ..settings };
+        let (alone, _) = draw(false, asked);
+        assert_eq!(
+            alone.stats.main_depth,
+            MainDepth::FromPrepass,
+            "the lake alone takes the prepass's depth"
+        );
+        let (through, _) = draw(true, asked);
+        assert_eq!(through.stats.main_depth, MainDepth::Own, "no `Equal` twin for the card");
+    }
+}
+
+/// The environment's cut prepass (M6 Z3) is built at warm-up for a load that declares an alpha-tested environment
+/// material: prewarmed from its key, it is built before the first frame, and a frame drawing the card over a lake
+/// builds nothing on first use. A renderer that wasn't told builds it on first use, named.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_declared_alpha_tested_environment_material_builds_its_cut_prepass_at_warm_up() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    let lake = Lake::new(OPEN, 4);
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = Arc::new(GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device"));
+    let mut settings =
+        RenderSettings { temporal: true, msaa: Msaa::Off, shadows: None, ..RenderSettings::default() };
+    settings.water.refraction = true;
+    let card =
+        EnvironmentMaterial { alpha: AlphaMode::Mask { cutoff: 0.5 }, ..EnvironmentMaterial::default() };
+    let corners = [
+        Vec3::new(-1.0, 1.0, 1.0),
+        Vec3::new(1.0, 1.0, 1.0),
+        Vec3::new(1.0, 1.0, -1.0),
+        Vec3::new(-1.0, 1.0, -1.0),
+    ];
+    let cut = |built: &[sapphire_render::BuiltPipeline]| {
+        built.iter().filter(|built| built.pipeline.starts_with("environment prepass")).count()
+    };
+    // `Harness::quad`'s mesh: one slot of the card's family and flags, in floats.
+    let key = PipelineKey {
+        family: MaterialFamily::Environment,
+        flags: MaterialFlags::ALPHA_TEST,
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    let mut declared = Harness::on(gpu.clone(), settings, AMBIENT);
+    let inventory = PipelineInventory {
+        meshes: [key].into_iter().collect(),
+        water: true,
+        ..PipelineInventory::default()
+    };
+    declared.renderer.prewarm(&inventory);
+    assert_eq!(cut(&declared.renderer.built_pipelines()), 1, "built at warm-up, before any frame");
+    let before = declared.renderer.stats().pipelines.first_use_builds;
+    declared.lake(&lake, None);
+    declared.quad(corners, Vec3::Y, &card);
+    declared.settle(2);
+    let report = declared.renderer.first_use_report();
+    assert_eq!(
+        declared.renderer.stats().pipelines.first_use_builds,
+        before,
+        "nothing on first use: {report}"
+    );
+    assert_eq!(cut(&declared.renderer.built_pipelines()), 1, "and only once");
+
+    let mut cold = Harness::on(gpu, settings, AMBIENT);
+    cold.lake(&lake, None);
+    cold.quad(corners, Vec3::Y, &card);
+    cold.settle(1);
+    let report = cold.renderer.first_use_report();
+    assert!(
+        report.builds.iter().any(|build| build.pipeline.starts_with("environment prepass")),
+        "a first use, named: {report}"
+    );
 }
 
 /// Refraction's front guard (M6 W4) over a lit, patterned bed: a stormy lake over a bed of white and black stripes

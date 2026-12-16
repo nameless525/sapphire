@@ -1436,7 +1436,9 @@ fn walked_with_no_hitch(content: &Path, what: &str, tier: &str, args: &[&str]) -
 
 /// Exit test 7's loads (M6 Z1c): the nature zone, the district, the look-dev town and the arena each build every
 /// pipeline once on all four tiers, and so does the nature zone under the exit run's day, whose storm and snow a tool's
-/// plan lays over the zone's. A bench fails when its load built one twice, the first time without a constant the
+/// plan lays over the zone's, and with the tier's cover off (V5's `weather-cover` probe; M6 W28-fix: foliage's wet
+/// twins were built as the bare pipelines again on the three tiers whose foliage takes wet). A bench fails when
+/// its load built one twice, the first time without a constant the
 /// zone decides (its fog volumes', its water's fog, its probe grid's, the storm deck's shadow), naming it
 /// (`check_built_once`); and as a name can't tell every pipeline from another, the load's builds are the pipelines
 /// its device holds after it, since one built again is dropped for its second. The phones read the desktop cook, as
@@ -1454,8 +1456,9 @@ fn a_load_builds_each_pipeline_once_on_every_tier() {
     let content = district_content();
     let plan = workspace().join("bench").join("nature").join("day.weather_plan.ron");
     let plan = plan.to_str().expect("UTF-8");
-    let loads: [(&str, &[&str]); 5] = [
+    let loads: [(&str, &[&str]); 6] = [
         ("nature", &["--zone", "nature", "--time-of-day", "18.75"]),
+        ("nature, cover off", &["--zone", "nature", "--time-of-day", "18.75", "--cover", "off"]),
         ("nature's day", &["--zone", "nature", "--time-of-day", "7", "--weather-plan", plan]),
         ("district", &["--zone", "district", "--time-of-day", "19.75"]),
         ("town", &["--look-dev", "hero"]),

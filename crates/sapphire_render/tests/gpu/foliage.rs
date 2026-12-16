@@ -4079,7 +4079,8 @@ fn grass_declared_after_weather_bends_the_weathered_foliage_too() {
 /// A load whose frames may go wet or take a cover (`PipelineInventory::wet_surfaces`, `cover_surfaces`) builds
 /// foliage's weathered pipelines beside the bare ones, the field's and the entities' alike, so the weather coming in
 /// builds nothing, a later inventory's too (a scene's tool weather, after its zone's); an undeclared one builds them
-/// as first uses; and a tier without weather on foliage builds none.
+/// as first uses; a tier with the cover off builds each wet twin once and draws through it (M6 W28-fix); and a tier
+/// without weather on foliage builds none.
 #[test]
 #[ignore = "needs a GPU"]
 fn declared_weather_builds_foliage_s_weathered_pipelines_ahead_and_none_where_off() {
@@ -4155,6 +4156,46 @@ fn declared_weather_builds_foliage_s_weathered_pipelines_ahead_and_none_where_of
     assert!(stats.pipelines.first_use_builds > builds, "undeclared, the weathered pipelines are first uses");
     // All but the impostor's: no kind has an atlas, so the frame builds none.
     assert_eq!((stats.foliage_weather.weathered, stats.foliage_weather.pipelines), (1, built - 1));
+
+    // With the tier's cover off (`--cover off`): each weathered twin is built once, with the wet's constant alone,
+    // never the bare pipeline again, and a wet frame draws its foliage through them as an undeclared load's first use
+    // does (M6 W28-fix: the entity's twins were the bare pipelines, so a wet frame drew it dry).
+    let uncovered = RenderSettings {
+        cover_surfaces: CoverSurfaceSettings { cover: false, ..CoverSurfaceSettings::default() },
+        ..RenderSettings::default()
+    };
+    let wet_and_snowy = Weather { wetness: 0.1, snow: 1.0, ..Weather::DRY };
+    let mut harness = scene(uncovered, &declared);
+    let pipelines = harness.renderer.built_pipelines();
+    assert_eq!(sapphire_render::built_twice(&pipelines), Vec::<&sapphire_render::BuiltPipeline>::new());
+    let entity_s = |pipeline: &str| {
+        pipeline.starts_with("foliage ")
+            && !pipeline.starts_with("foliage field")
+            && !pipeline.starts_with("foliage impostor")
+    };
+    let wet_twins = pipelines.iter().filter(|built| entity_s(&built.pipeline));
+    let wet_twins = wet_twins.filter(|built| built.pipeline.contains(" FOLIAGE_WEATHER=2 "));
+    assert_eq!(wet_twins.count(), 2, "the entity's two wet twins: {pipelines:#?}");
+    let weathered = pipelines.iter().filter(|built| built.pipeline.contains(" FOLIAGE_WEATHER="));
+    assert!(weathered.clone().all(|built| built.pipeline.contains(" FOLIAGE_WEATHER=2 ")), "no snow");
+    assert_eq!(weathered.count() as u32, built, "the field's and the impostor's too: {pipelines:#?}");
+    assert_eq!(harness.renderer.stats().foliage_weather.pipelines, built, "the weathered twins, built ahead");
+    let builds = harness.renderer.stats().pipelines.first_use_builds;
+    harness.weather = wet_and_snowy;
+    harness.render();
+    let declared_wet = harness.render();
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.pipelines.first_use_builds, builds, "the wet coming in builds nothing");
+    assert_eq!((stats.foliage_weather.weathered, stats.foliage_weather.pipelines), (1, built));
+    let mut undeclared = scene(uncovered, &dry);
+    undeclared.weather = wet_and_snowy;
+    undeclared.render();
+    let first_use = undeclared.render();
+    assert!(declared_wet.pixels == first_use.pixels, "the declared twins draw the wet as a first use does");
+    let mut bare = scene(uncovered, &dry);
+    bare.weather = Weather::DRY;
+    bare.render();
+    assert!(bare.render().pixels != first_use.pixels, "and the wet darkens the plants");
 
     let off = RenderSettings {
         foliage: FoliageSettings { weather: FoliageWeather::Off, ..FoliageSettings::default() },

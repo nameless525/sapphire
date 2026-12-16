@@ -21,7 +21,7 @@ use crate::cover_surfaces::CoverSurfaceSettings;
 use crate::draw::DrawSet;
 use crate::environment::{self, EnvironmentSettings};
 use crate::fog;
-use crate::foliage::{self, FoliageSettings};
+use crate::foliage::{self, FoliageSettings, FoliageWeather};
 use crate::gpu_types::{Dequantize, DrawData, FrameUniforms, InstanceData, ViewUniforms};
 use crate::grass_trail::TrailRead;
 use crate::lights::{GpuLight, capsule_bins};
@@ -2467,6 +2467,17 @@ impl SurfaceWeather {
     const fn index(self) -> usize {
         self.wet as usize + 2 * self.covered as usize
     }
+
+    /// The weather foliage's surfaces are built for in a frame of this weather (M6 G4), on a tier whose foliage takes
+    /// `foliage` and draws the cover where `cover`: bare where its foliage takes neither, so the weathers foliage
+    /// doesn't tell apart share one pipeline; else covered where the tier draws the cover and wet where it doesn't,
+    /// either of which [`FoliageWeather::takes`] reads back as weathered, so a twin built from a target of this
+    /// weather is the weathered one. Covered alone, on a tier without the cover, read back bare, and a load that kept
+    /// the weathers built its wet twin as the bare pipeline again (M6 W28-fix).
+    fn for_foliage(self, foliage: FoliageWeather, cover: bool) -> Self {
+        let weathered = foliage.takes(cover, self.wet, self.covered);
+        Self { wet: weathered && !cover, covered: weathered && cover }
+    }
 }
 
 /// The environment's surfaces built for the weathers the frame isn't in (M5 L4, M6 V5): what
@@ -2754,14 +2765,12 @@ impl PipelineTarget {
     }
 
     /// The weather a surface of `shading` (one of [`weathered_variants`]') is built for in a frame of `weather`: the
-    /// environment's, the frame's own; foliage's (M6 G4), a cover where its tier's foliage weather takes the frame's
-    /// and bare otherwise, so the weathers it doesn't tell apart share one pipeline.
+    /// environment's, the frame's own; foliage's (M6 G4), one weather where its tier's foliage weather takes the
+    /// frame's and bare otherwise ([`SurfaceWeather::for_foliage`]), so the weathers it doesn't tell apart share one
+    /// pipeline.
     fn surface_weather(&self, shading: Shading, weather: SurfaceWeather) -> SurfaceWeather {
         match shading {
-            Shading::Foliage => SurfaceWeather {
-                wet: false,
-                covered: self.foliage.weather.takes(self.cover, weather.wet, weather.covered),
-            },
+            Shading::Foliage => weather.for_foliage(self.foliage.weather, self.cover),
             _ => weather,
         }
     }
@@ -4824,7 +4833,9 @@ impl Pipelines {
         let twins = self.other_weather.twins.iter();
         current
             + twins
-                .filter(|(weather, _, variant, _, _)| variant.shading == Shading::Foliage && weather.covered)
+                .filter(|(weather, _, variant, _, _)| {
+                    variant.shading == Shading::Foliage && *weather != SurfaceWeather::default()
+                })
                 .count() as u32
     }
 
@@ -5869,6 +5880,26 @@ mod tests {
         assert!(pipelines.is_sorted(), "{order:?}");
         for base in &SurfaceVariant::THROUGH_HAIR[..SurfaceVariant::THROUGH_HAIR.len() - 1] {
             assert!(order.contains(base) && order.contains(&base.with_two_sided()), "{base:?}");
+        }
+    }
+
+    /// Foliage's twin for a weather is built from a target of the weather it is keyed by, so the key reads back as
+    /// weathered exactly where the frame's weather does, on every tier's foliage weather with the cover on and off,
+    /// and is its own key (M6 W28-fix: with the cover off, a wet frame's key read back bare, and a load that kept the
+    /// weathers built the bare pipeline again as its wet twin).
+    #[test]
+    fn foliage_s_weather_reads_back_as_its_frame_s() {
+        for foliage in [FoliageWeather::Off, FoliageWeather::Snow, FoliageWeather::SnowAndWet] {
+            for cover in [false, true] {
+                for weather in SurfaceWeather::ALL {
+                    let key = weather.for_foliage(foliage, cover);
+                    let takes = foliage.takes(cover, weather.wet, weather.covered);
+                    let what = format!("{foliage:?}, cover {cover}, {weather:?}: {key:?}");
+                    assert_eq!(foliage.takes(cover, key.wet, key.covered), takes, "{what}");
+                    assert_eq!(key.for_foliage(foliage, cover), key, "{what}");
+                    assert_eq!(key == SurfaceWeather::default(), !takes, "{what}");
+                }
+            }
         }
     }
 }

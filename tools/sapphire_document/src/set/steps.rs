@@ -220,11 +220,13 @@ impl DocumentSet {
             }
             return result;
         };
-        let marks: Vec<_> = gesture
-            .joined
-            .iter()
-            .filter_map(|(id, _)| Some((*id, self.files.get(id)?.document.mark())))
-            .collect();
+        let marks: Vec<_> = crate::spans::timed(crate::spans::Part::Marks, || {
+            gesture
+                .joined
+                .iter()
+                .filter_map(|(id, _)| Some((*id, self.files.get(id)?.document.mark())))
+                .collect()
+        });
         let result = edit(self);
         if result.is_err() {
             let joined = self.gesture.as_mut().map(|gesture| std::mem::take(&mut gesture.joined));

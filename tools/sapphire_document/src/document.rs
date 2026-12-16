@@ -29,6 +29,7 @@ use crate::layout::{self, Splice};
 use crate::patch::RonPatch;
 use crate::path::{PropertyPath, Step};
 use crate::record::{Change, ChangeRecord, Guard, HistoryStep, Op, absorb};
+use crate::spans::{self, Part};
 use crate::text::{self, Node};
 use crate::walk::{self, NoSuchPath, Property};
 use crate::write::{self, ValueTextError};
@@ -447,7 +448,7 @@ where
     ) -> Result<Outcome, Refused> {
         let parsed = self.ready()?;
         let old_root = parsed.value.as_partial_reflect();
-        let place = walk::positional(old_root, path)?;
+        let place = spans::timed(Part::Looks, || walk::positional(old_root, path))?;
         let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, &place)?;
         if taken < place.steps().len() {
             return self.set_text(label, path, literal);
@@ -457,13 +458,14 @@ where
         }
         let old = walk::get(old_root, &place)?;
         let value = self.read_as(old, path, literal)?;
-        let mut expected = parsed.value.clone();
+        let mut expected = spans::timed(Part::Clone, || parsed.value.clone());
         let target = walk::get_mut(expected.as_partial_reflect_mut(), &place)?;
         walk::assign(target, value.as_ref(), &self.registry).map_err(|why| wrong_type(path, &why))?;
         let (old_text, new_text) =
             (write::canonical(old, &self.registry)?, write::canonical(value.as_ref(), &self.registry)?);
-        let guard = self.guard_of(path, Some(path.owner()))?;
+        let guard = spans::timed(Part::Looks, || self.guard_of(path, Some(path.owner())))?;
         let splices = [Splice { range: node.span.clone(), text: literal.to_owned() }];
+        spans::count_set(false);
         let (parsed, next, comments_lost) = self.check_splices(&splices, &expected, path)?;
         let record = ChangeRecord {
             path: path.clone(),
@@ -475,7 +477,7 @@ where
             guard,
             guard_absorbed: false,
         };
-        Ok(self.land(label, parsed, next, record))
+        Ok(spans::timed(Part::Land, || self.land(label, parsed, next, record)))
     }
 
     fn read_as(
@@ -800,13 +802,13 @@ where
         expected: &T,
         path: &PropertyPath,
     ) -> Result<(Parsed<T>, String, usize), Refused> {
-        let next = layout::apply(&self.text, splices)
+        let next = spans::timed(Part::Splice, || layout::apply(&self.text, splices))
             .ok_or_else(|| Refused::Disagrees { path: path.to_string() })?;
         let parsed = read(&next, self.schema).map_err(|failure| match failure {
             ReadFailure::Parse(message) => Refused::Document(message),
             ReadFailure::Scan(_) => Refused::Disagrees { path: path.to_string() },
         })?;
-        if parsed.value != *expected {
+        if spans::timed(Part::Compare, || parsed.value != *expected) {
             return Err(Refused::Disagrees { path: path.to_string() });
         }
         let lost = splices
@@ -1322,10 +1324,11 @@ pub(crate) fn body(tree: &Node) -> &Node {
 
 /// Reads a text: the document it says, and the tree of where it says it, held to each other.
 fn read<T: Reflect>(text: &str, schema: Schema<T>) -> Result<Parsed<T>, ReadFailure> {
-    let value = (schema.parse)(text).map_err(ReadFailure::Parse)?;
-    let tree = text::scan(text).map_err(|error| {
+    let value = spans::timed(Part::Parse, || (schema.parse)(text)).map_err(ReadFailure::Parse)?;
+    let tree = spans::timed(Part::Scan, || text::scan(text)).map_err(|error| {
         ReadFailure::Scan(format!("the scan stopped at byte {}: {}", error.at, error.what))
     })?;
-    walk::agreement(value.as_partial_reflect(), body(&tree), text).map_err(ReadFailure::Scan)?;
+    spans::timed(Part::Agree, || walk::agreement(value.as_partial_reflect(), body(&tree), text))
+        .map_err(ReadFailure::Scan)?;
     Ok(Parsed { value, tree })
 }

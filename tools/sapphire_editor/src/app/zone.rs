@@ -47,8 +47,11 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 use sapphire_assets::AssetId;
 use sapphire_colliders::ColliderDocument;
-use sapphire_document::{Document, DocumentSet, Kind, ObjectId, PropertyPath, Step, StepId, walk, write};
+use sapphire_document::{
+    Document, DocumentSet, Kind, ObjectId, PropertyPath, Step, StepId, spans, walk, write,
+};
 use sapphire_math::{Mat4, Vec2, Vec3};
+use sapphire_time::Stopwatch;
 use sapphire_zone::{IdList, ZoneDocument, ZoneLayer};
 
 use super::{Editor, Notice, selection};
@@ -1699,8 +1702,9 @@ impl Editor {
         let Some(from) = self.documents.any(held.document).map(|document| document.revision()) else {
             return;
         };
-        let looked = walk::key_steps();
+        let (looked, spans, watch) = (walk::key_steps(), spans::set_spans(), Stopwatch::start());
         let result = self.spell_each(held.document, &held.label, held.held.as_deref(), &changed);
+        self.timings.set_taken(&watch, spans::set_spans().since(spans));
         self.zone.made.set_key_steps += walk::key_steps() - looked;
         if result.is_ok() {
             self.zone.moved(&self.documents, (held.zone, held.document), from, &held.object);

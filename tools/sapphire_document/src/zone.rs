@@ -49,6 +49,7 @@ use crate::kinds::Kind;
 use crate::layout::{self, Splice};
 use crate::path::{PropertyPath, Step};
 use crate::set::{AnyDocument, DocumentSet, SetError};
+use crate::spans::{self, Part};
 use crate::{blank, text, walk, write};
 
 pub mod layers;
@@ -413,9 +414,10 @@ pub fn edit_with_colliders_from(
     edit: impl FnOnce(&mut dyn AnyDocument) -> Result<Outcome, Refused>,
 ) -> Result<Outcome, ZoneEditError> {
     let (by_places, value) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let before = value.map(|value| (value.placed(), value.lengths(), value.id_lengths()));
+    let before =
+        spans::timed(Part::Ids, || value.map(|value| (value.placed(), value.lengths(), value.id_lengths())));
     // The IDs and claims as they were, as a count and a hash: whether the edit changed any, at one pass over them.
-    let had_ids = value.map(Dressing::id_print);
+    let had_ids = spans::timed(Part::Ids, || value.map(Dressing::id_print));
     // And themselves, what an edit that changes them brings in or lets go of: kept from the last edit while they
     // are what it left, so a drag, whose frames change none, copies them once.
     let had_owned = had_ids.zip(value).map(|(print, value)| {
@@ -438,7 +440,7 @@ pub fn edit_with_colliders_from(
         // the IDs it hadn't: two documents that already share one, as a clean merge can leave them, refuse only
         // the edit that brings in another. An edit that brings one in must know every layer's, and one that lets a
         // collider go must know every layer's claims, so each asks that every layer is open.
-        let now = value.id_print();
+        let now = spans::timed(Part::Ids, || value.id_print());
         if had_ids == Some(now) {
             // Nothing changed: kept for the next edit, as it is.
             if let Some((ids, claims)) = had_owned {
@@ -474,30 +476,33 @@ pub fn edit_with_colliders_from(
         if value.lengths() != was_long {
             return Ok(outcome);
         }
-        let after = value.placed();
+        let moves = spans::timed(Part::Ids, || {
+            let after = value.placed();
+            let mut moves: BTreeMap<String, Carry> = BTreeMap::new();
+            for (place, was) in &before {
+                let Some(now) = after.get(place) else { continue };
+                if now.colliders != was.colliders {
+                    continue;
+                }
+                let start = held
+                    .and_then(|held| held.placed.get(place))
+                    .filter(|start| start.colliders == now.colliders);
+                let carry = match (start, Carry::of(was, now)) {
+                    (_, None) => continue,
+                    (Some(start), Some(_)) => {
+                        Carry::of(start, now).unwrap_or(Carry { from: now.at, to: now.at, turn: None })
+                    }
+                    (None, Some(carry)) => carry,
+                };
+                for name in &now.colliders {
+                    if moves.insert(name.clone(), carry).is_some_and(|other| !other.agrees(&carry)) {
+                        return Err(ZoneEditError::MovedApart(name.clone()));
+                    }
+                }
+            }
+            Ok(moves)
+        })?;
         let colliders = colliders_named(set, zone);
-        let mut moves: BTreeMap<String, Carry> = BTreeMap::new();
-        for (place, was) in &before {
-            let Some(now) = after.get(place) else { continue };
-            if now.colliders != was.colliders {
-                continue;
-            }
-            // From where the gesture began, if it's held there, so a drag back to the start puts them back.
-            let start =
-                held.and_then(|held| held.placed.get(place)).filter(|start| start.colliders == now.colliders);
-            let carry = match (start, Carry::of(was, now)) {
-                (_, None) => continue,
-                (Some(start), Some(_)) => {
-                    Carry::of(start, now).unwrap_or(Carry { from: now.at, to: now.at, turn: None })
-                }
-                (None, Some(carry)) => carry,
-            };
-            for name in &now.colliders {
-                if moves.insert(name.clone(), carry).is_some_and(|other| !other.agrees(&carry)) {
-                    return Err(ZoneEditError::MovedApart(name.clone()));
-                }
-            }
-        }
         let Some(colliders) = colliders.filter(|_| !moves.is_empty()) else { return Ok(outcome) };
         let id = open_colliders(set, colliders)?;
         let document = set.edit(id).ok_or(ZoneEditError::NotAZone(id))?;

@@ -16,6 +16,9 @@
 //! A pass at rest is also timed by part ([`Span`]): each pane's draw, the poll and, inside it, the look at the files
 //! and the look at the roots, so a stats line says where a slow pass's time went (M6 T12b).
 //!
+//! A drag frame's document set is timed too, whole and by its parts ([`sapphire_document::spans`], M6 T12d), so a
+//! report names the part a frame's time went to.
+//!
 //! Journal writes a step are the journal's own counters: `editor.journal_writes` whole, and `editor.journal_changes`
 //! appended (M6 T12f).
 //!
@@ -25,6 +28,7 @@
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 
+use sapphire_document::spans::{Part, SetSpans};
 use sapphire_time::Stopwatch;
 
 use crate::shell::Pane;
@@ -213,6 +217,12 @@ pub struct Timings {
     spans: Spans,
     /// Each pass at rest's time, whole and by part, the newest [`KEPT`].
     rest_spans: VecDeque<(u64, Spans)>,
+    /// Each drag frame's document set (M6 T12d): the whole of it, and each of its parts
+    /// ([`sapphire_document::spans::Part::ALL`]'s order), in microseconds.
+    pub drag_set: Samples,
+    pub drag_set_parts: [Samples; Part::ALL.len()],
+    /// The drag frames' sets made in place, and those that read the whole text.
+    pub drag_sets: SetSpans,
 }
 
 /// A part of a pass that's timed on its own (M6 T12b): a pane's draw, the poll, and two parts of the poll.
@@ -329,6 +339,16 @@ impl Timings {
             .collect()
     }
 
+    /// Takes a drag frame's document set: `watch` since it began, and what its parts took.
+    pub(crate) fn set_taken(&mut self, watch: &Stopwatch, spans: SetSpans) {
+        self.drag_set.take(watch);
+        for (samples, took) in self.drag_set_parts.iter_mut().zip(spans.parts) {
+            samples.push(u64::try_from(took.as_micros()).unwrap_or(u64::MAX));
+        }
+        self.drag_sets.whole += spans.whole;
+        self.drag_sets.in_place += spans.in_place;
+    }
+
     /// The counters by name (R9): each measure's newest, in its own unit.
     #[must_use]
     pub fn counters(&self) -> [(&'static str, u64); 6] {
@@ -382,6 +402,27 @@ impl Timings {
             let _ = writeln!(
                 text,
                 "{PASS_MS} by part, mean ms over the passes about its p50 | from its p95: {}",
+                parts.join(", ")
+            );
+        }
+        if let Some(set) = self.drag_set.summary() {
+            let ms = |micros: u64| micros as f64 / 1000.0;
+            let parts: Vec<String> = (Part::ALL.iter().zip(&self.drag_set_parts))
+                .filter_map(|(part, samples)| {
+                    let summary = samples.summary()?;
+                    Some(format!("{} {:.3}/{:.3}", part.name(), ms(summary.p50), ms(summary.p95)))
+                })
+                .collect();
+            let _ = writeln!(
+                text,
+                "a drag frame's set: p50 {:.3} p95 {:.3} worst {:.3} over {} ({} in place, {} whole); its parts, \
+                 p50/p95: {}",
+                ms(set.p50),
+                ms(set.p95),
+                ms(set.worst),
+                set.count,
+                self.drag_sets.in_place,
+                self.drag_sets.whole,
                 parts.join(", ")
             );
         }

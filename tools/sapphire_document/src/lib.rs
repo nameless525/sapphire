@@ -38,6 +38,7 @@ pub mod path;
 pub mod problem;
 pub mod record;
 pub mod set;
+pub mod spans;
 pub mod text;
 pub mod walk;
 pub mod write;

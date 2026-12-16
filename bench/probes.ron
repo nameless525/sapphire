@@ -3387,7 +3387,10 @@
             // the phones in `gpu main`), `scene step` (the shedding and the world's effects step in it) and the counts
             // `shedding chunks`, `leaves live` (plays), `world mesh particles` and `world effects`. A sitting counts
             // only if its `on` arm drew them: `world mesh particles` at p95 at least 90, 60, 45 and 8, Desktop-High
-            // to Mobile-Low (119, 82, 60 and 11 when N16 landed). The kill line (G5's row, and N16's): over 0.1 ms on Desktop-High.
+            // to Mobile-Low (119, 82, 60 and 11 when N16 landed), its `seen`. The row counts the particles the
+            // world's effects admitted and drew, where `leaves live` counts plays whether they drew or not, and on
+            // this walk it is the leaves' alone: the `ci` walks read 135, 90, 66 and 12 at p95 with them on, and
+            // none with them off (M6 line 52). The kill line (G5's row, and N16's): over 0.1 ms on Desktop-High.
             (
                 name: "falling-leaves",
                 about: "the forest walk at dusk with its trees shedding leaves and petals against none",
@@ -3402,7 +3405,9 @@
                 rows: ["gpu frame", "gpu effects", "gpu main", "scene step", "cpu frame", "shedding chunks", "leaves live",
                        "world mesh particles", "world effects"],
                 settles: ["G5", "N16"],
-                seen: [(row: "leaves live", arm: Some("on"), least: 3)],
+                seen: [
+                    (row: "world mesh particles", arm: Some("on"), least: 8, tier_least: {"desktop-high": 90, "desktop-low": 60, "mobile-high": 45}, at: P95),
+                ],
             ),
             // W15b: grass that reacts, against grass that doesn't, on `grass-ring-forest`'s walk into the forest block
             // (its exact arguments: the field's grass and cover about the walker's body, which keeps 3 m off them on

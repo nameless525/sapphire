@@ -282,8 +282,13 @@ pub fn step_to_entry(list: &dyn List, at: usize) -> Step {
 /// One step down from `value`.
 #[must_use]
 pub fn child<'v>(value: &'v dyn PartialReflect, step: &Step) -> Option<&'v dyn PartialReflect> {
+    child_as_held(value, step).map(through)
+}
+
+/// [`child`], before any wrapper the text doesn't write around what it finds: what [`number_in_place`] looks at.
+fn child_as_held<'v>(value: &'v dyn PartialReflect, step: &Step) -> Option<&'v dyn PartialReflect> {
     let value = through(value);
-    let found = match (value.reflect_ref(), step) {
+    match (value.reflect_ref(), step) {
         (ReflectRef::Struct(fields), Step::Field(name)) => fields.field(name),
         (ReflectRef::TupleStruct(items), Step::Index(at)) => items.field(*at),
         (ReflectRef::Tuple(items), Step::Index(at)) => items.field(*at),
@@ -298,8 +303,7 @@ pub fn child<'v>(value: &'v dyn PartialReflect, step: &Step) -> Option<&'v dyn P
             variant.field_at(*at)
         }
         _ => None,
-    };
-    found.map(through)
+    }
 }
 
 fn child_mut<'v>(value: &'v mut dyn PartialReflect, step: &Step) -> Option<&'v mut dyn PartialReflect> {
@@ -325,6 +329,100 @@ fn child_mut<'v>(value: &'v mut dyn PartialReflect, step: &Step) -> Option<&'v m
         _ => None,
     };
     found.map(through_mut)
+}
+
+/// Whether `place` is `path` with keyed steps as places in `root`, each place's entry having that key: what a
+/// caller found an entry at by its key, checked at its place alone (M6 T12d). Whether the key is its entry's alone
+/// is the caller's to answer for: this looks through no list.
+#[must_use]
+pub fn placed_as(root: &dyn PartialReflect, path: &PropertyPath, place: &PropertyPath) -> bool {
+    if path.steps().len() != place.steps().len() {
+        return false;
+    }
+    let mut at = root;
+    for (step, placed) in path.steps().iter().zip(place.steps()) {
+        let fits = match (step, placed) {
+            (Step::Key(key), Step::Index(index)) => match through(at).reflect_ref() {
+                ReflectRef::List(items) => items.get(*index).and_then(name_of) == Some(key.as_str()),
+                _ => false,
+            },
+            _ => step == placed,
+        };
+        let Some(next) = fits.then(|| child(at, placed)).flatten() else { return false };
+        at = next;
+    }
+    true
+}
+
+/// Whether a set of the number at `place` in `root`, spelled in the text as `node`, to `value`, spelled `literal`,
+/// can be made in place (M6 T12d): the number a number of the same type, `node` one literal, `literal` one literal
+/// alone that reads as `value`, and nothing on the way to it an untagged enum, whose variant a whole read finds by
+/// trying each in turn, so a number spelled anew could read as another. What's set in place is then what a whole
+/// read of the spliced text makes, if the document's parse is a serde read and its rules
+/// ([`crate::Schema::in_place`]).
+#[must_use]
+pub fn number_in_place(
+    root: &dyn PartialReflect,
+    place: &PropertyPath,
+    node: &Node,
+    value: &dyn PartialReflect,
+    literal: &str,
+) -> bool {
+    if node.kind != Kind::Atom
+        || !crate::text::scan(literal)
+            .is_ok_and(|alone| alone == Node { span: 0..literal.len(), kind: Kind::Atom })
+    {
+        return false;
+    }
+    let mut at = root;
+    for step in place.steps() {
+        if untagged_around(at) {
+            return false;
+        }
+        let Some(next) = child_as_held(at, step) else { return false };
+        at = next;
+    }
+    !untagged_around(at) && same_number(through(at), value, literal)
+}
+
+/// Whether `value`, or a wrapper the text doesn't write inside it, is a variant of an [`Untagged`] enum.
+fn untagged_around(mut value: &dyn PartialReflect) -> bool {
+    loop {
+        if let Some(TypeInfo::Enum(info)) = value.get_represented_type_info()
+            && info.has_attribute::<Untagged>()
+        {
+            return true;
+        }
+        if !is_transparent(value) {
+            return false;
+        }
+        let inner = match value.reflect_ref() {
+            ReflectRef::TupleStruct(wrapper) => wrapper.field(0),
+            ReflectRef::Enum(variant) => variant.field_at(0),
+            _ => None,
+        };
+        let Some(inner) = inner else { return false };
+        value = inner;
+    }
+}
+
+/// Whether `old` and `new` are numbers of one type and `text` reads as `new`. Never for a NaN: a NaN never
+/// agrees, so a document that holds one is never what its whole read makes, and its sets are refused as such.
+fn same_number(old: &dyn PartialReflect, new: &dyn PartialReflect, text: &str) -> bool {
+    if new.try_downcast_ref::<f32>().is_some_and(|new| new.is_nan())
+        || new.try_downcast_ref::<f64>().is_some_and(|new| new.is_nan())
+    {
+        return false;
+    }
+    macro_rules! of {
+        ($($ty:ty),*) => {
+            $(if old.try_downcast_ref::<$ty>().is_some() {
+                return new.try_downcast_ref::<$ty>().is_some() && leaf_agrees(new, text);
+            })*
+        };
+    }
+    of!(f32, f64, u8, u16, u32, u64, usize, i8, i16, i32, i64);
+    false
 }
 
 /// What's at `path`.

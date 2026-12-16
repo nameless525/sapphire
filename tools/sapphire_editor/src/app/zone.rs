@@ -1703,7 +1703,8 @@ impl Editor {
             return;
         };
         let (looked, spans, watch) = (walk::key_steps(), spans::set_spans(), Stopwatch::start());
-        let result = self.spell_each(held.document, &held.label, held.held.as_deref(), &changed);
+        let found = plain.as_ref().map(|plain| (&held.object, plain));
+        let result = self.spell_each(held.document, &held.label, (held.held.as_deref(), found), &changed);
         self.timings.set_taken(&watch, spans::set_spans().since(spans));
         self.zone.made.set_key_steps += walk::key_steps() - looked;
         if result.is_ok() {
@@ -1909,7 +1910,7 @@ impl Editor {
         // Each in the document it's in, as one step of them all.
         let result = self.documents.together(GROUND_LABEL, |documents| {
             for (document, numbers) in &changed {
-                selection::spell_in(documents, *document, GROUND_LABEL, None, numbers)?;
+                selection::spell_in(documents, *document, GROUND_LABEL, (None, None), numbers)?;
             }
             Ok::<_, crate::edits::EditError>(())
         });

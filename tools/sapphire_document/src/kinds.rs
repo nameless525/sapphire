@@ -49,10 +49,19 @@ use crate::journal::JournalEntry;
 use crate::merge::{Merged, by_path};
 use crate::set::{DocumentSet, Noticed, SetError};
 
+/// What a value is held to past serde's read of it ([`Schema::in_place`]): its refusal, in its parse's words.
+pub type Rules<T> = fn(&T) -> Result<(), String>;
+
 /// How a type of document reads, and what's wrong with one that does.
 pub struct Schema<T> {
     pub parse: fn(&str) -> Result<T, String>,
     pub check: fn(&T) -> Vec<String>,
+    /// What `parse` holds a value to past serde's read of it, when that's all it is (M6 T12d): `Some` says that
+    /// `parse` is a serde read of the text (a document's through its envelope, [`sapphire_serialize::from_ron`]) and
+    /// then this,
+    /// so a set of one number the text spans as one literal is made in place, the new value held to this rather
+    /// than the whole text read again ([`crate::Document::set_literal`]). `None`: every set reads the whole text.
+    pub in_place: Option<Rules<T>>,
     /// The importer a cook gives a new file of this kind, as its sidecar writes it. `None` for a document no
     /// cook reads: see [`crate::identity`].
     pub importer: Option<&'static str>,
@@ -70,6 +79,11 @@ fn no_rules<T>(_: &T) -> Vec<String> {
     Vec::new()
 }
 
+/// [`Schema::in_place`] for a parse that is serde's read alone: nothing past it.
+pub fn serde_alone<T>(_: &T) -> Result<(), String> {
+    Ok(())
+}
+
 /// A registry that holds `T` and all it's made of.
 #[must_use]
 pub fn registry_of<T: GetTypeRegistration>() -> TypeRegistry {
@@ -84,6 +98,7 @@ pub fn moves() -> Schema<MoveSetDocument> {
     Schema {
         parse: |text| MoveSetDocument::parse(text).map_err(|error| error.to_string()),
         check: |document| document.check().iter().map(|issue| move_issue(document, issue)).collect(),
+        in_place: None,
         importer: Some("MoveSet(())"),
     }
 }
@@ -115,6 +130,7 @@ pub fn graph() -> Schema<AnimGraph> {
     Schema {
         parse: read_document,
         check: |document| document.check().iter().map(ToString::to_string).collect(),
+        in_place: Some(serde_alone),
         importer: Some("AnimGraph(())"),
     }
 }
@@ -125,6 +141,7 @@ pub fn cue() -> Schema<Cue> {
     Schema {
         parse: read_document,
         check: |document| document.check().err().map(|error| error.to_string()).into_iter().collect(),
+        in_place: Some(serde_alone),
         importer: Some("Cue(())"),
     }
 }
@@ -135,6 +152,7 @@ pub fn timeline() -> Schema<TimelineDocument> {
     Schema {
         parse: read_document,
         check: |document| document.check().err().map(|error| error.to_string()).into_iter().collect(),
+        in_place: Some(serde_alone),
         importer: Some("Timeline(())"),
     }
 }
@@ -146,6 +164,7 @@ pub fn foliage() -> Schema<FoliageDocument> {
     Schema {
         parse: read_document,
         check: |document| document.check().err().map(|error| error.to_string()).into_iter().collect(),
+        in_place: Some(serde_alone),
         importer: Some("Foliage(())"),
     }
 }
@@ -173,6 +192,7 @@ pub fn terrain() -> Schema<TerrainDocument> {
                 })
                 .collect()
         },
+        in_place: Some(|document| document.check_entries().map_err(|error| error.to_string())),
         importer: Some("Terrain(())"),
     }
 }
@@ -183,6 +203,7 @@ pub fn zone() -> Schema<ZoneDocument> {
     Schema {
         parse: |text| ZoneDocument::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: Some(|zone| zone.check().map_err(|error| error.to_string())),
         importer: Some(ZONE_IMPORTER),
     }
 }
@@ -195,6 +216,7 @@ pub fn zone_layer() -> Schema<ZoneLayer> {
     Schema {
         parse: |text| ZoneLayer::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: Some(|layer| layer.check().map_err(|error| error.to_string())),
         importer: None,
     }
 }
@@ -220,6 +242,7 @@ pub fn effects() -> Schema<EffectLibrary> {
     Schema {
         parse: |text| EffectLibrary::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: None,
         importer: Some("Effects(())"),
     }
 }
@@ -231,6 +254,7 @@ pub fn ui() -> Schema<UiDocument> {
     Schema {
         parse: read_document,
         check: |document| document.issues().iter().map(ToString::to_string).collect(),
+        in_place: Some(serde_alone),
         importer: Some("Ui(())"),
     }
 }
@@ -238,20 +262,35 @@ pub fn ui() -> Schema<UiDocument> {
 /// An anime character's `.material.ron`.
 #[must_use]
 pub fn material() -> Schema<AnimeCharacterMaterial> {
-    Schema { parse: read_document, check: material_rules, importer: Some(MATERIAL_IMPORTER) }
+    Schema {
+        parse: read_document,
+        check: material_rules,
+        in_place: Some(serde_alone),
+        importer: Some(MATERIAL_IMPORTER),
+    }
 }
 
 /// An environment's `.material.ron`.
 #[must_use]
 pub fn environment_material() -> Schema<EnvironmentMaterial> {
-    Schema { parse: read_document, check: material_rules, importer: Some(MATERIAL_IMPORTER) }
+    Schema {
+        parse: read_document,
+        check: material_rules,
+        in_place: Some(serde_alone),
+        importer: Some(MATERIAL_IMPORTER),
+    }
 }
 
 /// A body of water's `.material.ron` (M6 H7): its rules are the family's own, its waves' among them, which the one
 /// wave model checks (`sapphire_look::water::WaveSet::new`), so a wave past its bound is the document's problem.
 #[must_use]
 pub fn water_material() -> Schema<WaterMaterial> {
-    Schema { parse: read_document, check: material_rules, importer: Some(MATERIAL_IMPORTER) }
+    Schema {
+        parse: read_document,
+        check: material_rules,
+        in_place: Some(serde_alone),
+        importer: Some(MATERIAL_IMPORTER),
+    }
 }
 
 const MATERIAL_IMPORTER: &str = "Material(())";
@@ -266,6 +305,7 @@ pub fn ramp() -> Schema<RampMap> {
     Schema {
         parse: read_document,
         check: |document| document.validate().err().map(|error| error.to_string()).into_iter().collect(),
+        in_place: Some(serde_alone),
         importer: Some(RAMP_IMPORTER),
     }
 }
@@ -281,7 +321,12 @@ const RAMP_IMPORTER: &str = "CharacterMap(Ramp((
 /// shapes' geometry.
 #[must_use]
 pub fn assembly() -> Schema<Assembly> {
-    Schema { parse: read_document, check: no_rules, importer: Some(ASSEMBLY_IMPORTER) }
+    Schema {
+        parse: read_document,
+        check: no_rules,
+        in_place: Some(serde_alone),
+        importer: Some(ASSEMBLY_IMPORTER),
+    }
 }
 
 /// The importer a cook writes in a new assembly's sidecar: an assembly cooks a mesh, so it has a mesh's
@@ -317,6 +362,7 @@ pub fn encounter() -> Schema<EncounterDocument> {
     Schema {
         parse: read_document,
         check: |document| document.check().err().map(|error| error.to_string()).into_iter().collect(),
+        in_place: Some(serde_alone),
         importer: Some("Encounter(())"),
     }
 }
@@ -324,7 +370,12 @@ pub fn encounter() -> Schema<EncounterDocument> {
 /// A `.dialogue.ron`. Its rules need the game's flags, so they're a cook's.
 #[must_use]
 pub fn dialogue() -> Schema<DialogueDocument> {
-    Schema { parse: read_document, check: no_rules, importer: Some("Dialogue(())") }
+    Schema {
+        parse: read_document,
+        check: no_rules,
+        in_place: Some(serde_alone),
+        importer: Some("Dialogue(())"),
+    }
 }
 
 /// A day of time of day's keys, such as `lookdev_day.ron`. It's checked as it reads, and no cook reads it
@@ -334,6 +385,7 @@ pub fn day() -> Schema<TodTimeline> {
     Schema {
         parse: |text| TodTimeline::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: None,
         importer: None,
     }
 }
@@ -345,6 +397,7 @@ pub fn light_rigs() -> Schema<LightRigLibrary> {
     Schema {
         parse: |text| LightRigLibrary::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: None,
         importer: None,
     }
 }
@@ -357,6 +410,7 @@ pub fn weather() -> Schema<WeatherDocument> {
     Schema {
         parse: |text| WeatherDocument::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: None,
         importer: None,
     }
 }
@@ -368,6 +422,7 @@ pub fn cue_table() -> Schema<CueTable> {
     Schema {
         parse: |text| CueTable::from_ron(text).map_err(|error| error.to_string()),
         check: no_rules,
+        in_place: None,
         importer: None,
     }
 }
@@ -379,6 +434,7 @@ pub fn colliders() -> Schema<ColliderDocument> {
     Schema {
         parse: |text| ColliderDocument::from_ron(text).map_err(|error| error.to_string()),
         check: |document| document.cook().err().map(|error| error.to_string()).into_iter().collect(),
+        in_place: None,
         importer: Some("Colliders(())"),
     }
 }
@@ -394,6 +450,7 @@ pub fn scenario() -> Schema<ScenarioDocument> {
         check: |document| {
             document.check().err().map(|error: DocumentError| error.to_string()).into_iter().collect()
         },
+        in_place: Some(serde_alone),
         importer: None,
     }
 }
@@ -403,7 +460,12 @@ pub fn scenario() -> Schema<ScenarioDocument> {
 /// tree's is a cook's to check.
 #[must_use]
 pub fn probe_grid() -> Schema<ProbeGridDocument> {
-    Schema { parse: read_document, check: no_rules, importer: Some("ProbeGrid(())") }
+    Schema {
+        parse: read_document,
+        check: no_rules,
+        in_place: Some(serde_alone),
+        importer: Some("ProbeGrid(())"),
+    }
 }
 
 /// The kinds of document there are, which a browser lists and a file's name says. A script names one by its

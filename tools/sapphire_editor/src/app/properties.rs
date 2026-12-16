@@ -842,6 +842,7 @@ mod tests {
             Schema::<Entries> {
                 parse: |text| ron::from_str(text).map_err(|error| error.to_string()),
                 check: |_| Vec::new(),
+                in_place: Some(sapphire_document::kinds::serde_alone),
                 importer: None,
             },
             Arc::new(registry_of::<Entries>()),
@@ -877,6 +878,7 @@ mod tests {
             Schema::<Fixture> {
                 parse: |text| ron::from_str(text).map_err(|error| error.to_string()),
                 check: |_| Vec::new(),
+                in_place: Some(sapphire_document::kinds::serde_alone),
                 importer: None,
             },
             Arc::new(registry_of::<Fixture>()),

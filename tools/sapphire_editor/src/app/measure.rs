@@ -75,6 +75,8 @@ impl Editor {
             files_read: self.audio.files_read(),
             browser_rows: self.browser.built,
             documents_read: self.documents.reads(),
+            placed: sapphire_document::zone::placed_entries(),
+            mark_bytes: sapphire_document::set::steps::mark_bytes(),
         }
     }
 

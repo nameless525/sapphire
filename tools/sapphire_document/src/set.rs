@@ -76,6 +76,12 @@ pub trait FileDocument: Any {
     fn mark(&self) -> Mark;
     /// [`Document::roll_back`].
     fn roll_back(&mut self, mark: Mark);
+    /// Keeps a text's log of changes for a [`Self::mark`] taken now, until [`Self::release_log`] (M6 T12d): what a
+    /// set's `together` does around its edit. Nothing for a document whose mark holds what it takes back.
+    fn hold_log(&mut self) {}
+    /// Lets go of a [`Self::hold_log`]: with the last under way, of the text's log, whose marks then take nothing
+    /// back. A call with none under way empties the log of a `together` under way, so only a set's own edit calls it.
+    fn release_log(&mut self) {}
     /// [`Document::why_no_undo`].
     fn why_no_undo(&self) -> Option<String>;
     /// [`Document::forgotten`].
@@ -128,6 +134,14 @@ pub trait AnyDocument: FileDocument {
     fn set_ron(&mut self, label: &str, path: &PropertyPath, ron: &str) -> Result<Outcome, Refused>;
     /// [`Document::set_literal`].
     fn set_spelled(&mut self, label: &str, path: &PropertyPath, literal: &str) -> Result<Outcome, Refused>;
+    /// [`Document::set_literal_placed`].
+    fn set_spelled_at(
+        &mut self,
+        label: &str,
+        path: &PropertyPath,
+        place: Option<&PropertyPath>,
+        literal: &str,
+    ) -> Result<Outcome, Refused>;
     /// [`Document::insert_blank`].
     fn insert_blank(&mut self, label: &str, list: &PropertyPath) -> Result<Outcome, Refused>;
     /// [`Document::pick_variant`].
@@ -214,6 +228,14 @@ where
 
     fn roll_back(&mut self, mark: Mark) {
         Self::roll_back(self, mark);
+    }
+
+    fn hold_log(&mut self) {
+        Self::hold_log(self);
+    }
+
+    fn release_log(&mut self) {
+        Self::release_log(self);
     }
 
     fn why_no_undo(&self) -> Option<String> {
@@ -313,6 +335,16 @@ where
 
     fn set_spelled(&mut self, label: &str, path: &PropertyPath, literal: &str) -> Result<Outcome, Refused> {
         self.set_literal(label, path, literal)
+    }
+
+    fn set_spelled_at(
+        &mut self,
+        label: &str,
+        path: &PropertyPath,
+        place: Option<&PropertyPath>,
+        literal: &str,
+    ) -> Result<Outcome, Refused> {
+        self.set_literal_placed(label, path, place, literal)
     }
 
     fn insert_blank(&mut self, label: &str, list: &PropertyPath) -> Result<Outcome, Refused> {

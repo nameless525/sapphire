@@ -29,8 +29,21 @@ use sapphire_assets::AssetId;
 
 use super::DocumentSet;
 use crate::binary::BinaryDocument;
-use crate::document::StepId;
+use crate::document::{Mark, StepId};
 use crate::set::AnyDocument;
+
+thread_local! {
+    /// The bytes the marks of [`DocumentSet::together`] have copied on this thread: see [`mark_bytes`].
+    static MARK_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many bytes the marks an edit inside a gesture takes to roll back to have copied of their documents on this
+/// thread (M6 T12d): none of a text's, so a drag's frame copies nothing of its zone. It only grows: a caller reads
+/// it before and after the work it counts.
+#[must_use]
+pub fn mark_bytes() -> u64 {
+    MARK_BYTES.with(std::cell::Cell::get)
+}
 
 /// One step of undo across several documents (see the [module docs](self)).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,13 +233,19 @@ impl DocumentSet {
             }
             return result;
         };
-        let marks: Vec<_> = crate::spans::timed(crate::spans::Part::Marks, || {
-            gesture
-                .joined
+        let marked: Vec<AssetId> = gesture.joined.iter().map(|(id, _)| *id).collect();
+        let marks: Vec<(AssetId, Mark)> = crate::spans::timed(crate::spans::Part::Marks, || {
+            marked
                 .iter()
-                .filter_map(|(id, _)| Some((*id, self.files.get(id)?.document.mark())))
+                .filter_map(|id| {
+                    let document = &mut self.files.get_mut(id)?.document;
+                    document.hold_log();
+                    Some((*id, document.mark()))
+                })
                 .collect()
         });
+        let copied: usize = marks.iter().map(|(_, mark)| mark.bytes()).sum();
+        MARK_BYTES.with(|bytes| bytes.set(bytes.get() + copied as u64));
         let result = edit(self);
         if result.is_err() {
             let joined = self.gesture.as_mut().map(|gesture| std::mem::take(&mut gesture.joined));
@@ -244,6 +263,12 @@ impl DocumentSet {
             }
             if let Some(gesture) = &mut self.gesture {
                 gesture.joined = kept;
+            }
+        }
+        // Each document's hold let go: with the outermost edit's, its log goes too, its marks done with (M6 T12d).
+        for (id, _) in &marks {
+            if let Some(file) = self.files.get_mut(id) {
+                file.document.release_log();
             }
         }
         result

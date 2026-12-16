@@ -30,13 +30,14 @@ pub enum Part {
     Compare,
     /// The set put in place: the value, the text and the tree's spans as the set leaves them (an edit in place).
     InPlace,
-    /// The value set in place held to its schema's rules (`Schema::in_place`).
+    /// The value set in place held to its schema's rules ([`crate::Schema::in_place`]).
     Rules,
     /// The set landed: the text and the history.
     Land,
     /// A zone's edit's passes over its IDs, claims and placements, before and after the edit.
     Ids,
-    /// What the set's edit marks to take back if it fails: the text of each document in the gesture.
+    /// What the set's edit marks to take back if it fails: where each document in the gesture stands in its log of
+    /// changes, which copies no text.
     Marks,
 }
 

@@ -96,6 +96,7 @@ pub fn schema() -> Schema<GraphLayout> {
     Schema {
         parse: |text| GraphLayout::from_document(text).map_err(|error| error.to_string()),
         check: |_| Vec::new(),
+        in_place: None,
         importer: None,
     }
 }

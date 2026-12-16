@@ -132,6 +132,11 @@ pub struct Work {
     pub browser_rows: u64,
     /// Files open that a look at the files read whole (`sapphire_document::DocumentStats::reads`, M6 T12b).
     pub documents_read: u64,
+    /// Placements and instances a zone's edit looked at for colliders to carry
+    /// (`sapphire_document::zone::placed_entries`, M6 T12d).
+    pub placed: u64,
+    /// Bytes an edit's marks copied to roll back to (`sapphire_document::set::steps::mark_bytes`, M6 T12d).
+    pub mark_bytes: u64,
 }
 
 impl Work {
@@ -148,6 +153,8 @@ impl Work {
             files_read: self.files_read - earlier.files_read,
             browser_rows: self.browser_rows - earlier.browser_rows,
             documents_read: self.documents_read - earlier.documents_read,
+            placed: self.placed - earlier.placed,
+            mark_bytes: self.mark_bytes - earlier.mark_bytes,
         }
     }
 
@@ -164,12 +171,14 @@ impl Work {
             files_read: self.files_read.max(other.files_read),
             browser_rows: self.browser_rows.max(other.browser_rows),
             documents_read: self.documents_read.max(other.documents_read),
+            placed: self.placed.max(other.placed),
+            mark_bytes: self.mark_bytes.max(other.mark_bytes),
         }
     }
 
     /// Each count by name, as a stats line prints them.
     #[must_use]
-    pub const fn counts(&self) -> [(&'static str, u64); 9] {
+    pub const fn counts(&self) -> [(&'static str, u64); 11] {
         [
             ("objects_made", self.objects_made),
             ("handles_indexed", self.handles_indexed),
@@ -180,6 +189,8 @@ impl Work {
             ("files_read", self.files_read),
             ("browser_rows", self.browser_rows),
             ("documents_read", self.documents_read),
+            ("placed", self.placed),
+            ("mark_bytes", self.mark_bytes),
         ]
     }
 }

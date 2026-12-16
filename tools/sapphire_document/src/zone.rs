@@ -182,8 +182,41 @@ impl<'a> Dressing<'a> {
 
     /// Each placement and instance, by its list and its place in it.
     fn placed(self) -> BTreeMap<(&'static str, usize), Placed> {
+        count_placed(self.placements().len() + self.instances().len());
         placed(self.placements(), self.instances())
     }
+
+    /// [`Self::placed`], of `reach`'s entries alone if it's known: those of them that are placements and instances.
+    fn placed_in(self, reach: Option<&[(&'static str, usize)]>) -> BTreeMap<(&'static str, usize), Placed> {
+        let Some(reach) = reach else { return self.placed() };
+        let placed_at = |list: &str, at: usize| match list {
+            "placements" => self.placements().get(at).map(Placed::of_placement),
+            "instances" => self.instances().get(at).map(Placed::of_instance),
+            _ => None,
+        };
+        let placed: BTreeMap<_, _> =
+            reach.iter().filter_map(|&(list, at)| Some(((list, at), placed_at(list, at)?))).collect();
+        count_placed(placed.len());
+        placed
+    }
+}
+
+thread_local! {
+    /// The placements and instances a zone's edit has looked at for colliders to carry on this thread: see
+    /// [`placed_entries`].
+    static PLACED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many placements and instances a zone's edits have looked at for colliders to carry on this thread, before
+/// and after each edit (M6 T12d): every one of the zone's for an edit of unknown reach, and those a set names for
+/// [`spell_with_colliders`]. It only grows: a caller reads it before and after the work it counts.
+#[must_use]
+pub fn placed_entries() -> u64 {
+    PLACED.with(std::cell::Cell::get)
+}
+
+fn count_placed(entries: usize) {
+    PLACED.with(|placed| placed.set(placed.get() + entries as u64));
 }
 
 /// A document's IDs and claims, by their print ([`Dressing::id_print`]).
@@ -222,6 +255,24 @@ struct Placed {
 }
 
 impl Placed {
+    fn of_placement(placement: &Placement) -> Self {
+        Self {
+            at: placement.at,
+            turn: placement.turn,
+            rotation: placement.rotation,
+            colliders: placement.colliders.clone(),
+        }
+    }
+
+    fn of_instance(instance: &Instance) -> Self {
+        Self {
+            at: instance.at,
+            turn: instance.turn,
+            rotation: instance.rotation,
+            colliders: instance.colliders.clone(),
+        }
+    }
+
     /// Its yaw in degrees, if it's turned about +Y alone.
     fn yaw(&self) -> Option<f32> {
         match self.rotation {
@@ -234,24 +285,14 @@ impl Placed {
 
 /// Each of `placements` and `instances`, by its list and its place in it.
 fn placed(placements: &[Placement], instances: &[Instance]) -> BTreeMap<(&'static str, usize), Placed> {
-    let placements = placements.iter().enumerate().map(|(index, placement)| {
-        let placed = Placed {
-            at: placement.at,
-            turn: placement.turn,
-            rotation: placement.rotation,
-            colliders: placement.colliders.clone(),
-        };
-        (("placements", index), placed)
-    });
-    let instances = instances.iter().enumerate().map(|(index, instance)| {
-        let placed = Placed {
-            at: instance.at,
-            turn: instance.turn,
-            rotation: instance.rotation,
-            colliders: instance.colliders.clone(),
-        };
-        (("instances", index), placed)
-    });
+    let placements = placements
+        .iter()
+        .enumerate()
+        .map(|(index, placement)| (("placements", index), Placed::of_placement(placement)));
+    let instances = instances
+        .iter()
+        .enumerate()
+        .map(|(index, instance)| (("instances", index), Placed::of_instance(instance)));
     placements.chain(instances).collect()
 }
 
@@ -413,14 +454,84 @@ pub fn edit_with_colliders_from(
     held: Option<&Held>,
     edit: impl FnOnce(&mut dyn AnyDocument) -> Result<Outcome, Refused>,
 ) -> Result<Outcome, ZoneEditError> {
+    edit_reaching(set, zone, label, held, None, edit)
+}
+
+/// A literal set in a zone's document by [`spell_with_colliders`]: at `path`, spelled `literal`, with `place` the
+/// path with its entries by their places where the caller found them by their keys, if it did
+/// ([`Document::set_literal_placed`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Spelled {
+    pub path: PropertyPath,
+    pub place: Option<PropertyPath>,
+    pub literal: String,
+}
+
+/// Sets each of `spelled` in the zone `zone`, or a layer of one, as spelled, as one edit through
+/// [`edit_with_colliders_from`], so what it moves or turns takes its colliders (M6 T12d). A set of a field of an
+/// entry by its place, below the entry's ID and the colliders it claims, as a drag's frame is, can change no ID,
+/// claim or list's length: the zone's IDs and claims aren't looked over before and after it, and only the entries
+/// it sets are looked at for colliders to carry. Any other set is looked over whole, as an edit is.
+pub fn spell_with_colliders(
+    set: &mut DocumentSet,
+    zone: AssetId,
+    label: &str,
+    held: Option<&Held>,
+    spelled: &[Spelled],
+) -> Result<Outcome, ZoneEditError> {
+    let root = set.any(zone).ok_or(ZoneEditError::NotAZone(zone))?.value_reflect();
+    let reach = spelled
+        .iter()
+        .map(|spelled| {
+            let place = spelled
+                .place
+                .as_ref()
+                .filter(|place| root.is_some_and(|root| walk::placed_as(root, &spelled.path, place)))?;
+            match place.steps() {
+                [Step::Field(list), Step::Index(at), Step::Field(field), ..]
+                    if !matches!(field.as_str(), "id" | "name" | "colliders") =>
+                {
+                    Some((IdList::of_field(list)?.field(), *at))
+                }
+                _ => None,
+            }
+        })
+        .collect::<Option<Vec<_>>>();
+    edit_reaching(set, zone, label, held, reach.as_deref(), |document| {
+        let mut outcome = Outcome::Unchanged;
+        for spelled in spelled {
+            let place = spelled.place.as_ref();
+            if document.set_spelled_at(label, &spelled.path, place, &spelled.literal)? == Outcome::Changed {
+                outcome = Outcome::Changed;
+            }
+        }
+        Ok(outcome)
+    })
+}
+
+/// [`edit_with_colliders_from`], with what the edit can change if it's known: `reach`, the entries of lists with
+/// IDs it changes fields of below their IDs and claims, by their lists and places. With it the zone's IDs and
+/// claims aren't looked over, and only those entries are looked at for colliders to carry; with `None`, they all
+/// are.
+fn edit_reaching(
+    set: &mut DocumentSet,
+    zone: AssetId,
+    label: &str,
+    held: Option<&Held>,
+    reach: Option<&[(&'static str, usize)]>,
+    edit: impl FnOnce(&mut dyn AnyDocument) -> Result<Outcome, Refused>,
+) -> Result<Outcome, ZoneEditError> {
     let (by_places, value) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let before =
-        spans::timed(Part::Ids, || value.map(|value| (value.placed(), value.lengths(), value.id_lengths())));
+    let before = spans::timed(Part::Ids, || {
+        value.map(|value| (value.placed_in(reach), value.lengths(), value.id_lengths()))
+    });
     // The IDs and claims as they were, as a count and a hash: whether the edit changed any, at one pass over them.
-    let had_ids = spans::timed(Part::Ids, || value.map(Dressing::id_print));
+    // An edit whose reach is known changes none, which a debug build checks.
+    let print_ids = reach.is_none() || cfg!(debug_assertions);
+    let had_ids = spans::timed(Part::Ids, || value.filter(|_| print_ids).map(Dressing::id_print));
     // And themselves, what an edit that changes them brings in or lets go of: kept from the last edit while they
     // are what it left, so a drag, whose frames change none, copies them once.
-    let had_owned = had_ids.zip(value).map(|(print, value)| {
+    let had_owned = had_ids.zip(value).filter(|_| reach.is_none()).map(|(print, value)| {
         let kept = KEPT.take().filter(|(kept, _, _)| *kept == print);
         kept.map_or_else(
             || {
@@ -440,10 +551,17 @@ pub fn edit_with_colliders_from(
         // the IDs it hadn't: two documents that already share one, as a clean merge can leave them, refuse only
         // the edit that brings in another. An edit that brings one in must know every layer's, and one that lets a
         // collider go must know every layer's claims, so each asks that every layer is open.
-        let now = spans::timed(Part::Ids, || value.id_print());
-        if had_ids == Some(now) {
+        if reach.is_some() {
+            debug_assert_eq!(
+                had_ids,
+                Some(value.id_print()),
+                "an edit of known reach changed the zone's IDs"
+            );
+        }
+        let now = spans::timed(Part::Ids, || reach.is_none().then(|| value.id_print()));
+        if had_ids == now || reach.is_some() {
             // Nothing changed: kept for the next edit, as it is.
-            if let Some((ids, claims)) = had_owned {
+            if let (Some((ids, claims)), Some(now)) = (had_owned, now) {
                 KEPT.set(Some((now, ids, claims)));
             }
         } else if had_ids.is_some() {
@@ -477,13 +595,14 @@ pub fn edit_with_colliders_from(
             return Ok(outcome);
         }
         let moves = spans::timed(Part::Ids, || {
-            let after = value.placed();
+            let after = value.placed_in(reach);
             let mut moves: BTreeMap<String, Carry> = BTreeMap::new();
             for (place, was) in &before {
                 let Some(now) = after.get(place) else { continue };
                 if now.colliders != was.colliders {
                     continue;
                 }
+                // From where the gesture began, if it's held there, so a drag back to the start puts them back.
                 let start = held
                     .and_then(|held| held.placed.get(place))
                     .filter(|start| start.colliders == now.colliders);

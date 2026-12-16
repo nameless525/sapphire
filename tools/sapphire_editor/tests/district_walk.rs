@@ -248,8 +248,7 @@ fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
     );
     let before = editor.work_done();
     let frames = 3;
-    // Each frame's keyed looks: the document's set alone (T12d's), the rest of its command, and the pass after it
-    // (both the editor's own).
+    // Each frame's keyed looks: the document's set alone, the rest of its command, and the pass after it.
     let (mut by_set, mut by_command, mut by_pass) = (0, 0, 0);
     for frame in 1..=frames {
         let (from, toward) = down(x + 0.5 + 2.0 * frame as f32, z);
@@ -278,13 +277,19 @@ fn a_district_at_rest_makes_nothing_and_a_drag_frame_makes_what_it_moves() {
     );
     let made = editor.work_done().since(before);
     assert_eq!(made.objects_made, frames, "three frames, an object each: {made:?}");
-    // The editor's share of a frame, one entry dragged, looks nothing up through a list: its entry is found by its
-    // place (its numbers before the set, and the Properties pane after), and the selection isn't looked for again
-    // (a frame moves numbers). What's left is the document's set (T12d).
-    assert!(by_set > 0, "the set looks its entry up by key");
-    assert_eq!(by_command, 0, "the drag's command looks nothing up by key but in its set");
+    // A frame, one entry dragged, looks nothing up through a list: its entry is found by its place (its numbers
+    // before the set, the set itself, M6 T12d, and the Properties pane after), and the selection isn't looked for
+    // again (a frame moves numbers).
+    assert_eq!(by_set, 0, "the set finds its entry by its place");
+    assert_eq!(by_command, 0, "the drag's command looks nothing up by key");
     assert_eq!(by_pass, 0, "the editor's pass after a drag frame looks nothing up by key");
-    assert_eq!(dragged.most.key_steps, by_set, "a frame's keyed looks are its set's alone");
+    assert_eq!(dragged.most.key_steps, 0, "a frame looks nothing up by key");
+    // Its set is made in place (M6 T12d): no whole read of the zone, the colliders looked for at the dragged
+    // entry alone, before the set and after (not the zone's 7,412 placements and instances), and nothing of the
+    // zone copied to roll back to.
+    assert_eq!((timings.drag_sets.in_place, timings.drag_sets.whole), (frames, 0), "{:?}", timings.drag_sets);
+    assert_eq!(dragged.most.placed, 2, "the dragged entry's, before and after: {dragged:?}");
+    assert_eq!(dragged.most.mark_bytes, 0, "a mark copies nothing of the zone: {dragged:?}");
     // Every pass at rest is timed as one (`editor.pass_ms`), and every pass as `editor.pass_all_ms`.
     assert_eq!(timings.pass.taken(), timings.at_rest.frames);
     assert!(timings.pass_all.taken() > timings.pass.taken());

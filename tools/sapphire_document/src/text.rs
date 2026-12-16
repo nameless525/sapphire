@@ -78,6 +78,37 @@ impl Node {
     }
 }
 
+/// Moves the spans of `node` and everything in it for `removed`'s bytes replaced by `inserted` bytes (M6 T12d): a
+/// span after it moved by the difference, one around it stretched, one before it as it was. What a set in place
+/// leaves of a tree is what a scan of the new text makes, `removed` being one value's whole span.
+pub fn respan(node: &mut Node, removed: Range<usize>, inserted: usize) {
+    let moved = |at: usize| if at >= removed.end { at - removed.len() + inserted } else { at };
+    if node.span.end <= removed.start {
+        return;
+    }
+    node.span = moved(node.span.start)..moved(node.span.end);
+    match &mut node.kind {
+        Kind::Atom => {}
+        Kind::Struct(fields) => {
+            for field in fields {
+                field.start = moved(field.start);
+                respan(&mut field.value, removed.clone(), inserted);
+            }
+        }
+        Kind::Seq(items) => {
+            for item in items {
+                respan(item, removed.clone(), inserted);
+            }
+        }
+        Kind::Map(entries) => {
+            for (key, value) in entries {
+                respan(key, removed.clone(), inserted);
+                respan(value, removed.clone(), inserted);
+            }
+        }
+    }
+}
+
 /// Where the text stopped making sense to [`scan`]. A file the document's own parser took and this
 /// didn't is a bug here, and it leaves the file read-only rather than guessed at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

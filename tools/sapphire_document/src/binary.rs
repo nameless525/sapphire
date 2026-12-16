@@ -198,6 +198,14 @@ pub(crate) struct BinaryMark {
     now: Vec<(usize, Vec<u8>)>,
 }
 
+impl BinaryMark {
+    /// The bytes it holds.
+    pub(crate) fn bytes(&self) -> usize {
+        let found: usize = self.found.iter().flatten().map(|(_, run)| run.len()).sum();
+        found + self.now.iter().map(|(_, run)| run.len()).sum::<usize>()
+    }
+}
+
 /// A binary document open in an editor.
 pub struct BinaryDocument {
     kind: &'static BinaryKind,

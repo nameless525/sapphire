@@ -248,6 +248,7 @@ impl Host {
             Schema {
                 parse: |text| ron::from_str(text).map_err(|error| error.to_string()),
                 check: |_| Vec::new(),
+                in_place: Some(sapphire_document::kinds::serde_alone),
                 importer: None,
             },
             Arc::new(registry_of::<Synthetic>()),
@@ -257,6 +258,7 @@ impl Host {
             Schema {
                 parse: |text| GraphLayout::from_document(text).map_err(|error| error.to_string()),
                 check: |_| Vec::new(),
+                in_place: None,
                 importer: None,
             },
             Arc::new(registry_of::<GraphLayout>()),

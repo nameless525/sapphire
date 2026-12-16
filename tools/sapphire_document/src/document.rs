@@ -28,7 +28,7 @@ use crate::kinds::Schema;
 use crate::layout::{self, Splice};
 use crate::patch::RonPatch;
 use crate::path::{PropertyPath, Step};
-use crate::record::{Change, ChangeRecord, Guard, HistoryStep, Op, absorb};
+use crate::record::{Absorbed, Change, ChangeRecord, Guard, HistoryStep, Op, absorb};
 use crate::spans::{self, Part};
 use crate::text::{self, Node};
 use crate::walk::{self, NoSuchPath, Property};
@@ -104,11 +104,25 @@ impl Held {
 #[derive(Clone, Debug)]
 pub struct Mark(pub(crate) Marked);
 
+impl Mark {
+    /// The bytes it holds copied from its document: none of a text's (M6 T12d), and a binary stroke's runs as they
+    /// were found and are now.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        match &self.0 {
+            Marked::Text(_) => 0,
+            Marked::Binary(mark) => mark.bytes(),
+        }
+    }
+}
+
 /// What a [`Mark`] holds, by the kind of document it's of.
 #[derive(Clone, Debug)]
 pub(crate) enum Marked {
-    /// The text, and a gesture's records.
-    Text { text: String, records: Option<Vec<ChangeRecord>> },
+    /// Where a text stood in the gesture under way (M6 T12d): the gesture's serial and how many changes it had
+    /// logged, so taking it back undoes the changes logged since, to the text and the records, never a copy of
+    /// either. `None` with no gesture under way, which takes nothing back.
+    Text(Option<(u64, usize)>),
     /// A binary document's stroke ([`crate::binary`]).
     Binary(crate::binary::BinaryMark),
 }
@@ -168,6 +182,9 @@ pub enum Outcome {
 struct Parsed<T> {
     value: T,
     tree: Node,
+    /// Whether the value equals itself, once a set in place has asked ([`Document::selfsame`]): not if it holds a
+    /// NaN, which never agrees, so no set of the document is ever what its whole read makes.
+    selfsame: Option<bool>,
 }
 
 /// A gesture in progress: edits that are to be one step of undo.
@@ -177,7 +194,18 @@ struct Gesture {
     /// The text when it began: what its change is measured from, and what cancelling it goes back to.
     start: String,
     records: Vec<ChangeRecord>,
+    /// Which gesture, and which of its logs, unique in this process: a [`Mark`] of another takes nothing back.
+    serial: u64,
+    /// Every change of the text since the outermost [`Document::together`] under way began, oldest first, with what
+    /// it did to the records (M6 T12d): what a [`Mark`] is taken back along. Let go when that returns, so a drag of
+    /// a thousand frames holds one frame's.
+    logged: Vec<(Change, Option<Absorbed>)>,
+    /// How many [`Document::hold_log`]s are under way: the log is let go when the last of them is.
+    held: usize,
 }
+
+/// The next [`Gesture::serial`].
+static NEXT_GESTURE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// A record that couldn't go on top of a file that changed under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -440,15 +468,38 @@ where
     /// typed it, where [`Self::set_text`] writes the value in the file's style. A spelling that changes
     /// only its spelling is an edit too. Where the file leaves the property out there's no spelling to keep
     /// around it, and this is [`Self::set_text`].
+    ///
+    /// A number the text spans as one literal, set to a literal that reads alone as one, in a document whose
+    /// schema says how ([`Schema::in_place`]), is set in place (M6 T12d): the value where it is, the literal
+    /// spliced into the text, the tree's spans after it moved by its length, and the value held to the schema's
+    /// rules, with no whole read of the text, which is what that read would make, byte for byte and field for
+    /// field. Any other set reads the whole text again and holds it to the value it was to make.
     pub fn set_literal(
         &mut self,
         label: &str,
         path: &PropertyPath,
         literal: &str,
     ) -> Result<Outcome, Refused> {
+        self.set_literal_placed(label, path, None, literal)
+    }
+
+    /// [`Self::set_literal`], `place` being `path` with each keyed step its entry's place, where the caller found
+    /// the entry by its key in the text as it is now (a drag holds the entry it moves by its place, M6 T12): the set
+    /// then looks nothing up through a list. A place whose entries don't have those keys is passed over, and the
+    /// path's keys looked up. The caller answers for each key being its entry's alone, as a keyed step needs.
+    pub fn set_literal_placed(
+        &mut self,
+        label: &str,
+        path: &PropertyPath,
+        place: Option<&PropertyPath>,
+        literal: &str,
+    ) -> Result<Outcome, Refused> {
         let parsed = self.ready()?;
         let old_root = parsed.value.as_partial_reflect();
-        let place = spans::timed(Part::Looks, || walk::positional(old_root, path))?;
+        let place = match place.filter(|place| walk::placed_as(old_root, path, place)) {
+            Some(place) => place.clone(),
+            None => spans::timed(Part::Looks, || walk::positional(old_root, path))?,
+        };
         let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, &place)?;
         if taken < place.steps().len() {
             return self.set_text(label, path, literal);
@@ -458,26 +509,104 @@ where
         }
         let old = walk::get(old_root, &place)?;
         let value = self.read_as(old, path, literal)?;
+        let (old_text, new_text) =
+            (write::canonical(old, &self.registry)?, write::canonical(value.as_ref(), &self.registry)?);
+        let guard = spans::timed(Part::Looks, || self.guard_at(path, &place))?;
+        let record = |comments_lost| ChangeRecord {
+            path: path.clone(),
+            op: Op::Set,
+            old: Some(old_text.clone()),
+            new: Some(new_text.clone()),
+            comments_lost,
+            rewrote_whole: false,
+            guard: guard.clone(),
+            guard_absorbed: false,
+        };
+        let span = node.span.clone();
+        let rules = self
+            .schema
+            .in_place
+            .filter(|_| walk::number_in_place(old_root, &place, node, value.as_ref(), literal));
+        if let Some(rules) = rules
+            && self.selfsame()
+        {
+            spans::count_set(true);
+            return self.set_in_place(label, (&place, span, literal), value.as_ref(), rules, record(0));
+        }
+        let parsed = self.ready()?;
         let mut expected = spans::timed(Part::Clone, || parsed.value.clone());
         let target = walk::get_mut(expected.as_partial_reflect_mut(), &place)?;
         walk::assign(target, value.as_ref(), &self.registry).map_err(|why| wrong_type(path, &why))?;
-        let (old_text, new_text) =
-            (write::canonical(old, &self.registry)?, write::canonical(value.as_ref(), &self.registry)?);
-        let guard = spans::timed(Part::Looks, || self.guard_of(path, Some(path.owner())))?;
-        let splices = [Splice { range: node.span.clone(), text: literal.to_owned() }];
+        let splices = [Splice { range: span, text: literal.to_owned() }];
         spans::count_set(false);
         let (parsed, next, comments_lost) = self.check_splices(&splices, &expected, path)?;
-        let record = ChangeRecord {
-            path: path.clone(),
-            op: Op::Set,
-            old: Some(old_text),
-            new: Some(new_text),
-            comments_lost,
-            rewrote_whole: false,
-            guard,
-            guard_absorbed: false,
-        };
+        let record = record(comments_lost);
         Ok(spans::timed(Part::Land, || self.land(label, parsed, next, record)))
+    }
+
+    /// Whether the value equals itself, asked once a read: a NaN in it never agrees, which a whole read's last check
+    /// refuses every set for, so a set in place mustn't land one either (the rule a NaN keeps, M6 T12d).
+    fn selfsame(&mut self) -> bool {
+        let Ok(parsed) = self.parsed.as_mut() else { return false };
+        let value = &parsed.value;
+        *parsed.selfsame.get_or_insert_with(|| spans::timed(Part::Compare, || equals_itself(value)))
+    }
+
+    /// Sets the number at `place`, spelled in the text over `span`, to `value`, spelled `literal`, in place
+    /// ([`Self::set_literal`]): the value held to `rules` first, and left as it was if they refuse it.
+    fn set_in_place(
+        &mut self,
+        label: &str,
+        (place, span, literal): (&PropertyPath, std::ops::Range<usize>, &str),
+        value: &dyn PartialReflect,
+        rules: crate::kinds::Rules<T>,
+        record: ChangeRecord,
+    ) -> Result<Outcome, Refused> {
+        let path = &record.path;
+        let registry = Arc::clone(&self.registry);
+        let Ok(parsed) = self.parsed.as_mut() else { unreachable!("a set in place is of a text that reads") };
+        let target = walk::get_mut(parsed.value.as_partial_reflect_mut(), place)?;
+        let was = target.reflect_clone().map_err(|why| wrong_type(path, &why.to_string()))?;
+        spans::timed(Part::InPlace, || walk::assign(target, value, &registry))
+            .map_err(|why| wrong_type(path, &why))?;
+        if let Err(why) = spans::timed(Part::Rules, || rules(&parsed.value)) {
+            let target = walk::get_mut(parsed.value.as_partial_reflect_mut(), place)?;
+            walk::assign(target, was.as_partial_reflect(), &registry).expect("it held this a moment ago");
+            if cfg!(debug_assertions) {
+                let next = layout::apply(&self.text, &[Splice { range: span, text: literal.to_owned() }]);
+                let whole = next.map(|next| read_whole(&next, self.schema));
+                assert!(
+                    matches!(&whole, Some(Err(ReadFailure::Parse(words))) if *words == why),
+                    "`{path}`: the rules refused a set in place as `{why}`, and a whole read says {:?}",
+                    whole.as_ref().map(|whole| whole.as_ref().err())
+                );
+            }
+            return Err(Refused::Document(why));
+        }
+        let before = cfg!(debug_assertions).then(|| self.text.clone());
+        let change = spans::timed(Part::InPlace, || {
+            let Ok(parsed) = self.parsed.as_mut() else { unreachable!("it read a moment ago") };
+            text::respan(&mut parsed.tree, span.clone(), literal.len());
+            let Change { at, removed, inserted } = Change::between(&self.text[span.clone()], literal);
+            self.text.replace_range(span.clone(), literal);
+            Change { at: span.start + at, removed, inserted }
+        });
+        if let Some(before) = before {
+            self.assert_whole_read(path, &before, &change);
+        }
+        Ok(spans::timed(Part::Land, || self.landed(label, change, record)))
+    }
+
+    /// Holds what a set in place left to what a whole read of the text makes, and its change to what the whole
+    /// texts' make: a test's check, in a build with debug assertions, that the two never part.
+    fn assert_whole_read(&self, path: &PropertyPath, before: &str, change: &Change) {
+        let whole = read_whole(&self.text, self.schema).unwrap_or_else(|failure| {
+            panic!("`{path}`: a set in place left a text that doesn't read: {failure:?}")
+        });
+        let Ok(parsed) = &self.parsed else { unreachable!("a set in place leaves a text that reads") };
+        assert!(whole.value == parsed.value, "`{path}`: a set in place left another value than a whole read");
+        assert_eq!(whole.tree, parsed.tree, "`{path}`: a set in place left other spans than a whole read");
+        assert_eq!(*change, Change::between(before, &self.text), "`{path}`: a set in place's change");
     }
 
     fn read_as(
@@ -788,6 +917,15 @@ where
         Ok(self.land(label, parsed, next, record))
     }
 
+    /// [`Self::guard_of`] of a set at `path`, its owner looked at by its place in `place`, which is `path` with its
+    /// entries by their places: no keyed step looked up again.
+    fn guard_at(&self, path: &PropertyPath, place: &PropertyPath) -> Result<Guard, Refused> {
+        let parsed = self.ready()?;
+        let owner = path.owner();
+        let at = walk::get(parsed.value.as_partial_reflect(), &place.prefix(owner.steps().len()))?;
+        Ok(Guard { owner, was: Some(write::canonical(at, &self.registry)?) })
+    }
+
     fn guard_of(&self, path: &PropertyPath, owner: Option<PropertyPath>) -> Result<Guard, Refused> {
         let parsed = self.ready()?;
         let owner = owner.unwrap_or_else(|| path.clone());
@@ -839,13 +977,20 @@ where
         }
         let before = std::mem::replace(&mut self.text, next);
         self.parsed = Ok(parsed);
+        let change = Change::between(&before, &self.text);
+        self.landed(label, change, record)
+    }
+
+    /// An edit's change of the text and its record, landed: a new revision, and the record absorbed into the gesture
+    /// under way and its change logged, or a step of its own.
+    fn landed(&mut self, label: &str, change: Change, record: ChangeRecord) -> Outcome {
         self.revision = next_revision();
         match &mut self.gesture {
-            Some(gesture) => absorb(&mut gesture.records, record),
-            None => {
-                let change = Change::between(&before, &self.text);
-                self.push_step(HistoryStep { label: label.to_owned(), change, records: vec![record] });
+            Some(gesture) => {
+                let absorbed = absorb(&mut gesture.records, record);
+                gesture.logged.push((change, Some(absorbed)));
             }
+            None => self.push_step(HistoryStep { label: label.to_owned(), change, records: vec![record] }),
         }
         Outcome::Changed
     }
@@ -859,7 +1004,7 @@ where
         label: &str,
         edit: impl FnOnce(&mut Self) -> Result<R, E>,
     ) -> Result<R, E> {
-        let Some(gesture) = &self.gesture else {
+        if self.gesture.is_none() {
             self.begin_gesture(label);
             let result = edit(self);
             match result {
@@ -867,26 +1012,57 @@ where
                 Err(_) => self.cancel_gesture(),
             }
             return result;
-        };
-        let (text, records) = (self.text.clone(), gesture.records.clone());
+        }
+        self.hold_log();
+        let mark = self.mark();
         let result = edit(self);
         if result.is_err() {
-            if let Some(gesture) = &mut self.gesture {
-                gesture.records = records;
-            }
-            if text != self.text {
-                self.set_raw_text(text);
+            self.roll_back(mark);
+        }
+        self.release_log();
+        result
+    }
+
+    /// Keeps the gesture's log until [`Self::release_log`], for a [`Mark`] taken now to take back along: what
+    /// [`Self::together`], and a set's, do around their edit. A mark is good until the last hold under way is let
+    /// go, so a mark taken with none under way is good until the next `together` returns.
+    pub(crate) fn hold_log(&mut self) {
+        if let Some(gesture) = &mut self.gesture {
+            gesture.held += 1;
+        }
+    }
+
+    /// Lets go of a [`Self::hold_log`]: with the last of them, of the gesture's log, whose marks then take nothing
+    /// back (M6 T12d). A gesture's log so holds only what its outermost edit under way did.
+    pub(crate) fn release_log(&mut self) {
+        if let Some(gesture) = &mut self.gesture {
+            gesture.held = gesture.held.saturating_sub(1);
+            if gesture.held == 0 {
+                gesture.logged = Vec::new();
+                gesture.serial = NEXT_GESTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         }
-        result
+    }
+
+    /// How many changes the gesture under way holds for its marks to take back along: none, or none once the
+    /// outermost [`Self::together`] under way returns.
+    #[must_use]
+    pub fn logged(&self) -> usize {
+        self.gesture.as_ref().map_or(0, |gesture| gesture.logged.len())
     }
 
     /// Starts a gesture: edits until [`Self::end_gesture`] are one step of undo. One in progress ends, as
     /// a step of its own.
     pub fn begin_gesture(&mut self, label: &str) {
         self.end_gesture();
-        self.gesture =
-            Some(Gesture { label: label.to_owned(), start: self.text.clone(), records: Vec::new() });
+        self.gesture = Some(Gesture {
+            label: label.to_owned(),
+            start: self.text.clone(),
+            records: Vec::new(),
+            serial: NEXT_GESTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            logged: Vec::new(),
+            held: 0,
+        });
     }
 
     /// Ends a gesture as one step. One that left the bytes as they were is no step, and redo stays.
@@ -948,24 +1124,30 @@ where
         steps.iter().any(|held| held.id == id)
     }
 
-    /// The text and what a gesture under way has recorded, now.
+    /// Where the text stands in the gesture under way, now: no copy of the text or the records (M6 T12d).
     #[must_use]
     pub fn mark(&self) -> Mark {
-        Mark(Marked::Text {
-            text: self.text.clone(),
-            records: self.gesture.as_ref().map(|gesture| gesture.records.clone()),
-        })
+        Mark(Marked::Text(self.gesture.as_ref().map(|gesture| (gesture.serial, gesture.logged.len()))))
     }
 
-    /// Takes the text back to `mark`, inside the gesture it was made in, as [`Self::together`] does when its edit
-    /// fails. A gesture that has ended since keeps what it did: nothing is taken back.
+    /// Takes the text and the gesture's records back to `mark`, inside the gesture it was made in, as
+    /// [`Self::together`] does when its edit fails: the changes the gesture logged since, undone newest first, so
+    /// both are the mark's byte for byte. A gesture that has ended since keeps what it did, as does one whose log was
+    /// let go since (when the outermost [`Self::together`] under way returned): nothing is taken back.
     pub fn roll_back(&mut self, mark: Mark) {
-        let Marked::Text { text, records } = mark.0 else { return };
-        let (Some(gesture), Some(records)) = (&mut self.gesture, records) else { return };
-        gesture.records = records;
-        if text != self.text {
-            self.set_raw_text(text);
+        let Marked::Text(Some((serial, logged))) = mark.0 else { return };
+        let Some(gesture) = self.gesture.as_mut().filter(|gesture| gesture.serial == serial) else { return };
+        if gesture.logged.len() <= logged {
+            return;
         }
+        let mut text = std::mem::take(&mut self.text);
+        for (change, absorbed) in gesture.logged.drain(logged..).rev() {
+            text = change.undo(&text).expect("a gesture's changes are undone in the order they were made");
+            if let Some(absorbed) = absorbed {
+                absorbed.take_back(&mut gesture.records);
+            }
+        }
+        self.replace_text(text);
     }
 
     /// Lets go of the oldest steps until what's held fits, or only the newest is left. A save point that goes
@@ -1076,7 +1258,16 @@ where
         true
     }
 
+    /// Replaces the text, read again: a change a gesture under way logs ([`Gesture::logged`]).
     fn set_raw_text(&mut self, text: String) {
+        if let Some(gesture) = &mut self.gesture {
+            gesture.logged.push((Change::between(&self.text, &text), None));
+        }
+        self.replace_text(text);
+    }
+
+    /// [`Self::set_raw_text`], logging nothing: what a roll back along the log does.
+    fn replace_text(&mut self, text: String) {
         let next = read(&text, self.schema);
         if let Ok(parsed) = std::mem::replace(&mut self.parsed, next) {
             self.last_good = Some(parsed.value);
@@ -1325,10 +1516,27 @@ pub(crate) fn body(tree: &Node) -> &Node {
 /// Reads a text: the document it says, and the tree of where it says it, held to each other.
 fn read<T: Reflect>(text: &str, schema: Schema<T>) -> Result<Parsed<T>, ReadFailure> {
     let value = spans::timed(Part::Parse, || (schema.parse)(text)).map_err(ReadFailure::Parse)?;
-    let tree = spans::timed(Part::Scan, || text::scan(text)).map_err(|error| {
-        ReadFailure::Scan(format!("the scan stopped at byte {}: {}", error.at, error.what))
-    })?;
+    let tree = spans::timed(Part::Scan, || scanned(text))?;
     spans::timed(Part::Agree, || walk::agreement(value.as_partial_reflect(), body(&tree), text))
         .map_err(ReadFailure::Scan)?;
-    Ok(Parsed { value, tree })
+    Ok(Parsed { value, tree, selfsame: None })
+}
+
+/// [`read`], untimed: a debug build's check of a set in place, which isn't a part of the set.
+fn read_whole<T: Reflect>(text: &str, schema: Schema<T>) -> Result<Parsed<T>, ReadFailure> {
+    let value = (schema.parse)(text).map_err(ReadFailure::Parse)?;
+    let tree = scanned(text)?;
+    walk::agreement(value.as_partial_reflect(), body(&tree), text).map_err(ReadFailure::Scan)?;
+    Ok(Parsed { value, tree, selfsame: None })
+}
+
+/// `value == value`: false for one that holds a NaN.
+fn equals_itself<T: PartialEq>(value: &T) -> bool {
+    let other = value;
+    value == other
+}
+
+fn scanned(text: &str) -> Result<Node, ReadFailure> {
+    text::scan(text)
+        .map_err(|error| ReadFailure::Scan(format!("the scan stopped at byte {}: {}", error.at, error.what)))
 }

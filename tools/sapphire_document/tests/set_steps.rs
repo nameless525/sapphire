@@ -328,6 +328,119 @@ fn a_placement_moves_with_the_colliders_it_names() {
     assert_eq!(text(&set, colliders_id), original_colliders);
 }
 
+/// A set of several entries' fields by their places (M6 T12d: a drag of several objects is one) carries each one's
+/// colliders as an edit of unknown reach does, looking at no placement but those it names, before and after; one of them refused takes the others back, byte for byte.
+#[test]
+fn a_set_by_places_carries_each_entry_it_names_alone() {
+    use sapphire_document::zone::{Spelled, placed_entries, spell_with_colliders};
+    let spelled = |entries: [(&str, usize, &str); 2]| -> Vec<Spelled> {
+        entries
+            .into_iter()
+            .map(|(id, at, literal)| Spelled {
+                path: path(&format!("placements[\"{id}\"].at[1]")),
+                place: Some(path(&format!("placements[{at}].at[1]"))),
+                literal: literal.to_owned(),
+            })
+            .collect()
+    };
+    let dir = TestDir::new("by_places");
+    let (mut set, zone, colliders) = zone_and_colliders(&dir);
+    let placed = placed_entries();
+    let raised = spell_with_colliders(
+        &mut set,
+        zone,
+        "raise two",
+        None,
+        &spelled([("3fa91c07", 0, "1.0"), ("8b2e5d40", 1, "1.5")]),
+    );
+    assert!(matches!(raised, Ok(Outcome::Changed)), "{raised:?}");
+    assert_eq!(placed_entries() - placed, 4, "the two entries named, before and after");
+    assert_eq!(collider_at(&set, &colliders, "post_a"), [-6.0, 3.0, -6.0]);
+    assert_eq!(collider_at(&set, &colliders, "post_b"), [6.35, 3.5, -6.0]);
+    let colliders_id = set.ids().find(|id| *id != zone).expect("opened by the move");
+
+    // The same sets as an edit of unknown reach make the same texts.
+    let other = TestDir::new("by_places_whole");
+    let (mut whole, whole_zone, _) = zone_and_colliders(&other);
+    edit_with_colliders(&mut whole, whole_zone, "raise two", |zone| {
+        zone.set_spelled("raise two", &path("placements[\"3fa91c07\"].at[1]"), "1.0")?;
+        zone.set_spelled("raise two", &path("placements[\"8b2e5d40\"].at[1]"), "1.5")
+    })
+    .expect("lands");
+    let whole_colliders = whole.ids().find(|id| *id != whole_zone).expect("opened by the move");
+    assert_eq!(text(&set, zone), text(&whole, whole_zone));
+    assert_eq!(text(&set, colliders_id), text(&whole, whole_colliders));
+
+    // In a gesture, the second refused: the first, and its collider, taken back byte for byte.
+    set.begin_gesture("drag two");
+    spell_with_colliders(
+        &mut set,
+        zone,
+        "drag two",
+        None,
+        &spelled([("3fa91c07", 0, "2.0"), ("8b2e5d40", 1, "2.0")]),
+    )
+    .expect("lands");
+    let before = (text(&set, zone), text(&set, colliders_id));
+    let refused = spell_with_colliders(
+        &mut set,
+        zone,
+        "drag two",
+        None,
+        &spelled([("3fa91c07", 0, "2.5"), ("8b2e5d40", 1, "1e9")]),
+    );
+    assert!(matches!(refused, Err(ZoneEditError::Refused(_))), "{refused:?}");
+    assert_eq!((text(&set, zone), text(&set, colliders_id)), before, "taken back byte for byte");
+    set.end_gesture();
+    assert_eq!(collider_at(&set, &colliders, "post_a"), [-6.0, 4.0, -6.0]);
+    assert_eq!(set.undo(zone), Ok(Took::Step), "the gesture one step");
+    assert_eq!(collider_at(&set, &colliders, "post_a"), [-6.0, 3.0, -6.0]);
+}
+
+/// A drag is a set gesture of many frames, each frame's edit a `together` of its own: each document's log of changes,
+/// what a failed frame is taken back along, is let go when the frame's edit returns, so the log never holds more
+/// than one frame's however long the drag (M6 T12d). A frame refused at its second entry, after 19 frames let go of,
+/// still takes its first back byte for byte.
+#[test]
+fn a_drags_log_of_changes_is_let_go_with_each_frame() {
+    use sapphire_document::zone::{Spelled, spell_with_colliders};
+    let dir = TestDir::new("drag_log");
+    let (mut set, zone, colliders) = zone_and_colliders(&dir);
+    let before = text(&set, zone);
+    let raise = |first: &str, second: &str| {
+        [("3fa91c07", 0, first), ("8b2e5d40", 1, second)].map(|(id, at, literal)| Spelled {
+            path: path(&format!("placements[\"{id}\"].at[1]")),
+            place: Some(path(&format!("placements[{at}].at[1]"))),
+            literal: literal.to_owned(),
+        })
+    };
+    set.begin_gesture("drag");
+    for frame in 0..40 {
+        let literal = format!("{}.5", frame % 7);
+        let second = if frame == 20 { "1e9" } else { &literal };
+        let was = set.ids().map(|id| (id, text(&set, id))).collect::<Vec<_>>();
+        let landed = spell_with_colliders(&mut set, zone, "drag", None, &raise(&literal, second));
+        if frame == 20 {
+            assert!(matches!(landed, Err(ZoneEditError::Refused(_))), "{landed:?}");
+            assert_eq!(set.ids().map(|id| (id, text(&set, id))).collect::<Vec<_>>(), was, "byte for byte");
+        } else {
+            landed.expect("lands");
+        }
+        let colliders_id = set.ids().find(|id| *id != zone).expect("opened by the move");
+        let logged = (
+            set.get::<ZoneDocument>(zone).expect("open").logged(),
+            set.get::<ColliderDocument>(colliders_id).expect("open").logged(),
+        );
+        // The first frame's documents joined the gesture in its edit, with nothing to mark: let go with the next.
+        let most = if frame == 0 { 2 } else { 0 };
+        assert!(logged.0 <= most && logged.1 <= most, "frame {frame}: {logged:?}");
+    }
+    set.end_gesture();
+    assert_eq!(set.undo(zone), Ok(Took::Step), "the drag one step");
+    assert_eq!(text(&set, zone), before);
+    assert_eq!(collider_at(&set, &colliders, "post_a"), [-6.0, 2.0, -6.0], "and its collider");
+}
+
 /// A placement's step with its colliders is bound: with the colliders' part gone (their document closed, or that
 /// part undone on its own), undo of the zone refuses, naming the colliders, rather than leave the placement where
 /// its colliders aren't. A save of the zone knows the colliders go with it.

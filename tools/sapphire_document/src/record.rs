@@ -53,9 +53,39 @@ fn swapped(text: &str, at: usize, out: &str, into: &str) -> Option<String> {
     (text.get(at..end)? == out).then(|| format!("{}{into}{}", &text[..at], &text[end..]))
 }
 
+/// How far two byte strings start alike: a block at a time while the blocks are alike (a compare of memory), then
+/// a byte at a time (M6 T12d: a district's 3.9 MB a drag frame).
+fn alike_from_start(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 4096;
+    let both = a.len().min(b.len());
+    let mut same = 0;
+    while same + BLOCK <= both && a[same..same + BLOCK] == b[same..same + BLOCK] {
+        same += BLOCK;
+    }
+    same + a[same..both].iter().zip(&b[same..both]).take_while(|(a, b)| a == b).count()
+}
+
+/// How far two byte strings end alike, as [`alike_from_start`] does from their starts.
+fn alike_from_end(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 4096;
+    let both = a.len().min(b.len());
+    let mut same = 0;
+    while same + BLOCK <= both
+        && a[a.len() - same - BLOCK..a.len() - same] == b[b.len() - same - BLOCK..b.len() - same]
+    {
+        same += BLOCK;
+    }
+    same + a[..a.len() - same]
+        .iter()
+        .rev()
+        .zip(b[..b.len() - same].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
 /// How many bytes two strings start alike, ending on a character's edge.
 fn common_prefix(a: &str, b: &str) -> usize {
-    let mut same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+    let mut same = alike_from_start(a.as_bytes(), b.as_bytes());
     while !a.is_char_boundary(same) || !b.is_char_boundary(same) {
         same -= 1;
     }
@@ -64,7 +94,7 @@ fn common_prefix(a: &str, b: &str) -> usize {
 
 /// How many bytes two strings end alike, starting on a character's edge.
 fn common_suffix(a: &str, b: &str) -> usize {
-    let mut same = a.bytes().rev().zip(b.bytes().rev()).take_while(|(a, b)| a == b).count();
+    let mut same = alike_from_end(a.as_bytes(), b.as_bytes());
     while !a.is_char_boundary(a.len() - same) || !b.is_char_boundary(b.len() - same) {
         same -= 1;
     }
@@ -172,32 +202,70 @@ impl HistoryStep {
     }
 }
 
+/// What [`absorb`] did to a gesture's records, to take it back ([`Absorbed::take_back`]): a mark of a gesture is
+/// taken back along these, never a copy of every record (M6 T12d).
+#[derive(Clone, Debug)]
+pub(crate) enum Absorbed {
+    /// It went on the end.
+    Pushed,
+    /// The record at this place took it, and was this before.
+    Merged { at: usize, was: ChangeRecord },
+    /// The record at this place took it and came to nothing, so went, and was this before: with the place (as the
+    /// records are after it went) of the record its look at the owner went to, and what that one's look was.
+    Dropped { at: usize, was: ChangeRecord, heir: Option<(usize, Option<String>, bool)> },
+}
+
+impl Absorbed {
+    /// Takes back what [`absorb`] did to `records`, the last thing done to them.
+    pub(crate) fn take_back(self, records: &mut Vec<ChangeRecord>) {
+        match self {
+            Self::Pushed => {
+                records.pop();
+            }
+            Self::Merged { at, was } => records[at] = was,
+            Self::Dropped { at, was, heir } => {
+                if let Some((heir, guard, absorbed)) = heir {
+                    records[heir].guard.was = guard;
+                    records[heir].guard_absorbed = absorbed;
+                }
+                records.insert(at, was);
+            }
+        }
+    }
+}
+
 /// Adds `record` to those of a gesture so far, so that they stay one per property however long the gesture
 /// runs. A set of what's already been set this gesture changes that record, unless the list it's in has
-/// changed shape since, and a value dragged back to where it began leaves no record.
-pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) {
+/// changed shape since, and a value dragged back to where it began leaves no record. Says what it did, to take
+/// back.
+pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) -> Absorbed {
     if record.op == Op::Set {
         let earlier = records
             .iter()
             .rposition(|earlier| earlier.op != Op::Set || earlier.path == record.path)
             .filter(|at| records[*at].op == Op::Set);
         if let Some(at) = earlier {
+            let was = records[at].clone();
             let merged = &mut records[at];
             merged.new = record.new;
             merged.comments_lost += record.comments_lost;
             merged.rewrote_whole |= record.rewrote_whole;
-            if merged.old == merged.new {
-                let gone = records.remove(at);
-                // Its look at the owner goes to the next record that relied on it.
-                if let Some(next) = records
-                    .iter_mut()
-                    .find(|next| next.guard_absorbed && next.guard.owner == gone.guard.owner)
-                {
+            if merged.old != merged.new {
+                return Absorbed::Merged { at, was };
+            }
+            let gone = records.remove(at);
+            // Its look at the owner goes to the next record that relied on it.
+            let heir = records
+                .iter()
+                .position(|next| next.guard_absorbed && next.guard.owner == gone.guard.owner)
+                .map(|heir| {
+                    let next = &mut records[heir];
+                    let before = (heir, next.guard.was.take(), next.guard_absorbed);
                     next.guard.was = gone.guard.was;
                     next.guard_absorbed = gone.guard_absorbed;
-                }
-            }
-            return;
+                    before
+                });
+            return Absorbed::Dropped { at, was, heir };
         }
     }
     // What a gesture wrote itself isn't what the file might have changed: only its first look at an owner
@@ -207,6 +275,7 @@ pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) 
         record.guard_absorbed = true;
     }
     records.push(record);
+    Absorbed::Pushed
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 
 use egui::{Color32, RichText, Ui};
 use sapphire_assets::AssetId;
+use sapphire_document::zone::Spelled;
 use sapphire_document::{
     DocumentSet, ObjectId, PropertyKind, PropertyPath, Step, edit_with_colliders, walk, write,
 };
@@ -381,41 +382,44 @@ pub(super) fn placement_of(object: &ObjectId, zone: AssetId, value: &ZoneDocumen
 
 impl Editor {
     /// Sets each property of the zone `id` to its literal, as spelled, as one edit joining the set's gesture if
-    /// one's under way, through [`edit_with_colliders`], so what it moves or turns takes its colliders: from
-    /// `held`, where a drag began, if it's a frame of one.
+    /// one's under way, through [`spell_in`], so what it moves or turns takes its colliders: from `held`, where a
+    /// drag began, if it's a frame of one, with `found` the entry it moves, keyed and by its place.
     pub(super) fn spell_each(
         &mut self,
         id: AssetId,
         label: &str,
-        held: Option<&sapphire_document::zone::Held>,
+        (held, found): (Option<&sapphire_document::zone::Held>, Option<(&PropertyPath, &PropertyPath)>),
         spelled: &[(PropertyPath, String)],
     ) -> Result<(), EditError> {
-        spell_in(&mut self.documents, id, label, held, spelled)
+        spell_in(&mut self.documents, id, label, (held, found), spelled)
     }
 }
 
-/// [`Editor::spell_each`] in `documents`: the zone `id`, or a layer of one (M6 T8b).
+/// [`Editor::spell_each`] in `documents`: the zone `id`, or a layer of one (M6 T8b). A property of the entry `found`
+/// names by its key (its first path) is set at its place there (the second): what an entry a drag moves is found by
+/// (M6 T12d), so the set looks nothing up through a list, and the zone's IDs and claims aren't looked over.
 pub(super) fn spell_in(
     documents: &mut DocumentSet,
     id: AssetId,
     label: &str,
-    held: Option<&sapphire_document::zone::Held>,
+    (held, found): (Option<&sapphire_document::zone::Held>, Option<(&PropertyPath, &PropertyPath)>),
     spelled: &[(PropertyPath, String)],
 ) -> Result<(), EditError> {
-    sapphire_document::zone::edit_with_colliders_from(documents, id, label, held, |zone| {
-        let mut outcome = sapphire_document::Outcome::Unchanged;
-        for (path, literal) in spelled {
-            if zone.set_spelled(label, path, literal)? == sapphire_document::Outcome::Changed {
-                outcome = sapphire_document::Outcome::Changed;
-            }
-        }
-        Ok(outcome)
-    })
-    .map(|_| ())
-    .map_err(|error| match error {
-        sapphire_document::ZoneEditError::Refused(refused) => EditError::from(refused),
-        other => EditError(other.to_string()),
-    })
+    let place = |path: &PropertyPath| {
+        let (keyed, plain) = found?;
+        let under = path.steps().strip_prefix(keyed.steps())?;
+        Some(under.iter().fold(plain.clone(), |place, step| place.join(step.clone())))
+    };
+    let spelled: Vec<Spelled> = spelled
+        .iter()
+        .map(|(path, literal)| Spelled { path: path.clone(), place: place(path), literal: literal.clone() })
+        .collect();
+    sapphire_document::zone::spell_with_colliders(documents, id, label, held, &spelled).map(|_| ()).map_err(
+        |error| match error {
+            sapphire_document::ZoneEditError::Refused(refused) => EditError::from(refused),
+            other => EditError(other.to_string()),
+        },
+    )
 }
 
 /// Sets each of `paths` in document `id` to `literal`, as one edit, joining the set's gesture if one's under way.

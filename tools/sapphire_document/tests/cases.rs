@@ -91,6 +91,7 @@ fn sample_schema() -> Schema<Sample> {
                 .map_err(|error| error.to_string())
         },
         check: |sample| if sample.count > 100 { vec!["too many".to_owned()] } else { Vec::new() },
+        in_place: Some(kinds::serde_alone),
         importer: None,
     }
 }
@@ -1286,6 +1287,7 @@ fn comments_after_a_quote_character_are_counted_when_their_value_is_replaced() {
     let schema = Schema {
         parse: |text| ron::from_str::<Characters>(text).map_err(|error| error.to_string()),
         check: |_| Vec::new(),
+        in_place: Some(kinds::serde_alone),
         importer: None,
     };
     let text = "(letter: '\"', // a real comment\n count: 1)";
@@ -1373,6 +1375,7 @@ fn tuple_and_array_list_entries_keep_their_fallible_conversion() {
     let schema = Schema {
         parse: |text| ron::from_str::<Lists>(text).map_err(|error| error.to_string()),
         check: |_| Vec::new(),
+        in_place: Some(kinds::serde_alone),
         importer: None,
     };
     let original = "(tuples: [], arrays: [])";
@@ -1401,8 +1404,30 @@ fn nan_leaf_agreement_does_not_bypass_the_final_typed_equality_check() {
     assert_eq!(document.failure(), None);
     assert!(document.value().expect("reads").share.is_nan());
     assert!(matches!(document.set_text("count", &path("count"), "2"), Err(Refused::Disagrees { .. })));
+    // Nor a set in place (M6 T12d): a document that holds a NaN reads the whole text for every literal's set, by
+    // its path or its place, and is refused as that read refuses it.
+    let spans = sapphire_document::spans::set_spans();
+    let set = document.set_literal("count", &path("count"), "2");
+    assert!(matches!(set, Err(Refused::Disagrees { .. })), "{set:?}");
+    let set = document.set_literal_placed("count", &path("count"), Some(&path("count")), "2");
+    assert!(matches!(set, Err(Refused::Disagrees { .. })), "placed: {set:?}");
+    assert_eq!((document.text(), document.history().1), (text, 0));
+    // The NaN itself set to a number leaves none, which the whole read takes.
+    assert_eq!(
+        document.set_literal_placed("share", &path("share"), Some(&path("share")), "0.25"),
+        Ok(Outcome::Changed)
+    );
+    let sets = sapphire_document::spans::set_spans().since(spans);
+    assert_eq!((sets.in_place, sets.whole), (0, 3), "each read whole");
+    assert!(document.undo());
     assert_eq!(document.text(), text);
-    assert_eq!(document.history().1, 0);
+    // And a NaN set where there was none is refused the same.
+    let text = "(count: 1, share: 0.5)";
+    let mut document = sample(text);
+    let set = document.set_literal("share", &path("share"), "NaN");
+    assert!(matches!(set, Err(Refused::Disagrees { .. })), "{set:?}");
+    assert_eq!((document.text(), document.history().1), (text, 0));
+    assert_eq!(document.value().expect("reads").share, 0.5);
 }
 
 #[test]

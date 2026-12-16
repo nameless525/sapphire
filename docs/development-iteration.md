@@ -396,6 +396,10 @@ doesn't hold yet reads "factor not measured" and judges nothing; a row that pass
 less than its rounds' spread reads "below this Mac's floor" and judges nothing (an over is always an over).
 The section ends with a tally of its verdicts. B0's sittings fill the Mac Studio's side: a figure is the median
 of the unit's valid rounds at the anchor, void rounds out on every row, the CPU's too, as the MacBook's are.
+`sapphire_testkit scale studio --manifest bench/scale.ron --out <the anchor's logs> --commit <anchor>
+--reference bench/reference.ron` reads them (M6 B0): a table of every figure at that anchor with its valid and
+void rounds, and with `--write` the medians written into the file's `studio` fields, a figure with no valid
+round left as it was.
 
 **On a device (M5 Z2).** A run that names `devices` in the manifest walks there instead of on the Mac:
 `cargo xtask bench-scale device --platform ios-sim|android [--tier <name>] [--smoke]` needs no `prepare`. It puts

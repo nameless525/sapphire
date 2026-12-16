@@ -183,11 +183,7 @@ fn read(figure: &Figure, rounds: &[Round]) -> Read {
 /// A round's reading of `row` at `at`, in µs.
 fn statistic(round: &Round, row: &str, at: Percentile) -> Option<f64> {
     if row == RESTART {
-        let excluded =
-            round.log.excluded.iter().find(|((phase, reason), _)| phase == "cpu" && reason == RESTART);
-        return excluded
-            .map(|(_, read)| read.restart_worst)
-            .or_else(|| round.log.restart_us.get("cpu").copied());
+        return round.restart();
     }
     let phase = if row.starts_with("gpu ") { "gpu" } else { "cpu" };
     let Some(Entry::Read(timed)) = round.log.timed(phase, row) else { return None };

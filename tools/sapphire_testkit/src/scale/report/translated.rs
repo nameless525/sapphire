@@ -14,6 +14,8 @@
 //!   overlaps its passes, and the prepasses and shadows as one depth-only row there. Every row is read at p95; one
 //!   the reference holds a worst frame for is read at its worst frame too (exit test 4's tails): the worst of every
 //!   valid round, since a tail in any of them is a tail (M6 Z3).
+//! - **A fight's restart** (M6 B3's row) is judged against exit test 4's 1 ms at the worst restart of every valid
+//!   round, through the unit's own restart figure, or the district fight's, borrowed, where it has none (M6 B0).
 //! - **A factor not measured** (the Mac Studio's side of its figure empty) judges nothing, and nor does a row with
 //!   no factor at all; both say so.
 //! - **The floor:** where a budget's figure passes its translated line by less than the row's spread between the
@@ -28,6 +30,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use super::studio::RESTART;
 use super::verdict::{DEPTH_ONLY, DEPTH_ROWS};
 use super::{Inputs, Rounds, gather, ms, spread, title};
 use crate::scale::log::Entry;
@@ -52,6 +55,14 @@ const NEW_ROWS: [&str; 9] = [
 
 /// The valid rounds an exit test's line needs.
 const ROUNDS: usize = 2;
+
+/// Exit test 4's restart line in ms (docs/m6-plan.md §1, a proposal): no frame holds more than 1 ms of a fight's
+/// restart, read at the restart row's worst (M6 B3).
+const RESTART_MS: f64 = 1.0;
+
+/// Whose restart a fight with no restart figure of its own takes its factor from: every fight restarts the same
+/// way (the stage tearing the scenario down and making it again), and B0 read the district fight's at v0.2.0.
+const RESTART_FROM: &str = "district-fight";
 
 /// One row of a unit, at one percentile, judged.
 #[derive(Debug, PartialEq)]
@@ -354,6 +365,28 @@ fn judge(rounds: &Rounds, reference: &Reference, run: &Run, arm: Option<&str>, t
             lines.extend(line(&row, at, &held, reference.factor(key(at)), &each, quiet));
         }
     }
+    // The restart row (M6 B3), a fight's (a run that replays a scenario, which it makes again when it ends; a walk's
+    // lap reads a restart of a few tenths of a µs): its restarts' own time at the worst of every valid round, against
+    // exit test 4's line, through the unit's own restart figure or the district fight's.
+    let replays = run.args.iter().any(|arg| arg == "--replay");
+    if replays && rounds.rounds.iter().any(|round| round.restart().is_some()) {
+        let held = Held { ms: RESTART_MS, stated: Some("exit test 4".to_owned()) };
+        let key = Key { run: &run.name, arm, tier, row: RESTART, at: Percentile::Worst };
+        let factor = reference.factor(key).or_else(|| {
+            let lent = reference.factor(Key { run: RESTART_FROM, arm: None, ..key })?;
+            Some(Factor {
+                how: How::Borrowed { from: RESTART_FROM, tier: None, how: Box::new(lent.how) },
+                ..lent
+            })
+        });
+        let each: Vec<(u32, f64)> = rounds
+            .rounds
+            .iter()
+            .filter(|round| !round.void())
+            .filter_map(|round| Some((round.round, round.restart()? / 1000.0)))
+            .collect();
+        lines.extend(line(RESTART, Percentile::Worst, &held, factor, &each, false));
+    }
     lines
 }
 
@@ -593,6 +626,73 @@ mod tests {
         assert_eq!(line.factor, "not measured, its own (MacBook 10.000 at a)");
         let line = &judge(&rounds, &unmeasured, &unit("walk", ""), None, "desktop-high")[0];
         assert_eq!(line.verdict, Verdict::NoFactor);
+    }
+
+    /// A fight's restart row is held to exit test 4's 1 ms through the restart's factor (here 7.5 / 7.88): at the
+    /// worst of every valid round, B3's row or v0.2.0's one restart, two rounds needed; a fight with no restart
+    /// figure of its own takes the district fight's, marked; a run that never restarts has no such line.
+    #[test]
+    fn a_fights_restart_is_judged_at_exit_test_4s_line() {
+        let restart = |round: u32, lock: f64, b3: Option<f64>, old: f64| {
+            let excluded = b3.map_or_else(String::new, |worst| {
+                format!(
+                    "x INFO sapphire::sandbox: fight excluded phase=\"cpu\" reason=\"restart\" frames=3 \
+                     cpu_us_p50=\"900.0\" cpu_us_worst=\"1500.0\" worst_tick=1201 restart_us_p50=\"300.0\" \
+                     restart_us_worst=\"{worst}\"\n"
+                )
+            });
+            let phase =
+                format!("x INFO sapphire::sandbox: fight phase phase=\"cpu\" frames=1600 restart_us={old}\n");
+            let text = format!(
+                "{}{}{excluded}{phase}",
+                row("gpu", "gpu frame", [1.0, 2.0, 3.0], 12_000),
+                reading(lock)
+            );
+            Round { round, log: Log::parse(&text), busy: None, end_load: None, trace: None }
+        };
+        let figure = "(run: \"district-fight\", tier: \"desktop-high\", row: \"restart\", at: Worst, macbook: 7.88, \
+                      source: \"a record\", studio: Some(7.5))";
+        let reference = reference(figure, "");
+        let replaying =
+            |name: &str| Run { args: vec!["--replay".to_owned(), "a.sreplay".to_owned()], ..unit(name, "") };
+        let restart_line = |lines: Vec<Line>| lines.into_iter().find(|line| line.row == RESTART);
+        // B3's row read in two valid rounds, the worst 0.9 ms over a line of 1 × 7.5 / 7.88; r3's lock voids it.
+        let rounds = Rounds {
+            rounds: vec![
+                restart(1, 0.05, Some(800.0), 7_500.0),
+                restart(2, 0.05, Some(900.0), 7_500.0),
+                restart(3, 0.25, Some(5_000.0), 7_500.0),
+            ],
+        };
+        let own =
+            restart_line(judge(&rounds, &reference, &replaying("district-fight"), None, "desktop-high"))
+                .expect("a restart line");
+        assert_eq!((own.line, own.at, own.figure), (1.0, Percentile::Worst, Some((0.9, 2))));
+        assert_eq!(own.stated.as_deref(), Some("exit test 4"));
+        assert!((own.translated.unwrap() - 7.5 / 7.88).abs() < 1e-9);
+        assert_eq!(own.verdict, Verdict::Pass);
+        assert_eq!(own.factor, "0.952, its own at a");
+        // Another fight borrows the district fight's; v0.2.0's one restart, 7.5 ms, is over it.
+        let old = Rounds { rounds: vec![restart(1, 0.05, None, 7_500.0), restart(2, 0.05, None, 7_400.0)] };
+        let lent = restart_line(judge(&old, &reference, &replaying("fight-ships"), None, "desktop-high"))
+            .expect("a restart line");
+        assert_eq!(lent.factor, "0.952, borrowed from `district-fight` (its own) at a");
+        assert!(matches!(lent.verdict, Verdict::Over(_)), "{lent:?}");
+        // One valid round proves nothing.
+        let one = Rounds {
+            rounds: vec![restart(1, 0.05, Some(800.0), 7_500.0), restart(2, 0.3, Some(800.0), 7_500.0)],
+        };
+        let unproven =
+            restart_line(judge(&one, &reference, &replaying("district-fight"), None, "desktop-high"));
+        assert_eq!(unproven.map(|line| line.verdict), Some(Verdict::Unproven(1)));
+        // A walk's lap reads a restart of a few tenths of a µs, and a walk replays nothing: no line.
+        let walk = Rounds { rounds: vec![restart(1, 0.05, None, 0.1), restart(2, 0.05, None, 0.1)] };
+        assert!(restart_line(judge(&walk, &reference, &unit("tour", ""), None, "desktop-high")).is_none());
+        let still = fight(&[([1.0, 2.0, 3.0], 0.05)]);
+        assert!(
+            restart_line(judge(&still, &reference, &replaying("district-fight"), None, "desktop-high"))
+                .is_none()
+        );
     }
 
     /// A unit the MacBook never ran is judged through the unit it borrows from, and its factor says so.

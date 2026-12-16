@@ -185,6 +185,18 @@ impl Round {
         self.busy.is_some() || self.lock().is_some_and(Lock::void)
     }
 
+    /// The round's restart's own time in µs (the restart row, M6 B3): the worst of its CPU phase's restarts (`fight
+    /// excluded … reason="restart"`), or in a log from before B3 its one restart (`fight phase`'s `restart_us`).
+    /// `None` in a round that didn't restart: a walk's phase line reads a restart of 0.
+    fn restart(&self) -> Option<f64> {
+        let excluded =
+            self.log.excluded.iter().find(|((phase, reason), _)| phase == "cpu" && reason == studio::RESTART);
+        excluded
+            .map(|(_, read)| read.restart_worst)
+            .or_else(|| self.log.restart_us.get("cpu").copied())
+            .filter(|restart| *restart > 0.0)
+    }
+
     /// Whether a row timed in `phase` counts: the display's lock voids the GPU's rows alone, a busy machine every
     /// one.
     fn valid(&self, phase: &str) -> bool {

@@ -13,12 +13,12 @@ use sapphire_render::quality::{
 use sapphire_render::{
     BeamFogVolumes, CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings,
     CullPose, CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE,
-    FieldSettings, FogVolumeSettings, FoliageSettings, FoliageWeather, GrassTrailSettings, HalfPrecision,
-    HullShadow, IceSurfaceSettings, InsetSettings, LateFogVolumes, LevelSettings, LevelsMode, LightLatch,
-    LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa, OceanSettings,
-    PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings, RenderSettings,
-    ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings, Supersample, TemporalUpscaler,
-    Upscaler, WaterSettings, Weather, Wind,
+    FieldSettings, FogVolumeSettings, FogVolumeSkip, FoliageSettings, FoliageWeather, GrassTrailSettings,
+    HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings, LateFogVolumes, LevelSettings, LevelsMode,
+    LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa,
+    OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings,
+    RenderSettings, ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings, Supersample,
+    TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -172,6 +172,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --effect-terms on|off          Those sheets on twos and the dust in banded light (needs the sheets)
   --fog-volumes 0|4|most         A zone's fog volumes a frame: none, four, or the tier's (most)
   --late-fog-volumes all|off|<families>  The draws after the resolve that take them: effects,rain,beams (or beams-dim)
+  --fog-volume-skip off|rays|view  Fog volumes a ray skips: out of view or missed (view), missed (rays), or none
   --ripples on|off               Rain's rings in puddles, or none (the tier's: on)
   --darkness on|off              Fog volumes' darkness, its lifting lights and the carried light (on)
   --far-sheets on|off            The weather's far sheets behind its drops (the tier's: on), or none
@@ -1072,6 +1073,11 @@ pub(crate) struct Options {
     /// and `beams-dim` (dimmed, not thickened), by commas: the arms the `late-fog-volumes` probe prices; the tier's
     /// when unsaid.
     pub late_fog_volumes: Option<LateFogVolumes>,
+    /// `--fog-volume-skip off|rays|view` (`dev` builds): which fog volumes a ray skips where it can't reach them (M6
+    /// W28b, `RenderSettings::fog_volume_skip`): `off` none, every ray walking every volume as before it; `rays`
+    /// those a ray passes wide of; `view`, the tier's when unsaid, those the main view can't see too. The arms the
+    /// `nature-fog-volume-skip` probe prices; the frame is the same to the byte under each.
+    pub fog_volume_skip: Option<FogVolumeSkip>,
     /// `--ripples on|off` (`dev` builds): `off` rings no puddle in the rain (M6 W7, `RainSurfaceSettings::ripples`
     /// at 0), the arm the `ripples` probe prices the tier's rings against; `on` is the tier's, the default.
     pub ripples_off: bool,
@@ -1903,6 +1909,7 @@ impl Options {
             resolve_outputs: self.resolve_outputs,
             measure_separate_prepasses: self.separate_prepasses,
             effects_view_test: !self.effects_view_test_off,
+            fog_volume_skip: self.fog_volume_skip.unwrap_or(tier.fog_volume_skip),
             hold_scene: !self.hold_off,
             patch_draw_list: !self.draw_list_rebuild,
             half_precision: self.half_precision.unwrap_or(tier.half_precision),
@@ -3512,6 +3519,20 @@ impl Options {
                         "most" => None,
                         other => return Err(format!("{name} expects 0, 4 or most, got {other:?}")),
                     };
+                }
+                "--fog-volume-skip" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the fog volumes a ray skips against walking them all, which only `dev` \
+                             builds measure (`--features dev`)"
+                        ));
+                    }
+                    options.fog_volume_skip = Some(match value(name)?.as_str() {
+                        "off" => FogVolumeSkip::Off,
+                        "rays" => FogVolumeSkip::Rays,
+                        "view" => FogVolumeSkip::View,
+                        other => return Err(format!("{name} expects off, rays or view, got {other:?}")),
+                    });
                 }
                 "--late-fog-volumes" => {
                     if cfg!(not(feature = "dev")) {
@@ -8181,7 +8202,7 @@ mod tests {
     /// W13d's `--terrain-object-lights`, E4's `--probe-show`, G3's `--tree-proxies`, W15a's `--grass`, G2d's `--field-spot-casters`, W16's `--tree-impostors`,
     /// G2f's `--cap-impostors`, W16c's `--far-trees`, W16d's `--impostor-sink`, G10's `--vines`, G2c's `--field-crossfade`, G4's `--foliage-weather`, J7b's
     /// `--far-proxies`, N4b's `--effect-sheets`, N5's `--effect-terms`, N8b's `--stateless`, V2's `--fog-volumes`, V17's
-    /// `--late-fog-volumes` and `--walk-camps`, W7's `--ripples`, N10's
+    /// `--late-fog-volumes` and `--walk-camps`, W28b's `--fog-volume-skip`, W7's `--ripples`, N10's
     /// `--effects-heavy`, N6's `--vfx-ribbons`, H3b's `--river-flow`, V3's `--darkness`, V10's `--beams`, V9's
     /// `--ambience`, Y5's `--far-sheets`, V6's `--ice`, V12's `--cloud-shadows`, W4's `--water-refraction`, H8a's
     /// `--water-look`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`,
@@ -8191,7 +8212,7 @@ mod tests {
     /// build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 77] = [
+        let flags: [&[&str]; 78] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8251,6 +8272,7 @@ mod tests {
             &["--walk-camps", "on", "--zone", "nature", "--zone-walk", "valley", "--capture", "x.png"],
             &["--fog-volumes", "4"],
             &["--late-fog-volumes", "off"],
+            &["--fog-volume-skip", "off"],
             &["--ripples", "off"],
             &["--effects-heavy", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--vfx-ribbons", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
@@ -8330,6 +8352,7 @@ mod tests {
                 && !plain.walk_camps
                 && plain.fog_volumes.is_none()
                 && plain.late_fog_volumes.is_none()
+                && plain.fog_volume_skip.is_none()
                 && !plain.ripples_off
                 && !plain.effects_heavy
                 && !plain.vfx_ribbons
@@ -8408,6 +8431,7 @@ mod tests {
                 + usize::from(options.walk_camps)
                 + usize::from(options.fog_volumes.is_some())
                 + usize::from(options.late_fog_volumes.is_some())
+                + usize::from(options.fog_volume_skip.is_some())
                 + usize::from(options.ripples_off)
                 + usize::from(options.effects_heavy)
                 + usize::from(options.vfx_ribbons)
@@ -8451,6 +8475,14 @@ mod tests {
             let field = plain.render_settings_quietly(RenderSettings::default()).foliage_field;
             assert_eq!(field.proxy_distance, sapphire_render::foliage_field::PROXY_DISTANCE, "the tier's");
             assert!(parse(&["--tree-proxies", "near"]).unwrap_err().contains("whole metres"));
+            // M6 W28b: `view`, the shipping skip, is the default; `rays` and `off` are its probe's arms.
+            let skip = |flag: &[&str]| {
+                parse(flag).expect("an arm").0.render_settings_quietly(RenderSettings::default())
+            };
+            assert_eq!(skip(&[]).fog_volume_skip, FogVolumeSkip::View);
+            assert_eq!(skip(&["--fog-volume-skip", "off"]).fog_volume_skip, FogVolumeSkip::Off);
+            assert_eq!(skip(&["--fog-volume-skip", "rays"]).fog_volume_skip, FogVolumeSkip::Rays);
+            assert!(parse(&["--fog-volume-skip", "on"]).unwrap_err().contains("off, rays or view"));
             // M6 E1: `on`, the shipping test, is the default; off restores every effect drawn.
             assert!(!parse(&["--effects-view-test", "on"]).expect("on").0.effects_view_test_off);
             assert!(parse(&["--effects-view-test", "some"]).unwrap_err().contains("on or off"));

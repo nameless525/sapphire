@@ -170,9 +170,9 @@ fn fs_fog_card(in: FogCardVaryings) -> @location(0) vec4<f32> {
         let card_depth = near / in.clip_position.z;
         coverage *= saturate((scene - card_depth) / max(card.fade.x, 1e-4));
     }
-    let ray = fog_ray(view.position.xyz, dir, distance, 1.0);
+    let ray = fog_pixel_ray(view.position.xyz, dir, distance, 1.0);
     let lit = card_tinted_light(card.color.rgb, ray.light + card.fade.w * ray.sun);
-    // The fog in front covers the card as any surface (`fogged`, from the ray in hand).
+    // The fog in front covers the card as any surface (`fogged_pixel`, from the ray in hand).
     var color = lit;
     if fog_on() {
         color = apply_fog(lit, ray);

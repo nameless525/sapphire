@@ -666,7 +666,7 @@ fn fs_terrain(in: TerrainVaryings) -> @location(0) vec4<f32> {
         }
     }
     // The ground's final colour, with the frame's fog over it, as every world pass's.
-    return vec4<f32>(fogged(color, in.world_position, 1.0), 1.0);
+    return vec4<f32>(fogged_pixel(color, in.world_position, 1.0), 1.0);
 }
 
 // What the material debug views read of terrain (`debug_view`'s `Replay::Values`, M6 W13b), `debug_view.wgsl`'s

@@ -129,12 +129,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AmbientOcclusion, BeamSettings, CharacterSwitches, CoverSurfaceSettings, CullingMode, CullingThresholds,
     DepthOfFieldSettings, DistortionResolution, DrawRuns, EnvironmentSettings, FieldSettings,
-    FogVolumeSettings, FoliageSettings, GlareSettings, GrassTrailSettings, GtaoSettings, HalfPrecision,
-    IceSurfaceSettings, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath, MAX_BLOOM_LEVELS,
-    MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants, PrecipitationSettings,
-    RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs, ScreenReflections,
-    ShadowSettings, SkySettings, SnowPressSettings, TemporalUpscaler, Upscaler, UpscalerFallback,
-    WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size, terrain::TerrainSettings,
+    FogVolumeSettings, FogVolumeSkip, FoliageSettings, GlareSettings, GrassTrailSettings, GtaoSettings,
+    HalfPrecision, IceSurfaceSettings, InsetSettings, LOG_TARGET, LevelSettings, LevelsMode, LightPath,
+    MAX_BLOOM_LEVELS, MAX_LIGHTS, MIN_RENDER_SCALE, MainDepth, Msaa, PostEffectSettings, PostVariants,
+    PrecipitationSettings, RainSurfaceSettings, ReflectionSettings, RenderSettings, ResolveOutputs,
+    ScreenReflections, ShadowSettings, SkySettings, SnowPressSettings, TemporalUpscaler, Upscaler,
+    UpscalerFallback, WaterSettings, WindSettings, renderer::HALF_UPSCALE_NEEDS_EDGE, scaled_size,
+    terrain::TerrainSettings,
 };
 pub use dynamic::{
     DynamicResolution, DynamicResolutionStats, FrameTiming, Pressure, ResolutionBudget, ResolutionSignal,
@@ -715,6 +716,7 @@ impl QualityTier {
             upscaler_fallback: None,
             measure_separate_prepasses: false,
             effects_view_test: true,
+            fog_volume_skip: FogVolumeSkip::View,
             hold_scene: true,
             half_precision: self.half_precision,
             probe_cell_classes: true,

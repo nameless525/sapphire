@@ -202,7 +202,14 @@ pub(crate) struct ViewUniforms {
     /// one); y, the narrowest line this target's samples draw without gaps, in its pixels: their
     /// spacing, 1 single-sampled and 1/n under n× MSAA.
     pub lines: [f32; 4],
+    /// x: the frame's fog volumes a ray through this view's pixels can reach, a bit each by its slot (M6 W28b,
+    /// [`GpuFogVolumes::seen`]): every one ([`ALL_FOG_VOLUMES`]) but in the main view, which takes those its
+    /// frustum leaves in ([`Self::seeing_fog_volumes`]). yzw: 0.
+    pub fog_volumes: [u32; 4],
 }
+
+/// Every fog volume's bit, as a view that leaves none out has them (M6 W28b; `FOG_EVERY_VOLUME` in `frame.wgsl`).
+pub(crate) const ALL_FOG_VOLUMES: u32 = u32::MAX;
 
 impl ViewUniforms {
     /// The view from `camera` into a target of `size` pixels, jittered by `jitter` pixels (x
@@ -230,6 +237,7 @@ impl ViewUniforms {
             jitter: [jitter[0], jitter[1], ndc.x, ndc.y],
             dither: [0.0; 4],
             lines: [1.0, 1.0, 0.0, 0.0],
+            fog_volumes: [ALL_FOG_VOLUMES, 0, 0, 0],
         }
     }
 
@@ -252,6 +260,12 @@ impl ViewUniforms {
     pub(crate) fn upscaled_to(self, output: (u32, u32), samples: u32) -> Self {
         let ratio = output.1 as f32 / self.viewport[1];
         Self { lines: [ratio, (samples.max(1) as f32).recip(), 0.0, 0.0], ..self }
+    }
+
+    /// The view with its pixels' rays taking only the frame's fog volumes whose bits `seen` has (M6 W28b): the main
+    /// view's, by [`GpuFogVolumes::seen`].
+    pub(crate) fn seeing_fog_volumes(self, seen: u32) -> Self {
+        Self { fog_volumes: [seen, 0, 0, 0], ..self }
     }
 }
 

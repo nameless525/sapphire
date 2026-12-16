@@ -49,7 +49,7 @@
 //! An emissive color is relative to the display: the vertex stage divides it by the frame's
 //! exposure, so a core is as bright against the tone curve at noon as at midnight, and only a lit
 //! quad's light (dust) follows the hour, as an albedo under the frame's ambient and key light. Each
-//! ends through the fog as `fogged` has it, per vertex, since a particle is small and a frame stacks
+//! ends through the fog as `fogged_anywhere` has it, per vertex, since a particle is small and a frame stacks
 //! many: an added light takes the fog's transmittance alone, as what's behind it has its fog
 //! already, and whatever covers what's behind brings the fog's own light for that share.
 //!

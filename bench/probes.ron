@@ -1829,6 +1829,60 @@
                 settles: ["V2"],
                 seen: [(row: "fog volumes drawn", arm: Some("most"), least: 2)],
             ),
+            // W28b: the fog volumes a ray skips (`--fog-volume-skip`, `dev` builds alone), on the nature walk and on V2's
+            // valley walk, its twin, where the mist is in view. `off` walks every volume on every ray, as before W28b;
+            // `rays` skips one a ray passes wide of; `view`, what ships, skips too the ones the main view's frustum
+            // leaves out; `none` (`--fog-volumes 0`) draws none, the floor. The frame is the same to the byte under the
+            // first three. `fog volumes in view` (R9) is what the main view's cull leaves in of `fog volumes drawn`,
+            // counted whatever the arm. Expected: on the walk, in view 0 on most frames (p50 and p95 0, a few frames up
+            // to 7; its volumes sit off its heading), so `view` reads about `none` and `rays` about halfway; on the
+            // valley the three skips' arms sit closer, the mist in view. The kill line: `rays` and `view` together save
+            // under 0.08 ms of Desktop-High's `gpu frame` p50 on the walk against `off`; the view's cull stays only if
+            // it adds 0.03 ms over `rays`.
+            (
+                name: "nature-fog-volume-skip",
+                about: "the nature walk at dusk, each ray walking every fog volume, those it may reach, those the view may, or none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "off", args: ["--fog-volume-skip", "off"]),
+                    (name: "rays", args: ["--fog-volume-skip", "rays"]),
+                    (name: "view", args: ["--fog-volume-skip", "view"]),
+                    (name: "none", args: ["--fog-volumes", "0"]),
+                ],
+                rows: ["gpu frame", "gpu main", "fog volumes drawn", "fog volumes in view"],
+                settles: ["W28b"],
+                seen: [(row: "fog volumes drawn", arm: Some("view"), least: 1)],
+            ),
+            (
+                name: "valley-fog-volume-skip",
+                about: "the valley walked at dusk through its mist, each ray walking every fog volume, those it may reach, those the view may, or none",
+                args: [
+                    "--zone", "nature", "--zone-walk", "valley", "--time-of-day", "19.75", "--no-hot-reload",
+                    "--live-link", "off",
+                ],
+                tiers: ["desktop-high", "mobile-low"],
+                frames: Count(3800),
+                tier_frames: {"mobile-low": 1900},
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "off", args: ["--fog-volume-skip", "off"]),
+                    (name: "rays", args: ["--fog-volume-skip", "rays"]),
+                    (name: "view", args: ["--fog-volume-skip", "view"]),
+                    (name: "none", args: ["--fog-volumes", "0"]),
+                ],
+                rows: ["gpu frame", "gpu main", "fog volumes drawn", "fog volumes in view"],
+                settles: ["W28b"],
+                seen: [
+                    (row: "fog volumes drawn", arm: Some("view"), least: 1),
+                    (row: "fog volumes in view", arm: Some("view"), least: 1, at: Worst),
+                ],
+            ),
             // Y4: the storm sky's price (`--storm-sky on|off`; off draws the sky through its plain variants, the frame
             // before the deck exactly), on every tier: the batch's `nature-rain` storm arm by its exact arguments (the
             // tool's storm over the plan's rain, its lightning striking). The deck draws on every tier, its cells on

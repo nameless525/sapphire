@@ -1081,13 +1081,25 @@ fn water_caustics(
     return params.bed.rgb * sun * (light * saturate(frame.sun_direction.y));
 }
 
-// A premultiplied colour with the frame's fog in front of it, for the share of the pixel it covers.
+// A premultiplied colour with the frame's fog in front of it, for the share of the pixel it covers: at a point on
+// the pixel's own ray, so only the fog volumes the view can see (`fog_pixel_ray`, M6 W28b).
 fn water_fogged(color: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
+    return water_fogged_over(color, position, view.fog_volumes.x);
+}
+
+// `water_fogged` at a point that may lie off the pixel's ray, by every fog volume (M6 W28b): the bank's, which stands
+// over the ground under the margin's pixel, up to `WATER_BANK_SHIFT` from where its ray meets the water.
+fn water_fogged_anywhere(color: vec4<f32>, position: vec3<f32>) -> vec4<f32> {
+    return water_fogged_over(color, position, FOG_EVERY_VOLUME);
+}
+
+// `water_fogged` taking the fog volumes whose bits `volumes` has (`fog_ray_over`).
+fn water_fogged_over(color: vec4<f32>, position: vec3<f32>, volumes: u32) -> vec4<f32> {
     var result = color;
     if fog_on() {
         let offset = position - view.position.xyz;
         let distance = length(offset);
-        let ray = fog_ray(view.position.xyz, offset / max(distance, 1e-6), distance, 1.0);
+        let ray = fog_ray_over(view.position.xyz, offset / max(distance, 1e-6), distance, 1.0, volumes);
         let fog = (ray.light + ray.sun) * (1.0 - ray.transmittance);
         result = vec4<f32>(color.rgb * ray.transmittance + fog * color.a, color.a);
     }
@@ -1366,7 +1378,7 @@ fn water_bank(margin: WaterMargin, dir: vec3<f32>, footprint: f32) -> vec4<f32> 
     let grazing = pow(1.0 - saturate(-dir.y), 5.0);
     let gloss = WATER_BANK_GLOSS * grazing * film;
     let light = water_reflection(position, vec3<f32>(dir.x, abs(dir.y), dir.z), 0.45);
-    return water_fogged(vec4<f32>(light * gloss, 1.0 - (1.0 - film) * (1.0 - gloss)), position);
+    return water_fogged_anywhere(vec4<f32>(light * gloss, 1.0 - (1.0 - film) * (1.0 - gloss)), position);
 }
 
 // What a water pixel's shading takes in uniform control flow, before the bank's copy of the margin leaves it (M6

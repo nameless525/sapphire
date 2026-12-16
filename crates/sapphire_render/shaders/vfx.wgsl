@@ -150,7 +150,7 @@ fn vfx_clip(world: vec3<f32>) -> vec4<f32> {
     return view.clip_from_world * vec4<f32>(world, 1.0);
 }
 
-// What the varyings need of `fogged` over the way from `world` to the camera, its two parts apart:
+// What the varyings need of `fogged_anywhere` over the way from `world` to the camera, its two parts apart:
 // what comes through it, and its own light. A quad's light adds to what's behind, which has its
 // fog already, so only the share of it that covers what's behind brings the fog's own light.
 fn vfx_fogged(out: ptr<function, VfxVaryings>, world: vec3<f32>, color: vec3<f32>, core: vec3<f32>, additive: f32) {

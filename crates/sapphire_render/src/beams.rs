@@ -39,8 +39,8 @@
 //! and its pixels jump between the two as the eye crosses the margin. The light gathered is the beam's light × its
 //! density (soft toward its edge by its softness and fading along its length) × the air's scatter, which the
 //! frame's fog thickens where it is dense (its near layer's and its height layer's extinction at the march's middle,
-//! and its fog volumes' mean over the march, never editing `fogged`), and dimmed by the fog in front. It adds light,
-//! keeping scene color's alpha (post's character mask), so it blooms as a lantern's light does.
+//! and its fog volumes' mean over the march, never editing `fogged_pixel`), and dimmed by the fog in front. It adds
+//! light, keeping scene color's alpha (post's character mask), so it blooms as a lantern's light does.
 //!
 //! **Under temporal AA, after the resolve,** beside the effects and the rain, never in the history, unjittered:
 //! the renderer's one predicate for drawing there holds on a frame with beams. It tests the scene prepass's depth

@@ -463,6 +463,9 @@ pub(crate) struct Counted {
     pub fog_volumes_zone: u32,
     pub fog_volumes_drawn: u32,
     pub frame_uniform_bytes: u32,
+    /// Of the fog volumes drawn, those the main view's cull leaves in, whatever the arm (M6 W28b,
+    /// `FogStats::volumes_in_view`): under `view`, those the rays through its pixels walk, the rest skipped.
+    pub fog_volumes_in_view: u32,
     /// Rain on surfaces (M6 W7, `RenderStats::rain_surfaces`): the ring layers a puddle walked, whether walls
     /// streaked and whether the wet frame read a shelter map, each 0 on a dry frame.
     pub wet_ring_layers: u32,
@@ -878,6 +881,7 @@ impl Counted {
             water_waves: render.water.waves,
             water_ring_events: render.water.ring_events,
             fog_volumes_drawn: render.fog.volumes_drawn,
+            fog_volumes_in_view: render.fog.volumes_in_view,
             frame_uniform_bytes: render.fog.frame_uniform_bytes,
             water_grid_draws: render.water.grid_draws,
             water_grid_vertices: render.water.grid_vertices,
@@ -1112,7 +1116,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 422] = [
+pub(crate) static COUNT_ROWS: [CountRow; 423] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1792,6 +1796,9 @@ pub(crate) static COUNT_ROWS: [CountRow; 422] = [
     row(FOG, "fog volumes in the zone", |c| u64::from(c.fog_volumes_zone)),
     row(FOG, "fog volumes drawn", |c| u64::from(c.fog_volumes_drawn)),
     row(FOG, "frame uniform bytes", |c| u64::from(c.frame_uniform_bytes)),
+    // Of those drawn, the ones the main view can see (M6 W28b): what the rays through its pixels walk, whatever the
+    // arm of `--fog-volume-skip`; the rest are skipped, exactly. `bench/probes.ron`'s `nature-fog-volume-skip`.
+    row(FOG, "fog volumes in view", |c| u64::from(c.fog_volumes_in_view)),
     // Darkness (M6 V3): the dark volumes drawn, the lights lifting them (the tier's 4, 4, 4 and 2 at most) and the
     // carried light, drawn whenever it is on, past the phones' cap.
     row(FOG, "dark fog volumes drawn", |c| u64::from(c.dark_volumes)),

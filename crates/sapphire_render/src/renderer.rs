@@ -45,8 +45,8 @@ use crate::draw::{
 };
 use crate::environment::EnvironmentSettings;
 use crate::fog::{
-    FogAdmission, FogCards, FogStats, FogVolumeSettings, GpuFog, GpuUnderwater, beam_constants,
-    late_constants,
+    FogAdmission, FogCards, FogStats, FogVolumeSettings, FogVolumeSkip, GpuFog, GpuUnderwater,
+    beam_constants, late_constants,
 };
 use crate::foliage::{self, FoliageSettings, FoliageWeatherStats, WindPush};
 use crate::foliage_field::{
@@ -54,7 +54,7 @@ use crate::foliage_field::{
     FieldStats, FieldView, FoliageField, TrailFrameInputs,
 };
 use crate::froxels::{FroxelConstants, FroxelDraw, FroxelStats};
-use crate::gpu_types::{FrameUniforms, ViewUniforms};
+use crate::gpu_types::{ALL_FOG_VOLUMES, FrameUniforms, ViewUniforms};
 use crate::graph::{FrameGraph, GraphExecutor, PassContext, TextureId};
 use crate::grass_trail::{GrassTrailSettings, GrassTrailStats};
 use crate::held::{HELD_CLEAR_PASS, Hold, HoldStats};
@@ -501,6 +501,12 @@ pub struct RenderSettings {
     /// is the same to the byte either way: the bound holds everything an effect draws.
     #[doc(hidden)]
     pub effects_view_test: bool,
+    /// Which fog volumes a ray skips where it can't reach them (M6 W28b, [`FogVolumeSkip`], the
+    /// [`fog`](crate::fog) module's "Fog volumes"): [`FogVolumeSkip::View`] by default and on every tier; the others,
+    /// set only by a dev sandbox's `--fog-volume-skip off|rays`, price each test. The frame is the same to the byte
+    /// under all three. Off is a pipeline constant, so fixed for a renderer's life.
+    #[doc(hidden)]
+    pub fog_volume_skip: FogVolumeSkip,
     /// Holding the scene under modal screens (M6 F7, the `held` module): a frame whose packet asks
     /// ([`FramePacket::hold_scene`]) puts the last frame post drew back under its interface and records no pass
     /// of the world's, and the held frame's pipeline is built with the interface's. On by default and on every
@@ -659,6 +665,7 @@ impl Default for RenderSettings {
             upscaler_fallback: None,
             measure_separate_prepasses: false,
             effects_view_test: true,
+            fog_volume_skip: FogVolumeSkip::View,
             hold_scene: true,
             half_precision: HalfPrecision::Off,
             probe_cell_classes: true,
@@ -3819,6 +3826,10 @@ impl Renderer {
         let mut constants = Vec::new();
         if volumes || self.pipelines.fog_volumes() {
             constants = self.settings.fog_volumes.constants();
+            // Only the arm that prices the skip sets it (M6 W28b): the shipping pipelines take its default.
+            if self.settings.fog_volume_skip == FogVolumeSkip::Off && !constants.is_empty() {
+                constants.push((crate::fog::override_constant::VOLUME_SKIP, 0.0));
+            }
         }
         if under_water || self.pipelines.under_water() {
             constants.push((crate::fog::override_constant::UNDER_WATER, 1.0));
@@ -5448,6 +5459,16 @@ impl Renderer {
         // The characters' capsules by cluster (M5 L18), for the main view as it is drawn.
         let masks = self.bin_capsules(&camera, size, jitter);
         constants = constants.with_capsules(masks, self.lights.capsule_bins().capacity());
+        // The fog volumes a ray through the main view's pixels can reach (M6 W28b): those whose grown spheres its
+        // frustum leaves in, its sides out as the instances' cull moves them, the jitter's pixel among them. Counted
+        // whatever the skip; taken only where the tier skips by the view.
+        let seen_volumes = constants.fog_volumes.seen(
+            &view_cull::Frustum::new(clip_from_world, size, view_cull::PAD_PIXELS + 1.0),
+            camera.position,
+        );
+        self.stats.fog.volumes_in_view = seen_volumes.count_ones();
+        let seen_volumes =
+            if self.settings.fog_volume_skip == FogVolumeSkip::View { seen_volumes } else { ALL_FOG_VOLUMES };
         // The characters mirrored in water (M6 W11): through the plane of the water this frame draws nearest under the
         // eye, where a character stands within reach of it; else a picture an earlier frame left is cleared. Its
         // target, made by the first frame that mirrors and following the scene's size, is bound in group 0.
@@ -5792,7 +5813,8 @@ impl Renderer {
         });
         let view = ViewUniforms::new(&camera, size, previous_clip_from_world, jitter)
             .with_fade_turn(fade_turn)
-            .upscaled_to(output, samples);
+            .upscaled_to(output, samples)
+            .seeing_fog_volumes(seen_volumes);
         // The frame's effects, if any: a frame with none adds nothing to the graph below. Post reads temporal
         // AA's resolve at the target's size, or scene color at the render scale's: the bends' offsets are a share
         // of it (M5 L6).

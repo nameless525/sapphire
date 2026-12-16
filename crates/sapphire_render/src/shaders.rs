@@ -2341,6 +2341,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                     jitter,
                     dither,
                     lines,
+                    fog_volumes,
                 }),
             ),
             (
@@ -2658,6 +2659,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::fog::override_constant::VOLUMES,
                 crate::fog::override_constant::VOLUME_FALLOFF,
                 crate::fog::override_constant::UNDER_WATER,
+                // Whether a ray skips the volumes it can't reach (M6 W28b).
+                crate::fog::override_constant::VOLUME_SKIP,
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
@@ -2822,6 +2825,8 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
                 crate::fog::override_constant::VOLUMES,
                 crate::fog::override_constant::VOLUME_FALLOFF,
                 crate::fog::override_constant::UNDER_WATER,
+                // Whether a ray skips the volumes it can't reach (M6 W28b).
+                crate::fog::override_constant::VOLUME_SKIP,
                 shadows::SHADOWS,
                 shadows::TENT,
                 shadows::SPOTS,
@@ -3708,6 +3713,17 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         assert_eq!(wgsl_f32(&cards, "FOG_MIN_DENSITY"), crate::fog::MIN_DENSITY);
         assert_eq!(wgsl_f32(&cards, "FOG_HORIZON_WEIGHT"), crate::fog::HORIZON_WEIGHT);
         assert_eq!(wgsl_f32(&cards, "FOG_SERIES_BELOW"), crate::fog::SERIES_BELOW);
+        // The fog volumes' reach (M6 W28b): the CPU's view test grows a volume's sphere as the shader's does.
+        assert_eq!(wgsl_f32(&cards, "FOG_VOLUME_REACH_RADIUS"), crate::fog::REACH_RADIUS);
+        assert_eq!(wgsl_f32(&cards, "FOG_VOLUME_REACH_DISTANCE"), crate::fog::REACH_DISTANCE);
+        assert_eq!(wgsl_f32(&cards, "FOG_VOLUME_REACH_SCALED"), crate::fog::REACH_SCALED);
+        assert_eq!(wgsl_u32(&cards, "FOG_EVERY_VOLUME"), crate::gpu_types::ALL_FOG_VOLUMES);
+        assert!(
+            cards
+                .overrides
+                .iter()
+                .any(|(_, o)| o.name.as_deref() == Some(crate::fog::override_constant::VOLUME_SKIP))
+        );
         assert_eq!(wgsl_u32(&cards, "CARD_FACING_WORLD"), CardFacing::World.code());
         assert_eq!(wgsl_u32(&cards, "CARD_FACING_UPRIGHT"), CardFacing::Upright.code());
         assert_eq!(wgsl_u32(&cards, "FOG_CARD_MAP") as usize, FogCardMaterial::MAP);

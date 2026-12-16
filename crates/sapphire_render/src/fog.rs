@@ -5,7 +5,7 @@
 //!
 //! Time of day resolves the frame's [`Fog`] (its keys set it per hour, zones and cutscenes
 //! override it), and every pass that draws the world applies it at its single final-color point
-//! through one shared function, `fogged` in `shaders/frame.wgsl`: the environment shader, the
+//! through one shared function, `fogged_pixel` in `shaders/frame.wgsl`: the environment shader, the
 //! anime character shader and its outlines (a line fogs like its surface), eyes and brows drawn
 //! through hair (M1 C5, as the surface under them), fog cards, and the sky. It is a few
 //! exponentials a pixel, on every tier.
@@ -124,6 +124,24 @@
 //!   the frame hands its shader a falloff of 0, so `Fog::ray_through` reads what it draws).
 //! - **What doesn't take them:** the sky cube's faces (reflections see the layers alone), and the ground
 //!   decals and footprints, whose pipelines aren't built with the constants; they take the layers as before.
+//! - **A ray skips what it can't reach (M6 W28b), exactly.** A volume a ray misses adds a path of exactly 0
+//!   (`fog_volume_over`'s `select`), yet the loop paid its whole path for it, so a frame whose volumes were all out
+//!   of view spent its cost on zeros. Two tests skip one now, each conservative so the sums are bit for bit
+//!   those without it: the ray must pass within the volume grown past any rounding of the shape's own test, for
+//!   every ray (the shader's `fog_volume_reached`, `reaches` on the CPU): a box's sphere about its half-diagonal,
+//!   grown by [`REACH_RADIUS`] of its square and [`REACH_DISTANCE`] of the eye's distance squared to its centre; an
+//!   ellipsoid's unit sphere in its own frame, grown by [`REACH_RADIUS`] and [`REACH_SCALED`] of the eye's distance
+//!   squared there, since the quadratic cancels for a thin one seen along its thin axis from afar, past any margin
+//!   the eye's distance alone gives; and a ray through one of the main view's own pixels (`fog_pixel_ray`:
+//!   `fogged_pixel` and `fogged_sky`, the fog cards, the water's surface and its caustics) takes only the volumes whose sphere
+//!   (`reach_squared`, holding every ray the first test lets through) the view's frustum leaves in, by its four sides out by `view_cull::PAD_PIXELS` and a pixel for temporal
+//!   AA's jitter, from the eye and with no far plane (`GpuFogVolumes::seen`, a bit each in the main view's
+//!   `ViewUniforms::fog_volumes`; every other view keeps them all). What fogs a point that may lie off its own
+//!   pixel's ray takes every volume, with the first test alone (`fog_ray`, `fogged_anywhere`): the effects' and
+//!   the rain's vertices, an outline hull, whose surface point the hull draws up to a line's width across the
+//!   screen, and the water's bank, which stands over the ground under the pixel (`water_fogged_anywhere`). The loop still branches on the frame's count, so a frame whose volumes are all skipped adds the
+//!   zeros it added before. [`FogVolumeSkip`] (`RenderSettings::fog_volume_skip`, a dev sandbox's
+//!   `--fog-volume-skip`) prices each test: off compiles both out (`override_constant::VOLUME_SKIP`).
 //! - **Colours are held to the HDR target's room** over the sun's scatter, never to the layers' light,
 //!   so a bright volume keeps its colour; the fog cards' admission bound rises to the drawn volumes'
 //!   colours (`FogAdmission::volumes`), so a tinted card never goes past the HDR range; densities to
@@ -136,7 +154,7 @@
 //! water twin) and its look in [`FramePacket::underwater`](crate::FramePacket::underwater), and the water below
 //! that surface is a medium in front of everything the camera sees: `fog_ray` in `frame.wgsl` takes the water's
 //! own fog over the stretch of each ray under the surface, in front of the air's, so every pass that ends in
-//! `fogged` (and the water's own, and the sky's) draws it, with no pipeline of its own and nothing of post's.
+//! `fogged_pixel` (and the water's own, and the sky's) draws it, with no pipeline of its own and nothing of post's.
 //!
 //! - **Decision: compiled in by an override, `FOG_UNDER_WATER`** (`override_constant::UNDER_WATER`), in the
 //!   fogged pipelines' list beside the fog volumes' and set as theirs are: a load that declares water or a sea
@@ -267,6 +285,83 @@ pub(crate) mod override_constant {
     pub const UNDER_WATER: &str = "FOG_UNDER_WATER";
     /// How light beams take the volumes, in `beams.wgsl` alone ([`super::beam_constants`]).
     pub const BEAM_VOLUMES: &str = "BEAM_VOLUMES";
+    /// Whether a ray skips the volumes it can't reach (M6 W28b, [`super::FogVolumeSkip`]): set, to 0, only where the
+    /// skip is off.
+    pub const VOLUME_SKIP: &str = "FOG_VOLUME_SKIP";
+}
+
+/// How far past a fog volume a ray must pass to skip it (M6 W28b, `reaches`), as a share of a box's bounding sphere's
+/// radius squared, or of an ellipsoid's unit sphere in its own frame: `FOG_VOLUME_REACH_RADIUS` in `frame.wgsl`.
+pub const REACH_RADIUS: f32 = 1.0 + 1.0 / 64.0;
+
+/// And, for a box, as a share of the eye's distance squared to its centre (`FOG_VOLUME_REACH_DISTANCE`): the slab
+/// test rounds by more the farther the eye stands, so the margin grows with that distance, at about a thirty-second of
+/// it for a box far smaller than its distance.
+pub const REACH_DISTANCE: f32 = 1.0 / 1024.0;
+
+/// And, for an ellipsoid, as a share of the eye's distance squared to its centre in its own frame
+/// (`FOG_VOLUME_REACH_SCALED`), where it is the unit sphere: the shader's quadratic, `b² − a(c − 1)`, cancels when
+/// the eye stands far off against the ellipsoid's extent along the look (a thin one seen along its thin axis), off
+/// by under 17 · 2⁻²⁴ of `a · c`, so a ray within `1 + 17 · 2⁻²⁴ · c` of its centre squared may take a path through
+/// it. This is 15 times that share, whatever the aspect.
+pub const REACH_SCALED: f32 = 1.0 / 65536.0;
+
+/// The volume's frame (M6 W28b, `fog_volume_frame` in `frame.wgsl`, written as it is): the eye's place and a ray's
+/// step in it, where an ellipsoid is the unit sphere.
+fn volume_frame(volume: &GpuFogVolume, eye: Vec3, dir: Vec3) -> (Vec3, Vec3) {
+    let [c, s] = [volume.turn[0], volume.turn[1]];
+    let extents = Vec3::from_slice(&volume.extents[..3]);
+    let turn = |v: Vec3| Vec3::new(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
+    (turn(eye - Vec3::from_slice(&volume.center[..3])) / extents, turn(dir) / extents)
+}
+
+/// The distance squared from the fog volume `volume`'s centre (M6 W28b) within which a ray from `eye` may take a path
+/// through it, whatever its direction: what the main view's frustum tests ([`GpuFogVolumes::seen`]). A box: its
+/// half-diagonal squared grown by [`REACH_RADIUS`] and [`REACH_DISTANCE`], as `fog_volume_reached` grows it. An
+/// ellipsoid: its longest radius squared times the margin the shader grows its unit sphere by
+/// ([`REACH_RADIUS`] and [`REACH_SCALED`] of the eye's distance squared in its frame), and [`REACH_DISTANCE`] more.
+pub(crate) fn reach_squared(volume: &GpuFogVolume, eye: Vec3) -> f32 {
+    let extents = Vec3::from_slice(&volume.extents[..3]);
+    let offset = Vec3::from_slice(&volume.center[..3]) - eye;
+    let bound = if volume.turn[2] > 0.5 {
+        extents.dot(extents) * REACH_RADIUS
+    } else {
+        let (origin, _) = volume_frame(volume, eye, Vec3::ZERO);
+        extents.max_element().powi(2) * (REACH_RADIUS + origin.dot(origin) * REACH_SCALED)
+    };
+    bound + offset.dot(offset) * REACH_DISTANCE
+}
+
+/// `fog_volume_reached` in `frame.wgsl` (M6 W28b): whether the ray from `eye` along the unit vector `dir` to what lies
+/// `distance` metres along it may take a path through `volume`. A box by its grown sphere; an ellipsoid by the ray's
+/// nearest point to its centre in its own frame, against the unit sphere grown by [`REACH_RADIUS`] and
+/// [`REACH_SCALED`]. For tests.
+#[cfg(test)]
+pub(crate) fn reaches(volume: &GpuFogVolume, eye: Vec3, dir: Vec3, distance: f32) -> bool {
+    if volume.turn[2] > 0.5 {
+        let offset = Vec3::from_slice(&volume.center[..3]) - eye;
+        let apart = offset - dir * offset.dot(dir).clamp(0.0, distance);
+        let extents = Vec3::from_slice(&volume.extents[..3]);
+        return apart.dot(apart) <= extents.dot(extents) * REACH_RADIUS + offset.dot(offset) * REACH_DISTANCE;
+    }
+    let (origin, step) = volume_frame(volume, eye, dir);
+    let along = (-origin.dot(step) / step.dot(step).max(1e-30)).clamp(0.0, distance);
+    let nearest = origin + step * along;
+    nearest.dot(nearest) <= REACH_RADIUS + origin.dot(origin) * REACH_SCALED
+}
+
+/// Which fog volumes a ray skips where it can't reach them (M6 W28b, the module docs' "Fog volumes"): what prices
+/// each of the two tests against none. The frame is the same to the bit under all three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FogVolumeSkip {
+    /// None: every ray walks every volume, as before W28b, both tests compiled out
+    /// (`override_constant::VOLUME_SKIP`).
+    Off,
+    /// Those a ray passes wide of, every view's rays taking every volume.
+    Rays,
+    /// Those too, and those the main view's frustum leaves out, for the rays through its pixels: what ships.
+    #[default]
+    View,
 }
 
 /// Which of the draws after temporal AA's resolve (in the main pass on a tier without it) take the fog volumes (M6
@@ -313,7 +408,8 @@ impl Default for LateFogVolumes {
 /// The fogged pipelines' `constants`, with the fog volumes' only where `volumes`: what a draw that may be left on the
 /// global fog takes of them ([`LateFogVolumes`]).
 pub(crate) fn late_constants(constants: &[(&'static str, f64)], volumes: bool) -> Vec<(&'static str, f64)> {
-    let of_volumes = [override_constant::VOLUMES, override_constant::VOLUME_FALLOFF];
+    let of_volumes =
+        [override_constant::VOLUMES, override_constant::VOLUME_FALLOFF, override_constant::VOLUME_SKIP];
     constants.iter().copied().filter(|(name, _)| volumes || !of_volumes.contains(name)).collect()
 }
 
@@ -487,6 +583,26 @@ impl GpuFogVolumes {
     /// How many the frame draws.
     pub(crate) fn count(&self) -> u32 {
         self.count[0]
+    }
+
+    /// The volumes a ray from `eye` through `frustum` (the main view's, its sides padded) may reach, a bit each by its
+    /// slot (M6 W28b): those whose sphere, grown as `reach_squared` grows it, it doesn't leave wholly outside a
+    /// side. The sides meet at the eye, so a ray from it to a point inside them stays inside them, and the rest take a
+    /// path of exactly 0; the near plane and the far, at infinity, aren't tested, since a ray runs from the eye to the
+    /// sky. An eye outside a side (a camera whose position isn't its view's) sees them all. Bits past the count are
+    /// clear.
+    pub(crate) fn seen(&self, frustum: &crate::view_cull::Frustum, eye: Vec3) -> u32 {
+        let volumes = &self.volumes[..(self.count[0] as usize).min(FOG_VOLUME_SLOTS)];
+        if frustum.excludes_beside(&crate::bounds::Sphere { center: eye, radius: 0.0 }) {
+            return volumes.iter().enumerate().fold(0, |seen, (slot, _)| seen | 1 << slot);
+        }
+        volumes.iter().enumerate().fold(0, |seen, (slot, volume)| {
+            let sphere = crate::bounds::Sphere {
+                center: Vec3::from_slice(&volume.center[..3]),
+                radius: reach_squared(volume, eye).sqrt(),
+            };
+            if frustum.excludes_beside(&sphere) { seen } else { seen | 1 << slot }
+        })
     }
 
     /// The volumes as [`Fog::ray_through`] reads what the shaders draw: for tests.
@@ -1044,6 +1160,9 @@ pub struct FogStats {
     /// Fog volumes the last prepared frame's packet offered (M6 V2), and those it drew: at most the tier's.
     pub volumes_offered: u32,
     pub volumes_drawn: u32,
+    /// Of those drawn, the ones the last recorded frame's main view can see (M6 W28b, `GpuFogVolumes::seen`),
+    /// whatever its [`FogVolumeSkip`]: those the rays through its pixels walk under [`FogVolumeSkip::View`].
+    pub volumes_in_view: u32,
     /// Of those drawn, the dark ones (M6 V3), and the lights lifting their darkness: none without a dark one.
     pub dark_volumes: u32,
     pub lifts_drawn: u32,
@@ -1307,6 +1426,191 @@ mod tests {
         for broken in [Underwater { density: 0.0, ..water }, Underwater { surface_y: f32::NAN, ..water }] {
             assert!(!GpuUnderwater::new(Some(&broken), &level_camera(Vec3::ZERO)).on(), "{broken:?}");
         }
+    }
+
+    /// Fog volumes as the frame hands them over (M6 W28b's tests): each as `GpuFogVolumes::new` writes it, and as the
+    /// model reads that back.
+    fn handed(volumes: &[FogVolume]) -> GpuFogVolumes {
+        GpuFogVolumes::new((volumes, &[]), &Fog::default(), FogVolumeSettings::default(), [1e9; 3])
+    }
+
+    /// A misty volume of `shape` at `center`, turned by `yaw`.
+    fn mist(center: Vec3, shape: FogVolumeShape, yaw: f32) -> FogVolume {
+        FogVolume {
+            center,
+            shape,
+            yaw,
+            density: 0.1,
+            color: Some(Vec3::splat(0.5)),
+            falloff: 0.1,
+            edge: 0.5,
+            darkness: 0.0,
+        }
+    }
+
+    /// The unit direction `turns` of the way round the circle about `axis`, `apart` radians off it.
+    fn around(axis: Vec3, apart: f32, turns: f32) -> Vec3 {
+        let (side, up) = axis.any_orthonormal_pair();
+        let (sin, cos) = (turns * std::f32::consts::TAU).sin_cos();
+        (axis * apart.cos() + (side * cos + up * sin) * apart.sin()).normalize()
+    }
+
+    /// A ray skips a volume only where the model takes no path through it (M6 W28b, `fog_volume_reached`): every ray
+    /// [`reaches`] turns away takes a depth of exactly 0 through the shape, as the shader's sum takes
+    /// `fog_volume_over`'s 0, and every ray that takes a path passes within the view's sphere (`reach_squared`); for a
+    /// turned box and ellipsoid, a thin one, the nature valley's mist, flat and wide, and hard-edged discs a quarter
+    /// metre, five centimetres and a millimetre thick (the least extent) seen along their thin axis from afar, where
+    /// the model's quadratic cancels and rays well past the disc's rim take a path. A sphere grown by the eye's distance
+    /// alone turns some of those away; rays just inside each shape's silhouette both reach and fog.
+    #[test]
+    fn a_ray_skips_only_the_fog_volumes_it_takes_no_path_through() {
+        let hard = |center: Vec3, radii: Vec3| FogVolume {
+            edge: 0.0,
+            ..mist(center, FogVolumeShape::Ellipsoid { radii }, 0.2)
+        };
+        let volumes = [
+            mist(
+                Vec3::new(4.0, 2.0, -30.0),
+                FogVolumeShape::Box { half_extents: Vec3::new(6.0, 2.0, 9.0) },
+                0.7,
+            ),
+            mist(
+                Vec3::new(-8.0, 3.0, -20.0),
+                FogVolumeShape::Ellipsoid { radii: Vec3::new(3.0, 5.0, 8.0) },
+                -1.1,
+            ),
+            mist(
+                Vec3::new(0.0, 1.0, -60.0),
+                FogVolumeShape::Ellipsoid { radii: Vec3::new(20.0, 0.05, 0.4) },
+                0.3,
+            ),
+            mist(
+                Vec3::new(30.0, 6.0, -900.0),
+                FogVolumeShape::Ellipsoid { radii: Vec3::new(150.0, 10.0, 150.0) },
+                0.0,
+            ),
+            hard(Vec3::new(50.0, 1.0, -40.0), Vec3::new(40.0, 0.25, 40.0)),
+            hard(Vec3::new(-60.0, 2.0, -80.0), Vec3::new(20.0, 0.05, 20.0)),
+            hard(Vec3::new(10.0, 0.0, 200.0), Vec3::new(30.0, 0.001, 30.0)),
+        ];
+        let gpu = handed(&volumes);
+        let read = gpu.volumes();
+        assert_eq!(read.len(), volumes.len());
+        let (mut skipped, mut fogged, mut short) = (0, 0, 0);
+        for (volume, slot) in read.iter().zip(&gpu.volumes) {
+            let center = Vec3::from_slice(&slot.center[..3]);
+            let extents = Vec3::from_slice(&slot.extents[..3]);
+            let size = extents.length();
+            for eye in [
+                Vec3::new(0.0, 2.0, 0.0),
+                center + Vec3::new(size * 1.5, 0.5, size),
+                Vec3::new(-2e3, 40.0, 3e3),
+                // Along the thin axis, from afar.
+                center + Vec3::new(3.0, 100.0, -2.0),
+                center + Vec3::new(-1.0, 200.0, 4.0),
+                center + Vec3::new(0.5, 1500.0, 0.25),
+            ] {
+                let reach = reach_squared(slot, eye);
+                // The sphere about the shape grown by the eye's distance alone, which the thin discs outrun.
+                let offset = center - eye;
+                let by_distance =
+                    extents.max_element().powi(2) * REACH_RADIUS + offset.length_squared() * REACH_DISTANCE;
+                let toward = offset.normalize();
+                // From straight at it to well past its silhouette, round every side, to the sky and stopping short.
+                let wide = (size / offset.length()).min(1.0).asin() * 1.5;
+                for step in 0..=120 {
+                    let apart = wide * step as f32 / 120.0;
+                    for turn in 0..48 {
+                        let dir = around(toward, apart, turn as f32 / 48.0);
+                        for distance in [SKY_DISTANCE, offset.length()] {
+                            let nearest = offset - dir * offset.dot(dir).clamp(0.0, distance);
+                            let depth = volume.depth(eye, dir, distance);
+                            if !reaches(slot, eye, dir, distance) {
+                                assert_eq!(
+                                    depth, 0.0,
+                                    "{slot:?} skipped from {eye} along {dir} to {distance}"
+                                );
+                                skipped += 1;
+                            } else if depth > 0.0 {
+                                fogged += 1;
+                            }
+                            if depth > 0.0 {
+                                assert!(
+                                    nearest.length_squared() <= reach,
+                                    "{slot:?} past the view's sphere from {eye}"
+                                );
+                                short +=
+                                    usize::from(volume.edge == 0.0 && nearest.length_squared() > by_distance);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(skipped > 20_000 && fogged > 20_000, "{skipped} skipped, {fogged} fogged");
+        assert!(short > 0, "the thin discs' rays past the distance's sphere that take a path");
+        // The margin is small for volumes near the eye: their squares within 4% of their bounding spheres'.
+        let eye = Vec3::new(0.0, 2.0, 0.0);
+        for (slot, bounding) in [(0, 6.0f32 * 6.0 + 2.0 * 2.0 + 9.0 * 9.0), (1, 8.0 * 8.0)] {
+            let reach = reach_squared(&gpu.volumes[slot], eye);
+            assert!(reach > bounding && reach < bounding * 1.04, "{reach} against {bounding}");
+        }
+    }
+
+    /// The main view sees the volumes its pixels' rays can reach (M6 W28b, `GpuFogVolumes::seen`): those in front,
+    /// the one round the eye and one across a side, never one behind the eye or one off a side by more than its grown
+    /// sphere; no ray through the view, out to its padded edge, takes a path through one it doesn't see. An eye off
+    /// its view's apex sees them all.
+    #[test]
+    fn the_main_view_sees_the_fog_volumes_its_rays_can_reach() {
+        use crate::view_cull::{Frustum, PAD_PIXELS};
+        let eye = Vec3::new(5.0, 3.0, 2.0);
+        let camera =
+            CameraData::look_at(eye, eye + Vec3::new(0.0, -0.1, -1.0), Vec3::Y, 0.9, 16.0 / 9.0, 0.05);
+        let size = (1920, 1080);
+        let frustum = Frustum::new(camera.proj * camera.view, size, PAD_PIXELS + 1.0);
+        let ball = |center: Vec3, radius: f32| {
+            mist(center, FogVolumeShape::Ellipsoid { radii: Vec3::splat(radius) }, 0.0)
+        };
+        // The view's half-width at 40 m in front: tan(0.45) · 16/9 · 40.
+        let half = 0.45f32.tan() * 16.0 / 9.0 * 40.0;
+        let volumes = [
+            ball(eye + Vec3::new(0.0, -4.0, -40.0), 5.0),
+            ball(eye, 2.0),
+            ball(eye + Vec3::new(0.0, 0.0, 30.0), 5.0),
+            ball(eye + Vec3::new(half + 4.0, -4.0, -40.0), 5.0),
+            ball(eye + Vec3::new(-(half + 12.0), -4.0, -40.0), 5.0),
+            mist(
+                eye + Vec3::new(0.0, 0.0, -500.0),
+                FogVolumeShape::Box { half_extents: Vec3::new(80.0, 10.0, 80.0) },
+                0.4,
+            ),
+        ];
+        let gpu = handed(&volumes);
+        let seen = gpu.seen(&frustum, eye);
+        assert_eq!(seen, 0b101011, "in front, round the eye, across the right side and far ahead: {seen:#b}");
+        let read = gpu.volumes();
+        let inverse = (camera.proj * camera.view).inverse();
+        // Rays through the view out to its padded edge, the jitter's half pixel past the last pixel's centre.
+        let edge = 1.0 + 1.0 / size.0 as f32;
+        let mut reached = [0; 6];
+        for y in 0..=40 {
+            for x in 0..=40 {
+                let ndc = Vec3::new((x as f32 / 20.0 - 1.0) * edge, (y as f32 / 20.0 - 1.0) * edge, 0.5);
+                let dir = (inverse.project_point3(ndc) - eye).normalize();
+                for (slot, volume) in read.iter().enumerate() {
+                    if volume.depth(eye, dir, SKY_DISTANCE) > 0.0 {
+                        assert!(seen & 1 << slot != 0, "{slot} unseen, yet {dir} reaches it");
+                        reached[slot] += 1;
+                    }
+                }
+            }
+        }
+        // And every volume it sees, some pixel's ray fogs.
+        assert!((0..6).all(|slot| (reached[slot] > 0) == (seen & 1 << slot != 0)), "{reached:?}");
+        // An eye off the view's apex (a camera whose position isn't its view's) sees every volume.
+        assert_eq!(gpu.seen(&frustum, eye + Vec3::new(0.0, 0.0, 1.0)), 0b111111);
+        assert_eq!(GpuFogVolumes::default().seen(&frustum, eye), 0);
     }
 
     /// The water's fog over a ray (M6 W4, the CPU's reference of `under_water_over`): a level camera straddling the

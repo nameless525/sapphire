@@ -2,7 +2,7 @@
 //! frames without density drawing as without fog, characters' share, and fog cards' fades,
 //! facings and order; fog volumes (M6 V2) and their darkness and lifts (M6 V3) against `Fog::ray_through`, and the sea's grid (M6 H1b) drawn through
 //! them, built with their constants on their first frame, at a load that declared them, or as a load's warm-up is
-//! taken in after the sea built without them. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
+//! taken in after the sea built without them; and the volumes a ray skips (M6 W28b) changing no pixel. Run with `cargo test -p sapphire_render --test gpu fog:: -- --ignored`.
 //!
 //! Scenes have no MSAA (temporal AA where a test is about it) and post that shows linear values
 //! as they are, so each pixel can be predicted: surfaces are emissive or black, and each pixel's
@@ -23,9 +23,9 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor};
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, Fog, FogLayer, FogLift, FogVolume, FogVolumeSettings,
-    FogVolumeShape, FramePacketRing, HeightFog, InstanceId, MaterialDrive, MaterialHandle, MeshHandle,
-    MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings, Renderer, SkyGradient, ToneCurve,
-    ViewData, Vignette, WaterLook,
+    FogVolumeShape, FogVolumeSkip, FramePacketRing, HeightFog, InstanceId, MaterialDrive, MaterialHandle,
+    MeshHandle, MeshInstance, Msaa, PipelineInventory, PostParams, RenderSettings, Renderer, SkyGradient,
+    ToneCurve, ViewData, Vignette, WaterLook,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -1295,6 +1295,108 @@ fn volumes_against_the_model(fog_volumes: FogVolumeSettings, dark: bool) {
     harness.lifts.clear();
     assert_eq!(harness.render().pixels, without.pixels);
     assert_eq!(harness.renderer.stats().fog.volumes_drawn, 0);
+}
+
+/// The fog volumes a ray skips change no pixel (M6 W28b): the volume scene, with a fog card, one more volume across
+/// the view's right side and one just off its left, drawn under each `FogVolumeSkip`, with MSAA and over temporal AA's
+/// jitter, is the same to the byte; the main view sees the four of the six its rays reach (not the one behind the eye
+/// nor the one off its left), whatever the arm, and the one across its side is drawn.
+#[test]
+#[ignore = "needs a GPU"]
+fn fog_volume_skips_change_no_pixel() {
+    let across = FogVolume {
+        center: Vec3::new(30.0, 3.0, -40.0),
+        shape: FogVolumeShape::Ellipsoid { radii: Vec3::splat(6.0) },
+        density: 0.3,
+        color: Some(Vec3::new(0.9, 0.6, 0.2)),
+        ..FogVolume::default()
+    };
+    // The view's sides run 27.4 m out at 40 m: that one's sphere crosses the right by 4 m, this one's ends 8 m short
+    // of the left.
+    let off = FogVolume { center: Vec3::new(-44.0, 3.0, -40.0), ..across };
+    let draw = |fog_volume_skip: FogVolumeSkip, temporal: bool, extra: bool| {
+        let msaa = if temporal { Msaa::Off } else { Msaa::X4 };
+        let mut harness =
+            Harness::new(RenderSettings { msaa, temporal, fog_volume_skip, ..RenderSettings::default() });
+        let floor = harness.material(&glowing(Vec3::new(0.1, 0.25, 0.05)));
+        let wall = harness.material(&glowing(Vec3::new(0.3, 0.15, 0.1)));
+        let mist = harness.material(&card(Vec3::new(0.8, 0.9, 1.0), 0.6, CardFacing::World));
+        let sheet = Rect {
+            center: Vec3::new(18.0, 3.0, -36.0),
+            normal: Vec3::Z,
+            across: Vec3::X,
+            width: 10.0,
+            height: 6.0,
+        };
+        let scene = harness.mesh(&mesh(vec![FLOOR.part(), WALL.part(), sheet.part()]), &[floor, wall, mist]);
+        harness.add(scene, Mat4::IDENTITY);
+        harness.camera = CameraData::look_at(
+            Vec3::new(0.0, 3.0, 0.0),
+            Vec3::new(0.0, 2.0, -20.0),
+            Vec3::Y,
+            1.2,
+            1.0,
+            0.05,
+        );
+        harness.sun.direction = -Vec3::new(0.2, 0.15, -1.0).normalize();
+        harness.sun.intensity = 1.0;
+        harness.fog = Fog {
+            near: FogLayer { color: Vec3::new(0.6, 0.5, 0.4), density: 0.002, start: 3.0 },
+            far: FogLayer { color: Vec3::new(0.9, 0.95, 1.0), density: 0.001, start: 20.0 },
+            height: HeightFog { color: Vec3::new(0.4, 0.5, 0.6), density: 0.01, falloff: 0.25, base: 0.0 },
+            sun_inscatter: Vec3::new(0.15, 0.1, 0.05),
+            characters: 0.25,
+        };
+        harness.volumes = volumes().to_vec();
+        if extra {
+            harness.volumes.extend([across, off]);
+        }
+        let frames: Vec<Vec<[u8; 4]>> =
+            (0..if temporal { 4 } else { 1 }).map(|_| harness.render().pixels).collect();
+        let stats = harness.renderer.stats().fog;
+        (frames, (stats.volumes_drawn, stats.volumes_in_view))
+    };
+    for temporal in [false, true] {
+        let (shipped, counts) = draw(FogVolumeSkip::View, temporal, true);
+        assert_eq!(counts, (6, 4), "temporal {temporal}");
+        for skip in [FogVolumeSkip::Off, FogVolumeSkip::Rays] {
+            let (frames, counts) = draw(skip, temporal, true);
+            assert_eq!(counts, (6, 4), "{skip:?}, temporal {temporal}: counted whatever the arm");
+            for (frame, (pixels, wanted)) in frames.iter().zip(&shipped).enumerate() {
+                let moved = pixels.iter().zip(wanted).filter(|(a, b)| a != b).count();
+                assert_eq!(moved, 0, "{skip:?} against the view's skip, temporal {temporal}, frame {frame}");
+            }
+        }
+        // The volume across the side is drawn: without the two, the right edge's pixels change.
+        let (without, counts) = draw(FogVolumeSkip::View, temporal, false);
+        assert_eq!(counts, (4, 3));
+        let (last, before) = (shipped.last().expect("a frame"), without.last().expect("a frame"));
+        let edge = (0..SIDE)
+            .filter(|&y| last[(y * SIDE + SIDE - 1) as usize] != before[(y * SIDE + SIDE - 1) as usize]);
+        assert!(edge.count() > 10, "temporal {temporal}");
+    }
+    // Off is a pipeline constant, which a device refuses for a program that doesn't declare it: every family the
+    // volumes' constants reach builds with it.
+    let mut off =
+        Harness::new(RenderSettings { fog_volume_skip: FogVolumeSkip::Off, ..RenderSettings::default() });
+    let inventory = PipelineInventory {
+        fog_volumes: true,
+        water: true,
+        ocean: true,
+        terrain: true,
+        ice: true,
+        precipitation: true,
+        beams: true,
+        effects: true,
+        effect_meshes: true,
+        stateless_effects: true,
+        decals: true,
+        foliage_field: true,
+        grass_trail: true,
+        ..PipelineInventory::default()
+    };
+    let built = off.renderer.prewarm(&inventory);
+    assert!(built > 20, "{built} built");
 }
 
 /// A box of fog over the sea west of x = 20 (M6 H1b's sea under fog volumes): from 2 m below the sea's surface at

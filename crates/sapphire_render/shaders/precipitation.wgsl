@@ -208,7 +208,7 @@ fn precipitation_sheet(vertex: u32, sheet: u32) -> PrecipitationVaryings {
     var out: PrecipitationVaryings;
     out.clip_position = precipitation_clip(world);
     out.uv = corner;
-    out.color = vec4<f32>(fogged(light, world, 1.0), layer.storm.z);
+    out.color = vec4<f32>(fogged_anywhere(light, world, 1.0), layer.storm.z);
     out.shape = PRECIPITATION_SHEET | (sheet << 4u);
     return out;
 }
@@ -417,7 +417,7 @@ fn vs_precipitation(
     var out: PrecipitationVaryings;
     out.clip_position = precipitation_clip(world);
     out.uv = corner;
-    out.color = vec4<f32>(fogged(light, position, 1.0), opacity);
+    out.color = vec4<f32>(fogged_anywhere(light, position, 1.0), opacity);
     out.shape = shape;
     return out;
 }

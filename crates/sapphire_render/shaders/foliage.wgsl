@@ -35,7 +35,7 @@
 //   the cards as the scene prepass cuts them, so their holes occlude nothing. **Distance
 //   desaturation** of the albedo, as the environment's.
 // - **Local lights** (R5's lists) light the diffuse through the same terminator and wrap.
-// - **Fog** (M1 W3) covers the final color, as it does every world pass's (`fogged` in
+// - **Fog** (M1 W3) covers the final color, as it does every world pass's (`fogged_pixel` in
 //   frame.wgsl): distance and height fog colored by the sky's horizon.
 // No specular: leaves are matte at the picture's scale.
 //
@@ -584,9 +584,9 @@ fn shade_foliage(in: FoliageVaryings) -> FoliageShade {
         color += albedo * local * occlusion;
     }
     var shaded: FoliageShade;
-    // The surface's final color, with the frame's fog over it (M1 W3, `fogged` in frame.wgsl,
+    // The surface's final color, with the frame's fog over it (M1 W3, `fogged_pixel` in frame.wgsl,
     // which every world pass shares): the one place it is produced.
-    shaded.color = fogged(color, in.world_position, 1.0);
+    shaded.color = fogged_pixel(color, in.world_position, 1.0);
     shaded.alpha = base.a;
     shaded.coverage = saturate((base.a - shading.x) / max(fwidth(base.a), 1e-4) + 0.5);
     return shaded;
@@ -1390,5 +1390,5 @@ fn fs_foliage_impostor(in: ImpostorVaryings) -> @location(0) vec4<f32> {
     if !kept {
         discard;
     }
-    return vec4<f32>(fogged(color, position, 1.0), 1.0);
+    return vec4<f32>(fogged_pixel(color, position, 1.0), 1.0);
 }

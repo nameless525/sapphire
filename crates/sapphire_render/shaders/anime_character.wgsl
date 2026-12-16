@@ -186,7 +186,7 @@
 // the hair. Writing depth turns early depth testing off, so the prepass test comes first and only
 // 2 × 2 quads with a pixel that passes it shade.
 //
-// Fog (M1 W3) covers the final color last (`fogged` in frame.wgsl), characters taking time of
+// Fog (M1 W3) covers the final color last (`fogged_pixel` in frame.wgsl), characters taking time of
 // day's share of it (`fog_share`) and anything else drawn in this family the world's. The rim and
 // the hair's highlight are lit inside it, and eyes through hair end in it too, at the eye's own
 // position with its character's share (M1 C5), as the surface under them does.
@@ -1995,7 +1995,7 @@ fn character_pixel(in: CharacterVaryings) -> CharacterPixel {
     }
     // The final color, with the frame's fog over it (M1 W3): characters take their share of it,
     // so they stay readable where the world melts into the sky. One variable, at the one exit.
-    let color = vec4<f32>(fogged(shaded.color, in.world_position, fog_share(in.character)), alpha);
+    let color = vec4<f32>(fogged_pixel(shaded.color, in.world_position, fog_share(in.character)), alpha);
     return CharacterPixel(color, shaded.kept, shaded.fade, shaded.region);
 }
 
@@ -2081,7 +2081,7 @@ fn through_hair(in: CharacterVaryings) -> ThroughHairPixel {
     // The final color, at the one exit.
     let alpha = fade * shaded.through_hair;
     var drawn: ThroughHairPixel;
-    drawn.out.color = vec4<f32>(fogged(shaded.color, in.world_position, fog_share(in.character)), alpha);
+    drawn.out.color = vec4<f32>(fogged_pixel(shaded.color, in.world_position, fog_share(in.character)), alpha);
     drawn.out.depth = min(hair_depth * THROUGH_HAIR_DEPTH_NUDGE, 1.0);
     drawn.kept = passes && shaded.kept && alpha > 0.0;
     drawn.region = shaded.region;

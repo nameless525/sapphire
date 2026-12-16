@@ -339,8 +339,9 @@ fn outline_pixel(in: OutlineVaryings) -> OutlinePixel {
     // at the hull.
     // Hulls unlit (M6 B6's switch) take their color alone, and the lighting above compiles away.
     let line_color = select(mix(line, lit_line, style.y), line, style.y <= 0.0 || MEASURE_UNLIT_HULLS);
-    // The final color, in one variable at the one exit.
-    let color = vec4<f32>(fogged(line_color, in.world_position, fog_share(in.character)), world);
+    // The final color, in one variable at the one exit. The hull's surface point, not its pixel, lies on the ray
+    // fogged, up to a line's width across the screen from it, so it takes every fog volume (M6 W28b).
+    let color = vec4<f32>(fogged_anywhere(line_color, in.world_position, fog_share(in.character)), world);
     return OutlinePixel(color, kept, fade, region);
 }
 

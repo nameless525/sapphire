@@ -178,6 +178,10 @@ struct ViewUniforms {
     // one); y, the narrowest line the target's samples draw without gaps, in its pixels (1
     // single-sampled, 1/n under n× MSAA).
     lines: vec4<f32>,
+    // x: the frame's fog volumes a ray through this view's pixels can reach, a bit each by its slot (M6 W28b,
+    // `fog::GpuFogVolumes::seen`; see "Fog volumes" below): in the main view those its frustum doesn't leave out,
+    // in every other view all of them. yzw: 0.
+    fog_volumes: vec4<u32>,
 }
 
 struct InstanceData {
@@ -722,7 +726,7 @@ fn character_ambient_light(ambient: CharacterAmbient, n: vec3<f32>) -> vec3<f32>
 // Fog (M1 W3, `sapphire_render::fog`, whose docs have the design): two distance layers and an
 // exponential height layer, mixed by their optical depths along the view ray, the far one
 // colored by the sky's horizon, with the key light scattered forward through them. Every world
-// pass applies it at its final color (`fogged`), the sky as at infinite distance (`fogged_sky`),
+// pass applies it at its final color (`fogged_pixel`), the sky as at infinite distance (`fogged_sky`),
 // so distant geometry melts into the sky without a seam. `Fog::ray` is the same function on the
 // CPU; keep the two in step.
 
@@ -766,6 +770,22 @@ override FOG_UNDER_WATER: bool = false;
 // A ray's direction component under this, in a volume's frame, is this in the box's slab test
 // (`sapphire_look::fog::volume`'s `LEAST_COMPONENT`).
 const FOG_VOLUME_LEAST_COMPONENT: f32 = 1e-30;
+// Whether a ray skips the fog volumes it can't reach (M6 W28b, `fog::override_constant::VOLUME_SKIP`): those its
+// view can't see (`view.fog_volumes`) and those it passes wide of (`fog_volume_reached`). Each would add a path of
+// exactly 0, so the sums are the same. Off only in the arm that prices the skip (`--fog-volume-skip off`), which
+// walks every volume as before it.
+override FOG_VOLUME_SKIP: bool = true;
+// Every fog volume a frame has, by its bit: what a ray that may leave the view takes (`fog_ray`).
+const FOG_EVERY_VOLUME: u32 = 0xffffffffu;
+// How far past a fog volume a ray must pass to skip it (M6 W28b, `fog::REACH_RADIUS`, `fog::REACH_DISTANCE` and
+// `fog::REACH_SCALED`), far past any rounding of the shape's own test (`fog_volume_span`). A box: within its
+// half-diagonal squared times the first, plus the distance squared from the eye to its centre times the second. An
+// ellipsoid, in its own frame, where it is the unit sphere: within the first, plus the eye's distance squared there
+// times the third, which outgrows the quadratic's cancellation (its discriminant off by under 17 units in the last
+// place of the eye's distance squared times the step's, so the margin is 15 times that).
+const FOG_VOLUME_REACH_RADIUS: f32 = 1.015625;
+const FOG_VOLUME_REACH_DISTANCE: f32 = 0.0009765625;
+const FOG_VOLUME_REACH_SCALED: f32 = 0.0000152587890625;
 
 // Whether the frame has fog: some layer has a density, or it has a fog volume. A uniform branch on it
 // keeps frames without fog exactly as they were.
@@ -856,15 +876,35 @@ struct FogVolumeSpan {
     span: vec2<f32>,
 }
 
-// `volume`'s span of the ray from `eye` along the unit vector `dir` (M6 Z3): the one intersection every walk
-// through the fog volumes takes, `fog_volume_path`'s and the beams' (`beams.wgsl`'s `beam_volumes`).
-fn fog_volume_span(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>) -> FogVolumeSpan {
+// The ray from `eye` along the unit vector `dir` in `volume`'s own frame, where it is the unit sphere or cube: where
+// the eye stands and the ray's step a meter along it (M6 W28b). Worked out once a volume a ray and read by both the
+// reach test (`fog_volume_reached`) and the span, so the two see the same floats however a compiler fuses the
+// turn's products.
+struct FogVolumeFrame {
+    origin: vec3<f32>,
+    step: vec3<f32>,
+}
+
+fn fog_volume_frame(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>) -> FogVolumeFrame {
     let c = volume.turn.x;
     let s = volume.turn.y;
     let extents = volume.extents.xyz;
     let offset = eye - volume.center.xyz;
     let origin = vec3<f32>(c * offset.x - s * offset.z, offset.y, s * offset.x + c * offset.z) / extents;
     let step = vec3<f32>(c * dir.x - s * dir.z, dir.y, s * dir.x + c * dir.z) / extents;
+    return FogVolumeFrame(origin, step);
+}
+
+// `volume`'s span of the ray from `eye` along the unit vector `dir` (M6 Z3): the one intersection every walk
+// through the fog volumes takes, `fog_volume_path`'s and the beams' (`beams.wgsl`'s `beam_volumes`).
+fn fog_volume_span(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>) -> FogVolumeSpan {
+    return fog_volume_span_in(volume, fog_volume_frame(volume, eye, dir));
+}
+
+// `fog_volume_span` of the ray `local` in `volume`'s frame (`fog_volume_frame`).
+fn fog_volume_span_in(volume: FogVolumeUniforms, local: FogVolumeFrame) -> FogVolumeSpan {
+    let origin = local.origin;
+    let step = local.step;
     var span = vec2<f32>(0.0);
     if volume.turn.z > 0.5 {
         let least = vec3<f32>(FOG_VOLUME_LEAST_COMPONENT);
@@ -932,7 +972,46 @@ fn fog_volume_over(
 // (`FogVolume::path` on the CPU): found through its shape in its own frame (`fog_volume_span`), its density
 // thinning with height and its edge softened by how deep the path's middle lies (`fog_volume_over`).
 fn fog_volume_path(volume: FogVolumeUniforms, eye: vec3<f32>, dir: vec3<f32>, distance: f32) -> FogVolumePath {
-    return fog_volume_over(volume, fog_volume_span(volume, eye, dir), eye, dir, distance);
+    return fog_volume_path_in(volume, fog_volume_frame(volume, eye, dir), eye, dir, distance);
+}
+
+// `fog_volume_path` of the ray already in `volume`'s frame as `local` (`fog_volume_frame`, M6 W28b).
+fn fog_volume_path_in(
+    volume: FogVolumeUniforms,
+    local: FogVolumeFrame,
+    eye: vec3<f32>,
+    dir: vec3<f32>,
+    distance: f32,
+) -> FogVolumePath {
+    return fog_volume_over(volume, fog_volume_span_in(volume, local), eye, dir, distance);
+}
+
+// Whether the ray from `eye` along the unit vector `dir` to what lies `distance` meters along it may reach `volume`
+// (M6 W28b, `fog::reaches` on the CPU): whether its nearest point to the centre lies within the volume grown past
+// any rounding of its shape's own test (`FOG_VOLUME_REACH_*`). A box: the sphere about it, by its half-diagonal. An
+// ellipsoid: in its own frame, the ray `local` the span takes too (`fog_volume_frame`), where it is the unit sphere;
+// the nearest point is found there, not through the quadratic, so the test doesn't cancel as the quadratic does for
+// a thin one seen along its thin axis from afar. One it can't reach takes a path of exactly 0 through it
+// (`fog_volume_over`'s `select`), so skipping it changes nothing.
+fn fog_volume_reached(
+    volume: FogVolumeUniforms,
+    local: FogVolumeFrame,
+    eye: vec3<f32>,
+    dir: vec3<f32>,
+    distance: f32,
+) -> bool {
+    let offset = volume.center.xyz - eye;
+    // From the centre to the nearest point of the ray.
+    let apart = offset - dir * clamp(dot(offset, dir), 0.0, distance);
+    let extents = volume.extents.xyz;
+    let boxed = dot(apart, apart)
+        <= dot(extents, extents) * FOG_VOLUME_REACH_RADIUS + dot(offset, offset) * FOG_VOLUME_REACH_DISTANCE;
+    let origin = local.origin;
+    let step = local.step;
+    let along = clamp(-dot(origin, step) / max(dot(step, step), FOG_VOLUME_LEAST_COMPONENT), 0.0, distance);
+    let nearest = origin + step * along;
+    let round = dot(nearest, nearest) <= FOG_VOLUME_REACH_RADIUS + dot(origin, origin) * FOG_VOLUME_REACH_SCALED;
+    return select(round, boxed, volume.turn.z > 0.5);
 }
 
 // The shortest path a lifted share is measured over, meters (`sapphire_look::fog::volume`'s `MIN_PATH`).
@@ -1012,8 +1091,21 @@ fn fog_depths(rise: f32, length: f32, start: f32, height: f32) -> vec3<f32> {
 }
 
 // The fog over the ray from `eye` along the unit vector `dir` to what lies `distance` meters
-// along it, `share` of it.
+// along it, `share` of it: for a ray that may leave the view (a vertex's, an outline hull's), every
+// fog volume of the frame's.
 fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay {
+    return fog_ray_over(eye, dir, distance, share, FOG_EVERY_VOLUME);
+}
+
+// `fog_ray` for a ray through one of the view's own pixels, to a point on it (M6 W28b): only the fog
+// volumes the view can see (`view.fog_volumes`), since no such ray reaches the others.
+fn fog_pixel_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay {
+    return fog_ray_over(eye, dir, distance, share, view.fog_volumes.x);
+}
+
+// `fog_ray`, taking only the frame's fog volumes whose bits `volumes` has, by their slots (M6 W28b):
+// the others add exactly nothing to the ray, which is why it may skip them.
+fn fog_ray_over(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32, volumes: u32) -> FogRay {
     if share == 0.0 {
         if FOG_UNDER_WATER {
             return under_water_over(FogRay(1.0, vec3<f32>(0.0), vec3<f32>(0.0)), eye, dir, distance);
@@ -1051,6 +1143,7 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
     // layers' sums are written again here rather than shared with the lines above, which stay as they were
     // without volumes (Metal reassociates across a change of either, `render-core`'s shader rules).
     // A frame with none takes the ray as it was, by a uniform branch on the frame's count, inside the constant's.
+    // One whose volumes the ray skips every one of still takes this branch, adding nothing (M6 W28b).
     if FOG_VOLUMES > 0u {
         let count = min(frame.fog_volumes.count.x, FOG_VOLUMES);
         if count > 0u {
@@ -1060,15 +1153,23 @@ fn fog_ray(eye: vec3<f32>, dir: vec3<f32>, distance: f32, share: f32) -> FogRay 
             // light by its unlit share, on a uniform branch, so a frame with no dark volume adds as it did.
             var dark = 0.0;
             for (var i = 0u; i < count; i += 1u) {
-                let volume = frame.fog_volumes.volumes[i];
-                let path = fog_volume_path(volume, eye, dir, distance);
-                let along = path.depth;
-                depth += along;
-                lit += volume.color.rgb * along;
-                if volume.turn.w > 0.0 {
-                    let unlit = fog_unlit(volume.turn.w, eye, dir, path.enter, path.leave);
-                    lit -= volume.color.rgb * (along * unlit);
-                    dark += along * unlit;
+                // A volume the ray can't reach adds a path of exactly 0 (M6 W28b): skipped where `volumes` leaves
+                // it out, a uniform branch, and where the ray passes wide of it. No early exit (WARP's compiler).
+                if !FOG_VOLUME_SKIP || (volumes & (1u << i)) != 0u {
+                    let volume = frame.fog_volumes.volumes[i];
+                    // The ray in the volume's frame, once, for the reach test and the span alike.
+                    let local = fog_volume_frame(volume, eye, dir);
+                    if !FOG_VOLUME_SKIP || fog_volume_reached(volume, local, eye, dir, distance) {
+                        let path = fog_volume_path_in(volume, local, eye, dir, distance);
+                        let along = path.depth;
+                        depth += along;
+                        lit += volume.color.rgb * along;
+                        if volume.turn.w > 0.0 {
+                            let unlit = fog_unlit(volume.turn.w, eye, dir, path.enter, path.leave);
+                            lit -= volume.color.rgb * (along * unlit);
+                            dark += along * unlit;
+                        }
+                    }
                 }
             }
             let layers = frame.fog.near.rgb * mixed.x + frame.fog.far.rgb * horizon * mixed.y
@@ -1096,8 +1197,23 @@ fn apply_fog(color: vec3<f32>, ray: FogRay) -> vec3<f32> {
 
 // A world surface's final color at `position` with the frame's fog over it, `share` of it (1 for
 // the world, `fog_share` for an instance's). A uniform branch: without fog, `color` exactly.
-// One exit (WARP's compiler, see the outline shader).
-fn fogged(color: vec3<f32>, position: vec3<f32>, share: f32) -> vec3<f32> {
+// One exit (WARP's compiler, see the outline shader). For a fragment whose `position` lies on its
+// own pixel's ray (`fog_pixel_ray`); a vertex's, or a point drawn elsewhere on screen, takes
+// `fogged_anywhere`.
+fn fogged_pixel(color: vec3<f32>, position: vec3<f32>, share: f32) -> vec3<f32> {
+    var result = color;
+    if fog_on() {
+        let offset = position - view.position.xyz;
+        let distance = length(offset);
+        let dir = offset / max(distance, 1e-6);
+        result = apply_fog(color, fog_pixel_ray(view.position.xyz, dir, distance, share));
+    }
+    return result;
+}
+
+// `fogged_pixel` for a `position` that may lie off the view, or on a pixel's ray other than the one drawn (M6 W28b): a
+// vertex's, or an outline hull's surface point, which the hull draws pushed across the screen. Every fog volume.
+fn fogged_anywhere(color: vec3<f32>, position: vec3<f32>, share: f32) -> vec3<f32> {
     var result = color;
     if fog_on() {
         let offset = position - view.position.xyz;
@@ -1109,11 +1225,11 @@ fn fogged(color: vec3<f32>, position: vec3<f32>, share: f32) -> vec3<f32> {
 }
 
 // The sky's color in the unit direction `dir` with the frame's fog over it, as at infinite
-// distance.
+// distance: a pixel's (`fog_pixel_ray`).
 fn fogged_sky(color: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     var result = color;
     if fog_on() {
-        result = apply_fog(color, fog_ray(view.position.xyz, dir, FOG_SKY_DISTANCE, 1.0));
+        result = apply_fog(color, fog_pixel_ray(view.position.xyz, dir, FOG_SKY_DISTANCE, 1.0));
     }
     return result;
 }

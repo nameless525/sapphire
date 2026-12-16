@@ -632,8 +632,8 @@
 //!   where the prepass's ID is the character's own hair and the eye lies within the material's
 //!   distance behind it, at the material's opacity faded as the camera turns from head-forward
 //!   past its yaw and pitch, at the hair's depth nudged nearer, so what hides the hair hides
-//!   them, and fogged as the surface is (`fogged` at the eye's own position with its character's
-//!   share, M1 W3). The rim and the hair's highlight are lit before the surface's one `fogged`.
+//!   them, and fogged as the surface is (`fogged_pixel` at the eye's own position with its character's
+//!   share, M1 W3). The rim and the hair's highlight are lit before the surface's one `fogged_pixel`.
 //!   Writing depth turns early depth testing off, so the pass tests the prepass first and shades
 //!   only the 2 × 2 quads with a pixel under the character's own hair (an answer made the same
 //!   across each quad, so the shading's derivatives hold).
@@ -672,7 +672,7 @@
 //!   derivatives (no tangents). Offset-limited, so it never runs off at grazing angles.
 //! - **Highlights** drift (a 2 : 3 Lissajous across the model's front, in the vertex stage) and
 //!   sparkle (a sharpened sine), on the packet's time (R4), at a phase per instance slot.
-//! - **Fog:** every layer ends in `fogged` with its character's share, as the surface does.
+//! - **Fog:** every layer ends in `fogged_pixel` with its character's share, as the surface does.
 //!
 //! # Material layers and the proximity fade (M1 C7)
 //!
@@ -769,7 +769,7 @@
 //!   spec's screen-space edge pass, a later desktop option; props that should read like
 //!   characters use the anime character family.
 //! - **The final color** is produced in one place at the end of the fragment shader, where the
-//!   frame's fog joins it (`fogged`, M1 W3).
+//!   frame's fog joins it (`fogged_pixel`, M1 W3).
 //!
 //! # Shadows (M1 R4)
 //!
@@ -1065,8 +1065,8 @@ pub use debug_view::{CullPose, DebugView, DebugViewStats, StreamedTops};
 pub use draw::{DrawRuns, RunStats};
 pub use environment::{EnvironmentSettings, EnvironmentSpecular, ProbeLookup};
 pub use fog::{
-    BeamFogVolumes, FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings, LateFogVolumes,
-    MAX_UNDERWATER_DENSITY, Underwater, WATERLINE_BAND,
+    BeamFogVolumes, FOG_LIFT_SLOTS, FOG_VOLUME_SLOTS, FogStats, FogVolumeSettings, FogVolumeSkip,
+    LateFogVolumes, MAX_UNDERWATER_DENSITY, Underwater, WATERLINE_BAND,
 };
 pub use foliage::{FoliageSettings, FoliageWeather, FoliageWeatherStats, LocalAir};
 pub use foliage_field::{

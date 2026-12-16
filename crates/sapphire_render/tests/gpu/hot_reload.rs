@@ -276,7 +276,7 @@ fn upload(renderer: &mut Renderer, mesh: &Mesh) -> MeshHandle {
 
 const SKY_RETURN: &str = "return vec4<f32>(fogged_sky(color, dir), 1.0);";
 const CHARACTER_COLOR: &str =
-    "let color = vec4<f32>(fogged(shaded.color, in.world_position, fog_share(in.character)), alpha);";
+    "let color = vec4<f32>(fogged_pixel(shaded.color, in.world_position, fog_share(in.character)), alpha);";
 
 #[test]
 #[ignore = "needs a GPU"]

@@ -74,7 +74,7 @@
 //   windows rest pale by day and glow at night under one exposure, while a sign that glows by
 //   day too keeps its light.
 // - **Fog** (M1 W3) covers the final color, lit and emitting, as it does every world pass's
-//   (`fogged` in frame.wgsl): distance and height fog colored by the sky's horizon.
+//   (`fogged_pixel` in frame.wgsl): distance and height fog colored by the sky's horizon.
 //
 // Local lights (M1 R5) come from the same lists the anime character shader walks (the pixel's
 // cluster on desktop, its instance's list on mobile; `light_list`). Each lights the diffuse
@@ -1023,10 +1023,10 @@ fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
     if material_has_texture(modes, ENVIRONMENT_EMISSION) {
         emission *= sample_material(emission_map, swizzles, ENVIRONMENT_EMISSION, uv).rgb;
     }
-    // The surface's final color, lit and emitting, with the frame's fog over it (M1 W3, `fogged`
+    // The surface's final color, lit and emitting, with the frame's fog over it (M1 W3, `fogged_pixel`
     // in frame.wgsl, which every world pass shares): the one place it is produced. Opaque passes
     // keep alpha 1; transparent ones blend by their coverage.
-    let final_color = fogged(color + emission, in.world_position, 1.0);
+    let final_color = fogged_pixel(color + emission, in.world_position, 1.0);
     if !kept {
         discard;
     }

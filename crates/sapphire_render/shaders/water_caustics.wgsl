@@ -146,7 +146,7 @@ fn fs_water_dive(in: DiveVaryings) -> @location(0) vec4<f32> {
     // (`sapphire_stage::water`): 3/8 of one over the material's clear depth. The pixel already has the frame's fog
     // over it, the water's, the air's layers' and its volumes', which the light lies behind as what it falls on does.
     let clear = under * water.color.a * (8.0 / 3.0);
-    let through = exp(-CAUSTIC_DEEP * clear) * fog_ray(view.position.xyz, dir, distance, 1.0).transmittance;
+    let through = exp(-CAUSTIC_DEEP * clear) * fog_pixel_ray(view.position.xyz, dir, distance, 1.0).transmittance;
     let wet = select(0.0, 1.0, depth > 0.0 && under > 0.0 && entry < 0.0);
     let shown = wet * through * smoothstep(0.0, CAUSTIC_FOCUS, under) * cascade_visibility_once(position, n);
     var light = vec3<f32>(0.0);

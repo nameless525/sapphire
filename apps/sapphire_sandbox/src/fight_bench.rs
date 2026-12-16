@@ -1858,6 +1858,7 @@ mod tests {
                                 || arg.starts_with("--effect-terms")
                                 || arg.starts_with("--fog-volumes")
                                 || arg == "--late-fog-volumes"
+                                || arg == "--fog-volume-skip"
                                 || arg.starts_with("--temporal-upscaler")
                                 || arg == "metal-fx"
                                 || arg == "--ripples"

@@ -61,7 +61,7 @@
 //! surface's depth (the scene prepass's) inside the grid, and to the grid's far end for the sky and everything past
 //! [`FAR`], since the light gathered in front of a surface is the same whatever lies behind it. So the value at the
 //! far end carries on and there is no step there. Characters, where the character prepass says one is nearest, take
-//! their share of it ([`Fog::characters`]), as `fogged` gives them.
+//! their share of it ([`Fog::characters`]), as `fogged_pixel` gives them.
 //!
 //! **Water stops it (M6 V14b).** The scene prepass doesn't draw water, so a pixel of a lake would take the air's
 //! light down to the lake's bed. The composite's depth is the nearer of the prepass's and the water's rest depth
@@ -127,7 +127,7 @@
 //! - **A beamed lamp has no halo past its cone:** the grid leaves a lamp whose beam draws to the beam alone, so its
 //!   light lifts no air outside the authored cone. Which lights are left goes by position (a beam stands at its
 //!   light's): a beamless light at the very spot of a beamed one is left with it.
-//! - **Characters' share is linear:** the gathered light is scaled by it, where `fogged` scales optical depth.
+//! - **Characters' share is linear:** the gathered light is scaled by it, where `fogged_pixel` scales optical depth.
 //! - **Water stops it only where reflections trace:** with screen-space reflections off (`--ssr off`) there's no
 //!   rest depth, and a lake takes the air's light to its bed; the sea's plane stops it on every tier with the grid.
 //! - **The effect meshes and the stateless particles don't look it up,** and a sprite's lookup is per vertex, so a

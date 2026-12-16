@@ -299,10 +299,16 @@ pub struct Seen {
     /// The arm that must show it; every arm where none is named.
     #[serde(default)]
     pub arm: Option<String>,
-    /// The least it must read, in every round, on every tier but those `tier_least` names.
+    /// The least it must read, in every round, on every tier it judges but those `tier_least` names.
     pub least: u64,
     #[serde(default)]
     pub tier_least: BTreeMap<String, u64>,
+    /// The tiers it judges, by name; every tier the run is on where empty (M6 line 52). For a row some tier's walk
+    /// can't make: on Mobile-Low the forest walk is past the field's cap on every frame, which ends each fade the
+    /// frame it starts, so `field chunks fading` reads 0 there and `field fades over the cap` says the switch took.
+    /// Each tier the run is on is judged by at least one of its `seen`.
+    #[serde(default)]
+    pub tiers: Vec<String>,
     /// Which of the phase's figures must reach it: the median, unless the subject is in fewer frames.
     #[serde(default)]
     pub at: SeenAt,
@@ -315,6 +321,11 @@ impl Seen {
     /// The least on `tier`.
     pub fn least_on(&self, tier: &str) -> u64 {
         self.tier_least.get(tier).copied().unwrap_or(self.least)
+    }
+
+    /// Whether it judges `tier` ([`Seen::tiers`]).
+    pub fn judges(&self, tier: &str) -> bool {
+        self.tiers.is_empty() || self.tiers.iter().any(|named| named == tier)
     }
 }
 
@@ -591,16 +602,34 @@ impl ScaleBench {
                         seen.row
                     ));
                 }
-                if seen.least == 0 || seen.tier_least.iter().any(|(tier, least)| !run.on(tier) || *least == 0)
+                // A tier of the manifest's that the run is on: `on` alone holds any name for a run on every tier.
+                let runs_on = |tier: &str| tiers.contains(tier) && run.on(tier);
+                if seen.least == 0
+                    || (seen.tier_least.iter())
+                        .any(|(tier, least)| !runs_on(tier) || !seen.judges(tier) || *least == 0)
                 {
                     return Err(format!(
-                        "{what}: its `seen` {:?} needs a least above 0, on tiers the run is on",
+                        "{what}: its `seen` {:?} needs a least above 0, on tiers the run is on and it judges",
+                        seen.row
+                    ));
+                }
+                let mut judged = BTreeSet::new();
+                if let Some(tier) =
+                    seen.tiers.iter().find(|tier| !runs_on(tier) || !judged.insert(tier.as_str()))
+                {
+                    return Err(format!(
+                        "{what}: its `seen` {:?} judges {tier:?}: each of its `tiers` once, a tier the run is on",
                         seen.row
                     ));
                 }
             }
             let mine: Vec<&str> =
                 self.tiers.iter().map(|tier| tier.name.as_str()).filter(|tier| run.on(tier)).collect();
+            if !run.seen.is_empty()
+                && let Some(tier) = mine.iter().find(|tier| !run.seen.iter().any(|seen| seen.judges(tier)))
+            {
+                return Err(format!("{what}: no `seen` judges {tier}, which it runs on"));
+            }
             for (tier, by) in &run.counted_by {
                 let counts = self.runs.iter().any(|other| {
                     other.name == *by && !other.timed && other.variants.is_empty() && other.devices.is_empty()
@@ -611,10 +640,13 @@ impl ScaleBench {
                     ));
                 }
             }
-            let uncounted = mine.iter().find(|tier| !run.counted_by.contains_key(**tier));
-            if let Some(tier) = uncounted
-                && (run.seen.iter().any(|seen| seen.counted) || !run.counted_by.is_empty())
-            {
+            // A tier needs a counting run where a counted `seen` judges it, or where the run names one for any tier.
+            let uncounted = mine.iter().find(|tier| {
+                !run.counted_by.contains_key(**tier)
+                    && (run.seen.iter().any(|seen| seen.counted && seen.judges(tier))
+                        || !run.counted_by.is_empty())
+            });
+            if let Some(tier) = uncounted {
                 return Err(format!("{what}: `counted_by` names no counting run for {tier}"));
             }
             if let Some(share) = &run.share {
@@ -1287,6 +1319,66 @@ mod tests {
         assert!(timed.contains("a counting run of one arm"), "{timed}");
         let share = with("share: Some((of: \"the water\", row: 40, part: \"draws\"))");
         assert!(share.contains("against a `whole` row or a `cap`"), "{share}");
+    }
+
+    /// A `seen`'s `tiers` (M6 line 52) parse, name only tiers the run is on, each once, leave no tier unjudged, and
+    /// hold its `tier_least` to the tiers it judges.
+    #[test]
+    fn a_seens_tiers_are_the_runs_and_judge_only_those() {
+        // `tour` runs on both tiers, `lods` on Desktop-Low alone.
+        let tour = |fields: &str| {
+            small().replace(
+                "frames: Lap, read: [Cpu, Gpu, Counts]),",
+                &format!("frames: Lap, read: [Cpu, Gpu, Counts], {fields}),"),
+            )
+        };
+        let both = tour(
+            "seen: [(row: \"draws\", least: 2, tiers: [\"desktop-low\"]), \
+             (row: \"marks\", least: 1, tier_least: {\"mobile-low\": 3}, tiers: [\"mobile-low\"], at: Worst)]",
+        );
+        let manifest = ScaleBench::parse(&both).expect("parses");
+        let seen = &manifest.run("tour").unwrap().seen;
+        assert_eq!(seen[0].tiers, ["desktop-low"]);
+        assert!(seen[0].judges("desktop-low") && !seen[0].judges("mobile-low"));
+        assert!(seen[1].judges("mobile-low") && !seen[1].judges("desktop-low"));
+        assert_eq!((seen[1].least_on("mobile-low"), seen[1].at), (3, SeenAt::Worst));
+        let anywhere = ScaleBench::parse(&small()).unwrap();
+        let plain = Seen {
+            row: "draws".into(),
+            arm: None,
+            least: 1,
+            tier_least: BTreeMap::new(),
+            tiers: Vec::new(),
+            at: SeenAt::P50,
+            counted: false,
+        };
+        assert!(anywhere.tiers.iter().all(|tier| plain.judges(&tier.name)), "none named judges every tier");
+
+        let refused = |text: String| ScaleBench::parse(&text).map(|_| ()).unwrap_err();
+        let lacks = refused(small().replace(
+            "rows: [\"triangles\"], beside",
+            "rows: [], seen: [(row: \"draws\", least: 1, tiers: [\"mobile-low\"])], beside",
+        ));
+        assert!(
+            lacks.contains("judges \"mobile-low\": each of its `tiers` once, a tier the run is on"),
+            "{lacks}"
+        );
+        let unknown =
+            refused(tour("seen: [(row: \"draws\", least: 1, tiers: [\"desktop-low\", \"mobile-lo\"])]"));
+        assert!(unknown.contains("judges \"mobile-lo\""), "{unknown}");
+        let twice =
+            refused(tour("seen: [(row: \"draws\", least: 1, tiers: [\"desktop-low\", \"desktop-low\"])]"));
+        assert!(twice.contains("each of its `tiers` once"), "{twice}");
+        let unjudged = refused(tour("seen: [(row: \"draws\", least: 1, tiers: [\"desktop-low\"])]"));
+        assert!(unjudged.contains("no `seen` judges mobile-low, which it runs on"), "{unjudged}");
+        let least_elsewhere = refused(tour(
+            "seen: [(row: \"draws\", least: 1, tier_least: {\"mobile-low\": 2}, tiers: [\"desktop-low\"]), \
+             (row: \"marks\", least: 1, tiers: [\"mobile-low\"])]",
+        ));
+        assert!(least_elsewhere.contains("on tiers the run is on and it judges"), "{least_elsewhere}");
+        let least_unknown =
+            refused(tour("seen: [(row: \"draws\", least: 1, tier_least: {\"mobile-lo\": 2})]"));
+        assert!(least_unknown.contains("on tiers the run is on"), "{least_unknown}");
     }
 
     #[test]

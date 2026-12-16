@@ -9,6 +9,14 @@
 // The fields are `bench/scale.ron`'s, and its header says what each means; `settles` is this manifest's. The probes
 // serve no exit test, so none says `serves`, and the report gives no verdicts, only what each run settles.
 //
+// What proves a probe's subject drew (M6 Z3) is its `seen`: a count row each, and the least it must read in every
+// round (or half the same arm's most, where that is more), below which the report prints "not seen" in place of
+// its times and fails. It reads the row's median, or its p95 or its most (`at`) for a subject in fewer frames: the
+// p95 of a row nonzero on fewer than one frame in twenty is 0, so a sparse row (a reshow every 30 frames, a wade,
+// a level switch) reads its most. It judges every tier the run is on, or only those its `tiers` names (M6 line 52)
+// where a tier's walk can't make its row, and another `seen` judges that tier by the row it does make; every tier
+// a run is on is judged by one at least. A probe with no count to say it says why (`unseen`).
+//
 // What they stand on. Every probe in the district pins its probe grid and reflection probes off
 // (`--no-probe-grid --no-reflection-probes`), as `bench/scale.ron`'s M5 units do, so each prices the frame M5
 // measured and the packages' rows quote; `cutin-supersample` alone is M6 B5's fight that ships, at midday with both,
@@ -2607,11 +2615,17 @@
             // (it cuts as the main pass does). The kill line (G2c's row): the crossfade over 0.1 ms of
             // Desktop-High's `gpu main` or 0.05 ms of Mobile-Low's, or more `field draws over the cap` than
             // `pop` on a tier; it then ships off on that tier, and the switch pops. Since G2f the phones'
-            // `crossfade` arm can't price a fade: a frame over the cap with a tree kind that draws impostors
-            // ends its fades before the cut (`field fades over the cap` counts those too), and their walk is
-            // over the cap on every frame, so on the phones the arm reads as `pop` and its cap row says
+            // `crossfade` arm can't price a fade where the walk passes the cap: a frame over the cap with a tree
+            // kind that draws impostors ends its fades before the cut (`field fades over the cap` counts those
+            // too), so where the walk is over the cap on every frame the arm reads as `pop` and its cap row says
             // nothing of fades (the phones' verdict, pop, was taken before G2f). The desktops never pass their
-            // cap on this walk, so their arms and the kill line read as before.
+            // cap on this walk, so their arms and the kill line read as before. So what proves the arm took is
+            // each tier's own row (M6 line 52). On the desktops it is `field chunks fading`: both `ci` walks fade
+            // 1 chunk a frame at the median and 3 at p95, and end none. On the phones it is `field fades over the
+            // cap`, at its most, since a fade the cap ends is counted only on the frame that ends it: Mobile-Low's
+            // `ci` walk, over its cap on every frame, faded no chunk and ended 467 fades (3 at most, 1 at p95), and
+            // Mobile-High's, over its cap on fewer frames there, faded 1,226 and ended 148 (5 at most, 0 at p95);
+            // the `budget` forest, its trees at half the spacing, passes the cap more.
             (
                 name: "field-crossfade",
                 about: "the forest walk with the foliage field's level switches crossfaded by dither against popping",
@@ -2631,7 +2645,10 @@
                     "field chunks fading", "field fades over the cap",
                 ],
                 settles: ["G2c"],
-                seen: [(row: "field chunks fading", arm: Some("crossfade"), least: 1, at: P95)],
+                seen: [
+                    (row: "field chunks fading", arm: Some("crossfade"), least: 1, tiers: ["desktop-high", "desktop-low"], at: P95),
+                    (row: "field fades over the cap", arm: Some("crossfade"), least: 1, tiers: ["mobile-high", "mobile-low"], at: Worst),
+                ],
             ),
             // W13c: terrain's broader sample against a layer's repeat (two more albedo fetches a ground pixel), on
             // the `terrain` probe's walk along the nature zone's river with its ground drawn as terrain, on every

@@ -1075,7 +1075,8 @@ fn seen_floors_note(
     arms: &[(&str, &Rounds)],
     companion: Option<&(&str, Rounds)>,
 ) {
-    if run.seen.is_empty() || arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
+    let judges = || run.seen.iter().filter(|seen| seen.judges(&tier.name));
+    if judges().next().is_none() || arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
         return;
     }
     let floor = |seen: &Seen, rounds: &Rounds| {
@@ -1086,9 +1087,7 @@ fn seen_floors_note(
         );
         format!("{} ({from})", thousands(floor))
     };
-    let floors: Vec<String> = run
-        .seen
-        .iter()
+    let floors: Vec<String> = judges()
         .map(|seen| {
             let read_by = seen_by(seen, arms, companion);
             let each: Vec<String> = match read_by.as_slice() {
@@ -1105,7 +1104,7 @@ fn seen_floors_note(
 
 /// What a run's `seen` didn't reach on `tier`, a line each, over the arms (by name) that have a round, or over the
 /// counting run's rounds for a row only it counts (M6 Z3): every round must reach its own arm's floor
-/// ([`seen_floor`]).
+/// ([`seen_floor`]). A `seen` that doesn't judge `tier` ([`Seen::tiers`]) reads nothing there.
 fn not_seen(
     run: &Run,
     tier: &Tier,
@@ -1116,7 +1115,7 @@ fn not_seen(
     if arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
         return short;
     }
-    for seen in &run.seen {
+    for seen in run.seen.iter().filter(|seen| seen.judges(&tier.name)) {
         for (who, rounds) in seen_by(seen, arms, companion) {
             let (least, _) = seen_floor(seen, tier, rounds);
             if seen.counted && rounds.rounds.is_empty() {
@@ -3254,6 +3253,7 @@ mod tests {
             arm: None,
             least: 100,
             tier_least: BTreeMap::new(),
+            tiers: Vec::new(),
             at: SeenAt::P50,
             counted: false,
         }];
@@ -3344,6 +3344,7 @@ mod tests {
             arm: None,
             least: 3,
             tier_least: BTreeMap::new(),
+            tiers: Vec::new(),
             at: SeenAt::P50,
             counted: false,
         }];
@@ -3382,6 +3383,7 @@ mod tests {
             arm: None,
             least: 10,
             tier_least: BTreeMap::new(),
+            tiers: Vec::new(),
             at: SeenAt::P50,
             counted: false,
         }];
@@ -3390,6 +3392,65 @@ mod tests {
         let on = Rounds { rounds: vec![counted_round(1, "lights", 400), counted_round(2, "lights", 390)] };
         let arms = [("off", &off), ("on", &on)];
         assert!(not_seen(&run, tier, &arms, None).is_empty(), "{:?}", not_seen(&run, tier, &arms, None));
+    }
+
+    /// A `seen` with `tiers` reads nothing on any other tier (M6 line 52): `field-crossfade` on Mobile-Low ends every
+    /// fade the frame it starts, so `field chunks fading` reads 0 there, and the phones' rule is `field fades over the
+    /// cap`'s.
+    #[test]
+    fn a_seen_with_tiers_ignores_other_tiers_readings() {
+        let batch = manifest();
+        let mut run = batch.runs.iter().find(|run| run.variants.is_empty()).unwrap().clone();
+        let seen = |row: &str, tier: &str, at| Seen {
+            row: row.into(),
+            arm: None,
+            least: 1,
+            tier_least: BTreeMap::new(),
+            tiers: vec![tier.into()],
+            at,
+            counted: false,
+        };
+        run.seen = vec![
+            seen("field chunks fading", "desktop-low", SeenAt::P95),
+            seen("field fades over the cap", "mobile-low", SeenAt::Worst),
+        ];
+        let (desktop, phone) = (batch.tier("desktop-low").unwrap(), batch.tier("mobile-low").unwrap());
+        let reads = |fading: u64, over: u64| {
+            let lines = [
+                count_line("drawn", "field chunks fading", [fading, fading, fading], None),
+                count_line("drawn", "field fades over the cap", [0, 0, over], None),
+            ];
+            let round = |round| Round {
+                round,
+                log: Log::parse(&lines.join("\n")),
+                busy: None,
+                end_load: None,
+                trace: None,
+            };
+            Rounds { rounds: vec![round(1), round(2)] }
+        };
+        let notes = |tier: &Tier, rounds: &Rounds| {
+            let mut out = String::new();
+            seen_floors_note(&mut out, &run, tier, &[("", rounds)], None);
+            (not_seen(&run, tier, &[("", rounds)], None), out)
+        };
+        // The phone's walk fades nothing, and ends a fade on some frames: seen, by its own rule alone.
+        let (short, out) = notes(phone, &reads(0, 3));
+        assert!(short.is_empty(), "{short:?}");
+        assert!(out.contains("seen floors: `field fades over the cap` at its most ≥ 1"), "{out}");
+        assert!(!out.contains("field chunks fading"), "{out}");
+        // The desktop fades and never meets the cap: seen, by its own rule alone.
+        let (short, out) = notes(desktop, &reads(2, 0));
+        assert!(short.is_empty(), "{short:?}");
+        assert!(out.contains("`field chunks fading` at p95") && !out.contains("over the cap"), "{out}");
+        // Each still fails on its own tier's rule.
+        let (short, _) = notes(phone, &reads(2, 0));
+        assert!(
+            short.len() == 2 && short[0].contains("of `field fades over the cap` at its most"),
+            "{short:?}"
+        );
+        let (short, _) = notes(desktop, &reads(0, 3));
+        assert!(short.len() == 2 && short[0].contains("of `field chunks fading` at p95"), "{short:?}");
     }
 
     /// A probe whose subject isn't in its frames prints "not seen" where its times would be, and fails (M6 Z3): the
@@ -3415,6 +3476,7 @@ mod tests {
             arm: None,
             least: 720,
             tier_least: BTreeMap::new(),
+            tiers: Vec::new(),
             at: SeenAt::P50,
             counted: true,
         }];

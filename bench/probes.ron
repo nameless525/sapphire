@@ -4504,6 +4504,49 @@
                 settles: ["W28c"],
                 seen: [(row: "cached cascades redrawn", arm: Some("off"), least: 1, at: P95)],
             ),
+            // W28e: the foliage field's vertex work lean (`lean`, the tiers': grass's buffer read only inside its
+            // square, and a draw's runs found through its table by 64-plant bucket, the same pictures), against it as
+            // shipped (`--field-vertex shipped`), on `nature-walk`'s exact arguments on every tier.
+            // `nature-field-vertex-halves` is each half alone beside it as shipped, on Desktop-High. `field run
+            // tables` says the tables were found. The kill line (W28e's row): `lean` under 0.03 ms of `gpu frame` p50
+            // on Desktop-High; a half under 0.015 ms alone is dropped.
+            (
+                name: "nature-field-vertex",
+                about: "the nature walk with the field's vertex work lean, against it as shipped",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low", "mobile-high", "mobile-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "shipped", args: ["--field-vertex", "shipped"]),
+                    (name: "lean", args: ["--field-vertex", "lean"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "field runs", "field run tables", "field chunks drawn"],
+                settles: ["W28e"],
+                seen: [(row: "field run tables", arm: Some("lean"), least: 1)],
+            ),
+            (
+                name: "nature-field-vertex-halves",
+                about: "the nature walk with each half of the field's lean vertex work alone, against the work as shipped",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "shipped", args: ["--field-vertex", "shipped"]),
+                    (name: "trail", args: ["--field-vertex", "trail"]),
+                    (name: "runs", args: ["--field-vertex", "runs"]),
+                ],
+                rows: ["gpu frame", "gpu main", "gpu prepasses", "field runs", "field run tables", "field chunks drawn"],
+                settles: ["W28e"],
+                seen: [(row: "field run tables", arm: Some("runs"), least: 1)],
+            ),
         ],
     ),
 )

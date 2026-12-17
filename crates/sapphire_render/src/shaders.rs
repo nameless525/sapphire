@@ -3973,4 +3973,20 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             assert_eq!(module.types[member.ty].inner, TypeInner::Vector { size: VectorSize::Quad, scalar });
         }
     }
+
+    /// M6 W28e: the field's vertex work as `foliage.wgsl` states it: a draw block's run table where the CPU writes it,
+    /// its bucket and its none.
+    #[test]
+    fn wgsl_field_vertex_matches_rust() {
+        use crate::foliage_field::{BUCKET, FieldDrawBlock, NO_TABLE};
+        let module = validate(Program::Foliage);
+        assert_eq!(1 << wgsl_u32(&module, "FIELD_BUCKET_SHIFT"), BUCKET);
+        assert_eq!(wgsl_u32(&module, "FIELD_NO_TABLE"), NO_TABLE);
+        let (_, ty) =
+            module.types.iter().find(|(_, ty)| ty.name.as_deref() == Some("FieldDraw")).expect("FieldDraw");
+        let naga::TypeInner::Struct { members, .. } = &ty.inner else { panic!("FieldDraw is a struct") };
+        let buckets =
+            members.iter().find(|member| member.name.as_deref() == Some("buckets")).expect("buckets");
+        assert_eq!(buckets.offset as usize, std::mem::offset_of!(FieldDrawBlock, buckets));
+    }
 }

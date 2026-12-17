@@ -129,7 +129,6 @@ pub const BLAST_FULL_SPEED: f32 = 10.0;
 const LONGEST_STEP: f64 = 0.25;
 /// How far a body may have moved since last frame and still be the same body, in metres.
 const SAME_BODY: f32 = 1.5;
-
 /// What the foliage field's vertex stages read for the trail on a tier ([`GrassTrailSettings::read`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum TrailRead {
@@ -297,7 +296,9 @@ pub struct TrailUniforms {
     /// The square's first cell this frame (x, z) and last frame's (z, w).
     pub origin: [i32; 4],
     /// Metres a texel, and the seconds since the last frame, over which a moving body's footprint is swept from
-    /// where it was (0 on a first frame or after a hitch); the rest unused.
+    /// where it was (0 on a first frame or after a hitch); then 1 where every read of the buffer loads its texel,
+    /// inside the square or not, as before M6 W28e, 0 where only a read inside it does (`GrassTrail::set_loads_all`,
+    /// the same pushes either way); the fourth unused.
     pub grid: [f32; 4],
     /// Texels a side, bodies, blasts, and 1 where every texel starts at rest (the buffer's first frame).
     pub counts: [u32; 4],
@@ -533,6 +534,9 @@ pub(crate) struct GrassTrail {
     /// This frame's: the uniforms written, and whether the buffer is drawn.
     frame: TrailUniforms,
     draws: bool,
+    /// Every read of the buffer loads its texel, inside the square or not, as before M6 W28e
+    /// ([`TrailUniforms::grid`]'s third, [`crate::FieldVertex::trail`] off).
+    loads_all: bool,
     stats: GrassTrailStats,
     /// Deep snow's press (M6 V8a), drawn in the same pass.
     press: SnowPress,
@@ -650,6 +654,7 @@ impl GrassTrail {
             pipeline: None,
             frame: TrailUniforms::default(),
             draws: false,
+            loads_all: false,
             stats: GrassTrailStats::default(),
             press: SnowPress::new(device, queue, press_renders),
         }
@@ -727,8 +732,9 @@ impl GrassTrail {
         let Some(eye) = eye.filter(|_| buffer || bodies_only) else {
             self.frames.reset();
             // Whatever reads the trail reads rest: a square of no texels and no bodies.
-            if self.frame != TrailUniforms::default() {
-                self.frame = TrailUniforms::default();
+            let rest = self.loading(TrailUniforms::default());
+            if self.frame != rest {
+                self.frame = rest;
                 queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.frame));
             }
             self.stats =
@@ -742,7 +748,7 @@ impl GrassTrail {
             self.fit(device, queue);
         }
         let frame = self.frames.frame(&self.settings, time, eye, bodies, wind);
-        self.frame = frame.uniforms;
+        self.frame = self.loading(frame.uniforms);
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.frame));
         self.draws = buffer;
         self.stats = GrassTrailStats {
@@ -755,6 +761,22 @@ impl GrassTrail {
             pipelines: u32::from(self.pipeline.is_some()),
             press: self.press.stats(),
         };
+    }
+
+    /// `uniforms`, loading every read's texel or only those inside the square, as [`Self::set_loads_all`] last said.
+    fn loading(&self, mut uniforms: TrailUniforms) -> TrailUniforms {
+        uniforms.grid[2] = if self.loads_all { 1.0 } else { 0.0 };
+        uniforms
+    }
+
+    /// Whether every read of the buffer loads its texel, inside the square or not, as before M6 W28e
+    /// ([`crate::FieldVertex::trail`] off): the same pushes either way. Written into this frame's uniforms if it
+    /// changed, after [`Self::prepare`].
+    pub(crate) fn set_loads_all(&mut self, queue: &wgpu::Queue, all: bool) {
+        if std::mem::replace(&mut self.loads_all, all) != all {
+            self.frame = self.loading(self.frame);
+            queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&self.frame));
+        }
     }
 
     /// The last frame prepared never ran (the renderer's `settle_last_frame`): the next frame

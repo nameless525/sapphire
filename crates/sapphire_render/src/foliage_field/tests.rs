@@ -28,6 +28,51 @@ fn plant_of(runs: &[Run], block: &FieldDrawBlock, index: u32) -> u32 {
     run[0] + index - run[1]
 }
 
+/// The runs' buffer as the GPU holds it (M6 W28e): the frame's runs, then their tables.
+fn run_buffer(lists: &FieldLists) -> Vec<Run> {
+    lists.runs.iter().chain(&lists.tables).copied().collect()
+}
+
+/// `foliage.wgsl`'s `field_run`, operation for operation, with the draw's table where it has one (M6 W28e): the run
+/// holding a draw's `index`th plant, in `buffer`, the runs' buffer as the GPU holds it ([`run_buffer`]).
+fn run_by_table(buffer: &[Run], block: &FieldDrawBlock, index: u32) -> Run {
+    let mut low = block.first_run;
+    let mut high = block.first_run + block.run_count.max(1);
+    if block.buckets != NO_TABLE {
+        let bucket = index >> BUCKET.trailing_zeros();
+        let word = buffer[(block.buckets + (bucket >> 2)) as usize][(bucket & 3) as usize];
+        low = block.first_run + (word & 0xffff);
+        high = block.first_run + (word >> 16) + 1;
+    }
+    for _ in 0..32 {
+        if high - low <= 1 {
+            break;
+        }
+        let middle = low + (high - low) / 2;
+        if buffer[middle as usize][1] <= index {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    buffer[low as usize]
+}
+
+/// [`plant_of`] through [`run_by_table`].
+fn plant_by_table(buffer: &[Run], block: &FieldDrawBlock, index: u32) -> u32 {
+    let run = run_by_table(buffer, block, index);
+    run[0] + index - run[1]
+}
+
+/// The run [`plant_of`] halves to, the whole of it.
+fn run_by_halving(runs: &[Run], block: &FieldDrawBlock, index: u32) -> Run {
+    let plant = plant_of(runs, block, index);
+    let draw = &runs[block.first_run as usize..(block.first_run + block.run_count.max(1)) as usize];
+    let run = draw.iter().rev().find(|run| run[1] <= index).expect("the first run starts at 0");
+    assert_eq!(run[0] + index - run[1], plant);
+    *run
+}
+
 /// A kind of `levels` levels, each one opaque submesh, reaching 1 m past its roots.
 fn kind(levels: usize) -> KindDraws {
     let submesh = |level: u32| KindSubmesh {
@@ -1724,4 +1769,116 @@ fn an_impostors_sampler_holds_to_the_last_level_a_cell_is_eight_texels() {
     assert_eq!(held_level(12 * 16, 0), 1);
     assert_eq!(held_level(12 * 15, 0), 0);
     assert_eq!(held_level(12, 0), 0);
+}
+
+/// M6 W28e: a draw's run table names, for each bucket of its plants, the runs between which halving finds the run
+/// halving all of the draw's finds, the whole of it, over random runs: few or many, of one plant or many, after other
+/// draws' runs. Under three runs, past a word's 16 bits of them, or with the half off, a draw has none.
+#[test]
+fn a_run_table_finds_the_run_halving_finds_over_random_runs() {
+    let mut steps = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |n: u32| {
+        steps ^= steps << 13;
+        steps ^= steps >> 7;
+        steps ^= steps << 17;
+        (steps % u64::from(n)) as u32
+    };
+    let (mut tabled, mut lookups) = (0, 0);
+    for _ in 0..400 {
+        let others = below(5) as usize;
+        let many = below(4) == 0;
+        let count = 1 + below(if many { 300 } else { 12 }) as usize;
+        let mut buffer: Vec<Run> = (0..others).map(|i| [i as u32 * 7, 0, 0, 0]).collect();
+        let mut plants = 0;
+        for _ in 0..count {
+            let size = if below(3) == 0 { 1 + below(200) } else { 1 + below(6) };
+            buffer.push([below(100_000), plants, below(4), below(2)]);
+            plants += size;
+        }
+        let (mut tables, mut made) = (Vec::new(), 0);
+        let at = table_of(FieldVertex::LEAN, &buffer[others..], plants, &mut tables, &mut made);
+        assert_eq!(at == NO_TABLE, count < TABLE_FROM as usize, "{count} runs");
+        let shipped = table_of(FieldVertex::SHIPPED, &buffer[others..], plants, &mut Vec::new(), &mut 0);
+        assert_eq!(shipped, NO_TABLE, "the work as shipped halves every run");
+        let buckets = if at == NO_TABLE {
+            NO_TABLE
+        } else {
+            tabled += 1;
+            assert_eq!((tables.len() as u32, made), (plants.div_ceil(BUCKET).div_ceil(4), 1));
+            buffer.len() as u32 + at
+        };
+        buffer.extend(tables);
+        let block = FieldDrawBlock {
+            first_run: others as u32,
+            run_count: count as u32,
+            buckets,
+            ..FieldDrawBlock::default()
+        };
+        for index in 0..plants {
+            let (found, halved) =
+                (run_by_table(&buffer, &block, index), run_by_halving(&buffer, &block, index));
+            assert_eq!(found, halved, "plant {index} of {plants} in {count} runs");
+            lookups += 1;
+        }
+    }
+    assert!(tabled > 100 && lookups > 10_000, "{tabled} tables, {lookups} lookups");
+    // A word names 65,536 runs, a draw's first to its last; one more and the draw halves them all.
+    for (count, tabled) in [(1 << 16, true), ((1 << 16) + 1, false)] {
+        let runs: Vec<Run> = (0..count).map(|i| [3 * i, i, 0, 0]).collect();
+        let mut tables = Vec::new();
+        let at = table_of(FieldVertex::LEAN, &runs, count, &mut tables, &mut 0);
+        assert_eq!(at != NO_TABLE, tabled, "{count} runs");
+        if tabled {
+            let buckets = count + at;
+            let block = FieldDrawBlock { run_count: count, buckets, ..FieldDrawBlock::default() };
+            let buffer: Vec<Run> = runs.iter().chain(&tables).copied().collect();
+            for index in [0, 63, 64, 1000, count - 1] {
+                assert_eq!(run_by_table(&buffer, &block, index), runs[index as usize]);
+            }
+        }
+    }
+}
+
+/// M6 W28e: a group of three runs or more writes its table once, after the frame's runs, and each of its draws (a
+/// submesh each) takes it; a plant found through it is the plant halving finds. As shipped, no draw has a table and
+/// the draws, their blocks otherwise and the runs are the same.
+#[test]
+fn a_groups_draws_share_its_run_table() {
+    let mut two = kind(1);
+    let second = KindSubmesh { indices: (600, 300), ..two.levels[0][0] };
+    two.levels[0].push(second);
+    let rows: Vec<Vec<FieldInstance>> =
+        (0..40).map(|i| chunk_plants(-4.0 + (i % 8) as f32, -10.0 - (i / 8) as f32 * 2.0, 5)).collect();
+    let listed = |vertex: FieldVertex| {
+        let mut lists = lists(&[false, false], vec![two.clone(), two.clone()]);
+        // Two kinds' chunks in turn, so each kind's chunks part into runs of their own.
+        let chunks: Vec<FieldChunk<'_>> =
+            rows.iter().enumerate().map(|(i, row)| chunk(i as u32 % 2, row)).collect();
+        lists.place([0, 0], &chunks).unwrap();
+        cull(&mut lists, &frame(&camera(), FieldSettings { vertex, ..FieldSettings::default() }));
+        lists
+    };
+    let (lean, shipped) = (listed(FieldVertex::LEAN), listed(FieldVertex::SHIPPED));
+    let draws = &lean.draws[lean.main.clone()];
+    assert_eq!(draws.len(), 4, "two kinds, two submeshes each");
+    assert_eq!((lean.stats.runs, lean.stats.run_tables, lean.tables.len()), (40, 2, 2), "{:?}", lean.stats);
+    let buffer = run_buffer(&lean);
+    let mut tables = Vec::new();
+    for draw in draws {
+        let block = &lean.blocks[draw.block as usize];
+        assert_eq!((block.run_count, draw.plants), (20, 100));
+        assert!(block.buckets >= 40, "after the runs: {block:?}");
+        tables.push(block.buckets);
+        for index in 0..draw.plants {
+            assert_eq!(plant_by_table(&buffer, block, index), plant_of(&lean.runs, block, index));
+        }
+    }
+    assert_eq!(tables, [40, 40, 41, 41], "a table a group, its draws sharing it");
+    assert_eq!((shipped.stats.run_tables, shipped.tables.len()), (0, 0));
+    assert!(shipped.blocks.iter().all(|block| block.buckets == NO_TABLE));
+    assert_eq!((&shipped.draws, &shipped.runs), (&lean.draws, &lean.runs));
+    let untabled = |lists: &FieldLists| -> Vec<FieldDrawBlock> {
+        lists.blocks.iter().map(|block| FieldDrawBlock { buckets: 0, ..*block }).collect()
+    };
+    assert_eq!(untabled(&shipped), untabled(&lean));
 }

@@ -35,7 +35,9 @@ struct TrailBody {
 struct GrassTrailUniforms {
     // The square's first cell this frame (xy) and last frame's (zw).
     origin: vec4<i32>,
-    // x: metres a texel; y: the seconds since the last frame a moving body's footprint is swept over.
+    // x: metres a texel; y: the seconds since the last frame a moving body's footprint is swept over; z: 1 where
+    // every read loads its texel, inside the square or not (as before M6 W28e, `trail_read`), 0 where only a point
+    // inside it does.
     grid: vec4<f32>,
     // Texels a side, bodies, blasts, and 1 where every texel starts at rest.
     counts: vec4<u32>,
@@ -154,8 +156,16 @@ fn trail_read(map: texture_2d<f32>, origin: vec2<i32>, p: vec2<f32>) -> vec4<f32
     let cell = vec2<i32>(floor(p / max(trail.grid.x, 1e-6)));
     let inside = all(cell >= origin) && all(cell < origin + vec2<i32>(n));
     let texel = (cell % m + m) % m;
+    // Only a point inside the square loads its texel (M6 W28e): outside, the select below returns none whatever the
+    // load gave, so the load is skipped, the arithmetic after it the same either way. `trail.grid.z` loads every
+    // point's, as before W28e (`grass_trail::TrailUniforms::grid`). A `textureLoad` takes no derivatives, so it may
+    // sit under a branch that differs from vertex to vertex.
+    var loaded = vec4<f32>(0.0);
+    if (inside && n > 0) || trail.grid.z != 0.0 {
+        loaded = textureLoad(map, texel, 0);
+    }
     // Whole units, as the refill reads them, so rest is exactly rest whatever the adapter's decode.
-    let raw = round(textureLoad(map, texel, 0) * 255.0);
+    let raw = round(loaded * 255.0);
     let push = vec4<f32>((raw.xy - f32(TRAIL_REST)) / TRAIL_BEND_UNITS, raw.zw / 255.0);
     return select(vec4<f32>(0.0), push, inside && n > 0);
 }

@@ -206,6 +206,15 @@ pub const MAX_SCALE: f32 = 2.0;
 pub const LEVEL_RETURN: f32 = 0.9;
 /// The levels a field draw can choose among.
 const LEVELS: usize = crate::counts::MESH_LEVELS;
+/// A run table's bucket (M6 W28e, [`FieldVertex::runs`]): a draw's plants by sixty-four, each bucket naming the
+/// runs its plants lie in (`foliage.wgsl`'s `FIELD_BUCKET_SHIFT`).
+pub(crate) const BUCKET: u32 = 64;
+/// A draw block's [`FieldDrawBlock::buckets`] where it has no table (`foliage.wgsl`'s `FIELD_NO_TABLE`).
+pub(crate) const NO_TABLE: u32 = u32::MAX;
+/// The most runs a draw's table can name: a bucket's word holds a run's place among the draw's in 16 bits.
+const TABLE_RUNS: u32 = 1 << 16;
+/// The fewest runs a draw's table is written for (M6 W28e): halving two takes one step, as the table's lookup does.
+const TABLE_FROM: u32 = 3;
 /// How long a chunk's level switch crossfades, in seconds (M6 G2c).
 pub const CROSSFADE_SECONDS: f64 = 0.25;
 /// [`FieldSettings::proxy_distance`] on every tier (M6 line 51): under the desktops' last cascade's start (31.7 m on
@@ -511,6 +520,43 @@ pub struct FieldSettings {
     /// again for another reason; on, it leaves stale the kept maps whose fit it starts casting in. Every tier's is on.
     #[serde(skip_serializing_if = "is_on")]
     pub cast_masks: bool,
+    /// The field's vertex work (M6 W28e, the sandbox's `--field-vertex`, `dev`): each of its two halves draws the
+    /// same positions for less, and off draws them as before W28e, which the `nature-field-vertex` probes price.
+    /// Every tier's is [`FieldVertex::LEAN`].
+    #[serde(skip_serializing_if = "FieldVertex::is_lean")]
+    pub vertex: FieldVertex,
+}
+
+/// The field's vertex work (M6 W28e, [`FieldSettings::vertex`]): two halves, each exact, so a plant's every vertex
+/// stands where it stood before them in every pass and view, and every picture is the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
+#[type_path = "sapphire::render"]
+#[serde(default, deny_unknown_fields)]
+pub struct FieldVertex {
+    /// Grass's interaction buffer is read only where a root lies inside its square (`grass_trail.wgsl`'s
+    /// `trail_read`, an entity's and the field's): outside, it reads none, as the read's select gave. Off, every
+    /// root loads a texel the select then drops.
+    pub trail: bool,
+    /// A draw's runs are found through its table by `BUCKET` (64) plants (`foliage.wgsl`'s `field_run`), which names
+    /// the runs a bucket's plants lie in, so a vertex searches those alone. Off, it halves all of the draw's runs.
+    pub runs: bool,
+}
+
+impl FieldVertex {
+    /// Every tier's: the trail's reads and the run tables.
+    pub const LEAN: Self = Self { trail: true, runs: true };
+    /// None, as before M6 W28e.
+    pub const SHIPPED: Self = Self { trail: false, runs: false };
+
+    fn is_lean(&self) -> bool {
+        *self == Self::LEAN
+    }
+}
+
+impl Default for FieldVertex {
+    fn default() -> Self {
+        Self::LEAN
+    }
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -553,6 +599,7 @@ impl Default for FieldSettings {
             grass_edge: true,
             palette: None,
             cast_masks: true,
+            vertex: FieldVertex::LEAN,
         }
     }
 }
@@ -712,6 +759,9 @@ pub struct FieldStats {
     /// The runs of the plant buffer this frame's draws search, over every view (M6 G2e: a draw's chunks part
     /// into more runs where their ranges don't meet).
     pub runs: u32,
+    /// The run tables written over every view (M6 W28e, [`FieldVertex::runs`]): one for each draw's group of runs
+    /// with a table (three runs or more), which its draws share.
+    pub run_tables: u32,
     /// The CPU time culling and listing took this frame.
     pub cull_time: Duration,
 }
@@ -768,7 +818,10 @@ pub(crate) struct FieldDrawBlock {
     /// sink its last mesh level toward its cards (M6 W16d); 0 for every other draw (an impostor draw carries it
     /// in `position_scale`'s z).
     pub sink_grid: f32,
-    pub padding: [u32; 2],
+    /// Its runs' table (M6 W28e, [`FieldVertex::runs`]): the first of its rows among the runs, each four buckets'
+    /// words ([`bucket_word`]), which every draw of its group shares; [`NO_TABLE`] where it has none.
+    pub buckets: u32,
+    pub padding: u32,
 }
 
 /// The band inside the grass ring's edge over which a grass kind's plants shrink into the ground,
@@ -1157,6 +1210,12 @@ struct FieldLists {
     fit_last: Vec<(u32, u8)>,
     fit_under: (u32, [u32; LEVELS - 1]),
     runs: Vec<Run>,
+    /// The frame's run tables (M6 W28e), after its runs in the GPU's buffer: each block's
+    /// [`FieldDrawBlock::buckets`] counts from the first of them until the frame's lists are done, then from the first
+    /// run.
+    tables: Vec<Run>,
+    /// The frame's [`FieldSettings::vertex`].
+    vertex: FieldVertex,
     blocks: Vec<FieldDrawBlock>,
     draws: Vec<FieldDraw>,
     /// The main view's draws, each cascade's and each spot tile's, in [`Self::draws`].
@@ -1540,6 +1599,7 @@ impl FieldLists {
         let repacks = std::mem::replace(&mut self.repacks_counted, self.repacks);
         self.draws.clear();
         self.runs.clear();
+        self.tables.clear();
         self.blocks.clear();
         self.main = 0..0;
         self.main_reads.clear();
@@ -1611,6 +1671,7 @@ impl FieldLists {
         self.ramps = settings.impostors && preview.level.is_none();
         self.vines_near = settings.vine_reach > 0;
         self.palette = settings.palette;
+        self.vertex = settings.vertex;
         // A preview's forced level (M6 G2c) shows that level, so its cap leaves out as it always did.
         self.cap_impostors = (settings.impostors && settings.cap_impostors && preview.level.is_none())
             .then(|| frame.lights.map_or(0, |lights| lights.base));
@@ -1789,6 +1850,7 @@ impl FieldLists {
             chunk.kept.maps &= !drawn;
         }
         let (start, blocks, runs) = (self.draws.len(), self.blocks.len(), self.runs.len());
+        let (tables, run_tables) = (self.tables.len(), self.stats.run_tables);
         let main = ListView::Main { proxies: preview.proxies };
         // The cut's memory (M6 G2f) is the last view's under the last cap: a camera cut or a change of the tier's
         // cap or distances starts afresh, so no unrelated view's groups are held as impostors.
@@ -1804,6 +1866,8 @@ impl FieldLists {
             self.draws.truncate(start);
             self.blocks.truncate(blocks);
             self.runs.truncate(runs);
+            self.tables.truncate(tables);
+            self.stats.run_tables = run_tables;
             self.listed.retain(|listed| listed.crossfade & FADE_OUT == 0);
             self.listed.iter_mut().for_each(|listed| listed.crossfade = 0);
             for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
@@ -1891,6 +1955,11 @@ impl FieldLists {
             self.stats.spot_draws += self.spots[tile].len() as u32;
         }
         self.stats.runs = self.runs.len() as u32;
+        // The tables follow the runs in the GPU's buffer.
+        let first = self.runs.len() as u32;
+        for block in self.blocks.iter_mut().filter(|block| block.buckets != NO_TABLE) {
+            block.buckets += first;
+        }
         let over =
             self.stats.draws_over_cap + self.stats.caster_draws_over_cap + self.stats.spot_draws_over_cap;
         if over > 0 && !std::mem::replace(&mut self.warned, true) {
@@ -1980,6 +2049,8 @@ impl FieldLists {
                 before += listed.count;
             }
             let run_count = self.runs.len() as u32 - first_run;
+            // Its runs' table (M6 W28e), written once a draw of it is made, which its draws share.
+            let mut table = None;
             let resolved = &self.resolved[kind as usize];
             if level == IMPOSTOR_LEVEL {
                 let Some((submesh, frame)) = resolved.impostor else { continue };
@@ -1989,6 +2060,10 @@ impl FieldLists {
                     continue;
                 }
                 made += 1;
+                let buckets = *table.get_or_insert_with(|| {
+                    let runs = &self.runs[first_run as usize..];
+                    table_of(self.vertex, runs, before, &mut self.tables, &mut self.stats.run_tables)
+                });
                 self.stats.impostors += before;
                 self.stats.impostor_draws += 1;
                 let block = self.blocks.len() as u32;
@@ -2010,7 +2085,8 @@ impl FieldLists {
                         .palette
                         .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
                     sink_grid: 0.0,
-                    padding: [0; 2],
+                    buckets,
+                    padding: 0,
                 });
                 self.draws.push(FieldDraw {
                     block,
@@ -2047,6 +2123,10 @@ impl FieldLists {
                     continue;
                 }
                 made += 1;
+                let buckets = *table.get_or_insert_with(|| {
+                    let runs = &self.runs[first_run as usize..];
+                    table_of(self.vertex, runs, before, &mut self.tables, &mut self.stats.run_tables)
+                });
                 let block = self.blocks.len() as u32;
                 self.blocks.push(FieldDrawBlock {
                     position_offset: resolved.dequantize.position_offset,
@@ -2062,7 +2142,8 @@ impl FieldLists {
                         .palette
                         .map_or_else(|| self.kinds[kind as usize].palette_of(submesh.mesh_slot), u32::from),
                     sink_grid: if sinks { self.sink_grid } else { 0.0 },
-                    padding: [0; 2],
+                    buckets,
+                    padding: 0,
                 });
                 // A fading level's dither discards, which only the alpha-tested variants do.
                 let faded = crossfade != 0 && submesh.coverage == Coverage::Opaque;
@@ -2786,6 +2867,9 @@ impl FoliageField {
         profiling::scope!("FoliageField::prepare");
         let stopwatch = sapphire_time::Stopwatch::start();
         self.gpu.weathered = inputs.weathered;
+        // Every read of grass's buffer loads its texel only with the trail's half of the vertex work off (M6 W28e):
+        // entity foliage's reads too, whether the field draws or not.
+        self.trail.set_loads_all(queue, !inputs.settings.vertex.trail);
         let lists = &mut self.lists;
         lists.begin();
         let drawn = inputs.settings.enabled && !self.gpu.pipelines.is_empty();
@@ -2886,9 +2970,17 @@ impl FoliageField {
             stats.plant_bytes_uploaded += bytes.len() as u64;
             stats.plant_writes += 1;
         });
-        let runs: &[u8] = bytemuck::cast_slice(&lists.runs);
-        replaced |= fit(device, &mut gpu.runs, "foliage field runs", runs.len() as u64, storage);
-        queue.write_buffer(gpu.runs.as_ref().expect("fitted"), 0, runs);
+        // The runs, then their tables (M6 W28e).
+        let (runs, tables): (&[u8], &[u8]) =
+            (bytemuck::cast_slice(&lists.runs), bytemuck::cast_slice(&lists.tables));
+        let size = (runs.len() + tables.len()) as u64;
+        replaced |= fit(device, &mut gpu.runs, "foliage field runs", size, storage);
+        let buffer = gpu.runs.as_ref().expect("fitted");
+        for (offset, bytes) in [(0, runs), (runs.len() as u64, tables)] {
+            if !bytes.is_empty() {
+                queue.write_buffer(buffer, offset, bytes);
+            }
+        }
         let stride = gpu.block_stride as usize;
         let blocks = &mut gpu.staging;
         blocks.clear();
@@ -3073,6 +3165,43 @@ fn list_index(
     lists.push(list);
     index.insert(list, lists.len() as u32 - 1);
     Some(lists.len() as u32 - 1)
+}
+
+/// The first row among `tables` of the table of a group's `runs` over its `plants` (M6 W28e, [`FieldVertex::runs`]),
+/// written now and counted in `count`; or [`NO_TABLE`] where the frame takes none, or where it has fewer than
+/// [`TABLE_FROM`] runs (halving two finds the run as soon) or more than a word's 16 bits name.
+fn table_of(vertex: FieldVertex, runs: &[Run], plants: u32, tables: &mut Vec<Run>, count: &mut u32) -> u32 {
+    if !vertex.runs || !(TABLE_FROM..=TABLE_RUNS).contains(&(runs.len() as u32)) || plants == 0 {
+        return NO_TABLE;
+    }
+    *count += 1;
+    let at = tables.len() as u32;
+    let buckets = plants.div_ceil(BUCKET);
+    let (mut row, mut run) = ([0; 4], 0usize);
+    for bucket in 0..buckets {
+        row[(bucket % 4) as usize] = bucket_word(runs, plants, bucket, &mut run);
+        if bucket % 4 == 3 || bucket + 1 == buckets {
+            tables.push(std::mem::take(&mut row));
+        }
+    }
+    at
+}
+
+/// Bucket `bucket`'s word in the table of a draw's `runs` over its `plants` (M6 W28e): the places among its runs
+/// (each its first plant, then how many of the draw's come before it) of the runs holding the bucket's first plant (its
+/// low 16 bits) and its last (its high 16), searched from `run` (a run at or before the first's, left at the last's).
+/// Every plant of the bucket lies in a run between them, so `foliage.wgsl`'s `field_run`, halving those alone, finds
+/// the run halving all of them finds: the last starting at or before it.
+fn bucket_word(runs: &[Run], plants: u32, bucket: u32, run: &mut usize) -> u32 {
+    let (first, last) = (bucket * BUCKET, (bucket * BUCKET + BUCKET - 1).min(plants.saturating_sub(1)));
+    while *run + 1 < runs.len() && runs[*run + 1][1] <= first {
+        *run += 1;
+    }
+    let low = *run;
+    while *run + 1 < runs.len() && runs[*run + 1][1] <= last {
+        *run += 1;
+    }
+    low as u32 | (*run as u32) << 16
 }
 
 /// How far a plant of `record`'s mesh reaches past its root: its bounds at the largest scale.

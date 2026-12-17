@@ -30,10 +30,10 @@ use sapphire_render::texture::GpuTexture;
 use sapphire_render::{
     AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
     CharacterLighting, ColorGrade, DirectionalLight, FieldChunk, FieldImpostor, FieldInstance, FieldKind,
-    FieldPreview, FieldSettings, Fog, FogLayer, FoliageSettings, FramePacketRing, GrassTrailSettings,
-    HeightFog, InstanceId, LightKind, LocalLight, MaterialDrive, MaterialHandle, MeshHandle, MeshInstance,
-    Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer, ShadowSettings, SkyGradient,
-    ToneCurve, ViewData, Vignette, Weather, Wind, WindField, WindVolume,
+    FieldPreview, FieldSettings, FieldVertex, Fog, FogLayer, FoliageSettings, FramePacketRing,
+    GrassTrailSettings, HeightFog, InstanceId, LightKind, LocalLight, MaterialDrive, MaterialHandle,
+    MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderError, RenderSettings, Renderer,
+    ShadowSettings, SkyGradient, ToneCurve, ViewData, Vignette, Weather, Wind, WindField, WindVolume,
 };
 use sapphire_render::{CoverSurfaceSettings, FoliageWeather, LocalAir};
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
@@ -1950,6 +1950,116 @@ fn a_field_chunks_change_of_level_draws_again_only_the_kept_maps_it_reaches() {
     // the near pair's fresh cascade and the far pair's cached one (2).
     assert_eq!(restaled, [8, 2], "restaled, every and reached");
     assert!(redrawn[1] < redrawn[0], "cached cascades drawn again, every and reached: {redrawn:?}");
+}
+
+/// M6 W28e: the field's lean vertex work draws every pass as the work as shipped does here. Two renderers, one with
+/// the work as shipped ([`FieldVertex::SHIPPED`]), one with the tiers' ([`FieldVertex::LEAN`]), walk a body through a
+/// field of grass and of bushes that cast, 441 chunks in turn of the two kinds (so each kind's draws search hundreds
+/// of runs, through their tables), plants of every scale swaying in a breeze, seen from 20 m with the field running
+/// past the view's sides, beyond the trail's square there: the main pass's pixels, the prepass's velocity and every
+/// cascade's map agree bit for bit every frame, while the lean renderer finds runs through tables and reads the
+/// trail's buffer only inside its square.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_fields_lean_vertex_work_draws_every_pass_as_shipped() {
+    type Walked = Vec<(Vec<[u8; 4]>, Vec<[u8; 4]>, Vec<([f32; 8], Vec<f32>)>)>;
+    let walk = |vertex: FieldVertex| -> (Walked, sapphire_render::FieldStats) {
+        let shadows = ShadowSettings { resolution: 1024, spots: 0, ..ShadowSettings::default() };
+        let settings = RenderSettings {
+            msaa: Msaa::Off,
+            temporal: false,
+            scene_velocity: true,
+            shadows: Some(shadows),
+            foliage_field: FieldSettings { vertex, ..FieldSettings::default() },
+            ..RenderSettings::default()
+        };
+        let mut harness = Harness::new(settings);
+        harness.wind = WindField::new(Wind { direction: Vec3::X, strength: 1.0, gustiness: 0.0 });
+        harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+        harness.shadow_tint = Vec3::splat(0.2);
+        harness.camera = CameraData::look_at(
+            Vec3::new(0.0, 3.0, 20.0),
+            Vec3::new(0.0, 0.0, -6.0),
+            Vec3::Y,
+            0.9,
+            1.0,
+            0.05,
+        );
+        let plant = plant_swaying(&mut harness, 0.1);
+        let kind = |grass: bool| FieldKind {
+            mesh: plant,
+            casts_shadows: !grass,
+            ring_grass: grass,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        };
+        harness.renderer.set_field_kinds(&[kind(true), kind(false)]).expect("kinds");
+        let rows: Vec<(u32, Vec<FieldInstance>)> = (0..21 * 21)
+            .map(|at: i32| {
+                let (i, j) = (at % 21, at / 21);
+                let root = Vec3::new(-20.0 + 2.0 * i as f32, 0.0, -30.0 + 2.0 * j as f32);
+                let scale = |k: i32| [0, 128, 255, 255][((i * 37 + j * 11 + k) % 4) as usize];
+                let plants = [0, 1].map(|k| {
+                    let place = root + Vec3::new(0.7 * k as f32, 0.0, 0.3 * k as f32);
+                    FieldInstance::new(place, (i * 29 + k * 90) as u8, scale(k), 0, 0)
+                });
+                ((at % 2) as u32, plants.to_vec())
+            })
+            .collect();
+        let chunks: Vec<FieldChunk<'_>> = rows
+            .iter()
+            .map(|(kind, plants)| FieldChunk {
+                kind: *kind,
+                roots_min: Vec3::from(plants[0].position).min(Vec3::from(plants[1].position)),
+                roots_max: Vec3::from(plants[0].position).max(Vec3::from(plants[1].position)),
+                instances: plants,
+                far: false,
+            })
+            .collect();
+        harness.renderer.place_field_cell([0, 0], &chunks).expect("a cell");
+        let ground = EnvironmentMaterial {
+            base_color: [0.6, 0.6, 0.6, 1.0],
+            specular_clamp: 0.0,
+            wrap: 0.0,
+            terminator: Terminator { width: 0.0, growth: 0.0, band: None },
+            distance: DistanceStylization { start: 0.0, end: 0.0, desaturation: 0.0 },
+            ..EnvironmentMaterial::default()
+        };
+        let ground = harness.material(&ground, &[]);
+        let floor = harness
+            .mesh(&mesh(vec![square(Vec3::new(0.0, 0.0, -10.0), Vec3::Y, Vec3::X, 30.0)], None), &[ground]);
+        harness.add(floor, Mat4::IDENTITY);
+        let velocities = Readback::new(&harness.gpu, (SIDE, SIDE), 4);
+        let walked = (0..6)
+            .map(|frame| {
+                harness.time_seconds = 10.0 + f64::from(frame) / 30.0;
+                let place = Vec3::new(-1.0 + 0.2 * frame as f32, 0.0, 6.0);
+                harness.bodies = vec![CharacterBody::capsule(place, place + Vec3::Y * 1.4, 0.3)];
+                let reads: [Read<'_>; 1] = [(|t| t.velocity.expect("asked for"), &velocities)];
+                let drawn = harness.render_reading(&reads);
+                (drawn.pixels, velocities.texels(&harness.gpu), harness.renderer.shadow_cascades())
+            })
+            .collect();
+        (walked, harness.renderer.stats().foliage_field)
+    };
+    let ((shipped, as_shipped), (lean, leaned)) = (walk(FieldVertex::SHIPPED), walk(FieldVertex::LEAN));
+    for (frame, (shipped, lean)) in shipped.iter().zip(&lean).enumerate() {
+        assert!(shipped.0 == lean.0, "frame {frame}: the main pass's pixels differ");
+        assert!(shipped.1 == lean.1, "frame {frame}: the velocity differs");
+        assert_eq!(shipped.2.len(), lean.2.len());
+        for (index, (shipped, lean)) in shipped.2.iter().zip(&lean.2).enumerate() {
+            assert_eq!(shipped.0, lean.0, "frame {frame}, cascade {index}: one view, one fit");
+            let same = shipped.1.iter().zip(&lean.1).all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same, "frame {frame}, cascade {index}: the maps differ");
+        }
+    }
+    let drawn = shipped.last().expect("frames").0.iter().filter(|pixel| pixel[..3] != [0, 0, 0]).count();
+    assert!(drawn > (SIDE * SIDE / 4) as usize, "the field drawn: {drawn} pixels");
+    assert_eq!(as_shipped.run_tables, 0, "{as_shipped:?}");
+    assert!(leaned.run_tables > 0, "{leaned:?}");
+    assert_eq!((leaned.chunks_drawn, leaned.draws), (as_shipped.chunks_drawn, as_shipped.draws));
+    assert_eq!(leaned.caster_draws, as_shipped.caster_draws);
 }
 
 /// An octahedron of radii `radii` about `center`, wound outward: a closed low hull.

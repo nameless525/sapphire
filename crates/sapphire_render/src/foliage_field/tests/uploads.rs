@@ -323,17 +323,29 @@ fn the_draws_and_their_plants_are_the_laid_out_fields_whatever_the_ranges() {
             let laid_out = &*laid_out;
             assert_eq!(lists.draws, laid_out.draws, "seed {seed}");
             let blocks = |lists: &FieldLists| -> Vec<FieldDrawBlock> {
-                let runs_cleared =
-                    |block: &FieldDrawBlock| FieldDrawBlock { first_run: 0, run_count: 0, ..*block };
+                let runs_cleared = |block: &FieldDrawBlock| FieldDrawBlock {
+                    first_run: 0,
+                    run_count: 0,
+                    buckets: 0,
+                    ..*block
+                };
                 lists.blocks.iter().map(runs_cleared).collect()
             };
             assert_eq!(blocks(&lists), blocks(laid_out), "seed {seed}");
+            let buffer = run_buffer(&lists);
             for draw in &lists.draws {
                 let (block, other) =
                     (&lists.blocks[draw.block as usize], &laid_out.blocks[draw.block as usize]);
                 for index in 0..draw.plants {
-                    // Ours as the GPU's copy holds it, written only as the uploads said.
-                    let at = plant_of(&lists.runs, block, index) as usize * PLANT as usize;
+                    // Ours as the GPU's copy holds it, written only as the uploads said, found through the draw's
+                    // table where it has one (M6 W28e) as by halving its runs.
+                    let plant = plant_by_table(&buffer, block, index);
+                    assert_eq!(
+                        plant,
+                        plant_of(&lists.runs, block, index),
+                        "seed {seed}: plant {index} of {draw:?}"
+                    );
+                    let at = plant as usize * PLANT as usize;
                     let ours: FieldInstance = bytemuck::pod_read_unaligned(&gpu[at..at + PLANT as usize]);
                     let theirs = laid_out.plants.image()[plant_of(&laid_out.runs, other, index) as usize];
                     assert_eq!(ours, theirs, "seed {seed}: plant {index} of {draw:?}");

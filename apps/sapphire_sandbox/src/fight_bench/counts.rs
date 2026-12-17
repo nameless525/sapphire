@@ -1121,7 +1121,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 424] = [
+pub(crate) static COUNT_ROWS: [CountRow; 425] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1728,6 +1728,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 424] = [
     row(FOLIAGE_FIELD, "field plant writes", |c| u64::from(c.foliage_field.plant_writes)),
     row(FOLIAGE_FIELD, "field plant hole bytes", |c| c.foliage_field.plant_hole_bytes),
     row(FOLIAGE_FIELD, "field runs", |c| u64::from(c.foliage_field.runs)),
+    // M6 W28e: the run tables the draws find their runs through (one a group of three runs or more; none with
+    // `--field-vertex shipped`); the `nature-field-vertex` probes read them beside `field runs` and `field chunks
+    // drawn`.
+    row(FOLIAGE_FIELD, "field run tables", |c| u64::from(c.foliage_field.run_tables)),
     row(FOLIAGE_FIELD, "field resident bytes", |c| c.foliage_field.resident_bytes),
     row(FOLIAGE_FIELD, "zone resident kinds", |c| u64::from(c.zone_field.resident_kinds)),
     // M6 G3: the plants cast through their kind's canopy proxy, and those cast with their leaf cards, in the cascades

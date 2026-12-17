@@ -843,6 +843,10 @@
 //!   whose fit a chunk starts casting in, which `off` never did; and in the wind a kept map holds its plants' sway as
 //!   last drawn, so a golden scene made before it that walks in a breeze pins it off. Any build; unset, the tier's: on.
 //!   The `nature-field-cast-masks` probes' two arms.
+//! - `--field-vertex shipped|lean|<halves>` (`dev` builds): the foliage field's vertex work (M6 W28e): grass's
+//!   buffer read only inside its square (`trail`) and a draw's runs found through its table (`runs`), the same
+//!   pictures. `lean` is the tiers' (both), `shipped` neither, as before, and a comma list those halves alone. The
+//!   `nature-field-vertex` and `nature-field-vertex-halves` probes' arms.
 //! - `--grass-edge on|off`: whether the grass ring's blades take the ground's colour as they shrink toward its
 //!   edge (M6 G4b, `on`), or keep their own (`off`). Unset, the tier's: on. The `grass-ring-edge` probe's arms.
 //! - `--far-land on|off`: whether a zone's backdrop is placed (M6 W22, `on`): the nature zone's far ring and its

@@ -832,7 +832,14 @@ struct FieldDraw {
     // draw, 0 for any other draw (`FieldDrawBlock::sink_grid`, M6 W16d): its runs' ramp shares sink its last mesh
     // level toward its cards (`field_placed`).
     sink_grid: f32,
+    // Its runs' table (M6 W28e, `FieldDrawBlock::buckets`): the first of its words in `field_runs`, four a run's
+    // `vec4`, one a bucket of `FIELD_BUCKET` plants; `FIELD_NO_TABLE` where the draw halves all its runs.
+    buckets: u32,
 }
+
+// A run table's bucket of a draw's plants (`foliage_field::BUCKET`), as a shift, and a draw without a table.
+const FIELD_BUCKET_SHIFT: u32 = 6u;
+const FIELD_NO_TABLE: u32 = 0xffffffffu;
 
 // The share of a grass plant standing at `root` (M6 W15a): 1 short of the ring's last band, falling
 // to 0 at its edge by the root's distance from the eye across the ground, so the blades shrink into
@@ -988,10 +995,19 @@ fn field_record() -> DrawRecord {
 }
 
 // The run holding the draw's `index`th plant: the last starting at or before it, found by halving the
-// draw's runs.
+// draw's runs; or (M6 W28e) only those its table names for the plant's bucket, from the run holding the bucket's
+// first plant to the one holding its last (`foliage_field::bucket_word`), which hold the same run, so the plant
+// and every position built from it are the same. Each bucket's word is the two runs' places among the draw's, 16
+// bits each.
 fn field_run(index: u32) -> vec4<u32> {
     var low = field_draw.first_run;
     var high = field_draw.first_run + max(field_draw.run_count, 1u);
+    if field_draw.buckets != FIELD_NO_TABLE {
+        let bucket = index >> FIELD_BUCKET_SHIFT;
+        let word = field_runs[field_draw.buckets + (bucket >> 2u)][bucket & 3u];
+        low = field_draw.first_run + (word & 0xffffu);
+        high = field_draw.first_run + (word >> 16u) + 1u;
+    }
     // 32 halvings cover any count of runs a u32 holds.
     for (var step = 0u; step < 32u; step++) {
         if high - low <= 1u {

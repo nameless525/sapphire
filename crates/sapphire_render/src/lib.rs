@@ -1071,6 +1071,7 @@ pub use fog::{
 pub use foliage::{FoliageSettings, FoliageWeather, FoliageWeatherStats, LocalAir};
 pub use foliage_field::{
     FieldChunk, FieldError, FieldImpostor, FieldInstance, FieldKind, FieldPreview, FieldSettings, FieldStats,
+    FieldVertex,
 };
 pub use frame::{
     CameraData, CasterReach, CellPart, CharacterBody, CharacterDetail, CharacterFace, CharacterInstance,

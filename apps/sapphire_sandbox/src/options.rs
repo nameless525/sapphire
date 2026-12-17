@@ -13,12 +13,12 @@ use sapphire_render::quality::{
 use sapphire_render::{
     BeamFogVolumes, CascadeCache, CharacterCleanups, CharacterSwitches, ColorVision, CoverSurfaceSettings,
     CullPose, CullingMode, CullingThresholds, DebugView, DrawRuns, EffectScale, FAR_PROXY_LINE,
-    FieldSettings, FogVolumeSettings, FogVolumeSkip, FoliageSettings, FoliageWeather, GrassTrailSettings,
-    HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings, LateFogVolumes, LevelSettings, LevelsMode,
-    LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive, MaterialRead, Msaa,
-    OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings, RainSurfaceSettings,
-    RenderSettings, ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings, Supersample,
-    TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
+    FieldSettings, FieldVertex, FogVolumeSettings, FogVolumeSkip, FoliageSettings, FoliageWeather,
+    GrassTrailSettings, HalfPrecision, HullShadow, IceSurfaceSettings, InsetSettings, LateFogVolumes,
+    LevelSettings, LevelsMode, LightLatch, LightPath, LocalAir, MIN_RENDER_SCALE, MainDepth, MaterialDrive,
+    MaterialRead, Msaa, OceanSettings, PostVariants, PrecipitationKinds, PrecipitationSettings,
+    RainSurfaceSettings, RenderSettings, ResolveOutputs, ShadowSettings, ShadowSwitches, SnowPressSettings,
+    Supersample, TemporalUpscaler, Upscaler, WaterSettings, Weather, Wind,
 };
 use sapphire_ui::Insets;
 use sapphire_world::ambience::AmbienceArm;
@@ -164,6 +164,7 @@ Measuring the character pixel (dev builds; never a shipping look):
   --far-trees on|off             A zone's trees past its cells drawn (the tier's), or none
   --impostor-sink on|off         Impostor trees' cards sunk by their ground's error (the tier's), or not
   --field-crossfade on|off       Field level switches crossfade by dither (the tier's), or pop
+  --field-vertex <how>           The field's vertex work: shipped, lean (the tiers'), or a half alone (trail, runs)
   --vines on|off                 The vines wall strokes hang drawn (the tier's), or none
   --grass-edge on|off            Ring grass takes the ground's colour toward the ring's edge (on), or not
   --far-land on|off              A zone's backdrop placed (on: the nature zone's far ring and outcrops), or not
@@ -1037,6 +1038,11 @@ pub(crate) struct Options {
     /// `nature-field-cast-masks` probes' two arms. Any build, so a golden from before it can pin it off: in the
     /// wind, a cascade it keeps holds its plants' sway as last drawn. `None`, the default, is the tier's (on).
     pub field_cast_masks: Option<bool>,
+    /// `--field-vertex shipped|lean|<halves>` (`dev` builds): the field's vertex work (M6 W28e,
+    /// `FieldSettings::vertex`): as shipped, lean (the tiers': the trail's reads and the run tables), or a comma list of
+    /// the halves on alone (`trail`, `runs`); the `nature-field-vertex` probes' arms. `None`, the default, is the
+    /// tier's (lean).
+    pub field_vertex: Option<FieldVertex>,
     /// `--grass-edge on|off` (`dev` builds): whether the grass ring's blades take the ground's colour toward its
     /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
     pub grass_edge: Option<bool>,
@@ -1954,6 +1960,7 @@ impl Options {
                 crossfade: self.field_crossfade.unwrap_or(tier.foliage_field.crossfade),
                 vines: self.vines.unwrap_or(tier.foliage_field.vines),
                 cast_masks: self.field_cast_masks.unwrap_or(tier.foliage_field.cast_masks),
+                vertex: self.field_vertex.unwrap_or(tier.foliage_field.vertex),
                 grass_edge: self.grass_edge.unwrap_or(tier.foliage_field.grass_edge),
                 palette: self.foliage_palette.or(tier.foliage_field.palette),
                 ..tier.foliage_field
@@ -3923,6 +3930,15 @@ impl Options {
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
                     });
                 }
+                "--field-vertex" => {
+                    if cfg!(not(feature = "dev")) {
+                        return Err(format!(
+                            "{name} prices the field's vertex work against it as shipped, which only `dev` builds \
+                             measure (`--features dev`)"
+                        ));
+                    }
+                    options.field_vertex = Some(field_vertex(name, &value(name)?)?);
+                }
                 "--grass-edge" => {
                     if cfg!(not(feature = "dev")) {
                         return Err(format!(
@@ -5502,6 +5518,29 @@ fn in_home(path: &str, home: Option<std::ffi::OsString>) -> PathBuf {
         _ => PathBuf::from(path),
     }
 }
+/// `--field-vertex`'s value (M6 W28e): `shipped` (none of the halves), `lean` (the tiers'), or a comma list of the
+/// halves on alone (`trail`, `runs`).
+fn field_vertex(name: &str, value: &str) -> Result<FieldVertex, String> {
+    match value {
+        "shipped" => return Ok(FieldVertex::SHIPPED),
+        "lean" => return Ok(FieldVertex::LEAN),
+        _ => {}
+    }
+    let mut vertex = FieldVertex::SHIPPED;
+    for half in value.split(',') {
+        match half {
+            "trail" => vertex.trail = true,
+            "runs" => vertex.runs = true,
+            other => {
+                return Err(format!(
+                    "{name} expects shipped, lean or a comma list of trail and runs, got {other:?}"
+                ));
+            }
+        }
+    }
+    Ok(vertex)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -6308,6 +6347,30 @@ mod tests {
         assert!(masks(&["--field-cast-masks", "on"]));
         assert!(!masks(&["--field-cast-masks", "off"]));
         assert!(parse(&["--field-cast-masks", "some"]).is_err());
+    }
+
+    /// M6 W28e: the field's vertex work, the tier's (lean) unset; as shipped, lean or halves alone in a `dev` build,
+    /// which a shipping build refuses.
+    #[test]
+    fn the_field_vertex_work_is_the_tiers_or_the_flags() {
+        let vertex = |args: &[&str]| {
+            parse(args).unwrap().0.render_settings(RenderSettings::default()).foliage_field.vertex
+        };
+        assert_eq!(vertex(&[]), FieldVertex::LEAN, "the tier's");
+        let parsed = parse(&["--field-vertex", "shipped"]);
+        if cfg!(not(feature = "dev")) {
+            let error = parsed.expect_err("a shipping build refuses it");
+            assert!(error.contains("--field-vertex") && error.contains("dev"), "{error}");
+            return;
+        }
+        assert_eq!(vertex(&["--field-vertex", "shipped"]), FieldVertex::SHIPPED);
+        assert_eq!(vertex(&["--field-vertex", "lean"]), FieldVertex::LEAN);
+        assert_eq!(vertex(&["--field-vertex", "trail"]), FieldVertex { trail: true, runs: false });
+        assert_eq!(vertex(&["--field-vertex", "runs"]), FieldVertex { trail: false, runs: true });
+        assert_eq!(vertex(&["--field-vertex", "runs,trail"]), FieldVertex::LEAN);
+        assert!(parse(&["--field-vertex", "boxes"]).is_err());
+        assert!(parse(&["--field-vertex", "some"]).is_err());
+        assert!(parse(&["--field-vertex", "runs,"]).is_err());
     }
 
     #[test]
@@ -8230,11 +8293,11 @@ mod tests {
     /// `--water-look`, H6's `--rain-on-water`, W10's `--ssr`, H5's `--floaters`, H5b's `--floater-collisions`,
     /// W5's `--wakes`, H6b's `--wading` and `--rain-meets-water`, W11's
     /// `--planar-reflection`, N13's `--vfx-lights` and `--vfx-bends`, N6b's `--strip-bands`, and S3's three shadow
-    /// switches and `--shadow-classify`) sets its one switch in a dev build, the default is the shipping pixel, and a
-    /// build without `dev` refuses them all.
+    /// switches and `--shadow-classify`, and W28e's `--field-vertex`) sets its one switch in a dev build, the default
+    /// is the shipping pixel, and a build without `dev` refuses them all.
     #[test]
     fn each_measure_flag_sets_its_one_switch_in_dev_builds_alone() {
-        let flags: [&[&str]; 78] = [
+        let flags: [&[&str]; 79] = [
             &["--measure-no-rim"],
             &["--measure-no-local-lights"],
             &["--measure-light-cap", "8"],
@@ -8276,6 +8339,7 @@ mod tests {
             &["--impostor-sink", "off"],
             &["--field-crossfade", "off"],
             &["--vines", "off"],
+            &["--field-vertex", "shipped"],
             &["--foliage-weather", "off"],
             &["--effect-sheets", "on", "--capture", "x.png", "--replay", "a.sreplay", "--cues"],
             &["--draw-list", "rebuild"],
@@ -8366,6 +8430,7 @@ mod tests {
                 && plain.impostor_sink.is_none()
                 && plain.field_crossfade.is_none()
                 && plain.vines.is_none()
+                && plain.field_vertex.is_none()
                 && plain.foliage_weather.is_none()
                 && !plain.effect_sheets
                 && !plain.draw_list_rebuild
@@ -8445,6 +8510,7 @@ mod tests {
                 + usize::from(options.impostor_sink.is_some())
                 + usize::from(options.field_crossfade.is_some())
                 + usize::from(options.vines.is_some())
+                + usize::from(options.field_vertex.is_some())
                 + usize::from(options.foliage_weather.is_some())
                 + usize::from(options.effect_sheets)
                 + usize::from(options.draw_list_rebuild)

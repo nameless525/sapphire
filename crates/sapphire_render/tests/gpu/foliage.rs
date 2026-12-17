@@ -1841,6 +1841,117 @@ fn field_plants_in_a_breeze_draw_the_fresh_held_cascades_every_frame() {
     assert_eq!(far[4..], [0, 0], "swaying far trees: the held maps stay drawn: {far:?}");
 }
 
+/// M6 W28c: a field chunk's change of level leaves stale only the kept maps it reaches, and the maps it leaves
+/// hold what drawing them again would. Two renderers walk the same view 1.9 m back from a pair of still plants,
+/// whose chunk (its roots' box and their reach, 3.3 m) passes its first switch (1 m), while another pair 67 m
+/// ahead passes its second (69 m): one restales every cascade at each change (`cast_masks` off, as before), one
+/// only those the change reaches. Under the same fits (held, the cached ones the whole walk) their maps agree
+/// texel for texel every frame, and the second draws fewer cached cascades again.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_chunks_change_of_level_draws_again_only_the_kept_maps_it_reaches() {
+    use sapphire_render::CascadeCache;
+    /// Each frame's cached cascades drawn again, cascades the field restaled, and every cascade's fit and map.
+    type Walked = Vec<(u32, u32, Vec<([f32; 8], Vec<f32>)>)>;
+    let walk = |cast_masks: bool| -> Walked {
+        let shadows = ShadowSettings {
+            resolution: 1024,
+            spots: 0,
+            cache: CascadeCache::Held,
+            ..ShadowSettings::default()
+        };
+        let mut settings = RenderSettings {
+            msaa: Msaa::Off,
+            temporal: false,
+            shadows: Some(shadows),
+            ..RenderSettings::default()
+        };
+        settings.foliage_field.level_distances = [1, 69, 100];
+        settings.foliage_field.cast_masks = cast_masks;
+        let mut harness = Harness::new(settings);
+        harness.sun.direction = -Vec3::new(-1.0, 0.8, 0.3).normalize();
+        let map = card_map(&harness.gpu, |_, _| 1.0);
+        let leaf = harness.material(&flat(0.5, 0.0, STILL), &[(CARD, &map)]);
+        let data = stored(FoliageVertex {
+            sway: 0.0,
+            bend: 0.0,
+            flutter: 0.0,
+            phase: 0.0,
+            gradient: 0.6,
+            hang: 0.0,
+        });
+        // Three levels, each a smaller card, so a map drawn at another level holds other depths.
+        let facing = Vec3::new(-0.2, 0.1, 1.0).normalize();
+        let cards = [0.6, 0.45, 0.3].map(|half| square(Vec3::new(0.0, 0.8, 0.0), facing, Vec3::X, half));
+        let mut built = mesh(cards.to_vec(), Some(data));
+        let (parts, vertex_count) = (built.lods[0].submeshes.clone(), built.lods[0].vertex_count);
+        built.lods = (parts.iter().enumerate())
+            .map(|(level, &part)| Lod {
+                vertex_count,
+                error: 0.01 * level as f32,
+                submeshes: vec![Submesh { material: 0, ..part }],
+            })
+            .collect();
+        let plant = harness.mesh(&built, &[leaf, leaf, leaf]);
+        let kind = FieldKind {
+            mesh: plant,
+            casts_shadows: true,
+            ring_grass: false,
+            impostor: None,
+            vine: false,
+            palettes: 0,
+        };
+        harness.renderer.set_field_kinds(&[kind]).expect("kinds");
+        for (cell, z) in [(0, 0.0), (1, -67.0)] {
+            let roots = [Vec3::new(-1.5, 0.0, z), Vec3::new(1.5, 0.0, z)];
+            let plants: Vec<FieldInstance> =
+                roots.iter().map(|&root| FieldInstance::new(root, 0, 255, 0, 0)).collect();
+            let chunk = FieldChunk {
+                kind: 0,
+                roots_min: roots[0],
+                roots_max: roots[1],
+                instances: &plants,
+                far: false,
+            };
+            harness.renderer.place_field_cell([cell, 0], &[chunk]).expect("a cell");
+        }
+        (0..48)
+            .map(|frame| {
+                let z = 3.6 + 0.06 * (frame.clamp(8, 40) - 8) as f32;
+                harness.camera = CameraData::look_at(
+                    Vec3::new(0.0, 1.6, z),
+                    Vec3::new(0.0, 0.8, z - 24.0),
+                    Vec3::Y,
+                    0.9,
+                    1.0,
+                    0.05,
+                );
+                harness.time_seconds += 1.0 / 60.0;
+                harness.render();
+                let stats = harness.renderer.stats().shadows;
+                (stats.cached_redrawn, stats.field_restaled, harness.renderer.shadow_cascades())
+            })
+            .collect()
+    };
+    let (every, reached) = (walk(false), walk(true));
+    let (mut compared, mut restaled, mut redrawn) = (0, [0; 2], [0; 2]);
+    for (frame, (every, reached)) in every.iter().zip(&reached).enumerate() {
+        for (index, (every, reached)) in every.2.iter().zip(&reached.2).enumerate() {
+            assert_eq!(every.0, reached.0, "frame {frame}, cascade {index}: one view, one fit");
+            let same = every.1.iter().zip(&reached.1).all(|(a, b)| a.to_bits() == b.to_bits());
+            assert!(same, "frame {frame}, cascade {index}: the maps differ");
+            compared += 1;
+        }
+        restaled = [restaled[0] + every.1, restaled[1] + reached.1];
+        redrawn = [redrawn[0] + every.0, redrawn[1] + reached.0];
+    }
+    assert_eq!(compared, 48 * 4);
+    // Each pair's chunk changes level once: every cascade restaled twice without the masks (8), and with them
+    // the near pair's fresh cascade and the far pair's cached one (2).
+    assert_eq!(restaled, [8, 2], "restaled, every and reached");
+    assert!(redrawn[1] < redrawn[0], "cached cascades drawn again, every and reached: {redrawn:?}");
+}
+
 /// An octahedron of radii `radii` about `center`, wound outward: a closed low hull.
 fn octahedron(center: Vec3, radii: Vec3) -> (Vec<Vertex>, Vec<u32>) {
     let directions = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];

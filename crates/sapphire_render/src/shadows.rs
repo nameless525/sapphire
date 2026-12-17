@@ -838,6 +838,10 @@ pub struct ShadowStats {
     /// changed after they drew: a caster moved, came, left or changed its level (M5 D8, a cache that
     /// keeps; drawing in turns, those drawn on their turn without a new fit).
     pub cached_redrawn: u32,
+    /// Cascades the foliage field's chunks left stale this frame by changing their casting level (M6 W28c, a
+    /// cache that keeps): with `FieldSettings::cast_masks` on, those whose kept maps the change reaches; off,
+    /// every cascade on any frame a casting chunk changed. Each is drawn again on its turn, a fresh one at once.
+    pub field_restaled: u32,
     /// Casters with a cascade to cast into this frame that change its depth without the plan
     /// seeing a new fit or caster list: skinned or morphed characters, instances moved this frame,
     /// and those reading a texture as they cast on a frame that texture changed (M5 D8). Foliage in
@@ -1900,6 +1904,17 @@ impl Shadows {
     /// was drawn with.
     pub(crate) fn drawn_fits(&self) -> [Option<fit::CascadeFit>; MAX_CASCADES] {
         if self.pipelines.is_none() || !self.plan.active { [None; MAX_CASCADES] } else { self.plan.drawn }
+    }
+
+    /// Every cascade's fit this frame, drawn or held (none while the plan draws nothing; drawing in turns, only those
+    /// drawn have one): what the foliage field tests a chunk whose casting level changed against, to leave stale only
+    /// the kept maps it reaches (M6 W28c).
+    pub(crate) fn kept_fits(&self) -> [Option<fit::CascadeFit>; MAX_CASCADES] {
+        if self.pipelines.is_none() || !self.plan.active {
+            [None; MAX_CASCADES]
+        } else {
+            std::array::from_fn(|index| self.plan.fit(index))
+        }
     }
 
     /// Where each cascade's slice of the main view begins this frame, in metres from the eye along it (M6 line

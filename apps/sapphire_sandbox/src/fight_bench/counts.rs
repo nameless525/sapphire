@@ -188,6 +188,10 @@ pub(crate) struct Counted {
     pub cascades_drawn: u32,
     pub cached_cascades_redrawn: u32,
     pub moving_shadow_casters: u32,
+    /// The cascades the foliage field's chunks left stale this frame by changing their casting level (M6 W28c,
+    /// `ShadowStats::field_restaled`): those whose kept maps the change reaches, or every one with
+    /// `--field-cast-masks off`.
+    pub field_cascades_restaled: u32,
     /// The cascades whose bounds were reduced this frame, each one drawn where the shadows classify (M6 S3,
     /// `ShadowStats::cascade_bounds`).
     pub cascade_bounds: u32,
@@ -758,6 +762,7 @@ impl Counted {
             ui_quads: render.ui.quads,
             cascades_drawn: render.shadows.cascades_drawn,
             cached_cascades_redrawn: render.shadows.cached_redrawn,
+            field_cascades_restaled: render.shadows.field_restaled,
             moving_shadow_casters: render.shadows.moving_casters,
             cascade_bounds: render.shadows.cascade_bounds,
             light_steps: u32::from(render.shadows.light_stepped),
@@ -1116,7 +1121,7 @@ const GROUPS: [&str; 26] = [
 /// zone's cells on their way to it (M6 G2b), its trees' casters (M6 G3) and its grass ring (M6 W15a), a zone's
 /// terrain's (M6 W13a) with its light lists (M6 W13d), the fog's volumes (M6 V2), eye adaptation's (M6 V4), the
 /// footprints (M6 V7), the glare's (M6 V15) and froxel fog's (M6 V14a).
-pub(crate) static COUNT_ROWS: [CountRow; 423] = [
+pub(crate) static COUNT_ROWS: [CountRow; 424] = [
     // Every call the frame submitted, across all passes: m5-plan §3's second row, with no budget.
     row(FRAME, "draw calls", |c| u64::from(c.passes.total().draws)),
     row(FRAME, "triangles", |c| c.passes.total().triangles),
@@ -1151,6 +1156,10 @@ pub(crate) static COUNT_ROWS: [CountRow; 423] = [
     row(PASSES, "cascades drawn", |c| u64::from(c.cascades_drawn)),
     row(PASSES, "cached cascades redrawn", |c| u64::from(c.cached_cascades_redrawn)),
     row(PASSES, "moving shadow casters", |c| u64::from(c.moving_shadow_casters)),
+    // The cascades a field chunk's change of casting level left stale (M6 W28c): only those whose kept maps it
+    // reaches, or every one with `--field-cast-masks off`; the `nature-field-cast-masks` probes read it beside
+    // `cached cascades redrawn`.
+    row(PASSES, "field cascades restaled", |c| u64::from(c.field_cascades_restaled)),
     // The classified receiver (M6 S3): each cascade drawn reduces its bounds where the shadows classify.
     row(PASSES, "cascade bounds reduced", |c| u64::from(c.cascade_bounds)),
     // The key light's steps (M6 S1): each taken draws every cascade again; the latch holds the rest back.

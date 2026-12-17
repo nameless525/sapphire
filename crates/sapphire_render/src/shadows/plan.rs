@@ -150,8 +150,11 @@ pub(crate) struct FieldCasters {
     /// Some of them move in the frame's wind: with a cache that keeps, the fresh cascades are drawn
     /// every frame, as for a windy instance.
     pub windy: bool,
-    /// The cascades whose field casters changed level since the field last listed them (all of
-    /// them, as the field can't tell which cascades a kept map holds a chunk in): they are stale.
+    /// The cascades whose kept maps no longer hold what the field would cast into them, since a chunk
+    /// changed its casting level after they drew (M6 W28c): those whose map holds it at another level, and
+    /// those whose fit holds it where their map lacks it at its new one (every cascade with
+    /// `FieldSettings::cast_masks` off, as before, and for a texture a casting kind reads). They are
+    /// stale.
     pub changed: u8,
     /// Per spot tile (M6 G2d), what the field casts into it: a signature of its casting chunks in the
     /// tile's view (each one's cell, the cell's placing, its place in the cell and the level it casts
@@ -254,6 +257,9 @@ pub(crate) struct ShadowPlan {
     any_texture_changed: bool,
     /// Bit `i`: cached cascade `i` is drawn this frame under the fit it already had.
     redrawn: u8,
+    /// Bit `i`: the foliage field's change of a chunk's casting level left cascade `i` stale this frame
+    /// (M6 W28c, a cache that keeps; [`ShadowStats::field_restaled`]).
+    field_restaled: u8,
     /// For the draw list's build in `list_build`: each material and instance slot that casts through
     /// it by a pipeline that reads a texture (alpha-tested foliage, masked anime character variants),
     /// whose levels stream, sorted by material, once each.
@@ -319,6 +325,7 @@ impl ShadowPlan {
     ) {
         profiling::scope!("ShadowPlan::update");
         self.drawn = [None; MAX_CASCADES];
+        self.field_restaled = 0;
         self.maps.clear();
         let Some(view) = packet.main_view() else {
             // Nothing draws, and the frames before and after may be far apart: the next frame
@@ -628,8 +635,8 @@ impl ShadowPlan {
     /// stale whose casters changed since it drew (one came or left, changed level, or changes its
     /// depth by itself), and draws, beside the cascades refitted, the fresh ones and the cached one
     /// whose turn it is that are stale. The foliage field's casters (M6 G2a) count as a windy
-    /// instance in every fresh cascade while they move in the wind, and change every cascade when
-    /// one changes level.
+    /// instance in every fresh cascade while they move in the wind, and change the cascades whose
+    /// maps a chunk's change of level reaches (M6 W28c, [`FieldCasters::changed`]).
     fn choose_kept_cascades(
         &mut self,
         settings: &ShadowSettings,
@@ -643,6 +650,8 @@ impl ShadowPlan {
         let turn = self.turn.wrapping_sub(1);
         let fresh_mask = (1u8 << fresh) - 1;
         self.kept.resize(slots.len(), KeptCaster::default());
+        let tier = ((1u16 << cascades) - 1) as u8;
+        self.field_restaled = field.changed & tier;
         let mut changed = field.changed | if field.windy { fresh_mask } else { 0 };
         // What the maps held of an instance that left, and of one that came or changed mesh, in
         // its slot (whatever they held of the slot's last instance included).
@@ -1190,6 +1199,7 @@ impl ShadowPlan {
             spot_clear: self.spot_clear,
             // A loaded layer is read whole; a depth texel is 4 bytes.
             cached_redrawn: (self.redrawn & drawn).count_ones(),
+            field_restaled: self.field_restaled.count_ones(),
             moving_casters: self.moving_casters(),
             spot_load_bytes: if spots != 0 && !self.spot_clear {
                 u64::from(settings.resolution).pow(2) * 4
@@ -2114,6 +2124,44 @@ mod tests {
         }
         assert_eq!(drawn, far, "{after:?}");
         assert_eq!(after[1..], [0; 3]);
+    }
+
+    /// M6 W28c: the cascades the foliage field names for a chunk's change of level are drawn again, each once, a
+    /// fresh one at once and a cached one on its turn, and no other; the frame counts them. Naming every one
+    /// (`FieldSettings::cast_masks` off) draws them all again, as before.
+    #[test]
+    fn a_field_chunks_change_of_level_draws_again_only_the_cascades_it_names() {
+        let packet = packet(Vec::new());
+        let placed = FieldCasters { placed: true, ..FieldCasters::NONE };
+        let run = |changed: u8| {
+            let (mut plan, mut slots) = (ShadowPlan::default(), near_and_far());
+            let mut frame = |field: FieldCasters| {
+                let cull = CasterCull { field, ..CasterCull::NONE };
+                update_culled(&mut plan, &KEPT, &packet, &mut slots, (MAX_CAPSULES, 0.0), cull);
+                slots.settle_drawn();
+                slots.apply(&InstanceDeltas::default());
+                (plan.drawn_mask(), plan.stats.field_restaled, plan.stats.cached_redrawn)
+            };
+            assert_eq!(frame(placed).0, 0b1111, "the first frame draws all");
+            assert_eq!(frame(placed), (0, 0, 0), "nothing changed: nothing drawn");
+            let mut frames = vec![frame(FieldCasters { changed, ..placed })];
+            frames.extend((0..4).map(|_| frame(placed)));
+            frames
+        };
+        for (changed, restaled, redrawn) in [(0b0110, 2, 1), (0b0001, 1, 0), (0b1000, 1, 1), (u8::MAX, 4, 2)]
+        {
+            let frames = run(changed);
+            let mut drawn = 0;
+            for (at, (mask, _, _)) in frames.iter().enumerate() {
+                assert_eq!(drawn & mask, 0, "{changed:#b}: each once ({frames:?}, frame {at})");
+                drawn |= mask;
+            }
+            assert_eq!(drawn, changed & 0b1111, "{changed:#b}: the cascades named, and no other: {frames:?}");
+            assert_eq!(frames[0].0 & 0b0011, changed & 0b0011, "{changed:#b}: the fresh ones at once");
+            assert_eq!(frames[0].1, restaled, "{changed:#b}: counted on the frame named");
+            assert!(frames[1..].iter().all(|frame| frame.1 == 0), "{frames:?}");
+            assert_eq!(frames.iter().map(|frame| frame.2).sum::<u32>(), redrawn, "{changed:#b}: {frames:?}");
+        }
     }
 
     /// A caster reaching the fresh cascades alone (M6 H5, a floater) that moves every frame counts as moving, yet

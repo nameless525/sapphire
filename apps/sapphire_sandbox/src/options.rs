@@ -99,6 +99,7 @@ Common options:
   --effect-place ground|hit Where --effect plays: on the paving (ground) or at a blade's hit
   --world-effects on|off    Whether the world's own effects step and draw (on), the bench's arm without them
   --shedding on|off         Whether the zone's trees shed leaves and petals (on), the frame before them with off
+  --field-cast-masks on|off A field chunk's level change restales the kept cascades it reaches (on), or every one
   --caustics on|off         The sun's caustics on and under water, and the wobble there (the tier's: on), or neither
   --precipitation on|off    Whether the weather's precipitation falls (on), or nothing falls with off (roofs kept)
   --precipitation-kinds all|rain-snow  Every kind with far sheets and curl (all), or W6's rain and snow alone
@@ -1031,6 +1032,11 @@ pub(crate) struct Options {
     /// `--vines on|off` (`dev` builds): whether the field draws the vines a zone's wall strokes hang (M6 G10,
     /// `FieldSettings::vines`), the `hanging-plants` probe's two arms. `None`, the default, is the tier's (on).
     pub vines: Option<bool>,
+    /// `--field-cast-masks on|off`: whether a field chunk's change of casting level leaves stale only the kept
+    /// cascades it reaches (M6 W28c, `FieldSettings::cast_masks`), or every one, as before; the
+    /// `nature-field-cast-masks` probes' two arms. Any build, so a golden from before it can pin it off: in the
+    /// wind, a cascade it keeps holds its plants' sway as last drawn. `None`, the default, is the tier's (on).
+    pub field_cast_masks: Option<bool>,
     /// `--grass-edge on|off` (`dev` builds): whether the grass ring's blades take the ground's colour toward its
     /// edge (M6 G4b, `FieldSettings::grass_edge`), the edge's timed arms. `None`, the default, is the tier's (on).
     pub grass_edge: Option<bool>,
@@ -1947,6 +1953,7 @@ impl Options {
                 impostor_sink: self.impostor_sink.unwrap_or(tier.foliage_field.impostor_sink),
                 crossfade: self.field_crossfade.unwrap_or(tier.foliage_field.crossfade),
                 vines: self.vines.unwrap_or(tier.foliage_field.vines),
+                cast_masks: self.field_cast_masks.unwrap_or(tier.foliage_field.cast_masks),
                 grass_edge: self.grass_edge.unwrap_or(tier.foliage_field.grass_edge),
                 palette: self.foliage_palette.or(tier.foliage_field.palette),
                 ..tier.foliage_field
@@ -3904,6 +3911,13 @@ impl Options {
                         ));
                     }
                     options.vines = Some(match value(name)?.as_str() {
+                        "on" => true,
+                        "off" => false,
+                        other => return Err(format!("{name} expects on or off, got {other:?}")),
+                    });
+                }
+                "--field-cast-masks" => {
+                    options.field_cast_masks = Some(match value(name)?.as_str() {
                         "on" => true,
                         "off" => false,
                         other => return Err(format!("{name} expects on or off, got {other:?}")),
@@ -6286,6 +6300,14 @@ mod tests {
         assert_eq!(press(&["--snow-press", "on"]), RenderSettings::default().snow_press);
         assert_eq!(press(&["--snow-press", "off"]), SnowPressSettings::OFF);
         assert!(parse(&["--snow-press", "deep"]).is_err());
+        // M6 W28c: the tier's casting masks, or every cascade restaled as before, in any build.
+        let masks = |args: &[&str]| {
+            parse(args).unwrap().0.render_settings(RenderSettings::default()).foliage_field.cast_masks
+        };
+        assert!(masks(&[]), "the tier's");
+        assert!(masks(&["--field-cast-masks", "on"]));
+        assert!(!masks(&["--field-cast-masks", "off"]));
+        assert!(parse(&["--field-cast-masks", "some"]).is_err());
     }
 
     #[test]

@@ -85,6 +85,7 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         cut: false,
         time: 0.0,
         cascades: [None; MAX_CASCADES],
+        kept: [None; MAX_CASCADES],
         cascade_starts: [0.0; MAX_CASCADES],
         spots: [None; MAX_SPOT_SHADOWS],
         lights: None,
@@ -331,27 +332,177 @@ fn within_a_level_the_cap_leaves_out_the_farthest_group_and_counts_caster_drops(
 }
 
 #[test]
-fn a_casting_chunk_changing_level_leaves_the_cascades_stale() {
+fn without_masks_a_casting_chunk_changing_level_leaves_every_cascade_stale() {
+    // As before M6 W28c (`cast_masks` off, the sandbox's `--field-cast-masks off`).
     let mut lists = lists(&[true, false], vec![kind(4), kind(4)]);
-    let settings = FieldSettings::default();
+    let settings = FieldSettings { cast_masks: false, ..FieldSettings::default() };
     let trees = chunk_plants(-0.5, -35.0, 1);
     let grass = chunk_plants(0.5, -35.0, 1);
     lists.place([0, 0], &[chunk(0, &trees), chunk(1, &grass)]).unwrap();
-    let at = |z: f32| {
-        CameraData::look_at(Vec3::new(0.0, 2.0, z), Vec3::new(0.0, 2.0, z - 1.0), Vec3::Y, 1.0, 1.6, 0.1)
-    };
-    cull(&mut lists, &frame(&at(0.0), settings));
-    assert!(!std::mem::take(&mut lists.cast_changed), "placed: the plan forgets its maps then");
-    cull(&mut lists, &frame(&at(1.0), settings));
-    assert!(!std::mem::take(&mut lists.cast_changed), "the same level");
+    cull(&mut lists, &frame(&walked(0.0), settings));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "placed: the plan forgets its maps then");
+    cull(&mut lists, &frame(&walked(1.0), settings));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "the same level");
     // Ten metres back the trees cast a level coarser; the grass, which casts none, changes nothing.
-    cull(&mut lists, &frame(&at(10.0), settings));
-    assert!(std::mem::take(&mut lists.cast_changed));
+    cull(&mut lists, &frame(&walked(10.0), settings));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), u8::MAX);
     let [trees, grass] = [0, 1].map(|index| lists.cells[&[0, 0]].chunks[index].cast);
     assert_eq!((trees, grass), (Some(1), None));
     // A frame that doesn't draw the field draws no casters either.
-    lists.forget_levels();
-    assert!(lists.cast_changed);
+    lists.forget_levels(0, false);
+    assert_eq!(lists.cast_changed, u8::MAX);
+}
+
+/// The camera at the origin moved `z` metres back along +Z, 2 m up, looking down −Z.
+fn walked(z: f32) -> CameraData {
+    CameraData::look_at(Vec3::new(0.0, 2.0, z), Vec3::new(0.0, 2.0, z - 1.0), Vec3::Y, 1.0, 1.6, 0.1)
+}
+
+/// Four cascades' fits, each a test of a sphere by its centre's x: cascade 0 holds the left (x under 10), 1
+/// everything, 2 the right (x over 10) and 3 nothing.
+fn sided(sphere: &Sphere, index: usize) -> bool {
+    match index {
+        0 => sphere.center.x < 10.0,
+        1 => true,
+        2 => sphere.center.x > 10.0,
+        _ => false,
+    }
+}
+
+/// Each cascade's fit as [`sided`] holds it.
+type SidedFits = [Box<dyn Fn(&Sphere) -> bool>; MAX_CASCADES];
+
+fn sided_fits() -> SidedFits {
+    std::array::from_fn(|index| Box::new(move |sphere: &Sphere| sided(sphere, index)) as Box<_>)
+}
+
+/// The cascades of `mask` drawn under [`sided`]'s fits, every one of which is kept.
+fn sided_frame<'a>(
+    camera: &CameraData,
+    settings: FieldSettings,
+    fits: &'a SidedFits,
+    mask: u8,
+) -> CullFrame<'a> {
+    let kept = std::array::from_fn(|index| Some(&*fits[index]));
+    let cascades = std::array::from_fn(|index| kept[index].filter(|_| mask & 1 << index != 0));
+    CullFrame { cascades, kept, ..frame(camera, settings) }
+}
+
+/// M6 W28c: a chunk's change of casting level leaves stale only the kept maps it reaches: those whose map holds it
+/// (at another level, or as it stops casting) and those whose fit holds it where the map lacks it (as it starts).
+/// A map it doesn't reach, and one drawn this frame, stays as it is: drawn again, it would list the same casters.
+#[test]
+fn a_change_of_level_leaves_stale_only_the_kept_maps_it_reaches() {
+    let fits = sided_fits();
+    let settings = FieldSettings::default();
+    let mut lists = lists(&[true, false], vec![kind(4), kind(4)]);
+    // Trees on the left 35 m ahead, trees on the right off to the side (past 40 m at both places the camera
+    // stands, so a level coarser), and grass, which casts none.
+    let (left, right, grass) =
+        (chunk_plants(-0.5, -35.0, 1), chunk_plants(30.0, -35.0, 1), chunk_plants(0.5, -35.0, 1));
+    lists.place([0, 0], &[chunk(0, &left), chunk(1, &grass)]).unwrap();
+    lists.place([1, 0], &[chunk(0, &right)]).unwrap();
+    let kept = |lists: &FieldLists, cell: [i32; 2]| lists.cells[&cell].chunks[0].kept;
+
+    // Every cascade drawn: each map holds what its fit holds, and none is left stale.
+    cull(&mut lists, &sided_frame(&walked(0.0), settings, &fits, 0b1111));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "every map drawn with the levels it lists");
+    assert_eq!(kept(&lists, [0, 0]), KeptChunk { maps: 0b0011, levels: [0; MAX_CASCADES] });
+    assert_eq!(kept(&lists, [1, 0]), KeptChunk { maps: 0b0110, levels: [0, 1, 1, 0] });
+    assert_eq!(lists.cells[&[0, 0]].chunks[1].kept, KeptChunk::default(), "grass is in no map");
+
+    // Ten metres back, cascade 0 drawn: the left trees cast a level coarser. Cascade 1's map holds them at the
+    // level they left; cascade 2's and 3's never held them, nor do their fits; cascade 0 lists them anew.
+    cull(&mut lists, &sided_frame(&walked(10.0), settings, &fits, 0b0001));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0010, "inside a kept map: stale; outside: fresh");
+    assert_eq!(kept(&lists, [0, 0]), KeptChunk { maps: 0b0011, levels: [1, 0, 0, 0] }, "cascade 0 drawn");
+    // The same level again: nothing more.
+    cull(&mut lists, &sided_frame(&walked(10.5), settings, &fits, 0b0001));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0);
+    // Cascade 1 drawn on its turn: its map holds them at their new level.
+    cull(&mut lists, &sided_frame(&walked(10.5), settings, &fits, 0b0010));
+    assert_eq!(kept(&lists, [0, 0]), KeptChunk { maps: 0b0011, levels: [1, 1, 0, 0] });
+
+    // Without the masks, the same change leaves every cascade stale, as before them.
+    let off = FieldSettings { cast_masks: false, ..settings };
+    cull(&mut lists, &sided_frame(&walked(0.0), off, &fits, 0b0001));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), u8::MAX);
+    cull(&mut lists, &sided_frame(&walked(0.0), settings, &fits, 0b1111));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0);
+
+    // A held map that can't tell (no fit kept for it: the plan drew it in turns) counts as holding the chunk.
+    let unfitted = CullFrame {
+        kept: [Some(&*fits[0]), None, None, None],
+        ..sided_frame(&walked(10.0), settings, &fits, 0b0001)
+    };
+    cull(&mut lists, &unfitted);
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b1110, "unknown fits: reached");
+
+    // The same casting plants placed again, with grass: the maps hold them as they held the old chunks, so
+    // casting the level they hold is no change (the cell is new to the main view, which chooses its level
+    // afresh), and a level they don't hold is.
+    cull(&mut lists, &sided_frame(&walked(10.0), settings, &fits, 0b1111));
+    std::mem::take(&mut lists.cast_changed);
+    assert!(!lists.place([0, 0], &[chunk(0, &left), chunk(1, &grass), chunk(1, &grass)]).unwrap());
+    assert_eq!(kept(&lists, [0, 0]), KeptChunk { maps: 0b0011, levels: [1, 1, 0, 0] }, "carried over");
+    cull(&mut lists, &sided_frame(&walked(10.0), settings, &fits, 0b0001));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "placed again at the level its maps hold");
+    // Within the return band the main view holds level 1; placed again, it chooses level 0 afresh.
+    let band = walked(5.0);
+    cull(&mut lists, &sided_frame(&band, settings, &fits, 0b0001));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1), "held in the band");
+    assert!(!lists.place([0, 0], &[chunk(0, &left), chunk(1, &grass)]).unwrap());
+    cull(&mut lists, &sided_frame(&band, settings, &fits, 0b0001));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(0), "chosen afresh");
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0010, "cascade 1 holds it at level 1");
+}
+
+/// M6 W28c: a chunk that starts casting (a vine coming within the tier's reach) leaves stale the kept maps whose
+/// fit holds it, where without the masks (as before them) it leaves every map as it was; one that stops (the vine
+/// past the reach again) those whose map holds it; a frame that doesn't draw the field leaves stale each kept map
+/// that holds its plants, and the cascades it draws hold none.
+#[test]
+fn a_chunk_starting_or_stopping_casting_leaves_stale_the_kept_maps_it_enters_or_leaves() {
+    let fits = sided_fits();
+    let settings = FieldSettings { vine_reach: 30, ..FieldSettings::default() };
+    let mut lists = lists(&[true], vec![kind(2)]);
+    lists.kinds[0].vine = true;
+    let vines = chunk_plants(-0.5, -35.0, 1);
+    lists.place([0, 0], &[chunk(0, &vines)]).unwrap();
+    let kept = |lists: &FieldLists| lists.cells[&[0, 0]].chunks[0].kept;
+    // Past the reach: no map holds them.
+    cull(&mut lists, &sided_frame(&walked(0.0), settings, &fits, 0b1111));
+    assert_eq!((lists.cells[&[0, 0]].chunks[0].cast, kept(&lists).maps), (None, 0));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0);
+    // Entering without the masks, cascade 2 drawn: as before them, a start leaves every kept map fresh, so the maps
+    // whose fits hold the vines lack them until drawn again for another reason.
+    let off = FieldSettings { cast_masks: false, ..settings };
+    cull(&mut lists, &sided_frame(&walked(-10.0), off, &fits, 0b0100));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1), "at their coarsest");
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "off: a start restales nothing");
+    // Past the reach again, every cascade drawn: no map holds them.
+    cull(&mut lists, &sided_frame(&walked(0.0), off, &fits, 0b1111));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), u8::MAX, "off: a stop restales every map");
+    assert_eq!((lists.cells[&[0, 0]].chunks[0].cast, kept(&lists).maps), (None, 0));
+    // Entering: within the reach, cascade 2 drawn. Cascades 0 and 1 hold them in their fits, so their maps lack a
+    // caster; cascade 3's doesn't.
+    cull(&mut lists, &sided_frame(&walked(-10.0), settings, &fits, 0b0100));
+    assert_eq!(lists.cells[&[0, 0]].chunks[0].cast, Some(1), "at their coarsest");
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0011, "entering: stale where the fit holds them");
+    cull(&mut lists, &sided_frame(&walked(-10.0), settings, &fits, 0b0011));
+    assert_eq!(kept(&lists), KeptChunk { maps: 0b0011, levels: [1, 1, 0, 0] });
+    // Leaving: past the reach again, cascade 0 drawn: cascade 1's map holds them.
+    cull(&mut lists, &sided_frame(&walked(0.0), settings, &fits, 0b0001));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0010, "leaving: stale where the map holds them");
+    assert_eq!(kept(&lists).maps, 0b0010, "cascade 0 drawn without them");
+    // Back in reach, all drawn; then a frame that doesn't draw the field, cascade 3 drawn.
+    cull(&mut lists, &sided_frame(&walked(-10.0), settings, &fits, 0b1111));
+    std::mem::take(&mut lists.cast_changed);
+    lists.forget_levels(0b1000, true);
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0011, "the maps holding them");
+    lists.forget_levels(0b0001, true);
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0, "no chunk casts any more");
+    assert_eq!(kept(&lists).maps, 0b0010, "cascade 0 drawn without them");
 }
 
 #[test]

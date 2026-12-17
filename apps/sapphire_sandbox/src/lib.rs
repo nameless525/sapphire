@@ -838,6 +838,11 @@
 //!   desktops, off on the phones. The `field-crossfade` probe's two arms.
 //! - `--vines on|off`: whether the foliage field draws the vines a zone's wall strokes hang (M6 G10, `on`), or
 //!   holds them undrawn (`off`). Unset, the tier's: on. The `hanging-plants` probe's two arms.
+//! - `--field-cast-masks on|off`: whether a field chunk's change of casting level leaves stale only the kept cascades
+//!   whose maps it reaches (M6 W28c, `on`), or every cascade (`off`, as before). `on` also leaves stale a kept map
+//!   whose fit a chunk starts casting in, which `off` never did; and in the wind a kept map holds its plants' sway as
+//!   last drawn, so a golden scene made before it that walks in a breeze pins it off. Any build; unset, the tier's: on.
+//!   The `nature-field-cast-masks` probes' two arms.
 //! - `--grass-edge on|off`: whether the grass ring's blades take the ground's colour as they shrink toward its
 //!   edge (M6 G4b, `on`), or keep their own (`off`). Unset, the tier's: on. The `grass-ring-edge` probe's arms.
 //! - `--far-land on|off`: whether a zone's backdrop is placed (M6 W22, `on`): the nature zone's far ring and its

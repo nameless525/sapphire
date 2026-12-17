@@ -35,6 +35,14 @@
 //!   the mesh has, with hysteresis: it goes coarser as soon as it is past a distance, and comes back
 //!   finer only once within [`LEVEL_RETURN`] of it; a camera cut chooses afresh. A cascade draws a
 //!   chunk at the main view's level for it (or by its distance, if the main view didn't draw it).
+//! - **What a kept cascade holds of a chunk (M6 W28c):** each chunk keeps the cascades whose maps hold it and the level
+//!   each was drawn with, as the shadow plan keeps an instance slot's. A change of its casting level (starting or
+//!   stopping included) leaves stale only the kept maps it reaches, those whose map holds it otherwise and those whose
+//!   fit holds it where the map lacks it, which the plan reads in `FieldCasters::changed` at the next frame; a map it
+//!   doesn't reach would list the same chunks at the same levels, though in the wind it keeps their sway as last drawn.
+//!   A chunk that starts casting inside a kept map's fit leaves it stale too, where before W28c (and with
+//!   [`FieldSettings::cast_masks`] off) no change did, so a kept map lacked the chunk until drawn again for another
+//!   reason. Off, any other change of a chunk that cast leaves every cascade stale, as before.
 //! - **Canopy proxies in the cascades (M6 G3):** where the tier's [`FieldSettings::proxies`] is on,
 //!   a kind whose mesh carries a canopy proxy (`Mesh::proxy`, a tree's foliage bake) casts it,
 //!   opaque, in place of its alpha-tested submeshes at every level; its wood casts as itself. A
@@ -496,6 +504,13 @@ pub struct FieldSettings {
     /// material holding fewer takes its first. `None`, every tier's, draws each kind's own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub palette: Option<u8>,
+    /// Whether a chunk's change of casting level leaves stale only the kept cascades it reaches (M6 W28c, the sandbox's
+    /// `--field-cast-masks`, any build, so a golden can pin it): those whose map holds it at another level, and those
+    /// whose kept fit holds it where their map lacks it at its new one. Off, as before W28c, a change of a chunk that
+    /// cast leaves every cascade stale and a chunk starting to cast leaves none, so a kept map lacks it until drawn
+    /// again for another reason; on, it leaves stale the kept maps whose fit it starts casting in. Every tier's is on.
+    #[serde(skip_serializing_if = "is_on")]
+    pub cast_masks: bool,
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -537,6 +552,7 @@ impl Default for FieldSettings {
             vines: true,
             grass_edge: true,
             palette: None,
+            cast_masks: true,
         }
     }
 }
@@ -783,6 +799,9 @@ struct Chunk {
     /// The level its plants cast at last frame (the main view's, or by distance), where its kind
     /// casts and draws: a change leaves the kept cascades' maps of it stale.
     cast: Option<u8>,
+    /// What the cascades' maps hold of it, as each was last drawn (M6 W28c): which kept maps a change of
+    /// [`Self::cast`] reaches.
+    kept: KeptChunk,
     /// On the per-object light path (M6 G2d): its four most influential lights by its box, chosen at
     /// [`FieldLists::light_turn`] `lit`.
     lights: ObjectLightList,
@@ -791,6 +810,54 @@ struct Chunk {
     fade: Option<Fade>,
     /// Its cell's far trees of its kind (M6 W16c, [`FieldChunk::far`]).
     far: bool,
+}
+
+/// What the cascades' maps hold of a chunk, as each was last drawn (M6 W28c), as the shadow plan's
+/// `KeptCaster` holds an instance's: bit `i` of `maps`, cascade `i`'s map listed its plants, cast at
+/// `levels[i]`. A listed chunk the cap left out counts as held, which can only leave a map stale that
+/// needn't be.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct KeptChunk {
+    maps: u8,
+    levels: [u8; MAX_CASCADES],
+}
+
+impl KeptChunk {
+    /// The level cascade `index`'s map holds the chunk at, where it holds it.
+    fn held(&self, index: usize) -> Option<u8> {
+        (self.maps & 1 << index != 0).then_some(self.levels[index])
+    }
+
+    /// Cascade `index`'s map, drawn this frame, lists the chunk cast at `level`.
+    fn hold(&mut self, index: usize, level: u8) {
+        self.maps |= 1 << index;
+        self.levels[index] = level;
+    }
+
+    /// The cascades not drawn this frame (`drawn`) whose maps a change of the chunk's casting level to `cast`
+    /// leaves stale: each whose map holds it at another level or holds it while it casts nothing now, and each
+    /// whose fit (`fits`, each cascade's test of a sphere as its map is kept; `None`, which can't tell, holding
+    /// it) holds its casting volume `sphere` where its map lacks it at its new level. Any other map would draw the
+    /// same casters again.
+    fn reached(
+        &self,
+        cast: Option<u8>,
+        sphere: &Sphere,
+        fits: &[Option<HoldsSphere<'_>>; MAX_CASCADES],
+        drawn: u8,
+    ) -> u8 {
+        let mut stale = 0;
+        for (index, &fit) in fits.iter().enumerate() {
+            if drawn & 1 << index != 0 {
+                continue;
+            }
+            let lists = cast.filter(|_| fit.is_none_or(|holds| holds(sphere)));
+            if lists != self.held(index) {
+                stale |= 1 << index;
+            }
+        }
+        stale
+    }
 }
 
 /// A chunk's crossfade: the level it switched from, and the frame time it switched.
@@ -893,6 +960,9 @@ pub(crate) struct FieldFrameInputs<'a> {
     pub margin: &'a dyn Fn(&MeshRecord) -> f32,
     /// The cascades this frame draws.
     pub cascades: [Option<CascadeFit>; MAX_CASCADES],
+    /// Every cascade's fit this frame, drawn or held (M6 W28c, the shadow plan's): which kept maps a chunk's
+    /// change of level reaches. `None` where the plan keeps none, which can't tell, so reaches it.
+    pub kept: [Option<CascadeFit>; MAX_CASCADES],
     /// Where each cascade's slice of the main view begins, in metres from the eye (M6 line 51): a kind casts its
     /// canopy proxy only into one that begins [`FieldSettings::proxy_distance`] or farther off.
     pub cascade_starts: [f32; MAX_CASCADES],
@@ -1015,8 +1085,11 @@ struct FieldLists {
     /// if an arrival found no room, once, however many cells were placed or taken out before it
     /// ([`Self::settle`]).
     cells_changed: bool,
-    /// A chunk's casters changed level since the shadow plan last asked ([`FoliageField::casters`]).
-    cast_changed: bool,
+    /// Bit `i`: cascade `i`'s kept map no longer holds what the field would cast into it, since a chunk's casting
+    /// level changed after it drew (M6 W28c, [`KeptChunk::reached`]; every bit with [`FieldSettings::cast_masks`]
+    /// off, or for a texture a casting kind reads), gathered since the shadow plan last asked
+    /// ([`FoliageField::casters`]).
+    cast_changed: u8,
     /// How many times [`Self::plants`] was laid out whole, and how many of those a frame's stats have counted:
     /// a lay-out happens in whichever of [`FoliageField::casters`] and [`Self::begin`] settles first, so the
     /// frame counts those since the last frame's (M6 G2e: counted from `begin` alone, the shadow plan's settle
@@ -1173,6 +1246,8 @@ struct CullFrame<'a> {
     /// The frame's time in seconds, which a crossfade runs by.
     time: f64,
     cascades: [Option<HoldsSphere<'a>>; MAX_CASCADES],
+    /// Every cascade's fit as its map is kept this frame, drawn or not ([`FieldFrameInputs::kept`], M6 W28c).
+    kept: [Option<HoldsSphere<'a>>; MAX_CASCADES],
     /// [`FieldFrameInputs::cascade_starts`] (M6 line 51).
     cascade_starts: [f32; MAX_CASCADES],
     /// The spot tiles drawn this frame, by tile (M6 G2d).
@@ -1276,7 +1351,7 @@ impl FieldLists {
             let count = chunk.instances.len() as u32;
             let roots = (chunk.roots_min, chunk.roots_max);
             let (held, cast, lights, lit, fade) = (None, None, ObjectLightList::default(), 0, None);
-            let (kind, far) = (chunk.kind, chunk.far);
+            let (kind, far, kept) = (chunk.kind, chunk.far, KeptChunk::default());
             placed.chunks.push(Chunk {
                 kind,
                 roots,
@@ -1285,6 +1360,7 @@ impl FieldLists {
                 count,
                 held,
                 cast,
+                kept,
                 lights,
                 lit,
                 fade,
@@ -1299,13 +1375,21 @@ impl FieldLists {
         }
         let old = self.cells.remove(&cell);
         Self::take_ranges(&mut self.plants, old.as_ref(), &mut placed);
+        let kinds = &self.kinds;
+        let changed = match &old {
+            Some(old) => !Self::cast_plants(kinds, old).eq(Self::cast_plants(kinds, &placed)),
+            None => Self::cast_plants(kinds, &placed).next().is_some(),
+        };
+        // The same casting plants placed again (M6 W28c): the kept maps hold them as they held the old ones, so
+        // each casting chunk takes its old one's record, and a level it then casts at is a change from that.
+        if let Some(old) = old.as_ref().filter(|_| !changed) {
+            let kept = old.chunks.iter().filter(|chunk| Self::casts(kinds, chunk)).map(|chunk| chunk.kept);
+            let casting = placed.chunks.iter_mut().filter(|chunk| Self::casts(kinds, chunk));
+            casting.zip(kept).for_each(|(chunk, kept)| chunk.kept = kept);
+        }
         self.cells.insert(cell, placed);
         self.cells_changed = true;
-        let (kinds, new) = (&self.kinds, &self.cells[&cell]);
-        Ok(match old {
-            Some(old) => !Self::cast_plants(kinds, &old).eq(Self::cast_plants(kinds, new)),
-            None => Self::cast_plants(kinds, new).next().is_some(),
-        })
+        Ok(changed)
     }
 
     /// What casts into the spot tile `fit` looks through (M6 G2d), by [`Self::cast_reach`]: a signature
@@ -1412,9 +1496,13 @@ impl FieldLists {
         kinds: &'a [FieldKind],
         cell: &'a Cell,
     ) -> impl Iterator<Item = (u32, (Vec3, Vec3), &'a [FieldInstance])> + 'a {
-        let casts =
-            |chunk: &&Chunk| chunk.count > 0 && !chunk.far && kinds[chunk.kind as usize].casts_shadows;
+        let casts = |chunk: &&Chunk| Self::casts(kinds, chunk);
         cell.chunks.iter().filter(casts).map(move |chunk| (chunk.kind, chunk.roots, cell.plants_of(chunk)))
+    }
+
+    /// Whether `chunk` holds plants of a kind that casts: what its cell's shadows are drawn from.
+    fn casts(kinds: &[FieldKind], chunk: &Chunk) -> bool {
+        chunk.count > 0 && !chunk.far && kinds[chunk.kind as usize].casts_shadows
     }
 
     /// If a cell changed since the plants were last counted, counts those that may cast by kind, and lays the
@@ -1479,11 +1567,16 @@ impl FieldLists {
         };
     }
 
-    /// A frame that doesn't draw the field: every chunk forgets its level.
-    fn forget_levels(&mut self) {
+    /// A frame that doesn't draw the field: every chunk forgets its level. The cascades it draws (`drawn`) hold none of
+    /// the field's plants, and a chunk that cast leaves stale each other kept map that holds it (M6 W28c), or every
+    /// one without `masks` ([`FieldSettings::cast_masks`]).
+    fn forget_levels(&mut self, drawn: u8, masks: bool) {
         for chunk in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()) {
             (chunk.held, chunk.fade) = (None, None);
-            self.cast_changed |= chunk.cast.take().is_some();
+            if chunk.cast.take().is_some() {
+                self.cast_changed |= if masks { chunk.kept.maps & !drawn } else { u8::MAX };
+            }
+            chunk.kept.maps &= !drawn;
         }
         self.cascade_reads.iter_mut().for_each(Vec::clear);
         // A change of lights in a frame not culled isn't seen: the next lit frame chooses every chunk's again.
@@ -1522,6 +1615,10 @@ impl FieldLists {
         self.cap_impostors = (settings.impostors && settings.cap_impostors && preview.level.is_none())
             .then(|| frame.lights.map_or(0, |lights| lights.base));
         self.listed.clear();
+        // The cascades drawn this frame, whose maps the field lists again below.
+        let drawn = (frame.cascades.iter().enumerate())
+            .filter(|(_, holds)| holds.is_some())
+            .fold(0u8, |bits, (index, _)| bits | 1 << index);
         // The chunks' lights on the per-object path (M6 G2d), chosen again when the frame's change.
         if frame.lights.is_some_and(|lights| lights.changed) || frame.lights.is_some() != self.lit_last {
             self.light_turn += 1;
@@ -1677,8 +1774,19 @@ impl FieldLists {
                 };
                 level.min(last)
             });
-            self.cast_changed |= chunk.cast.is_some() && cast != chunk.cast;
+            // A change leaves stale the kept maps it reaches (M6 W28c), or, without the masks, every one where it
+            // cast before, as before them. The cascades drawn this frame list it as it casts now.
+            if cast != chunk.cast {
+                self.cast_changed |= if settings.cast_masks {
+                    chunk.kept.reached(cast, &box_sphere(min, max), &frame.kept, drawn)
+                } else if chunk.cast.is_some() {
+                    u8::MAX
+                } else {
+                    0
+                };
+            }
             chunk.cast = cast;
+            chunk.kept.maps &= !drawn;
         }
         let (start, blocks, runs) = (self.draws.len(), self.blocks.len(), self.runs.len());
         let main = ListView::Main { proxies: preview.proxies };
@@ -1714,7 +1822,8 @@ impl FieldLists {
         for (index, holds) in frame.cascades.iter().enumerate() {
             let Some(holds) = holds else { continue };
             self.listed.clear();
-            for (order, chunk) in self.cells.values().flat_map(|cell| cell.chunks.iter()).enumerate() {
+            for (order, chunk) in self.cells.values_mut().flat_map(|cell| cell.chunks.iter_mut()).enumerate()
+            {
                 let kind = &self.resolved[chunk.kind as usize];
                 // Far trees (M6 W16c) cast nothing.
                 if kind.format.is_none() || chunk.count == 0 || chunk.far {
@@ -1729,6 +1838,8 @@ impl FieldLists {
                     continue;
                 }
                 let Some(level) = chunk.cast else { continue };
+                // What the map holds of it now (M6 W28c), the cap's leaving it out or not.
+                chunk.kept.hold(index, level);
                 self.stats.caster_chunks += 1;
                 let near = eye.clamp(min, max).distance(eye).to_bits();
                 self.listed.push(Listed {
@@ -2296,7 +2407,7 @@ impl FoliageField {
         // An opaque submesh casts its triangles whole, reading no texture.
         let cut_out = |submesh: &&KindSubmesh| submesh.coverage != Coverage::Opaque;
         if reads.filter(cut_out).any(|submesh| submesh.material.index() as u32 == material) {
-            lists.cast_changed = true;
+            lists.cast_changed = u8::MAX;
             lists.texture_turns += 1;
         }
     }
@@ -2349,7 +2460,7 @@ impl FoliageField {
     ) -> FieldCasters {
         let lists = &mut self.lists;
         lists.settle();
-        let changed = if std::mem::take(&mut lists.cast_changed) { u8::MAX } else { 0 };
+        let changed = std::mem::take(&mut lists.cast_changed);
         let mut casters = FieldCasters { changed, ..FieldCasters::NONE };
         if !enabled || self.gpu.pipelines.is_empty() {
             return casters;
@@ -2679,7 +2790,11 @@ impl FoliageField {
         lists.begin();
         let drawn = inputs.settings.enabled && !self.gpu.pipelines.is_empty();
         let Some((camera, size)) = inputs.camera.filter(|_| drawn) else {
-            lists.forget_levels();
+            let cascades = inputs.cascades.iter().enumerate().filter(|(_, fit)| fit.is_some());
+            lists.forget_levels(
+                cascades.fold(0, |bits, (index, _)| bits | 1 << index),
+                inputs.settings.cast_masks,
+            );
             return;
         };
         // Refilled in place, keeping each kind's lists' allocations.
@@ -2703,6 +2818,7 @@ impl FoliageField {
             }
         }
         let tests = inputs.cascades.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
+        let kept = inputs.kept.map(|fit| fit.map(|fit| move |sphere: &Sphere| fit.holds(sphere)));
         let (spots, lights) = (inputs.spots, inputs.lights);
         let frame = CullFrame {
             // The main view's frustum, padded as the entities' is.
@@ -2714,6 +2830,9 @@ impl FoliageField {
             time: inputs.time,
             cascades: std::array::from_fn(|index| {
                 tests[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
+            }),
+            kept: std::array::from_fn(|index| {
+                kept[index].as_ref().map(|test| test as &dyn Fn(&Sphere) -> bool)
             }),
             cascade_starts: inputs.cascade_starts,
             spots,

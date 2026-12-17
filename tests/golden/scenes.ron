@@ -6264,13 +6264,17 @@
             // seconds of falling. Mobile-Low walks at half that (`forest:1`) for 150 frames (ten seconds) to tick
             // 1,120, the broadleaf still ahead of the eye, where its log reads 6 leaves falling and the picture differs
             // from `--shedding off`'s (at the stroll's tick 480 it held one leaf, landed by the last frame).
+            // Desktop-High's pins the field's casting masks off (M6 W28c, `--field-cast-masks off`): its stroll in the
+            // breeze changes chunks' levels, and with the masks a cached cascade the change doesn't reach keeps its
+            // plants' sway as last drawn rather than drawn again, which moves its frame (by 0.029 at most); with no
+            // wind its two frames are byte-identical.
             (
                 name: "forest-leaves-wind-desktop-high",
                 ticks: 480,
                 args: ["--zone", "nature", "--caustics", "off",
                        "--zone-walk", "forest:2", "--time-of-day", "10", "--wind", "1", "--tier",
                        "desktop-high", "--capture-frames", "90", "--capture-step", "4", "--ao", "off", "--no-probe-grid",
-                       "--no-reflection-probes", "--no-fog-volumes"],
+                       "--no-reflection-probes", "--no-fog-volumes", "--field-cast-masks", "off"],
                 ci_seconds: (lavapipe: 92.3, warp: 172.2),
             ),
             (

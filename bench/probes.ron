@@ -4456,6 +4456,54 @@
                 settles: ["W22"],
                 unseen: Some("no row counts the backdrop alone: `main draws` between the arms is what it adds"),
             ),
+            // W28c: a field chunk's change of casting level leaves stale only the kept cascades whose maps it reaches
+            // (`on`, the tiers'), against every cascade, as before W28c (`--field-cast-masks off`), on `nature-walk`'s
+            // exact arguments; `nature-field-cast-masks-forest` is the same pair on `nature-forest`'s walk into the
+            // block, where a forest casts. `on` also leaves stale a kept map whose fit a chunk starts casting in, which
+            // `off` never did, so there the arms' maps differ and `on` can add redraws: `cached cascades redrawn` says
+            // how many cached cascades were drawn again, net, and `field cascades restaled` how many the field's
+            // changes left stale. The saving is expected on the forest and on `nature-all`, not the walk: on the timed
+            // nature walk (W1, 43dee61e0, budget cook, Desktop-High) `cached cascades redrawn` was 85 of 7,600 frames
+            // and `field caster chunks` 17 in total, while `nature-all` read 1,559 of 8,300 with field casters at p95
+            // 1,892, the walk's shadow cost its cascades drawn (p50 2, p95 3 at 2048); so the walk's `off` arm is seen
+            // to redraw on some frame, not at p95. The kill line (W28c's row): `cached cascades redrawn` falls by under
+            // 25%, or `gpu shadows` p95 falls by under 0.04 ms, on Desktop-High.
+            (
+                name: "nature-field-cast-masks",
+                about: "the nature walk with a field chunk's level change restaling only the kept cascades it reaches, against every one",
+                args: [
+                    "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
+                    "off",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "off", args: ["--field-cast-masks", "off"]),
+                    (name: "on", args: ["--field-cast-masks", "on"]),
+                ],
+                rows: ["gpu frame", "gpu shadows", "cached cascades redrawn", "field cascades restaled", "field caster draws"],
+                settles: ["W28c"],
+                seen: [(row: "cached cascades redrawn", arm: Some("off"), least: 1, at: Worst)],
+            ),
+            (
+                name: "nature-field-cast-masks-forest",
+                about: "the forest walked into with a field chunk's level change restaling only the kept cascades it reaches, against every one",
+                args: [
+                    "--zone", "nature", "--time-of-day", "19.75", "--no-hot-reload", "--live-link", "off", "--zone-walk",
+                    "forest",
+                ],
+                tiers: ["desktop-high", "desktop-low"],
+                frames: Count(3800),
+                read: [Cpu, Gpu, Counts],
+                variants: [
+                    (name: "off", args: ["--field-cast-masks", "off"]),
+                    (name: "on", args: ["--field-cast-masks", "on"]),
+                ],
+                rows: ["gpu frame", "gpu shadows", "cached cascades redrawn", "field cascades restaled", "field caster draws"],
+                settles: ["W28c"],
+                seen: [(row: "cached cascades redrawn", arm: Some("off"), least: 1, at: P95)],
+            ),
         ],
     ),
 )

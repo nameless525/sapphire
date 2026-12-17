@@ -165,7 +165,7 @@ use std::time::Duration;
 
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::material::MaterialFamily;
 use sapphire_assets::mesh::{PositionFormat, VertexFoliage, VertexShading, VertexSurface};
 use sapphire_rhi::wgpu;
@@ -176,7 +176,7 @@ use crate::counts::PassCounts;
 use crate::coverage::{FieldRead, FieldReads};
 use crate::draw::MeshDraws;
 use crate::frame::CameraData;
-use crate::grass_trail::{self, GrassTrail, GrassTrailSettings, TrailRead};
+use crate::grass_trail::{self, GrassTrail, GrassTrailSettings, TrailArea, TrailRead, trail_shift};
 use crate::lights::{ObjectLightList, RoomLights, choose_lights};
 use crate::materials::MaterialRecord;
 use crate::mesh_pool::{MeshPool, MeshRecord, MeshStreams};
@@ -863,6 +863,9 @@ struct Chunk {
     fade: Option<Fade>,
     /// Its cell's far trees of its kind (M6 W16c, [`FieldChunk::far`]).
     far: bool,
+    /// Its plants' worst sink byte (M6 W28e, [`worst_sink`]), which grows its listing box down in the main view by
+    /// [`deepest_sink`] ([`listing_box`]).
+    sink: u8,
 }
 
 /// What the cascades' maps hold of a chunk, as each was last drawn (M6 W28c), as the shadow plan's
@@ -1190,6 +1193,12 @@ struct FieldLists {
     vines_near: bool,
     // A frame's lists, kept for their allocations.
     listed: Vec<Listed>,
+    /// The main view's chunks at a mesh level only their kind's cards reach into the view by (M6 W28e): each joins
+    /// its level group's cards where the cap turns the group to them ([`Self::fit_impostors`]), and is culled
+    /// otherwise, so it never weighs in the cap's ranking.
+    card_only: Vec<Listed>,
+    /// How many of [`Self::card_only`] the main view's last listing joined to their cards, which count as drawn.
+    cards_joined: u32,
     /// Where the frame's cap draws trees it has no room for as impostors (M6 G2f, [`FieldSettings::cap_impostors`]),
     /// the light list an impostor's run takes (the empty one's index, 0 off the per-object path).
     cap_impostors: Option<u32>,
@@ -1315,6 +1324,8 @@ struct CullFrame<'a> {
     lights: Option<RoomLights<'a>>,
     /// [`FieldFrameInputs::sink_grid`] (M6 W16d).
     sink_grid: f32,
+    /// Where the frame's trail can push a plant (M6 W28e), which grows a chunk's listing box there ([`listing_box`]).
+    trail: &'a TrailArea,
 }
 
 /// Group 2's bindings for the field's pipelines (`foliage.wgsl`): foliage's material blocks (1) and
@@ -1411,6 +1422,7 @@ impl FieldLists {
             let roots = (chunk.roots_min, chunk.roots_max);
             let (held, cast, lights, lit, fade) = (None, None, ObjectLightList::default(), 0, None);
             let (kind, far, kept) = (chunk.kind, chunk.far, KeptChunk::default());
+            let sink = worst_sink(chunk.instances);
             placed.chunks.push(Chunk {
                 kind,
                 roots,
@@ -1424,6 +1436,7 @@ impl FieldLists {
                 lit,
                 fade,
                 far,
+                sink,
             });
         }
         let others: usize =
@@ -1451,7 +1464,8 @@ impl FieldLists {
         Ok(changed)
     }
 
-    /// What casts into the spot tile `fit` looks through (M6 G2d), by [`Self::cast_reach`]: a signature
+    /// What casts into the spot tile `fit` looks through (M6 G2d), by [`Self::cast_reach`] and the trail's furthest
+    /// push from it (M6 W28e, [`trail_shift`]): a signature
     /// of its casting chunks there, each its cell, the cell's placing, its place in the cell and the
     /// level it last cast at (all ones for none), and of the casting kinds' texture turns; and whether
     /// any of them moves in the frame's wind.
@@ -1462,6 +1476,9 @@ impl FieldLists {
             for (index, chunk) in cell.chunks.iter().enumerate() {
                 let reach = self.cast_reach.get(chunk.kind as usize).copied().flatten();
                 let Some((reach, moves)) = reach.filter(|_| chunk.count > 0 && !chunk.far) else { continue };
+                // Wherever the trail may push it (M6 W28e): this runs before the frame's trail is prepared, so it
+                // signs every chunk the tile's listing box could take, the trail's push or not.
+                let reach = reach + trail_shift(reach);
                 if !fit.holds(&box_sphere(chunk.roots.0 - reach, chunk.roots.1 + reach)) {
                     continue;
                 }
@@ -1672,6 +1689,7 @@ impl FieldLists {
         self.vines_near = settings.vine_reach > 0;
         self.palette = settings.palette;
         self.vertex = settings.vertex;
+        self.card_only.clear();
         // A preview's forced level (M6 G2c) shows that level, so its cap leaves out as it always did.
         self.cap_impostors = (settings.impostors && settings.cap_impostors && preview.level.is_none())
             .then(|| frame.lights.map_or(0, |lights| lights.base));
@@ -1707,34 +1725,71 @@ impl FieldLists {
             let far = chunk.far;
             let drawable =
                 kind.format.is_some() && chunk.count > 0 && !beyond && !gone && (!far || settings.far_trees);
-            if !drawable || frame.frustum.excludes_box(min, max) {
+            let held = if frame.cut { None } else { chunk.held };
+            // A kind drawn as impostors (M6 W16) chooses among every level the tier has, its last the
+            // impostor's, whatever levels its mesh has.
+            let impostor = settings.impostors && kind.impostor.is_some();
+            let levels = if impostor { LEVELS } else { kind.levels.len() };
+            // Far trees always draw as the kind's last: its impostor, else its coarsest level, whatever their
+            // distance or a preview's level, so a far chunk the streamer hasn't yet handed over leaves no hole.
+            let level = if near_vines || far {
+                levels.clamp(1, LEVELS) as u8 - 1
+            } else {
+                preview.level(&settings, distance, levels, held)
+            };
+            // What a level draws as: the impostor at the tier's last, where the kind draws them, else its
+            // mesh's level, its last where it has fewer.
+            let last = kind.levels.len().max(1) as u8 - 1;
+            let drawn_as = |level: u8| {
+                if impostor && usize::from(level) == LEVELS - 1 { IMPOSTOR_LEVEL } else { level.min(last) }
+            };
+            let to = drawn_as(level);
+            // Its listing box (M6 W28e): the trail's push across, an impostor kind's sink down, and its cards'
+            // corners where it draws as them or may fade from them.
+            let carded = to == IMPOSTOR_LEVEL
+                || held.map(drawn_as) == Some(IMPOSTOR_LEVEL)
+                || chunk.fade.is_some_and(|fade| fade.from == IMPOSTOR_LEVEL);
+            // Its plants sink in the main view where the frame's ground sinks an impostor kind: as cards by all of
+            // their sink at their distance, at a mesh level by its ramp's share at the chunk's nearest (`list_draws`:
+            // none nearer than the band, nor without the ramps).
+            let deepest = if frame.sink_grid > 0.0 && kind.impostor.is_some() {
+                deepest_sink(chunk.sink, chunk.roots, eye, frame.sink_grid)
+            } else {
+                0.0
+            };
+            let ramp = if self.ramps { sink_ramp(self.sink_band, distance) } else { 0.0 };
+            let main = |cards: bool| (cards, if cards { deepest } else { deepest * ramp });
+            let (low, high) = listing_box(chunk, kind, main(carded), frame.trail);
+            if !drawable || frame.frustum.excludes_box(low, high) {
+                // A mesh level the cap may turn to its cards, which alone reach into the view: kept aside for it.
+                if drawable && impostor && !carded && self.cap_impostors.is_some() {
+                    let (low, high) = listing_box(chunk, kind, main(true), frame.trail);
+                    if !frame.frustum.excludes_box(low, high) {
+                        let (kind, first, count, near) =
+                            (chunk.kind, chunk.first, chunk.count, distance.to_bits());
+                        let list = 0;
+                        self.card_only.push(Listed {
+                            level: to,
+                            kind,
+                            crossfade: 0,
+                            order,
+                            first,
+                            count,
+                            near,
+                            list,
+                        });
+                    }
+                }
                 self.stats.chunks_culled += 1;
+                // Culled, it holds no level and no fade. So does a chunk kept aside above whose cards then join
+                // (`fit_impostors`), and that is right: it drew none of its mesh's levels, only its group's cards,
+                // which are the cap's and never a level a chunk holds; so the next frame chooses its level afresh,
+                // as for any chunk culled, and its first listed frame starts with no crossfade from its cards, as a
+                // group the cap turned to cards returns to its mesh with none (the cap turns no group while a fade
+                // runs on the desktops, and the phones don't crossfade).
                 (chunk.held, chunk.fade) = (None, None);
             } else {
-                let held = if frame.cut { None } else { chunk.held };
-                // A kind drawn as impostors (M6 W16) chooses among every level the tier has, its last the
-                // impostor's, whatever levels its mesh has.
-                let impostor = settings.impostors && kind.impostor.is_some();
-                let levels = if impostor { LEVELS } else { kind.levels.len() };
-                // Far trees always draw as the kind's last: its impostor, else its coarsest level, whatever their
-                // distance or a preview's level, so a far chunk the streamer hasn't yet handed over leaves no hole.
-                let level = if near_vines || far {
-                    levels.clamp(1, LEVELS) as u8 - 1
-                } else {
-                    preview.level(&settings, distance, levels, held)
-                };
                 chunk.held = Some(level);
-                // What a level draws as: the impostor at the tier's last, where the kind draws them, else its
-                // mesh's level, its last where it has fewer.
-                let last = kind.levels.len().max(1) as u8 - 1;
-                let drawn_as = |level: u8| {
-                    if impostor && usize::from(level) == LEVELS - 1 {
-                        IMPOSTOR_LEVEL
-                    } else {
-                        level.min(last)
-                    }
-                };
-                let to = drawn_as(level);
                 // A switch from a held level that draws otherwise starts a crossfade from what it drew, afresh
                 // where one ran: between two of the mesh's levels, or from its last to its impostor and back.
                 chunk.fade = match held.map(drawn_as) {
@@ -1836,10 +1891,12 @@ impl FieldLists {
                 level.min(last)
             });
             // A change leaves stale the kept maps it reaches (M6 W28c), or, without the masks, every one where it
-            // cast before, as before them. The cascades drawn this frame list it as it casts now.
+            // cast before, as before them. The cascades drawn this frame list it as it casts now, by its listing
+            // box as a caster (M6 W28e).
             if cast != chunk.cast {
                 self.cast_changed |= if settings.cast_masks {
-                    chunk.kept.reached(cast, &box_sphere(min, max), &frame.kept, drawn)
+                    let casting = box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail));
+                    chunk.kept.reached(cast, &casting, &frame.kept, drawn)
                 } else if chunk.cast.is_some() {
                     u8::MAX
                 } else {
@@ -1876,6 +1933,9 @@ impl FieldLists {
             self.stats.fades_over_cap = std::mem::take(&mut self.stats.chunks_fading);
             over = self.list_draws(settings.max_draws, main);
         }
+        // A chunk only its cards reach into the view by, joined to them, is drawn (M6 W28e), not culled.
+        self.stats.chunks_drawn += self.cards_joined;
+        self.stats.chunks_culled -= self.cards_joined;
         self.main = start..self.draws.len();
         Self::reads(&self.draws[self.main.clone()], false, &mut self.main_reads);
         self.stats.light_lists = self.light_lists.len() as u32;
@@ -1894,7 +1954,7 @@ impl FieldLists {
                     continue;
                 }
                 let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
-                if !holds(&box_sphere(min, max)) {
+                if !holds(&box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail))) {
                     continue;
                 }
                 if !self.kinds[chunk.kind as usize].casts_shadows {
@@ -1938,7 +1998,7 @@ impl FieldLists {
                     continue;
                 };
                 let (min, max) = (chunk.roots.0 - kind.reach, chunk.roots.1 + kind.reach);
-                if !fit.holds(&box_sphere(min, max)) {
+                if !fit.holds(&box_sphere_of(listing_box(chunk, kind, (false, 0.0), frame.trail))) {
                     continue;
                 }
                 self.stats.spot_chunks += 1;
@@ -1979,8 +2039,7 @@ impl FieldLists {
     /// moves no tree), rising to all of it at the impostors' return distance and past it, where the switch to
     /// and from the card (each tree's sink read at its own distance in both) moves none either.
     fn sink_ramp(&self, near: f32) -> f32 {
-        let [from, to] = self.sink_band;
-        ((near - from) / (to - from).max(1.0)).clamp(0.0, 1.0)
+        sink_ramp(self.sink_band, near)
     }
 
     /// Turns [`Self::listed`] into draws, at most `cap` of them: one a kind, level and submesh, over
@@ -2000,6 +2059,7 @@ impl FieldLists {
             self.stats.impostor_draws = 0;
             self.stats.cap_impostors = 0;
             self.stats.vines_drawn = 0;
+            self.cards_joined = 0;
         }
         self.fades_left_out = false;
         self.group_listed(false);
@@ -2328,6 +2388,14 @@ impl FieldLists {
                 (listed.level, listed.list) = (IMPOSTOR_LEVEL, list);
                 self.stats.cap_impostors += listed.count;
             }
+        }
+        // The chunks only their cards reach into the view by (M6 W28e) join their group's: its kind's cards, one
+        // draw the cap counted already.
+        for aside in self.card_only.iter().filter(|aside| self.fit_last.contains(&(aside.kind, aside.level)))
+        {
+            self.listed.push(Listed { level: IMPOSTOR_LEVEL, list, ..*aside });
+            self.stats.cap_impostors += aside.count;
+            self.cards_joined += 1;
         }
         let hold = (self.fit_held.len() + self.fit_joined.len()) as u32;
         Fit::Meshes { cap: cap.saturating_sub(hold), demoted }
@@ -2922,6 +2990,7 @@ impl FoliageField {
             spots,
             lights,
             sink_grid: inputs.sink_grid,
+            trail: self.trail.area(),
         };
         lists.cull(&frame);
         lists.stats.cull_time = stopwatch.elapsed();
@@ -3212,6 +3281,54 @@ fn cast_reach(record: &MeshRecord) -> f32 {
 /// The sphere around a box, which a cascade or a spot tile tests a chunk by.
 fn box_sphere(min: Vec3, max: Vec3) -> Sphere {
     Sphere { center: (min + max) * 0.5, radius: (max - min).length() * 0.5 }
+}
+
+/// [`box_sphere`] of a box as a pair.
+fn box_sphere_of((min, max): (Vec3, Vec3)) -> Sphere {
+    box_sphere(min, max)
+}
+
+/// The share of its sink a chunk's trees take at a mesh level within `band` ([`FieldLists::sink_ramp`]).
+fn sink_ramp(band: [f32; 2], near: f32) -> f32 {
+    let [from, to] = band;
+    ((near - from) / (to - from).max(1.0)).clamp(0.0, 1.0)
+}
+
+/// `plants`' worst sink byte (M6 W28e): the deepest step (bits 0 to 4) at the least knee (bits 5 to 7) of those that
+/// sink, so [`impostor_sink`] of it at a distance sinks no less than any of them at that distance or nearer; 0 where
+/// none sinks.
+fn worst_sink(plants: &[FieldInstance]) -> u8 {
+    let sinking = plants.iter().map(|plant| plant.packed.to_le_bytes()[3]).filter(|byte| byte & 31 > 0);
+    let (step, knee) =
+        sinking.fold((0, u8::MAX), |(step, knee), byte| (step.max(byte & 31), knee.min(byte >> 5)));
+    if step == 0 { 0 } else { (knee << 5) | step }
+}
+
+/// How deep a chunk's plants sink at most in the main view (M6 W28e): `worst` ([`worst_sink`]) read at its `roots`'
+/// farthest from `eye` across the ground, at the frame's `sink_grid` (`foliage.wgsl` reads each plant's at its own
+/// distance, which is no farther, and the sink only grows with distance).
+fn deepest_sink(worst: u8, roots: (Vec3, Vec3), eye: Vec3, sink_grid: f32) -> f32 {
+    let (low, high) = roots;
+    let x = (eye.x - low.x).abs().max((high.x - eye.x).abs());
+    let z = (eye.z - low.z).abs().max((high.z - eye.z).abs());
+    impostor_sink(worst, x.hypot(z), sink_grid)
+}
+
+/// The box a view lists `chunk` by (M6 W28e): every vertex of its plants lies in it. Its roots grown by its kind's
+/// reach (its mesh's bounds at [`MAX_SCALE`] and the frame's wind margin), across the ground by the trail's furthest
+/// push where the frame's trail can push its roots ([`TrailArea`], [`trail_shift`]: the trail lowers a vertex and never
+/// below the lower of it and its root), and in the main view an impostor kind's (`main`: whether it draws as its
+/// cards or may fade from them, and how deep its plants sink this frame at most, [`deepest_sink`]) by its cards'
+/// corners, half the square's diagonal about its bounds' sphere out (√2 its radius, where its mesh reaches 1), and
+/// down by that sink. A caster stands on its root and draws no card: `(false, 0.0)`.
+fn listing_box(chunk: &Chunk, kind: &KindDraws, main: (bool, f32), trail: &TrailArea) -> (Vec3, Vec3) {
+    let (cards, sink) = main;
+    let card = kind.impostor.filter(|_| cards).map_or(0.0, |(_, bounds)| bounds.radius);
+    let reach = kind.reach + (std::f32::consts::SQRT_2 - 1.0) * card * MAX_SCALE;
+    let (low, high) = chunk.roots;
+    let pushed = trail.meets(Vec2::new(low.x, low.z), Vec2::new(high.x, high.z));
+    let across = reach + if pushed { trail_shift(reach) } else { 0.0 };
+    (low - Vec3::new(across, reach + sink, across), high + Vec3::new(across, reach, across))
 }
 
 /// Which of a frame's views a field pass draws.

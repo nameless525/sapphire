@@ -3974,11 +3974,15 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
-    /// M6 W28e: the field's vertex work as `foliage.wgsl` states it: a draw block's run table where the CPU writes it,
-    /// its bucket and its none.
+    /// M6 W28e: the field's vertex work as `foliage.wgsl` and `grass_trail.wgsl` state it: a draw block's run table
+    /// where the CPU writes it, its bucket and its none, and the trail's numbers the field's listing boxes bound its
+    /// push by.
     #[test]
     fn wgsl_field_vertex_matches_rust() {
         use crate::foliage_field::{BUCKET, FieldDrawBlock, NO_TABLE};
+        use crate::grass_trail::{
+            REST_BEND, TRAIL_BEND_UNITS, TRAIL_HEIGHT, TRAIL_LEAN, TRAIL_LIE, TRAIL_REACH,
+        };
         let module = validate(Program::Foliage);
         assert_eq!(1 << wgsl_u32(&module, "FIELD_BUCKET_SHIFT"), BUCKET);
         assert_eq!(wgsl_u32(&module, "FIELD_NO_TABLE"), NO_TABLE);
@@ -3988,5 +3992,18 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         let buckets =
             members.iter().find(|member| member.name.as_deref() == Some("buckets")).expect("buckets");
         assert_eq!(buckets.offset as usize, std::mem::offset_of!(FieldDrawBlock, buckets));
+        assert_eq!(wgsl_f32(&module, "TRAIL_BEND_UNITS"), TRAIL_BEND_UNITS);
+        assert_eq!(wgsl_f32(&module, "TRAIL_REACH"), TRAIL_REACH);
+        assert_eq!(wgsl_f32(&module, "TRAIL_LEAN"), TRAIL_LEAN);
+        assert_eq!(wgsl_f32(&module, "TRAIL_LIE"), TRAIL_LIE);
+        assert_eq!(
+            wgsl_floats(&module, "TRAIL_HEIGHT", wgsl_constant(&module, "TRAIL_HEIGHT")),
+            TRAIL_HEIGHT
+        );
+        let rest = match module.global_expressions[wgsl_constant(&module, "TRAIL_REST")] {
+            naga::Expression::Literal(naga::Literal::I32(value)) => value,
+            ref other => panic!("TRAIL_REST is {other:?}, not an i32 literal"),
+        };
+        assert_eq!(rest, i32::from(REST_BEND));
     }
 }

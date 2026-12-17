@@ -135,7 +135,23 @@ fn frame(camera: &CameraData, settings: FieldSettings) -> CullFrame<'static> {
         spots: [None; MAX_SPOT_SHADOWS],
         lights: None,
         sink_grid: 0.0,
+        trail: &NO_TRAIL,
     }
+}
+
+/// No trail pushes anywhere.
+static NO_TRAIL: TrailArea = TrailArea::NONE;
+
+/// Where a body standing at `at` pushes plants on a first frame of Mobile-Low's trail (its nearest bodies, no
+/// buffer), as [`grass_trail::TrailFrames::area`] gives it (M6 W28e).
+fn trail_by(at: Vec3) -> TrailArea {
+    let settings = GrassTrailSettings { texels: 0, extent: 32, near_bodies: 1 };
+    let body = crate::CharacterBody::capsule(at, at + Vec3::Y * 1.4, 0.3);
+    let mut frames = grass_trail::TrailFrames::default();
+    frames.frame(&settings, 0.0, at, &[body], &WindField::CALM);
+    let mut area = TrailArea::NONE;
+    frames.area(&mut area);
+    area
 }
 
 fn cull(lists: &mut FieldLists, frame: &CullFrame<'_>) {
@@ -1881,4 +1897,205 @@ fn a_groups_draws_share_its_run_table() {
         lists.blocks.iter().map(|block| FieldDrawBlock { buckets: 0, ..*block }).collect()
     };
     assert_eq!(untabled(&shipped), untabled(&lean));
+}
+
+/// A frame with `trail`'s area, and its main view's chunks drawn and its first cascade's casters, `holds` its fit.
+fn listed_by(
+    resolved: KindDraws,
+    plants: &[FieldInstance],
+    frame: CullFrame<'_>,
+    holds: Option<&dyn Fn(&Sphere) -> bool>,
+) -> (u32, u32) {
+    let mut lists = lists(&[true], vec![resolved]);
+    lists.place([0, 0], &[chunk(0, plants)]).unwrap();
+    let cascades = [holds, None, None, None];
+    cull(&mut lists, &CullFrame { cascades, ..frame });
+    (lists.stats.chunks_drawn, lists.stats.caster_chunks)
+}
+
+/// M6 W28e: a chunk's listing box grows across the ground by the trail's furthest push ([`trail_shift`]) where the
+/// frame's trail can push its roots ([`TrailArea`]), in the main view and a cascade: a plant of the largest scale
+/// just past the view's side, whose box at [`MAX_SCALE`] misses the view and a cascade's fit, is listed in both when a
+/// body stands by it, and in neither when none does.
+#[test]
+fn a_chunk_the_trail_can_push_into_a_view_is_listed_there() {
+    let camera = camera();
+    let probe = frame(&camera, FieldSettings::default());
+    let reach = kind(1).reach;
+    let pushed = reach + trail_shift(reach);
+    let misses = |root: Vec3, across: f32| {
+        probe
+            .frustum
+            .excludes_box(root - Vec3::new(across, reach, across), root + Vec3::new(across, reach, across))
+    };
+    let x = (0..400)
+        .map(|step| step as f32 * 0.05)
+        .find(|&x| misses(Vec3::new(x, 0.0, -10.0), reach) && !misses(Vec3::new(x, 0.0, -10.0), pushed))
+        .expect("a place past the view's side");
+    let largest = [FieldInstance::new(Vec3::new(x, 0.0, -10.0), 0, 255, 0, 0)];
+    // A cascade's fit that holds a sphere reaching 3 m left of the plant: its box at `MAX_SCALE` reaches √3 m.
+    let holds = move |sphere: &Sphere| sphere.center.x - sphere.radius < x - 3.0;
+    let with = |trail: &TrailArea| {
+        let frame = CullFrame { trail, ..frame(&camera, FieldSettings::default()) };
+        listed_by(kind(1), &largest, frame, Some(&holds))
+    };
+    assert_eq!(with(&TrailArea::NONE), (0, 0), "no trail by it");
+    assert_eq!(
+        with(&trail_by(Vec3::new(x + 2.0, 0.0, -10.0))),
+        (0, 0),
+        "a body 2 m off, pushing short of it"
+    );
+    assert_eq!(with(&trail_by(Vec3::new(x, 0.0, -10.0))), (1, 1), "a body by it");
+}
+
+/// M6 W28e: in the main view, an impostor kind's chunk's listing box grows down by how deep its plants sink this
+/// frame at most, where the frame's ground sinks them: at a mesh level, its sink at its farthest ([`deepest_sink`])
+/// times the ramp's share at its nearest (`sink_ramp`). A tree at a mesh level over the view's top, its box at
+/// [`MAX_SCALE`] over it, is listed within the ramp when it sinks 16 m at its distance, and not nearer than the ramp
+/// (which sinks it none), nor when it sinks nothing or the frame's ground none.
+#[test]
+fn a_sunk_tree_below_its_box_is_listed_in_the_main_view() {
+    let camera = camera();
+    let probe = frame(&camera, FieldSettings::default());
+    let reach = tree(1).reach;
+    let y = (0..400)
+        .map(|step| step as f32 * 0.1)
+        .find(|&y| {
+            let root = Vec3::new(0.0, y, -10.0);
+            probe.frustum.excludes_box(root - reach, root + reach)
+                && !probe.frustum.excludes_box(root - Vec3::new(reach, reach + 1.0, reach), root + reach)
+        })
+        .expect("a place over the view's top");
+    let plant = |sink: u8| [FieldInstance::new(Vec3::new(0.0, y, -10.0), 0, 255, 0, sink)];
+    // Its nearest some 10.5 m off: in the ramp from 2 m to 0.9 · 40 m, about a quarter of its sink; nearer than
+    // 90 m, the default ramp's start, none.
+    let ramped = FieldSettings { level_distances: [1, 2, 40], ..FieldSettings::default() };
+    let drawn = |sink: u8, sink_grid: f32, settings: FieldSettings| {
+        let frame = CullFrame { sink_grid, ..frame(&camera, settings) };
+        listed_by(tree(1), &plant(sink), frame, None).0
+    };
+    assert_eq!(impostor_sink(31, 10.0, 1.0), 16.0, "past its knee, 2 m");
+    assert_eq!(drawn(31, 1.0, ramped), 1, "sunk 16 m times its ramp");
+    assert_eq!(drawn(31, 1.0, FieldSettings::default()), 0, "nearer than the ramp: not sunk");
+    assert_eq!(drawn(0, 1.0, ramped), 0, "not sunk");
+    assert_eq!(drawn(31, 0.0, ramped), 0, "no ground to sink to");
+}
+
+/// M6 W28e: a chunk's worst sink byte read at its roots' farthest from the eye sinks no less than any of its
+/// plants at its own distance, at any grid ([`worst_sink`], [`deepest_sink`]), and as deep as the deepest where its
+/// plants share a knee and the deepest stands at the farthest corner.
+#[test]
+fn a_chunks_deepest_sink_bounds_each_plants() {
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut unit = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 40) as f32 / (1u64 << 24) as f32
+    };
+    for _ in 0..2000 {
+        let count = 1 + (unit() * 8.0) as usize;
+        let plants: Vec<FieldInstance> = (0..count)
+            .map(|_| {
+                let at = Vec3::new(unit() * 60.0 - 30.0, unit() * 10.0, unit() * 60.0 - 30.0);
+                FieldInstance::new(at, 0, 255, 0, (unit() * 256.0) as u8)
+            })
+            .collect();
+        let placed = chunk(0, &plants);
+        let roots = (placed.roots_min, placed.roots_max);
+        let eye = Vec3::new(unit() * 400.0 - 200.0, unit() * 20.0, unit() * 400.0 - 200.0);
+        let grid = unit() * 0.2;
+        let worst = worst_sink(&plants);
+        let deepest = deepest_sink(worst, roots, eye, grid);
+        for plant in &plants {
+            let at = Vec3::from(plant.position);
+            let along = Vec2::new(at.x - eye.x, at.z - eye.z).length();
+            let sunk = impostor_sink(plant.packed.to_le_bytes()[3], along, grid);
+            assert!(sunk <= deepest * 1.0001 + 1e-6, "{sunk} past {deepest}: {plants:?} from {eye}");
+        }
+    }
+    assert_eq!(worst_sink(&[]), 0);
+    let flat = |sink: u8, x: f32| FieldInstance::new(Vec3::new(x, 0.0, 0.0), 0, 255, 0, sink);
+    assert_eq!(worst_sink(&[flat(0, 0.0), flat(0xe0, 1.0)]), 0, "a step of 0 sinks none, whatever its knee");
+    // Steps 7 and 31 at knees 8 m and 4 m: 31 at the knee of 4 m.
+    let (deep, shallow) = (flat((2 << 5) | 7, 0.0), flat((1 << 5) | 31, 30.0));
+    assert_eq!(worst_sink(&[deep, shallow]), (1 << 5) | 31);
+    let roots = (Vec3::ZERO, Vec3::new(30.0, 0.0, 0.0));
+    let at = Vec3::new(-2.0, 5.0, 0.0);
+    assert_eq!(deepest_sink((1 << 5) | 31, roots, at, 0.1), impostor_sink((1 << 5) | 31, 32.0, 0.1));
+}
+
+/// M6 W28e: in the main view, an impostor kind's chunk drawn as its cards lists by their corners, half the square's
+/// diagonal about its bounds' sphere at [`MAX_SCALE`] (√2 its radius): a tree past the view's side and past its last
+/// level's distance, its mesh's box missing the view and its card's meeting it, is listed where the tier draws
+/// impostors and not where it doesn't, which draws its mesh. At a mesh level, where the view is over its cap and the
+/// cap turns its level group to cards ([`FieldSettings::cap_impostors`]), it joins them; where the cap draws its
+/// mesh, or can't turn it, it doesn't.
+#[test]
+fn a_tree_whose_card_reaches_into_a_view_is_listed_there() {
+    let camera = camera();
+    let probe = frame(&camera, FieldSettings::default());
+    let (cards, _) = tree(1).impostor.expect("a tree");
+    // Bounds of a metre's radius about the root: the mesh reaches 2 m at the largest scale, the card 2√2 m.
+    let resolved = KindDraws {
+        impostor: Some((cards, Sphere { center: Vec3::ZERO, radius: 1.0 })),
+        reach: 2.0,
+        ..tree(1)
+    };
+    let card = 2.0 * std::f32::consts::SQRT_2;
+    let misses = |root: Vec3, reach: f32| probe.frustum.excludes_box(root - reach, root + reach);
+    let x = (0..400)
+        .map(|step| step as f32 * 0.05)
+        .find(|&x| misses(Vec3::new(x, 0.0, -10.0), 2.0) && !misses(Vec3::new(x, 0.0, -10.0), card))
+        .expect("a place past the view's side");
+    let largest = [FieldInstance::new(Vec3::new(x, 0.0, -10.0), 0, 255, 0, 0)];
+    let drawn = |impostors: bool| {
+        let settings = FieldSettings { impostors, level_distances: [1, 2, 3], ..FieldSettings::default() };
+        listed_by(resolved.clone(), &largest, frame(&camera, settings), None).0
+    };
+    assert_eq!(drawn(true), 1, "drawn as cards");
+    assert_eq!(drawn(false), 0, "no cards");
+    // At a mesh level beside one in the view, two submeshes a level and room for one draw: the cap turns the
+    // group to its cards, the edge tree's with it.
+    let two = KindDraws { levels: vec![vec![resolved.levels[0][0]; 2]], ..resolved.clone() };
+    let inside = [FieldInstance::new(Vec3::new(0.0, 0.0, -10.0), 0, 255, 0, 0)];
+    let capped = |max_draws: u32, cap_impostors: bool| {
+        let mut lists = lists(&[true], vec![two.clone()]);
+        lists.place([0, 0], &[chunk(0, &inside), chunk(0, &largest)]).unwrap();
+        let settings = FieldSettings { max_draws, cap_impostors, ..FieldSettings::default() };
+        cull(&mut lists, &frame(&camera, settings));
+        (lists.stats.cap_impostors, lists.stats.chunks_drawn)
+    };
+    assert_eq!(capped(1, true), (2, 2), "the edge tree joins its group's cards, drawn");
+    assert_eq!(capped(2, true), (0, 1), "under the cap, its mesh: out of view");
+    assert_eq!(capped(1, false), (0, 1), "no cap's cards");
+}
+
+/// M6 W28e over W28c: a chunk's change of casting level leaves stale a kept map whose fit holds its listing box as
+/// a caster, the trail's push with it, as a drawn cascade lists it: a plant of the largest scale whose box at
+/// [`MAX_SCALE`] the fit misses, missing from the map, which a body by it brings into the fit before it casts a
+/// level coarser.
+#[test]
+fn a_change_of_level_the_trail_brings_into_a_kept_fit_leaves_it_stale() {
+    let camera = camera();
+    let reach = kind(4).reach;
+    let x = 30.0;
+    // A fit holding a sphere reaching 3 m left of the plant: its box at `MAX_SCALE` reaches √3 m, pushed 4.5 m.
+    let holds = move |sphere: &Sphere| sphere.center.x - sphere.radius < x - 3.0;
+    assert!(reach + trail_shift(reach) > 3.0);
+    let largest = [FieldInstance::new(Vec3::new(x, 0.0, -10.0), 0, 255, 0, 0)];
+    let mut lists = lists(&[true], vec![kind(4)]);
+    lists.place([0, 0], &[chunk(0, &largest)]).unwrap();
+    let none = |_: &Sphere| false;
+    let kept = [Some(&holds as &dyn Fn(&Sphere) -> bool), Some(&none), Some(&none), Some(&none)];
+    // Drawn with no trail: the map lacks it.
+    let settings = FieldSettings::default();
+    cull(&mut lists, &CullFrame { cascades: kept, kept, ..frame(&camera, settings) });
+    assert_eq!((lists.stats.caster_chunks, lists.cells[&[0, 0]].chunks[0].kept.maps), (0, 0));
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0);
+    // Kept, a body by it, and a level coarser: drawn again, the map would list it.
+    let coarser = FieldSettings { level_distances: [1, 2, 3], ..settings };
+    let trail = trail_by(Vec3::new(x, 0.0, -10.0));
+    cull(&mut lists, &CullFrame { kept, trail: &trail, ..frame(&camera, coarser) });
+    assert_eq!(std::mem::take(&mut lists.cast_changed), 0b0001, "{:?}", lists.cells[&[0, 0]].chunks[0]);
 }

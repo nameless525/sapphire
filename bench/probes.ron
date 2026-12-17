@@ -4507,9 +4507,10 @@
             // W28e: the foliage field's vertex work lean (`lean`, the tiers': grass's buffer read only inside its
             // square, and a draw's runs found through its table by 64-plant bucket, the same pictures), against it as
             // shipped (`--field-vertex shipped`), on `nature-walk`'s exact arguments on every tier.
-            // `nature-field-vertex-halves` is each half alone beside it as shipped, on Desktop-High. `field run
-            // tables` says the tables were found. The kill line (W28e's row): `lean` under 0.03 ms of `gpu frame` p50
-            // on Desktop-High; a half under 0.015 ms alone is dropped.
+            // `nature-field-vertex-halves` is each half alone beside it as shipped, on Desktop-High. `field run tables`
+            // says the tables were found. The kill line (W28e's row): `lean` under 0.03 ms of `gpu frame` p50 on
+            // Desktop-High; a half under 0.015 ms alone is dropped. Both arms carry the field's listing boxes (W28e's
+            // fix), so the probes price only the two halves; the boxes' cost is in the counts.
             (
                 name: "nature-field-vertex",
                 about: "the nature walk with the field's vertex work lean, against it as shipped",

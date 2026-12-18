@@ -35,7 +35,7 @@ use game_ui::menus::PlayerSettings;
 use game_ui::photo::PhotoAsk;
 use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform};
 use sapphire_render::quality::{QualitySettings, TierId};
-use sapphire_stage::Stage;
+use sapphire_stage::{Readback, Stage};
 use sapphire_testkit::golden::{Image, Thresholds, compare};
 
 /// The game's own run, from a new game to the win, from the repository's root.
@@ -134,6 +134,13 @@ impl Walk {
                 self.stepped = found.is_some_and(|found| found.0 != clock && found.1 != tool);
                 for empty in [(0, SIZE.1), (SIZE.0, 0)] {
                     assert!(take_picture(stage, 1.0, empty, 1).is_err());
+                }
+                // The device can support a larger texture than a single readback can hold.
+                let limits = stage.gpu.device().limits();
+                let side = limits.max_texture_dimension_2d;
+                if Readback::padded_row_bytes(side) * u64::from(side) > limits.max_buffer_size {
+                    let error = take_picture(stage, 1.0, (side, side), 1).unwrap_err();
+                    assert!(error.to_string().contains("readback buffer too large"), "{error}");
                 }
                 let one = picture(stage, 1, self);
                 let two = picture(stage, 2, self);

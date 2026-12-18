@@ -665,6 +665,8 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
         tracing::info!(target: LOG_TARGET, ?size, scale, "the picture is taken smaller than asked, to fit");
     }
     let (width, height) = (size.0 * scale, size.1 * scale);
+    // A wide window can fit a texture but exceed the device's buffer limit even at 1×.
+    let readback = Readback::try_new(&stage.gpu, width, height).map_err(AppInitError::msg)?;
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let base = stage.quality.tier().resolution.base_scale(size.1);
@@ -676,7 +678,6 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
     let settle = stage.show.shows_photo_mode();
     stage.show.taking_picture = true;
     let drawn = stage.draw_aside(pinned, |stage| {
-        let readback = Readback::new(&stage.gpu, width, height);
         for sample in 0..=PICTURE_FRAMES {
             // Each render consumes the request. With the clock stopped, the eye and flares must
             // still follow the resolving picture, including the frame we actually read.

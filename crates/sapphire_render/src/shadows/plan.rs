@@ -443,10 +443,14 @@ pub(crate) struct ShadowPlan {
     /// Per instance slot, this frame: it changes its depth without the plan seeing it (skinned or
     /// morphed, moved this frame, or reading a texture on a frame a texture changed).
     moving: Vec<bool>,
-    /// Per instance slot, this frame: foliage the wind carries, or rooted where grass's trail moves a
-    /// plant (M6 S1g), which the fresh cascades draw again every frame and the cached ones leave at
-    /// rest (the module docs).
+    /// Cascades holding foliage rooted where the trail moves a plant (M6 S1g). GrassTrail::stirred
+    /// already includes the last frame that ran, so the fresh maps draw the return to rest too.
+    trailed_maps: u8,
+    /// Per instance slot, this frame: foliage the wind carries, which the fresh cascades draw again
+    /// every frame and the cached ones leave at rest (the module docs).
     windy: Vec<bool>,
+    /// Fresh cascades drawn with displaced foliage. They owe one more draw when the wind stops.
+    windy_maps: u8,
     /// The cache the last frame planned with.
     cache: CascadeCache,
     /// Bit `m % 64` of word `m / 64`: a texture material `m` binds was raised, lowered or rewritten
@@ -1152,7 +1156,9 @@ impl ShadowPlan {
         self.kept.resize(slots.len(), KeptCaster::default());
         let tier = ((1u16 << cascades) - 1) as u8;
         self.field_restaled = field.changed & tier;
-        let mut changed = field.changed | if field.windy || field.trailed { fresh_mask } else { 0 };
+        let trailed = if field.trailed { fresh_mask } else { self.trailed_maps & fresh_mask };
+        let mut changed = field.changed | trailed | (self.windy_maps & fresh_mask);
+        self.windy_maps = if field.windy { fresh_mask } else { 0 };
         // What the maps held of an instance that left, and of one that came or changed mesh, in
         // its slot (whatever they held of the slot's last instance included).
         for &slot in slots.freed() {
@@ -1176,15 +1182,13 @@ impl ShadowPlan {
                     differs |= bit;
                 }
             }
-            let moved = if self.moving[slot] {
-                fitted | kept.maps
-            } else if self.windy[slot] {
-                (fitted | kept.maps) & fresh_mask
-            } else {
-                0
-            };
+            if self.windy[slot] {
+                self.windy_maps |= fitted & fresh_mask;
+            }
+            let moved = if self.moving[slot] { fitted | kept.maps } else { 0 };
             changed |= differs | moved;
         }
+        changed |= self.windy_maps;
         self.check_refits(slots, held);
         // A fresh map culled to the receivers in view (M6 S1g) lacks the casters no receiver read then: it holds what
         // this frame's receivers need only while they lie within the region it was culled to. Drawn again for that
@@ -1311,6 +1315,7 @@ impl ShadowPlan {
         self.characters.resize(slots.len(), SlotCharacter::Environment);
         self.moving.clear();
         self.moving.resize(slots.len(), false);
+        self.trailed_maps = 0;
         self.windy.clear();
         self.windy.resize(slots.len(), false);
         // Characters: the instances with an entry in the character buffer, grouped by the body
@@ -1467,7 +1472,7 @@ impl ShadowPlan {
                     // What changes its depth without the plan seeing it (M5 D8). Foliage in the
                     // wind, or where grass's trail moves it (M6 S1g), only in the fresh cascades: its
                     // flutter is under the cached cascades' texels (the module docs), which draw in turns.
-                    self.windy[slot as usize] = windy || trailed;
+                    self.windy[slot as usize] = windy;
                     self.moving[slot as usize] =
                         deformed || slots.moved(slot) || self.read_changed[slot as usize];
                     // One that casts into the fresh cascades alone (M6 H5) is none of a cached one's, so its
@@ -1511,6 +1516,9 @@ impl ShadowPlan {
                                     });
                             }
                         }
+                    }
+                    if trailed {
+                        self.trailed_maps |= caster.fitted();
                     }
                     // A spot tile follows the swap (M6 J7b), not the tier's distance.
                     if !self.spots.is_empty() && !caster.swapped {
@@ -1562,6 +1570,8 @@ impl ShadowPlan {
                 signatures[index].word((field >> 32) as u32);
             }
             moving[index] |= cull.field.spots_windy & (1 << tile) != 0;
+            // Even when nothing moves now, a tile that held a windy pose needs a calm draw.
+            signatures[index].word(u32::from(moving[index]));
         }
         self.decide_spots(&signatures, &moving);
         self.stats.character_maps = self.maps.len() as u32;
@@ -3154,19 +3164,24 @@ mod tests {
         // cached cascade again, and the fresh ones it is in every frame, as in turns.
         let mut slots = near_and_far();
         let mut plan = ShadowPlan::default();
-        let mut frame = |plan: &mut ShadowPlan| {
-            update_capped(plan, &KEPT, &packet(Vec::new()), &mut slots, MAX_CAPSULES, 1.0);
+        let mut frame = |plan: &mut ShadowPlan, wind| {
+            update_capped(plan, &KEPT, &packet(Vec::new()), &mut slots, MAX_CAPSULES, wind);
             slots.settle_drawn();
             slots.apply(&InstanceDeltas::default());
             plan.drawn_mask()
         };
-        assert_eq!(frame(&mut plan), 0b1111);
+        assert_eq!(frame(&mut plan, 1.0), 0b1111);
         for _ in 0..3 {
             let fresh = plan.casters[0].cascades & 0b0011;
             assert_ne!(fresh, 0, "the near cube is in a fresh cascade");
-            assert_eq!(frame(&mut plan), fresh, "the fresh cascades it is in, alone");
+            assert_eq!(frame(&mut plan, 1.0), fresh, "the fresh cascades it is in, alone");
             assert_eq!(plan.stats.moving_casters, 0);
         }
+        let fresh = plan.casters[0].cascades & 0b0011;
+        assert_eq!(frame(&mut plan, 0.0), fresh, "the first calm pose");
+        plan.not_drawn();
+        assert_eq!(frame(&mut plan, 0.0), fresh, "the dropped calm draw is retried");
+        assert_eq!(frame(&mut plan, 0.0), 0, "calm settles again");
     }
 
     #[test]

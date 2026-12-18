@@ -46,9 +46,10 @@ struct SeamEdge {
 impl SeamEdge {
     /// Height at a place along the edge, in sixteenths of a cell, so no rounding hides a difference.
     fn height_at(&self, along: i32) -> i64 {
-        let span = i64::from(self.high - self.low);
-        let run = i64::from(along - self.low);
-        i64::from(self.low_y) * 16 + i64::from(self.high_y - self.low_y) * 16 * run / span
+        let span = i128::from(self.high) - i128::from(self.low);
+        let run = i128::from(along) - i128::from(self.low);
+        let rise = i128::from(self.high_y) - i128::from(self.low_y);
+        i64::from(self.low_y) * 16 + (rise * 16 * run / span) as i64
     }
 }
 
@@ -76,22 +77,31 @@ pub fn stitch(tiles: &[Tile], settings: &BakeSettings) -> Result<(NavMesh, SeamR
     for (tile, &first) in tiles.iter().zip(&firsts) {
         for (index, polygon) in tile.polygons.iter().enumerate() {
             let count = polygon.corners.len();
+            if count < 3 || polygon.across.len() != count {
+                return Err(NavBakeError::Tangled { coord: tile.coord });
+            }
             for corner in 0..count {
-                let Across::Seam(seam) = polygon.across[corner] else { continue };
                 let (a, b) = (polygon.corners[corner], polygon.corners[(corner + 1) % count]);
+                if a[0] == b[0] && a[2] == b[2] {
+                    return Err(NavBakeError::Tangled { coord: tile.coord });
+                }
+                let Across::Seam(seam) = polygon.across[corner] else { continue };
                 let (axis, where_, side, along) = match seam {
                     Seam::LowX => (0, a[0], 1, 2),
                     Seam::HighX => (0, a[0], 0, 2),
                     Seam::LowZ => (1, a[2], 1, 0),
                     Seam::HighZ => (1, a[2], 0, 0),
                 };
+                if a[2 - along] != b[2 - along] {
+                    return Err(NavBakeError::Tangled { coord: tile.coord });
+                }
                 let (low, high, low_y, high_y) = if a[along] < b[along] {
                     (a[along], b[along], a[1], b[1])
                 } else {
                     (b[along], a[along], b[1], a[1])
                 };
                 report.seam_edges += 1;
-                report.seam_cells += (high - low) as u64;
+                report.seam_cells += u64::from(high.abs_diff(low));
                 lines.entry((axis, where_)).or_default()[side].push(SeamEdge {
                     polygon: first + index as u32,
                     corner: corner as u32,
@@ -134,7 +144,7 @@ pub fn stitch(tiles: &[Tile], settings: &BakeSettings) -> Result<(NavMesh, SeamR
             }
             claims.entry(b_key).or_default().push(Claim { low, high, other: high_edge.polygon });
             claims.entry(a_key).or_default().push(Claim { low, high, other: low_edge.polygon });
-            report.joined_cells += 2 * (high - low) as u64;
+            report.joined_cells += 2 * u64::from(high.abs_diff(low));
             let same_ends = low_edge.low == high_edge.low && low_edge.high == high_edge.high;
             if !same_ends {
                 report.partial += 1;
@@ -227,10 +237,12 @@ fn add_cut_edge(
         let first_along = if forward { piece_low } else { piece_high };
         let mut corner = a;
         corner[along] = first_along;
-        // In line with the edge, and at its height there to the nearest cell.
-        let run = i64::from(first_along - a[along]);
-        let span = i64::from(b[along] - a[along]);
-        corner[1] = a[1] + (i64::from(b[1] - a[1]) * run / span) as i32;
+        // Interpolate the absolute height, rounding half cells toward +Y in either
+        // direction. Each weight is nonnegative and their sum fits a u32.
+        let span = i64::from(high.abs_diff(low));
+        let run = i64::from(first_along.abs_diff(a[along]));
+        let height = i64::from(a[1]) * (span - run) + i64::from(b[1]) * run;
+        corner[1] = (height + span / 2).div_euclid(span) as i32;
         let across = claims
             .iter()
             .find(|claim| claim.low <= piece_low && piece_high <= claim.high)
@@ -267,6 +279,29 @@ mod tests {
         let bytes = mesh.to_cooked().expect("it writes");
         NavMesh::read(&bytes).expect("every shared edge is shared both ways");
         (mesh, report)
+    }
+
+    #[test]
+    fn an_unclaimed_seam_must_still_have_length_on_the_ground() {
+        let mut polygon = square([4, 8], [0, 8], 0, Seam::HighX);
+        let (mesh, report) = sides(vec![polygon.clone()], vec![]);
+        assert_eq!(report.cuts, 0);
+        assert_eq!(mesh.vertices, polygon.corners);
+        polygon.corners[3] = [8, 1, 8];
+        let tile = Tile { coord: [1, 2], polygons: vec![polygon], cell_exact: false, holes_lost: 0 };
+        assert!(matches!(stitch(&[tile], &SETTINGS), Err(NavBakeError::Tangled { coord: [1, 2] })));
+    }
+
+    #[test]
+    fn sloping_seam_cuts_round_alike_in_both_directions() {
+        let claims = [Claim { low: 1, high: 2, other: 1 }];
+        let (a, b) = ([0, 0, 0], [0, 2, 3]);
+        for (from, to) in [(a, b), (b, a)] {
+            let mut corners = Vec::new();
+            add_cut_edge(from, to, Seam::LowX, &claims, &mut |at, _| corners.push(at));
+            assert_eq!(corners[0], from);
+            assert_eq!([corners[1][1], corners[2][1]], [1, 1]);
+        }
     }
 
     #[test]

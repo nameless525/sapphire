@@ -65,7 +65,7 @@ use crate::cache::{Cache, CacheError, Stage};
 
 /// Reads colliders into triangles, bakes, stitches and prunes. Bump the version whenever that changes
 /// a `.snav` for the same colliders and document, a tile's bake aside ([`TILE_BAKER`]).
-pub const IMPORTER: Stage = Stage { name: "navigation", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "navigation", version: 2 };
 
 /// The `.snav` writer. Bump the version whenever it changes output for the same graph.
 pub const COOKER: Stage = Stage { name: "snav", version: 1 };

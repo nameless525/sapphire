@@ -348,9 +348,10 @@ use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
 use crate::shaders::{BuildOn, ShaderSources};
 use crate::{CameraData, RenderError, UpscalerFallback, bind_cache};
+pub(crate) use adaptation::AdaptationUniforms;
 use adaptation::{AdaptationBuilder, EyeAdaptation};
 #[cfg(test)]
-pub(crate) use adaptation::{AdaptationState, AdaptationUniforms, grid as adaptation_grid};
+pub(crate) use adaptation::{AdaptationState, grid as adaptation_grid};
 pub use adaptation::{
     AdaptationStats, BAND as ADAPTATION_BAND, CLOSING_RATE as ADAPTATION_CLOSING_RATE,
     DEAD_BAND as ADAPTATION_DEAD_BAND, KEY as ADAPTATION_KEY, MAX_STEP as ADAPTATION_MAX_STEP,

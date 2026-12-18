@@ -400,6 +400,34 @@ fn the_simulations_copy_of_the_set_is_what_a_cook_makes() {
     );
 }
 
+#[test]
+fn the_ultimate_keeps_the_finishers_chop_and_all_three_sleeve_curves() {
+    let player = player();
+    let (chop, ultimate) = (player.clip("light_3"), player.clip("ultimate"));
+    let targets = ["__sleeve_p8_left", "__sleeve_p8_right_onset", "__sleeve_p8_right_crest"]
+        .map(|name| keypose::MorphTarget { name: name.into(), default_weight: 0.0 });
+    let map = HumanMap::from_rig(&player.rig);
+    let tracks = |clip: &Clip| {
+        keypose::sample(&clip.document, "chop", &player.skeleton, &map, &targets).unwrap().weights
+    };
+    let (first, second) = (tracks(chop), tracks(ultimate));
+    assert_eq!((first.len(), second.len()), (3, 3));
+    for ((a, left), (b, right)) in first.iter().zip(second) {
+        assert_eq!(*a, b);
+        assert_eq!(left[11..=19], right[57..=65]);
+        assert!(right[..57].iter().chain(&right[66..]).all(|&weight| weight == 0.0));
+    }
+    for tick in 11..=19 {
+        let shifted = tick + 46;
+        assert!(chop.root(tick).0.abs_diff_eq(ultimate.root(shifted).0, 1e-6));
+        assert_eq!(chop.root(tick).1, ultimate.root(shifted).1);
+        for (joint, (a, b)) in chop.model[tick].iter().zip(&ultimate.model[shifted]).enumerate() {
+            // The finisher writes sampled finger turns before rounding to tenths of a degree.
+            assert!(a.abs_diff_eq(*b, 0.001), "tick {tick}, joint {joint}");
+        }
+    }
+}
+
 /// `blade` is the same socket in every move, so one blade can stand for all of them.
 #[test]
 fn every_attack_cuts_along_one_blade() {

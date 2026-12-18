@@ -56,7 +56,7 @@ def sampled_key(move, tick, shift):
     return rows
 
 
-def sleeve_document(move, shift=0):
+def sleeve_document(move, shift=0, *, morph_only=False):
     """Give both chops the same corrective keys while keeping the authored sparse poses intact."""
     ticks = {key["tick"] - shift for key in move.keys}
     if not TRACK_KEYS <= ticks or SAMPLED_KEYS & ticks:
@@ -67,5 +67,11 @@ def sleeve_document(move, shift=0):
         following = next(key for key in move.keys if key["tick"] > tick)
         if following["ease"] != "Linear":
             raise ValueError(f"{move.name}'s added sleeve keys require an existing linear pose segment")
-        samples.setdefault(following["tick"], []).append(sampled_key(move, tick, shift))
+        if morph_only:
+            # Splitting a cooked bone track would also round the blade path a second time.
+            fields = ", ".join(f"{json.dumps(name)}: {value:.9f}" for name, value in weights(at).items())
+            rows = [f"            (tick: {tick}, ease: Linear, morph_only: true, morphs: {{{fields}}}),"]
+        else:
+            rows = sampled_key(move, tick, shift)
+        samples.setdefault(following["tick"], []).append(rows)
     return move.ron(samples=samples, correctives={at + shift: weights(at) for at in TRACK_KEYS})

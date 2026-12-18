@@ -1021,7 +1021,7 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
             if name == 'light_3':
                 document = sleeve_document(move)
             elif name == 'ultimate':
-                document = sleeve_document(move, CHOP_SHIFT)
+                document = sleeve_document(move, CHOP_SHIFT, morph_only=True)
             else:
                 document = move.ron()
             path = os.path.join(folder, name + '.keypose.ron')

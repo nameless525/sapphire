@@ -47,6 +47,8 @@
 //! - **`morphs`** sets morph targets' weights by name, as the mesh names them: a first key's unnamed
 //!   targets are at their defaults. A rig with no morph targets (no mesh of its own) skips them, as
 //!   it does a bone it lacks; a target its mesh doesn't have is an error.
+//!   A later key with **`morph_only: true`** sets just its named targets. It does not split
+//!   the interpolation of other morphs, bones, hips or root motion.
 //! - **`ease`** shapes the segment arriving at its key ([`KeyEase`]), `Smooth` if unnamed.
 //!   Anticipation and overshoot are weights past 0 to 1: a segment can do them on its own, or a key
 //!   of their own can pose them, as the example does.
@@ -179,6 +181,9 @@ pub struct PoseKey {
     /// The bones this key turns.
     #[serde(default)]
     pub pose: BTreeMap<HumanBone, Turn>,
+    /// Insert an intermediate key only for the named morph targets.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub morph_only: bool,
     /// The morph targets this key sets, by the mesh's names for them.
     #[serde(default)]
     pub morphs: BTreeMap<String, f32>,
@@ -365,6 +370,8 @@ pub enum KeyPoseError {
     NonFinite { key: usize, what: String },
     #[error("key {key}'s ease is out of range: shares from 0 to {MAX_BACK}, handles' x from 0 to 1")]
     Ease { key: usize },
+    #[error("morph-only key {key} must follow the first pose and name only morph targets")]
+    MorphOnly { key: usize },
     #[error("the first key's root is {0:?}: root motion starts at the identity")]
     RootStartsAway([f32; 3]),
     #[error("the first key's root turn is {0}: root motion starts at the identity")]
@@ -391,6 +398,16 @@ fn validate(document: &KeyPoseClip) -> Result<u16, KeyPoseError> {
             return Err(KeyPoseError::KeyOrder { key, tick });
         }
         previous = Some(tick);
+        if pose.morph_only
+            && (key == 0
+                || pose.morphs.is_empty()
+                || !pose.pose.is_empty()
+                || pose.hips.is_some()
+                || pose.root.is_some()
+                || pose.root_turn.is_some())
+        {
+            return Err(KeyPoseError::MorphOnly { key });
+        }
         if !pose.ease.is_valid() {
             return Err(KeyPoseError::Ease { key });
         }
@@ -441,21 +458,28 @@ struct Moment {
 }
 
 /// Where each of the clip's ticks falls among `keys`.
-fn timeline(keys: &[PoseKey], ticks: u16) -> Vec<Moment> {
+fn timeline(keys: &[PoseKey], ticks: u16, target: Option<&str>) -> Vec<Moment> {
     let mut moments = Vec::with_capacity(usize::from(ticks) + 1);
+    // Keep original indices for held values. A skipped key cannot change this channel.
+    let mut following = (1..keys.len())
+        .filter(|&i| !keys[i].morph_only || target.is_some_and(|name| keys[i].morphs.contains_key(name)));
     let mut from = 0;
-    let mut strength = keys.get(1).and_then(|key| key.ease.back_strength());
+    let mut next = following.next();
+    let mut strength = next.and_then(|i| keys[i].ease.back_strength());
     for tick in 0..=ticks {
-        while from + 1 < keys.len() && keys[from + 1].tick <= tick {
-            from += 1;
-            strength = keys.get(from + 1).and_then(|key| key.ease.back_strength());
+        if let Some(to) = next
+            && keys[to].tick == tick
+        {
+            from = to;
+            next = following.next();
+            strength = next.and_then(|i| keys[i].ease.back_strength());
         }
-        moments.push(if from + 1 == keys.len() {
-            Moment { from, to: from, weight: 0.0 }
-        } else {
-            let (start, end) = (keys[from].tick, keys[from + 1].tick);
+        moments.push(if let Some(to) = next {
+            let (start, end) = (keys[from].tick, keys[to].tick);
             let u = f32::from(tick - start) / f32::from(end - start);
-            Moment { from, to: from + 1, weight: keys[from + 1].ease.weight_prepared(u, strength) }
+            Moment { from, to, weight: keys[to].ease.weight_prepared(u, strength) }
+        } else {
+            Moment { from, to: from, weight: 0.0 }
         });
     }
     moments
@@ -484,7 +508,7 @@ pub fn sample(
     let ticks = validate(document)?;
     let hips = rig.joint(HumanBone::Hips).ok_or(KeyPoseError::NotHumanoid)?;
     let keys = &document.keys;
-    let moments = timeline(keys, ticks);
+    let moments = timeline(keys, ticks, None);
     let model = clip::rest_model(skeleton);
     let parent_of = |joint: usize| {
         let parent = skeleton.parents[joint];
@@ -574,7 +598,11 @@ pub fn sample(
             let unknown = || KeyPoseError::UnknownMorph { name: name.clone() };
             let index = index.ok_or_else(unknown)?;
             let values = held(keys, targets[index].default_weight, |key| key.morphs.get(name).copied());
-            let samples = moments
+            let splits = keys.iter().any(|key| key.morph_only && key.morphs.contains_key(name));
+            let track = splits.then(|| timeline(keys, ticks, Some(name)));
+            let samples = track
+                .as_deref()
+                .unwrap_or(&moments)
                 .iter()
                 .map(|moment| {
                     let (from, to) = (values[moment.from], values[moment.to]);

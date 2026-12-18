@@ -267,7 +267,7 @@ class TheMovementSection(Folder):
 
 def key_rows(text):
     return {int(tick): row for tick, row in re.findall(
-        r'^ {12}\(tick: (\d+),(.*?^ {12}\}[^\n]*)', text, re.MULTILINE | re.DOTALL)}
+        r'^ {12}\(tick: (\d+),(.*?\}\),)$', text, re.MULTILINE | re.DOTALL)}
 
 
 class TheTool(Folder):
@@ -276,10 +276,23 @@ class TheTool(Folder):
         folder = pathlib.Path(self.folder)
         finisher = key_rows(self.read(folder / 'light_3.keypose.ron'))
         ultimate = key_rows(self.read(folder / 'ultimate.keypose.ron'))
+        chop, ceremony = moves.light_3(), moves.ultimate()
         for tick in range(11, 20):
-            self.assertEqual(finisher[tick], ultimate[tick + 46])
-            self.assertEqual(ultimate[tick + 46].count('"__sleeve_p8_'), 3)
-        outside = lambda keys: {t: row for t, row in keys.items() if t < 57 or t > 65}
+            a, b = finisher[tick], ultimate[tick + 46]
+            self.assertEqual(a.split("morphs: ")[1], b.split("morphs: ")[1])
+            self.assertEqual(b.count('"__sleeve_p8_'), 3)
+            if tick in (12, 14, 15, 18):
+                self.assertIn('morph_only: true', b)
+                self.assertNotIn('pose:', b)
+            else:
+                self.assertEqual(a, b)
+            first, root, angle = chop.sample(tick)
+            second, shifted_root, shifted_angle = ceremony.sample(tick + 46)
+            self.assertEqual((first.turns, first.hips, root, angle),
+                             (second.turns, second.hips, shifted_root, shifted_angle))
+
+        def outside(keys):
+            return {t: row for t, row in keys.items() if t < 57 or t > 65}
         self.assertEqual(outside(ultimate), outside(key_rows(moves.ultimate().ron())))
 
     def test_sleeve_keys_keep_and_interpolate_other_morphs(self):

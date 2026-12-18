@@ -1364,6 +1364,19 @@ fn a_key_pose_documents_weights_reach_the_mesh_of_its_rig() {
         assert!((angle.to_degrees() - 90.0).abs() < 0.5 && axis.y > 0.99, "{axis} {angle}");
     }
 
+    // An added weight key invalidates the source without moving the other rig's body.
+    let split =
+        DOCUMENT.replace("(tick: 10,", r#"(tick: 5, morph_only: true, morphs: {"blink": 1}), (tick: 10,"#);
+    tree.write("blink.keypose.ron", split.as_bytes());
+    let edited = tree.try_cook(true).unwrap();
+    assert_eq!(by_id(&edited, FOLLOWER).status, CookStatus::Cooked);
+    let changed = read_aligned(&by_id(&edited, FOLLOWER).output);
+    let changed = Clip::read(&changed).unwrap();
+    assert_eq!(changed.weight(&changed.weights[0], 5.0), 1.0);
+    let other = meta::sub_asset_id(FOLLOWER, &format!("rig/{HUMAN}"));
+    assert_eq!(read_aligned(&by_id(&edited, other).output).as_slice(), human_bytes.as_slice());
+    assert_eq!(by_id(&tree.try_cook(true).unwrap(), FOLLOWER).status, CookStatus::UpToDate);
+
     tree.write("blink.keypose.ron", DOCUMENT.replace("\"blink\"", "\"frown\"").as_bytes());
     assert!(fault(&tree.try_cook(false).unwrap_err(), "blink.keypose.ron").contains("\"frown\""));
 }

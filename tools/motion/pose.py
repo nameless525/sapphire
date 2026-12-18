@@ -675,8 +675,7 @@ class Move:
                 out.append('')
             for line in key['say'].strip().splitlines():
                 out.append('            // ' + line.strip())
-            # Additional full poses strictly between two linear keys leave the authored
-            # sparse fields unchanged. The arriving key still names all changing channels.
+            # Extra samples may split linear channels but must preserve their end values.
             for sample in (samples or {}).get(key['tick'], ()):
                 out.extend(sample)
                 out.append('')

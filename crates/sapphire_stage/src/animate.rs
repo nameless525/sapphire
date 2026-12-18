@@ -737,12 +737,22 @@ impl Evaluation<'_> {
     pub(crate) fn run(&mut self, clip: &ArchivedClip) {
         let player = &mut *self.player;
         let mut moved = false;
-        let transform = self.transform.0;
-        if let Some(ragdoll) = player.ragdoll.as_mut().filter(|ragdoll| ragdoll.is_due(&transform)) {
+        let was_held = player.ragdoll_holds();
+        let mut position = self.position;
+        let drawn = player.drawn.map(|(position, _)| f32::from_bits(position));
+        let place = |at| {
+            let root = root_motion(clip, at).map_or(Mat4::IDENTITY, |root| root.to_mat4());
+            RenderTransform(player.base * root)
+        };
+        // A new drop inherits this sample's travel. Once it starts, leave the fall in control.
+        if !was_held
+            && player.root_motion
+            && let Some(at) = position
+        {
+            self.transform.set_if_neq(place(at));
+        }
+        if let Some(ragdoll) = player.ragdoll.as_mut().filter(|ragdoll| ragdoll.is_due(&self.transform.0)) {
             let started = Stopwatch::start();
-            // Where the clip plays, or where it was last drawn while it holds still (a clip held at its
-            // end), so a drop asked for then starts.
-            let drawn = player.drawn.map(|(position, _)| f32::from_bits(position));
             let (wrote, work) = ragdoll.frame(
                 &mut player.pose,
                 clip,
@@ -762,17 +772,22 @@ impl Evaluation<'_> {
                 moved = true;
             }
         }
+        let held = player.ragdoll_holds();
+        if was_held && !held {
+            // A lost fall last wrote the pose even when the clip's cached sample hasn't moved.
+            position = position.or(drawn);
+            if player.root_motion
+                && let Some(at) = position
+            {
+                self.transform.set_if_neq(place(at));
+            }
+        }
         if let Some(ragdoll) = player.ragdoll.as_mut() {
             ragdoll.note_place(self.ticks, &self.transform.0);
         }
-        let held = player.ragdoll.as_ref().is_some_and(RagdollDriver::is_active);
-        if let Some(position) = self.position.filter(|_| !held) {
+        if let Some(position) = position.filter(|_| !held) {
             moved = true;
             player.pose.sample(clip, position);
-            if player.root_motion {
-                let root = root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
-                self.transform.set_if_neq(RenderTransform(player.base * root));
-            }
             if let Some(ik) = &mut player.ik {
                 ik.solve(&mut player.pose, self.transform.0);
             }

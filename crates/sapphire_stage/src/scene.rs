@@ -6427,6 +6427,64 @@ mod tests {
             }
         }
 
+        #[test]
+        fn a_drop_takes_the_current_clips_travel_and_launch_speed() {
+            use crate::ragdolls::RagdollThrow;
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let launch = |moving| {
+                let mut scene = stage();
+                let driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+                scene.play_clip(player().with_root_motion(moving).with_ragdoll(driver));
+                let entity = scene.character;
+                for _ in 0..8 {
+                    scene.step();
+                }
+                scene.animate_clip(Some((clip, 0)), 1.0);
+                let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                player.ragdoll_mut().unwrap().ask(RagdollThrow::default());
+                [0, 1].map(|_| {
+                    scene.step();
+                    scene.animate_clip(Some((clip, 0)), 1.0);
+                    let mut player = scene.world_mut().get_mut::<ClipPlayer>(entity).unwrap();
+                    player.ragdoll_mut().unwrap().ragdoll().bodies().next().unwrap().0.z
+                })
+            };
+            let [at, next] = launch(true);
+            let [still, after] = launch(false);
+            assert!((at - still - 0.45).abs() < 0.001, "nine ticks of root travel");
+            assert!((next - after - (at - still) - 0.05).abs() < 0.005, "another tick in flight");
+        }
+
+        #[test]
+        fn a_lost_fall_restores_a_zero_tick_clip() {
+            use crate::ragdolls::RagdollThrow;
+            let held = Clip {
+                name: "held".into(),
+                skeleton: clip().skeleton,
+                joint_count: 5,
+                morph_target_count: 2,
+                rate: DEFAULT_RATE,
+                ..Clip::default()
+            };
+            let bytes = held.to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let mut scene = stage();
+            let mut driver = ragdoll(Arc::new(PhysicsWorld::new(Vec::new(), 0).unwrap()));
+            driver.ask(RagdollThrow::default());
+            scene.play_clip(player().with_ragdoll(driver));
+            for _ in 0..500 {
+                scene.step();
+                scene.animate_clip(Some((clip, 0)), 1.0);
+                if scene.anim_stats().ragdolls_lost == 1 {
+                    break;
+                }
+            }
+            assert_eq!(scene.anim_stats().ragdolls_lost, 1);
+            let pose = &scene.world().get::<RenderPose>(scene.character).unwrap().palette;
+            assert!((pose[0].translation.y - HIPS[1]).abs() < 0.001);
+        }
+
         /// A drop falling past everything (a world with nothing in it) is ended after `LOST_AFTER` in
         /// the air: its slot goes back and it is counted once; a pose gone to NaN is ended at once, the
         /// same way, stepping nothing (M6 A10).

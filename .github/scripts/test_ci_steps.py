@@ -102,13 +102,69 @@ def names(arguments: list[str]) -> list[str]:
     return named
 
 
+# Ignore comments and literals so quoted braces and example tests cannot
+# open or close a namespace. Keep each attribute with its following item.
+RUST = re.compile(
+    r"""'["{}]'|"""
+    r'//[^\n]*|/\*.*?\*/|\b(?:br|r)(?P<hashes>#{0,255})".*?"(?P=hashes)|"(?:\\.|[^"\\])*"'
+    r"""|(?P<attribute>#\[(?:[^\]"]|"(?:\\.|[^"\\])*")*\])"""
+    r"|\bmod\s+(?P<module>\w+)\s*\{|[{}]|\bfn\s+(?P<function>\$?\w+)", re.S,
+)
+
+
+def module_base(path: Path) -> list[str]:
+    """Rust's normal module layout below a crate or integration-test root."""
+    if path.name in ("lib.rs", "main.rs"):
+        return []
+    for directory in path.parents:
+        if directory.name in ("src", "tests", "bin", "benches", "examples"):
+            parts = list(path.relative_to(directory).with_suffix("").parts)
+            if directory.name != "src":
+                if len(parts) == 1:
+                    return []
+                if (directory / parts[0] / "main.rs").is_file():
+                    parts = parts[1:]
+            if parts and parts[-1] == "mod":
+                parts.pop()
+            return parts
+    return []
+
+
+def rust_functions(path: Path, code: str):
+    """Yield a function's libtest name and its attributes, including inline modules."""
+    base = module_base(path)
+    stack, attributes = [], []
+    for token in RUST.finditer(code):
+        if token["attribute"]:
+            attributes.append((token.start(), token["attribute"]))
+            continue
+        if attributes and not token["function"] and (token["module"] or token[0] in ("{", "}")):
+            yield None, attributes
+        if token["function"]:
+            full = [*base, *(part for part in stack if part), token["function"]]
+            yield "::".join(full), attributes
+        elif token["module"] or token[0] == "{":
+            stack.append(token["module"])
+        elif token[0] == "}" and stack:
+            stack.pop()
+        else:
+            continue
+        attributes = []
+    if attributes:
+        yield None, attributes
+
+
 def sources(target: str) -> list[Path]:
     """The integration test `target`'s sources: its file and, beside it, its folder's modules."""
     files = []
     for pattern in TEST_DIRS:
         for directory in ROOT.glob(pattern):
-            if (directory / f"{target}.rs").is_file():
-                files.append(directory / f"{target}.rs")
+            root = directory / f"{target}.rs"
+            if root.is_file():
+                files.append(root)
+                for module in re.findall(r"^\s*(?:pub\s+)?mod\s+(\w+)\s*;", root.read_text(), re.M):
+                    files.extend(sorted((directory / module).rglob("*.rs")))
+            elif (directory / target / "main.rs").is_file():
                 files.extend(sorted((directory / target).rglob("*.rs")))
     return files
 
@@ -164,14 +220,14 @@ class CiStepsTests(unittest.TestCase):
             if not files:
                 problems.append(f"{target}: no tests/{target}.rs in any package")
                 continue
-            code = "\n".join(path.read_text() for path in files)
+            tests = {
+                name for path in files for name, attrs in rust_functions(path, path.read_text())
+                if name and any(re.match(r"#\[\s*test\s*\]", attr) for _, attr in attrs)
+            }
             for name in names(arguments):
-                last = name.rsplit("::", 1)[-1]
-                pattern = re.sub(r"\\\$\\\{[^}]*\\\}", r"\\w*", re.escape(last))
-                # Without `--exact` libtest matches a filter or a skip anywhere in a test's name.
-                if "--exact" not in arguments:
-                    pattern = rf"\w*{pattern}\w*"
-                if not re.search(rf"\bfn {pattern}\s*\(", code):
+                pattern = re.sub(r"\\\$\\\{[^}]*\\\}", r"\\w*", re.escape(name))
+                match = re.fullmatch if "--exact" in arguments else re.search
+                if not any(match(pattern, test) for test in tests):
                     problems.append(f"{target}: no test named {name}")
         self.assertEqual(problems, [])
 

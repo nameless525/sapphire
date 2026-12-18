@@ -20,6 +20,7 @@ A table entry that matches nothing fails too, so a renamed or removed test takes
 """
 
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 import re
 import shlex
@@ -27,19 +28,13 @@ import subprocess
 import tomllib
 import unittest
 
-from test_ci_steps import ROOT, commands, names, runs
+from test_ci_steps import ROOT, commands, names, runs, rust_functions
 from test_flash_lanes import workspace
 
 TABLE = ROOT / ".github/ignored-tests.txt"
 WORKFLOWS = ROOT / ".github/workflows"
 CI = WORKFLOWS / "ci.yml"
-# An attribute line (it starts with `#[`) holding `ignore`, alone or with a reason, on its own, after `#[test]` on
-# the same line, or inside a `cfg_attr`, as rustc reads them all.
-ATTRIBUTE = re.compile(r"^\s*#\[")
 IGNORE = re.compile(r'(?:#\[\s*|\bcfg_attr\(.*,\s*)ignore\b(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\s*[\])]')
-FUNCTION = re.compile(r"(?:^|\]\s*)\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)")
-# A test made by a macro: its name is the macro's argument, not a name this can run.
-MACRO_FUNCTION = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+\$")
 # Cargo's options that take a value, so what follows isn't a filter.
 CARGO_VALUED = {"-p", "--package", "--test", "--features", "-F", "--target", "--profile", "--manifest-path", "-j"}
 PRINTS = re.compile(r"print|measure", re.I)
@@ -50,35 +45,25 @@ def ignored_in(name: str, lines: list[str]) -> tuple[list[tuple[str, str, str]],
     """The `#[ignore]`d tests among `lines` of the file `name` (each its file, its function and its reason), and an
     #[ignore] this can't name a test for: one with no plain `fn` after it, such as a macro's `fn $name`."""
     found, unnamed = [], []
-    for index, line in enumerate(lines):
-        if not ATTRIBUTE.match(line):
-            continue
-        end = index
-        while "]" not in lines[end] and end + 1 < len(lines):
-            end += 1
-        attribute = " ".join(lines[index:end + 1])
-        match = IGNORE.search(attribute)
-        if not match:
-            continue
-        function = None
-        for later in [attribute, *lines[end + 1:end + 12]]:
-            if MACRO_FUNCTION.match(later):
-                break
-            if m := FUNCTION.search(later):
-                function = m.group(1)
-                break
-        if function is None:
-            unnamed.append(f"{name}:{index + 1}: an #[ignore] with no plain fn after it")
-            continue
-        found.append((name, function, match.group(1) or ""))
+    code = "\n".join(lines)
+    if "ignore" in code:
+        for test, attributes in rust_functions(ROOT / name, code):
+            for offset, attr in attributes:
+                if not (match := IGNORE.search(" ".join(attr.splitlines()))):
+                    continue
+                if not test or "$" in test:
+                    line = code.count("\n", 0, offset) + 1
+                    unnamed.append(f"{name}:{line}: an #[ignore] with no plain fn after it")
+                else:
+                    found.append((name, test, match.group(1) or ""))
     return found, unnamed
 
 
 def ignored_tests() -> tuple[list[tuple[str, str, str]], list[str]]:
     """Every `#[ignore]`d test in the workspace's tracked sources, and every #[ignore] that names none."""
-    files = subprocess.run(["git", "ls-files", "*.rs"], cwd=ROOT, capture_output=True, text=True, check=True)
+    files = subprocess.run(["git", "ls-files", "-z", "*.rs"], cwd=ROOT, capture_output=True, text=True, check=True)
     found, unnamed = [], []
-    for name in files.stdout.split():
+    for name in files.stdout.split("\0")[:-1]:
         tests, missed = ignored_in(name, (ROOT / name).read_text(encoding="utf-8").splitlines())
         found += tests
         unnamed += missed
@@ -209,15 +194,22 @@ def matches(test: str, filters: list[str], skips: list[str], exact: bool) -> boo
     return (not filters or any(hit(name) for name in filters)) and not any(hit(name) for name in skips)
 
 
+@cache
+def lanes(text: str, directories: tuple[tuple[str, str], ...]):
+    """Parse a workflow once for all tests that may run there."""
+    dirs = dict(directories)
+    return gpu_shard_scopes(text, dirs), app_builds(text, dirs), runs(text), step_runs(text, dirs)
+
+
 def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
     """Whether a CI job runs the ignored test `test` of `path`."""
     targets = targets_of(path)
     package = package_of(path, dirs)
-    for directory, everything in gpu_shard_scopes(text, dirs):
+    gpu, built, app, cargo = lanes(text, tuple(dirs.items()))
+    for directory, everything in gpu:
         if package == directory and (everything or LIB in targets):
             return True
-    built = app_builds(text, dirs)
-    for name, arguments in runs(text):
+    for name, arguments in app:
         if "--ignored" not in arguments or name not in targets or package not in built.get(name, set()):
             continue
         exact = "--exact" in arguments
@@ -225,7 +217,7 @@ def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
         filters = [name for name in names(arguments) if name not in skips]
         if matches(test, filters, skips, exact):
             return True
-    for packages, chosen, filters, skips, exact in step_runs(text, dirs):
+    for packages, chosen, filters, skips, exact in cargo:
         if packages is not None and package not in packages:
             continue
         if chosen is not None and not chosen & targets:
@@ -310,6 +302,19 @@ class IgnoredTestsTests(unittest.TestCase):
             [("a.rs", "on_one_line", "needs a GPU"), ("a.rs", "under_a_cfg_attr", "no GPU here"), ("a.rs", "plain", "")],
         )
         self.assertEqual(unnamed, [])
+
+    def test_exact_filters_keep_inline_and_file_modules(self):
+        path = "p/src/math.rs"
+        found, missed = ignored_in(path, [
+            'mod first { #[test] #[ignore] fn same() { let _ = "}"; } }',
+            'mod second { #[test] #[ignore] fn same() {} }',
+        ])
+        self.assertEqual(missed, [])
+        cases = [test for _, test, _ in found]
+        self.assertEqual(cases, ["math::first::same", "math::second::same"])
+        for name, expected in [("same", 0), (cases[0], 1), (cases[1], 1)]:
+            step = f"    run: cargo test --package p --lib -- --ignored --exact {name}"
+            self.assertEqual(sum(run_by_ci(path, test, step, {"p": "p"}) for test in cases), expected)
 
     def test_a_multiline_attribute_still_needs_a_lane(self):
         lines = ["#[cfg_attr(", '    feature = "dev",', '    ignore = "needs a GPU"', ")]", "fn draw() {}"]

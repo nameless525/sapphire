@@ -467,7 +467,7 @@ impl Pipeline {
 
 /// A marker beside the lock, cleared after a successful editor cook.
 pub(crate) fn interrupted_marker(packs: &Path) -> PathBuf {
-    packs.with_extension("editor-interrupted")
+    packs.with_added_extension("editor-interrupted")
 }
 
 impl Runner for Pipeline {
@@ -755,6 +755,7 @@ mod tests {
         cooker.close(std::time::Duration::ZERO);
         assert_eq!(cooker.stats().started, 0);
         assert!(interrupted_marker(&packs).exists());
+        assert_ne!(interrupted_marker(&packs), interrupted_marker(&packs.with_added_extension("v2")));
         fs::remove_dir_all(dir).unwrap();
     }
 

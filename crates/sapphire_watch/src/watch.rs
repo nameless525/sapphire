@@ -232,7 +232,7 @@ impl FileWatcher {
         );
         let now = self.backend.now();
         if named || now >= self.next_check {
-            self.next_check = now + CHECK_DIRS_EVERY;
+            self.next_check = now.saturating_add(CHECK_DIRS_EVERY);
             self.check_dirs();
         }
         WatchEvents { changed: &self.changed, reattached: &self.reattached, errors: &self.errors }
@@ -292,6 +292,7 @@ fn locate(dirs: &[PathBuf], path: &Path) -> Option<Changed> {
 
 #[cfg(feature = "notify")]
 mod backend {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
     use std::time::Duration;
@@ -422,7 +423,9 @@ mod backend {
                     Ok(event) => Some(event),
                     Err(_) => return,
                 },
-                Some(due) => match events.recv_timeout(due.saturating_sub(clock.elapsed())) {
+                Some(due) => match events
+                    .recv_timeout(due.saturating_sub(clock.elapsed()).min(Duration::from_secs(60)))
+                {
                     Ok(event) => Some(event),
                     Err(RecvTimeoutError::Timeout) => None,
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -505,21 +508,21 @@ mod backend {
     pub(super) struct Debounce {
         debounce: Duration,
         max_wait: Duration,
-        /// In the order first seen.
-        pending: Vec<Pending>,
+        pending: BTreeMap<PathBuf, Pending>,
+        /// One deadline per path. Its sequence number preserves the order first seen.
+        deadlines: BTreeMap<(Duration, u64), PathBuf>,
+        sequence: u64,
     }
 
-    /// A changed path, and when it changed first and last since it was last reported.
     struct Pending {
-        path: PathBuf,
         replaced: bool,
-        first: Duration,
-        last: Duration,
+        latest: Duration,
+        due: (Duration, u64),
     }
 
     impl Debounce {
         pub(super) fn new(debounce: Duration, max_wait: Duration) -> Self {
-            Self { debounce, max_wait, pending: Vec::new() }
+            Self { debounce, max_wait, pending: BTreeMap::new(), deadlines: BTreeMap::new(), sequence: 0 }
         }
 
         /// Takes an event that came at `now`: each path a change names waits again for the
@@ -550,12 +553,21 @@ mod backend {
                 // FSEvents also announces directories created just before the watch began.
                 && RecommendedWatcher::kind() != notify::WatcherKind::Fsevent);
             for path in event.paths.into_iter().filter(|_| write) {
-                match self.pending.iter_mut().find(|pending| pending.path == path) {
-                    Some(pending) => {
-                        pending.last = now;
-                        pending.replaced |= replaced;
+                let quiet = now.saturating_add(self.debounce);
+                if let Some(pending) = self.pending.get_mut(&path) {
+                    pending.replaced |= replaced;
+                    let due = quiet.min(pending.latest);
+                    if due != pending.due.0 {
+                        self.deadlines.remove(&pending.due);
+                        pending.due.0 = due;
+                        self.deadlines.insert(pending.due, path);
                     }
-                    None => self.pending.push(Pending { path, replaced, first: now, last: now }),
+                } else {
+                    let latest = now.saturating_add(self.max_wait);
+                    let due = (quiet.min(latest), self.sequence);
+                    self.sequence += 1;
+                    self.deadlines.insert(due, path.clone());
+                    self.pending.insert(path, Pending { replaced, latest, due });
                 }
             }
             None
@@ -563,18 +575,22 @@ mod backend {
 
         /// When the next path is due, if any is waiting.
         pub(super) fn next_due(&self) -> Option<Duration> {
-            self.pending.iter().map(|pending| self.due(pending)).min()
+            self.deadlines.first_key_value().map(|(&(due, _), _)| due)
         }
 
         /// The paths due at `now`, in the order first seen, if any are.
         pub(super) fn take_due(&mut self, now: Duration) -> Option<Vec<(PathBuf, bool)>> {
-            let (debounce, max_wait) = (self.debounce, self.max_wait);
-            let due: Vec<_> = self
-                .pending
-                .extract_if(.., |pending| Self::due_at(pending, debounce, max_wait) <= now)
-                .map(|pending| (pending.path, pending.replaced))
-                .collect();
-            (!due.is_empty()).then_some(due)
+            let mut due = Vec::new();
+            while self.next_due().is_some_and(|deadline| deadline <= now) {
+                let ((_, sequence), path) = self.deadlines.pop_first().expect("due deadline");
+                let pending = self.pending.remove(&path).expect("pending deadline");
+                due.push((sequence, path, pending.replaced));
+            }
+            if due.is_empty() {
+                return None;
+            }
+            due.sort_unstable_by_key(|(sequence, _, _)| *sequence);
+            Some(due.into_iter().map(|(_, path, replaced)| (path, replaced)).collect())
         }
 
         /// A wake of the debounce thread at `now`, with the event that woke it, if one did:
@@ -587,14 +603,6 @@ mod backend {
             let errors = event.and_then(|event| self.add(event, now)).map(Report::Errors);
             let due = self.take_due(now).map(Report::Changed);
             errors.into_iter().chain(due)
-        }
-
-        fn due(&self, pending: &Pending) -> Duration {
-            Self::due_at(pending, self.debounce, self.max_wait)
-        }
-
-        fn due_at(pending: &Pending, debounce: Duration, max_wait: Duration) -> Duration {
-            (pending.last + debounce).min(pending.first + max_wait)
         }
     }
 
@@ -621,6 +629,31 @@ mod backend {
 
         fn paths(names: &[&str]) -> Option<Vec<(PathBuf, bool)>> {
             Some(names.iter().map(|name| (PathBuf::from(name), false)).collect())
+        }
+
+        #[test]
+        fn maximum_debounce_survives_a_late_event() {
+            let mut debounce = Debounce::new(Duration::MAX, Duration::MAX);
+            debounce.add(write("/w/late"), ms(1));
+            assert_eq!(debounce.next_due(), Some(Duration::MAX));
+            assert_eq!(debounce.take_due(ms(2)), None);
+            assert_eq!(debounce.take_due(Duration::MAX), paths(&["/w/late"]));
+        }
+
+        #[test]
+        fn a_large_burst_keeps_one_deadline_per_name_and_first_seen_order() {
+            let mut debounce = Debounce::new(DEBOUNCE, MAX_WAIT);
+            let names: Vec<_> = (0..4096).map(|i| format!("/w/{i}")).collect();
+            for name in &names {
+                debounce.add(write(name), ms(1));
+            }
+            for name in names.iter().rev().step_by(2) {
+                debounce.add(write(name), ms(5));
+            }
+            assert_eq!(debounce.deadlines.len(), names.len());
+            let due = debounce.take_due(ms(105)).unwrap();
+            assert!(due.iter().map(|(path, _)| path).eq(names.iter().map(Path::new)));
+            assert_eq!(debounce.next_due(), None);
         }
 
         #[test]

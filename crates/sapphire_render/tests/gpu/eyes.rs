@@ -866,3 +866,31 @@ fn eye_layers_take_their_characters_fog() {
     assert_near(frame.at(Vec3::new(0.0, -0.2, 0.02)), fogged(IRIS, 0.02), "the iris, fogged");
     assert_near(frame.at(Vec3::new(0.1, 0.1, 0.03)), fogged(HIGHLIGHT, 0.03), "the highlight, fogged");
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn eyes_through_hair_stay_behind_an_occluder_close_to_distant_bangs() {
+    let mut harness = Harness::new();
+    let hair = harness.material(&hair_material());
+    let eye = harness.material(&eye_through_hair(WHITE, AlphaMode::Mask { cutoff: 0.5 }, false));
+    let barrier = harness.material(&flat_material(CharacterSurface::Body, [0.0; 3], AlphaMode::Opaque, 1.0));
+    let head = harness
+        .mesh(&[rect((-0.75, -0.75), (0.75, 0.75), 0.0), rect((-1.0, -1.0), (1.0, 1.0), 0.1)], &[eye, hair]);
+    harness.character(head);
+    // The left half is hidden behind a separate surface five centimetres in front of the hair.
+    let obstacle = harness.mesh(&[rect((-0.9, -0.9), (0.0, 0.9), 0.15)], &[barrier]);
+    let id = InstanceId(harness.next_id);
+    harness.next_id += 1;
+    harness.added.push(MeshInstance { id, mesh: obstacle, transform: Mat4::IDENTITY });
+    for distance in [5.0_f32, 50.0] {
+        harness.view(Vec3::Z, distance + 0.1, (2.0 * (1.5 / distance).atan()).to_degrees());
+        let frame = harness.render();
+        let red = |x| frame.at(Vec3::new(x, 0.0, 0.1))[0];
+        assert!(
+            red(-0.25) < 0.03 && red(0.25) > 0.4,
+            "distance {distance}: hidden {}, visible {}",
+            red(-0.25),
+            red(0.25)
+        );
+    }
+}

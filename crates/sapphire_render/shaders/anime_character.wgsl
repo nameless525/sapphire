@@ -329,6 +329,8 @@ const HAIR_SHADOW_TAPS: u32 = 4u;
 // Eyes through hair write the hair's depth × this: a little nearer, so the main pass's depth test
 // passes where the hair is the nearest surface across the pixel's samples.
 const THROUGH_HAIR_DEPTH_NUDGE: f32 = 1.002;
+// A relative nudge alone reaches through nearby occluders on distant characters. At most one centimetre.
+const THROUGH_HAIR_ADVANCE: f32 = 0.01;
 
 // The eye layers' motion (M1 C6; `character_maps::eye_mask`): the drift's second axis turns this
 // many times as fast as its first, and instance slots step the phase by the golden ratio's
@@ -2057,7 +2059,8 @@ fn through_hair(in: CharacterVaryings) -> ThroughHairPixel {
     let pixel = vec2<i32>(floor(in.clip_position.xy));
     let hair_depth = textureLoad(character_depth, pixel, 0);
     let ids = textureLoad(character_ids, pixel, 0).rg;
-    let behind = view_distance(in.world_position) - distance_at_depth(hair_depth);
+    let hair_distance = distance_at_depth(hair_depth);
+    let behind = view_distance(in.world_position) - hair_distance;
     let hair = character_id(in.character, CHARACTER_SURFACE_HAIR);
     let own = character_id(in.character, materials[in.material].modes.z);
     let under_hair = in.character != 0u && ids.x == hair && ids.y == own && behind <= through.w;
@@ -2082,7 +2085,8 @@ fn through_hair(in: CharacterVaryings) -> ThroughHairPixel {
     let alpha = fade * shaded.through_hair;
     var drawn: ThroughHairPixel;
     drawn.out.color = vec4<f32>(fogged_pixel(shaded.color, in.world_position, fog_share(in.character)), alpha);
-    drawn.out.depth = min(hair_depth * THROUGH_HAIR_DEPTH_NUDGE, 1.0);
+    let limit = depth_at_distance(max(hair_distance - THROUGH_HAIR_ADVANCE, 1e-6));
+    drawn.out.depth = min(hair_depth * THROUGH_HAIR_DEPTH_NUDGE, min(limit, 1.0));
     drawn.kept = passes && shaded.kept && alpha > 0.0;
     drawn.region = shaded.region;
     return drawn;

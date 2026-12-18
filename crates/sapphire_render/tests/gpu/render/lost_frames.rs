@@ -368,6 +368,38 @@ fn velocity_equality_checks_the_vertical_high_byte() {
     assert_velocity_eq(&[[0, 0, 0, 0]], &[[0, 0, 0, 128]], "high byte control");
 }
 
+/// Both measurement rings skip graphs that never submit, then resume reporting newer frames.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_pixel_and_occlusion_counters_skip_unsubmitted_graphs() {
+    let gpu = gpu();
+    let texture = target(&gpu, FORMAT, SIZE);
+    let view = texture.create_view(&Default::default());
+    let camera = framing_camera(38.0, SIZE, 0.6);
+    for enabled in [false, true] {
+        let settings = RenderSettings { measure_pixels: enabled, measure_occlusion: enabled, ..taa() };
+        let mut frames = Frames::with_settings(&gpu, FORMAT, settings).expect("renderer");
+        let mesh = upload(&mut frames.renderer, &sphere(white(1.0)));
+        for loss in [Loss::Dropped, Loss::Rejected] {
+            prepare(&mut frames, &gpu, camera, false, &[]);
+            lose(&mut frames, &gpu, &view, loss);
+        }
+        let mut latest = [0; 2];
+        let added = [instance(0, mesh, Mat4::IDENTITY)];
+        for frame in 0..8 {
+            let changed = if frame == 0 { &added[..] } else { &[] };
+            assert!(draw_frame(&mut frames, &gpu, &view, camera, changed));
+            gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let stats = frames.renderer.stats();
+            for (previous, now) in latest.iter_mut().zip([stats.measured.frame, stats.unseen.frame]) {
+                assert!(now >= *previous && (now == 0 || now > 2), "readback {previous} to {now}");
+                *previous = now;
+            }
+        }
+        assert_eq!(latest.map(|frame| frame > 0), [enabled; 2]);
+    }
+}
+
 /// RC-4: a lost first frame claimed a history nothing wrote, and the first frame that ran read it
 /// as last frame's.
 #[test]

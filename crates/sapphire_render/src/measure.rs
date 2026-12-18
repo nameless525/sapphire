@@ -38,14 +38,13 @@
 //!   [`PassCounts`](crate::PassCounts)' in every build.
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
 use sapphire_rhi::wgpu;
 
 use crate::graph::{FrameGraph, TextureId};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
+use crate::readbacks::Readbacks;
 use crate::shader_builds::Step;
 use crate::shaders::{self, Program, ShaderSources};
 
@@ -338,20 +337,6 @@ const COUNTER_BYTES: u64 = (COUNTERS * size_of::<u32>()) as u64;
 /// Readbacks in flight at most; a frame finding none free goes uncounted.
 const READBACKS: usize = 3;
 
-/// A readback's states.
-const FREE: u8 = 0;
-/// A frame's pass copied the counters into it; mapped once that frame is known to have been submitted.
-const COPIED: u8 = 1;
-const MAPPING: u8 = 2;
-const MAPPED: u8 = 3;
-
-#[derive(Debug)]
-struct Readback {
-    buffer: wgpu::Buffer,
-    state: Arc<AtomicU8>,
-    frame: u64,
-}
-
 /// The counters' passes' names.
 const PIXELS_PASS: &str = "measure pixels";
 const UPSCALE_PASS: &str = "measure upscale";
@@ -373,10 +358,7 @@ pub(crate) struct PixelCounter {
     upscale_layout: wgpu::BindGroupLayout,
     counts: wgpu::Buffer,
     uniforms: wgpu::Buffer,
-    readbacks: Vec<Readback>,
-    /// The readback this frame copies into, if one was free.
-    current: Option<usize>,
-    frames: u64,
+    readbacks: Readbacks<()>,
     latest: MeasuredPixels,
 }
 
@@ -445,18 +427,7 @@ impl PixelCounter {
                 immediate_size: 0,
             })
         });
-        let readbacks = (0..READBACKS)
-            .map(|_| Readback {
-                buffer: device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("measured pixels readback"),
-                    size: COUNTER_BYTES,
-                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }),
-                state: Arc::new(AtomicU8::new(FREE)),
-                frame: 0,
-            })
-            .collect();
+        let readbacks = Readbacks::new(device, READBACKS, "measured pixels readback", COUNTER_BYTES);
         let pipelines = build(device, &layouts, builds, sources);
         Self {
             pipelines,
@@ -468,8 +439,6 @@ impl PixelCounter {
             counts,
             uniforms,
             readbacks,
-            current: None,
-            frames: 0,
             latest: MeasuredPixels::default(),
         }
     }
@@ -488,80 +457,15 @@ impl PixelCounter {
     /// At the start of a prepared frame: whether the frame before ran (`ran`), so a readback it copied into is
     /// mapped, now that it was submitted.
     pub(crate) fn settle(&mut self, ran: bool) {
-        for readback in &self.readbacks {
-            if readback.state.load(Ordering::Acquire) != COPIED {
-                continue;
-            }
-            if !ran {
-                readback.state.store(FREE, Ordering::Release);
-                continue;
-            }
-            readback.state.store(MAPPING, Ordering::Release);
-            let state = Arc::clone(&readback.state);
-            readback.buffer.map_async(wgpu::MapMode::Read, .., move |result| {
-                // A failed map (device lost, buffer dropped) frees the readback with nothing read.
-                state.store(if result.is_ok() { MAPPED } else { FREE }, Ordering::Release);
-            });
-        }
+        self.readbacks.settle(ran);
     }
 
     /// Reads every mapped readback, keeping the newest frame's, and takes a free one for the frame about to be
     /// recorded, whose uniforms it writes: `easu` and `output` are the upscaler's, on a frame that upscales.
     pub(crate) fn begin(&mut self, queue: &wgpu::Queue, easu: [f32; 4], output: (u32, u32)) {
-        for readback in &mut self.readbacks {
-            if readback.state.load(Ordering::Acquire) != MAPPED {
-                continue;
-            }
-            if readback.frame > self.latest.frame {
-                // The buffer mapped successfully, so the range is available.
-                if let Ok(bytes) = readback.buffer.get_mapped_range(..) {
-                    let counts: [u32; COUNTERS] =
-                        bytemuck::pod_read_unaligned(&bytes[..COUNTER_BYTES as usize]);
-                    let [
-                        character_pixels,
-                        hull_pixels,
-                        upscale_groups,
-                        flat_upscale_groups,
-                        open,
-                        classed,
-                        walled,
-                        edge,
-                        outside,
-                        shadow_none,
-                        shadow_lit,
-                        shadow_shadowed,
-                        shadow_filtered,
-                        sky_pixels,
-                        sky_pixels_whole_deck,
-                    ] = counts;
-                    self.latest = MeasuredPixels {
-                        frame: readback.frame,
-                        character_pixels,
-                        hull_pixels,
-                        upscale_groups,
-                        flat_upscale_groups,
-                        probe_lookups_open: open,
-                        probe_lookups_classed: classed,
-                        probe_lookups_walled: walled,
-                        probe_lookups_edge: edge,
-                        probe_lookups_outside: outside,
-                        shadow_lookups_none: shadow_none,
-                        shadow_lookups_lit: shadow_lit,
-                        shadow_lookups_shadowed: shadow_shadowed,
-                        shadow_lookups_filtered: shadow_filtered,
-                        sky_pixels,
-                        sky_pixels_whole_deck,
-                    };
-                }
-            }
-            readback.buffer.unmap();
-            readback.state.store(FREE, Ordering::Release);
-        }
-        self.frames += 1;
-        self.current =
-            self.readbacks.iter().position(|readback| readback.state.load(Ordering::Acquire) == FREE);
-        if let Some(index) = self.current {
-            self.readbacks[index].frame = self.frames;
+        let current =
+            self.readbacks.begin(self.latest.frame, |frame, _, bytes| self.latest = read(frame, bytes));
+        if current.is_some() {
             let uniforms = MeasureUniforms { easu, output: [output.0, output.1, 0, 0] };
             queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         }
@@ -584,13 +488,12 @@ impl PixelCounter {
         output: (u32, u32),
         labels: bool,
     ) {
-        let Some(index) = self.current else { return };
-        let readback = &self.readbacks[index];
+        let Some(readback) = self.readbacks.current() else { return };
         let size = graph.size(scene_color);
         // The upscale's pass copies the counters out where it runs, else the pixels'.
         let copy = move |encoder: &mut wgpu::CommandEncoder| {
             encoder.copy_buffer_to_buffer(&self.counts, 0, &readback.buffer, 0, COUNTER_BYTES);
-            readback.state.store(COPIED, Ordering::Release);
+            readback.copied();
         };
         let pixels_copy = upscale_input.is_none().then_some(copy);
         graph.add_pass(PIXELS_PASS).read(scene_color).read(character_ids).side_effect().record(move |ctx| {
@@ -645,6 +548,46 @@ impl PixelCounter {
             }
             copy(ctx.encoder);
         });
+    }
+}
+
+/// The frame's pixel counters, in the order of `measure.wgsl`.
+fn read(frame: u64, bytes: &[u8]) -> MeasuredPixels {
+    let counts: [u32; COUNTERS] = bytemuck::pod_read_unaligned(&bytes[..COUNTER_BYTES as usize]);
+    let [
+        character_pixels,
+        hull_pixels,
+        upscale_groups,
+        flat_upscale_groups,
+        open,
+        classed,
+        walled,
+        edge,
+        outside,
+        shadow_none,
+        shadow_lit,
+        shadow_shadowed,
+        shadow_filtered,
+        sky_pixels,
+        sky_pixels_whole_deck,
+    ] = counts;
+    MeasuredPixels {
+        frame,
+        character_pixels,
+        hull_pixels,
+        upscale_groups,
+        flat_upscale_groups,
+        probe_lookups_open: open,
+        probe_lookups_classed: classed,
+        probe_lookups_walled: walled,
+        probe_lookups_edge: edge,
+        probe_lookups_outside: outside,
+        shadow_lookups_none: shadow_none,
+        shadow_lookups_lit: shadow_lit,
+        shadow_lookups_shadowed: shadow_shadowed,
+        shadow_lookups_filtered: shadow_filtered,
+        sky_pixels,
+        sky_pixels_whole_deck,
     }
 }
 

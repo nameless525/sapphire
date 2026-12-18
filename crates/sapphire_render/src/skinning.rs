@@ -721,6 +721,11 @@ impl Skinning {
                 }
             }
         }
+        // A stream of viewless prepares can remove and replace skins indefinitely
+        // without a record to drain their queued palettes.
+        if self.queued.len() > self.live.len() * 2 {
+            self.prune_removed();
+        }
         let mut ignored = 0;
         for skinned in &packet.skinned {
             if !self.pose(packet, skinned, slots, meshes) {
@@ -834,6 +839,39 @@ impl Skinning {
         self.ranges.free(state.first, state.vertex_count);
         let index = self.live.iter().position(|&live| live == slot).expect("deformed slots are live");
         self.live.swap_remove(index);
+    }
+
+    /// Discard stale queue entries without changing surviving poses' order.
+    fn prune_removed(&mut self) {
+        if self.live.is_empty() {
+            self.queued.clear();
+            self.palettes.clear();
+            self.weights.clear();
+            return;
+        }
+        let mut seen = vec![false; self.instances.len()];
+        // Reuse the record scratch, idle between frames.
+        self.held_rows.clear();
+        self.held_weights.clear();
+        self.queued.retain(|&slot| {
+            let Some(state) = self.instances[slot as usize].as_mut() else { return false };
+            if std::mem::replace(&mut seen[slot as usize], true) {
+                return false;
+            }
+            if let Some(Pending::Pose { palette, weights, .. }) = &mut state.pending {
+                let rows = &self.palettes[*palette as usize..][..state.palette_len as usize];
+                let words = &self.weights[*weights as usize..][..state.morph_targets as usize];
+                *palette = self.held_rows.len() as u32;
+                *weights = self.held_weights.len() as u32;
+                self.held_rows.extend_from_slice(rows);
+                self.held_weights.extend_from_slice(words);
+            }
+            state.pending.is_some()
+        });
+        std::mem::swap(&mut self.palettes, &mut self.held_rows);
+        std::mem::swap(&mut self.weights, &mut self.held_weights);
+        self.held_rows.clear();
+        self.held_weights.clear();
     }
 
     /// Keeps `skinned`'s pose for the next record. Returns `false` if it is ignored.

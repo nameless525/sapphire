@@ -1091,3 +1091,34 @@ fn hidden_poses_survive_lost_compaction_and_return_within_the_frame_limit() {
     assert_eq!(stats.deferred_poses, 1);
     assert!(skinner.error(&words, 1, &mesh, &poses[1]).is_some_and(|error| error < 2e-6));
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn viewless_removals_release_queued_skin_data_without_a_record() {
+    let mut rng = Rng(79);
+    let mesh = random_mesh(&mut rng, 200, 40, PositionFormat::Unorm16);
+    let mut skinner = Skinner::new(2032);
+    let handle = upload(&mut skinner.renderer, &mesh);
+    let pose = random_pose(&mut rng, &mesh);
+    for id in 0..20 {
+        let packet = skinner.packets.begin();
+        if id > 1 {
+            packet.instances.removed.push(InstanceId(id - 1));
+        }
+        packet.instances.changed.push(MeshInstance {
+            id: InstanceId(id),
+            mesh: handle,
+            transform: Mat4::IDENTITY,
+        });
+        packet.push_skinned(InstanceId(id), pose.0.iter().copied(), pose.1.iter().copied());
+        skinner.renderer.prepare(&skinner.gpu, skinner.packets.current());
+        let skins = skinner.renderer.skinning();
+        assert!(skins.queued.len() <= 4 && skins.palettes.len() <= 4 * pose.0.len());
+        assert!(skins.weights.len() <= 4 * pose.1.len());
+    }
+    let packet = skinner.packets.begin();
+    packet.instances.removed.push(InstanceId(19));
+    skinner.renderer.prepare(&skinner.gpu, skinner.packets.current());
+    let (_, words) = skinner.frame(&[], &[]);
+    assert!(skinner.error(&words, 0, &mesh, &pose).is_some_and(|error| error < 2e-6));
+}

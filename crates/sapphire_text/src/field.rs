@@ -49,6 +49,8 @@ pub struct FieldFace {
 pub enum FieldError {
     #[error("a display field's atlas must be multi-channel")]
     NotMulti,
+    #[error("a display field needs nonzero atlas dimensions and finite positive spread")]
+    Geometry,
     #[error("a display field's atlas holds {bytes} bytes, not the {expected} its size says")]
     Size { bytes: usize, expected: u64 },
     #[error("a display field made at {em} texels to the em")]
@@ -71,7 +73,11 @@ impl FieldFace {
         if atlas.format != UiFieldFormat::Multi {
             return Err(FieldError::NotMulti);
         }
-        let expected = u64::from(atlas.width) * u64::from(atlas.height) * 4;
+        if atlas.width == 0 || atlas.height == 0 || !atlas.spread.is_finite() || atlas.spread <= 0.0 {
+            return Err(FieldError::Geometry);
+        }
+        let pixels = u64::from(atlas.width) * u64::from(atlas.height);
+        let expected = pixels.checked_mul(4).ok_or(FieldError::Geometry)?;
         if atlas.texels.len() as u64 != expected {
             return Err(FieldError::Size { bytes: atlas.texels.len(), expected });
         }
@@ -136,6 +142,12 @@ mod tests {
     fn a_field_that_lies_about_itself_is_refused_by_what_s_wrong() {
         let single = Arc::new(UiAtlas { format: UiFieldFormat::Single, ..(*atlas(4, 4)).clone() });
         assert_eq!(FieldFace::new(single, 48.0, vec![], vec![]).unwrap_err(), FieldError::NotMulti);
+        for (width, height, spread) in
+            [(0, 1, 4.0), (1, 0, 4.0), (1, 1, f32::INFINITY), (u32::MAX, u32::MAX, 4.0)]
+        {
+            let invalid = Arc::new(UiAtlas { width, height, spread, ..(*atlas(1, 1)).clone() });
+            assert_eq!(FieldFace::new(invalid, 48.0, vec![], vec![]).unwrap_err(), FieldError::Geometry);
+        }
         let short = Arc::new(UiAtlas { texels: vec![0; 3], ..(*atlas(4, 4)).clone() });
         assert_eq!(
             FieldFace::new(short, 48.0, vec![], vec![]).unwrap_err(),

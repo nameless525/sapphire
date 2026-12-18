@@ -14,13 +14,13 @@
         nodes: [
             (
                 name: "root",
-                layout: (direction: Column, justify: End, padding: (left: 48, right: 48, top: 24, bottom: 32), safe_area: true),
+                layout: (direction: Column, justify: End, padding: (left: 42, right: 42, top: 24, bottom: 29), safe_area: true),
                 look: (fill: Gradient(from: (6, 14, 44, 245), to: (6, 14, 44, 0), angle: 0)),
             ),
             (
                 name: "head",
                 parent: "root",
-                layout: (direction: Column, gap: 4, margin: (bottom: 16), shrink: 0),
+                layout: (direction: Column, gap: 4, margin: (left: 6, right: 6, bottom: 13), shrink: 0),
             ),
             (
                 name: "name",
@@ -48,7 +48,11 @@
                 name: "foot",
                 parent: "root",
                 // Keep the heading and full-size rows on a short display. Only this end scrolls.
-                layout: (direction: Row, wrap: true, justify: SpaceBetween, align: End, gap: 12, min_height: Points(64)),
+                // Leave room inside the mask for the row's 3% focus pulse and outward outline.
+                layout: (
+                    direction: Row, wrap: true, justify: SpaceBetween, align: End, gap: 12, min_height: Points(64),
+                    padding: (left: 6, right: 6, top: 3, bottom: 3),
+                ),
                 mask: true,
                 scroll: Vertical,
             ),

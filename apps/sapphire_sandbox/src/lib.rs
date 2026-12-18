@@ -1022,32 +1022,40 @@ fn worker_starts(classed: bool) -> sapphire_jobs::ThreadStarts {
     if classed { sapphire_stage::worker_starts() } else { sapphire_jobs::ThreadStarts::default() }
 }
 
+/// The process arguments are immutable. A single scan covers all early mode decisions.
+fn startup_options() -> &'static options::Startup {
+    static STARTUP: std::sync::OnceLock<options::Startup> = std::sync::OnceLock::new();
+    STARTUP.get_or_init(|| {
+        let args: Vec<_> =
+            std::env::args_os().skip(1).map(|arg| arg.to_string_lossy().into_owned()).collect();
+        options::Startup::read(&args)
+    })
+}
+
 /// Command-line help requested by `--help` or `-h`. The desktop entry point prints this
 /// before startup or platform initialization, so help needs neither content nor a display.
 pub fn command_help() -> Option<&'static str> {
-    std::env::args_os().any(|arg| arg.to_str().is_some_and(options::is_help_flag)).then_some(options::USAGE)
+    startup_options().help.then_some(options::USAGE)
 }
 
 /// `--version`'s line, if the process's arguments ask for it: the desktop entry point prints it before startup
 /// or platform initialization, as it does help.
 pub fn command_version() -> Option<String> {
-    std::env::args_os()
-        .any(|arg| arg.to_str().is_some_and(game_ui::version::is_version_flag))
-        .then(options::version_line)
+    startup_options().version.then(options::version_line)
 }
 
 /// Whether the process's arguments ask for an offscreen mode (`--capture`, `--bench` or
 /// `--offscreen`), which `main` runs as [`OffscreenApp`] in the background instead of opening the
 /// windowed app.
 pub fn offscreen_requested() -> bool {
-    std::env::args_os().any(|arg| arg.to_str().is_some_and(options::is_offscreen_flag))
+    startup_options().offscreen
 }
 
 /// Whether `args` ask for an offscreen mode: [`offscreen_requested`] for arguments that aren't the
 /// process's. Android's `SDL_main` asks it of the launching intent's, and runs [`OffscreenApp`] for
 /// a yes (M3 Z2b), so a capture or a bench, and a replay with either, runs on the emulator too.
 pub fn asks_offscreen(args: &[String]) -> bool {
-    args.iter().any(|arg| options::is_offscreen_flag(arg))
+    options::Startup::read(args).offscreen
 }
 
 /// Releases process-wide resources once the platform loop has returned (desktop). iOS never

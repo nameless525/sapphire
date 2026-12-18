@@ -292,6 +292,23 @@ pub(crate) fn compute_threads_requested(args: &[String]) -> Result<Option<NonZer
     Ok(threads)
 }
 
+/// Read early mode flags in exactly the positions the parser treats as flags. These
+/// arguments exclude the executable. A malformed value is diagnosed by normal startup.
+#[derive(Default)]
+pub(crate) struct Startup {
+    pub help: bool,
+    pub version: bool,
+    pub offscreen: bool,
+}
+
+impl Startup {
+    pub fn read(args: &[String]) -> Self {
+        let mut startup = Self::default();
+        let _ = Options::parse_args(args, Some(&mut startup));
+        startup
+    }
+}
+
 pub(crate) fn is_offscreen_flag(arg: &str) -> bool {
     let name = arg.split_once('=').map_or(arg, |(name, _)| name);
     name == CAPTURE_FLAG || name == BENCH_FLAG || name == OFFSCREEN_FLAG || name == CONTACT_SHEET_FLAG
@@ -2281,6 +2298,10 @@ impl Options {
     /// so the caller can warn about them; SDL and the OS may pass their own. A scripted run
     /// refuses them instead: see [`Options::refuse_unknown`].
     pub fn parse(args: &[String]) -> Result<(Self, Vec<String>), String> {
+        Self::parse_args(args.get(1..).unwrap_or_default(), None)
+    }
+
+    fn parse_args(args: &[String], mut startup: Option<&mut Startup>) -> Result<(Self, Vec<String>), String> {
         let mut options = Self::default();
         let mut unknown = Vec::new();
         let (mut capture, mut bench, mut capture_ticks, mut size) = (None, None, None, None);
@@ -2304,8 +2325,13 @@ impl Options {
         let mut face_mouth_flag = false;
         let (mut sheet, mut sheet_cells) = (None, None);
         let (mut sheet_ticks, mut sheet_views): (Vec<u32>, Vec<i32>) = (Vec::new(), Vec::new());
-        let mut args = args.iter().skip(1);
+        let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if let Some(early) = &mut startup {
+                early.help |= is_help_flag(arg);
+                early.version |= game_ui::version::is_version_flag(arg);
+                early.offscreen |= is_offscreen_flag(arg);
+            }
             // `--name=value` or `--name value`.
             let (name, mut inline) = match arg.split_once('=') {
                 Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
@@ -4725,6 +4751,9 @@ impl Options {
                 return Err(format!("{name} takes no value, got {value:?}"));
             }
         }
+        if startup.is_some() {
+            return Ok((options, unknown));
+        }
         options.hud = match (hud_mode, hud_insets, hud_scale, hud_paused, hud_energy) {
             (None, None, None, false, None) => None,
             (None, ..) => {
@@ -6906,6 +6935,18 @@ mod tests {
         let captured =
             ["--capture", "x.png", "--draw-every", "7", "--zone", "nature", "--zone-walk", "all:32"];
         assert!(parse(&[&captured[..], &trip[..]].concat()).is_err(), "not a bench");
+    }
+
+    #[test]
+    fn startup_observes_only_flag_positions() {
+        for label in ["--help", "--version", "--capture", "--offscreen"] {
+            let flags = Startup::read(&["--ui-version".into(), label.into()]);
+            assert!(!flags.help && !flags.version && !flags.offscreen, "{label}");
+            let flags = Startup::read(&["--ui-version=x".into(), label.into()]);
+            assert_eq!(flags.version, label == "--version");
+            assert_eq!(flags.help, label == "--help");
+            assert_eq!(flags.offscreen, is_offscreen_flag(label));
+        }
     }
 
     #[test]

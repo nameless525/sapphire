@@ -390,6 +390,12 @@ fn the_script_makes_the_committed_zone_from_nothing() {
     editor.run(Command::Save).expect("saved");
     editor.finish_cooks();
     assert_eq!(fs::read_to_string(&zone).expect("the zone"), blank, "the empty zone's bytes");
+    let why = editor.run(Command::Undo).expect_err("the scenario names it by path");
+    assert!(why.contains("editor-zone.scenario.ron"), "{why}");
+    editor.run(Command::Open(scratch.0.join(SCENARIO))).expect("scenario");
+    editor.run(Command::SetProperty { path: "zone".into(), value: "None".into() }).expect("unlink");
+    editor.run(Command::Save).expect("save the unlink");
+    editor.run(Command::Open(zone.clone())).expect("the zone");
     editor.run(Command::Undo).expect("undoes the making");
     assert!(!zone.exists(), "deleted");
     assert!(!scratch.0.join(ZONE_FOLDER).join("editor_zone.zone.ron.meta").exists(), "its sidecar too");
@@ -401,6 +407,64 @@ fn the_script_makes_the_committed_zone_from_nothing() {
     editor.run(Command::Undo).expect("undoes the making");
     assert!(!grid_path.exists(), "deleted");
     assert!(!folder.join("editor_zone.probes.ron.meta").exists(), "its sidecar too");
+}
+
+#[test]
+fn undo_creation_checks_both_versions_and_newly_created_dependencies() {
+    let scratch = Scratch::new("dependencies");
+    let mut editor = editor();
+    let folder = scratch.0.join("content/zones/made");
+    let zone = folder.join("made.zone.ron");
+    let colliders = folder.join("made.colliders.ron");
+    editor.run(Command::New { kind: Kind::Zone, path: zone.clone() }).expect("zone");
+    editor.run(Command::New { kind: Kind::Colliders, path: colliders.clone() }).expect("colliders");
+    let id = editor.current().expect("made").id().to_string();
+    editor.run(Command::Open(zone.clone())).expect("zone");
+    editor
+        .run(Command::SetProperty { path: "colliders".into(), value: format!("Some({id:?})") })
+        .expect("link");
+    editor.run(Command::Save).expect("save the link");
+    editor.run(Command::Undo).expect("unlink");
+    editor.run(Command::Open(colliders.clone())).expect("colliders");
+    editor.run(Command::Undo).expect_err("the disk still names them");
+    assert!(colliders.exists());
+    editor.run(Command::SaveAll).expect("save the unlink");
+    editor.run(Command::Undo).expect("now unreferenced");
+    assert!(!colliders.exists());
+
+    let layer = folder.join("dress.zonelayer.ron");
+    editor.run(Command::New { kind: Kind::ZoneLayer, path: layer.clone() }).expect("layer");
+    let reference = r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),layers:["./dress.zonelayer.ron"]))"#;
+    fs::write(folder.join("new.zone.ron"), reference).expect("a new dependency");
+    editor.run(Command::Undo).expect_err("a zone now names the layer");
+    assert!(layer.exists());
+}
+
+#[test]
+fn undo_creation_keeps_both_files_if_the_sidecar_changed() {
+    let scratch = Scratch::new("metadata");
+    let mut editor = editor();
+    let path = scratch.0.join("content/made.colliders.ron");
+    editor.run(Command::New { kind: Kind::Colliders, path: path.clone() }).expect("made");
+    let sidecar = sapphire_document::identity::sidecar_path(&path);
+    let original = fs::read_to_string(&sidecar).expect("sidecar");
+    let id = editor.current().expect("made").id().to_string();
+    assert!(editor.history_labels().0.expect("undo").contains("Delete made.colliders.ron"));
+    for changed in [
+        format!("// changed settings\n{original}"),
+        original.replace(&id, "092ee6d4-0fe1-49f8-b107-9f453a5cc808"),
+    ] {
+        fs::write(&sidecar, &changed).expect("external change");
+        editor.run(Command::Undo).expect_err("changed");
+        assert_eq!(fs::read_to_string(&sidecar).expect("preserved"), changed);
+        assert!(path.exists());
+    }
+    fs::remove_file(&sidecar).expect("gone");
+    editor.run(Command::Undo).expect_err("missing");
+    assert!(path.exists());
+    fs::write(&sidecar, original).expect("restored");
+    editor.run(Command::Undo).expect("safe");
+    assert!(!path.exists() && !sidecar.exists());
 }
 
 /// `New` refuses a path a file is at, a name that isn't its kind's and an ID that's taken, each writing nothing;

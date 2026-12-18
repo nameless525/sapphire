@@ -8,7 +8,7 @@
 //! deletes its file and its sidecar, and the folders `New` made for it if they're empty now. History is each
 //! document's own, so another document can still name its ID when its own history is spent (a zone its
 //! colliders): the undo is refused while any document under the roots, open or on disk, names the ID, saying
-//! which, so that one's step is taken back first ([`browse::where_used`]). It's refused too while the file or the
+//! which, so the unlink can be saved first. It's refused too while the file or the
 //! document holds anything but what `New` wrote (a save of edits since, or an edit taken from disk): saved back
 //! to the blank, the next undo deletes it.
 //! A redo doesn't make it again. A document closed stops being one `New` made, so opening it again never offers
@@ -25,9 +25,9 @@ use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
 use sapphire_document::Kind;
+use sapphire_document::identity::Sidecars;
 
 use super::{Editor, Notice};
-use crate::browse;
 
 /// A document `New` made this session.
 #[derive(Debug)]
@@ -65,7 +65,7 @@ impl Editor {
             Ok(made) => made,
             Err(error) => {
                 if let Some(folder) = &folder {
-                    let _ = fs::remove_dir_all(folder);
+                    remove_empty_folders(&path, folder);
                 }
                 self.refuse(error.to_string());
                 return;
@@ -95,10 +95,8 @@ impl Editor {
             return;
         };
         let name = path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let users = browse::where_used(id, &self.documents, None);
-        if let Some(user) = users.iter().find(|user| user.names) {
-            let named = user.path.file_name().unwrap_or(user.path.as_os_str()).to_string_lossy();
-            self.refuse(format!("{named} names {name}: take that back first"));
+        if let Err(why) = self.check_unused(id, &path) {
+            self.refuse(why);
             return;
         }
         let wrote = &self.made[at].bytes;
@@ -126,9 +124,79 @@ impl Editor {
         }
     }
 
+    /// Unlike the browser, destructive undo must check both versions of an open file. A fresh scan
+    /// sees dependencies added since the last poll without refreshing away any open document.
+    fn check_unused(&self, id: AssetId, target: &Path) -> Result<(), String> {
+        let inventory = Sidecars::scan(self.documents.roots()).map_err(|error| error.to_string())?;
+        let spelled = id.to_string();
+        let layer = Kind::of(target) == Some(Kind::ZoneLayer);
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        let mut uses = std::collections::BTreeSet::new();
+        let mut check = |path: &Path, kind: Option<Kind>, text: &str| -> Result<(), String> {
+            let named = text.to_ascii_lowercase().contains(&spelled)
+                || names_path(path, kind, text, target, layer)
+                    .map_err(|why| format!("{}: {why}", path.display()))?;
+            if named {
+                uses.insert(format!("{} names {name}", path.display()));
+            }
+            Ok(())
+        };
+        for open in self.documents.ids().filter(|open| *open != id) {
+            if let (Some(path), Some(file)) = (self.documents.path(open), self.documents.any(open)) {
+                check(path, Kind::of(path), file.text())?;
+            }
+        }
+        for (path, kind) in inventory.documents().filter(|(path, _)| *path != target) {
+            let text = fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
+            check(path, Some(kind), &text)?;
+        }
+        if uses.is_empty() {
+            Ok(())
+        } else {
+            let why = uses.into_iter().collect::<Vec<_>>().join(", ");
+            Err(format!("{why}: remove the references and save first"))
+        }
+    }
+
     /// Forgets that `New` made `id`, as it closes.
     pub(super) fn forget_made(&mut self, id: AssetId) {
         self.made.retain(|made| made.id != id);
+    }
+}
+
+/// Some references are paths, relative to the zone for layers and to the repository for scenarios.
+fn names_path(
+    path: &Path,
+    kind: Option<Kind>,
+    text: &str,
+    target: &Path,
+    layer: bool,
+) -> Result<bool, String> {
+    let same = |at: PathBuf| {
+        tidy(&at) == target || matches!((at.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b)
+    };
+    match kind {
+        Some(Kind::Zone) if layer => {
+            let zone = sapphire_zone::ZoneDocument::from_ron(text).map_err(|error| error.to_string())?;
+            let folder = path.parent().unwrap_or(Path::new(""));
+            Ok(zone.layers.iter().any(|named| same(folder.join(named))))
+        }
+        Some(Kind::Scenario) => {
+            let Some(root) = super::repository_around(path) else { return Ok(false) };
+            let scenario: sapphire_gameplay::replay::document::ScenarioDocument =
+                sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+            Ok(scenario
+                .zone
+                .iter()
+                .chain([&scenario.colliders])
+                .chain(&scenario.encounters)
+                .chain(&scenario.moves)
+                .chain(&scenario.shelf)
+                .chain(&scenario.timelines)
+                .chain(&scenario.dialogues)
+                .any(|name| same(root.join(name))))
+        }
+        _ => Ok(false),
     }
 }
 

@@ -125,6 +125,20 @@ fn text_of(harness: &Harness<'static, Editor>) -> String {
 }
 
 #[test]
+fn undo_button_takes_back_a_new_blank_and_its_sidecar() {
+    let dir = TestDir::new("undo_new");
+    let mut h = harness(&dir.write("yard.zone.ron", YARD));
+    let path = dir.0.join("empty.colliders.ron");
+    h.state_mut()
+        .run(Command::New { kind: sapphire_document::Kind::Colliders, path: path.clone() })
+        .expect("new");
+    h.run_steps(3);
+    h.get_by_label("Undo").click();
+    h.run_steps(3);
+    assert!(!path.exists() && !sapphire_document::identity::sidecar_path(&path).exists());
+}
+
+#[test]
 fn opening_another_file_keeps_new_conflict_notices_for_the_previous_document() {
     let dir = TestDir::new("open_conflict");
     let path = dir.write("slice.moves.ron", SLICE);

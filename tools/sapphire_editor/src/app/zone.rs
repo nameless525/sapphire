@@ -862,7 +862,12 @@ impl Editor {
             if redo { file.redo_label() } else { file.undo_label() }.map(ToOwned::to_owned)
         };
         let redo = if self.moving_member(id).is_some() { None } else { label(true) };
-        (label(false), redo)
+        let undo = label(false).or_else(|| {
+            let target = self.history_target(id, false);
+            let name = self.documents.path(target)?.file_name()?.to_string_lossy();
+            self.was_made(target).then(|| format!("Delete {name} and its sidecar (cannot redo)"))
+        });
+        (undo, redo)
     }
 
     /// [`Self::history_target`], a gesture under way ended first and its step settled into the family's history

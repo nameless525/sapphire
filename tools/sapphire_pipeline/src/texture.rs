@@ -158,7 +158,7 @@ const HALF_MAX: f32 = 65504.0;
 
 /// Import settings for textures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct TextureSettings {
     /// What the texture holds, which decides how it cooks.
     pub class: TextureClass,
@@ -291,7 +291,7 @@ impl TextureClass {
 
 /// Settings for [`TextureClass::Color`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ColorSettings {
     pub mips: bool,
     /// The mobile cook's ASTC block.
@@ -306,7 +306,7 @@ impl Default for ColorSettings {
 
 /// Settings for [`TextureClass::Normal`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct NormalSettings {
     pub mips: bool,
     /// Negate Y: the source uses DirectX's `-Y` convention rather than glTF's `+Y`.
@@ -323,7 +323,7 @@ impl Default for NormalSettings {
 
 /// Settings for [`TextureClass::Mask`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct MaskSettings {
     pub mips: bool,
     /// How many of the source's logical channels to keep, which picks the format.
@@ -352,7 +352,7 @@ pub enum MaskChannels {
 
 /// Settings for [`TextureClass::Ramp`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RampSettings {
     /// Off by default: mips would blend the rows of different materials.
     pub mips: bool,
@@ -360,7 +360,7 @@ pub struct RampSettings {
 
 /// Settings for [`TextureClass::Ilm`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct IlmSettings {
     /// A material-ID channel blends across material borders in mips; maps that rely on exact
     /// IDs at a distance can turn mips off.
@@ -375,7 +375,7 @@ impl Default for IlmSettings {
 
 /// Settings for [`TextureClass::Sdf`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SdfSettings {
     pub mips: bool,
     /// One threshold channel, or horizontal and vertical ones.
@@ -408,7 +408,7 @@ pub enum SdfPrecision {
 
 /// Settings for [`TextureClass::Hdr`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct HdrSettings {
     pub mips: bool,
     /// The mobile cook's format.
@@ -676,12 +676,24 @@ impl CookedTexture {
     }
 }
 
+// Generated images bypass the file decoder's finite-value check.
+fn check_hdr(image: &SourceImage, settings: &TextureSettings) -> Result<(), TextureError> {
+    if matches!(settings.class, TextureClass::Hdr(_))
+        && let Some(i) = image.pixels.iter().position(|p| p.iter().any(|v| !v.is_finite()))
+    {
+        let width = image.width.max(1) as usize;
+        return Err(ImageImportError::NonFinite { x: (i % width) as u32, y: (i / width) as u32 }.into());
+    }
+    Ok(())
+}
+
 /// Plans `image` for `cook` and builds its mip chain.
 pub fn prepare(
     image: &SourceImage,
     settings: &TextureSettings,
     cook: Cook,
 ) -> Result<PreparedTexture, TextureError> {
+    check_hdr(image, settings)?;
     prepare_pixels(
         image.width,
         image.height,
@@ -699,6 +711,7 @@ fn prepare_owned(
     settings: &TextureSettings,
     cook: Cook,
 ) -> Result<PreparedTexture, TextureError> {
+    check_hdr(&image, settings)?;
     prepare_pixels(
         image.width,
         image.height,
@@ -793,6 +806,7 @@ pub fn cook_with_chain(
     cook: Cook,
     chain: impl FnOnce(Level, MipFilter, u32) -> Vec<Level>,
 ) -> Result<CookedTexture, TextureError> {
+    check_hdr(image, settings)?;
     let pixels =
         |texel| image.pixels.iter().map(|&pixel| prepare_texel(texel, image.layout, pixel)).collect();
     prepare_pixels(image.width, image.height, image.layout, settings, cook, pixels, chain)?.encode()
@@ -1134,6 +1148,14 @@ mod tests {
         let p = prepare(&over, &settings(class), Cook::Desktop).unwrap().levels[0].pixels[0];
         let (x, y) = (p[0] * 2.0 - 1.0, p[1] * 2.0 - 1.0);
         assert!(((x * x + y * y).sqrt() - 1.0).abs() < 1e-6);
+
+        let mut bad = gradient(4, 4);
+        bad.pixels[6][0] = f32::NAN;
+        let hdr_settings = settings(TextureClass::Hdr(HdrSettings::default()));
+        assert!(matches!(
+            prepare(&bad, &hdr_settings, Cook::Mobile),
+            Err(TextureError::Import(ImageImportError::NonFinite { x: 2, y: 1 }))
+        ));
 
         // HDR clamps to what half floats hold, and drops alpha where the format has none.
         let hdr = image(4, 4, ChannelLayout::Rgba, |_, _| [-1.0, 70000.0, 2.5, 0.5]);
@@ -1863,6 +1885,20 @@ mod tests {
         let kept: Vec<&[u8]> = tail.texture.levels.clone();
         assert!(kept.iter().zip(&whole.levels[2..]).all(|(kept, whole)| *kept == whole.as_slice()));
         assert_eq!(kept.len(), whole.levels.len() - 2);
+    }
+
+    #[test]
+    fn a_missing_normal_flip_defaults_but_a_typo_is_rejected() {
+        use sapphire_serialize::{from_ron, to_ron};
+        let id = AssetId::from_bytes([7; 16]);
+        let normal = settings(TextureClass::Normal(NormalSettings::default()));
+        let meta = AssetMeta::new(id, ImportSettings::Texture(normal));
+        let text = to_ron(&meta).unwrap();
+        let omitted = text.replace("flip_y: false,", "");
+        assert_ne!(omitted, text);
+        assert_eq!(from_ron::<AssetMeta>(&omitted).unwrap(), meta);
+        let error = from_ron::<AssetMeta>(&text.replace("flip_y", "filp_y")).unwrap_err();
+        assert!(error.to_string().contains("filp_y"), "{error}");
     }
 
     /// A sidecar names `max_size` only when a cook has one, reads it as written by hand, and refuses a

@@ -182,6 +182,8 @@ impl SourceImage {
 pub enum ImageImportError {
     #[error("failed to decode the image")]
     Decode(#[source] image::ImageError),
+    #[error("the decoded image needs {required} bytes, over the decoder limit of {limit} bytes")]
+    DecodeBudget { required: u64, limit: u64 },
     #[error("{0:?} images are not supported; save as 8- or 16-bit gray, RGB or RGBA, or float RGB(A)")]
     UnsupportedLayout(image::ColorType),
     #[error("the image is empty")]
@@ -225,10 +227,19 @@ pub fn decode(
     }
     // What `ImageReader::decode` does after reading the header: the decoded image counts
     // against the decoder's allocation limit.
-    let mut limits = image::Limits::default();
-    limits.reserve(decoder.total_bytes()).map_err(ImageImportError::Decode)?;
-    decoder.set_limits(limits).map_err(ImageImportError::Decode)?;
+    decoder.set_limits(decoder_limits(decoder.total_bytes())?).map_err(ImageImportError::Decode)?;
     image::DynamicImage::from_decoder(decoder).map_err(ImageImportError::Decode)
+}
+
+fn decoder_limits(required: u64) -> Result<image::Limits, ImageImportError> {
+    let mut limits = image::Limits::default();
+    if let Some(limit) = limits.max_alloc
+        && required > limit
+    {
+        return Err(ImageImportError::DecodeBudget { required, limit });
+    }
+    limits.reserve(required).map_err(ImageImportError::Decode)?;
+    Ok(limits)
 }
 
 /// [`import_slice`] within `budget`.
@@ -262,7 +273,7 @@ fn import_within(
             expand(decoded.into_rgba8().as_raw(), |v: u8| decode[usize::from(v)], |v| f32::from(v) / 255.0)
         }
         SampleDepth::U16 => {
-            let decode = channel_decoder(transfer, 65535);
+            let decode = decoder16(transfer);
             expand(
                 decoded.into_rgba16().as_raw(),
                 |v: u16| decode[usize::from(v)],
@@ -281,6 +292,17 @@ fn import_within(
         }
     };
     Ok(SourceImage { width, height, layout, depth, pixels })
+}
+
+fn decoder16(transfer: Transfer) -> &'static [f32] {
+    use std::sync::OnceLock;
+    static LINEAR: OnceLock<Vec<f32>> = OnceLock::new();
+    static SRGB: OnceLock<Vec<f32>> = OnceLock::new();
+    let table = match transfer {
+        Transfer::Linear => &LINEAR,
+        Transfer::Srgb => &SRGB,
+    };
+    table.get_or_init(|| channel_decoder(transfer, u16::MAX))
 }
 
 /// The linear value of every integer sample `0..=max` for an RGB channel under `transfer`.
@@ -349,6 +371,26 @@ mod tests {
             }
             assert!((srgb.pixels[0][2] - 0.2158605).abs() < 1e-6, "sRGB 128 is linear 0.216");
         }
+    }
+
+    #[test]
+    fn sixteen_bit_tables_are_shared_only_within_one_transfer() {
+        for transfer in [Transfer::Linear, Transfer::Srgb] {
+            let table = decoder16(transfer);
+            assert!(std::ptr::eq(table, decoder16(transfer)));
+            assert_eq!(table, channel_decoder(transfer, u16::MAX));
+        }
+        assert_ne!(decoder16(Transfer::Linear)[32768], decoder16(Transfer::Srgb)[32768]);
+    }
+
+    #[test]
+    fn a_float_image_can_exceed_the_byte_limit_within_the_texel_budget() {
+        assert!(SOURCE_BUDGET.fits(8192, 8192));
+        let required = 8192 * 8192 * 16;
+        let limit = image::Limits::default().max_alloc.unwrap();
+        assert!(
+            matches!(decoder_limits(required), Err(ImageImportError::DecodeBudget { required: n, limit: cap }) if n == required && cap == limit)
+        );
     }
 
     #[test]

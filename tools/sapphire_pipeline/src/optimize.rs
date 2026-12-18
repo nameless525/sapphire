@@ -124,7 +124,7 @@ const DEFAULT_MOBILE_SKIP: u32 = 1;
 
 /// [`LodSettings`] as written, before it is checked.
 #[derive(Default, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 struct LodFields {
     /// Left out: the default chain, or none for authored levels.
     levels: Option<Vec<LodLevel>>,

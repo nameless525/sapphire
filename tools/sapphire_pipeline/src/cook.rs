@@ -3081,8 +3081,8 @@ struct Assets<'a> {
     textures: &'a LastTexture,
     /// The impostor atlas this thread baked last (M6 W16b).
     impostors: &'a LastImpostor,
-    /// What the shelter tiles of the zone this thread keyed last read (M6 C11b). Every mesh a zone places has
-    /// cooked before its first tile is keyed and a tile reads nothing else, so it stands for the whole cook.
+    /// What the shelter tiles of the zone this thread keyed last read (M6 C11b). Placed meshes and their
+    /// materials have cooked before the first tile is keyed, so this stands for the whole cook.
     shelter: &'a LastZone,
     /// What the scatter sets of the zone this thread keyed last all read (M6 C11b), their own cells' strokes aside.
     scatter: &'a LastZone,
@@ -6058,10 +6058,10 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         }
         return Ok(dependencies.into_iter().chain(foliage).collect());
     }
-    // A shelter tile measures what the zone draws (M6 W6), each mesh by its key; its recipe holds the rest.
+    // A shelter tile measures what the zone draws (M6 W6), each mesh and material by its key.
     if let Part::Shelter(_) = part {
         let meshes = reflections::placed_meshes(plan).into_iter().map(|placed| placed.mesh);
-        return probes::mesh_dependencies(meshes, |id| assets.probe_input(id))
+        return probes::surface_dependencies(meshes, |id| assets.probe_input(id))
             .map_err(|source| CookError::Shelter { path: path.to_owned(), source: Box::new(source) });
     }
     // Its bed is the colliders', if the zone names any (M6 W3a); its recipe holds the rest.

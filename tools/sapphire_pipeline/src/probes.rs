@@ -346,7 +346,7 @@ pub fn dependencies<'a>(
     )
 }
 
-/// What a reading of `meshes`' shapes alone reads (M6 W6, a zone's shelter): each mesh once, by its key, in their
+/// What a reading of `meshes`' shapes alone reads: each mesh once, by its key, in their
 /// IDs' order, however often it's placed. Checks that each is one of the tree's, cooked.
 pub fn mesh_dependencies<'a>(
     meshes: impl Iterator<Item = AssetId>,
@@ -392,6 +392,20 @@ pub fn scene_dependencies<'a>(
     files: &Sources,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
+    let mut dependencies = surface_dependencies(meshes, input)?;
+    dependencies.push(Dependency::File {
+        path: KEYS_DEPENDENCY.to_owned(),
+        hash: keys_hash(&keys(timeline, source, files)?),
+    });
+    Ok(dependencies)
+}
+
+/// The surfaces present in a probe scene also determine shelter. A transparent
+/// foliage slot can disappear when either its alpha cutoff or its map changes.
+pub(crate) fn surface_dependencies<'a>(
+    meshes: impl Iterator<Item = AssetId>,
+    input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Vec<Dependency>, ProbeCookError> {
     let mut cooked = BTreeMap::new();
     let mut read = HashSet::new();
     for mesh in meshes {
@@ -406,12 +420,7 @@ pub fn scene_dependencies<'a>(
             }
         }
     }
-    let mut dependencies = by_key(cooked);
-    dependencies.push(Dependency::File {
-        path: KEYS_DEPENDENCY.to_owned(),
-        hash: keys_hash(&keys(timeline, source, files)?),
-    });
-    Ok(dependencies)
+    Ok(by_key(cooked))
 }
 
 /// Bakes `document` for `cook`: the cooked grid's bytes, read back through the runtime's checks, and how

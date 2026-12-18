@@ -3963,8 +3963,47 @@ fn a_change_to_what_a_zone_places_recooks_every_shelter_tile_and_a_moved_light_n
     assert_eq!(saved(&placement), [CookStatus::UpToDate; 4], "nothing changed");
 }
 
+#[test]
+fn shelter_follows_a_foliage_slots_cutoff_and_source_alpha() {
+    use crate::texture::TextureClass;
+    use sapphire_assets::material::FoliageMaterial;
+    let tree = tree("zone-shelter-alpha");
+    add_lamp(&tree);
+    write_zone(&tree, &sheltered(40.0, 1.0));
+    let map = AssetId::from_bytes([0x30; 16]);
+    let path = tree.content().join("leaves.png");
+    let color = TextureClass::Color(Default::default());
+    tree.sidecar(&path, map, ImportSettings::Texture(color.into()));
+    let cache = tree.dir.path().join("cache");
+    for cook in Cook::ALL {
+        let options = CookOptions { cook, cache: Some(&cache), locked: true, editor: false };
+        let clean = CookOptions { cache: None, ..options };
+        let verify = Some(VerifyHits { count: usize::MAX, seed: 1 });
+        let tile = |report: &CookReport| read_aligned(&by_id(report, shelter_id(1, 0)).output);
+        for (alpha, alpha_cutoff, covered) in
+            [(128, 0.25, true), (128, 0.75, false), (128, 0.25, true), (0, 0.25, false), (128, 0.25, true)]
+        {
+            let image = ::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([40, 200, 40, alpha]));
+            image.save(&path).unwrap();
+            let leaves = FoliageMaterial { base_color_map: Some(map), alpha_cutoff, ..Default::default() };
+            tree.write(
+                "materials/stone.material.ron",
+                sapphire_serialize::to_ron(&leaves).unwrap().as_bytes(),
+            );
+            let report =
+                cook_dir_checked(&tree.content(), &tree.out(), &options, 1, &|_| {}, verify).unwrap();
+            let bytes = tile(&report);
+            let fresh = cook_dir(&tree.content(), &tree.dir.path().join("clean"), &clean).unwrap();
+            assert_eq!(bytes.as_slice(), tile(&fresh).as_slice());
+            let read = ShelterTile::read(&bytes).unwrap();
+            let side = read.side.to_native();
+            assert_eq!((0..side).any(|j| (0..side).any(|i| read.at(i, j) != 0)), covered);
+        }
+    }
+}
+
 /// What a zone's tiles share is worked out once a zone, not once a tile (M6 C11b), and each key is the one made
-/// from every instance for itself, so no cache went cold: each placed mesh a dependency, sorted as their text
+/// from every instance for itself: each placed mesh and material a dependency, sorted as their text
 /// sorts and the repeats dropped, and the instances encoded and hashed. Recooking the hits agrees.
 #[test]
 fn a_zones_shelter_tiles_work_its_placed_meshes_out_once_and_key_as_if_each_had() {
@@ -3991,11 +4030,13 @@ fn a_zones_shelter_tiles_work_its_placed_meshes_out_once_and_key_as_if_each_had(
         let coord = CellCoord { x, z };
         let grid = sapphire_zone::grid::Grid { cell_size: 16.0 };
         let placed = cells.map(cell_id).into_iter().chain(instances.iter().map(|(mesh, ..)| *mesh));
-        let mut dependencies: Vec<Dependency> =
-            placed.map(|id| Dependency::Asset { id, key: by_id(&report, id).key }).collect();
+        let mut dependencies: Vec<Dependency> = placed
+            .chain([WOOD, STONE])
+            .map(|id| Dependency::Asset { id, key: by_id(&report, id).key })
+            .collect();
         dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
         dependencies.dedup();
-        assert_eq!(dependencies.len(), 5, "four merged meshes and the lamp's");
+        assert_eq!(dependencies.len(), 7, "four merged meshes, the lamp and two materials");
         let expected = CacheKey::new(&KeyInputs {
             source: zone::shelter::recipe(grid, coord, Cook::Desktop, *hash.as_bytes()),
             recipe: &Recipe::zone_shelter(),

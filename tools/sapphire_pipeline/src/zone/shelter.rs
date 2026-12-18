@@ -17,8 +17,9 @@
 //!
 //! A tile's key holds its cell, the grid, the cook's texel, where each of the zone's instances stands (its mesh,
 //! place, turn, rotation and scale, as the reflection probes' key holds them) and this writer's version, with each
-//! mesh it reads a dependency by its key: a save to a light, a spawner or the weather leaves every tile alone, and
-//! a moved placement or instance recooks them all. Whether a zone has tiles at all, and for which
+//! mesh and its materials as dependencies by their keys, including the maps that determine foliage coverage.
+//! A save to a light, a spawner or the weather leaves every tile alone. A moved placement or instance
+//! recooks them all. Whether a zone has tiles at all, and for which
 //! cells, is its document's and its weather's states' to say: the `.szone`'s key holds the cells and this writer's
 //! version, and the cook holds the states it planned by to the ones it writes ([`crate::sources`]).
 
@@ -36,7 +37,7 @@ use crate::cook::Cook;
 use crate::probes::bake::BakeScene;
 
 /// The `.sshelter` writer. Bump the version whenever it changes output for the same meshes and grid.
-pub const SHELTER_COOKER: Stage = Stage { name: "sshelter", version: 1 };
+pub const SHELTER_COOKER: Stage = Stage { name: "sshelter", version: 2 };
 
 /// A bucket's side, in metres: a texel's faces are found among its bucket's, within the tile alone.
 const BUCKET: f64 = 4.0;

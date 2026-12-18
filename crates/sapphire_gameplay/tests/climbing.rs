@@ -779,9 +779,18 @@ fn climbing_down_to_the_floor_stands_on_it() {
     for _ in 0..30 {
         step(&mut sim, actor, Buttons::NONE, TOWARD);
     }
+    let mut released = false;
     for _ in 0..60 {
+        let before = feet(&sim, actor);
         step(&mut sim, actor, Buttons::NONE, AWAY);
+        if !released && !climbing(&sim, actor) {
+            released = true;
+            let after = feet(&sim, actor);
+            assert!((before.y - after.y - CLIMB_SPEED / 60.0).abs() < 1e-4);
+            assert!((after.z - before.z).abs() < 1e-5, "the descent spent the whole step");
+        }
     }
+    assert!(released);
     let view = sim.actor(actor).unwrap();
     assert!(!climbing(&sim, actor));
     assert_eq!(view.controller.state.mode, GroundMode::Grounded);

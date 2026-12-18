@@ -533,8 +533,16 @@ fn cross_y(a: Vec3, b: Vec3) -> f32 {
     a.x * b.z - a.z * b.x
 }
 
-/// One tick of a climber holding `hold`: see the [module docs](self). `false` if it let go, having moved
-/// nothing but what took it to the ground or a corner's carry as far as it went.
+/// Clock time used by the part of a straight sweep that reached its destination or a blocker.
+fn swept_time(budget: SimDuration, requested: Vec3, moved: Vec3) -> SimDuration {
+    if requested.length_squared() < MIN_MOTION * MIN_MOTION {
+        return SimDuration::ZERO;
+    }
+    let share = (moved.dot(requested) / requested.length_squared()).clamp(0.0, 1.0);
+    SimDuration::from_subticks((share * budget.as_subticks() as f32).round() as u64)
+}
+
+/// One tick of a climber holding `hold`. On release, returns the time left after any descent or corner sweep.
 #[allow(clippy::too_many_arguments, reason = "the controller's step, with the face it holds")]
 pub(super) fn step(
     world: &mut PhysicsWorld,
@@ -546,10 +554,10 @@ pub(super) fn step(
     stick: Vec2,
     delta: SimDuration,
     casts: &mut u32,
-) -> Result<bool, WorldError> {
+) -> Result<Option<SimDuration>, WorldError> {
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     if super::tires(state, profile, delta) {
-        return Ok(false);
+        return Ok(Some(delta));
     }
     let start = pose.position;
     let dt = delta.as_secs_f32();
@@ -562,8 +570,14 @@ pub(super) fn step(
                 hold.frame = turn.onto;
                 hold.latched = Vec2::ZERO;
             }
+            let before = turn.taken;
             match climb.carry(start, &mut turn, delta)? {
-                Carried::Lost => return Ok(false),
+                Carried::Lost => {
+                    let moved =
+                        climb.world.body_pose(body).ok_or(WorldError::UnknownBody(body))?.position - start;
+                    let requested = turn.at(turn.share()).0 - start;
+                    return Ok(Some(delta - swept_time(turn.taken - before, requested, moved)));
+                }
                 Carried::On { at, normal } => {
                     hold.normal = normal;
                     hold.turn = Some(turn);
@@ -584,7 +598,12 @@ pub(super) fn step(
         }
         None => match on_face(&mut climb, start, pose, &mut hold, reading, dt)? {
             Some(center) => center,
-            None => return Ok(false),
+            None => {
+                let moved =
+                    climb.world.body_pose(body).ok_or(WorldError::UnknownBody(body))?.position - start;
+                let requested = reading.way * (profile.authored().climb_speed * dt);
+                return Ok(Some(delta - swept_time(delta, requested, moved)));
+            }
         },
     };
 
@@ -599,7 +618,7 @@ pub(super) fn step(
     state.mode = GroundMode::Airborne;
     state.velocity = (center - start) / dt;
     transform.position = center - profile.feet_to_center();
-    Ok(true)
+    Ok(None)
 }
 
 /// A tick on `hold`'s face with no turn carrying it, from `pose`, the stick read as `reading`: where it ends, or

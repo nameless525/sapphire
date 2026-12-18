@@ -833,25 +833,21 @@ pub(crate) fn move_characters(
         let controller = &mut *controller;
         let drive = std::mem::take(&mut controller.drive);
         let pressed_jump = drive.locomotion && controls.pressed().contains(Buttons::JUMP);
-        // The water at the feet (M6 A19): a body's column, and under its surface a ray down for its floor and one
-        // up for ground over it (M6 W2b). The defeated have none: a defeat ends a swim, and the body sinks.
-        let rays = Cell::new(0_u32);
-        let water = (clock.0.last_delta() != SimDuration::ZERO
-            && !water.is_empty()
-            && !fighter.is_some_and(Fighter::is_defeated))
-        .then(|| water_at(water, &characters.physics, &rays, transform.position))
-        .flatten();
-        characters.swim_casts += u64::from(rays.get());
+        // The defeated have no water: a defeat ends a swim, and the body sinks.
+        let mut context = step::StepContext {
+            water: if fighter.is_some_and(Fighter::is_defeated) { &[] } else { water },
+            legacy: legacy.is_some(),
+            ..Default::default()
+        };
         let input = ControllerInput {
             stick: controls.current.stick.to_vec2(),
             jump: pressed_jump || drive.jump,
             drive,
-            water,
+            water: None,
         };
         let was = controller.state.traversal;
         // A body comes and goes with its actor, and only spheres and capsules move, so this has no
         // way to fail.
-        let mut casts = 0;
         let stepped = step::step_counting(
             &mut characters.physics,
             actor_body(id),
@@ -860,10 +856,10 @@ pub(crate) fn move_characters(
             profile,
             &input,
             clock.0.last_delta(),
-            &mut casts,
-            legacy.is_some(),
+            &mut context,
         );
-        characters.climb_casts += u64::from(casts);
+        characters.swim_casts += u64::from(context.rays.get());
+        characters.climb_casts += u64::from(context.casts);
         let entered = !in_water(was) && in_water(controller.state.traversal);
         characters.swims_started += u64::from(entered);
         // Nobody fights in the water (M6 A19): a move she comes in on, a swing pressed mid-jump or a dash attack

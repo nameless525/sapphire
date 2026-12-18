@@ -73,12 +73,20 @@ pub fn step_controller(
     input: &ControllerInput,
     delta: SimDuration,
 ) -> Result<(), WorldError> {
-    step_counting(world, body, transform, state, profile, input, delta, &mut 0, false)
+    step_counting(world, body, transform, state, profile, input, delta, &mut StepContext::default())
 }
 
-/// [`step_controller`], adding to `casts` what a climb's tick casts (M6 A16a): the ground's probes aren't
-/// counted, as they never were.
-#[allow(clippy::too_many_arguments, reason = "step_controller's, and the count")]
+/// The ECS can sample the zone at the actual release point of a climb. Standalone
+/// callers pass an already sampled water column in the controller input.
+#[derive(Default)]
+pub(super) struct StepContext<'a> {
+    pub water: &'a [sapphire_zone::water::CookedWaterVolume],
+    pub rays: std::cell::Cell<u32>,
+    pub casts: u32,
+    pub legacy: bool,
+}
+
+#[allow(clippy::too_many_arguments, reason = "step_controller's, and the zone queries")]
 pub(super) fn step_counting(
     world: &mut PhysicsWorld,
     body: BodyId,
@@ -87,8 +95,7 @@ pub(super) fn step_counting(
     profile: &ResolvedProfile,
     input: &ControllerInput,
     delta: SimDuration,
-    casts: &mut u32,
-    legacy: bool,
+    context: &mut StepContext<'_>,
 ) -> Result<(), WorldError> {
     if world.body_pose(body).is_none() {
         return Err(WorldError::UnknownBody(body));
@@ -101,17 +108,45 @@ pub(super) fn step_counting(
             input.jump && input.drive.locomotion && state.climb.is_none() && !swim::in_water(state.traversal);
         return Ok(());
     }
+    let mut delta = delta;
+    let started = transform.position;
     if let Some(hold) = state.climb {
-        if input.drive.locomotion
-            && climb::step(world, body, transform, state, hold, profile, input.stick, delta, casts)?
-        {
-            return Ok(());
+        if input.drive.locomotion {
+            let Some(left) = climb::step(
+                world,
+                body,
+                transform,
+                state,
+                hold,
+                profile,
+                input.stick,
+                delta,
+                &mut context.casts,
+            )?
+            else {
+                return Ok(());
+            };
+            // A partial descent or blocked carry already used part of this tick.
+            let center = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?.position;
+            transform.position = center - profile.feet_to_center();
+            if !context.legacy {
+                if profile.stamina().is_some_and(|limit| state.stamina_spent < limit) {
+                    state.stamina_spent = state.stamina_spent - left;
+                }
+                delta = left;
+            }
         }
-        // A move has taken the stick, or the climb let go: from here it's in the air.
         climb::let_go(state);
     }
-    if let Some(water) = in_water(state, profile, world, body, input, delta)? {
-        return swim_tick(world, body, transform, state, profile, input, &water, delta, legacy);
+    let mut input = *input;
+    if delta != SimDuration::ZERO && !context.water.is_empty() {
+        let feet = if context.legacy { started } else { transform.position };
+        input.water = super::water_at(context.water, world, &context.rays, feet);
+    }
+    if delta != SimDuration::ZERO
+        && let Some(water) = in_water(state, profile, world, body, &input, delta)?
+    {
+        return swim_tick(world, body, transform, state, profile, &input, &water, delta, context.legacy);
     }
     let mut gliding = state.traversal == TraversalMode::Gliding && state.mode == GroundMode::Airborne;
     if gliding && (!input.drive.locomotion || tires(state, profile, delta)) {

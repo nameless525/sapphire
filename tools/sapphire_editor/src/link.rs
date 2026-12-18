@@ -474,6 +474,8 @@ pub struct Link {
     cvar_refusal: Option<(String, String)>,
     next_cvar: u64,
     cvar_versions: HashMap<String, u64>,
+    /// Last confirmed values hidden by edits still waiting for the device.
+    cvar_baselines: HashMap<String, String>,
     /// The graph followed, by file name, and the device's last word on it.
     graph: Option<String>,
     trace: Option<GraphTrace>,
@@ -522,6 +524,7 @@ impl Link {
             cvar_refusal: None,
             next_cvar: 1,
             cvar_versions: HashMap::new(),
+            cvar_baselines: HashMap::new(),
             graph: None,
             trace: None,
             trace_trouble: None,
@@ -546,11 +549,14 @@ impl Link {
         self.address = address;
         self.target += 1;
         self.device = None;
-        self.trouble = None;
+        if self.worker.is_some() {
+            self.trouble = None;
+        }
         self.attempts.clear();
         self.cvars = None;
         self.cvar_refusal = None;
         self.cvar_versions.clear();
+        self.cvar_baselines.clear();
         self.next_cvar = 1;
         self.trace = None;
         self.trace_trouble = None;
@@ -614,16 +620,21 @@ impl Link {
     pub fn set_cvar(&mut self, name: &str, value: String) {
         let version = self.next_cvar;
         self.next_cvar += 1;
-        if let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name) {
-            cvar.value.clone_from(&value);
-        }
         self.cvar_refusal = None;
         if self.thread_runs() {
-            self.cvar_versions.insert(name.to_owned(), version);
+            self.show_pending_cvar(name, &value, version);
             self.mailbox.put_cvar(version, name.to_owned(), value);
         } else {
             self.cvar_versions.remove(name);
         }
+    }
+
+    fn show_pending_cvar(&mut self, name: &str, value: &str, version: u64) {
+        if let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name) {
+            self.cvar_baselines.entry(name.to_owned()).or_insert_with(|| cvar.value.clone());
+            value.clone_into(&mut cvar.value);
+        }
+        self.cvar_versions.insert(name.to_owned(), version);
     }
 
     /// Says whether a panel is showing cvars: the device is asked for them only then.
@@ -723,7 +734,15 @@ impl Link {
         let runs = self.worker.as_ref().is_some_and(|worker| !worker.is_finished());
         if !runs {
             self.waiting = 0;
-            self.last_push = Some(Pushed::Failed("live link's thread has stopped".to_owned()));
+            let why = "live link's thread has stopped";
+            self.trouble.get_or_insert_with(|| why.to_owned());
+            self.last_push = Some(Pushed::Failed(why.to_owned()));
+            self.cvar_versions.clear();
+            for cvar in self.cvars.iter_mut().flatten() {
+                if let Some(value) = self.cvar_baselines.remove(&cvar.name) {
+                    cvar.value = value;
+                }
+            }
         }
         runs
     }
@@ -747,18 +766,30 @@ impl Link {
                         self.trouble = Some(why);
                     }
                 },
-                Some(Report::CvarSet { target, version, name, value })
-                    if target == self.target && self.cvar_versions.get(&name) == Some(&version) =>
-                {
-                    self.cvar_versions.remove(&name);
-                    match value {
-                        Ok(value) => {
-                            if let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name)
-                            {
-                                cvar.value = value;
-                            }
+                Some(Report::CvarSet { target, version, name, value }) if target == self.target => {
+                    let Some(&pending) = self.cvar_versions.get(&name) else { continue };
+                    if version != pending {
+                        // An earlier accepted edit is the value to restore if the latest one fails.
+                        if version < pending
+                            && let Ok(confirmed) = value
+                        {
+                            self.cvar_baselines.insert(name, confirmed);
                         }
-                        Err(why) => self.cvar_refusal = Some((name, why)),
+                        continue;
+                    }
+                    self.cvar_versions.remove(&name);
+                    let previous = self.cvar_baselines.remove(&name);
+                    let display = match value {
+                        Ok(value) => Some(value),
+                        Err(why) => {
+                            self.cvar_refusal = Some((name.clone(), why));
+                            previous
+                        }
+                    };
+                    if let Some(value) = display
+                        && let Some(cvar) = self.cvars.iter_mut().flatten().find(|cvar| cvar.name == name)
+                    {
+                        cvar.value = value;
                     }
                 }
                 Some(Report::Cvars { target, version, list })
@@ -768,6 +799,7 @@ impl Link {
                         Ok(list) => {
                             self.cvars = Some(list);
                             self.cvar_versions.clear();
+                            self.cvar_baselines.clear();
                         }
                         Err(_) => self.cvars = None,
                     }
@@ -1240,6 +1272,35 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_cvar_restores_the_last_confirmation_without_waiting_for_a_list() {
+        let mut link = Link::new(None);
+        link.cvars = Some(vec![CvarStatus {
+            name: "quality".to_owned(),
+            help: String::new(),
+            kind: sapphire_livelink::protocol::CvarStatusKind::Int,
+            value: "2".to_owned(),
+            default: "2".to_owned(),
+            range: None,
+        }]);
+        let reply =
+            |version, value| Report::CvarSet { target: 0, version, name: "quality".to_owned(), value };
+        let quality = |link: &Link| link.cvars().unwrap()[0].value.parse::<u32>().unwrap();
+        link.show_pending_cvar("quality", "4", 1);
+        assert_eq!(quality(&link), 4);
+        link.reports.send(reply(1, Err("too high".to_owned())));
+        link.poll();
+        assert_eq!(quality(&link), 2);
+        link.show_pending_cvar("quality", "3", 2);
+        link.show_pending_cvar("quality", "4", 3);
+        link.reports.send(reply(2, Ok("3".to_owned())));
+        link.poll();
+        assert_eq!(quality(&link), 4);
+        link.reports.send(reply(3, Err("too high".to_owned())));
+        link.poll();
+        assert_eq!(quality(&link), 3);
+    }
+
+    #[test]
     fn an_old_cvar_reply_or_list_cannot_replace_a_newer_optimistic_edit() {
         let mut link = Link::new(None);
         link.cvar_versions.insert("quality".to_owned(), 2);
@@ -1627,7 +1688,9 @@ mod tests {
         link.push("a.moves.ron".to_owned(), "out".to_owned());
         assert_eq!(document_at(&seen_old), "out");
         link.push("b.moves.ron".to_owned(), "waits".to_owned());
+        link.trouble = Some("old connection error".to_owned());
         link.set_address(Some(new));
+        assert!(link.trouble().is_none(), "the new connection is pending");
         let earlier = link.earlier_push().expect("the one that never went");
         assert_eq!(
             (earlier.origin.as_str(), &earlier.pushed),

@@ -25,7 +25,7 @@ impl Editor {
                     None if !name.is_empty() => {
                         ui.colored_label(
                             Color32::from_rgb(235, 190, 110),
-                            format!("no fight there plays {name}"),
+                            format!("Device does not list {name}"),
                         );
                     }
                     None => {}
@@ -54,7 +54,16 @@ impl Editor {
             Some(Pushed::Refused(refusals)) => {
                 ui.colored_label(
                     Color32::from_rgb(255, 130, 115),
-                    format!("Refused, {} problems: it keeps what it had. See the timeline.", refusals.len()),
+                    if refusals.iter().any(|issue| issue.in_move.is_some()) {
+                        format!("Refused, {} problems. See the move timeline.", refusals.len())
+                    } else {
+                        format!(
+                            "Refused. {}",
+                            refusals
+                                .first()
+                                .map_or("The device kept the previous file.", |issue| issue.message.as_str())
+                        )
+                    },
                 );
             }
             Some(Pushed::Failed(why)) => {

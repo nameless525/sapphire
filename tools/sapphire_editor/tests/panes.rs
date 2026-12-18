@@ -3358,10 +3358,7 @@ fn the_brush_button_starts_with_something_the_zone_has() {
 #[test]
 fn the_next_rule_name_skips_wall_strokes() {
     let dir = TestDir::new("rule_wall");
-    let text = foliage_cook::GROVE.replace(
-        "rules: [",
-        r#"walls: [(name: "rule 3", kind: "oak", vines: [(position: (0.0,0.0,0.0), yaw: 0)])], rules: ["#,
-    );
+    let text = foliage_cook::with_rule_wall();
     let grove = foliage_cook::Grove::with(&dir.0, &text);
     let mut harness = harness(&grove.foliage);
     harness.state_mut().run(Command::OpenPane(Pane::Foliage)).expect("foliage pane");
@@ -4051,11 +4048,7 @@ fn the_water_pane_can_start_from_a_dry_zone() {
     use sapphire_zone::{WaterShape, ZoneDocument};
     let dir = TestDir::new("dry_zone");
     let shore = water_cook::Shore::new(&dir.0);
-    let dry = r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
-        grid:(cell_size:32.0),
-        instances:[(id:"boat",mesh:"467e16dd-dcf3-4c8a-aefc-8c61d80386b0",at:(0.0,1.0,0.0))],
-    ))"#;
-    fs::write(&shore.zone, dry).expect("zone");
+    fs::write(&shore.zone, water_cook::DRY).expect("zone");
     let mut harness = water_pane(water_cook::editor(&shore));
     let click = |harness: &mut Harness<'static, Editor>, label: &str| {
         harness.get_by_label(label).click();

@@ -28,6 +28,13 @@ use sapphire_zone::terrain::{
 use sapphire_zone::{CookedScatterCell, CookedZoneFoliage, FoliageDocument};
 
 pub const GROVE: &str = include_str!("../../../../crates/sapphire_zone/testdata/grove.foliage.ron");
+pub fn with_rule_wall() -> String {
+    GROVE.replace(
+        "rules: [",
+        r#"walls: [(name: "rule 3", kind: "oak", vines: [(position: (0.0,0.0,0.0), yaw: 0)])], rules: ["#,
+    )
+}
+
 pub const FOLIAGE_ID: &str = "0f011a9e-0000-4000-8000-000000000001";
 /// The zone naming the grove.
 pub const ZONE: AssetId = AssetId::from_text("0f011a9e-0000-4000-8000-0000000000c1");

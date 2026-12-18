@@ -3835,6 +3835,126 @@ mod panes {
         (editor, grove)
     }
 
+    #[test]
+    fn the_brush_button_starts_with_something_the_zone_has() {
+        let dir = TestDir::new("brush_modes");
+        let grove = foliage_cook::Grove::on_terrain(&dir.0);
+        let mut editor = foliage_cook::editor(&grove);
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("content/g/grove.zone.ron"),
+            Brush(Some((paints: Terrain(Raise(0.5)), radius:4.0, strength:0.5, falloff:0.5)))"#,
+        );
+        assert!(editor.brush().is_some());
+        run(
+            &mut editor,
+            &dir,
+            r#"Brush(None), SetProperty(path:"terrain",value:"None"),
+            Brush(Some((paints:Foliage(kind:"oak",density:0), radius:4.0, strength:0.5, falloff:0.5)))"#,
+        );
+        assert!(matches!(editor.brush().unwrap().paints, sapphire_editor::brush::Paints::Foliage { .. }));
+    }
+
+    #[test]
+    fn the_next_rule_name_skips_wall_strokes() {
+        let dir = TestDir::new("wall_rule");
+        let text = foliage_cook::with_rule_wall();
+        let grove = foliage_cook::Grove::with(&dir.0, &text);
+        let mut editor = foliage_cook::editor(&grove);
+        let why = refused(&mut editor, r#"AddFoliageRule(name:"rule 3", kind:"oak")"#);
+        assert!(why.contains("rule 3"), "{why}");
+        run(&mut editor, &dir, r#"AddFoliageRule(name:"rule 4", kind:"oak")"#);
+        assert!(text_of(&editor).contains(r#"name: "rule 4""#));
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), &text, "the wall remains");
+    }
+
+    #[test]
+    fn displaying_water_leaves_the_river_and_wave_directions_alone() {
+        let dir = TestDir::new("water_display");
+        let shore = water_cook::Shore::new(&dir.0);
+        let zone = water_cook::ZONE.replace("width: 4.0", "width: 120.0");
+        let material = water_cook::MATERIAL.replace("(1.0, 0.0)", "(1.0, -0.0002)");
+        fs::write(&shore.zone, &zone).unwrap();
+        fs::write(&shore.material, &material).unwrap();
+        let mut editor = water_cook::editor(&shore);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Water),
+            SetProperty(path:"water[\"brook\"].shape.points[0].width", value:"130.0"), Undo"#,
+        );
+        draw(&mut editor);
+        assert_same(&text_of(&editor), &zone, "river");
+        assert!(editor.history_labels().1.is_some());
+        run(&mut editor, &dir, r#"Open("content/w/pond.material.ron")"#);
+        draw(&mut editor);
+        assert_same(&text_of(&editor), &material, "waves");
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("content/w/shore.zone.ron"),
+            PlaceWaterProbe(body:"pond", at:(16.0,3.0,14.0)), Undo"#,
+        );
+        assert_same(&text_of(&editor), &zone, "probe");
+    }
+
+    #[test]
+    fn typing_a_heading_does_not_feed_back_rounded_components() {
+        let dir = TestDir::new("water_heading");
+        let shore = water_cook::Shore::new(&dir.0);
+        let mut editor = water_cook::editor(&shore);
+        let [x, z] = sapphire_editor::water::direction(123.4, [1.0, 0.0]);
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Open("content/w/pond.material.ron"), Begin("turn a wave"),
+            SetProperty(path:"waves.gerstner[0].direction[0]",value:"{x:?}"),
+            SetProperty(path:"waves.gerstner[0].direction[1]",value:"{z:?}"), End"#
+            ),
+        );
+        let material =
+            sapphire_serialize::from_ron::<sapphire_assets::material::WaterMaterial>(&text_of(&editor))
+                .unwrap();
+        assert_eq!(material.waves.gerstner[0].direction, [x, z]);
+        run(&mut editor, &dir, "Undo");
+        assert_same(&text_of(&editor), water_cook::MATERIAL, "one turn");
+    }
+
+    #[test]
+    fn the_water_pane_can_start_from_a_dry_zone() {
+        let dir = TestDir::new("start_water");
+        let shore = water_cook::Shore::new(&dir.0);
+        fs::write(&shore.zone, water_cook::DRY).unwrap();
+        let mut editor = water_cook::editor(&shore);
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"AddEntry("water"),
+            SetProperty(path:"water[\"water1\"].material", value:"Some(\"{}\")"),
+            PickVariant(path:"water[\"water1\"].shape",variant:"River"),
+            AddEntry("water[\"water1\"].shape.points"),
+            SetOption(path:"instances[\"boat\"].floats",on:true)"#,
+                water_cook::MATERIAL_ID
+            ),
+        );
+        let zone = sapphire_zone::ZoneDocument::from_ron(&text_of(&editor)).unwrap();
+        assert!(zone.instances[0].floats.is_some() && zone.water[0].material.is_some());
+        assert!(
+            matches!(&zone.water[0].shape, sapphire_zone::WaterShape::River { points } if points.len() == 3)
+        );
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("content/w/pond.material.ron"),
+            AddEntry("waves.gerstner"), AddEntry("waves.details")"#,
+        );
+        assert!(editor.water_problems().is_empty());
+    }
+
     /// The twin of the foliage pane's Viewport row: `FoliageView` sets what the viewport shows of the cell.
     #[test]
     fn the_foliage_view_picked_is_recorded_and_replays() {

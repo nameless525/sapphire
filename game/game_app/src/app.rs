@@ -87,7 +87,7 @@ pub struct GameApp {
     launched: bool,
     /// The voice language the player chose as the install has it (M6 U13b): fetched, added and deleted.
     voice: VoiceFollow,
-    /// What the player had chosen as the app started: what a boot stands the first show with.
+    /// Latest settings, including changes made while the mixer was opening.
     chosen: PlayerSettings,
     settings: Kept<SettingsFile<PlayerSettings>>,
     /// Where photo mode's pictures go (M6 W18): `None` where the OS has nowhere, and photo mode takes none.
@@ -333,7 +333,11 @@ impl App for GameApp {
         if let Some(opened) = self.sounds.as_mut().and_then(DeviceOpening::take) {
             self.sounds = None;
             match opened {
-                Ok(audio) => self.audio = Some(heard_as(audio, &self.chosen)),
+                Ok(audio) => {
+                    let audio = heard_as(audio, &self.chosen);
+                    self.voice.choose(&self.chosen.locale().voice, self.patches.as_ref(), Some(&audio));
+                    self.audio = Some(audio);
+                }
                 Err(error) => {
                     tracing::error!(target: LOG_TARGET, %error, "the game's sounds didn't load");
                     return AppControl::Fail;
@@ -460,8 +464,12 @@ impl GameApp {
         let Stage { show, content, renderer, gpu, .. } = &mut **stage;
         // The base language's pack mounts, and the chosen one's if the install holds it (M6 U13b): one it lacks,
         // deleted before, is fetched only once its row is pressed.
-        let voice = self.chosen.locale().voice;
+        let voice = show.settings().locale().voice;
         self.voice.stood(&voice, self.patches.as_ref());
+        if self.audio.is_some() {
+            // The mixer survived the lost stage, but a pending load belonged to that stage.
+            self.voice.choose(&voice, self.patches.as_ref(), self.audio.as_ref());
+        }
         content.set_voice_language(self.voice.mounted());
         if !self.heard {
             self.heard = true;
@@ -504,15 +512,15 @@ impl GameApp {
         if let Some(show) = self.show() {
             name_window(&self.window, show);
         }
+        self.chosen.clone_from(chosen);
+        let voice = chosen.locale().voice;
+        self.voice.choose(&voice, self.patches.as_ref(), self.audio.as_ref());
         if let Some(audio) = &mut self.audio {
             audio.set_volumes(volumes_of(chosen));
             audio.set_mono(chosen.mono);
             audio.set_dynamic_range(chosen.dynamic_range.heard());
             audio.set_output_delay(audio_delay_of(chosen));
-            let voice = chosen.locale().voice;
             speak_in(audio, &voice);
-            // A language the mixer has no lines in is added, its pack fetched first if the install lacks it.
-            self.voice.choose(&voice, self.patches.as_ref(), Some(audio));
         }
         if self.rumble && !chosen.rumble {
             self.stop_rumble(platform);

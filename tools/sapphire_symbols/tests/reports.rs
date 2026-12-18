@@ -19,7 +19,7 @@ fn a_bad_report_does_not_hide_a_later_frame_or_a_windows_panic() {
     let report = "Sapphire panic report v2\napp: game\nrelease: 1\nrun: test\npid: 10\nthread: worker\n\
                   location: game.rs:19:1\nunix_time_ms: 1700000000000\nuptime_ms: 80\n\n\nmodules:\n\n\n\
                   frames:\n\n\nmessage:\nwindows panic\n\nbacktrace:\n";
-    fs::write(dir.join("windows.txt"), report).unwrap();
+    fs::write(dir.join("windows.txt"), report.replace('\n', "\r\n")).unwrap();
     fs::write(dir.join("bad.txt"), report.replace("pid: 10", "pid: wrong")).unwrap();
     fs::write(dir.join("missing.txt"), report.replace("backtrace:", "other:")).unwrap();
     fs::write(
@@ -30,17 +30,24 @@ fn a_bad_report_does_not_hide_a_later_frame_or_a_windows_panic() {
             .replace("windows panic", "native panic"),
     )
     .unwrap();
+    fs::write(
+        dir.join("signal.txt"),
+        "Sapphire native crash record v2\r\nsignal: 11\r\npc: 0x1010\r\nmodule: 0x1000 - /My Game/game.so\r\n\
+         maps:\r\n1000-2000 r-xp 00001000 00:00 1 /My Game/game.so\r\n",
+    )
+    .unwrap();
     for bad in [false, true] {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sapphire_symbols"));
         command.current_dir(&dir).args(["symbolicate", "--store", "store", "--package", ".", "windows.txt"]);
         if bad {
             command.args(["bad.txt", "missing.txt"]);
         }
-        let output = command.args(["native.txt", "windows.txt"]).output().unwrap();
+        let output = command.args(["signal.txt", "native.txt", "windows.txt"]).output().unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.success(), !bad, "{errors}");
         assert_eq!(text.matches("game.rs:19:1: windows panic").count(), 2, "{text}");
+        assert!(text.contains("game.so + 0x10"), "{text}");
         assert_eq!(text.matches("minidump").count(), 2, "{text}");
         assert!(text.contains("thread worker") && text.contains("caller"), "{text}");
         if bad {

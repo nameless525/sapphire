@@ -72,10 +72,10 @@ pub fn read(report: &Path, packaged: &[Packaged], store: &Store) -> anyhow::Resu
     let reader = Reader::new(packaged, store);
     let crash = if bytes.starts_with(b"MDMP") {
         minidump::read(bytes, &reader)
-    } else if bytes.starts_with(panic::TITLE.as_bytes()) {
-        panic::read(&String::from_utf8_lossy(&bytes), &reader)
+    } else if bytes.starts_with(panic::TITLE.trim_end().as_bytes()) {
+        panic::read(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"), &reader)
     } else if bytes.starts_with(android::SIGNAL_RECORD_TITLE.as_bytes()) {
-        android::read_signal_record(&String::from_utf8_lossy(&bytes), &reader)
+        android::read_signal_record(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"), &reader)
     } else if report.to_string_lossy().ends_with(".tombstone.pb") {
         android::read_tombstone(&bytes, &reader)
     } else {
@@ -222,16 +222,20 @@ impl PathMap {
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let (shipped, local) =
             text.split_once('=').with_context(|| format!("{text:?} isn't <shipped>=<local>"))?;
-        Ok(Self { shipped: shipped.trim_end_matches('/').to_owned(), local: PathBuf::from(local) })
+        Ok(Self {
+            shipped: shipped.replace('\\', "/").trim_end_matches('/').to_owned(),
+            local: PathBuf::from(local),
+        })
     }
 }
 
 /// `file` with a remapped prefix read as this machine's directory.
 fn local_path(file: &str, maps: &[PathMap]) -> String {
+    let normalized = file.replace('\\', "/");
     for map in maps {
-        if let Some(rest) = file.strip_prefix(&map.shipped).filter(|rest| rest.starts_with(['/', '\\'])) {
-            return rest[1..]
-                .split(['/', '\\'])
+        if let Some(rest) = normalized.strip_prefix(&map.shipped).and_then(|rest| rest.strip_prefix('/')) {
+            return rest
+                .split('/')
                 .fold(map.local.clone(), |path, part| path.join(part))
                 .display()
                 .to_string();
@@ -296,6 +300,11 @@ mod tests {
         assert_eq!(
             local("/cargo/registry/src/x/y.rs"),
             under("/u/.cargo", &["registry", "src", "x", "y.rs"])
+        );
+        assert_eq!(local(r"\sapphire\crates\a.rs"), local("/sapphire/crates/a.rs"));
+        assert_eq!(
+            local_path("/cargo/src/x.rs", &[PathMap::parse(r"\cargo\=/u/.cargo").unwrap()]),
+            local("/cargo/src/x.rs")
         );
         assert_eq!(local("/sapphirex/a.rs"), "/sapphirex/a.rs");
         assert_eq!(local("/rustc/abc/library/core/src/ptr.rs"), "/rustc/abc/library/core/src/ptr.rs");

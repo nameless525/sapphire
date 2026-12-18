@@ -32,7 +32,7 @@ pub(super) fn read_signal_record(text: &str, reader: &Reader<'_>) -> anyhow::Res
     // without unwinding (the tombstone has the rest).
     for (register, return_address) in [("pc", false), ("rip", false), ("lr", true)] {
         let Some(address) = field(register).and_then(hex) else { continue };
-        let frame = match holding(&modules, maps, address) {
+        let frame = match holding(&modules, maps, address, reader) {
             Some(loaded) => {
                 let offset = address - loaded.base;
                 let lookup = if return_address { offset.saturating_sub(1) } else { offset };
@@ -59,26 +59,66 @@ pub(super) fn read_signal_record(text: &str, reader: &Reader<'_>) -> anyhow::Res
     Ok(Crash { kind: "Android signal record", summary, threads: vec![thread] })
 }
 
-/// The module of `modules` that holds `address`: the nearest loaded below it, if `maps` says the address is
-/// in that module's file. A library loaded after the record's modules were listed (a GPU driver, a plugin)
-/// or code in no file has none: the module below it would name that module's symbols at an offset that
-/// isn't theirs. A library loaded from inside the APK is named `<apk>!/lib/<abi>/<name>.so`, and maps name
-/// the APK.
-fn holding<'m>(modules: &'m [Loaded], maps: &str, address: u64) -> Option<&'m Loaded> {
-    let path = mapped(maps, address)?;
-    containing(modules, address).filter(|module| {
-        module.name == path || module.name.strip_prefix(path).is_some_and(|rest| rest.starts_with("!/"))
-    })
+/// An APK path can refer to several libraries. If the PC and base are in different
+/// mappings, verify both offsets against this build's ELF instead of guessing that the
+/// nearest listed library extends to the PC. Late loads are absent from the module list.
+fn holding<'m>(modules: &'m [Loaded], maps: &str, address: u64, reader: &Reader<'_>) -> Option<&'m Loaded> {
+    let candidate = containing(modules, address)?;
+    let site = mapped(maps, address)?;
+    if candidate.name == site.path {
+        return Some(candidate);
+    }
+    candidate.name.strip_prefix(site.path)?.strip_prefix("!/")?;
+    let base = mapped(maps, candidate.base)?;
+    if base.path != site.path {
+        return None;
+    }
+    if base.start == site.start {
+        return Some(candidate);
+    }
+    let package = reader.packaged.iter().find(|package| package.is(&candidate.id))?;
+    let bytes = std::fs::read(&package.symbols).ok()?;
+    let elf = goblin::elf::Elf::parse(&bytes).ok()?;
+    if !package.is(&crate::hex(&crate::build_id(&elf, &bytes).ok()?)) {
+        return None;
+    }
+    let pc = address - candidate.base;
+    let offset = site.offset.checked_sub(base.offset)?;
+    elf.program_headers
+        .iter()
+        .any(|ph| {
+            ph.p_type == goblin::elf::program_header::PT_LOAD
+                && ph.is_executable()
+                && pc.checked_sub(ph.p_vaddr).is_some_and(|delta| {
+                    delta < ph.p_filesz && ph.p_offset.checked_add(delta) == Some(offset)
+                })
+        })
+        .then_some(candidate)
 }
 
-/// The path of the file `/proc/self/maps` says holds `address`.
-fn mapped(maps: &str, address: u64) -> Option<&str> {
+#[derive(Debug, PartialEq, Eq)]
+struct Mapping<'a> {
+    path: &'a str,
+    start: u64,
+    /// File offset of the queried address, including any APK prefix.
+    offset: u64,
+}
+
+fn mapped(maps: &str, address: u64) -> Option<Mapping<'_>> {
     maps.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
         let (start, end) = parts.next()?.split_once('-')?;
         let range = u64::from_str_radix(start, 16).ok()?..u64::from_str_radix(end, 16).ok()?;
-        let path = parts.nth(4)?;
-        range.contains(&address).then_some(path)
+        if !range.contains(&address) {
+            return None;
+        }
+        let offset = u64::from_str_radix(parts.nth(1)?, 16).ok()?.checked_add(address - range.start)?;
+        // Only the first five columns are whitespace-delimited. A pathname can contain spaces.
+        let mut path = line.trim_start();
+        for _ in 0..5 {
+            path = path.split_once(char::is_whitespace)?.1.trim_start();
+        }
+        (!path.is_empty()).then_some(Mapping { path, start: range.start, offset })
     })
 }
 
@@ -103,12 +143,12 @@ const FRAME_BUILD_ID: u32 = 8;
 
 pub(super) fn read_tombstone(bytes: &[u8], reader: &Reader<'_>) -> anyhow::Result<Crash> {
     let tombstone = protobuf::fields(bytes).context("not a tombstone")?;
-    let get = |number: u32| tombstone.iter().find(|(n, _)| *n == number).map(|(_, value)| *value);
+    let get = |number: u32| tombstone.iter().rfind(|(n, _)| *n == number).map(|(_, value)| *value);
     let tid = get(TOMBSTONE_TID).and_then(Value::varint).context("a tombstone names no crashing thread")?;
     let mut summary = Vec::new();
     if let Some(signal) = get(TOMBSTONE_SIGNAL).and_then(Value::bytes) {
         let signal = protobuf::fields(signal)?;
-        let get = |number: u32| signal.iter().find(|(n, _)| *n == number).map(|(_, value)| *value);
+        let get = |number: u32| signal.iter().rfind(|(n, _)| *n == number).map(|(_, value)| *value);
         let name = get(SIGNAL_NAME).and_then(Value::string).unwrap_or_default();
         let code = get(SIGNAL_CODE_NAME).and_then(Value::string).unwrap_or_default();
         let address = get(SIGNAL_FAULT_ADDRESS).and_then(Value::varint).unwrap_or(0);
@@ -131,11 +171,11 @@ pub(super) fn read_tombstone(bytes: &[u8], reader: &Reader<'_>) -> anyhow::Resul
     // `threads` is a map: each entry a message of its key (1) and the thread (2).
     for (_, entry) in tombstone.iter().filter(|(n, _)| *n == TOMBSTONE_THREADS) {
         let entry = protobuf::fields(entry.bytes().context("a thread entry isn't a message")?)?;
-        let Some(thread) = entry.iter().find(|(n, _)| *n == 2).and_then(|(_, value)| value.bytes()) else {
+        let Some(thread) = entry.iter().rfind(|(n, _)| *n == 2).and_then(|(_, value)| value.bytes()) else {
             continue;
         };
         let thread = protobuf::fields(thread)?;
-        let get = |number: u32| thread.iter().find(|(n, _)| *n == number).map(|(_, value)| *value);
+        let get = |number: u32| thread.iter().rfind(|(n, _)| *n == number).map(|(_, value)| *value);
         let id = get(THREAD_ID).and_then(Value::varint).unwrap_or(0);
         if id != tid {
             continue;
@@ -155,7 +195,7 @@ pub(super) fn read_tombstone(bytes: &[u8], reader: &Reader<'_>) -> anyhow::Resul
 /// address), and the file's build ID. Frames in no module of ours keep the name `debuggerd` found.
 fn tombstone_frame(bytes: &[u8], reader: &Reader<'_>) -> anyhow::Result<Frame> {
     let fields = protobuf::fields(bytes)?;
-    let get = |number: u32| fields.iter().find(|(n, _)| *n == number).map(|(_, value)| *value);
+    let get = |number: u32| fields.iter().rfind(|(n, _)| *n == number).map(|(_, value)| *value);
     let pc = get(FRAME_PC).and_then(Value::varint).unwrap_or(0);
     let rel_pc = get(FRAME_REL_PC).and_then(Value::varint).unwrap_or(0);
     let file = get(FRAME_FILE).and_then(Value::string).unwrap_or_default();
@@ -181,7 +221,9 @@ mod tests {
 7a00001000-7a00100000 r-xp 00001000 fd:00 123  /data/app/x/lib/arm64/libgame_app.so
 7b00000000-7b00001000 rw-p 00000000 00:00 0
 ";
-        assert_eq!(mapped(maps, 0x7a_0000_2000), Some("/data/app/x/lib/arm64/libgame_app.so"));
+        let item = mapped(maps, 0x7a_0000_2000).unwrap();
+        assert_eq!(item.path, "/data/app/x/lib/arm64/libgame_app.so");
+        assert_eq!(item.offset, 0x2000);
         assert_eq!(mapped(maps, 0x7b_0000_0010), None);
         assert_eq!(mapped(maps, 0x10), None);
     }
@@ -208,12 +250,28 @@ mod tests {
         assert_eq!(driver.threads[0].frames[0].module, None, "{driver:?}");
     }
 
+    #[test]
+    fn an_unlisted_library_in_the_same_apk_is_not_the_one_below() {
+        let maps = "1000-2000 r-xp 00001000 00:00 1 /data/My  App/game.apk\n\
+                    3000-4000 r-xp 00006000 00:00 1 /data/My  App/game.apk\n";
+        let modules = [
+            Loaded::parse("0x1000 1111 /data/My  App/game.apk!/lib/first.so").unwrap(),
+            Loaded::parse("0x3000 2222 /data/My  App/game.apk!/lib/second.so").unwrap(),
+        ];
+        let store = Store { root: std::env::temp_dir() };
+        let reader = Reader::new(&[], &store);
+        assert_eq!(holding(&modules, maps, 0x1020, &reader), Some(&modules[0]));
+        assert_eq!(holding(&modules, maps, 0x3020, &reader), Some(&modules[1]));
+        assert_eq!(holding(&modules[..1], maps, 0x3020, &reader), None);
+    }
+
     /// A tombstone as `debuggerd` writes one: the crashing thread's frames are read, others skipped, and a
     /// frame in no package keeps the name `debuggerd` gave it.
     #[test]
     fn tombstones_read_the_crashing_threads_frames() {
         let frame = |rel_pc: u64, function: &str, file: &str| {
             let mut out = Vec::new();
+            write::uint(&mut out, FRAME_REL_PC, 12);
             write::uint(&mut out, FRAME_REL_PC, rel_pc);
             write::uint(&mut out, FRAME_PC, 0x7a_0000_0000 + rel_pc);
             write::bytes(&mut out, FRAME_FUNCTION, function.as_bytes());
@@ -239,6 +297,7 @@ mod tests {
         write::uint(&mut signal, SIGNAL_FAULT_ADDRESS, 0x10);
         let mut tombstone = Vec::new();
         write::uint(&mut tombstone, TOMBSTONE_PID, 4242);
+        write::uint(&mut tombstone, TOMBSTONE_TID, 4242);
         write::uint(&mut tombstone, TOMBSTONE_TID, 4250);
         write::bytes(&mut tombstone, TOMBSTONE_COMMAND_LINE, b"com.example.sapphire.game");
         write::bytes(&mut tombstone, TOMBSTONE_SIGNAL, &signal);

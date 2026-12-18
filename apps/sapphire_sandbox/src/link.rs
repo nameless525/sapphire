@@ -260,6 +260,11 @@ impl Link {
                             .map(|(name, len)| PushedPackStatus { name, len })
                             .collect(),
                         documents: tuning.documents(),
+                        stock_inputs_locked: content.stock_inputs_locked(),
+                        shader_files: ShaderFile::ALL
+                            .into_iter()
+                            .map(|file| file.file_name().to_owned())
+                            .collect(),
                         attempts: fight_attempts(fight.combat.as_ref(), scene),
                     }));
                 }
@@ -331,7 +336,10 @@ impl Link {
                             self.audio_pack_landed = true;
                         }
                         Err(error) => {
-                            refuse(&mut self.errors, reply, format!("pack {name:?}: {}", error_chain(&error)))
+                            let message = format!("pack {name:?}: {}", error_chain(&error));
+                            tracing::warn!(target: LOG_TARGET, error = message, "live link refused a push");
+                            self.errors.push(message.clone());
+                            reply.refuse_pack(error, message);
                         }
                     }
                 }

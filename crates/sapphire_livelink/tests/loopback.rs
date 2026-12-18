@@ -228,7 +228,10 @@ impl App {
                 },
                 Push::Pack { pack, reply } => match pack.apply(&self.packs, &mut self.server) {
                     Ok(outcome) => self.tracker.track(reply, outcome),
-                    Err(error) => reply.refuse(error.to_string()),
+                    Err(error) => {
+                        let message = error.to_string();
+                        reply.refuse_pack(error, message);
+                    }
                 },
                 // What a mixer would say (M6 U12b): here, its frame in the counters, and one voice.
                 Push::Audio { reply } => reply.reply(ReplyBody::Audio(AudioReport {
@@ -501,7 +504,11 @@ fn a_refused_pack_keeps_the_version_the_device_had() {
     let clash = write_pack(vec![packed(TEXTURE, AssetKind::Texture, &texture(8, 3), Vec::new())]).unwrap();
     let error =
         app.serve(on_client(app.address(), move |client| client.push_pack("other", &clash).unwrap_err()));
-    assert!(matches!(&error, LinkError::Refused(message) if message.contains("is in both pack")), "{error}");
+    assert!(
+        matches!(&error, LinkError::PackConflict { id, first, second } if *id == TEXTURE && first == "shared" && second == "other"),
+        "{error}"
+    );
+    assert_eq!(app.link.counters().refused, 1);
     assert!(app.packs.pushed().is_empty(), "the refused version is served no more");
     assert!(app.server.contains(ZONE_TEXTURE));
 

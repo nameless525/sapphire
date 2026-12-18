@@ -1183,6 +1183,7 @@ fn push(
     match took {
         Ok(owner) => Pushed::Took { owner, milliseconds: stopwatch.elapsed().as_millis() as u32 },
         Err(LinkError::Refused(why)) => Pushed::Refused(refusals_of(&why)),
+        Err(error @ LinkError::PackConflict { .. }) => Pushed::Refused(refusals_of(&error.to_string())),
         Err(error) => Pushed::Failed(disconnected(client, target, reports, &error)),
     }
 }

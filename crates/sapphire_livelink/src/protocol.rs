@@ -57,8 +57,9 @@ use serde::{Deserialize, Serialize};
 /// animation graph as it plays ([`RequestBody::GraphTrace`]) and its parameters set by hand
 /// ([`RequestBody::GraphOverride`], [`RequestBody::GraphClear`]); version 8 (M6 U12b) a running app's audio, its
 /// counters, its buses' meters and every voice it keeps ([`RequestBody::Audio`]); version 9 (M6 W14b) a terrain's
-/// tiles as a brush writes them ([`RequestBody::Terrain`]).
-pub const PROTOCOL_VERSION: u32 = 9;
+/// tiles as a brush writes them ([`RequestBody::Terrain`]); version 10 the stock lock and accepted
+/// shader files in status, and which pack must release an asset ([`ReplyBody::PackConflict`]).
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// The port a device listens on and the tool connects to by default.
 pub const DEFAULT_PORT: u16 = 7811;
@@ -131,6 +132,9 @@ pub enum LinkError {
     /// The device refused a request, and kept what it had.
     #[error("{0}")]
     Refused(String),
+    /// A pack can't take this asset until its current owner relinquishes it.
+    #[error("asset {id} is in both pack {first:?} and pack {second:?}")]
+    PackConflict { id: AssetId, first: String, second: String },
     /// The device didn't answer in time. The connection is closed (`Client::is_closed`), and
     /// the request may still apply on the device.
     #[error("the device didn't answer within {} s (the request may still apply there)", .0.as_secs_f32())]
@@ -520,6 +524,12 @@ pub enum ReplyBody {
         ranges: Vec<ByteRange>,
     },
     PackApplied(PackOutcome),
+    /// A refused push. `first` still holds the asset that `second` tried to claim.
+    PackConflict {
+        id: AssetId,
+        first: String,
+        second: String,
+    },
     /// The request failed: the device keeps what it had.
     Error(String),
     /// The frame a [`RequestBody::Capture`] asked for.
@@ -549,6 +559,7 @@ impl ReplyBody {
             Self::ShadersApplied { .. } => "shaders applied",
             Self::PackNeed { .. } => "pack need",
             Self::PackApplied(_) => "pack applied",
+            Self::PackConflict { .. } => "pack conflict",
             Self::Error(_) => "error",
             Self::Captured(_) => "captured",
             Self::Cvars(_) => "cvars",
@@ -835,6 +846,10 @@ pub struct DeviceStatus {
     pub pushed_packs: Vec<PushedPackStatus>,
     /// The documents of a fight the app takes as it runs, which the tool's `watch` watches.
     pub documents: Vec<LiveDocument>,
+    /// A configured arena holds its shared pack, graphs and active moves fixed.
+    pub stock_inputs_locked: bool,
+    /// File names the renderer accepts in a shader push.
+    pub shader_files: Vec<String>,
     /// What the fight's fighters are playing right now: how a tool sees that an edit reached an attempt.
     pub attempts: Vec<MoveAttempt>,
 }
@@ -994,7 +1009,14 @@ mod tests {
                 default: "off".into(),
                 range: Some(("0".into(), "1".into())),
             }]),
+            ReplyBody::PackConflict {
+                id: AssetId::from_bytes([1; 16]),
+                first: "zone".into(),
+                second: "shared".into(),
+            },
             ReplyBody::Status(DeviceStatus {
+                stock_inputs_locked: true,
+                shader_files: vec!["post.wgsl".into()],
                 app: "Sandbox 0.1.0".into(),
                 frame: 9,
                 pushed_packs: vec![PushedPackStatus { name: "shared".into(), len: 4096 }],

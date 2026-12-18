@@ -292,6 +292,31 @@ fn garbage_and_an_empty_file_give_the_defaults_and_arent_stuck() {
 }
 
 #[test]
+fn one_bad_field_in_a_newer_document_only_splits_its_own_group() {
+    for count in [16, 256] {
+        let mut text = String::from("volume: 0.25, window: bad,");
+        for i in 0..count {
+            text.push_str(&format!("future_{i}: {i},"));
+        }
+        text.push_str(r#"language: "ja""#);
+        let mut parses = 0;
+        let mut merged = Vec::new();
+        let mut dropped = Vec::new();
+        merge_fields(&mut merged, &salvage::data_entries(&text), &mut dropped, &mut |entries| {
+            parses += 1;
+            from_ron::<Options>(&document::<Options>(entries)).is_ok()
+        });
+        assert!(parses <= 20, "{parses} parses for {count} unknown fields");
+        assert_eq!(dropped, ["window"]);
+        let value = from_ron::<Options>(&document::<Options>(&merged)).unwrap();
+        assert_eq!((value.volume, value.language.as_str()), (0.25, "ja"));
+    }
+    let (value, dropped) = salvage_fields::<Options>("volume: 0.25, volume: bad, volume: 0.5, volume: bad");
+    assert_eq!(value.volume, 0.5);
+    assert_eq!(dropped, ["volume", "volume"]);
+}
+
+#[test]
 fn a_newer_version_keeps_what_it_can_and_is_kept_aside() {
     let dir = TestDir::new("settings_newer");
     let file = file(&dir);

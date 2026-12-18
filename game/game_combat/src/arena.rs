@@ -2982,9 +2982,10 @@ mod tests {
     #[test]
     fn following_a_landing_twice_does_not_restore_a_consumed_touchdown() {
         let (mut actors, _, mut sim, cast) = fight();
-        step_fight(&mut actors, &mut sim, &cast, Buttons::JUMP);
-        for _ in 0..240 {
-            step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        // The first step can itself report contact with the arena floor.
+        for tick in 0..240 {
+            let buttons = if tick == 0 { Buttons::JUMP } else { Buttons::NONE };
+            step_fight(&mut actors, &mut sim, &cast, buttons);
             if sim.actor(cast[0]).unwrap().controller.state.events.landed {
                 assert!(actors.graph_input(0, 1.).unwrap().locomotion.landed);
                 actors.follow(&sim, &cast);
@@ -2992,7 +2993,7 @@ mod tests {
                 return;
             }
         }
-        panic!("the jump did not land");
+        panic!("no landing event");
     }
 
     /// What a landing says lasts until a frame hears it.

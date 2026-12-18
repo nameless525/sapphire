@@ -109,6 +109,7 @@ impl Edit {
 
     /// Whether its numbers are ones an edit of a terrain over `heights` may have, naming the field if not.
     pub fn check(self, heights: HeightRange) -> Result<(), ZoneError> {
+        heights.check()?;
         match self {
             Self::Raise(metres) | Self::Lower(metres)
                 if !(metres.is_finite() && (0.0..=MAX_STEP).contains(&metres)) =>
@@ -223,6 +224,7 @@ fn cells_holding([[x0, x1], [z0, z1]]: [[i64; 2]; 2], side: u32) -> Vec<CellCoor
 /// nearest step), every sample `layer` alone, untinted (white), no grass, no hole and in the navmesh. Refused, by
 /// its field, for a grid a terrain can't have, a height outside the range or a layer past [`MAX_LAYERS`].
 pub fn new_tile(grid: Grid, heights: HeightRange, height: f32, layer: u8) -> Result<Vec<u8>, ZoneError> {
+    heights.check()?;
     let side = tile_side(grid).map_err(|problem| ZoneError::invalid("grid.cell_size", problem))?;
     if !(height.is_finite() && (heights.min..=heights.max).contains(&height)) {
         let problem =

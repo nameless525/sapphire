@@ -393,6 +393,14 @@ fn a_new_tile_is_flat_on_one_layer_and_refuses_what_cant_be() {
     assert!(refused(Grid { cell_size: 3.0 }, 0.0, 0).contains("`grid.cell_size`"));
     assert!(refused(GRID, 66.0, 0).contains("`height`"));
     assert!(refused(GRID, 0.0, 8).contains("`layer`"));
+    for cell_size in [2.0, 1026.0, f32::MAX] {
+        assert!(refused(Grid { cell_size }, 0.0, 0).contains("grid.cell_size"));
+    }
+    for max in [0.0, -1.0, 20000.0, f32::INFINITY] {
+        let invalid = HeightRange { min: 0.0, max };
+        assert!(new_tile(GRID, invalid, 0.0, 0).is_err());
+        assert!(Edit::Raise(0.0).check(invalid).is_err());
+    }
 }
 
 #[test]

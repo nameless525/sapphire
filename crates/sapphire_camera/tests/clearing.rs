@@ -307,6 +307,26 @@ fn lock_on_leans_off_its_line_and_comes_back() {
     assert!((back - line).abs() < 0.05, "the lean should be gone: {back} from {line}");
 }
 
+#[test]
+fn releasing_lock_before_leaving_a_wall_also_releases_the_lean() {
+    let open = open_ground();
+    let mut camera = lock_on_director();
+    let moment = Moment::against(PLAYER, ENEMY);
+    settle(&mut camera, &wall_behind(), 5.0, |_| moment);
+    assert!(camera.take_stats().swings > 0);
+    camera.set_rig(Rig::LockOn, false);
+    settle(&mut camera, &open, 10.0, |_| moment);
+    let mut control = lock_on_director();
+    control.set_rig(Rig::LockOn, false);
+    settle(&mut control, &open, 10.0, |_| moment);
+    for view in [&mut camera, &mut control] {
+        view.look_from(0.1, 0.2);
+        view.set_rig(Rig::LockOn, true);
+        settle(view, &open, 10.0 / 60.0, |_| moment);
+    }
+    assert!((camera.heading() - control.heading()).abs() < 0.01);
+}
+
 /// Choices that go on being made with nothing moving: the view hunting, or making a choice of nothing.
 fn choices_once_settled(mut camera: CameraDirector, world: &PhysicsWorld, enemy: Vec3) -> u32 {
     let script = move |_: f32| Moment::against(PLAYER, enemy);

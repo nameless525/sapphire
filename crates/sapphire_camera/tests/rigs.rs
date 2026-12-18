@@ -206,6 +206,46 @@ fn the_pitch_stays_within_its_limits() {
     }
 }
 
+#[test]
+fn a_high_target_cannot_store_a_pitch_turn_beyond_the_limit() {
+    let world = common::ground_with_at(&[], -100.0);
+    let mut camera = lock_on_director();
+    let mut frame = Moment::against(Vec3::ZERO, Vec3::new(0.0, 20.0, 1.0)).frame(1.0 / 60.0);
+    camera.update(&frame, &world);
+    frame.look.y = -0.12;
+    for _ in 0..240 {
+        camera.update(&frame, &world);
+    }
+    let held = pitch_of(&camera.pose());
+    assert!((held - camera.tuning().look.pitch_min).abs() < 0.01, "{held}");
+    frame.look.y = 0.0;
+    for _ in 0..60 {
+        let released = pitch_of(&camera.update(&frame, &world));
+        assert!(released >= held - 0.01, "released {released} from {held}");
+    }
+}
+
+#[test]
+fn a_spawn_heading_supersedes_a_pending_recenter_and_ignores_invalid_pairs() {
+    let world = open_ground();
+    let mut camera = lock_on_director();
+    let frame = Moment::against(Vec3::ZERO, Vec3::X * 5.0).frame(1.0 / 60.0);
+    camera.recenter();
+    for _ in 0..240 {
+        camera.update(&frame, &world);
+    }
+    camera.set_rig(Rig::LockOn, false);
+    camera.recenter();
+    camera.look_from(1.0, 0.1);
+    for (yaw, pitch) in [(f32::NAN, 0.0), (0.0, f32::NAN)] {
+        camera.look_from(yaw, pitch);
+        camera.cut();
+        let pose = camera.update(&Moment::alone(Vec3::ZERO).frame(1.0 / 60.0), &world);
+        assert!((yaw_of(&pose) - 1.0).abs() < 1e-4);
+        assert!((pitch_of(&pose) - 0.1).abs() < 1e-4);
+    }
+}
+
 /// Recentring turns the view behind the player and levels it, and any input ends it.
 #[test]
 fn recentring_turns_behind_the_player() {

@@ -11,7 +11,7 @@
 //! Hot reload and live link (A8, A9) can later hand an edited table to [`TierTable::from_ron`],
 //! which validates it the same way; a [`TierTable`] is valid however it was made.
 //!
-//! Every knob names the package that reads it. Drawn from today:
+//! Active knobs name the package that reads them. Drawn from today:
 //!
 //! - **Render scale** ([`Resolution`]): the scene's size as a fraction of the output, capped in
 //!   height (§3.1's internal resolutions: 1440 rows on Desktop-High, 1080 on Desktop-Low, "~1280×590
@@ -257,8 +257,9 @@ pub struct QualityTier {
     /// Froxel fog over the distance and height fog every tier has (M6 V14a, [`RenderSettings::froxels`]), in zones
     /// that opt in: the desktops'. Its kill line takes it out of `tiers.ron` if it fails.
     pub volumetric_fog: bool,
-    /// The screen-space edge pass for the environment, from the prepass's normals and IDs: a
-    /// desktop option beside the characters' inverted-hull outlines (C4) that no M1 package builds.
+    /// Reserved for a screen-space edge pass for the environment. This has no effect on
+    /// characters' inverted-hull outlines.
+    #[serde(default)]
     pub screen_space_outlines: bool,
     /// The zone texture pool in MiB (§3.4): the textures' residency budget the stage gives the asset
     /// server on this tier (M5 M2). The renderer doesn't read it.
@@ -273,7 +274,9 @@ pub struct QualityTier {
     /// passes and the compute pool's workers, which also bound it. Command buffers submit in the plan's order
     /// however many there are, so it moves no picture. The renderer doesn't read it.
     pub max_encoders: u32,
-    /// Live GPU particles at most (§3.4), for `sapphire_vfx` (M2).
+    /// Reserved for live GPU particles. CPU effects use the budget table in `sapphire_vfx`.
+    /// The active GPU limit is [`Self::stateless_particles`].
+    #[serde(default)]
     pub max_particles: u32,
     /// Stateless particles drawn at most (M6 N8b, spec §3.3's proposed row; the renderer's `vfx::stateless`):
     /// the slots the frame's stateless instances draw, the nearest instances' first, the farthest left out and
@@ -2634,12 +2637,31 @@ mod tests {
     }
 
     #[test]
+    fn omitting_reserved_fields_preserves_frame_settings() {
+        let text = SHIPPED
+            .lines()
+            .filter(|line| {
+                let line = line.trim_start();
+                !line.starts_with("screen_space_outlines:") && !line.starts_with("max_particles:")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let table = TierTable::from_ron(&text).unwrap();
+        let shipped = TierTable::shipped();
+        for tier in table.tiers() {
+            assert!(!tier.screen_space_outlines);
+            assert_eq!(tier.max_particles, 0);
+            assert_eq!(tier.render_settings(), shipped.get(tier.id).render_settings());
+        }
+    }
+
+    #[test]
     fn documents_are_checked_as_they_load() {
         let text = TierTable::shipped().to_ron().unwrap().replace("bloom_levels: 5,", "bloom_levels: 9,");
         let error = TierTable::from_ron(&text).unwrap_err().to_string();
         assert!(error.contains("bloom_levels"), "{error}");
-        // A knob left out is an error, not a silent default.
-        let text = TierTable::shipped().to_ron().unwrap().replacen("max_particles: 50000,", "", 1);
+        // The active stateless limit stays required.
+        let text = TierTable::shipped().to_ron().unwrap().replacen("stateless_particles: 24000,", "", 1);
         assert!(TierTable::from_ron(&text).is_err());
         let newer = SHIPPED.replace("version: 1", "version: 2");
         assert!(matches!(TierTable::from_ron(&newer), Err(DocumentError::TooNew { found: 2, current: 1 })));

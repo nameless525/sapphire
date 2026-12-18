@@ -26,6 +26,8 @@
 //! `cargo test -p game_app --features dev --test comes_back -- --ignored`. CI's `App tests` job runs it on
 //! lavapipe.
 
+mod drive;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -41,8 +43,8 @@ use game_ui::menus::{MenuScreen, PlayerSettings};
 use sapphire_gameplay::replay::Replay;
 use sapphire_gameplay::{FlagValues, ZoneStart};
 use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, RunOptions,
-    Scancode, Timestamp, WindowId, run_with,
+    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, Scancode,
+    Timestamp, WindowId,
 };
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_render::{RenderError, Renderer};
@@ -490,22 +492,14 @@ impl App for OutsideCaller {
 static PANICS: AtomicUsize = AtomicUsize::new(0);
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("comes_back: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        PANICS.fetch_add(1, Ordering::SeqCst);
-        previous(info);
-    }));
-    let code = run_with::<OutsideCaller>(RunOptions { background: true, headless: true });
+    let code = drive::checked::<OutsideCaller>("comes_back", || {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            PANICS.fetch_add(1, Ordering::SeqCst);
+            previous(info);
+        }));
+        Ok(())
+    });
     let panics = PANICS.load(Ordering::SeqCst);
     if panics > 0 {
         eprintln!("comes_back: {panics} panics on the way (each one aborts a shipped build); see above");

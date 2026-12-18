@@ -18,6 +18,8 @@
 
 #![allow(clippy::print_stdout, reason = "when the tier changed, for a look at CI's log")]
 
+mod drive;
+
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::process::ExitCode;
@@ -32,9 +34,7 @@ use game_flow::boot::Boot;
 use game_ui::menus::{MenuDocument, PlayerSettings};
 use sapphire_core::target::FormFactor;
 use sapphire_core::thermal::{ThermalReading, ThermalState};
-use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, SystemInfo, run_with,
-};
+use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, SystemInfo};
 use sapphire_render::quality::{QualitySettings, TierId, TierSource};
 use sapphire_rhi::wgpu;
 use sapphire_stage::{Readback, Stage, headless_gpu};
@@ -177,15 +177,5 @@ fn walk(platform: &Platform, high: TierId, slow: u32) -> Result<(), AppInitError
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("follows_the_ladder: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::main::<OutsideCaller>("follows_the_ladder")
 }

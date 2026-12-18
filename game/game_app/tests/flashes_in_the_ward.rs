@@ -29,6 +29,8 @@
 //! `cargo test -p game_app --features dev --test flashes_in_the_ward -- --ignored --nocapture`. About 3 minutes a setting
 //! on an M5's Metal.
 
+mod drive;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
@@ -38,9 +40,7 @@ use game_flow::flow::{FlowCommand, FlowState, Run};
 use game_flow::game::GameSetup;
 use game_ui::menus::{Flashes, PlayerSettings};
 use sapphire_gameplay::{EncounterPhase, Simulation};
-use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, Timestamp, run_with,
-};
+use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, Timestamp};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::wgpu;
 use sapphire_stage::{Readback, Stage};
@@ -512,19 +512,9 @@ impl App for OutsideCaller {
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("flashes_in_the_ward: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    if let Err(error) = settings().and_then(|_| part()) {
-        eprintln!("flashes_in_the_ward: {error}");
-        return ExitCode::FAILURE;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::checked::<OutsideCaller>("flashes_in_the_ward", || {
+        settings()?;
+        part()?;
+        Ok(())
+    })
 }

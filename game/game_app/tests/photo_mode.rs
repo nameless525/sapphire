@@ -20,7 +20,9 @@
 //! (`nightly-metal`), so its bounds' figures are Metal's, on Desktop-High, which it pins: an M5 stands on it, and
 //! CI's paravirtual GPU would choose Desktop-Low.
 
-use std::path::{Path, PathBuf};
+mod drive;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use game_app::{GameApp, GameShow};
@@ -31,7 +33,7 @@ use game_flow::photo::{Picture, take_picture};
 use game_ui::hud::OffscreenDisplay;
 use game_ui::menus::PlayerSettings;
 use game_ui::photo::PhotoAsk;
-use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, run_with};
+use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform};
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_stage::Stage;
 use sapphire_testkit::golden::{Image, Thresholds, compare};
@@ -284,15 +286,5 @@ impl App for OutsideCaller {
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("photo_mode: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::main::<OutsideCaller>("photo_mode")
 }

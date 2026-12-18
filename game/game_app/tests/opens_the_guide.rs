@@ -7,7 +7,8 @@
 //! Like `reaches_the_fight`, it supplies its own `main` (`harness = false`) and runs only when asked:
 //! `cargo xtask content`, then `cargo test -p game_app --test opens_the_guide -- --ignored`.
 
-use std::path::Path;
+mod drive;
+
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -19,8 +20,8 @@ use game_ui::menus::{MenuDocument, PlayerSettings};
 use sapphire_core::Name;
 use sapphire_gameplay::DialogueId;
 use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, RunOptions,
-    Scancode, Timestamp, WindowId, run_with,
+    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, Scancode,
+    Timestamp, WindowId,
 };
 use sapphire_render::quality::QualitySettings;
 use sapphire_rhi::wgpu;
@@ -166,15 +167,5 @@ impl App for Visitor {
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("opens_the_guide: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<Visitor>(RunOptions { background: true, headless: true })
+    drive::main::<Visitor>("opens_the_guide")
 }

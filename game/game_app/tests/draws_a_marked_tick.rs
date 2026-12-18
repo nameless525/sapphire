@@ -7,7 +7,9 @@
 //! (`harness = false`). It needs a GPU and cooked content: `cargo xtask content`, then
 //! `cargo test -p game_app --test draws_a_marked_tick -- --ignored`.
 
-use std::path::{Path, PathBuf};
+mod drive;
+
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use game_app::{GameApp, GameShow};
@@ -16,7 +18,7 @@ use game_flow::flow::FlowCommand;
 use game_flow::game::GameSetup;
 use game_ui::hud::OffscreenDisplay;
 use game_ui::menus::PlayerSettings;
-use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform, RunOptions, run_with};
+use sapphire_platform::{App, AppControl, AppInitError, AppMetadata, Event, Platform};
 use sapphire_render::quality::QualitySettings;
 use sapphire_stage::Stage;
 
@@ -110,15 +112,5 @@ impl App for OutsideCaller {
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("draws_a_marked_tick: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::main::<OutsideCaller>("draws_a_marked_tick")
 }

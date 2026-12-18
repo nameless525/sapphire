@@ -11,6 +11,8 @@
 //! `cargo test -p game_app --features dev --test plays_the_ward -- --ignored`. CI's `App tests` job runs it on
 //! lavapipe.
 
+mod drive;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -26,8 +28,8 @@ use sapphire_core::Name;
 use sapphire_gameplay::replay::find_scenario;
 use sapphire_gameplay::{EncounterPhase, FlagValues, ZoneStart};
 use sapphire_platform::{
-    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, RunOptions,
-    Scancode, Timestamp, WindowId, run_with,
+    App, AppControl, AppInitError, AppMetadata, Event, KeyEvent, Keycode, Modifiers, Platform, Scancode,
+    Timestamp, WindowId,
 };
 use sapphire_rhi::wgpu;
 use sapphire_serialize::AssetId;
@@ -292,15 +294,5 @@ impl App for OutsideCaller {
 }
 
 fn main() -> ExitCode {
-    if !std::env::args().any(|argument| argument == "--ignored") {
-        eprintln!("plays_the_ward: needs a GPU and cooked content; run it with --ignored");
-        return ExitCode::SUCCESS;
-    }
-    sapphire_core::log::init(Default::default(), None).expect("initialize app test logging");
-    if std::env::var_os("SAPPHIRE_CONTENT_DIR").is_none() {
-        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-        // SAFETY: nothing else runs yet: the platform's loop and its threads start below.
-        unsafe { std::env::set_var("SAPPHIRE_CONTENT_DIR", cook) };
-    }
-    run_with::<OutsideCaller>(RunOptions { background: true, headless: true })
+    drive::main::<OutsideCaller>("plays_the_ward")
 }

@@ -1655,6 +1655,52 @@ fn asking_for_levels_recooks_the_cells_and_moves_nothing_the_simulation_reads() 
     }
 }
 
+#[test]
+fn zone_mesh_keys_follow_grid_lines_and_the_proxy_material_owner() {
+    let tree = tree("zone-proxy-keys");
+    let text = sapphire_serialize::to_ron(&EnvironmentMaterial::default()).unwrap();
+    tree.write("materials/stone.material.ron", text.as_bytes());
+    let ground = r##"(piece: "#quad", scale: (16.0, 1.0, 16.0), slot: Some("stone"))"##;
+    prefab(&tree, "ground", GROUND, &["stone"], ground, &[("stone", STONE)]);
+    let write = |name, id, size| {
+        let text = zone_text(&format!(r#"placements: [(prefab: "{GROUND}", at: (10.0, 0.0, 10.0))]"#));
+        let path = tree.write(name, text.replace("16.0", &format!("{size}.0")).as_bytes());
+        let level = |triangle_ratio, max_error| optimize::LodLevel { triangle_ratio, max_error };
+        let lods = optimize::LodSettings::new(vec![level(0.5, 0.2), level(0.25, 0.4)], 0).unwrap();
+        let settings = zone::ZoneSettings { proxies: Some(lods.clone()), lods, ..Default::default() };
+        tree.sidecar(&path, id, ImportSettings::Zone(settings));
+        path
+    };
+    let proxy = |zone: AssetId| zone.sub_asset(&zone::proxy_name(CellCoord { x: 0, z: 0 }));
+    let other = AssetId::from_bytes([0x31; 16]);
+    write("town.zone.ron", ZONE, 16);
+    let copy = write("copy.zone.ron", other, 16);
+    let report = tree.cook();
+    pack_cooked(&report, &tree.dir.path().join("packs"), None).unwrap();
+    for zone in [ZONE, other] {
+        let mesh = Mesh::from_cooked(&read_aligned(&by_id(&report, proxy(zone)).output)).unwrap();
+        let material = zone.sub_asset(zone::proxy::MATERIAL_NAME);
+        assert!(
+            matches!(&mesh.materials[0].material, sapphire_assets::mesh::SlotMaterial::Asset(id) if *id == material)
+        );
+    }
+    fs::remove_file(sidecar_path(&copy)).unwrap();
+    fs::remove_file(copy).unwrap();
+    let meshes = [cell_id(cell(0, 0)), proxy(ZONE)];
+    let original = meshes.map(|id| by_id(&report, id).key);
+    for size in [32, 16] {
+        write("town.zone.ron", ZONE, size);
+        let warm = tree.cook();
+        assert_eq!(meshes.map(|id| by_id(&warm, id).key) == original, size == 16);
+        let options = CookOptions { cook: Cook::Desktop, cache: None, locked: false, editor: false };
+        let fresh = cook_dir(&tree.content(), &tree.dir.path().join("fresh"), &options).unwrap();
+        for id in meshes {
+            assert_eq!(by_id(&warm, id).output_hash, by_id(&fresh, id).output_hash);
+        }
+        pack_cooked(&warm, &tree.dir.path().join("packs"), None).unwrap();
+    }
+}
+
 /// A cell's proxy (M6 J7b), asked for in the zone's sidecar: one more mesh a cell, of its pieces and its
 /// instances' assemblies, with no full detail, named by the cooked zone by the cell's index; nothing the
 /// simulation reads moves, the cells are the bytes they were, the cook is the same bytes on one thread and on

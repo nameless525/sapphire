@@ -308,9 +308,9 @@ pub const COOKER: Stage = Stage { name: "szone", version: 2 };
 /// What merges a cell's placed prefabs into one mesh and simplifies its levels: carries the assembly
 /// importer's version, as that makes the triangles. Bump the top whenever merging or a cell's levels
 /// change output for the same pieces (2: a cell's levels lock its border and the grid's lines, M5 D6).
-pub const CELL_IMPORTER: Stage = Stage { name: "zone cell", version: (2 << 28) | assembly::IMPORTER.version };
+pub const CELL_IMPORTER: Stage = Stage { name: "zone cell", version: (3 << 28) | assembly::IMPORTER.version };
 // As `proxy::PROXY_IMPORTER`'s: past 15 the top bits would fall off.
-const _: () = assert!(CELL_IMPORTER.version >> 28 == 2 && assembly::IMPORTER.version < 1 << 28);
+const _: () = assert!(CELL_IMPORTER.version >> 28 == 3 && assembly::IMPORTER.version < 1 << 28);
 
 /// How near a line of the grid a vertex of a cell's mesh is locked at every level, in metres: well
 /// above a coordinate's rounding at the district's scale, and well below a piece's own detail.
@@ -1052,7 +1052,10 @@ impl ZonePlan {
                         }
                     })
                     .collect();
-                let encoded = postcard::to_allocvec(&recipes).expect("a piece's recipe always encodes");
+                // The simplifier pins vertices on grid lines for cells, never for the backdrop.
+                let grid = matches!(place, Place::Cell(_)).then_some(document.grid.cell_size);
+                let encoded =
+                    postcard::to_allocvec(&(recipes, grid)).expect("a piece's recipe always encodes");
                 (place, PlacePlan { pieces, recipe: blake3::hash(&encoded) })
             })
             .collect();
@@ -1900,8 +1903,11 @@ impl ZonePlan {
                 .collect();
         // Where each of its materials' tiles lies is the palette's whole order.
         let palette = self.proxy_palette();
-        let encoded = postcard::to_allocvec(&(place, instances, bindings, palette))
-            .expect("a proxy's recipe always encodes");
+        // Even a cell made entirely of instances pins its proxy to grid lines.
+        let grid = self.document.grid.cell_size;
+        let encoded =
+            postcard::to_allocvec(&(place, instances, bindings, palette, grid, self.proxy_material_id()))
+                .expect("a proxy's recipe always encodes");
         blake3::hash(&encoded)
     }
 

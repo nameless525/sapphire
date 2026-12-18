@@ -335,7 +335,8 @@ pub struct Recipe {
 /// `sapphire_math::det::mat4_inverse`, and bounds take their zeros' signs from `det::min` and `max`, so a
 /// mesh cooks to the same bytes on x86-64 and AArch64 (M4 C6).
 /// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
-pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 8 };
+/// 9: distinguish a merged mesh by the generated material IDs it binds.
+pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 9 };
 
 /// What a source's skeleton's ID is derived from.
 pub const SKELETON: &str = sapphire_assets::skeleton::SKELETON_SUB_ASSET;
@@ -5358,6 +5359,14 @@ fn merge_dependencies(
     let mut dependencies = Vec::new();
     for plan in &plans {
         dependencies.extend(plan.dependencies(&lookup).map_err(merge_error(path))?);
+        if *part == Part::Own {
+            // Only the mesh embeds this ID. Copies still share identical atlas pixels.
+            let material = merge::material_id(id, &plan.name);
+            dependencies.push(Dependency::File {
+                path: format!("#merged material {material}"),
+                hash: blake3::hash(b""),
+            });
+        }
     }
     if let Part::MergedMaterial { group } = part {
         let (plan, layout) = merge_group(path, plans, group, assets.cook, &lookup)?;
@@ -8334,6 +8343,69 @@ mod tests {
                 fs::copy(&path, &target).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn copies_share_an_atlas_but_bind_their_own_merged_material() {
+        let scratch = Scratch::new("cook_merged_owners");
+        let texture = scratch.add_texture("skin.png", ALBEDO, TextureClass::Color(Default::default()), 1);
+        ::image::RgbImage::new(64, 64).save(&texture).unwrap();
+        let skin = AnimeCharacterMaterial { base_color_map: Some(id(ALBEDO)), ..Default::default() };
+        scratch.add_material("skin.material.ron", HAIR, &skin);
+        let settings = MeshSettings {
+            materials: ["Skin", "Hair"].map(|slot| (slot.to_owned(), id(HAIR))).into(),
+            merge: vec![merge::MergeGroup {
+                name: "body".to_owned(),
+                slots: vec!["Skin".to_owned(), "Hair".to_owned()],
+                cooks: merge::Cooks::Mobile,
+            }],
+            ..Default::default()
+        };
+        let mut writer = GltfWriter::default();
+        let [skin, hair] = ["Skin", "Hair"].map(|name| writer.add_material(json!({ "name": name })));
+        let triangle = |x| Geometry {
+            positions: vec![[x, 0.0, 0.0], [x + 1.0, 0.0, 0.0], [x, 1.0, 0.0]],
+            uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let mesh = writer.add_mesh("model", &[(&triangle(0.0), Some(skin)), (&triangle(2.0), Some(hair))]);
+        let node = writer.add_node(json!({ "mesh": mesh }));
+        writer.add_root(node);
+        let bytes = writer.to_glb();
+        let sources = [("a.glb", RAMP), ("b.glb", HAIR_MASK)].map(|(name, owner)| {
+            let source = scratch.source().join(name);
+            fs::write(&source, &bytes).unwrap();
+            write_sidecar(&source, owner, ImportSettings::Gltf(settings.clone()));
+            source
+        });
+        let [a, b] = [RAMP, HAIR_MASK].map(id);
+        let desktop = scratch.cook();
+        assert_eq!(asset(&desktop, &sources[0]).key, asset(&desktop, &sources[1]).key);
+        let run = |cache| {
+            let report = scratch.cook_with(Cook::Mobile, cache);
+            crate::pack::pack_cooked(&report, &scratch.dir.path().join("packs"), None).unwrap();
+            if sources[0].exists() {
+                let [first, second] = [a, b].map(|owner| {
+                    let atlas = merge::atlas_id(owner, "body", merge::AtlasMap::BaseColor);
+                    report.assets.iter().find(|asset| asset.id == atlas).unwrap().key
+                });
+                assert_eq!(first, second);
+            }
+            for mesh in report.assets.iter().filter(|asset| [a, b].contains(&asset.id)) {
+                let expected = merge::material_id(mesh.id, "body");
+                assert!(read_mesh(&mesh.output).materials.iter().any(|slot| {
+                    matches!(&slot.material, SlotMaterial::Asset(bound) if *bound == expected)
+                }));
+            }
+            files_under(&scratch.out_for(Cook::Mobile))
+        };
+        let cold = run(true);
+        assert_eq!(cold, run(true));
+        assert_eq!(cold, run(false));
+        fs::remove_file(&sources[0]).unwrap();
+        fs::remove_file(sidecar_path(&sources[0])).unwrap();
+        assert_eq!(run(true), run(false));
     }
 
     /// spec §3.4's one-hero row cooked a copy of `content/` (M6 C12), and a merge group's key held its

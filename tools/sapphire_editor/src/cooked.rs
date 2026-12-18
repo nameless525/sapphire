@@ -140,6 +140,13 @@ impl Cook {
         Ok(None)
     }
 
+    /// A decoded zone in the current schema, upgraded as the asset server would for an older cook.
+    pub fn read_zone(&self, id: AssetId) -> Result<Option<AlignedVec>, String> {
+        self.read(id)?
+            .map(|bytes| AssetKind::Zone.upgrade(bytes).map_err(|error| format!("zone {id}: {error}")))
+            .transpose()
+    }
+
     /// The name of the pack holding `id`, as a stage mounts it: its file's stem (`zone_town`). `None` if none
     /// does.
     #[must_use]
@@ -354,6 +361,35 @@ mod tests {
                 .expect("encoded asset"),
         ])
         .expect("pack")
+    }
+
+    #[test]
+    fn an_older_cook_still_shows_its_zone_overlays() {
+        use sapphire_zone::Zone;
+        let hub = include_bytes!("../../../crates/sapphire_zone/testdata/proving_hub.v8.szone");
+        let nav = include_bytes!("../../../crates/sapphire_gameplay/baked/zones/proving_hub.snav");
+        let mut original = AlignedVec::new();
+        original.extend_from_slice(hub);
+        let upgraded = AssetKind::Zone.upgrade(original).expect("supported schema");
+        let zone = Zone::read(&upgraded).expect("current schema");
+        let navigation = *zone.simulation.navigation.as_ref().expect("the hub has navigation");
+        let id = AssetId::from_bytes([1; 16]);
+        let bytes = write_pack(vec![
+            PackAsset::encode(id, AssetKind::Zone, Codec::None, hub, Vec::new(), 1).unwrap(),
+            PackAsset::encode(navigation, AssetKind::NavMesh, Codec::None, nav, Vec::new(), 1).unwrap(),
+        ])
+        .unwrap();
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_old_zone_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("directory");
+        fs::write(dir.join("hub.spack"), bytes).expect("pack");
+        let cook = Cook::open(&dir).expect("cook");
+        assert_eq!(&cook.read(id).unwrap().unwrap()[..], &hub[..], "raw reads stay raw");
+        let outline = crate::overlay::NavOutline::read(&cook, id).unwrap().unwrap();
+        assert!(outline.polygon_count() > 0);
+        assert!(crate::water::RiverMarks::read(&cook, id).unwrap().shapes().is_empty());
+        assert!(crate::foliage::CookedFoliage::find(&cook, id).unwrap().is_none());
+        drop(cook);
+        fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]

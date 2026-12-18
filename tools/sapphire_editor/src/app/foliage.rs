@@ -537,7 +537,7 @@ impl Editor {
     fn foliage_faces(&mut self, id: AssetId) -> Result<Ground, String> {
         let zone = self.foliage_cooked(id)?.zone;
         let Some((_, Ok(cook))) = &self.foliage.cook else { unreachable!("opened by the find") };
-        let bytes = cook.read(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))?;
+        let bytes = cook.read_zone(zone)?.ok_or_else(|| format!("the cook has no zone {zone}"))?;
         let read = Zone::read(&bytes).map_err(|error| format!("zone {zone}: {error}"))?;
         let terrain = read.simulation.terrain.as_ref().map(|field| Arc::new(field.to_field()));
         let ground = match read.simulation.colliders.as_ref().copied() {

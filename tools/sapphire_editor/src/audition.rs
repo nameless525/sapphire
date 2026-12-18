@@ -1097,7 +1097,7 @@ fn zone_cues_in(cook: &Cook) -> Vec<AssetId> {
         .filter_map(|id| {
             // A zone that won't read names no cues, and its loops are held as effects': said, so the pane's
             // "an effect's" has a reason in the log.
-            let read = cook.read(id).map_err(|error| error.to_string()).and_then(|bytes| {
+            let read = cook.read_zone(id).and_then(|bytes| {
                 let bytes = bytes.ok_or_else(|| "not in the cook".to_owned())?;
                 let zone = sapphire_zone::Zone::read(&bytes).map_err(|error| error.to_string())?;
                 Ok(zone.presentation.sounds.to_native().cues())

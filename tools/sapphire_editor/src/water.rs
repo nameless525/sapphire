@@ -136,7 +136,7 @@ impl RiverMarks {
     /// The readings of the zone `zone` in `cook`: `Err` if the cook hasn't the zone or it doesn't read. A river
     /// cooked with no reading (before H3a's version) has none.
     pub fn read(cook: &Cook, zone: AssetId) -> Result<Self, String> {
-        let bytes = cook.read(zone)?.ok_or("the cook has no such zone: a save of it cooks one")?;
+        let bytes = cook.read_zone(zone)?.ok_or("the cook has no such zone: a save of it cooks one")?;
         let cooked = Zone::read(&bytes).map_err(|error| format!("the cooked zone doesn't read: {error}"))?;
         let mut rivers = Vec::new();
         for (volume, surface) in cooked.simulation.water.iter().zip(cooked.presentation.water.iter()) {

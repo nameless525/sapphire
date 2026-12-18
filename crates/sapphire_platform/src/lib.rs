@@ -210,7 +210,7 @@ pub use pacing::{PacingSource, PacingStats};
 pub use pictures::{pictures_dir, save_picture};
 pub use platform::{Platform, PlatformError};
 pub use raw_window_handle;
-pub use system::{DeviceClass, Os, SystemInfo};
+pub use system::{DeviceClass, Os, SystemInfo, is_emulator};
 pub use thermal::{
     CVARS, FORCE_HEADROOM, FORCE_LOW_POWER, FORCE_STATE, ForcedState, ForcedSwitch, ThermalReading,
     ThermalState,

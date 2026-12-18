@@ -133,7 +133,7 @@ pub use content::{Content, LaidWeather};
 pub use extract::{RenderMesh, RenderPose, RenderTransform};
 pub use frame::{
     CaptureTextures, FRAME, FrameHooks, FrameLaps, LoadingFrame, Stage, StageDesc, StageTimes, ToolFrame,
-    gpu_failure, headless_gpu, memory_ledger,
+    gpu_failure, gpu_instance, headless_gpu, memory_ledger,
 };
 pub use material_overrides::MaterialOverrides;
 pub use playable::{HeldWeapon, PlayableLook, WornPart};

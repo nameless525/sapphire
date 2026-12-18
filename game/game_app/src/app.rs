@@ -37,8 +37,8 @@ use sapphire_platform::{
 };
 use sapphire_render::quality::{QualitySettings, TierId};
 use sapphire_rhi::{
-    GpuContext, GpuContextDesc, GpuDebug, GpuInstance, GpuInstanceDesc, PipelineCacheDesc, PresentPolicy,
-    RenderSurface, SkipReason, SurfaceAcquire, SurfaceTarget,
+    GpuContext, GpuContextDesc, PipelineCacheDesc, PresentPolicy, RenderSurface, SkipReason, SurfaceAcquire,
+    SurfaceTarget,
 };
 use sapphire_save::SettingsFile;
 use sapphire_stage::Stage;
@@ -860,15 +860,7 @@ fn boot_on_device(
 ) -> Result<OnDevice, Failed> {
     let info = *platform.system_info();
     let failed = |error: AppInitError| Failed { error, lost: false };
-    // Narrow the build's defaults, never widen them: the Android emulator's Vulkan driver (gfxstream) crashes
-    // naming objects, so labels go off there and only there.
-    let base = GpuDebug::default();
-    let debug = GpuDebug {
-        object_labels: base.object_labels && !(info.is_emulator && info.os == Os::Android),
-        ..base
-    };
-    let instance = GpuInstance::new(&GpuInstanceDesc { debug, ..GpuInstanceDesc::default() })
-        .map_err(|error| failed(error.into()))?;
+    let instance = sapphire_stage::gpu_instance().map_err(failed)?;
     let handle = window.surface_handle().map_err(|error| failed(error.into()))?;
     let target = surface_target(&handle).map_err(|error| failed(error.into()))?;
     // SAFETY: this app owns the surface and drops it before SDL ends the run. The surface owns `handle`, which

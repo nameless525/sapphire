@@ -124,8 +124,10 @@ fn is_handheld() -> bool {
     false
 }
 
+/// Whether the process runs in the Android emulator or iOS Simulator. Like
+/// [`SystemInfo::is_emulator`], but available before creating a window or a host.
 #[cfg(target_os = "android")]
-fn is_emulator() -> bool {
+pub fn is_emulator() -> bool {
     use std::ffi::{CStr, c_char, c_int};
 
     /// PROP_VALUE_MAX from <sys/system_properties.h>.
@@ -144,8 +146,10 @@ fn is_emulator() -> bool {
     is_one(c"ro.boot.qemu") || is_one(c"ro.kernel.qemu")
 }
 
+/// Whether the process runs in the Android emulator or iOS Simulator. Like
+/// [`SystemInfo::is_emulator`], but available before creating a window or a host.
 #[cfg(not(target_os = "android"))]
-fn is_emulator() -> bool {
+pub fn is_emulator() -> bool {
     // The iOS Simulator is a compile-time target of its own.
     cfg!(all(target_os = "ios", target_env = "sim"))
 }

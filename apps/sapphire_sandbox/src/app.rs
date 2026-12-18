@@ -15,8 +15,8 @@ use sapphire_render::graph::{FrameGraph, GraphError, GraphExecutor};
 use sapphire_render::quality::{DeviceProfile, FrameTiming, GpuTable, Quality, TierTable};
 use sapphire_render::{AmbientOcclusion, MaterialHandle, MeshHandle, RenderSettings, Renderer};
 use sapphire_rhi::{
-    GpuContext, GpuContextDesc, GpuDebug, GpuInstance, GpuInstanceDesc, PipelineCacheDesc, PresentPolicy,
-    RenderSurface, SkipReason, SurfaceAcquire, SurfaceTarget, wgpu,
+    GpuContext, GpuContextDesc, PipelineCacheDesc, PresentPolicy, RenderSurface, SkipReason, SurfaceAcquire,
+    SurfaceTarget, wgpu,
 };
 use sapphire_time::{
     FixedStepConfig, FixedStepDriver, FixedSteps, RealClock, ScaleHandle, ScaleSource, Stopwatch,
@@ -74,8 +74,6 @@ pub struct SandboxApp {
     recovery: SurfaceRecovery,
     /// Devices lost while renderers were made, and what the next one is made with.
     losses: CreationLosses,
-    /// How the GPU stack is built, kept to rebuild it after device loss.
-    gpu_debug: GpuDebug,
     /// The surface's format, which the renderer and the overlay draw into.
     format: wgpu::TextureFormat,
     /// The quality tier, whose settings the renderer is made with, and the render scale.
@@ -139,14 +137,7 @@ impl App for SandboxApp {
         let window = platform
             .create_window(&WindowDesc { title: Self::METADATA.name.to_owned(), ..WindowDesc::default() })?;
 
-        // Narrow the build's defaults, never widen them: the Android emulator's Vulkan driver
-        // (gfxstream) crashes naming objects, so labels go off there and only there.
-        let base = GpuDebug::default();
-        let debug = GpuDebug {
-            object_labels: base.object_labels && !(info.is_emulator && info.os == Os::Android),
-            ..base
-        };
-        let mut device = create_device(platform, &window, debug)?;
+        let mut device = create_device(platform, &window)?;
         // The tier comes from the device the GPU stack runs on; the renderer is made for it.
         let profile =
             DeviceProfile::new(info.device_class, device.gpu.caps(), info.ram_mib).handheld(info.handheld);
@@ -231,7 +222,7 @@ impl App for SandboxApp {
                     losses.lost(&settings, quality.active().id, &error).map_err(AppInitError::msg)?;
                     // The old surface goes before a new one is made for the same window.
                     drop(device);
-                    device = create_device(platform, &window, debug)?;
+                    device = create_device(platform, &window)?;
                 }
                 Err(error) => return Err(error),
             }
@@ -645,7 +636,6 @@ impl App for SandboxApp {
             window,
             recovery: SurfaceRecovery::default(),
             losses,
-            gpu_debug: debug,
             format: device.format,
             quality,
             frame_limit: options.frame_limit,
@@ -1309,7 +1299,7 @@ impl SandboxApp {
         let settings = self.render_settings();
         let (content, options) = (&mut self.content, &self.options);
         let mut lost = false;
-        let stack = create_device(platform, &self.window, self.gpu_debug).and_then(|device| {
+        let stack = create_device(platform, &self.window).and_then(|device| {
             let renderer = create_renderer(
                 content,
                 &mut self.show.fight.show,
@@ -1709,8 +1699,8 @@ pub(crate) fn set_meshes(
     }
 }
 
-fn create_device(platform: &Platform, window: &Window, debug: GpuDebug) -> Result<GpuDevice, AppInitError> {
-    let instance = GpuInstance::new(&GpuInstanceDesc { debug, ..GpuInstanceDesc::default() })?;
+fn create_device(platform: &Platform, window: &Window) -> Result<GpuDevice, AppInitError> {
+    let instance = sapphire_stage::gpu_instance()?;
     let handle = window.surface_handle()?;
     let target = surface_target(&handle)?;
     // SAFETY: the surface owns `handle`, retaining the native window. App state drops the

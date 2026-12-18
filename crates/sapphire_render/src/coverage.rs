@@ -52,6 +52,7 @@ use sapphire_assets::material::{
 use sapphire_assets::mesh::{ArchivedMesh, PositionFormat};
 
 use crate::bounds::{Sphere, max_stretch};
+use crate::characters::CharacterTable;
 use crate::draw::{DrawSet, Source, ViewList, ViewLists, Walk, has_level};
 use crate::foliage_field::MAX_SCALE;
 use crate::inset::MAX_INSETS;
@@ -373,6 +374,7 @@ pub(crate) struct FieldReads<'a> {
 pub(crate) struct CoverageInputs<'a> {
     pub list: &'a DrawList,
     pub slots: &'a InstanceSlots,
+    pub characters: CharacterTable<'a>,
     pub meshes: &'a [MeshRecord],
     pub materials: &'a [MaterialRecord],
     /// The views' lists.
@@ -547,7 +549,15 @@ impl CoverageEstimate {
                 },
             };
             let deformed = if draw.deformed { DEFORMED_STRETCH } else { 1.0 };
-            let bound = density / (stretch * deformed) * meters * std::f32::consts::FRAC_1_SQRT_2;
+            // A shrinking expression transform needs finer mips. Use the finest of the
+            // material's scales for all its maps, even those an eye leaves at their own UVs.
+            let scale = match inputs.materials.get(draw.material) {
+                Some(record) if record.family == MaterialFamily::AnimeCharacter => {
+                    inputs.characters.uv_scale(draw.slot, record.slot)
+                }
+                _ => 1.0,
+            };
+            let bound = density / (stretch * deformed) * meters * std::f32::consts::FRAC_1_SQRT_2 * scale;
             if bound.is_finite() && bound > 0.0 { bound } else { 0.0 }
         });
         self.fold(draw.material, bound, draw.outline);

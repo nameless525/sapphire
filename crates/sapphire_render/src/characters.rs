@@ -769,6 +769,24 @@ impl CharacterTable<'_> {
         })
     }
 
+    /// Smallest UV scale the material's maps can see, including untransformed reads and an
+    /// eye atlas's whole transform at partial weight (anime_character.wgsl).
+    pub(crate) fn uv_scale(&self, slot: u32, material: u32) -> f32 {
+        let Some(&entry) = self.entries.get(slot as usize) else { return 1.0 };
+        if entry == 0 {
+            return 1.0;
+        }
+        let binds = &self.gpu[entry as usize].drive.binds;
+        let Some(bind) = binds.iter().find(|b| b.material[0] == material) else { return 1.0 };
+        let weight = bind.weights[1];
+        if weight <= 0.0 {
+            return 1.0;
+        }
+        bind.uv[..2]
+            .iter()
+            .fold(1.0_f32, |scale, &axis| scale.min(axis.abs()).min((1.0 + (axis - 1.0) / weight).abs()))
+    }
+
     /// Whether the character the slot actually draws has faded or dissolved all the way.
     pub(crate) fn unseen(&self, slot: u32) -> bool {
         self.entries
@@ -1866,6 +1884,15 @@ mod tests {
         let fallback = packet(&[(1, 1.0)]);
         list.push(0, &fallback.characters[0], &frame.ambient, None, &material);
         let entry = list.push(0, part, &frame.ambient, None, &material);
+        list.next = vec![entry];
+        assert_eq!(list.table().uv_scale(0, 7), 0.5);
+        assert_eq!(list.table().uv_scale(0, 3), 1.0);
+        // Halfway to a quarter-sized shape, the transform is 0.625 but the atlas reads 0.25.
+        let bind = &mut list.entries[entry as usize].drive.binds[1];
+        bind.uv = [0.625, 1.0, 0.0, 0.0];
+        bind.weights[1] = 0.5;
+        assert_eq!(list.table().uv_scale(0, 7), 0.25);
+        list.entries[entry as usize].drive.binds[1] = swapped;
         let part = &frame.characters[0];
         assert_eq!(list.shared(part, &frame, None, &material), Some(entry));
         assert_eq!(list.shared(part, &frame, None, &|_| Some(9)), None);

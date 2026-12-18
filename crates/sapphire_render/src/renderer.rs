@@ -2486,6 +2486,7 @@ impl Renderer {
         let Some(views) = self.coverage_views.take() else { return };
         self.texture_coverage.estimate(&CoverageInputs {
             list: self.scene.draw_list(),
+            characters: self.characters.table(),
             slots: self.scene.slots(),
             meshes: self.meshes.records(),
             materials: self.materials.records(),

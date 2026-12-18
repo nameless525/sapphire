@@ -254,6 +254,7 @@ pub struct CameraDirector {
     /// Seconds since look input.
     idle: f32,
     recentering: bool,
+    diving: bool,
     /// What zoom has built up to: the natural log of the factor on every rig's distance.
     zoom: f32,
     /// Where the view looks across the ground, before any shake.
@@ -422,6 +423,7 @@ impl CameraDirector {
             side: 1.0,
             idle: 0.0,
             recentering: false,
+            diving: false,
             zoom: 0.0,
             heading: 0.0,
             pivot_across: Follow::new(Vec2::ZERO),
@@ -472,6 +474,12 @@ impl CameraDirector {
         if matches!(rig, Rig::Combat | Rig::LockOn | Rig::Climb | Rig::Glide | Rig::Swim) {
             self.wanted[rig as usize] = on;
         }
+    }
+
+    /// A dive uses the swim rig but follows height as quickly as horizontal motion. At the surface
+    /// the slower height spring filters out the stroke. Set alongside [`Self::set_rig`] each frame.
+    pub fn set_diving(&mut self, diving: bool) {
+        self.diving = diving;
     }
 
     /// A rig's current share of the view, 0 to 1. Its weight is a spring, and this eases in and out of
@@ -1122,7 +1130,11 @@ impl CameraDirector {
         for (tuning, rig) in [(&self.tuning.glide, Rig::Glide), (&self.tuning.swim, Rig::Swim)] {
             let weight = self.weight(rig);
             if weight > 0.0 {
-                shot = shot.mixed(&Shot::following(tuning, anchor, &shot), weight);
+                let mut follow = Shot::following(tuning, anchor, &shot);
+                if rig == Rig::Swim && self.diving {
+                    follow.pivot_height_half_life = follow.pivot_height_half_life.min(follow.pivot_half_life);
+                }
+                shot = shot.mixed(&follow, weight);
             }
         }
         shot

@@ -2079,6 +2079,7 @@ impl ArenaActors {
         if let (Some(camera), Some(aspect)) = (&mut self.camera, aspect) {
             // A traversal mode's rig takes the view while it lasts, from the framing rigs.
             let traversing = traversal_rig(mode);
+            camera.director.set_diving(mode == TraversalMode::Diving);
             for rig in TRAVERSAL_RIGS {
                 camera.director.set_rig(rig, traversing == Some(rig));
             }

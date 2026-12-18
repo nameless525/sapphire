@@ -718,17 +718,13 @@ fn course_swim() -> Vec<SwimFrame> {
 /// The swim's rig in play (M6 A19, A20's rig on a real swimmer): on the frames of `course-swim`, on while she's
 /// in the water as the arena sets it, from a second after each time she comes in, the rig keeps her in the safe
 /// frame at the surface and comes round behind her once she has swum one way a while, keeps its eye over the
-/// pool's floor, and lets go when she climbs out. Under the surface it keeps her only near the frame, a looser
-/// line this test measures and holds rather than the safe frame: the dive drops her 1.25 m in 0.6 s, and the rig's
-/// height follows at `swim`'s `pivot_height_half_life` (0.6 s), slow on purpose so a stroke's bob stays out of the
-/// view, so her feet pass the frame's foot on the way down (1.23 of the half height at tick 1512, the dive's end;
-/// still 1.0 at 1542, half a second after it) and the rig sits 0.134 rad off her back at the floor (tick 1544).
-/// Owed: a rig that follows a dive's drop faster than a stroke's bob.
+/// pool's floor, and lets go when she climbs out.
+/// The faster vertical response on a dive keeps the whole body in frame through the descent.
 #[test]
 fn the_swim_rig_frames_the_course_swimmer_at_the_surface_and_under() {
     // The looser line under the surface: the share of the screen's half width and height her body may use, and
     // how far off her back the rig may sit.
-    const UNDER: Vec2 = Vec2::new(0.9, 1.3);
+    const UNDER: Vec2 = Vec2::new(0.9, 1.0);
     const UNDER_OFF: f32 = 0.2;
     let frames = course_swim();
     assert!(frames.len() > 150, "{} frames", frames.len());
@@ -757,6 +753,7 @@ fn the_swim_rig_frames_the_course_swimmer_at_the_surface_and_under() {
         let tick = first + t * 60.0;
         // The arena's rule: the water's modes turn the swim's rig on.
         camera.set_rig(Rig::Swim, frame.in_water);
+        camera.set_diving(frame.diving);
         let moment = Moment { player_yaw: frame.yaw, ..Moment::alone(frame.feet) };
         let pose = camera.update(&moment.frame(dt), &world);
         common::assert_finite_pose(&pose);

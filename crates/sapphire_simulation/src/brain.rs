@@ -887,13 +887,15 @@ pub(crate) fn think(
 #[cfg(test)]
 mod numeric_tests {
     use super::*;
-    use sapphire_moves::{BrainDocument, EnemyDocument, EnemyMind, MoveSetDocument, Reach};
+    use sapphire_moves::{BrainDocument, EnemyMind, Reach};
 
     #[test]
     fn a_foe_without_a_finite_position_cannot_claim_the_first_score() {
-        use crate::{ActorSpawn, Simulation, TickActions, replay};
+        use crate::{ActorSpawn, Simulation, TickActions, fixtures};
         let mut sim = Simulation::new(Default::default());
-        let set = replay::add_warrior(&mut sim).unwrap();
+        let doc = fixtures::slice();
+        let set = sim.add_move_set(doc.compile().unwrap());
+        sim.add_enemy(set, fixtures::enemy().compile(&doc).unwrap().mind).unwrap();
         let spawn =
             ActorSpawn { moves: Some(set), faction: Faction::new(1).unwrap(), ..ActorSpawn::default() };
         sim.spawn(ActorSpawn { position: Vec3::new(f32::NAN, 0.0, 0.0), ..spawn }).unwrap();
@@ -906,14 +908,10 @@ mod numeric_tests {
 
     #[test]
     fn a_benched_brain_makes_no_decisions_or_random_draws() {
-        use crate::{ActorSpawn, PartyTuning, Simulation, TickActions, replay};
+        use crate::{ActorSpawn, PartyTuning, Simulation, TickActions, fixtures};
         let mut sim = Simulation::new(Default::default());
-        let doc = replay::party_document(0).unwrap();
-        let mind = EnemyDocument::parse(include_str!("../../sapphire_moves/test_content/slice.enemy.ron"))
-            .unwrap()
-            .compile(&doc)
-            .unwrap()
-            .mind;
+        let doc = fixtures::party(0);
+        let mind = fixtures::enemy().compile(&doc).unwrap().mind;
         let set = sim.add_move_set(doc.compile().unwrap());
         sim.add_enemy(set, mind).unwrap();
         let spawn =
@@ -935,14 +933,15 @@ mod numeric_tests {
         assert_eq!(sim.stats().intents_pressed, 0);
     }
 
-    /// The warrior as a kind of enemy (M3 B3), its first brain changed by `edit`.
+    /// A brain with a choice between two attacks.
     fn warrior_with(edit: impl FnOnce(&mut BrainDocument)) -> EnemyMind {
-        let moves = MoveSetDocument::parse(include_str!("../../../content/combat/enemy/warrior.moves.ron"))
-            .expect("parses");
-        let mut enemy = EnemyDocument::parse(include_str!("../../../content/combat/enemy/warrior.enemy.ron"))
-            .expect("parses");
-        let first = enemy.brain.clone();
-        edit(enemy.brains.get_mut(&first).expect("its first brain"));
+        let moves = crate::fixtures::slice();
+        let mut enemy = crate::fixtures::enemy();
+        let brain = enemy.brains.get_mut(&enemy.brain).unwrap();
+        let mut heavy = brain.attacks[0].clone();
+        heavy.intent = "heavy".to_owned();
+        brain.attacks.push(heavy);
+        edit(brain);
         enemy.compile(&moves).expect("compiles").mind
     }
 

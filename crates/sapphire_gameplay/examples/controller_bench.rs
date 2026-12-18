@@ -18,7 +18,7 @@
 
 #![allow(clippy::print_stdout, reason = "a bench's output is what it's for")]
 
-#[path = "../tests/support/mesh_arena.rs"]
+#[path = "../../sapphire_simulation/tests/support/mesh_arena.rs"]
 mod mesh_arena;
 #[path = "../../sapphire_physics/examples/support/rounds.rs"]
 mod rounds;

@@ -1,6 +1,7 @@
 //! A scripted fight for the simulation's tests, the same one the replay suite records: the test
 //! content's moves, with buttons that slow clocks and spawn actors, on a fixed schedule.
 
+#[path = "../../../sapphire_simulation/tests/support/mesh_arena.rs"]
 pub mod mesh_arena;
 pub mod terrain;
 

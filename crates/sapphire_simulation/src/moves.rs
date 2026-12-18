@@ -98,6 +98,12 @@ const LONG_WARP_TICKS: u32 = 120;
 pub struct MoveSetId(pub(crate) u32);
 
 impl MoveSetId {
+    /// The ID of the set at this zero-based position in registration order.
+    #[must_use]
+    pub const fn from_raw(index: u32) -> Self {
+        Self(index)
+    }
+
     /// This ID's number, as state checksums and tools show it.
     #[must_use]
     pub const fn raw(self) -> u32 {
@@ -280,7 +286,7 @@ impl MoveLibrary {
     }
 
     /// A document consumes this before registration so its edited set drives cinematic discovery.
-    pub(crate) fn take_stand_in(&mut self, id: MoveSetId) -> Option<MoveSet> {
+    pub fn take_stand_in(&mut self, id: MoveSetId) -> Option<MoveSet> {
         let index = self.stand_ins.iter().position(|(stands_for, _)| *stands_for == id)?;
         Some(self.stand_ins.swap_remove(index).1)
     }

@@ -6,7 +6,7 @@
 //! [`Simulation::add_dialogue`](crate::Simulation::add_dialogue), between steps, where it allocates and
 //! goes in [`tables_hash`](crate::Simulation::tables_hash). An effect is applied with
 //! [`Simulation::apply_dialogue_effect`](crate::Simulation::apply_dialogue_effect), between steps, and a
-//! replay records it as a [`ReplayCommand::Dialogue`](crate::replay::ReplayCommand): something a player
+//! replay records it as a `ReplayCommand::Dialogue`: something a player
 //! did, which a run's own state can't tell, so it's input. Its writes follow from the dialogue's digest.
 
 use sapphire_dialogue::{DialogueError, DialogueSimulation, EffectId};

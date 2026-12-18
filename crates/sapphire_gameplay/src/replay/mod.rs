@@ -31,6 +31,8 @@
 //! assert_eq!(recorded.first_difference(&player.finish().trail), None);
 //! ```
 
+#[cfg(test)]
+mod body_tests;
 mod chase;
 mod checksums;
 pub mod cinematics;

@@ -47,7 +47,7 @@ pub const QUEUE_LEN: usize = 64;
 pub const MAX_HOOK_EVENTS: usize = 64;
 
 /// The scripts a fight starts from in place of what its scenario compiled in, by source file name: the newest
-/// live edits, which [`LiveMoves::start`](crate::replay::LiveMoves::start) puts in a simulation before its
+/// live edits, which `LiveMoves::start` puts in a simulation before its
 /// scenario's setup runs, for whoever binds a script there to read. Text only: cooking it is
 /// `sapphire_script`'s. A fight with no edits has no such resource.
 #[derive(Resource, Clone, Debug, Default, PartialEq, Eq)]

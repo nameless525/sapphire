@@ -287,8 +287,8 @@ impl Simulation {
         }
     }
 
-    /// Only `FightWorld` calls this: its private Simulation cannot gain arbitrary systems, resources,
-    /// navigation or timelines. Keep this list aligned with new() and the canonical state writer.
+    /// Only `FightWorld` calls this. After setup it cannot gain systems, resources, navigation
+    /// or timelines. Keep this list aligned with new() and the canonical state writer.
     /// Schedules/queries have no gameplay Local state or change-detection filters to reset.
     pub(crate) fn restart_builtin_fight(&mut self, config: SimConfig) {
         self.run_generation = self.run_generation.wrapping_add(1);
@@ -376,6 +376,22 @@ impl Simulation {
                 panic!("the combat schedule doesn't build: {}", error.to_string(schedule.graph(), world));
             }
         });
+    }
+
+    /// Adds a resolver that runs after hits and perfect dodges have forced reactions.
+    pub fn add_after_dodges<M>(&mut self, system: impl IntoScheduleConfigs<ScheduleSystem, M>) {
+        self.add_combat_system(CombatSet::Resolve, system.after(resolve::fire_perfect_dodges));
+    }
+
+    /// Preserves historical tick and collision behavior when loading older recordings.
+    pub fn use_legacy_timing(&mut self) {
+        self.insert_resource(LegacyTiming);
+    }
+
+    /// Whether the simulation observes the original recording rules.
+    #[must_use]
+    pub fn uses_legacy_timing(&self) -> bool {
+        self.world().contains_resource::<LegacyTiming>()
     }
 
     /// Gives this simulation what scripts need, between steps: [`ScriptWorld`], and the systems either side
@@ -552,8 +568,8 @@ impl Simulation {
 
     /// Makes `set` what the set added as `id` will be, whatever it's added with, before a scenario sets up:
     /// revision 0, with whatever its setup spawns and draws from it taking its numbers, as if the scenario
-    /// had loaded it (see [`LiveMoves`](crate::replay::LiveMoves)).
-    pub(crate) fn stand_in_move_set(&mut self, id: MoveSetId, set: MoveSet) {
+    /// had loaded it (see `LiveMoves`).
+    pub fn stand_in_move_set(&mut self, id: MoveSetId, set: MoveSet) {
         self.ecs.world_mut().resource_mut::<MoveLibrary>().stand_in(id, set);
     }
 
@@ -580,7 +596,7 @@ impl Simulation {
 
     /// Makes `tuning` the table, before the first step and the first body, and says whether that changed
     /// anything: if it did, so did [`Self::tables_hash`], bodies or none. A running fight's bodies keep what
-    /// they were bound on, so a new table reaches the next fight ([`crate::replay::LiveMoves::set_bodies`]).
+    /// they were bound on, so a new table reaches the next fight (`LiveMoves::set_bodies`).
     pub fn tune_bodies(&mut self, tuning: BodyTuning) -> Result<bool, BodyAttachError> {
         if self.tick() != 0 || self.ecs.world().contains_resource::<BodyAuthority>() {
             return Err(BodyAttachError::TableInUse);
@@ -691,7 +707,7 @@ impl Simulation {
     }
 
     /// Makes `tuning` the weights, between steps. Says whether that changed anything: if it did, so did
-    /// [`Self::tables_hash`], so a file recording this run has to end ([`crate::replay::Recording`]).
+    /// [`Self::tables_hash`], so a file recording this run has to end (`Recording`).
     pub fn tune_targeting(&mut self, tuning: TargetingTuning) -> bool {
         let mut current = self.ecs.world_mut().resource_mut::<TargetingTuning>();
         let changed = *current != tuning;
@@ -708,7 +724,7 @@ impl Simulation {
 
     /// Makes `strength` how hard auto-target pulls, between steps, as a player's setting does. Says whether
     /// that changed anything: if it did, [`Self::tables_hash`] takes the weights it chose. A recording keeps
-    /// it as a command ([`crate::replay::Recording::set_auto_target`]), so a replay chooses as its run did.
+    /// it as a command (`Recording::set_auto_target`), so a replay chooses as its run did.
     pub fn set_auto_target(&mut self, strength: AutoTarget) -> bool {
         let changed = *self.ecs.world().resource::<AutoTarget>() != strength;
         if changed {
@@ -726,7 +742,7 @@ impl Simulation {
 
     /// Makes `step` how far the timing assist widens, between steps, as a player's setting does. Says whether
     /// that changed anything: if it did, [`Self::tables_hash`] takes the step and its numbers, or, turned off,
-    /// none. A recording keeps it as a command ([`crate::replay::Recording::set_timing_assist`]), so a replay
+    /// none. A recording keeps it as a command (`Recording::set_timing_assist`), so a replay
     /// widens as its run did.
     pub fn set_timing_assist(&mut self, step: TimingAssist) -> bool {
         let changed = *self.ecs.world().resource::<TimingAssist>() != step;
@@ -918,7 +934,7 @@ impl Simulation {
 
     /// Puts the zone's player back at a checkpoint, between steps, by [`Self::teleport`]: the soft-locked
     /// actor on the field with the lowest ID. Returns who that was. A replay records it as
-    /// [`crate::replay::ReplayCommand::ReturnTo`].
+    /// `ReplayCommand::ReturnTo`.
     ///
     /// # Errors
     ///
@@ -1023,17 +1039,16 @@ impl Simulation {
     }
 
     /// Opt this character into grounded jump preparation during scenario setup.
-    pub(crate) fn prepare_standing_jump(&mut self, actor: ActorId) {
+    /// Returns false without changing anything for an unknown actor.
+    pub fn prepare_standing_jump(&mut self, actor: ActorId) -> bool {
         let world = self.ecs.world_mut();
-        let entity = world.resource::<ActorTable>().entity(actor).expect("the player was spawned");
-        world
-            .get_mut::<CharacterController>(entity)
-            .expect("the player has a controller")
-            .state
-            .jump_preparation = Some(SimDuration::ZERO);
+        let Some(entity) = world.resource::<ActorTable>().entity(actor) else { return false };
+        let Some(mut controller) = world.get_mut::<CharacterController>(entity) else { return false };
+        controller.state.jump_preparation = Some(SimDuration::ZERO);
         if let Err(index) = self.standing_jump_actors.binary_search(&actor) {
             self.standing_jump_actors.insert(index, actor);
         }
+        true
     }
 
     /// What an actor moves by now: its set's `movement`, if its document has one, and otherwise the
@@ -1178,6 +1193,13 @@ impl Simulation {
     #[must_use]
     pub fn checksum(&self) -> u64 {
         checksum::state_checksum(self.ecs.world())
+    }
+
+    /// Checksums just the baseline state, omitting the fixed body and overhead delivery identity
+    /// for diagnostic comparisons. Replay verification uses [`Self::checksum`].
+    #[must_use]
+    pub fn checksum_without_body(&self) -> u64 {
+        checksum::legacy_state(self.ecs.world()).finish()
     }
 
     /// Fixed steps run so far.
@@ -1481,7 +1503,7 @@ impl Simulation {
     }
 
     /// Starts a timeline, between steps: it does nothing until the next. A replay records this, as a
-    /// [`ReplayCommand`](crate::replay::ReplayCommand). The `timeline` module's docs say why there's no way to
+    /// `ReplayCommand`. The `timeline` module's docs say why there's no way to
     /// stop or skip one here.
     pub fn play_timeline(&mut self, id: TimelineId) -> Result<(), TimelinePlayError> {
         let world = self.ecs.world_mut();
@@ -1518,6 +1540,18 @@ impl Simulation {
         self.add_dialogue_asset(dialogue, None)
     }
 
+    /// Registers the effects and script requirement of a complete cooked dialogue.
+    pub fn add_cooked_dialogue(
+        &mut self,
+        dialogue: sapphire_dialogue::Dialogue,
+        asset: AssetId,
+    ) -> Result<DialogueId, DialogueError> {
+        let needs_scripts = dialogue.needs_scripts();
+        let id = self.add_dialogue_asset(dialogue.simulation, Some(asset))?;
+        self.resource_mut::<DialogueLibrary>().needs_scripts |= needs_scripts;
+        Ok(id)
+    }
+
     /// Loads a dialogue with its presentation asset, which stays outside the simulation's hashes.
     pub fn add_dialogue_asset(
         &mut self,
@@ -1540,7 +1574,7 @@ impl Simulation {
     }
 
     /// Applies one of a loaded dialogue's effects, between steps: its flags are set from the next step on.
-    /// A replay records this, as a [`ReplayCommand::Dialogue`](crate::replay::ReplayCommand). The
+    /// A replay records this, as a `ReplayCommand::Dialogue`. The
     /// `dialogue` module's docs say why nothing else of a dialogue reaches here.
     pub fn apply_dialogue_effect(&mut self, effect: DialogueEffect) -> Result<(), DialogueEffectError> {
         let world = self.ecs.world_mut();
@@ -1649,12 +1683,9 @@ impl Simulation {
 }
 
 /// Whatever holds a simulation and can lend its hook frame read-only between steps
-/// ([`Simulation::read_only_frame`]): the simulation itself, and a replay's [`Recording`] or [`Player`] of
+/// ([`Simulation::read_only_frame`]): the simulation itself, and a replay's `Recording` or `Player` of
 /// one, which don't hand theirs out to be changed. How a dialogue's condition is asked of whichever a
 /// caller has.
-///
-/// [`Recording`]: crate::replay::Recording
-/// [`Player`]: crate::replay::Player
 pub trait LendsFrame {
     /// See [`Simulation::read_only_frame`].
     fn read_only_frame<R, T>(&mut self, ask: impl FnOnce(&mut R, &mut HookFrame) -> T) -> Option<T>

@@ -238,7 +238,7 @@ pub struct HitStats {
 ///
 /// ```
 /// use sapphire_core::Name;
-/// use sapphire_gameplay::{ActorId, ActorTransform, Faction, HitQuery, HurtboxId, OwnerStep, VolumeSweep};
+/// use sapphire_simulation::{ActorId, ActorTransform, Faction, HitQuery, HurtboxId, OwnerStep, VolumeSweep};
 /// use sapphire_math::Vec3;
 /// use sapphire_moves::{BakedPath, PathSample};
 /// use sapphire_physics::{GroupMask, PhysicsWorld, Shape};

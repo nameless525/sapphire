@@ -850,20 +850,59 @@ pub(crate) fn direct(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::replay::{SCENARIOS, find_scenario};
     use crate::simulation::Simulation;
+    use sapphire_zone::{EncounterDocument, Zone, ZoneDocument, ZoneGeometry};
 
     /// What's changed, and how.
     type Flip = (&'static str, fn(&mut SimZone));
 
-    /// A fight well into its waves, with a token out.
+    /// A trigger, a wave and a fighter holding a token.
     fn running() -> Simulation {
-        let scenario = find_scenario(&SCENARIOS, "arena-waves").expect("listed");
-        let (mut sim, _) = scenario.start(scenario.config).expect("sets up");
-        while sim.zone().expect("it has one").encounters()[0].tokens_held() == 0 {
+        let zone = ZoneDocument::from_ron(
+            r#"(
+            type:"sapphire::zone::ZoneDocument",version:2,data:(
+                grid:(cell_size:16.0),
+                spawners:[(name:"foe", position:(0.0,0.0,1.0), yaw_degrees:180.0, spawns:"slice")],
+                triggers:[(name:"start",position:(0.0,0.0,0.0), volume:Sphere(radius:2.0), event:"entered")],
+                encounters:["8e62f1d9-b3c7-4a58-a14e-37c90d5fb186"],
+            ),
+        )"#,
+        )
+        .unwrap()
+        .cook(ZoneGeometry::default())
+        .unwrap()
+        .to_cooked()
+        .unwrap();
+        let encounter = EncounterDocument::from_ron(
+            r#"(
+            type:"sapphire::zone::EncounterDocument",version:1,data:(
+                starts_on:"entered", faction:2, tokens:2, token_rest:30,
+                waves:[(when:Start, gap:0, spawners:["foe"])],
+            ),
+        )"#,
+        )
+        .unwrap()
+        .cook()
+        .unwrap()
+        .to_cooked()
+        .unwrap();
+        let mut sim = Simulation::new(Default::default());
+        let doc = crate::fixtures::slice();
+        let id = sim.add_move_set(doc.compile().unwrap());
+        sim.add_enemy(id, crate::fixtures::enemy().compile(&doc).unwrap().mind).unwrap();
+        let player = sim
+            .spawn(ActorSpawn { moves: Some(id), faction: Faction::new(1).unwrap(), ..Default::default() })
+            .unwrap();
+        sim.give_soft_lock(player);
+        let cast = ZoneCast { moves: &[("slice", id)], controller: None };
+        sim.set_zone(Zone::read(&zone).unwrap(), cast, |_| Some(&encounter)).unwrap();
+        for _ in 0..120 {
             sim.step(&crate::TickActions::NEUTRAL);
+            if sim.zone().unwrap().encounters()[0].tokens_held() > 0 {
+                return sim;
+            }
         }
-        sim
+        panic!("the spawned fighter never attacked")
     }
 
     /// Every field of what a director does goes in the checksum, and what only reports on it doesn't.
@@ -877,7 +916,7 @@ mod tests {
             ("spawned", |zone| zone.encounters[0].spawned += 1),
             ("the wave's start", |zone| zone.encounters[0].wave_at += 1),
             ("the next spawn", |zone| zone.encounters[0].spawn_at += 1),
-            ("who a fighter is", |zone| zone.encounters[0].fighters[6] = ActorId::from_raw(99)),
+            ("who a fighter is", |zone| zone.encounters[0].fighters[0] = ActorId::from_raw(99)),
             ("woken", |zone| zone.encounters[0].woken += 1),
             ("a token's holder", |zone| zone.encounters[0].slots[1].holder = ActorId::from_raw(99)),
             ("a token's rest", |zone| zone.encounters[0].slots[1].ready_at += 1),

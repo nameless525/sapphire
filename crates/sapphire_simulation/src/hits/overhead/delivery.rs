@@ -248,22 +248,16 @@ mod tests {
         use sapphire_math::Vec3;
 
         use crate::hits::{DodgedSwing, HitQuery};
-        use crate::replay::{SCENARIOS, find_scenario};
 
-        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
-        let (simulation, cast) = scenario.start(scenario.config).unwrap();
-        let [target, attacker] = cast[..2].try_into().unwrap();
-        let set = simulation.actor(attacker).unwrap().moves.set.unwrap();
-        let library = simulation.move_library();
-        let (index, _) = library.current(set).unwrap().find(OVERHEAD).unwrap();
-        let target_set = simulation.actor(target).unwrap().moves.set.unwrap();
-        let movement = MoveRef { set, index, revision: library.current_revision(set).unwrap() };
+        let target = ActorId::from_raw(1).unwrap();
+        let attacker = ActorId::from_raw(2).unwrap();
+        let movement = MoveRef { set: MoveSetId(1), index: 0, revision: 0 };
         let route = Route {
             attacker,
             target: HurtboxId::new(target, 0).unwrap(),
             movement,
-            target_set,
-            target_revision: library.current_revision(target_set).unwrap(),
+            target_set: MoveSetId(0),
+            target_revision: 0,
             body: sapphire_moves::Shape::Sphere { radius: 0.3 },
             fingerprint: 0,
         };

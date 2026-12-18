@@ -27,7 +27,7 @@
 //!
 //! # What's recorded
 //!
-//! A replay records the [`ReplayCommand`](crate::replay::ReplayCommand)s, and pins what they refer to through `tables_hash`. A run's
+//! A replay records the `ReplayCommand`s, and pins what they refer to through `tables_hash`. A run's
 //! beats follow from those, on the steps they fell on, rather than each being recorded as it fired: that
 //! would be recording what the simulation did, which a replay exists to check.
 //!

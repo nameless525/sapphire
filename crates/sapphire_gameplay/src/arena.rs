@@ -23,7 +23,7 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::AlignedVec;
 use serde::{Deserialize, Serialize};
 
-use crate::controller::ControllerProfile;
+use crate::ControllerProfile;
 
 /// The collider document, as this build holds it.
 const COLLIDERS: &str = include_str!("../../../content/arena/square.colliders.ron");

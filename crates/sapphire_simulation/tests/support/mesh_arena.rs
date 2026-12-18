@@ -4,9 +4,9 @@
 
 #![allow(dead_code, reason = "each test binary uses part of this")]
 
-use sapphire_gameplay::{ActorActions, ActorId, Buttons, ControllerProfile, Stick, TickActions};
 use sapphire_math::{Vec2, Vec3};
 use sapphire_physics::{ColliderId, Group, GroupMask, Pose, Shape, StaticCollider, StaticShape};
+use sapphire_simulation::{ActorActions, ActorId, Buttons, ControllerProfile, Stick, TickActions};
 
 const WORLD: GroupMask = Group::World.mask();
 

@@ -13,12 +13,10 @@ use sapphire_moves::{MoveSet, MoveSetDocument, MoveSetError};
 
 use super::play::RunStart;
 use super::scenario::{Scenario, ScenarioError, document_file_name};
-use crate::actors::ActorId;
 use crate::body::BodyTuning;
-use crate::moves::MoveSetId;
 use crate::script::ScriptEdits;
-use crate::simulation::{SimConfig, Simulation};
 use crate::targeting::TargetingTuning;
+use crate::{ActorId, MoveSetId, SimConfig, Simulation};
 
 /// What an edited document became.
 #[derive(Clone, Debug)]
@@ -52,10 +50,7 @@ pub fn compile_document(text: &str, running: Option<&MoveSet>) -> Result<LiveSet
 pub struct LiveMoves {
     /// By file name. A handful at most, so a list.
     latest: Vec<(String, MoveSet)>,
-    /// `None` runs on [`TargetingTuning::shipped`].
-    targeting: Option<TargetingTuning>,
-    /// `None` runs on [`BodyTuning::shipped`].
-    bodies: Option<BodyTuning>,
+    pub(super) tuning: sapphire_simulation::fight::FightTuning,
     /// Scripts' newest sources, for a setup that binds one (M3 L3).
     scripts: ScriptEdits,
 }
@@ -77,13 +72,13 @@ impl LiveMoves {
 
     /// Makes `tuning` the weights a new fight starts on: a game's own, or the newest edit of them.
     pub fn set_targeting(&mut self, tuning: TargetingTuning) {
-        self.targeting = Some(tuning);
+        self.tuning.targeting = Some(tuning);
     }
 
     /// Makes `tuning` the table a new fight's bodies solve their feet and look by: a game's own, or the newest
     /// edit of it. A fight under way keeps the table its bodies were bound on.
     pub fn set_bodies(&mut self, tuning: BodyTuning) {
-        self.bodies = Some(tuning);
+        self.tuning.bodies = Some(tuning);
     }
 
     /// Keeps `source` as the newest edit of the script with this file name, which a new fight's setup binds
@@ -97,15 +92,6 @@ impl LiveMoves {
     #[must_use]
     pub fn latest_script(&self, file_name: &str) -> Option<&str> {
         self.scripts.source(file_name)
-    }
-
-    pub(super) fn install_tuning(&self, sim: &mut Simulation) {
-        if let Some(tuning) = self.targeting {
-            sim.tune_targeting(tuning);
-        }
-        if let Some(tuning) = self.bodies {
-            sim.tune_bodies(tuning).expect("a new simulation has taken no step and bound no body");
-        }
     }
 
     /// A new simulation of `scenario` with `config`, as a build with these edits in its documents would
@@ -127,10 +113,9 @@ impl LiveMoves {
         config: SimConfig,
         start: &RunStart,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
-        let mut sim = Simulation::new(config);
-        self.install_tuning(&mut sim);
+        let mut sim = self.tuning.start(config);
         for (index, path) in scenario.documents.iter().enumerate() {
-            let id = u32::try_from(index).ok().map(MoveSetId);
+            let id = u32::try_from(index).ok().map(MoveSetId::from_raw);
             if let (Some(id), Some(set)) = (id, self.latest(document_file_name(path))) {
                 sim.stand_in_move_set(id, set.clone());
             }
@@ -158,9 +143,9 @@ mod tests {
     };
     use super::super::{PlayError, Player, Recording, Replay};
     use super::*;
-    use crate::actors::ActorSpawn;
-    use crate::controller::ControllerProfile;
-    use crate::moves::Tuned;
+    use crate::ActorSpawn;
+    use crate::ControllerProfile;
+    use crate::Tuned;
 
     /// The script of someone tuning a move: a light press every so often.
     fn attempts() -> &'static Script {
@@ -345,7 +330,7 @@ mod tests {
         }
         let (mut plain_sim, _) = duel().start(duel().config).expect("sets up");
         assert_ne!(tuned.simulation().tables_hash(), plain_sim.tables_hash());
-        plain_sim.step(&crate::actions::TickActions::NEUTRAL);
+        plain_sim.step(&crate::TickActions::NEUTRAL);
         let hash = tuned.simulation().tables_hash();
         let (replay, played) = tuned.finish();
         assert_eq!(replay.tables_hash(), hash);
@@ -602,8 +587,12 @@ mod tests {
         const WARRIOR: &str = "warrior.moves.ron";
         let scenario = find_scenario(&SCENARIOS, "arena-captain").expect("listed");
         let sets: Vec<MoveSetId> = scenario.sets_of(WARRIOR).collect();
-        assert_eq!(sets, [MoveSetId(1), MoveSetId(2)], "the warrior's, then the captain's copy");
-        assert_eq!(scenario.set_of(WARRIOR), Some(MoveSetId(1)));
+        assert_eq!(
+            sets,
+            [MoveSetId::from_raw(1), MoveSetId::from_raw(2)],
+            "the warrior's, then the captain's copy"
+        );
+        assert_eq!(scenario.set_of(WARRIOR), Some(MoveSetId::from_raw(1)));
 
         let (sim, _) = scenario.start(scenario.config).expect("sets up");
         let mut document = MoveSetDocument::parse(WARRIOR_MOVES).expect("parses");
@@ -618,7 +607,10 @@ mod tests {
         for set in sets {
             assert!(next.move_library().is_current(set, &edited), "{set:?}");
         }
-        assert!(next.move_library().mind(MoveSetId(2)).is_some(), "the copy is still the captain's");
+        assert!(
+            next.move_library().mind(MoveSetId::from_raw(2)).is_some(),
+            "the copy is still the captain's"
+        );
     }
 
     /// A document's issues name the move and the track: it's what a person hears from `link push`.
@@ -643,7 +635,7 @@ mod tests {
             assert_eq!(library.set_count(), scenario.documents.len(), "{}", scenario.name);
             for (index, path) in scenario.documents.iter().enumerate() {
                 let text = std::fs::read_to_string(root.join(path)).expect(path);
-                let id = MoveSetId(u32::try_from(index).expect("a set's number"));
+                let id = MoveSetId::from_raw(u32::try_from(index).expect("a set's number"));
                 assert!(scenario.sets_of(document_file_name(path)).any(|set| set == id), "{path}");
                 // Moves that name clips read the tables they run on, which is how a live edit reads them,
                 // and everything else about the document has to match. `player_moves` is a cooked copy,

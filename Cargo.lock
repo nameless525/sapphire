@@ -4615,7 +4615,6 @@ version = "0.2.0"
 dependencies = [
  "bevy_ecs",
  "bevy_reflect",
- "profiling",
  "ron",
  "sapphire_assets",
  "sapphire_body_pose",
@@ -4632,6 +4631,7 @@ dependencies = [
  "sapphire_save",
  "sapphire_scenario",
  "sapphire_serialize",
+ "sapphire_simulation",
  "sapphire_synthetic_zone",
  "sapphire_time",
  "sapphire_timeline",
@@ -5107,6 +5107,36 @@ dependencies = [
  "sapphire_reflect",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sapphire_simulation"
+version = "0.2.0"
+dependencies = [
+ "bevy_ecs",
+ "bevy_reflect",
+ "profiling",
+ "ron",
+ "sapphire_assets",
+ "sapphire_body_pose",
+ "sapphire_colliders",
+ "sapphire_core",
+ "sapphire_dialogue",
+ "sapphire_ecs",
+ "sapphire_math",
+ "sapphire_moves",
+ "sapphire_nav",
+ "sapphire_navmesh",
+ "sapphire_physics",
+ "sapphire_reflect",
+ "sapphire_scenario",
+ "sapphire_serialize",
+ "sapphire_time",
+ "sapphire_timeline",
+ "sapphire_zone",
+ "serde",
+ "thiserror 2.0.21",
+ "xxhash-rust",
 ]
 
 [[package]]

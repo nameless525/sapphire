@@ -1043,7 +1043,7 @@ mod sensitivity_tests {
         let mut sim = Simulation::new(SimConfig::default());
         let mut members = Vec::new();
         for member in 0..crate::party::PARTY_SLOTS {
-            let moves = Some(sim.add_move_set(crate::replay::party_moves(member).unwrap()));
+            let moves = Some(sim.add_move_set(crate::fixtures::party(member).compile().unwrap()));
             members.push(sim.spawn(ActorSpawn { moves, ..ActorSpawn::default() }).unwrap());
         }
         let tuning = crate::party::PartyTuning { swap_cooldown: 7, rest: 11 };

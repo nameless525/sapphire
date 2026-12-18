@@ -99,6 +99,7 @@ sapphire_ui = { kind = "runtime", layer = 3 }
 sapphire_text = { kind = "runtime", layer = 3 }
 # L4 framework.
 sapphire_world = { kind = "runtime", layer = 4 }
+sapphire_simulation = { kind = "runtime", layer = 4 }
 sapphire_gameplay = { kind = "runtime", layer = 4 }
 # Luau hooks (spec §5.24, M3 L0): a VM and bindings above the simulation, which adds itself with
 # `Simulation::add_combat_system`. Beside gameplay rather than above it because a replay runner links it
@@ -204,6 +205,8 @@ edges = [
     ["sapphire_anim", "sapphire_body_pose"],
     # Hooks read gameplay's resources and write its queues; gameplay names nothing of Luau.
     ["sapphire_script", "sapphire_gameplay"],
+    # Project replay and arena setup compose the headless simulation.
+    ["sapphire_gameplay", "sapphire_simulation"],
     # Formats store reflection's stable names and schema versions.
     ["sapphire_serialize", "sapphire_reflect"],
     # Cooked asset formats (meshes) are rkyv archives in sapphire_serialize's cooked
@@ -280,7 +283,7 @@ edges = [
 # `runners` are the tools that run those crates in a job of their own: the same tree rule, with no
 # clippy.toml, since they read files and print, and no result goes through them.
 [simulation]
-crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_scenario", "sapphire_script", "sapphire_timeline", "sapphire_zone"]
+crates = ["sapphire_body_pose", "sapphire_bytecode", "sapphire_colliders", "sapphire_dialogue", "sapphire_gameplay", "sapphire_moves", "sapphire_nav", "sapphire_navmesh", "sapphire_physics", "sapphire_scenario", "sapphire_script", "sapphire_simulation", "sapphire_timeline", "sapphire_zone"]
 runners = ["sapphire_replay"]
 forbidden = [
     # cpal, kira and sapphire_audio, the mixer and its backends: a run's checksums can't depend on its sound (M6 U16).

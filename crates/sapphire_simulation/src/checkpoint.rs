@@ -24,7 +24,7 @@
 //!   there can't depend on where it came from, and it walks exactly as the player of a load at that
 //!   checkpoint does.
 //!
-//! A replay records a return as a command between two ticks ([`crate::replay::ReplayCommand::ReturnTo`]), by the
+//! A replay records a return as a command between two ticks (`ReplayCommand::ReturnTo`), by the
 //! checkpoint's place in the zone's list, which the zone's digest in `tables_hash` pins.
 //!
 //! **What a load can't do** is reach the checksum of the run that walked to the checkpoint: a checksum holds

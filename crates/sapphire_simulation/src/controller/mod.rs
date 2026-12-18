@@ -14,7 +14,7 @@
 //! colliding as usual, so a lunge or a warp stops at a wall, at any speed:
 //!
 //! ```
-//! # use sapphire_gameplay::{CharacterController, ControllerDrive};
+//! # use sapphire_simulation::{CharacterController, ControllerDrive};
 //! # use sapphire_math::Vec3;
 //! # let mut controller = CharacterController::default();
 //! # let delta = Vec3::X;

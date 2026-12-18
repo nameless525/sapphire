@@ -5,7 +5,7 @@ use super::*;
 use crate::documents::ship_documents;
 use crate::test_util::TempDir;
 
-const TARGETING: &str = include_str!("../../../../crates/sapphire_gameplay/default_targeting.ron");
+const TARGETING: &str = include_str!("../../../../crates/sapphire_simulation/default_targeting.ron");
 const HUD: &str = include_str!("../../../../crates/sapphire_ui/default_hud.ron");
 /// The shipped list of documents, which says which the simulation reads.
 const MANIFEST_FILE_PATH: &str = "documents/game.documents.ron";

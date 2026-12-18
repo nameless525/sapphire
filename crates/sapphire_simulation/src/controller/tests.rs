@@ -1079,7 +1079,7 @@ fn the_scripted_run_matches_this_architectures_checksum() {
     let current = *scripted_run(1500).last().unwrap();
     let computed = *checksums.last().unwrap();
     let arch = std::env::consts::ARCH;
-    println!("sapphire_gameplay controller checksum on {arch}: {current:#018x}, legacy {computed:#018x}");
+    println!("sapphire_simulation controller checksum on {arch}: {current:#018x}, legacy {computed:#018x}");
     if let Some(dir) = std::env::var_os("SAPPHIRE_TEST_DIGEST_DIR") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("test digest directory");
@@ -1382,4 +1382,12 @@ fn standing_preparation_mode_hash_distinguishes_equal_input_next_steps() {
         ordinary_idle_hash, prepared_idle_hash,
         "the enabled idle mode changes the next equal jump input"
     );
+}
+
+#[test]
+fn jump_preparation_refuses_an_unknown_actor_without_changing_the_world() {
+    let mut sim = Simulation::new(Default::default());
+    let before = sim.checksum();
+    assert!(!sim.prepare_standing_jump(ActorId::from_raw(1).unwrap()));
+    assert_eq!(sim.checksum(), before);
 }

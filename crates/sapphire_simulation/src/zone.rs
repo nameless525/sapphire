@@ -15,7 +15,7 @@
 //! **It's a pure function of cooked bytes at a tick boundary,** which is why it stays deterministic however
 //! long the load took: no step runs while a wipe covers a load, so nothing the frame does reaches the fixed
 //! step, and the tick, the clocks and the random stream come through untouched. A replay records the entry,
-//! at the tick it came before ([`ReplayCommand::EnterZone`](crate::replay::ReplayCommand::EnterZone)), by the
+//! at the tick it came before (`ReplayCommand::EnterZone`), by the
 //! shelf's row and the zone's spawner.
 //!
 //! **What pins it:** every row's digest goes in [`Simulation::tables_hash`](crate::Simulation::tables_hash),

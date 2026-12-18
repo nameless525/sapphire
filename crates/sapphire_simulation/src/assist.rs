@@ -158,7 +158,7 @@ impl TimingAssistTuning {
 
     /// What [`crate::Simulation::tables_hash`] takes of them at `step`: the step and the numbers it reads, by
     /// their bits. Off, nothing at all, so the hash is what it was before there was a setting.
-    pub(crate) fn write_tables(&self, step: TimingAssist, hasher: &mut StateHasher) {
+    pub fn write_tables(&self, step: TimingAssist, hasher: &mut StateHasher) {
         if step == TimingAssist::Off {
             return;
         }

@@ -6,8 +6,7 @@
 //! changes (M4 R2).
 
 use super::inputs::Script;
-use crate::actions::TickActions;
-use crate::actors::ActorId;
+use crate::{ActorId, TickActions};
 
 /// Gives a recording each tick's actions: the seam between the simulation and what drives it.
 ///

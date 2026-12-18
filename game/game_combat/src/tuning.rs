@@ -368,7 +368,7 @@ const EFFECTS_PATH: &str = "crates/sapphire_vfx/default_effects.ron";
 /// Combat's bindings' document.
 const BINDINGS_PATH: &str = "crates/sapphire_controls/combat_bindings.ron";
 /// Targeting's weights' document.
-const TARGETING_PATH: &str = "crates/sapphire_gameplay/default_targeting.ron";
+const TARGETING_PATH: &str = "crates/sapphire_simulation/default_targeting.ron";
 /// The body document.
 const BODY_PATH: &str = "crates/sapphire_body_pose/default_body.ron";
 /// The character motion document.

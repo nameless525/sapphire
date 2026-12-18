@@ -224,7 +224,7 @@ impl TargetingTuning {
     /// their bits, the same on every architecture. The strengths a run isn't on aren't in it, so at the normal
     /// strength it's what it was before there were others.
     #[must_use]
-    pub(crate) fn digest(&self, strength: AutoTarget) -> u64 {
+    pub fn digest(&self, strength: AutoTarget) -> u64 {
         let mut hasher = StateHasher::new();
         self.soft_lock.write_canonical(&mut hasher);
         self.on_touch(strength).write_canonical(&mut hasher);

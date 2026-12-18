@@ -183,7 +183,7 @@ fn a_book_stays_sorted_and_refuses_when_full() {
 #[test]
 fn only_the_running_moves_volumes_read_the_clock() {
     let mut sim = Simulation::new(SimConfig::default());
-    let moves = sim.add_move_set(crate::replay::test_moves().unwrap());
+    let moves = sim.add_move_set(crate::fixtures::slice().compile().unwrap());
     let id = sim.spawn(crate::ActorSpawn { moves: Some(moves), ..crate::ActorSpawn::default() }).unwrap();
     sim.step(&crate::TickActions::NEUTRAL);
     let entity = sim.world().resource::<crate::ActorTable>().entity(id).unwrap();

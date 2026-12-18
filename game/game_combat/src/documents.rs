@@ -164,7 +164,7 @@ mod tests {
 
     use super::*;
 
-    const TARGETING: &str = include_str!("../../../crates/sapphire_gameplay/default_targeting.ron");
+    const TARGETING: &str = include_str!("../../../crates/sapphire_simulation/default_targeting.ron");
     const BODY: &str = include_str!("../../../crates/sapphire_body_pose/default_body.ron");
     const MOTION: &str = include_str!("../../../crates/sapphire_anim/default_character_motion.ron");
     const HUD: &str = include_str!("../../../crates/sapphire_ui/default_hud.ron");

@@ -7,6 +7,8 @@
 .github/scripts/setup_rust.py
 .github/scripts/title_drawn.py
 .github/workflows/packages.yml
+content/loc/en/game_ui.ftl
+content/loc/ja/game_ui.ftl
 content/third_party/amd_fsr1/LICENSE
 deny.toml
 game/game_app/Cargo.toml

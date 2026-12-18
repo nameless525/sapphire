@@ -1015,6 +1015,7 @@ jobs:
           name: app-test-inputs
           path: ${{ runner.temp }}/app-tests-download
       - name: Verify and unpack app test inputs
+        id: unpack
         run: |
           python3 .github/scripts/app_tests_bundle.py unpack \
             --archive "$RUNNER_TEMP/app-tests-download/app-tests.tar.gz" --commit "$GITHUB_SHA"
@@ -1316,7 +1317,7 @@ jobs:
       # minutes here by what the lane's other tests take, not yet timed. After the graph's, whatever came of it, as
       # the session's: not yet run here, so a miss hides none of the lane's long-standing steps (line 48's review).
       - name: A capture's sequence (dev sandbox, offscreen, the nature zone)
-        if: ${{ !cancelled() && matrix.lane == 'the-rest' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && matrix.lane == 'the-rest' }}
         timeout-minutes: 20
         run: python3 .github/scripts/app_tests_bundle.py run capture_sequence -- --ignored --test-threads=1
       # Play in game from a script with no window (M6 T19): the dev sandbox plays the arena's fight, takes a graph's,
@@ -1326,7 +1327,7 @@ jobs:
       # After the graph's, whatever came of it: neither has run here yet, so neither hides the other or the
       # lane's long-standing steps (line 47's review).
       - name: Play in game's session (dev sandbox, offscreen)
-        if: ${{ !cancelled() && matrix.lane == 'the-rest' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && matrix.lane == 'the-rest' }}
         timeout-minutes: 10
         run: >-
           python3 .github/scripts/app_tests_bundle.py run play_in_game -- --ignored --test-threads=1 --nocapture

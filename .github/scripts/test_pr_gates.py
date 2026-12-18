@@ -74,6 +74,7 @@ class PrGatesTests(unittest.TestCase):
         for path in ("crates/sapphire_render/src/lib.rs", "crates/sapphire_world/src/sky.rs",
                      "crates/sapphire_debug/src/overlay.rs", "crates/sapphire_stage/src/frame.rs",
                      "apps/sapphire_sandbox/src/main.rs", "game/game_combat/src/cues.rs", "game/game_ui/src/hud.rs",
+                     ".github/scripts/setup_rust.py", ".github/workflows/ci.yml",
                      "content/shaders/x.wgsl", "Cargo.lock", "Cargo.toml", ".github/workflows/gpu-tests-warp.yml"):
             self.assertTrue(pr_gates.warp("pull_request", ["docs/a.md", path]), path)
         for path in ("docs/a.md", "tests/counts/district-ci.txt", "tools/sapphire_editor/src/lib.rs",

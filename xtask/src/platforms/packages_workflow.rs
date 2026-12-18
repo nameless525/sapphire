@@ -62,7 +62,7 @@ fn the_packages_workflow_runs_on_what_packaging_reads() {
         })
     };
 
-    for path in READ {
+    for path in READ.into_iter().chain(super::privacy::STRINGS.map(|(_, path)| path)) {
         assert!(root.join(path).is_file(), "{path} is gone: update this list");
         assert!(runs(path), "{WORKFLOW} doesn't run on {path}, which packaging reads");
     }

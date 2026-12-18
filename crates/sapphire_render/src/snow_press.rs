@@ -105,6 +105,7 @@ use crate::grass_trail::{
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::precipitation::PrecipitationFrame;
 use crate::shaders::{self, Program, ShaderSources};
+use crate::terrain::TerrainFrame;
 use crate::trenches::{self, TrenchBuffer, TrenchMarks};
 
 /// A texel pressed to the ground, in units.
@@ -354,7 +355,20 @@ impl PressFrames {
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
         snowfall: f32,
     ) -> PressFrame {
-        let trail = self.frames.frame(grid, time, eye, bodies, &WindField::CALM);
+        self.frame_on(grid, time, eye, bodies, snowfall, None)
+    }
+
+    /// As [`Self::frame`], checking the capsule's contact with the terrain where available.
+    pub fn frame_on<'b>(
+        &mut self,
+        grid: &GrassTrailSettings,
+        time: f64,
+        eye: Vec3,
+        bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        snowfall: f32,
+        terrain: Option<&TerrainFrame>,
+    ) -> PressFrame {
+        let trail = self.frames.frame_on(grid, time, eye, bodies, &WindField::CALM, terrain);
         let from = trail.uniforms;
         let falling = if snowfall > 0.0 { f64::from(snowfall.min(1.0)) } else { 0.0 };
         let fill = trail.then.map_or(0, |then| {
@@ -600,6 +614,7 @@ impl SnowPress {
         inputs: &PressInputs,
         eye: Option<Vec3>,
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        terrain: Option<&TerrainFrame>,
     ) {
         profiling::scope!("SnowPress::prepare");
         let made = inputs.declared && inputs.settings.texels > 0 && self.pipeline.is_some();
@@ -636,7 +651,7 @@ impl SnowPress {
         };
         // What the buffer holds pressed, as the last frame that ran left it (a lost frame's marks given back).
         let held = self.marks.bounds(self.grid.texel_metres());
-        let mut frame = self.frames.frame(&self.grid, inputs.time, eye, bodies, inputs.snowfall);
+        let mut frame = self.frames.frame_on(&self.grid, inputs.time, eye, bodies, inputs.snowfall, terrain);
         self.marks.frame(&frame.uniforms, &self.grid);
         if inputs.settings.refill == PressRefill::Rect {
             let pressed = self.marks.bounds(self.grid.texel_metres());

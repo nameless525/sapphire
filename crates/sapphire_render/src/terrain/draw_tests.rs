@@ -53,6 +53,48 @@ fn a_square_is_cut_as_the_zone_cuts_it_and_a_quarter_is_its_squares() {
 }
 
 #[test]
+fn the_trail_and_press_only_take_bodies_at_the_ground() {
+    use crate::CharacterBody;
+    use crate::grass_trail::{GrassTrailSettings, TrailFrames};
+    use crate::snow_press::PressFrames;
+    use sapphire_look::WindField;
+
+    let mut tiles = terrain();
+    for tile in &mut tiles.tiles {
+        tile.heights.fill(u16::MAX);
+    }
+    let cell = SHAPE.cell_of([0, 0]).unwrap();
+    let tile = &mut tiles.tiles[(cell[1] * SHAPE.cells[0] + cell[0]) as usize];
+    tile.control[0] |= HOLE_BIT;
+    tile.heights[2] = 0;
+    let terrain = TerrainFrame::new(tiles, SETTINGS).unwrap();
+    assert_eq!(terrain.ground_at(0.0, 0.0), None);
+    assert_eq!(terrain.ground_at(1.75, 0.25), Some(20.0));
+    assert_eq!(terrain.ground_at(1.25, 0.75), Some(50.0));
+    let settings = GrassTrailSettings::default();
+    let mut trail = TrailFrames::default();
+    let mut press = PressFrames::default();
+    let eye = Vec3::Y * SHAPE.height_max;
+    let mut write = |time, x, clearance, expected| {
+        let base = eye + Vec3::new(x, 0.3 + clearance, 0.0);
+        let bodies = [CharacterBody::capsule(base, base + Vec3::Y, 0.3)];
+        let trail = trail.frame_on(&settings, time, eye, &bodies, &WindField::CALM, Some(&terrain));
+        let press = press.frame_on(&settings, time, eye, &bodies, 0.0, Some(&terrain));
+        assert_eq!(trail.uniforms.counts[1], expected);
+        assert_eq!(press.uniforms.counts[1], expected);
+        trail.uniforms.bodies[0].motion[3]
+    };
+    write(0.0, 0.0, 0.0, 0); // hole
+    write(0.1, -1.0, 4.0, 0); // bridge
+    write(0.2, -1.5, 4.0, 0);
+    write(0.3, -1.5, 0.7, 0); // apex
+    write(0.4, -1.5, 0.7, 0);
+    write(0.5, -1.5, 0.0, 0); // still falling
+    assert_eq!(write(0.6, -1.5, 0.0, 1), 1.0); // landing
+    assert_eq!(write(0.7, -1.5, 0.0, 1), 0.0);
+}
+
+#[test]
 fn a_frame_draws_each_selected_quarter_once_and_counts_its_patches() {
     let mut frame = frame();
     for eye in eyes() {

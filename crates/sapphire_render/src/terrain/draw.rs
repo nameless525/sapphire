@@ -617,6 +617,33 @@ impl TerrainFrame {
         Ok(cells)
     }
 
+    /// Contact height for the trail, from the current tiles even before their pages
+    /// are resident. Match the diagonal and hole ownership of the zone's height query.
+    pub(crate) fn ground_at(&self, x: f32, z: f32) -> Option<f32> {
+        let shape = self.shape();
+        let cell = [x, z].map(|at| (at / shape.cell_size).floor());
+        if !cell.iter().all(|&c| c >= i32::MIN as f32 && c < i32::MAX as f32) {
+            return None;
+        }
+        let tile = self.tiles.tile(shape.cell_of(cell.map(|c| c as i32))?);
+        let side = shape.side();
+        let local = |at: f32, cell: f32| {
+            let t = ((at - cell * shape.cell_size) / shape.spacing).clamp(0.0, (side - 1) as f32);
+            let i = (t as u32).min(side - 2);
+            (i, t - i as f32)
+        };
+        let (i, u) = local(x, cell[0]);
+        let (j, v) = local(z, cell[1]);
+        let start = j * side + i;
+        if tile.control[start as usize] & HOLE_BIT != 0 {
+            return None;
+        }
+        let height = |offset| self.tree.metres(tile.heights[(start + offset) as usize]);
+        let (h00, h11) = (height(0), height(side + 1));
+        let (s, t, middle) = if v >= u { (v, u, height(side)) } else { (u, v, height(1)) };
+        Some(h00 + s * (middle - h00) + t * (h11 - middle))
+    }
+
     /// The slot holding the cell `cell` cells from the first as a page, if one does.
     #[must_use]
     pub fn page_of(&self, cell: [u32; 2]) -> Option<u32> {

@@ -1198,6 +1198,7 @@ pub(crate) struct TrailFrameInputs<'a> {
     pub eye: Option<Vec3>,
     /// The frame's characters, whose bodies write the trail.
     pub characters: &'a [CharacterInstance],
+    pub terrain: Option<&'a TerrainFrame>,
     pub wind: &'a WindField,
     /// Deep snow's press in the same buffer (M6 V8a).
     pub press: PressInputs,
@@ -3493,8 +3494,18 @@ impl FoliageField {
     ) {
         let settings = &inputs.settings;
         let bodies = || inputs.characters.iter().map(|character| &character.body);
-        self.trail.prepare(device, queue, settings, read, inputs.time, inputs.eye, bodies(), inputs.wind);
-        self.trail.prepare_press(device, queue, &inputs.press, inputs.eye, bodies());
+        self.trail.prepare(
+            device,
+            queue,
+            settings,
+            read,
+            inputs.time,
+            inputs.eye,
+            bodies(),
+            inputs.wind,
+            inputs.terrain,
+        );
+        self.trail.prepare_press(device, queue, &inputs.press, inputs.eye, bodies(), inputs.terrain);
     }
 
     /// Grass's interaction buffer (M6 W15b), which entity foliage reads too.

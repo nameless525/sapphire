@@ -34,7 +34,8 @@
 //!   [`MAX_TRAIL_BODIES`]: its footprint, swept from last frame's place to this one's (so a dash's lane is whole at
 //!   any frame rate), flattens the plants under it and bends those about it away from it and along its way. Its
 //!   speed is read from last frame's place, so the stage adds nothing for it: a body in the
-//!   air (rising or falling past [`AIRBORNE_SPEED`]) writes nothing, a dash (past [`DASH_SPEED`] across the
+//!   air (rising or falling past [`AIRBORNE_SPEED`] or away from the terrain under its feet) writes
+//!   nothing, a dash (past [`DASH_SPEED`] across the
 //!   ground) cuts a lane, and a body that was falling past [`LANDING_SPEED`] and isn't any more has just landed,
 //!   and cuts a patch [`LANDING_SPREAD`] times its radius.
 //! - **Blasts:** each of the frame's wind volumes that blows outward ([`WindVolume::burst`]'s, `radial` above 0)
@@ -95,6 +96,7 @@ use crate::CharacterBody;
 use crate::bounds::Sphere;
 use crate::mesh_pool::MeshRecord;
 use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
+use crate::terrain::TerrainFrame;
 
 /// The foliage shader's constant: 0 off, 1 the buffer, 2 the nearest bodies alone ([`TrailRead`]).
 pub(crate) const TRAIL_CONSTANT: &str = "FOLIAGE_TRAIL";
@@ -626,6 +628,19 @@ impl TrailFrames {
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
         wind: &WindField,
     ) -> TrailFrame {
+        self.frame_on(settings, time, eye, bodies, wind, None)
+    }
+
+    /// As [`Self::frame`], checking the capsule's contact with the terrain where available.
+    pub fn frame_on<'b>(
+        &mut self,
+        settings: &GrassTrailSettings,
+        time: f64,
+        eye: Vec3,
+        bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        wind: &WindField,
+        terrain: Option<&TerrainFrame>,
+    ) -> TrailFrame {
         if std::mem::take(&mut self.pending) {
             std::mem::swap(&mut self.ran, &mut self.made);
         }
@@ -691,6 +706,16 @@ impl TrailFrames {
             made.seen.push(Seen { base: body.base, velocity });
             if written == cap || velocity.y.abs() > AIRBORNE_SPEED {
                 continue;
+            }
+            // Stage places the lower sphere's centre one radius above the feet. Allow
+            // a step's clearance for animation and sampled slopes. Keep airborne bodies
+            // in motion history above so the first contact after a fall still lands.
+            if let Some(terrain) = terrain {
+                let foot = body.base.y - body.radius;
+                let ground = terrain.ground_at(body.base.x, body.base.z);
+                if ground.is_none_or(|height| (foot - height).abs() > 0.25) {
+                    continue;
+                }
             }
             let across = Vec2::new(velocity.x, velocity.z);
             let speed = across.length();
@@ -996,8 +1021,9 @@ impl GrassTrail {
         inputs: &PressInputs,
         eye: Option<Vec3>,
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
+        terrain: Option<&TerrainFrame>,
     ) {
-        self.press.prepare(device, queue, inputs, eye, bodies);
+        self.press.prepare(device, queue, inputs, eye, bodies, terrain);
         self.stats.press = self.press.stats();
     }
 
@@ -1031,6 +1057,7 @@ impl GrassTrail {
         eye: Option<Vec3>,
         bodies: impl IntoIterator<Item = &'b CharacterBody>,
         wind: &WindField,
+        terrain: Option<&TerrainFrame>,
     ) {
         profiling::scope!("GrassTrail::prepare");
         let buffer = read == TrailRead::Buffer && self.pipeline.is_some();
@@ -1059,7 +1086,7 @@ impl GrassTrail {
             self.frames.reset();
             self.fit(device, queue);
         }
-        let frame = self.frames.frame(&self.settings, time, eye, bodies, wind);
+        let frame = self.frames.frame_on(&self.settings, time, eye, bodies, wind, terrain);
         self.frames.area(&mut self.area);
         self.frames.stirred(&mut self.stirred_made);
         self.stirred.join(&self.stirred_ran, &self.stirred_made);

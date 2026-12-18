@@ -747,7 +747,8 @@ impl Replay {
         self.identity.as_ref().is_some_and(|identity| identity.lock_on_level)
     }
 
-    /// Whether mid-step rises and small rotational sweeps use the corrected timing.
+    /// Whether rises, rotational sweeps and path segment checks use the corrected rules.
+    /// Versions 1–4 retain the original step timing and navigation for playback and continuation.
     #[must_use]
     pub fn exact_timing(&self) -> bool {
         self.identity.as_ref().is_some_and(|identity| identity.exact_timing)

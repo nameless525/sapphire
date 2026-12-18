@@ -1188,7 +1188,7 @@ impl Editor {
             if !step.parts.iter().any(|&(member, part)| {
                 self.documents.file(member).is_some_and(|file| {
                     file.is_dirty()
-                        && (file.holds(part, false) || file.holds(part, true))
+                        && self.documents.active_part(step, member, part)
                         && pending(&(member, part)) != Some(false)
                 })
             }) {
@@ -1879,13 +1879,9 @@ impl Editor {
             }
         }
         for step in self.documents.set_steps() {
-            // History caps apply between set edits. Once no member retains its part,
-            // later changes to these documents are independent again.
-            if !step.parts.iter().any(|&(member, part)| {
-                self.documents
-                    .file(member)
-                    .is_some_and(|file| file.holds(part, false) || file.holds(part, true))
-            }) {
+            // History caps apply between set edits. A recovered layer move can still bind the
+            // documents when its history doesn't say enough for undo.
+            if !step.parts.iter().any(|&(member, part)| self.documents.active_part(step, member, part)) {
                 continue;
             }
             let mut open =

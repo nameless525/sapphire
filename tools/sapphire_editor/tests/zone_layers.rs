@@ -1053,6 +1053,79 @@ fn taking_a_file_cannot_split_a_move_and_a_rebase_keeps_it_bound() {
 }
 
 #[test]
+fn matching_document_ids_cannot_mix_moves_from_different_sessions() {
+    let files = Files::new("recover_copies");
+    let journal = files.dir.0.join("journal");
+    interrupt_layer_move(&files);
+    let first = sapphire_document::Journal::open(&journal).expect("first session");
+    let zone = first.offer(&files.zone).expect("zone").key.clone();
+    let layer = first.offer(&files.dressing).expect("layer").key.clone();
+    first.close().expect("leave both offers");
+    interrupt_layer_move(&files);
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    editor.run(Command::RecoverOffer(zone)).expect("first zone");
+    let other = editor
+        .journal()
+        .expect("journal")
+        .offers()
+        .iter()
+        .find(|offer| offer.entry.id == files.id_of(&files.dressing) && offer.key != layer)
+        .expect("second layer")
+        .key
+        .clone();
+    editor.run(Command::RecoverOffer(other)).expect("other layer");
+    editor.run(Command::SaveAll).expect_err("neither move is complete");
+    assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS]);
+    assert_eq!(editor.journal().expect("journal").offers().len(), 2);
+}
+
+#[test]
+fn missing_undo_positions_cannot_split_a_recovered_move() {
+    let files = Files::new("recover_over");
+    let journal = files.dir.0.join("journal");
+    interrupt_layer_move(&files);
+    for path in [&files.zone, &files.dressing] {
+        fs::write(path, format!("// disk\n{}", fs::read_to_string(path).expect("source"))).expect("conflict");
+    }
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(
+        &mut editor,
+        r#"Recover("z/square.zone.ron"), KeepMine, Recover("z/dressing.zonelayer.ron"), KeepMine"#,
+    );
+    drop(editor);
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(&mut editor, r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), Close"#);
+    editor.run(Command::CloseWithoutSaving).expect_err("cannot prove a whole rollback");
+    files.run(&mut editor, "SaveAndClose");
+    assert!(files.zone().placements.is_empty());
+    assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+}
+
+#[test]
+fn a_saved_move_part_is_no_longer_required_from_the_journal() {
+    let files = Files::new("recover_saved_part");
+    let journal = files.dir.0.join("journal");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(&mut editor, r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#);
+    // Model a group write where only the destination reached disk before the next journal frame.
+    editor.documents_mut().save(files.id_of(&files.dressing)).expect("destination saved");
+    editor.run(Command::End).expect("journal frame");
+    drop(editor);
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    let offers = editor.journal().expect("journal").offers();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].entry.version, 2);
+    files.run(&mut editor, r#"Recover("z/square.zone.ron"), SaveAll"#);
+    assert!(files.zone().placements.is_empty());
+    assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+}
+
+#[test]
 fn a_hidden_layer_cannot_hide_a_zone_entry_with_the_same_id() {
     let files = Files::new("hidden_duplicate");
     fs::write(&files.dressing, DRESSING.replace("id: \"gate\"", "id: \"post\"")).expect("written");

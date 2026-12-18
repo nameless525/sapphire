@@ -61,6 +61,21 @@ pub struct SetStep {
 }
 
 impl SetStep {
+    /// A recovery over an unknown base has no undo position. Its journal still establishes the
+    /// joint save, even if it cannot establish a joint undo.
+    fn active(
+        &self,
+        files: &std::collections::BTreeMap<AssetId, super::OpenFile>,
+        id: AssetId,
+        part: StepId,
+    ) -> bool {
+        files.get(&id).is_some_and(|file| {
+            file.document.holds(part, false)
+                || file.document.holds(part, true)
+                || (self.movement.is_some() && !self.waiting.contains(&id) && file.pending_recovery())
+        })
+    }
+
     /// An incomplete move has no rollback until its other parts arrive. Closing all of the
     /// recovered parts explicitly discards them. Closing an unrelated copy touches none of them.
     #[must_use]
@@ -208,10 +223,13 @@ impl DocumentSet {
             let members: Vec<_> = step
                 .parts
                 .iter()
-                .map(|(member, _)| *member)
-                .filter(|member| {
-                    step.waiting.contains(member) || (self.any(*member).is_some() && self.is_dirty(*member))
+                .filter(|(member, part)| {
+                    step.waiting.contains(member)
+                        || self
+                            .any(*member)
+                            .is_some_and(|file| file.is_dirty() && file.crosses_save(*part) != Some(false))
                 })
+                .map(|(member, _)| *member)
                 .collect();
             if members.len() > 1 {
                 moves.push(LayerMove { key, members, at: ids.iter().position(|held| *held == part) });
@@ -338,13 +356,7 @@ impl DocumentSet {
     /// Lets go of the set steps no document open holds a part of any more.
     pub(super) fn prune_steps(&mut self) {
         let files = &self.files;
-        self.steps.retain(|step| {
-            step.parts.iter().any(|(id, part)| {
-                files
-                    .get(id)
-                    .is_some_and(|file| file.document.holds(*part, false) || file.document.holds(*part, true))
-            })
-        });
+        self.steps.retain(|step| step.parts.iter().any(|&(id, part)| step.active(files, id, part)));
     }
 
     /// Takes back the set's gesture, and every document's own, to where each began.
@@ -519,12 +531,8 @@ impl DocumentSet {
             .iter()
             .filter(|step| step.parts.iter().any(|(part_of, _)| *part_of == id))
             // A last part can be evicted by an edit through an individual document
-            // between calls to prune_steps. A group with no history left joins nothing.
-            .filter(|step| {
-                step.parts
-                    .iter()
-                    .any(|&(member, part)| self.holds(member, part, false) || self.holds(member, part, true))
-            })
+            // between calls to prune_steps. A group with neither history nor a recovery joins nothing.
+            .filter(|step| step.parts.iter().any(|&(member, part)| step.active(&self.files, member, part)))
             .flat_map(|step| step.parts.iter().map(|(other, _)| *other))
             .filter(|other| *other != id && self.files.contains_key(other))
             .collect();
@@ -537,5 +545,11 @@ impl DocumentSet {
     #[must_use]
     pub fn set_steps(&self) -> &[SetStep] {
         &self.steps
+    }
+
+    /// Whether history or a pending recovery still requires this part to stay with its group.
+    #[must_use]
+    pub fn active_part(&self, step: &SetStep, id: AssetId, part: StepId) -> bool {
+        step.active(&self.files, id, part)
     }
 }

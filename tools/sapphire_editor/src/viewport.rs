@@ -209,6 +209,13 @@ enum Stood {
     Screen,
 }
 
+/// Inputs that can change whether a preview stands on the current cook.
+#[derive(PartialEq)]
+enum Preview {
+    Stage(Stood),
+    Look(LookView, AssetId, Arc<TownLook>, Option<EffectAt>),
+}
+
 /// The look-dev stage the look pane shows (M6 T15a), and what it was last handed. Nothing plays on it.
 struct LookState {
     stage: Stage,
@@ -1347,7 +1354,7 @@ pub struct StageView {
     /// How many have been drawn.
     frames: u64,
     /// What it was stood from couldn't be, and no one's asked it to try again.
-    failed: bool,
+    failed: Option<Preview>,
     run: Option<Run>,
     /// The stage stood is a zone's, with no fight.
     zoned: bool,
@@ -1577,7 +1584,7 @@ impl StageView {
         if self.run.is_none() && self.cooked != cooked {
             if self.stage.is_none() {
                 // A stand that failed may have failed on what this cook made again: it tries again unasked.
-                self.failed = false;
+                self.failed = None;
             } else if matches!(stood, Stood::Fight | Stood::ZoneFight(_)) {
                 // A fight's simulation holds the old cook's bodies, which a remount would put new meshes under:
                 // it stands again on the new cook, whose manifest `Content::new` reads.
@@ -1712,6 +1719,15 @@ impl StageView {
         run.alpha = steps.alpha;
     }
 
+    /// Keep a failed request quiet until Retry, a different preview, or a new cook. Hide the old
+    /// frame while standing so a failure shows the clickable Retry prompt, not stale content.
+    fn should_stand(&self, request: &Preview, pane: &mut ViewportPane) -> bool {
+        pane.texture = None;
+        pane.camera = None;
+        pane.settling = false;
+        std::mem::take(&mut pane.try_again) || self.failed.as_ref() != Some(request)
+    }
+
     /// Makes the stage, a zone's if `zoned`, if that's not failed since a person last asked. Says whether there is
     /// one.
     fn stood(
@@ -1721,7 +1737,8 @@ impl StageView {
         what: Stood,
         pane: &mut ViewportPane,
     ) -> bool {
-        if self.failed && !std::mem::take(&mut pane.try_again) {
+        let request = Preview::Stage(what);
+        if !self.should_stand(&request, pane) {
             return false;
         }
         let Some(content) = content else {
@@ -1757,7 +1774,7 @@ impl StageView {
                 };
                 self.piloted = false;
                 self.showcase = false;
-                self.failed = false;
+                self.failed = None;
                 self.settling = SETTLING_FRAMES;
                 pane.note = None;
                 true
@@ -1765,7 +1782,7 @@ impl StageView {
             Err(error) => {
                 tracing::warn!(%error, "the viewport has no stage");
                 pane.note = Some(format!("{error}. Click to try again"));
-                self.failed = true;
+                self.failed = Some(request);
                 false
             }
         }
@@ -2228,7 +2245,7 @@ impl StageView {
         };
         if self.cooked != cooked || self.look.as_ref().is_some_and(moved) {
             self.look = None;
-            self.failed &= self.cooked == cooked;
+            self.failed = None;
             self.cooked = cooked;
         }
         let stood = self.look.is_none();
@@ -2477,7 +2494,8 @@ impl StageView {
         effect: Option<EffectAt>,
         pane: &mut ViewportPane,
     ) -> bool {
-        if self.failed && !std::mem::take(&mut pane.try_again) {
+        let request = Preview::Look(*view, character, Arc::clone(look), effect.clone());
+        if !self.should_stand(&request, pane) {
             return false;
         }
         let Some(content) = content else {
@@ -2508,7 +2526,7 @@ impl StageView {
                     eye: EyeMark::default(),
                 });
                 self.stands += 1;
-                self.failed = false;
+                self.failed = None;
                 self.settling = SETTLING_FRAMES;
                 pane.note = None;
                 true
@@ -2516,7 +2534,7 @@ impl StageView {
             Err(error) => {
                 tracing::warn!(%error, "the viewport has no look-dev stage");
                 pane.note = Some(format!("{error}. Click to try again"));
-                self.failed = true;
+                self.failed = Some(request);
                 false
             }
         }
@@ -2579,6 +2597,27 @@ mod tests {
     use sapphire_stage::orbit::OrbitCamera;
 
     use super::*;
+
+    #[test]
+    fn a_failed_look_suppresses_only_its_own_preview_until_retry() {
+        let look = Arc::new(TownLook::default());
+        let character = AssetId::from_bytes([4; 16]);
+        let request = |hour| {
+            Preview::Look(LookView { hour, ..LookView::default() }, character, Arc::clone(&look), None)
+        };
+        let mut pane = ViewportPane { texture: Some(egui::TextureId::User(1)), ..ViewportPane::default() };
+        let mut stage = StageView { failed: Some(request(13.0)), ..StageView::default() };
+        assert!(!stage.should_stand(&request(13.0), &mut pane));
+        assert!(pane.texture.is_none());
+        assert!(stage.should_stand(&request(18.0), &mut pane));
+        assert!(stage.should_stand(&Preview::Stage(Stood::Zone), &mut pane));
+        pane.try_again = true;
+        assert!(stage.should_stand(&request(13.0), &mut pane));
+        assert!(!stage.should_stand(&request(13.0), &mut pane));
+        stage.failed = Some(Preview::Stage(Stood::Zone));
+        assert!(!stage.should_stand(&Preview::Stage(Stood::Zone), &mut pane));
+        assert!(stage.should_stand(&request(13.0), &mut pane));
+    }
 
     /// Eye adaptation's reading is still to come (M6 V4) while no stage stands, its last frame didn't draw the view and
     /// look asked for, or it did and none since is read back on a tier that runs the pass or before a frame has said

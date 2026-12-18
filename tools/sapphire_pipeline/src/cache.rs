@@ -620,13 +620,14 @@ impl Cache {
                 break;
             }
             match fs::remove_file(&path) {
-                Ok(()) => {}
+                Ok(()) => {
+                    pruned.entries += 1;
+                    pruned.bytes += len;
+                }
                 Err(source) if source.kind() == io::ErrorKind::NotFound => {}
                 Err(source) => return Err(error(&path)(source)),
             }
             pruned.kept -= len;
-            pruned.entries += 1;
-            pruned.bytes += len;
         }
         Ok(pruned)
     }
@@ -943,6 +944,30 @@ mod tests {
     fn last_used(cache: &Cache, key: &CacheKey, seconds: u64) {
         let file = fs::File::options().write(true).open(cache.entry_path(key)).unwrap();
         file.set_modified(UNIX_EPOCH + Duration::from_secs(1_767_225_600 + seconds)).unwrap();
+    }
+
+    #[test]
+    fn simultaneous_prunes_only_count_entries_they_remove() {
+        let dir = TempDir::new("concurrent_prune");
+        {
+            let earlier = Cache::new(dir.path());
+            for n in 0..32 {
+                earlier.put(&key_of(n), &[n]).unwrap();
+            }
+        }
+        let cache = Cache::new(dir.path());
+        let start = std::sync::Barrier::new(2);
+        let prune = || {
+            start.wait();
+            cache.prune(0).unwrap()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(prune);
+            (prune(), other.join().unwrap())
+        });
+        assert_eq!(a.entries + b.entries, 32);
+        assert_eq!(a.bytes + b.bytes, 32 * (ENTRY_HEADER_LEN as u64 + 1));
+        assert_eq!(a.kept + b.kept, 0);
     }
 
     #[test]

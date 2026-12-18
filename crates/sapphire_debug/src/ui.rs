@@ -151,6 +151,7 @@ pub(crate) struct View<'a> {
     pub frame: &'a OverlayFrame<'a>,
     pub history: &'a FrameTimes,
     pub stages: Option<&'a CpuStages>,
+    pub step_time: Option<Duration>,
     pub cost: OverlayCost,
     /// The safe area, in points.
     pub safe: egui::Rect,
@@ -313,11 +314,20 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
             return;
         };
         for stage in CpuStage::ALL {
-            let name = match stage {
-                CpuStage::Simulation => format!("{} ({})", stage.name(), stages.fixed_steps),
-                _ => stage.name().to_owned(),
-            };
-            budget_row(ui, &name, stages.get(stage), tier.stage(stage, stages.fixed_steps));
+            if stage == CpuStage::Simulation {
+                let name = format!("Per fixed step ({} last frame)", stages.fixed_steps);
+                let budget = tier.stage(stage, 1);
+                if let Some(cost) = view.step_time {
+                    budget_row(ui, &name, cost, budget);
+                } else {
+                    ui.label(name);
+                    ui.monospace("—");
+                    ui.monospace(format_ms(budget));
+                    ui.end_row();
+                }
+            } else {
+                budget_row(ui, stage.name(), stages.get(stage), tier.stage(stage, stages.fixed_steps));
+            }
         }
         budget_row(ui, "Game side (of §3.2's total)", stages.game_side(), tier.game_side());
         // Spring bones and the clothes' clearance, inside extract (M4 H5).

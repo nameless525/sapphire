@@ -185,7 +185,7 @@ pub const REACH: f32 = 0.6;
 pub const APPROACH_COS: f32 = FRAC_1_SQRT_2 - 1e-4;
 /// How far outside the profile's mantle heights a ledge still counts, in metres, so a ledge built on a limit
 /// takes it.
-pub const HEIGHT_SLACK: f32 = 0.01;
+pub use sapphire_moves::HEIGHT_SLACK;
 /// How far over a ledge's top the feet come before they go in, in metres: the root's warp target.
 pub const CLEARANCE: f32 = 0.05;
 /// How far past a ledge's edge, beyond the capsule's radius and two skins, a mantle stands, in metres.

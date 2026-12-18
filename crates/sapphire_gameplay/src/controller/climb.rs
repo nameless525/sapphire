@@ -626,7 +626,13 @@ fn on_face(
         // At the top the hands go no higher: what's left is a top-out's, which is a move.
         way -= up * way.dot(up);
     }
-    let motion = way * (climb.profile.authored().climb_speed * dt);
+    // On losing the hold at a lip we return to the previous pose. Keep the last rise
+    // inside the range checked by ControllerProfile::can_top_out, even under haste.
+    let p = climb.profile.authored();
+    let mut motion = way * (p.climb_speed * dt);
+    if motion.y > p.climb_rise_limit() {
+        motion *= p.climb_rise_limit() / motion.y;
+    }
     let moving = motion.length_squared() >= MIN_MOTION * MIN_MOTION;
     // The way it goes along the face, if it goes along it: what a corner turns from.
     let along = motion.dot(side);

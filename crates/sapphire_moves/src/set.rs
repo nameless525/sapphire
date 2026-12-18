@@ -747,17 +747,20 @@ impl TraversalMoves {
         Ok(())
     }
 
-    /// What a climber's numbers ask of these (M6 A16a): a set with mantles climbs, and its top-out is a mantle
-    /// from a hang whose hands are the capsule's height over its feet, so the highest mantle and the profile's
-    /// `mantle_max_height` must both reach that height, or every top-out would be refused.
+    /// A set with mantles climbs. Every possible last hold needs a mantle.
     pub(crate) fn check_top_out(&self, profile: &ControllerProfile) -> Result<(), String> {
         let Some(highest) = self.mantles.last() else { return Ok(()) };
-        let hang = profile.height;
-        if highest.up_to < hang || profile.mantle_max_height < hang {
+        if !profile.can_top_out(highest.up_to) {
+            let hands = profile.height + profile.skin;
             return Err(format!(
-                "`height` is {hang}: a climber tops out from a hang that high, past its highest mantle ({} m) \
-                 or `mantle_max_height` ({} m)",
-                highest.up_to, profile.mantle_max_height
+                "a climber tops out from {hands} to {} m (height plus skin and up to one climb step): \
+                 check `step_height` ({} m), `mantle_min_height` ({} m), `mantle_max_height` ({} m) \
+                 and the highest mantle's `up_to` ({} m)",
+                hands + profile.climb_rise_limit(),
+                profile.step_height,
+                profile.mantle_min_height,
+                profile.mantle_max_height,
+                highest.up_to
             ));
         }
         Ok(())

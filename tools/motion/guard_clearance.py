@@ -1,4 +1,5 @@
 """Signed distance to the rigid guard for the offline right-arm pose solver."""
+import json
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,6 +12,23 @@ except ModuleNotFoundError as error:
         "Warrior motion generation requires NumPy. Install it with "
         "python3 -m pip install -r tools/motion/requirements.txt."
     ) from None
+
+
+def rest_frames(nodes):
+    """Rest positions and orientations in the same model space as the arm solver."""
+    from pose import QI, add, qmul, qnorm, qrot
+    parents = {child: i for i, node in enumerate(nodes) for child in node.get('children', [])}
+
+    def place(i):
+        node = nodes[i]
+        pos, rot = tuple(node.get('translation', (0, 0, 0))), tuple(node.get('rotation', QI))
+        if i not in parents:
+            return pos, rot
+        parent, parent_rot = place(parents[i])
+        return add(parent, qrot(parent_rot, pos)), qnorm(qmul(parent_rot, rot))
+
+    return {node['name']: place(i) for i, node in enumerate(nodes)}
+
 
 @lru_cache(maxsize=1)
 def _geometry():
@@ -65,7 +83,6 @@ def floor_penalty(grip,blade,wrist,hand):
 
 @lru_cache(maxsize=1)
 def _defeat_track():
-    import json
     return json.loads(Path(__file__).with_name("defeat-cuff-approach.json").read_text())
 
 def defeat_approach(tick):
@@ -74,7 +91,6 @@ def defeat_approach(tick):
 
 @lru_cache(maxsize=1)
 def _swipe_track():
-    import json
     return json.loads(Path(__file__).with_name("swipe-cuff-approach.json").read_text())
 
 def swipe_approach(tick):
@@ -82,15 +98,58 @@ def swipe_approach(tick):
 
 
 def check_coverage(name, track, first, last):
+    if not isinstance(track, dict):
+        raise ValueError(f"{name} must map integer tick names to samples")
     ticks = {str(tick) for tick in range(first, last + 1)}
     if set(track) != ticks:
-        tick = min(set(track) ^ ticks, key=int)
+        tick = min(set(track) ^ ticks, key=lambda key: (len(key), key))
         raise ValueError(f"{name} is stale at tick {tick}, expected ticks {first}..{last}. "
                          "See tools/motion/README.md for the warrior inputs.")
 
 
+def _sample(name, tick, row, widths, unit):
+    valid = isinstance(row, list) and len(row) == len(widths)
+    for index, width in enumerate(widths):
+        if not valid:
+            break
+        vector = row[index]
+        if not width:
+            valid = type(vector) in (int, float) and 0 <= vector <= 1
+            continue
+        valid = (isinstance(vector, list) and len(vector) == width and
+                 all(type(value) in (int, float) and np.isfinite(value) for value in vector))
+        if valid and index in unit:
+            valid = abs(np.linalg.norm(vector) - 1) < 1e-5
+    if not valid:
+        raise ValueError(f"{name} invalid sample at tick {tick}. Check vector sizes, finite values "
+                         "and normalized rotations and directions per tools/motion/README.md.")
+
+
+def arm_track(name, first, last):
+    track = json.loads(Path(__file__).with_name(name).read_text(encoding='utf-8'))
+    if first == 0:
+        if not isinstance(track, list) or len(track) != last + 1:
+            raise ValueError(f"{name} is stale, expected ticks 0..{last}")
+    else:
+        check_coverage(name, track, first, last)
+    for tick in range(first, last + 1):
+        row = track[tick] if first == 0 else track[str(tick)]
+        _sample(name, tick, row, (4, 4, 4), (0, 1, 2))
+    return track
+
+
 def check_approach(name, ticks):
     if name == "swipe":
-        check_coverage("swipe-cuff-approach.json", _swipe_track(), 40, ticks)
+        file = "swipe-cuff-approach.json"
+        track = _swipe_track()
+        check_coverage(file, track, 40, ticks)
+        for tick, row in track.items():
+            _sample(file, tick, row, (0, 3, 4, 3, 3), (2, 3))
     elif name == "death":
-        check_coverage("defeat-cuff-approach.json", _defeat_track(), 1, 68)
+        file = "defeat-cuff-approach.json"
+        track = _defeat_track()
+        if ticks < 68:
+            raise ValueError(f"{file} expects at least 68 ticks before the held pose")
+        check_coverage(file, track, 1, 68)
+        for tick, row in track.items():
+            _sample(file, tick, row, (3, 3), (0,))

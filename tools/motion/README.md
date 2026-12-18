@@ -46,27 +46,64 @@ python3 tools/motion/sheet.py light_1 skill:0,4,8,12,16  # cooks, then draws con
 
 ## Updating the warrior solver inputs
 
-The offline solver needs `python3 -m pip install -r tools/motion/requirements.txt`.
-Commit `6d848f63` introduced the field and four tracks below. The original sampler and track fitting tools
-are unavailable in this repository. Preserve these source inputs when changing unrelated poses.
-The checked warrior rig is `content/combat/enemy/warrior.glb` at `fa8e32e1`. Only inverse bind matrix
-rounding changed from the earlier GLB. `read_rig` checks the SHA-256 of the entire file.
+Use Python 3 with `python3 -m pip install -r tools/motion/requirements.txt` for the offline solver.
+Commit `6d848f63` introduced the field and four authored tracks. The checked rig is
+`content/combat/enemy/warrior.glb` at `fa8e32e1`. Only inverse bind matrix rounding changed from the
+earlier GLB. The rigid sword comes from `content/third_party/kaykit_skeletons/assets/Skeleton_Blade.gltf`
+and the adjacent `.bin`. The solver uses model-space metres before the fighter's 0.8 scale.
 
-* For a geometry change, resample the signed distance to the rigid guard in grip space into
-  `guard-cuff-sdf.npz`. The current XYZ grid starts at (-0.312, -0.296, -0.136) m with 8 mm spacing
-  and shape (79, 89, 35). Positive means outside. Store the skinned cuff samples as paired
-  weight and weighted joint-local offset arrays for joints 5 and 6, as evaluated by
-  `guard_clearance.distances`. Refit blade and hand floor samples relative to grip and wrist.
-* After a rig or timing change, key the approach vectors at each integer tick in the solver's
-  model space. `defeat-cuff-approach.json` supplies direction and elbow for death ticks 1–68,
-  with no target at tick 0 and the last held thereafter. `swipe-cuff-approach.json` supplies
-  strength, grip, blade rotation, direction and elbow from tick 40 through the end (60).
-* Key local rotations for the right upper arm, lower arm and hand in that order as XYZW quaternions.
-  `swipe-return-arm.json` maps ticks 37–60 to these triples. `fall-carry-arm.json` is a list
-  indexed from 0 through the last knockdown tick (78).
-* Review the resulting distances, hand contacts and floor heights before updating the fingerprint
-  in `warrior.py`. Run `python3 -B tools/motion/warrior.py` to compare every generated clip with disk.
-  Inspect intentional changes before publishing via `--write`, then repeat the comparison.
+### Rebuild the guard and cuff
+
+```
+python3 -B tools/motion/guard_geometry.py
+python3 -B tools/motion/guard_geometry.py --output /tmp/guard-cuff-candidate.npz
+```
+
+The first command rebuilds and checks every field. The second writes a new archive for review and refuses
+an existing path. Neither command needs a previous cook. The builder reconstructs the current assets'
+unorm16 packing and nine-decimal position export. The closed guard is the largest component of the
+blade after welding UV seams (188 triangles). Its signed distances are positive outside, measured on
+an XYZ grid starting at (-0.312, -0.296, -0.136) with 8 mm spacing and shape (79, 89, 35). The solver
+uses trilinear interpolation inside that grid. Review the grid bounds and component if the blade changes.
+
+The right lower arm supplies 134 triangles entirely on the upper and lower arm, with a majority of
+lower-arm weight at every vertex. Each triangle contributes a lattice of thirds. Merging duplicates
+gives 627 samples. The archive's 5 and 6 mean the right upper and lower arm slots of the solver, not
+the GLB's node indices. Each stores the offset from its joint multiplied by its byte-quantized weight
+before interpolation. The floor uses all blade points in grip space and hand points with over 80%
+`hand.r` weight relative to the wrist. Their order is immaterial to the minimum. Array comparison
+allows 1e-12 for floating-point evaluation order. The checked field itself reproduces bit for bit.
+
+### Author the contact tracks
+
+The four JSON files are pose inputs. The original fitting session is unavailable. They cannot all be
+recovered from a finished clip because it includes elbow and grip corrections and key reduction.
+To update them, sample the approved reference at each integer tick (60 Hz), before the final corrections
+in `warrior.samples`. Use `pose.fk()` and the same model axes and rest transforms as `warrior.Pose`.
+Store JSON number arrays, with tick numbers as string keys except for the fall list. A quaternion is
+unit XYZW. Given a reference pose, the per-tick inputs are computed as follows.
+
+```python
+_, weapon = pose.blade()
+direction = qrot(weapon, X)
+elbow = sub(pose.pos['RightLowerArm'], pose.pos['RightUpperArm'])
+arm = [pose.turns['Right' + part] for part in ('UpperArm', 'LowerArm', 'Hand')]
+```
+
+* `defeat-cuff-approach.json` stores `[direction, elbow]` for death ticks 1–68. Tick 0 has no target,
+  and later ticks hold 68. Capture before `open_defeat_elbow`.
+* `swipe-cuff-approach.json` stores `[strength, grip, blade, direction, elbow]` from tick 40 through
+  the end (60). Use the authored `grip, blade = pose.sword_target[:2]` and clearance strength in
+  [0, 1]. Capture the approach before `open_swipe_elbow` and the arm return blend.
+* `swipe-return-arm.json` stores `arm` from the approved release for ticks 37–60, before blending
+  into it over 37–42. `fall-carry-arm.json` stores `arm` for the knockdown as a list indexed from
+  tick 0 through 78. The local rotations are applied before solving the free hand.
+
+For an intentional geometry change, review the candidate, then replace `guard-cuff-sdf.npz` and update
+the warrior GLB SHA-256 in `read_rig` after confirming the rig and tracks still match. Run
+`python3 -B tools/motion/warrior.py`. It checks the geometry, track coverage and samples and compares
+every generated clip with disk. Review contacts and floor heights before publishing changes with
+`--write`, then repeat the comparison. No generated clip or reference is needed to rebuild the field.
 
 ## Tuning a move's numbers
 

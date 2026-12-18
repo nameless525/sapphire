@@ -30,7 +30,7 @@
 //! - **Levels by distance** (M6 N10) are the effects world's: an instance whose effect is thinned draws every second
 //!   of its emitter's slots (`StatelessInstance::stride`), taking a slot of the draw for each it keeps, so the cap
 //!   counts what it draws; one whose effect is stopped isn't written.
-//! - **Painted sheets:** an emitter whose sheet names the frame's stateless atlas (the lowest of those the frame's
+//! - **Painted sheets:** an emitter whose sheet names the frame's stateless atlas (the lowest of those the selected
 //!   emitters name that is resident and holds the sheet's frames) shows its frames through the sheet variant; with
 //!   none, the plain one draws every particle as its shape. Another atlas's sheet shows its shape.
 
@@ -471,6 +471,7 @@ impl StatelessGpu {
 pub(crate) struct VfxStateless {
     gpu: Option<Box<StatelessGpu>>,
     /// The frame's emitters, their looks, and its drawn instances back to front, each with its slots' range.
+    indices: Vec<u32>,
     emitters: Vec<StatelessEmitter>,
     looks: Vec<GpuStatelessLook>,
     instances: Vec<StatelessInstance>,
@@ -612,6 +613,7 @@ impl VfxStateless {
 
     /// Clears the last frame's instances and counts.
     pub(super) fn clear(&mut self) {
+        self.indices.clear();
         self.emitters.clear();
         self.looks.clear();
         self.instances.clear();
@@ -631,17 +633,23 @@ impl VfxStateless {
         self.share
     }
 
-    /// The atlas a frame of `emitters` draws its painted ones through: the lowest of those their sheets name that
-    /// `atlases` holds with every frame of the sheet, or none, so a frame with nothing painted takes the plain
-    /// pipeline.
-    pub(super) fn frame_atlas(emitters: &[VfxStatelessEmitter], atlases: &Atlases) -> Option<VfxAtlasId> {
+    /// A nonempty sheet whose last frame fits in its own atlas, including the packed layer limit.
+    fn sheet_held(sheet: VfxSheet, atlases: &Atlases) -> bool {
+        let Some(last) = sheet.frames.checked_sub(1).and_then(|n| sheet.first_layer.checked_add(n)) else {
+            return false;
+        };
+        atlases.get(sheet.atlas).is_some_and(|atlas| atlas.holds(last))
+    }
+
+    /// The lowest atlas with a complete sheet among these emitters.
+    pub(super) fn frame_atlas<'a>(
+        emitters: impl IntoIterator<Item = &'a VfxStatelessEmitter>,
+        atlases: &Atlases,
+    ) -> Option<VfxAtlasId> {
         emitters
-            .iter()
+            .into_iter()
             .filter_map(|emitter| emitter.sheet)
-            .filter(|sheet| {
-                let last = sheet.first_layer.saturating_add(sheet.frames.max(1) - 1);
-                atlases.get(sheet.atlas).is_some_and(|atlas| atlas.holds(last))
-            })
+            .filter(|&sheet| Self::sheet_held(sheet, atlases))
             .map(|sheet| sheet.atlas)
             .min()
     }
@@ -662,19 +670,6 @@ impl VfxStateless {
     ) {
         self.clear();
         let Some(gpu) = self.gpu.as_mut() else { return };
-        self.atlas = Self::frame_atlas(emitters, atlases);
-        let atlas = self.atlas.and_then(|id| atlases.get(id));
-        self.emitters.extend(emitters.iter().map(|emitter| emitter.emitter));
-        self.looks.extend(emitters.iter().map(|emitter| {
-            emitter
-                .sheet
-                .zip(atlas)
-                .filter(|(sheet, atlas)| sheet.atlas == atlas.id)
-                .map_or(GpuStatelessLook::default(), |(sheet, atlas)| {
-                    GpuStatelessLook::painted(&sheet, atlas.coverage_in_alpha)
-                })
-        }));
-        self.counts.painted = self.looks.iter().filter(|look| look.sheet != 0).count() as u32;
         let distance_of = |instance: &StatelessInstance| {
             let emitter = emitters.get(instance.emitter() as usize)?;
             let place =
@@ -682,8 +677,11 @@ impl VfxStateless {
             Some(place.distance(camera.position))
         };
         for (index, instance) in instances.iter().enumerate() {
+            if !instance.is_finite() {
+                continue;
+            }
             let Some(distance) = distance_of(instance) else { continue };
-            if distance.is_finite() && instance.age().is_finite() {
+            if distance.is_finite() {
                 self.order.push((distance, index as u32));
             }
         }
@@ -693,14 +691,48 @@ impl VfxStateless {
             let instance = &instances[index as usize];
             instance.drawn_slots(emitters[instance.emitter() as usize].emitter.slots())
         };
+        // Each selected instance adds at most one emitter and look. Bound all three bindings before reserving.
+        let limit = gpu
+            .emitters
+            .max_items(size_of::<StatelessEmitter>() as u64)
+            .min(gpu.looks.max_items(size_of::<GpuStatelessLook>() as u64))
+            .min(gpu.instances.max_items(size_of::<StatelessInstance>() as u64))
+            .min(MAX_DRAWN_INSTANCES as u64) as usize;
         (self.counts.left_out, self.counts.particles_left_out) =
-            plan_slots(&mut self.order, appended, slots, cap, &mut self.taken);
+            plan_slots(&mut self.order, appended, slots, (cap, limit), &mut self.taken);
+
+        if self.taken.is_empty() {
+            self.forget_depth();
+            return;
+        }
+
+        // Preserve table order and share records between selected instances of the same emitter.
+        self.indices.extend(self.taken.iter().map(|&(index, _)| instances[index as usize].emitter()));
+        self.indices.sort_unstable();
+        self.indices.dedup();
+        let selected = self.indices.iter().map(|&index| &emitters[index as usize]);
+        self.atlas = Self::frame_atlas(selected.clone(), atlases);
+        let atlas = self.atlas.and_then(|id| atlases.get(id));
+        self.emitters.extend(selected.clone().map(|emitter| emitter.emitter));
+        self.looks.extend(selected.map(|emitter| {
+            emitter
+                .sheet
+                .zip(atlas)
+                .filter(|(sheet, atlas)| sheet.atlas == atlas.id && Self::sheet_held(*sheet, atlases))
+                .map_or(GpuStatelessLook::default(), |(sheet, atlas)| {
+                    GpuStatelessLook::painted(&sheet, atlas.coverage_in_alpha)
+                })
+        }));
+        self.counts.painted = self.looks.iter().filter(|look| look.sheet != 0).count() as u32;
+
         // Back to front across both worlds, whichever took its slots first: the nearest draw last.
         let distance = |index: u32| distance_of(&instances[index as usize]).unwrap_or(f32::INFINITY);
         self.taken.sort_unstable_by(|a, b| distance(a.0).total_cmp(&distance(b.0)).then(a.0.cmp(&b.0)));
         let mut first = 0_u32;
         for &(index, take) in self.taken.iter().rev() {
-            self.instances.push(instances[index as usize].drawn_from(first, take));
+            let instance = instances[index as usize];
+            let compact = self.indices.binary_search(&instance.emitter()).expect("selected above");
+            self.instances.push(instance.of_emitter(compact as u32).drawn_from(first, take));
             first += take;
         }
         self.counts.instances = self.instances.len() as u32;
@@ -858,25 +890,25 @@ impl StatelessMain<'_> {
 /// combat's first, then the world's own (from index `appended`, where its instances start, after M6 Z3's review: the
 /// world's wrapping motes stand at the camera, and would take the cap before combat's bursts), each nearest first, ties
 /// by index, and gives each in turn its `slots` while the tier's `cap` lasts, the one that crosses it its first slots
-/// alone, and none past [`MAX_DRAWN_INSTANCES`]. `taken` gets each drawn instance's index and slots, in that order.
-/// Returns the instances and the slots left out. Allocates nothing once `taken` has held as many (the sort is unstable,
-/// so it never allocates).
+/// alone, and none past the binding limit or [`MAX_DRAWN_INSTANCES`]. `taken` gets each drawn instance's index
+/// and slots, in that order. Returns the instances and the slots left out. Allocates nothing once `taken` has
+/// held as many (the sort is unstable, so it never allocates).
 fn plan_slots(
     order: &mut [(f32, u32)],
     appended: u32,
     slots: impl Fn(u32) -> u32,
-    cap: u32,
+    (cap, limit): (u32, usize),
     taken: &mut Vec<(u32, u32)>,
 ) -> (u32, u32) {
     order.sort_unstable_by(|a, b| {
         (a.1 >= appended).cmp(&(b.1 >= appended)).then(a.0.total_cmp(&b.0)).then(a.1.cmp(&b.1))
     });
-    let (mut room, mut left_out, mut slots_left_out) = (cap, 0, 0);
+    let (mut room, mut left_out, mut slots_left_out) = (cap, 0, 0_u32);
     for &(_, index) in order.iter() {
         let slots = slots(index);
-        let take = if taken.len() < MAX_DRAWN_INSTANCES { slots.min(room) } else { 0 };
+        let take = if taken.len() < limit { slots.min(room) } else { 0 };
         room -= take;
-        slots_left_out += slots - take;
+        slots_left_out = slots_left_out.saturating_add(slots - take);
         if take == 0 {
             left_out += 1;
         } else {
@@ -940,16 +972,23 @@ mod tests {
         let plan = |cap: u32| {
             let mut order = vec![(30.0, 0), (6.0, 1), (12.0, 2)];
             let mut taken = Vec::new();
-            let left_out = plan_slots(&mut order, u32::MAX, |_| 12, cap, &mut taken);
+            let left_out = plan_slots(&mut order, u32::MAX, |_| 12, (cap, MAX_DRAWN_INSTANCES), &mut taken);
             (taken, left_out)
         };
         assert_eq!(plan(30), (vec![(1, 12), (2, 12), (0, 6)], (0, 6)));
         assert_eq!(plan(12), (vec![(1, 12)], (2, 24)));
         assert_eq!(plan(0), (vec![], (3, 36)));
+        let mut order = [(30.0, 0), (6.0, 1), (12.0, 2)];
+        let mut limited = Vec::new();
+        assert_eq!(plan_slots(&mut order, u32::MAX, |_| 12, (36, 1), &mut limited), (2, 24));
+        assert_eq!(limited, [(1, 12)]);
         // Ties go in the frame's order, and each instance's own slots count: the last takes the 15 left of 30.
         let mut order = vec![(5.0, 3), (5.0, 1), (2.0, 2)];
         let mut taken = Vec::new();
-        assert_eq!(plan_slots(&mut order, u32::MAX, |index| index * 10, 45, &mut taken), (0, 15));
+        assert_eq!(
+            plan_slots(&mut order, u32::MAX, |index| index * 10, (45, MAX_DRAWN_INSTANCES), &mut taken),
+            (0, 15)
+        );
         assert_eq!(taken, [(2, 20), (1, 10), (3, 15)]);
     }
 
@@ -961,7 +1000,7 @@ mod tests {
         let plan = |appended: u32| {
             let mut order = vec![(6.0, 0), (0.0, 1)];
             let mut taken = Vec::new();
-            let left_out = plan_slots(&mut order, appended, |_| 12, 12, &mut taken);
+            let left_out = plan_slots(&mut order, appended, |_| 12, (12, MAX_DRAWN_INSTANCES), &mut taken);
             (taken, left_out)
         };
         assert_eq!(plan(1), (vec![(0, 12)], (1, 12)));
@@ -974,7 +1013,10 @@ mod tests {
         let count = MAX_DRAWN_INSTANCES as u32 + 4;
         let mut order: Vec<(f32, u32)> = (0..count).map(|index| (index as f32, index)).collect();
         let mut taken = Vec::new();
-        assert_eq!(plan_slots(&mut order, u32::MAX, |_| 2, u32::MAX, &mut taken), (4, 8));
+        assert_eq!(
+            plan_slots(&mut order, u32::MAX, |_| 2, (u32::MAX, MAX_DRAWN_INSTANCES), &mut taken),
+            (4, 8)
+        );
         assert_eq!(taken.len(), MAX_DRAWN_INSTANCES);
         assert_eq!(taken.last(), Some(&(count - 5, 2)), "the farthest searched");
     }

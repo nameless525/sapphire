@@ -522,3 +522,19 @@ fn a_far_emitters_opacity_grows_along_its_far_line() {
         assert_eq!(far.particle(&playing, index), lined.particle(&playing, index));
     }
 }
+
+#[test]
+fn a_stateless_instance_checks_every_uploaded_component() {
+    let active = StatelessInstance::new(Vec3::ZERO, Quat::IDENTITY, 0.0, 0, 0);
+    assert!(active.is_finite());
+    for invalid in [
+        active.with_wind(Vec3::INFINITY),
+        active.with_wrap_center(Vec3::NAN),
+        active.stopped_at(f32::INFINITY),
+        active.at_age(f32::NAN),
+        StatelessInstance::new(Vec3::NAN, Quat::IDENTITY, 0.0, 0, 0),
+        StatelessInstance::new(Vec3::ZERO, Quat::NAN, 0.0, 0, 0),
+    ] {
+        assert!(!invalid.is_finite());
+    }
+}

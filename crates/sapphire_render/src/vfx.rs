@@ -1863,9 +1863,8 @@ impl Vfx {
         keep(&frame.distortions, &owners.distortions, seen, (&mut kept.distortions, &mut to.distortions));
         keep(&frame.sprite_bends, &owners.sprite_bends, seen, (&mut kept.sprite_bends, &mut to.sprite_bends));
         keep(&frame.stateless, &owners.stateless, seen, (&mut kept.stateless, &mut to.stateless));
-        // The emitters' table whole: an instance names its emitter by its place in it. And the bounds whole, so
+        // Kept instances still index the original emitter table. Keep the bounds whole so
         // the kept owners still name their effect's place in them (M6 N10).
-        kept.stateless_emitters.extend_from_slice(&frame.stateless_emitters);
         kept.effects.extend_from_slice(&frame.effects);
         kept.appended_from = frame.appended_from;
         kept.stats = frame.stats;
@@ -2167,6 +2166,11 @@ impl Vfx {
         };
         let bends = self.distortions.resolution().any();
         let atlases = &self.atlases;
+        let referenced = frame
+            .stateless
+            .iter()
+            .filter_map(|instance| frame.stateless_emitters.get(instance.emitter() as usize));
+        let sheets = VfxStateless::frame_atlas(referenced, atlases).is_some();
         let parts_of = |frame: &VfxFrame| VfxParts {
             sprites: !(frame.sprites.is_empty() && frame.ribbon_points.is_empty()),
             meshes: !(frame.meshes.is_empty() && frame.mesh_particles.is_empty()),
@@ -2179,8 +2183,7 @@ impl Vfx {
             mesh_bands: frame.mesh_particles.iter().any(|particle| particle.banded),
             strip_bands: frame.ribbon_points.iter().any(|point| point.banded),
             stateless: !frame.stateless.is_empty(),
-            stateless_sheets: !frame.stateless.is_empty()
-                && VfxStateless::frame_atlas(&frame.stateless_emitters, atlases).is_some(),
+            stateless_sheets: !frame.stateless.is_empty() && sheets,
             lookups: over_grid,
         };
         let (built, parts) = (parts_of(frame), parts_of(drawn));
@@ -2229,7 +2232,7 @@ impl Vfx {
             self.distortions.forget_depth();
         }
         if parts.stateless {
-            let (emitters, instances) = (&drawn.stateless_emitters, &drawn.stateless);
+            let (emitters, instances) = (&frame.stateless_emitters, &drawn.stateless);
             let cap = self.stateless_cap;
             // Where the world's own instances start, after combat's (after M6 Z3's review): combat's take the cap
             // first.

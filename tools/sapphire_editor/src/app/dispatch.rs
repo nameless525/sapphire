@@ -98,6 +98,8 @@ impl Editor {
     /// Runs one command, as a button, a key or a script does. A refused command leaves things as they were, and
     /// says why here and in the top bar's notice.
     pub fn run(&mut self, command: Command) -> Result<(), String> {
+        let pick = matches!(command, Command::PickInZone { .. } | Command::SelectInBox { .. })
+            .then(sapphire_time::Stopwatch::start);
         debug_assert!(CommandRegistry.get(command.name()).is_some(), "{} is registered", command.name());
         let troubles = self.troubles;
         // A drag frame is timed from its command, all of its work in it, to the pass that draws it, if it changed
@@ -119,14 +121,18 @@ impl Editor {
             // A merge from disk can put another entry where a selected one was: only an edit here re-keys. A
             // script's passes edit nothing of their own, and what a pass asks for stands as it runs (M6 T12).
             // Nor does a drag's frame, which only moves numbers (M6 T12).
-            if !matches!(
-                command,
-                Command::MineOnTop
-                    | Command::TakeFile
-                    | Command::Idle { .. }
-                    | Command::DragTo { .. }
-                    | Command::BrushTo { .. }
-            ) {
+            // Picking replaces or extends a selection without renaming any entries. Building an index
+            // of the old selection here would cost a whole list scan on every pick.
+            if pick.is_none()
+                && !matches!(
+                    command,
+                    Command::MineOnTop
+                        | Command::TakeFile
+                        | Command::Idle { .. }
+                        | Command::DragTo { .. }
+                        | Command::BrushTo { .. }
+                )
+            {
                 self.stand_selection();
             }
         }
@@ -179,6 +185,9 @@ impl Editor {
         // Refused or not: a refused command can have landed a typed value first, or left a gesture's middle.
         if self.depth == 0 && !self.in_frame {
             self.end_frame();
+        }
+        if let Some(watch) = pick {
+            self.timings.pick.take(&watch);
         }
         refused.map_or(Ok(()), Err)
     }
@@ -407,10 +416,10 @@ impl Editor {
             Command::MigrateZone => self.migrate_zone(),
             Command::SelectObjects(picked) => self.select_objects(picked),
             Command::PickInZone { from, toward, reach, adding } => {
-                self.timed_pick(|editor| editor.pick_in_zone(*from, *toward, *reach, *adding));
+                self.pick_in_zone(*from, *toward, *reach, *adding);
             }
             Command::SelectInBox { view, from, to, adding } => {
-                self.timed_pick(|editor| editor.select_in_box(view, *from, *to, *adding));
+                self.select_in_box(view, *from, *to, *adding);
             }
             Command::GizmoMode(mode) => self.set_gizmo_mode(*mode),
             Command::GizmoAxes(axes) => self.set_gizmo_axes(*axes),

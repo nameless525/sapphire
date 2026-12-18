@@ -419,12 +419,24 @@ fn a_seam_holds_every_channel_but_each_squares_own_bits() {
 
 #[test]
 fn cells_at_the_ends_of_i32_are_refused_by_their_reach_without_overflow() {
+    use crate::grid::{MAX_CELL_SIZE, MIN_CELL_SIZE};
+
     let mut document = TerrainDocument::from_ron(&document_text("(min: 0.0, max: 10.0)", None)).unwrap();
-    for (min, max) in [([i32::MAX - 1, 0], [i32::MAX, 1]), ([i32::MIN, 0], [i32::MIN + 1, 1])] {
+    for (min, max) in [
+        ([i32::MAX - 1, 0], [i32::MAX, 1]),
+        ([i32::MIN, 0], [i32::MIN + 1, 1]),
+        ([0, i32::MAX - 1], [1, i32::MAX]),
+        ([0, i32::MIN], [1, i32::MIN + 1]),
+    ] {
         document.cells = CellRange { min, max };
-        for cell_size in [64.0, 2.0] {
+        for cell_size in [MIN_CELL_SIZE, 64.0, MAX_CELL_SIZE] {
             let error = document.check_grid(Grid { cell_size }).unwrap_err().to_string();
             assert!(error.contains("`cells`") && error.contains("reach past"), "{error}");
+        }
+        // Even an exact multiple of the mobile step must pass the grid bounds first.
+        for cell_size in [2.0, 2048.0] {
+            let error = document.check_grid(Grid { cell_size }).unwrap_err().to_string();
+            assert!(error.contains("`grid.cell_size`"), "{error}");
         }
     }
     // Seams at the edge of `i32` look for no neighbour past it.

@@ -268,7 +268,7 @@ impl TerrainDocument {
     }
 
     /// Checks it against the zone's grid, naming the field: its cells within [`MAX_COORDINATE`] of the origin.
-    /// Returns a tile's side in samples. The zone's own check holds its cells to whole 2 m steps.
+    /// Checks the cell size with [`tile_side`] before measuring reach. Returns a tile's side in samples.
     pub fn check_grid(&self, grid: Grid) -> Result<u32, ZoneError> {
         let side = tile_side(grid).map_err(|problem| ZoneError::invalid("grid.cell_size", problem))?;
         // In f64, so a cell at `i32::MAX` reaches past the limit rather than overflowing to its far edge.
@@ -296,8 +296,9 @@ impl TerrainDocument {
     }
 }
 
-/// A source tile's side in samples on `grid`: `cell_size / SPACING + 1`, refused unless the cell is a whole
-/// number of 2 m steps (the mobile cook keeps every second sample).
+/// A source tile's side in samples on `grid` is `cell_size / SPACING + 1`. The cell size must lie between
+/// [`crate::grid::MIN_CELL_SIZE`] and [`crate::grid::MAX_CELL_SIZE`] inclusive and span a whole number of
+/// 2 m steps (the mobile cook keeps every second sample).
 pub fn tile_side(grid: Grid) -> Result<u32, String> {
     grid.check()?;
     let steps = grid.cell_size / (SPACING * MOBILE_STEP as f32);

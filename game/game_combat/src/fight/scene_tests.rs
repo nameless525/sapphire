@@ -753,6 +753,35 @@ fn a_graphs_hand_says_nothing_until_it_has_a_pose() {
     assert_eq!(hand(&scene), Some(Mat4::from(held)));
 }
 
+#[test]
+fn combat_views_read_the_drawn_socket_of_each_visible_blade() {
+    let bytes = clip().to_cooked().unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(Clip::read(&bytes).unwrap()))].into_iter());
+    let (mut stage, mut sim, cast) = fighting(&table);
+    stage.spawn_blade(MeshHandle::from_raw(9), Mat4::IDENTITY);
+    sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+    stage.follow_simulation(&sim, &cast);
+    let before = sim.checksum();
+    stage.animate_fighters(&table, &table, 1.0);
+    let _ = stage.frame_packet(1.0, Some((16, 9)));
+    stage.end_frame();
+
+    let player = stage.show.blade.unwrap().entity;
+    let enemy = stage.show.warriors[0].blade.unwrap();
+    let position = |stage: &Staged, actor| {
+        DrawnBlades { show: &stage.show, scene: &stage.scene }.path_position(actor, crate::trails::BLADE)
+    };
+    for (actor, blade) in [(cast[0], player), (cast[1], enemy)] {
+        let drawn = stage.world().get::<RenderTransform>(blade).unwrap().0;
+        assert_eq!(position(&stage, actor), Some(drawn.w_axis.truncate()));
+    }
+    stage.show.blade.as_mut().unwrap().shown = false;
+    assert_eq!(position(&stage, cast[0]), None);
+    stage.show.fighters_posed = false;
+    assert_eq!(position(&stage, cast[1]), None);
+    assert_eq!(sim.checksum(), before);
+}
+
 /// Both fighters play from the steps' views, the enemy's blade goes where its hand does, a frozen
 /// clock asks nothing of them, and a frame allocates nothing.
 #[test]

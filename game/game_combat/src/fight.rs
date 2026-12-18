@@ -69,7 +69,7 @@ use crate::blade::HeldBlade;
 #[cfg(feature = "dev")]
 use crate::combat::SessionRecorder;
 use crate::combat::{Combat, CombatOption, no_bindings};
-use crate::combat_views::{CombatViews, Facade};
+use crate::combat_views::{CombatViews, Facade, VisiblePose};
 use crate::cues::{CueShow, CueStage};
 use crate::cutin::CutIns;
 use crate::elements::Elements;
@@ -3525,6 +3525,28 @@ impl Fight {
     }
 }
 
+/// The visible blade sockets, after the same placement the sword trails read.
+struct DrawnBlades<'a> {
+    show: &'a FightShow,
+    scene: &'a Scene,
+}
+
+impl VisiblePose for DrawnBlades<'_> {
+    fn path_position(&self, actor: sapphire_gameplay::ActorId, path: sapphire_core::Name) -> Option<Vec3> {
+        if !self.show.fighters_posed || path != crate::trails::BLADE {
+            return None;
+        }
+        let arena = self.show.arena.as_ref()?;
+        let blade = match arena.place_of(actor)? {
+            0 => self.show.blade.filter(|held| held.shown)?.entity,
+            place => self.show.warriors.get(place - 1)?.blade?,
+        };
+        let world = self.scene.world();
+        world.get::<RenderMesh>(blade)?;
+        Some(world.get::<RenderTransform>(blade)?.0.w_axis.truncate())
+    }
+}
+
 impl SceneShow for Fight {
     fn declare_pipelines(&self, inventory: &mut PipelineInventory) {
         self.show.declare_pipelines(inventory);
@@ -3563,11 +3585,10 @@ impl SceneShow for Fight {
     }
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
-        // After `Scene::animate`, so M2 N3's `VisiblePose` has the frame's pose to read.
-        if let Some(combat) = &self.combat {
-            combat.draw_views();
-        }
         self.show.present(scene, alpha, aspect);
+        if let Some(combat) = &self.combat {
+            combat.draw_views_with(&DrawnBlades { show: &self.show, scene });
+        }
     }
 
     fn write_effects(&mut self, frame: &mut VfxFrame, alpha: f32) {

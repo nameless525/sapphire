@@ -42,7 +42,7 @@ use sapphire_vfx::{EffectHandle, EffectId, EffectLibrary, Placement, VfxWorld};
 use sapphire_stage::anim_graph::duration_ticks;
 
 /// The path a blade's hits ride.
-const BLADE: Name = Name::new("blade");
+pub(crate) const BLADE: Name = Name::new("blade");
 
 /// How far a path's middle moves in a tick, in metres, to count as cutting: 21 m/s. The player's strikes
 /// run at 39 to 112 cm a tick, the warrior's at 38 to 47, and the wind-ups beside them mostly under 30 (the

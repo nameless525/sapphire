@@ -1134,10 +1134,14 @@ impl Combat {
         }
     }
 
-    /// Draws the combat views that are on, and in `dev` builds the traversal view (M6 A20): once a frame, before its
-    /// debug draws are collected, and after `Scene::animate`, so M2 N3's `VisiblePose` has the frame's pose to read.
+    /// Draws combat and development traversal views for a simulation without a posed stage.
     pub fn draw_views(&self) {
-        crate::combat_views::draw_current(self.simulation());
+        self.draw_views_with(&crate::combat_views::NoVisiblePose);
+    }
+
+    /// Draw once per frame after the visible sockets are in place, before collecting debug draws.
+    pub(crate) fn draw_views_with(&self, visible: &dyn crate::combat_views::VisiblePose) {
+        crate::combat_views::draw_current(self.simulation(), visible);
         #[cfg(feature = "dev")]
         crate::traversal_views::draw_current(self.simulation());
     }

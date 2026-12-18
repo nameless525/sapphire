@@ -1539,7 +1539,7 @@ impl ArenaActors {
     }
 
     /// The place of `actor`, if it's on the stage.
-    fn place_of(&self, actor: ActorId) -> Option<usize> {
+    pub(crate) fn place_of(&self, actor: ActorId) -> Option<usize> {
         self.seen.iter().position(|seen| seen.is_some_and(|seen| seen.id == actor))
     }
 

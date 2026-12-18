@@ -202,21 +202,23 @@ fn vfx_mesh_scene_fade(in: VfxMeshVaryings) -> f32 {
 // layer goldens on Metal by a few pixels (M6 N7).
 @fragment
 fn fs_vfx_mesh(in: VfxMeshVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let surface = vfx_mesh_surface(in);
+    let coverage = surface.coverage * vfx_mesh_scene_fade(in);
+    let output = vec4<f32>((surface.color + in.air.rgb) * coverage, coverage * in.params.z);
     if (in.layers.z & VFX_MESH_SOLID) != 0u && !front {
         discard;
     }
-    let surface = vfx_mesh_surface(in);
-    let coverage = surface.coverage * vfx_mesh_scene_fade(in);
-    return vec4<f32>((surface.color + in.air.rgb) * coverage, coverage * in.params.z);
+    return output;
 }
 
 // Writes scene color's alpha alone, in the main pass, as `fs_vfx_mask` does a sprite's.
 @fragment
 fn fs_vfx_mesh_mask(in: VfxMeshVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let output = vec4<f32>(0.0, 0.0, 0.0, vfx_mesh_surface(in).coverage);
     if (in.layers.z & VFX_MESH_SOLID) != 0u && !front {
         discard;
     }
-    return vec4<f32>(0.0, 0.0, 0.0, vfx_mesh_surface(in).coverage);
+    return output;
 }
 
 // ---------------------------------------------------------------------------------------------

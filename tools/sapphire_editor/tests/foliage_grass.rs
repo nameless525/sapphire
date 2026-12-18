@@ -478,6 +478,22 @@ fn grass_uses_the_initiating_zones_terrain_and_history() {
 }
 
 #[test]
+fn a_stroke_does_not_depend_on_the_first_tile_elsewhere() {
+    let dir = TestDir::new("distant");
+    let grove = Grove::on_terrain(&dir.0);
+    let mut editor = on_the_grove(&grove);
+    run(&mut editor, &dir, r#"Open("content/g/hills.terrain.ron")"#);
+    let local = "TerrainEdit(edit:Raise(1.0), centre:(8.0,8.0), radius:2.0, strength:1.0, falloff:0.5)";
+    run(&mut editor, &dir, local);
+    let first = Grove::tile_id(CellCoord { x: -2, z: -2 });
+    assert!(editor.documents().binary(first).is_none());
+    fs::remove_file(grove.foliage.with_file_name("hills.-2.-2.tile")).expect("missing distant file");
+    run(&mut editor, &dir, local);
+    let why = refused(&mut editor, &local.replace("(8.0,8.0)", "(-56.0,-56.0)"));
+    assert!(why.contains("hills.-2.-2.tile") || why.contains(&first.to_string()), "{why}");
+}
+
+#[test]
 fn oblique_brush_rays_follow_the_bounds_of_only_the_changed_tiles() {
     use sapphire_editor::{
         gizmo::Ray,

@@ -1181,7 +1181,8 @@ mod tests {
             {
                 let text = log.replace(&format!("{field}=0"), &bad);
                 assert!(!read_log(&text).contains_key(row));
-                assert!(Log::parse(&text).pipeline_errors[0].contains(field));
+                let errors = Log::parse(&text).pipeline_errors;
+                assert!(errors.iter().any(|error| error.contains(field)), "{text}: {errors:?}");
             }
         }
         for text in [String::new(), format!("{log}\n{log}"), format!("log message=\"{log}\"")] {

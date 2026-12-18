@@ -695,8 +695,10 @@ impl std::fmt::Display for Pipelines {
 
 /// Match only the message itself, never words inside a quoted field.
 pub(crate) fn message(line: &str, message: &str) -> bool {
-    let before_fields = line.split_once('=').map_or(line, |(before, _)| before);
-    let words = before_fields.rsplit_once(' ').map_or("", |(words, _)| words);
+    let words = line
+        .split_once('=')
+        .map_or(line, |(before, _)| before.rsplit_once(' ').map_or("", |(words, _)| words));
+    let words = words.trim_end();
     words.ends_with(&format!(" {message}")) || words == message
 }
 

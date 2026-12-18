@@ -91,10 +91,19 @@ fn run(args: Vec<String>) -> anyhow::Result<()> {
             let packaged = store::packaged(&packages)?;
             let store = Store { root: args.one("--store")? };
             let maps: Vec<PathMap> = args.all("--map").map(PathMap::parse).collect::<anyhow::Result<_>>()?;
+            let mut failures = Vec::new();
             for report in &args.rest {
-                let crash = crash::read(report.as_ref(), &packaged, &store)?;
-                writeln!(stdout.lock(), "{report}\n{}", crash::render(&crash, &maps))?;
+                match crash::read(report.as_ref(), &packaged, &store) {
+                    Ok(crash) => writeln!(stdout.lock(), "{report}\n{}", crash::render(&crash, &maps))?,
+                    Err(error) => failures.push(format!("{error:#}")),
+                }
             }
+            ensure!(
+                failures.is_empty(),
+                "failed to read {} report(s)\n{}",
+                failures.len(),
+                failures.join("\n")
+            );
         }
         "store" => {
             let args = Args::parse(args, &["--store", "--package"])?;

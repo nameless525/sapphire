@@ -80,12 +80,14 @@ mod desktop {
         assert_names(first, "forced_fault", "*address = ");
 
         let panicked = crash_a_copy(&dir.join("panic"), ForcedCrash::Panic);
-        // Windows' panic report lists no modules: its minidump is what's read there.
-        if !cfg!(windows) {
-            let report =
-                panicked.iter().find(|(kind, _)| *kind == ReportKind::Panic).expect("the panic report");
-            let read = crash::read(&report.1, &packaged, &store).expect("the panic report reads");
-            println!("{}", crash::render(&read, &maps));
+        let report = panicked.iter().find(|(kind, _)| *kind == ReportKind::Panic).expect("the panic report");
+        let read = crash::read(&report.1, &packaged, &store).expect("the panic report reads");
+        println!("{}", crash::render(&read, &maps));
+        assert_no_home(&fs::read(&report.1).expect("the panic report"), "the panic report");
+        if cfg!(windows) {
+            assert!(read.threads[0].frames.is_empty());
+            assert!(read.summary.iter().any(|line| line.contains("minidump")));
+        } else {
             let frame = read.threads[0]
                 .frames
                 .iter()
@@ -94,9 +96,6 @@ mod desktop {
                 })
                 .unwrap_or_else(|| panic!("no frame is the forced panic's: {read:#?}"));
             assert_names(frame, "forced_panic", "panic!(");
-            // A dev build's symbolized backtrace quotes this checkout's paths, under the home directory
-            // on macOS and on CI's Linux runners: the report writes it `~`.
-            assert_no_home(&fs::read(&report.1).expect("the panic report"), "the panic report");
             assert_inlined_alike(&dumped, &read);
         }
         fs::remove_dir_all(&dir).expect("the test's directory goes");

@@ -288,8 +288,8 @@ mod tests {
         let report = dir.join("0001794417504344-41.panic-0.txt");
         std::fs::write(
             &report,
-            "Sapphire panic report v2\napp: game\nrelease: 1\nrun: 0001794417504344-41\nthread: main\n\
-             location: a.rs:1:1\n\nmodules:\n0x0000000100000000 1B6B168B-1122-3344-5566-77889900AABB game_app\n\
+            "Sapphire panic report v2\napp: game\nrelease: 1\nrun: 0001794417504344-41\npid: 41\nthread: main\n\
+             location: a.rs:1:1\nunix_time_ms: 1794417504344\nuptime_ms: 700\n\nmodules:\n0x0000000100000000 1B6B168B-1122-3344-5566-77889900AABB game_app\n\
              0x0000000180000000 0A0B168B-0000-0000-0000-000000000000 libsystem_c.dylib\n\n\
              frames:\n0x0000000100001234\n0x0000000180000010\n\nmessage:\nboom\n\nbacktrace:\n",
         )
@@ -345,8 +345,8 @@ mod tests {
         let report = dir.join("0001794417504344-41.panic-0.txt");
         std::fs::write(
             &report,
-            "Sapphire panic report v2\napp: game\nrelease: 1\nrun: 0001794417504344-41\nthread: main\n\
-             location: a.rs:1:1\n\nmodules:\n\
+            "Sapphire panic report v2\napp: game\nrelease: 1\nrun: 0001794417504344-41\npid: 41\nthread: main\n\
+             location: a.rs:1:1\nunix_time_ms: 1794417504344\nuptime_ms: 700\n\nmodules:\n\
              0x0000555500000000 8b166b0a2233114455667788990000aabbccddee /x/crash_test\n\n\
              frames:\n0x0000555500001020\n\nmessage:\nboom\n\nbacktrace:\n",
         )

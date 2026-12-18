@@ -149,6 +149,9 @@ pub(super) fn enter(state: &mut ControllerState) {
     state.mode = GroundMode::Airborne;
     state.coyote = SimDuration::ZERO;
     state.jump_waiting = false;
+    state.jump_preparation = state.jump_preparation.map(|_| SimDuration::ZERO);
+    state.jump_preparation_moving = false;
+    state.jump_rebound = SimDuration::ZERO;
 }
 
 /// Out of the water, in the air, with the speed it had.
@@ -198,4 +201,16 @@ fn move_towards(from: Vec2, to: Vec2, max_step: f32) -> Vec2 {
     let between = to - from;
     let distance = between.length();
     if distance <= max_step { to } else { from + between * (max_step / distance) }
+}
+
+#[test]
+fn entry_cancels_the_pending_jump_but_keeps_preparation_enabled() {
+    let mut state = ControllerState::default();
+    enter(&mut state);
+    assert_eq!(state.jump_preparation, None);
+    state.jump_preparation = Some(SimDuration::from_ticks(2));
+    state.jump_preparation_moving = true;
+    enter(&mut state);
+    assert_eq!(state.jump_preparation, Some(SimDuration::ZERO));
+    assert!(!state.jump_preparation_moving);
 }

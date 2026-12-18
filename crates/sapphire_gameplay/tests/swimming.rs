@@ -162,6 +162,17 @@ fn swimming_at(x: f32) -> (Simulation, ActorId) {
     (sim, actor)
 }
 
+#[test]
+fn a_frozen_swimmer_casts_no_depth_rays_until_thaw() {
+    let (mut sim, actor) = swimming_at(0.0);
+    sim.clock_mut(actor).unwrap().0.apply_hitstop(3);
+    let before = sim.stats().swim_casts;
+    idle(&mut sim, 3);
+    assert_eq!(sim.stats().swim_casts, before);
+    idle(&mut sim, 1);
+    assert!(sim.stats().swim_casts > before);
+}
+
 /// A fall into deep water swims: a plunge, in from the tick her feet meet the surface, braked well above the bed,
 /// then up to her line, held there. Two rays a tick while her feet are under the surface (down for the floor, up
 /// for ground over the surface), none

@@ -625,6 +625,17 @@ fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
     let Some(mut placed) = world.get_mut::<ActorTransform>(entity) else { return };
     placed.position.y = ground;
     let transform = *placed;
+    let resolved = resolved_profile(world, entity);
+    // A live edit can move a diver all the way out of a pool before the next move decision.
+    let still_swimming = world
+        .get::<CharacterController>(entity)
+        .is_some_and(|controller| crate::controller::in_water(controller.state.traversal))
+        && resolved.as_ref().is_some_and(|profile| {
+            let Some(zone) = world.get_resource::<SimZone>() else { return false };
+            let physics = world.resource::<CharacterWorld>().physics();
+            crate::controller::water_at(zone.water(), physics, &std::cell::Cell::new(0), transform.position)
+                .is_some_and(|water| crate::controller::stays_in_water(&water, ground, profile))
+        });
     if let Some(mut controller) = world.get_mut::<CharacterController>(entity) {
         controller.state.velocity.y = 0.0;
         controller.state.mode = GroundMode::Grounded;
@@ -632,9 +643,13 @@ fn lift(world: &mut World, actor: ActorId, entity: Entity, ground: f32) {
         // Stood on the ground, a glide ends, as a landing ends it; a climb keeps its hold.
         if controller.state.traversal == TraversalMode::Gliding {
             drop_glide(&mut controller.state);
+        } else if still_swimming {
+            controller.state.mode = GroundMode::Airborne;
+        } else if crate::controller::in_water(controller.state.traversal) {
+            controller.state.traversal = TraversalMode::None;
         }
     }
-    if let Some(resolved) = resolved_profile(world, entity) {
+    if let Some(resolved) = resolved {
         let body = resolved.body(actor_body(actor), transform.position, transform.yaw);
         let _ = world.resource_mut::<CharacterWorld>().physics_mut().set_body_pose(body.id, body.pose);
     }
@@ -1366,6 +1381,42 @@ mod terrain_tests {
         assert!((cooked - low - 3.0).abs() < 0.01, "{cooked} to {low}");
         let spawned = sim.spawn(spawn(Vec3::new(24.0, cooked, 8.0))).expect("spawns");
         assert_eq!(feet(&sim, spawned).y, low, "on the dug ground, not in the air over it");
+    }
+
+    #[test]
+    fn a_lift_only_keeps_a_diver_in_deep_water() {
+        use crate::ActorSpawn;
+        use sapphire_zone::{ZoneDocument, ZoneGeometry};
+        for (level, expected) in [(10.0, TraversalMode::None), (16.0, TraversalMode::Diving)] {
+            let (mut sim, profile, raised) = flat_terrain_run(3.0);
+            let zone = format!(
+                r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(
+                grid:(cell_size:32.0),water:[(name:"pool",
+                shape:Lake(outline:[(0.0,0.0),(40.0,0.0),(40.0,16.0),(0.0,16.0)],height:{level:?}))]))"#
+            );
+            let geometry =
+                ZoneGeometry { reflections: Some(AssetId::from_bytes([7; 16])), ..Default::default() };
+            let bytes = ZoneDocument::from_ron(&zone).unwrap().cook(geometry).unwrap().to_cooked().unwrap();
+            sim.set_zone(Zone::read(&bytes).unwrap(), ZoneCast { moves: &[], controller: None }, |_| None)
+                .unwrap();
+            let diver = sim
+                .spawn(ActorSpawn {
+                    position: Vec3::new(24.0, 9.0, 8.0),
+                    controller: Some(profile),
+                    ..ActorSpawn::default()
+                })
+                .unwrap();
+            let entity = sim.world().resource::<ActorTable>().entity(diver).unwrap();
+            let world = sim.ecs_mut().world_mut();
+            let mut controller = world.get_mut::<CharacterController>(entity).unwrap();
+            controller.state.traversal = TraversalMode::Diving;
+            controller.state.mode = GroundMode::Airborne;
+            sim.edit_terrain(&[raised]).unwrap();
+            let state = sim.actor(diver).unwrap().controller.state;
+            assert!((feet(&sim, diver).y - 11.0).abs() < 0.01);
+            assert_eq!(state.traversal, expected);
+            assert_eq!(state.mode == GroundMode::Grounded, expected == TraversalMode::None);
+        }
     }
 
     /// M6 W14d (a fix after its third review): a glider the raise swallowed is lifted onto it with its glide ended, as

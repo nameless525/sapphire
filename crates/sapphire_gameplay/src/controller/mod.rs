@@ -770,6 +770,15 @@ pub enum PhysicsWorldError {
     TooSmall { capacity: usize, needed: usize },
 }
 
+pub(crate) fn water_at(
+    water: &[sapphire_zone::water::CookedWaterVolume],
+    physics: &PhysicsWorld,
+    rays: &Cell<u32>,
+    Vec3 { x, y, z }: Vec3,
+) -> Option<WaterSample> {
+    WaterVolumes::over(water, SceneryFloor::new(physics, rays)).at(x, y, z)
+}
+
 /// What [`move_characters`] reads and moves of each character: its fighter only to know whether it's defeated, which
 /// asks no water (M6 A19); its moves and their output only to end the move it enters water in (M6 A19), unless that
 /// move is a hit's reaction, and to take back that move's hit volumes and perfect-dodge window for this step.
@@ -813,12 +822,11 @@ pub(crate) fn move_characters(
         // The water at the feet (M6 A19): a body's column, and under its surface a ray down for its floor and one
         // up for ground over it (M6 W2b). The defeated have none: a defeat ends a swim, and the body sinks.
         let rays = Cell::new(0_u32);
-        let water = (!water.is_empty() && !fighter.is_some_and(Fighter::is_defeated))
-            .then(|| {
-                let Vec3 { x, y, z } = transform.position;
-                WaterVolumes::over(water, SceneryFloor::new(&characters.physics, &rays)).at(x, y, z)
-            })
-            .flatten();
+        let water = (clock.0.last_delta() != SimDuration::ZERO
+            && !water.is_empty()
+            && !fighter.is_some_and(Fighter::is_defeated))
+        .then(|| water_at(water, &characters.physics, &rays, transform.position))
+        .flatten();
         characters.swim_casts += u64::from(rays.get());
         let input = ControllerInput {
             stick: controls.current.stick.to_vec2(),

@@ -232,14 +232,15 @@ fn flush_on(convex: &Convex, pose: &ParryPose, ray: &Ray, hit: &RayIntersection)
         return Some(Flush::Enters);
     }
     let flush = flush(ray.origin);
-    let exit =
-        |ray: &Ray| convex.shape().cast_ray(pose, ray, f32::MAX, false).is_some_and(|toi| toi <= flush);
-    if exit(ray) {
-        Some(Flush::Leaves)
-    } else if exit(&Ray::new(ray.origin, -ray.dir)) {
-        Some(Flush::Enters)
-    } else {
-        None
+    let exit = |ray: &Ray| convex.shape().cast_ray(pose, ray, f32::MAX, false).filter(|&toi| toi <= flush);
+    // Both faces of a thin box can be within tolerance. The nearer one wins from
+    // either direction. Halfway between them, the point is inside the solid.
+    match (exit(ray), exit(&Ray::new(ray.origin, -ray.dir))) {
+        (Some(leaves), Some(enters)) if enters < leaves => Some(Flush::Enters),
+        (Some(leaves), Some(enters)) if enters == leaves => None,
+        (Some(_), _) => Some(Flush::Leaves),
+        (None, Some(_)) => Some(Flush::Enters),
+        (None, None) => None,
     }
 }
 
@@ -360,7 +361,8 @@ impl PhysicsWorld {
     /// is the bed under it. A ray that starts inside a solid collider meets it at `origin`; one that starts on a box's
     /// underside, within 0.1 mm of it (more past about 200 m from the origin, where f32 rounds coarser), leaving it at
     /// once (a dock or a raft whose bottom lies at the surface, M6 W2b), passes it, so the floor under it is the bed, as
-    /// [`ground_over`](Self::ground_over) leaves the water there alone.
+    /// [`ground_over`](Self::ground_over) leaves the water there alone. Both queries use the nearer face when
+    /// both are within tolerance, treating a start exactly between the faces as inside.
     /// It's counted in [`take_stats`](Self::take_stats) as one ray, as a [`cast_ray`](Self::cast_ray) is. Allocates
     /// nothing.
     pub fn floor_below(&self, origin: Vec3, reach: f32) -> Option<f32> {

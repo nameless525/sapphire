@@ -1648,3 +1648,16 @@ fn an_axis_aligned_sweep_at_maximum_range_keeps_nearby_bodies() {
         }
     }
 }
+
+#[test]
+fn a_thin_slabs_nearer_face_decides_whether_the_ray_passes() {
+    let centre = Vec3::X * 10_000.0;
+    let slab = Shape::Box { half_extents: Vec3::new(1.0, 0.001, 1.0) };
+    let world = world(vec![collider(1, slab, centre), collider(2, UNIT_BOX, centre - Vec3::Y * 2.0)]);
+    for y in [0.001, 0.0009, 0.0, -0.0009, -0.001] {
+        let at = centre + Vec3::Y * y;
+        let inside = y >= 0.0;
+        assert_eq!(world.ground_over(at, 5.0), inside, "from {at}");
+        assert_close(world.floor_below(at, 5.0).expect("a floor"), if inside { y } else { -1.0 });
+    }
+}

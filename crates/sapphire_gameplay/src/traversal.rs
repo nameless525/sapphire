@@ -161,7 +161,7 @@ use std::f32::consts::FRAC_1_SQRT_2;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{Move, MoveSet};
-use sapphire_physics::{BodyId, Group, PhysicsWorld, QueryFilter};
+use sapphire_physics::{BodyId, Group, PhysicsWorld, QueryFilter, RayHit};
 use sapphire_time::SimDuration;
 
 use crate::TraversalMode;
@@ -521,7 +521,7 @@ pub fn probe_traced(
     let above = highest + HEIGHT_SLACK + CLEARANCE;
     let mut probe = LedgeProbe { world, body, feet, profile, casts, trace };
     let top = |probe: &mut LedgeProbe<'_, _>, at| {
-        let height = probe.down(at, above, above - lowest * 0.5)?;
+        let height = above - probe.down(at, above, above - lowest * 0.5)?.distance;
         (height >= p.mantle_min_height - HEIGHT_SLACK
             && height > p.step_height + HEIGHT_SLACK
             && height <= highest + HEIGHT_SLACK)
@@ -541,15 +541,17 @@ pub fn probe_traced(
         // Allow a millimetre at the inclusive depth limit so a ray right on the back edge can't hit it.
         let near = edge + into * (VAULT_DEPTH + ON_TOP + 0.001);
         let beyond = edge + into * (VAULT_DEPTH + past);
-        let limit = height - lowest + HEIGHT_SLACK;
+        let limit = feet.y + height - lowest + HEIGHT_SLACK;
         let reach = lift + p.step_height;
-        if probe.down(near, lift, reach).is_some_and(|y| y <= limit)
-            && let Some(landing) = probe.down(beyond, lift, reach).filter(|&y| y <= limit)
+        if probe.down(near, lift, reach).is_some_and(|hit| hit.point.y <= limit)
+            && let Some(landing) = probe.down(beyond, lift, reach).filter(|hit| hit.point.y <= limit)
         {
             let across = beyond - flat(feet);
             probe.room(rise, across)?;
-            probe.room(rise + across, Vec3::Y * landing - rise)?;
-            let target = Vec3::new(beyond.x, feet.y + landing, beyond.z);
+            // Keep the measured world-space height. Converting it to an offset and back
+            // can move the warp target even on a level floor.
+            let target = landing.point;
+            probe.room(rise + across, Vec3::Y * (target.y - feet.y) - rise)?;
             return Ok(Ledge { kind: LedgeKind::Vault, height, target });
         }
     }
@@ -574,14 +576,13 @@ struct LedgeProbe<'a, F> {
 }
 
 impl<F: FnMut(ProbeCast)> LedgeProbe<'_, F> {
-    /// Walkable height relative to the feet. Starting inside a solid is never a top.
-    fn down(&mut self, at: Vec3, above: f32, reach: f32) -> Option<f32> {
+    /// Walkable support below the ray origin. Starting inside a solid is never a top.
+    fn down(&mut self, at: Vec3, above: f32, reach: f32) -> Option<RayHit> {
         let from = Vec3::new(at.x, self.feet.y + above, at.z);
         *self.casts += 1;
         let hit = self.world.cast_ray(from, Vec3::NEG_Y, reach, &ledge_filter());
         (self.trace)(ProbeCast::Ray { from, direction: Vec3::NEG_Y, reach, hit: hit.map(|hit| hit.point) });
         hit.filter(|hit| hit.distance > 0.0 && self.profile.walkable(hit.normal))
-            .map(|hit| above - hit.distance)
     }
 
     fn room(&mut self, lift: Vec3, travel: Vec3) -> Result<(), Refused> {

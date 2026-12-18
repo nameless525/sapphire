@@ -89,6 +89,14 @@ fn view_depth(d: f32) -> f32 {
     return (m[3][2] - d * m[3][3]) / (d * m[2][3] - m[2][2]);
 }
 
+// Both the march and the refinement require the ray to lie just behind the sampled surface.
+// A depth discontinuity can otherwise move a confirmed wall hit onto a foreground object.
+fn reflection_hit(scene: f32, ray_z: f32) -> bool {
+    let scene_z = view_depth(scene);
+    let thickness = reflections.march.y + reflections.march.z * -scene_z;
+    return scene > 0.0 && ray_z < scene_z && scene_z - ray_z < thickness;
+}
+
 // A scene pixel's centre in texture coordinates.
 fn scene_uv(pixel: vec2<f32>) -> vec2<f32> {
     return pixel / reflections.sizes.zw;
@@ -275,9 +283,7 @@ fn trace(pixel: vec2<u32>, origin: ReflectionStart) -> vec4<f32> {
         let k = mix(near_end.z, far_end.z, t);
         let ray_z = mix(depth_k.x, depth_k.y, t) / k;
         let scene = textureLoad(reflection_depth, vec2<u32>(clamp(at, vec2<f32>(0.0), reflections.sizes.zw - 1.0)), 0);
-        let scene_z = view_depth(scene);
-        let thickness = reflections.march.y + reflections.march.z * -scene_z;
-        if scene > 0.0 && ray_z < scene_z && scene_z - ray_z < thickness {
+        if reflection_hit(scene, ray_z) {
             hit = t;
             break;
         }
@@ -286,7 +292,7 @@ fn trace(pixel: vec2<u32>, origin: ReflectionStart) -> vec4<f32> {
     if hit < 0.0 {
         return vec4<f32>(0.0);
     }
-    // Bisect between the last step in front and the first behind.
+    // Keep high confirmed even across an abrupt change of depth.
     var low = before;
     var high = hit;
     for (var i = 0u; i < REFLECTION_REFINES; i++) {
@@ -294,7 +300,7 @@ fn trace(pixel: vec2<u32>, origin: ReflectionStart) -> vec4<f32> {
         let at = mix(near_end.xy, far_end.xy, t);
         let ray_z = mix(depth_k.x, depth_k.y, t) / mix(near_end.z, far_end.z, t);
         let scene = textureLoad(reflection_depth, vec2<u32>(clamp(at, vec2<f32>(0.0), reflections.sizes.zw - 1.0)), 0);
-        if scene > 0.0 && ray_z < view_depth(scene) {
+        if reflection_hit(scene, ray_z) {
             high = t;
         } else {
             low = t;

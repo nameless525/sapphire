@@ -221,3 +221,106 @@ fn the_trace_is_one_compute_pipeline_and_the_phones_build_none() {
         assert_eq!(tiers.get(id).render_settings().screen_reflections, resolution, "{id}");
     }
 }
+
+/// Run the march through the point where it would sample a normal. Feed it a synthetic depth buffer
+/// so a single foreground strip lies between the confirmed hit and the preceding step.
+#[test]
+#[ignore = "needs a GPU"]
+fn reflection_refinement_keeps_the_wall_hit_behind_a_foreground_bar() {
+    use sapphire_render::ShaderFile;
+    let source = ShaderFile::ScreenReflections.compiled_in();
+    let between = |a: &str, b: &str| &source[source.find(a).unwrap()..source.find(b).unwrap()];
+    let march =
+        between("fn trace(", "let hit_normal =").replace("textureLoad(reflection_depth,", "read_fixture(");
+    assert_eq!(march.matches("read_fixture(").count(), 2);
+    let fixture = [
+        between("struct ScreenReflectionUniforms", "// Group 2,"),
+        between("const REFLECTION_GROUP", "fn rest_point("),
+        r#"
+struct Camera {
+    clip_from_view: mat4x4<f32>, world_from_clip: mat4x4<f32>, view_from_world: mat4x4<f32>
+}
+const x = vec4f(1,0,0,0);
+const y = vec4f(0,1,0,0);
+const z = vec4f(0,0,1,0);
+const w = vec4f(0,0,0,1);
+var<private> view: Camera = Camera(mat4x4f(x,y,-w,0.1*z),mat4x4f(x,y,10.*w,-z),mat4x4f(x,y,z,w));
+var<private> reflections: ScreenReflectionUniforms = ScreenReflectionUniforms(vec4f(256,256,512,512),vec4f(2,1,0,0),
+                                               vec4f(60,0.15,0.02,0.08),vec4f(0));
+var<private> occluder: bool;
+fn read_fixture(pixel: vec2u, level: i32) -> f32 {
+    // A 12 m wall and a thin horizontal bar 3 m in front of the lens.
+    let bar = occluder && pixel.y >= 340u && pixel.y <= 344u;
+    return 0.1 / select(12.,3.,bar);
+}
+"#,
+        &march,
+        r#"
+    let refined = mix(depth_k.x, depth_k.y, high) / mix(near_end.z, far_end.z, high);
+    let scene_depth = -view_depth(read_fixture(hit_pixel,0));
+    return vec4f(f32(hit_pixel.y), -refined, scene_depth, reflections.march.y + reflections.march.z * scene_depth);
+}
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f,2>;
+@compute @workgroup_size(1)
+fn probe(@builtin(global_invocation_id) id: vec3u) {
+    // Choose the jitter so both settings march past the bar and refine back across it.
+    if REFLECTION_STEPS == 16u { reflections.frame.z = 7.0 / 64.0; }
+    occluder = id.x == 1;
+    result[id.x] = trace(vec2u(257,385), ReflectionStart(vec2f(257,385)/512.,0.01,vec3f(0,1,0),true));
+}
+"#].join("\n");
+
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).unwrap();
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).unwrap();
+    let d = gpu.device();
+    let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(fixture.into()),
+    });
+    for steps in [16, 24] {
+        let pipe = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: None,
+            layout: None,
+            module: &shader,
+            entry_point: Some("probe"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("REFLECTION_STEPS", f64::from(steps))],
+                ..Default::default()
+            },
+            cache: None,
+        });
+        let buf = |usage| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 32,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        use wgpu::BufferUsages as U;
+        let output = buf(U::STORAGE | U::COPY_SRC);
+        let read = buf(U::MAP_READ | U::COPY_DST);
+        let group = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipe.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: output.as_entire_binding() }],
+        });
+        let mut encoder = d.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipe);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(2, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, 32);
+        gpu.queue().submit([encoder.finish()]);
+        read.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let data = read.get_mapped_range(..).unwrap();
+        for (label, b) in ["wall only", "wall plus bar"].iter().zip(data.chunks_exact(16)) {
+            let f = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+            assert!((f(2) - 12.0).abs() < 0.001, "{steps} steps, {label}: depth {}", f(2));
+            assert!((0.0..f(3)).contains(&(f(1) - f(2))), "{steps} steps, {label}: outside thickness");
+        }
+    }
+}

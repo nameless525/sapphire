@@ -57,6 +57,10 @@ impl Editor {
     fn cook_ended(&mut self, ended: &CookResult) {
         if let Ok(cooked) = ended {
             self.push_packs_to_game(cooked);
+            // Observe this publication now, so the next idle poll doesn't invalidate
+            // the same previews a second time.
+            self.poll_publication();
+            self.refresh();
         }
         self.refused = self.properties.mark_refusals(&self.documents, ended.as_ref().err());
         self.refresh_problems();

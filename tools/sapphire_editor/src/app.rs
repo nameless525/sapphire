@@ -720,6 +720,10 @@ impl Editor {
         {
             self.content = find_cook(path);
         }
+        // Establish the initial pack stamp before previews cache their first frame.
+        if self.content.is_some() && self.cook.tried.is_none() {
+            self.load_cook();
+        }
         match kind {
             Kind::Zone => {
                 // Its layers with it (M6 T8b), so its objects are all there to edit: each that wouldn't open before
@@ -2347,6 +2351,12 @@ impl Editor {
         {
             recording.write();
         }
+        self.poll_publication();
+        self.refresh();
+        self.check_selection();
+    }
+
+    fn poll_publication(&mut self) {
         let changed = self.cook_changed();
         if changed {
             self.load_cook();
@@ -2357,8 +2367,6 @@ impl Editor {
                 self.show_where_used(id);
             }
         }
-        self.refresh();
-        self.check_selection();
     }
 
     /// Whether there's a cook to read that the last look didn't see: a newer one, or a first one, or

@@ -1654,6 +1654,50 @@ pub(crate) enum UpscalerFlag {
 }
 
 impl Options {
+    /// Window, offscreen serve and capture all start from the same scene switches. Apply
+    /// the tier's world and motion budgets after setting the switches, before spawning any
+    /// optional lights or samples. GPU replacement keeps this scene and its live edits.
+    pub fn configure_scene(&self, scene: &mut Scene, tier: TierId) -> Result<(), String> {
+        scene.set_spring_floor(self.spring_floor != Some(false));
+        scene.set_spring_wind(self.spring_wind != Some(false));
+        scene.set_spring_turns(self.spring_turns.unwrap_or(0));
+        scene.set_anim_levels_on(self.anim_levels != Some(false));
+        scene.set_anim_jobs(self.anim_jobs != Some(false));
+        scene.set_ambient_on(self.ambient != Some(false));
+        scene.set_world_effects(self.world_effects != Some(false));
+        scene.set_shedding(self.shedding != Some(false));
+        scene.set_caustics(self.caustics != Some(false));
+        scene.set_precipitation(self.precipitation != Some(false));
+        scene.set_stateless_motes(self.stateless_motes);
+        scene.set_walk_camps(self.walk_camps);
+        scene.set_storm_sky(self.storm_sky != Some(false));
+        scene.set_wet_characters(self.wet_characters != Some(false));
+        scene.set_river_flow(!self.river_still);
+        scene.set_sky_optics(self.sky_optics != Some(false));
+        scene.set_beams(self.beams != Some(false));
+        scene.set_ambient_life(self.ambience);
+        scene.set_cold_characters(self.cold_characters != Some(false));
+        scene.set_footprints(self.footprints != Some(false));
+        scene.set_floaters(!self.floaters_still);
+        scene.set_floater_collisions(!self.floater_collisions_off);
+        scene.set_wakes(!self.wakes_off);
+        scene.set_wading(!self.wading_off);
+        scene.set_froxels(self.froxels);
+        scene.set_froxel_sun_share(self.froxel_sun_share);
+        scene.set_froxel_lookups(self.froxel_lookups.unwrap_or(true));
+        crate::offscreen::set_motion_tier(scene, tier, self);
+        if let Some(rig) = &self.character_rig {
+            scene.set_character_rig(rig)?;
+        }
+        if self.lights {
+            scene.spawn_demo_lights();
+        }
+        if self.street_lamp {
+            scene.spawn_street_lamp();
+        }
+        Ok(())
+    }
+
     /// Sets `scene` up as the options ask: the hour and the day's length, the plants' framing at
     /// that hour and the wind, the cloud cover, the sky's and post's layers, sharpening, the
     /// screen effects, the camera's starting view and the turntable's speed. Fails if a screen
@@ -7928,6 +7972,20 @@ mod tests {
         assert_eq!(Options::default().color_vision, None);
         let error = parse(&["--color-vision", "achromatopsia"]).unwrap_err();
         assert!(error.contains("off, protanopia, deuteranopia, tritanopia"), "{error}");
+    }
+
+    #[test]
+    fn fresh_scenes_apply_the_world_and_motion_tier_with_or_without_overrides() {
+        let (overrides, _) = parse(&["--arena", "--anim-levels", "off", "--caustics", "off"]).unwrap();
+        for options in [Options::default(), overrides] {
+            for tier in TierId::ALL {
+                let mut scene =
+                    Scene::with_character(sapphire_render::MeshHandle::from_raw(0), [[0.0; 3]; 2], false);
+                options.configure_scene(&mut scene, tier).unwrap();
+                assert_eq!(scene.motion_tier(), tier);
+                assert_eq!(scene.world_effects_mut().budget(), sapphire_world::effects::world_budget(tier));
+            }
+        }
     }
 
     #[test]

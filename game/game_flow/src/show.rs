@@ -28,7 +28,7 @@ use std::time::Duration;
 
 use game_combat::combat::{Combat, CombatOption, RunSoFar, read_bindings};
 use game_combat::dialogue::{DialogueEnded, DialogueRunError};
-use game_combat::documents::{FightDocuments, error_chain};
+use game_combat::documents::{DocumentReader, FightDocuments, error_chain};
 use game_combat::fight::{FightStand, NextRun};
 use game_ui::dialogue::DialoguePanel;
 use game_ui::hud::{FightHud, HudMode, HudOptions, OffscreenDisplay, ShownFight};
@@ -195,6 +195,16 @@ enum RunStanding {
     Standing(Box<Combat>),
 }
 
+fn read_documents(
+    read: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+) -> Result<(FightDocuments, MenuDocument, Option<FlowContent>), String> {
+    let (manifest, mut files) = DocumentReader::open(read)?;
+    let fight = FightDocuments::from_manifest(&manifest, &mut files)?;
+    let screens = MenuDocument::from_manifest(&manifest, &mut files)?;
+    let flow = FlowContent::from_manifest(&manifest, &mut files)?;
+    Ok((fight, screens, flow))
+}
+
 impl GameShow {
     /// A show with nothing on the scene yet, at the title, on `documents` (the game's own, or Sapphire's), with
     /// the game's `screens` (M3 U9) and as `settings` have it.
@@ -285,12 +295,11 @@ impl GameShow {
         settings: PlayerSettings,
         setup: GameSetup,
     ) -> Result<(Self, CombatOption), AppInitError> {
-        let documents = FightDocuments::read(content).map_err(AppInitError::msg)?;
-        let screens = MenuDocument::read(content).map_err(AppInitError::msg)?;
+        let read = |path: &str| content.read(path).map_err(|error| error_chain(&error));
+        let (documents, screens, flow) = read_documents(&read).map_err(AppInitError::msg)?;
         let mut show = Self::new(documents, screens, settings)?;
         show.notice_source = Some(content.clone());
-        let read = |path: &str| content.read(path).map_err(|error| error_chain(&error));
-        let Some(flow) = FlowContent::read(&read).map_err(AppInitError::msg)? else {
+        let Some(flow) = flow else {
             return Ok((show, CombatOption::Fight { script: setup.script, party: false }));
         };
         let game =
@@ -1595,6 +1604,28 @@ mod tests {
     fn a_show_is_small_enough_to_move_on_the_main_thread() {
         let size = size_of::<GameShow>();
         assert!(size <= 8 * 1024, "a show takes {size} bytes");
+    }
+
+    #[test]
+    fn startup_reads_the_manifest_and_each_document_once() {
+        use std::cell::RefCell;
+        use std::collections::BTreeSet;
+
+        let seen = RefCell::new(BTreeSet::new());
+        let (_, _, flow) = read_documents(&|path| {
+            assert!(seen.borrow_mut().insert(path.to_owned()), "read {path} twice");
+            let text = match path {
+                "documents/game.documents.ron" => include_str!("../../../content/game.documents.ron"),
+                "documents/game.flow.ron" => include_str!("../../../content/game.flow.ron"),
+                "documents/flags.ron" => include_str!("../../../content/flags.ron"),
+                "documents/ui/menus.ron" => include_str!("../../../content/ui/menus.ron"),
+                _ => return Err(format!("unexpected document {path}")),
+            };
+            Ok(text.as_bytes().to_vec())
+        })
+        .unwrap();
+        assert!(flow.is_some());
+        assert_eq!(seen.into_inner().len(), 4);
     }
 
     /// The game's screens.

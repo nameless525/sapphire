@@ -17,7 +17,8 @@
 use std::path::PathBuf;
 
 use game_combat::combat::{Combat, CombatOption, SCENARIOS};
-use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE, SHIPPED_DIR, shipped_path};
+use game_combat::documents::DocumentReader;
+use sapphire_assets::documents::{GameDocuments, shipped_path};
 use sapphire_core::Name;
 use sapphire_dialogue::FlagRegistry;
 use sapphire_gameplay::replay::{RunStart, find_scenario};
@@ -44,20 +45,22 @@ impl FlowContent {
     /// The flow and the flags the manifest a cook writes names, with `read` giving a file's bytes from the
     /// content's root. `None` for a game that names no flow.
     pub fn read(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Option<Self>, String> {
-        let manifest_path = format!("{SHIPPED_DIR}/{MANIFEST_FILE}");
-        let text = |path: &str| {
-            read(path).and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
-        };
-        let manifest = GameDocuments::from_ron(&text(&manifest_path)?)
-            .map_err(|error| format!("{manifest_path}: {error}"))?;
+        let (manifest, mut files) = DocumentReader::open(read)?;
+        Self::from_manifest(&manifest, &mut files)
+    }
+
+    pub(crate) fn from_manifest(
+        manifest: &GameDocuments,
+        files: &mut DocumentReader<'_>,
+    ) -> Result<Option<Self>, String> {
         let Some(flow) = &manifest.flow else { return Ok(None) };
         let path = shipped_path(flow);
-        let document = FlowDocument::from_ron(&text(&path)?)
+        let document = FlowDocument::from_ron(files.text(&path)?)
             .map_err(|error| format!("the game's flow, {path}: {error}"))?;
         let registered = match &manifest.flags {
             Some(flags) => {
                 let path = shipped_path(flags);
-                let registry = FlagRegistry::from_ron(&text(&path)?)
+                let registry = FlagRegistry::from_ron(files.text(&path)?)
                     .map_err(|error| format!("the game's flags, {path}: {error}"))?;
                 registry.flags.iter().map(|flag| Name::new(flag)).collect()
             }

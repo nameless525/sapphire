@@ -6,6 +6,8 @@
 //! A game's numbers need no Rust. [`Fight`](crate::fight::Fight) stands a fight on them, and what isn't the
 //! fight's reads its own: the HUD's design, the bindings.
 
+use std::collections::btree_map::{BTreeMap, Entry};
+
 use sapphire_anim::{BodyTuning, CharacterMotion};
 use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE, NamedDocument, SHIPPED_DIR, shipped_path};
 use sapphire_gameplay::replay::LiveMoves;
@@ -13,6 +15,41 @@ use sapphire_gameplay::targeting::TargetingTuning;
 use sapphire_input::InputBindings;
 use sapphire_platform::ContentFs;
 use sapphire_ui::HudDesign;
+
+/// UTF-8 inputs shared by combat, menus and flow during one startup. Standalone readers
+/// open their own manifest and need only read the documents they use.
+pub struct DocumentReader<'a> {
+    read: &'a dyn Fn(&str) -> Result<Vec<u8>, String>,
+    files: BTreeMap<String, String>,
+}
+
+impl<'a> DocumentReader<'a> {
+    /// Read the manifest once, retaining a reader for the files it names.
+    pub fn open(read: &'a dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<(GameDocuments, Self), String> {
+        let manifest_path = format!("{SHIPPED_DIR}/{MANIFEST_FILE}");
+        let manifest = read(&manifest_path).map_err(|error| {
+            format!(
+                "{error}: a cook writes the game's manifest, so this content is older than that: cook again"
+            )
+        })?;
+        let text = std::str::from_utf8(&manifest).map_err(|error| format!("{manifest_path}: {error}"))?;
+        let manifest = GameDocuments::from_ron(text)
+            .map_err(|error| format!("{manifest_path}: {}", error_chain(&error)))?;
+
+        Ok((manifest, Self { read, files: BTreeMap::new() }))
+    }
+
+    /// A document by its path from the content root.
+    pub fn text(&mut self, path: &str) -> Result<&str, String> {
+        Ok(match self.files.entry(path.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let bytes = (self.read)(path)?;
+                entry.insert(String::from_utf8(bytes).map_err(|error| error.to_string())?)
+            }
+        })
+    }
+}
 
 /// What a fight starts on. `Default` is [`Self::shipped`].
 #[derive(Clone, Debug)]
@@ -57,38 +94,32 @@ impl FightDocuments {
 
     /// [`Self::read`], with `read` giving a file's bytes from the content's root.
     pub fn read_with(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
-        let manifest_path = format!("{SHIPPED_DIR}/{MANIFEST_FILE}");
-        let manifest = read(&manifest_path).map_err(|error| {
-            format!(
-                "{error}: a cook writes the game's manifest, so this content is older than that: cook again"
-            )
-        })?;
-        let manifest = GameDocuments::from_ron(&String::from_utf8_lossy(&manifest))
-            .map_err(|error| format!("{manifest_path}: {}", error_chain(&error)))?;
+        let (manifest, mut files) = DocumentReader::open(read)?;
+        Self::from_manifest(&manifest, &mut files)
+    }
 
+    /// Read combat's documents and check that every other named document is present and UTF-8.
+    pub fn from_manifest(manifest: &GameDocuments, files: &mut DocumentReader<'_>) -> Result<Self, String> {
         let mut documents = Self::shipped();
         for named in manifest.named() {
-            let text = read(&shipped_path(named.path))
-                .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
-                .map_err(|error| because(&named, &error))?;
+            let text = files.text(&shipped_path(named.path)).map_err(|error| because(&named, &error))?;
             let bad = |error: &dyn std::error::Error| because(&named, &error_chain(error));
             match named.field {
                 "targeting" => {
-                    documents.targeting = TargetingTuning::from_ron(&text).map_err(|error| bad(&error))?;
+                    documents.targeting = TargetingTuning::from_ron(text).map_err(|error| bad(&error))?;
                 }
-                "body" => documents.body = BodyTuning::from_ron(&text).map_err(|error| bad(&error))?,
+                "body" => documents.body = BodyTuning::from_ron(text).map_err(|error| bad(&error))?,
                 "motion" => {
-                    documents.motion = CharacterMotion::from_ron(&text).map_err(|error| bad(&error))?
+                    documents.motion = CharacterMotion::from_ron(text).map_err(|error| bad(&error))?
                 }
-                "hud" => documents.hud = HudDesign::from_ron(&text).map_err(|error| bad(&error))?,
+                "hud" => documents.hud = HudDesign::from_ron(text).map_err(|error| bad(&error))?,
                 "bindings" => {
-                    let bindings = sapphire_serialize::from_ron(&text).map_err(|error| bad(&error))?;
+                    let bindings = sapphire_serialize::from_ron(text).map_err(|error| bad(&error))?;
                     documents.bindings = Some(bindings);
                 }
-                // The flow's (`game_flow`) and the screens' (`game_ui`), which read them themselves: here only
-                // that they're there.
+                // The flow and the screens parse the same text in their own crates.
                 "flow" | "flags" | "menus" => {}
-                field => return Err(format!("{manifest_path}: nothing here reads `{field}`")),
+                field => return Err(format!("{SHIPPED_DIR}/{MANIFEST_FILE}: nothing here reads `{field}`")),
             }
         }
         Ok(documents)
@@ -208,6 +239,9 @@ mod tests {
         assert_eq!(&documents.motion, CharacterMotion::shipped());
         assert_eq!(documents.hud, *HudDesign::shipped());
         assert!(documents.bindings.is_none());
+        let mut invalid = content("", &[]);
+        invalid.values_mut().next().unwrap().extend_from_slice(b" // \xff");
+        assert!(read(&invalid).unwrap_err().contains("utf-8"));
         let refused = read(&HashMap::new()).expect_err("no manifest");
         assert!(refused.contains("cook again"), "{refused}");
     }
@@ -253,6 +287,7 @@ mod tests {
     fn what_a_manifest_names_that_isnt_there_or_doesnt_read_stops_the_game_by_name() {
         let cases = [
             ("hud: Some(\"gone.ron\")", vec![], "`hud`"),
+            ("menus: Some(\"gone.ron\")", vec![], "`menus`"),
             ("hud: Some(\"my.ron\")", vec![("my.ron", HUD.replacen("margin:", "marginn:", 1))], "marginn"),
             (
                 "targeting: Some(\"my.ron\")",

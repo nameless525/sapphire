@@ -3,7 +3,7 @@
 //! documents alone: its `.ui.ron`, its sidecar and a row here.
 
 use bevy_reflect::TypePath;
-use game_combat::documents::error_chain;
+use game_combat::documents::{DocumentReader, error_chain};
 use sapphire_assets::AssetId;
 use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE, SHIPPED_DIR, shipped_path};
 use sapphire_controls::RemapDevice;
@@ -221,15 +221,18 @@ impl MenuDocument {
     /// [`Self::read`], with `read` giving a file's bytes from the content's root. A game that names none has
     /// no menus to show, which is an error: the game opens its title first.
     pub fn read_with(read: &dyn Fn(&str) -> Result<Vec<u8>, String>) -> Result<Self, String> {
-        let manifest_path = format!("{SHIPPED_DIR}/{MANIFEST_FILE}");
-        let text = |path: &str| {
-            read(path).and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
-        };
-        let manifest = GameDocuments::from_ron(&text(&manifest_path)?)
-            .map_err(|error| format!("{manifest_path}: {error}"))?;
-        let menus = manifest.menus.ok_or_else(|| format!("{manifest_path} names no `menus`"))?;
-        let path = shipped_path(&menus);
-        Self::from_ron(&text(&path)?).map_err(|error| format!("the game's screens, {path}: {error}"))
+        let (manifest, mut files) = DocumentReader::open(read)?;
+        Self::from_manifest(&manifest, &mut files)
+    }
+
+    /// Read the screens named by an already open manifest.
+    pub fn from_manifest(manifest: &GameDocuments, files: &mut DocumentReader<'_>) -> Result<Self, String> {
+        let menus = manifest
+            .menus
+            .as_deref()
+            .ok_or_else(|| format!("{SHIPPED_DIR}/{MANIFEST_FILE} names no `menus`"))?;
+        let path = shipped_path(menus);
+        Self::from_ron(files.text(&path)?).map_err(|error| format!("the game's screens, {path}: {error}"))
     }
 
     /// What it can say by itself: names that name something, each once; each row once a screen; and each

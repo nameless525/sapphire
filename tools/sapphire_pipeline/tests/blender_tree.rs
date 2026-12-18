@@ -1,8 +1,8 @@
 //! The Blender add-on's foliage panel (M6 G9): `tools/blender/test_tree.py` grows the benchmark's young
 //! broadleaf with the pipeline, imports it into Blender, sets the add-on's Foliage panel to the species'
 //! settings and exports it through the add-on into `fixtures/tree/`, committed, the panel's settings written
-//! into the sidecar by `sapphire_pipeline set-foliage`. Blender isn't on CI, so this is what CI holds of the
-//! round trip: the sidecar's foliage is the text the generator's own sidecar holds, its other import settings
+//! into the sidecar by `sapphire_pipeline set-foliage`. CI reproduces both files with Blender.
+//! Here the sidecar's foliage is the text the generator's own sidecar holds, its other import settings
 //! are the generator's, and the export's cooked triangles are the generator's. A change to the
 //! species, the generator, the script or the add-on's export regenerates the file (the script's docs say how)
 //! and is held here.

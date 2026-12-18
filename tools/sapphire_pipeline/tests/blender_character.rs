@@ -1,6 +1,6 @@
 //! The Blender add-on's test character (M6 C3): `tools/blender/test_character.py` builds it with the add-on and
-//! exports it through the add-on's export into `fixtures/character/`, committed. Blender isn't on CI, so this is
-//! what CI holds of the add-on: the importer reads back every attribute the script set (the anime data in glTF's
+//! exports it through the add-on's export into `fixtures/character/`, committed. CI also re-exports it with Blender.
+//! Here the importer reads back every attribute the script set (the anime data in glTF's
 //! terms, `import/gltf.rs`), and `check` judges the character at the hero role. A change to the script or the
 //! add-on's export regenerates the file (the script's docs say how) and is held here.
 //!

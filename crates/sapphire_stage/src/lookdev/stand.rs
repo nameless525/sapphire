@@ -173,7 +173,10 @@ pub fn stand_with<S: SceneShow>(
     stage.scene.set_day(hour, None);
     steps.at_hour(&mut stage)?;
     if effect.is_some() {
-        stage.scene.show_effect(effect, crate::vfx::budget(tier)).map_err(AppInitError::msg)?;
+        stage
+            .scene
+            .preview_effect(effect, tier, &mut stage.content, &mut stage.renderer, &stage.gpu)
+            .map_err(AppInitError::msg)?;
     }
     let Stage { scene, renderer, show, .. } = &mut stage;
     let mut declared = scene.declared_pipelines(&**show);

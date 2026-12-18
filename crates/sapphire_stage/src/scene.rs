@@ -943,6 +943,8 @@ pub struct Scene {
     vfx: Option<Box<VfxPlayer>>,
     /// One effect still at a time (M6 T14, `--effect`, the editor's effects pane), drawn in place of `vfx`'s.
     effect: Option<EffectPlayer>,
+    /// The look-dev preview's atlas. In-place renderer tier changes retain it.
+    preview_atlas: Option<(sapphire_assets::texture::AtlasTop, crate::vfx::LoadedAtlas)>,
     /// Width over height of the last frame drawn, which puts a hit's point on screen.
     view_aspect: f32,
 }
@@ -1184,6 +1186,7 @@ impl Scene {
             pushed_effects: PostVariants::NONE,
             vfx: None,
             effect: None,
+            preview_atlas: None,
             view_aspect: 16.0 / 9.0,
         }
     }
@@ -3727,7 +3730,8 @@ impl Scene {
     /// none: the same effect at a later time steps on from where it is, an earlier one steps again from its start.
     /// What it may draw is declared from its library ([`Self::declared_pipelines`]), so a live change to another
     /// time or another of its effects needs nothing built. Fails, keeping what it shows, on an effect its library
-    /// doesn't have.
+    /// doesn't have. Use [`Self::preview_effect`] for look-dev playback with automatic atlas ownership,
+    /// or bind a caller-owned atlas with [`Self::set_vfx_sheets`] after this low-level call.
     pub fn show_effect(&mut self, effect: Option<EffectAt>, budget: VfxBudget) -> Result<(), String> {
         match (effect, &mut self.effect) {
             (None, _) => self.effect = None,
@@ -3737,15 +3741,67 @@ impl Scene {
         Ok(())
     }
 
-    /// The library `--vfx`'s show plays, if it plays one whose quads may show painted sheets (M6 N4b): what the stage
-    /// loads as its atlas, then hands back by [`Self::set_vfx_sheets`].
+    /// Shows a look-dev preview with its painted sheets. Keep the current preview intact
+    /// until a replacement library's atlas is ready. Scrubbing an unchanged library needs no load.
+    pub fn preview_effect(
+        &mut self,
+        effect: Option<EffectAt>,
+        tier: TierId,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &sapphire_rhi::GpuContext,
+    ) -> Result<(), String> {
+        let budget = crate::vfx::budget(tier);
+        let top = crate::vfx::atlas_top(tier);
+        let library = effect.as_ref().map(|shown| &shown.library).filter(|library| library.has_sheets());
+        let replace = match (&self.preview_atlas, library) {
+            (None, None) => false,
+            (Some((level, loaded)), Some(library)) if *level == top => {
+                !self.effect.as_ref().is_some_and(|player| player.same_library(library))
+                    && !loaded.sheets.iter().map(|(id, _)| *id).eq(library.sheets())
+            }
+            _ => true,
+        };
+        let next = if replace && let Some(library) = library {
+            content.load_effect_atlas(library, top, renderer, gpu).map_err(|error| error.to_string())?
+        } else {
+            None
+        };
+        let rebind = self.effect.is_none() && library.is_some();
+        if let Err(error) = self.show_effect(effect, budget) {
+            if let Some(next) = next {
+                renderer.release_effect_atlas(next.atlas.id);
+            }
+            return Err(error);
+        }
+        if replace {
+            if let Some((_, old)) = self.preview_atlas.take() {
+                renderer.release_effect_atlas(old.atlas.id);
+            }
+            self.preview_atlas = next.map(|loaded| (top, loaded));
+        }
+        if (replace || rebind)
+            && let Some(player) = &mut self.effect
+        {
+            let sheets = self.preview_atlas.as_ref().map_or(&[][..], |(_, loaded)| loaded.sheets.as_slice());
+            player.set_sheets(sheets);
+        }
+        Ok(())
+    }
+
+    /// The library currently drawing painted sheets, for [`Self::set_vfx_sheets`].
     pub fn vfx_library_with_sheets(&self) -> Option<&sapphire_vfx::EffectLibrary> {
+        if let Some(player) = &self.effect {
+            return player.library().has_sheets().then_some(player.library());
+        }
         self.vfx.as_deref().filter(|player| player.has_sheets()).map(VfxPlayer::library)
     }
 
-    /// Shows `sheets` on `--vfx`'s show (M6 N4b): its library's atlas as `Content::load_effect_atlas` loaded it.
+    /// Binds the active player's sheets as [`Content::load_effect_atlas`] loaded them.
     pub fn set_vfx_sheets(&mut self, sheets: &[(sapphire_assets::AssetId, sapphire_render::VfxSheet)]) {
-        if let Some(player) = &mut self.vfx {
+        if let Some(player) = &mut self.effect {
+            player.set_sheets(sheets);
+        } else if let Some(player) = &mut self.vfx {
             player.set_sheets(sheets);
         }
     }
@@ -4171,7 +4227,7 @@ impl Scene {
             effect_meshes: self.vfx.as_deref().is_some_and(VfxPlayer::has_meshes) || effect.0,
             decals: self.vfx.as_deref().is_some_and(VfxPlayer::has_decals) || effect.1,
             distortion: self.vfx.as_deref().is_some_and(VfxPlayer::has_distortion) || effect.2,
-            effect_sheets: self.vfx.as_deref().is_some_and(VfxPlayer::has_sheets),
+            effect_sheets: self.vfx_library_with_sheets().is_some(),
             effect_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded)
                 || self.effect.as_ref().is_some_and(EffectPlayer::has_banded),
             effect_mesh_bands: self.vfx.as_deref().is_some_and(VfxPlayer::has_banded_meshes)
@@ -5411,6 +5467,32 @@ mod tests {
         scene.wakes.water_drawn = true;
         assert_eq!(scene.declared_pipelines(&()), declared, "nothing more declared");
         assert_ne!(declared, dry_pool);
+    }
+
+    #[test]
+    fn preview_sheets_are_declared_and_rebound_on_held_and_resized_frames() {
+        use sapphire_render::{VfxAtlasId, VfxSheet, VfxSheetTiming};
+        let mut library = sapphire_vfx::EffectLibrary::default_effects();
+        crate::vfx::lay_placeholder_sheets(&mut library);
+        let shown = EffectAt {
+            library: Arc::new(library),
+            effect: "hit_spark".into(),
+            place: crate::vfx::EffectPlace::Hit,
+            ticks: 3,
+        };
+        let mut scene = scene();
+        scene.show_effect(Some(shown.clone()), VfxBudget::DESKTOP_HIGH).unwrap();
+        assert!(scene.declared_pipelines(&()).effect_sheets);
+        let ids = scene.vfx_library_with_sheets().unwrap().sheets();
+        for atlas in [VfxAtlasId(1), VfxAtlasId(2)] {
+            let sheet = VfxSheet { atlas, first_layer: 0, frames: 1, timing: VfxSheetTiming::Life };
+            scene.set_vfx_sheets(&ids.iter().map(|&id| (id, sheet)).collect::<Vec<_>>());
+            for budget in [VfxBudget::DESKTOP_HIGH, VfxBudget::MOBILE_LOW] {
+                scene.show_effect(Some(shown.clone()), budget).unwrap();
+                let frame = scene.effect.as_ref().unwrap().frame();
+                assert!(frame.sprites.iter().any(|sprite| sprite.sheet.is_some_and(|s| s.atlas == atlas)));
+            }
+        }
     }
 
     /// An effect's preview (the editor's pane, M6 T14) declares the banded variant's ribbon path when its library holds

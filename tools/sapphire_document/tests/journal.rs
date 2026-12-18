@@ -1034,3 +1034,80 @@ fn a_fresh_history_never_appends_to_an_old_copy_at_the_same_path() {
         assert_eq!(entry.base().expect("undo"), changed);
     }
 }
+
+/// Stand a directory in for a file, so unlink fails even with permission to write the session.
+fn fail_cleanup(journal: &mut Journal, set: &DocumentSet, file: &Path) {
+    let aside = file.with_extension("aside");
+    fs::rename(file, &aside).expect("set aside");
+    fs::create_dir(file).expect("block removal");
+    let failed = journal.stats().failed;
+    for attempt in 1..=2 {
+        assert_eq!(journal.write(set).len(), 1);
+        assert_eq!(journal.stats().failed, failed + attempt);
+    }
+    fs::remove_dir(file).expect("unblock");
+    fs::rename(aside, file).expect("restore");
+}
+
+#[test]
+fn a_failed_removal_retries_until_removed_or_superseded() {
+    for action in ["undo", "save", "close", "edit"] {
+        let dir = TestDir::new("retry");
+        let path = dir.write("a.moves.ron", &read(PLAYER));
+        let mut set = dir.set();
+        let id = open_moves(&mut set, &path);
+        let mut journal = dir.journal();
+        bump(&mut set, id, "startup");
+        assert!(journal.write(&set).is_empty());
+        let file = the_entry_file(&journal);
+        match action {
+            "close" => assert!(set.close(id)),
+            "save" => set.save(id).expect("saved"),
+            _ => assert!(set.undo(id).expect("undo").moved()),
+        }
+        fail_cleanup(&mut journal, &set, &file);
+        if action == "edit" {
+            bump(&mut set, id, "active");
+        }
+        assert!(journal.write(&set).is_empty());
+        assert!(journal.write(&set).is_empty());
+        drop(journal);
+        let next = dir.journal();
+        if action == "edit" {
+            assert_eq!(next.offer(&path).expect("new offer").entry.text, text(&set, id));
+        } else {
+            assert!(next.offers().is_empty(), "{action}");
+        }
+    }
+}
+
+#[test]
+fn a_binary_payload_waits_for_its_descriptor_and_survives_reuse() {
+    for reuse in [false, true] {
+        let dir = TestDir::new("retry_tile");
+        let (path, mut set, id) = open_tile(&dir, "tile.testtile", 1);
+        stamp(&mut set, id, 5);
+        let mut journal = dir.journal();
+        assert!(journal.write(&set).is_empty());
+        let file = the_entry_file(&journal);
+        let bytes = journal.session().join(the_entry(&journal).bytes_file_name().expect("payload"));
+        assert!(set.undo(id).expect("undo").moved());
+        fail_cleanup(&mut journal, &set, &file);
+        assert!(bytes.is_file(), "the descriptor still needs its payload");
+        fail_cleanup(&mut journal, &set, &bytes);
+        assert!(!file.exists());
+        if reuse {
+            assert!(set.redo(id).expect("redo").moved());
+        }
+        assert!(journal.write(&set).is_empty());
+        assert!(journal.write(&set).is_empty());
+        assert_eq!(bytes.exists(), reuse);
+        drop(journal);
+        let next = dir.journal();
+        if reuse {
+            assert_eq!(next.offer(&path).expect("offer").bytes().expect("payload"), tile_bytes(&set, id));
+        } else {
+            assert!(next.offers().is_empty());
+        }
+    }
+}

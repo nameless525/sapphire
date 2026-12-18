@@ -519,6 +519,8 @@ pub struct Journal {
     transfers: BTreeMap<AssetId, String>,
     /// Entries this session took back, until saved or discarded.
     recovered: BTreeSet<AssetId>,
+    /// Payloads whose descriptors are already gone or replaced. An undo can reuse a payload's hash.
+    unused_bytes: BTreeMap<PathBuf, AssetId>,
     writes: u64,
     changes: u64,
     failed: u64,
@@ -550,6 +552,7 @@ impl Journal {
             written: BTreeMap::new(),
             transfers: BTreeMap::new(),
             recovered: BTreeSet::new(),
+            unused_bytes: BTreeMap::new(),
             writes: 0,
             changes: 0,
             failed: 0,
@@ -756,11 +759,11 @@ impl Journal {
             }
             match self.write_entry(&entry, document.bytes()) {
                 Ok((bytes, whole)) => {
-                    let old = written.remove(&id);
-                    // The bytes the entry named before go once the new one is in place.
-                    if let Some(old) = old.and_then(|old| old.bytes).filter(|old| Some(old) != bytes.as_ref())
-                    {
-                        let _ = fs::remove_file(old);
+                    if let Some(old) = written.remove(&id).and_then(|stamp| stamp.bytes) {
+                        self.unused_bytes.insert(old, id);
+                    }
+                    if let Some(current) = &bytes {
+                        self.unused_bytes.remove(current);
                     }
                     let appending = mark.map(|mark| Appending { mark, changes: 0, appended: 0, whole });
                     kept.insert(id, Written { path: path.to_owned(), revision, bytes, appending });
@@ -775,18 +778,20 @@ impl Journal {
                 }
             }
         }
-        for (id, stamp) in &written {
-            let files = [Some(self.entry_file(*id)), stamp.bytes.clone()];
-            for file in files.iter().flatten() {
-                if let Err(error) = fs::remove_file(file)
-                    && error.kind() != io::ErrorKind::NotFound
-                {
-                    failed.push((*id, error));
-                }
+        self.recovered.retain(|id| kept.contains_key(id));
+        for (id, mut stamp) in written {
+            // As long as the descriptor could still be offered, keep its payload too. A new edit
+            // can supersede this pending removal by replacing the entire entry on the next write.
+            if let Err(error) = remove_if_present(&self.entry_file(id)) {
+                stamp.appending = None;
+                kept.insert(id, stamp);
+                self.failed += 1;
+                failed.push((id, error));
+            } else if let Some(bytes) = stamp.bytes {
+                self.unused_bytes.insert(bytes, id);
             }
         }
         self.written = kept;
-        self.recovered.retain(|id| self.written.contains_key(id));
         for (id, key) in std::mem::take(&mut self.transfers) {
             if self.written.contains_key(&id) {
                 self.recovered.insert(id);
@@ -799,6 +804,15 @@ impl Journal {
                 self.transfers.insert(id, key);
             }
         }
+        self.unused_bytes.retain(|file, id| {
+            if let Err(error) = remove_if_present(file) {
+                self.failed += 1;
+                failed.push((*id, error));
+                true
+            } else {
+                false
+            }
+        });
         failed
     }
 

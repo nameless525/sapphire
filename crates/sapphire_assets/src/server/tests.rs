@@ -375,6 +375,7 @@ fn a_texture_and_its_levels_share_the_texture_pool() {
     assert_eq!((level_left, other_left), (false, true), "over it, the level, used longest ago, goes");
     let (_, level_left, other_left, _) = cached(total - 1, false);
     assert_eq!((level_left, other_left), (true, false), "over it, the other texture, used longest ago, goes");
+    assert_eq!(AssetBudgets::MOBILE.resident(AssetKind::TextureLevel), 600 << 20, "the textures' pool");
     assert_eq!(AssetBudgets::DESKTOP.resident(AssetKind::TextureLevel), 2560 << 20, "the textures' pool");
 }
 

@@ -77,69 +77,7 @@ impl AssetBudgets {
     pub const DESKTOP: Self = Self {
         upload_per_frame: 16 * MIB,
         admission: 256 * MIB,
-        resident: Self::by_kind([
-            // What the pool holds under the device floor's 256 MiB a buffer: indices fill first, at a
-            // bit over half a mesh's bytes (M3 W3).
-            384 * MIB,
-            2560 * MIB,
-            32 * MIB,
-            64 * MIB,
-            64 * MIB,
-            16 * MIB,
-            128 * MIB,
-            16 * MIB,
-            32 * MIB,
-            MIB,
-            16 * MIB,
-            MIB,
-            16 * MIB,
-            8 * MIB,
-            64 * MIB,
-            MIB,
-            16 * MIB,
-            4 * MIB,
-            4 * MIB,
-            MIB,
-            4 * MIB,
-            MIB,
-            MIB,
-            MIB,
-            MIB,
-            // Texture levels: counted in the textures' pool.
-            0,
-            // Reflection probes.
-            384 * MIB,
-            // Playable kinds.
-            MIB,
-            // Character motions.
-            MIB,
-            // Ambient characters.
-            MIB,
-            // Mixes.
-            MIB,
-            // Effects libraries.
-            MIB,
-            // Effect sheets.
-            64 * MIB,
-            // Foliages' kinds.
-            MIB,
-            // Scatter sets: the cells about the camera, sixteen bytes and an ID a plant.
-            32 * MIB,
-            // Water meshes: a zone's bodies, their info textures at most 4 MiB and their meshes 12.
-            16 * MIB,
-            // Character variants: indices and sockets.
-            MIB,
-            // Terrain tiles: 50 KiB a 64 m cell at 1 m, so about 5,000 cells, a ring of 2.5 km about the camera.
-            256 * MIB,
-            // Terrain layer tables: two zones' of eight 1024² layers, their maps whole (M6 W13b).
-            48 * MIB,
-            // Ragdoll profiles.
-            MIB,
-            // Shelter tiles (M6 W6): 32 KiB a 64 m cell at 0.5 m, so 256 cells, streamed with the cells' meshes.
-            8 * MIB,
-            // Ambiences (M6 V9).
-            MIB,
-        ]),
+        resident: Self::by_kind(FormFactor::Desktop),
     };
     /// Mobile: 4 MiB of uploads a frame and 64 MiB admitted, sixteen frames of them; meshes 192 MiB,
     /// textures 600 MiB (Mobile-High's pool: Mobile-Low's tier sets 400), materials 8 MiB, rigs 16 MiB,
@@ -156,75 +94,8 @@ impl AssetBudgets {
     /// them); character variants 1 MiB; terrain tiles 64 MiB, terrain layer tables 24 MiB (one zone's table of eight
     /// 1024² layers, its maps whole: a trip between two zones with terrain holds two for its prefetch, over the
     /// pool), ragdoll profiles 1 MiB, shelter tiles 2 MiB and ambiences 1 MiB.
-    pub const MOBILE: Self = Self {
-        upload_per_frame: 4 * MIB,
-        admission: 64 * MIB,
-        resident: Self::by_kind([
-            192 * MIB,
-            600 * MIB,
-            8 * MIB,
-            16 * MIB,
-            16 * MIB,
-            4 * MIB,
-            32 * MIB,
-            4 * MIB,
-            16 * MIB,
-            MIB,
-            8 * MIB,
-            MIB,
-            // Zones: the desktops', since a zone's simulation half, a terrain's field inline, is the same
-            // bytes on every cook (M6 W12a).
-            16 * MIB,
-            4 * MIB,
-            32 * MIB,
-            MIB,
-            // Navmeshes: a terrain zone's at about 4.5 KB a 64 m cell, held to half of this, 4 MiB, by its cook
-            // (M6 W12c), so the outgoing zone's and the incoming one's fit across a zone change.
-            8 * MIB,
-            2 * MIB,
-            4 * MIB,
-            MIB,
-            2 * MIB,
-            MIB,
-            MIB,
-            MIB,
-            MIB,
-            // Texture levels: counted in the textures' pool.
-            0,
-            // Reflection probes.
-            96 * MIB,
-            // Playable kinds.
-            MIB,
-            // Character motions.
-            MIB,
-            // Ambient characters.
-            MIB,
-            // Mixes.
-            MIB,
-            // Effects libraries.
-            MIB,
-            // Effect sheets.
-            16 * MIB,
-            // Foliages' kinds.
-            MIB,
-            // Scatter sets.
-            16 * MIB,
-            // Water meshes.
-            4 * MIB,
-            // Character variants.
-            MIB,
-            // Terrain tiles: 13 KiB a 64 m cell at 2 m.
-            64 * MIB,
-            // Terrain layer tables: one zone's of eight 1024² layers, their maps whole (M6 W13b).
-            24 * MIB,
-            // Ragdoll profiles.
-            MIB,
-            // Shelter tiles (M6 W6): 8 KiB a 64 m cell at 1 m.
-            2 * MIB,
-            // Ambiences (M6 V9).
-            MIB,
-        ]),
-    };
+    pub const MOBILE: Self =
+        Self { upload_per_frame: 4 * MIB, admission: 64 * MIB, resident: Self::by_kind(FormFactor::Mobile) };
 
     /// No limits at all: every upload goes in one frame, every read is admitted and nothing is evicted. For
     /// tools and tests that load everything and measure nothing.
@@ -262,12 +133,69 @@ impl AssetBudgets {
         self
     }
 
-    /// Budgets in [`AssetKind::ALL`]'s order: meshes, textures, materials, rigs, probe grids,
-    /// skeletons, clips, collider sets, sounds, cues, move sets, animation graphs, zones, string tables,
-    /// fonts, font chains, navmeshes, timelines, UI documents, encounters, scripts, dialogues, enemies,
-    /// scores, voice lines, texture levels, reflection probes, playable kinds, character motions,
-    /// ambient characters.
-    const fn by_kind(budgets: [u64; AssetKind::ALL.len()]) -> [u64; AssetKind::ALL.len()] {
+    /// Residency defaults in MiB, desktop then mobile. Texture levels draw on the texture pool.
+    const fn by_kind(form_factor: FormFactor) -> [u64; AssetKind::ALL.len()] {
+        let mut budgets = [0; AssetKind::ALL.len()];
+        let mut i = 0;
+        while i < AssetKind::ALL.len() {
+            let kind = AssetKind::ALL[i];
+            let (desktop, mobile) = match kind {
+                // At the device floor of 256 MiB a buffer, indices fill first at just over half
+                // a mesh's bytes (M3 W3).
+                AssetKind::Mesh => (384, 192),
+                AssetKind::Texture => (2560, 600),
+                AssetKind::Material => (32, 8),
+                AssetKind::Rig => (64, 16),
+                AssetKind::ProbeGrid => (64, 16),
+                AssetKind::Skeleton => (16, 4),
+                AssetKind::Clip => (128, 32),
+                AssetKind::Colliders => (16, 4),
+                AssetKind::Sound => (32, 16),
+                AssetKind::Cue => (1, 1),
+                AssetKind::MoveSet => (16, 8),
+                AssetKind::AnimGraph => (1, 1),
+                AssetKind::Zone => (16, 16),
+                AssetKind::Strings => (8, 4),
+                AssetKind::Font => (64, 32),
+                AssetKind::FontChains => (1, 1),
+                // Mobile cook holds a zone's navmesh to 4 MiB so two fit on a zone change (M6 W12c).
+                AssetKind::NavMesh => (16, 8),
+                AssetKind::Timeline => (4, 2),
+                AssetKind::Ui => (4, 4),
+                AssetKind::Encounter => (1, 1),
+                AssetKind::Script => (4, 2),
+                AssetKind::Dialogue => (1, 1),
+                AssetKind::Enemy => (1, 1),
+                AssetKind::Score => (1, 1),
+                AssetKind::VoiceLines => (1, 1),
+                AssetKind::TextureLevel => (0, 0),
+                AssetKind::ReflectionProbes => (384, 96),
+                AssetKind::Playable => (1, 1),
+                AssetKind::Motion => (1, 1),
+                AssetKind::Ambient => (1, 1),
+                AssetKind::Mix => (1, 1),
+                AssetKind::Effects => (1, 1),
+                AssetKind::EffectSheet => (64, 16),
+                AssetKind::Foliage => (1, 1),
+                AssetKind::Scatter => (32, 16),
+                AssetKind::WaterMesh => (16, 4),
+                AssetKind::Variant => (1, 1),
+                // 50 KiB a 64 m cell at 1 m on desktop, 13 KiB at 2 m on mobile.
+                // Desktop holds about 5,000 cells, a ring of 2.5 km about the camera.
+                AssetKind::TerrainTile => (256, 64),
+                AssetKind::TerrainLayers => (48, 24),
+                AssetKind::Ragdoll => (1, 1),
+                // 256 cells, 32 KiB each at 0.5 m on desktop and 8 KiB at 1 m on mobile.
+                AssetKind::Shelter => (8, 2),
+                AssetKind::Ambience => (1, 1),
+            };
+            budgets[kind.index()] = MIB
+                * match form_factor {
+                    FormFactor::Desktop => desktop,
+                    FormFactor::Mobile => mobile,
+                };
+            i += 1;
+        }
         budgets
     }
 }

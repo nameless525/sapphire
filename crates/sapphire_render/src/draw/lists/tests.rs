@@ -357,14 +357,14 @@ fn a_view_counts_what_it_leaves_out() {
         2 => caster(0b10, None),
         _ => caster(0b11, Some(1)),
     };
-    let tests = CasterTests {
+    let tests = |swap_first| CasterTests {
         stands: &stands,
         cascades: [true, true, false, false],
         maps: 2,
         spots: [false; 4],
-        plan,
+        plan: move |slot| SlotCaster { swapped: swap_first && slot == 0, ..plan(slot) },
     };
-    lists.compact_casters(&list, &tests);
+    lists.compact_casters(&list, &tests(false));
     let len = |walk| lists.list(walk).expect("listed").len();
     assert_eq!((len(Walk::Cascade(0)), len(Walk::Cascade(1))), (2, 1), "slot 3 stands in the inset");
     assert_eq!((len(Walk::CharacterMap(0)), len(Walk::CharacterMap(1))), (1, 0));
@@ -376,8 +376,7 @@ fn a_view_counts_what_it_leaves_out() {
     assert_eq!(lists.left_out(Walk::CharacterMap(0)), PassCounts::default(), "counted by the maps' pass");
 
     // Slot 0 is replaced by its proxy. Each of the two maps drops that rejection.
-    let plan = |slot| SlotCaster { swapped: slot == 0, ..plan(slot) };
-    lists.compact_casters(&list, &CasterTests { plan, ..tests });
+    lists.compact_casters(&list, &tests(true));
     let maps = lists.left_out(Walk::CharacterMaps);
     assert_eq!((maps.considered, maps.culled_by_pass), (3, 3));
     assert_eq!(lists.list(Walk::CharacterMap(0)).expect("listed").len(), 1);

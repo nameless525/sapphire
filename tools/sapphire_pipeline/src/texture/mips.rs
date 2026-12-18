@@ -77,6 +77,24 @@ pub fn chain(level0: Level, filter: MipFilter, count: u32) -> Vec<Level> {
 /// level carries a tile's texels into its neighbour's, whatever the tiles' sizes; a tile's texels at a level are
 /// those whose centres it holds. With `edges` `[0, side]` it is [`chain`]'s levels. `count` as [`chain`]'s.
 pub fn chain_within(level0: Level, filter: MipFilter, count: u32, edges: &[u32]) -> Vec<Level> {
+    let mut levels = match filter {
+        MipFilter::Color => smaller_within(&level0, count, edges, &widen(&level0), narrow),
+        MipFilter::Normal => smaller_within(&level0, count, edges, &level0.pixels, renormalized),
+        MipFilter::Data => smaller_within(&level0, count, edges, &level0.pixels, |pixels| pixels),
+    };
+    levels.insert(0, level0);
+    levels
+}
+
+/// The reduced levels of [`chain_within`], averaging `pixels` in their linear representation
+/// before `pack` restores the stored channels. Level 0 is always kept verbatim by the caller.
+pub(crate) fn smaller_within<const N: usize>(
+    level0: &Level,
+    count: u32,
+    edges: &[u32],
+    pixels: &[[f32; N]],
+    pack: impl Fn(Vec<[f32; N]>) -> Vec<[f32; 4]>,
+) -> Vec<Level> {
     assert_eq!(level0.width, level0.height, "tiles cut a square");
     assert!(
         edges.first() == Some(&0)
@@ -85,25 +103,14 @@ pub fn chain_within(level0: Level, filter: MipFilter, count: u32, edges: &[u32])
         "tile edges run from 0 to the side, rising"
     );
     let count = count.clamp(1, full_mip_count(level0.width, level0.height));
-    let wide = (filter == MipFilter::Color).then(|| widen(&level0));
     let side = level0.width;
-    let mut levels = vec![];
+    let mut levels = Vec::with_capacity(count as usize);
     for i in 1..count {
         let to = (side >> i).max(1);
         let taps = footprints_within(side as usize, to as usize, edges);
-        let pixels = match &wide {
-            Some(wide) => narrow(resample_by(wide, (side, side), (to, to), &taps, &taps)),
-            None => {
-                let averaged = resample_by(&level0.pixels, (side, side), (to, to), &taps, &taps);
-                match filter {
-                    MipFilter::Normal => renormalized(averaged),
-                    _ => averaged,
-                }
-            }
-        };
+        let pixels = pack(resample_by(pixels, (side, side), (to, to), &taps, &taps));
         levels.push(Level { width: to, height: to, pixels });
     }
-    levels.insert(0, level0);
     levels
 }
 

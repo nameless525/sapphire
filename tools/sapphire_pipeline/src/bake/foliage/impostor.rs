@@ -156,6 +156,19 @@ pub fn octahedral(n: Vec3) -> Vec2 {
     p * 0.5 + Vec2::splat(0.5)
 }
 
+/// Unfold the packed normal as `foliage.wgsl` does. The four corners all represent −Z,
+/// so averaging coordinates across the fold could give its opposite.
+fn surface_normal([r, g, _, _]: [f32; 4]) -> Vec3 {
+    let (x, y) = (r * 2.0 - 1.0, g * 2.0 - 1.0);
+    let z = 1.0 - x.abs() - y.abs();
+    let n = if z < 0.0 {
+        Vec3::new((1.0 - y.abs()) * sign(x), (1.0 - x.abs()) * sign(y), z)
+    } else {
+        Vec3::new(x, y, z)
+    };
+    n / n.dot(n).sqrt()
+}
+
 fn sign(value: f32) -> f32 {
     if value < 0.0 { -1.0 } else { 1.0 }
 }
@@ -268,6 +281,12 @@ pub fn bake(scene: &ImpostorScene, frame: Frame, size: u32) -> Result<Atlas, Bak
     })
 }
 
+/// Renormalize after averaging, using +Z for exact or near cancellation as in other normal maps.
+fn pack_surface(normal: Vec3, occlusion: f32, depth: f32) -> [f32; 4] {
+    let packed = octahedral(Vec3::from(mips::normalize(normal.to_array())));
+    [packed.x, packed.y, occlusion, depth]
+}
+
 /// The hits, each texel no ray hit taking the mean colour and surface of its hit neighbours within its
 /// cell over [`DILATE`] steps (its coverage 0), or [`MISS`].
 fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
@@ -280,7 +299,8 @@ fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
                 if before[index].is_some() || x / cell >= VIEWS || y / cell >= VIEWS {
                     continue;
                 }
-                let (mut albedo, mut surface, mut count) = ([0.0f32; 4], [0.0f32; 4], 0u32);
+                let (mut albedo, mut normal) = (Vec3::ZERO, Vec3::ZERO);
+                let (mut occlusion, mut depth, mut count) = (0.0, 0.0, 0u32);
                 for (dx, dy) in [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)] {
                     let (nx, ny) = (x as i64 + dx, y as i64 + dy);
                     if nx < 0 || ny < 0 || nx >= i64::from(size) || ny >= i64::from(size) {
@@ -292,18 +312,18 @@ fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
                         continue;
                     }
                     if let Some(texel) = before[(ny * size + nx) as usize] {
-                        for c in 0..4 {
-                            albedo[c] += texel.albedo[c];
-                            surface[c] += texel.surface[c];
-                        }
+                        albedo += Vec3::from_slice(&texel.albedo);
+                        normal += surface_normal(texel.surface);
+                        occlusion += texel.surface[2];
+                        depth += texel.surface[3];
                         count += 1;
                     }
                 }
                 if count > 0 {
                     let n = count as f32;
                     filled[index] = Some(Texel {
-                        albedo: [albedo[0] / n, albedo[1] / n, albedo[2] / n, 0.0],
-                        surface: [surface[0] / n, surface[1] / n, surface[2] / n, surface[3] / n],
+                        albedo: (albedo / n).extend(0.0).to_array(),
+                        surface: pack_surface(normal / n, occlusion / n, depth / n),
                     });
                 }
             }
@@ -312,12 +332,31 @@ fn dilate(hits: &[Option<Texel>], size: u32, cell: u32) -> Vec<Texel> {
     filled.into_iter().map(|texel| texel.unwrap_or(MISS)).collect()
 }
 
-/// A map's `count` levels from its base `level0` (see the [module docs](self)), filtered as `filter` says, each
-/// view's cell alone; with `coverage`, the albedo's, each cell's coverage kept at every level. The same bits on
+/// A map's `count` levels from its base `level0` (see the [module docs](self)), each view's cell alone.
+/// The albedo keeps each cell's coverage. The surface (`Data`) filters its normals as vectors
+/// and its occlusion and depth as independent channels. The same bits on
 /// every machine: `f64` sums in a fixed order, and `f32` products and halvings.
 pub fn levels(level0: Level, filter: MipFilter, count: u32, coverage: bool) -> Vec<Level> {
     let size = level0.width;
     let edges = cell_edges(size);
+    if !coverage && filter == MipFilter::Data && count > 1 {
+        let expanded: Vec<_> = level0
+            .pixels
+            .iter()
+            .map(|&pixel| {
+                let normal = surface_normal(pixel);
+                [normal.x, normal.y, normal.z, pixel[2], pixel[3]]
+            })
+            .collect();
+        let mut levels = mips::smaller_within(&level0, count, &edges, &expanded, |pixels| {
+            pixels
+                .into_iter()
+                .map(|[x, y, z, ao, depth]| pack_surface(Vec3::new(x, y, z), ao, depth))
+                .collect()
+        });
+        levels.insert(0, level0);
+        return levels;
+    }
     let mut levels = mips::chain_within(level0, filter, count, &edges);
     if coverage && levels.len() > 1 {
         let (base, smaller) = levels.split_first_mut().expect("level 0");

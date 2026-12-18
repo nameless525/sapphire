@@ -83,6 +83,41 @@ fn the_bake_rejects_invalid_materials_before_workers_index_them() {
 }
 
 #[test]
+fn dilation_averages_normals_across_the_fold() {
+    let hit = |normal: Vec3, ao, depth| {
+        Some(Texel { albedo: [0.5, 0.25, 0.75, 1.0], surface: pack_surface(normal, ao, depth) })
+    };
+    let mut hits = vec![None; 9];
+    let near_back = Vec3::new(0.1, 0.1, -1.0);
+    for other in [Vec3::new(-0.1, -0.1, -1.0), near_back] {
+        hits[3] = hit(near_back, 0.5, 0.25);
+        hits[5] = hit(other, 1.0, 0.75);
+        let pad = dilate(&hits, 3, 3)[4];
+        assert!(surface_normal(pad.surface).z < -0.98);
+        assert_eq!(&pad.surface[2..], &[0.75, 0.5]);
+        assert_eq!(pad.albedo, [0.5, 0.25, 0.75, 0.0]);
+    }
+    hits[3] = hit(Vec3::X, 1.0, 0.5);
+    hits[5] = hit(-Vec3::X, 1.0, 0.5);
+    assert_eq!(surface_normal(dilate(&hits, 3, 3)[4].surface), Vec3::Z);
+}
+
+#[test]
+fn mip_filtering_preserves_a_back_facing_surface_across_the_fold() {
+    let side = 2 * VIEWS;
+    let a = pack_surface(Vec3::new(-0.1, -0.1, -1.0), 0.25, 0.5);
+    let b = pack_surface(Vec3::new(0.1, 0.1, -1.0), 0.75, 1.0);
+    let pixels = [a, b].repeat((side * side / 2) as usize);
+    let base = Level { width: side, height: side, pixels };
+    let chain = levels(base.clone(), MipFilter::Data, 2, false);
+    assert_eq!(chain[0], base);
+    for &pixel in &chain[1].pixels {
+        assert!(surface_normal(pixel).z < -0.99);
+        assert_eq!(&pixel[2..], &[0.5, 0.75]);
+    }
+}
+
+#[test]
 fn each_view_decodes_from_its_cell_and_encodes_back_to_it() {
     for j in 0..VIEWS {
         for i in 0..VIEWS {
@@ -299,7 +334,7 @@ fn an_atlas_level_keeps_each_views_coverage_and_mixes_no_views() {
     }
     assert!(plain_past > 0, "the plain chain keeps every view's coverage too: the test would show nothing");
     // A view with no coverage at its base has none at any level, and colour never crosses a view's border: the
-    // surface map's levels, filtered as data, hold at each texel only its own cell's texels' range.
+    // depth of each filtered surface texel stays within its own cell's range.
     let surface = Level { width: size, height: size, pixels: atlas.surface };
     let edges = cell_edges(size);
     let filtered = levels(surface.clone(), MipFilter::Data, u32::MAX, false);

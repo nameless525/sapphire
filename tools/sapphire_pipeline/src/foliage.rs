@@ -102,7 +102,8 @@ pub fn cook(
 /// tail and the level above it; 3 since M6 W16d, whose levels filter each view's cell alone and keep its coverage.
 /// 4: sample procedural colour maps at each hit.
 /// 5: keep parallel rays on box faces.
-pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 5 };
+/// 6: filter object-space normals through dilation and mip generation.
+pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 6 };
 
 /// One map of a tree kind's impostor atlas: a texture of its own, a sub-asset of the kind's foliage document
 /// ([`sapphire_zone::foliage::ImpostorAtlas`]).

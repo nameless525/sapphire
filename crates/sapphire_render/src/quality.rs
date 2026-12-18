@@ -2634,6 +2634,14 @@ mod tests {
     }
 
     #[test]
+    fn omitted_foliage_options_default_but_misspelled_ones_do_not() {
+        let tier = |field| TierTable::from_ron(&SHIPPED.replacen("wind_levels: 3,", field, 1));
+        assert_eq!(tier("wind_levels: 1,").unwrap().get(TierId::DesktopHigh).foliage.wind_levels, 1);
+        assert!(tier("wind_levles: 1,").is_err());
+        assert_eq!(tier("").unwrap().get(TierId::DesktopHigh).foliage.wind_levels, 3);
+    }
+
+    #[test]
     fn documents_are_checked_as_they_load() {
         let text = TierTable::shipped().to_ron().unwrap().replace("bloom_levels: 5,", "bloom_levels: 9,");
         let error = TierTable::from_ron(&text).unwrap_err().to_string();

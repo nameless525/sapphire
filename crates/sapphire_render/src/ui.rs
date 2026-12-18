@@ -1345,6 +1345,16 @@ impl Masks<'_> {
     }
 }
 
+/// A nonempty atlas that fits the device and exactly describes its texels.
+fn atlas_row_bytes(atlas: &UiAtlas, side: u32) -> Option<u32> {
+    if !(1..=side).contains(&atlas.width) || !(1..=side).contains(&atlas.height) {
+        return None;
+    }
+    let row = atlas.width.checked_mul(atlas.format.bytes_per_texel())?;
+    // Both operands fit u32, so their product fits u64.
+    (u64::from(row) * u64::from(atlas.height) == atlas.texels.len() as u64).then_some(row)
+}
+
 /// `atlas` as a texture and the group that reads it, or `None` if its size doesn't describe its
 /// bytes or passes what the device holds: then nothing draws, rather than a validation error.
 fn upload_atlas(
@@ -1354,13 +1364,10 @@ fn upload_atlas(
     atlas: &Arc<UiAtlas>,
     labels: bool,
 ) -> Option<AtlasOnGpu> {
-    let row_bytes = atlas.width * atlas.format.bytes_per_texel();
-    let bytes = u64::from(row_bytes) * u64::from(atlas.height);
-    let side = device.limits().max_texture_dimension_2d;
-    if bytes == 0 || bytes != atlas.texels.len() as u64 || atlas.width > side || atlas.height > side {
+    let Some(row_bytes) = atlas_row_bytes(atlas, device.limits().max_texture_dimension_2d) else {
         tracing::warn!(target: crate::LOG_TARGET, ?atlas, "a UI atlas that can't be uploaded");
         return None;
-    }
+    };
     let size = wgpu::Extent3d { width: atlas.width, height: atlas.height, depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: labels.then_some("ui atlas"),
@@ -1405,6 +1412,18 @@ mod tests {
     use sapphire_look::{UI_COVERAGE, UI_MULTI_FIELD, UI_PICTURE, UiInsetRun, UiMask, UiRun};
 
     use super::*;
+
+    #[test]
+    fn malformed_atlas_rows_are_rejected_before_upload() {
+        let mut atlas =
+            UiAtlas { width: 2, height: 1, spread: 6.0, format: UiFieldFormat::Multi, texels: vec![0; 8] };
+        assert_eq!(atlas_row_bytes(&atlas, 2048), Some(8));
+        atlas.texels.clear();
+        assert_eq!(atlas_row_bytes(&atlas, 2048), None);
+        atlas.width = 1 << 30;
+        assert_eq!(atlas_row_bytes(&atlas, 2048), None);
+        assert_eq!(atlas_row_bytes(&atlas, u32::MAX), None);
+    }
 
     #[test]
     fn a_gpu_quad_is_whole_rows_of_the_storage_array() {

@@ -170,7 +170,7 @@ pub(crate) mod override_constant {
 /// [module docs](self)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct FoliageSettings {
     /// How many of the wind's levels run, 0..=[`Self::MAX_WIND_LEVELS`]: 0 holds foliage still,
     /// 1 sways trunks, 2 bends branches too, 3 flutters leaves too.

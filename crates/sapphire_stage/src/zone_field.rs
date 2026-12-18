@@ -45,7 +45,7 @@ use sapphire_math::Vec3;
 use sapphire_render::quality::TierId;
 use sapphire_render::texture::GpuTexture;
 use sapphire_render::{FieldChunk, FieldImpostor, FieldInstance, FieldKind, MeshHandle, Renderer};
-use sapphire_world::field::{FieldCellStats, FieldCells, FieldChange};
+use sapphire_world::field::{CellChunk, FieldCellStats, FieldCells, FieldChange};
 use sapphire_world::shed::ShedKind;
 use sapphire_zone::foliage::ScatterInstance;
 use sapphire_zone::terrain::TerrainTile;
@@ -96,6 +96,8 @@ pub(crate) struct ZoneField {
     /// renderer's press follows ([`Renderer::declare_cover`]).
     covers: bool,
     pub(crate) cells: FieldCells,
+    /// Reused across cell replacements, including grass changes on later frames.
+    instances: Vec<FieldInstance>,
     /// The zone on stage's far trees (M6 W16c), asked for at the first follow after it opens or arrives and handed
     /// to the cells once they're in and the kinds are set ([`Self::follow_far`]). Track both the zone's
     /// selection and the generation of the set itself, since either can change independently.
@@ -479,21 +481,10 @@ impl ZoneField {
         self.grass_ring = if field.enabled { field.grass_ring as f32 } else { 0.0 };
         self.grass_density = field.grass_density;
         self.grass.take_placed(&mut self.cells);
-        let mut instances = Vec::new();
         self.cells.flush(|change| match change {
-            FieldChange::Place { coord, chunks: held, plants } => {
-                instances.clear();
-                instances.extend(plants.iter().map(|&plant| field_instance(plant)));
-                let chunks: Vec<FieldChunk<'_>> = (held.iter())
-                    .map(|chunk| FieldChunk {
-                        kind: chunk.kind,
-                        roots_min: chunk.roots_min.into(),
-                        roots_max: chunk.roots_max.into(),
-                        instances: &instances[chunk.plants.clone()],
-                        far: chunk.far,
-                    })
-                    .collect();
-                if let Err(error) = renderer.place_field_cell(coord, &chunks) {
+            FieldChange::Place { coord, chunks, plants } => {
+                let chunks = field_chunks(&mut self.instances, chunks, plants);
+                if let Err(error) = renderer.place_field_chunks(coord, chunks) {
                     tracing::warn!(target: LOG_TARGET, ?coord, %error, "the field didn't take a zone's cell");
                 }
             }
@@ -702,14 +693,53 @@ pub(crate) fn canopy_bounds(mesh: &ArchivedMesh) -> Option<[[f32; 3]; 2]> {
     (!indices.is_empty() && bounds.is_valid()).then_some([bounds.min, bounds.max])
 }
 
-/// A cooked plant as the field draws it: the same sixteen bytes.
-fn field_instance(plant: ScatterInstance) -> FieldInstance {
-    FieldInstance { position: plant.position, packed: plant.packed }
+/// Convert a cell's plants once and lend each chunk its range as the renderer takes it.
+fn field_chunks<'a>(
+    instances: &'a mut Vec<FieldInstance>,
+    chunks: &'a [CellChunk],
+    plants: &[ScatterInstance],
+) -> impl Iterator<Item = FieldChunk<'a>> {
+    instances.clear();
+    instances
+        .extend(plants.iter().map(|plant| FieldInstance { position: plant.position, packed: plant.packed }));
+    let instances = instances.as_slice();
+    chunks.iter().map(move |chunk| FieldChunk {
+        kind: chunk.kind,
+        roots_min: chunk.roots_min.into(),
+        roots_max: chunk.roots_max.into(),
+        instances: &instances[chunk.plants.clone()],
+        far: chunk.far,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_dense_cell_reuses_its_plant_storage() {
+        let mut instances = Vec::new();
+        let plants: Vec<_> = (0..2048).map(|packed| ScatterInstance { position: [0.0; 3], packed }).collect();
+        let mut chunks = [0, 1].map(|kind| CellChunk {
+            kind,
+            roots_min: [0.0; 3],
+            roots_max: [0.0; 3],
+            plants: kind as usize * 1024..(kind as usize + 1) * 1024,
+            far: kind == 1,
+        });
+        assert_eq!(field_chunks(&mut instances, &chunks, &plants).count(), 2);
+        let (_, counts) = sapphire_core::alloc::count_in_scope(|| {
+            for _ in 0..4 {
+                chunks.reverse();
+                for chunk in field_chunks(&mut instances, &chunks, &plants) {
+                    assert_eq!(chunk.instances.len(), 1024);
+                    assert_eq!(chunk.instances[0].packed, chunk.kind * 1024);
+                    assert_eq!(chunk.far, chunk.kind == 1);
+                }
+            }
+        });
+        assert_eq!(counts.allocations, 0);
+    }
 
     #[test]
     fn a_recook_can_replace_or_remove_the_same_zones_far_trees() {

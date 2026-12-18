@@ -1580,12 +1580,21 @@ pub(crate) fn atlas_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 impl FieldLists {
+    #[cfg(test)]
+    fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
+        self.place_iter(cell, chunks.iter().copied())
+    }
+
     /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
     /// casts changed, which leaves the kept cascades' maps stale. Laid out at the next [`Self::settle`].
-    fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
+    fn place_iter<'a>(
+        &mut self,
+        cell: [i32; 2],
+        chunks: impl Iterator<Item = FieldChunk<'a>>,
+    ) -> Result<bool, FieldError> {
         self.placings += 1;
         let mut placed = Cell { placing: self.placings, ..Cell::default() };
-        for (index, chunk) in chunks.iter().enumerate() {
+        for (index, chunk) in chunks.enumerate() {
             if chunk.kind as usize >= self.kinds.len() {
                 return Err(FieldError::NoKind { chunk: index, kind: chunk.kind, kinds: self.kinds.len() });
             }
@@ -3110,8 +3119,12 @@ impl FoliageField {
 
     /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
     /// casts changed. The plants are laid out again once, at the next frame.
-    pub(crate) fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
-        self.lists.place(cell, chunks)
+    pub(crate) fn place<'a>(
+        &mut self,
+        cell: [i32; 2],
+        chunks: impl Iterator<Item = FieldChunk<'a>>,
+    ) -> Result<bool, FieldError> {
+        self.lists.place_iter(cell, chunks)
     }
 
     /// Takes cell `cell` out: `None` if it held none, else whether it held plants of a kind that casts.

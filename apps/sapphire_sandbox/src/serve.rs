@@ -309,9 +309,14 @@ impl Serving {
         match stage.hooks.dev.take_capture().and_then(|request| request.start(&stage.gpu, self.size, FORMAT))
         {
             Some(capture) => {
-                stage.render(capture.view(), 1.0, |graph, target| capture.record(graph, target))?;
-                // No picture past a GPU error: the error's the answer, and it ends the run.
-                stage.check_gpu()?;
+                // No picture past a graph or GPU error: the error's the answer, and it ends the run.
+                if let Err(error) = stage
+                    .render(capture.view(), 1.0, |graph, target| capture.record(graph, target))
+                    .and_then(|()| stage.check_gpu())
+                {
+                    capture.refuse(&error);
+                    return Err(error);
+                }
                 capture.finish(&stage.gpu, stage.hooks.dev.frames());
             }
             None => {

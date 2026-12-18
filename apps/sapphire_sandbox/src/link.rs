@@ -665,6 +665,11 @@ impl FrameCapture {
         self.readback.record(graph, target);
     }
 
+    /// Propagate a failed submission to every waiting client and release the encoder slot.
+    pub fn refuse(self, error: &impl std::fmt::Display) {
+        self.request.refuse(format!("capture failed: {error}"));
+    }
+
     /// Once frame number `frame` (as the status counts them) has been submitted: reads it back,
     /// waiting for the GPU, and answers the captures from a thread of its own, which compresses
     /// the PNG.

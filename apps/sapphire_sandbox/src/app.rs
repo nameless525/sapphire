@@ -58,6 +58,14 @@ const MAX_PRESENTATION_DT: Duration = Duration::from_millis(100);
 /// whichever is longer), so an unattended run that never drew anything can't pass.
 const FRAME_LIMIT_MIN_DEADLINE: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rendered {
+    Presented,
+    #[cfg(feature = "dev")]
+    Captured,
+    Idle,
+}
+
 pub struct SandboxApp {
     // Fields drop in declaration order: GPU objects go before the window they present to.
     // Crash capture is process-wide (see `crate::startup`) and outlives the app.
@@ -799,21 +807,22 @@ impl App for SandboxApp {
         // The ladder steps, and `render` picks the render scale, for the renderer that draws (MetalFX's hold,
         // M6 W17a): nothing makes another before then.
         self.quality.follow_renderer(&self.renderer);
-        let presented = match self.render(steps.alpha, &mut stopwatch, presentation, (platform, &thermal)) {
-            Ok(presented) => presented,
+        let rendered = match self.render(steps.alpha, &mut stopwatch, presentation, (platform, &thermal)) {
+            Ok(rendered) => rendered,
             Err(error) => {
                 // The graph is built in code, so it would fail the same way every frame.
                 tracing::error!(target: LOG_TARGET, %error, "invalid frame graph");
                 return AppControl::Fail;
             }
         };
+        let presented = rendered == Rendered::Presented;
         if presented {
             self.presented_frames += 1;
             self.recovery.reset();
             self.losses.presented();
             // Rendering works with this pipeline cache, so the next boot may trust it.
             self.gpu.confirm_pipeline_cache();
-        } else {
+        } else if rendered == Rendered::Idle {
             // Nothing blocked on vsync this frame (occluded, minimized, no surface), so pace
             // the loop here instead of spinning a core.
             self.steady = false;
@@ -1032,7 +1041,7 @@ impl SandboxApp {
     }
 
     /// Extracts the frame, then draws and presents it if the surface gave an image. Returns
-    /// whether a frame was presented. `stopwatch` times the extract and render stages, which
+    /// which target was drawn. `stopwatch` times the extract and render stages, which
     /// `presentation` (already measured) joins; acquiring and presenting wait for vsync and
     /// count for neither.
     fn render(
@@ -1041,7 +1050,7 @@ impl SandboxApp {
         stopwatch: &mut Stopwatch,
         presentation: Duration,
         (platform, thermal): (&mut Platform, &ThermalReading),
-    ) -> Result<bool, GraphError> {
+    ) -> Result<Rendered, GraphError> {
         profiling::scope!("render");
         // A capture live link asked for draws this frame into a texture it reads back, in place
         // of the surface's image: the display shows the frame before for one more refresh.
@@ -1147,21 +1156,27 @@ impl SandboxApp {
                 if let Some(capture) = &capture {
                     capture.record(&mut graph, target);
                 }
-                self.graph.execute(&self.gpu, graph)?;
+                if let Err(error) = self.graph.execute(&self.gpu, graph) {
+                    #[cfg(feature = "dev")]
+                    if let Some(capture) = capture {
+                        capture.refuse(&error);
+                    }
+                    return Err(error);
+                }
                 self.stages.render = stopwatch.lap().saturating_sub(overlay);
                 #[cfg(feature = "dev")]
                 if let Some(capture) = capture {
                     capture.finish(&self.gpu, self.dev.frames());
+                    return Ok(Rendered::Captured);
                 }
-                // A captured frame isn't presented.
-                let Some(frame) = frame else { return Ok(false) };
+                let Some(frame) = frame else { return Ok(Rendered::Idle) };
                 frame.present();
-                return Ok(true);
+                return Ok(Rendered::Presented);
             }
             self.stages.render = stopwatch.lap();
             skipped
         };
-        let Some(reason) = skipped else { return Ok(false) };
+        let Some(reason) = skipped else { return Ok(Rendered::Idle) };
         self.stats.skipped(reason);
         if reason == SkipReason::Lost {
             // `Lost` is sticky until the surface is rebuilt from a fresh native handle;
@@ -1169,7 +1184,7 @@ impl SandboxApp {
             self.surface = None;
         }
         // `DeviceLost` is handled in `iterate`, which rebuilds the whole GPU stack.
-        Ok(false)
+        Ok(Rendered::Idle)
     }
 
     fn resize(&mut self, width: u32, height: u32) {

@@ -771,10 +771,9 @@ mod tests {
             let error = Game::new(content, GameSetup::default()).unwrap_err();
             assert!(error.contains(field), "{error}");
         };
-        const YARD: AssetId = AssetId::from_text("5d3a9e21-7c44-4b0e-9f16-0a8ce3b7d214");
         refuses("zone", |flow| flow.zone = GROUND);
-        refuses("beats[0].when", |flow| flow.beats[0].when = When::Started(YARD));
-        refuses("beats[2].when", |flow| flow.beats[2].when = When::Cleared(YARD));
+        refuses("beats[0].when", |flow| flow.beats[0].when = When::Started(GROUND));
+        refuses("beats[2].when", |flow| flow.beats[2].when = When::Cleared(GROUND));
         refuses("beats[2].when", |flow| flow.beats[2].when = When::Reached("platform".into()));
         refuses("beats[0].align", |flow| flow.beats[0].align = Some("platform".into()));
     }

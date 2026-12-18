@@ -25,8 +25,8 @@ pub const GAME_ANSWER: Duration = Duration::from_secs(120);
 /// What a save or a cook had for a game that hadn't said where it listens yet: sent once it has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Held {
-    /// A document, by its ID: its text as it is when it goes.
-    Document(AssetId),
+    /// A save or an explicit preview, independent of further edits and the lifetime of the document.
+    Document { origin: String, text: String },
     /// A pack file a cook wrote.
     Pack(PathBuf),
 }
@@ -143,7 +143,7 @@ impl Editor {
             self.link.set_address(Some(address));
             for held in std::mem::take(&mut self.game_held) {
                 match held {
-                    Held::Document(id) => self.push_to_game(&[id]),
+                    Held::Document { origin, text } => self.push_document(origin, text),
                     Held::Pack(file) => self.push_pack_file(file),
                 }
             }
@@ -161,21 +161,26 @@ impl Editor {
             if !self.game_takes(*id) {
                 continue;
             }
-            if self.link.address().is_none() {
-                let held = Held::Document(*id);
-                if !self.game_held.contains(&held) {
-                    self.game_held.push(held);
-                }
-                continue;
-            }
             let (Some(path), Some(document)) = (self.documents.path(*id), self.documents.any(*id)) else {
                 continue;
             };
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            let text = document.text().to_owned();
-            self.pushed_to_game(&name);
-            self.link.push(name, text);
+            self.push_document(name, document.text().to_owned());
         }
+    }
+
+    /// The latest request for a file supersedes any waiting for the game to listen.
+    pub(super) fn push_document(&mut self, origin: String, text: String) {
+        if self.game.is_some() {
+            if self.link.address().is_none() {
+                self.game_held
+                    .retain(|held| !matches!(held, Held::Document { origin: name, .. } if name == &origin));
+                self.game_held.push(Held::Document { origin, text });
+                return;
+            }
+            self.pushed_to_game(&origin);
+        }
+        self.link.push(origin, text);
     }
 
     /// A stroke's runs into the tiles of terrain `terrain` (M6 W14b), for a game playing the zone that names it

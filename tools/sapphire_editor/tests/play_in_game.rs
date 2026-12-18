@@ -704,6 +704,9 @@ fn what_a_starting_game_missed_reaches_it_once_it_listens() {
 
     // Saved while it starts: the moves as text, and the cook's pack.
     editor.run(Command::Save).expect("saved");
+    let saved = fs::read_to_string(dir.0.join("slice.moves.ron")).expect("saved text");
+    editor.run(Command::Undo).expect("an unsaved undo");
+    assert_ne!(editor.current().expect("the slice").text(), saved);
     for _ in 0..20 {
         editor.poll(0.0);
         std::thread::sleep(Duration::from_millis(5));
@@ -720,6 +723,8 @@ fn what_a_starting_game_missed_reaches_it_once_it_listens() {
     let mut seen = device.seen();
     seen.sort();
     assert_eq!(seen, ["shared.1", "slice.moves.ron"]);
+    assert_eq!(device.texts(), [saved]);
+    editor.run(Command::Redo).expect("back to the saved window");
 
     // Listening now, a cook that lands sends its pack at once.
     editor
@@ -737,6 +742,27 @@ fn what_a_starting_game_missed_reaches_it_once_it_listens() {
     poll_until(&mut editor, "the second pack", |_| {
         device.seen().iter().filter(|name| *name == "shared.1").count() == 2
     });
+}
+
+#[test]
+fn the_last_save_before_close_reaches_a_starting_game() {
+    let dir = TestDir::new("closed");
+    let device = FakeGame::start();
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+    editor.run(Command::PlayInGame(zone())).expect("it plays");
+    editor.run(Command::Save).expect("first save");
+    editor.run(Command::Undo).expect("undo");
+    editor.run(Command::Save).expect("second save");
+    editor.run(Command::Close).expect("closed");
+    assert!(editor.current().is_none());
+
+    let folder = editor.game().expect("playing").log_path().parent().expect("its folder");
+    fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
+    poll_until(&mut editor, "the last save", |editor| {
+        editor.link().answer("slice.moves.ron").is_some() && !editor.link().is_waiting()
+    });
+    assert_eq!(device.texts(), [SLICE]);
 }
 
 /// Another Play ends the game playing; one that can't start leaves the link where it was before either; the
@@ -994,6 +1020,7 @@ fn fire_in_a_fight_plays_the_arena_and_sends_the_library_as_edited() {
     assert_ne!(edited, EFFECTS);
     editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
     editor.run(Command::FireInFight("attempts".to_owned())).expect("it fires");
+    editor.run(Command::Undo).expect("another edit before the game listens");
     assert_eq!(
         editor.game().expect("playing").target(),
         &GameTarget::Arena { script: "attempts".to_owned() }

@@ -1281,6 +1281,35 @@ fn the_sequencer_plays_and_scrubs_its_playhead() {
     assert_eq!(text_of(&harness), SQUARE_LOOK, "scrubbing edits nothing");
 }
 
+#[test]
+fn timeline_playback_pauses_when_the_current_document_changes() {
+    let dir = TestDir::new("pause_timeline");
+    let first = dir.write("s/first.timeline.ron", SQUARE_LOOK);
+    let second = dir.write("s/second.timeline.ron", SQUARE_LOOK);
+    let cue = dir.write("s/other.cue.ron", CUE);
+    let mut harness = harness(&first);
+    harness.run_steps(2);
+    harness.state_mut().run(Command::PlayTimeline).expect("play first");
+    harness.run_steps(2);
+    assert!(harness.state().playhead().expect("first") > 0);
+    harness.state_mut().run(Command::Open(second.clone())).expect("switch");
+    harness.run_steps(3);
+    assert_eq!(harness.state().playhead(), Some(0));
+    harness.state_mut().run(Command::PlayTimeline).expect("play second");
+    harness.run_steps(2);
+    let paused = harness.state().playhead().expect("second");
+    assert!(paused > 0);
+    harness.state_mut().run(Command::Open(cue)).expect("leave the timeline");
+    harness.state_mut().run(Command::Open(second)).expect("back before the next pass");
+    harness.run_steps(3);
+    assert_eq!(harness.state().playhead(), Some(paused));
+    harness.state_mut().run(Command::Open(first)).expect("first");
+    harness.state_mut().run(Command::PlayTimeline).expect("play");
+    harness.state_mut().run(Command::Close).expect("close first");
+    harness.run_steps(3);
+    assert_eq!(harness.state().playhead(), Some(paused));
+}
+
 /// The square's look in the sequencer, and where on its tracks a time of a lane is: the lanes are the camera's,
 /// its focus, exposure's and the vignette's, then the cues' and the subtitles'.
 fn on_the_square_look(dir: &TestDir) -> (Harness<'static, Editor>, impl Fn(usize, f32) -> egui::Pos2) {

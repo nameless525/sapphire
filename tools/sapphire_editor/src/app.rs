@@ -934,6 +934,8 @@ impl Editor {
     /// Makes `id` the current document.
     fn go_to(&mut self, id: AssetId) {
         if self.current != Some(id) {
+            // Playback belongs to the timeline we leave, even if no pass draws between commands.
+            self.pause_timeline();
             self.current = Some(id);
             // A press on the moves' panes is forgotten once another document is gone to, by the palette as by a click.
             if self.moves != Some(id) && self.pressed_pane.is_some_and(Pane::shows_the_moves) {
@@ -1148,6 +1150,7 @@ impl Editor {
         }
         self.by_hand.retain(|document| *document != id);
         if self.current == Some(id) {
+            self.pause_timeline();
             // The document opened last of those still open that the author opened, rather than a layer or the
             // colliders opened for them (M6 T8b).
             let by_hand = self.by_hand.last().copied();

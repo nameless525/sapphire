@@ -559,6 +559,16 @@ fn opened_tile(dir: &TestDir, name: &str, seed: u64) -> (PathBuf, DocumentSet, A
     (path, set, id)
 }
 
+#[test]
+fn reopening_a_tile_refuses_a_different_binary_kind() {
+    static OTHER: sapphire_document::BinaryKind =
+        sapphire_document::BinaryKind { name: "another kind", ..tile::TILE };
+    let dir = TestDir::new("binary_kind");
+    let (path, mut set, id) = opened_tile(&dir, "cell.testtile", 1);
+    assert!(matches!(set.open_binary(&path, &OTHER), Err(SetError::DoesNotRead { .. })));
+    assert_eq!(set.open_binary(&path, &tile::TILE).expect("same kind"), id);
+}
+
 /// A brush's row of heights, raised: a step of its own.
 fn raise(set: &mut DocumentSet, id: AssetId, row: usize) {
     let run = tile::row_run(17, 0, 2, row, 9);

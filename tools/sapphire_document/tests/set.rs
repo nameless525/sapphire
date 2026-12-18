@@ -1041,3 +1041,16 @@ fn even_an_orphan_or_duplicate_reserves_its_id() {
         assert!(!zone.exists() && !sidecar_path(&zone).exists());
     }
 }
+
+#[test]
+fn reopening_with_another_type_preserves_the_original_edits() {
+    let dir = TestDir::new("different_kind");
+    let file = dir.write("a.moves.ron", &read(PLAYER));
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &file).expect("open");
+    edit(&mut set, id);
+    let edited = set.any(id).expect("open").text().to_owned();
+    assert!(matches!(Kind::Cue.open(&mut set, &file), Err(SetError::DoesNotRead { .. })));
+    assert_eq!(open_moves(&mut set, &file).expect("same kind"), id);
+    assert_eq!(set.get::<MoveSetDocument>(id).expect("moves").text(), edited);
+}

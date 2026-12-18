@@ -857,7 +857,9 @@ impl DocumentSet {
         let bytes = fs::read(path).map_err(|source| SetError::Io { path: path.to_owned(), source })?;
         let text = String::from_utf8(bytes).map_err(|_| SetError::NotText { path: path.to_owned() })?;
         let id = self.identify(path, schema.importer)?;
-        if self.open_already(id, path)? {
+        if self.open_already(id, path, |open| {
+            open.importer == schema.importer && open.document.as_any().is::<Document<T>>()
+        })? {
             return Ok(id);
         }
         self.insert(id, path, schema, registry, text);
@@ -871,7 +873,12 @@ impl DocumentSet {
         let document = BinaryDocument::open(kind, bytes)
             .map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
         let id = self.identify(path, kind.importer)?;
-        if self.open_already(id, path)? {
+        if self.open_already(id, path, |open| {
+            open.document.as_any().downcast_ref::<BinaryDocument>().is_some_and(|held| {
+                let held = held.kind();
+                held.name == kind.name && held.suffix == kind.suffix && held.importer == kind.importer
+            })
+        })? {
             return Ok(id);
         }
         self.insert_file(id, path, kind.importer, Box::new(document));
@@ -880,9 +887,20 @@ impl DocumentSet {
 
     /// Whether the document with this ID is open already: at `path`, or at a place it has moved from without a look
     /// since. Open somewhere else, it's a copy.
-    fn open_already(&mut self, id: AssetId, path: &Path) -> Result<bool, SetError> {
+    fn open_already(
+        &mut self,
+        id: AssetId,
+        path: &Path,
+        accepts: impl FnOnce(&OpenFile) -> bool,
+    ) -> Result<bool, SetError> {
         let Some(open) = self.files.get_mut(&id) else { return Ok(false) };
         if identity::same_place(&open.path, path) || !open.path.exists() {
+            if !accepts(open) {
+                return Err(SetError::DoesNotRead {
+                    path: path.to_owned(),
+                    why: "already open as a different kind of document".to_owned(),
+                });
+            }
             open.path = path.to_owned();
             return Ok(true);
         }

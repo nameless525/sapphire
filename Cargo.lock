@@ -4801,6 +4801,7 @@ dependencies = [
  "half",
  "icu_locale_core",
  "image",
+ "lewton",
  "libm",
  "meshopt",
  "read-fonts 0.46.0",

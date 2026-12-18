@@ -2,8 +2,11 @@
 //! stems with, so a generated line imported here is the stream it was when the generator encoded it. Only
 //! `vo` runs this, never a cook: libvorbis's floating point isn't the same on every machine.
 
+use std::io::Cursor;
 use std::num::{NonZeroU8, NonZeroU32};
 
+use lewton::inside_ogg::OggStreamReader;
+use lewton::samples::InterleavedSamples;
 use vorbis_rs::{VorbisBitrateManagementStrategy, VorbisEncoderBuilder};
 
 /// Libvorbis's quality, from -0.2 to 1: about 40 kbit/s for a mono line at 24 kHz. `sapphire_soundgen`'s
@@ -13,17 +16,18 @@ pub const QUALITY: f32 = 0.3;
 /// The samples a block of the encoder takes at once.
 const BLOCK: usize = 4_096;
 
-/// `samples`, one channel at `sample_rate`, as an Ogg Vorbis stream that decodes as long as it is: the
-/// decoder the engine uses (lewton) doesn't trim the last block to the stream's end, so a sound can come
-/// back a block longer than it went in. The line is given that much quiet at its end and encoded again,
-/// until it comes back as long as it is. `serial` is the stream's serial ([`serial_of`]).
+/// Encodes a mono master with M6 U11's quiet padding. The committed encodes include a full
+/// final block on short streams, where lewton 0.10's stream reader reports that block whole.
+/// Keep the encoder's packet count separate from the runtime's trim to the final granule.
 pub fn encode_line(samples: &[f32], sample_rate: u32, serial: i32) -> anyhow::Result<Vec<u8>> {
     let mut padded = samples.to_vec();
     for _ in 0..4 {
         let bytes = encode(&padded, sample_rate, serial)?;
-        let frames = sapphire_assets::sound::decode_vorbis(&bytes)?.frames();
+        let frames = encoder_frames(&bytes)?;
         if frames == padded.len() {
-            return Ok(bytes);
+            let sound = sapphire_assets::sound::Sound::from_vorbis(bytes)?;
+            anyhow::ensure!(sound.frames as usize == frames, "the encoded line lost its final frames");
+            return Ok(sound.vorbis);
         }
         // Padding only lengthens: a decode shorter than its input would have the resize cut the line's end
         // (fixed after M6 U11's review).
@@ -33,6 +37,16 @@ pub fn encode_line(samples: &[f32], sample_rate: u32, serial: i32) -> anyhow::Re
         padded.resize(frames, 0.0);
     }
     anyhow::bail!("a line of {} frames never decodes to its own length", samples.len())
+}
+
+/// The mono stream's packet count in PCM frames, before the engine trims the last page.
+fn encoder_frames(bytes: &[u8]) -> anyhow::Result<usize> {
+    let mut packets = OggStreamReader::new(Cursor::new(bytes))?;
+    let mut frames = 0;
+    while let Some(packet) = packets.read_dec_packet_generic::<InterleavedSamples<f32>>()? {
+        frames += packet.samples.len();
+    }
+    Ok(frames)
 }
 
 /// A stable serial for the Ogg at `path` under the content directory: FNV-1a, folded to 31 bits, as

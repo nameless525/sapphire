@@ -605,3 +605,26 @@ fn a_share_of_nothing_is_refused() {
     dim.key_light = vec![KeyLightKey { time: 12.0, scale: 0.01 }];
     assert!(WeatherDocument::new(vec![dim], Transitions::default()).is_ok(), "a little light is enough");
 }
+
+#[test]
+fn a_weather_document_registers_the_day_gradient_and_storm_deck_under_distinct_paths() {
+    use sapphire_reflect::{TypePath, TypeRegistry};
+    use std::any::TypeId;
+
+    let mut registry = TypeRegistry::new();
+    registry.register::<WeatherDocument>();
+    assert_eq!(crate::SkyKey::type_path(), "sapphire::world::SkyKey");
+    assert_eq!(SkyKey::type_path(), "sapphire::world::StormDeckKey");
+    fn identity<T: TypePath>() -> (TypeId, &'static str) {
+        (TypeId::of::<T>(), T::type_path())
+    }
+    for (id, path) in [
+        identity::<crate::SkyKey>(),
+        identity::<SkyKey>(),
+        identity::<Option<crate::SkyKey>>(),
+        identity::<Option<SkyKey>>(),
+    ] {
+        assert!(registry.get(id).is_some());
+        assert_eq!(registry.get_with_type_path(path).unwrap().type_id(), id, "{path}");
+    }
+}

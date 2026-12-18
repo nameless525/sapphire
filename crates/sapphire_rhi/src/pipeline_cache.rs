@@ -13,7 +13,9 @@
 //!   run died in between, quite possibly inside the driver while it parsed the blob, so the
 //!   cache is deleted instead of being fed to the driver again.
 
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use wgpu::{AdapterInfo, Device, PipelineCache, PipelineCacheDescriptor};
@@ -38,6 +40,10 @@ pub struct PipelineCacheDesc {
 #[derive(Debug)]
 pub(crate) struct PersistentPipelineCache {
     cache: PipelineCache,
+    /// One owner per adapter, including reads, confirmation and all later writes.
+    _owner: File,
+    /// Calls on the same device can race too.
+    writer: Mutex<()>,
     path: PathBuf,
     sentinel: PathBuf,
     identity: u64,
@@ -46,18 +52,26 @@ pub(crate) struct PersistentPipelineCache {
 
 impl PersistentPipelineCache {
     /// Opens the cache for this adapter, seeding it from disk when a valid file exists and the
-    /// previous run confirmed it. Returns `None` when wgpu has no cache key for this backend.
+    /// previous run confirmed it. Returns `None` when wgpu has no cache key for this backend or
+    /// when the cache directory cannot be locked for this key.
     pub(crate) fn open(device: &Device, adapter: &AdapterInfo, desc: &PipelineCacheDesc) -> Option<Self> {
         // The key covers backend, vendor and device, so a GPU swap never reads a foreign cache.
         let key = wgpu::util::pipeline_cache_key(adapter)?;
         let path = desc.dir.join(&key).with_extension("bin");
         let sentinel = desc.dir.join(&key).with_extension("pending");
+        let owner = match lock_cache(&path) {
+            Ok(owner) => owner,
+            Err(err) => {
+                tracing::warn!(target: LOG_TARGET, path = %path.display(), %err, "pipeline cache unavailable");
+                return None;
+            }
+        };
         let identity = identity(adapter, &desc.build_id);
         let file = read_seed(&path, &sentinel, identity);
         // Written even when there is nothing to seed, so a cache this run saves before
         // confirming is distrusted too. Without a sentinel there is no guard: don't seed.
         let guarded = write_sentinel(&desc.dir, &sentinel);
-        let payload = file.as_deref().and_then(|bytes| unwrap_envelope(bytes, identity)).filter(|_| guarded);
+        let payload = file.as_deref().filter(|_| guarded).map(|bytes| &bytes[HEADER_LEN..]);
         // SAFETY: `payload` is either `None` or bytes that `save` wrote from
         // `PipelineCache::get_data`: the envelope checksum proves the file is complete and
         // unchanged since then, and the identity hash that it came from this driver and app
@@ -77,7 +91,15 @@ impl PersistentPipelineCache {
             seeded_bytes = payload.map_or(0, <[u8]>::len),
             "pipeline cache opened"
         );
-        Some(Self { cache, path, sentinel, identity, confirmed: AtomicBool::new(false) })
+        Some(Self {
+            cache,
+            _owner: owner,
+            writer: Mutex::new(()),
+            path,
+            sentinel,
+            identity,
+            confirmed: AtomicBool::new(false),
+        })
     }
 
     pub(crate) fn cache(&self) -> &PipelineCache {
@@ -100,6 +122,7 @@ impl PersistentPipelineCache {
 
     /// Writes the cache atomically (temporary file, then rename).
     pub(crate) fn save(&self) -> Result<(), RhiError> {
+        let _writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(data) = self.cache.get_data() else {
             return Ok(());
         };
@@ -110,6 +133,7 @@ impl PersistentPipelineCache {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(io_err(dir))?;
         }
+        // Both locks are held through the rename, so this name belongs to just one writer.
         let tmp = self.path.with_extension("tmp");
         std::fs::write(&tmp, wrap_envelope(&data, self.identity)).map_err(io_err(&tmp))?;
         std::fs::rename(&tmp, &self.path).map_err(io_err(&self.path))?;
@@ -118,12 +142,24 @@ impl PersistentPipelineCache {
     }
 }
 
+/// Never unlink the lock file. A new inode would let another process lock the same key.
+fn lock_cache(path: &Path) -> std::io::Result<File> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let lock =
+        OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("lock"))?;
+    lock.try_lock()?;
+    Ok(lock)
+}
+
 fn identity(adapter: &AdapterInfo, build_id: &str) -> u64 {
     // Separators keep ("ab", "c") and ("a", "bc") apart.
     xxh3_64(format!("{}\0{}\0{}", adapter.driver, adapter.driver_info, build_id).as_bytes())
 }
 
-/// Reads the cache file, unless the previous run never confirmed it: then the file is deleted.
+/// The validated envelope, including its header. The caller holds the key lock, so a leftover
+/// sentinel means a failed boot and the suspect cache can safely be discarded.
 fn read_seed(path: &Path, sentinel: &Path, identity: u64) -> Option<Vec<u8>> {
     if sentinel.exists() {
         tracing::warn!(
@@ -169,6 +205,7 @@ fn wrap_envelope(payload: &[u8], identity: u64) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 fn unwrap_envelope(bytes: &[u8], identity: u64) -> Option<&[u8]> {
     check_envelope(bytes, identity).ok()
 }
@@ -238,17 +275,29 @@ mod tests {
         let (path, sentinel) = (dir.join("cache.bin"), dir.join("cache.pending"));
         std::fs::write(&path, wrap_envelope(b"blob", ID)).expect("write cache");
 
+        let owner = lock_cache(&path).expect("first owner");
         // A confirmed cache is read and guarded by a new sentinel.
-        assert_eq!(
-            read_seed(&path, &sentinel, ID).as_deref().and_then(|b| unwrap_envelope(b, ID)),
-            Some(&b"blob"[..])
-        );
+        let file = read_seed(&path, &sentinel, ID).expect("valid envelope");
+        assert_eq!(&file[HEADER_LEN..], b"blob");
         assert!(write_sentinel(&dir, &sentinel) && sentinel.exists());
 
+        assert!(lock_cache(&path).is_err(), "a second boot must leave the active owner alone");
+        assert!(path.exists() && sentinel.exists());
+        std::fs::remove_file(&sentinel).expect("confirm");
+        assert!(lock_cache(&path).is_err(), "the owner may still be saving");
+        drop(owner);
+
+        let next = lock_cache(&path).expect("next boot");
+        let file = read_seed(&path, &sentinel, ID).expect("confirmed cache");
+        assert_eq!(&file[HEADER_LEN..], b"blob");
+        assert!(write_sentinel(&dir, &sentinel));
+        drop(next);
         // The next boot finds the sentinel: the run crashed before confirming.
+        let last = lock_cache(&path).expect("last boot");
         assert_eq!(read_seed(&path, &sentinel, ID), None);
         assert!(!path.exists(), "the suspect cache is deleted");
 
+        drop(last);
         std::fs::remove_dir_all(&dir).expect("clean up");
     }
 }

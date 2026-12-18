@@ -202,6 +202,11 @@ impl Flow {
         self.saved
     }
 
+    /// A game with a store offers Continue only after the latest snapshot reached disk.
+    pub(crate) fn set_saved(&mut self, saved: bool) {
+        self.saved = saved;
+    }
+
     /// Whether the simulation steps in this state.
     #[must_use]
     pub fn runs_steps(&self) -> bool {

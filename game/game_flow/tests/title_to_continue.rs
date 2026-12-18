@@ -136,6 +136,7 @@ fn a_new_game_goes_out_and_back_saves_at_a_checkpoint_and_continues_there() {
     let mut combat = Combat::new(&option).expect("the saved run stands");
     assert_eq!(game.wipe(true, true), None);
     assert_eq!(game.flow().state(), FlowState::Title { stood: Run::Saved });
+    game.finish();
     assert!(game.flow().can_continue());
 
     // The title's continue plays it, from the platform.
@@ -269,4 +270,38 @@ fn a_beats_step_that_saves_nothing_allocates_nothing() {
     assert_eq!(game.stats().refused, 0, "its align and its timeline took");
     assert_eq!(game.progress().cloned(), Some(at_court), "nothing new to save");
     assert!(!allocated || !PER_THREAD_COUNTS, "the beat's step allocates nothing");
+}
+
+#[test]
+fn only_the_latest_confirmed_progress_is_resumable() {
+    use game_flow::game::SaveStatus;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static FULL: AtomicBool = AtomicBool::new(true);
+    let dir = Scratch::new("retry");
+    let store = progress_store(&dir.0, |path, bytes| {
+        if FULL.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("full"));
+        }
+        std::fs::write(path, bytes)
+    });
+    let content = FlowContent { document: FlowDocument::from_ron(FLOW).unwrap(), registered: vec![] };
+    let mut playing = Game::new(content, GameSetup { store: Some(store), ..GameSetup::default() }).unwrap();
+    let mut combat = Combat::new(&playing.first_run()).unwrap();
+    playing.command(FlowCommand::NewGame);
+    assert!(!playing.flow().can_continue());
+    combat.return_to_checkpoint("platform").unwrap();
+    steps(&mut playing, &mut combat, 5);
+    playing.finish();
+    assert!(playing.stats().saves.failed >= 2);
+    assert_eq!(playing.save_status(), SaveStatus::Failed);
+    assert!(!playing.flow().can_continue());
+    assert!(!game(&dir).flow().can_continue());
+    FULL.store(false, Ordering::Relaxed);
+    playing.update(1.1);
+    playing.finish();
+    assert_eq!(playing.save_status(), SaveStatus::Ready);
+    assert!(playing.flow().can_continue());
+    let reopened = game(&dir);
+    assert_eq!(reopened.progress().unwrap().start.checkpoint.as_deref(), Some("platform"));
 }

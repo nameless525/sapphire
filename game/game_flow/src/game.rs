@@ -192,6 +192,14 @@ pub enum SaveStatus {
     Damaged,
     Newer,
     Unreadable,
+    Failed,
+}
+
+impl SaveStatus {
+    /// Progress exists only for this session. An unreadable or newer profile stays untouched.
+    pub fn temporary(self) -> bool {
+        matches!(self, Self::Newer | Self::Unreadable | Self::Failed)
+    }
 }
 
 /// The game's flow over its runs. See the [module docs](self).
@@ -202,6 +210,8 @@ pub struct Game {
     /// The save as the game goes on: what a restart stands. `None` until a new game, with no save.
     progress: Option<Progress>,
     save_status: SaveStatus,
+    retries: u8,
+    retry_in: f32,
     kept: Option<Kept<ProgressStore<Progress>>>,
     setup: GameSetup,
     /// The timelines a beat can play, by their documents' IDs, and where the run's scenario loads each: its
@@ -238,12 +248,14 @@ impl Game {
             Some(store) => loads.progress(store, content.document.zone),
             None => (None, SaveStatus::Ready),
         };
-        let kept = setup.store.clone().map(Kept::new);
+        let kept = setup.store.take().filter(|_| !save_status.temporary()).map(Kept::new);
         Ok(Self {
             flow: Flow::new(content.document, saved.is_some()),
             registered: content.registered,
             progress: saved,
             save_status,
+            retries: 0,
+            retry_in: 0.0,
             kept,
             setup,
             timelines: loads.timelines,
@@ -406,7 +418,7 @@ impl Game {
             checkpoint = next.start.checkpoint.as_deref(),
             cleared = next.start.cleared.len(),
             flags = next.flags.flags.len(),
-            "saved"
+            "progress changed"
         );
         self.keep(&next);
         self.progress = Some(next);
@@ -418,7 +430,7 @@ impl Game {
         let Some(next) = self.progress.as_ref().and_then(|progress| progress.wearing(kind, look)) else {
             return;
         };
-        tracing::info!(target: LOG_TARGET, %kind, look = ?look, "a look is saved");
+        tracing::info!(target: LOG_TARGET, %kind, look = ?look, "a look was chosen");
         self.keep(&next);
         self.progress = Some(next);
     }
@@ -426,15 +438,51 @@ impl Game {
     fn keep(&mut self, progress: &Progress) {
         if let Some(kept) = &mut self.kept {
             kept.keep(progress);
+            self.retries = 2;
+            self.retry_in = 1.0;
+            self.flow.set_saved(false);
+        } else if self.save_status.temporary() {
+            self.flow.set_saved(false);
+        }
+    }
+
+    /// Check the latest request only. A newer snapshot replaces any failed one. Allow two retries,
+    /// one second apart while playing, or one per flush if the game suspends before then.
+    fn follow_save(&mut self, seconds: f32, flush: bool) {
+        let Some(kept) = &mut self.kept else { return };
+        if flush {
+            kept.finish();
+        } else {
+            kept.poll();
+        }
+        if kept.busy() || kept.stats().asked == 0 {
+            return;
+        }
+        if kept.dirty() {
+            self.save_status = SaveStatus::Failed;
+            self.retry_in -= seconds;
+            if self.retries > 0
+                && (flush || self.retry_in <= 0.0)
+                && let Some(progress) = &self.progress
+            {
+                self.retries -= 1;
+                self.retry_in = 1.0;
+                kept.keep(progress);
+                if flush {
+                    kept.finish();
+                }
+            }
+        }
+        if !kept.dirty() {
+            self.save_status = SaveStatus::Ready;
+            self.flow.set_saved(true);
         }
     }
 
     /// Once a frame, with the real seconds that passed: the flow's holds, and how the save's writes went.
     pub fn update(&mut self, seconds: f32) {
         self.flow.update(seconds);
-        if let Some(kept) = &mut self.kept {
-            kept.poll();
-        }
+        self.follow_save(seconds, false);
     }
 
     /// Where the wipe stands, as of its last frame: once it covers a restart, the run to stand there.
@@ -452,9 +500,7 @@ impl Game {
     /// Waits for the save's writes: the game's on its way out, or may be (a trip to the background). It keeps
     /// what's asked after, as before.
     pub fn finish(&mut self) {
-        if let Some(kept) = &mut self.kept {
-            kept.finish();
-        }
+        self.follow_save(0.0, true);
     }
 }
 

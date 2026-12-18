@@ -696,6 +696,24 @@ impl Session<'_> {
 
     fn handle(&mut self, request: Request) {
         let Request { id, body } = request;
+        // Chunks only fill this connection's reserved ranges. PackEnd reports errors
+        // and takes the app and reply slots when there's a pack to apply.
+        if let RequestBody::PackChunk { offset, bytes } = body {
+            if self.closed() {
+                return;
+            }
+            self.context.shared.received.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+            match &mut self.push {
+                Some(Ok(plan)) => {
+                    if let Err(error) = plan.receive(offset, bytes) {
+                        self.push = Some(Err(format!("pack {:?}: {error}", plan.name())));
+                    }
+                }
+                Some(Err(_)) => {}
+                None => self.push = Some(Err("a pack chunk came with no pack being pushed".to_owned())),
+            }
+            return;
+        }
         let Some(reply) = self.responder(id) else { return };
         if let Some(error) = overlong(&body) {
             tracing::debug!(target: LOG_TARGET, id, request = body.name(), error, "live link request refused");
@@ -730,18 +748,7 @@ impl Session<'_> {
                     }
                 }
             }
-            RequestBody::PackChunk { offset, bytes } => {
-                self.context.shared.received.fetch_add(bytes.len() as u64, Ordering::Relaxed);
-                match &mut self.push {
-                    Some(Ok(plan)) => {
-                        if let Err(error) = plan.receive(offset, bytes) {
-                            self.push = Some(Err(format!("pack {:?}: {error}", plan.name())));
-                        }
-                    }
-                    Some(Err(_)) => {}
-                    None => self.push = Some(Err("a pack chunk came with no pack being pushed".to_owned())),
-                }
-            }
+            RequestBody::PackChunk { .. } => unreachable!("chunks have no reply"),
             RequestBody::PackEnd => match self.push.take() {
                 Some(Ok(plan)) => {
                     let name = plan.name().to_owned();
@@ -894,6 +901,49 @@ mod tests {
         let (replies, outgoing) = mpsc::sync_channel(1);
         respond(Responder { id: 7, replies, shared: Arc::default(), work: None, queued: None });
         outgoing.try_recv().expect("a reply").reply
+    }
+
+    #[test]
+    fn pack_chunks_advance_while_the_app_is_full() {
+        use sapphire_assets::pack::{Codec, PackAsset, PackHeader, write_pack};
+        use sapphire_assets::{AssetId, AssetKind};
+
+        let (pushes, pending) = mpsc::sync_channel(PUSH_QUEUE);
+        let packs = Arc::new(LivePacks::new(sapphire_assets::MemoryPackSource::new()));
+        let context = Context { shared: Arc::default(), pushes, packs };
+        let id = AssetId::from_bytes([1; 16]);
+        let asset = PackAsset::encode(id, AssetKind::Rig, Codec::Lz4, &[7; 64], Vec::new(), 3).unwrap();
+        let data = write_pack(vec![asset]).unwrap();
+        let head = data[..PackHeader::read(&data).unwrap().data_offset as usize].to_vec();
+        let plan = context.packs.plan("zone", data.len() as u64, head).unwrap();
+        let [range] = plan.needed() else { panic!("one block") };
+        let offset = range.offset;
+        let bytes = data[offset as usize..range.end() as usize].to_vec();
+        let held: Vec<_> = (0..IN_FLIGHT_REQUESTS)
+            .map(|_| Slot::acquire(context.shared.pending.clone(), IN_FLIGHT_REQUESTS, || false).unwrap())
+            .collect();
+        let (done, received) = mpsc::channel();
+        let (replies, _outgoing) = mpsc::sync_channel(REPLY_QUEUE);
+        thread::scope(|scope| {
+            let mut session = Session {
+                context: &context,
+                replies,
+                queued: Arc::default(),
+                failed: Arc::default(),
+                push: Some(Ok(plan)),
+            };
+            scope.spawn(move || {
+                session.handle(Request { id: 1, body: RequestBody::PackChunk { offset, bytes } });
+                done.send(()).unwrap();
+                session.handle(Request { id: 2, body: RequestBody::PackEnd });
+            });
+            let advanced = received.recv_timeout(Duration::from_secs(2));
+            let waiting = pending.try_recv().is_err();
+            drop(held);
+            assert!(waiting);
+            advanced.unwrap();
+        });
+        assert!(matches!(pending.try_recv(), Ok(Push::Pack { .. })));
     }
 
     #[test]

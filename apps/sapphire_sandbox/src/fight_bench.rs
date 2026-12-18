@@ -1864,6 +1864,10 @@ mod tests {
         };
         let counted: Vec<&str> = counts::COUNT_ROWS.iter().map(|row| row.name).collect();
         let timed: Vec<&str> = ROWS.iter().map(|row| row.name).collect();
+        let value = ["sandbox", "--bench", "1", "--replay", "--measure-moves"].map(str::to_owned);
+        let (options, unknown) = Options::parse(&value).expect("a replay filename may resemble a dev flag");
+        assert!(options.combat.is_some() && unknown.is_empty());
+
         let mut arms = 0;
         for (file, source) in [
             ("bench/scale.ron", include_str!("../../../bench/scale.ron")),
@@ -1897,96 +1901,17 @@ mod tests {
                         args.extend(variant.iter().cloned());
                         let args: Vec<String> =
                             args.iter().map(|arg| arg.replace("{replays}", "replays")).collect();
-                        // The bench builds with `dev`; a plain build refuses the flags only `dev` reads.
-                        let dev_only = |arg: &String| {
-                            arg.starts_with("--measure-")
-                                || arg.starts_with("--hull-shadow")
-                                || arg.starts_with("--character-cleanups")
-                                || arg.starts_with("--resolve-outputs")
-                                || arg.starts_with("--character-prepass")
-                                || arg.starts_with("--effects-view-test")
-                                || arg.starts_with("--hold-under-menus")
-                                || arg.starts_with("--half-precision")
-                                || arg.starts_with("--effect-sheets")
-                                || arg.starts_with("--draw-list")
-                                || arg.starts_with("--effect-terms")
-                                || arg.starts_with("--fog-volumes")
-                                || arg == "--late-fog-volumes"
-                                || arg == "--fog-volume-skip"
-                                || arg.starts_with("--temporal-upscaler")
-                                || arg == "metal-fx"
-                                || arg == "--ripples"
-                                || arg == "--cloud-shadows"
-                                || arg == "--shadow-classify"
-                                || arg == "--field-vertex"
-                                || arg.starts_with("--tree-proxies")
-                                || arg == "--grass"
-                                || arg.starts_with("--darkness")
-                                || arg == "--beams"
-                                || arg == "--far-sheets"
-                                || arg == "--precipitation-sheets"
-                                || arg == "--after-resolve-passes"
-                                || arg.starts_with("--field-spot-casters")
-                                || arg.starts_with("--tree-impostors")
-                                || arg == "--cap-impostors"
-                                || arg == "--far-trees"
-                                || arg == "--impostor-sink"
-                                || arg == "--impostor-prepass"
-                                || arg.starts_with("--field-crossfade")
-                                || arg == "--vines"
-                                || arg == "--grass-edge"
-                                || arg == "--far-land"
-                                || arg == "--foliage-palette"
-                                || arg == "--foliage-weather"
-                                || arg == "--max-encoders"
-                                || arg == "--raise-staging"
-                                || arg == "--texture-lowers"
-                                || arg == "--spring-schedule"
-                                || arg == "--spring-search"
-                                || arg.starts_with("--probe-cell-classes")
-                                || arg.starts_with("--probe-show")
-                                || arg == "--reflection-reshow"
-                                || arg.starts_with("--far-proxies")
-                                || arg == "--water"
-                                || arg == "--ocean"
-                                || arg == "--shore-waves"
-                                || arg == "--ice"
-                                || arg == "--water-refraction"
-                                || arg == "--water-look"
-                                || arg == "--water-bank"
-                                || arg == "--water-sheet"
-                                || arg == "--ssr"
-                                || arg == "--planar-reflection"
-                                || arg == "--foliage-field"
-                                || arg == "--terrain"
-                                || arg == "--terrain-broad"
-                                || arg == "--terrain-broad-slope"
-                                || arg == "--terrain-object-lights"
-                                || arg == "--terrain-wet"
-                                || arg.starts_with("--stateless")
-                                || arg == "--walk-camps"
-                                || arg.starts_with("--effects-heavy")
-                                || arg.starts_with("--vfx-ribbons")
-                                || arg.starts_with("--strip-bands")
-                                || arg.starts_with("--vfx-lights")
-                                || arg.starts_with("--vfx-bends")
-                                || arg == "--river-flow"
-                                || arg.starts_with("--ambience")
-                                || arg == "--cutin-filter"
-                                || arg.starts_with("--vfx-mesh-particles")
-                                || arg == "--rain-on-water"
-                                || arg == "--rain-meets-water"
-                                || arg == "--floaters"
-                                || arg == "--floater-collisions"
-                                || arg == "--wakes"
-                                || arg == "--wading"
-                                || arg.starts_with("--shelter-read")
+                        // Only the parser knows which arguments are values. In a plain build
+                        // skip solely its explicit refusal of a development option.
+                        let (options, unknown) = match Options::parse(&args) {
+                            Ok(parsed) => parsed,
+                            Err(error)
+                                if cfg!(not(feature = "dev")) && error.ends_with("(`--features dev`)") =>
+                            {
+                                continue;
+                            }
+                            Err(error) => panic!("{file} {name} on {tier}: {error}"),
                         };
-                        if cfg!(not(feature = "dev")) && args.iter().any(dev_only) {
-                            continue;
-                        }
-                        let (options, unknown) = Options::parse(&args)
-                            .unwrap_or_else(|error| panic!("{file} {name} on {tier}: {error}"));
                         assert!(unknown.is_empty(), "{file} {name} on {tier}: {unknown:?} unknown");
                         options.refuse_unknown(&unknown).unwrap();
                         arms += 1;

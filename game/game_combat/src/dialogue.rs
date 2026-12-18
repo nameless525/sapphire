@@ -127,8 +127,8 @@ struct Open {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Watched {
     zone: Option<ZoneId>,
-    tick: u64,
-    fires: u32,
+    run: Option<(sapphire_ecs::bevy_ecs::world::WorldId, u64)>,
+    last_fire: Option<u64>,
 }
 
 /// See the [module docs](self).
@@ -269,16 +269,18 @@ impl DialogueRunner {
         host: &mut (impl DialogueHost + ?Sized),
     ) -> Result<Option<DialogueId>, DialogueRunError> {
         let simulation = host.simulation();
-        let (tick, zone) = (simulation.tick(), simulation.current_zone());
+        let zone = simulation.current_zone();
+        let run = Some((simulation.world().id(), simulation.run_generation()));
         let mut fired = None;
         for (index, (dialogue, watched)) in self.dialogues.iter().zip(&mut self.watched).enumerate() {
             let Some(event) = dialogue.presentation.opens_on else { continue };
-            let fires = simulation.zone().map_or(0, |held| held.fires(sapphire_core::Name::from_u64(event)));
-            let again = zone != watched.zone || tick < watched.tick || fires < watched.fires;
-            if !again && fires > watched.fires && fired.is_none() {
+            let last_fire =
+                simulation.zone().and_then(|held| held.last_fire(sapphire_core::Name::from_u64(event)));
+            let now = Watched { zone, run, last_fire };
+            if last_fire.is_some() && *watched != now && fired.is_none() {
                 fired = Some(DialogueId::from_raw(index as u16));
             }
-            *watched = Watched { zone, tick, fires };
+            *watched = now;
         }
         match fired {
             Some(id) if self.open.is_none() && host.takes_dialogue() => {
@@ -426,6 +428,49 @@ mod tests {
             }
         }
         panic!("the conversation never ended");
+    }
+
+    #[test]
+    fn a_trigger_on_the_first_step_in_a_zone_opens_once() {
+        use sapphire_dialogue::{DialogueDocument, FlagRegistry};
+        use sapphire_gameplay::replay::{GROUND_START, SCENARIOS, find_scenario};
+        use sapphire_gameplay::{Place, TickActions};
+        struct Run(Simulation);
+        impl DialogueHost for Run {
+            fn simulation(&self) -> &Simulation {
+                &self.0
+            }
+            fn ask(&mut self, _: &mut ConditionSet, _: ConditionId) -> bool {
+                unreachable!()
+            }
+            fn apply(&mut self, _: DialogueEffect) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let scenario = find_scenario(&SCENARIOS, "zone-trip").unwrap();
+        let (sim, cast) = scenario.start(scenario.config).unwrap();
+        let doc = DialogueDocument::from_ron(
+            r#"(type:"sapphire::dialogue::DialogueDocument",version:2,
+            data:(start:"ask",opens_on:"cart_yard_entered",nodes:[
+            (name:"ask",say:(speaker:"dialogue-guide-name",line:"dialogue-guide-ask"))
+            ]))"#,
+        )
+        .unwrap();
+        let dialogue = doc.cook(&FlagRegistry::default(), |_| Ok(())).unwrap();
+        let mut run = Run(sim);
+        run.0.add_dialogue(dialogue.simulation.clone()).unwrap();
+        let mut runner = DialogueRunner::new(vec![Arc::new(dialogue)]);
+        run.0.step(&TickActions::NEUTRAL);
+        assert_eq!(runner.follow(&mut run).unwrap(), None);
+        run.0.enter_zone(GROUND_START, cast[0]).unwrap();
+        run.0
+            .teleport(cast[0], Place { position: sapphire_math::Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 })
+            .unwrap();
+        run.0.step(&TickActions::NEUTRAL);
+        assert_eq!(runner.follow(&mut run).unwrap(), Some(GUIDE));
+        runner.close(run.0.tick());
+        run.0.step(&TickActions::NEUTRAL);
+        assert_eq!(runner.follow(&mut run).unwrap(), None);
     }
 
     /// A game's run is a recording whether it keeps its file or not (M3 G1), so a conversation's conditions

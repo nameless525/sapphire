@@ -1142,15 +1142,25 @@ fn a_fighter_waits_for_clips_that_land_after_the_new_character() {
     }
 }
 
+// A local dev build can lack a current desktop cook. The lane that promises one must exercise every check.
+fn missing_cook(why: impl std::fmt::Display) {
+    assert!(std::env::var_os("SAPPHIRE_REQUIRE_COOK").is_none(), "required desktop cook: {why}");
+    eprintln!("skipped: {why}. Run `cargo xtask content`");
+}
+
+fn stock_content() -> Option<Content> {
+    let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
+    let host = sapphire_platform::Host::with_content_at(&packs);
+    Content::new(&host, playable::KIND, SKY).map_err(missing_cook).ok()
+}
+
 /// M5 Z3: the stock arena's simulation binds its player's body by numbers compiled in with the arena's other
 /// numbers, never by the playable kind's document, which is presentation a patch may change. A heroine's kind
 /// with another seed and another rest expression stands the same fight, to the bit of its table hash, and a kind
 /// on another mesh doesn't stand it. Reads the desktop cook (`cargo xtask content`), and stops without one.
 #[test]
 fn the_stock_profile_does_not_move_with_the_heroines_kind() {
-    let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-    let host = sapphire_platform::Host::with_content_at(&packs);
-    let Ok(mut content) = Content::new(&host, playable::KIND, SKY) else { return };
+    let Some(mut content) = stock_content() else { return };
     let stock = playable::tests::heroine();
     let other = PlayableLook {
         seed: stock.seed + 6,
@@ -1181,10 +1191,10 @@ fn the_stock_profile_does_not_move_with_the_heroines_kind() {
 fn every_look_of_every_kind_declares_what_it_draws_through() {
     use sapphire_assets::pack::{PACK_EXTENSION, PACK_VERSION, PackError, PackReader};
     let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-    let Ok(files) = std::fs::read_dir(&packs) else { return };
+    let Ok(files) = std::fs::read_dir(&packs).map_err(missing_cook) else { return };
     let mut assets = std::collections::HashMap::new();
-    for file in files.flatten() {
-        let path = file.path();
+    for file in files {
+        let path = file.expect("a pack directory entry").path();
         if path.extension().and_then(|extension| extension.to_str()) != Some(PACK_EXTENSION) {
             continue;
         }
@@ -1193,10 +1203,10 @@ fn every_look_of_every_kind_declares_what_it_draws_through() {
             Ok(reader) => reader,
             // A cook from before this build's pack format: skipped, not failed, as the GPU suite skips one.
             Err(PackError::UnsupportedVersion(found)) => {
-                eprintln!(
-                    "skipped: {} is pack format {found}, this build reads {PACK_VERSION}; run `cargo xtask content`",
+                missing_cook(format_args!(
+                    "{} is pack format {found}, expected {PACK_VERSION}",
                     path.display()
-                );
+                ));
                 return;
             }
             Err(error) => panic!("{}: {error}", path.display()),
@@ -1238,9 +1248,7 @@ fn every_look_of_every_kind_declares_what_it_draws_through() {
 #[test]
 #[ignore = "needs a GPU"]
 fn every_look_of_the_heroine_stands_the_same_fight() {
-    let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-    let host = sapphire_platform::Host::with_content_at(&packs);
-    let Ok(mut content) = Content::new(&host, playable::KIND, SKY) else { return };
+    let Some(mut content) = stock_content() else { return };
     let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
     let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
     let mut renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");
@@ -1303,9 +1311,7 @@ fn every_look_of_the_heroine_stands_the_same_fight() {
 /// its tables, its checksum and its cast. Reads the desktop cook (`cargo xtask content`), and stops without one.
 #[test]
 fn the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept() {
-    let packs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
-    let host = sapphire_platform::Host::with_content_at(&packs);
-    let Ok(mut content) = Content::new(&host, playable::KIND, SKY) else { return };
+    let Some(mut content) = stock_content() else { return };
     let option = CombatOption::Fight { script: None, party: false };
     let mut fight = Fight::default();
     fight.prepare_stock_combat(&option, &mut content).expect("the first stock fight loads the bodies");

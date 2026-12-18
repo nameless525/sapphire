@@ -919,6 +919,8 @@ jobs:
       # packages can build a different feature graph from the separate runs. Cargo's messages name each
       # test's executable for the bundle. The last build adds the live-link tool to the dev sandbox's
       # graph, compiling only the tool: the sandbox the tests start is the same executable.
+      - name: Game options in dev builds
+        run: cargo test --locked --package game_app --features dev --lib
       - name: Build the app tests
         run: |
           messages="$RUNNER_TEMP/app-tests.jsonl"
@@ -1491,6 +1493,16 @@ jobs:
           cargo --locked xtask --locked bench-content --with-content
           cargo --locked xtask --locked content --cook editor
           cargo --locked xtask --locked content --cook mobile
+      - name: Combat with the desktop cook
+        env:
+          SAPPHIRE_REQUIRE_COOK: "1"
+        run: |
+          cargo test --locked --package game_combat --features dev --lib -- --include-ignored --test-threads=1 --exact \
+            fight::content_tests::the_stock_profile_does_not_move_with_the_heroines_kind \
+            fight::content_tests::every_look_of_every_kind_declares_what_it_draws_through \
+            fight::content_tests::every_look_of_the_heroine_stands_the_same_fight \
+            fight::content_tests::the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept | tee "$RUNNER_TEMP/combat.txt"
+          grep -q '^test result: ok. 4 passed;' "$RUNNER_TEMP/combat.txt"
       - name: The editor's cook and viewport
         run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job

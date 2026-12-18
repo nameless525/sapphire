@@ -276,8 +276,14 @@ impl TextSystem {
         builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(style.line_height)));
         let locale = style.locale.and_then(|tag| parley::style::Language::parse(tag).ok());
         builder.push_default(StyleProperty::Locale(locale));
+        let width = wrap_width(max_width, scale);
+        // Zero measures min-content (one word a line). A real column may be narrower than
+        // even one word. Keep normal word breaks, then let Parley break between clusters.
+        if width.is_some_and(|width| width > 0.0) {
+            builder.push_default(StyleProperty::OverflowWrap(parley::style::OverflowWrap::BreakWord));
+        }
         builder.build_into(&mut self.scratch, text);
-        self.scratch.break_all_lines(wrap_width(max_width, scale));
+        self.scratch.break_all_lines(width);
         self.scratch.align(Alignment::Start, AlignmentOptions::default());
         flatten(&self.scratch, &self.faces)
     }
@@ -387,6 +393,17 @@ mod tests {
         assert_eq!(wrap_width(Some(f32::INFINITY), 0.0), None, "infinity times zero");
         assert_eq!(wrap_width(Some(-5.0), 2.0), Some(0.0));
         assert_eq!(wrap_width(Some(f32::NEG_INFINITY), 2.0), Some(0.0));
+    }
+
+    #[test]
+    fn a_word_too_long_for_a_column_wraps_within_it() {
+        let mut text = TextSystem::new();
+        text.register_font(Arc::new(epaint_default_fonts::UBUNTU_LIGHT.to_vec()));
+        let word = "Photosensitivity";
+        let column = text.shape(word, &STYLE, 1.0, None).width * 0.65;
+        let shaped = text.shape(word, &STYLE, 1.0, Some(column));
+        assert!(shaped.lines.len() > 1);
+        assert!(shaped.width <= column);
     }
 
     /// `parley` panics on a NaN width in a debug build (its `line_break.rs`), which this build is.

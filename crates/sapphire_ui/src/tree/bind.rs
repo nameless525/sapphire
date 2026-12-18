@@ -165,6 +165,8 @@ pub(super) struct BoundText {
     pub(super) args: Vec<BoundArg>,
     /// What it last resolved to.
     pub(super) resolved: String,
+    /// Actual line bounds at the final wrap width of the last draw, in points.
+    pub(super) shaped: [f32; 2],
     /// Its language or a value moved since then.
     pub(super) stale: bool,
     /// Its role's family list in `UiFonts`, or none if no chain answers.
@@ -213,6 +215,7 @@ impl BoundText {
             wrap: text.wrap,
             args,
             resolved: String::new(),
+            shaped: [0.; 2],
             stale: true,
             family: None,
         })

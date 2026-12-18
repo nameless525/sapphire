@@ -659,8 +659,10 @@ impl UiTree {
     pub fn overflowing(&self) -> Vec<(&str, &str)> {
         const SLACK: f32 = 0.5;
         let mut found = Vec::new();
-        for node in self.nodes.iter().filter(|node| node.text.is_some() && node.visible) {
-            let rect = node.rect;
+        for node in self.nodes.iter().filter(|node| node.visible) {
+            let Some(text) = &node.text else { continue };
+            let mut rect = node.rect;
+            rect.max = rect.max.max(node.content.min + Vec2::from_array(text.shaped));
             let (mut along_x, mut along_y) = (true, true);
             let mut holder = node.parent;
             let mut left = None;
@@ -1030,6 +1032,9 @@ impl UiTree {
                 node.rect.max - Vec2::new(layout.padding.right, layout.padding.bottom),
             );
             node.visible = parent_visible && node.shown;
+            if let Some(text) = &mut node.text {
+                text.shaped = [0.; 2];
+            }
         }
         self.measure_scrollers();
     }
@@ -1138,7 +1143,8 @@ impl UiTree {
                     list.push_inset_quad(inset.setup.inset, inset::quad(rect, node.final_opacity));
                 }
             }
-            if let Some(text) = &node.text
+            let node = &mut self.nodes[at];
+            if let Some(text) = &mut node.text
                 && let Some(family) = text.family
             {
                 let UiFonts { text: system, atlas: glyphs, families, locale, warm_left, .. } = fonts;
@@ -1147,6 +1153,7 @@ impl UiTree {
                     text_style(&self.styles[usize::from(text.style)], times, families, family, locale);
                 let width = text.wrap.then_some(node.content.width());
                 let shaped = system.shape(&text.resolved, &style, scale, width);
+                text.shaped = [shaped.width / scale, shaped.height / scale];
                 if shows {
                     let origin = node.content.min;
                     if let Some(shadow) = &text.shadow {

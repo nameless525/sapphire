@@ -32,6 +32,7 @@
                 text: (
                     key: "remap-press-gamepad",
                     style: "title",
+                    wrap: true,
                     color: (240, 246, 255, 255),
                     shadow: (color: (0, 0, 0, 180), offset: (2, 2)),
                     key_from: (path: "remap.press", prefix: "remap-press-"),
@@ -43,6 +44,7 @@
                 text: (
                     key: "remap-action-light",
                     style: "title",
+                    wrap: true,
                     color: (255, 192, 56, 255),
                     key_from: (path: "remap.binding", prefix: "remap-action-"),
                 ),

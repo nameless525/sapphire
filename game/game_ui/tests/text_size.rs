@@ -340,3 +340,28 @@ fn every_subtitle_stays_on_the_screen_at_the_largest_sizes_at_every_aspect() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn long_headings_wrap_inside_the_notice_and_remapping_panel() {
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(largest(language));
+        let mut list = UiDrawList::default();
+        for (screen, size) in [(MenuScreen::NOTICE, (360, 700)), (MenuScreen::REMAP_LISTEN, (1280, 800))] {
+            menus.open(screen);
+            for frame in 1..=30 {
+                menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                list.reset();
+                menus.draw(size, &mut list);
+            }
+            let tree = menus.tree(screen).unwrap();
+            let overflow = tree.overflowing();
+            assert!(
+                !overflow.iter().any(|(node, _)| *node == "title"),
+                "{language} {screen:?}: {overflow:?}"
+            );
+            if language == "en" && screen == MenuScreen::NOTICE {
+                assert!(tree.rect(tree.find("title").unwrap()).height() > 80.);
+            }
+        }
+    }
+}

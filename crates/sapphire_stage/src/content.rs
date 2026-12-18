@@ -4289,6 +4289,11 @@ impl Content {
         self.server.contains(id)
     }
 
+    /// A newly uploaded model's skeleton, already resident as its dependency.
+    pub(crate) fn model_skeleton(&mut self, id: AssetId) -> Option<Handle<Skeleton>> {
+        self.server.load(id).ok().filter(|handle| self.read(handle).is_some())
+    }
+
     /// Reads a held asset, while it's resident.
     pub fn read<T: Asset>(&self, handle: &Handle<T>) -> Option<T::View<'_>> {
         self.server.get(handle)
@@ -6676,6 +6681,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn a_model_shares_the_mesh_but_samples_its_own_clip_and_expression() {
+        use crate::extract::{RenderMesh, RenderPose};
         use crate::lookdev::model::{self, Model};
         use sapphire_assets::rig::ExpressionPreset;
 
@@ -6693,6 +6699,25 @@ mod tests {
         assert_eq!(happy.pose.morph_weights, [clip.pose.morph_weights[0], 1.0]);
         assert_eq!(happy.figure.binds.slots().len(), 1);
         assert_eq!(happy.pose.palette, clip.pose.palette);
+        model::spawn(&mut stage.scene, happy);
+        let entity = stage.scene.preview_models[0];
+        stage.source.insert(PACK, model_pack(0.25));
+        assert_eq!(stage.content.remount(PACK).unwrap().changed, 1);
+        stage.frames_until(|stage| {
+            stage.scene.world().get::<RenderPose>(entity).unwrap().morph_weights[1] == 0.25
+        });
+        let fresh = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
+        assert_eq!(stage.scene.world().get::<RenderPose>(entity), Some(&fresh.pose));
+        assert_eq!(stage.frame().palette_bytes, 0, "the preview is still");
+
+        let _previous = stage.content.renderer_rebuilt();
+        let mut renderer = Renderer::new(&stage.gpu, FORMAT, RenderSettings::default()).unwrap();
+        stage.content.character(&mut renderer, &stage.gpu).unwrap();
+        model::upload(&mut stage.content, &mut renderer, &stage.gpu, request).unwrap();
+        stage.scene.follow_models(&mut stage.content);
+        let rebound = stage.scene.world().get::<RenderMesh>(entity).unwrap().0;
+        assert_eq!(Some(rebound), stage.content.mesh_on_renderer(MESH));
+        assert_eq!(stage.scene.world().get::<RenderPose>(entity), Some(&fresh.pose));
     }
 
     #[test]

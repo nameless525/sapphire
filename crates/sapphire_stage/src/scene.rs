@@ -703,6 +703,8 @@ pub struct Scene {
     character_plays_graph: bool,
     /// The face the held character shows (`--face`, M5 C5), kept so a new version of it shows it too.
     held_face: Option<lookdev::HeldFace>,
+    /// The independently held `--model` previews.
+    pub(crate) preview_models: Vec<Entity>,
     /// A new version of the character landed that its other parts or its graph's clips don't fit yet
     /// ([`Self::replace_graph`]).
     character_waits: bool,
@@ -1067,6 +1069,7 @@ impl Scene {
             worn_parts: Box::default(),
             character_plays_graph: false,
             held_face: None,
+            preview_models: Vec::new(),
             character_waits: false,
             figure,
             animating: false,
@@ -2131,6 +2134,7 @@ impl Scene {
     /// the zone on stage brings its look again, as a save of the day or rigs it names recooks it (Z3
     /// review F5). Allocates nothing while nothing changed.
     pub fn follow_content(&mut self, content: &mut Content, show: &mut impl SceneShow) {
+        self.follow_models(content);
         self.set_probe_hours(content.probe_hours());
         // The zone's trees that shed (M6 G5), laid again whenever its foliage's kinds or cells change.
         if content.zone_field_generation() != self.shed_generation {
@@ -3319,6 +3323,13 @@ impl Scene {
         }
         if let Some(mut rig) = character.get_mut::<CharacterLightRig>() {
             rig.head = figure.head;
+        }
+    }
+
+    /// Rebinds held previews after a renderer switch and revisits their poses when their inputs change.
+    pub fn follow_models(&mut self, content: &mut Content) {
+        for &entity in &self.preview_models {
+            lookdev::model::follow(self.ecs.world_mut(), entity, content);
         }
     }
 

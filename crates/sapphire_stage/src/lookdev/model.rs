@@ -90,10 +90,13 @@ impl FromStr for Model {
 /// What keeps a model's assets loaded: its entity holds them.
 #[derive(Component, Debug)]
 pub struct ModelAssets {
-    _mesh: Handle<Mesh>,
-    _skeleton: Handle<Skeleton>,
-    _clip: Option<Handle<Clip>>,
-    _rig: Option<Handle<CharacterRig>>,
+    model: Model,
+    mesh: Handle<Mesh>,
+    skeleton: Handle<Skeleton>,
+    clip: Option<Handle<Clip>>,
+    rig: Option<Handle<CharacterRig>>,
+    /// Last attempt, successful or not. A partial cook is retried as soon as another input changes.
+    versions: [u32; 4],
 }
 
 /// A model loaded and posed, ready to [`spawn`].
@@ -107,6 +110,21 @@ pub struct HeldModel {
     assets: ModelAssets,
 }
 
+/// Finishes the mesh on a candidate renderer before the sandbox commits a device or tier switch.
+pub fn upload(
+    content: &mut Content,
+    renderer: &mut Renderer,
+    gpu: &GpuContext,
+    model: Model,
+) -> Result<Handle<Mesh>, AppInitError> {
+    content.keep_mesh_copy(model.mesh);
+    let mesh = content.hold(model.mesh, renderer, gpu)?;
+    if content.mesh_on_renderer(model.mesh).is_none() {
+        return Err(AppInitError::msg(format!("the model {} did not upload", model.mesh)));
+    }
+    Ok(mesh)
+}
+
 /// Loads `model`'s mesh, the skeleton its skin names and its clip, and poses it.
 pub fn hold(
     content: &mut Content,
@@ -115,8 +133,7 @@ pub fn hold(
     model: Model,
 ) -> Result<HeldModel, AppInitError> {
     let failed = |error: String| AppInitError::msg(format!("the model {} didn't load: {error}", model.mesh));
-    content.keep_mesh_copy(model.mesh);
-    let mesh: Handle<Mesh> = content.hold(model.mesh, renderer, gpu)?;
+    let mesh = upload(content, renderer, gpu, model)?;
     let copy =
         content.mesh_copy(model.mesh).ok_or_else(|| failed("its mesh copy isn't available".to_owned()))?;
     let skeleton_id = copy.skin.as_ref().and_then(|skin| skin.skeleton);
@@ -126,100 +143,155 @@ pub fn hold(
     // A rig is held only for an expression, and before the reads below borrow `content`.
     let rig: Option<Handle<CharacterRig>> =
         model.face.map(|_| content.hold(model.mesh.sub_asset(RIG_SUB_ASSET), renderer, gpu)).transpose()?;
-    let copy = content.mesh_copy(model.mesh).expect("a ready mesh's copy was kept here");
-    let skin = copy.skin.as_ref().expect("its skin was read above");
-    let skeleton_view =
-        content.read(&skeleton).ok_or_else(|| failed("its skeleton isn't resident".to_owned()))?;
-    let head = skeleton_view.find(HEAD).ok_or_else(|| failed(format!("its skeleton has no {HEAD:?}")))?;
-    if skin.joint_count as usize != skeleton_view.len() {
-        return Err(failed("its skin and skeleton disagree on the number of joints".to_owned()));
+    let mut assets = ModelAssets { model, mesh, skeleton, clip, rig, versions: [0; 4] };
+    assets.versions = assets.versions(content);
+    let (pose, figure, place) = assets.pose(content)?;
+    let mesh = content.mesh_on_renderer(model.mesh).expect("a ready mesh was uploaded here");
+    Ok(HeldModel { mesh, pose, figure, place, assets })
+}
+
+impl ModelAssets {
+    fn versions(&self, content: &Content) -> [u32; 4] {
+        [
+            content.version_of(&self.mesh),
+            content.version_of(&self.skeleton),
+            self.clip.as_ref().map_or(0, |clip| content.version_of(clip)),
+            self.rig.as_ref().map_or(0, |rig| content.version_of(rig)),
+        ]
     }
-    let weights = copy.morph_targets.iter().map(|target| target.default_weight).collect();
-    let mut pose = CharacterPose::try_new(skeleton_view, &skin.binds, &[], weights)
-        .map_err(|error| failed(error.to_string()))?;
-    let mut root = Mat4::IDENTITY;
-    if let Some(clip) = &clip {
-        let clip = content.read(clip).ok_or_else(|| failed("its clip isn't resident".to_owned()))?;
-        clip.check_skeleton(skeleton_view).map_err(|error| failed(error.to_string()))?;
-        let targets = clip.morph_target_count.to_native() as usize;
-        if !clip.weights.is_empty() && targets != copy.morph_targets.len() {
-            return Err(failed(format!(
-                "its clip expects {targets} morph targets, its mesh has {}",
-                copy.morph_targets.len()
-            )));
+
+    fn pose(&self, content: &Content) -> Result<(RenderPose, Figure, Mat4), AppInitError> {
+        let model = self.model;
+        let failed =
+            |error: String| AppInitError::msg(format!("the model {} didn't load: {error}", model.mesh));
+        let copy = content
+            .mesh_copy(model.mesh)
+            .ok_or_else(|| failed("its mesh copy isn't available".to_owned()))?;
+        let skin = copy
+            .skin
+            .as_ref()
+            .filter(|skin| skin.skeleton == Some(self.skeleton.id()))
+            .ok_or_else(|| failed("its skin doesn't name its skeleton".to_owned()))?;
+        let skeleton_view =
+            content.read(&self.skeleton).ok_or_else(|| failed("its skeleton isn't resident".to_owned()))?;
+        let head = skeleton_view.find(HEAD).ok_or_else(|| failed(format!("its skeleton has no {HEAD:?}")))?;
+        if skin.joint_count as usize != skeleton_view.len() {
+            return Err(failed("its skin and skeleton disagree on the number of joints".to_owned()));
         }
-        let position = model.tick as f32;
-        pose.sample(clip, position);
-        root = root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
-    }
-    pose.finish();
-    let place = Mat4::from_rotation_translation(Quat::from_rotation_y(FACES_DEGREES.to_radians()), STANDS_AT);
-    let mut morph_weights = pose.weights().to_vec();
-    let binds = match (model.face, &rig) {
-        (Some(preset), Some(rig)) => {
-            let rig_view = content.read(rig).ok_or_else(|| failed("its rig isn't resident".to_owned()))?;
-            super::check_counts(rig_view, skeleton_view, copy).map_err(failed)?;
-            if let Some(mut springs) = SpringBones::new(rig_view, &pose) {
-                let world_from_model = Affine3A::from_mat4(place * root);
-                for tick in 0..=SETTLE_TICKS {
-                    // Settled once for a portrait that never moves again, before any frame has air: calm, so the
-                    // face is drawn as it was authored (M6 Y3).
-                    let frame = SpringFrame {
-                        world_from_model,
-                        ticks: f64::from(tick),
-                        pose_moved: tick == 0,
-                        active: true,
-                        wind: Vec3::ZERO,
-                    };
-                    springs.update(&mut pose, &frame);
-                }
+        let weights = copy.morph_targets.iter().map(|target| target.default_weight).collect();
+        let mut pose = CharacterPose::try_new(skeleton_view, &skin.binds, &[], weights)
+            .map_err(|error| failed(error.to_string()))?;
+        let mut root = Mat4::IDENTITY;
+        if let Some(clip) = &self.clip {
+            let clip = content.read(clip).ok_or_else(|| failed("its clip isn't resident".to_owned()))?;
+            clip.check_skeleton(skeleton_view).map_err(|error| failed(error.to_string()))?;
+            let targets = clip.morph_target_count.to_native() as usize;
+            if !clip.weights.is_empty() && targets != copy.morph_targets.len() {
+                return Err(failed(format!(
+                    "its clip expects {targets} morph targets, its mesh has {}",
+                    copy.morph_targets.len()
+                )));
             }
-            let mut face = FaceLayer::new(rig_view, morph_weights.len(), None)
-                .ok_or_else(|| failed("its rig has no expression presets".to_owned()))?;
-            let expression = sapphire_core::Name::new(preset.name());
-            face.show(FaceOrder { key: 1, expression, weight: 1.0, blend: 0.0, since: 0.0 });
-            face.apply(&mut morph_weights);
-            face.binds()
+            let position = model.tick as f32;
+            pose.sample(clip, position);
+            root = root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
         }
-        _ => ExpressionBinds::NONE,
-    };
-    let height = copy.streams.bounds.max[1].max(0.1);
-    let rest_head = pose.rest_rotation(head);
-    let (_, head_rotation, head) = pose.model()[head].to_scale_rotation_translation();
-    let figure = Figure {
-        head: head + head_rotation * Vec3::new(0.0, HEAD_CENTER_SHARE * height, 0.0),
-        feet: Vec3::new(head.x, 0.0, head.z),
-        body_radius: BODY_RADIUS_SHARE * height,
-        face: (head_rotation * rest_head.inverse()).normalize(),
-        expression: FaceExpression { blush: 0.0, gloom: 0.0 },
-        binds,
-    };
-    let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
-    pose.write_palette(&mut palette);
-    let handle = content.mesh_on_renderer(model.mesh).expect("a ready mesh was uploaded here");
-    Ok(HeldModel {
-        mesh: handle,
-        pose: RenderPose { palette, morph_weights },
-        figure,
-        place: place * root,
-        assets: ModelAssets { _mesh: mesh, _skeleton: skeleton, _clip: clip, _rig: rig },
-    })
+        pose.finish();
+        let place =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(FACES_DEGREES.to_radians()), STANDS_AT);
+        let mut morph_weights = pose.weights().to_vec();
+        let binds = match (model.face, &self.rig) {
+            (Some(preset), Some(rig)) => {
+                let rig_view =
+                    content.read(rig).ok_or_else(|| failed("its rig isn't resident".to_owned()))?;
+                super::check_counts(rig_view, skeleton_view, copy).map_err(failed)?;
+                if let Some(mut springs) = SpringBones::new(rig_view, &pose) {
+                    let world_from_model = Affine3A::from_mat4(place * root);
+                    for tick in 0..=SETTLE_TICKS {
+                        // Settled once for a portrait that never moves again, before any frame has air: calm, so the
+                        // face is drawn as it was authored (M6 Y3).
+                        let frame = SpringFrame {
+                            world_from_model,
+                            ticks: f64::from(tick),
+                            pose_moved: tick == 0,
+                            active: true,
+                            wind: Vec3::ZERO,
+                        };
+                        springs.update(&mut pose, &frame);
+                    }
+                }
+                let mut face = FaceLayer::new(rig_view, morph_weights.len(), None)
+                    .ok_or_else(|| failed("its rig has no expression presets".to_owned()))?;
+                let expression = sapphire_core::Name::new(preset.name());
+                face.show(FaceOrder { key: 1, expression, weight: 1.0, blend: 0.0, since: 0.0 });
+                face.apply(&mut morph_weights);
+                face.binds()
+            }
+            _ => ExpressionBinds::NONE,
+        };
+        let height = copy.streams.bounds.max[1].max(0.1);
+        let rest_head = pose.rest_rotation(head);
+        let (_, head_rotation, head) = pose.model()[head].to_scale_rotation_translation();
+        let figure = Figure {
+            head: head + head_rotation * Vec3::new(0.0, HEAD_CENTER_SHARE * height, 0.0),
+            feet: Vec3::new(head.x, 0.0, head.z),
+            body_radius: BODY_RADIUS_SHARE * height,
+            face: (head_rotation * rest_head.inverse()).normalize(),
+            expression: FaceExpression { blush: 0.0, gloom: 0.0 },
+            binds,
+        };
+        let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
+        pose.write_palette(&mut palette);
+        Ok((RenderPose { palette, morph_weights }, figure, place * root))
+    }
+}
+
+pub(crate) fn follow(world: &mut World, entity: Entity, content: &mut Content) {
+    let Some(mut assets) = world.get_mut::<ModelAssets>(entity) else { return };
+    let versions = assets.versions(content);
+    let Some(mesh) = content.mesh_on_renderer(assets.model.mesh) else { return };
+    if assets.versions == versions {
+        // The renderer may have changed without an asset changing. The sandbox resends all poses.
+        if world.get::<RenderMesh>(entity).is_none_or(|drawn| drawn.0 != mesh) {
+            world.entity_mut(entity).insert(RenderMesh(mesh));
+        }
+        return;
+    }
+    if let Some(id) = content.mesh_copy(assets.model.mesh).and_then(|mesh| mesh.skin.as_ref()?.skeleton)
+        && assets.skeleton.id() != id
+    {
+        // A skin's new skeleton is one of its mesh's dependencies.
+        let Some(skeleton) = content.model_skeleton(id) else { return };
+        assets.skeleton = skeleton;
+    }
+    assets.versions = assets.versions(content);
+    match assets.pose(content) {
+        Ok((pose, figure, place)) => {
+            let rig = CharacterLightRig { rig: LightRigId::DEFAULT, head: figure.head };
+            world.entity_mut(entity).insert((RenderMesh(mesh), RenderTransform(place), rig, figure, pose));
+        }
+        Err(error) => tracing::warn!(target: crate::LOG_TARGET, %error, "the preview model keeps its pose"),
+    }
 }
 
 /// Stands `model` on the stage, lit by the default rig.
 pub fn spawn(scene: &mut Scene, model: HeldModel) {
     scene.extract_poses();
     let rig = CharacterLightRig { rig: LightRigId::DEFAULT, head: model.figure.head };
-    scene.world_mut().spawn((
-        RenderMesh(model.mesh),
-        RenderTransform(model.place),
-        rig,
-        model.figure,
-        model.pose,
-        model.assets,
-        // A new enemy, drawn as a fight would draw it (M5 D5).
-        CharacterLevels(CharacterDetail::ByError),
-    ));
+    let entity = scene
+        .world_mut()
+        .spawn((
+            RenderMesh(model.mesh),
+            RenderTransform(model.place),
+            rig,
+            model.figure,
+            model.pose,
+            model.assets,
+            // A new enemy, drawn as a fight would draw it (M5 D5).
+            CharacterLevels(CharacterDetail::ByError),
+        ))
+        .id();
+    scene.preview_models.push(entity);
 }
 
 #[cfg(test)]

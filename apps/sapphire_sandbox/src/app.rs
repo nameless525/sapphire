@@ -1607,6 +1607,7 @@ pub(crate) fn set_meshes(
 ) {
     scene.set_zone_meshes(content, &mut renderer.renderer, gpu);
     scene.set_character_mesh(renderer.character);
+    scene.follow_models(content);
     // Each member's kind's own mesh on the new renderer, as the show has loaded them (M5 C8).
     renderer.party = show.fight.show.party_meshes(content, renderer.character);
     if let Some(meshes) = renderer.party {
@@ -1730,6 +1731,10 @@ pub(crate) fn create_renderer(
     renderer.prewarm(&content.pipeline_inventory());
     // A new renderer starts empty, so every asset goes to it again. If it fails, the content goes
     // back to the renderer the app keeps.
+    if let Some(model) = options.model {
+        content.keep_mesh_copy(model.mesh);
+    }
+    let preview = options.model.filter(|model| content.mesh_on_renderer(model.mesh).is_some());
     let previous = content.renderer_rebuilt();
     let scene = content.character(&mut renderer, gpu).and_then(|(character, character_bounds)| {
         let stalk = options.skinned.then(|| skinned::upload_stalk(&mut renderer)).transpose()?;
@@ -1779,6 +1784,9 @@ pub(crate) fn create_renderer(
             .then(|| studio::upload_block(&mut renderer))
             .transpose()?;
         let sky = content.sky_material(&mut renderer, gpu)?;
+        if let Some(model) = preview {
+            lookdev::model::upload(content, &mut renderer, gpu, model)?;
+        }
         let meshes = SceneMeshes {
             stalk,
             swatches,

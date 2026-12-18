@@ -508,6 +508,7 @@ impl VfxWorld {
     /// A world playing `library`'s effects within `budget`, its random numbers from `seed`: two
     /// worlds given the same seed and the same calls resolve the same frames.
     pub fn new(library: EffectLibrary, budget: VfxBudget, seed: u64) -> Self {
+        let budget = budget.for_world();
         let effects = budget.max_effects.min(u32::from(u16::MAX)) as u16;
         let trails = budget.max_trails.min(u32::from(u16::MAX)) as usize;
         let (stateless, stateless_of) = stateless_of(&library);
@@ -591,6 +592,7 @@ impl VfxWorld {
     /// there were (M6 N9, where a placed effect's stale handle named another's effect). Allocates, so a game
     /// calls it at a pause or a wipe, never in a step. Nothing changes for the budget it has.
     pub fn set_budget(&mut self, budget: VfxBudget) {
+        let budget = budget.for_world();
         if budget == self.budget {
             return;
         }
@@ -2378,7 +2380,7 @@ fn write_capped<'a, L: 'a, T>(
 
 /// Whether every decal of `effect` has played out (M5 L7): as a mesh layer, a stop doesn't cut one short.
 fn decals_done(effect: &Effect, slot: &Slot, budget: &VfxBudget) -> bool {
-    effect.decals.iter().all(|layer| slot.age >= layer.end(slot.strike, budget))
+    effect.decals.iter().all(|layer| layer.done(slot.age, slot.strike, budget))
 }
 
 /// Whether every mesh layer of `effect` has played out: a stop doesn't cut one short, as it doesn't a

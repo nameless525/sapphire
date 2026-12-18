@@ -1510,7 +1510,7 @@ fn opaque_surfaces_take_derivatives_within_each_triangle() {
         let map = GpuTexture::upload(&harness.gpu, &texture, "mips").expect("texture");
         let base_color_map = Some(card_id());
         let (mut vertices, indices) = tessellated(32, 0.09);
-        for row in vertices.chunks_exact_mut(33) {
+        for row in vertices.as_chunks_mut::<33>().0 {
             for vertex in row.iter_mut().skip(1).step_by(2) {
                 vertex.uv[0] = 1.0;
             }

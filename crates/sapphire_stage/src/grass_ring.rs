@@ -39,8 +39,8 @@ use sapphire_time::Stopwatch;
 use sapphire_world::field::ring::{GrassRing, RingStats};
 use sapphire_world::field::{FieldCellStats, FieldCells};
 use sapphire_zone::foliage::{
-    CHUNK_SIZE, Cover, FoliageDocument, Placed, Region, ScatterInstance, Surroundings, TileCover,
-    chunk_region, grass_reach, place_grass_chunk, terrain_point,
+    CHUNK_SIZE, Cover, FoliageDocument, Ground, GroundPoint, Placed, Region, ScatterInstance, Surroundings,
+    TileCover, chunk_region, grass_reach, place_grass_chunk, terrain_point,
 };
 use sapphire_zone::terrain::{ArchivedTerrainTile, TerrainTile};
 use sapphire_zone::{Foliage, Zone};
@@ -176,6 +176,20 @@ impl GrassBed {
     }
 }
 
+struct GrassGround<F> {
+    spacing: f32,
+    height_at: F,
+}
+
+impl<F: Fn(f32, f32) -> Option<f32>> Ground for GrassGround<F> {
+    fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
+        terrain_point(self.spacing, &self.height_at, x, z)
+    }
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        (self.height_at)(x, z)
+    }
+}
+
 /// Chunk `chunk`'s clumps of `foliage`'s grass, `share` of them, among `near` into `out`, on the cook's ground
 /// (`spacing` metres between its field's samples, `cooked` its height at a point, `cover` its tiles' cover) where
 /// `pushed` holds no cell, and on the pushed cells' heights and cover where it does (M6 W14c), by the same arithmetic.
@@ -189,7 +203,7 @@ fn place_on(
     out: &mut Vec<Placed>,
 ) {
     let height_at = |x: f32, z: f32| pushed.height_at(x, z).unwrap_or_else(|| cooked(x, z));
-    let ground = |x: f32, z: f32| terrain_point(spacing, height_at, x, z);
+    let ground = GrassGround { spacing, height_at };
     let cover = |x: f32, z: f32| pushed.cover_at(x, z).or_else(|| cover.at(x, z));
     place_grass_chunk(foliage, &ground, &cover, around, chunk, share, near, out);
 }

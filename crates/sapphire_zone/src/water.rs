@@ -1033,7 +1033,7 @@ fn crossing(p: [f32; 2], q: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
 
 /// Whether `(x, z)` lies inside a polygon, by the crossings of a ray toward +X: an odd count is inside. A point
 /// on an edge may count either way, the same way every time.
-fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z: f32) -> bool {
+pub(crate) fn inside(count: usize, point: impl Fn(usize) -> [f32; 2], x: f32, z: f32) -> bool {
     let mut odd = false;
     let mut previous = point(count - 1);
     for index in 0..count {

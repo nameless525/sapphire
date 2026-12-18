@@ -77,12 +77,20 @@ pub fn terrain_point(
 }
 
 impl Ground for CookedTerrainField {
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        self.height_at(x, z)
+    }
+
     fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
         terrain_point(self.spacing, |x, z| self.height_at(x, z), x, z)
     }
 }
 
 impl Ground for ArchivedCookedTerrainField {
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        self.height_at(x, z)
+    }
+
     fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
         terrain_point(self.spacing.to_native(), |x, z| self.height_at(x, z), x, z)
     }

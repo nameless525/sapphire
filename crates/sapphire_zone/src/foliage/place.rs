@@ -57,6 +57,11 @@ pub struct GroundPoint {
 /// pure function of its inputs for placement to be.
 pub trait Ground {
     fn at(&self, x: f32, z: f32) -> Option<GroundPoint>;
+
+    /// Height alone, so shore checks can skip the samples for a terrain normal.
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        self.at(x, z).map(|point| point.height)
+    }
 }
 
 impl<F: Fn(f32, f32) -> Option<GroundPoint>> Ground for F {

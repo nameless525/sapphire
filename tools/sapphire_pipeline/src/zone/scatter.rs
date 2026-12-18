@@ -56,7 +56,8 @@ use crate::nav::{self, Triangle};
 /// 4: standing on terrain (M6 G2b). 5: no grass, which the run time places about the camera (M6 W15a).
 /// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c). 7: each impostor tree's
 /// sink byte (M6 W16d). It is also the only version stage of a zone's far trees (M6 W16c), cooked by the same
-/// recipe: a change to how they're gathered from the sets bumps it too. 8: one-sided terrain slopes at edges.
+/// recipe: a change to how they're gathered from the sets bumps it too. 8: one-sided terrain slopes at edges
+/// and lake interiors matching the simulation.
 pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 8 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
@@ -366,6 +367,13 @@ pub struct TerrainGround<'a> {
 }
 
 impl Ground for TerrainGround<'_> {
+    fn height(&self, x: f32, z: f32) -> Option<f32> {
+        match (self.colliders.height(x, z), self.field.height_at(x, z)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     fn at(&self, x: f32, z: f32) -> Option<GroundPoint> {
         let terrain = self.field.at(x, z);
         match (self.colliders.at(x, z), terrain) {

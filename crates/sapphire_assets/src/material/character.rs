@@ -610,7 +610,15 @@ impl HighlightMotion {
         non_negative("surface.layer.drift", self.drift)?;
         non_negative("surface.layer.drift_rate", self.drift_rate)?;
         non_negative("surface.layer.sparkle", self.sparkle)?;
-        non_negative("surface.layer.sparkle_rate", self.sparkle_rate)
+        non_negative("surface.layer.sparkle_rate", self.sparkle_rate)?;
+        let phase = |rate| std::f32::consts::TAU * rate * super::SHADER_TIME_PERIOD as f32;
+        if !(phase(eye_mask::drift_rate(self.drift_rate)) * eye_mask::DRIFT_RATIO).is_finite() {
+            return Err(invalid("surface.layer.drift_rate", "overflows the highlight's drift phase"));
+        }
+        if !phase(eye_mask::sparkle_rate(self.sparkle_rate)).is_finite() {
+            return Err(invalid("surface.layer.sparkle_rate", "overflows the highlight's sparkle phase"));
+        }
+        Ok(())
     }
 }
 

@@ -1106,6 +1106,10 @@ fn rates_on_the_shaders_clock_pack_as_whole_cycles_an_hour() {
         alpha: AlphaMode::Blend,
         ..AnimeCharacterMaterial::default()
     };
+    for (drift_rate, sparkle_rate, field) in [(1e36, 0.4, "drift_rate"), (0.3, 1e36, "sparkle_rate")] {
+        let motion = HighlightMotion { drift_rate, sparkle_rate, ..HighlightMotion::default() };
+        assert!(highlight(motion).validate().unwrap_err().to_string().contains(field));
+    }
     for rate in [0.37f32, 1.0 / 7.0, 1.0 / 11.0, 0.013, 2.71] {
         let emission = Emission { period: rate.recip(), ..Emission::default() };
         let material = AnimeCharacterMaterial { emission, ..AnimeCharacterMaterial::default() };
@@ -1380,6 +1384,23 @@ fn a_water_material_out_of_its_ranges_is_refused_by_field() {
     let mut material = WaterMaterial::default();
     material.ripples[1].size = 0.0;
     assert_eq!(refused(material), "ripples[1].size");
+    for (layer, field) in ["ripples[0].scroll", "ripples[1].scroll"].into_iter().enumerate() {
+        let mut material = WaterMaterial::default();
+        material.ripples[layer].size = 1e-20;
+        material.ripples[layer].scroll = [1e-20; 2];
+        material.validate().unwrap();
+        assert_eq!(material.gpu_params(&[Swizzle::IDENTITY; 2]).ripple_scroll[2 * layer], 1.0);
+        for scroll in [1e20, 1e17] {
+            material.ripples[layer].scroll[1] = scroll;
+            assert_eq!(refused(material.clone()), field);
+        }
+    }
+    let mut bright = WaterMaterial::default();
+    bright.highlight.intensity = 2.0;
+    bright.validate().unwrap();
+    assert_eq!(bright.gpu_params(&[Swizzle::IDENTITY; 2]).ripple_sizes[2], 2.0);
+    bright.highlight.color[0] = 2.0;
+    assert_eq!(refused(bright), "highlight.color");
     let material = WaterMaterial { clear_depth: f32::NAN, ..WaterMaterial::default() };
     assert_eq!(refused(material), "clear_depth");
     let mut material = WaterMaterial::default();

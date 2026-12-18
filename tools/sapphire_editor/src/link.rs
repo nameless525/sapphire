@@ -1641,6 +1641,35 @@ mod tests {
     }
 
     #[test]
+    fn same_origin_terrain_keeps_each_zone_and_resolution() {
+        use sapphire_livelink::protocol::{TileWrite, TileWrites};
+        let mailbox = Mailbox::default();
+        let edit = |zone, side, byte| TerrainEdit {
+            zone: sapphire_assets::AssetId::from_bytes([zone; 16]),
+            side,
+            tiles: vec![TileWrites { cell: [0, 0], writes: vec![TileWrite { at: 64, bytes: vec![byte] }] }],
+        };
+        let edits = [edit(1, 33, 10), edit(2, 33, 20), edit(2, 65, 30)];
+        for (id, terrain) in edits.iter().enumerate() {
+            assert!(
+                mailbox
+                    .put_push(WaitingPush {
+                        id: id as u64,
+                        origin: "hills.terrain.ron".into(),
+                        payload: Payload::Terrain(terrain.clone()),
+                    })
+                    .is_none()
+            );
+        }
+        let waiting = mailbox.lock();
+        assert_eq!(waiting.pushes.len(), edits.len());
+        for (push, expected) in waiting.pushes.iter().zip(edits) {
+            let Payload::Terrain(actual) = &push.payload else { panic!("expected terrain") };
+            assert_eq!(actual, &expected);
+        }
+    }
+
+    #[test]
     fn a_terrain_document_cannot_displace_its_waiting_strokes() {
         use sapphire_livelink::protocol::{TileWrite, TileWrites};
 

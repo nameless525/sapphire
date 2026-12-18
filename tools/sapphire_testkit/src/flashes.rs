@@ -29,9 +29,10 @@
 //! - **Transitions.** Each cell's relative luminance is followed through its peaks and valleys: a leg from
 //!   one to the next of at least 0.1, with its darker end under 0.8, is a general transition, brightening or
 //!   darkening, counted on the frame where it gets there. A cell's red transitions are its changes of more
-//!   than 0.2 in u′v′ from the state it last turned from, one end a saturated red (by its linear R, G and B),
-//!   to a red or from one. A cell darker than [`BLACK`] has no chromaticity and reads as the white point: our
-//!   floor, not WCAG's, so a dark cell's noise doesn't read as red.
+//!   than 0.2 in u′v′ on a leg of the colour path, one end a saturated red (by its linear R, G and B). A step
+//!   back against the leg starts a new leg, even if the old one never reached a red transition.
+//!   A cell darker than [`BLACK`] has no chromaticity and reads as the white point. This floor keeps noise
+//!   in dark cells from reading as red.
 //! - **Concurrent, over a quarter of a field.** Flashes "occurring concurrently" are the same transition at
 //!   the same time: cells whose newest transition was the same way, within [`CONCURRENT`] of a second, a frame
 //!   or two, so a flash whose cells cross the line a frame apart is still one. A field makes a transition when
@@ -263,16 +264,40 @@ impl Hue {
         Self { uv: [4.0 * x / under, 9.0 * luminance / under], red }
     }
 
-    fn distance(self, other: Self) -> f32 {
-        (self.uv[0] - other.uv[0]).hypot(self.uv[1] - other.uv[1])
+    fn transition(self, other: Self) -> bool {
+        (self.red || other.red) && (self.uv[0] - other.uv[0]).hypot(self.uv[1] - other.uv[1]) > RED_CHANGE
+    }
+}
+
+/// Follow a fade across small steps, without letting an earlier colour hide a turn between two later ones.
+#[derive(Clone, Copy, Debug, Default)]
+struct Colour {
+    start: Hue,
+    previous: Hue,
+}
+
+impl Colour {
+    /// To a saturated red (0), from one (1), or neither.
+    fn step(&mut self, hue: Hue) -> Option<usize> {
+        let previous = std::mem::replace(&mut self.previous, hue);
+        let [u, v] = previous.uv;
+        // A negative dot product means the step heads back along the excursion so far.
+        if (u - self.start.uv[0]) * (hue.uv[0] - u) + (v - self.start.uv[1]) * (hue.uv[1] - v) < 0.0 {
+            self.start = previous;
+        }
+        if previous.transition(hue) || self.start.transition(hue) {
+            self.start = hue;
+            Some(usize::from(!hue.red))
+        } else {
+            None
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Cell {
     swing: Swing,
-    /// The state of its last red transition, or its first.
-    turned: Hue,
+    colour: Colour,
     /// A bit a frame, newest lowest, set where a transition got there: brightening and darkening, and to a
     /// saturated red and from one.
     general: [u128; 2],
@@ -406,16 +431,11 @@ impl FlashAnalyser {
             let luminance = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
             let hue = Hue::of(rgb);
             let (general, red) = if first {
-                (cell.swing, cell.turned) = (Swing::start(luminance), hue);
+                cell.swing = Swing::start(luminance);
+                cell.colour = Colour { start: hue, previous: hue };
                 (0, None)
             } else {
-                let red = (hue.red || cell.turned.red) && hue.distance(cell.turned) > RED_CHANGE;
-                // To a saturated red one way, from one the other.
-                let way = red.then(|| {
-                    cell.turned = hue;
-                    usize::from(!hue.red)
-                });
-                (cell.swing.step(luminance), way)
+                (cell.swing.step(luminance), cell.colour.step(hue))
             };
             cell.general = cell.general.map(|bits| bits << 1);
             cell.red = cell.red.map(|bits| bits << 1);
@@ -696,6 +716,41 @@ mod tests {
         // Red and a green of the same light: no general flash, every change a red one.
         let swap = flicker([200, 0, 0], [0, grey(linear(200) * 0.2126 / 0.7152), 0], 9, 120, whole);
         assert!(swap.general.passes() && !swap.red.passes(), "{swap:?}");
+    }
+
+    #[test]
+    fn an_orange_lead_in_cannot_hide_later_red_transitions() {
+        let orange = [150, 82, 0];
+        let green = [0, 115, 0];
+        let red = [200, 0, 0];
+        for (lead, offset) in [(0_u32, 0), (1, 1), (180, 0), (180, 6), (0, 37)] {
+            let mut analyser = FlashAnalyser::new(1, 1, RATE).unwrap();
+            for at in 0..lead + 180 {
+                let [r, g, b] = if at < lead {
+                    orange
+                } else if ((at - lead + offset) / 6).is_multiple_of(2) {
+                    green
+                } else {
+                    red
+                };
+                analyser.push(&Image { width: 1, height: 1, rgba: vec![r, g, b, 255] }).unwrap();
+            }
+            let report = analyser.report(None).unwrap();
+            assert_eq!(report.general.rate, 0);
+            assert_eq!(report.red.rate, 10);
+            assert_eq!(analyser.trace()[1].last().unwrap().most, 10);
+            assert!(!report.passes());
+        }
+    }
+
+    #[test]
+    fn a_gradual_colour_change_counts_once_each_way() {
+        let mut analyser = FlashAnalyser::new(1, 1, RATE).unwrap();
+        for step in (0..=30).chain((0..30).rev()) {
+            let rgba = vec![6 * step, 4 * (30 - step), 0, 255];
+            analyser.push(&Image { width: 1, height: 1, rgba }).unwrap();
+        }
+        assert_eq!(analyser.report(None).unwrap().red.rate, 2);
     }
 
     /// A whole frame changing every frame is a flash every two; a lattice moving across it, half its cells

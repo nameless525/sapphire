@@ -670,6 +670,29 @@ fn a_new_character_and_a_new_enemy_graph_in_one_pack_reach_the_enemy_too() {
         }
     }
     assert!(waiting, "the enemy's new graph reached it");
+
+    drop(stage);
+
+    // Between waves a compatible edit must reach both spare bodies and the next cloned driver.
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    stage.frame();
+    let spare = stage.show.warriors[0].body;
+    assert!(!stage.player_of(spare).has_replacement());
+    stage.show.spares.append(&mut stage.show.warriors);
+    stage.show.stocks[0].driver = None;
+    let mut edited = swing_graph(9);
+    for clip in &mut edited.clips {
+        clip.id = ENEMY_SWING;
+    }
+    stage.content.set_live_graph(ENEMY_GRAPH, Some(edited));
+    stage.show.follow_content(
+        &mut stage.scene,
+        &mut stage.content,
+        ContentChanges { graphs: true, character: false },
+    );
+    assert!(stage.player_of(spare).has_replacement());
+    assert!(stage.show.stocks[0].driver.is_some());
 }
 
 /// A new version of the enemy with a joint more, as a re-export of its model makes: it plays on, on the

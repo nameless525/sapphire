@@ -217,6 +217,16 @@ pub struct ScreenAssets {
 
 /// The pack the sandbox's content ships in.
 const PACK: &str = "shared";
+
+/// A live push names a physical part, while a disk remount names the pack itself.
+#[cfg(feature = "dev")]
+fn check_stock_inputs(locked: bool, name: &str) -> Result<(), MountError> {
+    if locked && pack::pack_of_part(name).0 == PACK {
+        return Err(MountError::BoundToStockFight(name.to_owned()));
+    }
+    Ok(())
+}
+
 /// The sample character: the cooked mannequin (`samples/mannequin.glb`), by its sidecar's ID.
 pub const CHARACTER: AssetId = AssetId::from_text("8659a15c-d588-4cb6-b757-deb86adf26a1");
 /// The sandbox's sky: the sky material `samples/sky.material.ron`, by its sidecar's ID.
@@ -5417,9 +5427,7 @@ impl Content {
     #[cfg(any(feature = "dev", feature = "tools"))]
     pub fn remount(&mut self, name: &str) -> Result<RemountReport, MountError> {
         #[cfg(feature = "dev")]
-        if self.stock_inputs_locked && name == PACK {
-            return Err(MountError::BoundToStockFight(name.to_owned()));
-        }
+        check_stock_inputs(self.stock_inputs_locked, name)?;
         self.server.remount(name)
     }
 
@@ -5515,9 +5523,7 @@ impl Content {
     /// server refuses is served no more.
     #[cfg(feature = "dev")]
     pub fn apply_pack(&mut self, pack: PushedPack) -> Result<PackOutcome, MountError> {
-        if self.stock_inputs_locked && pack.name() == PACK {
-            return Err(MountError::BoundToStockFight(pack.name().to_owned()));
-        }
+        check_stock_inputs(self.stock_inputs_locked, pack.name())?;
         pack.apply(&self.live_packs, &mut self.server)
     }
 
@@ -6488,6 +6494,18 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             panic!("still at {:?}", self.versions());
+        }
+    }
+
+    #[test]
+    fn the_stock_fight_lock_covers_every_shared_part() {
+        for part in [0, 1, 12] {
+            let name = pack::part_name(PACK, part);
+            assert!(
+                matches!(check_stock_inputs(true, &name), Err(MountError::BoundToStockFight(held)) if held == name)
+            );
+            assert!(check_stock_inputs(false, &name).is_ok());
+            assert!(check_stock_inputs(true, &pack::part_name("zone", part)).is_ok());
         }
     }
 

@@ -527,9 +527,30 @@ fn check(content: &FlowContent) -> Result<Loads, String> {
             document.scenario, scenario.config.max_actors
         ));
     }
+    let Some((zone_id, zone)) = scenario.starting_zone().map_err(|error| format!("zone: {error}"))? else {
+        return Err(format!("zone: `{}` has no authored starting zone", document.scenario));
+    };
+    if document.zone != zone_id {
+        return Err(format!("zone: `{}` starts in {zone_id}, not {}", document.scenario, document.zone));
+    }
+    let checkpoint = |name: &str| zone.checkpoints.iter().any(|held| held.name == name);
     let timelines = scenario.timelines().map_err(|error| format!("`{}`: {error}", document.scenario))?;
     let dialogues = scenario.dialogues().map_err(|error| format!("`{}`: {error}", document.scenario))?;
     for (index, beat) in document.beats.iter().enumerate() {
+        match &beat.when {
+            When::Started(id) | When::Cleared(id) if !zone.encounters.contains(id) => {
+                return Err(format!("beats[{index}].when: the zone has no encounter {id}"));
+            }
+            When::Reached(name) if !checkpoint(name) => {
+                return Err(format!("beats[{index}].when: the zone has no checkpoint `{name}`"));
+            }
+            _ => {}
+        }
+        if let Some(name) = &beat.align
+            && !checkpoint(name)
+        {
+            return Err(format!("beats[{index}].align: the zone has no checkpoint `{name}`"));
+        }
         let missing = match beat.then {
             Then::Timeline(id) => {
                 (!timelines.iter().any(|&(held, _)| held == id)).then_some(("timeline", id))
@@ -566,11 +587,11 @@ mod tests {
     /// content/zones/proving_ground/proving_ground.zone.ron
     const GROUND: AssetId = AssetId::from_text("e8c21831-7d98-4a79-b592-912b806cf3e2");
 
-    /// The ward's flow over `ward-ground-trip`, with a beat on a checkpoint the proving ground has by name.
+    /// The ward's flow over `ward-ground-trip`, with a beat on a Ward checkpoint.
     const TRIP_FLOW: &str = r#"(type: "sapphire::game::FlowDocument", version: 1, data: (
         scenario: "ward-ground-trip",
         zone: "f15b7d04-631d-59b5-8c42-338147fc4e86",
-        beats: [(when: Reached("platform"), then: Victory)],
+        beats: [(when: Reached("court"), then: Victory)],
         music: (title: "waiting", victory: "cleared", defeat: "waiting"),
         holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
     ))"#;
@@ -630,6 +651,23 @@ mod tests {
             FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).expect("the flow reads");
         let scenario = sapphire_script::scenarios::document_of(&document.scenario).expect("a document's");
         assert_eq!(scenario.built, None, "`{}` stands on a zone code builds", document.scenario);
+    }
+
+    #[test]
+    fn the_zone_and_every_beat_must_name_places_in_the_scenarios_starting_zone() {
+        let refuses = |field: &str, edit: fn(&mut FlowDocument)| {
+            let mut content = ward_content();
+            edit(&mut content.document);
+            content.document.check().unwrap();
+            let error = Game::new(content, GameSetup::default()).unwrap_err();
+            assert!(error.contains(field), "{error}");
+        };
+        const YARD: AssetId = AssetId::from_text("5d3a9e21-7c44-4b0e-9f16-0a8ce3b7d214");
+        refuses("zone", |flow| flow.zone = GROUND);
+        refuses("beats[0].when", |flow| flow.beats[0].when = When::Started(YARD));
+        refuses("beats[2].when", |flow| flow.beats[2].when = When::Cleared(YARD));
+        refuses("beats[2].when", |flow| flow.beats[2].when = When::Reached("platform".into()));
+        refuses("beats[0].align", |flow| flow.beats[0].align = Some("platform".into()));
     }
 
     /// A beat's timeline the run refuses (a fight with no file plays none, and a recording refuses one while
@@ -695,6 +733,14 @@ mod tests {
             0,
             "the ward's {shared}, at the same place, isn't marked"
         );
+        let view = RunView {
+            sim: combat.simulation(),
+            home: in_zone(combat.simulation(), game.flow.document().zone),
+            player: None,
+            seen: &game.seen,
+            timelines: &game.timelines,
+        };
+        assert!(!view.checkpoint_reached("platform"));
         assert_eq!(game.flow().state(), FlowState::Playing, "nothing of the ward's was reached");
     }
 

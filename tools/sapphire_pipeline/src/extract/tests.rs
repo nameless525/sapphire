@@ -891,6 +891,54 @@ fn embedded_images_used_in_two_roles_are_written_once_a_role() {
 }
 
 #[test]
+fn a_new_slot_cannot_take_a_retained_material_on_reexport() {
+    use crate::gltf_writer::{Geometry, GltfWriter};
+    use serde_json::json;
+
+    let export = |names: &[&str]| {
+        let mut writer = GltfWriter::default();
+        let triangle = Geometry {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Geometry::default()
+        };
+        for &name in names {
+            let color = if name == "Skin Body" { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
+            let material = writer
+                .add_material(json!({"name": name, "pbrMetallicRoughness": {"baseColorFactor": color}}));
+            let mesh = writer.add_mesh(name, &[(&triangle, Some(material))]);
+            let node = writer.add_node(json!({"mesh": mesh}));
+            writer.add_root(node);
+        }
+        writer.to_glb()
+    };
+    for new in ["Skin_Body", "skin_body"] {
+        for names in [[new, "Skin Body"], ["Skin Body", new]] {
+            let dir = TempDir::new("reexport_materials");
+            let source = dir.path().join("hero.glb");
+            let request = crate::scaffold::NewCharacter { model: source.clone(), ..Default::default() };
+            let mut ids = IdSource::seeded(5);
+            fs::write(&source, export(&["Skin Body"])).unwrap();
+            crate::scaffold::new_character(&request, &mut ids).unwrap();
+            let old = bindings(&source)["Skin Body"];
+            let retained = dir.path().join("hero/materials/Skin_Body.material.ron");
+            let original = fs::read(&retained).unwrap();
+            fs::write(&source, export(&names)).unwrap();
+            crate::scaffold::new_character(&request, &mut ids).unwrap();
+            let current = bindings(&source);
+            assert_eq!(current["Skin Body"], old);
+            assert_eq!(fs::read(&retained).unwrap(), original);
+            assert_ne!(current[new], old);
+            let added = dir.path().join(format!("hero/materials/{new}-2.material.ron"));
+            assert_eq!(current[new], id(&added));
+            assert_eq!(document(&added).base_color, [0.0, 0.0, 1.0, 1.0]);
+            assert!(dir.path().join(format!("hero/shading/{new}-2.ramp.ron")).is_file());
+            assert!(crate::scaffold::new_character(&request, &mut ids).unwrap().written.is_empty());
+        }
+    }
+}
+
+#[test]
 fn names_are_file_names_unique_ignoring_case() {
     assert_eq!(file_name("N00_000_00_Face_00_SKIN (Instance)"), "N00_000_00_Face_00_SKIN__Instance");
     assert_eq!(file_name("#default"), "default");

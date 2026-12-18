@@ -79,7 +79,8 @@
 //! They are decided over every slot of the source and every image its MToon materials use, not
 //! only what one run extracts, so a file name always stands for the same slot, texture or map
 //! while the source stays the same, and a later run reuses exactly the files an earlier one
-//! wrote.
+//! wrote. On re-export, material documents a binding still names keep their stems, even if a
+//! new slot earlier in the file would claim the same name.
 //!
 //! # Running it again
 //!
@@ -425,7 +426,8 @@ pub(crate) fn extract<E: From<ExtractError>>(
     }
 
     let root = folder(source)?;
-    let names = Names::new(&slots, import.as_ref());
+    let materials = material_stems(&root, &slots, bindings)?;
+    let names = Names::new(&slots, materials, import.as_ref());
     let mut writer = Writer { written: Vec::new(), ids, max_size: options.max_size, plan: plan.is_some() };
     let mut resolved = Resolved::default();
     let mut images = FbxImages::new(source, fbx_image_names(&slots))?;
@@ -895,11 +897,53 @@ struct Names {
     classes: BTreeMap<(usize, &'static str), TextureClass>,
 }
 
+/// A re-export can change slot order. Reserve the actual stems of retained bindings by ID before
+/// allocating stems for new slots. Unbound documents remain available to restore deleted bindings.
+fn material_stems(
+    root: &Path,
+    slots: &[Slot],
+    bindings: &BTreeMap<String, AssetId>,
+) -> Result<Vec<String>, ExtractError> {
+    let mut names = UniqueNames::default();
+    let mut retained: BTreeMap<_, _> = bindings.values().map(|&id| (id, None)).collect();
+    let folder = root.join("materials");
+    if !bindings.is_empty() && folder.is_dir() {
+        let read_error = |source| ExtractError::Read { path: folder.clone(), source };
+        let suffix = format!("{}.{}", crate::material::SOURCE_SUFFIX, meta::SIDECAR_EXTENSION);
+        for entry in fs::read_dir(&folder).map_err(read_error)? {
+            let path = entry.map_err(read_error)?.path();
+            let Some(stem) =
+                path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(&suffix))
+            else {
+                continue;
+            };
+            let id = meta::read(&path)?.id;
+            if let Some(bound) = retained.get_mut(&id) {
+                names.taken.insert(stem.to_lowercase());
+                *bound = Some(stem.to_owned());
+            }
+        }
+    }
+    // For bindings elsewhere, or a missing sidecar, hold the slot's usual name too. Its shading
+    // files may still live here, and another slot must not take them by accident.
+    let mut stems = vec![String::new(); slots.len()];
+    for (slot, stem) in slots.iter().zip(&mut stems) {
+        if let Some(id) = bindings.get(&slot.name) {
+            *stem = retained[id].clone().unwrap_or_else(|| names.claim(&file_name(&slot.name), "material"));
+        }
+    }
+    for (slot, stem) in slots.iter().zip(&mut stems) {
+        if stem.is_empty() {
+            *stem = names.claim(&file_name(&slot.name), "material");
+        }
+    }
+    Ok(stems)
+}
+
 impl Names {
-    fn new(slots: &[Slot], import: Option<&VrmImport>) -> Self {
-        let mut materials = UniqueNames::default();
+    fn new(slots: &[Slot], materials: Vec<String>, import: Option<&VrmImport>) -> Self {
         let mut names = Self {
-            materials: slots.iter().map(|slot| materials.claim(&file_name(&slot.name), "material")).collect(),
+            materials,
             textures: BTreeMap::new(),
             inputs: BTreeMap::new(),
             maps: BTreeMap::new(),

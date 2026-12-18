@@ -81,7 +81,9 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::time::Duration;
 
-use sapphire_anim::{AuthoredFootMotion, GraphInput, HeldFace, HitTaken, MAX_HITS, ReactionInput};
+use sapphire_anim::{
+    AuthoredFootMotion, CombatInput, GraphInput, HeldFace, HitTaken, MAX_HITS, ReactionInput,
+};
 use sapphire_assets::AssetId;
 use sapphire_assets::material::shader_time;
 use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS, Rig, Subject};
@@ -776,6 +778,8 @@ struct FighterSignals {
     /// one counts and plays nothing for. One in a step that also forced a move asks for none: the move is
     /// the reaction.
     absorbed: u32,
+    /// The move can begin and end while the fighter is off screen.
+    defeat: Option<Defeat>,
     /// Whether its fall has been asked for since it last stood anew (M6 A11): its defeat's, or a dev burst's.
     /// A restart, a swap, a teleport, a zone trip or a new actor clears it, with the rest.
     fell: bool,
@@ -787,6 +791,13 @@ struct FighterSignals {
     /// for ([`ArenaActors::take_powered`]).
     powered: Option<PoweredMove>,
     powered_asked: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Defeat {
+    movement: CombatInput,
+    started: f64,
+    presented: bool,
 }
 
 /// A heavy-hit reaction a fighter plays (M6 A12): its kind's `heavy` or `poise_break` reaction, by the names
@@ -1447,14 +1458,24 @@ impl ArenaActors {
             0 => ReactionInput::default(),
             count => ReactionInput { name: ABSORBED_REACTION, count },
         };
-        Some(GraphInput {
-            ticks: time_ticks(view.clock_now) - behind,
-            locomotion,
-            combat: combat_input(view, behind),
-            reaction,
-            cut: std::mem::take(&mut signals.cut),
-            defeated: view.fighter.is_defeated(),
-        })
+        let ticks = time_ticks(view.clock_now) - behind;
+        let mut combat = combat_input(view, behind);
+        let mut cut = std::mem::take(&mut signals.cut);
+        if view.fighter.is_defeated() {
+            // A hit can defeat a fighter one step before its forced reaction starts.
+            combat = combat.filter(|movement| {
+                signals.defeat.is_some_and(|defeat| defeat.movement.serial == movement.serial)
+            });
+        }
+        if let Some(defeat) = &mut signals.defeat {
+            if combat.is_none() && (cut || !defeat.presented) {
+                // Hand over a missed move once, on a cut so none of its events play late.
+                combat = Some(CombatInput { position: ticks - defeat.started, ..defeat.movement });
+                cut = true;
+            }
+            defeat.presented = true;
+        }
+        Some(GraphInput { ticks, locomotion, combat, reaction, cut, defeated: view.fighter.is_defeated() })
     }
 
     /// `fighter`'s own clock's presented time, in ticks, `alpha` of the way from its last step to its latest, and
@@ -1824,6 +1845,24 @@ impl ArenaActors {
             let signals = &mut fighter.signals;
             if started_over || swapped || teleported {
                 *signals = FighterSignals { cut: true, ..Default::default() };
+            }
+            if !actor.fighter.is_defeated() {
+                signals.defeat = None;
+            } else if let Some(movement) = combat_input(&actor, 0.0)
+                && signals.defeat.is_none()
+                && actor
+                    .moves
+                    .set
+                    .and_then(|set| simulation.move_library().current(set))
+                    .and_then(|set| set.fighter())
+                    .and_then(|fighter| fighter.reactions.defeat())
+                    == Some(movement.name)
+            {
+                signals.defeat = Some(Defeat {
+                    movement,
+                    started: time_ticks(actor.clock_now) - movement.position,
+                    presented: false,
+                });
             }
             if !started_over {
                 signals.locomotion.observe(&actor);
@@ -2839,6 +2878,35 @@ mod tests {
         let first = actors.graph_input(0, 1.0);
         assert_eq!(actors.graph_input(0, 0.25), first);
         assert_eq!(actors.graph_input(0, 0.75), first);
+    }
+
+    #[test]
+    fn a_defeat_missed_off_screen_rejoins_at_its_current_position_once() {
+        let (mut actors, _, mut sim, cast) = fight();
+        actors.graph_input(0, 1.0);
+        let mut started = None;
+        for _ in 0..4_000 {
+            step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+            let actor = sim.actor(cast[0]).unwrap();
+            if actor.fighter.is_defeated()
+                && let Some(movement) = combat_input(&actor, 0.0)
+                && movement.name == sapphire_core::Name::new("defeat")
+            {
+                started = Some((time_ticks(actor.clock_now) - movement.position, movement));
+                break;
+            }
+        }
+        let (start, movement) = started.expect("a defeat move");
+        for _ in 0..240 {
+            step_fight(&mut actors, &mut sim, &cast, Buttons::NONE);
+        }
+        assert!(sim.actor(cast[0]).unwrap().moves.current.is_none());
+        let resumed = actors.graph_input(0, 0.5).unwrap();
+        assert!(resumed.cut && resumed.defeated);
+        assert_eq!(resumed.combat, Some(CombatInput { position: resumed.ticks - start, ..movement }));
+        let held = actors.graph_input(0, 0.75).unwrap();
+        assert!(!held.cut && held.combat.is_none());
+        assert!(held.ticks >= resumed.ticks);
     }
 
     /// A defeated fighter's graph hears so through its fall and after it, which is what keeps it down

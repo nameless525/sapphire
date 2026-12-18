@@ -1739,6 +1739,29 @@ fn a_defeated_character_stays_down_when_its_move_ends() {
     assert_eq!(player.stats().unmapped_moves, 0);
 }
 
+#[test]
+fn a_cut_after_a_lost_fall_shows_the_current_defeat_without_notifications() {
+    let fixture = fixture();
+    let source = fixture.source();
+    let mut player = fixture.player(&a_body_that_falls());
+    let fall = Some(CombatInput { name: JAB, serial: 3, position: 1.0 });
+    player.evaluate(&defeated(10.0, fall), source.as_slice(), 0);
+    for at in [25.0, 192.0] {
+        let input = GraphInput { cut: true, ..defeated(at, None) };
+        player.evaluate(&input, source.as_slice(), 0);
+        let mut expected = fixture.pose().rest().to_vec();
+        overlay(fixture.clip("jab"), (at - 9.0).min(60.0) as f32, &mut expected);
+        assert_eq!(bits(player.pose().locals()), bits(&expected));
+        assert!(player.events().is_empty());
+    }
+    for cut in [true, false] {
+        let mut new = fixture.player(&a_body_that_falls());
+        new.evaluate(&in_move(0.0, JAB, 1, 1.0), source.as_slice(), 0);
+        new.evaluate(&GraphInput { cut, ..defeated(30.0, None) }, source.as_slice(), 0);
+        assert!(new.layers.combat.is_none(), "a prior attack is not a defeat");
+    }
+}
+
 /// A new round: locomotion takes over as it does after any move.
 #[test]
 fn a_character_no_longer_defeated_gets_up() {

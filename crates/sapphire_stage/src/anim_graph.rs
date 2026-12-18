@@ -416,6 +416,8 @@ pub struct GraphDriver {
     ik: Option<IkDriver>,
     turn: Option<GroundTurn>,
     prepared_takeoff: bool,
+    /// A defeat can start after the ragdoll has already suspended graph evaluation.
+    suspended_defeat: Option<(CombatInput, f64)>,
     authored_head_look: Option<AuthoredHeadLook>,
     /// Its expressions, over the morph weights its pose makes (M5 C5): `None` for a character with no
     /// presets. What owns the character drives it ([`Self::face_mut`]); idle, it changes nothing.
@@ -454,6 +456,7 @@ impl GraphDriver {
             ik: None,
             turn: None,
             prepared_takeoff: false,
+            suspended_defeat: None,
             authored_head_look: None,
             face: None,
             posed: false,
@@ -915,6 +918,15 @@ impl<'a> GraphEvaluation<'a> {
         }
         let held =
             self.ragdoll.as_deref().is_some_and(|ragdoll| ragdoll.is_active() && !ragdoll.is_powered());
+        if !held || !self.input.defeated || self.input.cut {
+            driver.suspended_defeat = None;
+        }
+        if held
+            && self.input.defeated
+            && let Some(movement) = self.input.combat
+        {
+            driver.suspended_defeat = Some((movement, self.input.ticks - movement.position));
+        }
         self.evaluated = !held && driver.pose_frame(&self.input, clips, self.place);
         if let Some(ragdoll) = self.ragdoll.as_deref_mut() {
             let started = Stopwatch::start();
@@ -927,6 +939,10 @@ impl<'a> GraphEvaluation<'a> {
             }
             (self.ragdoll_wrote, self.ragdoll_work, self.ragdoll_time) = (wrote, work, started.elapsed());
             if held && !ragdoll.is_active() {
+                if let Some((movement, started)) = driver.suspended_defeat.take() {
+                    self.input.combat =
+                        Some(CombatInput { position: self.input.ticks - started, ..movement });
+                }
                 self.input.cut = true;
                 self.evaluated = driver.pose_frame(&self.input, clips, self.place);
             }

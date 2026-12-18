@@ -1570,7 +1570,16 @@ impl GraphPlayer {
         self.layers.reaction = None;
         self.layers.reaction_count = input.reaction.count;
         // A cut changes where it's seen from: it doesn't get a defeated character up.
-        let lying = self.layers.combat.filter(|_| input.defeated && input.combat.is_none());
+        let lying = self
+            .layers
+            .combat
+            .filter(|_| self.layers.defeated && input.defeated && input.combat.is_none())
+            .map(|mut playing| {
+                // During a fall the graph can miss the rest of the defeat. Sample the
+                // same instant as uninterrupted playback without firing skipped events.
+                playing.position += (now - self.drawn.unwrap_or(now)).max(0.0);
+                playing
+            });
         self.layers.combat = input
             .combat
             .and_then(|combat| {
@@ -1649,6 +1658,7 @@ impl GraphPlayer {
         let mut takeoff_handoff = false;
         let shortest =
             |decay: &mut Option<f32>, new: f32| *decay = Some(decay.map_or(new, |old| old.min(new)));
+        let was_defeated = self.layers.defeated;
         self.layers.defeated = input.defeated;
         // Combat first: a move's start or end is where a replaced graph comes in. It comes in before its
         // table's asked for a clip, since the row that's wanted may be why it was replaced. Nothing plays a
@@ -1686,7 +1696,7 @@ impl GraphPlayer {
             }
             None if had.is_none() => {}
             // The last move of a defeated character: it goes on to its clip's end, and stays.
-            None if input.defeated => {
+            None if input.defeated && was_defeated => {
                 let adopted = self.adopt_replacement();
                 match &mut self.layers.combat {
                     Some(playing) => {

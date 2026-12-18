@@ -108,6 +108,8 @@ pub struct SandboxApp {
     /// This iteration has presented and rebuilt nothing so far, so its length measures
     /// rendering alone.
     steady: bool,
+    /// A restart waits for the first simulation step free of a cutscene or other hold.
+    restart_pending: bool,
     presented_frames: u64,
     frame_limit: Option<u64>,
     /// `--seconds`: the real clock's time at which the window exits.
@@ -628,6 +630,7 @@ impl App for SandboxApp {
             stages: Stages::default(),
             frame_time: Duration::ZERO,
             steady: false,
+            restart_pending: false,
             presented_frames: 0,
         })
     }
@@ -962,12 +965,7 @@ impl SandboxApp {
             return steps;
         }
         let actions = self.input.take_actions();
-        // Between steps, as the overlay's recorder is: a new fight's simulation allocates.
-        if actions.restart_fight
-            && let Some(combat) = &mut self.show.fight.combat
-        {
-            combat.restart();
-        }
+        self.restart_pending |= actions.restart_fight;
         self.scene.apply(actions.of_scene());
         // The camera the player was looking at when they pushed. A tick carries the direction they
         // meant, so nothing past here reads a camera.
@@ -993,6 +991,12 @@ impl SandboxApp {
             // A cutscene holds the fight, and the scene's own step goes on under it.
             if self.show.fight.holds_step() {
                 continue;
+            }
+            // Outside the allocation count and only when the show can follow the new generation.
+            if std::mem::take(&mut self.restart_pending)
+                && let Some(combat) = &mut self.show.fight.combat
+            {
+                combat.restart();
             }
             // After the scene's own step, as `Stage::step` does: what a cue pushes on the scene's effect
             // stack begins here, so the step just taken doesn't age it before its first frame.

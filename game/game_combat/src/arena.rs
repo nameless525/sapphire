@@ -2069,7 +2069,15 @@ impl ArenaActors {
         let state = self.seen[0].as_ref().map(|player| &player.controller.state);
         let mode = state.map_or(TraversalMode::None, |state| state.traversal);
         let face = state.and_then(|state| state.climb).filter(|_| mode == TraversalMode::Climbing);
-        if let (Some(camera), Some(aspect)) = (&mut self.camera, aspect) {
+        if let Some(camera) = &mut self.camera {
+            // Input accumulates between presentations. A skipped surface frame still ends that
+            // interval, or a held stick can apply seconds of motion on the first frame back.
+            let Some(aspect) = aspect else {
+                camera.dt = 0.0;
+                camera.look = Vec2::ZERO;
+                camera.zoom = 0.0;
+                return;
+            };
             // A traversal mode's rig takes the view while it lasts, from the framing rigs.
             let traversing = traversal_rig(mode);
             for rig in TRAVERSAL_RIGS {
@@ -2634,6 +2642,20 @@ mod tests {
         actors.drive_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
         actors.present(&mut world, 1.0, Some(16.0 / 9.0));
         (actors, world, sim, cast)
+    }
+
+    #[test]
+    fn skipped_frames_discard_only_their_own_camera_input() {
+        let (mut actors, mut world, ..) = fight();
+        for _ in 0..15 {
+            actors.drive_camera(0.016, Vec2::ONE, 1.0);
+            actors.present(&mut world, 1.0, None);
+        }
+        for _ in 0..2 {
+            actors.drive_camera(0.008, Vec2::X, 0.5);
+        }
+        let camera = actors.camera.as_ref().unwrap();
+        assert_eq!((camera.dt, camera.look, camera.zoom), (0.016, 2.0 * Vec2::X, 1.0));
     }
 
     /// A step of a fight with these buttons held by the player, and the actors told.

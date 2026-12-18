@@ -1025,18 +1025,28 @@ fn settings_open_both_packaged_notices_offline_and_return() {
         walk.menus.set_notice_source(host.content().clone());
         walk.menus.open(SETTINGS);
         walk.settle();
+        walk.choose(SETTINGS, "display");
+        walk.choose(DISPLAY, "text");
+        walk.choose(DISPLAY, "text");
+        assert_eq!(walk.menus.settings().text_size, game_ui::menus::TextSize::Larger);
+        walk.back(DISPLAY);
         walk.choose(SETTINGS, "licenses");
-        let text = |walk: &mut Walk| walk.menus.model_mut::<MenuModel>(screen).unwrap().license_text.clone();
-        assert!(text(&mut walk).contains("dependency text"));
+        let shows = |walk: &Walk, expected: &str| {
+            walk.tree(screen).strings().any(|(node, text)| node == "body" && text.contains(expected))
+        };
+        walk.check(screen, false);
+        assert!(shows(&walk, "dependency text"));
         let list = walk.tree(screen).find("list").unwrap();
         walk.key(Scancode::PAGE_DOWN);
         walk.settle();
         assert!(walk.tree(screen).scroll_offset(list).unwrap() > 0.0);
         walk.choose(screen, "next");
-        assert!(text(&mut walk).ends_with("font text\nlast entry"));
+        walk.check(screen, false);
+        assert!(shows(&walk, "font text\nlast entry"));
         assert_eq!(walk.tree(screen).scroll_offset(list), Some(0.0));
         walk.choose(screen, "previous");
-        assert!(text(&mut walk).contains("dependency text"));
+        assert!(shows(&walk, "dependency text"));
+        assert!(walk.wrong.is_empty(), "{:?}", walk.wrong);
         walk.choose(screen, "back");
         assert!(!walk.menus.is_open(screen));
         assert!(walk.menus.is_open(SETTINGS));

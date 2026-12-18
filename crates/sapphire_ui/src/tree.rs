@@ -921,16 +921,27 @@ impl UiTree {
                 }
                 node.failed = node.binds.iter().any(|bind| bind.failed) || text.has_problem();
             }
-            let args: Vec<Arg<'_>> = text.args.iter().map(|arg| (&*arg.name, arg.value())).collect();
+            // A changing counter or label can borrow the usual few arguments on the stack.
+            let mut inline = [("", sapphire_loc::Value::Integer(0)); 8];
+            let extra: Vec<Arg<'_>>;
+            let values = text.args.iter().map(|arg| (&*arg.name, arg.value()));
+            let args = if let Some(slice) = inline.get_mut(..text.args.len()) {
+                for (dest, arg) in slice.iter_mut().zip(values) {
+                    *dest = arg;
+                }
+                &*slice
+            } else {
+                extra = values.collect();
+                &extra[..]
+            };
             let mut shown = std::mem::take(&mut text.resolved);
-            let resolved = loc.resolve(text.current_key(), &args, scratch);
+            let resolved = loc.resolve(text.current_key(), args, scratch);
             if resolved != shown {
                 shown.clear();
                 shown.push_str(resolved);
                 self.taffy.mark_dirty(node.id).expect("the tree's own node");
                 self.dirty = true;
             }
-            drop(args);
             text.resolved = shown;
         }
     }

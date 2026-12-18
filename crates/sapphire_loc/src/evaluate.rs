@@ -24,7 +24,7 @@ enum Scope<'a> {
 #[derive(Clone, Copy)]
 enum Bound<'a> {
     Text(&'a str),
-    Integer(i64, NumberFormat),
+    Integer(i128, NumberFormat),
     Float(f64, NumberFormat),
 }
 
@@ -220,7 +220,7 @@ impl<'a, 'o> Walk<'a, 'o> {
                 // Keys use f64. Only compare an integer that survives the conversion.
                 // A wider round trip catches i64::MAX rounding up and saturating back.
                 let key = value as f64;
-                let exact = (key as i128 == i128::from(value)).then_some(key);
+                let exact = (key as i128 == value).then_some(key);
                 Selection::Number { decimal: integer_decimal(value, format), exact }
             }
             Some(Bound::Float(value, format)) => number_selection(value, format),
@@ -255,7 +255,8 @@ fn bound<'a>(name: &str, scope: Scope<'a>, explicit: Option<NumberFormat>) -> Op
             let &(_, value) = args.iter().find(|(arg, _)| *arg == name)?;
             Some(match value {
                 Value::Text(text) => Bound::Text(text),
-                Value::Integer(value) => Bound::Integer(value, explicit.unwrap_or_default()),
+                Value::Integer(value) => Bound::Integer(i128::from(value), explicit.unwrap_or_default()),
+                Value::Unsigned(value) => Bound::Integer(i128::from(value), explicit.unwrap_or_default()),
                 Value::Float(value) => Bound::Float(value, explicit.unwrap_or_default()),
             })
         }
@@ -274,7 +275,7 @@ fn number_selection<'a>(value: f64, format: NumberFormat) -> Selection<'a> {
         .map_or(Selection::Nothing, |decimal| Selection::Number { decimal, exact: Some(value) })
 }
 
-fn integer_decimal(value: i64, format: NumberFormat) -> Decimal {
+fn integer_decimal(value: i128, format: NumberFormat) -> Decimal {
     let mut decimal = Decimal::from(value);
     decimal.absolute.pad_end(-i16::from(format.min_fraction));
     decimal

@@ -290,3 +290,63 @@ fn turning_an_inset_allocates_nothing_once_warm() {
     assert_eq!(counts.allocations, 0, "ten drags: {counts:?}");
     assert_eq!(list.inset_runs.len(), 1);
 }
+
+#[test]
+fn characters_and_large_unsigned_scores_keep_their_full_values() {
+    #[derive(bevy_reflect::Reflect)]
+    struct Model {
+        initial: char,
+        points: u64,
+    }
+    let doc = document(
+        r#"model:"m.model.ron",styles:[(name:"label",role:"body",size:16)],
+        nodes:[(name:"root"),
+        (name:"greeting",parent:"root",text:(key:"welcome",style:"label",color:(255,255,255,255),args:[(name:"name",path:"initial")])),
+        (name:"score",parent:"root",text:(key:"score",style:"label",color:(255,255,255,255),args:[(name:"points",path:"points")]))],"#,
+    );
+    let mut tree = UiTree::new(&doc).unwrap();
+    let (mut fonts, loc) = (fonts(), localizer("en"));
+    for (initial, points, expected) in
+        [('月', u64::MAX, "18,446,744,073,709,551,615"), ('Q', 1 << 63, "9,223,372,036,854,775,808")]
+    {
+        let model = Model { initial, points };
+        fonts.begin_frame(sapphire_look::UiPageState::NO_RENDERER, &loc);
+        tree.update(
+            &sapphire_ui::UiFrame {
+                metrics: metrics([1280., 720.]),
+                now: at(0.),
+                loc: &loc,
+                model: Some(&model),
+            },
+            &mut fonts,
+        );
+        assert!(tree.problems().is_empty());
+        let mut labels = tree.strings();
+        assert!(labels.next().unwrap().1.contains(initial));
+        assert_eq!(labels.next().unwrap().1, format!("Score: {expected}"));
+    }
+}
+
+#[test]
+fn changing_arguments_alone_do_not_allocate() {
+    if !PER_THREAD_COUNTS {
+        return;
+    }
+    let mut tree = UiTree::new(&document(&SCREEN.replace("enemies-left", "title"))).unwrap();
+    let (mut fonts, loc, atlas, mut list) = (fonts(), localizer("en"), Atlas::paint(), UiDrawList::default());
+    let mut model = Model::default();
+    let mut change = |count| {
+        model.player.enemies = count;
+        frame(&mut tree, &mut fonts, &loc, &model, metrics([800., 600.]), &atlas, &mut list);
+        assert_eq!(tree.strings().find(|(name, _)| *name == "left").unwrap().1, "Main Menu");
+    };
+    for n in 0..4 {
+        change(n);
+    }
+    let ((), counts) = alloc::count_in_scope(|| {
+        for n in 4..104 {
+            change(n);
+        }
+    });
+    assert_eq!(counts.allocations, 0);
+}

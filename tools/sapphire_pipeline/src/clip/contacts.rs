@@ -11,7 +11,7 @@
 //! the character goes from 5.3 to 8.0 m/s in five ticks), so no one ground speed holds a foot still
 //! against it to a few tenths of a meter a second. Such a clip's feet land by height and *vertical*
 //! speed; its *ground velocity* is the median horizontal velocity, each axis on its own, of every sole
-//! while it is low (below [`ContactSettings::height`]), which is what slide is measured against. A
+//! while it is within [`ContactSettings::height`] of its rest plane. A
 //! clip whose root travels judges its feet by their whole speed, against a ground that stays put.
 //!
 //! # A foot's soles
@@ -22,7 +22,7 @@
 //!
 //! # Detection, with hysteresis
 //!
-//! A sole lands on a tick when it is under [`ContactSettings::height`] above its rest and moves slower
+//! A sole lands within [`ContactSettings::height`] above or below its rest when it moves slower
 //! than [`ContactSettings::speed`] (only up or down, in place); it lifts once either is over
 //! [`RELEASE`] times that, so a foot near a threshold doesn't flicker. Tick 0 is judged by the landing
 //! test. Then, for the foot (planted while either sole is): a lift between two contacts shorter than
@@ -84,7 +84,7 @@ pub const IN_PLACE: f32 = 0.01;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ContactSettings {
-    /// How high above where it rests a sole may be and land, in meters.
+    /// How far above or below its rest height a sole may be and land, in meters.
     pub height: f32,
     /// How fast a sole may move and land, in meters a second: only up or down in a clip that runs in
     /// place.
@@ -297,7 +297,7 @@ pub(crate) fn planting(
         let (mut across, mut along) = (Vec::new(), Vec::new());
         for (path, rest_height) in paths.iter().flatten() {
             for tick in 0..count {
-                if path[tick].y - rest_height < settings.height {
+                if (path[tick].y - rest_height).abs() < settings.height {
                     let moving = velocity(path, tick);
                     across.push(moving.x);
                     along.push(moving.z);
@@ -325,7 +325,7 @@ pub(crate) fn planting(
                             } else {
                                 (settings.height, settings.speed)
                             };
-                            planted = height < high && speed < fast;
+                            planted = height.abs() < high && speed < fast;
                             planted
                         })
                         .collect()
@@ -380,6 +380,38 @@ mod tests {
 
     fn runs(planted: &[u8]) -> Vec<bool> {
         planted.iter().map(|&state| state == 1).collect()
+    }
+
+    #[test]
+    fn a_slow_descent_releases_the_foot_and_stops_counting_its_slide_as_ground_motion() {
+        use crate::clip::SampledRoot;
+        use glam::Quat;
+        use sapphire_assets::skeleton::{Joint, JointTransform};
+
+        let skeleton = Skeleton::new(&[Joint {
+            name: "ankle".to_owned(),
+            parent: None,
+            rest: JointTransform::IDENTITY,
+        }]);
+        let map = HumanMap::from_joints([(HumanBone::LeftFoot, 0)].into());
+        let drift = (0..=20).map(|tick| Vec3::X * (tick as f32 - 6.0).max(0.0)).collect();
+        let clip = SampledClip {
+            rate: 10,
+            ticks: 20,
+            root: Some(SampledRoot {
+                joint: 0,
+                translation: (0..=20).map(|tick| -Vec3::Y * (tick as f32 * 0.01)).collect(),
+                rotation: vec![Quat::IDENTITY; 21],
+            }),
+            translations: vec![(0, drift)],
+            ..SampledClip::default()
+        };
+        let positions = Positions::of(&clip, &skeleton);
+        let planted = planting(&clip, &skeleton, &map, &positions, &ContactSettings::default());
+        assert_eq!(planted.ground, Vec3::ZERO);
+        // A 4 cm penetration is still inside the release band. At 5 cm the foot lifts.
+        assert_eq!(&planted.feet[0].foot_planted[..5], &[true; 5]);
+        assert_eq!(&planted.feet[0].foot_planted[5..], &[false; 16]);
     }
 
     #[test]

@@ -50,6 +50,9 @@ use crate::zone::ZoneShelf;
 /// presence byte for the encounter (Z3c). 10: M6 A14, a controller's traversal mode, written in every state,
 /// with every recorded replay re-recorded in the same change.
 const CHECKSUM_LAYOUT: u32 = 10;
+/// Layout 11 prefixes the two active setting tags for non-default assists. Layout 10
+/// implies Off and Normal, except in legacy playback where neither setting was written.
+const ASSISTED_CHECKSUM_LAYOUT: u32 = 11;
 
 /// A hasher over canonical bytes: XXH3-64, a published, frozen algorithm, unlike `DefaultHasher`,
 /// so a recorded checksum stays good.
@@ -444,7 +447,17 @@ pub(crate) fn state_checksum(world: &World) -> u64 {
 
 pub(crate) fn legacy_state(world: &World) -> StateHasher {
     let mut hasher = StateHasher::new();
-    hasher.u32(CHECKSUM_LAYOUT);
+    let timing = *world.resource::<TimingAssist>();
+    let target = *world.resource::<AutoTarget>();
+    if (timing != TimingAssist::Off || target != AutoTarget::Normal)
+        && !world.contains_resource::<crate::simulation::LegacyTiming>()
+    {
+        hasher.u32(ASSISTED_CHECKSUM_LAYOUT);
+        hasher.u32(timing.to_raw());
+        hasher.u32(target.to_raw());
+    } else {
+        hasher.u32(CHECKSUM_LAYOUT);
+    }
 
     // The tick count is in here, with the rest of the world clock's state.
     world.resource::<WorldClock>().0.write_canonical(&mut |bytes| hasher.bytes(bytes));
@@ -605,6 +618,29 @@ mod sensitivity_tests {
     use crate::simulation::{SimConfig, Simulation};
 
     const SLICE: &str = include_str!("../../sapphire_moves/test_content/slice.moves.ron");
+
+    #[test]
+    fn assist_changes_are_visible_before_the_next_step_except_in_legacy_playback() {
+        let mut sim = Simulation::new(SimConfig::default());
+        let original = sim.checksum();
+        let mut seen = Vec::new();
+        for timing in TimingAssist::ALL {
+            for target in AutoTarget::ALL {
+                sim.set_timing_assist(timing);
+                sim.set_auto_target(target);
+                let checksum = sim.checksum();
+                assert!(!seen.contains(&checksum));
+                seen.push(checksum);
+            }
+        }
+        sim.set_timing_assist(TimingAssist::Off);
+        sim.set_auto_target(AutoTarget::Normal);
+        assert_eq!(sim.checksum(), original);
+        sim.insert_resource(crate::simulation::LegacyTiming);
+        sim.set_timing_assist(TimingAssist::Wide);
+        sim.set_auto_target(AutoTarget::Strong);
+        assert_eq!(sim.checksum(), original);
+    }
 
     /// A world where every piece of move state is in use: one actor mid-swing with a volume live, a
     /// warp target, a warp under way and a press buffered, and another mid-dodge with a hurtbox off.

@@ -2849,7 +2849,9 @@ fn fixed_body_protects_motion_bound_requests_and_collapses_cut_intervals() {
                     <= metres_per_step / 16.0 + numerical_margin
             );
         }
-        assert_eq!(allocation.counts().allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocation.counts().allocations, 0);
+        }
     }
 }
 
@@ -3058,7 +3060,9 @@ fn a_fixed_body_snapshots_its_current_graph_with_no_allocation() {
         body.advance(step, floor_under).unwrap();
         let allocation = sapphire_core::alloc::AllocScope::begin();
         assert!(body.graph_snapshot(&mut snapshot));
-        assert_eq!(allocation.counts().allocations, 0);
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(allocation.counts().allocations, 0);
+        }
         let first = snapshot.layers().first().expect("a layer plays").state;
         if states.last() != Some(&first) {
             states.push(first);

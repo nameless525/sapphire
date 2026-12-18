@@ -792,6 +792,34 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU"]
+    fn the_reach_fade_follows_travel_and_both_image_edges() {
+        let text = crate::shaders::ShaderFile::ScreenReflections.compiled_in();
+        let fade = &text[text.find("fn edge_fade(").unwrap()..text.find("fn step_jitter(").unwrap()];
+        let reach = text.lines().find(|line| line.starts_with("const REFLECTION_REACH_FADE:")).unwrap();
+        let source = format!("{reach}\n{}", fade.replace("reflections.march.w", &EDGE_FADE.to_string()));
+        // The same point nine tenths of the way along a segment, projected
+        // from 10 m to an endpoint at 8, 10 or 12 m depth.
+        let sample = |end: f32, edge| [0.9 * end / (1.0 + 0.9 * end), 0.1, 1.0 / end, edge];
+        let inputs = [
+            sample(8.0, 0.5),
+            sample(10.0, 0.5),
+            sample(12.0, 0.5),
+            sample(12.0, EDGE_FADE * 0.5),
+            sample(12.0, 0.0),
+        ];
+        let expression = "vec4f(reflection_confidence(vec2f(0.5), vec2f(input.w), input.x, input.y, input.z),
+                                reflection_confidence(vec2f(input.w), vec2f(0.5), input.x, input.y, input.z),
+                                0.0, 0.0)";
+        let results = crate::shaders::evaluate_on_gpu(&source, None, expression, &inputs);
+        for (rgba, expected) in results.iter().zip([0.5, 0.5, 0.5, 0.25, 0.0]) {
+            for value in &rgba[..2] {
+                assert!((value - expected).abs() < 1e-5, "{rgba:?}, expected {expected}");
+            }
+        }
+    }
+
+    #[test]
     fn only_a_temporal_resolve_traces() {
         assert!(traces(ScreenReflections::Half, true));
         assert!(!traces(ScreenReflections::Half, false));

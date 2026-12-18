@@ -128,6 +128,13 @@ fn edge_fade(uv: vec2<f32>) -> f32 {
     return saturate(inside / reflections.march.w);
 }
 
+// Perspective-correct interpolation of the remaining fraction of view-space travel.
+// Both the current hit and the history it reads need room at the edge.
+fn reflection_confidence(hit: vec2<f32>, history: vec2<f32>, t: f32, near_k: f32, far_k: f32) -> f32 {
+    let remaining = (1.0 - t) * near_k / mix(near_k, far_k, t);
+    return min(edge_fade(hit), edge_fade(history)) * saturate(remaining / REFLECTION_REACH_FADE);
+}
+
 // A per-pixel offset of the steps, 0 to 1, moved each frame (Jimenez's interleaved gradient noise), which
 // temporal AA averages.
 fn step_jitter(pixel: vec2<f32>) -> f32 {
@@ -315,7 +322,7 @@ fn trace(pixel: vec2<u32>, origin: ReflectionStart) -> vec4<f32> {
     let history = textureSampleLevel(reflection_history, reflection_sampler, last_uv, 0.0).rgb;
     let color = min(history, vec3<f32>(REFLECTION_COLOR_MAX));
     // The reach's end fades by how far along it the hit is (a segment the screen cut short ends before it).
-    let confidence = edge_fade(hit_uv) * saturate((1.0 - high) / REFLECTION_REACH_FADE);
+    let confidence = reflection_confidence(hit_uv, last_uv, high, near_end.z, far_end.z);
     return vec4<f32>(color * confidence, confidence);
 }
 

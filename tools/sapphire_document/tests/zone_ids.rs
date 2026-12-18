@@ -158,12 +158,18 @@ fn an_added_entry_takes_an_id_of_its_own() {
     assert!(!document.value().expect("reads").has_id(&new));
 }
 
+// OLD includes a written ID deliberately ignored by the v1 reader. Keep it to check
+// migration, but omit it for editing, which verifies every written field against its value.
+fn editable_old(source: &str) -> String {
+    source.replace(r#"id: "gate (old) // kept", "#, "")
+}
+
 /// A version 1 zone's IDs are its places, so an edit that adds or takes out one of its entries is refused, the
 /// text as it was, until it's migrated; an edit of one in its place isn't. (One that writes an ID other than its
 /// place's, which version 1 reads past, takes no edit at all: only `MigrateZone`.)
 #[test]
 fn a_version_one_zone_refuses_what_would_shift_its_ids() {
-    let old = OLD.replace(r#"id: "gate (old) // kept", "#, "");
+    let old = editable_old(OLD);
     let dir = std::env::temp_dir().join(format!("sapphire_document_zone_ids_{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a folder");
     let mut set = DocumentSet::new(vec![dir.clone()]);
@@ -188,28 +194,36 @@ fn a_version_one_zone_refuses_what_would_shift_its_ids() {
 fn equivalent_version_literals_select_the_same_migration() {
     for spelling in ["0x1", "0_1", "1u32"] {
         let source = OLD.replace("version: 1", &format!("version: {spelling}"));
-        assert_eq!(zone(&source).written_version(), Some(1), "{spelling}");
+        assert_eq!(zone(&editable_old(&source)).written_version(), Some(1), "{spelling}");
         assert_eq!(migrate(&source).expect("migrates").as_deref(), Some(NEW));
     }
 }
 
 #[test]
 fn only_explicit_placement_ids_survive_a_reorder() {
-    for source in [OLD, NEW] {
+    let old = editable_old(OLD);
+    for source in [old.as_str(), NEW] {
         let mut doc = zone(source);
         let key = path(r#"placements["placement-1"].at[1]"#);
         doc.set_literal("raise", &key, "8.0").expect("lands");
-        let mut reordered = zone(NEW);
-        reordered.reorder("swap", &path("placements"), 1, 0).expect("lands");
-        let disk =
-            reordered.text().replace("version: 2", if source == OLD { "version: 1" } else { "version: 2" });
+        let disk = if source == old {
+            // Exchange the first two entries externally without writing any explicit IDs.
+            let first = source.find("// A post.").expect("first");
+            let second = source.find("(\n                // A turned one.").expect("second");
+            let third = source.find("Placement(").expect("third");
+            [&source[..first], &source[second..third], &source[first..second], &source[third..]].concat()
+        } else {
+            let mut reordered = zone(NEW);
+            reordered.reorder("swap", &path("placements"), 1, 0).expect("lands");
+            reordered.text().to_owned()
+        };
         let merged =
             sapphire_document::merge::merge(std::path::Path::new("yard.zone.ron"), source, &disk, doc.text());
         assert!(!merged.is_clean(), "reorder meets a move");
         let rebased = doc.rebase_on_disk(disk);
         let entries = &doc.value().expect("reads").placements;
         assert_eq!(entries[1].at[1], 0.0, "the new occupant never moves");
-        if source == OLD {
+        if source == old {
             assert_eq!(rebased.refused.len(), 1);
         } else {
             assert_eq!(rebased.kept, 1);
@@ -220,10 +234,11 @@ fn only_explicit_placement_ids_survive_a_reorder() {
 
 #[test]
 fn even_the_next_positional_light_needs_migration() {
-    let mut old = zone(OLD);
+    let source = editable_old(OLD);
+    let mut old = zone(&source);
     let refused = add_entry(&mut old, "add", IdList::Lights, Some("light-1"));
     assert!(matches!(refused, Err(zone::ZoneEditError::PlacesShift { .. })));
-    assert_eq!(old.text(), OLD);
+    assert_eq!(old.text(), source);
     let mut current = zone(NEW);
     add_entry(&mut current, "add", IdList::Lights, Some("light-1")).expect("migrated");
 }

@@ -59,7 +59,7 @@ use sapphire_zone::{AMBIENT_PART, Ambient, ArchivedAmbient};
 use super::{Figure, LOG_TARGET, Scene};
 use crate::anim_graph::{ClipTable, GraphDriver, GraphEvaluation};
 use crate::anim_levels::{AnimLevels, AnimPace, LevelClock, LevelView, anim_levels};
-use crate::content::Content;
+use crate::content::{Content, SourceRevision};
 use crate::extract::{RenderMesh, RenderPose, RenderTransform};
 use crate::lookdev::FigureJoints;
 
@@ -277,7 +277,8 @@ struct Cast {
     _ambient: Handle<Ambient>,
     _meshes: Vec<Handle<Mesh>>,
     _skeletons: Vec<Handle<Skeleton>>,
-    _graph: Handle<GraphProgram>,
+    graph: Handle<GraphProgram>,
+    revision: SourceRevision,
     clips: Vec<(AssetId, Handle<Clip>)>,
     members: Vec<Member>,
     paths: Vec<Path>,
@@ -403,7 +404,8 @@ impl Cast {
         let graph = content.read(&graph_handle).ok_or("the graph isn't resident")?;
         let graph = graph.to_program().map_err(|error| error.to_string())?;
         let clips = loading.clips.clone().expect("loaded");
-        let table = ClipTable::new(1, clips.iter().map(|(id, clip)| (*id, content.read(clip))));
+        let mut revision = SourceRevision::new();
+        let table = content.cast_clips(&mut revision, &graph_handle, &clips);
         let mut members = Vec::with_capacity(section.cast.len());
         for (at, cooked) in section.cast.iter().enumerate() {
             let name = cooked.name.as_str();
@@ -508,7 +510,8 @@ impl Cast {
             _ambient: loading.ambient.clone(),
             _meshes: loading.meshes.iter().map(|(_, mesh)| mesh.clone()).collect(),
             _skeletons: loading.skeletons.iter().flatten().cloned().collect(),
-            _graph: graph_handle,
+            graph: graph_handle,
+            revision,
             clips,
             members,
             paths,
@@ -979,7 +982,8 @@ impl Scene {
             .map(|transform| transform.0.w_axis.truncate() + stand);
         let to_world = Mat4::from_translation(-stand);
         let crowd = &mut *self.ambient;
-        let Load::Ready(cast) = &crowd.load else { return };
+        let Load::Ready(cast) = &mut crowd.load else { return };
+        let table = content.cast_clips(&mut cast.revision, &cast.graph, &cast.clips);
         let cast = &**cast;
         let seed = crowd.seed;
 
@@ -1021,7 +1025,6 @@ impl Scene {
             place.at += right_of(place.forward) * *aside;
         }
 
-        let table = ClipTable::new(1, cast.clips.iter().map(|(id, clip)| (*id, content.read(clip))));
         let table = &table;
         let query = crowd.query.get_or_insert_with(|| world.query());
         let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(&mut crowd.gathered));
@@ -1138,12 +1141,28 @@ impl Scene {
     }
 
     /// Draws the crowd with its cast's meshes on a new renderer: after device loss or for a new tier.
-    pub(super) fn set_ambient_meshes(&mut self, content: &Content) {
+    pub(super) fn set_ambient_meshes(
+        &mut self,
+        content: &mut Content,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) {
         let Load::Ready(cast) = &mut self.ambient.load else { return };
         for member in &mut cast.members {
-            if let Some(handle) = content.mesh_on_renderer(member.mesh) {
-                member.on_renderer = handle;
+            // Cast meshes can be independent of everything the zone streamer finished.
+            let id = member.mesh;
+            if content.mesh_on_renderer(id).is_none()
+                && let Err(error) = content.hold::<Mesh>(id, renderer, gpu)
+            {
+                tracing::warn!(target: LOG_TARGET, %id, %error, "cast mesh failed to reach the new renderer");
             }
+            let Some(handle) = content.mesh_on_renderer(id) else {
+                // Never publish a handle from the lost device. Let the next frame try the cast again.
+                self.ambient.clear(self.ecs.world_mut());
+                self.ambient.zone = None;
+                return;
+            };
+            member.on_renderer = handle;
         }
         let world = self.ecs.world_mut();
         for &(index, entity) in &self.ambient.shown {

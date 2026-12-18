@@ -2371,15 +2371,17 @@ impl Scene {
     /// Draws what the zone has placed with its meshes on a new `renderer`: after device loss or for a new
     /// quality tier.
     pub fn set_zone_meshes(&mut self, content: &mut Content, renderer: &mut Renderer, gpu: &GpuContext) {
-        self.set_ambient_meshes(content);
         for next in &mut self.next_zones {
             if let Coming::Near(streamer) = &mut next.coming {
                 content.finish_zone_meshes(streamer.as_mut(), renderer, gpu);
             }
         }
         content.finish_zone_field(renderer, gpu);
+        if let Some(zone) = &mut self.zone {
+            content.finish_zone_meshes(&mut zone.streamer, renderer, gpu);
+        }
+        self.set_ambient_meshes(content, renderer, gpu);
         let Some(zone) = &mut self.zone else { return };
-        content.finish_zone_meshes(&mut zone.streamer, renderer, gpu);
         let (_, meshes) = content.streaming_parts();
         let world = self.ecs.world_mut();
         for placed in zone.streamer.placed_mut() {

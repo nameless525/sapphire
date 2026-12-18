@@ -504,6 +504,11 @@ impl GpuAssets {
             }
             kept
         });
+        for (id, copy) in &mut self.kept_meshes {
+            if !self.meshes.contains_key(id) {
+                *copy = None;
+            }
+        }
         self.variants.retain(|&id, held| {
             let kept = resident(id);
             if !kept {
@@ -1211,7 +1216,7 @@ type SourceStamp = (AssetId, u32, bool);
 
 /// A graph owner's last exposed source view. The fixed snapshot follows exactly the bounded
 /// prefix ClipTable exposes, retaining duplicate order and first-match lookup semantics.
-struct SourceRevision {
+pub(crate) struct SourceRevision {
     graph: Option<SourceStamp>,
     clips: Box<[Option<SourceStamp>; MAX_HELD_CLIPS]>,
     len: usize,
@@ -1219,8 +1224,20 @@ struct SourceRevision {
 }
 
 impl SourceRevision {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { graph: None, clips: Box::new([None; MAX_HELD_CLIPS]), len: 0, revision: 0 }
+    }
+
+    fn held(
+        &mut self,
+        server: &AssetServer,
+        clock: &Cell<u64>,
+        graph: &Handle<GraphProgram>,
+        clips: &[(AssetId, Handle<Clip>)],
+    ) -> u64 {
+        let graph = (graph.id(), server.generation(graph), server.get(graph).is_some());
+        let clips = clips.iter().map(|(id, clip)| (*id, server.generation(clip), server.get(clip).is_some()));
+        self.observe(graph, clips, clock)
     }
 
     fn observe(
@@ -1308,10 +1325,7 @@ impl HeldGraph {
     }
 
     fn version(&self, server: &AssetServer, clock: &Cell<u64>) -> u64 {
-        let graph = (self.graph.id(), server.generation(&self.graph), server.get(&self.graph).is_some());
-        let clips =
-            self.clips.iter().map(|(id, clip)| (*id, server.generation(clip), server.get(clip).is_some()));
-        self.source_revision.borrow_mut().observe(graph, clips, clock)
+        self.source_revision.borrow_mut().held(server, clock, &self.graph, &self.clips)
     }
 }
 
@@ -5249,6 +5263,17 @@ impl Content {
             .map_or_else(ClipTable::empty, |held| held.table(&self.server, &self.source_revision_clock))
     }
 
+    /// Ambient casts own their graph and clips independently of the playable graph list.
+    pub(crate) fn cast_clips(
+        &self,
+        revision: &mut SourceRevision,
+        graph: &Handle<GraphProgram>,
+        clips: &[(AssetId, Handle<Clip>)],
+    ) -> ClipTable<'_> {
+        let version = revision.held(&self.server, &self.source_revision_clock, graph, clips);
+        ClipTable::new(version, clips.iter().map(|(id, clip)| (*id, self.read(clip))))
+    }
+
     /// Whether `key`'s graph holds the clip `id`, landed or not.
     #[cfg(feature = "dev")]
     pub fn holds_graph_clip(&self, key: GraphKey, id: AssetId) -> bool {
@@ -8749,6 +8774,25 @@ mod tests {
                 }
                 panic!("clip replacements never became resident");
             }
+        }
+
+        #[test]
+        fn a_casts_clip_revision_advances_once_per_change() {
+            let mut cpu = Cpu::new(true);
+            let mut revision = SourceRevision::new();
+            let mut frame = |cpu: &Cpu| {
+                let graph = &cpu.content.graphs[0].1;
+                cpu.content.cast_clips(&mut revision, &graph.graph, &graph.clips).version()
+            };
+            let pending = frame(&cpu);
+            cpu.finish_clips();
+            let ready = frame(&cpu);
+            assert_ne!(pending, ready);
+            assert_eq!(ready, frame(&cpu));
+            cpu.remount(0.75);
+            let edited = frame(&cpu);
+            assert_ne!(ready, edited);
+            assert_eq!(edited, frame(&cpu));
         }
 
         #[test]

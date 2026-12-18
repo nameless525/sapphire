@@ -48,7 +48,9 @@ use sapphire_rhi::GpuContext;
 use sapphire_sequencer::{FocusFollow, Origin, Playing, TimelinePlayer};
 use sapphire_stage::cutin::CutInShot;
 use sapphire_stage::ragdolls::{RagdollDriver, RagdollSlots};
-use sapphire_time::{SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, Stopwatch, TICK_HZ};
+use sapphire_time::{
+    SUBTICKS_PER_TICK, ScaleHandle, ScaleSource, ScaledClock, Stopwatch, TICK_HZ, TimeScale,
+};
 use sapphire_timeline::Timeline;
 use sapphire_vfx::VfxBudget;
 use sapphire_world::cutin::CutInLibrary;
@@ -571,7 +573,7 @@ pub struct FightShow {
     /// The arena's actors, with `--arena`.
     arena: Option<Box<ArenaActors>>,
     /// A fight's slow motion on the scene's world clock, while it runs: how slow, and its scale there.
-    slow_motion: Option<(u32, ScaleHandle)>,
+    slow_motion: [Option<(TimeScale, ScaleHandle)>; ScaledClock::SCALE_CAPACITY],
     /// Whether the arena's fighters play graphs ([`Self::play_fighters`]).
     fighters_posed: bool,
     fixed_fighters: [Option<FixedFighter>; 2],
@@ -1228,29 +1230,35 @@ impl FightShow {
     /// Keeps the scene's world clock with a fight's slow motion (M2 G4) and a timeline's time scale (M3 Q1),
     /// the scales a simulation puts on its world, so what the scene's clock times (screen effects, time of
     /// day, the wind and everything else on `FramePacket::time_seconds`) stays with the fighters and the
-    /// effects on theirs. It's one scale here, whatever it's made of.
+    /// effects on theirs.
     fn follow_slow_motion(&mut self, scene: &mut Scene, simulation: &Simulation) {
         let clock = &simulation.world().resource::<WorldClock>().0;
-        let slowed = clock
-            .scales()
-            .filter(|scale| matches!(scale.source, ScaleSource::PerfectDodge | ScaleSource::Cinematic))
-            .map(|scale| (scale.source, scale.per_mille))
-            .reduce(|(source, whole), (_, part)| (source, whole * part / 1000));
-        if slowed.map(|(_, per_mille)| per_mille) == self.slow_motion.map(|(per_mille, _)| per_mille) {
+        let slowed = || {
+            clock
+                .scales()
+                .filter(|scale| matches!(scale.source, ScaleSource::PerfectDodge | ScaleSource::Cinematic))
+        };
+        if slowed().eq(self.slow_motion.iter().flatten().map(|(scale, _)| *scale)) {
             return;
         }
-        let mut clock = scene.world_clock_mut();
-        if let Some((_, handle)) = self.slow_motion.take() {
-            clock.0.pop_scale(handle);
+        // Keep each factor so the clock carries fractional sub-ticks. Try the whole
+        // replacement on a copy in case the scene's own scales leave too little room.
+        let mut next = scene.world().resource::<WorldClock>().0.clone();
+        for (_, handle) in self.slow_motion.iter().flatten() {
+            next.pop_scale(*handle);
         }
-        if let Some((source, per_mille)) = slowed {
-            match clock.0.push_scale(source, per_mille) {
-                Ok(handle) => self.slow_motion = Some((per_mille, handle)),
+        let mut handles = [None; ScaledClock::SCALE_CAPACITY];
+        for (slot, scale) in handles.iter_mut().zip(slowed()) {
+            match next.push_scale(scale.source, scale.per_mille) {
+                Ok(handle) => *slot = Some((scale, handle)),
                 Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "the scene misses a fight's slow motion")
+                    tracing::warn!(target: LOG_TARGET, %error, "the scene cannot take all the fight's scales");
+                    return;
                 }
             }
         }
+        scene.world_clock_mut().0 = next;
+        self.slow_motion = handles;
     }
 
     /// Gives the character each party member's mesh (`--party`): at startup, and after GPU device loss or
@@ -2914,7 +2922,7 @@ impl Fight {
         }
         self.show.fixed_fighters = [None, None];
         self.show.impact = None;
-        if let Some((_, handle)) = self.show.slow_motion.take() {
+        for (_, handle) in std::mem::take(&mut self.show.slow_motion).into_iter().flatten() {
             scene.world_clock_mut().0.pop_scale(handle);
         }
     }

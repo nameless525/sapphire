@@ -41,7 +41,7 @@ const KEYED_SEED: u64 = 0x6B65_7965_6421;
 const MAX_STEP_MOVE: f32 = 3.0;
 
 /// An emitter that isn't stateless, in [`VfxWorld`]'s map of each effect's emitters into its stateless table.
-const NOT_STATELESS: u16 = u16::MAX;
+const NOT_STATELESS: u32 = u32::MAX;
 
 /// The most owners [`VfxWorld::set_party`] keeps whole: a party of four, past any the reference games field.
 pub const MAX_PARTY: usize = 4;
@@ -392,7 +392,7 @@ pub struct VfxWorld {
     /// Its library's stateless emitters resolved (M6 N8b), once a library, and each effect's emitters' places
     /// among them, by the effect's place and the emitter's.
     stateless: Vec<StatelessEmitter>,
-    stateless_of: Vec<[u16; MAX_EMITTERS]>,
+    stateless_of: Vec<[u32; MAX_EMITTERS]>,
     /// Where each of [`Self::stateless`] went in the frame being written, valid where its mark is the write's: so
     /// a frame holds each emitter once, with nothing to clear between frames.
     stateless_written: Vec<(u32, u32)>,
@@ -1484,11 +1484,13 @@ impl VfxWorld {
     /// are its own budget's, whatever the frame held, but for those both worlds share (M6 N13: lights and bends), where
     /// it takes what the first writer left of its own budget's. Leaves [`VfxFrame::stats`] the first writer's, and
     /// returns its own: what it holds, and what it appended this frame. Allocates nothing once `frame` has held as
-    /// much.
+    /// much. When the combined bounds would overflow the 16-bit owner indices, appends nothing.
     pub fn append_frame(&mut self, frame: &mut VfxFrame, alpha: f32) -> VfxStats {
         profiling::scope!("VfxWorld::append_frame");
         // Nothing playing leaves the frame as it was, without passing over the first writer's bounds again.
-        if self.by_age.is_empty() && self.particles.is_empty() {
+        if self.by_age.is_empty() && self.particles.is_empty()
+            || frame.effects.len().saturating_add(self.by_age.len()) > usize::from(u16::MAX) + 1
+        {
             self.last_stateless = 0;
             (self.last_lights, self.last_refused_lights) = (0, 0);
             self.last_mesh_particles = 0;
@@ -1496,7 +1498,6 @@ impl VfxWorld {
             let frame_events = self.frame_events();
             return VfxStats { frame_events, ..self.stats() };
         }
-        // The budgets keep two worlds' effects far under `u16::MAX`, as `write_after` says.
         frame.appended_from = Some(frame.effects.len() as u16);
         self.write_after(frame, alpha)
     }
@@ -1588,7 +1589,7 @@ impl VfxWorld {
         let first = Written::of(frame);
         self.level_effects();
         // One bound a live effect, in the order they started (M6 E1), after any the frame holds: what each draws
-        // below is owned by its place. The budgets keep the places of two worlds' effects far under `u16::MAX`.
+        // below is owned by its place. The world's cap and the append check keep every place representable.
         let base = frame.effects.len();
         for (place, &index) in self.by_age.iter().enumerate() {
             self.slots[usize::from(index)].drawn = (base + place) as u16;
@@ -1875,6 +1876,11 @@ impl VfxWorld {
             return 0;
         }
         self.stateless_mark = self.stateless_mark.wrapping_add(1);
+        if self.stateless_mark == 0 {
+            // Dormant emitters can still have a mark from the previous cycle.
+            self.stateless_written.fill((0, 0));
+            self.stateless_mark = 1;
+        }
         let mark = self.stateless_mark;
         let (cap, seed, wind, center, clock) =
             (self.budget.max_stateless, self.seed, self.wind.velocity, self.wrap_center, self.world_clock);
@@ -1885,7 +1891,7 @@ impl VfxWorld {
             let Some(places) = stateless_of.get(usize::from(slot.effect)) else { continue };
             let back = unplayed * slot.step;
             for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
-                let emitter = &stateless[usize::from(entry)];
+                let emitter = &stateless[entry as usize];
                 // Delay is local even for a late placement drawing the world's history.
                 if slot.age - back < emitter.delay() || slot.never_draws(emitter) {
                     continue;
@@ -1910,14 +1916,14 @@ impl VfxWorld {
                     dropped += 1;
                     continue;
                 }
-                let at = match stateless_written[usize::from(entry)] {
+                let at = match stateless_written[entry as usize] {
                     (written_mark, at) if written_mark == mark => at,
                     _ => {
                         let at = frame.stateless_emitters.len() as u32;
                         let sheet =
                             emitter_sheets.get(usize::from(slot.effect)).and_then(|sheets| sheets[place]);
                         frame.stateless_emitters.push(VfxStatelessEmitter { emitter: *emitter, sheet });
-                        stateless_written[usize::from(entry)] = (mark, at);
+                        stateless_written[entry as usize] = (mark, at);
                         at
                     }
                 };
@@ -2123,6 +2129,11 @@ impl VfxWorld {
     #[must_use]
     pub fn level(&self, handle: EffectHandle) -> Option<VfxLevel> {
         self.slot(handle).map(|slot| slot.level)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wrap_stateless_mark(&mut self) {
+        self.stateless_mark = u32::MAX;
     }
 
     /// Every live particle's whole state, as bits, beside its effect's slot, its emitter's place and its key: what
@@ -2419,7 +2430,7 @@ fn emitters_done(effect: &Effect, slot: &Slot, links: &Links) -> bool {
 }
 
 /// `library`'s stateless emitters resolved (M6 N8b), in order, and each effect's emitters' places among them.
-fn stateless_of(library: &EffectLibrary) -> (Vec<StatelessEmitter>, Vec<[u16; MAX_EMITTERS]>) {
+fn stateless_of(library: &EffectLibrary) -> (Vec<StatelessEmitter>, Vec<[u32; MAX_EMITTERS]>) {
     let mut table = Vec::new();
     let places = library
         .effects()
@@ -2429,7 +2440,7 @@ fn stateless_of(library: &EffectLibrary) -> (Vec<StatelessEmitter>, Vec<[u16; MA
                 let form = effect.emitters.get(place).and_then(EmitterDesc::stateless);
                 form.map_or(NOT_STATELESS, |form| {
                     table.push(form);
-                    (table.len() - 1) as u16
+                    (table.len() - 1) as u32
                 })
             })
         })

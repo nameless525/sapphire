@@ -1964,3 +1964,34 @@ fn a_blade_takes_a_whole_stretch_in_start_order_even_after_slot_reuse() {
         assert!(frame.ribbon_points.iter().all(|point| point.base.z == 1.0));
     }
 }
+
+#[test]
+fn a_new_stateless_mark_cycle_rebuilds_the_table() {
+    let mut world = world_of(vec![endless_motes()], VfxBudget::DESKTOP_HIGH);
+    world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    world.advance(&ALL_RUN);
+    world.wrap_stateless_mark();
+    let first = frame_of(&mut world);
+    assert!(!first.stateless_emitters.is_empty());
+    world.wrap_stateless_mark();
+    assert_eq!(frame_of(&mut world).stateless_emitters, first.stateless_emitters);
+}
+
+#[test]
+fn appended_effect_owners_never_wrap_into_the_first_world() {
+    let mut world = world_of(vec![burst(1)], VfxBudget::DESKTOP_HIGH);
+    for _ in 0..2 {
+        world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    }
+    world.advance(&ALL_RUN);
+    let mut frame = VfxFrame::default();
+    frame.effects.resize(65535, sapphire_look::VfxBound::EMPTY);
+    world.append_frame(&mut frame, 1.0);
+    assert!(frame.sprites.is_empty());
+    assert_eq!(frame.appended_from, None);
+    assert_eq!(frame.effects.len(), 65535);
+    frame.effects.pop();
+    world.append_frame(&mut frame, 1.0);
+    assert_eq!(frame.appended_from, Some(65534));
+    assert_eq!(frame.owners.sprites, [65534, 65535]);
+}

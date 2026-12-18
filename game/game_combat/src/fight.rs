@@ -2626,6 +2626,9 @@ impl SceneShow for FightShow {
     }
 
     fn follow_content(&mut self, scene: &mut Scene, content: &mut Content, changes: ContentChanges) {
+        if let Some(party) = &mut self.party_looks {
+            party.replace_looks(content.replaced_looks());
+        }
         self.follow_party_kind(scene, content);
         for kind in 0..self.assets.kinds.len() {
             let waits = self.assets.kinds[kind].waits;

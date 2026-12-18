@@ -2593,6 +2593,13 @@ impl Content {
         self.gpu.variant_parts.get(&mesh).map_or(&[], |parts| parts)
     }
 
+    /// Worn mesh replacements in upload order. A show updates its inactive party members before
+    /// the scene consumes these replacements for the character on screen.
+    #[must_use]
+    pub fn replaced_looks(&self) -> &[(MeshHandle, MeshHandle)] {
+        &self.gpu.replaced_looks
+    }
+
     /// The looks' meshes a new version replaced since the last call (a worn look's hot reload, M6 W19b), each old
     /// mesh with its new one, in the order they came: the old one is freed, so a character drawing it draws the new
     /// one, and holds the new one's parts ([`Self::parts_of`]). Allocates nothing when there are none.

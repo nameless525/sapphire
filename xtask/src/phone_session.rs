@@ -333,15 +333,22 @@ mod tests {
         let names: Vec<String> =
             replays.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
         let root = workspace::root();
+        let prepared = |file: &str, name: &str| {
+            names.iter().any(|have| have == name)
+                || file == bench_scale::PROBES
+                    && name.strip_suffix(".sreplay").is_some_and(|stem| bench_scale::CROWDS.contains(&stem))
+        };
+        for crowd in bench_scale::CROWDS {
+            let filename = format!("{crowd}.sreplay");
+            assert!(!prepared(SESSION, &filename));
+            assert!(prepared(bench_scale::PROBES, &filename));
+        }
+        assert!(!prepared(bench_scale::PROBES, "crowd-other.sreplay"));
         for file in [SESSION, bench_scale::PROBES] {
             let text = fs::read_to_string(root.join(file)).unwrap();
             for named in text.split("{replays}/").skip(1) {
                 let name = named.split('"').next().unwrap();
-                // The crowds' replays are recorded by `bench-scale prepare`, and no phone arm plays one.
-                if name.starts_with("crowd-") {
-                    continue;
-                }
-                assert!(names.iter().any(|have| have == name), "{file} plays {name}, which isn't committed");
+                assert!(prepared(file, name), "{file} plays {name}, which isn't prepared");
             }
         }
     }

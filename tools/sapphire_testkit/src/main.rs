@@ -392,6 +392,9 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
                 (PathBuf::new(), PathBuf::new(), PathBuf::new(), PathBuf::new());
             let paths = out.map(|out| scale::Paths { sandbox, desktop, mobile, replays, out });
             finish(&args)?;
+            if let Some(paths) = &paths {
+                scale::preparation::verify(&manifest, &paths.out, smoke)?;
+            }
             print!("{}", scale::plan(&manifest, smoke, paths.as_ref()));
             Ok(Vec::new())
         }
@@ -464,6 +467,7 @@ fn scale(mut args: Vec<String>) -> Result<Vec<String>, String> {
                 with.push(unit);
             }
             finish(&args)?;
+            scale::preparation::verify(&manifest, &out, smoke)?;
             eprint!("{}", scale::limits::calibrate(&manifest, &out, smoke, &with)?);
             Ok(Vec::new())
         }

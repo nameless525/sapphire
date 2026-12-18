@@ -1363,11 +1363,12 @@ mod tests {
         );
         assert!(line("cpu frame", "p95").contains("| factor not measured |"));
         assert!(line("secondary motion", "p95").contains("not measured, the `cpu frame`'s"));
-        assert_eq!(failures.len(), 1, "{failures:#?}");
+        assert_eq!(failures.len(), 2, "{failures:#?}");
+        assert!(failures[0].contains("historical logs"));
         let tally = text.lines().find(|line| line.starts_with("**Tally:**")).expect("the tally");
         assert!(tally.contains("1 over)") && tally.contains("factor not measured"), "{tally}");
         assert!(
-            failures[0].starts_with("district-fight secondary motion on desktop-low: worst 1.570 ms over")
+            failures[1].starts_with("district-fight secondary motion on desktop-low: worst 1.570 ms over")
         );
         // Without a reference, no such section.
         let (without, _) = report(&Inputs { reference: None, ..inputs });

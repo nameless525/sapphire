@@ -474,6 +474,16 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     let manifest = inputs.manifest;
     let mut out = String::new();
     let mut failures = Vec::new();
+    let preparation =
+        super::preparation::verify(manifest, inputs.logs, inputs.smoke.then_some(super::manifest::SMOKE));
+    let preset = match preparation {
+        Ok(preset) => preset.unwrap_or_else(|| manifest.preset.clone()),
+        Err(error) => {
+            let _ = writeln!(out, "**Unverified inputs. Diagnostic report only.** {error}\n");
+            failures.push(error);
+            "unverified".into()
+        }
+    };
     let units: Vec<Unit> = manifest.every_unit(None);
     let statuses: BTreeMap<&str, Option<Status>> =
         units.iter().map(|unit| (unit.name.as_str(), Status::read(inputs.logs, &unit.name))).collect();
@@ -505,9 +515,9 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
          passes overlap, and `gpu depth only` where they don't. §3.4's draw budget is on the main view's draw calls after culling (a run of equal draws is one call), as \
          m5-plan §3 decided: `main draws`; `draw calls` is every call the frame submitted, every pass's, \
          beside it with no budget.\n",
-        manifest.preset,
+        preset,
         if inputs.smoke {
-            " (a smoke run: 200 frames at 320×180, read for its shape, never its numbers)"
+            " (a smoke run: up to 200 requested frames at 320×180, rounded up to whole fights, diagnostic only)"
         } else {
             ""
         },
@@ -3609,7 +3619,8 @@ mod tests {
         // Seen, its difference is printed raw and scaled by the counted share, 40% over 10%.
         let (seen, failures) = written(Some(1_440));
         std::fs::remove_dir_all(&folder).unwrap();
-        assert!(failures.is_empty(), "{failures:#?}");
+        assert_eq!(failures.len(), 1, "{failures:#?}");
+        assert!(failures[0].contains("historical logs"));
         assert!(seen.contains("The trace's pixels on water: 10.0% at the median, by count"), "{seen}");
         assert!(seen.contains("`ssr marched` 1,440 of `ssr pixels` 14,400, `counted-lake`"), "{seen}");
         assert!(seen.contains("| gpu frame | on − off | r1 | +0.100,"), "{seen}");

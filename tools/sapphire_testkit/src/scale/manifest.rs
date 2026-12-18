@@ -13,6 +13,9 @@ use serde::Deserialize;
 #[type_path = "sapphire::testkit"]
 #[serde(deny_unknown_fields)]
 pub struct ScaleBench {
+    /// The exact document that selected a batch, including arguments and limits.
+    #[serde(skip)]
+    pub(super) digest: String,
     /// The report's heading: "Benches at scale" unless it says otherwise (M6 B9's probes, `bench/probes.ron`).
     #[serde(default)]
     pub title: Option<String>,
@@ -484,7 +487,8 @@ pub const SMOKE: Smoke = Smoke { frames: 200, size: "320x180" };
 impl ScaleBench {
     /// The manifest in `text`, checked whole: the first problem found, as words.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let manifest: Self = sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+        let mut manifest: Self = sapphire_serialize::from_ron(text).map_err(|error| error.to_string())?;
+        manifest.digest = blake3::hash(text.as_bytes()).to_string();
         manifest.check()?;
         Ok(manifest)
     }

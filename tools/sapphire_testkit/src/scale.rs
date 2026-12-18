@@ -30,6 +30,7 @@
 pub mod limits;
 pub mod log;
 pub mod manifest;
+pub mod preparation;
 pub mod reference;
 pub mod report;
 pub mod status;
@@ -173,6 +174,7 @@ pub fn run(
     crate::output_paths::disjoint(&paths.out, &[&paths.sandbox, &paths.desktop, &paths.mobile])?;
     fs::create_dir_all(&paths.out).map_err(|e| format!("failed to create {}: {e}", paths.out.display()))?;
     let sittings = manifest.sittings(smoke);
+    let stamp = preparation::bind(manifest, paths, smoke)?;
     let held: Vec<Vec<Unit>> = match select {
         Select::Counts => vec![manifest.counting(smoke)],
         Select::Sitting(number) => {
@@ -224,7 +226,7 @@ pub fn run(
                 .then(|| (opened, limits::bounds(manifest, limits.as_ref(), tier, kind, opened).0));
             opened = false;
             units += 1;
-            if let Some(failure) = run_unit(manifest, paths, unit, start, smoke)? {
+            if let Some(failure) = run_unit(manifest, paths, unit, start, smoke, &stamp)? {
                 failures.push(failure);
             }
         }
@@ -288,6 +290,7 @@ fn wait_for_quiet(
 /// Whether a unit's status in `out` says it's complete.
 fn done(out: &Path, unit: &Unit) -> bool {
     Status::read(out, &unit.name).is_some_and(|status| status.complete())
+        && out.join(format!("{}.log", unit.name)).is_file()
 }
 
 /// Runs one unit, a timed one with whether it opened its sitting and the load its start is held to; returns why it
@@ -298,6 +301,7 @@ fn run_unit(
     unit: &Unit,
     start: Option<(bool, f32)>,
     smoke: Option<Smoke>,
+    stamp: &str,
 ) -> Result<Option<String>, String> {
     let counting = start.is_none();
     let tier = &manifest.tiers[unit.tier];
@@ -321,8 +325,13 @@ fn run_unit(
         Duration::from_secs((stated * 2 + 60).min(u64::from(manifest.sitting_seconds)).max(stated + 30))
     };
     let mut command = Command::new(&paths.sandbox);
-    command.env(CONTENT_DIR_ENV, content).args(&args);
-    let line = format!("{} {}", paths.sandbox.display(), args.join(" "));
+    command.env(CONTENT_DIR_ENV, &content).args(&args);
+    let line = format!(
+        "{stamp}{CONTENT_DIR_ENV}={} {} {}",
+        content.display(),
+        paths.sandbox.display(),
+        args.join(" ")
+    );
     run_named(&paths.out, &unit.name, unit.seconds, start, command, line, deadline)
 }
 
@@ -455,13 +464,20 @@ mod tests {
     use super::*;
 
     fn paths(out: PathBuf) -> Paths {
-        Paths {
-            sandbox: PathBuf::from("/nonexistent/sandbox"),
-            desktop: PathBuf::from("/nonexistent/desktop"),
-            mobile: PathBuf::from("/nonexistent/mobile"),
-            replays: PathBuf::from("/nonexistent/replays"),
-            out,
+        fs::create_dir_all(&out).unwrap();
+        let paths = Paths {
+            sandbox: out.join("sandbox"),
+            desktop: out.join("ci/desktop"),
+            mobile: out.join("ci/mobile"),
+            replays: out.join("replays"),
+            out: out.join("logs"),
+        };
+        fs::create_dir_all(&paths.out).unwrap();
+        fs::write(&paths.sandbox, "not executable").unwrap();
+        for dir in [&paths.desktop, &paths.mobile, &paths.replays] {
+            fs::create_dir_all(dir).unwrap();
         }
+        paths
     }
 
     /// A range waits for the load to fall under the bound before a sitting's opening unit (M6 Z3), a check a
@@ -488,6 +504,7 @@ mod tests {
         fs::create_dir_all(&out).unwrap();
         let paths = paths(out.clone());
         let first = manifest.sittings(None).remove(0);
+        let stamp = preparation::bind(&manifest, &paths, None).unwrap();
         for unit in &first.units {
             let status = Status {
                 exit: Some(0),
@@ -496,11 +513,12 @@ mod tests {
                 load: Some(1.0),
                 load_end: Some(1.0),
                 opened: true,
-                command: String::new(),
+                command: stamp.clone(),
             };
-            status.write(&out, &unit.name).unwrap();
+            status.write(&paths.out, &unit.name).unwrap();
+            fs::write(paths.out.join(format!("{}.log", unit.name)), "").unwrap();
         }
-        // Every unit of sitting 1 is complete, so running it starts no sandbox (whose path doesn't exist).
+        // Every unit of sitting 1 is complete, so running it starts no sandbox (which isn't executable).
         assert_eq!(run(&manifest, &paths, Select::Sitting(1), None), Ok(Vec::new()));
         let text = plan(&manifest, None, Some(&paths));
         assert!(text.lines().next().unwrap().ends_with("done"), "{text}");
@@ -517,5 +535,34 @@ mod tests {
                 .contains("no sittings 2 to 99")
         );
         fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn a_batch_binds_the_preset_manifest_binary_replays_and_cooks() {
+        let source = include_str!("scale/fixtures/scale.ron");
+        let ci = ScaleBench::parse(source).unwrap();
+        let budget = ScaleBench::parse(&source.replace("preset: \"ci\"", "preset: \"budget\"")).unwrap();
+        let root = std::env::temp_dir().join(format!("sapphire_scale_bind_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut paths = paths(root.clone());
+        assert!(preparation::bind(&budget, &paths, None).unwrap_err().contains("preset ci"));
+        let smoke = Some(manifest::SMOKE);
+        preparation::bind(&budget, &paths, smoke).unwrap();
+        assert_eq!(preparation::verify(&budget, &paths.out, smoke).unwrap().as_deref(), Some("ci"));
+        assert!(preparation::bind(&ci, &paths, None).is_err());
+        paths.out = root.join("batch");
+        fs::create_dir(&paths.out).unwrap();
+        preparation::bind(&ci, &paths, None).unwrap();
+        let changed = ScaleBench::parse(&source.replace("rounds: 2", "rounds: 3")).unwrap();
+        assert!(preparation::bind(&changed, &paths, None).is_err());
+        for dir in [&paths.replays, &paths.desktop, &paths.mobile] {
+            let file = dir.join("input");
+            fs::write(&file, "changed").unwrap();
+            assert!(preparation::verify(&ci, &paths.out, None).is_err());
+            fs::remove_file(file).unwrap();
+        }
+        fs::write(&paths.sandbox, "changed binary").unwrap();
+        assert!(preparation::bind(&ci, &paths, None).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 }

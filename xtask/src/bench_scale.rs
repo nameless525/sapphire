@@ -117,10 +117,12 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
             let sittings = args.value::<String>("--sittings")?;
             let counts = args.flag("--counts");
             args.finish(false)?;
-            let preset = match preset {
-                Some(preset) => preset,
-                None => prepared(&folder)?,
-            };
+            let actual = prepared(&folder)?;
+            ensure!(
+                preset.is_none_or(|preset| preset == actual),
+                "requested preset differs from the last prepare"
+            );
+            let preset = actual;
             let content = folder.join("content").join(preset.name());
             let mut testkit = testkit(&folder, which, "run", smoke)?;
             testkit
@@ -255,6 +257,8 @@ fn device(
 /// sandbox and the testkit into `bin/` and records the crowds' replays.
 fn prepare(folder: &Path, preset: Preset) -> anyhow::Result<()> {
     fs::create_dir_all(folder)?;
+    // A failed prepare can have replaced just part of the previous one.
+    fs::write(folder.join(PREPARED), "incomplete")?;
     for cook in [Cook::Desktop, Cook::Mobile] {
         put_together(folder, preset, cook, &[CellLevels::On, CellLevels::Off])?;
     }
@@ -417,7 +421,7 @@ pub(crate) fn commit_key() -> anyhow::Result<String> {
     let root = workspace::root();
     let git = |args: &[&str]| workspace::output(Command::new("git").arg("-C").arg(&root).args(args));
     let hash = git(&["rev-parse", "--short=9", "HEAD"])?;
-    let dirty = !git(&["status", "--porcelain"])?.trim().is_empty();
+    let dirty = !git(&["status", "--porcelain", "--untracked-files=normal"])?.trim().is_empty();
     Ok(format!("{}{}", hash.trim(), if dirty { "-dirty" } else { "" }))
 }
 

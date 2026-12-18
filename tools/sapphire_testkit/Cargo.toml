@@ -14,6 +14,8 @@ path = "src/main.rs"
 [dependencies]
 # The golden scenes' document's stable name (M4 R1).
 bevy_reflect.workspace = true
+# Fingerprint the binaries, cooked content and replay inputs of resumable benchmarks.
+blake3.workspace = true
 # Existing-prefix path identity shared with the replay runner.
 sapphire_core.workspace = true
 # The golden scenes' document: its schema version and its RON envelope (M4 R1).

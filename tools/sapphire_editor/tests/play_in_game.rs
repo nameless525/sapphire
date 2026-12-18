@@ -41,7 +41,7 @@ const CUES: &str = include_str!("../../../crates/sapphire_cues/default_cues.ron"
 const EFFECTS: &str = include_str!("../../../crates/sapphire_vfx/default_effects.ron");
 
 /// Says the stand-in is wanted, and how it behaves: `runs <folder>`, beating in `<folder>/beat` until it's killed
-/// or its standard input ends, or `dies`, saying a few lines and exiting with 3.
+/// or its standard input ends. The other modes simulate an early exit, timeout or failure.
 const STAND_IN: &str = "SAPPHIRE_EDITOR_STAND_IN_GAME";
 /// How long anything here has to happen, under a loaded machine.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -71,6 +71,13 @@ impl Drop for TestDir {
 fn stand_in_game() {
     let Ok(how) = env::var(STAND_IN) else { return };
     match how.split_once(' ') {
+        None if how == "early" => {}
+        None if how == "hang" => std::thread::sleep(PATIENCE),
+        None if how == "failed-eof" => {
+            std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).expect("read to EOF");
+            eprintln!("standard input ended");
+            std::process::exit(10);
+        }
         Some(("runs", folder)) => {
             let beat = Path::new(folder).join("beat");
             // As the sandbox's `--quit-on-stdin-eof` does.
@@ -773,16 +780,45 @@ fn a_game_goes_with_another_play_the_editor_or_its_input() {
     fs::create_dir_all(&fourth).expect("a folder");
     let mut game = Game::start(&StandIn(format!("runs {}", fourth.display())), zone()).expect("it plays");
     first_beat(&fourth);
-    game.close_input();
+    clean_exit_on_eof(&mut game, PATIENCE).expect("clean EOF");
+}
+
+fn clean_exit_on_eof(game: &mut Game, limit: Duration) -> Result<(), String> {
+    let status = |game: &mut Game| game.try_status().map_err(|error| error.to_string());
+    if let Some(early) = status(game)? {
+        return Err(format!("exited before EOF with {early}"));
+    }
     let waited = Stopwatch::start();
-    let died = loop {
-        if let Some(died) = game.poll() {
-            break died;
+    game.close_input();
+    while waited.elapsed() < limit {
+        if let Some(exit) = status(game)? {
+            return if exit.success() { Ok(()) } else { Err(format!("failed after EOF with {exit}")) };
         }
-        assert!(waited.elapsed() < PATIENCE, "it ran on with no input");
         std::thread::sleep(Duration::from_millis(10));
-    };
-    assert!(died.status.contains('0'), "it quit: {}", died.status);
+    }
+    Err("the game ran on with no input".to_owned())
+}
+
+#[test]
+fn clean_eof_requires_a_live_child_and_a_prompt_successful_exit() {
+    let start = |how: &str| Game::start(&StandIn(how.to_owned()), zone()).expect("child");
+    let mut early = start("early");
+    let waited = Stopwatch::start();
+    while early.try_status().expect("status").is_none() {
+        assert!(waited.elapsed() < PATIENCE, "never exited");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(clean_exit_on_eof(&mut early, PATIENCE).expect_err("early").contains("before EOF"));
+    assert!(
+        clean_exit_on_eof(&mut start("failed-eof"), PATIENCE)
+            .expect_err("failure")
+            .contains("failed after EOF")
+    );
+    assert!(
+        clean_exit_on_eof(&mut start("hang"), Duration::from_millis(30))
+            .expect_err("timeout")
+            .contains("ran on")
+    );
 }
 
 #[test]
@@ -956,16 +992,9 @@ fn a_scripted_session_reaches_the_running_game() {
         assert!(game.poll().is_none(), "the game died starting");
         std::thread::sleep(Duration::from_millis(20));
     }
-    game.close_input();
-    let died = loop {
-        if let Some(died) = game.poll() {
-            break died;
-        }
-        assert!(waited.elapsed() < PATIENCE * 6, "the game ran on with no input");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert!(died.log.iter().any(|line| line.contains("standard input ended")), "{:?}", died.log);
-    eprintln!("the game quit at its input's end: {}", died.status);
+    clean_exit_on_eof(&mut game, PATIENCE).unwrap_or_else(|why| {
+        panic!("{why}\n{}", fs::read_to_string(game.log_path()).unwrap_or_default());
+    });
 }
 
 /// The effects pane's Fire in a fight (M6 T14): with no game playing it starts the arena's fight on the script it

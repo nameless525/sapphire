@@ -51,14 +51,13 @@ impl Versioned for Sound {
 /// What a sound is made as.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Synth {
-    /// A music stem: one part, a loop of whole bars that a score plays with its other stems.
+    /// A music or ambience loop, or a one-shot weather or ambience effect.
     Stem(Stem),
     /// A voice line: syllables with no words.
     Line(Line),
 }
 
-/// A loop of `bars` bars of `beats_per_bar` beats at `tempo_bpm`, which must be its score's. What rings
-/// past its end comes round at its start, so it has no seam.
+/// A part timed in bars. Only loops wrap their tails to the beginning.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stem {
@@ -385,7 +384,14 @@ impl Stem {
                     return problem("sound.part.seed", "0 makes no noise");
                 }
             }
-            Part::Chirp(chirp) => self.tune(&chirp.tune)?,
+            Part::Chirp(chirp) => {
+                self.tune(&chirp.tune)?;
+                for (beat, note) in chirp.tune.iter().enumerate() {
+                    if note.is_some_and(|n| crate::synth::hz(n) * 1.5 >= f64::from(SAMPLE_RATE) / 2.) {
+                        return problem(format!("sound.part.tune[{beat}]"), "the chirp sweeps past Nyquist");
+                    }
+                }
+            }
             Part::Thunder(thunder) => {
                 if thunder.seed == 0 {
                     return problem("sound.part.seed", "0 makes no noise");
@@ -416,10 +422,10 @@ impl Stem {
     }
 }
 
-/// MIDI's notes go to 127.
+/// All fundamental frequencies, including chirps at the top of the sweep, must be below Nyquist.
 fn notes(field: &str, notes: &[u8]) -> Result<(), Problem> {
-    match notes.iter().find(|&&note| note > 127) {
-        Some(note) => problem(field, format!("note {note} is past MIDI's 127")),
+    match notes.iter().find(|&&note| crate::synth::hz(note) >= f64::from(SAMPLE_RATE) / 2.) {
+        Some(note) => problem(field, format!("note {note} reaches or exceeds the Nyquist frequency")),
         None => Ok(()),
     }
 }

@@ -361,3 +361,52 @@ fn a_drum_pattern_needs_at_least_one_hit() {
         }
     }
 }
+
+#[test]
+fn a_chirps_last_pulse_cannot_wrap_into_an_opening_rest() {
+    for beats in [2, 4] {
+        let mut tune = vec![Some(80); beats];
+        tune[0] = None;
+        let file = generate(&Sound {
+            path: "chirp.ogg".into(),
+            sound: Synth::Stem(Stem {
+                tempo_bpm: 300.,
+                beats_per_bar: beats as u32,
+                bars: 1,
+                part: Part::Chirp(Chirp { tune }),
+            }),
+        })
+        .unwrap();
+        assert!(!file.looped);
+        assert_eq!(file.samples.len(), beats * 4800 + 480);
+        assert!(file.samples[beats * 4800..].iter().any(|x| x.abs() > 0.1));
+        let decoded = decode_vorbis(&file.bytes().unwrap()).unwrap();
+        assert!(decoded.samples[..480].iter().all(|x| x.abs() < 1e-4));
+    }
+}
+
+#[test]
+fn a_high_toll_omits_partials_that_would_fold_back() {
+    use std::f64::consts::TAU;
+    let sound = |note| Sound {
+        path: "toll.ogg".into(),
+        sound: Synth::Stem(Stem {
+            tempo_bpm: 120.,
+            beats_per_bar: 4,
+            bars: 1,
+            part: Part::Toll(Toll { notes: vec![note] }),
+        }),
+    };
+    assert!(generate(&sound(127)).is_err());
+    let samples = generate(&sound(112)).unwrap().samples;
+    let strength = |hz: f64| {
+        let (x, y) = samples.iter().enumerate().fold((0., 0.), |(x, y), (at, &sample)| {
+            let radians = TAU * hz * at as f64 / f64::from(SAMPLE_RATE);
+            (x + f64::from(sample) * radians.cos(), y + f64::from(sample) * radians.sin())
+        });
+        x.hypot(y) / samples.len() as f64
+    };
+    let freq = synth::hz(112);
+    assert!(strength(freq) > 0.01);
+    assert!(strength(f64::from(SAMPLE_RATE) - 2.5 * freq) < 0.001);
+}

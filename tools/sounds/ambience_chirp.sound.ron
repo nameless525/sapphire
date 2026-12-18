@@ -1,6 +1,4 @@
-// A bird's call (M6 U7): four pairs of quick chirps in a bar, a scatterer's one-shot. Not looped: its cue plays it
-// once. A chirp on every beat: with rests, some lengths decoded a few hundred frames long (the generator's check
-// refused them), so the bar is full.
+// Four pairs of quick chirps for a scatterer's one-shot bird call (M6 U7).
 (
     type: "sapphire::soundgen::Sound",
     version: 1,

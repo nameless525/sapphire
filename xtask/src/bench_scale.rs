@@ -511,7 +511,7 @@ test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
         let folder = std::env::temp_dir().join(format!("xtask_bench_batch_{}", std::process::id()));
         let batch = batch_lock(&folder).unwrap();
         let second = workspace::lock_file(&folder.join("batch.lock")).unwrap();
-        assert!(matches!(second.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        assert!(matches!(second.try_lock(), Err(fs::TryLockError::WouldBlock)));
         drop(batch);
         second.try_lock().unwrap();
         drop(second);

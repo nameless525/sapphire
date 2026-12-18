@@ -406,6 +406,7 @@ fn differences(
 #[ignore = "needs a GPU and a cook"]
 fn a_pane_shows_what_a_capture_does() {
     let gpu = device();
+    let mut failures = Vec::new();
     for (name, format) in [("sRGB framebuffer", SRGB), ("plain framebuffer", PLAIN)] {
         for (size, scale) in [((1200.0, 700.0), 1.0), ((1000.0, 640.0), 2.0), ((1101.0, 677.0), 1.5)] {
             let painter = Painter::new(&gpu, format);
@@ -420,16 +421,19 @@ fn a_pane_shows_what_a_capture_does() {
             let mut stage = capture_stage(&gpu, &mut harness);
             let frame = capture(&mut stage, &[pixels], |_, _| ());
             is_a_picture(&frame, &format!("{}x{}", pixels.0, pixels.1));
-            let (most, count, all) = differences(&frame, &shell, rect, scale, 0);
-            println!("{name}, scale {scale}, {pixels:?}: {count} of {all} pixels differ, by at most {most}");
-            assert_runs_agree(most, count, name);
+            drop(stage);
             // The pane against what the stage drew, which no other run of the renderer comes into.
             let drawn = read_texture(&gpu, view.frame().expect("drawn"));
             let (most, count, all) = differences(&drawn, &shell, rect, scale, 0);
             println!("  against its own frame: {count} of {all} differ, by at most {most}");
             assert_eq!((most, count), (0, 0), "{name}, scale {scale}, {pixels:?}");
+            let mut second = capture_stage(&gpu, &mut harness);
+            let again = capture(&mut second, &[pixels], |_, _| ());
+            let label = format!("{name}_{scale}_{}x{}", pixels.0, pixels.1);
+            failures.extend(compare_repeats(&frame, &again, &shell, rect, scale, &label));
         }
     }
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 /// A still view's textures are whole from its first frame, as a capture's are (M5 M4), the pane's and the stage a
@@ -4918,30 +4922,52 @@ fn capture_run(host: &Host, gpu: &Arc<GpuContext>, ran: &Ran) -> Image {
     image.expect("a frame")
 }
 
-/// Holds the viewport in `shell`, where a run ended, to `frame`, [`capture_run`]'s of `ran` on `host`'s cook, by
-/// [`assert_runs_agree`]. On a miss it captures the run on that cook again and says how far the two captures stand
-/// apart before it fails: as far as the pane from the first, and the renderer wobbles here; not at all, and the
-/// pane draws something else. The three are kept, as `viewport_<name>_{capture,again,shell}.png`.
-fn assert_draws_the_run(
-    (host, gpu, ran): (&Host, &Arc<GpuContext>, &Ran),
+/// An independent capture must be repeatable before it can judge the pane. Never
+/// substitute a closer second reference for the first.
+fn compare_repeats(
     frame: &Image,
-    (shell, rect): (&Image, egui::Rect),
+    again: &Image,
+    shell: &Image,
+    rect: egui::Rect,
+    scale: f32,
     name: &str,
-) {
-    let (most, count, all) = differences(frame, shell, rect, 1.0, 0);
-    println!("{name}: {count} of {all} pixels differ from a capture of its cook, by at most {most}");
-    if most > 1 || count > 4 {
-        let again = capture_run(host, gpu, ran);
-        let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, rect.size());
-        let (apart, pixels, _) = differences(frame, &again, whole, 1.0, 0);
-        println!(
-            "{name}: two captures of that run on one cook differ in {pixels} pixels, by at most {apart}"
-        );
-        for (image, which) in [(frame, "capture"), (&again, "again"), (shell, "shell")] {
-            keep(image, &format!("{name}_{which}"));
-        }
+) -> Option<String> {
+    let (most, count, _) = differences(frame, again, egui::Rect::ZERO, 1.0, 0);
+    let stable = agrees(most, count, &format!("{name}_references"), (1, 4));
+    let (most, count, _) = differences(frame, shell, rect, scale, 0);
+    let first = agrees(most, count, &format!("{name}_pane"), (1, 4));
+    let (most, count, _) = differences(again, shell, rect, scale, 0);
+    let second = agrees(most, count, &format!("{name}_pane_again"), (1, 4));
+    let reason = failure_of(stable, first, second)?;
+    for (image, which) in [(frame, "capture"), (again, "again"), (shell, "shell")] {
+        keep(image, &format!("{name}_{which}"));
     }
-    assert_runs_agree(most, count, name);
+    Some(format!("{name}: {reason}"))
+}
+
+fn failure_of(stable: bool, first: bool, second: bool) -> Option<&'static str> {
+    if !stable {
+        Some("renderer repeatability failed, pane parity unresolved")
+    } else if !first || !second {
+        Some("pane differs from repeatable captures")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn independent_capture_failure_is_distinct_from_a_stale_pane() {
+    let plain = Image { width: 10, pixels: vec![0; 400] };
+    let wrong = Image { width: 10, pixels: vec![5; 400] };
+    let matches = |a, b| {
+        let (most, count, _) = differences(a, b, egui::Rect::ZERO, 1.0, 0);
+        verdicts(most, count, (1, 4))[0]
+    };
+    let compare =
+        |again, pane| failure_of(matches(&plain, again), matches(&plain, pane), matches(again, pane));
+    assert_eq!(compare(&plain, &plain), None);
+    assert!(compare(&wrong, &plain).unwrap().contains("parity unresolved"));
+    assert!(compare(&plain, &wrong).unwrap().contains("pane differs"));
 }
 
 /// Exit test 9's graph clause (M6 T17b, Z1). The graph pane draws no stage, so its half is its live state, by value,
@@ -5064,7 +5090,8 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     is_a_picture(&frame, "graph_edit");
     let (most, count, _) = differences(&capture_run(&unedited_host, &gpu, &ran), &shell, rect, 1.0, 0);
     println!("graph_edit: {count} pixels differ from a capture of the unedited cook, by at most {most}");
-    assert_draws_the_run((&edited_host, &gpu, &ran), &frame, (&shell, rect), "graph_edit");
+    let again = capture_run(&edited_host, &gpu, &ran);
+    let edited = compare_repeats(&frame, &again, &shell, rect, 1.0, "graph_edit");
     assert!(most > 4 && count > 100, "the edit shows: {count} pixels, by at most {most}");
 
     let undone = r##"(version: 1, commands: [Undo, Save])"##;
@@ -5075,9 +5102,12 @@ fn a_graphs_edit_shows_on_its_pane_and_the_stage_after_its_cook() {
     let (shell, rect, live, ran) = run(&mut harness, &mut view);
     assert_eq!(live, alone(&unedited_host, &ran), "the live state undone");
     let frame = capture_run(&unedited_host, &gpu, &ran);
-    assert_draws_the_run((&unedited_host, &gpu, &ran), &frame, (&shell, rect), "graph_undone");
+    let again = capture_run(&unedited_host, &gpu, &ran);
+    let undone = compare_repeats(&frame, &again, &shell, rect, 1.0, "graph_undone");
     drop((harness, view));
     let _ = std::fs::remove_dir_all(dir);
+    let failures: Vec<_> = edited.into_iter().chain(undone).collect();
+    assert!(failures.is_empty(), "{failures:?}");
 }
 
 const WEATHER_DAY: &str = include_str!("zones/weather_day.zone.ron");

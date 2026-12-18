@@ -1657,7 +1657,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.voices.retain(Voice::live);
             self.confirm_starts();
         }
-        self.follow_bus_gains(frame.dt);
+        self.follow_bus_gains(frame.dt, state.plays().then_some(&frame.rooms));
         self.hear_speech(frame.dt, state);
         self.stats.latency = self.output_latency();
 
@@ -2634,7 +2634,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// volume with the snapshots' and the ducks' on top. The music's carries the
     /// player's volume too, as every voice does, since its stems' gains are the score's. A gain moving sends
     /// only steps a voice would; one come to rest is sent exactly.
-    fn follow_bus_gains(&mut self, dt: f32) {
+    fn follow_bus_gains(&mut self, dt: f32, rooms: Option<&Rooms<'_>>) {
         let (mix, voices, mouths) = (&self.mix, &self.voices, &self.mouths);
         for (level, (when, follow)) in self.levels.iter_mut().zip(mix.rules()) {
             // The loudest of the rule's voices: a line by its mouth at its playhead, anything else by being there.
@@ -2656,6 +2656,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 .fold(0.0, f32::max);
         }
         self.mix.step_ducks(&self.levels, dt);
+        let mut sends_changed = [false; Bus::ALL.len()];
         let music = BusId::category(Bus::Music).index();
         for (bus, sent) in self.sent.iter_mut().enumerate() {
             let player_db = if bus == music { self.bus_volume_db[Bus::Music.index()] } else { 0.0 };
@@ -2665,6 +2666,29 @@ impl<B: AudioBackend> AudioSystem<B> {
             if moved {
                 self.backend.set_bus_gain(BusId(bus as u16), gain_db, BUS_FADE);
                 sent.gain_db = gain_db;
+                if bus < sends_changed.len() && self.room_db[bus].is_some() {
+                    sends_changed[bus] = true;
+                }
+            }
+        }
+        // Placement determines who actually ducked the bus. Its pre-fader sends must follow
+        // that gain change in this same update, even when the previous gain was silence.
+        let Some(rooms) = rooms else { return };
+        if self.room.is_none() || !sends_changed.contains(&true) {
+            return;
+        }
+        for index in 0..self.voices.len() {
+            let voice = &self.voices[index];
+            let Mode::Real(slot) = voice.mode else { continue };
+            if !sends_changed[voice.bus.index()] {
+                continue;
+            }
+            let send_db = add_db(self.send_of(voice, rooms), self.followed(voice).send_db);
+            let voice = &mut self.voices[index];
+            voice.params.send_db = send_db;
+            if voice.sent.send_db != send_db {
+                voice.sent.send_db = send_db;
+                self.backend.set_voice(slot, voice.sent);
             }
         }
     }
@@ -4809,6 +4833,34 @@ mod tests {
         }
         assert_eq!(rooms_asked(&system.backend_mut().take_calls()), []);
         assert_eq!((system.stats().room_changes, system.stats().reverbs_unknown), (0, 1));
+    }
+
+    #[test]
+    fn a_room_send_follows_both_edges_of_a_duck_on_the_same_update() {
+        let mut system = speaker(1.0);
+        system.add_cue(OTHER, plain_cue());
+        let mut mix = shipped();
+        mix.ducking[0].attack = 0.0;
+        mix.ducking[0].release = 0.0;
+        system.set_mix(&mix).unwrap();
+        system.backend_mut().take_calls();
+        let mut rng = CueRng::new(1);
+        let rooms = shelter("shelter");
+        let effect = [CueRequest::new(OTHER, CueTarget::Flat)];
+        let room = at(rooms[0].position, &rooms, &[], &[]);
+        system.update(&AudioFrame { cues: &effect, speech: greet(1, false), ..room }, &mut rng);
+        let bus = BusId::category(Bus::Sfx);
+        for gain_db in [-4.0, 0.0] {
+            let calls = system.backend_mut().take_calls();
+            assert!(calls.contains(&MockCall::SetBusGain { bus, gain_db, fade: BUS_FADE }), "{calls:?}");
+            let send = calls.iter().find_map(|call| match call {
+                MockCall::SetVoice { slot: VoiceSlot(0), params } => Some(params.send_db),
+                _ => None,
+            });
+            assert_eq!(send, Some(-10.0 + gain_db), "{calls:?}");
+            system.update(&room, &mut rng);
+        }
+        assert!(system.backend().calls().is_empty());
     }
 
     /// M6 U5: a voice reaches the room's reverb by its bus's level, and only from the listener's space; with no

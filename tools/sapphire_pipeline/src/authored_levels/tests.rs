@@ -414,6 +414,35 @@ fn skin_alone(level: &ImportedMesh) -> ImportedMesh {
 }
 
 #[test]
+fn an_unused_first_vertex_of_a_far_level_stays_out_of_lod_zero() {
+    let (base, mut levels) = gltf_levels();
+    let far = &mut levels[0];
+    let mut unused = far.vertices[0];
+    unused.position = [19.0; 3];
+    far.vertices.insert(0, unused);
+    far.authored_outline.insert(0, false);
+    let skin = far.skin.as_mut().unwrap();
+    skin.weights.insert(0, skin.weights[0]);
+    for index in &mut far.indices {
+        *index += 1;
+    }
+    for target in &mut far.morph_targets {
+        for delta in &mut target.deltas {
+            delta.vertex += 1;
+        }
+    }
+    let mut joined = join(base.clone(), levels).unwrap();
+    let recovered = lod0(&joined);
+    assert_eq!(recovered, base);
+    let geometry = |mesh: &ImportedMesh| mesh.authored_geometry(PositionFormat::Unorm16, None, None, None);
+    assert_eq!(geometry(&recovered), geometry(&base));
+    bake::outline_normals(&mut joined, &authored().outline);
+    let mut standalone = base;
+    bake::outline_normals(&mut standalone, &authored().outline);
+    assert_eq!(lod0(&joined), standalone);
+}
+
+#[test]
 fn authored_levels_refuse_ambiguous_joints_and_remap_reordered_palettes() {
     let (mut base, mut levels) = gltf_levels();
     let mut far = levels.remove(0);

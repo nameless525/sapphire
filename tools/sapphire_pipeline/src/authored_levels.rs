@@ -402,6 +402,7 @@ pub fn join(mut lod0: ImportedMesh, levels: Vec<ImportedMesh>) -> Result<Importe
             .copied()
             .collect()
     };
+    lod0.lods[0].vertex_count = lod0.vertices.len() as u32;
     let (lod0_positions, lod0_triangles) = (rest_positions(&lod0, 0)?, triangles_of(&lod0));
     let (mut before_positions, mut before_triangles) = (lod0_positions.clone(), lod0_triangles.clone());
     let mut before_slots = used_slots(&lod0);
@@ -431,7 +432,7 @@ pub fn join(mut lod0: ImportedMesh, levels: Vec<ImportedMesh>) -> Result<Importe
                 material: slot_of[submesh.material as usize],
             })
             .collect();
-        lod0.lods.push(Lod { vertex_count: 0, error, submeshes });
+        lod0.lods.push(Lod { vertex_count: level.vertices.len() as u32, error, submeshes });
         lod0.indices.extend(level.indices.iter().map(|&index| first_vertex + index));
         let count = level.vertices.len();
         lod0.vertices.extend(level.vertices);
@@ -466,7 +467,8 @@ pub fn lod0(mesh: &ImportedMesh) -> ImportedMesh {
     let level1 = mesh.lods.get(1).map(|lod| &lod.submeshes);
     let first_index = level1.and_then(|submeshes| submeshes.iter().map(|s| s.first_index).min());
     let indices = first_index.map_or(mesh.indices.len(), |first| first as usize);
-    let vertices = mesh.indices[indices..].iter().min().map_or(mesh.vertices.len(), |&first| first as usize);
+    // A far level's first vertex need not be referenced by its triangles.
+    let vertices = if level1.is_some() { mesh.lods[0].vertex_count as usize } else { mesh.vertices.len() };
     let mut lod0 = mesh.clone();
     lod0.lods.truncate(1);
     lod0.indices.truncate(indices);

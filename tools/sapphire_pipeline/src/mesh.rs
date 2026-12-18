@@ -27,7 +27,9 @@ pub struct ImportedMesh {
     pub authored_outline: Vec<bool>,
     /// Every LOD's triangle lists.
     pub indices: Vec<u32>,
-    /// LOD0 first. Importers write LOD0 alone, with one submesh per source primitive.
+    /// LOD0 first. Importers write LOD0 alone, with one submesh per source primitive. Joining
+    /// authored levels records each level's own vertex count. Optimization replaces these counts
+    /// with the sizes of the cooked vertex prefixes.
     pub lods: Vec<Lod>,
     /// The material slots submeshes index, as the importer generated them from the source.
     pub materials: Vec<ImportedMaterial>,

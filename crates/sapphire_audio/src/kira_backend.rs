@@ -141,22 +141,29 @@ struct MixTracks {
 /// The music: the clock its stems start on and their fades wait on, and the stems.
 struct Music {
     clock: ClockHandle,
-    /// The segment playing's.
-    stems: Vec<VoiceHandle>,
+    /// Indexed by score position, including a hole for each stem the mixer refused.
+    stems: Vec<Option<VoiceHandle>>,
     /// The streamed stems' streams, which the clock waits for (M6 U8b).
     probes: Vec<Probe>,
     /// The segment a transition will enter (M6 U9), not yet played, and its streamed stems' streams.
     readied: Vec<Voice>,
     readied_probes: Vec<Probe>,
     /// The segment a transition left, fading out on the clock.
-    left: Vec<VoiceHandle>,
+    left: Vec<Option<VoiceHandle>>,
 }
 
 impl Music {
+    fn start_readied(&mut self, at: ClockTime, mut play: impl FnMut(Voice) -> Option<VoiceHandle>) {
+        for mut voice in self.readied.drain(..) {
+            voice.settings.start = Start::OnClock(at);
+            self.stems.push(play(voice));
+        }
+    }
+
     /// Ends the stems over `fade`, and those a transition left or readied. A dropped handle would leave its stem
     /// looping.
     fn end(&mut self, fade: Duration) {
-        for stem in self.stems.iter_mut().chain(&mut self.left) {
+        for stem in self.stems.iter_mut().chain(&mut self.left).flatten() {
             stem.stop(fade);
         }
         self.stems.clear();
@@ -740,7 +747,7 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
                 room: None,
             };
             match self.mix.buses[BusId::category(Bus::Music).index()].track.play(voice) {
-                Ok(handle) => self.music.stems.push(handle),
+                Ok(handle) => self.music.stems.push(Some(handle)),
                 Err(error) => {
                     tracing::warn!(target: LOG_TARGET, %error, "the mixer refused a stem");
                     self.music.end(Duration::ZERO);
@@ -796,29 +803,27 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
         let at = ClockTime::from_ticks_u64(&music.clock, beat);
         let fading = Tween { start_time: StartTime::ClockTime(at), duration: fade, ..Tween::default() };
         // Any still left from the transition before are silent by now.
-        for mut stem in music.left.drain(..) {
+        for mut stem in music.left.drain(..).flatten() {
             stem.stop(STOP_FADE);
         }
-        for stem in &mut music.stems {
+        for stem in music.stems.iter_mut().flatten() {
             stem.set(stem_params(SILENCE_DB), fading);
         }
         std::mem::swap(&mut music.stems, &mut music.left);
         music.probes.clear();
         music.readied_probes.clear();
         let track = &mut self.mix.buses[BusId::category(Bus::Music).index()].track;
-        for mut voice in music.readied.drain(..) {
-            voice.settings.start = Start::OnClock(at);
-            match track.play(voice) {
-                Ok(handle) => music.stems.push(handle),
-                Err(error) => {
-                    tracing::warn!(target: LOG_TARGET, %error, "the mixer refused a segment's stem")
-                }
+        music.start_readied(at, |voice| match track.play(voice) {
+            Ok(handle) => Some(handle),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "the mixer refused a segment's stem");
+                None
             }
-        }
+        });
     }
 
     fn end_left_segment(&mut self) {
-        for mut stem in self.music.left.drain(..) {
+        for mut stem in self.music.left.drain(..).flatten() {
             stem.stop(STOP_FADE);
         }
     }
@@ -832,13 +837,15 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     fn call_off_entry(&mut self, gains_db: &[f32]) {
         let music = &mut self.music;
         // Waiting on the clock, so they stop at once, unheard.
-        for mut stem in music.stems.drain(..) {
+        for mut stem in music.stems.drain(..).flatten() {
             stem.stop(STOP_FADE);
         }
         std::mem::swap(&mut music.stems, &mut music.left);
         // A tween now replaces the fade waiting for the clock.
         for (stem, &gain_db) in music.stems.iter_mut().zip(gains_db) {
-            stem.set(stem_params(gain_db), tween(VOICE_TWEEN));
+            if let Some(stem) = stem {
+                stem.set(stem_params(gain_db), tween(VOICE_TWEEN));
+            }
         }
     }
 
@@ -848,7 +855,7 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
 
     fn fade_stem(&mut self, stem: usize, gain_db: f32, beat: u64, fade: Duration) {
         let at = StartTime::ClockTime(ClockTime::from_ticks_u64(&self.music.clock, beat));
-        if let Some(stem) = self.music.stems.get_mut(stem) {
+        if let Some(Some(stem)) = self.music.stems.get_mut(stem) {
             stem.set(stem_params(gain_db), Tween { start_time: at, duration: fade, ..Tween::default() });
         }
     }
@@ -912,4 +919,31 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
 /// A stem at `gain_db`, as authored otherwise.
 fn stem_params(gain_db: f32) -> VoiceParams {
     VoiceParams { gain_db, ..VoiceParams::NEUTRAL }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OfflineOutput;
+
+    #[test]
+    fn a_refused_middle_stem_does_not_shift_later_fades() {
+        let sound = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000a0");
+        let mut backend = KiraBackend::<OfflineOutput>::new(48_000).expect("a mixer");
+        let samples = (0..4800).map(|n| (n as f32 * 0.1).sin() * 0.25).collect();
+        backend.add_sound(sound, &DecodedSound { sample_rate: 48_000, channels: 1, samples });
+        backend.ready_segment(&[StemStart { sound, gain_db: SILENCE_DB }; 3]).expect("three stems");
+        let track = &mut backend.mix.buses[BusId::category(Bus::Music).index()].track;
+        let at = ClockTime::from_ticks_u64(&backend.music.clock, 0);
+        let mut index = 0;
+        backend.music.start_readied(at, |voice| {
+            index += 1;
+            (index != 2).then(|| track.play(voice).expect("a stem"))
+        });
+        backend.play_music();
+        backend.fade_stem(1, 0.0, 0, Duration::ZERO);
+        assert!(backend.output_mut().render(2048).iter().all(|&sample| sample == 0.0));
+        backend.fade_stem(2, 0.0, 0, Duration::ZERO);
+        assert!(backend.output_mut().render(2048).iter().any(|sample| sample.abs() > 0.01));
+    }
 }

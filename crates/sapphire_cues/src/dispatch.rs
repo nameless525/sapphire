@@ -442,8 +442,11 @@ impl CueDispatcher {
         let events =
             table.events().iter().map(|row| EventFire::resolve(row, effects)).collect::<Result<_, _>>()?;
         self.rows = rows.collect::<Result<_, _>>()?;
+        // Index each cue's rows contiguously, with any side-specific rows last.
+        self.rows.sort_unstable_by_key(|row| (row.cue, row.on.is_some()));
         self.events = events;
         // What was said, and the cut-ins asked for, point into the old names.
+        self.lines.clear();
         self.said.clear();
         self.cutins.clear();
         self.line_keys = line_keys;
@@ -498,20 +501,31 @@ impl CueDispatcher {
         self.stats.cues += 1;
         let hit = site.hit();
         let weight = hit.map(|hit| hit.weight);
-        // Whose side its subject is on (M6 W27), asked only for a cue whose rows tell.
-        let sided = self.rows.iter().any(|row| row.cue == cue && row.on.is_some());
-        let side = match site {
-            Site::Actor { actor, hit } if sided => {
-                (step.stand_of)(hit.map_or(actor, |hit| hit.target)).and_then(|stand| stand.side)
-            }
-            _ => None,
+        let first = self.rows.partition_point(|row| row.cue < cue);
+        let candidates = &self.rows[first..];
+        let rows = &candidates[..candidates.partition_point(|row| row.cue == cue)];
+        let subject = std::cell::LazyCell::new(|| match site {
+            Site::Actor { actor, hit } => (step.stand_of)(hit.map_or(actor, |hit| hit.target)),
+            Site::Place(_) => None,
+        });
+        let side = if rows.last().is_some_and(|row| row.on.is_some()) {
+            subject.and_then(|stand| stand.side)
+        } else {
+            None
         };
-        let Some(row) = find_row(&self.rows, cue, weight, side).copied() else {
+        let Some(row) = find_row(rows, weight, side).copied() else {
             self.stats.unmatched += 1;
             return;
         };
-        for effect in row.effects.iter().flatten() {
-            self.fire_effect(effect, site, step);
+        if row.effects[0].is_some() {
+            let stand = *subject;
+            let striker = match site {
+                Site::Actor { actor, hit: Some(hit) } if actor != hit.target => (step.stand_of)(actor),
+                _ => stand,
+            };
+            for effect in row.effects.iter().flatten() {
+                self.fire_effect(effect, site, stand, striker, step);
+            }
         }
         for sound in row.sounds.iter().flatten() {
             self.queue_sound(*sound, site);
@@ -578,13 +592,17 @@ impl CueDispatcher {
         }
     }
 
-    fn fire_effect(&mut self, effect: &RowEffect, site: Site, step: &mut CueStep<'_>) {
+    fn fire_effect(
+        &mut self,
+        effect: &RowEffect,
+        site: Site,
+        stand: Option<Stand>,
+        striker: Option<Stand>,
+        step: &mut CueStep<'_>,
+    ) {
         let (placement, owner, strike, ground, tint) = match site {
             Site::Actor { actor, hit } => {
                 let subject = hit.map_or(actor, |hit| hit.target);
-                let stand = (step.stand_of)(subject);
-                // Whose blow it is.
-                let striker = if subject == actor { stand } else { (step.stand_of)(actor) };
                 let facing = |stand: Stand| {
                     Placement::turned(stand.feet, sapphire_math::det::quat_from_rotation_y(stand.yaw))
                 };
@@ -606,7 +624,7 @@ impl CueDispatcher {
                 // Where its beams reach (M6 N6): the blow's other end, where it lands, or from where it lands, the
                 // middle of the one who struck it. A cue without a hit knows no other end.
                 let target = hit.and_then(|hit| match effect.at {
-                    EffectPlace::Hit => (step.stand_of)(actor).map(|stand| stand.feet.lerp(stand.crown, 0.5)),
+                    EffectPlace::Hit => striker.map(|stand| stand.feet.lerp(stand.crown, 0.5)),
                     _ => Some(hit.point),
                 });
                 let placement = placement.map(|placement| match target {
@@ -792,7 +810,8 @@ impl CueDispatcher {
     /// real seconds after the last: forgets them, so a capture or a bench with no audio just never hears them,
     /// and tells `rumble` what changed. `()` is no rumble.
     pub fn end_frame(&mut self, dt: f32, rumble: &mut dyn RumbleSink) {
-        self.seconds += f64::from(dt.max(0.0));
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.seconds += f64::from(dt);
         self.clear_requests();
         self.mixer.update(dt, rumble);
     }
@@ -851,6 +870,9 @@ impl CueDispatcher {
     /// own (`FlashRank::Ultimate`) within its second, so the chop doesn't count again in the second its
     /// cut-in already counted in.
     pub fn note_cutin(&mut self, length: f32) {
+        if !length.is_finite() || length <= 0. {
+            return;
+        }
         self.flashes.note(self.seconds, length, FlashRank::Ordinary);
         self.flashes.cutin = Some(self.seconds);
     }
@@ -859,7 +881,7 @@ impl CueDispatcher {
     /// ordinary flash of the table's is ([`FlashRank::Ordinary`]), and taken as let through if it may show: a
     /// lightning strike's, its stroke and return stroke together (M6 Z3).
     pub fn admit_flash(&mut self, length: f32) -> bool {
-        self.flashes.admit(self.seconds, length, FlashRank::Ordinary)
+        length.is_finite() && length > 0. && self.flashes.admit(self.seconds, length, FlashRank::Ordinary)
     }
 }
 
@@ -973,12 +995,9 @@ impl FlashRate {
 /// (M6 W27), then one with the weight, then one with neither. A row never fires for a weight or a side it doesn't say.
 /// Two rows never tie: `CueTable::new` refuses a second row of one cue, weight and side, and the dispatcher reads
 /// only tables it made. Rows are few, and a frame's cues fewer.
-fn find_row(rows: &[Row], cue: Name, weight: Option<Weight>, side: Option<Side>) -> Option<&Row> {
-    let takes = |row: &&Row| {
-        row.cue == cue
-            && (row.weight.is_none() || row.weight == weight)
-            && (row.on.is_none() || row.on == side)
-    };
+fn find_row(rows: &[Row], weight: Option<Weight>, side: Option<Side>) -> Option<&Row> {
+    let takes =
+        |row: &&Row| (row.weight.is_none() || row.weight == weight) && (row.on.is_none() || row.on == side);
     rows.iter().filter(takes).max_by_key(|row| (row.on.is_some(), row.weight.is_some()))
 }
 
@@ -1001,10 +1020,13 @@ fn center_of(center: ScreenCenter, hit: Option<HitCue>, view_projection: Mat4) -
 /// `point` on screen, in texture coordinates, held to the frame. `None` behind the camera.
 fn screen_point(view_projection: Mat4, point: Vec3) -> Option<Vec2> {
     let clip = view_projection * point.extend(1.0);
-    if clip.w <= 0.0 {
+    if !clip.is_finite() || clip.w <= 0.0 {
         return None;
     }
     let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
     Some(Vec2::new(x * 0.5 + 0.5, 0.5 - y * 0.5).clamp(Vec2::ZERO, Vec2::ONE))
 }
 
@@ -1398,6 +1420,7 @@ mod tests {
         let rows = ["hurt_light", "hurt_heavy", "heavy_hit"].map(|preset| pushing(preset, preset));
         let mut dispatcher = dispatcher(rows.to_vec());
         let mut sinks = Sinks::new();
+        dispatcher.end_frame(f32::INFINITY, &mut ());
         let cues = ["hurt_light", "hurt_light", "hurt_heavy", "heavy_hit", "hurt_light", "hurt_heavy"];
         let mut shown = Vec::new();
         for (tick, cue) in cues.into_iter().enumerate() {
@@ -2357,5 +2380,81 @@ mod tests {
                 assert_eq!(variants | preset.post_variants(), variants, "{}", screen.preset);
             }
         }
+    }
+
+    #[test]
+    fn public_flashes_and_projection_ignore_invalid_samples() {
+        let mut dispatch = dispatcher(vec![with_sound("hit")]);
+        for length in [0., -1., f32::NAN, f32::INFINITY] {
+            dispatch.note_cutin(length);
+            assert!(!dispatch.admit_flash(length));
+        }
+        dispatch.end_frame(f32::INFINITY, &mut ());
+        assert!(dispatch.admit_flash(0.02));
+        for _ in 0..5 {
+            dispatch.end_frame(0.1, &mut ());
+            assert!(!dispatch.admit_flash(0.02));
+        }
+        for w in [f32::NAN, f32::INFINITY, f32::MIN_POSITIVE] {
+            let mut matrix = Mat4::IDENTITY;
+            matrix.w_axis.w = w;
+            assert_eq!(screen_point(matrix, Vec3::X * 10.), None);
+        }
+    }
+
+    #[test]
+    fn a_table_change_retires_pending_speech_and_caption_together() {
+        let mut dispatcher = dispatcher(vec![CueRow { line: Some("before".into()), ..row("speak") }]);
+        let mut sinks = Sinks::new();
+        sinks.read(&mut dispatcher, 1, &[event("speak", None)]);
+        for valid in [false, true] {
+            let mut next = CueRow { line: Some("after".into()), ..row("speak") };
+            if !valid {
+                next.shake = Some(ShakeFire { preset: "missing".into(), strength: 1. });
+            }
+            let table = CueTable::new(vec![next]).unwrap();
+            let result = dispatcher.resolve(
+                &table,
+                &VfxLibrary::default_effects(),
+                &sinks.presets,
+                &CameraTuning::default_tuning(),
+            );
+            assert_eq!(result.is_ok(), valid);
+            if valid {
+                assert!(dispatcher.lines().is_empty() && dispatcher.said().len() == 0);
+                sinks.read(&mut dispatcher, 2, &[event("speak", None)]);
+            }
+            let key = if valid { "after" } else { "before" };
+            assert_eq!(dispatcher.lines().len(), 1);
+            assert_eq!(dispatcher.lines()[0].line, LineKey::of(key));
+            assert_eq!(dispatcher.said().next().unwrap().key, key);
+        }
+    }
+
+    #[test]
+    fn a_sided_hit_reads_each_actor_once_across_effects() {
+        let mut action = with_effect("cut", EffectPlace::Hit, EffectOwner::World);
+        action.on = Some(Side::Ours);
+        action.effects.push(EffectFire { at: EffectPlace::Striker, ..action.effects[0].clone() });
+        let mut dispatcher = dispatcher(vec![with_sound("unrelated"), action]);
+        let mut sinks = Sinks::new();
+        let asked = std::cell::Cell::new([0; 2]);
+        let stand_of = |actor| {
+            let mut counts = asked.get();
+            counts[usize::from(actor == TARGET)] += 1;
+            asked.set(counts);
+            Some(Stand::standing(Vec3::ZERO, 1., 0.).on_side(Some(Side::Ours)))
+        };
+        let mut step = CueStep {
+            vfx: &mut sinks.vfx,
+            screen: &mut sinks.screen,
+            presets: &sinks.presets,
+            shakes: &mut sinks.shakes,
+            view_projection: Mat4::IDENTITY,
+            stand_of: &stand_of,
+        };
+        dispatcher.read_step(1, [event("cut", Some(hit(Weight::Heavy)))], &mut step);
+        assert_eq!(asked.get(), [1, 1]);
+        assert_eq!(dispatcher.stats().effects, 2);
     }
 }

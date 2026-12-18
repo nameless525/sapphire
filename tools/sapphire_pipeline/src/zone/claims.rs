@@ -46,13 +46,14 @@ impl Volume {
         let world = self.center.abs().max(position.abs()).max_element();
         let tolerance = (f32::EPSILON * (2.0 * world + 4.0 * local.abs().max_element())).min(0.004);
         let inset = |radius: f32| radius - tolerance.min(radius * 0.01);
+        let square = |value: f32| value * value;
         match shape {
             CookedShape::Box { half_extents } => local.abs().cmplt(Vec3::from(half_extents.map(inset))).all(),
             CookedShape::Capsule { half_height, radius } => {
                 let along = local.y.clamp(-half_height, half_height);
-                (local - Vec3::Y * along).length_squared() < inset(radius).powi(2)
+                (local - Vec3::Y * along).length_squared() < square(inset(radius))
             }
-            CookedShape::Sphere { radius } => local.length_squared() < inset(radius).powi(2),
+            CookedShape::Sphere { radius } => local.length_squared() < square(inset(radius)),
             CookedShape::Mesh { .. } => false,
         }
     }

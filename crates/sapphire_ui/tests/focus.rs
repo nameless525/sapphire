@@ -552,3 +552,44 @@ fn a_clipped_confirm_reveals_before_it_activates() {
     assert_eq!(last.focused(), "row5");
     assert!(last.tree.focus_in_view());
 }
+
+#[test]
+fn transparent_controls_are_skipped_and_a_close_ends_input_immediately() {
+    let mut show = Show::new(
+        r#"nodes: [
+        (name: "root"),
+        (name: "clear", parent: "root", opacity: 0),
+        (name: "skip", parent: "clear", focus: (first: true), layout: (height: Points(60))),
+        (name: "go", parent: "root", focus: (fires: "done"), layout: (height: Points(60))),
+    ],
+    states: [(name: "open", input: true), (name: "closed")],
+    transitions: [(from: "open", on: "done", to: "closed")],"#,
+    );
+    assert_eq!(show.focused(), "go");
+    assert_eq!(show.step(UiStep::Up), "go");
+    let point = show.center("go");
+    let pointers = [finger(UiPointerPhase::Down, point, 0.1), finger(UiPointerPhase::Up, point, 0.2)];
+    show.tree
+        .input(&UiInput { pointers: &pointers, confirm: true, back: true, ..Default::default() }, at(0.2));
+    let events: Vec<_> = show.tree.drain_events().collect();
+    assert_eq!(show.activated(&events), ["go"]);
+    assert!(!events.contains(&UiEvent::Back));
+}
+
+#[test]
+fn a_press_can_drag_an_ancestor_but_not_a_list_behind_it() {
+    let top = r#"(name: "button", parent: "root", focus: (),
+        layout: (anchored: (left: Points(0), top: Points(0), bottom: Auto, right: Auto),
+                 width: Points(200), height: Points(100))),"#;
+    let mut show = Show::new(&LIST.replace("],", &format!("{top}],")));
+    let point = show.center("button");
+    show.pointers(
+        0.5,
+        &[
+            finger(UiPointerPhase::Down, point, 0.1),
+            finger(UiPointerPhase::Move, point - Vec2::new(0., 30.), 0.2),
+        ],
+    );
+    show.frame(1.);
+    assert_eq!(offset(&show), 0.);
+}

@@ -131,6 +131,14 @@ pub enum UiHit {
     Focusable(UiNodeId),
 }
 
+/// Only the foremost hit and its ancestors can own a press or drag.
+#[derive(Default)]
+struct Targets {
+    hit: Option<UiHit>,
+    inset: Option<u32>,
+    scroller: Option<u32>,
+}
+
 /// A pointer held down.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Hold {
@@ -156,14 +164,19 @@ impl UiTree {
     pub fn input(&mut self, input: &UiInput<'_>, now: Timestamp) {
         profiling::scope!("UiTree::input");
         self.player.advance(now, &mut self.nodes);
-        let open = self.player.accepts_input();
-        for &pointer in input.pointers {
-            self.pointer(pointer, open);
-        }
-        if !open {
+        if !self.player.accepts_input() {
+            self.cancel_pointer();
             return;
         }
+        for &pointer in input.pointers {
+            self.pointer(pointer);
+            if !self.player.accepts_input() {
+                self.cancel_pointer();
+                return;
+            }
+        }
         if let Some(step) = input.step {
+            self.hover = None;
             self.focus_shown = true;
             self.step(step, now);
         }
@@ -173,17 +186,21 @@ impl UiTree {
             self.focus_shown = true;
             if self.focus_in_view() {
                 self.activate(focus, now);
+                if !self.player.accepts_input() {
+                    self.cancel_pointer();
+                    return;
+                }
             } else {
                 // A wheel or a finger can leave focus behind. The first confirm brings it back.
                 self.reveal(focus, now);
             }
         }
-        if input.scroll != Vec2::ZERO {
+        if input.scroll.is_finite() && input.scroll != Vec2::ZERO {
             self.scroll_by(input.scroll, now);
         }
         if input.back {
             self.events.push(UiEvent::Back);
-            self.player.fire("back", now, &mut self.nodes);
+            self.fire("back", now);
         }
     }
 
@@ -205,6 +222,7 @@ impl UiTree {
         self.focus.is_some_and(|at| {
             let node = &self.nodes[at as usize];
             node.visible
+                && node.final_opacity > 0.0
                 && super::paint::on_screen(node.screen, node.own_mask, self.size)
                 && super::paint::on_screen(node.screen, None, self.size)
         })
@@ -225,8 +243,7 @@ impl UiTree {
     /// Moves focus to `node`, which a game does on opening a screen where the player left it. Whether it
     /// takes focus and is shown.
     pub fn set_focus(&mut self, node: UiNodeId, now: Timestamp) -> bool {
-        let shown = &self.nodes[node.0 as usize];
-        if shown.focus.is_none() || !shown.visible {
+        if self.nodes[node.0 as usize].focus.is_none() || !self.can_focus(node.0) {
             return false;
         }
         self.move_focus(Some(node.0), now);
@@ -242,10 +259,17 @@ impl UiTree {
     /// What's at `point`, by the last frame's picture: see [`UiHit`].
     #[must_use]
     pub fn hit(&self, point: Vec2) -> UiHit {
+        self.targets(point).hit.unwrap_or(UiHit::Nothing)
+    }
+
+    fn targets(&self, point: Vec2) -> Targets {
         for at in (0..self.nodes.len()).rev() {
             let node = &self.nodes[at];
-            let shows =
-                node.look.is_some() || node.text.is_some() || node.focus.is_some() || node.inset.is_some();
+            let shows = node.look.is_some()
+                || node.text.is_some()
+                || node.focus.is_some()
+                || node.inset.is_some()
+                || node.scroll.is_some_and(|scroll| scroll.extent > 0.);
             if !shows || !node.visible || node.final_opacity <= 0.0 || !node.screen.contains(point) {
                 continue;
             }
@@ -255,36 +279,46 @@ impl UiTree {
             {
                 continue;
             }
-            let mut walk = Some(at);
+            let mut targets = Targets::default();
+            let mut walk = Some(at as u32);
             while let Some(index) = walk {
-                let over = &self.nodes[index];
+                let over = &self.nodes[index as usize];
                 if over.focus.is_some() {
-                    return UiHit::Focusable(UiNodeId(index as u32));
+                    targets.hit.get_or_insert(UiHit::Focusable(UiNodeId(index)));
                 }
-                walk = over.parent.map(|parent| parent as usize);
+                if over.screen.contains(point) {
+                    if over.inset.is_some() {
+                        targets.inset.get_or_insert(index);
+                    }
+                    if over.scroll.is_some_and(|scroll| scroll.extent > 0.) {
+                        targets.scroller.get_or_insert(index);
+                    }
+                }
+                walk = over.parent;
             }
-            return UiHit::Surface;
+            targets.hit.get_or_insert(UiHit::Surface);
+            return targets;
         }
-        UiHit::Nothing
+        Targets::default()
     }
 
-    fn pointer(&mut self, pointer: UiPointer, open: bool) {
+    fn pointer(&mut self, pointer: UiPointer) {
         let UiPointer { id, kind, phase, position, at } = pointer;
         if kind == UiPointerKind::Mouse {
             self.hover = Some(position);
         }
         let held = self.hold.is_some_and(|hold| hold.id == id && hold.kind == kind);
         match phase {
-            UiPointerPhase::Down if open && self.hold.is_none() => self.press(pointer),
+            UiPointerPhase::Down if self.hold.is_none() => self.press(pointer),
             UiPointerPhase::Move if held => self.drag(position, at),
             // Hovering is the mouse's: a finger is only anywhere while it's down.
-            UiPointerPhase::Move if open && kind == UiPointerKind::Mouse && self.hold.is_none() => {
+            UiPointerPhase::Move if kind == UiPointerKind::Mouse && self.hold.is_none() => {
                 if let UiHit::Focusable(node) = self.hit(position) {
                     self.focus_shown = true;
                     self.move_focus(Some(node.0), at);
                 }
             }
-            UiPointerPhase::Up if held => self.release(position, at, open),
+            UiPointerPhase::Up if held => self.release(position, at),
             UiPointerPhase::Cancel if held => self.hold = None,
             _ => {}
         }
@@ -292,9 +326,10 @@ impl UiTree {
 
     fn press(&mut self, pointer: UiPointer) {
         let UiPointer { id, kind, position, at, .. } = pointer;
-        let node = match self.hit(position) {
-            UiHit::Focusable(node) => Some(node.0),
-            UiHit::Surface | UiHit::Nothing => None,
+        let targets = self.targets(position);
+        let node = match targets.hit {
+            Some(UiHit::Focusable(node)) => Some(node.0),
+            _ => None,
         };
         if let Some(node) = node {
             // A finger on a phone shows what it's pressing, and no highlight stays behind it.
@@ -302,9 +337,8 @@ impl UiTree {
             self.move_focus(Some(node), at);
         }
         // An inset under a finger takes its drag, to turn what stands in it, over a scroller it's in.
-        let inset =
-            self.inset_at(position).and_then(|inset| Some((inset, self.inset_yaw(inset)?, position.x)));
-        let scroller = if inset.is_some() { None } else { self.scroller_at(position) };
+        let inset = targets.inset.and_then(|inset| Some((inset, self.inset_yaw(inset)?, position.x)));
+        let scroller = if inset.is_some() { None } else { targets.scroller };
         if node.is_none() && inset.is_none() && scroller.is_none() {
             // A finger working the fight under a HUD must leave the HUD's buttons free.
             return;
@@ -371,7 +405,7 @@ impl UiTree {
         hold.last_at = at;
     }
 
-    fn release(&mut self, position: Vec2, at: Timestamp, open: bool) {
+    fn release(&mut self, position: Vec2, at: Timestamp) {
         let Some(hold) = self.hold.take() else { return };
         if hold.dragging {
             if let Some(scroller) = hold.scroller
@@ -382,8 +416,7 @@ impl UiTree {
             }
             return;
         }
-        if open
-            && let Some(node) = hold.node
+        if let Some(node) = hold.node
             && self.hit(position) == UiHit::Focusable(UiNodeId(node))
         {
             self.activate(node, at);
@@ -400,7 +433,7 @@ impl UiTree {
         // Lent out for the call, which moves what the node belongs to.
         let rule = self.nodes[node as usize].focus.as_mut().and_then(|focus| focus.fires.take());
         if let Some(event) = rule {
-            self.player.fire(&event, now, &mut self.nodes);
+            self.fire(&event, now);
             if let Some(focus) = &mut self.nodes[node as usize].focus {
                 focus.fires = Some(event);
             }
@@ -429,7 +462,7 @@ impl UiTree {
             UiStep::Right => rule.right,
         };
         if let Some(named) = named
-            && self.nodes[named as usize].visible
+            && self.can_focus(named)
         {
             return Some(named);
         }
@@ -437,7 +470,7 @@ impl UiTree {
         let mut best = None;
         for &at in &self.focusable {
             let node = &self.nodes[at as usize];
-            if at == from || !node.visible {
+            if at == from || !self.can_focus(at) {
                 continue;
             }
             let Some((gap, across, centers)) = step.distance(rect, node.rect) else { continue };
@@ -491,27 +524,17 @@ impl UiTree {
         }
     }
 
-    /// The scroller a wheel or a finger at `point` moves: the innermost one under it.
-    fn scroller_at(&self, point: Vec2) -> Option<u32> {
-        (0..self.nodes.len()).rev().map(|at| at as u32).find(|&at| {
-            let node = &self.nodes[at as usize];
-            node.scroll.as_ref().is_some_and(|scroll| scroll.extent > 0.0)
-                && node.visible
-                && node.screen.contains(point)
-                && node.own_mask.is_none_or(|[x0, y0, x1, y1]| {
-                    point.x >= x0 && point.y >= y0 && point.x <= x1 && point.y <= y1
-                })
-        })
-    }
-
     /// Goes through what the pointer is over, or else what holds focus, or else the first thing that
     /// scrolls.
     fn scroll_by(&mut self, amount: Vec2, now: Timestamp) {
+        let active = |node: &super::Node| {
+            node.visible && node.final_opacity > 0. && node.scroll.is_some_and(|scroll| scroll.extent > 0.)
+        };
         let around_focus = || {
             let mut walk = self.focus;
             while let Some(at) = walk {
                 let node = &self.nodes[at as usize];
-                if node.scroll.is_some() {
+                if active(node) {
                     return Some(at);
                 }
                 walk = node.parent;
@@ -520,9 +543,9 @@ impl UiTree {
         };
         let scroller = self
             .hover
-            .and_then(|point| self.scroller_at(point))
+            .and_then(|point| self.targets(point).scroller)
             .or_else(around_focus)
-            .or_else(|| self.nodes.iter().position(|node| node.scroll.is_some()).map(|at| at as u32));
+            .or_else(|| self.nodes.iter().position(active).map(|at| at as u32));
         let Some(scroller) = scroller else { return };
         let Some(scroll) = &mut self.nodes[scroller as usize].scroll else { return };
         let along = scroll.along(amount);
@@ -531,18 +554,31 @@ impl UiTree {
         scroll.go_to(scroll.target() + along, now);
     }
 
+    /// A fade can start at zero, but structural opacity is independent of its timeline.
+    fn can_focus(&self, at: u32) -> bool {
+        let mut walk = Some(at);
+        while let Some(index) = walk {
+            let node = &self.nodes[index as usize];
+            if !node.visible || node.opacity <= 0. || node.bound_opacity <= 0. {
+                return false;
+            }
+            walk = node.parent;
+        }
+        true
+    }
+
     /// Keeps focus on something shown: what held it may have just gone away.
     pub(super) fn settle_focus(&mut self) {
-        let good = self.focus.is_some_and(|at| self.nodes[at as usize].visible);
+        let good = self.focus.is_some_and(|at| self.can_focus(at));
         if good {
             return;
         }
         let from = self.focus;
-        let visible = |at: &&u32| self.nodes[**at as usize].visible;
+        let visible = |at: &&u32| self.can_focus(**at);
         let next =
             from.and_then(|from| self.focusable.iter().filter(visible).find(|at| **at > from))
                 .or_else(|| {
-                    self.first.filter(|at| self.nodes[*at as usize].visible).as_ref().map(|_| {
+                    self.first.filter(|at| self.can_focus(*at)).as_ref().map(|_| {
                         self.focusable.iter().find(|at| Some(**at) == self.first).expect("one of them")
                     })
                 })
@@ -620,7 +656,7 @@ impl UiTree {
         }
         self.focusable
             .iter()
-            .filter(|at| self.nodes[**at as usize].visible && !reached.contains(at))
+            .filter(|at| self.can_focus(**at) && !reached.contains(at))
             .map(|at| &*self.nodes[*at as usize].name)
             .collect()
     }

@@ -10,7 +10,6 @@
 
 use sapphire_assets::ui::UiInset;
 use sapphire_look::UiQuad;
-use sapphire_math::Vec2;
 
 use super::paint::{on_screen, snapped};
 use super::{UiNodeId, UiTree};
@@ -103,18 +102,6 @@ impl UiTree {
                 inset.yaw = (inset.yaw + across * inset.setup.turn).rem_euclid(360.0);
             }
         }
-    }
-
-    /// The topmost inset under `point`, by the last frame's picture.
-    pub(super) fn inset_at(&self, point: Vec2) -> Option<u32> {
-        (0..self.nodes.len()).rev().find_map(|at| {
-            let node = &self.nodes[at];
-            let inside = node.screen.contains(point)
-                && node.own_mask.is_none_or(|[x0, y0, x1, y1]| {
-                    point.x >= x0 && point.y >= y0 && point.x <= x1 && point.y <= y1
-                });
-            (node.inset.is_some() && node.visible && node.final_opacity > 0.0 && inside).then_some(at as u32)
-        })
     }
 
     /// Inset `node`'s yaw, `moved` points across from where a drag started at `start` degrees.

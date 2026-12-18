@@ -594,7 +594,11 @@ impl UiTree {
     /// Gives the screen's machine an event. Whether it moved: an event with no transition from the
     /// current state does nothing.
     pub fn fire(&mut self, event: &str, now: Timestamp) -> bool {
-        self.player.fire(event, now, &mut self.nodes)
+        let fired = self.player.fire(event, now, &mut self.nodes);
+        if !self.player.accepts_input() {
+            self.cancel_pointer();
+        }
+        fired
     }
 
     /// The state the screen's machine is in, if the document has one.

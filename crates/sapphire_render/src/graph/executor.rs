@@ -88,8 +88,8 @@ struct Job<'g, 'f> {
     record: Option<RecordFn<'f>>,
     /// Its position among the running passes: its timestamp pair.
     order: u32,
-    /// The encoder it records into.
-    command_buffer: u32,
+    /// First pass of an actual recording run, including one cut at a raw encoder.
+    starts_buffer: bool,
     /// Whether its timestamps were written.
     timed: bool,
 }
@@ -155,7 +155,7 @@ impl GraphExecutor {
                 pass: &shape.passes[index],
                 record: records[index].take(),
                 order: order as u32,
-                command_buffer: 0,
+                starts_buffer: false,
                 timed: false,
             })
             .collect();
@@ -180,7 +180,7 @@ impl GraphExecutor {
             self.submitted = submitted.or(self.submitted.take());
             self.stats = self.frame_stats(shape.passes.len(), jobs.len());
             if let Some(report) = &mut self.report {
-                report.fill(&shape, &self.plan, |order| jobs[order as usize].command_buffer);
+                report.fill(&shape, &self.plan, |order| order);
             }
             return Ok(());
         }
@@ -215,8 +215,7 @@ impl GraphExecutor {
                     let length = run_length(rest.iter().map(|job| job.pass.weight), left, runs);
                     let (chunk, tail) = rest.split_at_mut(length);
                     rest = tail;
-                    for job in chunk.iter_mut() {
-                        job.command_buffer = encoder as u32;
+                    for job in chunk.iter() {
                         left -= u64::from(job.pass.weight);
                     }
                     let recorder = &recorder;
@@ -229,7 +228,12 @@ impl GraphExecutor {
         let timed = recorder.queries.is_some();
         self.stats = self.frame_stats(shape.passes.len(), command_buffers.len());
         if let Some(report) = &mut self.report {
-            report.fill(&shape, &self.plan, |order| jobs[order as usize].command_buffer);
+            // Chunks submit in order, but a raw pass may have split one into several buffers.
+            let mut buffer = 0;
+            report.fill(&shape, &self.plan, |order| {
+                buffer += u32::from(order != 0 && jobs[order as usize].starts_buffer);
+                buffer
+            });
         }
         if timed && let Some(timer) = &mut self.timer {
             let mut passes = jobs.iter().map(|job| (job.pass.name, job.timed));
@@ -279,8 +283,7 @@ impl GraphExecutor {
         let recorder =
             Recorder { device: gpu.device(), labels: gpu.label("").is_some(), textures, accesses, queries };
         let mut submitted = None;
-        for (index, job) in jobs.iter_mut().enumerate() {
-            job.command_buffer = index as u32;
+        for job in jobs.iter_mut() {
             let pass = job.pass.name;
             tracing::debug!(target: LOG_TARGET, frame, pass, "pass: recording and submitting");
             let buffers = recorder.record(std::slice::from_mut(job));
@@ -442,6 +445,9 @@ impl Recorder<'_> {
         loop {
             let (end, raw) = next_run(start, jobs.len(), |index| jobs[index].pass.raw_encoder);
             let run = &mut jobs[start..end];
+            if let Some(first) = run.first_mut() {
+                first.starts_buffer = true;
+            }
             buffers.push(if raw { self.record_raw(&mut run[0]) } else { self.record_run(run) });
             if end == jobs.len() {
                 return buffers;

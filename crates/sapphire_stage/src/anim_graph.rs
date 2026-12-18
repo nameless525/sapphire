@@ -769,10 +769,6 @@ impl GraphDriver {
     pub(crate) fn pose_frame(&mut self, input: &GraphInput, clips: &ClipTable<'_>, place: Mat4) -> bool {
         let mut turning = None;
         let mut receiving = None;
-        if input.cut || input.locomotion.grounded {
-            self.prepared_takeoff = !input.cut
-                && (input.locomotion.preparing_jump || input.locomotion.moving_jump_preparation.is_some());
-        }
         if let Some(ik) = &mut self.ik {
             ik.take_time(input.ticks);
             let feet = if input.locomotion.grounded { ik.feet_weight() } else { 0.0 };
@@ -789,8 +785,13 @@ impl GraphDriver {
         let evaluated = self.player.evaluate_with_support(input, clips, clips.version(), receiving, support);
         let teleports = self.player.teleports();
         let jumped = teleports != self.teleports;
-        if jumped {
+        if input.locomotion.grounded {
+            self.prepared_takeoff =
+                input.locomotion.preparing_jump || input.locomotion.moving_jump_preparation.is_some();
+        } else if jumped || input.cut {
             self.prepared_takeoff = false;
+        }
+        if jumped {
             self.teleports = teleports;
             if let Some(springs) = &mut self.springs {
                 springs.reset();

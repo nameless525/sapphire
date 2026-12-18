@@ -81,6 +81,7 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
     );
 
     let folder = commit_dir()?;
+    let _batch = bench_scale::batch_lock(&folder)?;
     let out = out
         .unwrap_or_else(|| folder.join(format!("{}{}", platform.name(), if quick { "-quick" } else { "" })));
     let testkit = bench_scale::build_testkit(&folder)?;

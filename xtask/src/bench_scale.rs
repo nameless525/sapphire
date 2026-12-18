@@ -97,6 +97,8 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
     let smoke = args.flag("--smoke");
     let which = if args.flag("--probes") { Manifest::Probes } else { Manifest::Batch };
     let folder = commit_dir()?;
+    // `launch` runs inside `device`, whose parent already owns the batch.
+    let _batch = if command == "launch" { None } else { Some(batch_lock(&folder)?) };
     if which == Manifest::Probes && !matches!(command.as_str(), "plan" | "run" | "calibrate" | "report") {
         bail!(
             "--probes goes with `plan`, `run`, `calibrate` or `report`: the probes run from the batch's `prepare`"
@@ -198,6 +200,15 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
     }
 }
 
+/// Keep a batch together from the first pack to the last child process. Both
+/// preparation and device packaging replace files here, and runs update statuses.
+pub(crate) fn batch_lock(folder: &Path) -> anyhow::Result<fs::File> {
+    fs::create_dir_all(folder)?;
+    let file = workspace::lock_file(&folder.join("batch.lock"))?;
+    workspace::wait_for_lock(&file, fs::File::try_lock, fs::File::lock, "to finish using this batch")?;
+    Ok(file)
+}
+
 /// Walks the manifest's runs for a device on it (M5 Z2): puts the mobile cook and the device's preset's district
 /// together, bundles the release `dev` sandbox for `platform` with them, boots a device of its own headless
 /// (a private simulator, or the emulator) and installs it, then has the testkit run each of the device's units
@@ -279,28 +290,36 @@ fn prepare(folder: &Path, preset: Preset) -> anyhow::Result<()> {
     build_testkit(folder)?;
 
     let replays = folder.join("replays");
-    fs::create_dir_all(&replays)?;
+    let runner = replay::runner()?;
+    prepare_replays(&replays, &folder.join("recording"), &runner)?;
+    fs::write(folder.join(PREPARED), preset.name())?;
+    eprintln!("prepared the benches at scale ({} preset) in {}", preset.name(), folder.display());
+    Ok(())
+}
+
+/// Only this batch's generated recordings are replaced. The recording command
+/// replays each crowd against the current script before updating its checksums.
+fn prepare_replays(replays: &Path, recording: &Path, runner: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(replays)?;
     for name in COMMITTED {
         let from = workspace::root().join("tests/replays").join(format!("{name}.sreplay"));
         fs::copy(&from, replays.join(format!("{name}.sreplay")))
             .with_context(|| format!("copying {}", from.display()))?;
     }
-    let runner = replay::runner()?;
     for crowd in CROWDS {
-        if replays.join(format!("{crowd}.sreplay")).is_file() {
-            continue;
+        let path = replays.join(format!("{crowd}.sreplay"));
+        if path.try_exists()? {
+            fs::remove_file(&path)?;
         }
-        let mut record = Command::new(&runner);
-        record
-            .args(["record", crowd, "--dir"])
-            .arg(&replays)
-            .arg("--out")
-            .arg(folder.join("recording"))
-            .args(["--scenario", crowd, "--script", CROWD_SCRIPT]);
+        let mut record = Command::new(runner);
+        record.args(["record", crowd, "--dir"]).arg(replays).arg("--out").arg(recording).args([
+            "--scenario",
+            crowd,
+            "--script",
+            CROWD_SCRIPT,
+        ]);
         workspace::run(&mut record)?;
     }
-    fs::write(folder.join(PREPARED), preset.name())?;
-    eprintln!("prepared the benches at scale ({} preset) in {}", preset.name(), folder.display());
     Ok(())
 }
 
@@ -458,6 +477,46 @@ const LOAD_LIMITS: &str = "load-limits.ron";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_second_prepare_records_both_crowds_again() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = std::env::temp_dir().join(format!("xtask_crowd_refresh_{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let replays = folder.join("replays");
+        let script = folder.join("record");
+        for marker in ["first", "second"] {
+            fs::write(
+                &script,
+                format!(
+                    r#"#!/bin/sh
+test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
+"#
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+            prepare_replays(&replays, &folder.join("recording"), &script).unwrap();
+            for crowd in CROWDS {
+                let replay = fs::read_to_string(replays.join(format!("{crowd}.sreplay"))).unwrap();
+                assert_eq!(replay.trim(), marker);
+            }
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_running_batch_holds_its_inputs_until_the_last_reader_exits() {
+        let folder = std::env::temp_dir().join(format!("xtask_bench_batch_{}", std::process::id()));
+        let batch = batch_lock(&folder).unwrap();
+        let second = workspace::lock_file(&folder.join("batch.lock")).unwrap();
+        assert!(matches!(second.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+        drop(batch);
+        second.try_lock().unwrap();
+        drop(second);
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     /// Writing the load limits moves neither the commit nor its folder (after M6 Z3's review): the file goes in the
     /// logs' folder under `target/`, which git ignores, so the tree's key is the same after it is written, and

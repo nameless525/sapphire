@@ -2,7 +2,7 @@
 //! walks in: what a zone's document does, without the asset server.
 
 use glam::Vec3;
-use sapphire_colliders::{ColliderDocument, ColliderSet};
+use sapphire_colliders::{ColliderDocument, ColliderSet, Rotation};
 use sapphire_physics::{
     BodyDesc, BodyId, ColliderId, CollisionGroups, Group, GroupMask, HitTarget, MoveOptions, PhysicsWorld,
     Pose, QueryFilter, Shape,
@@ -30,6 +30,26 @@ fn body() -> BodyDesc {
             Group::Character.mask(),
             Group::World.mask() | Group::CharacterBlocker.mask(),
         ),
+    }
+}
+
+#[test]
+fn the_cook_leaves_rounding_room_for_physics_on_both_sides_of_unit_length() {
+    let mut document = ColliderDocument::from_ron(ARENA).expect("read");
+    document.colliders.truncate(1);
+    let edge = [-0.594, 0.436, -0.602, -0.308];
+    for q in [edge, edge.map(|v| -v), [0.0, 0.0, 0.0, 1.0001], [0.0, 0.0, 0.0, 0.9999]] {
+        document.colliders[0].rotation = Rotation::Quaternion(q);
+        let message = document.cook().expect_err("borderline rotation").to_string();
+        assert!(message.contains(&document.colliders[0].name) && message.contains("unit"), "{message}");
+    }
+    for w in [0.999901, 1.0, 1.000099] {
+        document.colliders[0].rotation = Rotation::Quaternion([0.0, 0.0, 0.0, w]);
+        let mut set = document.cook().expect("inside tolerance");
+        let bytes = set.to_cooked().expect("write");
+        PhysicsWorld::from_cooked(ColliderSet::read(&bytes).expect("read"), 0).expect("world");
+        set.colliders[0].rotation = edge;
+        assert!(ColliderSet::read(&set.to_cooked().expect("write")).is_err());
     }
 }
 

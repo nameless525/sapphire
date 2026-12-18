@@ -1202,3 +1202,32 @@ fn wardrobe_inherits_the_character_angle_then_turns_its_own_preview() {
     walk.back(room);
     assert_eq!(yaw(&walk), character);
 }
+
+#[test]
+fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
+    use game_ui::photo::PhotoModel;
+    use sapphire_input::RawInput;
+    use sapphire_platform::TouchPhase;
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, (844, 390), Device::Finger);
+        walk.menus.open(PHOTO);
+        walk.settle();
+        let tree = walk.tree(PHOTO);
+        let list = tree.screen_rect(tree.find("list").unwrap()).center();
+        let outside = Vec2::new(700., 160.);
+        let drag = |walk: &mut Walk, phase, position| {
+            let at = walk.now();
+            walk.menus.controls_mut().push(at, RawInput::Touch { finger: 1, phase, position });
+            walk.frame();
+            walk.menus.turned()
+        };
+        assert_eq!(drag(&mut walk, TouchPhase::Down, outside), Vec2::ZERO);
+        assert_eq!(walk.menus.model_mut::<PhotoModel>(PHOTO).unwrap().saved, "photo-saved-touch");
+        assert_eq!(drag(&mut walk, TouchPhase::Moved, list), list - outside);
+        assert_eq!(drag(&mut walk, TouchPhase::Canceled, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Down, list), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Moved, outside), Vec2::ZERO);
+        assert_eq!(drag(&mut walk, TouchPhase::Up, outside), Vec2::ZERO);
+        assert!(walk.commands.is_empty());
+    }
+}

@@ -49,7 +49,7 @@ pub use self::settings::{
     DynamicRange, Flashes, FrameCap, HeldAction, HoldMode, Holds, LANGUAGES, PlayerSettings, QualityChoice,
     SIZES, Setting, SubtitleBackground, SubtitleSize, Subtitles, TextSize,
 };
-use crate::photo::{PhotoAsk, PhotoModel};
+use crate::photo::{Orbit, PhotoAsk, PhotoModel};
 use crate::screen::{ScreenStack, StackSetup};
 use crate::version::PINNED_LABEL;
 
@@ -850,6 +850,7 @@ pub struct GameMenus {
     events: Vec<UiEvent>,
     /// What the last update's scroll asked of a screen shown alone (M6 W18): see [`Self::turned`].
     turned: Vec2,
+    orbit: Orbit,
     /// The name of a focus timeline, kept to be written into.
     timeline: String,
     now: Timestamp,
@@ -902,6 +903,7 @@ impl GameMenus {
             commands: Vec::with_capacity(8),
             events: Vec::with_capacity(8),
             turned: Vec2::ZERO,
+            orbit: Orbit::default(),
             timeline: String::with_capacity(32),
             now: Timestamp::default(),
         })
@@ -1192,10 +1194,15 @@ impl GameMenus {
             self.disarm_delete();
         }
         let modal = self.is_modal();
-        let alone = self.alone().is_some();
+        let alone = self.alone().filter(|&index| self.stack.taking_input() == Some(index));
         let input = self.controls.update(now);
-        self.turned = if alone { input.scroll } else { Vec2::ZERO };
-        if modal && alone {
+        self.turned = if let Some(index) = alone {
+            input.scroll + self.orbit.update(self.stack.tree(index), input.pointers)
+        } else {
+            self.orbit = Orbit::default();
+            Vec2::ZERO
+        };
+        if modal && alone.is_some() {
             // The scroll is the camera's alone: the screen's list moves with focus and a drag.
             self.stack.input(&UiInput { scroll: Vec2::ZERO, ..input });
         } else if modal {
@@ -1214,7 +1221,7 @@ impl GameMenus {
         (0..self.shown.len()).rev().find(|&index| self.entry_at(index).alone && self.stays(index))
     }
 
-    /// What the last update's scroll (the right stick, a wheel) asked while a screen shown alone was up, in
+    /// What the last update's stick, wheel or drag asked while a screen shown alone was up, in
     /// points, +y further down: what turns photo mode's camera (M6 W18), and nothing else then; the screen's
     /// list moves with focus and a drag. Nothing under any other screen, whose lists it scrolls.
     #[must_use]
@@ -1527,7 +1534,18 @@ impl GameMenus {
     /// Writes what's showing into `list`, for a target of `size` pixels.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
         // A screen shown alone hides those under it, the HUD's words too (M6 W18).
-        let from = self.alone().unwrap_or(0);
-        self.stack.draw_from(from, size, list);
+        let alone = self.alone();
+        if let Some(index) = alone
+            && let Some(model) = self.stack.model_mut::<PhotoModel>(index)
+            && matches!(model.saved.as_str(), "photo-saved-none" | "photo-saved-touch")
+        {
+            let touch = self
+                .controls
+                .input()
+                .last_device()
+                .map_or(FormFactor::CURRENT == FormFactor::Mobile, |device| device == DeviceKind::Touch);
+            PhotoModel::show(&mut model.saved, "saved", if touch { "touch" } else { "none" });
+        }
+        self.stack.draw_from(alone.unwrap_or(0), size, list);
     }
 }

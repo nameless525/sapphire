@@ -5,6 +5,8 @@
 //! them.
 
 use bevy_reflect::Reflect;
+use sapphire_math::Vec2;
+use sapphire_ui::{UiPointer, UiPointerKind, UiPointerPhase, UiTree};
 use serde::{Deserialize, Serialize};
 
 /// What a photo mode row asks: each but [`Self::Capture`] steps one choice on to its next, round to its first.
@@ -29,7 +31,7 @@ pub enum PhotoAsk {
 }
 
 /// What photo mode's document reads: each choice's key, `photo-<row>-<name>`, which its row's value shows, and
-/// what the last picture came to, `photo-saved-<none|saving|done|failed>`.
+/// what the last picture came to, `photo-saved-<none|touch|saving|done|failed>`.
 #[derive(Clone, Debug, PartialEq, Eq, Reflect)]
 pub struct PhotoModel {
     pub distance: String,
@@ -38,7 +40,7 @@ pub struct PhotoModel {
     pub hour: String,
     pub weather: String,
     pub expression: String,
-    /// `none` until a picture is taken, then `done` or `failed`.
+    /// `none` or `touch` until a picture is taken, then `done` or `failed`.
     pub saved: String,
 }
 
@@ -71,5 +73,34 @@ impl PhotoModel {
                 field.push_str(part);
             }
         }
+    }
+}
+
+/// A drag that started on the picture stays with it, even when crossing the panel.
+#[derive(Debug, Default)]
+pub(crate) struct Orbit(Option<(u32, Vec2)>);
+
+impl Orbit {
+    pub fn update(&mut self, tree: &UiTree, pointers: &[UiPointer]) -> Vec2 {
+        let mut turn = Vec2::ZERO;
+        for pointer in pointers.iter().filter(|pointer| pointer.kind == UiPointerKind::Touch) {
+            if let Some((id, last)) = &mut self.0 {
+                if *id == pointer.id {
+                    if pointer.phase != UiPointerPhase::Cancel {
+                        turn += pointer.position - *last;
+                        *last = pointer.position;
+                    }
+                    if matches!(pointer.phase, UiPointerPhase::Cancel | UiPointerPhase::Up) {
+                        self.0 = None;
+                    }
+                }
+            } else if pointer.phase == UiPointerPhase::Down
+                && let Some(panel) = tree.find("panel")
+                && !tree.screen_rect(panel).contains(pointer.position)
+            {
+                self.0 = Some((pointer.id, pointer.position));
+            }
+        }
+        turn
     }
 }

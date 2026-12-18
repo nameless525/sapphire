@@ -494,6 +494,19 @@ impl GpuVfxRibbonPoint {
 /// before it, and there alone a stretch may pinch. Any sharp turn narrows the strip at its apex (to cos(θ/2) of its
 /// width at a turn of θ as seen, the sides being the way's central differences); neither crosses.
 fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<GpuVfxRibbonPoint>) {
+    // Split before computing either tangent. A rejected neighbour is invisible from both sides.
+    for strip in points.split(|point| {
+        if point.faces_camera() {
+            !(point.base.abs().max_element() + point.half_width).is_finite() || !point.base.is_finite()
+        } else {
+            !point.base.is_finite() || !point.tip.is_finite()
+        }
+    }) {
+        pack_strip(strip, eye, packed);
+    }
+}
+
+fn pack_strip(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<GpuVfxRibbonPoint>) {
     let mut last: Option<(Vec3, Vec3)> = None;
     for (index, point) in points.iter().enumerate() {
         let railed;
@@ -518,6 +531,7 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<Gpu
         match GpuVfxRibbonPoint::new(point) {
             Some(point) => packed.push(point),
             None => {
+                last = None;
                 if let Some(last) = packed.last_mut() {
                     last.ends = 1;
                 }
@@ -528,6 +542,13 @@ fn pack_ribbon_points(points: &[VfxRibbonPoint], eye: Vec3, packed: &mut Vec<Gpu
     if let Some(last) = packed.last_mut() {
         last.ends = 1;
     }
+}
+
+fn banded_strips(points: &[GpuVfxRibbonPoint]) -> u32 {
+    points
+        .split_inclusive(|point| point.ends != 0)
+        .filter(|strip| strip.iter().any(|point| point.flags & RIBBON_BANDED != 0))
+        .count() as u32
 }
 
 /// Whether `side` lies across a stretch the same way as `last` (the side at its other end), its rails then apart on
@@ -561,9 +582,9 @@ fn way_along(points: &[VfxRibbonPoint], index: usize) -> Vec3 {
         None
     } else {
         // Up to and including its ribbon's last point.
-        let rest = &points[index + 1..];
+        let rest = &points[index + 1..points.len().min(index + 1 + WAY_REACH)];
         let last = rest.iter().position(|after| after.ends).map_or(rest.len(), |end| end + 1);
-        rest[..last].iter().take(WAY_REACH).find(|p| apart(p))
+        rest[..last].iter().find(|p| apart(p))
     };
     after.map_or(here, |after| after.base) - before.map_or(here, |before| before.base)
 }
@@ -2280,9 +2301,7 @@ impl Vfx {
         pack_ribbon_points(&points[..split], camera.position, &mut self.points);
         self.points_from = self.points.len();
         pack_ribbon_points(&points[split..], camera.position, &mut self.points);
-        self.stats.banded_strips =
-            self.points.iter().filter(|point| point.ends != 0 && point.flags & RIBBON_BANDED != 0).count()
-                as u32;
+        self.stats.banded_strips = banded_strips(&self.points);
         plan_color_draws(&self.sprites, &self.order, &self.points, camera, &mut self.plan);
         self.screen_share = pixels::screen_share(
             &self.sprites,
@@ -3156,6 +3175,32 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rejected_point_breaks_tangents_and_lighting_counts_the_whole_strip() {
+        let mut points = ribbon("ooXoo|");
+        for (index, point) in points.iter_mut().enumerate() {
+            if index != 2 {
+                point.half_width = 0.5;
+            }
+        }
+        points[2].base = Vec3::Y;
+        points[2].ends = false;
+        points[0].banded = true;
+        points[3].banded = true;
+        points[4].banded = true;
+        let mut packed = Vec::new();
+        let eye = Vec3::Z * 10.0;
+        pack_ribbon_points(&points, eye, &mut packed);
+        assert_eq!(packed.len(), 5);
+        assert_eq!(banded_strips(&packed), 2);
+        let mut apart = Vec::new();
+        pack_ribbon_points(&points[..2], eye, &mut apart);
+        pack_ribbon_points(&points[3..], eye, &mut apart);
+        for (actual, expected) in packed.iter().zip(&apart) {
+            assert_eq!((actual.base, actual.tip, actual.ends), (expected.base, expected.tip, expected.ends));
+        }
     }
 
     /// M6 N6: a point facing the camera is packed with its rails across the way its own ribbon runs there (from the

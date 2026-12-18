@@ -5527,9 +5527,8 @@ impl Options {
         Ok(())
     }
 
-    /// A file path with no directory of its own goes under `dir`, a phone's cache, where the app may
-    /// read and write and `run-as` and `devicectl` can reach: `--record`'s, `--replay`'s (with the
-    /// checksums beside it) and `--capture`'s.
+    /// Resolve relative input and output filenames under a phone's cache, where the app may
+    /// read and write and `run-as` and `devicectl` can reach. Pack names and asset IDs stay as given.
     pub fn files_under(&mut self, dir: &Path) {
         let under = |path: &mut PathBuf| {
             if path.is_relative() {
@@ -5540,7 +5539,27 @@ impl Options {
         {
             under(path);
         }
-        if let Some(Offscreen { mode: OffscreenMode::Capture { path, .. }, .. }) = &mut self.offscreen {
+        if let Some(Offscreen {
+            mode: OffscreenMode::Capture { path, .. } | OffscreenMode::ContactSheet { path, .. },
+            ..
+        }) = &mut self.offscreen
+        {
+            under(path);
+        }
+        for path in [
+            self.town_look.day.as_mut(),
+            self.town_look.light_rigs.as_mut(),
+            self.effect.as_mut().and_then(|effect| effect.library.as_mut()),
+            self.progress.as_mut(),
+            self.weather_plan.as_mut(),
+            self.cutin_library.as_mut(),
+            self.bench_trace.as_mut(),
+            self.live_link_address.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(&mut self.watch_documents)
+        {
             under(path);
         }
     }
@@ -7739,6 +7758,26 @@ mod tests {
         };
         assert_eq!(recorded("touch.sreplay"), PathBuf::from("/cache/touch.sreplay"));
         assert_eq!(recorded("/data/touch.sreplay"), PathBuf::from("/data/touch.sreplay"));
+
+        let sheet = under(&["--contact-sheet", "Hit_A", "sheet.png"]);
+        assert!(matches!(sheet.offscreen, Some(Offscreen {
+            mode: OffscreenMode::ContactSheet { path, .. }, ..
+        }) if path == Path::new("/cache/sheet.png")));
+        let bench = under(&["--bench", "1", "--bench-trace", "trace.log", "--replay", "x"]);
+        assert_eq!(bench.bench_trace.as_deref(), Some(Path::new("/cache/trace.log")));
+        let look = under(&["--look-dev", "hero", "--day", "looks/day.ron"]);
+        assert_eq!(look.town_look.day.as_deref(), Some(Path::new("/cache/looks/day.ron")));
+        let mut mobile = Options {
+            progress: Some("run.save".into()),
+            watch_documents: vec!["more.ron".into(), "/data/other.ron".into()],
+            ..Options::default()
+        };
+        mobile.files_under(Path::new("/cache"));
+        assert_eq!(mobile.progress.as_deref(), Some(Path::new("/cache/run.save")));
+        assert_eq!(
+            mobile.watch_documents,
+            [PathBuf::from("/cache/more.ron"), PathBuf::from("/data/other.ron")]
+        );
 
         let played = under(&["--capture", "end.png", "--arena", "--replay", "zone-trip.sreplay"]);
         assert!(

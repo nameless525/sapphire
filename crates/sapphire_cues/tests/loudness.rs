@@ -47,12 +47,11 @@ use sapphire_audio::{
 };
 use sapphire_camera::{CameraDirector, CameraTuning};
 use sapphire_cues::{CueDispatcher, CueStep, CueTable, Stand, actor_emitter};
+use sapphire_gameplay::Simulation;
 use sapphire_gameplay::replay::{
     ARCHITECTURE, ChecksumFile, Player, Replay, ReplayCommand, Scenario, Trail, checksums_file_name,
 };
-use sapphire_gameplay::{EncounterPhase, Simulation};
 use sapphire_math::{Mat4, Vec3};
-use sapphire_moves::EnemyPhase;
 use sapphire_time::ScaledClock;
 use sapphire_vfx::{EffectLibrary as VfxLibrary, VfxBudget, VfxWorld};
 use sapphire_world::screen_effects::{EffectLibrary as ScreenLibrary, EffectStack};
@@ -72,8 +71,6 @@ const BEHIND: f32 = 4.0;
 const ABOVE: f32 = 1.6;
 /// How far Night must narrow a render's loudness range (m6-plan's U10).
 const NIGHT_NARROWS_LU: f64 = 6.0;
-/// The phase the score plays while an encounter runs, and in a duel (`sapphire_stage::audio::RUNNING`).
-const RUNNING: &str = "running";
 /// The guide's voiced line (`content/dialogue/ward_guide.dialogue.ron`'s `greet`), the only one of the
 /// conversation's with a voice.
 const GUIDE_LINE: &str = "guide_greet";
@@ -239,35 +236,36 @@ fn mix_into(audio: &mut AudioSystem<KiraBackend<OfflineOutput>>, block: &mut [f3
     audio.backend_mut().output_mut().render_into(block);
 }
 
-/// The phase the game asks of the score for `sim` (`game_combat::cues`' `music_phase` and `boss_phase`, which this
-/// crate can't link): `running` while any of its zone's encounters runs, `cleared` once every one has, `waiting`
-/// before and between, and always `running` in a duel; a boss's named phase, the last its health is past, in place of
-/// `running`. A copy of the game's rule: change both together.
 fn music_of(sim: &Simulation, score: AssetId) -> MusicRequest<'static> {
-    let phase = match sim.zone() {
-        None => RUNNING,
-        Some(zone) => {
-            let encounters = zone.encounters();
-            if encounters.iter().any(|encounter| encounter.phase() == EncounterPhase::Running) {
-                RUNNING
-            } else if !encounters.is_empty()
-                && encounters.iter().all(|encounter| encounter.phase() == EncounterPhase::Cleared)
-            {
-                "cleared"
-            } else {
-                "waiting"
+    let (phase, instead) = sapphire_cues::music_phases(sim);
+    MusicRequest { score, phase, instead }
+}
+
+#[test]
+fn recorded_fights_request_their_authored_music_phases() {
+    let phases = |replay: &str| {
+        let bytes = fs::read(repo().join("tests/replays").join(format!("{replay}.sreplay"))).unwrap();
+        let mut player = Player::new(Replay::decode(&bytes).unwrap(), &SCENARIOS).unwrap();
+        let mut changes = Vec::new();
+        loop {
+            let request = music_of(player.simulation(), AssetId::from_bytes([3; 16]));
+            let phase = (request.phase, request.instead);
+            if changes.last() != Some(&phase) {
+                changes.push(phase);
+            }
+            if !player.step() {
+                return changes;
             }
         }
     };
-    let library = sim.move_library();
-    let boss = sim.actors().find_map(|actor| {
-        let set = actor.moves.set.filter(|_| !actor.fighter.is_defeated())?;
-        let mind = library.mind(set).filter(|mind| mind.boss().is_some())?;
-        let past = library.phases(Some(set)).phase_of(actor.fighter.health(), actor.fighter.max_health())?;
-        let crossed = mind.phases().get(..usize::from(past)).unwrap_or_default();
-        crossed.iter().rev().find_map(EnemyPhase::name)
-    });
-    MusicRequest { score, phase, instead: boss.filter(|_| phase == RUNNING) }
+    let district = phases("district-encounter");
+    assert!(district.starts_with(&[("waiting", None), ("running", None)]), "{district:?}");
+    assert_eq!(phases("walk-the-square"), [("cleared", None)]);
+    let boss = phases("arena-boss");
+    assert!(
+        boss.starts_with(&[("running", None), ("running", Some(sapphire_core::Name::new("enraged"))),]),
+        "{boss:?}"
+    );
 }
 
 /// The tick a replay's conversation closed on, if it has one: the boundary its first dialogue effect, the choice

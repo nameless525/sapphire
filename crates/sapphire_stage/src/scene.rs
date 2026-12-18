@@ -1408,7 +1408,8 @@ impl Scene {
     /// presents, for each swimmer at the surface; one it doesn't call for, or one over no water the stage draws,
     /// is forgotten. The swimmer pushes floaters off its place too (M6 H5b). Allocates nothing.
     pub fn follow_swimmer(&mut self, id: u64, at: Vec3) {
-        self.floaters.collisions.follow(id, Some(at));
+        let place = at + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
+        self.floaters.collisions.follow(id, Some(place));
         if self.draws_water_at(at) {
             self.wakes.follow(id, at);
         }
@@ -1429,7 +1430,7 @@ impl Scene {
         let place = feet + self.zone.as_ref().map_or(Vec3::ZERO, |zone| zone.stand);
         let in_water =
             surface.is_some_and(|surface| surface > feet.y) && self.water_twin.open_water(place.x, place.z);
-        self.floaters.collisions.follow(id, in_water.then_some(feet));
+        self.floaters.collisions.follow(id, in_water.then_some(place));
         let surface = surface.filter(|_| self.draws_water_at(feet));
         let effects = self.world_effects_on.then_some(&mut *self.world_effects);
         self.wakes.wade(id, feet, surface, effects);

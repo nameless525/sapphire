@@ -2467,7 +2467,8 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     ) -> ZoneEntity {
         let placed = self.place_mesh(mesh, transform, cell);
         if let ZoneEntity(Placed::Entity { entity, mesh: Some(_) }) = placed {
-            self.world.entity_mut(entity).insert(Floater::new(self.to_world * transform, floats));
+            let floater = Floater::in_zone(transform, floats, self.to_world.w_axis.truncate());
+            self.world.entity_mut(entity).insert(floater);
         }
         placed
     }

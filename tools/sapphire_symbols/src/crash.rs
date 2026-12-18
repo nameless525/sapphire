@@ -2,10 +2,10 @@
 //!
 //! | Report | From | Read by |
 //! |---|---|---|
-//! | `<run>.dmp`, `<run>.<n>.dmp` | the desktop crash monitor | `minidump-processor`, which walks every thread's stack |
+//! | `<run>.dmp`, `<run>.<n>.dmp` | the desktop crash monitor | the requesting thread from `minidump-processor` if identified, otherwise a summary explaining why no stack was selected |
 //! | `<run>.panic-<n>.txt` | the panic hook, every platform (the only report iOS has) | its frames' addresses, in the modules it lists |
 //! | `<run>.native.txt` | Android's signal handler | its PC and return address, in the modules its header lists |
-//! | `<run>.tombstone.pb` | `debuggerd`, through `ApplicationExitInfo` (Android 12+) | every thread's frames, by build ID |
+//! | `<run>.tombstone.pb` | `debuggerd`, through `ApplicationExitInfo` (Android 12+) | the crashing thread's frames, by build ID |
 //!
 //! Each frame's module is found among the packages' by its debug ID or build ID, its `.sym` is written into
 //! the store the first time, and its address is looked up there with `breakpad-symbols`, inlined calls
@@ -17,6 +17,7 @@ mod panic;
 mod protobuf;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -28,7 +29,7 @@ use breakpad_symbols::{FrameSymbolizer, SimpleSymbolSupplier, Symbolizer};
 
 use crate::store::{Packaged, Store};
 
-/// A crash, read: what happened, and the threads' frames, the crashing thread's first.
+/// What happened and the reported thread's frames, if the report identifies it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Crash {
     /// What kind of report it was.
@@ -81,7 +82,7 @@ pub fn read(report: &Path, packaged: &[Packaged], store: &Store) -> anyhow::Resu
         anyhow::bail!("{} isn't a minidump, a panic report, a signal record or a tombstone", report.display())
     };
     let mut crash = crash.with_context(|| format!("in {}", report.display()))?;
-    crash.summary.extend(reader.other_builds.into_inner());
+    crash.summary.extend(reader.other_builds.into_inner().into_values().map(Mismatch::summary));
     Ok(crash)
 }
 
@@ -91,7 +92,28 @@ pub(crate) struct Reader<'a> {
     store: &'a Store,
     symbolizer: Symbolizer,
     /// A line for each module the crash names by a file a package shipped but by another build's ID.
-    other_builds: RefCell<Vec<String>>,
+    other_builds: RefCell<BTreeMap<(String, String), Mismatch>>,
+}
+
+/// A different packaged build does not imply a cache miss. Count only frames actually
+/// selected from the minidump, after the symbol provider has looked in the store.
+#[derive(Default)]
+struct Mismatch {
+    detail: String,
+    frames: usize,
+    resolved: usize,
+}
+
+impl Mismatch {
+    fn summary(self) -> String {
+        match (self.resolved, self.frames) {
+            (_, 0) => self.detail,
+            (0, _) => format!("{}. No symbols resolved for its displayed frames", self.detail),
+            (resolved, frames) => {
+                format!("{}. Resolved {resolved} of {frames} displayed frames", self.detail)
+            }
+        }
+    }
 }
 
 impl<'a> Reader<'a> {
@@ -102,7 +124,7 @@ impl<'a> Reader<'a> {
 
     /// The packaged module a crash names by `id` (its debug ID or build ID), with its `.sym` in the store.
     /// `name` is the module's file as the crash names it: where a package shipped that file from another
-    /// build, the crash's summary says so, since that module's frames then go unread.
+    /// build, the crash's summary identifies the mismatch.
     fn module(&self, name: &str, id: &str) -> anyhow::Result<Option<&'a Packaged>> {
         let Some(packaged) = self.packaged.iter().find(|packaged| packaged.is(id)) else {
             let stem = |file: &str| leaf(file).split('.').next().unwrap_or_default().to_owned();
@@ -111,16 +133,17 @@ impl<'a> Reader<'a> {
                 .iter()
                 .find(|packaged| !stem(name).is_empty() && stem(&packaged.module.debug_file) == stem(name));
             if let Some(shipped) = shipped {
-                let line = format!(
-                    "{} is build {id}, and the packages kept {} from another build ({}): its frames aren't read",
-                    leaf(name),
-                    shipped.module.debug_file,
-                    shipped.module.debug_id
+                self.other_builds.borrow_mut().entry((leaf(name).to_owned(), id.to_owned())).or_insert_with(
+                    || Mismatch {
+                        detail: format!(
+                            "{} is build {id}, and the packages kept {} from another build ({})",
+                            leaf(name),
+                            shipped.module.debug_file,
+                            shipped.module.debug_id
+                        ),
+                        ..Mismatch::default()
+                    },
                 );
-                let mut lines = self.other_builds.borrow_mut();
-                if !lines.contains(&line) {
-                    lines.push(line);
-                }
             }
             return Ok(None);
         };
@@ -217,7 +240,7 @@ fn local_path(file: &str, maps: &[PathMap]) -> String {
     file.to_owned()
 }
 
-/// The crash as text: what happened, then each thread's frames, the crashing thread's first.
+/// The crash as text, followed by the selected stack when available.
 pub fn render(crash: &Crash, maps: &[PathMap]) -> String {
     let mut out = String::new();
     // Writing to a String can't fail.

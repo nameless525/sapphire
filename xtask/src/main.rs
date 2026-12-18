@@ -188,7 +188,9 @@ Commands:
       target/package/ unless --package names them), found by each module's debug file and ID in
       package.json: a desktop minidump (<run>.dmp), a panic report (<run>.panic-<n>.txt, iOS's
       too), an Android signal record (<run>.native.txt) or tombstone (<run>.tombstone.pb).
-      Prints each thread's frames with function, file and line, inlined calls included, with
+      Shows the reporting thread only. A minidump with no requesting thread gives a summary
+      without a stack. Windows panic text needs its companion minidump for native frames.
+      Prints function, file and line for resolved frames, inlined calls included, with
       the paths a shipping build remaps (/sapphire, /cargo) mapped back to this machine's.
       The .sym files it makes are kept in <dir> (default target/symbols/), a Breakpad store.
   symbols [--package <dir>]... [--store <dir>]

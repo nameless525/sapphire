@@ -16,7 +16,8 @@ Usage:
   sapphire_symbols dump --shipped <binary> --symbols <dSYM, unstripped ELF or PDB>
       Prints the module's Breakpad .sym, after the same check.
   sapphire_symbols symbolicate --store <dir> [--package <dir>]... [--map <shipped>=<local>]... <report>...
-      Reads each crash report with the symbols the packages kept, and prints its frames.
+      Shows the reporting thread only. A minidump without a requesting thread gives a summary
+      without a stack. Use the companion minidump for native frames of a Windows panic.
   sapphire_symbols store --store <dir> --package <dir>...
       Writes the Breakpad .sym of every module the packages shipped into the store, and prints each path.
   sapphire_symbols scan [--forbid <path>]... <file or directory>...

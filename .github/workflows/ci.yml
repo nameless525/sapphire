@@ -91,7 +91,7 @@ jobs:
           # The runners' Microsoft apt source answers 403 at times, failing the update (M6 line 44's
           # CI, 2026-12-12); nothing here installs from it, so every source naming it goes.
           sudo find /etc/apt/sources.list.d -type f -exec grep -q packages.microsoft.com {} \; -delete
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends $SDL3_LINUX_DEPS
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends $SDL3_LINUX_DEPS python3-venv
       - name: Install Rust (job targets)
         uses: ./.github/actions/setup-rust
         with:
@@ -103,8 +103,15 @@ jobs:
           save-if: ${{ env.SAVE_RUST_CACHE }}
       - name: Test CI setup and artifact verification
         run: python3 .github/scripts/run_tests.py -v
-      - name: Test who the motion tool writes
-        run: python3 -B -m unittest discover -s tools/motion -p 'test_*.py' -v
+      - name: Check generated motion against committed clips
+        env:
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/motion"
+          python="$RUNNER_TEMP/motion/bin/python"
+          "$python" -m pip install --only-binary=:all: -r tools/motion/requirements.txt
+          "$python" -B -m unittest discover -s tools/motion -p 'test_*.py' -v
+          "$python" -B tools/motion/warrior.py
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy

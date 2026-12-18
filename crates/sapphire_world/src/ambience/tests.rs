@@ -460,3 +460,68 @@ fn a_kind_chosen_again_while_it_fades_takes_its_copies_back() {
     let pollen = life.stats().live.iter().flatten().find(|live| live.kind == 0).map(|live| live.copies);
     assert_eq!(pollen, Some(6), "the pollen's six copies play: {:?}", life.stats());
 }
+
+fn seeds(effects: &mut WorldEffects) -> Vec<u32> {
+    let mut frame = sapphire_look::VfxFrame::default();
+    effects.append_frame(&mut frame, 1.0);
+    frame.stateless.iter().map(|motes| motes.seed()).collect()
+}
+
+#[test]
+fn copy_256_keeps_the_first_256_seeds_and_gets_its_own() {
+    let mut budget = world_budget(TierId::DesktopHigh);
+    budget.max_effects = 300;
+    budget.max_stateless = 300;
+    let mut effects = WorldEffects::new(EffectLibrary::default_effects(), budget);
+    let mut life = AmbientLife::new(256 * 150);
+    life.set_zone(zone());
+    life.set_arm(AmbienceArm::Cap);
+    let air = night([0.0, 0.0, 6.0]);
+    life.step(&mut effects, &air);
+    effects.step(TICK);
+    let before = seeds(&mut effects);
+    assert_eq!(before.len(), 256);
+    life.set_motes(257 * 150);
+    life.step(&mut effects, &air);
+    effects.step(TICK);
+    let after = seeds(&mut effects);
+    assert_eq!(&after[..256], before);
+    assert_eq!(after.iter().collect::<std::collections::BTreeSet<_>>().len(), 257);
+}
+
+#[test]
+fn replenishing_a_finite_copy_does_not_reuse_the_survivors_key() {
+    let mut data = EffectLibrary::default_effects().effects().to_vec();
+    let pollen = data.iter_mut().find(|effect| effect.name == "ambient_pollen").expect("pollen");
+    let emitter = &mut pollen.emitters[0];
+    emitter.spawn = sapphire_vfx::Spawn::Rate { per_second: 20.0, duration: 0.5 };
+    emitter.lifetime = (0.5, 0.5);
+    let slots = emitter.stateless().expect("stateless").slots();
+    let library = EffectLibrary::new(data).expect("finite pollen");
+    let mut effects = WorldEffects::new(library, world_budget(TierId::DesktopHigh));
+    let mut life = AmbientLife::new(slots);
+    life.set_zone(zone());
+    let air = night([0.0, 0.0, 20.0]);
+    let mut original = Vec::new();
+    for tick in 0..70 {
+        match tick {
+            20 => life.set_motes(2 * slots),
+            63 => life.set_arm(AmbienceArm::Off),
+            64 => life.set_arm(AmbienceArm::On),
+            _ => {}
+        }
+        life.step(&mut effects, &air);
+        effects.step(TICK);
+        if matches!(tick, 22 | 62..=65) {
+            let mut drawn = seeds(&mut effects);
+            drawn.sort_unstable();
+            assert_eq!(drawn.len(), 2);
+            assert_ne!(drawn[0], drawn[1]);
+            if tick == 22 {
+                original = drawn;
+            } else {
+                assert_eq!(drawn, original, "tick {tick}");
+            }
+        }
+    }
+}

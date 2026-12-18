@@ -88,6 +88,13 @@ fn ids_print_and_file_as_breakpad_does() {
         code_id: String::new(),
     };
     assert_eq!(module.store_path(), Path::new("game_app.pdb/000102030405060708090A0B0C0D0E0F2/game_app.sym"));
+    for ext in ["PDB", "PdB", "pdb"] {
+        module.debug_file = format!("game_app.{ext}");
+        module.debug_id.age = 0x1a;
+        let expected = format!("game_app.{ext}/000102030405060708090A0B0C0D0E0F1a/game_app.sym");
+        assert_eq!(module.store_path(), Path::new(&expected));
+    }
+    module.debug_id.age = 2;
     module.debug_file = "libgame_app.so".into();
     assert_eq!(
         module.store_path(),

@@ -24,7 +24,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use anyhow::Context as _;
-use breakpad_symbols::{FrameSymbolizer, SimpleModule, SimpleSymbolSupplier, Symbolizer};
+use breakpad_symbols::{FrameSymbolizer, SimpleSymbolSupplier, Symbolizer};
 
 use crate::store::{Packaged, Store};
 
@@ -133,8 +133,7 @@ impl<'a> Reader<'a> {
     fn frame(&self, address: u64, name: &str, module: Option<&Packaged>, offset: u64, lookup: u64) -> Frame {
         let mut frame = Frame { address, module: Some((leaf(name).to_owned(), offset)), ..Frame::default() };
         if let Some(packaged) = module {
-            let simple =
-                SimpleModule::new(&packaged.module.debug_file, breakpad_id(packaged.module.debug_id));
+            let simple = packaged.module.breakpad();
             let mut found = Found { instruction: lookup, ..Found::default() };
             if block_on(self.symbolizer.fill_symbol(&simple, &mut found)).is_ok() {
                 frame.location = found.location;
@@ -144,11 +143,6 @@ impl<'a> Reader<'a> {
         }
         frame
     }
-}
-
-/// The same ID as `debugid` holds it, through the text both write.
-fn breakpad_id(id: crate::DebugId) -> debugid::DebugId {
-    debugid::DebugId::from_breakpad(&id.to_string()).expect("a debug ID's text reads back")
 }
 
 /// What `breakpad-symbols` finds at an address.

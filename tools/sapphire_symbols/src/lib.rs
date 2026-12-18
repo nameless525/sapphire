@@ -71,8 +71,7 @@ impl DebugId {
     }
 }
 
-/// 32 uppercase hex digits of GUID, then the age in hex: what a `.sym`'s `MODULE` line and the store's
-/// path say.
+/// 32 uppercase hex digits of GUID, then the age in hex, as recorded in package manifests.
 impl fmt::Display for DebugId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for byte in self.guid {
@@ -96,8 +95,16 @@ pub struct Module {
 impl Module {
     /// Where a Breakpad store keeps this module's symbols, relative to the store.
     pub fn store_path(&self) -> PathBuf {
-        let stem = self.debug_file.strip_suffix(".pdb").unwrap_or(&self.debug_file);
-        Path::new(&self.debug_file).join(self.debug_id.to_string()).join(format!("{stem}.sym"))
+        breakpad_symbols::breakpad_sym_lookup(&self.breakpad())
+            .expect("the module has a debug file and ID")
+            .cache_rel
+            .into()
+    }
+
+    fn breakpad(&self) -> breakpad_symbols::SimpleModule {
+        let id = debugid::DebugId::from_breakpad(&self.debug_id.to_string())
+            .expect("a debug ID's text reads back");
+        breakpad_symbols::SimpleModule::new(&self.debug_file, id)
     }
 
     pub fn to_json(&self) -> serde_json::Value {

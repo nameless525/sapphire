@@ -749,12 +749,12 @@ pub fn trace_column(text: &str, phase: &str, name: &str) -> Option<Vec<f64>> {
     )
 }
 
-/// The `share` percentile of `values` by nearest rank, as the bench's spreads take it.
+/// The `share` percentile of `values` at floor(share × (n - 1)), as the bench's spreads take it.
 pub fn percentile(values: &[f64], share: f64) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let last = sorted.len().checked_sub(1)?;
-    Some(sorted[((share * last as f64).round() as usize).min(last)])
+    Some(sorted[((share * last as f64).floor() as usize).min(last)])
 }
 
 #[cfg(test)]
@@ -970,7 +970,11 @@ mod tests {
         let trace = "phase,frame,worst_texture_debt\nfirst,0,3\nfirst,1,40\ncpu,0,99\nfirst,2,5\n";
         let column = trace_column(trace, "first", "worst_texture_debt").unwrap();
         assert_eq!(column, [3.0, 40.0, 5.0]);
-        assert_eq!(percentile(&column, 0.99), Some(40.0));
+        assert_eq!(percentile(&column, 0.99), Some(5.0));
+        let samples: Vec<f64> = (1..=10).rev().map(f64::from).collect();
+        assert_eq!([0.5, 0.95, 0.99].map(|q| percentile(&samples, q)), [Some(5.0), Some(9.0), Some(9.0)]);
+        assert_eq!(percentile(&[2.0], 0.99), Some(2.0));
+        assert_eq!(percentile(&[3.0; 5], 0.95), Some(3.0));
         assert_eq!(percentile(&[], 0.5), None);
         assert!(trace_column(trace, "first", "no_such").is_none());
     }

@@ -2193,19 +2193,28 @@ fn cell_worst(cell: &CountCell) -> u64 {
 fn copies_note(out: &mut String, rounds: &Rounds) {
     let (mut raised, mut none) = (Vec::new(), Vec::new());
     let traced = || rounds.rounds.iter().filter(|round| round.trace.is_some());
+    let mut omitted = 0;
     for trace in traced().filter(|round| !round.void()).filter_map(|round| round.trace.as_deref()) {
-        let (Some(wait), Some(span), Some(levels)) = (
-            trace_column(trace, "gpu", "wait"),
-            trace_column(trace, "gpu", "gpu_span"),
-            trace_column(trace, "gpu", "levels_raised"),
-        ) else {
-            continue;
-        };
-        if wait.len() != span.len() || wait.len() != levels.len() {
-            continue;
-        }
-        for ((wait, span), levels) in wait.iter().zip(&span).zip(&levels) {
-            if *levels > 0.0 { &mut raised } else { &mut none }.push(wait - span);
+        // A delayed timestamp can leave one empty span. Read by frame so
+        // dropping that sample never moves the next span to a different wait.
+        let mut lines = trace.lines();
+        let header: Vec<_> = lines.next().unwrap_or_default().split(',').collect();
+        let column = |name: &str| header.iter().position(|&cell| cell == name);
+        let Some(phase) = column("phase") else { continue };
+        let indices = ["wait", "gpu_span", "levels_raised"].map(column);
+        for line in lines {
+            let cells: Vec<_> = line.split(',').collect();
+            if cells.get(phase) != Some(&"gpu") {
+                continue;
+            }
+            let values = indices.map(|index| {
+                cells.get(index?)?.parse::<f64>().ok().filter(|value| value.is_finite() && *value >= 0.0)
+            });
+            let [Some(wait), Some(span), Some(levels)] = values else {
+                omitted += 1;
+                continue;
+            };
+            if levels > 0.0 { &mut raised } else { &mut none }.push(wait - span);
         }
     }
     let spread = |gaps: &[f64]| match (percentile(gaps, 0.5), percentile(gaps, 0.95)) {
@@ -2214,12 +2223,18 @@ fn copies_note(out: &mut String, rounds: &Rounds) {
     };
     // Traces of void rounds alone read as none, said as that rather than as no trace.
     let void_only = traced().next().is_some() && traced().all(Round::void);
-    let unread = if void_only { "every traced round void" } else { "no trace" };
+    let unread = if void_only {
+        "every traced round void"
+    } else if traced().next().is_some() {
+        "trace with no usable GPU samples"
+    } else {
+        "no trace"
+    };
     let _ = writeln!(
         out,
         "- **The GPU frame leaves out the streamer's copies:** they are submitted before the frame's first pass, \
          outside its timestamps. The wait past the GPU frame (the `gpu` lap, the valid rounds pooled), where a \
-         copy's cost would show: on frames that raised a level: {}; on frames that raised none: {}.\n",
+         copy's cost would show: on frames that raised a level: {}; on frames that raised none: {}. Omitted {omitted} incomplete GPU samples.\n",
         if raised.is_empty() && none.is_empty() { unread.to_owned() } else { spread(&raised) },
         if raised.is_empty() && none.is_empty() { unread.to_owned() } else { spread(&none) },
     );
@@ -3219,6 +3234,22 @@ mod tests {
             out.contains("| Gpu prepasses | **1.600** / **1.700** / **2.000** [1.5] (r1) | none | p50"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_missing_timestamp_omits_only_its_own_frame() {
+        let trace = "phase,wait,gpu_span,levels_raised\ngpu,100,90,1\ngpu,200,180,0\ngpu,300,270,1\n";
+        for (span, raised, other) in
+            [("90", "p50 30", "p50 20"), ("180", "p50 10", "no frames"), ("270", "p50 10", "p50 20")]
+        {
+            let mut run = rounds(&[""]);
+            run.rounds[0].trace = Some(trace.replace(&format!(",{span},"), ",,"));
+            let mut text = String::new();
+            copies_note(&mut text, &run);
+            assert!(text.contains(&format!("raised a level: {raised}")), "{text}");
+            assert!(text.contains(&format!("raised none: {other}")), "{text}");
+            assert!(text.contains("Omitted 1 incomplete GPU"), "{text}");
+        }
     }
 
     /// The streamer's copies note pools the valid rounds' traces alone (B1's review), as the GPU tables read them.

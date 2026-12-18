@@ -2119,6 +2119,9 @@ mod tests {
         assert_eq!(spread.p50, Duration::from_micros(50));
         assert_eq!(spread.p99, Duration::from_micros(70), "the rank below the last, of five");
         assert_eq!(super::spread(std::iter::empty()), None);
+        let us = Duration::from_micros;
+        let ten = super::spread((1..=10).rev().map(|n| (us(n), n))).unwrap();
+        assert_eq!((ten.p50, ten.p95, ten.p99), (us(5), us(9), us(9)));
     }
 
     /// The frame that starts a fight over is reported on its own, so a restart reads as what it is

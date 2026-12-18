@@ -121,7 +121,7 @@ impl Mark {
 /// What a [`Mark`] holds, by the kind of document it's of.
 #[derive(Clone, Debug)]
 pub(crate) enum Marked {
-    /// Where a text stood in the gesture under way (M6 T12d): the gesture's serial and how many changes it had
+    /// Where a text stood in the gesture under way (M6 T12d): the prefix identifier and how many changes it had
     /// logged, so taking it back undoes the changes logged since, to the text and the records, never a copy of
     /// either. `None` with no gesture under way, which takes nothing back.
     Text(Option<(u64, usize)>),
@@ -202,9 +202,17 @@ struct Gesture {
     /// Every change of the text since the outermost [`Document::together`] under way began, oldest first, with what
     /// it did to the records (M6 T12d): what a [`Mark`] is taken back along. Let go when that returns, so a drag of
     /// a thousand frames holds one frame's.
-    logged: Vec<(Change, Option<Absorbed>)>,
+    logged: Vec<(u64, Change, Option<Absorbed>)>,
     /// How many [`Document::hold_log`]s are under way: the log is let go when the last of them is.
     held: usize,
+}
+
+impl Gesture {
+    /// The empty prefix belongs to this log. A nonempty prefix ends at a unique text revision,
+    /// even if a rollback and a new edit reused the same position in the log.
+    fn prefix_id(&self, len: usize) -> u64 {
+        if len == 0 { self.serial } else { self.logged[len - 1].0 }
+    }
 }
 
 /// The next [`Gesture::serial`].
@@ -1040,7 +1048,7 @@ where
         match &mut self.gesture {
             Some(gesture) => {
                 let absorbed = absorb(&mut gesture.records, record);
-                gesture.logged.push((change, Some(absorbed)));
+                gesture.logged.push((self.revision, change, Some(absorbed)));
             }
             None => self.push_step(HistoryStep { label: label.to_owned(), change, records: vec![record] }),
         }
@@ -1190,21 +1198,24 @@ where
     /// Where the text stands in the gesture under way, now: no copy of the text or the records (M6 T12d).
     #[must_use]
     pub fn mark(&self) -> Mark {
-        Mark(Marked::Text(self.gesture.as_ref().map(|gesture| (gesture.serial, gesture.logged.len()))))
+        Mark(Marked::Text(self.gesture.as_ref().map(|gesture| {
+            let len = gesture.logged.len();
+            (gesture.prefix_id(len), len)
+        })))
     }
 
     /// Takes the text and the gesture's records back to `mark`, inside the gesture it was made in, as
     /// [`Self::together`] does when its edit fails: the changes the gesture logged since, undone newest first, so
     /// both are the mark's byte for byte. A gesture that has ended since keeps what it did, as does one whose log was
-    /// let go since (when the outermost [`Self::together`] under way returned): nothing is taken back.
+    /// released or whose marked prefix was discarded by an earlier rollback.
     pub fn roll_back(&mut self, mark: Mark) {
-        let Marked::Text(Some((serial, logged))) = mark.0 else { return };
-        let Some(gesture) = self.gesture.as_mut().filter(|gesture| gesture.serial == serial) else { return };
-        if gesture.logged.len() <= logged {
+        let Marked::Text(Some((prefix, logged))) = mark.0 else { return };
+        let Some(gesture) = &mut self.gesture else { return };
+        if gesture.logged.len() <= logged || gesture.prefix_id(logged) != prefix {
             return;
         }
         let mut text = std::mem::take(&mut self.text);
-        for (change, absorbed) in gesture.logged.drain(logged..).rev() {
+        for (_, change, absorbed) in gesture.logged.drain(logged..).rev() {
             text = change.undo(&text).expect("a gesture's changes are undone in the order they were made");
             if let Some(absorbed) = absorbed {
                 absorbed.take_back(&mut gesture.records);
@@ -1328,10 +1339,11 @@ where
 
     /// Replaces the text, read again: a change a gesture under way logs ([`Gesture::logged`]).
     fn set_raw_text(&mut self, text: String) {
-        if let Some(gesture) = &mut self.gesture {
-            gesture.logged.push((Change::between(&self.text, &text), None));
-        }
+        let change = self.gesture.as_ref().map(|_| Change::between(&self.text, &text));
         self.replace_text(text);
+        if let (Some(gesture), Some(change)) = (&mut self.gesture, change) {
+            gesture.logged.push((self.revision, change, None));
+        }
     }
 
     /// [`Self::set_raw_text`], logging nothing: what a roll back along the log does.

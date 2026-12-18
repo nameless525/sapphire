@@ -3954,15 +3954,18 @@ impl Scene {
         self.footprints.offer(footfall);
     }
 
-    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, after M6 Z3's review), whose ground is
-    /// the same but whose steps and story aren't: every print; the characters' soaking, frost and breath; the storm's
-    /// flashes and thunders on their way; and the weather, which arrives in the plan laid as a load's does, snapped and
-    /// its shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
+    /// Lets the last run go as a game's run starts over in the same zone (M6 V7, after M6 Z3's review), whose ground
+    /// is the same but whose steps and story aren't. Clears prints, wakes, the carried light, soaking, frost, breath,
+    /// and the storm's flashes and thunders on their way. The weather arrives in the plan laid as a load's does, snapped
+    /// and its shares re-warmed ([`WeatherSystem::start_over`]), the new run's flags laying its beat, or none, before that
     /// resolve ([`Self::follow_flags`]), so the new run's first frame is a freshly stood stage's. A zone's look taken
     /// or its close clears the prints and lays its plan on its own. Allocates nothing: the sandbox's restarts reach it
     /// inside a fixed step (rule R6).
     pub fn start_run_over(&mut self) {
         self.footprints.clear();
+        self.wakes.start_over();
+        self.dark.carried.on = 0.0;
+        self.dark.carried.seconds = None;
         self.soaking.clear();
         self.breathing.clear();
         self.lightning.forget();
@@ -8228,6 +8231,31 @@ mod tests {
         assert_eq!(figure.body_radius, 0.0);
         assert!(grip.transform_point3(figure.feet).distance(scene.figure.feet) < 1.0e-5);
         assert!(grip.transform_point3(figure.head).distance(scene.figure.head) < 1.0e-5);
+    }
+
+    #[test]
+    fn restarting_clears_old_rings_and_the_carried_light_fade() {
+        let mut scene = scene();
+        scene.wakes.mark(WaterMark::Enter, Vec3::ZERO, 0.0, None);
+        scene.wakes.forget();
+        assert_eq!(
+            scene.frame_packet(1.0, None, &mut ()).ring_events.len(),
+            1,
+            "ordinary travel keeps rings"
+        );
+        scene.end_frame();
+        scene.dark.carried.step(true, 0.0);
+        assert_eq!(scene.dark.carried.step(true, 1.0), 1.0);
+        scene.dark.carried.place(scene.ecs.world_mut(), Vec3::ZERO, 1.0);
+        let lamp = scene.dark.carried.entity.unwrap();
+        scene.start_run_over();
+        scene.step();
+        assert!(scene.frame_packet(1.0, Some((16, 9)), &mut ()).ring_events.is_empty());
+        assert!(scene.world().get::<RenderLight>(lamp).is_none());
+        assert_eq!(scene.dark.carried.entity, Some(lamp));
+        scene.end_frame();
+        scene.wakes.mark(WaterMark::Enter, Vec3::ZERO, 0.0, None);
+        assert_eq!(scene.frame_packet(1.0, None, &mut ()).ring_events.len(), 1);
     }
 
     /// A character's [`NearFade`] fades it from a wider capsule than its body, and what fades with a

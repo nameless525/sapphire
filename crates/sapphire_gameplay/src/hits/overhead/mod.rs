@@ -397,6 +397,10 @@ impl Shadow {
         let mut possible = 0_u16;
         let mut witness = None;
         for (index, (capsule, region)) in self.anatomy.iter().zip(regions).enumerate() {
+            let region_bit = 1 << index;
+            if active & region_bit == 0 {
+                continue;
+            }
             let world = geometry.axes[index];
             let extra = bounds.map_or(0.0, |[a, b]| {
                 let radius = f64::from(self.steel_radius);
@@ -405,10 +409,6 @@ impl Shadow {
             let Some((axis, raw, outer)) = socket.capsule(world, f64::from(capsule.radius), extra) else {
                 return Probe::Unsupported;
             };
-            let region_bit = 1 << index;
-            if active & region_bit == 0 {
-                continue;
-            }
             match self.world.probe_mesh_axis(self.mesh, axis, raw, outer) {
                 Ok(MeshAxisProbe::Separated) => {}
                 Ok(MeshAxisProbe::Possible) => possible |= region_bit,

@@ -1889,6 +1889,10 @@ impl StageView {
         let Stage { scene, content, renderer, gpu, show, .. } = stage;
         let layout = scene.lay_out_whole_zone(content, &pack, &laid, renderer, gpu);
         self.layout_failed = layout.is_err();
+        if self.layout_failed {
+            self.tiles_laid.clear();
+            self.stroked = false;
+        }
         match layout {
             Ok(layout) if layout.missing.is_empty() => pane.note = None,
             Ok(layout) if zone.document.has_split() => {
@@ -1923,7 +1927,9 @@ impl StageView {
     fn lay_out_after_stroke(&mut self, zone: AssetId, tiles: &[OpenTile<'_>], stroking: bool) {
         let Some(stage) = &mut self.stage else { return };
         let Some((id, revision, laid)) = &mut self.zone else { return };
-        if *id != zone || stroking {
+        // A failed layout has no tiles to tear down. Leave its revision in place until follow_zone
+        // sees a new layout or the stage reloads its cook.
+        if *id != zone || stroking || self.layout_failed {
             return;
         }
         // Each frame lays what's changed, so a tile changed now was laid on this layout, or opened since; a tile laid

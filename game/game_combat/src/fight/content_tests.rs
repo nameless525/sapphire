@@ -1415,8 +1415,7 @@ fn a_failed_stand_does_not_reenter_its_partial_scene() {
         assert_eq!(stand.next_part(), expected);
         let error = fight
             .stand_part(&mut stand, &mut stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)
-            .err()
-            .expect("cannot stand a missing playable kind");
+            .expect_err("cannot stand a missing playable kind");
         if expected == "failed" {
             assert!(error.to_string().contains("already failed"));
         }

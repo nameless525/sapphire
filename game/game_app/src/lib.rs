@@ -98,17 +98,14 @@ pub mod build_info {
     include!(concat!(env!("OUT_DIR"), "/build_info.rs"));
 }
 
-use std::sync::{Mutex, Once};
-
 use game_combat::combat::CombatOption;
 use game_combat::fight::{StandPlan, fight_stage};
 use game_ui::version::{BuildVersion, is_version_flag};
 use sapphire_core::alloc::EngineAllocator;
-use sapphire_core::log::{LogConfig, LogSink};
 use sapphire_crash::{CrashConfig, CrashGuard};
-use sapphire_platform::{App, AppInitError, DeviceClass, Host, Os, PlatformLogSink};
+use sapphire_platform::{App, AppInitError, Host};
 use sapphire_rhi::{GpuContext, wgpu};
-use sapphire_stage::{Content, Stage, StageDesc};
+use sapphire_stage::{AppStartup, Content, Stage, StageDesc};
 
 pub use app::GameApp;
 pub use game_flow::show::GameShow;
@@ -122,7 +119,7 @@ static GLOBAL: EngineAllocator = sapphire_core::alloc::engine_allocator();
 pub(crate) const LOG_TARGET: &str = "game::app";
 
 /// Crash capture for the whole process: installed by [`startup`], released by [`shutdown`].
-static CRASH_GUARD: Mutex<Option<CrashGuard>> = Mutex::new(None);
+static PROCESS: AppStartup<CrashGuard> = AppStartup::new();
 
 /// Process setup that runs before SDL starts, in the order `sapphire_crash` requires: logging, crash
 /// capture, a crash if one's asked for (`--crash`, or Android's `debug.sapphire.crash`), then the job system
@@ -130,17 +127,7 @@ static CRASH_GUARD: Mutex<Option<CrashGuard>> = Mutex::new(None);
 /// `sapphire_crash::run_monitor_if_requested`), and from `SDL_main` on Android, where it must not panic. Only
 /// the first call does anything.
 pub fn startup() {
-    static STARTUP: Once = Once::new();
-    STARTUP.call_once(|| {
-        // Mobile has no visible stderr: route log lines to logcat / the unified log.
-        let mobile = Os::CURRENT.device_class() == DeviceClass::Mobile;
-        let config = LogConfig { stderr: !mobile, ..LogConfig::default() };
-        let sink = mobile.then(|| Box::new(PlatformLogSink) as Box<dyn LogSink>);
-        if let Err(error) = sapphire_core::log::init(config, sink) {
-            sapphire_platform::sdl_log(tracing::Level::WARN, &format!("logging setup failed: {error}"));
-        }
-        let guard = install_crash_capture();
-        *CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
+    PROCESS.start(install_crash_capture, || {
         #[cfg(target_os = "android")]
         let request = sapphire_crash::ForcedCrash::requested();
         #[cfg(not(target_os = "android"))]
@@ -223,7 +210,7 @@ pub fn asks_offscreen(args: &[String]) -> bool {
 /// Releases process-wide resources once the platform loop has returned (desktop). iOS never returns from
 /// `run`, and Android keeps the process alive, so neither calls it.
 pub fn shutdown() {
-    drop(CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take());
+    PROCESS.shutdown();
 }
 
 /// Installs crash capture into the app's cache directory, which is never backed up. Failure leaves the app

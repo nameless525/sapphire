@@ -4,7 +4,7 @@
 //! It owns [`Scene`] (the ECS world, the fixed-step systems and what extracts a `FramePacket`), [`Content`]
 //! (the asset server and what it uploaded) and [`Stage`], which holds them with a renderer on one device.
 //! It owns no window, no command line, no main loop and no dev panel: those are the app's. What a frame draws
-//! into is the caller's too. It also holds how an app's job system workers start ([`worker_starts`], M6 J3),
+//! into is the caller's too. It also holds process setup ([`AppStartup`]) and worker starts ([`worker_starts`], M6 J3),
 //! which the game and the sandbox share.
 //!
 //! # A frame
@@ -115,6 +115,7 @@ mod shadow_party;
 mod show;
 pub mod showcase;
 pub mod skinned;
+mod startup;
 pub mod studio;
 #[cfg(feature = "samples")]
 pub mod swatches;
@@ -141,6 +142,7 @@ pub use readback::Readback;
 pub use scene::Scene;
 pub use show::{ContentChanges, SceneShow};
 pub use showcase::{InsetShot, Showcased};
+pub use startup::AppStartup;
 pub use terrain::ZoneGround;
 pub use texture_levels::{
     ARRIVAL_HOLD, ARRIVAL_RAISE, ArrivalWaits, LONG_WAIT, RERAISE_WITHIN, TextureLevelState, TextureLowers,

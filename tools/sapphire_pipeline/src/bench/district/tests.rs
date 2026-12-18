@@ -396,3 +396,33 @@ fn the_phones_cells_draw_four_materials_where_the_desktops_draw_sixteen() {
         assert!(desktop.zone.placements != phone.zone.placements, "{preset}: the binds are the phones' own");
     }
 }
+
+#[test]
+fn district_probe_counts_are_bounded_before_generation() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    let scale = *district.presets.get(Preset::Ci);
+    let plan = Plan::new(&district, scale.cells);
+    assert_eq!(reflection_probes(&plan, &district.reflections).len(), 24);
+    for spacing in [0.0, -1.0, f32::NAN, f32::INFINITY, 1e-10] {
+        district.reflections.avenue_spacing = spacing;
+        assert!(check(&district, scale).unwrap_err().contains("avenue_spacing"));
+    }
+    district.reflections.avenue_spacing = 16.0;
+    district.reflections.plaza = u32::MAX;
+    assert!(check(&district, scale).unwrap_err().contains("plaza"));
+}
+
+#[test]
+fn sparse_lanterns_can_leave_the_plaza_bare() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    let scale = *district.presets.get(Preset::Ci);
+    let width = Plan::new(&district, scale.cells).plaza().size(0);
+    for spacing in [width * 0.5, width, width + 1.0, 64.0] {
+        district.lanterns.spacing = spacing;
+        check(&district, scale).unwrap();
+        let plan = Plan::new(&district, scale.cells);
+        if spacing >= width {
+            assert!(plan.lights.iter().all(|&at| !plan.plaza().contains(at)));
+        }
+    }
+}

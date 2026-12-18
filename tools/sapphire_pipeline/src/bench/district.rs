@@ -616,13 +616,17 @@ fn probe_grid(grid: &DistrictGrid, plan: &Plan, zone: &ZoneDocument) -> ProbeGri
     }
 }
 
+fn stretches_per_cell(cell_size: f32, spacing: f32) -> u32 {
+    (cell_size / spacing + 0.5).floor().max(1.0) as u32
+}
+
 /// The zone's reflection probes (see [the probes](self#the-probes)): the north–south avenue's from the
 /// district's north edge, the east–west avenue's from its west edge, then the plaza's, row by row.
 fn reflection_probes(plan: &Plan, settings: &DistrictReflections) -> Vec<ReflectionProbe> {
     let middle = plan.cells / 2;
     // An avenue's middle line, and how far its fronts stand either side of it.
     let (avenue, across) = (plan.line(middle), plan.half_width(middle));
-    let stretches = (plan.cell_size / settings.avenue_spacing + 0.5).floor().max(1.0) as u32;
+    let stretches = stretches_per_cell(plan.cell_size, settings.avenue_spacing);
     let stretch = plan.cell_size / stretches as f32;
     let (height, top) = (settings.height, settings.top);
     let mut probes = Vec::new();
@@ -707,6 +711,21 @@ fn check(district: &BenchDistrict, scale: DistrictScale) -> Result<(), String> {
     }
     if district.cell_size != simulation::CELL_SIZE {
         return Err(format!("`cell_size` is the simulation half's, {} m", simulation::CELL_SIZE));
+    }
+    // Each avenue skips the two plaza cells. Bound both loops before generation,
+    // including a spacing so small the stretch count saturates.
+    let DistrictReflections { avenue_spacing, plaza, .. } = district.reflections;
+    if !avenue_spacing.is_finite() || avenue_spacing <= 0.0 {
+        return Err("`reflections.avenue_spacing` must be finite and positive".to_owned());
+    }
+    let stretches = stretches_per_cell(district.cell_size, avenue_spacing);
+    let avenues = 2 * u64::from(scale.cells - 2) * u64::from(stretches);
+    let probes = avenues.saturating_add(u64::from(plaza) * u64::from(plaza));
+    let limit = sapphire_zone::reflections::MAX_PROBES;
+    if probes > limit as u64 {
+        return Err(format!(
+            "`reflections.avenue_spacing` and `reflections.plaza` must give at most {limit} probes"
+        ));
     }
     let Streets { avenue, street, lane, edge } = district.streets;
     if ![avenue, street, lane, edge].iter().all(|width| width.is_finite() && (2.0..=16.0).contains(width)) {
@@ -1271,6 +1290,9 @@ impl Plan {
         let mouth = district.streets.avenue * 0.5 + 1.0;
         let spacing = district.lanterns.spacing;
         let posts = (side / spacing).floor() as u32;
+        if posts == 0 {
+            return;
+        }
         let first = (side - (posts - 1) as f32 * spacing) * 0.5;
         // Each rim's start, direction, inward normal and the turn that faces inward.
         let rims = [

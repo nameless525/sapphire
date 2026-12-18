@@ -122,7 +122,7 @@ fn read_run(dir: &Path, run: &KeptRun, architecture: &str) -> Result<RunFiles, S
     let (replay, checksums) = match &run.journal {
         Some(path) => {
             let bytes = fs::read(dir.join(path)).map_err(|error| format!("reading {path}: {error}"))?;
-            journal::read(&bytes, (run.ticks, run.ended), name, architecture)
+            journal::read_with_commands(&bytes, (run.ticks, run.ended), run.commands, name, architecture)
                 .map_err(|error| format!("{path}: {error}"))?
         }
         None => {

@@ -21,7 +21,7 @@ pub struct SessionDocument {
     /// How it ended. `None` for a session still going when this was written, or one whose process was killed:
     /// it holds what the last keep held.
     pub ended: Option<Ending>,
-    /// Each run with a tick in it, in the order they began.
+    /// Each run with ticks or commands, in the order they began.
     pub runs: Vec<KeptRun>,
     /// The pause's marks, in the order they were set.
     pub marks: Vec<Mark>,
@@ -39,14 +39,14 @@ pub struct SessionDocument {
 
 impl Versioned for SessionDocument {
     /// 1: M4 F1. 2: M4 F3, each run kept in a journal that grows (`KeptRun::journal`), and `frames`.
-    /// 3: crash capture at launch.
-    const VERSION: u32 = 3;
+    /// 3: crash capture at launch. 4: command counts distinguish successive keeps on a held tick.
+    const VERSION: u32 = 4;
 
     /// Version 1 is version 2 with no journals and no row count: its runs' files and `frames.csv` were each
     /// written whole, so a reader takes them as they are.
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 | 2 => data.decode().map_err(VersionError::Decode),
+            1..=3 => data.decode().map_err(VersionError::Decode),
             found => Err(VersionError::TooOld { found, oldest: 1 }),
         }
     }
@@ -119,10 +119,14 @@ pub struct KeptRun {
     /// (the `journal` module's docs have its format). `None` before version 2.
     #[serde(default)]
     pub journal: Option<String>,
-    /// When its first kept tick was seen.
+    /// When its first tick or command was seen.
     pub began: f64,
     /// The ticks its file holds.
     pub ticks: u32,
+    /// Commands recorded through this keep, including any between the last tick and the next.
+    /// Earlier sessions identified a keep by ticks and end status alone.
+    #[serde(default)]
+    pub commands: Option<u32>,
     /// Its checksum at the last of them on the device, as 16 hex digits: what a replay of the file reaches.
     pub checksum: String,
     /// Whether it had ended. A run still going was kept as far as it had got.

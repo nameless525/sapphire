@@ -671,7 +671,7 @@ fn choose_foe(
             continue;
         }
         let metres = ground_distance(position, transform.position);
-        if !in_sight(transform.position, metres) {
+        if !transform.position.is_finite() || !metres.is_finite() || !in_sight(transform.position, metres) {
             continue;
         }
         let score = if current == Some(id) { metres - STAY_ON_FOE } else { metres };
@@ -888,6 +888,21 @@ pub(crate) fn think(
 mod numeric_tests {
     use super::*;
     use sapphire_moves::{BrainDocument, EnemyDocument, EnemyMind, MoveSetDocument, Reach};
+
+    #[test]
+    fn a_foe_without_a_finite_position_cannot_claim_the_first_score() {
+        use crate::{ActorSpawn, Simulation, TickActions, replay};
+        let mut sim = Simulation::new(Default::default());
+        let set = replay::add_warrior(&mut sim).unwrap();
+        let spawn =
+            ActorSpawn { moves: Some(set), faction: Faction::new(1).unwrap(), ..ActorSpawn::default() };
+        sim.spawn(ActorSpawn { position: Vec3::new(f32::NAN, 0.0, 0.0), ..spawn }).unwrap();
+        let near = sim.spawn(ActorSpawn { position: Vec3::Z, ..spawn }).unwrap();
+        let watcher = sim.spawn(ActorSpawn { faction: Faction::new(2).unwrap(), ..spawn }).unwrap();
+        assert!(sim.give_brain(watcher));
+        sim.step(&TickActions::NEUTRAL);
+        assert_eq!(sim.actor(watcher).unwrap().brain.target(), Some(near));
+    }
 
     #[test]
     fn a_benched_brain_makes_no_decisions_or_random_draws() {

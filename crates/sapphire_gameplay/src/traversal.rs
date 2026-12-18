@@ -242,7 +242,13 @@ impl Anchor {
     pub fn weigh(&self, hands: Vec3, forward: Vec3) -> Option<f32> {
         let to = self.position - hands;
         let distance = to.length();
-        if distance > self.reach || to.y <= 0.0 {
+        if !distance.is_finite()
+            || !forward.is_finite()
+            || !self.reach.is_finite()
+            || self.facing.is_some_and(|(heading, within)| !heading.is_finite() || !within.is_finite())
+            || distance > self.reach
+            || to.y <= 0.0
+        {
             return None;
         }
         let across = flat(to);
@@ -934,4 +940,12 @@ fn glide_press(
     }
     open_glide(&mut controller.state, profile);
     stats.glides_started += 1;
+}
+
+#[test]
+fn grapple_scoring_rejects_nonfinite_spatial_inputs() {
+    let anchor = Anchor { id: 1, position: Vec3::Y, reach: 2.0, facing: None };
+    assert_eq!(anchor.weigh(Vec3::ZERO, Vec3::Z), Some(1.0));
+    assert_eq!(anchor.weigh(Vec3::new(f32::NAN, 0.0, 0.0), Vec3::Z), None);
+    assert_eq!(anchor.weigh(Vec3::ZERO, Vec3::splat(f32::INFINITY)), None);
 }

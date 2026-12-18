@@ -711,10 +711,11 @@ pub fn test_app() -> App {
     app_from_identity_file(SANDBOX)
 }
 
-/// The game's real identity: the one `package` packages.
+/// A fixed game identity for format tests, independent of the store configuration.
 #[cfg(test)]
 pub fn test_game() -> App {
-    app_from_identity_file(GAME)
+    App::from_sources(tests::IDENTITIES, r#"{"packages":[{"name":"game_app","version":"0.1.0"}]}"#, GAME)
+        .unwrap()
 }
 
 #[cfg(test)]
@@ -803,18 +804,12 @@ mod tests {
         assert!(!app.placeholder, "a development app's identity is its own");
     }
 
-    /// The game's identity is a placeholder until the maintainer chooses one (m4-plan §7), and it says so.
     #[test]
-    fn reads_the_games_placeholder_identity() {
-        let app = test_game();
-        assert_eq!(app.package, "game_app");
-        assert_eq!(app.bundle_id, "com.example.sapphire.game");
-        assert_eq!(app.bundle_name, "SapphireGame");
-        assert_eq!(app.display_name, DisplayName { en: "Sapphire".into(), ja: "サファイア".into() });
-        assert!(app.placeholder);
+    fn the_committed_game_identity_is_valid() {
+        app_from_identity_file(GAME);
     }
 
-    const IDENTITIES: &str = r#"
+    pub(super) const IDENTITIES: &str = r#"
         [sapphire_sandbox]
         bundle-id = "dev.sapphire.sandbox"
         bundle-name = "SapphireSandbox"

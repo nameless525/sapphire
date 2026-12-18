@@ -180,7 +180,10 @@ impl Package {
 /// Writes `<packages>/steam/` from the desktop packages there, reads it back ([`check`]) and returns its path
 /// and what the check found. With `all`, a missing desktop is an error rather than a warning.
 pub fn steampipe(packages: &Path, all: bool) -> anyhow::Result<(PathBuf, String)> {
-    let ids = Ids::load()?;
+    write_scripts(packages, all, Ids::load()?)
+}
+
+fn write_scripts(packages: &Path, all: bool, ids: Ids) -> anyhow::Result<(PathBuf, String)> {
     let mut found = Vec::new();
     for platform in PLATFORMS {
         let dir = packages.join(platform);
@@ -566,10 +569,12 @@ mod tests {
         "placeholder = true\napp-id = 1000\n[depots]\nwindows = 1001\nlinux = 1002\nmacos = 1003\n";
 
     #[test]
-    fn the_committed_ids_are_marked_placeholders() {
-        let ids = Ids::load().unwrap();
-        assert!(ids.placeholder, "until the maintainer chooses, {IDS_FILE} holds placeholders");
-        assert_eq!(ids.app_id, PLACEHOLDER_APP);
+    fn the_committed_ids_are_valid() {
+        Ids::load().unwrap();
+    }
+
+    fn fixture_steampipe(dir: &Path, all: bool) -> anyhow::Result<(PathBuf, String)> {
+        write_scripts(dir, all, Ids::parse(PLACEHOLDERS)?)
     }
 
     #[test]
@@ -624,7 +629,7 @@ mod tests {
     #[test]
     fn writes_an_app_build_and_a_depot_for_each_package() {
         let dir = packages("all", &PLATFORMS, "1a2b3c4d5e6f7a8b");
-        let (out, checked) = steampipe(&dir, true).unwrap();
+        let (out, checked) = fixture_steampipe(&dir, true).unwrap();
         assert_eq!(
             checked,
             "depot_build_1001.vdf: Depot 1001 (windows): windows/SapphireGame as ., 4 files, 16 bytes\n  \
@@ -656,6 +661,12 @@ mod tests {
         assert!(layouts.contains("Launch option: SapphireGame.app\n"), "{layouts}");
         assert!(layouts.contains("Launch option: game_app\n"), "{layouts}");
         assert!(!layouts.contains("symbols"), "symbols never go in a depot: {layouts}");
+
+        let chosen = "app-id = 3412340\n[depots]\nwindows = 3412341\nlinux = 3412342\nmacos = 3412343\n";
+        let (out, checked) = write_scripts(&dir, true, Ids::parse(chosen).unwrap()).unwrap();
+        assert!(checked.contains("Depot 3412341 (windows)"));
+        let app = fs::read_to_string(out.join("app_build_3412340.vdf")).unwrap();
+        assert!(!app.contains("PLACEHOLDER"), "{app}");
         workspace::remove_dir_if_exists(&dir).unwrap();
     }
 
@@ -666,15 +677,15 @@ mod tests {
         let pack = linux.join("SapphireGame/content/shared.spack");
         let bytes = fs::read(&pack).unwrap();
         fs::remove_file(&pack).unwrap();
-        assert!(steampipe(&dir, true).unwrap_err().to_string().contains("shared.spack"));
+        assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("shared.spack"));
         fs::write(&pack, vec![0u8; bytes.len()]).unwrap();
-        assert!(steampipe(&dir, true).unwrap_err().to_string().contains("inventory"));
+        assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("inventory"));
         fs::write(&pack, bytes).unwrap();
         let path = linux.join("package.json");
         let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         json["release"] = serde_json::json!({ "signed": true, "version": 7 });
         fs::write(path, json.to_string()).unwrap();
-        assert!(steampipe(&dir, true).unwrap_err().to_string().contains("release metadata"));
+        assert!(fixture_steampipe(&dir, true).unwrap_err().to_string().contains("release metadata"));
         workspace::remove_dir_if_exists(&dir).unwrap();
     }
 
@@ -684,19 +695,20 @@ mod tests {
         let mac = dir.join("macos/package.json");
         let text = fs::read_to_string(&mac).unwrap().replace("1a2b3c4d5e6f7a8b", "ffffffffffffffff");
         fs::write(&mac, text).unwrap();
-        assert!(steampipe(&dir, false).unwrap_err().to_string().contains("one build"));
+        assert!(fixture_steampipe(&dir, false).unwrap_err().to_string().contains("one build"));
         workspace::remove_dir_if_exists(&dir).unwrap();
 
         // A missing desktop is left out, with a warning, unless all are wanted; none at all is an error.
         let dir = packages("some", &["windows", "macos"], "1a2b3c4d5e6f7a8b");
-        let app = fs::read_to_string(steampipe(&dir, false).unwrap().0.join("app_build_1000.vdf")).unwrap();
+        let app =
+            fs::read_to_string(fixture_steampipe(&dir, false).unwrap().0.join("app_build_1000.vdf")).unwrap();
         assert!(app.contains("\"1001\"") && app.contains("\"1003\"") && !app.contains("\"1002\""), "{app}");
-        let error = steampipe(&dir, true).unwrap_err().to_string();
+        let error = fixture_steampipe(&dir, true).unwrap_err().to_string();
         assert!(error.starts_with("no linux package in") && error.contains("--all"), "{error}");
         workspace::remove_dir_if_exists(&dir).unwrap();
         let empty = packages("none", &[], "x");
         fs::create_dir_all(&empty).unwrap();
-        assert!(steampipe(&empty, false).unwrap_err().to_string().contains("no desktop package"));
+        assert!(fixture_steampipe(&empty, false).unwrap_err().to_string().contains("no desktop package"));
         workspace::remove_dir_if_exists(&empty).unwrap();
     }
 
@@ -705,8 +717,8 @@ mod tests {
     #[test]
     fn the_scripts_are_read_back_as_steampipe_reads_them() {
         let dir = packages("check", &PLATFORMS, "1a2b3c4d5e6f7a8b");
-        let (out, _) = steampipe(&dir, true).unwrap();
-        let ids = Ids::load().unwrap();
+        let (out, _) = fixture_steampipe(&dir, true).unwrap();
+        let ids = Ids::parse(PLACEHOLDERS).unwrap();
         let found: Vec<_> = PLATFORMS
             .iter()
             .map(|platform| {
@@ -738,7 +750,7 @@ mod tests {
         fs::write(&app, &text).unwrap();
 
         fs::remove_file(dir.join("linux/SapphireGame/game_app")).unwrap();
-        let error = format!("{:#}", steampipe(&dir, true).unwrap_err());
+        let error = format!("{:#}", fixture_steampipe(&dir, true).unwrap_err());
         assert!(error.contains("needs SapphireGame/game_app, which the depot doesn't hold"), "{error}");
         workspace::remove_dir_if_exists(&dir).unwrap();
 

@@ -495,8 +495,8 @@ impl Near {
         let [x, _, z] = position;
         let (bx, bz) = bucket(self.distance, x, z);
         let reach = self.distance * self.distance;
-        (bz - 1..=bz + 1).any(|bz| {
-            (bx - 1..=bx + 1).any(|bx| {
+        (bz.saturating_sub(1)..=bz.saturating_add(1)).any(|bz| {
+            (bx.saturating_sub(1)..=bx.saturating_add(1)).any(|bx| {
                 self.buckets.get(&(bx, bz)).is_some_and(|points| {
                     points.iter().any(|&[px, pz]| (px - x) * (px - x) + (pz - z) * (pz - z) < reach)
                 })
@@ -541,4 +541,13 @@ fn hash(stream: u64, x: i32, z: i32, draw: u64) -> u64 {
 /// The low 24 bits of `bits` as a number in `[0, 1)`, which an `f32` holds exactly.
 fn unit(bits: u64) -> f32 {
     (bits & 0x00ff_ffff) as f32 * (1.0 / (1u32 << 24) as f32)
+}
+
+#[test]
+fn tiny_avoidance_distances_still_find_coincident_points() {
+    for x in [-3000.0, 3000.0] {
+        let near = Near::new(1e-6, std::iter::once([x, 0.0, x]));
+        assert!(near.within([x, 0.0, x]));
+        assert!(!near.within([x + 0.001, 0.0, x]));
+    }
 }

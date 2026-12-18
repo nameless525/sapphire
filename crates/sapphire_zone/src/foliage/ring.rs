@@ -55,8 +55,8 @@ pub fn place_grass_chunk(
 }
 
 /// A terrain's ground at `(x, z)` from `height_at`, its field of samples `spacing` apart: its height there, and a
-/// normal from its heights a sample to each side by plain `f32` sums, the point's own standing in for one in a
-/// hole or past the field's edge. `None` in a hole or off the field. The cook's plants and the ring's stand by
+/// normal from its heights a sample to each side. At a hole or edge use a one-sided difference
+/// where possible and zero slope on an axis with neither neighbour. `None` in a hole or off the field. The cook's plants and the ring's stand by
 /// the same sums.
 pub fn terrain_point(
     spacing: f32,
@@ -65,10 +65,15 @@ pub fn terrain_point(
     z: f32,
 ) -> Option<GroundPoint> {
     let height = height_at(x, z)?;
-    let at = |x: f32, z: f32| height_at(x, z).unwrap_or(height);
-    let (east, west) = (at(x + spacing, z), at(x - spacing, z));
-    let (south, north) = (at(x, z + spacing), at(x, z - spacing));
-    Some(GroundPoint { height, normal: [west - east, 2.0 * spacing, north - south] })
+    let difference = |minus: Option<f32>, plus: Option<f32>| match (minus, plus) {
+        (Some(a), Some(b)) => a - b,
+        (Some(a), None) => 2.0 * (a - height),
+        (None, Some(b)) => 2.0 * (height - b),
+        (None, None) => 0.0,
+    };
+    let dx = difference(height_at(x - spacing, z), height_at(x + spacing, z));
+    let dz = difference(height_at(x, z - spacing), height_at(x, z + spacing));
+    Some(GroundPoint { height, normal: [dx, 2.0 * spacing, dz] })
 }
 
 impl Ground for CookedTerrainField {
@@ -110,6 +115,9 @@ impl<T: AsRef<ArchivedTerrainTile>> TileCover<T> {
 
 impl<T: AsRef<ArchivedTerrainTile>> Cover for TileCover<T> {
     fn at(&self, x: f32, z: f32) -> Option<[u8; 2]> {
+        if !x.is_finite() || !z.is_finite() {
+            return None;
+        }
         let cell = [(x / self.cell_size).floor() as i32, (z / self.cell_size).floor() as i32];
         let index = self.tiles.binary_search_by_key(&cell, |(coord, _)| *coord).ok()?;
         let tile = self.tiles[index].1.as_ref();

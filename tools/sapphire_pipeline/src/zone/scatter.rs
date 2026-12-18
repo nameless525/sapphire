@@ -56,8 +56,8 @@ use crate::nav::{self, Triangle};
 /// 4: standing on terrain (M6 G2b). 5: no grass, which the run time places about the camera (M6 W15a).
 /// 6: keeping off mesh instances, and a placement's or an instance's `rotation` (M6 G2c). 7: each impostor tree's
 /// sink byte (M6 W16d). It is also the only version stage of a zone's far trees (M6 W16c), cooked by the same
-/// recipe: a change to how they're gathered from the sets bumps it too.
-pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 7 };
+/// recipe: a change to how they're gathered from the sets bumps it too. 8: one-sided terrain slopes at edges.
+pub const SCATTER_COOKER: Stage = Stage { name: "sscatter", version: 8 };
 
 /// A bucket's side, in metres: the ground finds a point's triangles among its bucket's.
 const BUCKET: f64 = 8.0;

@@ -142,6 +142,13 @@ fn banded_tile() -> TerrainTile {
 #[test]
 fn the_cover_sets_grass_density_and_layer_where_a_terrain_is() {
     let grove = grove();
+    let mut origin = banded_tile();
+    origin.coord = [0, 0];
+    let bytes = origin.to_cooked().unwrap();
+    let cover = TileCover::new(32.0, [TerrainTile::read(&bytes).unwrap()]);
+    assert!(cover.at(0.0, 0.0).is_some());
+    assert_eq!(cover.at(f32::NAN, 0.0), None);
+    assert_eq!(cover.at(0.0, f32::INFINITY), None);
     let bytes = banded_tile().to_cooked().expect("writes");
     let tile = TerrainTile::read(&bytes).expect("reads");
     let cover = TileCover::new(32.0, [tile]);
@@ -191,4 +198,13 @@ fn the_groves_grass_is_the_same_bytes_on_every_architecture() {
         }
     }
     assert_eq!(digest.digest(), 0x038c_f8c2_d498_db0c, "if placement changed on purpose, pin this");
+}
+
+#[test]
+fn a_ramp_keeps_its_slope_at_an_edge_or_hole() {
+    let ramp = |x: f32, z: f32| ((0.0..=4.0).contains(&x) && x != 3.0).then_some(x + z);
+    for x in [0.0, 1.0, 2.0] {
+        assert_eq!(terrain_point(1.0, ramp, x, 0.0).unwrap().normal, [-2.0, 2.0, -2.0]);
+    }
+    assert_eq!(terrain_point(1.0, ramp, 4.0, 0.0).unwrap().normal, [0.0, 2.0, -2.0]);
 }

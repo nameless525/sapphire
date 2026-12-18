@@ -155,6 +155,7 @@
         transitions: [
             (from: "hidden", on: "open", to: "entering"),
             (from: "open", on: "back", to: "leaving"),
+            (from: "entering", on: "close", to: "leaving"),
             (from: "open", on: "close", to: "leaving"),
         ],
     ),

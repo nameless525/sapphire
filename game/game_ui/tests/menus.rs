@@ -799,6 +799,43 @@ fn back_means_what_each_screen_says() {
 }
 
 #[test]
+fn leaving_settings_cancels_the_first_delete_press() {
+    let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
+    walk.menus.set_voice_pack(VoicePack::Held { megabytes: 48 });
+    walk.menus.open(MenuScreen::TITLE);
+    walk.settle();
+    for _ in 0..2 {
+        walk.choose(MenuScreen::TITLE, "settings");
+        walk.choose(SETTINGS, "voice-pack");
+        assert!(walk.commands.is_empty(), "each visit needs a second press");
+        walk.key(Scancode::ESCAPE);
+        walk.settle();
+        assert!(!walk.menus.is_open(SETTINGS));
+    }
+}
+
+#[test]
+fn a_capture_during_entry_closes_the_listener() {
+    for key in [Scancode::H, Scancode::ESCAPE, Scancode::K] {
+        let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Keyboard);
+        walk.menus.open(REMAP_KEYS);
+        walk.settle();
+        walk.focus(REMAP_KEYS, "light");
+        walk.key(Scancode::RETURN);
+        assert!(walk.menus.is_remapping());
+        walk.key(key);
+        walk.settle();
+        assert!(walk.menus.tree(MenuScreen::REMAP_LISTEN).is_none());
+        assert_eq!(walk.menus.is_open(MenuScreen::REMAP_TAKEN), key == Scancode::K);
+        assert_eq!(walk.menus.is_remapping(), key == Scancode::K);
+        assert_eq!(
+            walk.commands,
+            if key == Scancode::H { vec![MenuCommand::SettingsChanged] } else { vec![] }
+        );
+    }
+}
+
+#[test]
 fn a_platform_with_no_way_out_offers_none() {
     let settings = PlayerSettings::default();
     let Screens { assets, menus: screens } = assets();
@@ -826,6 +863,23 @@ fn a_platform_with_no_way_out_offers_none() {
     let tree = walk.tree(MenuScreen::TITLE);
     assert!(!tree.is_visible(tree.find("leave").unwrap()));
     assert_eq!(tree.unreachable(), Vec::<&str>::new());
+
+    let at = walk.now();
+    walk.menus.controls_mut().push(
+        at,
+        sapphire_input::RawInput::GamepadAdded { pad: 0, kind: sapphire_platform::GamepadType::XboxOne },
+    );
+    walk.key(Scancode::ESCAPE);
+    walk.key(Scancode::BACKSPACE);
+    walk.pad(sapphire_input::PadButton::East);
+    walk.pad(sapphire_input::PadButton::Back);
+    assert!(walk.commands.is_empty());
+    walk.choose(MenuScreen::TITLE, "settings");
+    assert!(walk.menus.is_open(SETTINGS));
+    walk.key(Scancode::ESCAPE);
+    walk.settle();
+    assert!(!walk.menus.is_open(SETTINGS));
+    assert!(walk.commands.is_empty());
 }
 
 /// What the documents say and what the code does agree: each screen's document is `<name>.ui.ron` with its

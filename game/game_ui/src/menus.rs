@@ -37,7 +37,7 @@ use sapphire_core::target::FormFactor;
 use sapphire_input::{DeviceKind, GamepadFamily, InputBindings, Source};
 use sapphire_look::{UiDrawList, UiPageState};
 use sapphire_math::Vec2;
-use sapphire_platform::{Event, Timestamp, Window};
+use sapphire_platform::{Event, LifecycleEvent, Timestamp, Window, WindowEvent};
 use sapphire_stage::content::ScreenAssets;
 use sapphire_ui::{Atlas, HudValues, PartyValues, UiEvent, UiHit, UiInput, UiMetrics, UiTree};
 use serde::{Deserialize, Serialize};
@@ -952,6 +952,7 @@ impl GameMenus {
     }
 
     fn place(&mut self, place: usize, index: usize) {
+        self.disarm_delete();
         let model = self.model_of(self.screens.screens[place].model);
         let document = &self.documents[place];
         // A document that's been cooked has passed everything a tree refuses.
@@ -1003,6 +1004,7 @@ impl GameMenus {
 
     /// Takes the screen at `index` out through its machine.
     fn close_at(&mut self, index: usize) {
+        self.disarm_delete();
         // One that's never been drawn has nothing to leave through, and would open at its first draw; one
         // with no machine, the HUD's, has none at all.
         if self.stack.has_opened(index) && self.stack.tree(index).state().is_some() {
@@ -1026,6 +1028,7 @@ impl GameMenus {
 
     /// Takes every modal screen out: all but the HUD's words.
     pub fn close_all(&mut self) {
+        self.disarm_delete();
         for index in 0..self.shown.len() {
             if self.entry_at(index).modal {
                 self.stack.tree_mut(index).fire("close", self.now);
@@ -1139,6 +1142,13 @@ impl GameMenus {
 
     /// A platform event, for the next [`Self::update`].
     pub fn handle_event(&mut self, event: &Event) {
+        if matches!(
+            event,
+            Event::Window { event: WindowEvent::FocusLost, .. }
+                | Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. }
+        ) {
+            self.disarm_delete();
+        }
         self.controls.handle_event(event);
     }
 
@@ -1381,10 +1391,11 @@ impl GameMenus {
                 }
                 UiEvent::Back => {
                     let chosen = self.chosen(entry.back.as_ref());
+                    self.disarm_delete();
                     self.act(chosen, top);
                 }
                 UiEvent::FocusMoved { to: Some(node), .. } => self.focus_moved(top, node),
-                UiEvent::FocusMoved { to: None, .. } => {}
+                UiEvent::FocusMoved { to: None, .. } => self.disarm_delete(),
             }
         }
         self.events = events;
@@ -1393,6 +1404,8 @@ impl GameMenus {
     /// Does what `chosen` asks of the screen at `from`, which it was chosen on.
     fn act(&mut self, chosen: Chosen, from: usize) {
         match chosen {
+            // The document can ask for Leave through Back as well as a visible row.
+            Chosen::Command(MenuCommand::Leave) if !self.can_leave => {}
             Chosen::Command(MenuCommand::FlashNoticeRead) => {
                 if !self.settings.flash_notice_read {
                     self.settings.flash_notice_read = true;
@@ -1440,8 +1453,7 @@ impl GameMenus {
         let tree = self.stack.tree(top);
         self.timeline.clear();
         let name = tree.name(node);
-        // Focus off the Voice pack row takes a delete's first press back (M6 U13b): leaving the screen too, as a
-        // screen opened again focuses its first row.
+        // Focus off the Voice pack row takes a delete's first press back (M6 U13b).
         let off_voice_pack = name != "voice-pack";
         let _ = write!(self.timeline, "focus-{name}");
         if character && let Some(skill) = name.strip_prefix("skill-") {
@@ -1451,7 +1463,14 @@ impl GameMenus {
             }
         }
         self.stack.tree_mut(top).play(&self.timeline, self.now);
-        if self.voice_delete_armed && off_voice_pack {
+        if off_voice_pack {
+            self.disarm_delete();
+        }
+    }
+
+    /// Only an uninterrupted second press on the same screen can delete an installed pack.
+    fn disarm_delete(&mut self) {
+        if self.voice_delete_armed {
             self.voice_delete_armed = false;
             let pack = self.voice_pack;
             self.visit_models(|model: &mut MenuModel| model.show_voice_pack(pack, false));

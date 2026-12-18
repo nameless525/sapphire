@@ -30,12 +30,10 @@ pub const METER_SECONDS: f32 = 0.1;
 /// What one bus's meter shares between the audio thread, which writes it, and the system, which reads it.
 #[derive(Debug, Default)]
 pub struct BusMeter {
-    /// The highest sample since the last read, as `f32` bits.
+    /// Peak bits plus one. Zero means no new block, one means a silent block.
     peak: AtomicU32,
     /// The running mean square, as `f32` bits.
     mean_square: AtomicU32,
-    /// The blocks measured since the last read.
-    blocks: AtomicU32,
     /// The last read's peak, as `f32` bits: what a read with no block since gives again.
     last_peak: AtomicU32,
 }
@@ -54,11 +52,11 @@ impl BusMeter {
     /// read's again), and the running RMS. One reader takes the peak: the desk each time it draws, or a device's
     /// report each time it's asked.
     pub fn read(&self) -> MeterReading {
-        let blocks = self.blocks.swap(0, Ordering::Relaxed);
-        let peak = if blocks == 0 {
+        let pending = self.peak.swap(0, Ordering::Relaxed);
+        let peak = if pending == 0 {
             f32::from_bits(self.last_peak.load(Ordering::Relaxed))
         } else {
-            let peak = self.peak.swap(0, Ordering::Relaxed);
+            let peak = pending - 1;
             self.last_peak.store(peak, Ordering::Relaxed);
             f32::from_bits(peak)
         };
@@ -100,10 +98,9 @@ impl MeterEffect {
             self.mean_square = 0.0;
         }
         if peak.is_finite() {
-            self.meter.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+            self.meter.peak.fetch_max(peak.to_bits() + 1, Ordering::Relaxed);
         }
         self.meter.mean_square.store(self.mean_square.to_bits(), Ordering::Relaxed);
-        self.meter.blocks.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -167,5 +164,26 @@ mod tests {
         }
         // Ten time constants of the mean square are five of its root: more than 40 dB down.
         assert!(meter.read().rms < 0.01 * 0.5 / 2_f32.sqrt(), "{:?}", meter.read());
+    }
+
+    #[test]
+    fn polling_during_a_constant_signal_never_observes_silence() {
+        let meter = Arc::new(BusMeter::default());
+        let mut writer = MeterEffect::new(Arc::clone(&meter));
+        let block = [Frame::new(0.5, 0.25)];
+        writer.measure(&block);
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                for _ in 0..10_000 {
+                    writer.measure(&block);
+                }
+            });
+            while !task.is_finished() {
+                assert_eq!(meter.read().peak, 0.5);
+            }
+        });
+        assert_eq!(meter.read().peak, 0.5);
+        writer.measure(&[Frame::ZERO]);
+        assert_eq!(meter.read().peak, 0.);
     }
 }

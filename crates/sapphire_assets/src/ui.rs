@@ -86,7 +86,7 @@ const MAX_POINTS: f32 = 100_000.0;
 pub const MAX_MOTIONS: usize = 256;
 
 /// The largest a timeline may scale a node: past this it's a typing mistake.
-const MAX_SCALE: f32 = 16.0;
+pub const MAX_SCALE: f32 = 16.0;
 
 /// The longest a key may wait, in seconds: past this it's a typing mistake.
 const MAX_SECONDS: f32 = 3600.0;

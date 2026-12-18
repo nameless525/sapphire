@@ -27,10 +27,10 @@ impl Pose {
 
     fn set(&mut self, property: UiMotion, value: f32) {
         match property {
-            UiMotion::Opacity => self.opacity = value,
+            UiMotion::Opacity => self.opacity = value.clamp(0., 1.),
             UiMotion::X => self.offset.x = value,
             UiMotion::Y => self.offset.y = value,
-            UiMotion::Scale => self.scale = value,
+            UiMotion::Scale => self.scale = value.clamp(0., sapphire_assets::ui::MAX_SCALE),
         }
     }
 }
@@ -141,7 +141,8 @@ impl Timeline {
     }
 
     fn end(&self, start: Timestamp) -> Timestamp {
-        Timestamp::from_nanos(start.as_nanos() + Duration::from_secs_f32(self.length).as_nanos() as u64)
+        let duration = Duration::from_secs_f32(self.length).as_nanos() as u64;
+        Timestamp::from_nanos(start.as_nanos().saturating_add(duration))
     }
 }
 
@@ -362,6 +363,25 @@ mod tests {
 
     fn key(at: f32, value: f32, ease: UiEase) -> UiKey {
         UiKey { at, value, ease }
+    }
+
+    #[test]
+    fn only_translation_can_overshoot_the_property_bounds() {
+        let mut pose = Pose::REST;
+        let overshoot = eased(UiEase::Back, 0.6);
+        assert!(overshoot > 1.);
+        pose.set(UiMotion::Opacity, overshoot);
+        pose.set(UiMotion::X, overshoot);
+        pose.set(UiMotion::Scale, 1. - overshoot);
+        assert_eq!((pose.opacity, pose.scale, pose.offset.x), (1., 0., overshoot));
+        pose.set(UiMotion::Opacity, 1. - overshoot);
+        assert_eq!(pose.opacity, 0.);
+    }
+
+    #[test]
+    fn a_timeline_may_end_at_the_last_timestamp() {
+        let timeline = Timeline { name: "last".into(), looping: false, length: 1., tracks: Box::default() };
+        assert_eq!(timeline.end(Timestamp::from_nanos(u64::MAX - 1)).as_nanos(), u64::MAX);
     }
 
     #[test]

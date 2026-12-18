@@ -288,14 +288,24 @@ pub fn simulation() -> ZoneSimulation {
 ///
 /// If `enemies` names any, or the colliders don't cook.
 pub fn built(enemies: &[&str]) -> Result<BuiltZone, String> {
+    build_course(enemies, true)
+}
+
+fn build_course(enemies: &[&str], newest: bool) -> Result<BuiltZone, String> {
     if !enemies.is_empty() {
         return Err(format!(
             "the traversal course has no fight, and its scenario names enemies: {}",
             enemies.join(", ")
         ));
     }
-    let colliders = colliders().cook().and_then(|set| set.to_cooked()).map_err(|error| error.to_string())?;
-    Ok(BuiltZone { document: document(), encounters: Vec::new(), colliders, navmesh: None, terrain: None })
+    let mut document = document();
+    let mut colliders = colliders();
+    if !newest {
+        document.anchors.clear();
+        colliders.colliders.retain(|collider| !NEWEST.contains(&collider.name.as_str()));
+    }
+    let colliders = colliders.cook().and_then(|set| set.to_cooked()).map_err(|error| error.to_string())?;
+    Ok(BuiltZone { document, encounters: Vec::new(), colliders, navmesh: None, terrain: None })
 }
 
 /// The blocks the newest station added (M6 A18, the grapple beam and its posts; before it A16a's climbing wing),
@@ -311,12 +321,7 @@ pub const NEWEST: &[&str] = &["grapple_post_west", "grapple_post_east", "grapple
 ///
 /// As [`built`]'s.
 pub fn built_before_newest(enemies: &[&str]) -> Result<BuiltZone, String> {
-    let mut built = built(enemies)?;
-    built.document.anchors.clear();
-    let mut colliders = colliders();
-    colliders.colliders.retain(|collider| !NEWEST.contains(&collider.name.as_str()));
-    built.colliders = colliders.cook().and_then(|set| set.to_cooked()).map_err(|error| error.to_string())?;
-    Ok(built)
+    build_course(enemies, false)
 }
 
 /// The zones a scenario on the course as it stood before [`NEWEST`] stands on.
@@ -336,8 +341,7 @@ mod tests {
     fn the_course_is_generated_byte_for_byte_and_pinned() {
         use std::io::Write as _;
 
-        let digest = || {
-            let built = built(&[]).unwrap();
+        let digest = |built: BuiltZone| {
             // The pool names no probe, so a cook places one for it (M6 W3a), baked by some ID.
             let reflections = Some(crate::BENCH_ROOT.sub_asset("course/reflections"));
             let zone =
@@ -350,8 +354,14 @@ mod tests {
                 .expect("digests");
             (digest, bytes.into_vec(), colliders.into_vec())
         };
-        let (first, zone, colliders) = digest();
-        let (again, zone_again, colliders_again) = digest();
+        let previous = built_before_newest(&[]).unwrap();
+        assert!(previous.document.anchors.is_empty());
+        // The pin immediately before the grapple beam (M6 A18).
+        assert_eq!(digest(previous).0, 0x8673_6bbc_ab3f_e4aa);
+        let current = built(&[]).unwrap();
+        assert_eq!(current.document.anchors.len(), anchors().len());
+        let (first, zone, colliders) = digest(current);
+        let (again, zone_again, colliders_again) = digest(built(&[]).unwrap());
         assert_eq!(
             (first, &zone, &colliders),
             (again, &zone_again, &colliders_again),
@@ -408,6 +418,7 @@ mod tests {
     #[test]
     fn the_course_has_no_fight() {
         assert!(built(&["warrior"]).is_err());
+        assert!(built_before_newest(&["warrior"]).is_err());
         let built = built(&[]).unwrap();
         assert!(built.encounters.is_empty() && built.navmesh.is_none());
         assert_eq!(built.document.colliders, Some(colliders_id()));

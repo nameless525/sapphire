@@ -446,11 +446,22 @@ impl ScriptVm {
     /// Caller-provided conversion into [`HookArgs`] runs as host work, so its Rust allocations reach
     /// the fixed-step gate. Only the resulting numeric stack pushes and VM work use VM attribution.
     pub fn fire(&self, frame: &mut HookFrame, hook: &Hook, args: impl Into<HookArgs>) -> HookEnd {
+        self.fire_limited(frame, hook, args, self.limits.interrupts)
+    }
+
+    pub(crate) fn fire_limited(
+        &self,
+        frame: &mut HookFrame,
+        hook: &Hook,
+        args: impl Into<HookArgs>,
+        remaining: u64,
+    ) -> HookEnd {
         // Also covers caller-owned argument destruction when ownership/reentry rejects preparation.
         let _host = HostAllocations::enter();
         self.fire_prepared(
             frame,
             &hook.function,
+            remaining.min(self.limits.interrupts),
             || args.into(),
             |thread, args| {
                 // Built-in numeric conversions push directly onto the Lua stack without a Rust
@@ -483,7 +494,13 @@ impl ScriptVm {
         hook: &Function,
         args: impl mlua::IntoLuaMulti,
     ) -> HookEnd {
-        self.fire_prepared(frame, hook, || args, |thread, args| thread.resume::<()>(args))
+        self.fire_prepared(
+            frame,
+            hook,
+            self.limits.interrupts,
+            || args,
+            |thread, args| thread.resume::<()>(args),
+        )
     }
 
     /// One lifecycle for numeric events and explicit trusted integrations. Preparation is host work;
@@ -492,6 +509,7 @@ impl ScriptVm {
         &self,
         frame: &mut HookFrame,
         hook: &Function,
+        interrupts: u64,
         prepare: impl FnOnce() -> A,
         resume: impl FnOnce(&Thread, A) -> mlua::Result<()>,
     ) -> HookEnd {
@@ -504,7 +522,7 @@ impl ScriptVm {
         let _running = HookGuard(&self.firing);
         let thread = &self.thread;
         let _frame = bindings::enter(frame);
-        let _budget = BudgetGuard::enter(self.limits.interrupts);
+        let _budget = BudgetGuard::enter(interrupts);
         let args = bindings::in_host(prepare);
         let _vm = VmAllocations::enter();
         if let Err(error) = thread.reset(hook.clone()) {
@@ -559,7 +577,7 @@ impl ScriptVm {
         self.limits
     }
 
-    /// What the running count of interrupts has reached on this thread.
+    /// Interrupt callbacks on this thread, including the callback that stops an exhausted hook.
     #[must_use]
     pub fn interrupts() -> u64 {
         INTERRUPTS.get()

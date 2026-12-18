@@ -124,7 +124,20 @@ unary!(asin, det::asin);
 unary!(acos, det::acos);
 unary!(atan, det::atan);
 unary!(exp, det::exp);
-unary!(log, det::ln);
+
+unsafe extern "C-unwind" fn log(state: *mut lua_State) -> c_int {
+    // SAFETY: as `unary!`'s. Luau treats an omitted or nil base as the natural logarithm.
+    unsafe {
+        let value = number_or_nan(state, 1);
+        let base = (ffi::lua_type(state, 2) > ffi::LUA_TNIL).then(|| number_or_nan(state, 2));
+        let result = in_host(|| match base {
+            None => det::ln(value),
+            Some(base) => det::ln(value) / det::ln(base),
+        });
+        ffi::lua_pushnumber(state, f64::from(result));
+    }
+    1
+}
 
 unsafe extern "C-unwind" fn atan2(state: *mut lua_State) -> c_int {
     // SAFETY: as `unary!`'s.

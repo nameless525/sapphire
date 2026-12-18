@@ -31,7 +31,7 @@ use sapphire_math::Pcg32;
 use sapphire_time::Stopwatch;
 
 use crate::bindings::{Binding, HOOK_COUNT, HOOKS, ON_BEAT, ON_DEFEAT, ON_HIT, ON_MOVE, ON_PHASE};
-use crate::vm::{Hook, HookEnd, Limits, ScriptVm, VmError};
+use crate::vm::{Hook, HookArgs, HookEnd, Limits, ScriptVm, VmError};
 
 /// A script host's counters (rule R9).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -318,7 +318,9 @@ impl ScriptHost {
                 if answers.hooks[hook].is_none() || !answers.scope.hears(event, scripts.frame_mut()) {
                     continue;
                 }
-                if ScriptVm::interrupts().wrapping_sub(spent_before) >= limits.step_interrupts {
+                let spent = ScriptVm::interrupts().wrapping_sub(spent_before);
+                let remaining = limits.step_interrupts.saturating_sub(spent);
+                if remaining == 0 {
                     self.stats.hooks_skipped += 1;
                     scripts.record_end(index, HookEnding::Skipped);
                     continue;
@@ -326,7 +328,7 @@ impl ScriptHost {
                 let frame = scripts.frame_mut();
                 frame.swap_names(&mut self.bound[bound].names);
                 let args = args_of(event, frame);
-                let ending = self.fire(bound, hook, args, frame);
+                let ending = self.fire(bound, hook, args, frame, remaining);
                 frame.swap_names(&mut self.bound[bound].names);
                 scripts.record_end(index, ending);
             }
@@ -340,20 +342,21 @@ impl ScriptHost {
     }
 
     /// Runs one of a bound chunk's hooks. One that doesn't end well leaves no commands and doesn't touch
-    /// the board.
+    /// the board. Draws are spent as soon as the script observes them, even on failure.
     fn fire(
         &mut self,
         bound: usize,
         hook: usize,
-        args: (f64, f64, f64),
+        args: HookArgs,
         frame: &mut HookFrame,
+        remaining: u64,
     ) -> HookEnding {
         let Some(function) = self.bound[bound].hooks[hook].as_ref() else { return HookEnding::Returned };
         let before = alloc::vm_counts();
         frame.fault = false;
         let queued_before = frame.queued().len();
         let board_before = frame.board;
-        let end = self.vm.fire(frame, function, args);
+        let end = self.vm.fire_limited(frame, function, args, remaining);
         let ending = match (&end, frame.fault) {
             (HookEnd::Returned, false) => HookEnding::Returned,
             (HookEnd::Returned, true) => HookEnding::Faulted,
@@ -390,6 +393,26 @@ fn chunk_hash(cooked: &[u8]) -> u64 {
     hash.finish()
 }
 
+/// Preserve the pinned default encoding. Only limits affecting simulation belong in table identity.
+fn chunk_with_limits(chunk: u64, limits: Limits) -> u64 {
+    let defaults = Limits::default();
+    if limits.interrupts == defaults.interrupts
+        && limits.step_interrupts == defaults.step_interrupts
+        && limits.memory == defaults.memory
+        && limits.gc_step_kb == defaults.gc_step_kb
+    {
+        return chunk;
+    }
+    let mut hash = StateHasher::new();
+    hash.bytes(b"script-limits-v1");
+    hash.u64(chunk);
+    hash.u64(limits.interrupts);
+    hash.u64(limits.step_interrupts);
+    hash.u64(limits.memory as u64);
+    hash.bytes(&limits.gc_step_kb.to_le_bytes());
+    hash.finish()
+}
+
 /// Which hook answers an event.
 const fn hook_of(event: HookEvent) -> usize {
     match event {
@@ -403,14 +426,14 @@ const fn hook_of(event: HookEvent) -> usize {
 
 /// What an event's hook is handed, as `api.toml` declares each, with the answering chunk's names on
 /// `frame`. A hook reads as many of these as it names.
-fn args_of(event: HookEvent, frame: &HookFrame) -> (f64, f64, f64) {
+fn args_of(event: HookEvent, frame: &HookFrame) -> HookArgs {
     let id = |actor: sapphire_gameplay::ActorId| f64::from(actor.raw());
     match event {
-        HookEvent::Phase { actor, phase, health } => (id(actor), f64::from(phase), f64::from(health)),
-        HookEvent::MoveStarted { actor, name } => (id(actor), frame.place_of(name) as f64, 0.0),
-        HookEvent::Hit { attacker, target, damage } => (id(attacker), id(target), f64::from(damage)),
-        HookEvent::Defeated { actor } => (id(actor), 0.0, 0.0),
-        HookEvent::Beat { tick } => (tick as f64, 0.0, 0.0),
+        HookEvent::Phase { actor, phase, health } => (id(actor), f64::from(phase), f64::from(health)).into(),
+        HookEvent::MoveStarted { actor, name } => (id(actor), frame.place_of(name) as f64).into(),
+        HookEvent::Hit { attacker, target, damage } => (id(attacker), id(target), f64::from(damage)).into(),
+        HookEvent::Defeated { actor } => id(actor).into(),
+        HookEvent::Beat { tick } => (tick as f64).into(),
     }
 }
 
@@ -436,7 +459,11 @@ fn tell(sim: &mut Simulation) {
     let any = |hook: usize| host.bound.iter().any(|bound| bound.hooks[hook].is_some());
     let wants =
         HookWants { phases: any(ON_PHASE), moves: any(ON_MOVE), hits: any(ON_HIT), defeats: any(ON_DEFEAT) };
-    let chunks: Vec<(ScriptScope, u64)> = host.bound.iter().map(|bound| (bound.scope, bound.chunk)).collect();
+    let chunks: Vec<(ScriptScope, u64)> = host
+        .bound
+        .iter()
+        .map(|bound| (bound.scope, chunk_with_limits(bound.chunk, host.vm.limits())))
+        .collect();
     let beat_every = if any(ON_BEAT) { host.beat_every } else { 0 };
     let mut scripts = sim.scripts_mut().expect("whoever attaches a host enables scripts");
     scripts.bind(wants, &chunks);
@@ -578,6 +605,78 @@ mod tests {
     use super::*;
     use crate::cook;
 
+    #[test]
+    fn finite_hooks_share_one_budget_and_receive_only_declared_arguments() {
+        use sapphire_gameplay::TickActions;
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+        let scenario = find_scenario(&SCENARIOS, "ward-market").unwrap();
+        let script = cook(
+            r##"return {on_beat = function(...)
+            local sum = 0
+            for n = 1, 110 do sum += n end
+            sapphire.set_board(0, sapphire.board(0)+sum)
+            sapphire.set_board(1, select("#", ...))
+            sapphire.set_board(2, select(1, ...))
+            sapphire.set_board(3, math.log(8, 2))
+        end}"##,
+        )
+        .unwrap();
+        let run = |step_interrupts| {
+            let (mut sim, _) = scenario.start(scenario.config).unwrap();
+            let mut host = ScriptHost::new(Limits { step_interrupts, ..Limits::default() }).unwrap();
+            for kind in ["warrior.moves.ron", "lancer.moves.ron"] {
+                host.bind_for(ScriptScope::Kind(scenario.set_of(kind).unwrap()), &script, "=test").unwrap();
+            }
+            host.beat_every(2);
+            attach(&mut sim, host);
+            sim.step(&TickActions::NEUTRAL);
+            let before = ScriptVm::interrupts();
+            sim.step(&TickActions::NEUTRAL);
+            let spent = ScriptVm::interrupts() - before;
+            let board = sim.scripts().unwrap().board();
+            assert_eq!(&board[1..3], &[1.0, 2.0]);
+            assert!((board[3] - 3.0).abs() < 1e-5);
+            (spent, board[0], host_of(&sim).stats().hooks_over_budget, sim.tables_hash())
+        };
+        let (both, total, over, _) = run(1000);
+        assert_eq!((total, over), (12210.0, 0));
+        let (spent, total, over, exact) = run(both);
+        assert_eq!((spent, total, over), (both, 12210.0, 0));
+        let (spent, total, over, short) = run(both - 1);
+        // The last callback stops the second handler before it commits.
+        assert_eq!((spent, total, over), (both, 6105.0, 1));
+        assert_ne!(short, exact);
+    }
+
+    #[test]
+    fn elapsed_time_is_only_telemetry() {
+        let defaults = Limits::default();
+        assert_eq!(chunk_with_limits(3, Limits { step_budget: Duration::ZERO, ..defaults }), 3);
+        for changed in [
+            Limits { memory: defaults.memory * 2, ..defaults },
+            Limits { interrupts: 17, ..defaults },
+            Limits { step_interrupts: 20, ..defaults },
+            Limits { gc_step_kb: 32, ..defaults },
+        ] {
+            assert_ne!(chunk_with_limits(3, changed), 3);
+        }
+    }
+
+    #[test]
+    fn failed_hooks_still_spend_draws_they_observed() {
+        let mut host = ScriptHost::new(Limits::default()).unwrap();
+        let mut frame = HookFrame::new(0);
+        for after in ["", "sapphire.board(-1)", "error('test')", "while true do end"] {
+            let source = format!("return {{on_beat = function() sapphire.random() {after} end}}");
+            host.bind(&cook(&source).unwrap(), "=test").unwrap();
+            let mut drawn = frame.rng;
+            let _ = drawn.unit_f32();
+            let end = host.fire(0, ON_BEAT, HookArgs::One(0.0), &mut frame, 50);
+            assert_eq!(end == HookEnding::Returned, after.is_empty());
+            assert_eq!(frame.rng, drawn);
+        }
+    }
+
     /// A reload that doesn't load leaves what was bound, and the board is the simulation's, so it stays
     /// whatever the host does.
     #[test]
@@ -589,11 +688,11 @@ mod tests {
         )
         .unwrap();
         let mut frame = HookFrame::new(0);
-        host.fire(0, ON_BEAT, (0.0, 0.0, 0.0), &mut frame);
+        host.fire(0, ON_BEAT, HookArgs::One(0.0), &mut frame, 20);
         assert_eq!(frame.board[0], 1.0);
         for source in ["return {on_phase = function() end, on_beat = 42}", "while true do end return {}"] {
             assert!(host.bind(&cook(source).unwrap(), "=bad").is_err());
-            host.fire(0, ON_BEAT, (0.0, 0.0, 0.0), &mut frame);
+            host.fire(0, ON_BEAT, HookArgs::One(0.0), &mut frame, 20);
         }
         assert_eq!(frame.board[0], 3.0);
         assert_eq!(host.stats.hooks_fired, 3);

@@ -411,7 +411,8 @@ impl ListRoom {
 
     /// Writes what changed through `write`: each tenant's lists' byte offset in the list buffer, and the lists.
     fn upload(&mut self, mut write: impl FnMut(u64, &[ObjectLightList])) {
-        for tenant in &mut self.tenants {
+        for index in 0..self.tenants.len() {
+            let tenant = &mut self.tenants[index];
             if !std::mem::take(&mut tenant.unsent) {
                 continue;
             }
@@ -426,7 +427,19 @@ impl ListRoom {
             } else {
                 self.written.start.min(tenant.base)..self.written.end.max(end)
             };
-            write(u64::from(tenant.base) * LIST_BYTES, &tenant.lists);
+            let start = tenant.base;
+            write(u64::from(start) * LIST_BYTES, &tenant.lists);
+            // A tenant with no lists this frame may return at the same base after another
+            // tenant has written across it. Only disjoint cached ranges are still current.
+            for (other, cached) in self.tenants.iter_mut().enumerate() {
+                if other != index
+                    && let Some(base) = cached.sent_at
+                    && base < end
+                    && start < base + cached.lists.len() as u32
+                {
+                    cached.sent_at = None;
+                }
+            }
         }
     }
 }
@@ -1119,6 +1132,28 @@ mod tests {
         room.set(Tenant::Field, &lists[..1]);
         assert_eq!(sent(&mut room).first().map(|(_, sent)| sent.len()), Some(1));
         assert_eq!(field_at(&mut room, 23, 8), 20..23);
+    }
+
+    #[test]
+    fn a_returning_tenant_rewrites_only_if_its_lists_were_overwritten() {
+        let mut room = ListRoom::default();
+        let field = [ObjectLightList::new(&[1]), ObjectLightList::new(&[2])];
+        let terrain = [ObjectLightList::new(&[3])];
+        let mut frame = |count: u32, draw: bool| {
+            field_at(&mut room, 0, count);
+            room.give(Tenant::Terrain, u32::from(draw));
+            room.set(Tenant::Field, &field);
+            if draw {
+                room.set(Tenant::Terrain, &terrain);
+            }
+            sent(&mut room)
+        };
+        assert_eq!(frame(1, true).len(), 2);
+        assert!(frame(1, false).is_empty());
+        assert!(frame(1, true).is_empty());
+        assert_eq!(frame(2, false), [(0, field.to_vec())]);
+        assert_eq!(frame(1, true), [(0, field[..1].to_vec()), (LIST_BYTES, terrain.to_vec())]);
+        assert!(frame(1, true).is_empty());
     }
 
     #[test]

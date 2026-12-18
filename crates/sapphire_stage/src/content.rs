@@ -4225,36 +4225,35 @@ impl Content {
             })?;
             Some(mesh)
         };
-        // Asking again tries a rig that failed before, as the character does.
-        let rig = self.server.load_with(look.rig, LoadPriority::Critical).map_err(AppInitError::msg)?;
-        let assets = &mut self.gpu;
-        let loaded = self.server.finish(&rig, |upload| assets.upload(upload, renderer, gpu));
+        // Even a CPU-only wait drains pending uploads for unrelated resources. Route each through
+        // the same uploader and validate the candidate before changing the active look.
+        let rig = self
+            .hold::<CharacterRig>(look.rig, renderer, gpu)
+            .map_err(|error| AppInitError::msg(format!("the character rig didn't load: {error}")))?;
         let kept = if mesh.is_some() { self.mesh_copy(look.mesh) } else { self.character_mesh() };
-        let skeleton = kept.and_then(|mesh| mesh.skin.as_ref()?.skeleton);
-        // Its skeleton's ragdoll profile, CPU data, where the cook made one (M6 A13): a kind with none plays
-        // its authored defeat.
-        let ragdoll_id = skeleton.map(CookedRagdoll::id);
-        let (skeleton, skeleton_loaded) = match skeleton {
-            Some(id) => {
-                let skeleton =
-                    self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                let loaded = self.server.finish(&skeleton, |upload| assets.upload(upload, renderer, gpu));
-                (Some(skeleton), loaded)
-            }
-            None => (None, Ok(())),
-        };
-        let (ragdoll, ragdoll_loaded) = match ragdoll_id.filter(|&id| self.server.contains(id)) {
-            Some(id) => {
-                let ragdoll = self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let loaded = self.server.finish(&ragdoll, |_| Ok(()));
-                (Some(ragdoll), loaded)
-            }
-            None => (None, Ok(())),
-        };
-        for unloaded in self.server.take_unloaded() {
-            self.gpu.unload(unloaded);
+        let skeleton_id = kept.and_then(|mesh| mesh.skin.as_ref()?.skeleton);
+        let skeleton = skeleton_id
+            .map(|id| self.hold::<Skeleton>(id, renderer, gpu))
+            .transpose()
+            .map_err(|error| AppInitError::msg(format!("the character's skeleton didn't load: {error}")))?;
+        if let Some(skeleton) = &skeleton {
+            let read = self
+                .server
+                .get(skeleton)
+                .ok_or_else(|| AppInitError::msg("the character's skeleton isn't resident"))?;
+            look.weapon_joint(read).map_err(AppInitError::msg)?;
+        } else if look.held.is_some() {
+            return Err(AppInitError::msg("the character needs a skeleton to hold a weapon"));
         }
+        // A kind with no cooked ragdoll profile plays its authored defeat.
+        let ragdoll = skeleton_id
+            .map(CookedRagdoll::id)
+            .filter(|&id| self.server.contains(id))
+            .map(|id| self.hold::<CookedRagdoll>(id, renderer, gpu))
+            .transpose()
+            .map_err(|error| {
+                AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
+            })?;
         let skeleton_version = skeleton.as_ref().map_or(0, |skeleton| self.server.generation(skeleton));
         let mesh_version = mesh
             .as_ref()
@@ -4263,17 +4262,12 @@ impl Content {
         // Its own motion, CPU data, checked against its rig (M5 C4).
         let motion = match look.motion {
             Some(id) => {
-                let handle =
-                    self.server.load_with::<Motion>(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server.finish(&handle, |upload| assets.upload(upload, renderer, gpu)).map_err(
-                    |error| {
-                        AppInitError::msg(format!(
-                            "the playable kind {}'s motion didn't load: {error}",
-                            look.kind
-                        ))
-                    },
-                )?;
+                let handle = self.hold::<Motion>(id, renderer, gpu).map_err(|error| {
+                    AppInitError::msg(format!(
+                        "the playable kind {}'s motion didn't load: {error}",
+                        look.kind
+                    ))
+                })?;
                 let read = self.read_motion(look.kind, &handle, &rig).map_err(AppInitError::msg)?;
                 Some(HeldMotion { version: self.server.generation(&handle), handle, motion: read })
             }
@@ -4297,16 +4291,6 @@ impl Content {
                 *loaded = held;
             }
             None => self.playables.push(held),
-        }
-        loaded.map_err(|error| AppInitError::msg(format!("the character rig didn't load: {error}")))?;
-        skeleton_loaded
-            .map_err(|error| AppInitError::msg(format!("the character's skeleton didn't load: {error}")))?;
-        ragdoll_loaded.map_err(|error| {
-            AppInitError::msg(format!("the character's ragdoll profile didn't load: {error}"))
-        })?;
-        // Its weapon's socket is on one of its own joints, which only its cooked skeleton says (M5 C8).
-        if let Some(skeleton) = self.skeleton_of(look.kind) {
-            look.weapon_joint(skeleton).map_err(AppInitError::msg)?;
         }
         Ok(())
     }
@@ -7316,6 +7300,18 @@ mod tests {
             let unknown = stage.content.wear(KIND, Some(MESH), &mut stage.renderer, &stage.gpu);
             assert!(unknown.is_err(), "a look the kind doesn't list");
             assert_eq!(stage.content.worn(KIND), Some(LOOK), "and it wears what it wore");
+
+            let mut invalid = look();
+            invalid.held = Some(crate::playable::HeldWeapon {
+                mesh: PART,
+                joint: "absent".into(),
+                socket: Mat4::IDENTITY,
+            });
+            let error = stage.content.load_playable(&invalid, &mut stage.renderer, &stage.gpu).unwrap_err();
+            assert!(error.to_string().contains("absent"), "{error}");
+            assert_eq!(stage.content.playable(KIND), Some(&looked));
+            assert_eq!(stage.content.worn(KIND), Some(LOOK));
+            assert_eq!(stage.content.playable_mesh_on_renderer(KIND), Some(worn));
 
             // A look with a part: its part's static pipelines are its own, declared as a mesh's.
             let before = stage.renderer.stats().pipelines.first_use_builds;

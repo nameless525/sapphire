@@ -426,3 +426,29 @@ fn sparse_lanterns_can_leave_the_plaza_bare() {
         }
     }
 }
+
+#[test]
+fn generated_probe_grids_must_pass_the_baker_for_both_cooks() {
+    let Generated { district, plan, zone, .. } = generated(Preset::Ci);
+    let mut grid = district.probe_grid;
+    grid.spacing.mobile = 0.0;
+    assert!(probe_grid(&grid, &plan, &zone).unwrap_err().contains("`probe_grid` for mobile"));
+    grid = district.probe_grid;
+    grid.floor = grid.top + 1.0;
+    assert!(probe_grid(&grid, &plan, &zone).unwrap_err().contains("`probe_grid` for desktop"));
+}
+
+#[test]
+fn a_district_refuses_an_oversized_crowd_before_making_posts() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    let scale = district.presets.ci;
+    let plan = Plan::new(&district, scale.cells);
+    assert!(crowd(&district, scale, &plan).unwrap().is_some());
+    district.crowd.as_mut().unwrap().posts_per_side = sapphire_zone::ambient::MAX_POSTS as u32 + 1;
+    assert!(crowd(&district, scale, &plan).unwrap_err().contains("posts"));
+    assert!(crowd(&district, DistrictScale { crowd: false, ..scale }, &plan).unwrap().is_none());
+    let config = district.crowd.as_mut().unwrap();
+    config.posts_per_side = 1;
+    config.walkers_per_side = sapphire_zone::ambient::MAX_WALKERS;
+    assert!(crowd(&district, scale, &plan).unwrap_err().contains("people"));
+}

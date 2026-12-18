@@ -419,7 +419,7 @@ pub fn record(request: &Record<'_>) -> anyhow::Result<()> {
     let bytes = replay.encode();
     let mut player = Player::new(Replay::decode(&bytes)?, scenarios)?;
     player.run_to_end();
-    player.check_commands().map_err(anyhow::Error::msg)?;
+    player.check_commands().map_err(str::to_owned).map_err(anyhow::Error::msg)?;
     let replayed = player.finish();
     ensure!(replayed.trail == played.trail, "the recording doesn't play back to the same checksums");
 

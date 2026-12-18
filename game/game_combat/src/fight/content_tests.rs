@@ -1328,6 +1328,21 @@ fn every_look_of_the_heroine_stands_the_same_fight() {
         digests.iter().all(|digest| *digest == first),
         "a look moved the fight: {first:?} then {worn:?} {digests:?}"
     );
+
+    // The mixed party keeps its playable documents while every mesh must reach a new renderer.
+    let party = playable::party_of_scenario(arena::KINDS_SCENARIO).unwrap().unwrap();
+    fight.show.load_party(Some(&party), &mut content, &mut renderer, &gpu).unwrap();
+    let other = party.kinds()[1];
+    assert_ne!(other, playable::KIND);
+    content.watch_uploads(Box::<PartyLooks>::default());
+    let _previous = content.renderer_rebuilt();
+    assert!(own_mesh(&content, other).is_none());
+    let mut rebuilt = Renderer::new(&gpu, FORMAT, RenderSettings::default()).unwrap();
+    let (base, _) = content.character(&mut rebuilt, &gpu).unwrap();
+    let slots = fight.show.reload_party_meshes(&mut content, base, &mut rebuilt, &gpu).unwrap().unwrap();
+    assert_eq!(slots[0], base);
+    assert_eq!(Some(slots[1]), own_mesh(&content, other));
+    assert_ne!(slots[1], base);
 }
 
 /// M6 J2: once a `Fight`'s first stock fight has loaded the arena's bodies, a run starting over is prepared on the

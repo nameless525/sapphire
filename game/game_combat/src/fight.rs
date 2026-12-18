@@ -1295,6 +1295,34 @@ impl FightShow {
         Self::party_meshes_of(self.party_kinds.as_ref(), content, character)
     }
 
+    /// Finish pending uploads for a renderer replacement before publishing any of its handles.
+    /// The playable documents and their mesh references survived the rebuild, but the uploads
+    /// can still be queued after the main character has reached the new renderer.
+    pub fn reload_party_meshes(
+        &self,
+        content: &mut Content,
+        character: MeshHandle,
+        renderer: &mut Renderer,
+        gpu: &GpuContext,
+    ) -> Result<Option<[MeshHandle; sapphire_gameplay::PARTY_SLOTS]>, AppInitError> {
+        if let Some(party) = self.party_kinds.as_ref().filter(|party| party.is_mixed()) {
+            for kind in party.kinds() {
+                let look = content.playable(kind).ok_or_else(|| AppInitError::msg(NO_KIND))?;
+                let meshes = [Some(look.mesh), look.held.as_ref().map(|weapon| weapon.mesh)];
+                for mesh in meshes.into_iter().flatten() {
+                    if content.mesh_on_renderer(mesh).is_none() {
+                        content.hold::<Mesh>(mesh, renderer, gpu)?;
+                    }
+                }
+            }
+        }
+        let meshes = self.party_meshes(content, character);
+        if self.party_looks.is_some() && meshes.is_none() {
+            return Err(AppInitError::msg("the rebuilt renderer is missing a party mesh"));
+        }
+        Ok(meshes)
+    }
+
     /// [`Self::party_meshes`] for a party whose members are `party`'s kinds, or the character's kind three
     /// times: for a caller whose show hasn't loaded them yet. With no recolors watching the uploads, every
     /// member of the character's kind draws as the character.

@@ -541,6 +541,11 @@ mod tests {
         assert_eq!(drawn.follow(sim.party()), None, "another kind's mesh comes with her kind");
         assert_eq!((drawn.kind(), drawn.mesh()), (kinds[1], meshes[1]));
         assert_eq!(drawn.follow(sim.party()), None, "once");
+
+        let rebuilt = [10, 11, 12].map(MeshHandle::from_raw);
+        let mut drawn = drawn.on_new_renderer(rebuilt);
+        assert_eq!((drawn.kind(), drawn.mesh()), (kinds[1], rebuilt[1]));
+        assert_eq!(drawn.follow(sim.party()), None, "the same member stayed on the field");
     }
 
     /// A party of two kinds with two members of the character's, the second recolored, once the character's kind

@@ -11,6 +11,7 @@ import difflib
 import hashlib
 import os
 import sys
+from functools import lru_cache
 
 from pose import *
 
@@ -575,6 +576,38 @@ def ron_fields(text):
             raise ValueError(f'missing or duplicate field: {name}')
         fields[name] = value
     return fields
+
+
+def move_set(path):
+    """Read the current move set, indexing moves by their quoted names."""
+    return _parse_moves(path, path.read_text(encoding='utf-8'))
+
+
+@lru_cache(maxsize=2)
+def _parse_moves(path, text):
+    try:
+        data = ron_fields(ron_fields(text)['data'])
+        moves = {}
+        for item in ron_items(data['moves']):
+            row = ron_fields(item)
+            name = row['name']
+            if name in moves:
+                raise ValueError(f'duplicate move {name}')
+            moves[name] = row
+        return ron_fields(data['fighter']), moves
+    except (ValueError, KeyError) as error:
+        raise ValueError(f'{path}: invalid move set ({error})') from error
+
+
+def move_keys(text):
+    """Read a root or weapon path's tick, offset and optional rotation at each key."""
+    for item in ron_items(text):
+        fields = ron_fields(item)
+        position = tuple(map(float, ron_items(fields['offset'], '()')))
+        rotation = tuple(map(float, ron_items(fields.get('rotation', '()'), '()')))
+        if len(position) != 3 or len(rotation) not in (0, 4):
+            raise ValueError(f'invalid motion key: {item}')
+        yield int(fields['at']), position, rotation
 
 
 def _movement_span(text):

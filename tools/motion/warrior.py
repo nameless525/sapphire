@@ -6,10 +6,10 @@ import math
 from pathlib import Path
 
 from guard_clearance import penalty as guard_clearance_penalty, floor_penalty, defeat_approach, swipe_approach
-import re
 import struct
 import uuid
 
+from frames import move_keys, move_set, ron_fields, ron_items
 from pose import (
     QI, add, cross, dot, forearm_twist, length, lerp, limb_vectors, mul, norm, qaxis,
     qinv, qmul, qnorm, qrot, reach_chain, reject, slerp, sub, to_euler, turn,
@@ -366,20 +366,26 @@ def nlerp(a, b, weight):
 
 def move_data(name):
     """Read the authored timing, root travel and blade capsules without writing the move set."""
-    source = (FOLDER / 'warrior.moves.ron').read_text()
-    body = re.search(r'name: "' + name + r'",\s+startup: (\d+),\s+active: (\d+),\s+recovery: (\d+),(.*?)(?=\n            \),)', source, re.S)
-    startup, active, recovery = (int(body[i]) for i in (1, 2, 3))
-    offsets = r'\(at: (\d+), offset: \(([^)]+)\)(?:, rotation: \(([^)]+)\))?\)'
-    root = [(0, (0, 0, 0))]
-    blade_pos, blade_rot = [], []
-    keys = re.search(r'root: \[(.*?)\]', body[4], re.S)
-    for tick, offset, _ in re.findall(offsets, keys[1]):
-        root.append((int(tick), tuple(float(v) / SCALE for v in offset.split(','))))
-    keys = re.search(r'name: "blade",\s+keys: \[(.*?)\]', body[4], re.S)
-    if keys:
-        for tick, offset, rotation in re.findall(offsets, keys[1]):
-            blade_pos.append((int(tick), tuple(float(v) for v in offset.split(','))))
-            blade_rot.append((int(tick), qnorm(tuple(float(v) for v in rotation.split(','))) if rotation else QI))
+    source = FOLDER / 'warrior.moves.ron'
+    _, moves = move_set(source)
+    try:
+        move = moves[f'"{name}"']
+        startup, active, recovery = (int(move[field]) for field in ('startup', 'active', 'recovery'))
+        motion = ron_fields(move['motion'])
+        root = [(0, (0, 0, 0))]
+        for tick, offset, _ in move_keys(motion['root']):
+            root.append((tick, tuple(v / SCALE for v in offset)))
+        blade_pos, blade_rot = [], []
+        for path in ron_items(motion.get('paths', '[]')):
+            fields = ron_fields(path)
+            if fields['name'] == '"blade"':
+                for tick, offset, rotation in move_keys(fields['keys']):
+                    blade_pos.append((tick, offset))
+                    blade_rot.append((tick, qnorm(rotation) if rotation else QI))
+        if active and not blade_pos:
+            raise ValueError('missing blade path')
+    except (KeyError, ValueError) as error:
+        raise ValueError(f'{source}: invalid move {name} ({error})') from error
     return startup, active, startup + active + recovery, root, blade_pos, blade_rot
 
 

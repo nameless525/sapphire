@@ -4,6 +4,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,24 @@ def move_ticks(name):
 
 
 class TraversalClips(unittest.TestCase):
+    def test_reordered_document_reads_only_the_fighters_movement_and_named_moves_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.addCleanup(setattr, traversal, 'MOVES', traversal.MOVES)
+            traversal.MOVES = Path(folder) / "player.moves.ron"
+            traversal.MOVES.write_text("""(data: (
+                moves: [
+                    (name: "wrong", motion: (root: []), hitboxes: [(shape: Capsule(
+                        radius: 0.22,
+                    ))]),
+                    (name:"vault",motion:(root:[(offset:(0,1,2), /* at: 1, */ at:15)])),
+                ],
+                fighter:(movement:(radius:0.3)),
+            ))""", encoding='utf-8')
+            self.assertEqual(traversal.profile_number("radius"), 0.3)
+            self.assertEqual(traversal.move_root("vault"), [(15, (0, 1, 2))])
+            with self.assertRaisesRegex(ValueError, "missing root for jump"):
+                traversal.move_root("jump")
+
     def test_the_profile_and_the_root_tables_are_the_moves_documents(self):
         self.assertEqual((traversal.RADIUS, traversal.SKIN, traversal.CLIMB_SPEED), (0.3, 0.01, 1.5))
         self.assertEqual(traversal.move_root('mantle_high')[0], (10, (0.0, 1.0, 0.0)))

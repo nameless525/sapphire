@@ -975,7 +975,7 @@ impl GameMenus {
     /// Where on the stack `screen` is, if it's showing.
     fn index_of(&self, screen: MenuScreen) -> Option<usize> {
         let place = self.screens.place(screen)?;
-        self.shown.iter().position(|shown| *shown == place)
+        (0..self.shown.len()).rev().find(|&index| self.shown[index] == place && self.stays(index))
     }
 
     fn entry_at(&self, index: usize) -> &ScreenEntry {
@@ -1009,9 +1009,9 @@ impl GameMenus {
         self.disarm_delete();
         // One that's never been drawn has nothing to leave through, and would open at its first draw; one
         // with no machine, the HUD's, has none at all.
-        if self.stack.has_opened(index) && self.stack.tree(index).state().is_some() {
-            self.stack.tree_mut(index).fire("close", self.now);
-        } else {
+        // A screen still entering may have no transition out yet. Remove it immediately
+        // instead of letting it finish opening after dismissal.
+        if !self.stack.has_opened(index) || !self.stack.tree_mut(index).fire("close", self.now) {
             self.stack.remove(index);
             self.shown.remove(index);
         }
@@ -1031,9 +1031,11 @@ impl GameMenus {
     /// Takes every modal screen out: all but the HUD's words.
     pub fn close_all(&mut self) {
         self.disarm_delete();
-        for index in 0..self.shown.len() {
-            if self.entry_at(index).modal {
-                self.stack.tree_mut(index).fire("close", self.now);
+        self.remap = None;
+        self.controls.input_mut().cancel_capture();
+        for index in (0..self.shown.len()).rev() {
+            if self.entry_at(index).modal && self.stays(index) {
+                self.close_at(index);
             }
         }
     }
@@ -1058,7 +1060,7 @@ impl GameMenus {
     /// Whether `screen` is showing and isn't on its way out.
     #[must_use]
     pub fn is_open(&self, screen: MenuScreen) -> bool {
-        self.index_of(screen).is_some_and(|index| self.stays(index))
+        self.index_of(screen).is_some()
     }
 
     /// Whether a screen reading `kind` of model is showing and isn't on its way out: the character screen,
@@ -1120,10 +1122,12 @@ impl GameMenus {
         self.voice_pack
     }
 
-    /// The tree of `screen`, if it's showing.
+    /// The active tree of `screen`, or its exit animation while still drawn.
     #[must_use]
     pub fn tree(&self, screen: MenuScreen) -> Option<&UiTree> {
-        self.index_of(screen).map(|index| self.stack.tree(index))
+        let place = self.screens.place(screen)?;
+        let index = self.index_of(screen).or_else(|| self.shown.iter().rposition(|&shown| shown == place))?;
+        Some(self.stack.tree(index))
     }
 
     /// The model of `screen`, if it's showing and it's a `T`.

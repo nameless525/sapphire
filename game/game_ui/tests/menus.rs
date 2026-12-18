@@ -1231,3 +1231,49 @@ fn a_drag_turns_the_photo_only_if_it_begins_on_the_picture() {
         assert!(walk.commands.is_empty());
     }
 }
+
+#[test]
+fn reopening_dialogue_during_exit_updates_the_replacement() {
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);
+    let panel = MenuScreen::DIALOGUE;
+    walk.menus.open(panel);
+    walk.settle();
+    walk.menus.close(panel);
+    assert!(!walk.menus.is_open(panel));
+    assert!(walk.menus.tree(panel).is_some());
+    walk.menus.open(panel);
+    assert!(walk.menus.is_open(panel));
+    walk.menus.model_mut::<DialogueModel>(panel).unwrap().line = "dialogue-guide-ask".to_owned();
+    walk.settle();
+    assert_eq!(walk.menus.model_mut::<DialogueModel>(panel).unwrap().line, "dialogue-guide-ask");
+    walk.menus.close(panel);
+    walk.settle();
+    assert!(walk.menus.tree(panel).is_none());
+}
+
+#[test]
+fn dismissing_modals_during_entry_or_capture_always_returns_to_the_hud() {
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);
+    walk.menus.open(MenuScreen::HUD);
+    for frames in [0, 3, 30] {
+        walk.menus.open(MenuScreen::PAUSE);
+        for _ in 0..frames {
+            walk.frame();
+        }
+        walk.menus.close_all();
+        walk.menus.close_all();
+        walk.settle();
+        assert!(!walk.menus.is_modal());
+        assert!(walk.menus.tree(MenuScreen::PAUSE).is_none());
+        assert!(walk.menus.is_open(MenuScreen::HUD));
+    }
+    walk.menus.open(REMAP_KEYS);
+    walk.settle();
+    walk.choose(REMAP_KEYS, "light");
+    assert!(walk.menus.is_remapping());
+    walk.menus.close_all();
+    walk.settle();
+    walk.key(Scancode::F);
+    assert!(!walk.menus.is_remapping());
+    assert!(walk.menus.settings().remapped.is_empty());
+}

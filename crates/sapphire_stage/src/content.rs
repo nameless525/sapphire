@@ -4607,7 +4607,8 @@ impl Content {
             locale: locale.to_owned(),
             voices: voices.to_vec(),
             step: Residing::Mounting,
-            asked: Vec::new(),
+            packs: [AUDIO_PACK.to_owned(), voice::pack_name(BASE_VOICE_LANGUAGE), voice::pack_name(locale)],
+            asked: [false; 3],
             tables: Vec::new(),
             cues: Vec::new(),
             sounds: Vec::new(),
@@ -4622,41 +4623,18 @@ impl Content {
         &mut self,
         residency: &mut VoiceResidency,
     ) -> Option<Result<(), AppInitError>> {
-        let locale = residency.locale.clone();
+        let locale = residency.locale.as_str();
         let failed = |error: &dyn std::fmt::Display| {
             AppInitError::msg(format!("the voice language {locale}: {error}"))
         };
         loop {
             match residency.step {
                 Residing::Mounting => {
-                    let packs = [
-                        AUDIO_PACK.to_owned(),
-                        voice::pack_name(BASE_VOICE_LANGUAGE),
-                        voice::pack_name(&locale),
-                    ];
                     let mut mounting = false;
-                    for pack in &packs {
-                        let (step, why) = {
-                            let state = self.server.mount_state(pack);
-                            let why = match &state {
-                                MountState::Failed(error) => error.to_string(),
-                                _ => String::new(),
-                            };
-                            (mount_step(&state, residency.asked.contains(pack)), why)
-                        };
-                        match step {
-                            MountStep::Mounted => {}
-                            MountStep::Wait => mounting = true,
-                            MountStep::Fail => {
-                                return Some(Err(failed(&format!("the pack `{pack}`: {why}"))));
-                            }
-                            MountStep::Mount => {
-                                if let Err(error) = self.server.mount(pack) {
-                                    return Some(Err(failed(&format!("the pack `{pack}`: {error}"))));
-                                }
-                                residency.asked.push(pack.clone());
-                                mounting = true;
-                            }
+                    for (pack, asked) in residency.packs.iter().zip(&mut residency.asked) {
+                        match poll_pack(&mut self.server, pack, asked) {
+                            Ok(ready) => mounting |= !ready,
+                            Err(error) => return Some(Err(failed(&error))),
                         }
                     }
                     if mounting {
@@ -4664,8 +4642,7 @@ impl Content {
                     }
                     // The chosen pack's tables alone: a table brings its cues and their sounds, and another
                     // language's would read its whole pack again.
-                    let chosen =
-                        self.server.assets_of_kind(&voice::pack_name(&locale), AssetKind::VoiceLines);
+                    let chosen = self.server.assets_of_kind(&residency.packs[2], AssetKind::VoiceLines);
                     residency.voices.retain(|id| chosen.contains(id));
                     for &id in &residency.voices {
                         match self.server.load_with::<VoiceLines>(id, LoadPriority::Prefetch) {
@@ -5602,8 +5579,10 @@ pub struct VoiceResidency {
     locale: String,
     voices: Vec<AssetId>,
     step: Residing,
-    /// The packs it asked to mount: a failure of one of them is its own, and one found failed before is asked again.
-    asked: Vec<String>,
+    /// Audio, base voices and the chosen language's voices, fixed throughout the request.
+    packs: [String; 3],
+    /// A failure of a pack it asked for is its own, and one found failed before is asked again.
+    asked: [bool; 3],
     tables: Vec<Handle<VoiceLines>>,
     cues: Vec<Handle<Cue>>,
     sounds: Vec<Handle<Sound>>,
@@ -5643,6 +5622,24 @@ fn mount_step(state: &MountState<'_>, asked: bool) -> MountStep {
     }
 }
 
+/// Starts an audio pack mount once and polls it without advancing or waiting on the server.
+fn poll_pack(server: &mut AssetServer, pack: &str, asked: &mut bool) -> Result<bool, String> {
+    let state = server.mount_state(pack);
+    match mount_step(&state, *asked) {
+        MountStep::Mounted => Ok(true),
+        MountStep::Wait => Ok(false),
+        MountStep::Fail => {
+            let MountState::Failed(error) = state else { unreachable!() };
+            Err(format!("the pack `{pack}`: {error}"))
+        }
+        MountStep::Mount => {
+            server.mount(pack).map_err(|error| format!("the pack `{pack}`: {error}"))?;
+            *asked = true;
+            Ok(false)
+        }
+    }
+}
+
 /// Whether a pack in `state` is the server's to let go of: mounted, on its way or failed, so an unmount cancels a
 /// pending mount and forgets a failed one.
 fn lets_go(state: &MountState<'_>) -> bool {
@@ -5654,6 +5651,19 @@ mod voice_mount_tests {
     use std::io;
 
     use super::*;
+
+    #[test]
+    fn a_pending_voice_mount_allocates_nothing_between_updates() {
+        let mut content = new_renderer_tests::content();
+        let mut voice = content.request_voice_language("ja", &[]);
+        assert!(content.poll_voice_language(&mut voice).is_none());
+        let (_, counts) = sapphire_core::alloc::count_in_scope(|| {
+            for _ in 0..8 {
+                assert!(content.poll_voice_language(&mut voice).is_none());
+            }
+        });
+        assert_eq!(counts.allocations, 0);
+    }
 
     /// A residency asks for a pack never asked for, waits on one mounting, and asks again for one that failed
     /// before it, which a new mount clears: only its own failure fails it (M6 U13b).

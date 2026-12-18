@@ -1108,6 +1108,13 @@ impl FightShow {
         self.fighters_posed = true;
     }
 
+    fn follow_combat(&mut self, scene: &mut Scene, combat: &Combat) -> Followed {
+        if let Some(arena) = &mut self.arena {
+            arena.set_lock_on_level(combat.lock_on_level());
+        }
+        self.follow_simulation(scene, combat.simulation(), combat.cast())
+    }
+
     /// Takes the arena's actors from `simulation`, after a step of it: nothing without `--arena`.
     /// `cast` is its scenario's, the player first. Whatever the stage, the scene's world clock takes up
     /// the fight's slow motion, as the simulation's does from its next step.
@@ -3099,7 +3106,7 @@ impl Fight {
         let Some(combat) = &self.combat else { return Followed::default() };
         let mut stopwatch = Stopwatch::start();
         laps.physics += combat.simulation().stats().controllers_last;
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
+        let followed = self.show.follow_combat(scene, combat);
         self.show.show_cues(scene, combat.simulation());
         laps.cues += stopwatch.lap();
         followed
@@ -3290,7 +3297,7 @@ impl Fight {
                 // The library the cue table names, cooked (M6 N1), or the compiled-in one where it names none.
                 let effects = CueShow::effect_library().map(|id| content.load_effects(id)).transpose()?;
                 show.play_cues_with(scene, vfx::budget(tier), effects).map_err(AppInitError::msg)?;
-                let followed = show.follow_simulation(scene, combat.simulation(), combat.cast());
+                let followed = show.follow_combat(scene, &combat);
                 self.attach_prepared_combat(combat, scene, content)?;
                 scene.warm_fixed_step();
                 Ok(Some(followed))
@@ -3312,7 +3319,7 @@ impl Fight {
             self.prepare_stock_fight_on(option, moves, content).map_err(|error| error.to_string())?;
         let party = matches!(option, CombatOption::Fight { party: true, .. });
         crate::arena::check_scenario(&combat, party)?;
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
+        let followed = self.show.follow_combat(scene, &combat);
         self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
         Ok(followed)
     }
@@ -3390,7 +3397,7 @@ impl Fight {
         }
         self.dialogue = DialogueRunner::new(held);
         self.dialogue.bind(&combat);
-        let followed = self.show.follow_simulation(scene, combat.simulation(), combat.cast());
+        let followed = self.show.follow_combat(scene, &combat);
         self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
         self.go_home(scene);
         Ok(followed)

@@ -53,6 +53,7 @@ const ZONE_FORMAT_VERSION: u32 = 4;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Identity {
     pub configured: bool,
+    pub lock_on_level: bool,
     pub cast: u64,
     pub tuning: Vec<u64>,
 }
@@ -496,7 +497,7 @@ impl Cursor {
 /// | 4 | the tick count, at most [`MAX_TICKS`] |
 /// | 1 | the scenario name's length |
 /// | n | the scenario's name: `a-z`, `0-9`, `-`, `_` |
-/// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (0 plain, 1 configured) |
+/// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (bit 0 configured, bit 1 lock-on level) |
 /// | 8 | version 5 only: cast digest |
 /// | 4 | how many commands (layouts 2 to 4, never 0 in 2) |
 /// | 9 each | a command: its tick, 1 byte for its kind, 4 for its argument (likewise) |
@@ -607,11 +608,19 @@ impl Replay {
         let (version, mut identity) = if version == FORMAT_VERSION {
             let layout = reader.u32("the replay section layout")?;
             let [setup] = reader.array("the replay setup")?;
-            if !(PLAIN_FORMAT_VERSION..=ZONE_FORMAT_VERSION).contains(&layout) || setup > 1 {
+            if !(PLAIN_FORMAT_VERSION..=ZONE_FORMAT_VERSION).contains(&layout) || setup > 3 {
                 return Err(ReplayError::BadSetup);
             }
             let cast = reader.u64("the cast digest")?;
-            (layout, Some(Identity { configured: setup == 1, cast, tuning: Vec::new() }))
+            (
+                layout,
+                Some(Identity {
+                    configured: setup & 1 != 0,
+                    lock_on_level: setup & 2 != 0,
+                    cast,
+                    tuning: Vec::new(),
+                }),
+            )
         } else {
             (version, None)
         };
@@ -671,7 +680,7 @@ impl Replay {
         out.extend_from_slice(self.scenario.as_bytes());
         if let Some(identity) = &self.identity {
             out.extend_from_slice(&version.to_le_bytes());
-            out.push(u8::from(identity.configured));
+            out.push(u8::from(identity.configured) | (u8::from(identity.lock_on_level) << 1));
             out.extend_from_slice(&identity.cast.to_le_bytes());
         }
         if version != PLAIN_FORMAT_VERSION {
@@ -724,6 +733,12 @@ impl Replay {
     #[must_use]
     pub fn recorded_plain(&self) -> bool {
         self.identity.as_ref().is_some_and(|identity| !identity.configured)
+    }
+
+    /// Whether LockOn records the resolved binding level. Legacy files and scripts use pulses.
+    #[must_use]
+    pub fn lock_on_level(&self) -> bool {
+        self.identity.as_ref().is_some_and(|identity| identity.lock_on_level)
     }
 
     /// The hash of the move data it was recorded against.
@@ -929,11 +944,21 @@ impl Recorder {
         Ok(())
     }
 
-    /// Stamps the recording with the move data's hash, once its world is set up.
+    pub(super) fn record_lock_on_level(&mut self) {
+        if let Some(identity) = &mut self.replay.identity {
+            identity.lock_on_level = true;
+        }
+    }
+
+    /// Stamps the recording with its setup identity once its world is ready.
     pub(super) fn set_identity(&mut self, tables_hash: u64, cast: u64, configured: bool) {
         self.replay.tables_hash = tables_hash;
-        self.replay.identity =
-            Some(Identity { configured, cast, tuning: Vec::with_capacity(COMMANDS_RESERVED) });
+        self.replay.identity = Some(Identity {
+            configured,
+            lock_on_level: false,
+            cast,
+            tuning: Vec::with_capacity(COMMANDS_RESERVED),
+        });
     }
 
     fn end_run(&mut self) {

@@ -620,6 +620,9 @@ impl Combat {
                 ));
             }
         }
+        if script.is_none() {
+            recording = recording.with_live_bindings();
+        }
         starts.clone().apply(&mut recording).map_err(|error| format!("{what}: {error}"))?;
         let files = SessionFiles::new(std::env::temp_dir());
         let mode =
@@ -901,6 +904,14 @@ impl Combat {
             Mode::Replaying { .. } => false,
             Mode::Recording { script, .. } => script.is_none(),
             Mode::Fighting(fight) => fight.script.is_none(),
+        }
+    }
+
+    /// The resolved level for live input and recordings of it, pulses for legacy files and scripts.
+    pub(crate) fn lock_on_level(&self) -> bool {
+        match &self.mode {
+            Mode::Replaying { player, .. } => player.replay().lock_on_level(),
+            _ => self.is_played(),
         }
     }
 
@@ -1888,7 +1899,9 @@ mod tests {
         combat.step(&mut no_bindings);
         combat.finish().expect("writes");
         let file = CombatOption::Replay { path: scripted.0.clone(), to_end: true };
-        assert!(!Combat::new(&file).expect("reads").is_played());
+        let replay = Combat::new(&file).expect("reads");
+        assert!(!replay.is_played());
+        assert!(!replay.lock_on_level());
     }
 
     /// What a bench reads §3.2's script row from (M3 Z1): a fight whose scenario binds hooks counts their time
@@ -2327,7 +2340,8 @@ mod tests {
 
         // It plays back to what a recording made in one go reaches.
         let scenario = find_scenario(&SCENARIOS, "duel").expect("there");
-        let mut whole = Recording::new(scenario, scenario.config).expect("sets up");
+        assert!(replay.lock_on_level());
+        let mut whole = Recording::new(scenario, scenario.config).expect("sets up").with_live_bindings();
         for _ in 0..3 {
             whole.step(&mut press_light).expect("short");
         }

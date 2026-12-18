@@ -546,6 +546,14 @@ impl Recording {
         })
     }
 
+    /// Live bindings have already resolved the player's Hold or Toggle preference.
+    /// Preserve that interpretation for the replay camera. Authored scripts retain pulses.
+    #[must_use]
+    pub fn with_live_bindings(mut self) -> Self {
+        self.recorder.record_lock_on_level();
+        self
+    }
+
     /// The same recording, going on past the limit on a run's length: see the [type's docs](Self).
     #[must_use]
     pub fn go_on_past_limit(self) -> Self {

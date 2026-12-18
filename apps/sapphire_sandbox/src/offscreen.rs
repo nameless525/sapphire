@@ -757,9 +757,10 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             hud.stand_for(options.display);
             *shown_hud = Some(hud);
         }
+        let mut atlas = shown_hud.as_ref().map(|hud| hud.atlas().clone());
         if let Some(shown) = &options.ui_screen {
             let screens = MenuDocument::read(self.host.content()).map_err(AppInitError::msg)?;
-            let atlas = shown_hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
+            let atlas = atlas.get_or_insert_with(Atlas::paint).clone();
             let (stack, inset) = shown.load(&screens, content, renderer, gpu, atlas)?;
             *shown_screen = Some(stack);
             *screen_holds = shown.holds(&screens);
@@ -783,7 +784,6 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         // Each of the fight's kinds of enemy, drawn as itself (M3 B3b), before the prewarm sees them.
         show.fight.load_kinds(content, renderer, gpu)?;
         // Its zone trips under the wipe, if it goes between zones (M3 W4): once the fight's set.
-        let atlas = show.hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
         game_ui::wipe::cover_trips(show, atlas, content, renderer, gpu, quality.active().id)?;
         Ok(())
     }

@@ -549,9 +549,10 @@ impl App for SandboxApp {
                 None => FightHud::new(hud),
             });
         }
+        let mut atlas = show.hud.as_ref().map(|hud| hud.atlas().clone());
         if let Some(shown) = &options.ui_screen {
             let screens = MenuDocument::read(platform.content()).map_err(AppInitError::msg)?;
-            let atlas = show.hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
+            let atlas = atlas.get_or_insert_with(Atlas::paint).clone();
             let (stack, inset) =
                 shown.load(&screens, &mut content, &mut renderer.renderer, &device.gpu, atlas)?;
             show.screen = Some(stack);
@@ -569,7 +570,6 @@ impl App for SandboxApp {
             )?;
             show.over = Some(Box::new(text));
         }
-        let atlas = show.hud.as_ref().map_or_else(Atlas::paint, |hud| hud.atlas().clone());
         game_ui::wipe::cover_trips(
             &mut show,
             atlas,

@@ -53,10 +53,11 @@ pub struct WipeModel {
 /// Loads the wipe and covers `shown`'s zone trips with it, if its fight goes between zones
 /// ([`Fight::travels`](game_combat::fight::Fight::travels)), streaming zones as `tier` does: once the fight's
 /// set, before its first frame. It draws from `atlas`, the one the HUD's and any screen's frame has. What it
-/// draws through is built here, so its first frame builds nothing. Whether it did.
+/// draws through is built here, so its first frame builds nothing. If no atlas exists yet, only
+/// a travelling fight needs to paint one. Returns whether it loaded the wipe.
 pub fn cover_trips(
     shown: &mut ShownFight,
-    atlas: Atlas,
+    atlas: impl Into<Option<Atlas>>,
     content: &mut Content,
     renderer: &mut Renderer,
     gpu: &GpuContext,
@@ -66,7 +67,7 @@ pub fn cover_trips(
     if !shown.fight.travels() {
         return Ok(false);
     }
-    shown.wipe_trips(ZoneWipe::load(atlas, content, renderer, gpu)?);
+    shown.wipe_trips(ZoneWipe::load(atlas.into().unwrap_or_else(Atlas::paint), content, renderer, gpu)?);
     Ok(true)
 }
 

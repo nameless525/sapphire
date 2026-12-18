@@ -231,7 +231,11 @@ impl Editor {
     /// made good at the next stroke there; a push it refused or missed is made good at once
     /// ([`Self::heal_live_terrain`]). A game playing anything else takes the terrain from the save's cook, as one
     /// still starting does.
-    pub(super) fn live_terrain(&mut self, terrain: AssetId, mut stroked: crate::terrain::Stroked) {
+    pub(super) fn live_terrain(&mut self, terrain: AssetId, stroked: crate::terrain::Stroked) {
+        self.send_terrain(terrain, stroked, false);
+    }
+
+    fn send_terrain(&mut self, terrain: AssetId, mut stroked: crate::terrain::Stroked, whole_tiles: bool) {
         use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
 
         let Some(GameTarget::Zone(playing)) = self.game.as_ref().map(Game::target) else { return };
@@ -252,13 +256,16 @@ impl Editor {
         }
         self.live_zone_problem = None;
         self.live_zone = Some(zone);
-        let first: Vec<_> = (stroked.tiles.iter())
-            .map(|(cell, _)| *cell)
-            .filter(|&cell| self.live_whole.insert((terrain, cell)))
-            .collect();
-        for (cell, whole) in crate::terrain::whole_tiles(&self.documents, terrain, first).tiles {
-            if let Some((_, writes)) = stroked.tiles.iter_mut().find(|(at, _)| *at == cell) {
-                *writes = whole;
+        // Retries and undo already carry entire tiles. They do not begin another stroke.
+        if !whole_tiles {
+            let first: Vec<_> = (stroked.tiles.iter())
+                .map(|(cell, _)| *cell)
+                .filter(|&cell| self.live_whole.insert((terrain, cell)))
+                .collect();
+            for (cell, whole) in crate::terrain::whole_tiles(&self.documents, terrain, first).tiles {
+                if let Some((_, writes)) = stroked.tiles.iter_mut().find(|(at, _)| *at == cell) {
+                    *writes = whole;
+                }
             }
         }
         // Its digest now, while the document holds what the runs make (an undo before the frame's end is then seen).
@@ -338,7 +345,7 @@ impl Editor {
                 "a terrain push didn't land: its tiles go whole again"
             );
             let whole = crate::terrain::whole_tiles(&self.documents, terrain, lost);
-            self.live_terrain(terrain, whole);
+            self.send_terrain(terrain, whole, true);
         }
         if !self.in_frame {
             self.push_live_terrain();
@@ -373,7 +380,7 @@ impl Editor {
         }
         for (terrain, cells) in moved {
             let whole = crate::terrain::whole_tiles(&self.documents, terrain, cells);
-            self.live_terrain(terrain, whole);
+            self.send_terrain(terrain, whole, true);
         }
     }
 

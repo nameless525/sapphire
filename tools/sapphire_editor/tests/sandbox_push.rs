@@ -11,9 +11,8 @@
 //! cargo test -p sapphire_editor --test sandbox_push -- --ignored
 //! ```
 //!
-//! `SAPPHIRE_SANDBOX` names another binary. CI's `App tests` job runs this on lavapipe. Unix only, for the
-//! clean quit `kill -TERM` gives.
-#![cfg(unix)]
+//! `SAPPHIRE_SANDBOX` names another binary. CI's `App tests` job runs this on lavapipe. Closing the
+//! sandbox's piped input requests a clean shutdown on every platform.
 
 use std::fs;
 use std::net::SocketAddr;
@@ -45,7 +44,7 @@ fn sandbox_binary() -> PathBuf {
         || {
             let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
             let target = Path::new(env!("CARGO_TARGET_TMPDIR")).parent().expect("the target folder");
-            target.join(profile).join("sapphire_sandbox")
+            target.join(profile).join(format!("sapphire_sandbox{}", std::env::consts::EXE_SUFFIX))
         },
         PathBuf::from,
     )
@@ -88,33 +87,33 @@ impl Sandbox {
         // A port the OS hands it, which it writes to a file once it listens: no other run's tool meets this app,
         // nor this test's editor another run's (M6 line 51).
         let said = temp.0.join("link.address");
-        let mut child = Command::new(binary)
+        let child = Command::new(binary)
             .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload"])
             .args(["--live-link", "listen=127.0.0.1:0", "--live-link-address"])
             .arg(&said)
             .args(["--scenario", "duel", "--script", "attempts", "--record"])
             .arg(temp.0.join("session.sreplay"))
             .env("SAPPHIRE_CONTENT_DIR", repo().join("target/content/desktop"))
+            .arg("--quit-on-stdin-eof")
+            .stdin(Stdio::piped())
             .stdout(file.try_clone().expect("the log"))
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
+        // Own the process while waiting, too, so a startup timeout always reaps it.
+        let mut app = Self { child, address: SocketAddr::from(([127, 0, 0, 1], 0)), log };
         let started = Stopwatch::start();
-        let address = loop {
+        app.address = loop {
             if let Some(address) = fs::read_to_string(&said).ok().and_then(|text| text.parse().ok()) {
                 break address;
             }
-            if let Some(status) = child.try_wait().expect("the sandbox's status") {
-                panic!("the sandbox exited with {status}:\n{}", fs::read_to_string(&log).unwrap_or_default());
+            if let Some(status) = app.child.try_wait().expect("the sandbox's status") {
+                panic!("the sandbox exited with {status}:\n{}", app.log());
             }
-            assert!(
-                started.elapsed() < STARTUP,
-                "it never said where it listens:\n{}",
-                fs::read_to_string(&log).unwrap_or_default()
-            );
+            assert!(started.elapsed() < STARTUP, "it never said where it listens:\n{}", app.log());
             std::thread::sleep(Duration::from_millis(50));
         };
-        Self { child, address, log }
+        app
     }
 
     fn log(&self) -> String {
@@ -149,11 +148,17 @@ impl Sandbox {
         }
     }
 
-    /// Quits as Ctrl-C does, and waits for a clean exit.
+    /// Requests a clean exit by closing the input pipe, just as Play in Game does.
     fn quit(mut self) {
-        let pid = self.child.id().to_string();
-        assert!(Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs").success());
-        let status = self.child.wait().expect("it exits");
+        drop(self.child.stdin.take());
+        let started = Stopwatch::start();
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("it exits") {
+                break status;
+            }
+            assert!(started.elapsed() < PATIENCE, "sandbox did not quit on EOF: {}", self.log());
+            std::thread::sleep(Duration::from_millis(20));
+        };
         assert!(status.success(), "it exited with {status}:\n{}", self.log());
     }
 }

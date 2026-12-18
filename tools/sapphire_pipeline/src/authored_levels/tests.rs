@@ -413,6 +413,33 @@ fn skin_alone(level: &ImportedMesh) -> ImportedMesh {
     alone
 }
 
+#[test]
+fn authored_levels_refuse_ambiguous_joints_and_remap_reordered_palettes() {
+    let (mut base, mut levels) = gltf_levels();
+    let mut far = levels.remove(0);
+    let expected = join(base.clone(), vec![far.clone()]).unwrap();
+    let skin = far.skin.as_mut().unwrap();
+    skin.binds.swap(0, 1);
+    for weights in &mut skin.weights {
+        for (bind, weight) in weights.binds.iter_mut().zip(weights.weights) {
+            if weight > 0.0 {
+                *bind = 1 - *bind;
+            }
+        }
+    }
+    assert_eq!(join(base.clone(), vec![far.clone()]).unwrap(), expected);
+    base.skin.as_mut().unwrap().joints[0].name = "Tip".into();
+    assert_eq!(
+        check(&base, &far, 1).unwrap_err(),
+        LevelError::AmbiguousJoint { level: 0, joint: "Tip".into() }
+    );
+    far.skin.as_mut().unwrap().joints[0].name = "Tip".into();
+    assert_eq!(
+        join(base, vec![far]).unwrap_err(),
+        LevelError::AmbiguousJoint { level: 1, joint: "Tip".into() }
+    );
+}
+
 /// A level that would never draw is refused, and a dropped part's error leaves the later levels room: each level's
 /// error is the one before's and its own step at least, so none ties another.
 #[test]

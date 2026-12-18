@@ -147,7 +147,8 @@ pub use self::accessors::AccessorFault;
 pub mod clips;
 
 /// This importer, as cache keys know it. Bump the version whenever import output changes
-/// for the same file. 13: measure authored levels on the surface at rest.
+/// for the same file. 14: refuse ambiguous joint names across authored levels.
+/// 13: measure authored levels on the surface at rest.
 /// 12: a static part's rigid bind inverts its joint's rest transform through
 /// `sapphire_math::det::mat4_inverse`, the same bits on every architecture (M4 C6). 11: isolate instances of
 /// meshes with selected-node morph animation.
@@ -159,7 +160,7 @@ pub mod clips;
 /// material extras (M1 C5). 6: generated materials carry outlines v2's settings,
 /// and VRM's MToon maps its outline widths onto the width's curve and its outline lighting mix
 /// (M1 C4).
-pub const IMPORTER: Stage = Stage { name: "gltf", version: 13 };
+pub const IMPORTER: Stage = Stage { name: "gltf", version: 14 };
 
 /// Morph deltas whose position moves less than this (meters, on every axis) and whose normal
 /// changes less than [`MORPH_NORMAL_EPSILON`] are dropped as noise: a micrometer is far below

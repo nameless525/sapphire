@@ -1330,7 +1330,7 @@ impl ZoneDocument {
                 let bounds = geometry.instances[index];
                 // A floater's place holds it wherever the waves and the current take it (M6 H5).
                 grow(
-                    instance.floats.map_or(bounds, |floats| floats.reach(bounds)),
+                    instance.floats.map_or(bounds, |floats| floats.reach(bounds, instance.at)),
                     format!("instances[{index}]"),
                 )?;
                 if let Some(floats) = instance.floats {

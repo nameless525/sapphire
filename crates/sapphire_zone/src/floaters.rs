@@ -47,8 +47,8 @@ pub const MAX_TETHER: f32 = 16.0;
 pub const MAX_RISE: f32 = 1.75;
 /// The most a floater tilts from upright, in degrees: its place's bounds grow by its turn through this.
 pub const MAX_TILT_DEGREES: f32 = 30.0;
-/// The sine of [`MAX_TILT_DEGREES`], exact.
-const MAX_TILT_SIN: f32 = 0.5;
+/// Unit-circle chord through [`MAX_TILT_DEGREES`], twice the sine of half that angle rounded up.
+const MAX_TILT_CHORD: f32 = 0.517_638_15;
 /// The most floaters a zone may hold.
 pub const MAX_FLOATERS: usize = 4096;
 
@@ -84,12 +84,14 @@ impl Floats {
     /// `bounds` (an instance's, in the zone's space) grown to hold it wherever it floats: by its tether across, by
     /// [`MAX_RISE`] and its tether up and down (a river's rest surface where it drifts to lies within its tether of
     /// its anchor's: a drift down a fall stops at the lip), and on every axis by what a turn of
-    /// [`MAX_TILT_DEGREES`] about its middle can move a corner. Only the four operations and a square root, so it's
+    /// [`MAX_TILT_DEGREES`] about its anchor can move a corner. Only the four operations and a square root, so it's
     /// the same on every machine.
     #[must_use]
-    pub fn reach(self, bounds: Bounds) -> Bounds {
-        let half: [f32; 3] = std::array::from_fn(|axis| (bounds.max[axis] - bounds.min[axis]) * 0.5);
-        let tilt = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt() * MAX_TILT_SIN;
+    pub fn reach(self, bounds: Bounds, anchor: [f32; 3]) -> Bounds {
+        let [x, y, z] = std::array::from_fn(|axis| {
+            (bounds.max[axis] - anchor[axis]).abs().max((bounds.min[axis] - anchor[axis]).abs())
+        });
+        let tilt = (x * x + y * y + z * z).sqrt() * MAX_TILT_CHORD;
         let grow = [self.tether + tilt, MAX_RISE + self.tether + tilt, self.tether + tilt];
         Bounds {
             min: std::array::from_fn(|axis| bounds.min[axis] - grow[axis]),
@@ -174,14 +176,39 @@ mod tests {
     #[test]
     fn a_floaters_reach_holds_its_drift_rise_and_tilt() {
         let crate_box = Bounds { min: [-0.5, -0.5, -0.5], max: [0.5, 0.5, 0.5] };
-        let tilt = 0.75f32.sqrt() * 0.5;
-        let held = Floats { size: 1.0, tether: 0.0 }.reach(crate_box);
-        assert_eq!(held.min, [-0.5 - tilt, -0.5 - MAX_RISE - tilt, -0.5 - tilt]);
-        assert_eq!(held.max, [0.5 + tilt, 0.5 + MAX_RISE + tilt, 0.5 + tilt]);
-        let drifting = Floats { size: 1.0, tether: 4.0 }.reach(crate_box);
-        assert_eq!(drifting.max[0], 4.5 + tilt);
+        let tilt = 0.75f32.sqrt() * MAX_TILT_CHORD;
+        let held = Floats { size: 1.0, tether: 0.0 }.reach(crate_box, [0.0; 3]);
+        assert_eq!(held.min, [-0.5 - tilt, -0.5 - (MAX_RISE + tilt), -0.5 - tilt]);
+        assert_eq!(held.max, [0.5 + tilt, 0.5 + (MAX_RISE + tilt), 0.5 + tilt]);
+        let drifting = Floats { size: 1.0, tether: 4.0 }.reach(crate_box, [0.0; 3]);
+        assert_eq!(drifting.max[0], 0.5 + (4.0 + tilt));
         assert_eq!(drifting.max[1], 0.5 + (MAX_RISE + 4.0 + tilt), "a river's fall over its drift");
         assert_eq!(drifting.min[1], -0.5 - (MAX_RISE + 4.0 + tilt));
+    }
+
+    #[test]
+    fn a_buoy_turns_about_its_waterline() {
+        use sapphire_math::{Vec3, det};
+        let anchor = Vec3::new(32.0, 1.0, 2.0);
+        let bounds = Bounds { min: [31.75, 0.9, 1.75], max: [32.25, 3.9, 2.25] };
+        let floats = Floats { size: 0.5, tether: 1.0 };
+        let reach = floats.reach(bounds, anchor.to_array());
+        let angle = MAX_TILT_DEGREES.to_radians();
+        assert!(MAX_TILT_CHORD >= 2.0 * det::sin(angle * 0.5));
+        for index in 0..8 {
+            let corner = Vec3::from_array(std::array::from_fn(|axis| {
+                if index & (1 << axis) == 0 { bounds.min[axis] } else { bounds.max[axis] }
+            }));
+            for turn in [angle, -angle] {
+                let tilt = det::quat_from_rotation_z(turn);
+                let turned = anchor + det::quat_rotate(tilt, corner - anchor);
+                for axis in 0..3 {
+                    let motion = floats.tether + if axis == 1 { MAX_RISE } else { 0.0 };
+                    assert!(turned[axis] - motion >= reach.min[axis]);
+                    assert!(turned[axis] + motion <= reach.max[axis]);
+                }
+            }
+        }
     }
 
     /// What a floater may be: a size from a few centimetres to a small boat's, a tether from none to 16 m.

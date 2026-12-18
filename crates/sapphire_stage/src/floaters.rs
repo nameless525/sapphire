@@ -1220,7 +1220,7 @@ mod tests {
             let at = Vec3::new(0.0, 1.0, -1.0);
             let tethered = floater(at, 1.0, 3.0);
             let reach = Floats { size: 1.0, tether: 3.0 }
-                .reach(sapphire_zone::Bounds { min: [0.0; 3], max: [0.0; 3] });
+                .reach(sapphire_zone::Bounds { min: [0.0; 3], max: [0.0; 3] }, [0.0; 3]);
             let (mut last, mut lipped) = (None::<Vec3>, false);
             for step in 0..200 {
                 let pose = tethered.ride(&twin, step as f32 * 0.05);

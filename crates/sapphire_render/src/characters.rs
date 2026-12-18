@@ -1499,6 +1499,30 @@ mod tests {
     }
 
     #[test]
+    fn a_world_neighbor_darkens_the_world_body_but_leaves_its_portrait_alone() {
+        let mut slots = slots(0..3);
+        let mut list = CharacterList::default();
+        let mut frame = packet(&[(0, 1.0), (1, 1.0), (2, 1.0)]);
+        let body = CharacterBody::capsule(Vec3::ZERO, Vec3::Y, 0.3);
+        let offset = Vec3::X * 0.5;
+        let neighbor = CharacterBody::capsule(offset, offset + Vec3::Y, 0.3);
+        frame.characters[0].body = body;
+        frame.characters[1].body = body;
+        frame.characters[2].body = neighbor;
+        let inset = InsetView::new(0, frame.views[0].camera, (64, 64), AmbientLight::default());
+        frame.push_inset(inset, [InstanceId(0)]);
+        let world = capsule_visibility(&body, &[neighbor]);
+        assert!(world < 1.0);
+        for _ in 0..2 {
+            list.update(&frame, (&mut slots, &[], &anime_family), true, None);
+            let visibility = |id| list.entries[entry_of(&slots, id) as usize].ambient.axis[3];
+            assert_eq!(visibility(0), 1.0);
+            assert_eq!(visibility(1), world);
+            frame.characters.reverse();
+        }
+    }
+
+    #[test]
     fn a_body_in_a_portrait_casts_only_with_its_world_parts() {
         let mut slots = slots(0..2);
         let mut list = CharacterList::default();

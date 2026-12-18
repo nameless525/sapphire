@@ -411,6 +411,7 @@ pub(crate) fn publish_hit_cues(
                 outcome: hit.outcome,
             }),
         };
+        let impact = cues.len();
         cues.push(cue(hit.attack.cue()));
         if let Some(name) = outcome_cue(hit.outcome) {
             cues.push(cue(name));
@@ -431,7 +432,10 @@ pub(crate) fn publish_hit_cues(
         let move_time =
             runner.running.map_or(SimDuration::ZERO, |running| local_time.since(running.started_at));
         for name in crossed.unwrap_or_default().iter().filter_map(|phase| phase.name()) {
-            cues.push(CueEvent { actor: event.target, cue: name, tick, local_time, move_time, hit: None });
+            cues.push_from(
+                CueEvent { actor: event.target, cue: name, tick, local_time, move_time, hit: None },
+                impact,
+            );
         }
     }
 }

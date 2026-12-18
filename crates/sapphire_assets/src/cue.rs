@@ -934,8 +934,11 @@ pub struct Attenuation {
 
 impl Attenuation {
     /// The gain at `distance` meters, in decibels: 0 out to [`Self::near`], [`SILENCE_DB`] from
-    /// [`Self::far`] on, falling all the way between.
+    /// [`Self::far`] on, falling all the way between. An invalid distance is silent.
     pub fn gain_db(&self, distance: f32) -> f32 {
+        if !distance.is_finite() {
+            return SILENCE_DB;
+        }
         if distance <= self.near {
             return 0.0;
         }
@@ -1681,6 +1684,9 @@ mod tests {
             assert_eq!(attenuation.gain_db(2.0), 0.0);
             assert_eq!(attenuation.gain_db(40.0), SILENCE_DB);
             assert_eq!(attenuation.gain_db(1000.0), SILENCE_DB);
+            for distance in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                assert_eq!(attenuation.gain_db(distance), SILENCE_DB);
+            }
             let mut last = 0.0;
             for meters in 3..40 {
                 let gain = attenuation.gain_db(meters as f32);

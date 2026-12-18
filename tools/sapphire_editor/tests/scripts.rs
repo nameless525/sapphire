@@ -1770,6 +1770,29 @@ mod panes {
     }
 
     #[test]
+    fn a_failed_timeline_cook_stops_the_clock_until_play_is_requested_again() {
+        let dir = TestDir::new("sequencer_pause");
+        let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);
+        let mut editor = editor(&dir, Some(&path));
+        let ctx = egui::Context::default();
+        let frame = |editor: &mut Editor, now| {
+            ctx.run_ui(capture::raw_input(1400, 900, now), |ui| editor.ui(ui)).textures_delta.clear();
+            editor.playhead().expect("a timeline")
+        };
+        assert_eq!(frame(&mut editor, 0.0), 0);
+        run(&mut editor, &dir, "PlayTimeline");
+        assert_eq!(frame(&mut editor, 0.25), 15);
+        run(&mut editor, &dir, r#"SetProperty(path: "length", value: "3.8")"#);
+        assert_eq!(frame(&mut editor, 0.5), 15);
+        assert_eq!(frame(&mut editor, 0.75), 15);
+        assert!(refused(&mut editor, "PlayTimeline").contains("doesn't cook"));
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(frame(&mut editor, 1.0), 15);
+        run(&mut editor, &dir, "PlayTimeline");
+        assert_eq!(frame(&mut editor, 1.25), 30);
+    }
+
+    #[test]
     fn a_key_dragged_in_the_sequencer_writes_its_time_alone() {
         let dir = TestDir::new("sequencer_drag");
         let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);

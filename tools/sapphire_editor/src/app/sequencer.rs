@@ -210,7 +210,11 @@ impl SequencerPanel {
             };
             self.cooked = Some(Cooked { id, text: document.text().to_owned(), timeline });
         }
-        self.cooked.as_ref().expect("cooked above").timeline.clone()
+        let timeline = &self.cooked.as_ref().expect("cooked above").timeline;
+        if timeline.is_err() {
+            self.playing = None;
+        }
+        timeline.clone()
     }
 }
 
@@ -629,6 +633,7 @@ impl Editor {
         };
         let Some(document) = self.documents.get::<TimelineDocument>(id) else { return };
         let Some(value) = document.value() else {
+            self.sequencer.playing = None;
             ui.label("The timeline doesn't read, so the viewport plays nothing until it does.");
             return;
         };
@@ -651,7 +656,7 @@ impl Editor {
         if let Some(since) = self.sequencer.playing {
             let moved = ((self.now - since) * f64::from(RATE)).floor().max(0.0) as u32;
             if moved > 0 {
-                frame = (frame + moved).min(last);
+                frame = frame.saturating_add(moved).min(last);
                 self.sequencer.playing = (frame < last).then_some(since + f64::from(moved) / f64::from(RATE));
             }
             ui.ctx().request_repaint();
@@ -775,7 +780,11 @@ impl Editor {
         }
         self.paint_rows(ui, rect, ruler, &rows, length, frame);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "Tracks"));
-        self.sequencer.playhead = Some((id, frame));
+        // A temporarily invalid length may clip the ruler. Keep the last playable
+        // frame until the document cooks again or the user explicitly scrubs.
+        if cooked.is_ok() {
+            self.sequencer.playhead = Some((id, frame));
+        }
         for command in asked {
             self.act(command);
         }

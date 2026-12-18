@@ -2100,6 +2100,17 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty())
             .validate(&module)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(&source)));
+        // Naga accepts arrays passed by value, but the Android emulator's host GPU
+        // compiler rejects those calls when the arguments come from the emitter.
+        for (_, function) in module.functions.iter() {
+            for argument in &function.arguments {
+                assert!(
+                    !matches!(module.types[argument.ty].inner, naga::TypeInner::Array { .. }),
+                    "{:?} takes an array by value",
+                    function.name
+                );
+            }
+        }
         let mut layouter = naga::proc::Layouter::default();
         layouter.update(module.to_ctx()).expect("layout");
         for (name, rust_size) in [

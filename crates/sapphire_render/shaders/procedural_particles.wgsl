@@ -174,22 +174,25 @@ fn particles_abc_flow(cells: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(z.x + y.y, x.x + z.y, y.x + x.y) * 0.5;
 }
 
+// Pass the vectors separately. The Android emulator's Vulkan-to-Metal translation
+// gives array members and by-value array parameters incompatible types.
 // Key `index` of a scalar curve packed two a vector.
-fn stateless_scalar_key(keys: array<vec4<f32>, 4>, index: u32) -> vec2<f32> {
-    var packed = keys;
-    let pair = packed[index / 2u];
+fn stateless_scalar_key(pair: vec4<f32>, index: u32) -> vec2<f32> {
     return select(pair.xy, pair.zw, (index & 1u) == 1u);
 }
 
 // A scalar curve of `count` keys at `t` (`scalar_curve`, `sapphire_vfx`'s `Curve::sample`).
-fn stateless_scalar_curve(keys: array<vec4<f32>, 4>, count: u32, t: f32) -> f32 {
+fn stateless_scalar_curve(
+    k0: vec4<f32>, k1: vec4<f32>, k2: vec4<f32>, k3: vec4<f32>, count: u32, t: f32,
+) -> f32 {
+    var packed = array<vec4<f32>, 4>(k0, k1, k2, k3);
     let keys_held = clamp(count, 1u, 8u);
-    var previous = stateless_scalar_key(keys, 0u);
+    var previous = stateless_scalar_key(packed[0], 0u);
     if t <= previous.x {
         return previous.y;
     }
     for (var i = 1u; i < keys_held; i++) {
-        let next = stateless_scalar_key(keys, i);
+        let next = stateless_scalar_key(packed[i / 2u], i);
         if t <= next.x {
             let span = next.x - previous.x;
             var share = 1.0;
@@ -204,8 +207,11 @@ fn stateless_scalar_curve(keys: array<vec4<f32>, 4>, count: u32, t: f32) -> f32 
 }
 
 // A color curve of `count` keys at `t` (`color_curve`).
-fn stateless_color_curve(keys: array<vec4<f32>, 8>, count: u32, t: f32) -> vec3<f32> {
-    var held = keys;
+fn stateless_color_curve(
+    k0: vec4<f32>, k1: vec4<f32>, k2: vec4<f32>, k3: vec4<f32>,
+    k4: vec4<f32>, k5: vec4<f32>, k6: vec4<f32>, k7: vec4<f32>, count: u32, t: f32,
+) -> vec3<f32> {
+    var held = array<vec4<f32>, 8>(k0, k1, k2, k3, k4, k5, k6, k7);
     let keys_held = clamp(count, 1u, 8u);
     var previous = held[0];
     if t <= previous.x {
@@ -364,7 +370,9 @@ fn stateless_particle(emitter: StatelessEmitter, instance: StatelessInstance, in
     let life = age / lifetime;
     let scale_low = emitter.scale_spin.x;
     let scale_high = emitter.scale_spin.y;
-    let half_width = stateless_scalar_curve(emitter.size, keys & 15u, life)
+    let half_width = stateless_scalar_curve(
+        emitter.size[0], emitter.size[1], emitter.size[2], emitter.size[3], keys & 15u, life,
+    )
         * (scale_low + (scale_high - scale_low) * particles_unit(key, STATELESS_DRAW_SIZE));
     var rotation = 0.0;
     if ((kinds >> 4u) & 3u) == STATELESS_FACING_CAMERA {
@@ -380,8 +388,13 @@ fn stateless_particle(emitter: StatelessEmitter, instance: StatelessInstance, in
         velocity,
         half_width,
         rotation,
-        stateless_color_curve(emitter.color, (keys >> 16u) & 15u, life),
-        stateless_scalar_curve(emitter.alpha, (keys >> 8u) & 15u, life) * fade,
+        stateless_color_curve(
+            emitter.color[0], emitter.color[1], emitter.color[2], emitter.color[3],
+            emitter.color[4], emitter.color[5], emitter.color[6], emitter.color[7], (keys >> 16u) & 15u, life,
+        ),
+        stateless_scalar_curve(
+            emitter.alpha[0], emitter.alpha[1], emitter.alpha[2], emitter.alpha[3], (keys >> 8u) & 15u, life,
+        ) * fade,
         life,
         age,
     );

@@ -89,6 +89,36 @@ fn emitters() -> Vec<(&'static str, StatelessEmitter, [StatelessEmitter; 2])> {
     let rate = StatelessSpawn::Rate { per_second: 30.0, duration: 0.0 };
     let all = [
         ("point burst", base),
+        // With a one-second life the ages sample the endpoints, between keys and
+        // exactly on a duplicate. The last sample needs all four pairs and eight colors.
+        (
+            "packed curves",
+            StatelessParams {
+                lifetime: (1.0, 1.0),
+                size: &[
+                    (0.0, 0.2),
+                    (0.1, 0.6),
+                    (0.2, 0.3),
+                    (0.37, 0.1),
+                    (0.37, 0.5),
+                    (0.4, 0.2),
+                    (0.6, 0.4),
+                    (0.9, 0.8),
+                ],
+                alpha: &[],
+                color: &[
+                    (0.0, [1.0; 3]),
+                    (0.1, [0.2; 3]),
+                    (0.2, [0.3; 3]),
+                    (0.37, [0.4; 3]),
+                    (0.37, [0.9; 3]),
+                    (0.4, [0.6; 3]),
+                    (0.6, [0.7; 3]),
+                    (0.9, [0.8; 3]),
+                ],
+                ..base
+            },
+        ),
         (
             "sphere with drag",
             StatelessParams { source: StatelessSource::Sphere { radius: 1.5 }, drag: 2.5, ..base },

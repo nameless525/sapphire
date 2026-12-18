@@ -961,13 +961,15 @@ fn assets(ui: &mut Ui, frame: &OverlayFrame<'_>) {
             ui,
             "Since start",
             format!(
-                "{} loads, {} unloads, {} failures; {} admitted, {} reads held, {} trimmed, {} given back",
+                "{} loads, {} unloads, {} failures, {} admitted, {} reads held, {} trimmed, \
+                 {} released in other pools, {} given back",
                 assets.loads,
                 assets.unloads,
                 assets.failures,
                 format_bytes(assets.admitted_total),
                 assets.reads_held,
                 format_bytes(assets.evicted_bytes),
+                format_bytes(assets.evicted_other_bytes),
                 format_bytes(assets.given_back)
             ),
         );

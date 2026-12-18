@@ -465,6 +465,9 @@ pub struct AssetStats {
     /// Bytes residency unloaded to bring budgets within their limits since the server started,
     /// of the pools trimmed (M5 B4).
     pub evicted_bytes: u64,
+    /// Additional bytes released from pools outside the trim target, including unused holders
+    /// and their exclusively held dependencies. Separate from [`Self::evicted_bytes`].
+    pub evicted_other_bytes: u64,
     /// Bytes the app gave back of its own accord through [`AssetServer::unload`] since the server
     /// started: a texture's levels it lowered (M5 M4) and, since M6 U8b, the audio a stage's read
     /// lets go once its mixer holds its own copy (its voice lines, line cues, score and streamed
@@ -517,6 +520,7 @@ impl Default for AssetStats {
             decoded_waiting: 0,
             over_budget: none,
             evicted_bytes: 0,
+            evicted_other_bytes: 0,
             given_back: 0,
             reads_in_flight: 0,
             mounts: 0,
@@ -872,6 +876,7 @@ pub struct AssetServer {
     /// unloaded since the server started.
     over_budget: [u64; AssetKind::ALL.len()],
     evicted_bytes: u64,
+    evicted_other_bytes: u64,
     given_back: u64,
     /// Reused while choosing what to admit.
     admission_scratch: Vec<ReadOrder>,
@@ -944,6 +949,7 @@ impl AssetServer {
             reads_held: 0,
             over_budget: [0; AssetKind::ALL.len()],
             evicted_bytes: 0,
+            evicted_other_bytes: 0,
             given_back: 0,
             admission_scratch: Vec::new(),
             resident_peak: [0; AssetKind::ALL.len()],
@@ -1636,6 +1642,7 @@ impl AssetServer {
             reads_held: self.reads_held,
             over_budget: self.over_budget,
             evicted_bytes: self.evicted_bytes,
+            evicted_other_bytes: self.evicted_other_bytes,
             given_back: self.given_back,
             reads_in_flight: self.reads_in_flight,
             mounts: self.mounts.len() as u32,
@@ -2006,7 +2013,9 @@ impl AssetServer {
             }
             // What an earlier one held alone went with it.
             if self.slots.contains_key(key) {
-                excess = excess.saturating_sub(self.remove_with_what_it_holds(key, kind));
+                let bytes = self.remove_with_what_it_holds(key, kind);
+                self.evicted_bytes += bytes;
+                excess = excess.saturating_sub(bytes);
             }
         }
         (removed, excess)
@@ -2019,9 +2028,10 @@ impl AssetServer {
         let mut stack = vec![key];
         while let Some(key) = stack.pop() {
             let slot = &self.slots[key];
-            self.evicted_bytes += slot.resident_size();
             if AssetBudgets::pool(slot.handle.kind()) == kind {
                 bytes += slot.resident_size();
+            } else {
+                self.evicted_other_bytes += slot.resident_size();
             }
             let children: Vec<SlotKey> = slot.all_children().map(UntypedHandle::key).collect();
             self.remove(key);

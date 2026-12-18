@@ -665,6 +665,7 @@ fn a_cached_mesh_doesnt_keep_a_kind_over_budget() {
     }
     // A second mesh of the first texture.
     assets.extend(tree(40, 10));
+    let holder_size = assets[1].size + assets[2].size;
     let size = assets[0].size;
     let mut budgets = unlimited();
     budgets.resident[AssetKind::Texture.index()] = size;
@@ -697,6 +698,7 @@ fn a_cached_mesh_doesnt_keep_a_kind_over_budget() {
     // The trim counts the texture pool's bytes it unloaded, and leaves it within budget.
     let texture = AssetKind::Texture.index();
     assert_eq!((stats.evicted_bytes, stats.over_budget[texture]), (size, 0), "{stats:?}");
+    assert_eq!(stats.evicted_other_bytes, holder_size);
 
     // Over budget with all of it in use: nothing goes, and what's in use holds its own, counted as
     // what a budget that refused would have refused.
@@ -712,6 +714,7 @@ fn a_cached_mesh_doesnt_keep_a_kind_over_budget() {
     assert_eq!(gone(&mut server), sorted(vec![id(30), id(31), id(32)]));
     let stats = server.stats();
     assert_eq!((stats.evicted_bytes, stats.over_budget[texture]), (2 * size, 0), "{stats:?}");
+    assert_eq!(stats.evicted_other_bytes, 2 * holder_size);
 
     // A cached mesh of a texture the app holds through another isn't worth anything to evict.
     let first = load(&mut server, 12);

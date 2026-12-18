@@ -118,14 +118,15 @@ impl Builder {
         };
         let normal = |ring: (f32, f32, f32), side: u32| {
             let angle = std::f32::consts::TAU * side as f32 / sides as f32;
-            // Sideways by the ellipse, tilted by how the band narrows.
-            let slope = (low.1 - high.1) / (high.0 - low.0).abs().max(1e-4);
             let (sin, cos) = det::sin_cos(angle);
-            Vec3::new(cos / ring.1.max(1e-3), slope / ring.1.max(1e-3), sin / ring.2.max(1e-3)).normalize()
+            // The two radii can taper at different rates.
+            let along = Vec3::new((high.1 - low.1) * cos, high.0 - low.0, (high.2 - low.2) * sin);
+            let around = Vec3::new(-ring.1 * sin, 0.0, ring.2 * cos);
+            along.cross(around).normalize()
         };
         for side in 0..sides {
             // Clockwise round +Y seen from above, which faces outward.
-            let (a, b) = (side, side + 1);
+            let (a, b) = (side, (side + 1) % sides);
             let corners = [point(low, a), point(high, a), point(high, b), point(low, b)];
             let normals = [normal(low, a), normal(high, a), normal(high, b), normal(low, b)];
             self.fan(part, &corners, &normals);
@@ -371,6 +372,32 @@ mod tests {
     fn imported() -> crate::mesh::ImportedMesh {
         let content = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content");
         gltf::import(&content.join("combat/player/sword.glb")).expect("it imports")
+    }
+
+    #[test]
+    fn hilt_bands_close_exactly_and_normals_follow_both_tapers() {
+        let mut builder = Builder::default();
+        hilt(&mut builder);
+        let geometry = builder.geometry;
+        for band in 0_usize..7 {
+            let first = 32 * band;
+            let at = |index: usize| Vec3::from(geometry.positions[first + index]);
+            let normal = |index: usize| Vec3::from(geometry.normals[first + index]);
+            for (a, b) in [(0, 31), (1, 30)] {
+                assert_eq!(at(a), at(b));
+                assert_eq!(normal(a), normal(b));
+            }
+            for side in 0..8 {
+                let edge = (at(4 * side + 1) - at(4 * side)).normalize();
+                for ring in 0..2 {
+                    let before = at(4 * ((side + 7) % 8) + ring);
+                    let after = at(4 * ((side + 1) % 8) + ring);
+                    let n = normal(4 * side + ring);
+                    assert!(n.dot(edge).abs() < 1e-5);
+                    assert!(n.dot((after - before).normalize()).abs() < 1e-5);
+                }
+            }
+        }
     }
 
     /// It stands where the `blade` path says a blade does, and every triangle reads one part.

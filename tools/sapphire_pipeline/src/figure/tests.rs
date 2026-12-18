@@ -538,6 +538,8 @@ fn materials_split_the_regions() {
     let built = build(&figure).unwrap();
     let names: Vec<&str> = built.primitives.iter().map(|primitive| primitive.material.as_str()).collect();
     assert_eq!(names, ["cloth", "glow"]);
+    let model = ::gltf::Gltf::from_slice(&built.to_glb()).unwrap();
+    assert_eq!(model.materials().map(|material| material.double_sided()).collect::<Vec<_>>(), [false, true]);
     let files = figure_files(&figure).unwrap();
     let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(

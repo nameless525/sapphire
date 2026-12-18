@@ -49,6 +49,7 @@ impl Rig {
 pub(crate) struct Primitive {
     /// The material's slot name.
     pub material: String,
+    pub double_sided: bool,
     pub geometry: Geometry,
 }
 
@@ -775,7 +776,7 @@ pub(crate) fn build(figure: &Figure) -> Result<Built, FigureError> {
         .zip(geometries)
         .map(|(group, (mut geometry, influence_set))| {
             geometry.influences.push(influence_set);
-            Primitive { material: group.name.clone(), geometry }
+            Primitive { material: group.name.clone(), double_sided: group.double_sided, geometry }
         })
         .collect();
     Ok(Built { name: figure.name.clone(), rig, primitives, morphs: morph_names })
@@ -791,7 +792,13 @@ impl Built {
         let materials: Vec<usize> = self
             .primitives
             .iter()
-            .map(|primitive| writer.add_material(json!({ "name": primitive.material })))
+            .map(|primitive| {
+                let mut material = json!({ "name": primitive.material });
+                if primitive.double_sided {
+                    material["doubleSided"] = true.into();
+                }
+                writer.add_material(material)
+            })
             .collect();
         let with_morphs = |primitive: &Primitive| !primitive.geometry.targets.is_empty();
         let body: Vec<(&Geometry, Option<usize>)> = self

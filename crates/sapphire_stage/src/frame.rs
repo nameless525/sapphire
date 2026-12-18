@@ -892,6 +892,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.scene.follow_render_settings(self.renderer.settings());
         let packet = self.scene.frame_packet(alpha, None, &mut *self.show);
         self.renderer.prepare(&self.gpu, packet);
+        self.renderer.finish_skipped_frame(&self.gpu);
     }
 
     /// A pass of streaming with no frame drawn (M6 G2b): the content's update, which brings loads in and hands

@@ -5172,6 +5172,21 @@ impl Renderer {
         self.stats.hold = self.hold.stats();
     }
 
+    /// Ends a prepared frame that has no target. Call only while the app is active. Pending
+    /// texture and buffer writes would otherwise wait for a graph submission, potentially for
+    /// the entire time the window is hidden. Leave the frame unrecorded so histories stay put.
+    pub fn finish_skipped_frame(&mut self, gpu: &GpuContext) {
+        debug_assert_eq!(gpu.device(), &self.device);
+        if gpu.is_lost() {
+            return;
+        }
+        self.meshes.end_uploads(&self.queue);
+        if !gpu.is_lost() {
+            self.queue.submit([]);
+            let _ = self.device.poll(wgpu::PollType::Poll);
+        }
+    }
+
     /// Finds out whether the last prepared frame ran, before anything of this frame is prepared.
     /// What it planned or recorded claims what persistent GPU contents hold, and is settled here,
     /// not when planned or recorded (own review RC-4): if the frame never ran, each owner takes
@@ -5934,6 +5949,7 @@ impl Renderer {
         } else {
             post.uniforms(temporal.is_none() && size != output, output)
         };
+        let adaptation_upload = post.adaptation_uniforms();
         let upscale_upload = post
             .upscale_uniforms(size, output)
             .filter(|_| upscales)
@@ -6032,6 +6048,9 @@ impl Renderer {
                 skinning.upload(uploads, ctx.encoder);
             }
             upload(uploads, ctx.encoder, &post_buffer, bytemuck::bytes_of(&post_uniforms));
+            if let Some((uniforms, buffer)) = &adaptation_upload {
+                upload(uploads, ctx.encoder, buffer, bytemuck::bytes_of(uniforms));
+            }
             if let Some((uniforms, buffer)) = &upscale_upload {
                 upload(uploads, ctx.encoder, buffer, bytemuck::bytes_of(uniforms));
             }

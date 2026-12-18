@@ -1189,6 +1189,7 @@ impl SandboxApp {
                 frame.present();
                 return Ok(true);
             }
+            self.renderer.finish_skipped_frame(&self.gpu);
             self.stages.render = stopwatch.lap();
             skipped
         };

@@ -59,7 +59,8 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("cast/ambient_a_00", "207b0ca04b97fca22dea03682a4d8ad7fe6898e499017eb4c8e91612963f2e66"),
         ("cast/ambient_b_00", "9cca31c37eafa563be9baa4010952a2d1be97ce45ad89a2e8f1a8c9c5e744d2e"),
         ("cast/enemy_00", "ebbd68bc1694cba4cd88ed102a59daf2735ecb5926cec53629b857ac68c60b16"),
-        ("cast/hero_00", "6878c9c29e8e75707d230385dcd1d48bbf2302f831cb52d46a29610ec8cdd410"),
+        // The hero's VRM carries the skirt's doubleSided flag.
+        ("cast/hero_00", "b5befe9338d77f7381f8ddc3acf5a57f3af92b8ff01d14eef00aef15d1e64efa"),
         ("course", "f7118b494967a64162033f769992748acc340b12f12b2f44469bd3c85fb6b66d"),
         ("cover/bush", "be5476eac91f4580fe8d766685160b5f5411a3b87a02182e6a23f5c23e91d629"),
         ("cover/daisy", "42ba6a2e0e922ca7f5a12b3ecacfd57e8b2dec424b1a764f1a8cab76d2ed8724"),
@@ -75,13 +76,13 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
         ("district/materials", "57aaa0fc00432b725fe541e79abfa9e0b89db350aad58b9d6045af8e407685b0"),
         ("district/prefabs", "fd7f488cd15839048f1ecd7c2dc0f05d588fed511ddaedc1270d2e4b4923476c"),
         ("district/textures", "3e8613b7430eec9bb2d03163a999abe8ff34be45744a6c7908f0b94d853005c0"),
-        ("nature", "fe2097f08029e85bb23a6017a6f9b0600488ebb2dde057f42c9f2941b00df7fe"),
+        ("nature", "578d611dda83cdaf66ba1c352db07356a432bf87b2c004cc79db5b374e009cfc"),
         ("nature/ambience", "0040b1268c3c56f5114752e01c6d40fd1d99a28ee259846e9989649ba5043924"),
         ("nature/floaters", "664ed32cac1972050d3a98be0d4d1a18ac8adfd061f510e698c958dfe4702230"),
         ("nature/ground", "e250a8d22f0c8ea506aacfb4ddc30f8e2038e1efd42c80bbaa8d5a3830abf144"),
         ("nature/materials", "32b4069a4e2f2878b5da3fb63fe8263047637347f3811d763920e4400691d08e"),
         ("nature/prefabs", "ea5ad796868dbe252e6850f474d62073718fc4551472f1dcb2a19c6be8c9880e"),
-        ("nature/ring", "af7f8661c2190d8146b568c6edb0f9831c2368a9a5ffed6f70d817dcfd9c39bd"),
+        ("nature/ring", "22f1f5779e72db772f836306ee909aa1a5a3606bbaac56cfbf64baa79ecbe2cf"),
         ("nature/terrain", "54fa8a10c9f58f2baf014bec66f11c0b12861e06bfb10fe0f8407b880d50c31c"),
         ("nature/textures", "88081cbbb1d8557fa3e8c27f75b8e1a0fb192c2df1737a2e3a9433624915900f"),
         ("nature/water", "6b31b5ee3d750680db9a905024e18d1e01abd7037e50381b759e9bdc56694acb"),
@@ -113,7 +114,8 @@ fn the_ci_preset_generates_the_same_bytes_on_every_machine() {
 /// bytes, in path order, as the `ci` tree's folders are above. Its terrain, water, scatter and cover are integer
 /// hashes, the four operations, `floor`, `ceil` and `sqrt`, so these hold on every machine. A package that fills one of
 /// its areas moves them on purpose (m6-plan, W1): pin them again then, and the orchestrator re-baselines the units the
-/// change moves. W16d's `ridge` rail moved them last, after Z3's closed hollow under the falls' reach (the cliff's step
+/// change moves. Both presets now use linear leaf and petal tints and omit 40 collapsed triangles per island.
+/// Earlier changes include W16d's `ridge` rail, after Z3's closed hollow under the falls' reach (the cliff's step
 /// at the lip, and its two outcrops moved down the river with it), after W25's `overlook_turn` rail (the zone
 /// document's splines alone), after W22b's scale cues (the ruins, the fences and the worn path), the rocks' keep-offs
 /// and the far rocks flagged as far dressing, after H8a's water presets and info textures, after V10c's lamp posts and
@@ -127,13 +129,13 @@ fn the_nature_zone_generates_the_same_bytes_on_every_machine() {
     const PINNED: &[(Preset, &str)] = &[
         (
             Preset::Ci,
-            "aa6d0755de8cf72d492ac725bfdfd69b691a649356340ad53d6763ff45a0ad91 \
-             55e98270e7205bac155f632cdd68af45f95ab92eda76b4e89fe1337554be020f",
+            "249168db3ddeaff74cdcdfbc4c3809663817dd391d4734023880e42583980b53 \
+             f4a645b426ef4a5dcc53ac6cc61bc1256a44186c0c42531a2c8de1428bf7457f",
         ),
         (
             Preset::Budget,
-            "a2d1a800abbed81120fcb1f3a51a9a408d80cdf9445494178f4e225134ad3b31 \
-             9b0f7a7757e382d0dd5d224137045c4507e76df54b38ecab79115acc299fd77f",
+            "8f68559f47c2a57a333ace50f6110a18b2e966810bff992c91a80c16d292f6d6 \
+             2395cdc9227035e006367fc98d2ea5059c36745a5ef0f6be588b39515aa6b7a2",
         ),
     ];
     let dir = TempDir::new("bench_nature");

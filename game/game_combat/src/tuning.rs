@@ -1358,7 +1358,7 @@ mod tests {
 
         impl tracing::Subscriber for Warnings {
             fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-                *metadata.level() == tracing::Level::WARN && metadata.target() == crate::LOG_TARGET
+                *metadata.level() == tracing::Level::WARN && metadata.target() == LOG_TARGET
             }
             fn new_span(&self, _: &Attributes<'_>) -> Id {
                 Id::from_u64(1)

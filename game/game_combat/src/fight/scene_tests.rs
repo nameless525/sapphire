@@ -411,7 +411,7 @@ fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
 #[cfg(feature = "dev")]
 #[test]
 fn refusing_a_change_in_body_authority_leaves_the_display_on_the_current_run() {
-    let mut content = super::content_tests::mounted();
+    let mut content = content_tests::mounted();
     let bytes = clip().to_cooked().unwrap();
     let cooked = Clip::read(&bytes).unwrap();
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());

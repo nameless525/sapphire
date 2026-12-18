@@ -2242,8 +2242,7 @@ impl Renderer {
             });
         }
         if self.settings.foliage_field.enabled && self.field.has_kinds() {
-            let (device, pipelines, meshes) = (&self.device, &self.pipelines, &self.meshes);
-            self.field.build_pipelines(device, pipelines, meshes);
+            self.build_field_pipelines();
         }
         Ok(())
     }
@@ -3253,6 +3252,17 @@ impl Renderer {
             sources: sources.clone(),
             device: device.clone(),
             mesh: mesh.then(|| self.pipelines.rebuild(device, &changed)),
+            terrain: self
+                .terrain_built
+                .as_ref()
+                .filter(|_| has(Program::Terrain))
+                .map(|_| self.terrain_step(self.terrain_stamp())),
+            ice: self
+                .ice_built
+                .as_ref()
+                .filter(|_| has(Program::Environment))
+                .map(|_| self.ice_step(self.ice_stamp())),
+            field: has(Program::Foliage).then(|| self.field.rebuild(device)).flatten(),
             // Only those built so far: the plainest sky's, and the variants of materials drawn
             // since.
             sky: has(Program::Sky).then(|| self.sky.rebuild()),
@@ -3320,6 +3330,10 @@ impl Renderer {
     fn built(&self) -> Built {
         Built {
             sources: self.stats.shader_rebuilds,
+            settings: self.settings,
+            terrain: self.terrain_built.as_ref().map(|_| self.terrain_stamp()),
+            ice: self.ice_built.as_ref().map(|_| self.ice_stamp()),
+            field: self.field.pipelines_built(),
             mesh: self.pipelines.fingerprint(),
             sky: self.sky.pipelines_built(),
             water: self.water.pipelines_built(),
@@ -3363,15 +3377,14 @@ impl Renderer {
             // Only a supersession cancels a running build, but should one end so anyway, it
             // builds again rather than go unanswered.
             None => self.start_shader_build(request),
-            Some(Err(error)) => self.builds.answer(request, Err(error)),
-            Some(Ok(_)) if device_lost => {
+            Some(_) if device_lost => {
                 let changed = self.changed_programs(&request.sources);
                 let programs = changed.iter().map(|program| program.name()).collect::<Vec<_>>().join(", ");
                 let message = "the GPU device was lost; nothing built on it is kept".to_owned();
                 self.builds.answer(request, Err(ShaderError::Pipeline { programs, message }));
             }
             // Pipelines were built (or sources set) since its snapshot, which it lacks.
-            Some(Ok(_)) if built != self.built() => {
+            Some(_) if built != self.built() => {
                 tracing::debug!(
                     target: LOG_TARGET,
                     ?built,
@@ -3381,6 +3394,7 @@ impl Renderer {
                 self.builds.restarted();
                 self.start_shader_build(request);
             }
+            Some(Err(error)) => self.builds.answer(request, Err(error)),
             Some(Ok(rebuilt)) => {
                 let update = self.swap_pipelines(rebuilt, request.sources.clone());
                 self.builds.answer(request, Ok(update));
@@ -3396,6 +3410,9 @@ impl Renderer {
     fn swap_pipelines(&mut self, rebuilt: Rebuilt, sources: ShaderSources) -> ShaderUpdate {
         let Rebuilt {
             mesh,
+            terrain,
+            ice,
+            field,
             sky,
             water,
             post,
@@ -3425,6 +3442,20 @@ impl Renderer {
         }
         if let Some(mesh) = mesh {
             self.pipelines = mesh;
+        }
+        if let Some(field) = field {
+            self.field.adopt(field, &self.pipelines);
+        }
+        if let Some((pipelines, stamp)) = terrain {
+            if let Some(active) = &mut self.terrain {
+                active.pipelines = pipelines.clone();
+                active.built = stamp.clone();
+                self.stats.terrain_pipelines = pipelines.count();
+            }
+            self.terrain_built = Some((pipelines, stamp));
+        }
+        if let Some(ice) = ice {
+            self.ice_built = Some(ice);
         }
         if let Some(sky) = sky {
             self.sky.set_pipelines(sky);
@@ -3480,11 +3511,27 @@ impl Renderer {
         self.edited_shaders = !sources.is_compiled_in();
         self.shaders = sources;
         self.stats.shader_rebuilds += 1;
+        // Every changed program was replaced above. Unaffected pipelines still match these sources.
+        self.stamp_surface_sources();
         // Held inset pictures and spot tiles were drawn by the pipelines just replaced.
         self.insets.redraw();
         self.shadows.forget_maps();
         tracing::info!(target: LOG_TARGET, programs = update.programs, pipelines = update.pipelines, "shaders rebuilt");
         update
+    }
+
+    /// After a shader or tier swap the held terrain and ice were built with the current sources.
+    fn stamp_surface_sources(&mut self) {
+        let sources = self.stats.shader_rebuilds;
+        if let Some(terrain) = &mut self.terrain {
+            terrain.built.0 = sources;
+        }
+        if let Some((_, stamp)) = &mut self.terrain_built {
+            stamp.0 = sources;
+        }
+        if let Some((_, stamp)) = &mut self.ice_built {
+            stamp.0 = sources;
+        }
     }
 
     /// Makes the environment's surfaces the frame's weather's (M5 L4, M6 V5, [`Pipelines::set_weather`]): a wet
@@ -4516,6 +4563,10 @@ impl Renderer {
                 let look = &renderer.settings.terrain;
                 pipelines.terrain_covered(&renderer.device, &renderer.layouts, group, constants, look)
             }));
+            if stamp.0 != self.stats.shader_rebuilds {
+                // The new variant failed. Take the fallback's complete set, including its bare pipelines.
+                return self.terrain_pipelines();
+            }
             self.terrain_built = Some((pipelines.clone(), stamp.clone()));
             return (pipelines, stamp);
         }
@@ -4534,6 +4585,9 @@ impl Renderer {
                 look,
             )
         });
+        if stamp.0 != self.stats.shader_rebuilds {
+            return self.terrain_pipelines();
+        }
         self.terrain_built = Some((pipelines.clone(), stamp.clone()));
         (pipelines, stamp)
     }
@@ -4551,21 +4605,25 @@ impl Renderer {
         if self.terrain_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
             return None;
         }
+        Some(self.terrain_step(stamp))
+    }
+
+    fn terrain_step(&self, stamp: TerrainStamp) -> Step<WarmedTerrain> {
         let (device, layouts, mut pipelines) =
             (self.device.clone(), self.layouts.clone(), self.pipelines.clone());
         // Built with the receivers' constants the mesh step sets (M6 V12).
-        if clouds {
+        if stamp.4 {
             pipelines.cast_clouds_from_now();
         }
         let (layout, casts, look) =
             (self.terrain_layout.clone(), self.shadows.casts(), self.settings.terrain);
-        Some(Box::new(move |sources, _| {
+        Box::new(move |sources, _| {
             let module = crate::shaders::module(&device, Program::Terrain, sources);
             let constants = (&stamp.1[..], &stamp.2[..]);
             let built =
                 pipelines.terrain(&device, &layouts, (&layout, &module), constants, (casts, stamp.3), &look);
             (built, stamp)
-        }))
+        })
     }
 
     /// Every pipeline this renderer has built, an edit's rebuilds aside, in the order it built them (M6 Z1c): what a
@@ -7436,6 +7494,14 @@ impl Renderer {
         }
     }
 
+    /// A newly encountered field format can expose an invalid edit. Build under the same error
+    /// scopes as the mesh set so fallback replaces the field pieces before any are drawn.
+    fn build_field_pipelines(&mut self) {
+        self.checked_build(|renderer| {
+            renderer.field.build_pipelines(&renderer.device, &renderer.pipelines, &renderer.meshes);
+        });
+    }
+
     /// Grass's interaction buffer's frame (M6 W15b), before the shadows plan theirs: the foliage field's pipelines
     /// where a shader edit or a tier change dropped them (the trail's refill among them), then the trail's writes from
     /// the packet, so the shadow plan keeps the fresh cascades' maps by where it moves a plant (M6 S1g,
@@ -7444,8 +7510,7 @@ impl Renderer {
     fn prepare_trail(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, packet: &FramePacket) -> bool {
         let settings = self.settings.foliage_field;
         if settings.enabled && self.field.has_kinds() {
-            let (pipelines, meshes) = (&self.pipelines, &self.meshes);
-            self.field.build_pipelines(device, pipelines, meshes);
+            self.build_field_pipelines();
         }
         let view = packet.main_view();
         let trail = TrailFrameInputs {
@@ -7753,6 +7818,9 @@ impl Renderer {
             let ice = (renderer.settings.ice_surfaces, stamp.3);
             pipelines.ice(&renderer.device, &renderer.layouts, None, constants, ice)
         });
+        if stamp.0 != self.stats.shader_rebuilds {
+            return self.ice_pipeline();
+        }
         self.ice_built = Some((pipeline, stamp));
     }
 
@@ -7812,17 +7880,21 @@ impl Renderer {
         if self.ice_built.as_ref().is_some_and(|(_, built)| *built == stamp) {
             return None;
         }
+        Some(self.ice_step(stamp))
+    }
+
+    fn ice_step(&self, stamp: IceStamp) -> Step<WarmedIce> {
         let (device, layouts, mut pipelines, ice) =
             (self.device.clone(), self.layouts.clone(), self.pipelines.clone(), self.settings.ice_surfaces);
         // Built with the receivers' constants the mesh step sets, as terrain's are.
-        if clouds {
+        if stamp.4 {
             pipelines.cast_clouds_from_now();
         }
-        Some(Box::new(move |sources, _| {
+        Box::new(move |sources, _| {
             let module = crate::shaders::module(&device, Program::Environment, sources);
             let built = pipelines.ice(&device, &layouts, Some(&module), (&stamp.1, &stamp.2), (ice, stamp.3));
             (built, stamp)
-        }))
+        })
     }
 
     /// Lets go of uploaded reflection probes, hiding them first if they're shown.

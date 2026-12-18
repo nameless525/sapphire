@@ -96,6 +96,7 @@ use sapphire_rhi::wgpu;
 use crate::LOG_TARGET;
 use crate::ambient::AmbientPipelines;
 use crate::debug_view::RebuiltViews;
+use crate::foliage_field::{RebuildField, WarmedField};
 use crate::froxels::FroxelPipelines;
 use crate::lights::clusters::ClusterPipelines;
 use crate::measure::MeasurePipelines;
@@ -110,6 +111,7 @@ use crate::temporal::TemporalPipelines;
 use crate::ui::UiPipelines;
 use crate::unseen::UnseenPipelines;
 use crate::vfx::VfxPipelines;
+use crate::warm_up::{IceStamp, TerrainStamp, WarmedIce, WarmedTerrain};
 use crate::water::WaterPipelines;
 
 /// One owner's pipelines built again from new sources: a closure that owns what it builds them
@@ -172,9 +174,15 @@ pub struct ShaderBuildStats {
 /// What the renderer had built when a build's snapshot was taken (`Renderer::built`): the
 /// sources' generation (`RenderStats::shader_rebuilds`), each owner's count of pipelines, and
 /// the mesh pipelines' fingerprint. A build is swapped in only if it is still the same.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Built {
     pub sources: u32,
+    /// A tier can replace the target during a build, and a warm-up can add variants or change
+    /// constants without adding a mesh pipeline.
+    pub settings: crate::RenderSettings,
+    pub terrain: Option<TerrainStamp>,
+    pub ice: Option<IceStamp>,
+    pub field: u32,
     /// The mesh pipelines' generations, the foliage field's among them (M6 G4b), and count.
     pub mesh: MeshFingerprint,
     pub sky: u32,
@@ -211,6 +219,9 @@ pub(crate) struct Job {
     pub device: wgpu::Device,
     /// The mesh pipelines and how many it built.
     pub mesh: Option<Step<(Pipelines, u32)>>,
+    pub terrain: Option<Step<WarmedTerrain>>,
+    pub ice: Option<Step<WarmedIce>>,
+    pub field: Option<RebuildField>,
     pub sky: Option<Step<SkyPipelines>>,
     pub water: Option<Step<WaterPipelines>>,
     pub post: Option<Step<RebuiltPipelines>>,
@@ -238,6 +249,9 @@ pub(crate) struct Job {
 /// What a build built, for `Renderer::swap_pipelines`.
 pub(crate) struct Rebuilt {
     pub mesh: Option<Pipelines>,
+    pub terrain: Option<WarmedTerrain>,
+    pub ice: Option<WarmedIce>,
+    pub field: Option<WarmedField>,
     pub sky: Option<SkyPipelines>,
     pub water: Option<WaterPipelines>,
     pub post: Option<RebuiltPipelines>,
@@ -297,6 +311,9 @@ impl Job {
             precipitation,
             beams,
             snow_press,
+            terrain,
+            ice,
+            field,
             froxels,
             vfx,
             ui,
@@ -316,6 +333,9 @@ impl Job {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let mesh = run(mesh, &sources, cancel);
+        let field = field.zip(mesh.as_ref()).map(|(step, (pipelines, _))| step(pipelines, cancel));
+        let terrain = run(terrain, &sources, cancel);
+        let ice = run(ice, &sources, cancel);
         let sky = run(sky, &sources, cancel);
         let water = run(water, &sources, cancel);
         let post = run(post, &sources, cancel);
@@ -355,6 +375,9 @@ impl Job {
             + precipitation.as_ref().map_or(0, crate::precipitation::PrecipitationPipelines::count)
             + u32::from(beams.is_some())
             + u32::from(snow_press.is_some())
+            + terrain.as_ref().map_or(0, |(built, _)| built.count())
+            + ice.as_ref().map_or(0, |(built, _)| built.count())
+            + field.as_ref().map_or(0, WarmedField::count)
             + if froxels.is_some() { FroxelPipelines::COUNT } else { 0 }
             + vfx.as_ref().map_or(0, VfxPipelines::count)
             + u32::from(ui.is_some())
@@ -376,6 +399,9 @@ impl Job {
             precipitation,
             beams,
             snow_press,
+            terrain,
+            ice,
+            field,
             froxels,
             vfx,
             ui,
@@ -416,7 +442,7 @@ pub(crate) struct Request {
 struct Running {
     request: Request,
     /// What the renderer had built when the snapshot was taken.
-    built: Built,
+    built: Box<Built>,
     cancel: Cancel,
     finished: mpsc::Receiver<Finished>,
 }
@@ -487,7 +513,7 @@ impl ShaderBuilds {
             let _ = sender.send(finished);
         });
         self.stats.started += 1;
-        self.running = Some(Running { request, built, cancel, finished });
+        self.running = Some(Running { request, built: Box::new(built), cancel, finished });
     }
 
     /// Once a frame: counts the frame for the requests waiting, and returns the build in flight
@@ -511,7 +537,7 @@ impl ShaderBuilds {
             })),
         };
         let Running { request, built, .. } = self.running.take().expect("checked above");
-        Some((request, built, finished))
+        Some((request, *built, finished))
     }
 
     /// Whether a newer request superseded the build that just finished.
@@ -612,8 +638,12 @@ mod tests {
         let (_sender, finished) = mpsc::channel();
         builds.running = Some(Running {
             request: first,
-            built: Built {
+            built: Box::new(Built {
                 sources: 0,
+                settings: Default::default(),
+                terrain: None,
+                ice: None,
+                field: 0,
                 mesh: MeshFingerprint::default(),
                 sky: 0,
                 water: 0,
@@ -629,7 +659,7 @@ mod tests {
                 froxels: false,
                 vfx: 0,
                 ui: false,
-            },
+            }),
             cancel: Cancel::default(),
             finished,
         });

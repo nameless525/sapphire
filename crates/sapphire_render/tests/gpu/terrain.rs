@@ -230,8 +230,11 @@ fn a_tier_changed_after_a_reload_keeps_the_terrains_pipelines() {
     let text = format!("{}\n// Edited.\n", compiled_in.get(ShaderFile::Terrain));
     edited.set(ShaderFile::Terrain, text);
     for sources in [&edited, &compiled_in] {
-        harness.renderer.set_shader_sources(sources).expect("valid sources");
+        let update = harness.renderer.set_shader_sources(sources).expect("valid sources");
+        assert_eq!(update.pipelines, harness.renderer.stats().terrain_pipelines);
+        let built = harness.renderer.stats().pipelines.first_use_builds;
         harness.render(view);
+        assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built);
     }
     assert_eq!(harness.renderer.stats().shader_rebuilds, 2);
 
@@ -246,6 +249,93 @@ fn a_tier_changed_after_a_reload_keeps_the_terrains_pipelines() {
     harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
     harness.render(view);
     assert_eq!(harness.renderer.stats().pipelines.first_use_builds, built);
+}
+
+/// A valid WGSL module with a missing entry or incompatible binding must fail in the edit's
+/// transaction, including the covered variants and the field and ice held by a prewarm.
+#[test]
+#[ignore = "needs a GPU"]
+fn shader_edits_validate_the_held_terrain_field_and_ice_before_swapping() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    use sapphire_assets::mesh::PositionFormat;
+
+    let mut harness = Harness::new(flat_settings());
+    let key = PipelineKey {
+        family: MaterialFamily::Foliage,
+        flags: MaterialFlags::empty(),
+        format: PositionFormat::Float32,
+        reflection: false,
+    };
+    harness.renderer.prewarm(&PipelineInventory {
+        meshes: [key].into_iter().collect(),
+        terrain: true,
+        cover_surfaces: true,
+        ice: true,
+        foliage_field: true,
+        ..Default::default()
+    });
+    harness.renderer.set_terrain(Some(terrain())).expect("the test terrain draws");
+    let before = harness.render(snowed);
+    let errors = harness.gpu.errors();
+    let mut good = ShaderSources::compiled_in();
+    let file = ShaderFile::TerrainDraw;
+    good.set(
+        file,
+        good.get(file).replace("fogged_pixel(color, in.world_position, 1.0)", "vec3<f32>(0.0, 1.0, 0.0)"),
+    );
+    let update = harness.renderer.set_shader_sources(&good).expect("a visible edit");
+    assert_eq!(update.pipelines, harness.renderer.stats().terrain_pipelines);
+    harness.renderer.count_hitches_from_now();
+    let builds = harness.renderer.stats().pipelines.frame_thread_builds;
+    let drawn = harness.render(snowed);
+    assert_ne!(drawn.pixels, before.pixels);
+
+    for (file, from, to) in [
+        (ShaderFile::TerrainDraw, "fn vs_terrain(", "fn lost_terrain("),
+        (
+            ShaderFile::TerrainFetch,
+            "@binding(2) var<uniform> terrain_draw",
+            "@binding(31) var<uniform> terrain_draw",
+        ),
+        (ShaderFile::Foliage, "fn vs_foliage_field(", "fn lost_field("),
+        (ShaderFile::Environment, "fn vs_ice(", "fn lost_ice("),
+    ] {
+        let mut bad = good.clone();
+        bad.set(file, good.get(file).replace(from, to));
+        assert!(harness.renderer.set_shader_sources(&bad).is_err(), "{file:?}");
+        let request = harness.renderer.request_shader_sources(bad);
+        let mut answered = false;
+        for _ in 0..1_000 {
+            assert_eq!(harness.render(snowed).pixels, drawn.pixels);
+            if let Some(answer) = harness.renderer.shader_outcomes().next() {
+                assert_eq!(answer.request, request);
+                assert!(answer.result.is_err(), "{file:?}");
+                answered = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(answered);
+        assert_eq!(harness.renderer.shader_sources(), &good);
+        assert_eq!(harness.render(snowed).pixels, drawn.pixels);
+        assert_eq!(harness.renderer.stats().pipelines.frame_thread_builds, builds);
+        assert_eq!(harness.gpu.errors(), errors);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_bad_edit_before_the_first_terrain_retries_the_pipeline_before_drawing() {
+    let mut harness = Harness::new(flat_settings());
+    let mut edited = ShaderSources::compiled_in();
+    let file = ShaderFile::TerrainDraw;
+    edited.set(file, edited.get(file).replace("fn vs_terrain(", "fn renamed("));
+    harness.renderer.set_shader_sources(&edited).expect("no terrain yet");
+    harness.renderer.set_terrain(Some(terrain())).expect("draws with compiled-in shaders");
+    assert!(harness.renderer.shader_sources().is_compiled_in());
+    harness.render(view);
+    assert!(harness.renderer.stats().terrain.patches_drawn() > 0);
 }
 
 /// A hole (M6 W13b): the quarters over it draw through the alpha-tested variants, so the sky shows through it in

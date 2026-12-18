@@ -6,7 +6,7 @@ use sapphire_ecs::prelude::{Component, Resource};
 use sapphire_moves::MoveSet;
 
 use super::checksums::Trail;
-use super::file::{Cursor, MAX_TICKS, Recorder, Replay, ReplayCommand, ReplayError};
+use super::file::{Cursor, Identity, MAX_TICKS, Recorder, Replay, ReplayCommand, ReplayError};
 use super::inputs::Script;
 use super::scenario::{Scenario, ScenarioError, find_scenario};
 use super::script::ActionSource;
@@ -15,6 +15,7 @@ use crate::actions::TickActions;
 use crate::actors::ActorId;
 use crate::assist::TimingAssist;
 use crate::checkpoint::{CheckpointId, TeleportError, ZoneStart};
+use crate::checksum::StateHasher;
 use crate::dialogue::{DialogueEffect, DialogueEffectError};
 use crate::moves::{MoveSetId, Tuned};
 use crate::script::HookFrame;
@@ -42,6 +43,10 @@ pub enum PlayError {
          what moved"
     )]
     MovesChanged { recorded: u64, current: u64 },
+    #[error("the replay's starting cast changed, record it again")]
+    CastChanged,
+    #[error("the tuning selected by {command:?} at tick {tick} changed, record it again")]
+    TuningChanged { tick: u32, command: ReplayCommand },
     #[error(transparent)]
     File(#[from] ReplayError),
     #[error(transparent)]
@@ -143,6 +148,50 @@ pub struct RunStart {
     pub flags: Vec<(Name, i32)>,
 }
 
+// Only portable setup data belongs here. A simulation checksum can differ by architecture.
+fn cast_digest(scenario: &Scenario, cast: &[ActorId]) -> u64 {
+    let mut hash = StateHasher::new();
+    hash.u32(cast.len() as u32);
+    for actor in cast {
+        hash.u32(actor.raw());
+    }
+    if let Some(document) = scenario.document() {
+        hash.u32(document.cast.len() as u32);
+        for member in &document.cast {
+            for name in [&member.moves, &member.at] {
+                hash.u64(name.len() as u64);
+                hash.bytes(name.as_bytes());
+            }
+            hash.u8(member.faction);
+            hash.u8(u8::from(member.soft_lock));
+            hash.u8(u8::from(member.brain));
+            hash.u8(u8::from(member.standing_jump));
+        }
+        hash.u8(u8::from(document.warps_round));
+        if let Some(party) = &document.party {
+            hash.u32(party.members.len() as u32);
+            for &member in &party.members {
+                hash.u32(member as u32);
+            }
+        }
+    }
+    hash.finish()
+}
+
+impl Identity {
+    fn check_tuning(&self, sim: &Simulation, replay: &Replay) -> Result<(), PlayError> {
+        let mut recorded = self.tuning.iter();
+        for &(tick, command) in replay.commands() {
+            if let Some(current) = command.tuning(Some(sim))
+                && recorded.next() != Some(&current)
+            {
+                return Err(PlayError::TuningChanged { tick, command });
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Runs a [`Replay`] from its scenario, one tick at a time.
 pub struct Player {
     tracked: Tracked,
@@ -164,8 +213,8 @@ impl Player {
     }
 
     /// Tries a tick-zero setup for recordings with a configured table hash.
-    /// An exact unconfigured match never calls `setup`. Every other replay must match the
-    /// configured tables before it can apply commands or take a step.
+    /// An exact plain match, including the tuning selected by commands, skips `setup`.
+    /// A configured run must match its tables before applying any commands.
     pub fn new_with_setup(
         replay: Replay,
         scenarios: &[Scenario],
@@ -189,12 +238,25 @@ impl Player {
     ) -> Result<Self, PlayError> {
         let (scenario, mut sim, cast) = Self::setup(&replay, scenarios, live)?;
         let recorded = replay.tables_hash();
-        if sim.tables_hash() != recorded {
+        if let Some(identity) = &replay.identity
+            && identity.cast != cast_digest(scenario, &cast)
+        {
+            return Err(PlayError::CastChanged);
+        }
+        if sim.tables_hash() != recorded
+            || replay
+                .identity
+                .as_ref()
+                .is_some_and(|identity| identity.configured || identity.check_tuning(&sim, &replay).is_err())
+        {
             setup(scenario, &mut sim, &cast)
                 .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
             let current = sim.tables_hash();
             if current != recorded {
                 return Err(PlayError::MovesChanged { recorded, current });
+            }
+            if let Some(identity) = &replay.identity {
+                identity.check_tuning(&sim, &replay)?;
             }
         }
         Ok(Self::started(sim, cast, replay))
@@ -423,10 +485,12 @@ impl Recording {
         let (mut sim, cast) = live
             .start_from(scenario, config, start)
             .map_err(|source| PlayError::Setup { name: scenario.name.to_owned(), source })?;
+        let plain = sim.tables_hash();
         setup(scenario, &mut sim, &cast)
             .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
         sim.start_with_flags(&start.flags)?;
-        recorder.set_tables_hash(sim.tables_hash());
+        let tables = sim.tables_hash();
+        recorder.set_identity(tables, cast_digest(scenario, &cast), plain != tables);
         recorder.start_with_flags(sim.flags());
         Ok(Self {
             tracked: Tracked::new(sim, MAX_TICKS),
@@ -535,7 +599,7 @@ impl Recording {
     pub fn set_auto_target(&mut self, strength: AutoTarget) -> bool {
         let changed = self.tracked.sim.set_auto_target(strength);
         if changed && self.keeps() {
-            self.recorder.command(ReplayCommand::AutoTarget(strength));
+            self.recorder.command_from(ReplayCommand::AutoTarget(strength), Some(&self.tracked.sim));
         }
         changed
     }
@@ -547,7 +611,7 @@ impl Recording {
     pub fn set_timing_assist(&mut self, step: TimingAssist) -> bool {
         let changed = self.tracked.sim.set_timing_assist(step);
         if changed && self.keeps() {
-            self.recorder.command(ReplayCommand::TimingAssist(step));
+            self.recorder.command_from(ReplayCommand::TimingAssist(step), Some(&self.tracked.sim));
         }
         changed
     }
@@ -904,6 +968,8 @@ mod tests {
             recording.step(&mut sweep()).unwrap();
         }
         let (replay, recorded) = recording.finish();
+        let replay = Replay::decode(&replay.encode()).unwrap();
+        assert!(!replay.recorded_plain());
         assert!(matches!(Player::new(replay.clone(), &SCENARIOS), Err(PlayError::MovesChanged { .. })));
         let unavailable = Player::new_with_setup(replay.clone(), &SCENARIOS, |_, _, _| {
             Err("the required mesh is missing".to_owned())
@@ -918,6 +984,81 @@ mod tests {
         let mut player = Player::new_with_setup(replay, &SCENARIOS, configure_tables).unwrap();
         player.run_to_end();
         assert_eq!(player.finish().trail, recorded.trail);
+    }
+
+    #[test]
+    fn selected_tuning_is_checked_before_any_command_even_after_switching_back() {
+        use crate::assist::TimingAssistTuning;
+        let mut other = TimingAssistTuning::shipped();
+        other.wide.counter = 1;
+        let setup = |_: &Scenario, sim: &mut Simulation, _: &[ActorId]| {
+            sim.insert_resource(other);
+            Ok(())
+        };
+        let mut recording =
+            Recording::tuned_with_setup(melee(), melee().config, &LiveMoves::default(), setup).unwrap();
+        recording.step(&mut idle()).unwrap();
+        let plain = recording.so_far();
+        assert!(Player::new(plain.clone(), &SCENARIOS).is_ok(), "unused row");
+        recording.set_timing_assist(TimingAssist::Wide);
+        recording.step(&mut idle()).unwrap();
+        recording.set_timing_assist(TimingAssist::Off);
+        recording.step(&mut idle()).unwrap();
+        let (replay, played) = recording.finish();
+        let part = replay.encode_since(plain.reached()).unwrap();
+        let mut resumed = Recorder::resume(plain.clone());
+        assert!(resumed.extend(&part[..part.len() - 1]).is_err());
+        assert_eq!(resumed.clone().finish(), plain);
+        resumed.extend(&part).unwrap();
+        assert_eq!(resumed.finish().encode(), replay.encode());
+        let replay = Replay::decode(&replay.encode()).unwrap();
+        assert!(matches!(
+            Player::new(replay.clone(), &SCENARIOS),
+            Err(PlayError::TuningChanged { tick: 1, .. })
+        ));
+        let mut player = Player::new_with_setup(replay, &SCENARIOS, setup).unwrap();
+        player.run_to_end();
+        assert_eq!(player.finish().trail, played.trail);
+    }
+
+    #[test]
+    fn a_tick_zero_strength_binds_its_touch_row() {
+        let mut live = LiveMoves::default();
+        let mut other = TargetingTuning::shipped();
+        other.touch_strong.range = 1.0;
+        live.set_targeting(other);
+        let mut recording = Recording::tuned(melee(), melee().config, &live).unwrap();
+        recording.set_auto_target(AutoTarget::Strong);
+        recording
+            .step(&mut |_: u64, cast: &[ActorId]| {
+                let mut actions = TickActions::NEUTRAL;
+                actions.set(cast[0], ActorActions { buttons: Buttons::TOUCH, ..Default::default() }).unwrap();
+                actions
+            })
+            .unwrap();
+        let (replay, played) = recording.finish();
+        let replay = Replay::decode(&replay.encode()).unwrap();
+        assert!(matches!(
+            Player::new(replay.clone(), &SCENARIOS),
+            Err(PlayError::TuningChanged { tick: 0, .. })
+        ));
+        let mut player = Player::tuned(replay, &SCENARIOS, &live).unwrap();
+        player.run_to_end();
+        assert_eq!(player.finish().trail, played.trail);
+    }
+
+    #[test]
+    fn the_document_cast_binds_brains_but_ignores_descriptions() {
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let replay = Recording::new(scenario, scenario.config).unwrap().so_far();
+        let mut doc = scenario.document().unwrap().clone();
+        doc.about.push_str(" revised");
+        let revised =
+            Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc.clone()))), ..*scenario };
+        assert!(Player::new(replay.clone(), &[revised]).is_ok());
+        doc.cast[1].brain = false;
+        let changed = Scenario { setup: ScenarioSetup::Document(Box::leak(Box::new(doc))), ..*scenario };
+        assert!(matches!(Player::new(replay, &[changed]), Err(PlayError::CastChanged)));
     }
 
     #[test]

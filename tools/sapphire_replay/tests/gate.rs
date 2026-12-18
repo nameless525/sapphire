@@ -7,7 +7,9 @@ use std::path::PathBuf;
 
 use sapphire_core::alloc::CountingAllocator;
 use sapphire_ecs::prelude::*;
-use sapphire_gameplay::replay::{ARCHITECTURE, SCENARIOS, Scenario, ScenarioError, ScenarioSetup, melee};
+use sapphire_gameplay::replay::{
+    ARCHITECTURE, Replay, SCENARIOS, Scenario, ScenarioError, ScenarioSetup, melee,
+};
 use sapphire_gameplay::{ActorId, CombatSet, Simulation};
 use sapphire_replay::{Record, Suite, check, record};
 
@@ -76,8 +78,15 @@ fn a_step_that_allocates_fails_the_suite() {
 
     // An update doesn't launder it: the failure stands, and what's recorded stays.
     let recorded = fs::read_to_string(dir.join(format!("checksums.{ARCHITECTURE}.txt"))).expect("there");
+    let path = dir.join("duel.sreplay");
+    let mut replay = Replay::decode(&fs::read(&path).unwrap()).unwrap();
+    replay.set_tables_hash(replay.tables_hash() ^ 1);
+    let before = replay.encode();
+    fs::write(&path, &before).unwrap();
     let outcome = check(&Suite { scenarios: &scenarios, update: true, ..clean }).expect("runs");
     assert_eq!(outcome.failures.len(), 1, "{:?}", outcome.failures);
     let after = fs::read_to_string(dir.join(format!("checksums.{ARCHITECTURE}.txt"))).expect("there");
     assert_eq!(after, recorded);
+    assert!(outcome.failures[0].contains("rule R6"));
+    assert_eq!(fs::read(path).unwrap(), before);
 }

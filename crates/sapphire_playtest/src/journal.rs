@@ -239,7 +239,12 @@ mod tests {
         let mut recording = Recording::new(scenario, scenario.config).unwrap();
         let mut source = find_script("melee-play").unwrap();
         let mut copies = Vec::new();
-        for _ in 0..ticks {
+        for tick in 0..ticks {
+            // First selected after the torn-write test's initial snapshot.
+            if tick == 80 {
+                recording.set_timing_assist(sapphire_gameplay::assist::TimingAssist::Wide);
+                recording.set_auto_target(sapphire_gameplay::targeting::AutoTarget::Strong);
+            }
             recording.step(&mut source).unwrap();
             copies.push((recording.so_far(), recording.trail().clone()));
         }

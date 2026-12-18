@@ -221,6 +221,28 @@ fn a_changed_move_hash_refuses_until_update_stamps_it() {
 }
 
 #[test]
+fn an_unknown_legacy_setup_cannot_be_converted_into_a_plain_fight() {
+    let suite = Suite::new("legacy");
+    suite.record("duel", "melee-play", 90);
+    let path = suite.file("duel.sreplay");
+    let good = Replay::decode(&fs::read(&path).unwrap()).unwrap();
+    let checksums = fs::read(suite.this_architecture()).unwrap();
+    let mut legacy = Recorder::new(good.scenario(), good.config(), good.tables_hash()).unwrap();
+    for actions in good.actions() {
+        legacy.push(&actions).unwrap();
+    }
+    let mut replay = legacy.finish();
+    fs::write(&path, replay.encode()).unwrap();
+    assert_passes(&suite.check(&[]));
+    replay.set_tables_hash(good.tables_hash() ^ 1);
+    let bytes = replay.encode();
+    fs::write(&path, &bytes).unwrap();
+    assert_fails_saying(&suite.check(&["--update"]), &["original runtime setup"]);
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert_eq!(fs::read(suite.this_architecture()).unwrap(), checksums);
+}
+
+#[test]
 fn a_crafted_replay_fails_cleanly_and_the_rest_still_run() {
     let suite = Suite::new("crafted");
     suite.record("good", "idle", 30);
@@ -265,7 +287,16 @@ fn a_checksum_file_for_another_architecture_or_that_doesnt_read_fails() {
     fs::write(suite.this_architecture(), "not checksums\n").expect("writes");
     assert_fails_saying(&suite.check(&[]), &["line 1"]);
 
-    // An update replaces either.
+    for invalid in [
+        good.replace(&format!("architecture {ARCHITECTURE}"), "architecture elsewhere"),
+        "not checksums\n".to_owned(),
+    ] {
+        fs::write(suite.this_architecture(), &invalid).unwrap();
+        assert_fails_saying(&suite.check(&["--update", "--replay", "duel"]), &["cannot update one replay"]);
+        assert_eq!(fs::read_to_string(suite.this_architecture()).unwrap(), invalid);
+    }
+
+    // A complete update can reconstruct every record.
     assert_passes(&suite.check(&["--update"]));
     assert_eq!(fs::read_to_string(suite.this_architecture()).expect("there"), good);
 }

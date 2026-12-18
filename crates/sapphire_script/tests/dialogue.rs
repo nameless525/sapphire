@@ -5,9 +5,8 @@
 use sapphire_core::Name;
 use sapphire_dialogue::{ConditionId, Dialogue, DialogueWalk, DialogueWorld, EffectId, FlagRegistry};
 use sapphire_gameplay::replay::{
-    COMMANDS_FORMAT_VERSION, FLAGS_FORMAT_VERSION, LIGHT_THE_WARD, LiveMoves, Player, Recording, Replay,
-    ReplayCommand, RunStart, Scenario, ScenarioError, ScenarioSetup, Script, Trail, find_scenario,
-    find_script,
+    FORMAT_VERSION, LIGHT_THE_WARD, LiveMoves, Player, Recording, Replay, ReplayCommand, RunStart, Scenario,
+    ScenarioError, ScenarioSetup, Script, Trail, find_scenario, find_script,
 };
 use sapphire_gameplay::{ActorId, DialogueEffect, DialogueId, FlagValues, Simulation};
 use sapphire_save::ProgressStore;
@@ -317,9 +316,9 @@ fn a_save_made_mid_quest_replays_as_never_having_stopped() {
     assert_eq!(first_replay.commands().len(), 2, "the choice's effect, and the thanks'");
     assert!(first_replay.starting_flags().is_empty());
     let first_bytes = first_replay.encode();
-    assert_eq!(u32::from_le_bytes(first_bytes[8..12].try_into().unwrap()), COMMANDS_FORMAT_VERSION);
+    assert_eq!(u32::from_le_bytes(first_bytes[8..12].try_into().unwrap()), FORMAT_VERSION);
     let second_bytes = second_replay.encode();
-    assert_eq!(u32::from_le_bytes(second_bytes[8..12].try_into().unwrap()), FLAGS_FORMAT_VERSION);
+    assert_eq!(u32::from_le_bytes(second_bytes[8..12].try_into().unwrap()), FORMAT_VERSION);
     let decoded = Replay::decode(&second_bytes).expect("reads");
     assert_eq!(decoded.starting_flags(), starting.flags.as_slice());
     assert!(decoded.commands().is_empty());

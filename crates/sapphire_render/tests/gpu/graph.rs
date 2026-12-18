@@ -244,6 +244,14 @@ fn reports_and_gpu_timings_describe_the_executed_graph() {
     let timings = executor.gpu_timings().expect("frames came back after waiting on the GPU");
     check_timings(timings, executor.frames(), encoder_writes);
     assert!(clear_timed, "the clear pass was timed in some frame: {timings:?}");
+    // A raw encoder pass cannot write timestamps. It collects the preceding frame without
+    // publishing its own empty result over that readback.
+    let measured = executor.frames();
+    let mut graph = FrameGraph::new();
+    graph.add_pass("raw").side_effect().raw_encoder().record(|_| {});
+    executor.execute(&gpu, graph).expect("raw graph");
+    assert_eq!(executor.gpu_timings_read().last().expect("measurement").frame, measured);
+    assert_eq!(executor.gpu_timings(), executor.gpu_timings_read().last());
     executor.set_gpu_timing(&gpu, false);
     assert!(executor.gpu_timings().is_none(), "turning timing off drops it");
 }

@@ -361,30 +361,25 @@ impl FrameTimer for PassTimer {
             }
         });
         readback.passes.extend(written_passes(noted));
+        if readback.passes.is_empty() {
+            // No readback this frame. Leave the latest measurement to collect(), including
+            // results from older submissions that are still in flight.
+            self.current = None;
+            return None;
+        }
         let mut encoder =
             device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("pass timings") });
         for pass in &readback.passes {
             encoder.resolve_query_set(&self.query_set, pass.queries(), &self.resolve, pass.offset());
         }
         let used = readback_size(&readback.passes);
-        if used > 0 {
-            encoder.copy_buffer_to_buffer(&self.resolve, 0, &readback.buffer, 0, used);
-        }
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &readback.buffer, 0, used);
         Some(encoder.finish())
     }
 
     fn submitted(&mut self) {
         let Some(index) = self.current.take() else { return };
         let readback = &self.readbacks[index];
-        if readback.passes.is_empty() {
-            self.latest.frame = readback.frame;
-            self.latest.passes.clear();
-            self.latest.every_pass = self.encoder_writes && readback.expected == 0;
-            self.latest.every_timed_pass = false;
-            self.latest.untimed.clone_from(&readback.untimed);
-            self.latest.start = None;
-            return;
-        }
         readback.state.store(MAPPING, Ordering::Release);
         let state = Arc::clone(&readback.state);
         let used = readback_size(&readback.passes);

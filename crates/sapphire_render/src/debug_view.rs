@@ -2050,7 +2050,7 @@ impl DebugViews {
             // The material views read the values beside the depth; the others the stencil.
             let inputs = match replayed.values {
                 Some(values) => device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(VIEW_PASS),
+                    label: labels.then_some(VIEW_PASS),
                     layout: &layouts.values_input,
                     entries: &[
                         depth_entry,
@@ -2063,7 +2063,7 @@ impl DebugViews {
                 None => {
                     let stencil = aspect(wgpu::TextureAspect::StencilOnly);
                     device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some(VIEW_PASS),
+                        label: labels.then_some(VIEW_PASS),
                         layout: &layouts.input,
                         entries: &[
                             wgpu::BindGroupEntry {

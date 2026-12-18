@@ -844,8 +844,7 @@ impl Gathered<'_> {
             seconds: scene.seconds,
             dt,
         };
-        let slots = system
-            .emitter_slots(self.emitters, ambience::MAX_HEARD, |id| self.ambience.held_at(id).is_some());
+        let slots = system.emitter_slots(self.emitters, MAX_HEARD, |id| self.ambience.held_at(id).is_some());
         let knows = Knows { system, streams: self.ambience_streams, slots };
         let asked = self.ambience.frame(&hearing, fight.parameters, &knows);
         self.emitters.extend_from_slice(asked.points);

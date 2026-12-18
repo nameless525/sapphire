@@ -5,12 +5,12 @@ A test is ignored because a plain `cargo test` can't run it: it needs a GPU, a c
 person. That made it easy to forget: the editor's cook tests and most of the viewport's stood unrun for a
 milestone. So each must be one of:
 
-- **run by CI,** found by reading the workflows: the GPU tests' shards, which list every ignored test of the
+- **run automatically by CI,** including schedules and reachable reusable workflows: the GPU tests' shards, which list every ignored test of the
   packages they build (`gpu_test_shards.py`), an App tests step (`app_tests_bundle.py run`, its filters applied as
   libtest applies them), or a step's own `cargo test ... -- --ignored` (the nightly `Nightly GPU tests (metal)` among
   them), its packages, targets, filters and skips read as the shell reads the step;
 - or **in the table,** `.github/ignored-tests.txt`, which says where it runs, and this test checks what it says:
-  - `workflow <file>`: that workflow names the test or runs its target with `--ignored` (a nightly lane);
+  - `workflow <file>`: that workflow names the test or runs its target with `--ignored` (including manual lanes);
   - `runbook <doc>`: that document names the test, as a step a person runs;
   - `prints`: it asserts nothing worth a lane, and its `#[ignore]` reason says so (`print`, `measure`);
   - `by-hand`: a person runs it to change the tree, never a lane, and its reason says it `writes`.
@@ -267,6 +267,78 @@ def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
     return False
 
 
+def triggers(text: str) -> set[str]:
+    """Read top-level events in the scalar, list and mapping forms of on:."""
+    header = re.search(r"""^['"]?on['"]?:[ \t]*([^#\n]*)""", text, re.M)
+    if not header:
+        return set()
+    inline = header[1].strip()
+    if inline.startswith("{"):
+        return set(re.findall(r"""(?:\{|,)\s*['"]?(\w+)['"]?\s*:""", inline))
+    if inline:
+        return set(re.findall(r"\w+", inline))
+    events = set()
+    indent = None
+    for line in text[header.end():].splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            break
+        match = re.match(r"""^( +)(?:- )?['"]?(\w+)['"]?(?::|$)""", line)
+        if match and (indent is None or match[1] == indent):
+            indent = match[1]
+            events.add(match[2])
+    return events
+
+
+def automatic_jobs(text: str) -> str:
+    """Remove dispatch-only jobs and steps, even from a mixed-trigger file."""
+    lines = text.splitlines()
+    manual = set()
+    for index, line in enumerate(lines):
+        guard = re.match(r"^(\s*)(- )?if:\s*(.*)", line)
+        if not guard:
+            continue
+        condition = guard[3].split("#")[0].strip().removeprefix("${{").removesuffix("}}").strip()
+        if condition != "false" and not re.fullmatch(
+            r"""github\.event_name\s*==\s*['"]workflow_dispatch['"]""", condition
+        ):
+            continue
+        # A job's name or a step's dash is one indentation level above its fields.
+        width = len(guard[1]) if guard[2] else len(guard[1]) - 2
+        start = index
+        while start and (not lines[start].strip() or lines[start].startswith(" " * (width + 1))):
+            start -= 1
+        end = index + 1
+        while end < len(lines) and (not lines[end].strip() or lines[end].startswith(" " * (width + 1))):
+            end += 1
+        manual.update(range(start, end))
+    return "\n".join(line for i, line in enumerate(lines) if i not in manual) + "\n"
+
+
+def automatic_workflows(files: dict[str, str]) -> dict[str, str]:
+    """Follow local reusable workflow calls from automatic events, including schedules."""
+    events = {name: triggers(text) for name, text in files.items()}
+    pending = [name for name, kinds in events.items() if kinds - {"workflow_dispatch", "workflow_call"}]
+    reached = {}
+    while pending:
+        name = pending.pop()
+        if name in reached:
+            continue
+        text = reached[name] = automatic_jobs(files[name])
+        for called in re.findall(r"""^\s*uses:\s*['"]?\./\.github/workflows/([\w.-]+)""", text, re.M):
+            if "workflow_call" in events.get(called, set()):
+                pending.append(called)
+    return reached
+
+
+def ci_workflows() -> dict[str, str]:
+    return automatic_workflows({
+        path.name: path.read_text(encoding="utf-8") for path in WORKFLOWS.iterdir()
+        if path.suffix in (".yml", ".yaml")
+    })
+
+
 def table() -> list[tuple[str, str, str, int]]:
     """The table's entries: its pattern, where, what and its line."""
     entries = []
@@ -413,8 +485,10 @@ class IgnoredTestsTests(unittest.TestCase):
 
     def test_gpu_shards_run_each_package_built_for_their_backend(self):
         dirs = package_dirs()
+        reached = ci_workflows()
         for workflow in (CI, WORKFLOWS / "gpu-tests-warp.yml"):
-            text = workflow.read_text()
+            self.assertIn(workflow.name, reached)
+            text = reached[workflow.name]
             built = {directory for directory, _ in gpu_shard_scopes(text, dirs)}
             selected = set()
             for command in commands(text):
@@ -423,8 +497,28 @@ class IgnoredTestsTests(unittest.TestCase):
             self.assertTrue(built, workflow.name)
             self.assertEqual(selected, built, workflow.name)
 
+    def test_dispatch_is_manual_but_schedules_and_reachable_calls_are_automatic(self):
+        job = "jobs:\n  tests:\n    steps:\n      - run: cargo test -p p --lib -- --ignored\n"
+        files = {
+            "manual.yml": "on: workflow_dispatch\n" + job,
+            "nightly.yml": "on:\n  schedule:\n    - cron: '0 0 * * *'\n" + job,
+            "unused.yml": "on: [workflow_dispatch, workflow_call]\n" + job,
+            "run.yml": "on:\n  workflow_call:\n" + job,
+            "pr.yml": "on: [pull_request]\njobs:\n  invoke:\n    uses: ./.github/workflows/run.yml\n",
+        }
+        reached = automatic_workflows(files)
+        self.assertEqual(set(reached), {"nightly.yml", "pr.yml", "run.yml"})
+        for name in ("nightly.yml", "run.yml"):
+            self.assertTrue(run_by_ci("p/src/lib.rs", "test", reached[name], {"p": "p"}))
+        files["pr.yml"] = files["pr.yml"].replace("    uses:", "    if: github.event_name == 'workflow_dispatch'\n    uses:")
+        self.assertNotIn("run.yml", automatic_workflows(files))
+        mixed = "on: [push, workflow_dispatch]\n" + job.replace(
+            "      - run:", "      - name: manual\n        if: ${{ github.event_name == 'workflow_dispatch' }}\n        run:"
+        )
+        self.assertFalse(commands(automatic_jobs(mixed)))
+
     def test_every_ignored_test_runs_somewhere(self):
-        text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.yml")))
+        workflows = ci_workflows()
         dirs = package_dirs()
         entries = table()
         used = set()
@@ -434,7 +528,7 @@ class IgnoredTestsTests(unittest.TestCase):
         self.assertGreater(len(tests), 1000, "the reader found too few ignored tests")
         problems += unnamed
         for path, test, reason in tests:
-            if run_by_ci(path, test, text, dirs):
+            if any(run_by_ci(path, test, text, dirs) for text in workflows.values()):
                 continue
             entry = next(
                 (entry for entry in entries

@@ -1,6 +1,7 @@
 # Where each #[ignore]d test runs that no CI lane finds by itself (M6 Z3): `.github/scripts/test_ignored_tests.py`
 # reads the workflows for the GPU tests' shards, the App tests' steps and each step's own `cargo test -- --ignored`,
-# and every ignored test they don't run must have a line here. A line is `<file>[::<test>|::*] <where> [<what>]`:
+# and follows local reusable calls from automatic triggers. Manual-only coverage must be explicit here.
+# A line is `<file>[::<test>|::*] <where> [<what>]`:
 #
 #   workflow <file>  a workflow (a nightly lane) names the test or runs its target with --ignored
 #   runbook <doc>    the document names it, as a step a person runs

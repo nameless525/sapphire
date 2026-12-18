@@ -52,7 +52,7 @@ pub use in_game::{GAME_ANSWER, GAME_STARTUP};
 pub use sequencer::RATE;
 pub use zone::SNAP;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -1675,6 +1675,7 @@ impl Editor {
         // is an edit of the zone the author sees, and leaving it unsaved is a cook that misses it. What a step of
         // several documents did to the others goes too, or one file says what the other doesn't: a placement
         // saved without the colliders it moved is a zone the cook refuses.
+        self.documents.end_gesture();
         let saves = self.saves_with(id);
         self.save_these(saves)
     }
@@ -1683,64 +1684,108 @@ impl Editor {
     /// stroke's end's (M6 T13b). One changed on disk or not reading refuses them all before any write; a write that
     /// fails midway keeps what was written before it.
     pub(super) fn save_these(&mut self, saves: Vec<AssetId>) -> Result<(), String> {
-        // Each is asked first, so one changed on disk or not reading writes nothing of the rest.
-        for &document in &saves {
-            self.documents.can_save(document).map_err(|error| save_trouble(&error))?;
-        }
-        let mut written = Vec::with_capacity(saves.len());
-        let mut failed = Ok(());
-        for document in saves {
-            match self.documents.save(document) {
-                Ok(()) => written.push(document),
-                Err(error) => {
-                    failed = Err(save_trouble(&error));
-                    break;
+        self.save_groups(vec![saves], false)
+    }
+
+    /// The edges that make documents save together. Walk each layer list, tile list and set step once, joining
+    /// through clean owners too. Starting at a tile or collider must reach the same group as starting at its zone.
+    fn save_links(&self) -> BTreeMap<AssetId, Vec<AssetId>> {
+        let mut links = BTreeMap::<AssetId, Vec<AssetId>>::new();
+        let mut link = |a, b| {
+            if a != b {
+                links.entry(a).or_default().push(b);
+                links.entry(b).or_default().push(a);
+            }
+        };
+        for id in self.documents.ids() {
+            if self.documents.get::<sapphire_zone::ZoneDocument>(id).is_some() {
+                for member in self.family_of(id) {
+                    link(id, member);
+                }
+            }
+            if self.documents.any(id).is_some() {
+                for tile in self.owned_tiles(id) {
+                    link(id, tile);
                 }
             }
         }
-        // What was written is pushed and cooked, though a write failed after it.
-        self.push_to_game(&written);
-        if !written.is_empty() {
-            self.ask_cook(&written);
+        for step in self.documents.set_steps() {
+            let mut open =
+                step.parts.iter().map(|(id, _)| *id).filter(|id| self.documents.file(*id).is_some());
+            if let Some(first) = open.next() {
+                for other in open {
+                    link(first, other);
+                }
+            }
         }
-        failed
+        links
     }
 
-    /// What a save of `id` writes, `id` first (M6 T8b): each dirty document of its zone's family, then each
-    /// dirty one their steps joined, then each dirty open tile any of those or of the family names (M6 G7), since a
-    /// stroke into tiles a foliage document names already is a step of the tiles alone, and a stroke of its grass one
-    /// of the tiles of the terrain beside it (M6 G8). Save and Save and close both go by it, all or none.
+    /// What Save writes, the current document first, then any dirty members of its group.
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
-        let family = self.family_of(id);
-        let mut saves = vec![id];
-        let joined: Vec<AssetId> = family.iter().flat_map(|member| self.documents.joined(*member)).collect();
-        let dirty = |document: &AssetId| self.documents.is_dirty(*document);
-        zone::push_new(&mut saves, family.iter().copied().chain(joined).filter(dirty));
-        let naming = saves.iter().chain(family.iter().filter(|member| !saves.contains(member)));
-        let tiles: Vec<AssetId> = naming.flat_map(|document| self.owned_tiles(*document)).collect();
-        zone::push_new(&mut saves, tiles.into_iter().filter(dirty));
-        saves
+        let mut group = save_group(&mut self.save_links(), id);
+        group.retain(|member| *member == id || self.documents.is_dirty(*member));
+        group
     }
 
-    /// Writes every document with edits, with what's being typed in its own. What goes wrong is in a notice's
-    /// words, and what can be saved is.
+    /// Save All and Save and quit use Save's groups, continuing past a refusal with unrelated groups.
     fn save_all(&mut self) -> Result<(), String> {
         if !self.take_typed() {
             return Err("not saved: what's being typed can't go in".to_owned());
         }
-        let dirty: Vec<AssetId> = self.documents.ids().filter(|id| self.documents.is_dirty(*id)).collect();
-        let mut failed = self.documents.save_all();
-        self.ask_cook(&dirty);
-        let saved: Vec<AssetId> =
-            dirty.into_iter().filter(|id| !failed.iter().any(|(refused, _)| refused == id)).collect();
-        self.push_to_game(&saved);
-        match failed.pop() {
-            None => Ok(()),
-            Some((_, error)) if failed.is_empty() => Err(save_trouble(&error)),
-            Some((_, error)) => {
-                Err(format!("{} documents weren't saved: {}", failed.len() + 1, save_trouble(&error)))
+        self.documents.end_gesture();
+        let mut links = self.save_links();
+        let mut dirty: BTreeSet<_> = self.documents.dirty().into_iter().collect();
+        let mut groups = Vec::new();
+        while let Some(&first) = dirty.first() {
+            let mut group = save_group(&mut links, first);
+            group.retain(|id| dirty.remove(id));
+            groups.push(group);
+        }
+        self.save_groups(groups, true)
+    }
+
+    fn save_groups(&mut self, groups: Vec<Vec<AssetId>>, report: bool) -> Result<(), String> {
+        let total: usize = groups.iter().map(Vec::len).sum();
+        let mut written = Vec::new();
+        let mut failures = Vec::new();
+        for group in groups {
+            let mut blocked = BTreeSet::new();
+            for &id in &group {
+                if let Err(error) = self.documents.can_save(id) {
+                    failures.push(save_trouble(&error));
+                    blocked.insert(id);
+                }
+            }
+            for id in group {
+                if blocked.is_empty() {
+                    match self.documents.save(id) {
+                        Ok(()) => written.push(id),
+                        Err(error) => {
+                            failures.push(save_trouble(&error));
+                            blocked.insert(id);
+                        }
+                    }
+                } else if !blocked.contains(&id)
+                    && let Some(path) = self.documents.path(id)
+                {
+                    failures.push(format!("{} skipped with its group", path.display()));
+                }
             }
         }
+        // Even an unexpected failure midway leaves earlier writes on disk.
+        if !written.is_empty() {
+            self.push_to_game(&written);
+            self.ask_cook(&written);
+        }
+        let counts = format!("{} saved, {} failed", written.len(), total - written.len());
+        if !failures.is_empty() {
+            return Err(format!("{counts}: {}", failures.join("; ")));
+        }
+        if report {
+            self.say(Notice { text: counts, trouble: false });
+        }
+        Ok(())
     }
 
     /// Puts what's being typed into the text, as one step of undo. False if the text won't have it: it
@@ -2411,10 +2456,25 @@ impl PaneUi for Editor {
     }
 }
 
+/// Visits a connected group once, removing its edges. A thousand tiles linked through one owner stay linear
+/// in the number of links, apart from the map and set lookups.
+fn save_group(links: &mut BTreeMap<AssetId, Vec<AssetId>>, first: AssetId) -> Vec<AssetId> {
+    let mut group = vec![first];
+    let mut seen = BTreeSet::from([first]);
+    let mut at = 0;
+    while let Some(id) = group.get(at) {
+        if let Some(others) = links.remove(id) {
+            group.extend(others.into_iter().filter(|other| seen.insert(*other)));
+        }
+        at += 1;
+    }
+    group
+}
+
 /// A save's trouble, in a notice's words.
 fn save_trouble(error: &SetError) -> String {
     match error {
-        SetError::ChangedOnDisk { .. } => error.to_string(),
+        SetError::ChangedOnDisk { path } => format!("{} changed on disk and was skipped", path.display()),
         error => format!("not saved: {error}"),
     }
 }

@@ -623,6 +623,37 @@ fn a_save_one_document_of_would_refuse_writes_none() {
     assert_eq!(files.disk()[3], COLLIDERS, "nor its colliders");
 }
 
+#[test]
+fn save_all_keeps_a_move_together_and_saves_unrelated_edits() {
+    for source in [true, false] {
+        let files = Files::new("all_groups");
+        let mut editor = files.editor();
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        );
+        let other = files.dir.write("z/other.colliders.ron", COLLIDERS);
+        files.run(
+            &mut editor,
+            r#"Open("z/other.colliders.ron"), SetProperty(path: "colliders[0].position[1]", value: "7.0")"#,
+        );
+        let changed = if source { &files.zone } else { &files.dressing };
+        fs::write(changed, format!("// external\n{}", fs::read_to_string(changed).expect("a file")))
+            .expect("a change");
+        let before = files.disk();
+        let why = editor.run(Command::SaveAll).expect_err("the conflict");
+        assert!(why.contains("1 saved, 2 failed") && why.contains(&changed.display().to_string()), "{why}");
+        assert!(!why.contains("nothing was saved"));
+        assert_eq!(files.disk(), before);
+        assert_ne!(fs::read_to_string(other).expect("unrelated"), COLLIDERS);
+        files.run(&mut editor, "Quit");
+        let why = editor.run(Command::SaveAndQuit).expect_err("still in conflict");
+        assert!(why.contains("0 saved, 2 failed"), "{why}");
+        assert!(!editor.may_quit());
+        assert_eq!(files.disk(), before);
+    }
+}
+
 /// An edit that lets a claimed collider go asks every layer open, since another may still claim it; one that
 /// lets none go doesn't (M6 T8b).
 #[test]

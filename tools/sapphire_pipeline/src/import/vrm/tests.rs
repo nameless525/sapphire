@@ -1498,3 +1498,33 @@ fn a_sidecars_expressions_bind_slots_by_name() {
     };
     assert!(refused(pale).contains("\"paleColor\""));
 }
+
+#[test]
+fn a_large_gravity_direction_normalizes_or_names_the_parameter() {
+    for magnitude in [1.0_f64, 1e30, 1e45] {
+        let mut sample = samples::vrm1();
+        sample.document["extensions"]["VRMC_springBone"]["springs"][0]["joints"][0]["gravityDir"] =
+            json!([magnitude, 0.0, 0.0]);
+        let result = import(&sample.to_glb(), None);
+        if magnitude > f64::from(f32::MAX) {
+            assert!(result.unwrap_err().to_string().contains("gravityDir"));
+        } else {
+            let rig = result.unwrap().rig;
+            assert_eq!(rig.springs[0].joints[0].gravity_dir, [1.0, 0.0, 0.0]);
+            CharacterRig::read(&rig.to_cooked().unwrap()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn legacy_expression_properties_need_four_values() {
+    for property in ["_Color", "_MainTex_ST"] {
+        let error = error_after(samples::vrm0(), |d| {
+            let binding =
+                &mut d["extensions"]["VRM"]["blendShapeMaster"]["blendShapeGroups"][2]["materialValues"][0];
+            binding["propertyName"] = json!(property);
+            binding["targetValue"] = json!([1, 2, 3]);
+        });
+        assert!(error.to_string().contains(property), "{error}");
+    }
+}

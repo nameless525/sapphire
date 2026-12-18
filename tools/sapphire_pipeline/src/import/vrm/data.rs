@@ -80,15 +80,42 @@ pub(super) struct JointParams {
 
 impl JointParams {
     /// The parameters with every value in its range.
-    pub fn clamped(self) -> Self {
+    pub fn clamped(self, what: impl FnOnce() -> String) -> Result<Self, VrmImportError> {
+        for (name, value) in [
+            ("hitRadius", self.hit_radius),
+            ("stiffness", self.stiffness),
+            ("gravityPower", self.gravity_power),
+            ("dragForce", self.drag_force),
+            ("gravityDir", self.gravity_dir[0]),
+            ("gravityDir", self.gravity_dir[1]),
+            ("gravityDir", self.gravity_dir[2]),
+        ] {
+            if !value.is_finite() {
+                return Err(VrmImportError::reference(
+                    what(),
+                    format!("{name} is outside the finite f32 range"),
+                ));
+            }
+        }
+        // The squared length of any finite f32 vector fits in f64. Keep ordinary directions
+        // bit-for-bit and widen only when the f32 sum overflows.
         let length = self.gravity_dir.iter().map(|c| c * c).sum::<f32>().sqrt();
-        Self {
+        let gravity_dir = if !length.is_finite() {
+            let v = self.gravity_dir.map(f64::from);
+            let length = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            v.map(|c| (c / length) as f32)
+        } else if length > 1e-6 {
+            self.gravity_dir.map(|c| c / length)
+        } else {
+            [0.0, -1.0, 0.0]
+        };
+        Ok(Self {
             hit_radius: self.hit_radius.max(0.0),
             stiffness: self.stiffness.max(0.0),
             gravity_power: self.gravity_power.max(0.0),
-            gravity_dir: if length > 1e-6 { self.gravity_dir.map(|c| c / length) } else { [0.0, -1.0, 0.0] },
+            gravity_dir,
             drag_force: self.drag_force.clamp(0.0, 1.0),
-        }
+        })
     }
 }
 
@@ -359,7 +386,7 @@ impl VrmData {
                     };
                     Ok((
                         node(document, || what(&format!("joint {k}")), joint.node.value())?,
-                        params.clamped(),
+                        params.clamped(|| what(&format!("joint {k}")))?,
                     ))
                 })
                 .collect::<Result<Vec<_>, VrmImportError>>()?;

@@ -2614,6 +2614,13 @@ impl Renderer {
         self.mip_streaming.cancel_staged(id);
     }
 
+    /// Hold this renderer's next staging write with its buffer mapped, until the guard opens or drops.
+    #[doc(hidden)]
+    #[must_use = "the latch opens when the guard drops"]
+    pub fn pause_next_staging(&mut self) -> crate::staging_gate::Closed {
+        self.mip_streaming.pause_next_staging()
+    }
+
     /// The staging buffers raises staged off the frame's thread have made since the renderer was: a raise that
     /// reuses a free one makes none (M6 J4's tests).
     #[doc(hidden)]

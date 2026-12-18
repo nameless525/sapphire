@@ -254,7 +254,7 @@ fn a_device_lost_while_a_raise_stages_drops_it_whole() {
     let before = streamed.texture().clone();
 
     // Staged, and the device lost while the worker writes: held at the latch, mapped, until the loss is in.
-    let gate = sapphire_render::staging_gate::close();
+    let gate = frames.renderer.pause_next_staging();
     frames.renderer.stage_raise(id, &streamed, &levels[..1], 0).expect("stage on a live device");
     gate.wait_reached();
     gpu.device().destroy();

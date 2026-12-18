@@ -240,34 +240,40 @@ impl Renderer {
 
     /// Takes `next`'s settings and every owner they shape, keeping what the handles name, and binds them.
     fn swap_owners(&mut self, next: &mut Self) {
-        use std::mem::swap;
-        swap(&mut self.settings, &mut next.settings);
-        // The depth counter's pipeline matches the new format and sample count. Readbacks
-        // from the previous tier describe neither the new targets nor their measurements.
-        swap(&mut self.unseen, &mut next.unseen);
-        swap(&mut self.measure, &mut next.measure);
+        // Classify every renderer field exactly once. The exhaustive pattern makes an omitted owner a
+        // compile error when a pass is added. Transfer live handles only after exchanging the whole tier.
+        macro_rules! owners {
+            (tier { $($tier:ident,)* } live { $($live:ident,)* }) => {
+                let Self { $($tier,)* $($live: _,)* } = self;
+                $(std::mem::swap($tier, &mut next.$tier);)*
+            };
+        }
+        owners! {
+            tier {
+                settings, pipelines, frame_uniforms, view_uniforms, view_bind_group, view_stride,
+                insets, first_inset_view, sky, lights, shadows, ambient, fog_cards, vfx, water,
+                terrain, terrain_layout, terrain_built, ice_built, precipitation, beams, froxels,
+                screen_reflections, planar_reflection, post, temporal, measure, unseen,
+                // Targets and bindings cached for the previous tier.
+                hold, debug_views, character_values_group, water_dive_group,
+            }
+            live {
+                builds, warm_ups, device, queue, color_format, render_scale, outline_distance,
+                debug_view, cull_pose, texture_tops, shed, rung_lod_bias, color_vision, color_vision_draw,
+                debug_draw, shelter, water_heights, no_screen_reflections, labels, layouts, frame_bind_groups,
+                characters, character_prepass, character_scratch, wind, field, field_preview, field_preview_cut, ground_turn,
+                meshes, materials, fence, mip_streaming, warned_stale_mesh, scene, outlines, view_cull,
+                scene_bind_groups, skinning, ui, uploads, prepared, previous_clip_from_world, pending_cut,
+                settle_asked, pending_settle, frame_ran, trail_wanted, press_wanted, press_declared, scene_trail,
+                counts, view_lists, run_records, texture_coverage, coverage_views, recorded, pipeline_builds,
+                prewarmed_keys, shaders, edited_shaders, device_lost, stats,
+            }
+        }
+        // Readbacks from the previous tier describe neither these targets nor their measurements.
         self.stats.unseen = Default::default();
         self.stats.measured = Default::default();
-        swap(&mut self.pipelines, &mut next.pipelines);
-        swap(&mut self.frame_uniforms, &mut next.frame_uniforms);
-        swap(&mut self.view_uniforms, &mut next.view_uniforms);
-        swap(&mut self.view_bind_group, &mut next.view_bind_group);
-        swap(&mut self.view_stride, &mut next.view_stride);
-        swap(&mut self.first_inset_view, &mut next.first_inset_view);
-        swap(&mut self.sky, &mut next.sky);
-        swap(&mut self.lights, &mut next.lights);
-        swap(&mut self.shadows, &mut next.shadows);
-        swap(&mut self.ambient, &mut next.ambient);
-        swap(&mut self.fog_cards, &mut next.fog_cards);
-        swap(&mut self.vfx, &mut next.vfx);
         self.vfx.take_atlases(&mut next.vfx);
-        // The water's bodies go over to the new tier's owner, and its default material with them.
-        swap(&mut self.water, &mut next.water);
         self.water.take_bodies(&mut next.water);
-        // The terrain laid out for the new tier, its pipelines and the layout they and its group were made with.
-        swap(&mut self.terrain, &mut next.terrain);
-        swap(&mut self.terrain_built, &mut next.terrain_built);
-        swap(&mut self.terrain_layout, &mut next.terrain_layout);
         // Built from the sources this renderer's generation names, as the ice's below (M6 Z3).
         let sources = self.stats.shader_rebuilds;
         if let Some(terrain) = &mut self.terrain {
@@ -277,31 +283,13 @@ impl Renderer {
             stamp.0 = sources;
         }
         self.stats.terrain_pipelines = self.terrain.as_ref().map_or(0, |terrain| terrain.pipelines.count());
-        // The ice's pipelines built for the new tier's target and layers (M6 V6), from the sources this renderer's
-        // generation names (the take checked they're the build's).
-        swap(&mut self.ice_built, &mut next.ice_built);
         if let Some((_, stamp)) = &mut self.ice_built {
             stamp.0 = sources;
         }
-        swap(&mut self.post, &mut next.post);
-        swap(&mut self.insets, &mut next.insets);
-        swap(&mut self.temporal, &mut next.temporal);
-        swap(&mut self.precipitation, &mut next.precipitation);
-        swap(&mut self.beams, &mut next.beams);
-        // Made with the tier's renderer where it traces (M6 W10); its target follows the next frame's size, and it
-        // learns the draw list's metals that ask for the trace.
-        swap(&mut self.screen_reflections, &mut next.screen_reflections);
+        // The new reflection pass learns which live metals request a trace.
         self.find_metals();
-        // Made with the tier's renderer where it mirrors characters in water (M6 W11); its target follows the next
-        // frame's size, and the frame groups made below bind it.
-        swap(&mut self.planar_reflection, &mut next.planar_reflection);
-        swap(&mut self.froxels, &mut next.froxels);
-        // A held picture was drawn on the tier just left (M6 F7): the next frame that holds takes it again.
-        self.hold.retake();
         // The sky's default material was uploaded to the materials `next` made, which go with it.
         self.sky.share_default_material(&next.sky);
-        // Made by the first frame that shows one again: they're a development build's.
-        self.debug_views = None;
         // The foliage field keeps its plants and takes the pipelines built for the new tier (M6 G2b).
         self.field.take_pipelines(&mut next.field);
         self.characters.set_capsule_ao(self.settings.ambient_occlusion.capsules);

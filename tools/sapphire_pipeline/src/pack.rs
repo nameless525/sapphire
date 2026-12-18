@@ -159,7 +159,7 @@ use crate::zone;
 /// The packer as cache keys know it. Its name carries the encoders' versions, which a test keeps
 /// in step with `Cargo.lock`: a new zstd or lz4_flex may compress differently, so it re-encodes
 /// everything. Bump the version when the codec policy, block encoding or pack layout changes.
-pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 6 };
+pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 7 };
 
 /// The most bytes a pack's file holds: a pack larger is cut into parts (see "Parts" in the [module docs](self)).
 pub const PART_CAP: u64 = 128 << 20;
@@ -564,13 +564,6 @@ pub fn layout(report: &CookReport, cache: Option<&Path>) -> Result<Layout, PackE
 /// What each asset reaches, by ID.
 pub type Reach = HashMap<AssetId, Vec<AssetId>>;
 
-/// Whether an asset of kind `of` may reach anything, so its bytes are read for it: a kind that may depend on
-/// nothing reaches nothing, but for a zone's ambient characters (M5 C10) and a foliage's kinds (M6 G1a).
-fn may_reach(of: AssetKind) -> bool {
-    matches!(of, AssetKind::Ambient | AssetKind::Foliage)
-        || AssetKind::ALL.iter().any(|&to| of.may_depend_on(to))
-}
-
 /// What each asset of `report` that may reach anything reaches as its bytes say ([`reach_of`]), by ID, or with
 /// `drawn` only its meshes and variants, which a tree without zones reads for what they draw through alone: one
 /// entry of the cache for the whole cook ([`CacheKey::table`], M6 C11c), keyed by each such asset's bytes
@@ -581,7 +574,7 @@ fn reaches(
     cache: Option<&Cache>,
     drawn: bool,
 ) -> Result<HashMap<AssetId, Vec<AssetId>>, PackError> {
-    let read = |of: AssetKind| if drawn { of.has_pipeline_keys() } else { may_reach(of) };
+    let read = |of: AssetKind| if drawn { of.has_pipeline_keys() } else { of.may_reach() };
     let reaching: Vec<(&CookedAsset, AssetKind)> = (report.assets.iter())
         .filter_map(|asset| kind(&asset.output).filter(|&of| read(of)).map(|of| (asset, of)))
         .collect();
@@ -616,8 +609,7 @@ fn reach_map(report: &CookReport, read: &HashMap<AssetId, Vec<AssetId>>) -> Reac
     let by_id: HashMap<AssetId, &CookedAsset> = report.assets.iter().map(|asset| (asset.id, asset)).collect();
     let mut reach = HashMap::new();
     for asset in &report.assets {
-        let reaches = kind(&asset.output).filter(|&of| may_reach(of));
-        if let Some(of) = reaches {
+        if let Some(of) = kind(&asset.output).filter(|of| of.may_reach()) {
             let mut reached = read[&asset.id].clone();
             // Ambient characters may name another tree's cast and graph: the benchmark's district names the
             // shipped content's, which its walk mounts beside its own (`zone`'s "Ambient characters"). What this
@@ -768,15 +760,15 @@ fn voice_packs(report: &CookReport, cache: Option<&Cache>) -> Result<HashMap<Ass
                 .or_insert_with(|| Some(pack.clone()));
         }
     }
-    // A sound a score or another pack's cue plays too goes where they do, since the audio pack can't lean on
-    // a language's. Nothing else reaches a sound or a cue (`AssetKind::may_depend_on`).
-    for asset in &report.assets {
-        let of = kind(&asset.output).filter(|&of| of == AssetKind::Cue || of == AssetKind::Score);
-        if let Some(of) = of
-            && !packs.get(&asset.id).is_some_and(Option::is_some)
-        {
-            for sound in reach_of(asset, of, cache)? {
-                packs.insert(sound, None);
+    // Scores require their stems and stinger cues. Only after every score has claimed its
+    // cues do we know which cues' sounds must also stay in audio, regardless of source order.
+    for of in [AssetKind::Score, AssetKind::Cue] {
+        for asset in report.assets.iter().filter(|asset| kind(&asset.output) == Some(of)) {
+            if packs.get(&asset.id).is_some_and(Option::is_some) {
+                continue;
+            }
+            for dependency in reach_of(asset, of, cache)? {
+                packs.insert(dependency, None);
             }
         }
     }

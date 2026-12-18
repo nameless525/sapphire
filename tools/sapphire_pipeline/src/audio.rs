@@ -986,6 +986,36 @@ mod tests {
         assert_eq!((lines.locale.as_str(), lines.lines[0].cue), ("ja", cue));
     }
 
+    #[test]
+    fn a_score_loads_its_voice_stinger_from_audio_in_either_source_order() {
+        let (tree, voice, cue) = music_tree("audio_stinger");
+        fs::write(tree.content().join("music.ogg"), stem_ogg()).unwrap();
+        tree.cook().unwrap();
+        let score = tree.id_of("fight.score.ron");
+        let music = tree.id_of("music.ogg");
+        fs::write(tree.content().join("fight.score.ron"), score_moving(music, 1, Some(cue))).unwrap();
+        let packs = tree.dir.path().join("packs");
+        let run = || {
+            pack_cooked(&tree.cook().unwrap(), &packs, None).unwrap();
+            let audio = fs::read(packs.join("audio.spack")).unwrap();
+            let source = Arc::new(MemoryPackSource::new());
+            source.insert(pack::AUDIO, audio.clone());
+            let mut server = AssetServer::new(source, AssetBudgets::DESKTOP);
+            server.mount_now(pack::AUDIO).unwrap();
+            let handle: Handle<Score> = server.load(score).unwrap();
+            server.finish(&handle, |upload| panic!("unexpected {}", upload.kind())).unwrap();
+            let sound: Handle<Sound> = server.load(voice).unwrap();
+            assert!(server.get(&sound).is_some());
+            (audio, fs::read(packs.join("vo_ja.spack")).unwrap())
+        };
+        let before = run();
+        for suffix in ["score.ron", "score.ron.meta"] {
+            let path = |name: &str| tree.content().join(format!("{name}.{suffix}"));
+            fs::rename(path("fight"), path("music")).unwrap();
+        }
+        assert_eq!(before, run());
+    }
+
     /// What two languages' lines share, and a sound a voice cue and a plain cue share, stay in `audio.spack`
     /// (fixed after M6 U11's review, which found the split untested); what one language's lines alone reach goes
     /// in its pack.

@@ -103,6 +103,37 @@ fn status(report: &PackReport) -> (PackStatus, usize) {
 }
 
 #[test]
+fn layout_includes_a_playable_kinds_presentation_references() {
+    let dir = TempDir::new("pack_playable");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/sapphire_moves/test_content/slice.playable.ron");
+    let bytes = crate::playable::cook(&fs::read(&source).unwrap()).unwrap();
+    let output = dir.path().join("slice.splayable");
+    fs::write(&output, &bytes).unwrap();
+    let output_hash = blake3::hash(&bytes);
+    let mut report = CookReport::default();
+    let id = id(MANNEQUIN);
+    let aligned = read_aligned(&output);
+    let expected = AssetKind::Playable.reach(&aligned).unwrap();
+    assert!(!expected.is_empty());
+    assert!(AssetKind::Playable.references(&aligned).unwrap().is_empty());
+    report.assets.push(CookedAsset {
+        source,
+        output,
+        output_hash,
+        id,
+        key: CacheKey::parsed(&output_hash, crate::playable::IMPORTER),
+        status: cook::CookStatus::Cooked,
+        name: "slice".to_owned(),
+        texture: None,
+        ships_with: Vec::new(),
+        warning: None,
+        note: None,
+    });
+    assert_eq!(layout(&report, None).unwrap().reach[&id], expected);
+}
+
+#[test]
 fn packs_hold_every_cooked_asset_as_cooked() {
     let scratch = Scratch::new("pack_contents");
     let (report, packed) = scratch.pack(Cook::Desktop, true);

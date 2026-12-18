@@ -29,6 +29,7 @@
 
 use glam::{Vec2, Vec3, Vec4};
 
+use crate::probes::bake::BakeError;
 use crate::probes::bvh::{Bvh, Hit};
 use crate::texture::mips::{self, Level, MipFilter};
 
@@ -216,7 +217,24 @@ struct Texel {
 const MISS: Texel = Texel { albedo: [0.0; 4], surface: [0.5, 0.5, 1.0, 0.5] };
 
 /// Bakes `scene`'s atlas of `size` texels a side, framing `frame` (see the [module docs](self)).
-pub fn bake(scene: &ImpostorScene, frame: Frame, size: u32) -> Atlas {
+/// Refuses an atlas too small to hold every view or too large for the source texture budget.
+pub fn bake(scene: &ImpostorScene, frame: Frame, size: u32) -> Result<Atlas, BakeError> {
+    if size < VIEWS {
+        return Err(BakeError::Settings("an impostor atlas needs at least one texel per view"));
+    }
+    if !crate::import::image::SOURCE_BUDGET.fits(size, size) {
+        return Err(BakeError::Settings("impostor atlas exceeds the source texture budget"));
+    }
+    if scene.triangles.iter().any(|triangle| triangle.material as usize >= scene.materials.len()) {
+        return Err(BakeError::Settings("an impostor triangle names a missing material"));
+    }
+    if scene.materials.iter().filter_map(|material| material.map.as_ref()).any(|map| {
+        map.width == 0
+            || map.height == 0
+            || map.width.checked_mul(map.height).map(|n| n as usize) != Some(map.texels.len())
+    }) {
+        return Err(BakeError::Settings("impostor material map dimensions do not match its texels"));
+    }
     let corners = scene.triangles.iter().map(|triangle| triangle.positions).collect();
     let bvh = Bvh::new(corners);
     let cell = cell_size(size);
@@ -243,11 +261,11 @@ pub fn bake(scene: &ImpostorScene, frame: Frame, size: u32) -> Atlas {
         }
     });
     let filled = dilate(&hits, size, cell);
-    Atlas {
+    Ok(Atlas {
         size,
         albedo: filled.iter().map(|texel| texel.albedo).collect(),
         surface: filled.iter().map(|texel| texel.surface).collect(),
-    }
+    })
 }
 
 /// The hits, each texel no ray hit taking the mean colour and surface of its hit neighbours within its

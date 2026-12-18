@@ -4300,7 +4300,9 @@ impl LastImpostor {
         *self.0.borrow_mut() = None;
         let (scene, frame) =
             probes::impostor_scene(mesh, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
-        let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
+        let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook))
+            .map_err(ProbeCookError::from)
+            .map_err(probe_error(path))?;
         drop(scene);
         let mut cook_map = |map: foliage::AtlasMap| {
             map.cook(&mut atlas, cook)

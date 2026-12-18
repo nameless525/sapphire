@@ -864,7 +864,7 @@ impl Mix {
         for (index, bus) in self.buses.iter().enumerate() {
             let field = format!("buses[{index}]");
             let name = &bus.name;
-            if name.is_empty() || name.split('/').any(str::is_empty) {
+            if name.split('/').any(|part| part.is_empty() || part != part.trim()) {
                 return Err(invalid(format!("{field}.name"), format!("{name:?} isn't a path of names")));
             }
             if self.buses[..index].iter().any(|earlier| earlier.name == *name) {
@@ -943,8 +943,14 @@ impl Mix {
         for (index, snapshot) in self.snapshots.iter().enumerate() {
             let field = format!("snapshots[{index}]");
             let name = &snapshot.name;
-            if name.is_empty() || self.snapshots[..index].iter().any(|earlier| earlier.name == *name) {
-                return Err(invalid(format!("{field}.name"), format!("{name:?} is empty or named twice")));
+            if name.is_empty()
+                || name.trim() != name
+                || self.snapshots[..index].iter().any(|earlier| earlier.name == *name)
+            {
+                return Err(invalid(
+                    format!("{field}.name"),
+                    format!("{name:?} is empty, padded or named twice"),
+                ));
             }
             check_seconds(&format!("{field}.attack"), snapshot.attack)?;
             check_seconds(&format!("{field}.release"), snapshot.release)?;
@@ -1048,6 +1054,12 @@ impl Mix {
                     return Err(invalid(
                         format!("{field}.bus"),
                         format!("{:?} isn't one of the mix's buses", target.bus),
+                    ));
+                }
+                if rule.duck[..at].iter().any(|earlier| earlier.bus == target.bus) {
+                    return Err(invalid(
+                        format!("{field}.bus"),
+                        format!("{:?} is ducked twice by this rule", target.bus),
                     ));
                 }
                 if !(target.gain_db.is_finite() && (SILENCE_DB..=0.0).contains(&target.gain_db)) {
@@ -1240,8 +1252,20 @@ mod tests {
     }
 
     #[test]
+    fn a_duck_target_can_recur_in_other_rules_but_not_within_one() {
+        let rule = r#"(when: "voice", follow: Presence, attack: 0.1, release: 0.1, duck: [(bus: "music", gain_db: -6.0)])"#;
+        let extra = format!("ducking: [{rule}, {rule}],");
+        let mut mix = Mix::from_document(&document(CATEGORIES, &extra)).unwrap();
+        let target = mix.ducking[0].duck[0].clone();
+        mix.ducking[0].duck.push(target);
+        assert!(mix.check().unwrap_err().to_string().contains("ducking[0].duck[1].bus"));
+    }
+
+    #[test]
     fn a_bad_value_names_its_path() {
         let cases = [
+            (format!(r#"{CATEGORIES}, (name: "sfx/hits ")"#), "", "buses[5].name"),
+            (CATEGORIES.to_owned(), r#"snapshots: [(name: " ", attack: 0.1, release: 0.1, buses: [(bus: "sfx")])],"#, "snapshots[0].name"),
             (format!("{CATEGORIES}, (name: \"sfx/hits\", volume_db: 40.0)"), "", "buses[5].volume_db"),
             (format!("{CATEGORIES}, (name: \"sfx/hits\", effects: [LowPass(cutoff_hz: 5.0)])"), "", "buses[5].effects[0].cutoff_hz"),
             (format!("{CATEGORIES}, (name: \"sfx/hits\", room_db: Some(-12.0))"), "", "buses[5].room_db"),

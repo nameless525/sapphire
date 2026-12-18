@@ -78,7 +78,9 @@ impl LightBeam {
         if !(degrees.is_finite() && degrees > 0.0 && degrees <= MAX_DEGREES) {
             return Err((
                 "shape",
-                format!("its spot's outer angle {degrees}° is past the {MAX_DEGREES}° a beam can follow"),
+                format!(
+                    "its spot's outer angle {degrees}° must be above 0° and at most {MAX_DEGREES}° for a beam"
+                ),
             ));
         }
         Ok(())

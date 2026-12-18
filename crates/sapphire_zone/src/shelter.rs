@@ -135,6 +135,19 @@ impl ShelterTile {
     }
 }
 
+/// Whether a cell holds a whole tile on each supported cook.
+pub fn check_grid(grid: Grid) -> Result<(), String> {
+    for texel in [DESKTOP_TEXEL, MOBILE_TEXEL] {
+        if side(grid.cell_size, texel).is_none() {
+            return Err(format!(
+                "a {} m cell isn't a whole number of {texel} m shelter texels",
+                grid.cell_size
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Texels a side of a cell `cell_size` metres across at `texel`: none unless a whole number, 1 to [`MAX_SIDE`].
 #[must_use]
 pub fn side(cell_size: f32, texel: f32) -> Option<u32> {

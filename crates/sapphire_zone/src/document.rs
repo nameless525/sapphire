@@ -122,7 +122,7 @@ use crate::cooked::{
     ZoneCell, ZonePresentation, ZoneSimulation,
 };
 use crate::effects::{self, EffectPlacement};
-use crate::floaters::{CookedFloater, Floats};
+use crate::floaters::{CookedFloater, Floats, MAX_FLOATERS};
 use crate::fog_volumes::{self, ZoneFogVolume};
 use crate::grid::{Bounds, Grid, MAX_COORDINATE, Place};
 use crate::ids;
@@ -799,6 +799,30 @@ impl ZoneDocument {
         }
         ids::check(self)?;
         check_dressing(&self.placements, &self.instances, &self.lights, self.colliders.is_some())?;
+        if self.shelter {
+            crate::shelter::check_grid(self.grid)
+                .map_err(|problem| ZoneError::invalid("grid.cell_size", problem))?;
+        }
+        if let Some((index, _)) = self
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, instance)| instance.floats.is_some())
+            .nth(MAX_FLOATERS)
+        {
+            return Err(ZoneError::invalid(
+                format!("instances[{index}].floats"),
+                format!("a zone holds at most {MAX_FLOATERS} floaters"),
+            ));
+        }
+        if let Some((index, _)) =
+            self.lights.iter().enumerate().filter(|(_, light)| light.beam.is_some()).nth(MAX_BEAMS)
+        {
+            return Err(ZoneError::invalid(
+                format!("lights[{index}].beam"),
+                format!("a zone holds at most {MAX_BEAMS} beams"),
+            ));
+        }
         layers::check_paths(&self.layers)?;
         let invalid = |field: String| move |problem: String| ZoneError::invalid(field, problem);
         if let Some(day) = &self.day {
@@ -1346,13 +1370,7 @@ impl ZoneDocument {
             let first_light = presentation.lights.len() as u32;
             for &index in lights.get(&place).map_or(&[][..], Vec::as_slice) {
                 let light = &self.lights[index];
-                let reach =
-                    |axis: usize| [light.position[axis] - light.range, light.position[axis] + light.range];
-                let sphere = Bounds {
-                    min: [reach(0)[0], reach(1)[0], reach(2)[0]],
-                    max: [reach(0)[1], reach(1)[1], reach(2)[1]],
-                };
-                grow(sphere, format!("lights[{index}]"))?;
+                grow(light.bounds(), format!("lights[{index}]"))?;
                 if let Some(beam) = &light.beam {
                     presentation.beams.push(beam.cooked(presentation.lights.len() as u32));
                 }
@@ -1371,15 +1389,6 @@ impl ZoneDocument {
             for (field, site) in sites.get(&place).map_or(&[][..], Vec::as_slice) {
                 grow(Bounds { min: site.position, max: site.position }, field.clone())?;
                 presentation.effects.push(site.cooked(cell));
-            }
-            if presentation.beams.len() > MAX_BEAMS {
-                return Err(ZoneError::invalid(
-                    "lights",
-                    format!(
-                        "{} beams are more than the {MAX_BEAMS} a zone may hold",
-                        presentation.beams.len()
-                    ),
-                ));
             }
             let bounds = bounds.expect("a place has a mesh, an instance, a light or an effect");
             let contents = PlaceContents {
@@ -1547,6 +1556,10 @@ pub fn orientation(turn: f32, rotation: Option<[f32; 3]>) -> Quat {
 }
 
 impl Light {
+    fn bounds(&self) -> Bounds {
+        Bounds { min: self.position.map(|v| v - self.range), max: self.position.map(|v| v + self.range) }
+    }
+
     /// The half angle, in degrees, of a beam of it (M6 V10): its spot's outer angle, or
     /// [`POINT_DEGREES`](crate::beams::POINT_DEGREES) straight down from a point light.
     pub fn beam_degrees(&self) -> f32 {
@@ -1714,6 +1727,9 @@ pub(crate) fn check_dressing(
         check_color(light.color).map_err(invalid(field("color")))?;
         check_positive(light.intensity).map_err(invalid(field("intensity")))?;
         check_positive(light.range).map_err(invalid(field("range")))?;
+        if !light.bounds().is_valid() {
+            return Err(ZoneError::invalid(field("range"), format!("reaches past {MAX_COORDINATE} m")));
+        }
         if let LightShape::Spot { direction, inner_degrees, outer_degrees, .. } = light.shape {
             check_spot(direction, inner_degrees.to_radians(), outer_degrees.to_radians())
                 .map_err(invalid(field("shape")))?;
@@ -2084,8 +2100,47 @@ mod tests {
             position: [i as f32, 2.4, -35.4],
             ..lamp.clone()
         }));
-        let message = many.cook(ZoneGeometry::default()).expect_err("too many").to_string();
-        assert!(message.contains("`lights`") && message.contains("beams"), "{message}");
+        let message = many.check().expect_err("too many").to_string();
+        assert!(
+            message.contains(&format!("lights[{MAX_BEAMS}].beam")) && message.contains("beams"),
+            "{message}"
+        );
+        wide.lights[1].shape = LightShape::Spot {
+            direction: [0.0, -1.0, 0.0],
+            inner_degrees: 0.0,
+            outer_degrees: 0.0,
+            shadow: false,
+        };
+        assert!(wide.check().unwrap_err().to_string().contains("above 0"));
+        wide.lights[1].beam = None;
+        wide.check().unwrap();
+    }
+
+    #[test]
+    fn source_checks_light_reach_explicit_shelter_and_floater_capacity() {
+        let mut zone = parse("").unwrap();
+        zone.grid.cell_size = 10.25;
+        zone.check().unwrap();
+        zone.shelter = true;
+        assert!(zone.check().unwrap_err().to_string().contains("shelter texels"));
+        zone.grid.cell_size = 64.0;
+        let mut lamp = full().lights[0].clone();
+        lamp.position = [MAX_COORDINATE - 1.0, 0.0, 0.0];
+        lamp.backdrop = true;
+        lamp.range = 1.0;
+        zone.lights.push(lamp);
+        zone.check().unwrap();
+        zone.lights[0].range = 2.0;
+        assert!(zone.check().unwrap_err().to_string().contains("lights[0].range"));
+        zone.lights.clear();
+        let mut instance = full().instances[0].clone();
+        instance.colliders.clear();
+        instance.floats = Some(Floats { size: 1.0, tether: 0.0 });
+        zone.instances =
+            (0..=MAX_FLOATERS).map(|n| Instance { id: format!("boat-{n}"), ..instance.clone() }).collect();
+        assert!(zone.check().unwrap_err().to_string().contains(&format!("instances[{MAX_FLOATERS}].floats")));
+        zone.instances.pop();
+        zone.check().unwrap();
     }
 
     #[test]

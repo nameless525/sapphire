@@ -130,7 +130,11 @@ impl EncounterDocument {
             return Err(ZoneError::invalid("faction", problem));
         }
         if self.tokens == 0 || self.tokens > MAX_TOKENS {
-            let problem = format!("{} isn't from 1 to {MAX_TOKENS}: nobody could ever swing", self.tokens);
+            let problem = if self.tokens == 0 {
+                format!("0 tokens would leave nobody able to swing. Use 1 to {MAX_TOKENS}")
+            } else {
+                format!("{} tokens exceed the limit of {MAX_TOKENS}. Use 1 to {MAX_TOKENS}", self.tokens)
+            };
             return Err(ZoneError::invalid("tokens", problem));
         }
         if self.waves.is_empty() || self.waves.len() > MAX_WAVES {

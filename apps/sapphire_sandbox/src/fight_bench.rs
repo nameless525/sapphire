@@ -887,8 +887,6 @@ struct Run<'a> {
     first_graph_frame: u64,
     /// Where the phase's frames start in [`Self::trace`].
     first_traced: usize,
-    /// The newest graph frame whose timings came back.
-    last_timed: u64,
     /// The asset server's counters after the last frame, for what the next one admitted.
     assets: sapphire_assets::AssetStats,
     /// The loads the frame's thread had done in play after the last frame (exit test 2), for what the next did.
@@ -959,7 +957,6 @@ pub(crate) fn run(
         trace: Vec::with_capacity(per_phase * 2 * Phase::ALL.len()),
         first_graph_frame: 1,
         first_traced: 0,
-        last_timed: 0,
         assets,
         loads,
         walk_hour: None,
@@ -1073,6 +1070,9 @@ impl Run<'_> {
                         last.counted.frame_thread_loads += loads - std::mem::replace(&mut self.loads, loads);
                     }
                 }
+                self.waits.drain(self.stage.gpu.device()).map_err(AppInitError::msg)?;
+                self.stage.graph.collect_gpu_timings();
+                self.read_gpu_times();
                 return Ok(played);
             }
             if over {
@@ -1305,21 +1305,15 @@ impl Run<'_> {
         })
     }
 
-    /// Puts the newest GPU times that have come back on the frame they belong to; overlapping, every frame's that
-    /// came back, since one frame's begin can read two (M6 B7).
+    /// Match readings by submission, including late completions and the phase's final drain.
     fn read_gpu_times(&mut self) {
-        let read = match self.stage.graph.gpu_timings() {
-            _ if self.waits.overlaps() => self.stage.graph.gpu_timings_read(),
-            Some(timings) => std::slice::from_ref(timings),
-            None => &[],
-        };
-        for timings in read {
-            if timings.frame <= self.last_timed || timings.frame < self.first_graph_frame {
-                continue;
-            }
-            self.last_timed = timings.frame;
-            let at = self.first_traced + (timings.frame - self.first_graph_frame) as usize;
-            if let Some(frame) = self.trace.get_mut(at) {
+        let stride = self.draw_every.map_or(1, NonZeroU32::get) as usize;
+        for timings in self.stage.graph.gpu_timings_read() {
+            let Some(offset) = timings.frame.checked_sub(self.first_graph_frame) else { continue };
+            let at = self.first_traced + offset as usize * stride;
+            if let Some(frame) = self.trace.get_mut(at)
+                && !frame.gpu.timed
+            {
                 frame.gpu = GpuTimes::of(timings, frame.bloom_levels, frame.bloom_chain);
             }
         }

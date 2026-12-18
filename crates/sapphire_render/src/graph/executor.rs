@@ -406,7 +406,15 @@ impl GraphExecutor {
         self.timer.as_deref().and_then(FrameTimer::latest)
     }
 
-    /// Every frame's per-pass GPU times read back when the latest frame began, oldest first; the
+    /// Collect completed timestamp readbacks without submitting a frame. After the device has
+    /// drained this makes the tail of a benchmark available through [`Self::gpu_timings_read`].
+    pub fn collect_gpu_timings(&mut self) {
+        if let Some(timer) = self.timer.as_deref_mut() {
+            timer.collect();
+        }
+    }
+
+    /// Every frame's per-pass GPU times read back at the latest frame start or explicit collection, oldest first; the
     /// newest is [`Self::gpu_timings`]'s. Where each frame waits for the GPU that is the frame
     /// before; where frames overlap, as the bench's `--bench-overlap` has them (M6 B7), one wait
     /// can bring back two, and a reader of [`Self::gpu_timings`] alone would miss the older.

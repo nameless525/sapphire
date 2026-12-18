@@ -1162,13 +1162,13 @@ impl Clearance {
         let also =
             if chain && reset && self.schedule == ClearanceSchedule::J1 { self.chain_parts() } else { 0 };
         let entry = if chain { SpringEntry::Chain } else { SpringEntry::Seed };
-        self.solve(pose, ticks, 0.0, interval, entry, also)
+        self.solve(pose, ticks, wake_elapsed, interval, entry, also)
     }
 
     /// Solves every part over `elapsed`, `None` across a cut.
     fn solve_all(&mut self, pose: &mut CharacterPose, elapsed: Option<f32>) -> (u32, bool) {
         self.pending.fill(0.0);
-        let due = self.run(pose, self.every_part(), |_| elapsed);
+        let due = self.run(pose, self.every_part(), elapsed.unwrap_or(0.0), |_| elapsed);
         self.solved(due);
         (due.count_ones(), true)
     }
@@ -1195,7 +1195,11 @@ impl Clearance {
         interval: Option<u32>,
         entry: SpringEntry,
     ) -> (u32, bool) {
-        self.solve(pose, ticks, span, interval, entry, 0)
+        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
+            *pending += span;
+            *held += span;
+        }
+        self.solve(pose, ticks, span as f32, interval, entry, 0)
     }
 
     /// [`Self::update`], solving `also` beside what is due where it solves at all.
@@ -1203,15 +1207,11 @@ impl Clearance {
         &mut self,
         pose: &mut CharacterPose,
         ticks: f64,
-        span: f64,
+        draw_dt: f32,
         interval: Option<u32>,
         entry: SpringEntry,
         also: u32,
     ) -> (u32, bool) {
-        for (pending, held) in self.pending.iter_mut().zip(&mut self.held) {
-            *pending += span;
-            *held += span;
-        }
         let due = match interval {
             None => {
                 // A cut long enough past that it isn't solved before it holds eases in when it solves.
@@ -1228,7 +1228,7 @@ impl Clearance {
             }
             Some(interval) => self.due(ticks.floor() as i64, interval, entry) | also,
         };
-        let due = self.run(pose, due, |pending| (pending < CUT).then_some(pending as f32));
+        let due = self.run(pose, due, draw_dt, |pending| (pending < CUT).then_some(pending as f32));
         self.solved(due);
         (due.count_ones(), due != 0 && due == self.every_part())
     }
@@ -1376,14 +1376,20 @@ impl Clearance {
     /// and the residual and the face this frame's strands. Says what it solved: `due`, ordered by an
     /// entry's ranking, and the strands its window turned. Searches as [`Self::search`] says: checked, it
     /// solves on a copy by the full search first, then by the bounded one, and counts any bit they differ in.
-    fn run(&mut self, pose: &mut CharacterPose, due: u32, elapsed: impl Fn(f64) -> Option<f32>) -> u32 {
+    fn run(
+        &mut self,
+        pose: &mut CharacterPose,
+        due: u32,
+        draw_dt: f32,
+        elapsed: impl Fn(f64) -> Option<f32>,
+    ) -> u32 {
         if self.search != ClearanceSearch::Checked {
-            return self.run_as(pose, due, &elapsed, self.search == ClearanceSearch::Bounded);
+            return self.run_as(pose, due, draw_dt, &elapsed, self.search == ClearanceSearch::Bounded);
         }
         let mut full = self.clone();
         let mut full_pose = pose.clone();
-        let full_due = full.run_as(&mut full_pose, due, &elapsed, false);
-        let solved = self.run_as(pose, due, &elapsed, true);
+        let full_due = full.run_as(&mut full_pose, due, draw_dt, &elapsed, false);
+        let solved = self.run_as(pose, due, draw_dt, &elapsed, true);
         if solved != full_due || !self.solved_as(&full) || !same_pose(pose, &full_pose) {
             self.measures.search_misses += 1;
         }
@@ -1431,9 +1437,11 @@ impl Clearance {
         &mut self,
         pose: &mut CharacterPose,
         mut due: u32,
+        draw_dt: f32,
         elapsed: &impl Fn(f64) -> Option<f32>,
         bounded: bool,
     ) -> u32 {
+        let draw_dt = draw_dt.clamp(0.0, 2.0);
         // Posing the garment moves no joint, so the chest's frame stands through it.
         let chest_from_model = pose.model()[self.chest].inverse();
         match take(&mut self.pending, due, POSE, elapsed) {
@@ -1612,6 +1620,9 @@ impl Clearance {
                         Some((current, ahead))
                     },
                 );
+                if let Some(residual) = &self.residual {
+                    residual.bound_primary(index, &mut strand.relief.rotation, draw_dt);
+                }
             }
             wrote |= write_relief(pose, chest, joint, strand.relief);
         }
@@ -1627,9 +1638,9 @@ impl Clearance {
                     &self.strands,
                     &self.posed_shirt,
                     &self.previous_shirt,
-                    elapsed,
+                    residual::Step { elapsed, draw_dt },
                 ),
-                None => residual.hold(pose),
+                None => residual.hold(pose, chest_from_model, &self.strands, draw_dt),
             }
         }
         let face_part = self.face_part(0);

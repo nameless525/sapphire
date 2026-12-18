@@ -3746,6 +3746,23 @@ mod panes {
         assert_same(&text_of(&editor), WEATHER_DAY, "the region, another");
     }
 
+    #[test]
+    fn a_region_and_a_volume_with_one_name_have_separate_weather_stands() {
+        let dir = TestDir::new("weather_stands");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        run(&mut editor, &dir, r#"AddWeatherRegion(name: "cave", state: "snow", at: (100.0, 0.0, 0.0))"#);
+        let why = refused(&mut editor, r#"WeatherStand(Some("cave"))"#);
+        assert!(why.contains("Region") && why.contains("Volume"), "{why}");
+        run(&mut editor, &dir, r#"WeatherStandAt(kind: Region, name: "cave")"#);
+        let region = editor.weather_scrub().unwrap().unwrap();
+        assert!(region.over.is_none());
+        assert_eq!(region.blend.to, 5);
+        run(&mut editor, &dir, r#"WeatherStandAt(kind: Volume, name: "cave")"#);
+        let volume = editor.weather_scrub().unwrap().unwrap();
+        assert!(volume.over.as_ref().is_some_and(|(path, _)| path.ends_with("cave_day.ron")));
+        assert_ne!(volume.blend.to, 5);
+    }
+
     /// The twin of the scrub's kittest: halfway through the change into the rain, then in the peak's snow, and in the
     /// cave's light, the stage showing each and nothing edited.
     #[test]

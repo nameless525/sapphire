@@ -953,6 +953,7 @@ mod tests {
         let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (writer, _) = listener.accept().unwrap();
         let mut reader = writer.try_clone().unwrap();
+        reader.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         writer.shutdown(Shutdown::Write).unwrap();
         let failed = AtomicBool::new(false);
         let (replies, outgoing) = mpsc::sync_channel(1);
@@ -965,7 +966,6 @@ mod tests {
         drop(replies);
         write_replies(writer, &outgoing, &failed);
         assert!(failed.load(Ordering::Acquire));
-        reader.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
         match reader.read(&mut [0]) {
             Ok(read) => assert_eq!(read, 0),
             Err(error) => {

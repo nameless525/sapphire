@@ -314,3 +314,29 @@ fn a_bending_library_plays_its_other_emitters_to_the_bit() {
     assert_eq!(with.len(), without.len());
     assert!(with.iter().zip(&without).all(|(a, b)| a.position.to_array() == b.position.to_array()));
 }
+
+#[test]
+fn a_spent_muted_burst_releases_its_places_but_a_delayed_one_keeps_them() {
+    for delay in [0.0, 1.0] {
+        let mut first = bending("first", 1, 0.01);
+        first.emitters[0].delay = delay;
+        first.emitters.push(dots("stream", Spawn::Rate { per_second: 60.0, duration: 0.0 }));
+        let budget = VfxBudget { max_sprite_bends: 1, ..VfxBudget::DESKTOP_HIGH };
+        let mut world = world_of(vec![first, bending("second", 1, 0.02)], budget);
+        let active = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        world.set_firing(active, 2);
+        world.advance(&ALL_RUN);
+        assert_eq!(world.stats().particles, 1);
+        world.set_firing(active, 3);
+        world.spawn(EffectId(1), OwnerId::WORLD, Placement::default()).unwrap();
+        world.advance(&ALL_RUN);
+        let frame = frame_of(&mut world);
+        assert_eq!(frame.sprite_bends.len(), usize::from(delay == 0.0));
+        assert_eq!(frame.stats.reserved_sprite_bends, 1);
+        world.stop(active);
+        assert!(world.resume(active));
+        world.end(active);
+        assert!(!world.resume(active));
+        assert_eq!(frame_of(&mut world).sprite_bends.len(), 1);
+    }
+}

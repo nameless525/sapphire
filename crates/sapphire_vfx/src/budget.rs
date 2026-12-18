@@ -86,9 +86,10 @@ pub enum VfxLevel {
 /// effect's bound (M6 E1's, [`VfxBound`](sapphire_look::VfxBound)) to the eye, in metres. Past `thin` an effect's CPU
 /// emitters fire every second particle and its stateless instances draw every second slot; past `stop` its emitters
 /// fire none and its particles, CPU and stateless, draw nothing. Coming back it takes its level again only
-/// `hysteresis` metres inside each distance, so an effect on a line doesn't flicker between two. Its ribbons, meshes,
-/// decals and bends draw at every level: they're whole draws, under caps of their own, and a decal may be a
-/// telegraph. Presentation alone: no simulation reads an effect's particles.
+/// `hysteresis` metres inside each distance, so an effect on a line doesn't flicker between two. This includes particles
+/// forming ribbons and beams, mesh particles and sprite bends. Weapon trails, independent mesh layers and their
+/// distortion, and decals draw at every level under their own caps, so a telegraph remains visible. Presentation
+/// alone: no simulation reads an effect's particles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxLevels {
     pub thin: f32,

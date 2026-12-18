@@ -128,6 +128,8 @@ pub struct EffectHandle {
 struct EmitterState {
     /// A burst has fired.
     fired: bool,
+    /// A burst with none left can release its bending places while another emitter keeps playing.
+    live: u32,
     /// Fractions of a particle a rate, or a rate a meter, has owed since its last one.
     owed: f32,
     /// Seconds to go before it starts, or before a repeat's next burst.
@@ -452,7 +454,7 @@ pub struct VfxWorld {
     has_lights: bool,
     /// Each effect's places under the cap on particles' bends (M6 N13): its bending emitters' most particles alive at
     /// once, summed, which it holds whole while it plays ([`Self::admit_bends`]); and whether any effect has one.
-    bend_places: Vec<u32>,
+    bend_places: Vec<u64>,
     has_bends: bool,
     /// The frame being written's lights (M6 N13): each slot's emitters' particles summed, [`MAX_EMITTERS`] a slot,
     /// and the lights they cast before the cap, at most one an emitter a slot. Sized with the slots, so a frame
@@ -1257,6 +1259,7 @@ impl VfxWorld {
                     queue.meet(events, EventTrigger::Death, pending(particle));
                 }
                 slot.particles -= 1;
+                slot.emitters[usize::from(particle.emitter)].live -= 1;
                 particles.swap_remove(index);
                 continue;
             }
@@ -1346,6 +1349,7 @@ impl VfxWorld {
                 let eligible = count.saturating_sub(first).div_ceil(stride);
                 state.odd ^= count % 2 == 1;
                 let born = room.min(eligible as usize);
+                state.live += born as u32;
                 let start = if active == 1.0 { from } else { to.lerp(from, active) };
                 for birth_index in 0..born {
                     let origin = if along {
@@ -1412,6 +1416,7 @@ impl VfxWorld {
             let mut rng = event_stream(&slot.events, event.key, number);
             let room = (budget.max_particles as usize).saturating_sub(particles.len());
             let born = room.min(count as usize);
+            slot.emitters[target].live += born as u32;
             for child in 0..born {
                 let key = child_key(event.key, number, child as u32);
                 let at = Born {
@@ -1520,8 +1525,23 @@ impl VfxWorld {
         let before = frame.stats.reserved_sprite_bends.max(frame.sprite_bends.len() as u32);
         let room = max_bends.saturating_sub(before);
         let mut left = room;
-        let Self { slots, bend_places, by_age, .. } = self;
-        let places_of = |slot: &Slot| bend_places.get(usize::from(slot.effect)).copied().unwrap_or(0);
+        let Self { slots, bend_places, by_age, library, .. } = self;
+        let places_of = |slot: &Slot| {
+            let mut places = bend_places[usize::from(slot.effect)];
+            if places != 0 {
+                let emitters = &library.effects()[usize::from(slot.effect)].emitters;
+                for (emitter, state) in emitters.iter().zip(&slot.emitters) {
+                    if state.fired
+                        && state.live == 0
+                        && emitter.render.is_bend()
+                        && let Spawn::Burst { count } = emitter.spawn
+                    {
+                        places = places.saturating_sub(u64::from(count));
+                    }
+                }
+            }
+            places.min(u64::from(u32::MAX)) as u32
+        };
         for &index in by_age.iter() {
             let slot = &mut slots[usize::from(index)];
             if slot.bends_admitted {
@@ -2492,8 +2512,8 @@ fn lit_of(library: &EffectLibrary) -> Vec<u8> {
 
 /// Each effect's places under the cap on particles' bends (M6 N13, [`Effect::most_bending`]), by its place in
 /// `library`: past `u32::MAX`, more than any cap holds.
-fn bend_places_of(library: &EffectLibrary) -> Vec<u32> {
-    library.effects().iter().map(|effect| effect.most_bending().min(u64::from(u32::MAX)) as u32).collect()
+fn bend_places_of(library: &EffectLibrary) -> Vec<u64> {
+    library.effects().iter().map(Effect::most_bending).collect()
 }
 
 /// The most each mesh emitter of each of `library`'s effects keeps alive (M6 N7, `events::most_alive`), by its place,

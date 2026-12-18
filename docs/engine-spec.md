@@ -1280,7 +1280,7 @@ pub struct FramePacket {
 | `sapphire_assets` | L2 | Handles, packs, async loading, residency, hot reload | `zstd`, `lz4_flex`, `blake3` | M1 |
 | `sapphire_look` | L2 | The frame's look as plain data (light, sky, ambient, fog, post's input) and the CPU models of how the renderer draws it, shared by the renderer, time of day and tools | `glam` | M1 |
 | `sapphire_rhi` | L2 | wgpu device and feature tiers, uploads, pools, pipeline cache | `wgpu`, `wgpu-profiler` | M0 |
-| `sapphire_render` | L3 | Frame graph, anime character and environment renderers, sky, post, upscaling | `sapphire_rhi`, `wesl`, `naga`, `encase`, `bytemuck` | M1–M3 |
+| `sapphire_render` | L3 | Frame graph, character and environment renderers, sky, post, upscaling. [`ShaderSources::program_at`](../crates/sapphire_render/src/shaders.rs) joins each program’s ordered WGSL files with newlines, selecting the precision variant. | `sapphire_rhi`, `sapphire_look`, `bytemuck` | M1–M3 |
 | `sapphire_tod` | L3 | Time of day's model: keys, timelines, looks and how they blend | `serde`, `bevy_reflect` | M1 |
 | `sapphire_moves` | L2 | Moves as data: the documents a person writes and their cooked form, with frame data, baked root motion and hit-volume tables. The cooker can link it. | `rkyv`, `serde` | M2 |
 | `sapphire_anim` | L3 | Skeletal runtime, anim graph, IK, spring bones (cloth later) | Our own, on `glam` | M2 |
@@ -1303,7 +1303,6 @@ pub struct FramePacket {
 | `sapphire_camera` | L4 | The camera director: rigs, sphere-cast collision, springs on its own clock, shakes | — | M2 |
 | `sapphire_controls` | L5 | Combat's bindings, the mapping from each frame's input to each tick's, and the pause | `sapphire_input`, `sapphire_gameplay` | M2 |
 | `sapphire_cues` | L5 | What a gameplay cue fires: effects, sound, shake, screen effects and rumble, from one table in one frame | `sapphire_gameplay`, `sapphire_audio`, `sapphire_vfx`, `sapphire_camera`, `sapphire_world` | M2 |
-| `sapphire_stage` | L5 | What turns a simulation and cooked content into a `FramePacket`, shared by the sandbox, the game and the editor's viewport ([m3-plan.md](m3-plan.md), S1) | — | M3 |
 | `sapphire_sequencer` | L4 | Plays a timeline's presentation as plain values for cutscenes and skill cinematics (dialogue moved to `sapphire_dialogue` in M3 Q2) | — | M3 |
 | `sapphire_script` | L4 | Luau VM, sandbox, generated bindings | `mlua` (`luau`) | M3 |
 | `sapphire_bytecode` | L2 | A script as cooked data: its `.sscript` format, the scan that refuses what a replay can't survive, and with its `compile` feature the pinned compiler. The cooker and the asset server read it with no VM. | `mlua` (`luau`), behind `compile` | M3 |
@@ -1312,7 +1311,7 @@ pub struct FramePacket {
 | `sapphire_loc` | L2 | Runs those tables: plurals, numbers, the live switch, font family chains | `icu_plurals`, `icu_decimal` (`fluent-syntax` at cook) | M3 |
 | `sapphire_patch` | L4 | Signed release manifests, download and install of changed blocks | `ureq`, `rustls`, `rustls-platform-verifier`, `webpki-roots` (Android), `ed25519-dalek` ([m4-plan.md](m4-plan.md) §3) | M4 |
 | `sapphire_online` | L4 | Accounts, server-authoritative economy (later) | `reqwest` | later |
-| `sapphire_stage` | L5 | A stage: the scene, the content and the renderer on one device, stepped and drawn into a texture or a window, with what plays there a `SceneShow` of the caller's | `sapphire_render`, `sapphire_world`, `sapphire_gameplay`, `sapphire_assets` | M3 |
+| `sapphire_stage` | L5 | Turns a simulation, cooked content and the caller’s `SceneShow` into a `FramePacket` and draws it to a texture or window for the sandbox, game or editor viewport ([S1](m3-plan.md)) | `sapphire_render`, `sapphire_world`, `sapphire_gameplay`, `sapphire_assets` | M3 |
 | `game_flow` | L6 | The game's flow from the title through a run's beats to a defeat or a win, its save, and the show that stands it on a stage (§5.30) | `game_combat`, `game_ui`, `sapphire_save` | M3 |
 | `sapphire_pipeline` | Tools | Importers, cookers, cache, packer | `gltf`, `ufbx`, `ctt`, `ktx2`, `meshopt` | M1 |
 | `sapphire_soundgen` | Tools | Synthesizes the placeholder music stems and voice lines from `tools/sounds/*.sound.ron` into `content/audio/generated/` | `vorbis_rs` | M3, specs M4 |

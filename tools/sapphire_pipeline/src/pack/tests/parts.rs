@@ -73,6 +73,26 @@ fn a_pack_that_fits_is_one_part() {
     assert!(cut.parts.len() > 1 && cut.stamp != [0; 8]);
 }
 
+#[test]
+fn a_lone_oversized_unit_writes_an_ordinary_pack() {
+    let id = AssetId::from_bytes([7; 16]);
+    let cap = PACK_OVERHEAD + 512;
+    let mut assets = vec![stored(id, AssetKind::Texture, 1024, 1)];
+    for levels in 0..=1 {
+        if levels == 1 {
+            assets.push(stored(TextureLevel::id(id, 0), AssetKind::TextureLevel, 1024, 2));
+        }
+        let files = written(&assets, cap);
+        assert_eq!(files, written(&assets, 4096));
+        let reader = PackReader::new(&files[0]).unwrap();
+        for asset in &assets {
+            assert_eq!(*blake3::hash(&reader.read(asset.id).unwrap()).as_bytes(), asset.hash);
+        }
+    }
+    assets.push(stored(AssetId::from_bytes([8; 16]), AssetKind::Mesh, 1024, 3));
+    assert_eq!(written(&assets, cap).len(), 2);
+}
+
 /// Every asset is in one part, a texture's levels with it, and every part's file fits the cap.
 #[test]
 fn a_cut_never_splits_a_texture_from_its_levels_and_each_part_fits() {

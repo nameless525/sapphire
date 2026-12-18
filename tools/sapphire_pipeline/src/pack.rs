@@ -1201,7 +1201,9 @@ pub fn cut<'a>(assets: impl Iterator<Item = &'a PackAsset>, cap: u64) -> Result<
         members.sort_unstable();
     }
     shape.update(&(parts.len() as u32).to_le_bytes());
-    let stamp = *shape.finalize().as_bytes().first_chunk().expect("8 bytes");
+    // A single oversized unit also writes the ordinary one-part header.
+    let stamp =
+        if parts.len() == 1 { [0; 8] } else { *shape.finalize().as_bytes().first_chunk().expect("8 bytes") };
     Ok(Cut { parts, stamp })
 }
 

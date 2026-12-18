@@ -1097,7 +1097,7 @@ pub enum CookError {
         #[source]
         source: Box<FoliageCookError>,
     },
-    #[error("foliage document {} names {id} in `{field}`, which is not a static mesh of this content tree", path.display())]
+    #[error("foliage document {} names {id} in `{field}`, which must be a static mesh baked with `foliage` and drawing a foliage material on LOD0", path.display())]
     FoliageReference { path: PathBuf, field: String, id: AssetId },
     #[error("failed to cook locale {}", path.display())]
     Locale {
@@ -5201,8 +5201,7 @@ fn source_dependencies(
             let hash = file_hash(&document.image_path(path), assets.files)?;
             Ok(vec![Dependency::File { path: document.image, hash }])
         }
-        // It reads nothing else, but each kind's mesh is held to a static mesh of the tree on every cook (M6
-        // G1a): a renderer instances it, so it has no skeleton.
+        // A single incompatible model would reject the renderer's whole list of kinds.
         ImportSettings::Foliage(_) => {
             let document = assets.reads.foliage_document(source.hash, || {
                 foliage::read(bytes()?).map_err(|source| CookError::FoliageDocument {
@@ -5210,38 +5209,36 @@ fn source_dependencies(
                     source: Box::new(source),
                 })
             })?;
+            let mut dependencies = Vec::new();
+            let mut seen = HashSet::new();
             for (index, kind) in document.kinds.iter().enumerate() {
-                let id = kind.model.mesh();
-                if !assets.get(id).is_some_and(Planned::is_static_mesh) {
-                    let field = format!("kinds[{index}].model");
-                    return Err(CookError::FoliageReference { path: path.to_owned(), field, id });
+                let model = kind.model.mesh();
+                // Each atlas reads just its own kind. The document checks every model, even on a cache hit.
+                if matches!(part, Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } if *mesh != model)
+                    || !seen.insert(model)
+                {
+                    continue;
                 }
+                let invalid = || CookError::FoliageReference {
+                    path: path.to_owned(),
+                    field: format!("kinds[{index}].model"),
+                    id: model,
+                };
+                if !assets.get(model).is_some_and(Planned::is_static_mesh) {
+                    return Err(invalid());
+                }
+                let read = probes::field_dependencies(model, |id| assets.probe_input(id))
+                    .map_err(probe_error(path))?
+                    .ok_or_else(invalid)?;
+                dependencies.extend(read);
             }
-            match part {
-                // An impostor map reads its tree's mesh and materials as cooked (M6 W16).
-                Part::Impostor { mesh, .. } | Part::ImpostorLevel { mesh, .. } => {
-                    probes::impostor_dependencies(*mesh, |id| assets.probe_input(id))
-                        .map_err(probe_error(path))
-                }
-                _ => {
-                    let mut dependencies = Vec::new();
-                    // Its kinds name their atlases by the document's ID.
-                    if document.impostor_kinds().next().is_some() {
-                        let path = format!("#impostors of {id}");
-                        dependencies.push(Dependency::File { path, hash: blake3::hash(b"") });
-                    }
-                    // A kind naming a palette (M6 G4b) reads its model's materials, as the impostors' bake does.
-                    for kind in document.kinds.iter().filter(|kind| kind.palette.is_some()) {
-                        let input = |id| assets.probe_input(id);
-                        let read = probes::impostor_dependencies(kind.model.mesh(), input)
-                            .map_err(probe_error(path))?;
-                        dependencies.extend(read);
-                    }
-                    dependencies.sort_by(|a, b| format!("{a:?}").cmp(&format!("{b:?}")));
-                    dependencies.dedup();
-                    Ok(dependencies)
-                }
+            if *part == Part::Own && document.impostor_kinds().next().is_some() {
+                let path = format!("#impostors of {id}");
+                dependencies.push(Dependency::File { path, hash: blake3::hash(b"") });
             }
+            dependencies.sort_by_key(|dependency| format!("{dependency:?}"));
+            dependencies.dedup();
+            Ok(dependencies)
         }
         ImportSettings::CharacterMap(settings, _) => {
             let inputs = character_maps::inputs(settings.kind(), bytes()?).map_err(map_error(path))?;

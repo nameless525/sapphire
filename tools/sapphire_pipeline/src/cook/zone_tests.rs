@@ -2450,9 +2450,15 @@ pub(super) fn foliage_tree(name: &str, data: &str) -> (Tree, PathBuf, PathBuf) {
     let tree = tree(name);
     let colliders = tree.write("arena.colliders.ron", NAV_COLLIDERS.as_bytes());
     tree.sidecar(&colliders, COLLIDERS, ImportSettings::Colliders(Default::default()));
+    let leaves = AssetId::from_bytes([0xa4; 16]);
+    let text = sapphire_serialize::to_ron(&sapphire_assets::material::FoliageMaterial::default()).unwrap();
+    let material = tree.write("plants/leaf.material.ron", text.as_bytes());
+    tree.sidecar(&material, leaves, ImportSettings::Material(Default::default()));
     for (name, id) in ["oak", "fern", "clump"].into_iter().zip(PLANTS) {
         let mesh = tree.write(&format!("plants/{name}.glb"), &piece_glb(1.0));
-        tree.sidecar(&mesh, id, ImportSettings::Gltf(MeshSettings::default()));
+        let mut settings = MeshSettings { foliage: Some(Default::default()), ..Default::default() };
+        settings.materials.insert("#default".into(), leaves);
+        tree.sidecar(&mesh, id, ImportSettings::Gltf(settings));
     }
     let foliage = tree.write("grove.foliage.ron", grove_text().as_bytes());
     tree.sidecar(&foliage, FOLIAGE, ImportSettings::Foliage(Default::default()));
@@ -2738,6 +2744,19 @@ fn what_a_zone_gets_wrong_about_foliage_is_named() {
     tree.write_at(&foliage, grove_text().replace(&PLANTS[1].to_string(), &WOOD.to_string()).as_bytes());
     let text = refused("a material for a mesh", &tree);
     assert!(text.contains("kinds[1].model") && text.contains("static mesh"), "{text}");
+
+    // Change only a warm cover's sidecar, with neither a palette nor an impostor on that kind.
+    let (tree, _, _) = foliage_tree("zone-bare-cover", &placements());
+    tree.cook();
+    let fern = tree.content().join("plants/fern.glb");
+    let mut settings = MeshSettings::default();
+    for baked in [false, true] {
+        settings.foliage = baked.then(Default::default);
+        settings.materials.insert("#default".into(), WOOD);
+        tree.sidecar(&fern, PLANTS[1], ImportSettings::Gltf(settings.clone()));
+        let text = refused("an incompatible cover", &tree);
+        assert!(text.contains("kinds[1].model") && text.contains(&PLANTS[1].to_string()), "{text}");
+    }
 
     // A zone naming as its foliage something that isn't one.
     let (tree, _, _) = foliage_tree("zone-foliage-not-foliage", &placements());

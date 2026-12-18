@@ -200,15 +200,20 @@ pub struct ProbeInput<'a> {
 #[derive(Debug, Default)]
 pub struct MeshSlots<'a> {
     cache: Option<&'a Cache>,
-    kept: Mutex<HashMap<(PathBuf, CacheKey), MaterialIds>>,
+    kept: Mutex<HashMap<(PathBuf, CacheKey), Arc<MaterialIds>>>,
 }
 
 /// A cooked mesh's slots' material assets, in slot order, as [`MeshSlots`] keeps them.
-type MaterialIds = Arc<Vec<AssetId>>;
+#[derive(Debug, Serialize, Deserialize)]
+struct MaterialIds {
+    all: Vec<AssetId>,
+    /// Nonempty LOD0 submeshes of a static foliage mesh, in draw order.
+    field: Vec<AssetId>,
+}
 
 /// The stage that reads a cooked mesh's slots' materials, what [`MeshSlots`] keeps in the cache: bump it when
 /// [`material_ids`] reads otherwise.
-pub(crate) const MESH_SLOTS: Stage = Stage { name: "mesh slots' materials", version: 1 };
+pub(crate) const MESH_SLOTS: Stage = Stage { name: "mesh slots' materials", version: 2 };
 
 impl<'a> MeshSlots<'a> {
     /// What reads cooked meshes' slots, kept in `cache` too.
@@ -223,7 +228,7 @@ impl<'a> MeshSlots<'a> {
         path: &Path,
         key: CacheKey,
         hash: Option<blake3::Hash>,
-    ) -> Result<MaterialIds, ProbeCookError> {
+    ) -> Result<Arc<MaterialIds>, ProbeCookError> {
         let entry = (path.to_owned(), key);
         if let Some(ids) = self.kept.lock().unwrap_or_else(PoisonError::into_inner).get(&entry) {
             return Ok(Arc::clone(ids));
@@ -234,7 +239,7 @@ impl<'a> MeshSlots<'a> {
             (Some(cache), Some(hash)) => cache
                 .get(&CacheKey::parsed(&hash, MESH_SLOTS))
                 .map_err(cache_error)?
-                .and_then(|bytes| postcard::from_bytes::<Vec<AssetId>>(&bytes).ok()),
+                .and_then(|bytes| postcard::from_bytes::<MaterialIds>(&bytes).ok()),
             _ => None,
         };
         // Two threads asking at once may both read it: either reading is the same.
@@ -367,15 +372,29 @@ fn by_key(keys: BTreeMap<AssetId, CacheKey>) -> Vec<Dependency> {
     keys.into_iter().map(|(id, key)| Dependency::Asset { id, key }).collect()
 }
 
-/// What a tree's impostor atlas reads (M6 W16): its mesh and every material its slots name, by their keys
-/// (a material's holds its textures'). Checks that the mesh is one of the tree's, cooked.
-pub(crate) fn impostor_dependencies<'a>(
+/// What a field kind and its impostor read: its mesh and every material its slots name.
+/// None if the renderer cannot draw the cooked mesh in the field.
+pub(crate) fn field_dependencies<'a>(
+    mesh: AssetId,
+    input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+) -> Result<Option<Vec<Dependency>>, ProbeCookError> {
+    let (path, key, hash, slots) = cooked_mesh_slots(mesh, &input)?;
+    for &id in &slots.material_ids(path, key, hash)?.field {
+        if foliage_document(id, &input)?.is_some() {
+            return impostor_dependencies(mesh, input).map(Some);
+        }
+    }
+    Ok(None)
+}
+
+/// The mesh and every material its slots name, including slots unused by LOD0.
+fn impostor_dependencies<'a>(
     mesh: AssetId,
     input: impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<Vec<Dependency>, ProbeCookError> {
     let (path, key, hash, slots) = cooked_mesh_slots(mesh, &input)?;
     let mut dependencies = vec![Dependency::Asset { id: mesh, key }];
-    for &id in slots.material_ids(path, key, hash)?.iter() {
+    for &id in &slots.material_ids(path, key, hash)?.all {
         if let Some((_, key)) = input(id).and_then(|material| material.cooked) {
             dependencies.push(Dependency::Asset { id, key });
         }
@@ -401,7 +420,7 @@ pub fn scene_dependencies<'a>(
         }
         let (path, key, hash, slots) = cooked_mesh_slots(mesh, &input)?;
         cooked.insert(mesh, key);
-        for &id in slots.material_ids(path, key, hash)?.iter() {
+        for &id in &slots.material_ids(path, key, hash)?.all {
             if let Some((_, key)) = input(id).and_then(|material| material.cooked) {
                 cooked.insert(id, key);
             }
@@ -536,14 +555,26 @@ fn mesh_of(path: &Path, bytes: &[u8]) -> Result<Mesh, ProbeCookError> {
 }
 
 /// The material assets a mesh's slots name.
-fn material_ids(mesh: &Mesh) -> Vec<AssetId> {
-    mesh.materials
+fn material_ids(mesh: &Mesh) -> MaterialIds {
+    let all = mesh
+        .materials
         .iter()
         .filter_map(|slot| match slot.material {
             SlotMaterial::Asset(id) => Some(id),
             SlotMaterial::Embedded(_) => None,
         })
-        .collect()
+        .collect();
+    let mut field = Vec::new();
+    if !mesh.streams.foliage.is_empty() && mesh.skin.is_none() && mesh.morph_targets.is_empty() {
+        for submesh in &mesh.lods[0].submeshes {
+            if submesh.index_count > 0
+                && let SlotMaterial::Asset(id) = mesh.materials[submesh.material as usize].material
+            {
+                field.push(id);
+            }
+        }
+    }
+    MaterialIds { all, field }
 }
 
 /// The world-space triangles of every mesh, LOD0, with their slots' materials and their

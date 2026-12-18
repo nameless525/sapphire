@@ -171,7 +171,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 8: M6 C13, the `fbx-set-name`, `fbx-material-property` and `fbx-srgb-ids` rules.
 /// 9: M6 C14, the `lod-names` rule.
 /// 10: measure shared meshes against the owner's skeleton on each cook.
-pub const CHECKER: Stage = Stage { name: "content check", version: 10 };
+/// 11: a field model must bake foliage and bind a foliage material.
+pub const CHECKER: Stage = Stage { name: "content check", version: 11 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -1679,9 +1680,23 @@ impl<'a> Checker<'a> {
                     })?,
                     None => false,
                 };
-                if !is_static {
+                let mut foliage = false;
+                if is_static
+                    && let Some(settings) = self.by_id[&id].meta.importer.mesh()
+                    && settings.foliage.is_some()
+                {
+                    for material in settings.materials.values().filter_map(|id| self.by_id.get(id)) {
+                        if matches!(material.meta.importer, ImportSettings::Material(_))
+                            && matches!(read_material(material, self.files)?, AnyMaterialDocument::Foliage(_))
+                        {
+                            foliage = true;
+                            break;
+                        }
+                    }
+                }
+                if !foliage {
                     let message = format!(
-                        "`kinds[{index}].model`: {id} isn't a static mesh source of this content tree"
+                        "`kinds[{index}].model`: {id} must be a static mesh baked with `foliage` and bound to a foliage material"
                     );
                     self.find(asset, Rule::FoliageDocument, None, message);
                 }

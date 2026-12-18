@@ -163,6 +163,38 @@ fn a_launch_confirmed_on_a_release_the_disk_has_left_removes_nothing() {
     assert!(cleaned.removed > 0 && cleaned.left == 0, "{cleaned:?}");
 }
 
+/// A lost boot can retry on its original host even if a background installer
+/// switched releases before the game adopted its new host.
+#[test]
+fn a_content_view_keeps_its_verified_manifest_with_its_packs_across_a_commit() {
+    let dir = TestDir::new("pinned_manifest");
+    let (first, second, third) = (first_release(), second_release(), third_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().unwrap();
+    let shipped = sapphire_platform::Host::with_content_at(&app.shipped);
+    let mut running = app.open();
+    let old = shipped.content().with_files_over(running.files_over()).unwrap();
+    let signed = old.read("release.smanifest").unwrap();
+
+    stage(&app.staging, &second, &third, 3);
+    app.install().unwrap();
+    running.confirm_launch().unwrap();
+    assert_eq!(running.version(), 2);
+    let again = shipped.content().with_files_over(running.files_over()).unwrap();
+    let fresh = shipped.content().with_files_over(app.open().files_over()).unwrap();
+    assert_ne!(fresh.read("release.smanifest").unwrap(), signed);
+    assert_ne!(second.packs["shared"], third.packs["shared"]);
+    assert_eq!(fresh.read("shared.spack").unwrap(), third.packs["shared"]);
+    for view in [old, again] {
+        assert_eq!(view.read("release.smanifest").unwrap(), signed);
+        let mut bytes = vec![0; signed.len()];
+        view.open_reader("release.smanifest").unwrap().read_exact_at(0, &mut bytes).unwrap();
+        assert_eq!(bytes, signed);
+        assert_eq!(view.read("shared.spack").unwrap(), second.packs["shared"]);
+    }
+}
+
 /// What a shipped directory was asked: opens and reads at offsets, by path.
 #[derive(Clone, Default)]
 struct Asked {

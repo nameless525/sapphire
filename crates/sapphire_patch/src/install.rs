@@ -5,10 +5,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sapphire_assets::manifest::{self, Manifest, ManifestError, PublicKey, ReleasedFile, ReleasedPack};
 use sapphire_assets::pack::{self, Block, HEADER_LEN, PackHeader, Toc};
-use sapphire_platform::{ContentFs, ContentReader, OsSteps, ReplaceSteps, durable_replace_with};
+use sapphire_platform::{
+    ContentFs, ContentReader, ContentSource, OsSteps, ReplaceSteps, durable_replace_with,
+};
 
 use crate::download::{Room, table};
 use crate::plan::{Installed, InstalledError};
@@ -241,6 +244,14 @@ const PART: &str = "part";
 const PACKS: &str = "packs";
 const FILES: &str = "files";
 
+/// The manifest and its exact signed bytes, selected together even if another
+/// installer replaces the release pointer before the first mount.
+#[derive(Debug)]
+struct Patch {
+    manifest: Manifest,
+    signed: Arc<[u8]>,
+}
+
 /// An app's content: what it shipped with, and the patches installed over it in a directory of its own (see
 /// the [crate docs](crate) for the layout and the guarantees).
 #[derive(Debug)]
@@ -251,7 +262,7 @@ pub struct Installation<S> {
     /// What the app shipped and where the root keeps the rest.
     layout: Layout,
     /// The installed patch's release, if it's the current one.
-    patch: Option<Manifest>,
+    patch: Option<Patch>,
     /// The patch's release the app opened, if any: what this process may have mounted, which a release it
     /// installs since doesn't change.
     opened: Option<Manifest>,
@@ -286,8 +297,8 @@ impl<S: Shipped> Installation<S> {
         let layout = Layout { shipped_release, shipped_optional, root: root.to_owned() };
         let mut installation =
             Self { shipped, root_keys: root_keys.to_vec(), layout, patch: None, opened: None };
-        installation.reload();
-        installation.opened = installation.patch.clone();
+        installation.patch = installation.launch_patch();
+        installation.opened = installation.patch.as_ref().map(|patch| patch.manifest.clone());
         Ok(installation)
     }
 
@@ -302,7 +313,7 @@ impl<S: Shipped> Installation<S> {
     /// patch that lost a file starts nothing of its own. An optional group the install doesn't hold never fails a
     /// release (M6 U13b).
     pub fn current(&self) -> &Manifest {
-        self.patch.as_ref().unwrap_or(&self.layout.shipped_release)
+        self.patch.as_ref().map_or(&self.layout.shipped_release, |patch| &patch.manifest)
     }
 
     /// The current release's optional groups (M6 U13b), in name order: each one's size from the manifest, so they
@@ -352,11 +363,11 @@ impl<S: Shipped> Installation<S> {
     }
 
     /// What the current release placed over the shipped content, by content path: each pack installed under
-    /// the root (`<name>.spack`), each file (its path), and the root's manifest (`release.smanifest`) if the
+    /// the root (`<name>.spack`), each file (its path), and the verified manifest snapshot (`release.smanifest`) if the
     /// current release is a patch's; of an optional group, only one the install holds (M6 U13b), so a group
     /// fetched over the shipped release is placed over it too. What `ContentFs::with_files_over` takes, so the
     /// patch's packs mount over the shipped ones.
-    pub fn files_over(&self) -> Vec<(String, PathBuf)> {
+    pub fn files_over(&self) -> Vec<(String, ContentSource)> {
         let current = self.current();
         let held = self.held_groups();
         let packs = current
@@ -365,15 +376,15 @@ impl<S: Shipped> Installation<S> {
             .filter(|pack| pack.group.as_ref().is_none_or(|group| held.contains(group)))
             .map(|pack| (pack::file_name(&pack.name), self.pack_location(pack)));
         let files = current.files.iter().map(|file| (file.path.clone(), self.file_location(file)));
-        let mut over: Vec<(String, PathBuf)> = packs
+        let mut over: Vec<(String, ContentSource)> = packs
             .chain(files)
             .filter_map(|(path, location)| match location {
-                Location::Patched(file) => Some((path, file)),
+                Location::Patched(file) => Some((path, ContentSource::File(file))),
                 Location::Shipped => None,
             })
             .collect();
-        if self.patch.is_some() {
-            over.push((manifest::FILE_NAME.to_owned(), self.root().join(manifest::FILE_NAME)));
+        if let Some(patch) = &self.patch {
+            over.push((manifest::FILE_NAME.to_owned(), ContentSource::Snapshot(patch.signed.clone())));
         }
         over
     }
@@ -667,18 +678,16 @@ impl<S: Shipped> Installation<S> {
             return Ok(Cleaned::default());
         }
         let _lock = self.lock()?;
-        let (standing, version) = (self.patch.clone(), self.version());
-        // Another installation may have installed a release since this one read the disk.
-        self.reload();
-        if self.version() != version {
+        // A boot may still be using its previous view after a device loss.
+        // Leave both releases intact until a launch on the new one succeeds.
+        let disk = self.launch_patch();
+        if disk.as_ref().map(|patch| &patch.signed) != self.patch.as_ref().map(|patch| &patch.signed) {
             tracing::info!(
                 target: "sapphire::patch",
-                version,
-                on_disk = self.version(),
+                version = self.version(),
+                on_disk = disk.as_ref().map(|patch| patch.manifest.version),
                 "the launch stands on a release the disk has left; the next launch clears what it leaves"
             );
-            // The release its holder stands on stays this installation's.
-            self.patch = standing;
             return Ok(Cleaned::default());
         }
         let mut cleaned = Cleaned::default();
@@ -725,19 +734,19 @@ impl<S: Shipped> Installation<S> {
     }
 
     /// Reads which release is current from the disk again.
-    fn reload(&mut self) {
-        self.patch = match self.read_patch() {
+    fn launch_patch(&self) -> Option<Patch> {
+        match self.read_patch() {
             Ok(patch) => patch,
             Err(why) => {
                 let root = self.root().display();
                 tracing::warn!(target: "sapphire::patch", root = %root, why, "the installed patch isn't used");
                 None
             }
-        };
+        }
     }
 
     /// The installed patch's release, if there is one and it's usable (see [`Self::current`]).
-    fn read_patch(&self) -> Result<Option<Manifest>, String> {
+    fn read_patch(&self) -> Result<Option<Patch>, String> {
         let path = self.root().join(manifest::FILE_NAME);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -771,7 +780,7 @@ impl<S: Shipped> Installation<S> {
                 return Err(format!("{} is missing or the wrong size", path.display()));
             }
         }
-        Ok(Some(patch))
+        Ok(Some(Patch { manifest: patch, signed: bytes.into() }))
     }
 
     /// Where any release keeps `pack` ([`Layout::pack_location`]).

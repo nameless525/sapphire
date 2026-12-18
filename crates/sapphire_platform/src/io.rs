@@ -134,7 +134,7 @@ fn read_exact_at(file: &File, mut offset: u64, mut buf: &mut [u8]) -> io::Result
 impl ContentFs {
     /// Opens a content file for positioned reads: a plain file where content is a directory
     /// (desktop, iOS), an SDL stream inside the APK (Android). Path rules are [`Self::open`]'s.
-    /// A file a patch placed over the content ([`Self::with_files_over`]) is a plain file everywhere.
+    /// A patch may place a disk file or a snapshot over the content ([`Self::with_files_over`]).
     pub fn open_reader(&self, path: &str) -> Result<ContentReader, ContentError> {
         let read_error = |source| ContentError::Read { path: path.to_owned(), source };
         crate::content::validate_path(path)?;
@@ -144,21 +144,22 @@ impl ContentFs {
         if let Some(file) = self.file_over(path) {
             return ContentReader::file(opened(File::open(file))?).map_err(read_error);
         }
-        if cfg!(target_os = "android") {
+        if cfg!(target_os = "android") || self.has_snapshot(path) {
             return ContentReader::stream(self.open(path)?).map_err(read_error);
         }
         ContentReader::file(opened(File::open(format!("{}{path}", self.root())))?).map_err(read_error)
     }
 
     /// Where the content file `path` is a plain file on the device's filesystem, if it is: the file a patch placed
-    /// over it, or the file under the content's directory (desktop, iOS); none inside the APK (Android), or for a
+    /// over it, or the file under the content's directory (desktop, iOS); none for snapshots, APK assets, or a
     /// path [`Self::open`] refuses. What a patch clones a part from (M6 K2b). It needn't exist.
     pub fn local_path(&self, path: &str) -> Option<std::path::PathBuf> {
         crate::content::validate_path(path).ok()?;
         if let Some(file) = self.file_over(path) {
             return Some(file.to_owned());
         }
-        (!cfg!(target_os = "android")).then(|| std::path::PathBuf::from(format!("{}{path}", self.root())))
+        (!cfg!(target_os = "android") && !self.has_snapshot(path))
+            .then(|| std::path::PathBuf::from(format!("{}{path}", self.root())))
     }
 }
 

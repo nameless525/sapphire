@@ -1860,15 +1860,27 @@ fn console_panel(
             )
         });
         submit = enter;
+        let mut replaced = false;
         if tab {
             match console.complete(input, cvars) {
-                Completion::Extended(completed) => *input = completed,
+                Completion::Extended(completed) => {
+                    *input = completed;
+                    replaced = true;
+                }
                 Completion::Candidates(candidates) => console.print_candidates(&candidates),
                 Completion::None => {}
             }
         }
         if up || down {
             *input = console.recall(up).unwrap_or_default().to_owned();
+            replaced = true;
+        }
+        if replaced {
+            // The same widget keeps its cursor across passes. Position it before this pass's text events.
+            use egui::text::{CCursor, CCursorRange};
+            let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(input.chars().count()))));
+            egui::TextEdit::store_state(ui.ctx(), id, state);
         }
     }
     let response = ui.add(
@@ -1892,6 +1904,8 @@ fn console_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Event, Key};
+    use sapphire_core::cvar::Cvar;
     use sapphire_render::graph::PassTime;
 
     fn timed(passes: &[(&'static str, u64)]) -> GpuTimings {
@@ -1925,5 +1939,51 @@ mod tests {
         assert_eq!(particles_time(&timed(&[(Composite.pass(), 7), (shared, 90)])), us(90));
         let without = after_resolve::shared_pass(&[Composite, Precipitation]);
         assert_eq!(particles_time(&timed(&[(without, 30), (Beams.pass(), 5)])), None);
+    }
+
+    #[test]
+    fn completion_and_history_leave_the_console_caret_at_the_end() {
+        static FILTER: Cvar<f32> = Cvar::with_range("post.filter_strength", 1.0, 0.0, 1.0, "filter");
+        static OTHER: Cvar<f32> = Cvar::with_range("post.sharpness", 1.0, 0.0, 1.0, "sharpness");
+        let mut registry = CvarRegistry::new();
+        registry.register_all(&[&FILTER, &OTHER]).expect("two names");
+        let ctx = egui::Context::default();
+        let mut console = Console::default();
+        let mut input = String::new();
+        let mut focus = true;
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+                console_panel(ui, &mut console, &mut input, &mut focus, &registry);
+            });
+            out.textures_delta.clear();
+            assert!(ctx.memory(|memory| memory.has_focus(Id::unique("sapphire_debug.console.input"))));
+            input.clone()
+        };
+        let press = |key| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let text = |s: &str| Event::Text(s.to_owned());
+
+        frame(vec![]);
+        frame(vec![text("post.fi")]);
+        assert_eq!(frame(vec![press(Key::Tab)]), "post.filter_strength ");
+        assert_eq!(frame(vec![text("0.5")]), "post.filter_strength 0.5");
+        frame(vec![press(Key::Enter)]);
+        assert_eq!(FILTER.get(), 0.5);
+        frame(vec![text("x")]);
+        frame(vec![press(Key::ArrowUp)]);
+        assert_eq!(frame(vec![text("1")]), "post.filter_strength 0.51");
+        frame(vec![press(Key::Enter)]);
+        frame(vec![text("set po")]);
+        assert_eq!(frame(vec![press(Key::Tab)]), "set post.");
+        assert_eq!(frame(vec![press(Key::Tab)]), "set post.");
+        frame(vec![text("fi")]);
+        assert_eq!(frame(vec![press(Key::Tab), text("0.25")]), "set post.filter_strength 0.25");
+        frame(vec![press(Key::Enter)]);
+        assert_eq!(FILTER.get(), 0.25);
     }
 }

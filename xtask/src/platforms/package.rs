@@ -129,6 +129,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     );
     let app = App::load(GAME)?;
     let build = Build::for_package(dev)?;
+    let out = prepare(out, build.number, release)?;
     eprintln!("packaging {} {} for {target}: {build}", app.package, app.version);
     if let Kind::Dev(why) = &build.kind {
         eprintln!("warning: a DEV package, for no store: {why}");
@@ -150,7 +151,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         );
     }
 
-    let claim = BundleClaim::take_in(out.to_owned())?;
+    let claim = BundleClaim::take_in(out)?;
     let stage = claim.staging(target.name())?;
     workspace::remove_dir_if_exists(&stage)?;
     fs::create_dir_all(&stage).with_context(|| format!("failed to create {}", stage.display()))?;
@@ -260,6 +261,19 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     eprintln!("neither the app nor its symbols hold this machine's paths");
     let packaged = claim.publish(&stage)?;
     Ok(packaged.path.clone())
+}
+
+/// Check the enclosing app before cooking. Resolve the caller's output once, before Gradle
+/// and Cargo consume staging paths from their own project directories.
+fn prepare(out: &Path, build: u32, release: Option<&Release>) -> anyhow::Result<PathBuf> {
+    if let Some(release) = release {
+        ensure!(
+            release.min_build <= build,
+            "content requires --min-build {}, newer than the packaged app build {build}",
+            release.min_build
+        );
+    }
+    std::path::absolute(out).with_context(|| format!("resolving package output {}", out.display()))
 }
 
 /// What a package made, by path inside it: the app, the symbols from its link, the modules
@@ -525,6 +539,32 @@ fn copy(from: &Path, to: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::platforms::test_game;
+
+    #[test]
+    fn package_preparation_resolves_output_and_checks_the_enclosing_build() {
+        let relative = Path::new("target/exports with spaces");
+        let absolute = std::env::current_dir().unwrap().join(relative);
+        for out in [relative, absolute.as_path()] {
+            assert_eq!(prepare(out, 42, None).unwrap(), absolute);
+            for min_build in [41, 42, 43] {
+                let release = Release {
+                    version: 1,
+                    expires: "2030-01-01".into(),
+                    min_build,
+                    next_keys: None,
+                    patch_from: None,
+                };
+                let result = prepare(out, 42, Some(&release));
+                if min_build > 42 {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.contains("43") && error.contains("42"), "{error}");
+                } else {
+                    assert_eq!(result.unwrap(), absolute);
+                }
+            }
+        }
+        assert_eq!(prepare(&default_out(), 42, None).unwrap(), default_out());
+    }
 
     #[test]
     fn parses_targets_and_their_hosts() {

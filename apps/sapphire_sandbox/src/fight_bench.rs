@@ -92,7 +92,7 @@ use game_combat::combat::CombatOption;
 use game_combat::fight::NextRun;
 use game_combat::fight::trip::TripPhase;
 use sapphire_stage::FrameLaps;
-use sapphire_stage::audio::{CueSounds, OfflineAudio};
+use sapphire_stage::audio::{CueSounds, OfflineAudio, ShowSounds};
 use sapphire_stage::{LONG_WAIT, RERAISE_WITHIN, TextureStreamingStats, WAIT_BINS, WaitReason};
 
 pub(crate) mod counts;
@@ -927,6 +927,25 @@ pub(crate) fn pipelines(stage: &Stage) -> usize {
     })
 }
 
+/// Prime the zone and any weather thunder before measuring loads in play.
+/// A zone can later change its cues even if it starts silent.
+fn bench_sounds(
+    show: Option<ShowSounds>,
+    zone: bool,
+    ambience: Vec<sapphire_assets::AssetId>,
+) -> Option<ShowSounds> {
+    if show.is_none() && !zone && ambience.is_empty() {
+        return None;
+    }
+    Some(ShowSounds { ambience, ..show.unwrap_or_default() })
+}
+
+fn report_audio(audio: Option<&OfflineAudio>) {
+    if let Some(audio) = audio {
+        tracing::info!(target: LOG_TARGET, stats = ?audio.stats(), thunders = audio.thunders_asked(), "the fight's sound, with no device");
+    }
+}
+
 /// Plays and measures the fight the stage holds, or walks its zone stage's rail (`option` `None`). See the
 /// [module docs](self). `frames` is the least any phase measures, and `startup` what loading took.
 pub(crate) fn run(
@@ -941,7 +960,8 @@ pub(crate) fn run(
     let rate = stage.quality.frame_rate().map_or(TICK_HZ, std::num::NonZero::get);
     let steps = steps_a_frame(rate);
     let settings = stage.quality.fixed_size(options.render_settings(stage.quality.tier_settings()));
-    let audio = match stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load) {
+    let show = stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load);
+    let audio = match bench_sounds(show, stage.scene.zone_on_stage().is_some(), stage.scene.ambience_cues()) {
         Some(sounds) => {
             Some(OfflineAudio::for_show(&sounds, &mut stage.content, &mut stage.renderer, &stage.gpu)?)
         }
@@ -982,6 +1002,7 @@ pub(crate) fn run(
     }
     if let Some(every) = run.draw_every {
         run.phase(Phase::First, frames)?;
+        report_audio(run.audio.as_ref());
         report_bursts(&run.trace, &options.defeat_burst);
         zone::report(run.stage, &run.trace, Phase::First);
         counts::report_drawn(&run.trace, Phase::First, every.get(), &counts::RunBudgets::of(run.stage));
@@ -1004,9 +1025,7 @@ pub(crate) fn run(
     report_bursts(&run.trace, &options.defeat_burst);
     report(&run, options, (width, height), rate, startup);
     let trace = std::mem::take(&mut run.trace);
-    if let Some(audio) = &run.audio {
-        tracing::info!(target: LOG_TARGET, stats = ?audio.stats(), "the fight's sound, with no device");
-    }
+    report_audio(run.audio.as_ref());
     if let Some(path) = &options.bench_trace {
         write_trace(path, &trace)
             .map_err(|error| AppInitError::msg(format!("--bench-trace {}: {error}", path.display())))?;
@@ -1170,6 +1189,7 @@ impl Run<'_> {
         let frame_dt = steps as f32 / TICK_HZ as f32;
         stopwatch.lap();
         if let Some(audio) = &mut self.audio {
+            audio.follow_zone(&stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)?;
             let sounds =
                 CueSounds { scenery: stage.show.fight.scenery(), ..stage.show.fight.show.cue_sounds() };
             audio.update(frame_dt, stage.scene.sound(), sounds);
@@ -1832,6 +1852,21 @@ mod tests {
     use sapphire_render::{DrawListChange, DrawListRebuild};
 
     use super::*;
+
+    #[test]
+    fn the_bench_primes_zone_audio_even_without_combat_cues() {
+        use sapphire_assets::AssetId;
+        let bed = AssetId::from_text("a7000000-0000-4000-8000-000000000001");
+        let thunder = AssetId::from_text("a7000000-0000-4000-8000-000000000002");
+        let hit = AssetId::from_text("a7000000-0000-4000-8000-000000000003");
+        assert!(bench_sounds(None, false, vec![]).is_none());
+        assert_eq!(bench_sounds(None, false, vec![thunder]).unwrap().ambience, [thunder]);
+        for show in [None, Some(ShowSounds { cues: vec![hit], ..ShowSounds::default() })] {
+            let sounds = bench_sounds(show.clone(), true, vec![bed, thunder]).unwrap();
+            assert_eq!(sounds.ambience, [bed, thunder]);
+            assert_eq!(sounds.cues, show.unwrap_or_default().cues);
+        }
+    }
 
     pub(super) fn traced(tick: u64, cpu_us: u64) -> Traced {
         Traced {

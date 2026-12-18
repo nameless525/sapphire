@@ -22,14 +22,14 @@ use sapphire_core::Name;
 use sapphire_dialogue::FlagRegistry;
 use sapphire_gameplay::replay::{RunStart, find_scenario};
 use sapphire_gameplay::{ActorId, DialogueId, EncounterPhase, Simulation, TimelineId};
-use sapphire_save::ProgressStore;
+use sapphire_save::{LoadError, ProgressStore};
 use sapphire_serialize::AssetId;
 
 use crate::LOG_TARGET;
 use crate::document::{FlowDocument, Then, When};
 use crate::flow::{Flow, FlowAction, FlowCommand, FlowState, FlowView, Run};
 use crate::kept::{Kept, KeptStats};
-use crate::progress::{self, Progress};
+use crate::progress::Progress;
 
 /// What a game's content says of its flow, as its manifest names it: the flow, and the flags its registry
 /// names.
@@ -183,6 +183,17 @@ impl RunView<'_> {
     }
 }
 
+/// What the player needs to know about saving before choosing a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveStatus {
+    Ready,
+    Recovered,
+    Incompatible,
+    Damaged,
+    Newer,
+    Unreadable,
+}
+
 /// The game's flow over its runs. See the [module docs](self).
 pub struct Game {
     flow: Flow,
@@ -190,6 +201,7 @@ pub struct Game {
     registered: Vec<Name>,
     /// The save as the game goes on: what a restart stands. `None` until a new game, with no save.
     progress: Option<Progress>,
+    save_status: SaveStatus,
     kept: Option<Kept<ProgressStore<Progress>>>,
     setup: GameSetup,
     /// The timelines a beat can play, by their documents' IDs, and where the run's scenario loads each: its
@@ -217,33 +229,25 @@ impl Game {
     /// What the flow names that the game hasn't got, which only the game can check: a scenario it doesn't
     /// hold, a timeline or dialogue the scenario doesn't load, a flag the registry doesn't name.
     pub fn new(content: FlowContent, mut setup: GameSetup) -> Result<Self, String> {
-        let (timelines, dialogues) = check(&content)?;
+        let loads = check(&content)?;
         // Even an embedded caller supplying both gets a disposable run. New Game writes before tick one.
         if setup.replay.is_some() {
             setup.store = None;
         }
-        let zone = content.document.zone;
-        let saved = setup.store.as_ref().and_then(progress::load).filter(|saved| {
-            let ours = saved.zone == zone;
-            if !ours {
-                tracing::warn!(
-                    target: LOG_TARGET,
-                    saved = %saved.zone,
-                    flow = %zone,
-                    "the save is of another zone than the flow's, so there's nothing to continue"
-                );
-            }
-            ours
-        });
+        let (saved, save_status) = match &setup.store {
+            Some(store) => loads.progress(store, content.document.zone),
+            None => (None, SaveStatus::Ready),
+        };
         let kept = setup.store.clone().map(Kept::new);
         Ok(Self {
             flow: Flow::new(content.document, saved.is_some()),
             registered: content.registered,
             progress: saved,
+            save_status,
             kept,
             setup,
-            timelines,
-            dialogues,
+            timelines: loads.timelines,
+            dialogues: loads.dialogues,
             seen: RunSeen::default(),
             stats: GameStats::default(),
         })
@@ -252,6 +256,11 @@ impl Game {
     #[must_use]
     pub fn flow(&self) -> &Flow {
         &self.flow
+    }
+
+    #[must_use]
+    pub fn save_status(&self) -> SaveStatus {
+        self.save_status
     }
 
     pub(crate) fn is_playback(&self) -> bool {
@@ -507,9 +516,40 @@ fn in_zone(sim: &Simulation, zone: AssetId) -> bool {
     sim.current_zone().and_then(|id| sim.zone_ground(id)).is_none_or(|row| row.asset() == zone)
 }
 
-/// What a scenario loads that a beat can name: its timelines and its dialogues, each by its document's ID
-/// and where the run holds it.
-type Loads = (Vec<(AssetId, TimelineId)>, Vec<(AssetId, DialogueId)>);
+/// The scenario's timelines and dialogues, and the places in its starting zone a save can name.
+struct Loads {
+    timelines: Vec<(AssetId, TimelineId)>,
+    dialogues: Vec<(AssetId, DialogueId)>,
+    checkpoints: Vec<String>,
+    encounters: Vec<AssetId>,
+}
+
+impl Loads {
+    fn progress(&self, store: &ProgressStore<Progress>, zone: AssetId) -> (Option<Progress>, SaveStatus) {
+        let saved = store.load_matching(|save| {
+            save.zone == zone
+                && save.start.checkpoint.as_ref().is_none_or(|name| self.checkpoints.contains(name))
+                && save.start.cleared.iter().all(|id| self.encounters.contains(id))
+        });
+        match saved {
+            Ok(Some(save)) if save.fell_back() => {
+                tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
+                (Some(save.value), SaveStatus::Recovered)
+            }
+            Ok(save) => (save.map(|held| held.value), SaveStatus::Ready),
+            Err(error) => {
+                tracing::warn!(target: LOG_TARGET, %error, "no compatible save to continue");
+                let status = match error {
+                    LoadError::Incompatible => SaveStatus::Incompatible,
+                    LoadError::AllSlotsDamaged { .. } => SaveStatus::Damaged,
+                    LoadError::Newer(_) => SaveStatus::Newer,
+                    LoadError::Unreadable(_) => SaveStatus::Unreadable,
+                };
+                (None, status)
+            }
+        }
+    }
+}
 
 /// What a flow names that only the game can say it has: its scenario, and in it each beat's timeline and
 /// dialogue; and in the registry, each beat's `unless`. Returns what the scenario loads.
@@ -574,12 +614,18 @@ fn check(content: &FlowContent) -> Result<Loads, String> {
             return Err(format!("beats[{index}]: the registry names no flag `{flag}`"));
         }
     }
-    Ok((timelines, dialogues))
+    Ok(Loads {
+        timelines,
+        dialogues,
+        checkpoints: zone.checkpoints.into_iter().map(|held| held.name).collect(),
+        encounters: zone.encounters,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::progress;
 
     /// content/zones/lantern_ward/court_gate.timeline.ron
     const COURT_GATE: AssetId = AssetId::from_text("7c42b73f-d94d-4eb2-b064-2637819640a8");

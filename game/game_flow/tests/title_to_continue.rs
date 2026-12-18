@@ -203,6 +203,40 @@ const GATE_FLOW: &str = r#"(type: "sapphire::game::FlowDocument", version: 1, da
     holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
 ))"#;
 
+#[test]
+fn the_title_uses_the_latest_compatible_place_or_stands_fresh_without_writing() {
+    use game_flow::game::SaveStatus;
+    use sapphire_save::Slot;
+
+    for stale in [
+        ZoneStart { checkpoint: Some("renamed".to_owned()), cleared: Vec::new() },
+        ZoneStart { checkpoint: None, cleared: vec![CART_YARD] },
+    ] {
+        for seeds in 0..=2 {
+            let dir = Scratch::new("stale");
+            let store = progress_store(&dir.0, |path, bytes| std::fs::write(path, bytes));
+            let mut saved = Progress::new_game(WARD);
+            saved.start.checkpoint = Some("court".to_owned());
+            for _ in 0..seeds {
+                store.write(&store.snapshot(&saved).unwrap()).unwrap();
+            }
+            saved.start = stale.clone();
+            store.write(&store.snapshot(&saved).unwrap()).unwrap();
+            let slots = || [Slot::A, Slot::B].map(|slot| std::fs::read(store.slot_path(slot)).ok());
+            let before = slots();
+            let document = FlowDocument::from_ron(GATE_FLOW).unwrap();
+            let setup = GameSetup { store: Some(store.clone()), ..GameSetup::default() };
+            let mut game = Game::new(FlowContent { document, registered: vec![] }, setup).unwrap();
+            let expected = if seeds == 0 { SaveStatus::Incompatible } else { SaveStatus::Recovered };
+            assert_eq!(game.save_status(), expected);
+            assert_eq!(game.flow().can_continue(), seeds > 0);
+            Combat::new(&game.first_run()).expect("the title's run stands");
+            game.finish();
+            assert_eq!(slots(), before);
+        }
+    }
+}
+
 /// A beat's step that saves nothing allocates nothing either: a continue at the court, which the save
 /// already holds, plays the gate on its first step, aligned to the court, both recorded commands.
 #[test]

@@ -429,6 +429,20 @@ fn a_cooldown_s_sweep_covers_its_share_clockwise_from_the_top() {
     assert!(!bright(90, 90), "not the bottom right");
     assert!(!bright(40, 90), "not the bottom left");
     assert!(!bright(40, 40), "not the top left");
+
+    // Odd width puts a column of pixel centers exactly on the start of the sweep.
+    for sweep in [0.0, 0.0001, 0.000001] {
+        let ui = list(size, |painter| {
+            let disc = painter.sprites().disc;
+            let paint = Paint::fill([255; 4]).swept(sweep);
+            painter.sprite(disc, Vec2::splat(64.5), Vec2::splat(101.0), 0.0, paint);
+        });
+        let pixels = harness.draw(Some(&ui));
+        for y in [32, 64] {
+            let code = pixels.at(64, y)[0];
+            assert!(if sweep == 0.0 { code > 240 } else { code < 50 }, "sweep {sweep}, y {y}: {code}");
+        }
+    }
 }
 
 /// The combat HUD, its fixed values, at `metrics`, with a thumb on each of the buttons `held`. Its bars' fills

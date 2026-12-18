@@ -47,6 +47,15 @@ pub(super) fn quad(rect: crate::layout::Rect, opacity: f32) -> UiQuad {
     UiQuad::picture(rect.min.to_array(), [size.x, 0.0], [0.0, size.y], opacity)
 }
 
+/// The quad and its camera request must agree even when an edge rounds to zero.
+pub(super) fn picture(node: &super::Node, scale: f32) -> Option<(crate::layout::Rect, (u32, u32))> {
+    let rect = snapped(node.rect, scale);
+    let placed = node.placed.rect(rect);
+    let pixels = |points: f32| (points * scale).round().max(0.0) as u32;
+    let size = (pixels(placed.width()), pixels(placed.height()));
+    (size.0 != 0 && size.1 != 0).then_some((rect, size))
+}
+
 impl UiTree {
     /// The insets the last draw showed, in drawing order. A node hidden, transparent, off screen or
     /// outside its mask shows none, as [`UiTree::draw`] draws none for it.
@@ -58,14 +67,7 @@ impl UiTree {
             if !node.visible || !shows {
                 return None;
             }
-            // The picture's quad, as `draw` places it: on the plate's whole pixels.
-            let drawn = node.placed.rect(snapped(node.rect, scale));
-            let size = drawn.max - drawn.min;
-            let pixels = |points: f32| (points * scale).round().max(0.0) as u32;
-            let size = (pixels(size.x), pixels(size.y));
-            if size.0 == 0 || size.1 == 0 {
-                return None;
-            }
+            let (_, size) = picture(node, scale)?;
             let yaw = inset.yaw.rem_euclid(360.0);
             Some(UiInsetShot { node: UiNodeId(at as u32), setup: &inset.setup, yaw, size })
         })

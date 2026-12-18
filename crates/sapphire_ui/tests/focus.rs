@@ -559,8 +559,8 @@ fn transparent_controls_are_skipped_and_a_close_ends_input_immediately() {
         r#"nodes: [
         (name: "root"),
         (name: "clear", parent: "root", opacity: 0),
-        (name: "skip", parent: "clear", focus: (first: true), layout: (height: Points(60))),
-        (name: "go", parent: "root", focus: (fires: "done"), layout: (height: Points(60))),
+        (name: "skip", parent: "clear", focus: (first: true), layout: (width: Points(120), height: Points(60))),
+        (name: "go", parent: "root", focus: (fires: "done"), layout: (width: Points(120), height: Points(60))),
     ],
     states: [(name: "open", input: true), (name: "closed")],
     transitions: [(from: "open", on: "done", to: "closed")],"#,

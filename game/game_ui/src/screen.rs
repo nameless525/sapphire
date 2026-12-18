@@ -519,7 +519,8 @@ mod tests {
         assert_eq!((stack.covered(), quads(&mut stack)), (0, 2 * one), "a translucent screen hides nothing");
         stack.push(&screen(255), Box::new(NoModel), at, Vec::new()).expect("pushed");
         stack.push(&screen(190), Box::new(NoModel), at, Vec::new()).expect("pushed");
-        assert_eq!((stack.covered(), quads(&mut stack)), (2, 2 * one), "the two under the opaque one");
+        assert_eq!(stack.covered(), 0, "the opaque screen has not laid out yet");
+        assert_eq!((quads(&mut stack), stack.covered()), (2 * one, 2), "the two under the opaque one");
         stack.push_plain_under(at).expect("pushed");
         assert_eq!(stack.covered(), 3, "the plain backdrop is under them too");
     }

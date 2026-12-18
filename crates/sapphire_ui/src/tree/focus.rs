@@ -224,7 +224,6 @@ impl UiTree {
             node.visible
                 && node.final_opacity > 0.0
                 && super::paint::on_screen(node.screen, node.own_mask, self.size)
-                && super::paint::on_screen(node.screen, None, self.size)
         })
     }
 
@@ -276,7 +275,12 @@ impl UiTree {
                 || node.focus.is_some()
                 || node.inset.is_some()
                 || node.scroll.is_some_and(|scroll| scroll.extent > 0.);
-            if !shows || !node.visible || node.final_opacity <= 0.0 || !node.screen.contains(point) {
+            if !shows
+                || !node.visible
+                || node.final_opacity <= 0.0
+                || !node.screen.contains(point)
+                || !super::paint::on_screen(node.screen, node.own_mask, self.size)
+            {
                 continue;
             }
             if node

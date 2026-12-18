@@ -199,3 +199,30 @@ fn a_press_beside_it_still_presses_the_button() {
     assert_eq!(show.tree.drain_events().count(), 1);
     assert_eq!(show.yaw(), 0.0);
 }
+
+#[test]
+fn snapped_insets_and_their_shots_share_a_minimum_size() {
+    for (width, count) in [("0.25", 0), ("1", 1)] {
+        let screen = SCREEN.replace("Points(400)", &format!("Points({width})"));
+        let show = Show::of(&screen, 1.);
+        assert_eq!(show.list.inset_runs.len(), count);
+        assert_eq!(show.tree.insets().count(), count);
+    }
+}
+
+#[test]
+fn separated_or_touching_masks_hide_their_shared_picture() {
+    for (left, count) in [(99, 1), (100, 0), (110, 0)] {
+        let screen = format!(
+            r#"nodes: [
+            (name:"root"),
+            (name:"outer", parent:"root", mask:true, layout:(width:Points(100),height:Points(200))),
+            (name:"inner", parent:"outer", mask:true, layout:(width:Points(100),height:Points(200),anchored:(left:Points({left}),top:Points(0),bottom:Auto,right:Auto))),
+            (name:"picture",parent:"inner",layout:(width:Points(300),height:Points(100), anchored:(right:Points(0),top:Points(0),bottom:Auto,left:Auto)),inset:(inset:1)),
+        ],"#
+        );
+        let show = Show::of(&screen, 1.);
+        assert_eq!(show.list.inset_runs.len(), count);
+        assert_eq!(show.tree.insets().count(), count);
+    }
+}

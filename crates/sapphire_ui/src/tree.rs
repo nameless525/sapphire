@@ -548,6 +548,9 @@ impl UiTree {
     /// frame on whole pixels. Whatever drew under it shows nowhere, so a stack of screens can leave it out.
     #[must_use]
     pub fn covers_frame(&self) -> bool {
+        if self.metrics.is_none() || self.size.min_element() <= 0. {
+            return false;
+        }
         let Some(root) = self.nodes.first().filter(|root| root.parent.is_none()) else { return false };
         let Some(look) = self.look_of(0) else { return false };
         let opaque = match look.fill {
@@ -1142,8 +1145,9 @@ impl UiTree {
                         &mut list.quads,
                     );
                 }
-                if let Some(inset) = &node.inset {
-                    let rect = paint::snapped(node.rect, scale);
+                if let Some(inset) = &node.inset
+                    && let Some((rect, _)) = inset::picture(node, scale)
+                {
                     list.push_inset_quad(inset.setup.inset, inset::quad(rect, node.final_opacity));
                 }
             }

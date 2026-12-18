@@ -925,7 +925,7 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
     }
 
     fn decoded_bytes(&self) -> u64 {
-        self.decoded_bytes + self.streams().ring_bytes
+        self.decoded_bytes + self.streams.as_ref().map_or(0, Streams::ring_bytes)
     }
 
     fn streams(&self) -> StreamStats {

@@ -14,7 +14,7 @@ pub(crate) const LAUNCH_CATCH: f32 = 8.0;
 pub(crate) const LAUNCH_LIMIT: f32 = 40.0;
 pub(crate) const BRAKE_SETTLED: f32 = 20.0;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct FootworkClips {
     clips: [[u16; 2]; 2],
     /// Each forward gait's clip and the share of its cycle a ball is down.

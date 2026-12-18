@@ -395,14 +395,14 @@ enum Value {
 }
 
 /// An event the graph sends to presentation, resolved.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct BoundEvent {
     name: Name,
     from: EventFrom,
     min_weight: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 enum EventFrom {
     /// A contact marker of a foot's track, and the foot's joint in the rig, if it maps one.
     Foot { foot: HumanBone, marker: sapphire_assets::clip::Marker, joint: Option<u16> },
@@ -644,14 +644,25 @@ impl GraphBinding {
     /// The state of `old` (another binding, or this one) by its machine's name and its own, entered
     /// to its leaf.
     fn state_like(&self, old: &Self, state: u16) -> Option<u16> {
-        let state = &old.states[usize::from(state)];
-        let machine = old.machines[usize::from(state.machine)].name;
-        self.states
-            .iter()
-            .position(|found| {
-                found.name == state.name && self.machines[usize::from(found.machine)].name == machine
-            })
-            .map(|index| self.leaf(index as u16))
+        let (before, depth) = old.chain(state);
+        let same = |previous: u16, current: u16| {
+            let a = &old.states[usize::from(previous)];
+            let b = &self.states[usize::from(current)];
+            a.name == b.name
+                && old.machines[usize::from(a.machine)].name == self.machines[usize::from(b.machine)].name
+        };
+        let found = (0..self.states.len() as u16).find(|&index| same(state, index))?;
+        let (after, new_depth) = self.chain(found);
+        (depth == new_depth && (0..depth).all(|i| same(before[i], after[i]))).then(|| self.leaf(found))
+    }
+
+    fn root(&self, state: u16) -> u16 {
+        let (chain, _) = self.chain(state);
+        self.states[usize::from(chain[0])].machine
+    }
+
+    fn base_like(&self, old: &Self, state: u16) -> Option<u16> {
+        self.state_like(old, state).filter(|&found| self.root(found) == self.root(self.start))
     }
 
     /// `state`, or if it plays a machine that machine's start, until a state that plays motion.
@@ -1710,7 +1721,7 @@ impl GraphPlayer {
             let adopted = self.layers.combat.is_none() && self.adopt_replacement();
             // The state left, for its exit: a replaced graph's states aren't this one's.
             self.left = (!adopted).then_some(left);
-            self.layers.state = self.graph.state_like(&before, change.to).unwrap_or(self.graph.start);
+            self.layers.state = self.graph.base_like(&before, change.to).unwrap_or(self.graph.start);
             // The catch already supplies the load. Pick up the preparation as the heels roll
             // so a repeated jump rises from the drawn pose instead of going back through guard.
             self.layers.started = if rebound { drawn - 2.0 } else { drawn };
@@ -1788,7 +1799,8 @@ impl GraphPlayer {
                 shortest(&mut decay, change.decay);
             }
         }
-        // The other layers' machines: each tries its own transitions, by their conditions alone.
+        // Finish all upper transitions against the same program before adopting a pending edit.
+        let mut changed_layer = false;
         for op in 0..self.graph.ops.len() {
             let LayerOp::Machine(layer) = self.graph.ops[op] else { continue };
             let active = self.layers.layer_states[usize::from(layer.slot)];
@@ -1796,10 +1808,14 @@ impl GraphPlayer {
                 self.next_change(active.state, active.started, false, input, drawn, clips)
             {
                 self.note(Reached::change(index));
+                changed_layer = true;
                 let state = self.graph.leaf(change.to);
                 self.layers.layer_states[usize::from(layer.slot)] = LayerState { state, started: drawn };
                 shortest(&mut decay, change.decay);
             }
+        }
+        if changed_layer && self.layers.combat.is_none() {
+            self.adopt_replacement();
         }
         // Reactions: the first has nothing to fade in, but one starting over another jumps.
         if input.reaction.count != self.layers.reaction_count {
@@ -2024,18 +2040,42 @@ impl GraphPlayer {
         // A state left and a place judged are the old graph's indices, which say nothing in this one: a state
         // left on a frozen clock and not yet judged is never judged against the new graph's states.
         self.left = None;
+        self.placed = [[f32::NAN; v2::MAX_EVENTS]; MAX_LAYERS];
         self.placed_in = [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS];
-        self.layers.state = self.graph.state_like(&old, self.layers.state).unwrap_or(self.graph.start);
-        // A layer the new graph starts begins when the old graph's last frame was drawn.
-        let starts = self.graph.layer_starts(self.drawn.unwrap_or(0.0));
-        for (slot, start) in starts.into_iter().enumerate() {
-            let active = self.layers.layer_states[slot];
-            self.layers.layer_states[slot] = old
-                .has_layer(slot)
-                .then(|| self.graph.has_layer(slot).then(|| self.graph.state_like(&old, active.state)))
-                .flatten()
-                .flatten()
-                .map_or(start, |state| LayerState { state, started: active.started });
+        let drawn = self.drawn.unwrap_or(0.0);
+        if let Some(state) = self.graph.base_like(&old, self.layers.state) {
+            self.layers.state = state;
+        } else {
+            self.layers.state = self.graph.start;
+            self.layers.started = drawn;
+            self.layers.landing = None;
+        }
+        // Numeric slots belong to a single program. Read the entire old layout before reordering.
+        let previous = self.layers.layer_states;
+        self.layers.layer_states = self.graph.layer_starts(drawn);
+        for op in &self.graph.ops {
+            let LayerOp::Machine(layer) = *op else { continue };
+            let name = self.graph.machines[usize::from(layer.machine)].name;
+            let active = old.ops.iter().find_map(|op| match *op {
+                LayerOp::Machine(old_layer) if old.machines[usize::from(old_layer.machine)].name == name => {
+                    Some(previous[usize::from(old_layer.slot)])
+                }
+                _ => None,
+            });
+            if let Some(active) = active
+                && let Some(state) = self.graph.state_like(&old, active.state)
+                && self.graph.root(state) == layer.machine
+            {
+                self.layers.layer_states[usize::from(layer.slot)] =
+                    LayerState { state, started: active.started };
+            }
+        }
+        let slots = self.slots;
+        self.slots.fill(0.0);
+        for (index, name) in self.graph.slots.iter().enumerate() {
+            if let Some(previous) = old.slots.iter().position(|found| found == name) {
+                self.slots[index] = slots[previous];
+            }
         }
         self.layers.combat = self.layers.combat.and_then(|playing| {
             let name = old.moves[usize::from(playing.entry)].name;
@@ -2746,10 +2786,37 @@ impl GraphPlayer {
         self.graph.clips.iter().chain(waiting).copied()
     }
 
+    /// Preserve a marker crossing through a compatible reload, even when indices have moved.
+    fn continue_places(&mut self, other: &Self) {
+        for (op, layer) in self.graph.ops.iter().enumerate() {
+            let active = match *layer {
+                LayerOp::Base => LayerState { state: self.layers.state, started: self.layers.started },
+                LayerOp::Machine(machine) => self.layers.layer_states[usize::from(machine.slot)],
+                _ => continue,
+            };
+            for (index, event) in self.graph.events.iter().enumerate() {
+                let Some(previous) = other.graph.events.iter().position(|old| old == event) else { continue };
+                for (places, contexts) in other.placed.iter().zip(&other.placed_in) {
+                    let (_, state, start) = contexts[previous];
+                    if places[previous].is_finite()
+                        && start == active.started.to_bits()
+                        && self.graph.state_like(&other.graph, state) == Some(active.state)
+                    {
+                        self.placed[op][index] = places[previous];
+                        self.placed_in[op][index] = (op, active.state, start);
+                        self.judged_feet = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     /// Takes over another player's place, for a new version of the character under a graph that keeps
     /// playing: what its layers are doing, and if the joints are the same ones, its pose and decay.
     pub fn continue_from(&mut self, other: &Self) {
         self.layers = other.layers.clone();
+        self.slots = other.slots;
         // Its indices are its graph's, so they find their places in this one's by name, at once: the
         // joints may be others.
         self.replacement = Some(std::mem::replace(&mut self.graph, other.graph.clone()));
@@ -2766,15 +2833,19 @@ impl GraphPlayer {
         self.facing_seen = other.facing_seen;
         self.key = None;
         let same = self.pose.compatible_with(&other.pose);
+        self.footwork = None;
+        self.judged_feet = false;
         if same {
             self.output.copy(&other.output);
             self.earlier.copy(&other.earlier);
             self.earlier_step = other.earlier_step;
             self.inertia = other.inertia.clone();
-            // Its feet's places go on too, so a plant crossing on the first frame still sounds (M6 A6).
-            self.placed = other.placed;
-            self.placed_in = other.placed_in;
-            self.judged_feet = other.judged_feet;
+            self.footwork = other.footwork.filter(|_| {
+                self.graph.footwork_over(self.layers.state)
+                    && self.graph.footwork == other.graph.footwork
+                    && self.graph.clips == other.graph.clips
+            });
+            self.continue_places(other);
         } else {
             self.inertia.clear();
             self.earlier_step = 0.0;

@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::dirs::user_dir;
-use crate::durable::durable_replace;
+use crate::durable::{OsSteps, ReplaceSteps, publish_with};
 use crate::system::Os;
 use crate::{AppMetadata, PlatformError};
 
@@ -75,12 +75,21 @@ fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
 /// Writes `png`, an encoded PNG, into `dir`, made if it isn't there, as a new picture named for `seconds`, the
 /// calendar's time it was taken (`sapphire_time::calendar_seconds`, rule R2), in UTC
 /// (`picture-20261209-123456.png`, then `-2`, `-3` for more in the same second), whole or not at all
-/// ([`durable_replace`]) while the process lives. Returns where it went. Each name is claimed before it's written
+/// ([`crate::durable_replace`]) while the process lives. Returns where it went. Each name is claimed before it's written
 /// (an empty file made only if none is there), so two pictures saved at once, from two jobs in the same second,
 /// never take one name or one temporary file. A process killed between the claim and the rename leaves that
 /// empty `picture-*.png` (and perhaps its `.png.tmp`) behind for good, since no later save takes the name again;
-/// and where only the folder's flush fails, the whole picture is removed with its claim.
+/// where only the folder's flush fails, the complete picture is retained with a durability warning.
 pub fn save_picture(dir: &Path, png: &[u8], seconds: u64) -> Result<PathBuf, PlatformError> {
+    save_with(dir, png, seconds, &mut OsSteps)
+}
+
+fn save_with(
+    dir: &Path,
+    png: &[u8],
+    seconds: u64,
+    steps: &mut impl ReplaceSteps,
+) -> Result<PathBuf, PlatformError> {
     std::fs::create_dir_all(dir).map_err(|source| PlatformError::Io { path: dir.to_owned(), source })?;
     let stem = picture_stem(seconds);
     let io = |path: &Path, source| PlatformError::Io { path: path.to_owned(), source };
@@ -96,9 +105,12 @@ pub fn save_picture(dir: &Path, png: &[u8], seconds: u64) -> Result<PathBuf, Pla
             Err(error) => return Err(io(&path, error)),
         }
     };
-    if let Err(error) = durable_replace(&path, png) {
+    if let Err(error) = publish_with(&path, png, steps) {
         let _ = std::fs::remove_file(&path);
         return Err(io(&path, error));
+    }
+    if let Err(error) = steps.sync_dir(crate::durable::containing_dir(&path)) {
+        tracing::warn!(target: crate::LOG_TARGET, %error, path = %path.display(), "picture saved but directory flush failed");
     }
     Ok(path)
 }
@@ -202,6 +214,28 @@ mod tests {
         assert_eq!(std::fs::read(&first).unwrap(), b"one");
         assert_eq!(std::fs::read(&second).unwrap(), b"two");
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn only_an_unpublished_claim_is_removed() {
+        struct Fail(bool);
+        impl ReplaceSteps for Fail {
+            fn rename(&mut self, temp: &Path, target: &Path) -> std::io::Result<()> {
+                if self.0 {
+                    return Err(std::io::Error::other("rename failed"));
+                }
+                OsSteps.rename(temp, target)
+            }
+            fn sync_dir(&mut self, _: &Path) -> std::io::Result<()> {
+                Err(std::io::Error::other("flush failed"))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("sapphire-picture-flush-{}", std::process::id()));
+        assert!(save_with(&dir, b"picture", 0, &mut Fail(true)).is_err());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let file = save_with(&dir, b"picture", 0, &mut Fail(false)).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"picture");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

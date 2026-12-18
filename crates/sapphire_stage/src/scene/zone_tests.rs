@@ -1283,6 +1283,30 @@ fn small_settings() -> StreamSettings {
 
 #[test]
 #[ignore = "needs a GPU"]
+fn opening_a_gridless_zone_releases_the_previous_grid() {
+    let looks = [RoomLook { grid: Some(vec![6.0]), ..RoomLook::default() }, RoomLook::default()];
+    let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
+    for (index, grid) in [(0, true), (1, false)] {
+        let next = ZoneStage::open(
+            &mut walk.content,
+            room(index).zone,
+            &format!("room_{index}"),
+            Vec3::ZERO,
+            small_settings(),
+            &mut walk.renderer,
+            &walk.gpu,
+        )
+        .expect("replacement loaded");
+        walk.scene.open_zone(next, &mut walk.content).expect("replacement installed");
+        walk.frame();
+        assert_eq!(walk.content.zone_probe_grid().is_some(), grid);
+        assert_eq!(!walk.content.probe_hours().is_empty(), grid);
+        assert_eq!(walk.renderer.stats().ambient.grid, grid);
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
 fn replacing_a_zone_does_not_orphan_its_entities_or_unmount_its_new_handles() {
     let mut walk = Walk::new(SyntheticZone::SMALL, StreamSettings::DESKTOP, Vec3::ZERO);
     walk.settle();

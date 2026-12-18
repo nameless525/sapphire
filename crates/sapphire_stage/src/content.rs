@@ -3227,7 +3227,8 @@ impl Content {
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
         self.zone_twin = twin;
         self.zone_drawn = Some(self.mount_zone_pack(pack, draws, renderer)?);
-        // A zone with no grid leaves the renderer the one it had, as a load screen always has.
+        // Let a grid upload report errors here. Leave the current grid in place until a
+        // gridless replacement has loaded.
         if probes.is_some() {
             self.gpu.wanted_grid = probes;
         }
@@ -3235,7 +3236,7 @@ impl Content {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
         };
         let assets = &mut self.gpu;
-        self.zone_probes = probes
+        let grid = probes
             .map(|grid| {
                 let grid = self.server.load_with(grid, LoadPriority::Critical).map_err(AppInitError::msg)?;
                 self.server
@@ -3266,6 +3267,7 @@ impl Content {
         self.take_zone_water(id, &water, sea, renderer, gpu)?;
         self.take_zone_terrain(&zone, renderer, gpu)?;
         self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        self.select_zone_grid(grid);
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
         self.gpu.wanted_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
@@ -3407,10 +3409,9 @@ impl Content {
         });
         self.zone_field.take(foliage, meshes, atlases, far);
         self.zone_field.zone_on_stage = true;
-        self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
+        self.select_zone_grid(grid);
         self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
         self.gpu.covered_show = true;
-        self.zone_probes = grid;
         self.zone_sky = sky;
         if let Some(left) = std::mem::replace(&mut self.zone_reflections, reflections) {
             let id = left.id();
@@ -5377,6 +5378,15 @@ impl Content {
         }
         loaded.map_err(|error| AppInitError::msg(format!("the sky material didn't load: {error}")))?;
         Ok(self.gpu.materials.get(&self.sky_id).expect("a ready material was uploaded here").object)
+    }
+
+    /// Both load screens and trips release the previous zone's grid. The independently
+    /// requested arcade grid remains available under a zone that supplies none.
+    fn select_zone_grid(&mut self, grid: Option<Handle<ProbeGrid>>) {
+        #[cfg(feature = "samples")]
+        let grid = grid.or_else(|| self.probes.as_ref().map(|(_, grid)| grid.clone()));
+        self.gpu.wanted_grid = grid.as_ref().map(Handle::id);
+        self.zone_probes = grid;
     }
 
     /// The zone on stage's probe grid: what a tier's renderer takes in place of the one the renderer it replaces

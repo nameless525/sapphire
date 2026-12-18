@@ -31,7 +31,6 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
 
 use bevy_reflect::{PartialReflect, Reflect, ReflectFromReflect, ReflectRef, TypeRegistry};
 use sapphire_assets::AssetId;
@@ -239,10 +238,19 @@ fn dressing(set: &DocumentSet, id: AssetId) -> Option<(bool, Option<Dressing<'_>
     Some((false, layer.value().map(Dressing::Layer)))
 }
 
-/// The colliders' document the zone of `id` names, `id` being the zone or a layer of it open.
-fn colliders_named(set: &DocumentSet, id: AssetId) -> Option<AssetId> {
-    let zone = zone_of(set, id)?;
-    set.get::<ZoneDocument>(zone)?.value()?.colliders
+/// All distinct collider documents affected by this edit, even for a shared layer.
+fn colliders_named(set: &DocumentSet, id: AssetId) -> Result<Vec<AssetId>, ZoneEditError> {
+    let mut ids = Vec::new();
+    for zone in layers::zones_of(set, id) {
+        layers::require_readable(set, zone)?;
+        if let Some(colliders) =
+            set.get::<ZoneDocument>(zone).and_then(Document::value).and_then(|zone| zone.colliders)
+            && !ids.contains(&colliders)
+        {
+            ids.push(colliders);
+        }
+    }
+    Ok(ids)
 }
 
 /// Where something a zone places stands, how it's turned, and the colliders it names.
@@ -386,28 +394,33 @@ fn wrapped(degrees: f32) -> f32 {
     if wrapped == -180.0 { 180.0 } else { wrapped }
 }
 
+type HeldEntries = BTreeMap<String, ([f32; 3], Rotation)>;
+
 /// The zone's placements and instances and its colliders as they were when a gesture began (M6 T9b): what a drag
 /// writes each frame's colliders from, so where they land depends on where the drag ends, never on how many
 /// frames it took or the way the pointer went. Made by [`hold`], given to [`edit_with_colliders_from`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Held {
     placed: BTreeMap<(&'static str, usize), Placed>,
-    entries: BTreeMap<String, ([f32; 3], Rotation)>,
+    entries: BTreeMap<AssetId, HeldEntries>,
 }
 
 /// The zone `zone`, or a layer of one, and the zone's colliders as they are now, for a gesture to write from
 /// ([`Held`]); its colliders' document opened if it isn't. None if it doesn't read.
 pub fn hold(set: &mut DocumentSet, zone: AssetId) -> Option<Held> {
     let placed = dressing(set, zone)?.1?.placed();
-    let colliders = colliders_named(set, zone);
     let mut entries = BTreeMap::new();
-    if let Some(colliders) = colliders
-        && let Ok(id) = open_colliders(set, colliders)
-        && let Some(document) = set.get::<ColliderDocument>(id).and_then(Document::value)
-    {
-        for entry in &document.colliders {
-            entries.insert(entry.name.clone(), (entry.position, entry.rotation));
-        }
+    for id in colliders_named(set, zone).ok()? {
+        open_colliders(set, id).ok()?;
+        let document = set.get::<ColliderDocument>(id)?.value()?;
+        entries.insert(
+            id,
+            document
+                .colliders
+                .iter()
+                .map(|entry| (entry.name.clone(), (entry.position, entry.rotation)))
+                .collect(),
+        );
     }
     Some(Held { placed, entries })
 }
@@ -621,41 +634,72 @@ fn edit_reaching(
             }
             Ok(moves)
         })?;
-        let colliders = colliders_named(set, zone);
-        let Some(colliders) = colliders.filter(|_| !moves.is_empty()) else { return Ok(outcome) };
-        let id = open_colliders(set, colliders)?;
-        let document = set.edit(id).ok_or(ZoneEditError::NotAZone(id))?;
-        for (name, carry) in moves {
-            let Some((position, rotation)) = entry_of(&*document, &name) else { continue };
-            let started = held.and_then(|held| held.entries.get(&name).copied());
-            let (from, turned) = match started {
-                Some((from, was)) => (from, Some(carry.rotation(was).unwrap_or(was))),
-                None => (position, carry.rotation(rotation)),
-            };
-            let moved = carry.position(from);
-            // A number at a time, as a person edits one: the bytes of the others stay as they were.
-            for axis in (0..3).filter(|axis| moved[*axis].to_bits() != position[*axis].to_bits()) {
-                let text = write::canonical(&moved[axis], document.registry()).map_err(Refused::from)?;
-                document.set_ron(label, &collider_field(&name, "position").join(Step::Index(axis)), &text)?;
-            }
-            if let Some(turned) = turned.filter(|turned| *turned != rotation) {
-                let text = write::canonical(&turned, document.registry()).map_err(Refused::from)?;
-                document.set_ron(label, &collider_field(&name, "rotation"), &text)?;
-            }
+        if moves.is_empty() {
+            return Ok(outcome);
         }
-        // A placement and its colliders are one step that never goes apart.
-        set.bind_gesture();
-        Ok(Outcome::Changed)
+        for id in colliders_named(set, zone)? {
+            open_colliders(set, id)?;
+            let document = set.edit(id).ok_or(ZoneEditError::NotAZone(id))?;
+            for (name, carry) in &moves {
+                let Some((position, rotation)) = entry_of(&*document, name) else { continue };
+                let started = held.and_then(|held| held.entries.get(&id)?.get(name).copied());
+                let (from, turned) = match started {
+                    Some((from, was)) => (from, Some(carry.rotation(was).unwrap_or(was))),
+                    None => (position, carry.rotation(rotation)),
+                };
+                let moved = carry.position(from);
+                // A number at a time, as a person edits one: the bytes of the others stay as they were.
+                for axis in (0..3).filter(|axis| moved[*axis].to_bits() != position[*axis].to_bits()) {
+                    let text = write::canonical(&moved[axis], document.registry()).map_err(Refused::from)?;
+                    document.set_ron(
+                        label,
+                        &collider_field(name, "position").join(Step::Index(axis)),
+                        &text,
+                    )?;
+                }
+                if let Some(turned) = turned.filter(|turned| *turned != rotation) {
+                    let text = write::canonical(&turned, document.registry()).map_err(Refused::from)?;
+                    document.set_ron(label, &collider_field(name, "rotation"), &text)?;
+                }
+            }
+            // A placement and its colliders are one step that never goes apart.
+            set.bind_gesture();
+        }
+        Ok(outcome)
     })
 }
 
 /// The colliders' document `id`, opened if it isn't.
-fn open_colliders(set: &mut DocumentSet, id: AssetId) -> Result<AssetId, SetError> {
-    if set.any(id).is_some() {
-        return Ok(id);
+fn open_colliders(set: &mut DocumentSet, id: AssetId) -> Result<(), SetError> {
+    if set.any(id).is_none() {
+        // A path in the last scan can now belong to another file. Never open a replacement
+        // (or give it a sidecar) on the strength of that scan.
+        let verified = |set: &DocumentSet| {
+            set.sidecars().source_of(id).filter(|path| {
+                Kind::of(path) == Some(Kind::Colliders)
+                    && path.is_file()
+                    && crate::identity::read_id(&crate::identity::sidecar_path(path))
+                        .is_ok_and(|found| found == id)
+            })
+        };
+        let path = match verified(set) {
+            Some(path) => path,
+            None => {
+                set.rescan()?;
+                verified(set).ok_or(SetError::NotOpen(id))?
+            }
+        };
+        if Kind::Colliders.open(set, &path)? != id {
+            return Err(SetError::NotOpen(id));
+        }
     }
-    let path = set.find(id).ok_or(SetError::NotOpen(id))?;
-    Kind::Colliders.open(set, Path::new(&path))
+    if set.get::<ColliderDocument>(id).and_then(Document::value).is_none() {
+        return Err(SetError::DoesNotRead {
+            path: set.path(id).ok_or(SetError::NotOpen(id))?.to_owned(),
+            why: "expected a readable collider document".to_owned(),
+        });
+    }
+    Ok(())
 }
 
 /// The path of the collider `name`.
@@ -681,8 +725,9 @@ fn entry_of(document: &dyn AnyDocument, name: &str) -> Option<([f32; 3], Rotatio
 /// meets (M6 T9b), as the editor has it now. A layer's are its zone's (M6 T8b).
 pub fn colliders_of(set: &mut DocumentSet, zone: AssetId) -> Result<Option<AssetId>, ZoneEditError> {
     dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let Some(colliders) = colliders_named(set, zone) else { return Ok(None) };
-    Ok(Some(open_colliders(set, colliders)?))
+    let Some(id) = colliders_named(set, zone)?.into_iter().next() else { return Ok(None) };
+    open_colliders(set, id)?;
+    Ok(Some(id))
 }
 
 /// What [`duplicate`] made: each copy's path, in the order asked, and the IDs it gave them, in that order, for a
@@ -711,12 +756,12 @@ pub fn duplicate(
     let (by_places, _) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
     // Its copies' IDs and colliders' names are none of the zone's, every layer's too.
     all_open(set, zone)?;
-    let colliders = colliders_named(set, zone);
+    let colliders = colliders_named(set, zone)?;
     let mut taken = taken_ids(set, zone);
     set.together(label, |set| {
         let mut made = Duplicated::default();
         let mut ids = ids.iter();
-        let mut copies: Vec<ColliderEntry> = Vec::new();
+        let mut copies = BTreeMap::new();
         for path in entries {
             let list = list_of(path)?;
             let with_ids = match list.steps() {
@@ -759,16 +804,15 @@ pub fn duplicate(
             let named: Vec<String> = field_of(copy.as_partial_reflect(), "colliders")
                 .and_then(|field| field.try_downcast_ref::<Vec<String>>().cloned())
                 .unwrap_or_default();
-            if let (Some(colliders), false) = (colliders, named.is_empty()) {
-                let renamed = copy_colliders(set, zone, colliders, &named, &mut copies)?;
+            if !colliders.is_empty() && !named.is_empty() {
+                let renamed = copy_colliders(set, zone, &colliders, &named, &mut copies)?;
                 let document = set.any(zone).ok_or(ZoneEditError::NotAZone(zone))?;
                 assign_field(copy.as_mut(), "colliders", &renamed, document.registry())?;
             }
             insert_into(set, zone, label, &list, at, copy.as_partial_reflect())?;
             made.paths.push(list.join(Step::Key(key)));
         }
-        if let (Some(colliders), false) = (colliders, copies.is_empty()) {
-            let id = open_colliders(set, colliders)?;
+        for (id, copies) in copies {
             let document = colliders_document(set, id)?;
             let list = PropertyPath::root().join(Step::Field("colliders".to_owned()));
             for entry in copies {
@@ -787,30 +831,36 @@ pub fn duplicate(
 fn copy_colliders(
     set: &mut DocumentSet,
     zone: AssetId,
-    colliders: AssetId,
+    colliders: &[AssetId],
     named: &[String],
-    copies: &mut Vec<ColliderEntry>,
+    copies: &mut BTreeMap<AssetId, Vec<ColliderEntry>>,
 ) -> Result<Vec<String>, ZoneEditError> {
-    // A name some placement or instance of the zone or a layer of it claims is taken, even where the document
-    // hasn't it.
-    let claimed = layers::claimed(set, zone);
-    let id = open_colliders(set, colliders)?;
-    let document = set.get::<ColliderDocument>(id).ok_or(ZoneEditError::NotAZone(id))?;
-    let value =
-        document.value().ok_or_else(|| Refused::ReadOnly("the zone's colliders don't read".to_owned()))?;
-    let mut taken: Vec<String> = value.colliders.iter().map(|entry| entry.name.clone()).collect();
-    taken.extend(copies.iter().map(|entry| entry.name.clone()));
-    taken.extend(claimed);
+    // A shared entry can spell only one new name. Reserve it across all parents,
+    // copying each parent's own geometry.
+    let mut taken = layers::claimed(set, zone);
+    for &id in colliders {
+        open_colliders(set, id)?;
+        let value = set.get::<ColliderDocument>(id).and_then(Document::value).ok_or(SetError::NotOpen(id))?;
+        taken.extend(value.colliders.iter().map(|entry| entry.name.clone()));
+    }
     let mut renamed = Vec::with_capacity(named.len());
     for name in named {
-        let Some(entry) = value.colliders.iter().find(|entry| entry.name == *name) else {
-            renamed.push(name.clone());
-            continue;
-        };
         let fresh = fresh_name(name, &taken);
-        taken.push(fresh.clone());
-        copies.push(ColliderEntry { name: fresh.clone(), ..entry.clone() });
-        renamed.push(fresh);
+        let mut copied = false;
+        for &id in colliders {
+            let value =
+                set.get::<ColliderDocument>(id).and_then(Document::value).ok_or(SetError::NotOpen(id))?;
+            if let Some(entry) = value.colliders.iter().find(|entry| entry.name == *name) {
+                copies.entry(id).or_default().push(ColliderEntry { name: fresh.clone(), ..entry.clone() });
+                copied = true;
+            }
+        }
+        if copied {
+            taken.push(fresh.clone());
+            renamed.push(fresh);
+        } else {
+            renamed.push(name.clone());
+        }
     }
     Ok(renamed)
 }
@@ -826,7 +876,7 @@ pub fn remove(
     entries: &[PropertyPath],
 ) -> Result<(), ZoneEditError> {
     let (by_places, _) = dressing(set, zone).ok_or(ZoneEditError::NotAZone(zone))?;
-    let colliders = colliders_named(set, zone);
+    let colliders = colliders_named(set, zone)?;
     set.together(label, |set| {
         let mut named: Vec<String> = Vec::new();
         for path in entries {
@@ -848,20 +898,30 @@ pub fn remove(
             }
             set.edit(zone).ok_or(ZoneEditError::NotAZone(zone))?.remove_entry(label, path)?;
         }
-        let Some(colliders) = colliders.filter(|_| !named.is_empty()) else { return Ok(()) };
-        // What something that stays still names, stays, in the zone or any layer of it, so every layer is read.
+        if named.is_empty() {
+            return Ok(());
+        }
         all_open(set, zone)?;
-        let left = layers::claimed(set, zone);
-        let still_named = |name: &String| left.contains(name);
         named.sort_unstable();
         named.dedup();
-        let id = open_colliders(set, colliders)?;
-        let document = colliders_document(set, id)?;
         let mut took = false;
-        for name in named.iter().filter(|name| !still_named(name)) {
-            if entry_of(&*document, name).is_some() {
-                document.remove(label, &collider_path(name))?;
-                took = true;
+        for id in colliders {
+            // A collider stays if any open zone using this document still claims it.
+            let mut left = Vec::new();
+            for parent in set.ids().filter(|&parent| {
+                set.get::<ZoneDocument>(parent).and_then(Document::last_good).and_then(|zone| zone.colliders)
+                    == Some(id)
+            }) {
+                all_open(set, parent)?;
+                left.extend(layers::claimed(set, parent));
+            }
+            open_colliders(set, id)?;
+            let document = colliders_document(set, id)?;
+            for name in named.iter().filter(|name| !left.contains(name)) {
+                if entry_of(&*document, name).is_some() {
+                    document.remove(label, &collider_path(name))?;
+                    took = true;
+                }
             }
         }
         if took {

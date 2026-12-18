@@ -671,3 +671,95 @@ fn a_refused_bound_edit_leaves_the_outer_gestures_binding_alone() {
         assert_eq!(set.undo(cue), Ok(Took::Step));
     }
 }
+
+#[test]
+fn a_reused_path_never_redirects_a_collider_edit() {
+    use sapphire_document::identity::{new_id, sidecar_path, sidecar_text};
+    for present in [true, false] {
+        let dir = TestDir::new("moved");
+        let (mut set, zone, original) = zone_and_colliders(&dir);
+        set.rescan().expect("indexed");
+        let moved = dir.0.join("another.colliders.ron");
+        if present {
+            fs::copy(&original, &moved).expect("move source");
+            fs::rename(sidecar_path(&original), sidecar_path(&moved)).expect("move sidecar");
+        }
+        let replacement = new_id().expect("id");
+        fs::write(sidecar_path(&original), sidecar_text(replacement, None)).expect("another id");
+        let edit = edit_with_colliders(&mut set, zone, "move", |zone| {
+            zone.set_spelled("move", &path("placements[1].at[0]"), "7.0")
+        });
+        assert_eq!(edit.is_ok(), present);
+        assert!(set.any(replacement).is_none());
+        if present {
+            assert_eq!(collider_at(&set, &moved, "post_b")[0], 7.0);
+        } else {
+            assert!(set.dirty().is_empty());
+        }
+    }
+}
+
+/// The layer contributes a third post to two zones, with shared or separate geometry.
+#[test]
+fn a_shared_layer_checks_and_carries_every_parent() {
+    use sapphire_document::zone;
+    for shared in [true, false] {
+        let dir = TestDir::new("shared");
+        let (mut set, first, colliders) = zone_and_colliders(&dir);
+        let layer_path = dir.write("shared.zonelayer.ron", r#"(
+            type: "sapphire::zone::ZoneLayer", version: 1,
+            data: (placements: [
+                (id: "gate", prefab: "1ff3290e-5fa9-4f61-b891-2ca6d76b285f", at: (0.0, 0.0, 0.0), colliders: ["post_a"]),
+            ]),
+        )"#);
+        let a = open(&mut set, &colliders);
+        let b = if shared {
+            a
+        } else {
+            let geometry = text(&set, a);
+            open(&mut set, &dir.write("other.colliders.ron", &geometry))
+        };
+        let parent = text(&set, first)
+            .replace("grid: ", r#"layers: ["shared.zonelayer.ron"], grid: "#)
+            .replace(r#", colliders: ["post_a"]"#, "");
+        fs::write(set.path(first).unwrap(), &parent).expect("add layer");
+        set.refresh();
+        let second = parent.replace("3fa91c07", "second").replace(&a.to_string(), &b.to_string());
+        open(&mut set, &dir.write("second.zone.ron", &second));
+        let layer = open(&mut set, &layer_path);
+        for taken in ["3fa91c07", "second"] {
+            let result = edit_with_colliders(&mut set, layer, "rename", |doc| {
+                doc.set_spelled("rename", &path(r#"placements["gate"].id"#), &format!("{taken:?}"))
+            });
+            assert!(matches!(result, Err(ZoneEditError::Taken(_))), "{result:?}");
+        }
+        let held = zone::hold(&mut set, layer).expect("snapshot");
+        set.begin_gesture("move");
+        for x in ["1.0", "2.0"] {
+            zone::edit_with_colliders_from(&mut set, layer, "move", Some(&held), |doc| {
+                doc.set_spelled("move", &path(r#"placements["gate"].at[0]"#), x)
+            })
+            .expect("move");
+        }
+        set.end_gesture();
+        for id in [a, b] {
+            assert_eq!(collider_at(&set, set.path(id).unwrap(), "post_a")[0], -4.0);
+        }
+        assert_eq!(set.undo(b), Ok(Took::Step));
+        assert!(set.dirty().is_empty());
+
+        let gate = [path(r#"placements["gate"]"#)];
+        zone::duplicate(&mut set, layer, "copy", &gate, &["copy".to_owned()]).expect("duplicate");
+        assert!(set.is_dirty(a) && set.is_dirty(b));
+        assert_eq!(set.undo(a), Ok(Took::Step));
+        zone::remove(&mut set, layer, "remove", &gate).expect("remove");
+        assert!(set.is_dirty(a) && set.is_dirty(b));
+        assert_eq!(set.undo(layer), Ok(Took::Step));
+
+        fs::write(&layer_path, "()").expect("unreadable layer");
+        set.refresh();
+        let result = zone::remove(&mut set, first, "remove", &[path(r#"placements["8b2e5d40"]"#)]);
+        assert!(result.unwrap_err().to_string().contains("shared.zonelayer.ron"));
+        assert!(set.dirty().is_empty());
+    }
+}

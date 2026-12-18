@@ -34,6 +34,9 @@
 //! entry ([`JournalEntry::read`]) lays its last change on it, so an offer is the entry as the last frame left it; a
 //! change that has its hash but doesn't lay, which only a writer's fault leaves, is passed over for the one before
 //! it, and named.
+//!
+//! Only entries linking unsaved moves across layers are version 5. Their text and gesture frames
+//! follow the same rules, but an older reader must not take just one side of the move.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
@@ -49,9 +52,11 @@ use crate::document::UnsavedMark;
 use crate::record::HistoryStep;
 use crate::set::DocumentSet;
 
-/// The newest version an entry says: a text's written whole while a gesture is under way, which changes may follow
+/// A text written whole while a gesture is under way, which changes may follow
 /// in its file ([`JournalChange`], M6 T12f).
 pub const JOURNAL_VERSION: u32 = 4;
+/// A text in an unsaved layer move, with or without a gesture.
+pub const LAYER_MOVE_VERSION: u32 = 5;
 /// What a binary document's entry ([`Unsaved::Bytes`]) says.
 pub const BINARY_JOURNAL_VERSION: u32 = 3;
 /// What a text's entry says with no gesture under way: 2 holds its text's hash ([`JournalEntry::text_hash`]), and
@@ -59,7 +64,7 @@ pub const BINARY_JOURNAL_VERSION: u32 = 3;
 pub const TEXT_JOURNAL_VERSION: u32 = 2;
 /// The versions an entry may say: 1, the first, had no hash of its text, 2 no binary documents and 3 no changes
 /// after it; all still read, a text's at 3 too.
-const READS_VERSIONS: [u32; 4] = [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION];
+const READS_VERSIONS: [u32; 5] = [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION, LAYER_MOVE_VERSION];
 /// How many changes a version 4 entry takes before it's written whole again, so a gesture held for minutes
 /// leaves a file a reader goes through quickly: on the district walk's zone (3.9 MB), at most one whole write each
 /// 256 frames, about four seconds of a drag at 60 frames a second.
@@ -84,7 +89,7 @@ const SESSION_NAMES: u32 = 1024;
 #[serde(deny_unknown_fields)]
 pub struct JournalEntry {
     /// [`TEXT_JOURNAL_VERSION`] for a text's, [`JOURNAL_VERSION`] for a text's written while a gesture is under
-    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's.
+    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's, [`LAYER_MOVE_VERSION`] for linked moves.
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
@@ -208,9 +213,11 @@ impl JournalEntry {
         });
         let (whole, changes) = file.split_at(start);
         let entry = Self::parse_whole(str::from_utf8(whole).map_err(|error| error.to_string())?)?;
-        if !changes.is_empty() && entry.version != JOURNAL_VERSION {
+        if !changes.is_empty()
+            && (entry.version < JOURNAL_VERSION || !matches!(entry.unsaved, Unsaved::Steps(_)))
+        {
             return Err(format!(
-                "a version {} entry with changes after it, which only {JOURNAL_VERSION} has",
+                "a version {} entry with changes after it, which require version {JOURNAL_VERSION} or later and steps",
                 entry.version
             ));
         }
@@ -275,7 +282,9 @@ impl JournalEntry {
             version: u32,
         }
         let refuse = |version| {
-            format!("an entry of version {version}, where this editor reads versions 1 to {JOURNAL_VERSION}")
+            format!(
+                "an entry of version {version}, where this editor reads versions 1 to {LAYER_MOVE_VERSION}"
+            )
         };
         if let Ok(Version { version }) = ron::from_str(text)
             && !READS_VERSIONS.contains(&version)
@@ -288,17 +297,23 @@ impl JournalEntry {
             (1, Some(_)) => {
                 return Err("a version 1 entry with a hash of its text, which only 2 has".to_owned());
             }
-            (2..=JOURNAL_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
-            (2..=JOURNAL_VERSION, Some(_)) => {
+            (2..=LAYER_MOVE_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
+            (2..=LAYER_MOVE_VERSION, Some(_)) => {
                 return Err("its text doesn't have the hash it holds".to_owned());
             }
-            (version @ 2..=JOURNAL_VERSION, None) => {
+            (version @ 2..=LAYER_MOVE_VERSION, None) => {
                 return Err(format!("a version {version} entry with no hash of its text"));
             }
             (version, _) => return Err(refuse(version)),
         }
         if entry.version == JOURNAL_VERSION && !matches!(entry.unsaved, Unsaved::Steps(_)) {
             return Err(format!("a version {JOURNAL_VERSION} entry is a gesture's, with steps"));
+        }
+        if entry.version == LAYER_MOVE_VERSION && entry.moves.is_empty() {
+            return Err(format!("a version {LAYER_MOVE_VERSION} entry must have layer moves"));
+        }
+        if entry.version != LAYER_MOVE_VERSION && !entry.moves.is_empty() {
+            return Err(format!("layer moves require a version {LAYER_MOVE_VERSION} entry"));
         }
         if let Unsaved::Bytes(hash) = &entry.unsaved {
             if entry.version != BINARY_JOURNAL_VERSION {
@@ -817,7 +832,7 @@ impl Journal {
                 .as_text()
                 .filter(|_| in_gesture && matches!(entry.unsaved, Unsaved::Steps(_)))
                 .and_then(|text| text.unsaved_mark());
-            if mark.is_some() {
+            if mark.is_some() && entry.moves.is_empty() {
                 entry.version = JOURNAL_VERSION;
             }
             match self.write_entry(&entry, document.bytes()) {

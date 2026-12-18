@@ -977,6 +977,11 @@ fn recovering_a_move_in_either_order_restores_its_bound_undo_and_close() {
             if zone_first { (&files.zone, &files.dressing) } else { (&files.dressing, &files.zone) };
         let mut editor = files.editor();
         editor.keep_journal_at(&journal);
+        for offer in editor.journal().expect("journal").offers() {
+            assert_eq!(offer.entry.version, 5);
+            let older = offer.entry.to_text().replacen("version: 5", "version: 2", 1);
+            assert!(sapphire_document::JournalEntry::parse(&older).is_err());
+        }
         editor.run(Command::Recover(first.clone())).expect("first");
         let before = files.disk();
         for command in [Command::Save, Command::SaveAll, Command::Undo] {

@@ -647,14 +647,16 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     assert!(matches!(refused, SetError::Journal { .. }), "{refused}");
     assert_eq!(again.stats().open, 0);
 
-    let later = entry.to_text().replacen("version: 2", "version: 5", 1);
-    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 5"));
+    let no_move = entry.to_text().replacen("version: 2", "version: 5", 1);
+    assert!(JournalEntry::parse(&no_move).expect_err("no layer move").contains("layer moves"));
+    let later = entry.to_text().replacen("version: 2", "version: 6", 1);
+    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 6"));
     let unknown = entry.to_text().replacen("text:", "by: \"me\",\n    text:", 1);
     assert!(JournalEntry::parse(&unknown).is_err());
     // A later entry, with a field this editor doesn't know: refused by its version, not by the field.
-    let later = unknown.replacen("version: 2", "version: 5", 1);
+    let later = unknown.replacen("version: 2", "version: 6", 1);
     let why = JournalEntry::parse(&later).expect_err("another version");
-    assert!(why.contains("an entry of version 5"), "{why}");
+    assert!(why.contains("an entry of version 6"), "{why}");
 
     // Version 2 holds its text's hash: a text changed since doesn't read, and isn't taken back. A text's entry
     // stays at 2 beside binary documents' 3, so an editor from before them reads it.
@@ -674,12 +676,12 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
     third.version = BINARY_JOURNAL_VERSION;
     assert_eq!(JournalEntry::parse(&third.to_text()), Ok(third.clone()));
     Kind::Moves.recover(&mut dir.set(), &third).expect("a text's version 3 entry comes back");
-    // Changes go only after a version 4 entry, which is a gesture's, with steps; one at 4 with none reads.
+    // Changes require version 4 or later and steps. One at 4 with no changes reads.
     let change = ron::to_string(&JournalChange { from: 0, steps: Vec::new() }).expect("plain data");
     let hash = sapphire_document::journal::hash_of(change.as_bytes());
     let changed = format!("{}\n#change {} {hash}\n{change}", entry.to_text(), change.len());
     let why = JournalEntry::parse(&changed).expect_err("changes after a version 2 entry");
-    assert!(why.contains("only 4 has"), "{why}");
+    assert!(why.contains("require version 4"), "{why}");
     let mut fourth = entry.clone();
     fourth.version = JOURNAL_VERSION;
     assert_eq!(JournalEntry::parse(&fourth.to_text()), Ok(fourth.clone()));

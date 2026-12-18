@@ -1253,11 +1253,9 @@ mod tests {
         assert_eq!(nearer(100), FocusOn::Role("hero".to_owned()));
     }
 
-    /// A key is at its frame's time, the nearest f32 to `frame / 60`. The pane plays a timeline a frame of 1/60 s at
-    /// a time, an f32 sum that can fall short of it: at frame 45 it's 0.74999994 s, so a cue dragged there fires
-    /// a frame later in the pane, and at its own time, as one step there plays it, on the frame.
+    /// A cue at a whole frame fires there whether the clock reaches it by steps or one jump.
     #[test]
-    fn a_key_is_at_its_frames_time_and_the_panes_summed_frames_can_reach_it_a_frame_late() {
+    fn a_cue_dragged_to_a_frame_fires_on_that_frame() {
         let key = KeyRef { lane: Lane::Cues, index: 0 };
         let planned = moved(&cutscene(), &key, 45).expect("a frame of its own");
         assert_eq!(planned.after.cues[0].at, 0.75);
@@ -1269,11 +1267,7 @@ mod tests {
                 summed.fired().len() > 0
             })
             .expect("it fires");
-        assert_eq!(fired_at, 46, "the pane's frames sum to {} at 45", {
-            let mut playhead = 0.0_f32;
-            (0..45).for_each(|_| playhead += 1.0 / RATE);
-            playhead
-        });
+        assert_eq!(fired_at, 45);
         let mut stepped = TimelinePlayer::new(timeline, Origin::default());
         stepped.advance(seconds_of(45), None);
         assert_eq!(stepped.fired().len(), 1, "at its own time");

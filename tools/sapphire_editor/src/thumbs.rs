@@ -40,7 +40,7 @@
 //! which waits for that frame on the GPU (one frame of 128 by 128 pixels), and its PNG's write. [`ThumbnailCounts`]
 //! says how many are shown, waiting, none and failed, on the top bar, and how many the stage has drawn in all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -67,6 +67,10 @@ pub const SIZE: u32 = 128;
 
 /// How many thumbnails a frame draws at most, and only a frame the viewport is idle.
 pub const PER_FRAME: usize = 2;
+
+/// Keep recent rows, enough for several screens at the smallest row height. A full cache
+/// of uncompressed 128px RGBA thumbnails takes 16 MiB of pixel storage.
+const RESIDENT: usize = 256;
 
 /// How long the stage stays with nothing waiting before it's let go of: long enough that a browser scrolled in
 /// steps, with pauses, keeps it.
@@ -145,6 +149,9 @@ pub struct Thumbnails {
     /// Made anew each time [`Self::source`] is: what the window's half lets go of its textures and its stage by.
     generation: u64,
     states: BTreeMap<AssetId, State>,
+    recent: VecDeque<AssetId>,
+    pending: BTreeSet<AssetId>,
+    evicted: BTreeSet<egui::TextureId>,
     drawn: u32,
 }
 
@@ -202,6 +209,23 @@ impl Thumbnails {
     pub fn forget_gpu(&mut self) {
         self.generation += 1;
         self.states.clear();
+        self.recent.clear();
+        self.pending.clear();
+        self.evicted.clear();
+    }
+
+    fn touch(&mut self, id: AssetId) {
+        if let Some(at) = self.recent.iter().position(|seen| *seen == id) {
+            self.recent.remove(at);
+        } else if self.recent.len() == RESIDENT
+            && let Some(old) = self.recent.pop_front()
+        {
+            self.pending.remove(&old);
+            if let Some(State::Shown(Shown::Native(texture))) = self.states.remove(&old) {
+                self.evicted.insert(texture);
+            }
+        }
+        self.recent.push_back(id);
     }
 
     /// What the thumbnails are drawn from, if the cook said.
@@ -225,11 +249,15 @@ impl Thumbnails {
     /// `id`'s thumbnail, asked for by a row that shows: looked up once, waiting until it's drawn, then read back
     /// if it was drawn to a PNG. `None` while there's none to show.
     pub fn of(&mut self, id: AssetId, ctx: &egui::Context) -> Option<egui::TextureId> {
+        self.touch(id);
         let thumbnailing = self.source.as_ref()?.2.as_ref().ok()?;
         let state = self.states.entry(id).or_insert_with(|| match thumbnailing.subject(id) {
             // Drawn before, for the same key: read back rather than drawn again.
             Ok(Subject::Mesh { png, .. }) if png.is_file() => State::Drawn(png),
-            Ok(subject) => State::Waiting(subject),
+            Ok(subject) => {
+                self.pending.insert(id);
+                State::Waiting(subject)
+            }
             Err(Missing::None(why)) => State::None(why),
             Err(Missing::Failed(why)) => State::Failed(why),
         });
@@ -329,6 +357,8 @@ pub struct ThumbnailView {
     quiet: Option<Stopwatch>,
     /// The textures egui draws a texture's thumbnail from, which this holds.
     textures: Vec<(egui::TextureId, wgpu::Texture)>,
+    // An evicted texture can still be referenced by primitives prepared for this frame.
+    release_next_frame: BTreeSet<egui::TextureId>,
     generation: u64,
 }
 
@@ -370,13 +400,26 @@ impl ThumbnailView {
             self.forget(painter);
             self.generation = thumbnails.generation;
         }
+        if !self.release_next_frame.is_empty() {
+            self.textures.retain(|(id, _)| {
+                if self.release_next_frame.contains(id) {
+                    painter.free_texture(id);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.release_next_frame = std::mem::take(&mut thumbnails.evicted);
         if !open {
             self.let_the_stage_go();
             return;
         }
         // What waits, looked at once: a drawn mesh is `Drawn`, so nothing here looks on disk.
-        let waiting: Vec<(AssetId, Subject)> = (thumbnails.states.iter())
-            .filter_map(|(id, state)| match state {
+        let waiting: Vec<(AssetId, Subject)> = thumbnails
+            .pending
+            .iter()
+            .filter_map(|id| match thumbnails.states.get(id)? {
                 State::Waiting(subject) => Some((*id, subject.clone())),
                 _ => None,
             })
@@ -404,9 +447,10 @@ impl ThumbnailView {
             }
         }
         if let Some(why) = &self.stand_failed {
-            for state in thumbnails.states.values_mut() {
-                if matches!(state, State::Waiting(Subject::Mesh { .. })) {
-                    *state = State::Failed(why.clone());
+            for (id, subject) in &waiting {
+                if matches!(subject, Subject::Mesh { .. }) {
+                    thumbnails.states.insert(*id, State::Failed(why.clone()));
+                    thumbnails.pending.remove(id);
                 }
             }
         }
@@ -437,6 +481,7 @@ impl ThumbnailView {
                     Err(why) => State::Failed(why),
                 },
             };
+            thumbnails.pending.remove(&id);
             thumbnails.states.insert(id, state);
         }
     }
@@ -487,6 +532,7 @@ impl ThumbnailView {
 
     /// Lets go of everything on the device: a new cook, or a lost device.
     pub fn forget(&mut self, painter: &mut egui_wgpu::Renderer) {
+        self.release_next_frame.clear();
         for (id, _) in self.textures.drain(..) {
             painter.free_texture(&id);
         }
@@ -738,6 +784,37 @@ fn read_level(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recent_row_budget_drops_older_textures_and_pending_work() {
+        let mut thumbnails = Thumbnails::default();
+        let id = |n: usize| AssetId::from_text(&format!("11111111-1111-4111-8111-{n:012x}"));
+        for i in 0..RESIDENT {
+            thumbnails.touch(id(i));
+            thumbnails.states.insert(id(i), State::Shown(Shown::Native(egui::TextureId::User(i as u64))));
+        }
+        thumbnails.touch(id(0));
+        thumbnails.touch(id(RESIDENT));
+        assert!(thumbnails.state(id(0)).is_some());
+        assert!(thumbnails.state(id(1)).is_none());
+        assert!(thumbnails.evicted.contains(&egui::TextureId::User(1)));
+        thumbnails.states.insert(
+            id(2),
+            State::Waiting(Subject::Mesh {
+                pack: "mesh".to_owned(),
+                mesh: id(2),
+                png: PathBuf::from("2.png"),
+            }),
+        );
+        thumbnails.pending.insert(id(2));
+        thumbnails.touch(id(1));
+        assert!(thumbnails.pending.is_empty());
+        assert!(thumbnails.state(id(2)).is_none());
+        assert_eq!(thumbnails.recent.len(), RESIDENT);
+        thumbnails.forget_gpu();
+        assert!(thumbnails.recent.is_empty());
+        assert!(thumbnails.evicted.is_empty());
+    }
 
     #[test]
     fn a_thumbnail_reads_one_indexed_level_and_requires_it_whole() {

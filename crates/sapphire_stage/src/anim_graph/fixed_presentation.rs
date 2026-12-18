@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use sapphire_anim::graph::BodyReadSpan;
-use sapphire_anim::{BodySample, ClipSource, SpringFrame, SpringWork};
+use sapphire_anim::{BodySample, ClipSource, FaceLayer, SpringFrame, SpringWork};
 use sapphire_gameplay::{ActorId, Simulation};
 use sapphire_math::{Affine3A, Mat4, Vec3};
 use sapphire_time::SUBTICKS_PER_TICK;
@@ -168,6 +168,12 @@ impl FixedBodyRenderer {
         let key = self.sample.pose_key().map(|key| (key, retained));
         // The eyes go over the published body on its owner's clock (M6 A22), as the face does.
         let body_now = body_ticks(span);
+        let share = if driver.owner.is_some_and(|(_, defeated)| defeated) {
+            0.0
+        } else {
+            driver.face.as_ref().map_or(1.0, FaceLayer::look_kept)
+        };
+        driver.player.set_eyes_share(share);
         let eyes = driver.player.published_eyes(body_now);
         let pose_moved = key != self.last_pose || eyes != self.last_eyes;
         if pose_moved {

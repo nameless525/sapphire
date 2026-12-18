@@ -2375,10 +2375,13 @@ impl GraphPlayer {
 
     /// What the eyes would show at `ticks` on the owner's clock over a pose the fixed step published, as
     /// bits (gaze and share): when it changes, [`Self::turn_published_eyes`] has something new to draw.
-    /// `None` without eyes. Allocates nothing.
+    /// `None` without bone gaze or when fully suppressed. Allocates nothing.
     #[must_use]
     pub fn published_eyes(&self, ticks: f64) -> Option<[u32; 3]> {
         let eyes = self.graph.eyes.as_ref()?;
+        if self.eyes_share == 0.0 || !eyes.turns_bones() {
+            return None;
+        }
         let [yaw, pitch] = eyes.gaze(ticks, self.seed);
         Some([yaw.to_bits(), pitch.to_bits(), self.eyes_share.to_bits()])
     }
@@ -2390,6 +2393,9 @@ impl GraphPlayer {
     /// presentation, their model transforms refreshed. Whether it turned them. Allocates nothing.
     pub fn turn_published_eyes(&mut self, ticks: f64) -> bool {
         let Some(eyes) = self.graph.eyes.as_ref() else { return false };
+        if self.eyes_share == 0.0 {
+            return false;
+        }
         eyes.apply_published(eyes.gaze(ticks, self.seed), self.eyes_share, &mut self.pose)
     }
 

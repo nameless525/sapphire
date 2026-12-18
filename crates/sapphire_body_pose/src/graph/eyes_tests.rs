@@ -392,6 +392,20 @@ fn the_eyes_turn_over_a_published_pose() {
     });
     assert_ne!(turned[0], turned[1], "a gaze each");
 
+    let active = player.published_eyes(wide);
+    player.set_eyes_share(0.5);
+    assert_ne!(player.published_eyes(wide), active);
+    player.set_eyes_share(0.0);
+    assert_eq!(player.published_eyes(wide), None);
+    assert_eq!(player.published_eyes(other), None);
+    player.pose_mut().locals_mut().copy_from_slice(&rest);
+    player.finish();
+    let body = player.pose().clone();
+    assert!(!player.turn_published_eyes(wide));
+    assert_eq!(player.pose(), &body);
+    player.set_eyes_share(1.0);
+    assert_eq!(player.published_eyes(wide), active);
+
     let character = Character::new(LookAtKind::Expression);
     let graph = character.bind(&program(&text(&eyes_of(0.0), ""), Target::COOKED));
     let mut player = character.player(&graph, 1);

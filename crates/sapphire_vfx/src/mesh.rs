@@ -274,7 +274,7 @@ impl MeshLayerDesc {
         require(self.lifetime.is_finite() && self.lifetime > 0.0, "lifetime", "must be above 0")?;
         require(self.offset.iter().all(|c| c.is_finite()), "offset", "must be finite")?;
         require(self.rotation.iter().all(|c| c.is_finite()), "rotation", "must be finite")?;
-        require(self.spin.is_finite(), "spin", "must be finite")?;
+        require((self.spin * self.lifetime).is_finite(), "spin", "must stay finite over the lifetime")?;
         curve_ok(&self.scale, "scale")?;
         require(self.scale.never_negative(), "scale", "can't be negative")?;
         if self.has_color() || self.distortion.is_none() {
@@ -295,7 +295,11 @@ impl MeshLayerDesc {
         require(share_ok(self.fog), "fog", "must be 0 to 1")?;
         require(self.soft.is_finite() && self.soft > 0.0, "soft", "must be above 0")?;
         require(finite2(self.tiling) && self.tiling.iter().all(|c| *c > 0.0), "tiling", "must be above 0")?;
-        require(finite2(self.scroll), "scroll", "must be finite")?;
+        require(
+            finite2(self.scroll.map(|rate| rate * self.lifetime)),
+            "scroll",
+            "must stay finite over the lifetime",
+        )?;
         if let Some(erosion) = &self.erosion {
             require(
                 erosion.mask != Pattern::Burst,
@@ -345,6 +349,11 @@ impl MeshLayerDesc {
                 )?;
                 if let FrameTiming::PerSecond { rate, .. } = book.timing {
                     require(rate.is_finite() && rate > 0.0, "flipbook", "a rate must be above 0")?;
+                    require(
+                        (rate * self.lifetime).is_finite(),
+                        "flipbook",
+                        "a rate must stay finite over the lifetime",
+                    )?;
                 }
             }
             None => require(
@@ -502,6 +511,7 @@ mod tests {
         let library = library(r#"(shape: Ring, lifetime: 0.4, color: [(0.0, (1.0, 0.8, 0.5))])"#);
         let ring = layer(&library);
         assert_eq!(ring.shape, MeshShape::Ring);
+        assert_eq!(ring.color.try_sample(0.1), Some([1.0, 0.8, 0.5]));
         assert_eq!((ring.delay, ring.spin, ring.scroll, ring.tiling), (0.0, 0.0, [0.0; 2], [1.0; 2]));
         assert_eq!(
             (ring.pattern, ring.erosion.is_none(), ring.flipbook.is_none()),
@@ -516,6 +526,12 @@ mod tests {
     fn every_bad_layer_field_is_named_with_its_reason() {
         let cases = [
             ("lifetime: 0.0", "`lifetime` must be above 0"),
+            ("lifetime: 3.0, scroll: (0.0, 3.4e38)", "`scroll` must stay finite"),
+            ("lifetime: 3.0, spin: 3.4e38", "`spin` must stay finite"),
+            (
+                "lifetime: 3.0, pattern: Burst, flipbook: Some((columns: 4, rows: 4, frames: 16, timing: PerSecond(rate: 3.4e38, looped: true)))",
+                "`flipbook` a rate must stay finite",
+            ),
             ("lifetime: 1.0, delay: -1.0", "`delay` can't be negative"),
             ("lifetime: 1.0, additive: 2.0", "`additive` must be 0 to 1"),
             ("lifetime: 1.0, soft: 0.0", "`soft` must be above 0"),
@@ -757,6 +773,7 @@ mod tests {
         let library = library(HAZE);
         let haze = layer(&library);
         assert!(haze.bends_only() && !haze.has_color());
+        assert_eq!(haze.color.try_sample(0.1), None);
         assert!(library.has_distortion() && !library.has_meshes());
         assert!(haze.resolve(&Placement::default(), 0.5).is_none(), "no light");
         let bend = haze.resolve_distortion(&Placement::default(), 0.25).expect("bending");

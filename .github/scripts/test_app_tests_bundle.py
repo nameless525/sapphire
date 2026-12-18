@@ -175,6 +175,19 @@ class AppTestsBundleTests(unittest.TestCase):
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--exact", "a_renamed_test"]), 1)
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--skip", "every_test"]), 1)
 
+    def test_named_exact_runs_need_a_complete_successful_libtest_result(self):
+        walk = "the_every_feature_walk_plays_with_no_hitch_cold_and_warm_on_mobile_low"
+        args = ["--ignored", "--test-threads=1", "--no-capture", "--exact", walk]
+        result = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 41 filtered out\n"
+        self.assertEqual(app_tests_bundle.judged(0, result, args), (0, None))
+        for output in ("", "running 1 test\n", result[:40], result.replace("ok.", "FAILED."),
+                       result.replace("1 passed; 0 failed", "0 passed; 1 failed"), result + result):
+            with self.subTest(output=output):
+                self.assertEqual(app_tests_bundle.judged(0, output, args)[0], 1)
+        self.assertEqual(app_tests_bundle.judged(101, "", args), (101, None))
+        for ordinary in (["--ignored"], ["--ignored", "walk"], ["--ignored", "--exact", "--skip", walk]):
+            self.assertEqual(app_tests_bundle.judged(0, "", ordinary), (0, None))
+
     @unittest.skipIf(os.name == "nt", "the lanes run on Linux")
     def test_an_exact_run_must_run_a_test_for_each_name(self):
         ran_one = "test a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 40 filtered out\n"

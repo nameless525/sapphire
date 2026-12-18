@@ -30,7 +30,7 @@ pub use scan::{Findings, MAX_STRING, ScanError};
 pub const SCRIPT_EXTENSION: &str = "sscript";
 
 /// What a script can get wrong before it runs.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum CookError {
     #[error(transparent)]
     Unreadable(#[from] ScanError),
@@ -49,9 +49,9 @@ pub fn check(bytes: &[u8]) -> Result<Findings, CookError> {
     }
 }
 
-/// One chunk's bytes, cooked once with a pinned compiler, so a device never runs the compiler or its
-/// folding. They're the same on every architecture, which is what lets a replay hold them in its one
-/// `tables_hash`.
+/// One chunk's bytes, cooked once with a pinned compiler. Devices load these identical bytes directly,
+/// so a replay holds them in its one `tables_hash`. The VM still compiles its bundled prelude once per
+/// process and compiles dialogue conditions when binding a dialogue.
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize,
 )]

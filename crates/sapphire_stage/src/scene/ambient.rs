@@ -884,6 +884,12 @@ impl Scene {
         self.follow_ambient_waiting(content, Some((renderer, gpu)));
     }
 
+    /// Release the cast before its pack is retired, including a cast still loading.
+    pub(super) fn leave_ambient(&mut self) {
+        self.ambient.clear(self.ecs.world_mut());
+        self.ambient.zone = None;
+    }
+
     /// This frame's crowd, after the zone's streaming: what loads, and who stands.
     pub(super) fn follow_ambient(&mut self, content: &mut Content) {
         self.follow_ambient_waiting(content, None);
@@ -1158,8 +1164,7 @@ impl Scene {
             }
             let Some(handle) = content.mesh_on_renderer(id) else {
                 // Never publish a handle from the lost device. Let the next frame try the cast again.
-                self.ambient.clear(self.ecs.world_mut());
-                self.ambient.zone = None;
+                self.leave_ambient();
                 return;
             };
             member.on_renderer = handle;

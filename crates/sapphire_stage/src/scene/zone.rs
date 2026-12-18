@@ -525,8 +525,8 @@ impl NextZone {
 
     /// Lets go of what it holds, and of its pack.
     fn drop_with_pack(self, content: &mut Content) {
-        let Self { target, coming, .. } = self;
-        drop(coming);
+        let Self { target, coming, look, .. } = self;
+        drop((coming, look));
         content.drop_zone_prewarm(&target.pack);
         let (server, _) = content.streaming_parts();
         server.update();
@@ -1400,6 +1400,7 @@ impl Scene {
             server.unmount(&previous.pack)?;
         }
         if let Some(previous) = self.zone.take() {
+            self.leave_ambient();
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
             let mut host = Host {
@@ -2208,6 +2209,7 @@ impl Scene {
     ) -> Option<Result<UnmountReport, MountError>> {
         self.end_zone_walk();
         let ZoneStage { streamer, pack, .. } = self.zone.take()?;
+        self.leave_ambient();
         let (server, _, _, field) = content.zone_streaming_parts();
         let effects = &mut self.world_effects;
         let world = self.ecs.world_mut();

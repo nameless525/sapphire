@@ -615,13 +615,29 @@ impl GraphProgram {
                 && self.machines.len() <= MAX_MACHINES
                 && self.states.len() <= MAX_MACHINES * MAX_STATES
                 && self.transitions.len() <= MAX_MACHINES * MAX_TRANSITIONS
-                && usize::from(self.layers.len) <= MAX_LAYERS
                 && self.moves.len() <= MAX_GRAPH_MOVES
                 && self.reactions.len() <= MAX_REACTIONS
                 && self.events.len() <= MAX_EVENTS,
             "a table past its limit",
         )?;
         fits(self.layers.fits(self.ops.len()), "the layers' ops")?;
+        // The base machine writes the output. Each subsequent machine
+        // emits two ops for a single layer, playing it and blending it in.
+        let mut ops = self.layer_ops().iter();
+        fits(matches!(ops.next(), Some(PoseOp::Machine { into: 0, .. })), "the base layer")?;
+        let mut layers = 1;
+        while let Some(op) = ops.next() {
+            layers += 1;
+            fits(layers <= MAX_LAYERS, "too many layers")?;
+            match op {
+                PoseOp::Machine { into, .. } => fits(
+                    matches!(ops.next(), Some(PoseOp::Layer { from, onto: 0, .. }) if from == into),
+                    "a machine layer's blend",
+                )?,
+                PoseOp::Combat { .. } | PoseOp::Additive { .. } | PoseOp::Reactions { .. } => {}
+                _ => return Err("a layer's ops"),
+            }
+        }
         for (index, machine) in self.machines.iter().enumerate() {
             fits(
                 machine.states.fits(self.states.len())

@@ -137,6 +137,50 @@ fn a_document_reads_every_section() {
 }
 
 #[test]
+fn machine_layers_round_trip_up_to_the_layer_limit() {
+    let mut graph = graph();
+    let mut machine = graph.machines.remove(1);
+    machine.states.remove(0);
+    machine.start = "fall".into();
+    machine.transitions.clear();
+    let mut layer = graph.layers.remove(0);
+    graph.machines.clear();
+    graph.layers.clear();
+    for index in 0..=MAX_LAYERS {
+        machine.name = format!("part{index}");
+        layer.name = machine.name.clone();
+        let LayerMotion::Machine(played) = &mut layer.plays else { unreachable!() };
+        played.machine = machine.name.clone();
+        graph.machines.push(machine.clone());
+        graph.layers.push(layer.clone());
+        if index >= MAX_LAYERS {
+            assert!(graph.check().iter().any(|issue| issue.path == "layers"));
+            break;
+        }
+        let program = graph.compile().unwrap();
+        let mut read = GraphProgram::read(&program.to_cooked().unwrap()).unwrap();
+        assert_eq!(read.layer_ops().len(), 1 + 2 * index);
+        assert_eq!(read, program);
+        read.layers.len -= 1;
+        assert!(read.validate().is_err(), "missing base or final blend");
+    }
+}
+
+#[test]
+fn an_unknown_machine_does_not_hide_a_bad_mask_or_weight() {
+    let mut graph = graph();
+    let LayerMotion::Machine(played) = &mut graph.layers[1].plays else { unreachable!() };
+    played.machine = "missing".into();
+    played.mask = Some("missing".into());
+    played.weight = -0.5;
+    let issues = graph.check();
+    for field in ["machine", "mask", "weight"] {
+        let path = format!(r#"layers["upper"].plays.{field}"#);
+        assert!(issues.iter().any(|issue| issue.path == path), "{path}: {issues:?}");
+    }
+}
+
+#[test]
 fn the_program_lays_out_states_layers_and_registers() {
     let program = program();
     assert_eq!(program.machines.len(), 3);

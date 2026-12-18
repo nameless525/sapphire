@@ -828,11 +828,11 @@ fn compile_layers(
         }
         match &layer.plays {
             LayerMotion::Machine(played) => {
+                let mask = names.mask(issues, format!("{path}.mask"), played.mask.as_ref());
+                issues.weight(format!("{path}.weight"), played.weight);
                 let Some(&machine) = names.machines.get(played.machine.as_str()) else { continue };
                 let into = placements.get(&usize::from(machine)).map_or(0, |placement| placement.register);
                 program.ops.push(PoseOp::Machine { machine, into });
-                let mask = names.mask(issues, format!("{path}.mask"), played.mask.as_ref());
-                issues.weight(format!("{path}.weight"), played.weight);
                 if !base {
                     program.ops.push(PoseOp::Layer {
                         from: into,

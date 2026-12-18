@@ -376,6 +376,21 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+      # Reuse the cooked district and WARP after packaging. These tests rebuild the sandbox with dev.
+      - name: Live move, cue and terrain edits on WARP
+        shell: bash
+        env:
+          SAPPHIRE_GPU_BACKEND: dx12
+          SAPPHIRE_GPU_DEBUG: none
+        run: |
+          live_edit() {
+            cargo test --locked -p sapphire_sandbox --features dev --test "$1" -- --ignored --exact "$2" |
+              tee "$RUNNER_TEMP/live-$1.log"
+            grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/live-$1.log"
+          }
+          live_edit live_tuning a_pushed_move_plays_on_the_next_attempt
+          live_edit audio_link a_pushed_cue_plays_at_the_next_start_and_a_playing_voice_plays_on
+          live_edit terrain_link a_terrain_push_draws_its_cell_and_refusals_change_nothing
 
   # The two desktop cooks above, from one commit on two OSes and C libraries and whatever CPUs the
   # runners have, must be the same bytes (M4 C3). A difference fails here, naming each asset that

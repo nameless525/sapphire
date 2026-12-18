@@ -924,3 +924,63 @@ fn dropping_a_material_edit_still_binds_its_changed_texture_once() {
         assert_eq!((refused.assets, refused.pending), (1, 0));
     }
 }
+
+#[test]
+fn a_terrain_table_waits_for_its_material_again_on_a_new_renderer() {
+    use crate::material::TerrainMaterial;
+    use sapphire_zone::terrain::{CookedTerrainLayer, LayerTextures, TerrainLayers};
+
+    let textures = |format: TextureFormat, bytes| LayerTextures {
+        format: format.vk_format(),
+        width: 1,
+        height: 1,
+        levels: 1,
+        swizzle: *b"rgba",
+        layers: vec![bytes],
+    };
+    let table = |material| {
+        TerrainLayers {
+            layers: vec![CookedTerrainLayer {
+                name: "grass".into(),
+                albedo: id(3),
+                normal: id(4),
+                tiling: 1.0,
+                low_color: [1.0; 3],
+                mean: [1.0; 3],
+            }],
+            low: vec![0],
+            material,
+            albedo: textures(TextureFormat::Rgba8UnormSrgb, vec![127, 127, 255, 255]),
+            normal: textures(TextureFormat::Rg8Unorm, vec![127, 127]),
+        }
+        .to_cooked()
+        .unwrap()
+    };
+    let material = Material::from_document(&TerrainMaterial::default(), &[]).unwrap().to_cooked().unwrap();
+    let (mut server, _) = serve(
+        vec![
+            packed(id(1), AssetKind::TerrainLayers, &table(Some(id(2)))),
+            packed(id(2), AssetKind::Material, &material),
+            packed(id(5), AssetKind::TerrainLayers, &table(None)),
+        ],
+        unlimited(),
+    );
+    let ground = server.load::<TerrainLayers>(id(1)).unwrap();
+    let bare = server.load::<TerrainLayers>(id(5)).unwrap();
+    server.finish(&ground, |_| Ok(())).unwrap();
+    server.finish(&bare, |_| Ok(())).unwrap();
+    server.reupload_all();
+    assert_eq!(server.state(&ground), LoadState::Loading);
+    assert!(server.get(&ground).is_some(), "still holds its decoded table");
+    assert_eq!(server.state(&bare), LoadState::Ready);
+    assert!(matches!(
+        server.finish(&ground, |_| Err("material refused".into())),
+        Err(LoadError::Dependency { dependency, .. }) if dependency == id(2)
+    ));
+    assert_eq!(server.state(&bare), LoadState::Ready);
+    let retried = server.load::<TerrainLayers>(id(1)).unwrap();
+    let mut uploads = Vec::new();
+    server.finish(&retried, recording(&mut uploads)).unwrap();
+    assert_eq!(uploads, [(AssetKind::Material, id(2), 0)]);
+    assert_eq!(server.state(&ground), LoadState::Ready);
+}

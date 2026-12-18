@@ -1580,7 +1580,17 @@ impl AssetServer {
         }
         for &key in &keys {
             let slot = &mut self.slots[key];
-            if !(slot.handle.kind().uploads() && matches!(slot.state, SlotState::Ready | SlotState::Queued)) {
+            if !matches!(slot.state, SlotState::Ready | SlotState::Queued) {
+                continue;
+            }
+            // A CPU table that requires a GPU material is ready only when
+            // that material is ready on this renderer. Keep the decoded
+            // table, or continue with a pending replacement as for uploads.
+            let kind = slot.handle.kind();
+            if !kind.uploads()
+                && (kind.stands_without_failed_dependencies()
+                    || !slot.children.iter().any(|child| child.kind().uploads()))
+            {
                 continue;
             }
             if slot.next.is_some() {

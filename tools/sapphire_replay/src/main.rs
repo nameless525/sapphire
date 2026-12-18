@@ -21,7 +21,7 @@ Usage:
                          [--ticks <n>] [--seed <n>]
   sapphire_replay list --dir <replays> --out <dir>
   sapphire_replay report --session <dir>
-  sapphire_replay settle --session <dir>";
+  sapphire_replay settle --session <dir> [--out <checks>]";
 
 /// `--name value` pairs and bare flags, with anything else an error when they're all taken.
 struct Args(Vec<String>);
@@ -81,8 +81,10 @@ fn run() -> anyhow::Result<ExitCode> {
     }
     if command == "settle" {
         let session = PathBuf::from(args.required("--session")?);
+        let out = args.value("--out")?.map(PathBuf::from);
         args.finish()?;
-        settle(&session)?;
+        let kept = settle(&session)?;
+        verify(&session, &kept, out.as_deref(), scenarios)?;
         return Ok(ExitCode::SUCCESS);
     }
     let name = (command == "record" && !args.0.is_empty()).then(|| args.0.remove(0));
@@ -165,4 +167,54 @@ fn settle(session: &std::path::Path) -> anyhow::Result<Kept> {
         }
     }
     Ok(kept)
+}
+
+/// Unreadable runs were named by settlement. Fail the pull for those too, but leave
+/// `report` free to describe the rest of a damaged session.
+fn verify(
+    session: &std::path::Path,
+    kept: &Kept,
+    out: Option<&std::path::Path>,
+    scenarios: &[Scenario],
+) -> anyhow::Result<()> {
+    let architecture = &kept.document.device.architecture;
+    let mut failed = 0;
+    for (run, files) in kept.document.runs.iter().zip(&kept.runs) {
+        if files.is_err() {
+            failed += 1;
+            continue;
+        }
+        let Some(out) = out else { continue };
+        let verify_run = || -> anyhow::Result<()> {
+            anyhow::ensure!(!architecture.is_empty(), "missing device architecture");
+            anyhow::ensure!(
+                architecture == ARCHITECTURE,
+                "recorded on {architecture}, and this machine is {ARCHITECTURE}: replay on a host of the device's architecture"
+            );
+            let file = std::path::Path::new(&run.file);
+            let name = file.file_stem().and_then(|name| name.to_str()).context("missing replay name")?;
+            let dir = PathBuf::from(sapphire_playtest::RUNS_DIR).join(run.number.to_string());
+            let outcome = check(&Suite {
+                dir: &session.join(&dir),
+                out: &out.join(&dir),
+                only: Some(name),
+                update: false,
+                scenarios,
+                architecture: ARCHITECTURE,
+            })?;
+            anyhow::ensure!(outcome.failures.is_empty(), "{}", outcome.failures.join(", "));
+            Ok(())
+        };
+        if let Err(error) = verify_run() {
+            eprintln!("{}: run {}: {error:#}", session.display(), run.number);
+            failed += 1;
+        }
+    }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} of {} committed runs failed in {}",
+        kept.runs.len(),
+        session.display()
+    );
+    Ok(())
 }

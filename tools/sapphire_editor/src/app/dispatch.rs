@@ -169,7 +169,7 @@ impl Editor {
                 (Command::PlaceAt { prefab, from, toward }, Some(id), _) => {
                     Command::PlaceAtAs { prefab, from, toward, id }
                 }
-                (Command::Duplicate, ..) if !self.drawn_ids.is_empty() => {
+                (Command::Duplicate | Command::DuplicateAs(_), ..) if !self.drawn_ids.is_empty() => {
                     Command::DuplicateAs(std::mem::take(&mut self.drawn_ids))
                 }
                 (command, ..) => command,

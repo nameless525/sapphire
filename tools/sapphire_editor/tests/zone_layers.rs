@@ -880,3 +880,38 @@ fn a_changed_collider_sidecar_refuses_the_whole_save() {
     assert_eq!(files.zone().placements[0].at[0], 2.0);
     assert_eq!(files.colliders().colliders[0].position[0], 2.0);
 }
+
+#[test]
+fn a_hidden_layer_cannot_hide_a_zone_entry_with_the_same_id() {
+    let files = Files::new("hidden_duplicate");
+    fs::write(&files.dressing, DRESSING.replace("id: \"gate\"", "id: \"post\"")).expect("written");
+    let mut editor = files.editor();
+    files.run(&mut editor, &pick_at(Vec3::new(6.0, 0.0, 0.0)));
+    assert_eq!(selected(&editor), [(files.id_of(&files.dressing), r#"placements["post"]"#.to_owned())]);
+    files.run(&mut editor, r#"ShowLayer(layer: "dressing.zonelayer.ron", shown: false)"#);
+    let marked = editor.zone_objects().expect("a zone");
+    assert_eq!(marked.objects.iter().filter(|object| object.key == "post").count(), 1);
+    files.run(&mut editor, &pick_at(Vec3::new(0.0, 3.0, 0.0)));
+    assert_eq!(selected(&editor), [(files.id_of(&files.zone), r#"placements["post"]"#.to_owned())]);
+}
+
+#[test]
+fn a_recorded_duplicate_keeps_supplied_and_generated_ids_across_layers() {
+    let files = Files::new("repeat_duplicate");
+    let mut editor = files.editor();
+    let path = files.dir.0.join(format!("repeat{SCRIPT_SUFFIX}"));
+    editor.record_to(path.clone());
+    files.run(
+        &mut editor,
+        r#"SelectObjects([
+        (document: "z/square.zone.ron", path: "placements[\"post\"]"),
+        (document: "z/dressing.zonelayer.ron", path: "placements[\"gate\"]")
+    ]), DuplicateAs(["first"])"#,
+    );
+    let copies = selected(&editor);
+    assert_eq!(copies.len(), 2);
+    assert_eq!(copies[0].1, r#"placements["first"]"#);
+    let mut replay = files.editor();
+    replay.run_script(&Script::read(&path).expect("recorded")).expect("replayed");
+    assert_eq!(selected(&replay), copies);
+}

@@ -3564,6 +3564,26 @@ mod tests {
 
     #[test]
     #[ignore = "needs a GPU"]
+    fn a_still_reach_keeps_the_ribbons_direction_and_opposing_light_has_no_glint() {
+        let source = look_functions(&["water_river_direction", "water_glint_distribution", "water_ggx"]);
+        let results = shaders::evaluate_on_gpu(
+            &source,
+            None,
+            "vec4<f32>(water_river_direction(input.xy, vec2<f32>(input.z, 0.0), vec2<f32>(0.0, 1.0),
+                         vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0)),
+                         water_glint_distribution(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, input.w, 0.0), 0.5),
+                         water_ggx(1.0, 0.5))",
+            &[[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, -1.0, 1.0], [0.0, -1.0, 1.0, 1.0]],
+        );
+        for (row, direction) in results.iter().zip([Vec2::X, Vec2::X, Vec2::NEG_Y]) {
+            assert!(Vec2::from_slice(row).abs_diff_eq(direction, 1e-5), "{row:?}");
+        }
+        assert_eq!(results[0][2], 0.0);
+        assert!((results[1][2] - results[1][3]).abs() < 1e-4);
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
     fn a_ripple_beyond_the_image_keeps_the_probe_and_a_bend_behind_the_eye_keeps_the_pixel() {
         let text = shaders::ShaderFile::Reflections.compiled_in();
         let start = text.find("fn water_trace_coverage(").expect("coverage");

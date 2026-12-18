@@ -272,7 +272,11 @@ fn cover_glint(
     // No facet can turn a half vector this far off the surface's normal toward the camera (M6 V5c), so it glints
     // nowhere, whatever its cell holds: a bound smooth on screen, which whole SIMD groups skip together, where the
     // cells' hash scatters the work to nearly every group. A normal of 0 (`safe_normalize`'s) is left to the cells.
-    let half_vector = normalize(view_dir + light_dir);
+    let sum = view_dir + light_dir;
+    if dot(sum, sum) <= 1e-12 {
+        return 0.0;
+    }
+    let half_vector = normalize(sum);
     if dot(normal, half_vector) < GLINT_BOUND && dot(normal, normal) > 0.5 {
         return 0.0;
     }

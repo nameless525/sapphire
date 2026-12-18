@@ -34,7 +34,8 @@ const ARENA_BAKED: &str = "11ccd6e5795648bb5c0250e8277cebb7750133be07268a99f983b
 const PROVING_GROUND_INPUT: &str = "6417309d8f900bb7d64ccc88a10343434c546fd71f67018df5c9bbc0f3c5159f";
 const PROVING_GROUND_BAKED: &str = "68a4bfb23db51a8685296beb304dafabf2d5da584c4ddfe9a328f9381fa37792";
 const TOWN_INPUT: &str = "fd6761e46979818171a0513dca190b1db834542112b6087f50ebd815551a5f3a";
-const TOWN_BAKED: &str = "071f374bf1f1ab5c7f3c4b0103c9ab59d117132a2c2a0744e216dcf470889280";
+// Three cuts on one-cell rises now round to the upper row (83/113, 67/128 and 82/128).
+const TOWN_BAKED: &str = "1ff43b22032f49f800bfe9bad2495a1844cb3771714e498cc254aed5a4729f94";
 
 /// Says what a bake came to, and returns its digests.
 fn holds(name: &str, triangles: &[Triangle], bounds: TileBounds) -> (String, String) {

@@ -88,7 +88,11 @@ impl BinaryKind {
     /// Whether a file's name is one of this kind's.
     #[must_use]
     pub fn names(&self, path: &Path) -> bool {
-        path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.ends_with(self.suffix))
+        path.file_name().is_some_and(|name| {
+            let bytes = name.as_encoded_bytes();
+            bytes[bytes.len().saturating_sub(self.suffix.len())..]
+                .eq_ignore_ascii_case(self.suffix.as_bytes())
+        })
     }
 }
 

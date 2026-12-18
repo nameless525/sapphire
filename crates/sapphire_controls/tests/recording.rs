@@ -32,6 +32,21 @@ fn record(camera_yaw: f32, frames: &[(Scancode, bool)]) -> (Replay, sapphire_gam
 const SESSION: [(Scancode, bool); 6] = [(W, true), (J, true), (J, false), (W, false), (J, true), (J, false)];
 
 #[test]
+fn direct_ticks_and_recorded_ticks_agree_on_touch_targeting() {
+    let (mut direct, mut recording) = (Rig::new(), Rig::new());
+    let player = id(1);
+    for (step, button) in [Buttons::LIGHT, Buttons::NONE].into_iter().enumerate() {
+        for rig in [&mut direct, &mut recording] {
+            rig.controls.set_on_screen(support::ms(rig.now + 1), button, sapphire_math::Vec2::ZERO);
+            rig.finish_frame();
+        }
+        let tick = direct.controls.next_tick(player, 0.0);
+        assert_eq!(tick, recording.controls.source(0.0).actions(step as u64, &[player]));
+        assert_eq!(tick.get(player).buttons, button | Buttons::TOUCH);
+    }
+}
+
+#[test]
 fn a_played_session_plays_back_to_the_same_trail() {
     let (replay, recorded) = record(0.0, &SESSION);
     assert_eq!(replay.ticks(), SESSION.len() as u32);

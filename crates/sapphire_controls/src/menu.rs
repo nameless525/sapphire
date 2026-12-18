@@ -146,6 +146,16 @@ impl MenuControls {
     /// The direction this frame presses, if any: at once, then after a wait, then steadily. At most one
     /// a frame, however late the frame.
     fn step(&mut self, now: Timestamp) -> Option<UiStep> {
+        // A release and another press can both fit between frames. The second starts a new repeat
+        // interval even when the direction at the end is unchanged.
+        if self
+            .input
+            .events()
+            .iter()
+            .any(|event| event.action == self.moves && event.kind == ActionEventKind::Completed)
+        {
+            self.held = None;
+        }
         let value = self.input.state(self.moves).value();
         let Some(direction) = direction_of(value, self.held.map(|(step, _)| step)) else {
             self.held = None;

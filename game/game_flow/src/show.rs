@@ -944,13 +944,20 @@ impl GameShow {
     /// pause, goes no further, so it doesn't also swing. Then the HUD's zones take what lands on them, which
     /// with a menu up is only what's left of the fingers they hold, and the bindings the rest.
     pub fn handle_event(&mut self, event: &Event) {
+        let modal = !self.fight_open || self.menus.as_deref().is_some_and(GameMenus::is_modal);
+        // Ownership is decided on arrival. A confirm in this very batch may open the fight before
+        // the combat bindings see a trigger or a stick that was moved on the menu.
+        self.controls.set_modal(modal);
         if let Some(menus) = &mut self.menus {
             menus.handle_event(event);
             let on_hud = matches!(event, Event::Touch(touch) if touch.phase == TouchPhase::Down
                 && menus.hud_takes(Vec2::new(touch.x, touch.y)));
-            if on_hud || (menus.is_modal() && is_press(event)) {
+            if on_hud {
                 return;
             }
+        }
+        if modal && is_press(event) {
+            return;
         }
         if !self.shown.hud.as_mut().is_some_and(|hud| hud.handle_event(event)) {
             self.controls.handle_event(event);
@@ -1163,6 +1170,7 @@ impl GameShow {
         self.pause_flow();
         self.follow_flow();
         self.follow_pause();
+        self.controls.set_modal(!self.fight_open || self.menus.as_deref().is_some_and(GameMenus::is_modal));
         self.show_fight_on_menus();
     }
 
@@ -1626,6 +1634,41 @@ mod tests {
         frame(&mut show, &mut clock);
         assert_eq!(show.controls.input().gamepads(), 0);
         assert_eq!(show.controls.input().active_gamepad(), None);
+    }
+
+    #[test]
+    fn title_axes_cannot_leave_a_tap_or_pull_for_the_first_step() {
+        use sapphire_platform::{GamepadAxis, GamepadId, GamepadType};
+
+        for held in [true, false] {
+            let (mut show, mut clock) = show();
+            let pad = |at, event| Event::Gamepad {
+                timestamp: Timestamp::from_nanos(at),
+                gamepad: GamepadId::from_raw(1),
+                event,
+            };
+            let axis = |at, axis, value| pad(at, GamepadEvent::Axis { axis, value });
+            let trigger = GamepadAxis::RightTrigger;
+            show.handle_event(&pad(clock + 1, GamepadEvent::Added { kind: GamepadType::XboxOne }));
+            show.handle_event(&axis(clock + 2, GamepadAxis::LeftX, 1.0));
+            frame(&mut show, &mut clock);
+            show.handle_event(&axis(clock + 1, GamepadAxis::LeftX, 0.0));
+            show.handle_event(&axis(clock + 2, trigger, 1.0));
+            if !held {
+                show.handle_event(&axis(clock + 3, trigger, 0.0));
+            }
+            show.handle_event(&key(clock + 4, Scancode::RETURN, true));
+            frame(&mut show, &mut clock);
+            assert!(!show.on_title());
+            for _ in 0..2 {
+                assert_eq!(show.controls.next_actions(0.0), sapphire_gameplay::ActorActions::NEUTRAL);
+                frame(&mut show, &mut clock);
+            }
+            show.handle_event(&axis(clock + 1, trigger, 0.0));
+            show.handle_event(&axis(clock + 2, trigger, 1.0));
+            frame(&mut show, &mut clock);
+            assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::ULTIMATE);
+        }
     }
 
     #[test]

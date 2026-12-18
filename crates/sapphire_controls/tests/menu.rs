@@ -316,6 +316,21 @@ fn back_is_the_same_from_every_device() {
 }
 
 #[test]
+fn a_second_direction_press_restarts_the_repeat_delay_between_frames() {
+    for scan in [ARROW_DOWN, KEY_S] {
+        let mut controls = MenuControls::with_defaults().unwrap();
+        let key = |down| RawInput::Key { scancode: scan, down };
+        controls.push(ms(90), key(true));
+        assert_eq!(controls.update(ms(96)).step, Some(UiStep::Down));
+        controls.push(ms(101), key(false));
+        controls.push(ms(119), key(true));
+        assert_eq!(controls.update(ms(128)).step, Some(UiStep::Down));
+        assert_eq!(controls.update(ms(496)).step, None);
+        assert_eq!(controls.update(ms(528)).step, Some(UiStep::Down));
+    }
+}
+
+#[test]
 fn a_held_direction_repeats_after_a_wait() {
     let mut controls = MenuControls::with_defaults().unwrap();
     controls.push(ms(0), RawInput::Key { scancode: ARROW_DOWN, down: true });

@@ -199,6 +199,7 @@ pub struct CombatControls {
     /// it reads no other.
     stick_tap: Option<Vec2>,
     paused: bool,
+    modal: bool,
     /// Resuming, once the combat context is back. It takes effect at the next update, and steps
     /// that ran before that would read a centred stick that's really tilted.
     resuming: bool,
@@ -229,6 +230,7 @@ impl CombatControls {
             stick: Vec2::ZERO,
             stick_tap: None,
             paused: false,
+            modal: false,
             resuming: false,
             leaving: false,
         })
@@ -368,7 +370,8 @@ impl CombatControls {
         }
     }
 
-    /// What the next fixed step reads. Call it exactly once per step: each call moves a press along.
+    /// The raw verbs and stick, without the targeting flag [`Self::next_tick`] supplies.
+    /// Call it exactly once per step: each call moves a press along.
     ///
     /// The stick comes out world-space, turned by `camera_yaw`, so the simulation never reads a camera
     /// and a replay carries the direction the player meant. `camera_yaw` is where the view looks
@@ -390,8 +393,19 @@ impl CombatControls {
     /// [`Self::next_actions`] as a tick for the simulation, for `player`, with everyone else neutral.
     #[must_use = "a press this returns is gone from the next call"]
     pub fn next_tick(&mut self, player: ActorId, camera_yaw: f32) -> TickActions {
+        self.tick_for(Some(player), camera_yaw)
+    }
+
+    fn tick_for(&mut self, player: Option<ActorId>, camera_yaw: f32) -> TickActions {
+        let mut actions = self.next_actions(camera_yaw);
+        // The targeting system and a replay both need to know which presses came from a thumb.
+        if self.input.last_device() == Some(DeviceKind::Touch) {
+            actions.buttons = actions.buttons | Buttons::TOUCH;
+        }
         let mut tick = TickActions::NEUTRAL;
-        tick.set(player, self.next_actions(camera_yaw)).expect("an empty tick has room for one actor");
+        if let Some(player) = player {
+            tick.set(player, actions).expect("an empty tick has room for one actor");
+        }
         tick
     }
 
@@ -443,6 +457,22 @@ impl CombatControls {
         } else if !paused && self.paused && !self.resuming {
             self.resuming = true;
             self.input.disable_context(self.pause);
+            if !self.modal {
+                self.input.enable_context(self.combat, COMBAT_PRIORITY);
+            }
+        }
+    }
+
+    /// While a modal screen owns input, track physical levels and releases without collecting combat
+    /// presses or stick taps. Re-entering combat re-arms edge triggers only once a held axis lets go.
+    pub fn set_modal(&mut self, modal: bool) {
+        if self.modal == modal {
+            return;
+        }
+        self.modal = modal;
+        if modal {
+            self.input.disable_context(self.combat);
+        } else if !self.paused || self.resuming {
             self.input.enable_context(self.combat, COMBAT_PRIORITY);
         }
     }
@@ -481,15 +511,6 @@ impl ActionSource for ControlsSource<'_> {
     /// The next step's input for the player, who is first in `cast`, with everyone else neutral. A
     /// cast with no one in it leaves no one to hand it to, and the step still moves presses along.
     fn actions(&mut self, _tick: u64, cast: &[ActorId]) -> TickActions {
-        let mut actions = self.controls.next_actions(self.camera_yaw);
-        // A thumb can't aim, so a soft lock weighs what it's given otherwise, and the replay has to know.
-        if self.controls.input.last_device() == Some(DeviceKind::Touch) {
-            actions.buttons = actions.buttons | Buttons::TOUCH;
-        }
-        let mut tick = TickActions::NEUTRAL;
-        if let Some(&player) = cast.first() {
-            tick.set(player, actions).expect("an empty tick has room for one actor");
-        }
-        tick
+        self.controls.tick_for(cast.first().copied(), self.camera_yaw)
     }
 }

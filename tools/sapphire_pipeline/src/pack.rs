@@ -72,7 +72,8 @@
 //! ID's blake3 hash name, and a pack takes the fewest buckets, a power of two, in which every bucket fits the
 //! cap; each bucket is a part, in bucket order, an empty one an empty part, so emptying a bucket or filling an
 //! empty one moves no other part. A unit too large to share a part (a texture of over 128 MiB with its levels)
-//! is a part alone, after them, in ID order. Every part's header holds the count and the cut's stamp (the
+//! is a part alone, after them, in ID order. If no such cut fits the manifest, the largest units of
+//! overflowing buckets also go alone, keeping textures together. Every part's header holds the count and the cut's stamp (the
 //! bucket count and the units alone, so parts of two cuts never mount as one), so an edit that changes the
 //! count or the stamp rewrites every part, as a format change does, and its patch installs the whole pack: one
 //! that changes the bucket count, when a bucket outgrows the cap, or adds or removes a unit alone. A
@@ -159,7 +160,7 @@ use crate::zone;
 /// The packer as cache keys know it. Its name carries the encoders' versions, which a test keeps
 /// in step with `Cargo.lock`: a new zstd or lz4_flex may compress differently, so it re-encodes
 /// everything. Bump the version when the codec policy, block encoding or pack layout changes.
-pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 7 };
+pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 8 };
 
 /// The most bytes a pack's file holds: a pack larger is cut into parts (see "Parts" in the [module docs](self)).
 pub const PART_CAP: u64 = 128 << 20;
@@ -451,14 +452,37 @@ pub(crate) fn pack_cooked_in_parts(
     let reach = zoned.then(|| reach_map(report, &read));
     let groups = groups(report, &font_packs, cache.as_ref(), reach.as_ref())?;
     let pipeline_keys = pipeline_keys(&report.assets, &read, &ids, cache.as_ref())?;
-    let mut packs = Vec::with_capacity(groups.len());
     let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4);
-    for (name, assets) in groups {
-        packs.extend(pack_group(&name, &assets, &ids, &pipeline_keys, out, cache.as_ref(), workers, cap)?);
-        if packs.len() > manifest::MAX_PACKS {
-            return Err(PackError::TooManyFiles { files: packs.len() });
+    // Keep the normal cuts whenever the whole release fits. Otherwise minimize parts across
+    // all groups, so an early pack's empty buckets cannot crowd out a later one.
+    let prepare = |compact| {
+        let mut batch = Batch::new(cap, compact);
+        let mut packs = Vec::with_capacity(groups.len());
+        for (name, assets) in &groups {
+            packs.extend(pack_group(
+                name,
+                assets,
+                &ids,
+                &pipeline_keys,
+                out,
+                cache.as_ref(),
+                workers,
+                &mut batch,
+            )?);
         }
+        Ok::<_, PackError>((batch, packs))
+    };
+    let (batch, packs) = prepare(false)?;
+    let (batch, packs) = if packs.len() > manifest::MAX_PACKS {
+        drop(batch);
+        prepare(true)?
+    } else {
+        (batch, packs)
+    };
+    if packs.len() > manifest::MAX_PACKS {
+        return Err(PackError::TooManyFiles { files: packs.len() });
     }
+    batch.publish(cache.as_ref())?;
     let paths: HashSet<&Path> = packs.iter().map(|pack| pack.path.as_path()).collect();
     let mut extensions = vec![PACK_EXTENSION];
     extensions.extend(AssetKind::ALL.map(AssetKind::extension));
@@ -946,6 +970,51 @@ fn check_move_set_names(report: &CookReport) -> Result<(), PackError> {
     Ok(())
 }
 
+/// Stage only changed parts, on disk. A later encoding or layout refusal leaves every
+/// previously published pack in place. Each rename still publishes one file at a time.
+struct Batch {
+    cap: u64,
+    compact: bool,
+    pending: Vec<(PathBuf, PathBuf, blake3::Hash)>,
+}
+
+impl Batch {
+    fn new(cap: u64, compact: bool) -> Self {
+        Self { cap, compact, pending: Vec::new() }
+    }
+
+    fn stage(&mut self, path: &Path, bytes: &[u8], hash: blake3::Hash) -> Result<(), CookError> {
+        use std::io::Write as _;
+
+        let error = |source| CookError::Write { path: path.to_owned(), source };
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(error)?;
+        }
+        let (staged, mut file) = crate::meta::staged_file(path).map_err(error)?;
+        self.pending.push((staged, path.to_owned(), hash));
+        file.write_all(bytes).map_err(error)
+    }
+
+    fn publish(self, cache: Option<&Cache>) -> Result<(), CookError> {
+        for (staged, path, hash) in &self.pending {
+            let error = |source| CookError::Write { path: path.clone(), source };
+            fs::rename(staged, path).map_err(error)?;
+            if let Some(cache) = cache {
+                cache.stats().wrote(path, *hash).map_err(error)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Batch {
+    fn drop(&mut self) {
+        for (staged, _, _) in &self.pending {
+            let _ = fs::remove_file(staged);
+        }
+    }
+}
+
 /// Brings pack `name`, holding `assets`, up to date, in parts of at most `cap` bytes: one [`PackedPack`] a part.
 #[expect(
     clippy::too_many_arguments,
@@ -959,8 +1028,9 @@ fn pack_group(
     out: &Path,
     cache: Option<&Cache>,
     workers: usize,
-    cap: u64,
+    batch: &mut Batch,
 ) -> Result<Vec<PackedPack>, PackError> {
+    let cap = batch.cap;
     if name.contains('.') {
         return Err(PackError::PackName { name: name.to_owned() });
     }
@@ -994,7 +1064,9 @@ fn pack_group(
         .map(|packing| (packing.asset.id, packing.asset.name.as_str()))
         .collect();
     // The cap decides the cut, so it's in the key, which records each part's file hash and asset count.
-    let pack_key = CacheKey::pack(PACKER, &format!("{name} in parts of {cap}"), &keys, &rows, &names);
+    let policy = if batch.compact { "compact" } else { "normal" };
+    let pack_key =
+        CacheKey::pack(PACKER, &format!("{name} in {policy} parts of {cap}"), &keys, &rows, &names);
     if let Some(cache) = cache
         && let Some(recorded) = cache.get(&pack_key)?
         && let Some(packed) = up_to_date(&recorded, path, files)?
@@ -1057,8 +1129,8 @@ fn pack_group(
         packed.push(Some(pack_asset));
     }
 
-    let Cut { parts: cut, stamp } =
-        cut(packed.iter().flatten(), cap).map_err(|source| PackError::Format { path: path(0), source })?;
+    let Cut { parts: cut, stamp } = cut_for(packed.iter().flatten(), cap, batch.compact)
+        .map_err(|source| PackError::Format { path: path(0), source })?;
     let parts = cut.len() as u32;
     let last = format::part_name(name, parts - 1);
     if last.len() > manifest::MAX_NAME_LEN {
@@ -1076,8 +1148,7 @@ fn pack_group(
             .map_err(|source| PackError::Format { path: path.clone(), source })?;
         let hash = blake3::hash(&bytes);
         if file_hash(&path, files)?.map(|(hash, _)| hash) != Some(hash) {
-            cook::write_atomically(&path, &bytes)?;
-            files.wrote(&path, hash).map_err(|source| PackError::Read { path: path.clone(), source })?;
+            batch.stage(&path, &bytes, hash)?;
         }
         record.extend_from_slice(hash.as_bytes());
         record.extend_from_slice(&(count as u32).to_le_bytes());
@@ -1138,6 +1209,16 @@ pub struct Cut {
 /// the count and the numbering hold while the bucket count does. A tool that lays a cooked pack out again (a
 /// patch's rehearsal) cuts it the same way.
 pub fn cut<'a>(assets: impl Iterator<Item = &'a PackAsset>, cap: u64) -> Result<Cut, format::PackError> {
+    cut_for(assets, cap, false)
+}
+
+/// A compact retry minimizes the total file count instead of minimizing the
+/// number of units moved out of buckets.
+fn cut_for<'a>(
+    assets: impl Iterator<Item = &'a PackAsset>,
+    cap: u64,
+    compact: bool,
+) -> Result<Cut, format::PackError> {
     let assets: Vec<&PackAsset> = assets.collect();
     let room = cap.saturating_sub(format::PACK_OVERHEAD);
     let total: u64 = assets.iter().map(|asset| asset.packed_len()).sum();
@@ -1166,36 +1247,51 @@ pub fn cut<'a>(assets: impl Iterator<Item = &'a PackAsset>, cap: u64) -> Result<
         let hash = blake3::hash(&assets[lead].id.to_bytes());
         u64::from_be_bytes(*hash.as_bytes().first_chunk().expect("8 bytes"))
     };
-    let (alone, rest): (Vec<_>, Vec<_>) = units.into_iter().partition(|(_, (len, _))| *len > room);
-    let rest: Vec<(u64, u64, Vec<usize>)> =
-        rest.into_iter().map(|(lead, (len, members))| (hashed(lead), len, members)).collect();
-    let most_bits = format::MAX_PARTS.ilog2();
-    let bits = (0..=most_bits)
-        .find(|&bits| {
-            let mut buckets = vec![0u64; 1 << bits];
-            for (hash, len, _) in &rest {
-                buckets[bucket(*hash, bits)] += len;
-            }
-            buckets.iter().all(|&len| len <= room)
+    // Try every legal prefix length. Keeping the smallest units first puts the fewest
+    // units alone for a given bucket count. The ID tie break is independent of input order.
+    let mut units: Vec<_> = units
+        .into_iter()
+        .map(|(lead, (len, members))| (len, assets[lead].id, hashed(lead), members))
+        .collect();
+    units.sort_unstable_by_key(|&(len, id, _, _)| (len, id));
+    let limit = manifest::MAX_PACKS.min(format::MAX_PARTS as usize);
+    let buckets = |bits| {
+        let mut free = vec![room; 1 << bits];
+        units.iter().map(move |&(len, _, hash, _)| {
+            let index = bucket(hash, bits);
+            free[index] = free[index].checked_sub(len)?;
+            Some(index)
         })
-        .ok_or(format::PackError::Uncuttable { cap })?;
-    // With nothing to share a part, there are no buckets.
-    let mut parts: Vec<Vec<usize>> = if rest.is_empty() { Vec::new() } else { vec![Vec::new(); 1 << bits] };
-    for (hash, _, members) in rest {
-        parts[bucket(hash, bits)].extend(members);
+    };
+    let count = |bits| if units[0].0 > room { 0 } else { 1usize << bits };
+    let bits = (0..=limit.ilog2())
+        .filter_map(|bits| {
+            let private = buckets(bits).filter(Option::is_none).count();
+            let files = private + count(bits);
+            let priority = if compact { (files, private) } else { (private, files) };
+            (files <= limit).then_some((priority, bits))
+        })
+        .min()
+        .ok_or(format::PackError::Uncuttable { cap })?
+        .1;
+    let mut parts = vec![Vec::new(); count(bits)];
+    let mut alone = Vec::new();
+    let destinations: Vec<_> = buckets(bits).collect();
+    for ((_, id, _, members), index) in units.into_iter().zip(destinations) {
+        match index {
+            Some(index) => parts[index].extend(members),
+            None => alone.push((id, members)),
+        }
     }
+    alone.sort_unstable_by_key(|&(id, _)| id);
     // The shape: which bucket each unit goes in follows from the bucket count, so a part of one cut and a part
     // of another with the same shape never hold an asset twice or lose one between them.
     let mut shape = blake3::Hasher::new();
     shape.update(b"sapphire pack cut");
     shape.update(&(parts.len() as u32).to_le_bytes());
-    // `alone` is in its leads' order, which is ID order.
-    for (lead, (_, members)) in alone {
-        shape.update(&assets[lead].id.to_bytes());
+    for (id, members) in alone {
+        shape.update(&id.to_bytes());
         parts.push(members);
-    }
-    if parts.len() > format::MAX_PARTS as usize {
-        return Err(format::PackError::Uncuttable { cap });
     }
     for members in &mut parts {
         members.sort_unstable();

@@ -240,7 +240,9 @@ fn pack_one(
         .map(|(asset, of)| Ok((asset.id, reach_of(asset, of, cache)?)))
         .collect::<Result<_, PackError>>()?;
     let keys = pipeline_keys(assets.iter().copied(), &read, ids, cache)?;
-    let mut parts = pack_group(name, assets, ids, &keys, out, cache, workers, PART_CAP)?;
+    let mut batch = Batch::new(PART_CAP, false);
+    let mut parts = pack_group(name, assets, ids, &keys, out, cache, workers, &mut batch)?;
+    batch.publish(cache)?;
     assert_eq!(parts.len(), 1, "a small pack is one part");
     Ok(parts.remove(0))
 }

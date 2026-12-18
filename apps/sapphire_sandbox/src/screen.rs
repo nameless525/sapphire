@@ -329,8 +329,16 @@ impl ScreenOptions {
         }
         stack.set_text_scale(self.text.scale());
         stack.set_now(Timestamp::from_nanos((f64::from(self.time) * 1e9) as u64));
-        stack.turn_insets(self.turn);
+        turn_preview(&mut stack, self.turn);
         Ok(stack)
+    }
+}
+
+/// The requested preview is above its backdrops. Both `--ui-turn` and the first `--ui-spin`
+/// apply before the first draw, when the stack cannot accept player input yet.
+pub(crate) fn turn_preview(stack: &mut ScreenStack, across: f32) {
+    if let Some(top) = stack.len().checked_sub(1) {
+        stack.tree_mut(top).turn_insets(across);
     }
 }
 
@@ -480,6 +488,24 @@ mod tests {
         assert_eq!(stack.len(), 2);
         assert!(stack.tree(0).problems().is_empty(), "{:#?}", stack.tree(0).problems());
         assert!(stack.top().unwrap().find("resume").is_some(), "the screen's on top");
+    }
+
+    #[test]
+    fn a_preview_turn_reaches_the_character_before_the_first_draw() {
+        let character = include_str!("../../../content/ui/character.ui.ron");
+        let options = ScreenOptions { plain: true, scale: 2., turn: 0.25, ..ScreenOptions::of("character") };
+        for spin in [0., 0.125] {
+            let mut stack =
+                options.stack(assets(character), Atlas::paint(), None, ScreenModel::Character).unwrap();
+            assert_eq!(stack.taking_input(), None);
+            for frame in 1..=2 {
+                turn_preview(&mut stack, spin);
+                stack.draw((1688, 780), &mut UiDrawList::default());
+                let mut shots = Vec::new();
+                stack.inset_shots(&mut |shot| shots.push((shot.inset, shot.yaw)));
+                assert_eq!(shots, [(0, 90. + frame as f32 * spin * 360.)]);
+            }
+        }
     }
 
     #[test]

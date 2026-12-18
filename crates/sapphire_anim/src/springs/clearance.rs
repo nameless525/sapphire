@@ -363,6 +363,15 @@ impl Garment {
         }
     }
 
+    /// A fractional draw can query a cut's garment before every axis is scheduled.
+    /// Let those reads raster the new pose lazily, preserving the scheduled whole refit.
+    fn invalidate(&mut self) {
+        for (generation, reading) in self.refits.iter_mut().zip(&mut self.reading) {
+            *generation = generation.wrapping_add(1);
+            reading.clear();
+        }
+    }
+
     /// Refits `axis` to where the garment was last posed, rastering every tile the garment reaches if
     /// `whole`, or else the tiles read since it last refit: the others raster as they're read.
     fn refit_axis(&mut self, axis: usize, whole: bool) {
@@ -1765,6 +1774,10 @@ impl Clearance {
         if let Some(underarm) = &mut self.underarm {
             underarm.solve(pose, chest_from_model, &self.shirt, &mut self.posed_shirt, elapsed);
         }
+        if !self.has_history {
+            self.garment.invalidate();
+            self.ahead_garment.invalidate();
+        }
         self.garment.bound(&self.posed_shirt);
         if forecast > 0.0 {
             for ((ahead, &now), &before) in
@@ -2370,9 +2383,16 @@ mod tests {
             if pose > 0 {
                 vertices.iter_mut().for_each(|p| *p += random_point(&mut random) * 0.1);
             }
+            // On first entry and a later cut, axis 2 is still pending at the fractional draw.
+            let entry = pose == 0 || pose == 3;
+            if entry {
+                garment.invalidate();
+            }
             garment.bound(&vertices);
             for axis in 0..3 {
-                garment.refit_axis(axis, pose >= 2);
+                if !entry || axis != 2 {
+                    garment.refit_axis(axis, pose >= 2);
+                }
                 let expected = whole(&vertices, axis);
                 // Read a scattered few first, as the strands do, then every cell.
                 for _ in 0..40 {

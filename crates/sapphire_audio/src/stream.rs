@@ -241,7 +241,7 @@ impl Holding {
 pub struct StreamStats {
     /// Streams open now: voices playing a streamed sound, each holding a ring until it ends.
     pub open: u32,
-    /// The rings there are: [`MAX_STREAMS`] once a streamed sound has been added, and none before.
+    /// The decoder pool has [`MAX_STREAMS`] rings while its worker runs, and none otherwise.
     pub rings: u32,
     /// The rings a stream can open on now (M6 U8b): neither open nor given back and waiting for the worker to free.
     pub free: u32,
@@ -418,11 +418,14 @@ impl Streams {
 
     pub(crate) fn stats(&self) -> StreamStats {
         let slots = &self.pool.slots;
+        // A dead worker can never free a ring for pending speech or music. Keep reporting
+        // the memory and historical counters, but advertise no capacity to wait for.
+        let active: &[_] = if self.pool.dead.load(Ordering::Acquire) { &[] } else { slots };
         StreamStats {
-            open: slots.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == OPEN).count()
+            open: active.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == OPEN).count()
                 as u32,
-            rings: slots.len() as u32,
-            free: slots.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == FREE).count()
+            rings: active.len() as u32,
+            free: active.iter().filter(|slot| slot.lease.load(Ordering::Relaxed) & PHASE == FREE).count()
                 as u32,
             underruns: slots.iter().map(|slot| slot.underruns.load(Ordering::Relaxed)).sum(),
             skipped: slots.iter().map(|slot| slot.skipped.load(Ordering::Relaxed)).sum(),
@@ -926,6 +929,9 @@ mod tests {
         assert!(!streams.settle(), "a dead worker settles nothing");
         assert!(waited.elapsed() < SETTLE_LIMIT, "and says so before the limit");
         assert!(stream.broken(), "its stream ends");
+        let stats = streams.stats();
+        assert_eq!((stats.open, stats.rings, stats.free), (0, 0, 0), "no pool to wait for");
+        assert_eq!(stats.ring_bytes, stream.slot.ring.bytes() * MAX_STREAMS as u64);
         assert_eq!(Arc::strong_count(&sound), 1, "an abandoned request is reclaimed");
         assert!(streams.open(&sound, 0, None).is_none(), "and none opens after");
     }

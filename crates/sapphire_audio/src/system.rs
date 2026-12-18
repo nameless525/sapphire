@@ -2483,7 +2483,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let voice = &self.voices[index];
         let frozen = self.is_frozen(voice);
         let bending = self.bends(voice);
-        // Only what this reads, not the whole voice (fixed after M6 U4b's review: a voice is 328 bytes).
+        // Copy only the fields used here. The full voice also owns cue and stream state.
         let (mode, params, sent, was_frozen) = (voice.mode, voice.params, voice.sent, voice.frozen);
         // A bend's end is sent exactly, however little of it was left (M6 U12b). It keys on the bus back at
         // exactly 1, so were a second snapshot still holding a pitch as one released, the last step under

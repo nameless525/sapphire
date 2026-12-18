@@ -44,7 +44,10 @@ fn block(id: u32, min: Vec3, max: Vec3) -> StaticCollider {
 
 /// The pool: a bed at `BED`, the deck west of `SIDE`, a ramp up east to the shallows, and the shallows.
 fn pool() -> Vec<StaticCollider> {
-    let (ramp_x0, ramp_x1) = RAMP;
+    pool_with_ramp(RAMP.0, RAMP.1)
+}
+
+fn pool_with_ramp(ramp_x0: f32, ramp_x1: f32) -> Vec<StaticCollider> {
     let corners = [
         Vec3::new(ramp_x0, BED, -40.0),
         Vec3::new(ramp_x1, SHALLOWS, -40.0),
@@ -102,8 +105,19 @@ fn swimmers(set: MoveSet, at: Vec3, yaw: f32, count: usize) -> (Simulation, Vec<
 
 /// As [`swimmers`], with the pool's water only if `water`: drained, the pool is a pit of the same shape.
 fn swimmers_in(water: bool, set: MoveSet, at: Vec3, yaw: f32, count: usize) -> (Simulation, Vec<ActorId>) {
+    swimmers_in_pool(pool(), water, set, at, yaw, count)
+}
+
+fn swimmers_in_pool(
+    pool: Vec<StaticCollider>,
+    water: bool,
+    set: MoveSet,
+    at: Vec3,
+    yaw: f32,
+    count: usize,
+) -> (Simulation, Vec<ActorId>) {
     let mut sim = Simulation::new(SimConfig { max_actors: 8, ..SimConfig::default() });
-    sim.set_physics_world(PhysicsWorld::new(pool(), sim.body_capacity()).unwrap()).unwrap();
+    sim.set_physics_world(PhysicsWorld::new(pool, sim.body_capacity()).unwrap()).unwrap();
     if water {
         let zone = zone();
         sim.set_zone(Zone::read(&zone).expect("reads"), ZoneCast { moves: &[], controller: None }, |_| None)
@@ -404,6 +418,45 @@ fn a_swim_up_a_sloping_bed_stands_her_on_it() {
     let state = sim.actor(actor).unwrap().controller.state;
     assert_eq!(state.mode, GroundMode::Grounded);
     assert!(feet(&sim, actor).x > RAMP.1, "walked into the shallows: {}", feet(&sim, actor));
+}
+
+#[test]
+fn surface_swimmers_stand_where_their_round_foot_meets_a_walkable_bank() {
+    for wider in [false, true] {
+        for run in [3.0, 2.25, 2.0, 1.5] {
+            for water in [false, true] {
+                let moves = if wider {
+                    heroine_moves(&[(" radius: 0.3,", " radius: 0.4,")])
+                } else {
+                    heroine_moves(&[])
+                };
+                let pool = pool_with_ramp(0.0, run);
+                let (mut sim, actors) =
+                    swimmers_in_pool(pool, water, moves, Vec3::new(-1.0, LINE, 0.0), FRAC_PI_2, 1);
+                let actor = actors[0];
+                idle(&mut sim, 90);
+                let walkable = run >= 2.0;
+                for _ in 0..180 {
+                    step(&mut sim, actor, Buttons::NONE, Stick::new(127, 0));
+                }
+                let at = feet(&sim, actor);
+                let what = format!("run {run}, water {water}, wider {wider}: {at}");
+                assert_eq!(at.x > run, walkable, "{what}");
+                if walkable {
+                    assert_eq!(
+                        sim.actor(actor).unwrap().controller.state.mode,
+                        GroundMode::Grounded,
+                        "{what}"
+                    );
+                    assert!((at.y - SHALLOWS).abs() < 0.001, "{what}");
+                } else if water {
+                    assert_eq!(mode(&sim, actor), TraversalMode::Swimming, "{what}");
+                    assert!((at.y - LINE).abs() < 0.001, "{what}");
+                }
+                assert_eq!(sim.stats().swims_started, u64::from(water), "{what}");
+            }
+        }
+    }
 }
 
 /// A press of jump at the surface by the deck's side climbs out by the ledge probe: her high mantle over a ledge

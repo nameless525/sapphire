@@ -867,12 +867,14 @@ impl Ragdoll {
                 self.solve_contact(index, ground);
             }
             work.contact_solves += self.contacts.len() as u32;
-            pushing |= self.contacts.iter().any(|contact| contact.pushed > 0.0);
             for body in &mut self.bodies {
                 body.velocity = held((body.position - body.before_position) / step, MAX_SPEED);
                 body.spin = held(spin(body.before_rotation, body.rotation, step), MAX_SPIN);
             }
-            self.solve_velocities(step, settling);
+            // Only a free approach has velocities independent of recent
+            // projection. Keep the established settling response once supported.
+            self.solve_velocities(step, settling, !self.touching && !pushing);
+            pushing |= self.contacts.iter().any(|contact| contact.pushed > 0.0);
         }
         self.touching = pushing;
         if self.powered.is_some() {
@@ -980,6 +982,11 @@ impl Ragdoll {
                 if distance < radius + margin && !listed(&self.contacts[..from]) {
                     if self.contacts.len() < MAX_CONTACTS {
                         let arm = at - normal * radius - body.position;
+                        let closing = (body.velocity + body.spin.cross(arm)).dot(normal);
+                        // An outward velocity is independent of projection only if
+                        // the free step already ended inside the shape. A nearby
+                        // point pushed in later by a joint is a new contact.
+                        let embedded = margin > 0.0 && distance < radius;
                         self.contacts.push(Contact {
                             body: index,
                             shape: shape_index,
@@ -988,7 +995,7 @@ impl Ragdoll {
                             came_from,
                             normal,
                             pushed: 0.0,
-                            closing: (body.velocity + body.spin.cross(arm)).dot(normal),
+                            closing: if embedded { closing } else { closing.min(0.0) },
                         });
                     } else {
                         work.contacts_dropped += 1;
@@ -1161,7 +1168,7 @@ impl Ragdoll {
 
     /// A sub-step's velocities: the contacts' dynamic friction and bounce, the joints' damping and each
     /// body's own, with `settling` a second more once it has lain a while.
-    fn solve_velocities(&mut self, step: f32, settling: f32) {
+    fn solve_velocities(&mut self, step: f32, settling: f32, free: bool) {
         // A bit a body (`MAX_RAGDOLL_BODIES` fits): those touching the ground this sub-step.
         let mut touching = 0_u32;
         for contact in &self.contacts {
@@ -1182,12 +1189,24 @@ impl Ragdoll {
                 let along_normal = contact.pushed * body.give(arm, n) / step;
                 change -= direction * min(DYNAMIC_FRICTION * along_normal, sliding.length());
             }
-            let bounce = if -contact.closing > 2.0 * GRAVITY * step { RESTITUTION } else { 0.0 };
-            change += n * (max(-bounce * contact.closing, 0.0) - along);
+            let separating = free && contact.closing > 0.0;
+            if !separating {
+                let bounce = if -contact.closing > 2.0 * GRAVITY * step { RESTITUTION } else { 0.0 };
+                change += n * (max(-bounce * contact.closing, 0.0) - along);
+            }
             if let Some(direction) = unit(change) {
                 let give = body.give(arm, direction);
                 if give > 0.0 {
                     body.kick(arm, change / give);
+                }
+            }
+            if separating {
+                // Friction at an offset can change normal speed. Restore the
+                // free outward speed at the contact after removing that slide.
+                let after = (body.velocity + body.spin.cross(arm)).dot(n);
+                let give = body.give(arm, n);
+                if give > 0.0 {
+                    body.kick(arm, n * ((contact.closing - after) / give));
                 }
             }
         }

@@ -495,3 +495,28 @@ fn a_drive_turns_centered_boxes_at_the_same_rate_across_sizes() {
     assert!((solve(0.4, 0.0) - small).abs() < 1e-5);
     assert!((solve(0.08, 0.001) - small).abs() < 1e-4);
 }
+
+#[test]
+fn pushing_out_an_embedded_body_preserves_only_genuine_separation() {
+    let pose = chain_pose();
+    let mut profile = chain_profile();
+    profile.bodies.truncate(1);
+    profile.joints.clear();
+    profile.bodies[0].shape = BodyShape::Capsule { half_height: 0.0, radius: 0.05 };
+    let speed_after = |height: f32, velocity: Vec3| {
+        let mut ragdoll = Ragdoll::new(&profile, &pose).unwrap();
+        let place = Mat4::from_translation(Vec3::Y * height);
+        ragdoll.start_moving(pose.rest(), pose.rest(), 0.0, &place, &place);
+        ragdoll.bodies[0].velocity = velocity;
+        ragdoll.update(1.0 / 60.0, &Bed::Floor.ground(), RagdollQuality { substeps: 1, iterations: 2 });
+        ragdoll.bodies[0].velocity
+    };
+    let free = speed_after(0.1, Vec3::Y * 0.5);
+    assert!(free.y > 0.3);
+    for sideways in [0.0, 0.8] {
+        let embedded = speed_after(0.04, Vec3::new(sideways, 0.5, 0.0));
+        assert!((embedded.y - free.y).abs() < 1e-5, "{embedded:?} and {free:?}");
+        assert!(embedded.x.abs() <= sideways);
+    }
+    assert!(speed_after(0.04, Vec3::ZERO).y.abs() < 1e-5);
+}

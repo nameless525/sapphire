@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use sapphire_testkit::counts;
-use sapphire_testkit::flashes::{FlashAnalyser, Verdict};
+use sapphire_testkit::flashes::{FlashAnalyser, Verdict, sort_frames};
 use sapphire_testkit::golden::{self, Image, Thresholds};
 use sapphire_testkit::look::{Lines, Region, Spread};
 use sapphire_testkit::scale::{self, manifest::ScaleBench};
@@ -124,7 +124,8 @@ Usage:
       maximum, and whether the golden gates pass.
   sapphire_testkit flashes <dir> [--rate <frames a second>] [--frames <length>] [--trace]
       Run WCAG 2.3.1's general and red flash tests over the .png frames in <dir>, in the
-      order of their names, captured at --rate (default 60). Refuses fewer frames than a
+      order of their names (numeric for a single <stem>-<number> series), captured at
+      --rate (default 60). Include only the numbered PNGs. Refuses fewer frames than a
       second's, or than --frames, the sequence's length (a fight's ticks with
       --capture-frames <ticks> --capture-step 1), as too short to judge. One line of the most
       transitions a second over a quarter of a 10-degree field and the largest share of a
@@ -640,7 +641,7 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         .map(|entry| entry.map(|entry| entry.path()).map_err(|error| format!("{dir}: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
     frames.retain(|path| path.extension().is_some_and(|extension| extension == "png"));
-    frames.sort();
+    sort_frames(&mut frames);
     let Some(first) = frames.first() else { return Err(format!("{dir} has no .png frames")) };
     let first = read(&first.to_string_lossy())?;
     let mut analyser =

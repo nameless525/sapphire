@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sapphire_testkit::flashes::{FlashAnalyser, FlashReport, Verdict};
+use sapphire_testkit::flashes::{FlashAnalyser, FlashReport, Verdict, sort_frames};
 use sapphire_testkit::golden::Image;
 
 /// A fight's replay, and its length in ticks (`tests/replays/checksums.*.txt`): a frame each.
@@ -142,7 +142,7 @@ fn the_fight_at(fight: &Fight, flashes: &str) -> FlashReport {
         .map(|entry| entry.expect("a frame").path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "png"))
         .collect();
-    paths.sort();
+    sort_frames(&mut paths);
     let first = Image::read_png(paths.first().expect("a frame")).expect("a PNG");
     let mut analyser = FlashAnalyser::new(first.width, first.height, RATE).expect("a size and rate it reads");
     for path in &paths {

@@ -89,8 +89,13 @@ fn prepare_flash_sequence(dir: &Path, capture: &Path) -> Result<(), AppInitError
 }
 
 /// Where frame `index` of [`SEQUENCE_ENV`]'s sequence goes in `dir`: names that sort in the frames' order.
-fn sequence_frame(dir: &Path, index: u32) -> PathBuf {
-    dir.join(format!("frame-{index:05}.png"))
+fn sequence_frame(dir: &Path, index: u32, last: u32) -> PathBuf {
+    dir.join(format!("frame-{index:0width$}.png", width = digits(last)))
+}
+
+/// Keep five places for short sequences and pad every number to the width of the last.
+fn digits(last: u32) -> usize {
+    last.max(10_000).ilog10() as usize + 1
 }
 
 /// The frames `--capture-every` keeps of a capture that plays (M6 W25).
@@ -113,8 +118,11 @@ impl Sequence<'_> {
     /// so the last always is, and the frames are evenly apart. A frame before the first that plays (the overlay's
     /// warm-up) isn't.
     fn kept(&self, before: u32) -> Option<PathBuf> {
+        if before >= self.count {
+            return None;
+        }
         let back = before * self.step;
-        (before < self.count && back.is_multiple_of(self.every.get())).then(|| self.frame(self.ticks - back))
+        back.is_multiple_of(self.every.get()).then(|| self.frame(self.ticks - back))
     }
 
     /// A frame beside the capture, numbered as this sequence's are, that it won't write over: another run's, which a
@@ -148,7 +156,7 @@ impl Sequence<'_> {
     /// `<name>-NNNNN.png`, the frame at `tick`: names that sort in the frames' order.
     fn frame(&self, tick: u32) -> PathBuf {
         let mut name = self.path.file_stem().unwrap_or_default().to_owned();
-        name.push(format!("-{tick:05}.png"));
+        name.push(format!("-{tick:0width$}.png", width = digits(self.ticks)));
         self.path.with_file_name(name)
     }
 }
@@ -423,7 +431,7 @@ pub(crate) fn run(
             let written = match stage.lose_frames {
                 true => [None, None],
                 false => [
-                    every_frame.as_deref().map(|dir| sequence_frame(dir, frame)),
+                    every_frame.as_deref().map(|dir| sequence_frame(dir, frame, earlier)),
                     sequence.and_then(|sequence| sequence.kept(earlier - frame)),
                 ],
             };
@@ -463,7 +471,7 @@ pub(crate) fn run(
     let pixels = render(stage, width, height)?;
     write_capture(&stage.gpu, path, (width, height), &pixels)?;
     let last = [
-        every_frame.as_deref().map(|dir| sequence_frame(dir, earlier)),
+        every_frame.as_deref().map(|dir| sequence_frame(dir, earlier, earlier)),
         sequence.and_then(|sequence| sequence.kept(0)),
     ];
     last.iter().flatten().try_for_each(|path| write_png(path, width, height, &pixels))?;
@@ -859,6 +867,19 @@ mod tests {
     }
 
     #[test]
+    fn a_sequence_sorts_by_name_across_six_digits() {
+        let dir = Path::new("shots");
+        let path = dir.join("walk.day.png");
+        let sequence =
+            Sequence { path: &path, ticks: 100_001, every: NonZeroU32::new(2).unwrap(), step: 1, count: 3 };
+        assert_eq!(sequence.kept(2), Some(dir.join("walk.day-099999.png")));
+        assert!(sequence.kept(2) < sequence.kept(0));
+        assert_eq!(sequence_frame(dir, 99_999, 100_000), dir.join("frame-099999.png"));
+        assert!(sequence_frame(dir, 99_999, 100_000) < sequence_frame(dir, 100_000, 100_000));
+        assert_eq!(sequence_frame(dir, 1, 59), dir.join("frame-00001.png"));
+    }
+
+    #[test]
     fn flash_frames_never_mix_with_the_capture_or_a_previous_run() {
         let root = std::env::temp_dir().join(format!("sapphire-flash-sequence-{}", std::process::id()));
         let dir = root.join("frames");
@@ -868,11 +889,11 @@ mod tests {
         std::fs::write(dir.join("readme.txt"), "notes").unwrap();
         prepare_flash_sequence(&dir, &capture).unwrap();
         for index in 0..60 {
-            std::fs::write(sequence_frame(&dir, index), [index as u8]).unwrap();
+            std::fs::write(sequence_frame(&dir, index, 59), [index as u8]).unwrap();
             assert!(prepare_flash_sequence(&dir, &capture).is_err());
         }
         for index in 0..60 {
-            assert_eq!(std::fs::read(sequence_frame(&dir, index)).unwrap(), [index as u8]);
+            assert_eq!(std::fs::read(sequence_frame(&dir, index, 59)).unwrap(), [index as u8]);
         }
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -50,8 +50,26 @@
 //! [`Verdict::area`] is the largest share of a field that changed one way at once beyond the other, to read
 //! how near a sequence came to a field's flash.
 
+use std::path::{Path, PathBuf};
+
 use crate::golden::Image;
 use crate::look::{Region, linear};
+
+/// Order a sandbox sequence by frame or tick (older captures can change width at tick 100000).
+/// External frames that don't share a numbered stem keep filename order.
+pub fn sort_frames(paths: &mut [PathBuf]) {
+    fn numbered(path: &Path) -> Option<(&str, u32)> {
+        let (stem, suffix) = path.file_stem()?.to_str()?.rsplit_once('-')?;
+        Some((stem, suffix.parse().ok()?))
+    }
+    if let Some((stem, _)) = paths.first().and_then(|path| numbered(path))
+        && paths.iter().all(|path| numbered(path).is_some_and(|(name, _)| name == stem))
+    {
+        paths.sort_unstable_by(|a, b| numbered(a).cmp(&numbered(b)).then_with(|| a.cmp(b)));
+    } else {
+        paths.sort_unstable();
+    }
+}
 
 /// A general flash's change in relative luminance: this or more.
 pub const GENERAL_SWING: f32 = 0.1;
@@ -716,6 +734,25 @@ mod tests {
         // Red and a green of the same light: no general flash, every change a red one.
         let swap = flicker([200, 0, 0], [0, grey(linear(200) * 0.2126 / 0.7152), 0], 9, 120, whole);
         assert!(swap.general.passes() && !swap.red.passes(), "{swap:?}");
+    }
+
+    #[test]
+    fn a_six_digit_tick_keeps_its_place_in_the_flash_window() {
+        for (start, step) in [(0, 1), (99_940, 1), (99_880, 2), (100_000, 1)] {
+            let paths: Vec<_> = (0..120)
+                .map(|at| {
+                    let tick = start + at * step;
+                    PathBuf::from(format!("walk.day-{tick:05}.png"))
+                })
+                .collect();
+            let mut shuffled = paths.clone();
+            shuffled.reverse();
+            sort_frames(&mut shuffled);
+            assert_eq!(shuffled, paths);
+        }
+        let mut mixed = ["walk-99999.png", "other-100000.png"].map(PathBuf::from);
+        sort_frames(&mut mixed);
+        assert_eq!(mixed[0], Path::new("other-100000.png"));
     }
 
     #[test]

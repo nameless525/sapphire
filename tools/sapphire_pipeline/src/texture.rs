@@ -701,7 +701,7 @@ pub fn prepare(
         settings,
         cook,
         |texel| image.pixels.iter().map(|&pixel| prepare_texel(texel, image.layout, pixel)).collect(),
-        mips::chain,
+        mips::chain_from,
     )
 }
 
@@ -724,7 +724,7 @@ fn prepare_owned(
             }
             image.pixels
         },
-        mips::chain,
+        mips::chain_from,
     )
 }
 
@@ -735,7 +735,7 @@ fn prepare_pixels(
     settings: &TextureSettings,
     cook: Cook,
     pixels: impl FnOnce(Texel) -> Vec<[f32; 4]>,
-    chain: impl FnOnce(Level, MipFilter, u32) -> Vec<Level>,
+    chain: impl FnOnce(Level, MipFilter, u32, u32) -> Vec<Level>,
 ) -> Result<PreparedTexture, TextureError> {
     let plan = plan(&settings.class, cook, layout)?;
     // Before any work: a size the format can't hold, or a cap the chain can't meet, fails here, not
@@ -743,8 +743,7 @@ fn prepare_pixels(
     let (desc, dropped) = shape(&plan, settings, cook, width, height)?;
     let level0 = Level { width, height, pixels: pixels(plan.texel) };
     // The source's whole chain, less the levels over the cap: the levels an uncapped cook keeps there.
-    let mut levels = chain(level0, plan.filter, desc.mip_level_count + dropped);
-    levels.drain(..dropped as usize);
+    let mut levels = chain(level0, plan.filter, dropped, desc.mip_level_count + dropped);
     if let Texel::Normal { .. } = plan.texel {
         // Back from unit vectors to the stored X and Y.
         for level in &mut levels {
@@ -809,7 +808,13 @@ pub fn cook_with_chain(
     check_hdr(image, settings)?;
     let pixels =
         |texel| image.pixels.iter().map(|&pixel| prepare_texel(texel, image.layout, pixel)).collect();
-    prepare_pixels(image.width, image.height, image.layout, settings, cook, pixels, chain)?.encode()
+    // Custom builders may need earlier levels to generate later ones. Preserve their contract.
+    let retained = |level, filter, first: u32, count| {
+        let mut levels = chain(level, filter, count);
+        levels.drain(..first as usize);
+        levels
+    };
+    prepare_pixels(image.width, image.height, image.layout, settings, cook, pixels, retained)?.encode()
 }
 
 /// Imports a texture source read from `path`, as its class reads it.

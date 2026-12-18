@@ -414,12 +414,18 @@ fn nodes_draw_parent_first_then_each_subtree_as_the_document_lists_it() {
     let data = r#"nodes: [
         (name: "root"),
         (name: "a", parent: "root", layout: (width: Points(9), height: Points(9)), look: (fill: Color((1, 0, 0, 255)))),
-        (name: "b", parent: "root", layout: (width: Points(9), height: Points(9)), look: (fill: Color((2, 0, 0, 255)))),
-        (name: "a-child", parent: "a", layout: (width: Points(3), height: Points(3)), look: (fill: Color((3, 0, 0, 255)))),
+        (name: "b", parent: "root", focus: (first:true,right:"a-child"), layout: (width: Points(9), height: Points(9)), look: (fill: Color((2, 0, 0, 255)))),
+        (name: "a-child", parent: "a", focus: (), layout: (width: Points(3), height: Points(3)), look: (fill: Color((3, 0, 0, 255)))),
     ],"#;
-    let (_, list) = run_once(data, &Model::default(), "en", [100.0, 100.0]);
+    let (mut tree, list) = run_once(data, &Model::default(), "en", [100.0, 100.0]);
     let order: Vec<u8> = list.quads.iter().map(|quad| quad.color[0]).collect();
     assert_eq!(order, [1, 3, 2]);
+    assert_eq!(tree.focus_name(), Some("b"));
+    tree.input(
+        &sapphire_ui::UiInput { step: Some(sapphire_ui::UiStep::Right), ..Default::default() },
+        at(1.),
+    );
+    assert_eq!(tree.focus_name(), Some("a-child"));
 }
 
 #[test]

@@ -67,6 +67,7 @@ mod scroll;
 mod style;
 
 use std::any::TypeId;
+use std::collections::BTreeMap;
 
 use sapphire_assets::font::Font;
 use sapphire_assets::ui::{
@@ -391,7 +392,9 @@ impl UiTree {
         if let Some(issue) = document.issues().into_iter().next() {
             return Err(issue.into());
         }
-        let order = drawing_order(document);
+        let names: BTreeMap<_, _> =
+            document.nodes.iter().enumerate().map(|(at, node)| (node.name.as_str(), at)).collect();
+        let order = drawing_order(document, &names);
         let mut taffy: TaffyTree<u32> = TaffyTree::with_capacity(document.nodes.len());
         // Points, snapped as they draw, so a layout is the same at any scale.
         taffy.disable_rounding();
@@ -400,9 +403,7 @@ impl UiTree {
         let mut parents: Vec<Option<u32>> = vec![None; document.nodes.len()];
         for (at, &source) in order.iter().enumerate() {
             let node = &document.nodes[source];
-            let parent = node.parent.as_deref().and_then(|name| {
-                document.nodes.iter().position(|other| other.name == name).and_then(|at| parents[at])
-            });
+            let parent = node.parent.as_deref().and_then(|name| parents[names[name]]);
             parents[source] = Some(at as u32);
             let style = style::taffy_style(&node.layout, Insets::default());
             let id = if node.text.is_some() {
@@ -468,7 +469,7 @@ impl UiTree {
         }
         let root =
             nodes.first().map(|node| node.id).ok_or_else(|| UiTreeError::Layout("no root".to_owned()))?;
-        let at_name = |name: &str| parents[document.nodes.iter().position(|node| node.name == name)?];
+        let at_name = |name: &str| parents[*names.get(name)?];
         let mut focusable = Vec::new();
         let mut first = None;
         for (at, &source) in order.iter().enumerate() {
@@ -1263,13 +1264,11 @@ fn text_style<'a>(
 /// `document`'s nodes depth first, each followed by its subtree, siblings as the document lists them:
 /// the order they draw in. A document lists a parent before its children, and siblings may be anywhere
 /// after it.
-fn drawing_order(document: &UiDocument) -> Vec<usize> {
+fn drawing_order(document: &UiDocument, names: &BTreeMap<&str, usize>) -> Vec<usize> {
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); document.nodes.len()];
     for (at, node) in document.nodes.iter().enumerate() {
-        if let Some(parent) = node.parent.as_deref()
-            && let Some(parent) = document.nodes.iter().position(|other| other.name == parent)
-        {
-            children[parent].push(at);
+        if let Some(parent) = node.parent.as_deref() {
+            children[names[parent]].push(at);
         }
     }
     let mut order = Vec::with_capacity(document.nodes.len());

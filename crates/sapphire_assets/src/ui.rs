@@ -50,7 +50,7 @@
 //! are a document's (a `DynamicStruct` field: a game's glyph for each binding its bindings document has)
 //! says those by its value ([`UiModel::of_model`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_reflect::enums::VariantInfo;
 use bevy_reflect::{
@@ -1286,7 +1286,7 @@ impl UiDocument {
                 problem: format!("{} nodes, past the {MAX_NODES} a screen may hold", self.nodes.len()),
             });
         }
-        let mut seen: Vec<(&str, usize, bool)> = Vec::with_capacity(self.nodes.len());
+        let mut seen = BTreeMap::<&str, (usize, bool)>::new();
         for (index, node) in self.nodes.iter().enumerate() {
             let field = |field: &str| format!("nodes[{index}] `{}`{field}", node.name);
             let mut issue = |name: &str, problem: String| {
@@ -1294,7 +1294,7 @@ impl UiDocument {
             };
             if node.name.is_empty() {
                 issue(".name", "a node has a name".to_owned());
-            } else if seen.iter().any(|(name, ..)| *name == node.name) {
+            } else if seen.contains_key(node.name.as_str()) {
                 issue(".name", "a second node has this name".to_owned());
             }
             let depth = match (index, node.parent.as_deref()) {
@@ -1310,7 +1310,7 @@ impl UiDocument {
                     issue(".parent", "only the first node has no parent".to_owned());
                     1
                 }
-                (_, Some(parent)) => match seen.iter().find(|(name, ..)| *name == parent) {
+                (_, Some(parent)) => match seen.get(parent) {
                     Some((.., true)) => {
                         issue(
                             ".parent",
@@ -1318,7 +1318,7 @@ impl UiDocument {
                         );
                         1
                     }
-                    Some((_, depth, _)) => depth + 1,
+                    Some((depth, _)) => depth + 1,
                     None => {
                         issue(".parent", format!("`{parent}` isn't a node before this one"));
                         1
@@ -1328,7 +1328,7 @@ impl UiDocument {
             if depth > MAX_DEPTH {
                 issue(".parent", format!("{depth} levels deep, past the {MAX_DEPTH} a tree may go"));
             }
-            seen.push((node.name.as_str(), depth, node.text.is_some()));
+            seen.entry(&node.name).or_insert((depth, node.text.is_some()));
             if !(0.0..=1.0).contains(&node.opacity) {
                 issue(".opacity", format!("{} isn't from 0 to 1", node.opacity));
             }

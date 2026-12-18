@@ -24,9 +24,9 @@
 //!   influences and weights (summing to 1 as imported) are the bytes they were, and the mesh cooks in
 //!   the same vertex order.
 //! - **The rig:** joint indices renumbered; a cut chain ends in [`SpringTip::Point`] where its first
-//!   dropped joint stood, in its last kept joint's space, so that joint swings toward the same point as
-//!   before. A cut of tails alone moves nothing but rounding: a tail joint never swings, and its vertices
-//!   ride its parent rigidly either way.
+//!   dropped joint stood, skipping any coincident with the last kept joint. A cut of tails alone
+//!   moves nothing but rounding: a tail joint never swings, and its vertices ride its parent rigidly
+//!   either way.
 //! - **Clips:** a clip read onto a cut skeleton keys only what it has. Key-pose documents and
 //!   retargets key humanoid joints, which stay; a source sharing the skeleton (`rig:`) has its keys on
 //!   dropped joints ignored ([`crate::clip::source::joint_remap_cut`]).
@@ -83,6 +83,8 @@ pub enum CutError {
          aren't spring joints, are a chain's root or hold a joint below them that stays"
     )]
     Unreachable { cook: Cook, cap: u16, joints: usize, fewest: usize },
+    #[error("`joints.{cook}` is {cap}, but the cut leaves spring {spring:?} without a displaced tip")]
+    NoTip { cook: Cook, cap: u16, spring: String },
 }
 
 /// Which joints a cut keeps, and where each dropped one goes ([`plan`]).
@@ -123,10 +125,33 @@ pub fn cut(
 ) -> Result<Option<Cut>, CutError> {
     let Some(limit) = cap.of(cook) else { return Ok(None) };
     let Some(cut) = plan(joints, rig, limit.get(), cook)? else { return Ok(None) };
+    // Resolve each tip before touching the skin or rig. A rejected cut leaves both intact.
+    let mut tips = Vec::with_capacity(rig.springs.len());
+    for spring in &rig.springs {
+        let Some(first) = spring.joints.iter().position(|entry| cut.kept[usize::from(entry.joint)].is_none())
+        else {
+            tips.push(None);
+            continue;
+        };
+        let mut previous = usize::from(spring.joints[first - 1].joint);
+        let mut to_tail = IDENTITY;
+        let offset = spring.joints[first..]
+            .iter()
+            .find_map(|entry| {
+                let next = usize::from(entry.joint);
+                to_tail = multiply(&to_tail, &relative(joints, previous, next));
+                previous = next;
+                let point = to_tail[3];
+                let offset = [point[0], point[1], point[2]];
+                (offset != [0.0; 3] && offset.iter().all(|value| value.is_finite())).then_some(offset)
+            })
+            .ok_or_else(|| CutError::NoTip { cook, cap: limit.get(), spring: spring.name.clone() })?;
+        tips.push(Some((first, offset)));
+    }
     if let Some(skin) = skin {
         cut_skin(&cut, joints, skin);
     }
-    cut_rig(&cut, joints, rig);
+    cut_rig(&cut, &tips, rig);
     *joints = cut_joints(&cut, joints);
     Ok(Some(cut))
 }
@@ -318,7 +343,7 @@ fn cut_skin(cut: &Cut, joints: &[Joint], skin: &mut ImportedSkin) {
 }
 
 /// The rig on the cut skeleton ([module docs](self)).
-fn cut_rig(cut: &Cut, joints: &[Joint], rig: &mut CharacterRig) {
+fn cut_rig(cut: &Cut, tips: &[Option<(usize, [f32; 3])>], rig: &mut CharacterRig) {
     let renumber = |joint: u16| cut.kept[usize::from(joint)].expect("the rig's other joints stay");
     rig.joint_count = cut.kept_count() as u32;
     for entry in &mut rig.humanoid {
@@ -331,19 +356,12 @@ fn cut_rig(cut: &Cut, joints: &[Joint], rig: &mut CharacterRig) {
         constraint.joint = renumber(constraint.joint);
         constraint.source = renumber(constraint.source);
     }
-    for spring in &mut rig.springs {
+    for (spring, &tip) in rig.springs.iter_mut().zip(tips) {
         spring.center = spring.center.map(renumber);
-        let Some(first_dropped) =
-            spring.joints.iter().position(|entry| cut.kept[usize::from(entry.joint)].is_none())
-        else {
-            spring.joints.iter_mut().for_each(|entry| entry.joint = renumber(entry.joint));
-            continue;
-        };
-        let last = usize::from(spring.joints[first_dropped - 1].joint);
-        let tail = usize::from(spring.joints[first_dropped].joint);
-        let to_tail = relative(joints, last, tail);
-        spring.tip = SpringTip::Point { offset: [to_tail[3][0], to_tail[3][1], to_tail[3][2]] };
-        spring.joints.truncate(first_dropped);
+        if let Some((first_dropped, offset)) = tip {
+            spring.tip = SpringTip::Point { offset };
+            spring.joints.truncate(first_dropped);
+        }
         spring.joints.iter_mut().for_each(|entry| entry.joint = renumber(entry.joint));
     }
 }

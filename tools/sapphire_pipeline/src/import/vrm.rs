@@ -110,7 +110,7 @@ pub const IMPORTER: Stage = Stage { name: "vrm", version: (7 << 16) | gltf_impor
 const IRIS_PARALLAX: f32 = 0.1;
 
 /// Packing a rig. Bump the version whenever it changes output for the same import.
-pub const RIG_COOKER: Stage = Stage { name: "srig", version: 1 };
+pub const RIG_COOKER: Stage = Stage { name: "srig", version: 2 };
 
 /// The vertex color channel holding the outline-width scale (`sapphire_assets::mesh`).
 const OUTLINE_WIDTH_CHANNEL: usize = 1;

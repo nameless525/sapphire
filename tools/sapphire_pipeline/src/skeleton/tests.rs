@@ -161,6 +161,25 @@ fn a_cut_renumbers_the_rig_and_ends_each_cut_chain_where_its_tail_stood() {
     // their cut rigs back.
 }
 
+#[test]
+fn a_cut_skips_coincident_tail_points_or_fails_before_mutating_the_rig() {
+    let (mut joints, mut rig) = character();
+    rig.humanoid.clear();
+    joints[4].rest.translation = [0.0; 3];
+    let mut coincident = joints.clone();
+    coincident[5].rest.translation = [0.0; 3];
+    let mut unchanged = rig.clone();
+    let error = cut(&mut coincident, None, &mut unchanged, mobile(8), Cook::Mobile).unwrap_err();
+    assert!(matches!(error, CutError::NoTip { spring, .. } if spring == "hair"));
+    assert_eq!(unchanged, rig);
+    assert_eq!(coincident.len(), joints.len());
+
+    let displaced = joints[5].rest.translation;
+    cut(&mut joints, None, &mut rig, mobile(8), Cook::Mobile).unwrap();
+    assert_eq!(rig.springs[0].tip, SpringTip::Point { offset: displaced });
+    CharacterRig::read(&rig.to_cooked().unwrap()).unwrap();
+}
+
 /// The model transform of every joint at rest, as matrices.
 fn rest_model(joints: &[Joint]) -> Vec<Matrix> {
     let mut model: Vec<Matrix> = Vec::with_capacity(joints.len());

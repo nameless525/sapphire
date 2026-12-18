@@ -1713,6 +1713,16 @@ impl BuiltPiece {
 }
 
 impl Piece {
+    /// Whether it reads what foliage's vertex stages read of grass's trail ([`Pipelines::set_trail`]): foliage's
+    /// surfaces, prepasses and casters.
+    fn takes_trail(self) -> bool {
+        match self {
+            Self::Surface(variant) | Self::EqualSurface(variant) => variant.shading == Shading::Foliage,
+            Self::FoliagePrepass(_) | Self::FoliageCaster(_) => true,
+            _ => false,
+        }
+    }
+
     /// Whether it draws in the main pass, through constants a load may decide after the renderer is made: the fog's
     /// and the storm deck's shadow's ([`Pipelines::set_look_constants`]).
     fn takes_look(self) -> bool {
@@ -1835,66 +1845,8 @@ impl MeshPipelines {
     /// `casters`: shadows are on, so foliage draws into them. `scene_prepass`: something reads that
     /// pass, so `draw` draws into it too. `equal`: the main pass may load the prepass's depth (M5
     /// D10), so a surface that shares it, and its hull, has its `Equal` twin.
-    fn missing(
-        &self,
-        draw: Drawn,
-        (casters, scene_prepass, equal, shares_characters): (bool, bool, bool, bool),
-        pieces: &mut Vec<Piece>,
-    ) {
-        let add = |pieces: &mut Vec<Piece>, piece| {
-            if !pieces.contains(&piece) {
-                pieces.push(piece);
-            }
-        };
-        let Drawn { variant, surface, through_hair } = draw;
-        if surface && self.surface(variant).is_none() {
-            let coverage = variant.coverage;
-            add(pieces, Piece::Surface(variant));
-            // Transparent surfaces and the environment have no outline; every part shares its
-            // coverage's.
-            if SurfaceVariant::OUTLINED.contains(&variant) && self.outline(variant).is_none() {
-                add(pieces, Piece::Outline(coverage));
-            }
-            if SurfaceVariant::CHARACTER_ALPHA_TEST.contains(&variant) && self.masked.is_none() {
-                add(pieces, Piece::Masked);
-            }
-            if SurfaceVariant::CHARACTER_ALPHA_TEST.contains(&variant)
-                && casters
-                && self.masked_caster.is_none()
-            {
-                add(pieces, Piece::MaskedCaster);
-            }
-            if variant.shading == Shading::Foliage && casters && self.foliage_caster(coverage).is_none() {
-                add(pieces, Piece::FoliageCaster(coverage));
-            }
-            if variant.two_sided && coverage != Coverage::Transparent {
-                let two_sided = &self.two_sided[coverage.index()];
-                let hair = variant.shading == Shading::Character(Part::Hair);
-                let character = if hair { &two_sided.character_hair } else { &two_sided.character };
-                if character.is_none() {
-                    add(pieces, Piece::TwoSidedCharacterPrepass { coverage, hair });
-                }
-            }
-            if scene_prepass {
-                self.missing_scene_prepass(variant, shares_characters, pieces);
-            }
-        }
-        if surface && equal && variant.shares_prepass_depth() {
-            if self.equal_surfaces[variant.index()].is_none() {
-                add(pieces, Piece::EqualSurface(variant));
-            }
-            if SurfaceVariant::OUTLINED.contains(&variant)
-                && self.equal_outline[variant.coverage.index()].is_none()
-            {
-                add(pieces, Piece::EqualOutline(variant.coverage));
-            }
-        }
-        if through_hair
-            && let Some(index) = variant.through_hair_index()
-            && self.through_hair[index].is_none()
-        {
-            add(pieces, Piece::ThroughHair(index));
-        }
+    fn missing(&self, draw: Drawn, settings: (bool, bool, bool, bool), pieces: &mut Vec<Piece>) {
+        missing_pieces(&|piece| self.has(piece), draw, settings, pieces);
     }
 
     /// Adds what `variant`'s surface and hull draw through in the scene prepass, beyond the format's
@@ -1906,30 +1858,63 @@ impl MeshPipelines {
         shares_characters: bool,
         pieces: &mut Vec<Piece>,
     ) {
-        let coverage = variant.coverage;
-        let mut add = |built: bool, piece| {
-            if !built && !pieces.contains(&piece) {
-                pieces.push(piece);
-            }
+        missing_scene_prepass_pieces(&|piece| self.has(piece), variant, shares_characters, pieces);
+    }
+
+    /// A format's mesh pipelines begun with the character prepass's two, and nothing else built.
+    fn begun(character_prepass: wgpu::RenderPipeline, character_prepass_hair: wgpu::RenderPipeline) -> Self {
+        Self {
+            surfaces: std::array::from_fn(|_| None),
+            outline: Default::default(),
+            equal_surfaces: Default::default(),
+            equal_outline: Default::default(),
+            scene_prepass: None,
+            outline_prepass: None,
+            character_prepass,
+            character_prepass_hair,
+            masked: None,
+            masked_scene: None,
+            masked_outline: None,
+            two_sided: Default::default(),
+            shared: Default::default(),
+            through_hair: Default::default(),
+            foliage_prepass: Default::default(),
+            foliage_casters: Default::default(),
+            masked_caster: None,
+            environment_prepass: None,
+        }
+    }
+
+    /// Whether `piece` is built: the character prepass's two come with the format.
+    fn has(&self, piece: Piece) -> bool {
+        let at = |slots: &[Option<wgpu::RenderPipeline>], index: usize| {
+            slots.get(index).is_some_and(Option::is_some)
         };
-        if SurfaceVariant::OUTLINED.contains(&variant) {
-            add(self.outline_prepass.is_some(), Piece::OutlinePrepass);
-        }
-        if SurfaceVariant::CHARACTER_ALPHA_TEST.contains(&variant) {
-            add(self.masked_scene.is_some(), Piece::MaskedScenePrepass);
-            add(self.masked_outline.is_some(), Piece::MaskedOutlinePrepass);
-        }
-        if variant.shading == Shading::Foliage {
-            add(self.foliage_prepass(coverage).is_some(), Piece::FoliagePrepass(coverage));
-        }
-        if variant == SurfaceVariant::ENVIRONMENT_ALPHA_TEST {
-            add(self.environment_prepass.is_some(), Piece::EnvironmentPrepass);
-        }
-        if variant.two_sided && coverage != Coverage::Transparent {
-            add(self.two_sided[coverage.index()].scene.is_some(), Piece::TwoSidedScenePrepass(coverage));
-        }
-        if shares_characters && let Some(shared) = SharedPrepass::of(variant) {
-            add(self.shared[shared.index()].is_some(), Piece::Shared(shared));
+        match piece {
+            Piece::CharacterPrepass { .. } => true,
+            Piece::ScenePrepass => self.scene_prepass.is_some(),
+            Piece::Surface(variant) => at(&self.surfaces, variant.index()),
+            Piece::Outline(coverage) => at(&self.outline, coverage.index()),
+            Piece::EqualSurface(variant) => at(&self.equal_surfaces, variant.index()),
+            Piece::EqualOutline(coverage) => at(&self.equal_outline, coverage.index()),
+            Piece::OutlinePrepass => self.outline_prepass.is_some(),
+            Piece::Masked => self.masked.is_some(),
+            Piece::MaskedScenePrepass => self.masked_scene.is_some(),
+            Piece::MaskedOutlinePrepass => self.masked_outline.is_some(),
+            Piece::TwoSidedCharacterPrepass { coverage, hair } => {
+                self.two_sided.get(coverage.index()).is_some_and(|two_sided| {
+                    if hair { two_sided.character_hair.is_some() } else { two_sided.character.is_some() }
+                })
+            }
+            Piece::TwoSidedScenePrepass(coverage) => {
+                self.two_sided.get(coverage.index()).is_some_and(|two_sided| two_sided.scene.is_some())
+            }
+            Piece::Shared(shared) => at(&self.shared, shared.index()),
+            Piece::FoliagePrepass(coverage) => at(&self.foliage_prepass, coverage.index()),
+            Piece::FoliageCaster(coverage) => at(&self.foliage_casters, coverage.index()),
+            Piece::MaskedCaster => self.masked_caster.is_some(),
+            Piece::ThroughHair(index) => at(&self.through_hair, index),
+            Piece::EnvironmentPrepass => self.environment_prepass.is_some(),
         }
     }
 
@@ -2514,6 +2499,58 @@ impl OtherWeather {
                 && (self.kept.wet || weather.wet == current.wet)
                 && (self.kept.covered || weather.covered == current.covered)
         })
+    }
+}
+
+/// A weathered surface built for a weather beside the frame's ([`OtherWeather::twins`]): that weather, the position
+/// format, the variant and the main pass's depth.
+type Twin = (SurfaceWeather, PositionFormat, SurfaceVariant, MainDepth);
+
+/// Which of the look's constants a load changed ([`Pipelines::set_look_constants`]): the ambient constants, the fog
+/// volumes', and whether the receivers now cast the storm deck's shadow.
+#[derive(Clone, Copy, Debug)]
+struct LookChange {
+    lit: bool,
+    fogged: bool,
+    clouded: bool,
+}
+
+impl LookChange {
+    /// Whether `piece`, built, takes a constant that changed: every main-pass receiver takes the receivers' shadow
+    /// constants, as every fogged one takes the volumes'; the environment's and foliage's surfaces the ambient ones.
+    fn takes(self, piece: Piece) -> bool {
+        match piece {
+            Piece::Surface(variant) | Piece::EqualSurface(variant) => {
+                self.fogged
+                    || self.clouded
+                    || (self.lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
+            }
+            piece => piece.takes_look() && (self.fogged || self.clouded),
+        }
+    }
+}
+
+/// One build of a warm-up's one batch ([`Pipelines::warm`]): a piece of a format's mesh pipelines, or a weathered
+/// surface's twin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarmBuild {
+    Piece(PositionFormat, Piece),
+    Twin(Twin),
+}
+
+impl WarmBuild {
+    /// Its place in the batch, the longest builds first (M6 Z1d, from a cold Metal boot's log): the surfaces of the
+    /// anime character, the environment and foliage, eyes through hair and the weathers' twins, then the hulls and
+    /// fog cards, then the prepasses and casters.
+    fn weight(self) -> u8 {
+        match self {
+            Self::Twin(_) | Self::Piece(_, Piece::ThroughHair(_)) => 0,
+            Self::Piece(_, Piece::Surface(variant) | Piece::EqualSurface(variant)) => {
+                u8::from(variant.shading == Shading::FogCard)
+            }
+            Self::Piece(_, Piece::Outline(_) | Piece::EqualOutline(_)) => 1,
+            Self::Piece(..) => 2,
+        }
     }
 }
 
@@ -3594,7 +3631,7 @@ impl Pipelines {
     }
 
     /// A warm-up's step (`warm_up`): a clone of these, with what `warm` asks for built on the warm-up's threads
-    /// where `on` says, in the order a prewarm on the frame's thread builds it, for the frame to take in whole if
+    /// where `on` says, in one batch, the longest first ([`Self::warm_at_once`]), for the frame to take in whole if
     /// these are as they were ([`Self::fingerprint`]). `None` when it would build nothing.
     pub(crate) fn warm(&self, device: &wgpu::Device, warm: MeshWarm, on: BuildOn) -> Option<Step<Self>> {
         if !self.lacks(&warm) {
@@ -3602,34 +3639,138 @@ impl Pipelines {
         }
         let (mut pipelines, device) = (self.clone(), device.clone());
         Some(Box::new(move |_, cancel| {
-            // Both at once, so a surface that takes both is built once.
-            pipelines.set_look_constants(&device, warm.ambient, warm.fog_volumes, warm.clouds, on);
-            if let Some(read) = warm.trail {
-                pipelines.set_trail(&device, read, on);
-            }
-            let kept = SurfaceWeather { wet: warm.wet_surfaces, covered: warm.cover_surfaces };
-            if kept != SurfaceWeather::default() {
-                pipelines.keep_weathers(&device, kept, on);
-            }
-            // What every renderer starts with, where this is its first (M6 Z1c).
-            pipelines.prepare_format(&device, PositionFormat::Unorm16, on);
-            for format in PositionFormat::ALL {
-                let keys = warm.keys.iter().filter(|key| key.format == format);
-                let draws: Vec<Drawn> = keys.clone().copied().filter_map(Drawn::of_key).collect();
-                if cancel.is_set() || keys.count() == 0 {
-                    continue;
-                }
-                pipelines.prepare_format(&device, format, on);
-                pipelines.prepare_draws(&device, format, &draws, on);
-            }
-            if warm.fades && !cancel.is_set() {
-                pipelines.prepare_fades(&device, on);
-            }
-            if warm.scene_prepass && !cancel.is_set() {
-                pipelines.keep_scene_prepass(&device, on);
-            }
+            pipelines.warm_at_once(&device, warm, on, cancel);
             pipelines
         }))
+    }
+
+    /// [`Self::warm`]'s step, on these. It takes the warm-up's constants and the weathers it keeps first, then plans
+    /// every pipeline that the prepares and keeps one after another would build, each once: what takes a changed
+    /// constant again; what every renderer starts with, where this is its first (M6 Z1c); each new format's own;
+    /// what the keys draw through; a fading character's; the scene prepass's; and the kept weathers' twins of every
+    /// weathered surface built or planned. It builds them all in one batch where `on` says, heaviest first (M6 Z1d:
+    /// a batch for each of those, one after another, left most of the warm-up pool idle). Each build checks `cancel`
+    /// before it starts; once it is set nothing is kept, as what the step returns is thrown away.
+    fn warm_at_once(&mut self, device: &wgpu::Device, warm: MeshWarm, on: BuildOn, cancel: &Cancel) {
+        // Every constant at once, so a pipeline that takes several is built once, with them all.
+        let look = self.adopt_look_constants(warm.ambient, warm.fog_volumes, warm.clouds);
+        let trailed = warm.trail.is_some_and(|read| self.adopt_trail(read));
+        self.other_weather.kept.wet |= warm.wet_surfaces;
+        self.other_weather.kept.covered |= warm.cover_surfaces;
+        let newly_read = warm.scene_prepass && !std::mem::replace(&mut self.scene_prepass, true);
+        let casters = self.target.foliage_caster_layout.is_some();
+        let settings = (casters, self.scene_prepass, self.target.equal_depth, self.target.shares_characters);
+        let rebuilds =
+            |piece: &Piece| look.is_some_and(|look| look.takes(*piece)) || (trailed && piece.takes_trail());
+        let mut rebuilt: [Vec<Piece>; 2] = Default::default();
+        let mut planned: [Vec<Piece>; 2] = Default::default();
+        for format in PositionFormat::ALL {
+            let slot = format_index(format);
+            let mesh = self.mesh[slot].as_ref();
+            let pieces = &mut planned[slot];
+            if let Some(mesh) = mesh {
+                rebuilt[slot] = mesh.built_pieces().into_iter().filter(rebuilds).collect();
+                // What draws so far draw into the scene prepass, once it is read ([`Self::keep_scene_prepass`]).
+                if newly_read {
+                    pieces.push(Piece::ScenePrepass);
+                    for variant in
+                        SurfaceVariant::ALL.into_iter().filter(|&variant| mesh.has(Piece::Surface(variant)))
+                    {
+                        mesh.missing_scene_prepass(variant, self.target.shares_characters, pieces);
+                    }
+                }
+            }
+            let keyed = warm.keys.iter().any(|key| key.format == format);
+            // What every renderer starts with, where this is its first (M6 Z1c), and a new format's own
+            // ([`Self::prepare_format`]).
+            if format == PositionFormat::Unorm16 || keyed {
+                match mesh {
+                    None => pieces.extend(self.format_pieces()),
+                    Some(mesh) if !mesh.has(Piece::Surface(SurfaceVariant::OPAQUE)) => {
+                        let draw =
+                            Drawn { variant: SurfaceVariant::OPAQUE, surface: true, through_hair: false };
+                        mesh.missing(draw, settings, pieces);
+                    }
+                    Some(_) => {}
+                }
+            }
+            let has = |piece| mesh.is_some_and(|mesh| mesh.has(piece));
+            for draw in warm.keys.iter().filter(|key| key.format == format).copied().filter_map(Drawn::of_key)
+            {
+                missing_pieces(&has, draw, settings, pieces);
+            }
+        }
+        // A fading character's, for every opaque anime character surface built or planned ([`Self::prepare_fades`]).
+        if warm.fades {
+            for format in PositionFormat::ALL {
+                let slot = format_index(format);
+                let mesh = self.mesh[slot].as_ref();
+                if mesh.is_none() && planned[slot].is_empty() {
+                    continue;
+                }
+                let so_far = planned[slot].clone();
+                let has = |piece| mesh.is_some_and(|mesh| mesh.has(piece)) || so_far.contains(&piece);
+                for draw in fade_draws(&has) {
+                    missing_pieces(&has, draw, settings, &mut planned[slot]);
+                }
+            }
+        }
+        let twins = self.twins_wanted(&|format, piece| {
+            let slot = format_index(format);
+            self.mesh[slot].as_ref().is_some_and(|mesh| mesh.has(piece)) || planned[slot].contains(&piece)
+        });
+        let mut builds: Vec<WarmBuild> = PositionFormat::ALL
+            .into_iter()
+            .flat_map(|format| {
+                let slot = format_index(format);
+                rebuilt[slot].iter().chain(&planned[slot]).map(move |&piece| WarmBuild::Piece(format, piece))
+            })
+            .collect();
+        builds.extend(twins.into_iter().map(WarmBuild::Twin));
+        // The longest first, so none starts after the rest are done.
+        builds.sort_by_key(|build| build.weight());
+        let targets = SurfaceWeather::ALL.map(|weather| PipelineTarget { weather, ..self.target.clone() });
+        let (target, targets, modules) = (&self.target, &targets, &self.modules);
+        let jobs = builds
+            .iter()
+            .map(|&build| {
+                move || {
+                    (!cancel.is_set()).then(|| match build {
+                        WarmBuild::Piece(format, piece) => piece.build(device, target, modules, format),
+                        WarmBuild::Twin((weather, format, variant, depth)) => {
+                            let target = &targets[weather.index()];
+                            BuiltPiece::One(build_surface(device, target, modules, format, variant, depth))
+                        }
+                    })
+                }
+            })
+            .collect();
+        // Behind the warm-up's other steps (M6 Z1d): their batches, some one after another, never wait for it.
+        let Some(built) = on.run_behind(jobs).into_iter().collect::<Option<Vec<BuiltPiece>>>() else {
+            return;
+        };
+        // A new format begins with its character prepass's two.
+        let mut starts: [[Option<wgpu::RenderPipeline>; 2]; 2] = Default::default();
+        let mut rest = Vec::with_capacity(built.len());
+        for (build, built) in builds.into_iter().zip(built) {
+            match build {
+                WarmBuild::Piece(format, Piece::CharacterPrepass { hair }) => {
+                    starts[format_index(format)][usize::from(hair)] = Some(built.pipeline());
+                }
+                WarmBuild::Piece(format, piece) => rest.push((format, piece, built)),
+                WarmBuild::Twin((weather, format, variant, depth)) => {
+                    self.other_weather.twins.push((weather, format, variant, depth, built.pipeline()));
+                }
+            }
+        }
+        for (slot, [character, hair]) in starts.into_iter().enumerate() {
+            if let (Some(character), Some(hair)) = (character, hair) {
+                self.mesh[slot] = Some(MeshPipelines::begun(character, hair));
+            }
+        }
+        for (format, piece, built) in rest {
+            self.mesh[format_index(format)].as_mut().expect("begun above or before").store(piece, built);
+        }
     }
 
     /// Whether [`Self::warm`] would build anything.
@@ -3657,7 +3798,7 @@ impl Pipelines {
             };
             let mut draws: Vec<Drawn> = keys.copied().filter_map(Drawn::of_key).collect();
             if warm.fades {
-                draws.extend(fade_draws(mesh));
+                draws.extend(fade_draws(&|piece| mesh.has(piece)));
             }
             for draw in draws {
                 mesh.missing(
@@ -3748,7 +3889,7 @@ impl Pipelines {
     pub(crate) fn prepare_fades(&mut self, device: &wgpu::Device, on: BuildOn) {
         for format in PositionFormat::ALL {
             let Some(mesh) = self.mesh(format) else { continue };
-            let draws = fade_draws(mesh);
+            let draws = fade_draws(&|piece| mesh.has(piece));
             if !draws.is_empty() {
                 self.prepare_draws(device, format, &draws, on);
             }
@@ -3979,26 +4120,7 @@ impl Pipelines {
         let mut built = on.run(builds).into_iter();
         let mut next = move || built.next().expect("one for each piece");
         let (character_prepass, character_prepass_hair) = (next(), next());
-        let mut mesh = MeshPipelines {
-            surfaces: std::array::from_fn(|_| None),
-            outline: Default::default(),
-            equal_surfaces: Default::default(),
-            equal_outline: Default::default(),
-            scene_prepass: None,
-            outline_prepass: None,
-            character_prepass: character_prepass.pipeline(),
-            character_prepass_hair: character_prepass_hair.pipeline(),
-            masked: None,
-            masked_scene: None,
-            masked_outline: None,
-            two_sided: Default::default(),
-            shared: Default::default(),
-            through_hair: Default::default(),
-            foliage_prepass: Default::default(),
-            foliage_casters: Default::default(),
-            masked_caster: None,
-            environment_prepass: None,
-        };
+        let mut mesh = MeshPipelines::begun(character_prepass.pipeline(), character_prepass_hair.pipeline());
         for &piece in &pieces[2..] {
             mesh.store(piece, next());
         }
@@ -4131,12 +4253,29 @@ impl Pipelines {
         clouds: bool,
         on: BuildOn,
     ) -> u32 {
+        let Some(change) = self.adopt_look_constants(ambient, fog_volumes, clouds) else {
+            return 0;
+        };
+        let built = self.rebuild_built(device, |piece| change.takes(piece), on);
+        built + self.build_twins(device, on)
+    }
+
+    /// Takes the ambient constants and the fog volumes' (each where given), and where `clouds` makes the receivers
+    /// cast the storm deck's shadow ([`Self::casts_clouds`]), building nothing: which changed, `None` if none did.
+    /// The other weathers' twins were built with the old constants, so they go: kept ones are built again, and any
+    /// others when the weather next changes.
+    fn adopt_look_constants(
+        &mut self,
+        ambient: Option<Vec<(&'static str, f64)>>,
+        fog_volumes: Option<Vec<(&'static str, f64)>>,
+        clouds: bool,
+    ) -> Option<LookChange> {
         let ambient = ambient.filter(|constants| *constants != self.target.ambient);
         let fog_volumes = fog_volumes.filter(|constants| *constants != self.target.fog_volumes);
         let clouded = clouds && self.lacks_clouds();
         let (lit, fogged) = (ambient.is_some(), fog_volumes.is_some());
         if !lit && !fogged && !clouded {
-            return 0;
+            return None;
         }
         if let Some(constants) = ambient {
             self.target.ambient = constants;
@@ -4149,20 +4288,18 @@ impl Pipelines {
             self.cast_clouds_from_now();
         }
         self.generation += 1;
-        // Every main-pass receiver takes the receivers' shadow constants, as every fogged one takes the volumes'.
-        let takes = |piece: &Piece| match *piece {
-            Piece::Surface(variant) | Piece::EqualSurface(variant) => {
-                fogged
-                    || clouded
-                    || (lit && matches!(variant.shading, Shading::Environment | Shading::Foliage))
-            }
-            piece => piece.takes_look() && (fogged || clouded),
-        };
+        self.other_weather.twins.clear();
+        Some(LookChange { lit, fogged, clouded })
+    }
+
+    /// Builds every piece built so far that `takes` says again, where `on` says, a batch for each format. Returns
+    /// the pipelines built.
+    fn rebuild_built(&mut self, device: &wgpu::Device, takes: impl Fn(Piece) -> bool, on: BuildOn) -> u32 {
         let mut built = 0;
         for format in PositionFormat::ALL {
             let slot = format_index(format);
             let Some(mesh) = self.mesh[slot].as_ref() else { continue };
-            let pieces: Vec<Piece> = mesh.built_pieces().into_iter().filter(takes).collect();
+            let pieces: Vec<Piece> = mesh.built_pieces().into_iter().filter(|&piece| takes(piece)).collect();
             let (target, modules) = (&self.target, &self.modules);
             let builds =
                 pieces.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
@@ -4173,10 +4310,7 @@ impl Pipelines {
             }
             built += pieces.len() as u32;
         }
-        // The other weathers' were built with the old constants: kept ones are built again, and any
-        // others go, to be built when the weather next changes.
-        self.other_weather.twins.clear();
-        built + self.build_twins(device, on)
+        built
     }
 
     /// The receivers cast the storm deck's shadow (M6 V12, `shadows::clouds`): built with `CLOUD_SHADOWS` on, from
@@ -4301,26 +4435,8 @@ impl Pipelines {
     /// Builds each kept weather's twin of every environment surface built that has none, where `on` says. Returns
     /// the pipelines built.
     fn build_twins(&mut self, device: &wgpu::Device, on: BuildOn) -> u32 {
-        let mut wanted = Vec::new();
-        let current = self.target.weather;
-        for reached in self.other_weather.reached(current) {
-            for format in PositionFormat::ALL {
-                let Some(mesh) = self.mesh(format) else { continue };
-                for depth in [MainDepth::Own, MainDepth::FromPrepass] {
-                    for variant in weathered_variants() {
-                        // Foliage's twin is for the weather it is built for, once however many reach it (M6 G4).
-                        let weather = self.target.surface_weather(variant.shading, reached);
-                        let wants = weather != self.target.surface_weather(variant.shading, current)
-                            && mesh.surface_built(variant, depth)
-                            && !self.other_weather.has(weather, format, variant, depth)
-                            && !wanted.contains(&(weather, format, variant, depth));
-                        if wants {
-                            wanted.push((weather, format, variant, depth));
-                        }
-                    }
-                }
-            }
-        }
+        let wanted =
+            self.twins_wanted(&|format, piece| self.mesh(format).is_some_and(|mesh| mesh.has(piece)));
         if wanted.is_empty() {
             return 0;
         }
@@ -4341,6 +4457,38 @@ impl Pipelines {
             .map(|((weather, format, variant, depth), pipeline)| (weather, format, variant, depth, pipeline));
         self.other_weather.twins.extend(twins);
         count
+    }
+
+    /// Each kept weather's twin of every weathered surface that `has` says is built (a format's [`Piece::Surface`]
+    /// for its own depth, [`Piece::EqualSurface`] for the prepass's) and that has none yet.
+    fn twins_wanted(&self, has: &dyn Fn(PositionFormat, Piece) -> bool) -> Vec<Twin> {
+        let mut wanted = Vec::new();
+        let current = self.target.weather;
+        for reached in self.other_weather.reached(current) {
+            for format in PositionFormat::ALL {
+                for depth in [MainDepth::Own, MainDepth::FromPrepass] {
+                    for variant in weathered_variants() {
+                        let built = has(
+                            format,
+                            match depth {
+                                MainDepth::Own => Piece::Surface(variant),
+                                MainDepth::FromPrepass => Piece::EqualSurface(variant),
+                            },
+                        );
+                        // Foliage's twin is for the weather it is built for, once however many reach it (M6 G4).
+                        let weather = self.target.surface_weather(variant.shading, reached);
+                        let wants = weather != self.target.surface_weather(variant.shading, current)
+                            && built
+                            && !self.other_weather.has(weather, format, variant, depth)
+                            && !wanted.contains(&(weather, format, variant, depth));
+                        if wants {
+                            wanted.push((weather, format, variant, depth));
+                        }
+                    }
+                }
+            }
+        }
+        wanted
     }
 
     /// Pipelines of `family` built so far, across formats: anime character surfaces and
@@ -4388,36 +4536,25 @@ impl Pipelines {
     /// them, prepasses and casters), and turns the field's generation, so the field builds its own again. Returns the pipelines built: none if it
     /// didn't change.
     pub(crate) fn set_trail(&mut self, device: &wgpu::Device, read: TrailRead, on: BuildOn) -> u32 {
-        if self.target.trail == read {
+        if !self.adopt_trail(read) {
             return 0;
+        }
+        let built = self.rebuild_built(device, Piece::takes_trail, on);
+        built + self.build_twins(device, on)
+    }
+
+    /// Takes `read` as what foliage's vertex stages read of the trail, building nothing: whether it changed. Foliage's
+    /// twins kept for the other weathers read it as the surfaces do (M6 Z3), so they go, to be built again with it.
+    fn adopt_trail(&mut self, read: TrailRead) -> bool {
+        if self.target.trail == read {
+            return false;
         }
         self.target.trail = read;
         self.field_generation += 1;
         // Copies of the old ones (a debug view's) are stale.
         self.generation += 1;
-        let takes = |piece: &Piece| match *piece {
-            Piece::Surface(variant) | Piece::EqualSurface(variant) => variant.shading == Shading::Foliage,
-            Piece::FoliagePrepass(_) | Piece::FoliageCaster(_) => true,
-            _ => false,
-        };
-        let mut built = 0;
-        for format in PositionFormat::ALL {
-            let slot = format_index(format);
-            let Some(mesh) = self.mesh[slot].as_ref() else { continue };
-            let pieces: Vec<Piece> = mesh.built_pieces().into_iter().filter(takes).collect();
-            let (target, modules) = (&self.target, &self.modules);
-            let builds =
-                pieces.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();
-            let pipelines = on.run(builds);
-            let mesh = self.mesh[slot].as_mut().expect("checked above");
-            for (&piece, pipeline) in pieces.iter().zip(pipelines) {
-                mesh.store(piece, pipeline);
-            }
-            built += pieces.len() as u32;
-        }
-        // Foliage's kept for the other weathers read it as these do (M6 Z3): built again with it.
         self.other_weather.twins.retain(|(_, _, variant, ..)| variant.shading != Shading::Foliage);
-        built + self.build_twins(device, on)
+        true
     }
 
     /// What foliage's vertex stages read of the trail ([`Self::set_trail`]).
@@ -5533,21 +5670,115 @@ pub(crate) fn format_index(format: PositionFormat) -> usize {
     PositionFormat::ALL.iter().position(|&f| f == format).expect("ALL lists every format")
 }
 
-/// What a fading character draws through, for every opaque anime character surface `mesh` has built
+/// What a fading character draws through, for every opaque anime character surface `has` says is built
 /// ([`Pipelines::prepare_fades`]).
-fn fade_draws(mesh: &MeshPipelines) -> Vec<Drawn> {
+fn fade_draws(has: &dyn Fn(Piece) -> bool) -> Vec<Drawn> {
     SurfaceVariant::ALL
         .into_iter()
         .filter(|variant| {
             matches!(variant.shading, Shading::Character(_)) && variant.coverage == Coverage::Opaque
         })
-        .filter(|&variant| mesh.surface(variant).is_some())
+        .filter(|&variant| has(Piece::Surface(variant)))
         .map(|variant| Drawn {
             variant: variant.with_coverage(Coverage::AlphaTest),
             surface: true,
-            through_hair: mesh.through_hair(variant).is_some(),
+            through_hair: variant.through_hair_index().is_some_and(|index| has(Piece::ThroughHair(index))),
         })
         .collect()
+}
+
+/// Adds what `draw` draws through that `has` says isn't built, and isn't in `pieces` already, to `pieces`
+/// ([`MeshPipelines::missing`]): against a format's pipelines as built, or as they will be once a plan is built
+/// ([`Pipelines::warm`]).
+fn missing_pieces(
+    has: &dyn Fn(Piece) -> bool,
+    draw: Drawn,
+    (casters, scene_prepass, equal, shares_characters): (bool, bool, bool, bool),
+    pieces: &mut Vec<Piece>,
+) {
+    let add = |pieces: &mut Vec<Piece>, piece| {
+        if !pieces.contains(&piece) {
+            pieces.push(piece);
+        }
+    };
+    let Drawn { variant, surface, through_hair } = draw;
+    let coverage = variant.coverage;
+    if surface && !has(Piece::Surface(variant)) {
+        add(pieces, Piece::Surface(variant));
+        // Transparent surfaces and the environment have no outline; every part shares its
+        // coverage's.
+        if SurfaceVariant::OUTLINED.contains(&variant) && !has(Piece::Outline(coverage)) {
+            add(pieces, Piece::Outline(coverage));
+        }
+        if SurfaceVariant::CHARACTER_ALPHA_TEST.contains(&variant) && !has(Piece::Masked) {
+            add(pieces, Piece::Masked);
+        }
+        if SurfaceVariant::CHARACTER_ALPHA_TEST.contains(&variant) && casters && !has(Piece::MaskedCaster) {
+            add(pieces, Piece::MaskedCaster);
+        }
+        if variant.shading == Shading::Foliage && casters && !has(Piece::FoliageCaster(coverage)) {
+            add(pieces, Piece::FoliageCaster(coverage));
+        }
+        if variant.two_sided && coverage != Coverage::Transparent {
+            let hair = variant.shading == Shading::Character(Part::Hair);
+            let piece = Piece::TwoSidedCharacterPrepass { coverage, hair };
+            if !has(piece) {
+                add(pieces, piece);
+            }
+        }
+        if scene_prepass {
+            missing_scene_prepass_pieces(has, variant, shares_characters, pieces);
+        }
+    }
+    if surface && equal && variant.shares_prepass_depth() {
+        if !has(Piece::EqualSurface(variant)) {
+            add(pieces, Piece::EqualSurface(variant));
+        }
+        if SurfaceVariant::OUTLINED.contains(&variant) && !has(Piece::EqualOutline(coverage)) {
+            add(pieces, Piece::EqualOutline(coverage));
+        }
+    }
+    if through_hair
+        && let Some(index) = variant.through_hair_index()
+        && !has(Piece::ThroughHair(index))
+    {
+        add(pieces, Piece::ThroughHair(index));
+    }
+}
+
+/// Adds what `variant`'s surface and hull draw through in the scene prepass, beyond the format's plain pipeline,
+/// that `has` says isn't built and isn't in `pieces` already, to `pieces` ([`MeshPipelines::missing_scene_prepass`]).
+fn missing_scene_prepass_pieces(
+    has: &dyn Fn(Piece) -> bool,
+    variant: SurfaceVariant,
+    shares_characters: bool,
+    pieces: &mut Vec<Piece>,
+) {
+    let coverage = variant.coverage;
+    let mut add = |piece| {
+        if !has(piece) && !pieces.contains(&piece) {
+            pieces.push(piece);
+        }
+    };
+    if SurfaceVariant::OUTLINED.contains(&variant) {
+        add(Piece::OutlinePrepass);
+    }
+    if SurfaceVariant::CHARACTER_ALPHA_TEST.contains(&variant) {
+        add(Piece::MaskedScenePrepass);
+        add(Piece::MaskedOutlinePrepass);
+    }
+    if variant.shading == Shading::Foliage {
+        add(Piece::FoliagePrepass(coverage));
+    }
+    if variant == SurfaceVariant::ENVIRONMENT_ALPHA_TEST {
+        add(Piece::EnvironmentPrepass);
+    }
+    if variant.two_sided && coverage != Coverage::Transparent {
+        add(Piece::TwoSidedScenePrepass(coverage));
+    }
+    if shares_characters && let Some(shared) = SharedPrepass::of(variant) {
+        add(Piece::Shared(shared));
+    }
 }
 
 #[cfg(test)]

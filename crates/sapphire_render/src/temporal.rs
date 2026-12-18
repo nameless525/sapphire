@@ -161,7 +161,7 @@ use crate::graph::{FrameGraph, PassContext, TextureId};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::SCENE_COLOR_FORMAT;
 use crate::shader_builds::Step;
-use crate::shaders::{self, Program, ShaderSources};
+use crate::shaders::{self, BuildOn, Program, ShaderSources};
 
 /// The frame graph passes temporal AA adds, the responsive mask's (the measurement arm's alone,
 /// M6 F6), the resolve's and, in the resolve's place under MetalFX, MetalFX's inputs pass's (M6
@@ -690,13 +690,13 @@ impl TemporalPipelines {
         }
     }
 
-    /// The arm's pipelines, from `module` on `layouts` (in the variants' order).
+    /// The arm's pipelines, from `module` on `layouts` (in the variants' order), built where `on` says.
     fn new(
         device: &wgpu::Device,
         module: &wgpu::ShaderModule,
         layouts: &[wgpu::PipelineLayout],
         builds: &PipelineBuilds,
-        arm: Arm,
+        (arm, on): (Arm, BuildOn),
     ) -> Self {
         let resolve = |label, layout, entry_point| {
             builds.compute(
@@ -747,15 +747,22 @@ impl TemporalPipelines {
         };
         let target =
             |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        // An arm's two at once where `on` says (M6 Z1d).
         match arm {
-            Arm::Resolve(ResolveOutputs::Inline) => Self::Inline {
-                resolve: resolve(RESOLVE_PASS, &layouts[0], "cs_temporal_resolve"),
-                display: resolve(DISPLAY_PIPELINE, &layouts[1], "cs_temporal_resolve_display"),
-            },
-            Arm::Resolve(ResolveOutputs::Separate) => Self::Separate {
-                mask: fullscreen(MASK_PASS, &layouts[0], "fs_responsive_mask", &[target(RESPONSIVE_FORMAT)]),
-                resolve: resolve(RESOLVE_PASS, &layouts[1], "cs_temporal_resolve_masked"),
-            },
+            Arm::Resolve(ResolveOutputs::Inline) => {
+                let (resolve, display) = on.join(
+                    || resolve(RESOLVE_PASS, &layouts[0], "cs_temporal_resolve"),
+                    || resolve(DISPLAY_PIPELINE, &layouts[1], "cs_temporal_resolve_display"),
+                );
+                Self::Inline { resolve, display }
+            }
+            Arm::Resolve(ResolveOutputs::Separate) => {
+                let (mask, resolve) = on.join(
+                    || fullscreen(MASK_PASS, &layouts[0], "fs_responsive_mask", &[target(RESPONSIVE_FORMAT)]),
+                    || resolve(RESOLVE_PASS, &layouts[1], "cs_temporal_resolve_masked"),
+                );
+                Self::Separate { mask, resolve }
+            }
             Arm::MetalFx => Self::External {
                 inputs: fullscreen(
                     INPUTS_PASS,
@@ -1184,7 +1191,8 @@ impl TemporalPasses {
             })
             .collect::<Vec<_>>();
         let module = shaders::module(device, Program::Temporal, sources);
-        let pipelines = TemporalPipelines::new(device, &module, &pipeline_layouts, builds, arm);
+        let on = BuildOn::sources(!sources.is_compiled_in());
+        let pipelines = TemporalPipelines::new(device, &module, &pipeline_layouts, builds, (arm, on));
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("temporal uniforms"),
             size: size_of::<TemporalUniforms>() as u64,
@@ -1235,7 +1243,8 @@ impl TemporalPasses {
             (self.device.clone(), self.pipeline_layouts.clone(), self.builds.clone(), self.arm);
         Box::new(move |sources, _| {
             let module = shaders::module(&device, Program::Temporal, sources);
-            TemporalPipelines::new(&device, &module, &layouts, &builds, arm)
+            let on = BuildOn::sources(!sources.is_compiled_in());
+            TemporalPipelines::new(&device, &module, &layouts, &builds, (arm, on))
         })
     }
 

@@ -252,7 +252,7 @@ use crate::graph::{FrameGraph, TextureId};
 use crate::pipeline_builds::{PipelineBuilds, PipelineFamily};
 use crate::pipelines::Layouts;
 use crate::shader_builds::Step;
-use crate::shaders::{self, ProbeRead, Program, ShaderSources};
+use crate::shaders::{self, BuildOn, ProbeRead, Program, ShaderSources};
 use crate::sky::CubeState;
 use crate::{CharacterBody, FramePacket, LOG_TARGET, RenderError};
 
@@ -1189,30 +1189,48 @@ impl AmbientPipelines {
                 },
             )
         };
-        let build_zeroing =
-            |index: usize, entry_point: &str, zeroing: bool| build_with(index, entry_point, zeroing, &[]);
-        let build = |index: usize, entry_point: &str| build_zeroing(index, entry_point, true);
+        // Every pipeline of `set` at once where the sources allow (M6 Z1d: GTAO's three one after another were a
+        // quarter of a cold renderer's making), in the order they're taken below. GTAO's prefilter has no zeroing:
+        // every thread writes its texel of the tile before any reads it, as in temporal AA's resolve, so zeroing it
+        // first is wasted work. And the Android emulator's host Vulkan (MoltenVK, through SPIRV-Cross) can't
+        // compile the loop that zeroes it: the pipeline failed, which wgpu takes for a lost device (QA-001).
+        type Wanted<'a> = (bool, usize, &'static str, bool, &'a [(&'a str, f64)]);
+        let wanted: [Wanted<'_>; 10] = [
+            (set.projection, 0, "cs_sky_projection", true, &[]),
+            (set.projection, 0, "cs_sky_projection_faces", true, &[]),
+            (set.projection, 0, "cs_sky_light", true, &[]),
+            (set.prefilter, 1, "cs_prefilter", true, &[]),
+            (set.grid, 2, "cs_relight", true, classes),
+            (set.grid, 3, "cs_character_ambient", true, &[]),
+            (set.occlusion, 4, "cs_gtao_depths", false, &[]),
+            (set.occlusion, 5, "cs_gtao", true, &[]),
+            (set.occlusion, 6, "cs_gtao_denoise", true, &[]),
+            (set.compose, 7, "cs_compose", true, &[]),
+        ];
+        let build_with = &build_with;
+        let jobs = wanted
+            .into_iter()
+            .filter(|&(wanted, ..)| wanted)
+            .map(|(_, index, entry_point, zeroing, constants)| {
+                move || build_with(index, entry_point, zeroing, constants)
+            })
+            .collect();
+        let mut built = BuildOn::sources(!sources.is_compiled_in()).run(jobs).into_iter();
+        let mut next = move || built.next().expect("one for each pipeline wanted");
         Self {
             projection: set.projection.then(|| ProjectionPipelines {
-                projection: build(0, "cs_sky_projection"),
-                projection_faces: build(0, "cs_sky_projection_faces"),
-                sky_light: build(0, "cs_sky_light"),
+                projection: next(),
+                projection_faces: next(),
+                sky_light: next(),
             }),
-            prefilter: set.prefilter.then(|| build(1, "cs_prefilter")),
-            grid: set.grid.then(|| GridPipelines {
-                relight: build_with(2, "cs_relight", true, classes),
-                character: build(3, "cs_character_ambient"),
-            }),
+            prefilter: set.prefilter.then(&mut next),
+            grid: set.grid.then(|| GridPipelines { relight: next(), character: next() }),
             occlusion: set.occlusion.then(|| OcclusionPipelines {
-                // Every thread writes its texel of the tile before any reads it, as in temporal
-                // AA's resolve, so zeroing it first is wasted work. And the Android emulator's
-                // host Vulkan (MoltenVK, through SPIRV-Cross) can't compile the loop that zeroes
-                // it: the pipeline failed, which wgpu takes for a lost device (QA-001).
-                depths: build_zeroing(4, "cs_gtao_depths", false),
-                search: build(5, "cs_gtao"),
-                denoise: build(6, "cs_gtao_denoise"),
+                depths: next(),
+                search: next(),
+                denoise: next(),
             }),
-            compose: set.compose.then(|| build(7, "cs_compose")),
+            compose: set.compose.then(&mut next),
         }
     }
 

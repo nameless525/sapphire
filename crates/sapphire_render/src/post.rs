@@ -1230,7 +1230,23 @@ impl PostProcess {
         // The glare's (M6 V15) likewise, where the chain reaches the quarter that makes its arms.
         let glaring = (glare.on() && bloom_levels > 2).then_some(Slot::Glare);
         let slots = Slot::within(variants, bloom_levels).chain(upscaling).chain(shafting).chain(glaring);
-        let built = pipelines.build_all(&builder, &module, slots, BuildOn::Jobs);
+        // Eye adaptation (M6 V4) writes the adapted exposure into these, and the flares' step (M6 V10b) their eased
+        // visibility, as storage.
+        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post uniforms"),
+            size: size_of::<PostUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
+        // Eye adaptation's pipeline beside the variants' (M6 Z1d): after them, it was the last of a cold making.
+        // Edited sources keep it after them, on this thread, as before.
+        let (built, adaptation) = BuildOn::sources(!sources.is_compiled_in()).join(
+            || pipelines.build_all(&builder, &module, slots, BuildOn::Jobs),
+            || {
+                adaptation
+                    .then(|| Box::new(EyeAdaptation::new(device, builds, module.full(), &uniform_buffer)))
+            },
+        );
         let upscale = upscaler.passes_after().then(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("upscale uniforms"),
@@ -1255,16 +1271,6 @@ impl PostProcess {
             UpscaleGroup { buffer, shared }
         });
 
-        // Eye adaptation (M6 V4) writes the adapted exposure into these, and the flares' step (M6 V10b) their eased
-        // visibility, as storage.
-        let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("post uniforms"),
-            size: size_of::<PostUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let adaptation =
-            adaptation.then(|| Box::new(EyeAdaptation::new(device, builds, module.full(), &uniform_buffer)));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("post linear clamp"),
             mag_filter: wgpu::FilterMode::Linear,

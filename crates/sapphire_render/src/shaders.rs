@@ -37,8 +37,12 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::{Mutex, PoisonError};
 
 use sapphire_rhi::wgpu::{self, naga};
+
+use crate::shader_builds::Cancel;
 
 /// One of the renderer's WGSL files (`crates/sapphire_render/shaders/`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1039,15 +1043,230 @@ impl BuildOn {
         T: Send + 'static,
         F: FnOnce() -> T + Send,
     {
-        match self {
-            Self::Jobs if builds.len() > 1 => sapphire_jobs::scope(|scope| {
+        #[cfg(test)]
+        let _batch = (!builds.is_empty()).then(Batch::begin);
+        let spread = |builds: Vec<F>| -> Vec<T> {
+            if builds.len() < 2 {
+                return builds.into_iter().map(|build| build()).collect();
+            }
+            sapphire_jobs::scope(|scope| {
                 for build in builds {
                     scope.spawn(build);
                 }
-            }),
-            _ => builds.into_iter().map(|build| build()).collect(),
+            })
+        };
+        match (self, held()) {
+            (Self::Jobs, None) => spread(builds),
+            // Held: one after another, until the warm-up is cancelled; then the rest spread, the plan's builds
+            // having stopped.
+            (Self::Jobs, Some(cancel)) => {
+                let (mut built, mut builds) = (Vec::with_capacity(builds.len()), builds.into_iter());
+                for build in builds.by_ref() {
+                    built.push(build());
+                    if cancel.is_set() {
+                        break;
+                    }
+                }
+                built.extend(spread(builds.collect()));
+                built
+            }
+            (Self::ThisThread, _) => builds.into_iter().map(|build| build()).collect(),
         }
     }
+
+    /// [`Self::run`] for a batch that goes behind other work given to the pool while it builds (M6 Z1d): a warm-up's
+    /// mesh plan, beside its other steps' batches, some of which build one after another. On the pool, as many
+    /// relays as it has threads take the builds in their order, one each, and each queues the next relay behind
+    /// whatever was queued meanwhile, so another step's next batch waits for a thread rather than for the rest of
+    /// this one, and no thread idles while builds are left. Returns what they built in their order.
+    pub(crate) fn run_behind<T, F>(self, builds: Vec<F>) -> Vec<T>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send,
+    {
+        let threads = sapphire_jobs::threads_here();
+        if self.here() == Self::ThisThread || builds.len() < 2 || threads < 2 {
+            return self.run(builds);
+        }
+        #[cfg(test)]
+        let _batch = Batch::begin();
+        let relays = threads.min(builds.len());
+        relayed(builds, relays, || ()).0
+    }
+
+    /// `self`, or [`Self::ThisThread`] on a thread a [`OneAfterAnother`] holds for a warm-up not cancelled.
+    fn here(self) -> Self {
+        if held().is_some_and(|cancel| !cancel.is_set()) { Self::ThisThread } else { self }
+    }
+
+    /// Runs `a` and `b`, at once where this is [`Self::Jobs`], and returns what they built: [`Self::run`] for two
+    /// builds of different kinds.
+    pub(crate) fn join<A, B, RA, RB>(self, a: A, b: B) -> (RA, RB)
+    where
+        A: FnOnce() -> RA,
+        B: FnOnce() -> RB + Send,
+        RB: Send,
+    {
+        #[cfg(test)]
+        let _batch = Batch::begin();
+        match self.here() {
+            Self::Jobs => sapphire_jobs::join(a, b),
+            Self::ThisThread => (a(), b()),
+        }
+    }
+}
+
+thread_local! {
+    /// The warm-ups' cancels of the [`OneAfterAnother`]s holding this thread, the innermost last.
+    static ONE_AFTER_ANOTHER: std::cell::RefCell<Vec<Cancel>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The cancel of the innermost [`OneAfterAnother`] holding this thread, if one does.
+fn held() -> Option<Cancel> {
+    ONE_AFTER_ANOTHER.with_borrow(|held| held.last().cloned())
+}
+
+/// While held, every batch [`BuildOn`] runs on this thread builds one after another on it, as [`BuildOn::ThisThread`]
+/// (M6 Z1d): for a warm-up's step beside the mesh plan, whose builds fill the pool's threads, so the step's batches,
+/// some one after another, never queue behind the plan's for a thread. Once its warm-up is cancelled, what's left
+/// of a batch spreads on the pool again, the plan's builds having stopped: a renderer dropped mid-boot waits for
+/// the build each held step is in, then for the rest of its batches built at once, as before the hold. A held step
+/// must never wait on the pool itself (a `sapphire_jobs` scope or join of its own): its thread could take another
+/// warm-up's work while it waits and build that one after another too. Once cancelled, though, a held step's
+/// leftover batch does wait on the pool, so with two warm-ups at once a dropped renderer can wait for a step the
+/// other holds.
+pub(crate) struct OneAfterAnother(std::marker::PhantomData<*const ()>);
+
+impl OneAfterAnother {
+    /// Holds this thread for a step of the warm-up `cancel` stops.
+    pub(crate) fn hold(cancel: &Cancel) -> Self {
+        ONE_AFTER_ANOTHER.with_borrow_mut(|held| held.push(cancel.clone()));
+        Self(std::marker::PhantomData)
+    }
+}
+
+impl Drop for OneAfterAnother {
+    fn drop(&mut self) {
+        ONE_AFTER_ANOTHER.with_borrow_mut(|held| held.pop());
+    }
+}
+
+/// Runs each of `tasks` on the pool by `relays` relays, which take them in their order, one each, and queue the
+/// next relay behind whatever was queued meanwhile, and `here` on this thread once they're queued; returns what
+/// they made, in their order, and what `here` made. A relay queued behind a busy thread holds no task of its own:
+/// the others take what's left ([`BuildOn::run_behind`]; a warm-up's steps beside its mesh step).
+pub(crate) fn relayed<T, F, U>(tasks: Vec<F>, relays: usize, here: impl FnOnce() -> U) -> (Vec<T>, U)
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send,
+{
+    let count = tasks.len();
+    let left = Mutex::new(tasks.into_iter().enumerate());
+    let built: Vec<Mutex<Option<T>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let raised = Mutex::new(None);
+    let relay = Relay { left: &left, built: &built, raised: &raised };
+    let mut made = None;
+    // A panic, a task's or `here`'s, is caught where it ran and hands out nothing more; once the scope has joined
+    // every relay, a task's is re-raised, else `here`'s, so none outlives what it borrows here
+    // (`sapphire_jobs::scope_each`).
+    sapphire_jobs::scope_each(|scope| {
+        for _ in 0..relays.max(1) {
+            scope.spawn(move || relay.next(scope));
+        }
+        made = Some(catch_unwind(AssertUnwindSafe(here)).inspect_err(|_| relay.drain()));
+    });
+    if let Some(payload) = raised.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        resume_unwind(payload);
+    }
+    let made = made.expect("the scope ran `here`").unwrap_or_else(|payload| resume_unwind(payload));
+    let built = built
+        .into_iter()
+        .map(|built| built.into_inner().unwrap_or_else(PoisonError::into_inner).expect("every task ran"))
+        .collect();
+    (built, made)
+}
+
+/// One of [`relayed`]'s relays: the builds left, in their order, where each one's result goes, and the first panic
+/// one raised.
+struct Relay<'a, T, F> {
+    left: &'a Mutex<std::iter::Enumerate<std::vec::IntoIter<F>>>,
+    built: &'a [Mutex<Option<T>>],
+    raised: &'a Mutex<Option<Box<dyn std::any::Any + Send>>>,
+}
+
+impl<T, F> Clone for Relay<'_, T, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T, F> Copy for Relay<'_, T, F> {}
+
+impl<'a, T: Send, F: FnOnce() -> T + Send> Relay<'a, T, F> {
+    /// Builds the next build left, if one is, then queues the next relay if any is left still.
+    fn next<'scope, 'env>(self, scope: sapphire_jobs::ScopeEach<'scope, 'env>)
+    where
+        'a: 'scope,
+    {
+        let next = self.left.lock().unwrap_or_else(PoisonError::into_inner).next();
+        let Some((index, build)) = next else {
+            return;
+        };
+        match catch_unwind(AssertUnwindSafe(build)) {
+            Ok(result) => *self.built[index].lock().unwrap_or_else(PoisonError::into_inner) = Some(result),
+            Err(payload) => {
+                self.raised.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert(payload);
+                self.drain();
+                return;
+            }
+        }
+        if self.left.lock().unwrap_or_else(PoisonError::into_inner).len() > 0 {
+            scope.spawn(move || self.next(scope));
+        }
+    }
+
+    /// Hands out nothing more: what's left is dropped unbuilt.
+    fn drain(self) {
+        self.left.lock().unwrap_or_else(PoisonError::into_inner).by_ref().for_each(drop);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The outermost batches [`BuildOn::run`], [`BuildOn::run_behind`] and [`BuildOn::join`] ran on this thread
+    /// ([`batches_run`]).
+    static BATCHES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How many batches this thread is inside: a thread waiting on its batch's builds may run other work the pool
+    /// holds, another test's batches among it, which it doesn't count.
+    static INSIDE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A batch this thread runs, counted if it is the outermost (tests).
+#[cfg(test)]
+struct Batch;
+
+#[cfg(test)]
+impl Batch {
+    fn begin() -> Self {
+        if INSIDE.with(|inside| inside.replace(inside.get() + 1)) == 0 {
+            BATCHES.with(|batches| batches.set(batches.get() + 1));
+        }
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for Batch {
+    fn drop(&mut self) {
+        INSIDE.with(|inside| inside.set(inside.get() - 1));
+    }
+}
+
+/// How many batches with anything to build this thread has run, not counting those run inside another (tests): a
+/// step run on the test's thread counts its own, whatever other tests' builds the thread ran while it waited.
+#[cfg(test)]
+pub(crate) fn batches_run() -> u32 {
+    BATCHES.with(std::cell::Cell::get)
 }
 
 /// A test-local compute expression, with fixed input/uniform sizes and reusable buffers.
@@ -4005,5 +4224,130 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             ref other => panic!("TRAIL_REST is {other:?}, not an i32 literal"),
         };
         assert_eq!(rest, i32::from(REST_BEND));
+    }
+
+    /// A batch behind other work (M6 Z1d): with the pool's threads busy with slow tasks queued first, it builds each
+    /// of its builds once and returns them in their order, as one batch, and finishes; relayed steps run `here` on
+    /// the calling thread, and a step a [`OneAfterAnother`] holds builds its batch on its own thread; edited sources
+    /// build on this thread.
+    #[test]
+    fn a_batch_behind_other_work_builds_each_once_in_its_order() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::time::Duration;
+        let threads = sapphire_jobs::threads_here();
+        if threads == 0 {
+            eprintln!("no worker: the relays would run only once this thread waits, after `here`");
+            return;
+        }
+        let ran = AtomicU32::new(0);
+        let builds = || {
+            (0..64_u32)
+                .map(|index| {
+                    let ran = &ran;
+                    move || {
+                        ran.fetch_add(1, Ordering::Relaxed);
+                        index * 3
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        let (before, slow) = (batches_run(), AtomicU32::new(0));
+        let built = sapphire_jobs::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(20));
+                    slow.fetch_add(1, Ordering::Relaxed);
+                });
+            }
+            let expected: Vec<_> = (0..64).map(|index| index * 3).collect();
+            assert_eq!(BuildOn::Jobs.run_behind(builds()), expected);
+            // The relays themselves, two at least: on a pool of one worker `run_behind` is `run`.
+            assert_eq!(relayed(builds(), threads.max(2), || ()).0, expected);
+        });
+        assert_eq!(built.len(), threads);
+        assert_eq!(slow.load(Ordering::Relaxed), threads as u32);
+        assert_eq!(ran.load(Ordering::Relaxed), 128, "each once");
+        assert_eq!(batches_run() - before, 1, "one batch, its relays not counted");
+        // Steps by relays, each held one after another on its own thread, beside `here` on this one.
+        let this_thread = std::thread::current().id();
+        let steps: Vec<_> = (0..4)
+            .map(|step| {
+                move || {
+                    let _held = OneAfterAnother::hold(&Cancel::default());
+                    let relay = std::thread::current().id();
+                    let threads = BuildOn::Jobs.run((0..4).map(|_| || std::thread::current().id()).collect());
+                    assert!(threads.iter().all(|&thread| thread == relay), "held, on the step's own thread");
+                    step
+                }
+            })
+            .collect();
+        let (made, here) = relayed(steps, threads, || std::thread::current().id());
+        assert_eq!((made, here), (vec![0, 1, 2, 3], this_thread));
+        let threads: Vec<_> = BuildOn::ThisThread
+            .run_behind((0..4).map(|_| || std::thread::current().id()).collect::<Vec<_>>());
+        assert!(threads.iter().all(|&thread| thread == this_thread), "edited sources on this thread");
+        // Held for a warm-up cancelled part way through a batch: the rest of it spreads again, each built once.
+        let cancel = Cancel::default();
+        let held = OneAfterAnother::hold(&cancel);
+        assert_eq!(BuildOn::Jobs.here(), BuildOn::ThisThread);
+        let built = BuildOn::Jobs.run(
+            (0..8_u32)
+                .map(|index| {
+                    let cancel = &cancel;
+                    move || {
+                        if index == 1 {
+                            cancel.set();
+                        }
+                        index
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(built, (0..8).collect::<Vec<_>>());
+        assert_eq!(BuildOn::Jobs.here(), BuildOn::Jobs, "cancelled, spread again");
+        drop(held);
+    }
+
+    /// A relayed task's panic, or `here`'s, surfaces only once every task that started has finished, and stops
+    /// what's left from starting (M6 Z1d): none outlives what it borrows, which the counters beside it show.
+    #[test]
+    fn a_relayed_panic_surfaces_once_every_started_task_has_finished() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::time::Duration;
+        if sapphire_jobs::threads_here() == 0 {
+            eprintln!("no worker: the relays run only as this thread waits, after `here`");
+            return;
+        }
+        let message =
+            |payload: Box<dyn std::any::Any + Send>| *payload.downcast::<&str>().expect("a message");
+        for here_panics in [false, true] {
+            let (started, finished) = (AtomicU32::new(0), AtomicU32::new(0));
+            let tasks: Vec<_> = (0..32_u32)
+                .map(|index| {
+                    let (started, finished) = (&started, &finished);
+                    move || {
+                        started.fetch_add(1, Ordering::SeqCst);
+                        assert!(here_panics || index != 3, "a task's");
+                        std::thread::sleep(Duration::from_millis(10));
+                        finished.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+                .collect();
+            let raised = catch_unwind(AssertUnwindSafe(|| {
+                relayed(tasks, 4, || {
+                    // A task under way first, however late this thread comes to it.
+                    while started.load(Ordering::SeqCst) == 0 {
+                        std::thread::yield_now();
+                    }
+                    assert!(!here_panics, "here's");
+                })
+            }));
+            let started = started.load(Ordering::SeqCst);
+            let finished = finished.load(Ordering::SeqCst);
+            assert_eq!(finished, started - u32::from(!here_panics), "every task that started finished");
+            assert!(started < 32, "a panic stops what's left");
+            let expected = if here_panics { "here's" } else { "a task's" };
+            assert_eq!(message(raised.expect_err("re-raised")), expected);
+        }
     }
 }

@@ -15,7 +15,9 @@ use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgp
 
 use crate::graph::{FrameGraph, GraphExecutor};
 use crate::pipeline_builds::{PipelineInventory, built_twice};
-use crate::shader_builds::Gate;
+use crate::pipelines::{Drawn, MeshWarm, SurfaceWeather};
+use crate::shader_builds::{Cancel, Gate};
+use crate::shaders::{self, BuildOn};
 use crate::{
     BuiltPipeline, CameraData, FogVolume, FogVolumeShape, FramePacket, FramePacketRing, Msaa, PostVariants,
     RenderSettings, Renderer, ShaderFile, ShaderSources, SkyGradient, Underwater, ViewData, WarmUpRequest,
@@ -502,4 +504,67 @@ fn a_fog_change_during_a_warm_up_adds_no_key() {
         keys
     };
     assert_eq!(keys(true), keys(false));
+}
+
+/// A fresh renderer's mesh warm-up of keys in both position formats is one batch (M6 Z1d): what every renderer
+/// starts with (M6 Z1c), the f32 format's own, what the keys draw through, a fading character's and the kept
+/// weathers' twins all start at once, and they are the pipelines the prepares and keeps build one batch after
+/// another. Cancelled, it keeps none of them.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fresh_renderers_mesh_warm_up_builds_in_one_batch() {
+    use sapphire_assets::PipelineKey;
+    use sapphire_assets::material::{MaterialFamily, MaterialFlags};
+    use sapphire_assets::mesh::PositionFormat;
+
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+    let device = gpu.device();
+    let renderer = Renderer::new(&gpu, FORMAT, RenderSettings::default()).expect("renderer");
+    let key = |family, flags, format| PipelineKey { family, flags, format, reflection: false };
+    let (u16, f32) = (PositionFormat::Unorm16, PositionFormat::Float32);
+    let face = MaterialFlags::FACE | MaterialFlags::THROUGH_HAIR | MaterialFlags::OUTLINE;
+    let hair = MaterialFlags::HAIR | MaterialFlags::ALPHA_TEST | MaterialFlags::OUTLINE;
+    let keys = vec![
+        key(MaterialFamily::Environment, MaterialFlags::empty(), u16),
+        key(MaterialFamily::AnimeCharacter, face, u16),
+        key(MaterialFamily::AnimeCharacter, hair, f32),
+        key(MaterialFamily::Foliage, MaterialFlags::ALPHA_TEST, f32),
+        key(MaterialFamily::Environment, MaterialFlags::ALPHA_TEST, f32),
+    ];
+    let warm =
+        MeshWarm { keys, fades: true, wet_surfaces: true, cover_surfaces: true, ..MeshWarm::default() };
+    let made = renderer.mesh_pipelines();
+    assert!(made.owes_start(), "a fresh renderer leaves its start to its first warm-up");
+
+    let step = made.warm(device, warm.clone(), BuildOn::Jobs).expect("something to build");
+    let before = shaders::batches_run();
+    let warmed = step(&ShaderSources::default(), &Cancel::default());
+    assert_eq!(shaders::batches_run() - before, 1, "one batch");
+
+    // The prepares and keeps one after another, as before M6 Z1d.
+    let mut serial = made.clone();
+    let before = shaders::batches_run();
+    let on = BuildOn::Jobs;
+    serial.keep_weathers(device, SurfaceWeather { wet: true, covered: true }, on);
+    serial.prepare_format(device, u16, on);
+    for format in [u16, f32] {
+        let draws: Vec<Drawn> =
+            warm.keys.iter().filter(|key| key.format == format).copied().filter_map(Drawn::of_key).collect();
+        serial.prepare_format(device, format, on);
+        serial.prepare_draws(device, format, &draws, on);
+    }
+    serial.prepare_fades(device, on);
+    assert!(shaders::batches_run() - before > 3, "a batch after another");
+    assert_eq!(warmed.shape(), serial.shape());
+    assert_eq!(warmed.count(), serial.count(), "the same pipelines, the weathers' twins among them");
+    assert!(warmed.count() > made.count() + 20, "{} built", warmed.count() - made.count());
+
+    let cancel = Cancel::default();
+    cancel.set();
+    let built = renderer.built_pipelines().len();
+    let step = made.warm(device, warm, BuildOn::Jobs).expect("something to build");
+    let cancelled = step(&ShaderSources::default(), &cancel);
+    assert_eq!(cancelled.count(), made.count(), "cancelled, it keeps nothing");
+    assert_eq!(renderer.built_pipelines().len(), built, "and builds nothing");
 }

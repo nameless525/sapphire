@@ -993,7 +993,7 @@ impl ViewLists {
             scene.compact_leaving(ViewKind::ScenePrepass, scene_groups, list, world, drawn);
         };
         if parallel {
-            sapphire_jobs::scope(|scope| {
+            sapphire_jobs::scope_each(|scope| {
                 scope.spawn(|| main.compact(ViewKind::Main, main_groups, list, world));
                 scope.spawn(|| scene_list(scene));
                 scope

@@ -1564,121 +1564,148 @@ impl Renderer {
         // What a renderer builds to start with is the load's, not a first use. The warm-up's threads count
         // theirs so already, and a hold on a ledger the frames share would count the frames' too.
         let _warming = (!sapphire_jobs::on_warm_up_thread()).then(|| builds.warming());
-        let ((post, pipelines), (mut shadows, (lights, (temporal, sky_and_ambient)))) = sapphire_jobs::join(
-            || {
-                sapphire_jobs::join(
-                    || {
-                        PostProcess::new(
-                            gpu,
-                            color_format,
-                            settings.bloom_levels,
-                            settings.post_effects,
-                            settings.depth_of_field.with_temporal(settings.temporal),
-                            settings.distortion.any(),
-                            settings.upscaler.without_temporal(settings.temporal),
-                            settings.shafts,
-                            settings.shadows.is_some_and(|shadows| shadows.clouds),
-                            settings.adaptation,
-                            settings.glare,
-                            settings.post_variants,
-                            half.upscaler(),
-                            builds,
-                            shaders_ref,
-                        )
-                    },
-                    || {
-                        Pipelines::new(
-                            device_ref,
-                            layouts_ref,
-                            SCENE_COLOR_FORMAT,
-                            samples,
-                            (settings.environment, settings.cover_surfaces, settings.snow_press),
-                            (settings.foliage, settings.wind),
-                            builds,
-                            shaders_ref,
-                            settings.shadows.as_ref().map(|shadows| (shadows, &settings.shadow_switches)),
-                            (
-                                settings.temporal,
-                                settings.writes_velocity(),
-                                settings.reads_scene_prepass(),
-                                equal_depth,
-                                settings.shares_characters(),
-                                traces,
-                            ),
-                            crate::ambient::constants(&settings.ambient_occlusion, None, None),
-                            &settings.character_switches,
-                            (half.character(), settings.terrain_object_lights()),
-                        )
-                    },
-                )
-            },
-            || {
-                sapphire_jobs::join(
-                    || Shadows::new(device_ref, layouts_ref, settings.shadows, clouds, builds, shaders_ref),
-                    || {
-                        sapphire_jobs::join(
-                            || {
-                                Lights::new(
-                                    device_ref,
-                                    &settings,
-                                    frame_ref,
-                                    &layouts_ref.view,
-                                    builds,
-                                    shaders_ref,
-                                )
-                            },
-                            || {
-                                sapphire_jobs::join(
-                                    || {
-                                        settings.temporal.then(|| {
-                                            Box::new(Temporal::new(
-                                                device_ref,
+        let ((post, pipelines), ((mut shadows, screen_reflections), (lights, (temporal, sky_and_ambient)))) =
+            sapphire_jobs::join(
+                || {
+                    sapphire_jobs::join(
+                        || {
+                            PostProcess::new(
+                                gpu,
+                                color_format,
+                                settings.bloom_levels,
+                                settings.post_effects,
+                                settings.depth_of_field.with_temporal(settings.temporal),
+                                settings.distortion.any(),
+                                settings.upscaler.without_temporal(settings.temporal),
+                                settings.shafts,
+                                settings.shadows.is_some_and(|shadows| shadows.clouds),
+                                settings.adaptation,
+                                settings.glare,
+                                settings.post_variants,
+                                half.upscaler(),
+                                builds,
+                                shaders_ref,
+                            )
+                        },
+                        || {
+                            Pipelines::new(
+                                device_ref,
+                                layouts_ref,
+                                SCENE_COLOR_FORMAT,
+                                samples,
+                                (settings.environment, settings.cover_surfaces, settings.snow_press),
+                                (settings.foliage, settings.wind),
+                                builds,
+                                shaders_ref,
+                                settings.shadows.as_ref().map(|shadows| (shadows, &settings.shadow_switches)),
+                                (
+                                    settings.temporal,
+                                    settings.writes_velocity(),
+                                    settings.reads_scene_prepass(),
+                                    equal_depth,
+                                    settings.shares_characters(),
+                                    traces,
+                                ),
+                                crate::ambient::constants(&settings.ambient_occlusion, None, None),
+                                &settings.character_switches,
+                                (half.character(), settings.terrain_object_lights()),
+                            )
+                        },
+                    )
+                },
+                || {
+                    sapphire_jobs::join(
+                        || {
+                            sapphire_jobs::join(
+                                || {
+                                    Shadows::new(
+                                        device_ref,
+                                        layouts_ref,
+                                        settings.shadows,
+                                        clouds,
+                                        builds,
+                                        shaders_ref,
+                                    )
+                                },
+                                // Screen-space reflections (M6 W10) where the renderer traces them: with the rest, not
+                                // after (M6 Z1d).
+                                || {
+                                    traces.then(|| {
+                                        Box::new(ScreenReflectionPass::new(
+                                            device_ref,
+                                            layouts_ref,
+                                            builds,
+                                            shaders_ref,
+                                            (settings.screen_reflections, settings.measure_pixels),
+                                        ))
+                                    })
+                                },
+                            )
+                        },
+                        || {
+                            sapphire_jobs::join(
+                                || {
+                                    Lights::new(
+                                        device_ref,
+                                        &settings,
+                                        frame_ref,
+                                        &layouts_ref.view,
+                                        builds,
+                                        shaders_ref,
+                                    )
+                                },
+                                || {
+                                    sapphire_jobs::join(
+                                        || {
+                                            settings.temporal.then(|| {
+                                                Box::new(Temporal::new(
+                                                    device_ref,
+                                                    builds,
+                                                    shaders_ref,
+                                                    (settings.resolve_outputs, depth_format),
+                                                    upscaler,
+                                                ))
+                                            })
+                                        },
+                                        || -> Result<_, RenderError> {
+                                            let mut materials = Materials::new(device_ref, gpu.queue());
+                                            let sky = Sky::new(
+                                                gpu,
+                                                layouts_ref,
+                                                &mut materials,
+                                                settings.sky,
+                                                (samples, depth_format),
                                                 builds,
                                                 shaders_ref,
-                                                (settings.resolve_outputs, depth_format),
-                                                upscaler,
-                                            ))
-                                        })
-                                    },
-                                    || -> Result<_, RenderError> {
-                                        let mut materials = Materials::new(device_ref, gpu.queue());
-                                        let sky = Sky::new(
-                                            gpu,
-                                            layouts_ref,
-                                            &mut materials,
-                                            settings.sky,
-                                            (samples, depth_format),
-                                            builds,
-                                            shaders_ref,
-                                        )?;
-                                        // The environment reads the reflection cube only with specular
-                                        // on; characters' reflection add on every tier (M1 C7).
-                                        let environment_reflects =
-                                            settings.environment.specular != crate::EnvironmentSpecular::Off;
-                                        let ambient = Ambient::new(
-                                            device_ref,
-                                            gpu.queue(),
-                                            layouts_ref,
-                                            frame_ref,
-                                            sky.cube_view(),
-                                            settings.ambient_occlusion,
-                                            (settings.environment.probes, settings.grid_reading()),
-                                            settings.temporal,
-                                            settings.reflections,
-                                            environment_reflects,
-                                            ProbeMode::of(settings.environment.specular),
-                                            builds,
-                                            shaders_ref,
-                                        );
-                                        Ok((materials, sky, Box::new(ambient)))
-                                    },
-                                )
-                            },
-                        )
-                    },
-                )
-            },
-        );
+                                            )?;
+                                            // The environment reads the reflection cube only with specular
+                                            // on; characters' reflection add on every tier (M1 C7).
+                                            let environment_reflects = settings.environment.specular
+                                                != crate::EnvironmentSpecular::Off;
+                                            let ambient = Ambient::new(
+                                                device_ref,
+                                                gpu.queue(),
+                                                layouts_ref,
+                                                frame_ref,
+                                                sky.cube_view(),
+                                                settings.ambient_occlusion,
+                                                (settings.environment.probes, settings.grid_reading()),
+                                                settings.temporal,
+                                                settings.reflections,
+                                                environment_reflects,
+                                                ProbeMode::of(settings.environment.specular),
+                                                builds,
+                                                shaders_ref,
+                                            );
+                                            Ok((materials, sky, Box::new(ambient)))
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            );
         let post = post?;
         let (materials, sky, mut ambient) = sky_and_ambient?;
         let fog_cards = FogCards::new(&device, settings.temporal);
@@ -1814,16 +1841,6 @@ impl Renderer {
         );
         let labels = gpu.label("").is_some();
         let ui = Ui::new(&device, color_format, settings.hold_scene, pipeline_builds.clone(), labels);
-        // Screen-space reflections (M6 W10): built here, off the frame, where the renderer traces them.
-        let screen_reflections = traces.then(|| {
-            Box::new(ScreenReflectionPass::new(
-                &device,
-                &layouts,
-                &pipeline_builds,
-                &shaders,
-                (settings.screen_reflections, settings.measure_pixels),
-            ))
-        });
         let measure =
             (settings.measure_pixels || settings.measure_probe_paths || settings.shadow_switches.paths)
                 .then(|| Box::new(PixelCounter::new(&device, &pipeline_builds, &shaders)));
@@ -3571,6 +3588,12 @@ impl Renderer {
             self.pipeline_builds.frame_waits();
         }
         after.prewarmed - before.prewarmed
+    }
+
+    /// Its mesh pipelines (tests).
+    #[cfg(test)]
+    pub(crate) fn mesh_pipelines(&self) -> &Pipelines {
+        &self.pipelines
     }
 
     /// Holds every warm-up's task before it builds until `gate` opens (tests).

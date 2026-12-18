@@ -1,6 +1,7 @@
-//! Counting panics on every thread, for the tests that lose a device on purpose: the warm-up's job scope
-//! catches a panic and drops the part, so nothing fails, but the `shipping` profile aborts on any panic, so
-//! for a shipped build each one is a crash.
+//! Counting panics on every thread, for the tests that lose a device on purpose: the warm-up's scopes re-raise a
+//! task's panic once every task has finished, its job catches it, and the renderer builds what the warm-up didn't on
+//! the frame's thread, so nothing fails; but the `shipping` profile aborts on any panic, so for a shipped build each
+//! one is a crash.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

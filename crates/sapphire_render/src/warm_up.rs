@@ -18,8 +18,10 @@
 //! inventory it lacks, and each that lacks something hands over a step: a closure owning clones of the device,
 //! its layouts, the pipeline cache and, where it builds into a set, its set, so the worker never touches the
 //! renderer. One task on the warm-up pool runs every step at once (each spreads its own batch, which stays on the
-//! warm-up pool), and sends back what they built (`Warmed`). Frames prepare meanwhile, polling it without
-//! waiting ([`Renderer::warm_up`](crate::Renderer::warm_up) says how far it has got).
+//! warm-up pool), and sends back what they built (`Warmed`). Beside a mesh step, whose plan fills the pool's
+//! threads, the others each build one after another on a thread of their own, and the plan behind them (M6 Z1d).
+//! Frames prepare meanwhile, polling it without waiting ([`Renderer::warm_up`](crate::Renderer::warm_up) says how
+//! far it has got).
 //!
 //! # Taking it in
 //!
@@ -47,8 +49,8 @@
 //!
 //! # Shutdown
 //!
-//! Dropping the renderer cancels the warm-up (steps not started don't run, and the mesh step stops between
-//! formats) and waits for its task to stop, so no warm-up outlives its renderer.
+//! Dropping the renderer cancels the warm-up (steps not started don't run, and the mesh step's builds not started
+//! don't start) and waits for its task to stop, so no warm-up outlives its renderer.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, mpsc};
@@ -66,7 +68,7 @@ use crate::pipelines::{MeshFingerprint, Pipelines};
 use crate::post::WarmedPost;
 use crate::precipitation::{PrecipitationDraw, PrecipitationLookups};
 use crate::shader_builds::{Cancel, Step, scope_error};
-use crate::shaders::ShaderSources;
+use crate::shaders::{OneAfterAnother, ShaderSources, relayed};
 use crate::shadows::WarmedShadows;
 use crate::skinning::SkinningPass;
 use crate::sky::SkyPipelines;
@@ -230,7 +232,8 @@ fn part<T: 'static>(step: Option<Step<T>>, wrap: fn(T) -> Part) -> Option<PartSt
 }
 
 impl Job {
-    fn parts(self) -> (ShaderSources, wgpu::Device, bool, Vec<PartStep>) {
+    /// Its sources, device, whether they're edited, the mesh step if it has one, and the other steps.
+    fn parts(self) -> (ShaderSources, wgpu::Device, bool, Option<PartStep>, Vec<PartStep>) {
         let Self {
             sources,
             device,
@@ -254,8 +257,8 @@ impl Job {
             ice,
             snow_press,
         } = self;
+        let mesh = part(mesh, |built| Part::Mesh(Box::new(built)));
         let parts = [
-            part(mesh, |built| Part::Mesh(Box::new(built))),
             part(shadows, Part::Shadows),
             part(ambient, |built| Part::Ambient(Box::new(built))),
             part(skinning, |built| Part::Skinning(Box::new(built))),
@@ -274,7 +277,7 @@ impl Job {
             part(ice, |built| Part::Ice(Box::new(built))),
             part(snow_press, |built| Part::SnowPress(Box::new(built))),
         ];
-        (sources, device, edited, parts.into_iter().flatten().collect())
+        (sources, device, edited, mesh, parts.into_iter().flatten().collect())
     }
 
     /// Steps in it: one per owner that lacks something.
@@ -304,10 +307,13 @@ impl Job {
 
     /// Runs every step on this thread, one of the warm-up pool's: at once, each spreading its batch on the
     /// warm-up pool, for compiled-in sources; one after another inside this thread's error scopes for edited
-    /// ones. `None` once `cancel` is set; an error if wgpu refused one.
+    /// ones. Beside a mesh step, whose plan fills the pool's threads, the others each take a thread and build
+    /// one after another on it (M6 Z1d: some build batch after batch, and a batch queued behind the plan's builds
+    /// waited for all of them), and the mesh step builds from this one, its plan behind them
+    /// ([`crate::shaders::BuildOn::run_behind`]). `None` once `cancel` is set; an error if wgpu refused one.
     fn run(self, cancel: &Cancel, done: &AtomicU32) -> Option<Result<Warmed, String>> {
         profiling::scope!("warm-up");
-        let (sources, device, edited, steps) = self.parts();
+        let (sources, device, edited, mesh, others) = self.parts();
         let run = |step: PartStep| {
             let part = (!cancel.is_set()).then(|| step(&sources, cancel));
             done.fetch_add(1, Ordering::Relaxed);
@@ -316,15 +322,31 @@ impl Job {
         let parts: Vec<Option<Part>> = if edited {
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let parts = steps.into_iter().map(run).collect();
+            let parts = mesh.into_iter().chain(others).map(run).collect();
             if let Some(error) = scope_error(internal.pop()).or(scope_error(validation.pop())) {
                 return Some(Err(error.to_string()));
             }
             parts
+        } else if let Some(mesh) = mesh {
+            let run = &run;
+            // As many relays as the pool has threads, so one queued behind a busy thread holds no step back.
+            let relays = sapphire_jobs::threads_here();
+            let others: Vec<_> = others
+                .into_iter()
+                .map(|step| {
+                    move || {
+                        let _one_after_another = OneAfterAnother::hold(cancel);
+                        run(step)
+                    }
+                })
+                .collect();
+            let (mut parts, mesh) = relayed(others, relays, || run(mesh));
+            parts.push(mesh);
+            parts
         } else {
             let run = &run;
             sapphire_jobs::scope(|scope| {
-                for step in steps {
+                for step in others {
                     scope.spawn(move || run(step));
                 }
             })

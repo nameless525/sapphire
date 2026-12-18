@@ -42,6 +42,22 @@ fn job_apis_allocate_about_three_plus_one_per_task() {
     });
     let two_chunks =
         per_call(|| sapphire_jobs::par_for_each_chunk_mut(&mut out, 2048, |_, chunk| chunk[0] += 1));
+    let four_each = per_call(|| {
+        sapphire_jobs::scope_each(|s| {
+            for task in 0..4 {
+                s.spawn(move || {
+                    black_box(task);
+                });
+            }
+        })
+    });
+    let four_vecs = per_call(|| {
+        black_box(sapphire_jobs::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| black_box(Vec::<u32>::new()));
+            }
+        }));
+    });
     let inline = per_call(|| {
         sapphire_jobs::par_for_each_chunk(&data, 4096, |_, chunk| {
             black_box(chunk);
@@ -51,5 +67,7 @@ fn job_apis_allocate_about_three_plus_one_per_task() {
     assert!(join <= 4.5, "join: {join}");
     assert!(four_chunks <= 7.5, "4 chunks: {four_chunks}");
     assert!(two_chunks <= 5.5, "2 chunks: {two_chunks}");
+    assert!(four_each <= 7.5, "scope_each, 4 tasks: {four_each}");
+    assert!(four_vecs <= 8.5, "scope, 4 tasks: {four_vecs}, their results' `Vec` the one more");
     assert_eq!(inline, 0.0, "a single chunk runs inline");
 }

@@ -38,10 +38,13 @@
 //!
 //! # Allocation
 //!
-//! Every call allocates: [`scope`], [`join`] and the parallel loops cost about 3 heap
+//! Every call allocates: [`scope_each`], [`join`] and the parallel loops cost about 3 heap
 //! allocations plus 1 per spawned task or chunk (measured with bevy_tasks 0.20: `join` 4,
-//! `par_for_each_chunk` over 4 chunks 7). Rule R6 forbids allocation on the simulation thread
-//! inside the fixed step, so none of these belong there; combat systems run single-threaded in
+//! `par_for_each_chunk` over 4 chunks 7, `scope_each` with 4 tasks 7). [`scope`] costs 1 more,
+//! for its results, where they have a niche or are of zero size; a result without a niche can
+//! cost more as they are collected (no per-frame caller has one), and tasks that return nothing
+//! go through `scope_each`. Rule R6 forbids allocation on the simulation thread inside the
+//! fixed step, so none of these belong there; combat systems run single-threaded in
 //! that region by design (spec §4.4), and the wide parallel passes (animation, culling, extract)
 //! run outside it. Pooled task storage that would lift this restriction is future work.
 //!
@@ -62,7 +65,10 @@
 
 pub mod topology;
 
+use std::any::Any;
 use std::cell::Cell;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
 use bevy_tasks::{AsyncComputeTaskPool, ComputeTaskPool, TaskPool, TaskPoolBuilder};
@@ -344,13 +350,80 @@ impl Drop for NestedWait {
 /// for tasks spawned directly by the closure passed to [`scope`].
 pub struct Scope<'scope, 'env, T> {
     inner: ScopeInner<'scope, 'env, T>,
+    id: ScopeId,
 }
 
-// `bevy_tasks::Scope` is invariant in both lifetimes, and so is this wrapper.
+/// The panics tasks raised, each by the [`ScopeId`] it ran in, until that scope re-raises the first of its own (M6
+/// Z1d). Process-wide: a task may borrow only what outlives the caller's `'env`, which `scope`'s own frame doesn't,
+/// and a slot of its own would cost every call an allocation. Never locked while no task has panicked.
+static RAISED: Mutex<Vec<(u64, Box<dyn Any + Send>)>> = Mutex::new(Vec::new());
+/// How many panics [`RAISED`] holds.
+static RAISED_HELD: AtomicUsize = AtomicUsize::new(0);
+
+/// A [`scope`], [`scope_each`] or parallel loop, whose tasks keep their panics in [`RAISED`] by it.
+#[derive(Clone, Copy)]
+struct ScopeId(u64);
+
+impl ScopeId {
+    /// Runs `task`, keeping its panic for this scope: `None` if it panicked.
+    fn caught<T>(self, task: impl FnOnce() -> T) -> Option<T> {
+        catch_unwind(AssertUnwindSafe(task))
+            .map_err(|payload| {
+                RAISED.lock().unwrap_or_else(PoisonError::into_inner).push((self.0, payload));
+                RAISED_HELD.fetch_add(1, Ordering::Release);
+            })
+            .ok()
+    }
+}
+
+/// A scope's panics kept in [`RAISED`]; [`Self::reraise`] re-raises the first once every task has finished.
+/// Dropped, it lets go of any left, should the scope itself unwind before [`Self::reraise`]: one left would keep
+/// [`RAISED_HELD`] above 0, and every later call would take the lock.
+struct Kept(ScopeId);
+
+impl Kept {
+    fn new() -> Self {
+        static SCOPES: AtomicU64 = AtomicU64::new(0);
+        Self(ScopeId(SCOPES.fetch_add(1, Ordering::Relaxed)))
+    }
+
+    /// Once every task has finished: re-raises `first` (the scope closure's panic) if given, else the first panic
+    /// this scope's tasks raised, if one did, and lets go of the rest.
+    fn reraise(self, first: Option<Box<dyn Any + Send>>) {
+        // `or`, not `or_else`: the tasks' payloads are dropped here, before the unwind, not in `Drop` during it.
+        let raised = first.or(self.take());
+        if let Some(payload) = raised {
+            resume_unwind(payload);
+        }
+    }
+
+    /// Takes this scope's tasks' panics out of [`RAISED`]: the first, letting go of the rest.
+    fn take(&self) -> Option<Box<dyn Any + Send>> {
+        if RAISED_HELD.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut held = RAISED.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mine, others): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut *held).into_iter().partition(|(id, _)| *id == self.0.0);
+        *held = others;
+        RAISED_HELD.fetch_sub(mine.len(), Ordering::Relaxed);
+        drop(held);
+        mine.into_iter().next().map(|(_, payload)| payload)
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        drop(self.take());
+    }
+}
+
+// `bevy_tasks::Scope` is invariant in both lifetimes, and so is this wrapper. A task's result is `None` where it
+// panicked: for a result with a niche (a `Vec`, a `Box`), as large as the result, so its `Vec` is collected in place.
 enum ScopeInner<'scope, 'env, T> {
-    Pool(&'scope bevy_tasks::Scope<'scope, 'env, T>),
+    Pool(&'scope bevy_tasks::Scope<'scope, 'env, Option<T>>),
     /// The calling thread was [`MAX_NESTED_WAITS`] deep: tasks run as they are spawned.
-    Inline(&'scope Mutex<Vec<T>>),
+    Inline(&'scope Mutex<Vec<Option<T>>>),
 }
 
 impl<'scope, 'env, T: Send + 'scope> Scope<'scope, 'env, T> {
@@ -358,6 +431,9 @@ impl<'scope, 'env, T: Send + 'scope> Scope<'scope, 'env, T> {
     /// [`MAX_NESTED_WAITS`] deep, it runs before `spawn` returns, so don't hold a lock across
     /// `spawn` that `task` takes.
     pub fn spawn(&self, task: impl FnOnce() -> T + Send + 'scope) {
+        // Its panic is caught where it runs, and re-raised once every task has finished ([`scope`]).
+        let id = self.id;
+        let task = move || id.caught(task);
         match self.inner {
             ScopeInner::Pool(scope) => scope.spawn(async move { task() }),
             ScopeInner::Inline(results) => {
@@ -387,7 +463,8 @@ impl<T> Copy for ScopeInner<'_, '_, T> {}
 
 /// Runs `f`, which spawns tasks through the [`Scope`] it is given, and returns once every
 /// task has finished, with their results. The calling thread runs tasks while it waits.
-/// Allocates per call and per task (see the crate docs), so keep it out of the fixed step.
+/// Allocates per call and per task (see the crate docs), so keep it out of the fixed step. For
+/// tasks that return nothing, [`scope_each`] collects nothing.
 ///
 /// ```
 /// let data = [1, 2, 3, 4];
@@ -401,44 +478,117 @@ impl<T> Copy for ScopeInner<'_, '_, T> {}
 ///
 /// # Panics
 ///
-/// Re-raises the panic of any task that panicked.
+/// Re-raises the panic of `f`, or else the first a task raised, once every task has finished.
+/// Neither unwinds out of the scope while a task still runs: `bevy_tasks` drops its queue of
+/// tasks as the panic passes, and a task still running on another thread would go on with what
+/// it borrows from the frame unwound (M6 Z1d).
 pub fn scope<'env, F, T>(f: F) -> Vec<T>
 where
     F: for<'scope> FnOnce(Scope<'scope, 'env, T>),
     T: Send + 'static,
 {
-    let Some(_wait) = NestedWait::enter() else {
-        let results = Mutex::new(Vec::new());
-        f(Scope { inner: ScopeInner::Inline(&results) });
-        return results.into_inner().unwrap_or_else(PoisonError::into_inner);
+    let (kept, mut closure) = (Kept::new(), None);
+    let id = kept.0;
+    let results = match NestedWait::enter() {
+        None => {
+            let results = Mutex::new(Vec::new());
+            let scope = Scope { inner: ScopeInner::Inline(&results), id };
+            closure = catch_unwind(AssertUnwindSafe(|| f(scope))).err();
+            results.into_inner().unwrap_or_else(PoisonError::into_inner)
+        }
+        Some(_wait) => system().pool_here().scope(|inner| {
+            let scope = Scope { inner: ScopeInner::Pool(inner), id };
+            closure = catch_unwind(AssertUnwindSafe(|| f(scope))).err();
+        }),
     };
-    system().pool_here().scope(|inner| f(Scope { inner: ScopeInner::Pool(inner) }))
+    kept.reraise(closure);
+    results.into_iter().map(|result| result.expect("no task panicked")).collect()
+}
+
+/// Spawns tasks that return nothing from inside a [`scope_each`] call, as [`Scope`] does.
+#[derive(Clone, Copy)]
+pub struct ScopeEach<'scope, 'env> {
+    inner: Option<&'scope bevy_tasks::Scope<'scope, 'env, ()>>,
+    id: ScopeId,
+}
+
+impl<'scope> ScopeEach<'scope, '_> {
+    /// Runs `task` on a worker or on the thread waiting for the scope, or before `spawn` returns
+    /// on a thread already [`MAX_NESTED_WAITS`] deep, as [`Scope::spawn`] does.
+    pub fn spawn(&self, task: impl FnOnce() + Send + 'scope) {
+        let id = self.id;
+        let task = move || {
+            id.caught(task);
+        };
+        match self.inner {
+            Some(scope) => scope.spawn(async move { task() }),
+            None => task(),
+        }
+    }
+}
+
+/// [`scope`] for tasks that return nothing: it collects no results, so it allocates no more
+/// than the pool's own scope does (see the crate docs). Panics as [`scope`] does.
+pub fn scope_each<'env, F>(f: F)
+where
+    F: for<'scope> FnOnce(ScopeEach<'scope, 'env>),
+{
+    let (kept, mut closure) = (Kept::new(), None);
+    let id = kept.0;
+    match NestedWait::enter() {
+        None => {
+            let scope = ScopeEach { inner: None, id };
+            closure = catch_unwind(AssertUnwindSafe(|| f(scope))).err();
+        }
+        Some(_wait) => {
+            system().pool_here().scope(|inner| {
+                let scope = ScopeEach { inner: Some(inner), id };
+                closure = catch_unwind(AssertUnwindSafe(|| f(scope))).err();
+            });
+        }
+    }
+    kept.reraise(closure);
+}
+
+/// The threads of the pool a [`scope`] opened on this thread runs on: the warm-up pool's on one of its threads, the
+/// compute pool's anywhere else. For work that keeps no more of its tasks queued than the pool can run at once.
+pub fn threads_here() -> usize {
+    system().pool_here().thread_num()
 }
 
 /// Runs `a` on the calling thread and `b` on the pool, potentially in parallel, and returns
-/// both results. On a thread already [`MAX_NESTED_WAITS`] deep, runs `a` then `b` inline. If
-/// `a` panics, `b` has finished or never started by the time the panic propagates, so `b` never
-/// outlives the data it borrows. Allocates per call (see the crate docs).
+/// both results. On a thread already [`MAX_NESTED_WAITS`] deep, runs `a` then `b` inline. Either's
+/// panic is caught and re-raised once both have finished, so `b` never outlives the data it
+/// borrows. Allocates per call (see the crate docs).
 ///
 /// # Panics
 ///
-/// Re-raises a panic from either closure.
+/// Re-raises a panic from `a`, or else from `b`.
 pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
 where
     A: FnOnce() -> RA,
     B: FnOnce() -> RB + Send,
     RB: Send,
 {
-    let Some(_wait) = NestedWait::enter() else {
-        return (a(), b());
+    let a = || catch_unwind(AssertUnwindSafe(a));
+    let b = || catch_unwind(AssertUnwindSafe(b));
+    let (result_a, result_b) = match NestedWait::enter() {
+        None => (a(), b()),
+        Some(_wait) => {
+            let mut result_a = None;
+            let mut result_b = None;
+            system().pool_here().scope(|s| {
+                s.spawn(async { result_b = Some(b()) });
+                result_a = Some(a());
+            });
+            (
+                result_a.expect("`a` ran on the calling thread"),
+                result_b.expect("scope waits for every spawned task"),
+            )
+        }
     };
-    let mut result_a = None;
-    let mut result_b = None;
-    system().pool_here().scope(|s| {
-        s.spawn(async { result_b = Some(b()) });
-        result_a = Some(a());
-    });
-    (result_a.expect("`a` ran on the calling thread"), result_b.expect("scope waits for every spawned task"))
+    let a = result_a.unwrap_or_else(|payload| resume_unwind(payload));
+    (a, result_b.unwrap_or_else(|payload| resume_unwind(payload)))
 }
 
 /// Runs `task` on the async compute pool, detached: for work that may finish frames after it
@@ -483,11 +633,18 @@ where
         return;
     };
     let f = &f;
+    // Caught where they run, and the first re-raised once every chunk has finished ([`scope`]); kept rather than
+    // returned, so the scope collects nothing.
+    let kept = Kept::new();
+    let id = kept.0;
     system().pool_here().scope(|s| {
         for (index, chunk) in slice.chunks(chunk_size).enumerate() {
-            s.spawn(async move { f(index * chunk_size, chunk) });
+            s.spawn(async move {
+                id.caught(|| f(index * chunk_size, chunk));
+            });
         }
     });
+    kept.reraise(None);
 }
 
 /// Like [`par_for_each_chunk`], but each call gets exclusive access to its chunk.
@@ -509,11 +666,18 @@ where
         return;
     };
     let f = &f;
+    // Caught where they run, and the first re-raised once every chunk has finished ([`scope`]); kept rather than
+    // returned, so the scope collects nothing.
+    let kept = Kept::new();
+    let id = kept.0;
     system().pool_here().scope(|s| {
         for (index, chunk) in slice.chunks_mut(chunk_size).enumerate() {
-            s.spawn(async move { f(index * chunk_size, chunk) });
+            s.spawn(async move {
+                id.caught(|| f(index * chunk_size, chunk));
+            });
         }
     });
+    kept.reraise(None);
 }
 
 #[cfg(test)]
@@ -660,7 +824,7 @@ mod tests {
                 par_for_each_chunk(&[0u8; 8], 1, |_, _| on_caller());
                 par_for_each_chunk_mut(&mut [0u8; 8], 1, |_, _| on_caller());
 
-                let panicked = std::panic::catch_unwind(|| join(|| (), || panic!("inline b")));
+                let panicked = catch_unwind(|| join(|| (), || panic!("inline b")));
                 assert!(panicked.is_err());
                 assert_eq!(NESTED_WAITS.get(), MAX_NESTED_WAITS);
             });
@@ -746,6 +910,20 @@ mod tests {
             assert_ne!(id, frame, "a frame ran a warm-up's task");
             assert!(warm_up && name.is_some_and(|name| name.starts_with("sapphire-warm-up (")));
         }
+    }
+
+    /// The scope closure's panic wins over a task's, and the task's is let go of, not kept for good.
+    #[test]
+    fn a_closure_panic_wins_and_lets_go_of_its_tasks() {
+        let raised = catch_unwind(AssertUnwindSafe(|| {
+            scope::<_, ()>(|s| {
+                s.spawn(|| panic!("a task's, let go"));
+                panic!("the closure's");
+            });
+        }));
+        assert_eq!(*raised.expect_err("re-raised").downcast::<&str>().expect("a message"), "the closure's");
+        let held = RAISED.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(!held.iter().any(|(_, payload)| payload.downcast_ref::<&str>() == Some(&"a task's, let go")));
     }
 
     #[test]

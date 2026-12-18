@@ -1877,3 +1877,18 @@ fn the_scale_cues_stand_clear_of_the_walks_and_the_lamps() {
         }
     }
 }
+
+#[test]
+fn impostors_name_distinct_ages_of_their_tree() {
+    let mut nature = document();
+    let scale = *nature.presets.get(Preset::Ci);
+    for age in ["matuer", "old"] {
+        nature.trees[0].impostors[0] = age.into();
+        let error = check(&nature, scale).unwrap_err();
+        assert!(error.contains("broadleaf") && error.contains(age), "{error}");
+    }
+    nature.trees[0].impostors.remove(0);
+    check(&nature, scale).unwrap();
+    nature.trees[0].impostors.clear();
+    check(&nature, scale).unwrap();
+}

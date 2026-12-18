@@ -350,9 +350,11 @@ impl GltfWriter {
     }
 
     fn add_indices(&mut self, indices: &[u32]) -> usize {
-        // 16-bit indices whenever they fit, as an exporter would write them.
+        // glTF reserves the largest value of each width for primitive restart.
+        let largest = indices.iter().copied().max().unwrap_or(0);
+        assert_ne!(largest, u32::MAX, "reserved glTF restart index");
         let accessor = |component_type| json!({ "componentType": component_type, "type": "SCALAR", "count": indices.len() });
-        if indices.iter().all(|&i| i <= u32::from(u16::MAX)) {
+        if largest < u32::from(u16::MAX) {
             let narrow: Vec<u16> =
                 indices.iter().map(|&i| u16::try_from(i).expect("checked above")).collect();
             self.add_accessor(
@@ -468,6 +470,34 @@ mod tests {
         assert!(glb.json.len().is_multiple_of(4));
         assert!(glb.bin.expect("BIN chunk").len().is_multiple_of(4));
         gltf::Gltf::from_slice(&bytes).expect("valid glTF document");
+    }
+
+    #[test]
+    fn index_width_leaves_the_restart_value_free() {
+        for (last, kind) in [(65_534, UNSIGNED_SHORT), (65_535, UNSIGNED_INT)] {
+            let mut writer = GltfWriter::default();
+            let geometry = Geometry {
+                positions: vec![[0.0; 3]; last as usize + 1],
+                indices: vec![0, 1, last],
+                ..Default::default()
+            };
+            let mesh = writer.add_mesh("wide", &[(&geometry, None)]);
+            let root = writer.add_node(json!({ "mesh": mesh }));
+            writer.add_root(root);
+            let bytes = writer.to_glb();
+            let file = gltf::Gltf::from_slice(&bytes).unwrap();
+            let primitive = file.meshes().next().unwrap().primitives().next().unwrap();
+            let index = primitive.indices().unwrap().index();
+            assert_eq!(writer.accessors[index]["componentType"], kind);
+            let reader = primitive.reader(|_| file.blob.as_deref());
+            assert_eq!(reader.read_indices().unwrap().into_u32().collect::<Vec<_>>(), geometry.indices);
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "reserved glTF restart index")]
+    fn the_widest_restart_index_cannot_be_written() {
+        GltfWriter::default().add_indices(&[0, 1, u32::MAX]);
     }
 
     #[test]

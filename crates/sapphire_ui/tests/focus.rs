@@ -593,3 +593,23 @@ fn a_press_can_drag_an_ancestor_but_not_a_list_behind_it() {
     show.frame(1.);
     assert_eq!(offset(&show), 0.);
 }
+
+#[test]
+fn a_scaled_list_follows_the_finger_and_a_burst_does_not_launch_it() {
+    let mut show = Show::new(&format!(
+        r#"{LIST}
+        timelines: [(name: "zoom", tracks: [(node: "list", property: Scale, keys: [(at: 0,value: 2)])])],
+        states: [(name: "open", play: "zoom", input: true)],"#
+    ));
+    let start = show.center("row1");
+    let end = start - Vec2::new(0., 16.);
+    show.pointers(
+        1.,
+        &[finger(UiPointerPhase::Down, start, 1.), finger(UiPointerPhase::Move, end, 1.000001)],
+    );
+    show.frame(1.000001);
+    assert_eq!(show.center("row1"), end);
+    show.pointers(1.001, &[finger(UiPointerPhase::Up, end, 1.001)]);
+    show.frame(3.);
+    assert!((8.0..180.0).contains(&offset(&show)), "{}", offset(&show));
+}

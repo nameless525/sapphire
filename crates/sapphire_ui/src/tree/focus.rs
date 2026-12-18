@@ -396,16 +396,22 @@ impl UiTree {
         }
         let Some(hold) = &mut self.hold else { return };
         let Some(scroller) = hold.scroller else { return };
-        let Some(scroll) = &mut self.nodes[scroller as usize].scroll else { return };
+        let node = &mut self.nodes[scroller as usize];
+        let scale = node.placed.scale;
+        if scale <= f32::EPSILON {
+            return;
+        }
+        let Some(scroll) = &mut node.scroll else { return };
         let moved = scroll.along(position - hold.start);
         if !hold.dragging && moved.abs() >= DRAG_SLOP {
             hold.dragging = true;
         }
         let seconds = at.saturating_duration_since(hold.last_at).as_secs_f32();
         if hold.dragging {
-            scroll.hold_at(hold.start_offset - moved);
+            scroll.hold_at(hold.start_offset - moved / scale);
             if seconds > 0.0 {
-                let velocity = -scroll.along(position - hold.last) / seconds;
+                // Events batched by the OS can arrive only microseconds apart.
+                let velocity = -scroll.along(position - hold.last) / scale / seconds.max(1.0 / 120.0);
                 // The first sample has nothing to smooth with.
                 let smoothing = if hold.velocity == 0.0 { 1.0 } else { FLICK_SMOOTHING };
                 hold.velocity += (velocity - hold.velocity) * smoothing;

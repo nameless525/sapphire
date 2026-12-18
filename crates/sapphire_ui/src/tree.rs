@@ -728,6 +728,11 @@ impl UiTree {
         if self.dirty {
             self.dirty = false;
             self.lay_out(fonts);
+            for node in &mut self.nodes {
+                if let Some(scroll) = &mut node.scroll {
+                    scroll.constrain(frame.now);
+                }
+            }
         }
         self.resolve(frame.now);
         let previous = self.focus;

@@ -5042,7 +5042,7 @@ impl Renderer {
                 mirror.take_characters(&packet.characters, |id| slots.slot(id));
             }
             if self.insets.any() {
-                let soft_backdrop = self.insets.any_soft_backdrop(packet);
+                let soft_backdrop = self.insets.any_soft_backdrop();
                 self.checked_build(|renderer| {
                     renderer.post.build_inset_drawn(soft_backdrop, BuildOn::sources(renderer.edited_shaders))
                 });
@@ -8159,7 +8159,11 @@ impl Renderer {
     /// ([`Quality::outline_distance`](crate::quality::Quality::outline_distance)), for tuning and
     /// profiling. Clamped to at least 0, and 1 when it isn't finite.
     pub fn set_outline_distance(&mut self, scale: f32) {
-        self.outline_distance = if scale.is_finite() { scale.max(0.0) } else { 1.0 };
+        let scale = if scale.is_finite() { scale.max(0.0) } else { 1.0 };
+        if self.outline_distance != scale {
+            self.outline_distance = scale;
+            self.insets.redraw();
+        }
     }
 
     /// The settings it draws with, its tier's as the caller resolved them: a stage takes the tier's

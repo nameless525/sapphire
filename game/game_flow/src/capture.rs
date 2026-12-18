@@ -201,7 +201,7 @@ pub fn capture_with(
             stage.show.handle_event(&forward_key(now, true));
             held = true;
         }
-        if capture.photo && frame_at + PHOTO_LEAD == capture.ticks {
+        if capture.photo && capture.ticks.checked_sub(PHOTO_LEAD) == Some(frame_at) {
             stage.show.open_photo_mode();
         }
         // What a window's `read_input` does after the menus and the press: the HUD follows the fight.
@@ -250,6 +250,13 @@ pub fn capture_with(
         }
     }
     crate::photo::follow_photo(&mut stage, 1.0, None);
+    if capture.photo && !(stage.show.shows_photo_mode() && stage.show.controls.is_paused()) {
+        let state = stage.show.game().map(|game| game.flow().state());
+        return Err(AppInitError::msg(format!(
+            "photo mode unavailable at frame {} (state {state:?}). It needs an open fight {PHOTO_LEAD} frames before capture",
+            capture.ticks
+        )));
+    }
     let readback = Readback::new(&stage.gpu, width, height);
     stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
     stage.check_gpu()?;

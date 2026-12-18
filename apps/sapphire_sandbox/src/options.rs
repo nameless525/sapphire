@@ -4741,6 +4741,9 @@ impl Options {
             return Err(format!("--sheet-cells, --sheet-ticks and --sheet-views need {CONTACT_SHEET_FLAG}"));
         }
         if sheet.is_some() {
+            if record.is_some() {
+                return Err(format!("{CONTACT_SHEET_FLAG} plays a clip and cannot --record a fight"));
+            }
             if capture.is_some() || bench.is_some() || serve {
                 return Err(format!(
                     "{CONTACT_SHEET_FLAG} is a mode of its own: drop {CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG}"
@@ -5012,6 +5015,8 @@ impl Options {
                 (capture_step.is_some(), "--capture-step"),
                 (capture_every.is_some(), "--capture-every"),
                 (options.draw_every.is_some(), "--draw-every"),
+                (options.aa.is_some(), "--aa"),
+                (options.msaa.is_some(), "--msaa"),
                 (options.in_town(), "--look-dev or --arena"),
                 (options.zone.is_some(), "--zone"),
                 (options.ui_screen.is_some(), "--ui-game"),
@@ -5022,6 +5027,16 @@ impl Options {
                         "--game draws the game's own scene a frame a tick, which {flag} doesn't reach"
                     ));
                 }
+            }
+        }
+        if options.game_photo
+            && let Some(OffscreenMode::Capture { ticks, .. }) = &mode
+        {
+            let lead = game_flow::capture::PHOTO_LEAD;
+            if options.game == Some(GameStart::Title) || *ticks <= lead {
+                return Err(format!(
+                    "--game-photo needs an open fight {lead} frames before capture. Choose --game continue or new-game and more than {lead} --capture-ticks"
+                ));
             }
         }
         if options.game == Some(GameStart::Continue) && options.progress.is_none() {
@@ -6151,6 +6166,11 @@ mod tests {
             let error = parse(args).unwrap_err();
             assert!(error.contains(says), "{args:?}: {error}");
         };
+        let sheet = ["--contact-sheet", "Hit_A", "a.png"];
+        let record = ["--record=out.sreplay", "--scenario=duel", "--script=attempts"];
+        refused(&[sheet, record].concat(), "--record");
+        refused(&[record, sheet].concat(), "--record");
+        assert!(parse(&[&record[..], &["--capture", "shot.png"]].concat()).is_ok());
         refused(&["--contact-sheet", "Hit_A"], "--contact-sheet");
         refused(&["--contact-sheet", "Hit_A", "a.png", "--capture", "b.png"], "--capture");
         refused(&["--contact-sheet", "Hit_A", "a.png", "--look-dev", "hero"], "--look-dev");
@@ -7694,6 +7714,8 @@ mod tests {
             ("--capture-step", "2"),
             ("--capture-every", "6"),
             ("--draw-every", "50"),
+            ("--aa", "off"),
+            ("--msaa", "4"),
             ("--look-dev", "hero"),
             ("--zone", "lantern_ward"),
             ("--ui-game", "title"),
@@ -7732,6 +7754,12 @@ mod tests {
         assert_eq!(game.game_draw_from, 161);
         refused(&["--game-draw-from", "161", "--capture", "x"], "--game-draw-from");
         refused(&["--game-photo", "--capture", "x"], "--game-photo");
+        refused(&["--game", "title", "--game-photo", "--capture", "x"], "--game-photo");
+        let court = ["--game", "continue", "--progress", "saved.ron", "--capture", "x"];
+        let short = [&court[..], &["--capture-ticks", "20"]].concat();
+        assert!(parse(&short).is_ok());
+        refused(&[short.as_slice(), &["--game-photo"]].concat(), "--game-photo");
+        assert!(parse(&[&court[..], &["--capture-ticks", "45", "--game-photo"]].concat()).is_ok());
         refused(&["--game", "title", "--game-draw-from", "late", "--capture", "x"], "expects a number");
         // A store's screen (M4 S5): a phone's three pixels a point, or a desktop's, with no touch controls.
         assert_eq!(game.display, game_ui::hud::OffscreenDisplay::default(), "as captures always drew");

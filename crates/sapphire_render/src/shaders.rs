@@ -327,9 +327,13 @@ impl ShaderFile {
     }
 
     /// `files` with each one's [`Self::includes`] right after it, as a program joins them.
-    pub(crate) fn included(files: &[ShaderFile]) -> Vec<ShaderFile> {
+    fn included(files: &[ShaderFile], read: ProbeRead) -> Vec<ShaderFile> {
         let mut joined = Vec::with_capacity(files.len() + 1);
         for &file in files {
+            let file = match (file, read) {
+                (Self::ProbeFaces, ProbeRead::CubeArray) => Self::ProbeCubes,
+                _ => file,
+            };
             joined.push(file);
             joined.extend_from_slice(file.includes());
         }
@@ -339,7 +343,11 @@ impl ShaderFile {
     /// The compiled-in text of `files` joined by newlines as a program joins them, each one's
     /// [`Self::includes`] right after it: for a shader a test builds by hand from the renderer's files.
     pub fn join_compiled_in(files: &[ShaderFile]) -> String {
-        Self::included(files).iter().map(|file| file.compiled_in()).collect::<Vec<_>>().join("\n")
+        Self::included(files, ProbeRead::Faces)
+            .iter()
+            .map(|file| file.compiled_in())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// Its text as compiled into the renderer.
@@ -613,74 +621,18 @@ impl Program {
         }
     }
 
-    /// Its files as it lists them when it reads reflection probes' cubes as `read` says (M5 L3):
-    /// [`Self::listed`] reads them as faces, which every device can.
-    const fn listed_reading(self, read: ProbeRead) -> &'static [ShaderFile] {
-        use ShaderFile as F;
-        match (self, read) {
-            (Self::AnimeCharacter, ProbeRead::CubeArray) => &[
-                F::PrecisionFull,
-                F::Frame,
-                F::Materials,
-                F::Lights,
-                F::Ambient,
-                F::ProbeCubes,
-                F::Reflections,
-                F::AnimeCharacter,
-            ],
-            (Self::Environment, ProbeRead::CubeArray) => &[
-                F::Frame,
-                F::Materials,
-                F::Lights,
-                F::Ambient,
-                F::ProbeCubes,
-                F::Reflections,
-                F::Rings,
-                F::Cover,
-                F::Trench,
-                F::Ice,
-                F::Environment,
-            ],
-            (Self::Water, ProbeRead::CubeArray) => &[
-                F::Frame,
-                F::Materials,
-                F::Lights,
-                F::Ambient,
-                F::ProbeCubes,
-                F::Reflections,
-                F::Rings,
-                F::Waves,
-                F::OceanGrid,
-                F::WaterCaustics,
-                F::Water,
-            ],
-            (Self::Outline, ProbeRead::CubeArray) => &[
-                F::PrecisionFull,
-                F::Frame,
-                F::Materials,
-                F::Lights,
-                F::Ambient,
-                F::ProbeCubes,
-                F::Reflections,
-                F::AnimeCharacter,
-                F::Outline,
-            ],
-            _ => self.listed(),
-        }
-    }
-
     /// Its files, in order, joined as [`ShaderFile::includes`] says: `clouds.wgsl` right after `frame.wgsl`
     /// wherever a program lists it (M6 V16), so no list can leave out the storm deck `frame.wgsl` reads. The
     /// renderer builds from [`Self::files_reading`]; tests read this.
     #[cfg(test)]
     pub(crate) fn files(self) -> Vec<ShaderFile> {
-        ShaderFile::included(self.listed())
+        self.files_reading(ProbeRead::Faces)
     }
 
     /// Its files, in order, when it reads reflection probes' cubes as `read` says (M5 L3): `Self::files`
     /// reads them as faces, which every device can.
     pub(crate) fn files_reading(self, read: ProbeRead) -> Vec<ShaderFile> {
-        ShaderFile::included(self.listed_reading(read))
+        ShaderFile::included(self.listed(), read)
     }
 
     /// Its module's label.
@@ -887,12 +839,13 @@ impl ShaderSources {
         source
     }
 
-    /// Whether `program`'s files differ between these sources and `other`, the half type's in either precision.
+    /// Whether any file used by a supported precision of `program` differs from `other`.
     pub(crate) fn differs(&self, other: &Self, program: Program) -> bool {
         program.files_reading(self.read).iter().any(|&file| {
-            [Precision::Full, Precision::Half]
-                .into_iter()
-                .any(|at| self.get(at.file(file)) != other.get(at.file(file)))
+            self.get(file) != other.get(file)
+                || (file == ShaderFile::PrecisionFull
+                    && Program::HALF.contains(&program)
+                    && self.get(ShaderFile::PrecisionHalf) != other.get(ShaderFile::PrecisionHalf))
         })
     }
 
@@ -1787,6 +1740,29 @@ mod tests {
         assert_eq!(ShaderFile::from_file_name("missing.wgsl"), None);
     }
 
+    #[test]
+    fn cube_array_reads_replace_only_the_probe_file() {
+        for program in Program::ALL {
+            let mut expected = program.files_reading(ProbeRead::Faces);
+            for file in &mut expected {
+                if *file == ShaderFile::ProbeFaces {
+                    *file = ShaderFile::ProbeCubes;
+                }
+            }
+            assert_eq!(program.files_reading(ProbeRead::CubeArray), expected, "{program:?}");
+        }
+    }
+
+    #[test]
+    fn half_only_edits_spare_full_precision_programs() {
+        let original = ShaderSources::compiled_in();
+        let mut edited = original.clone();
+        edited.set(ShaderFile::PrecisionHalf, "// changed");
+        for program in Program::ALL {
+            assert_eq!(edited.differs(&original, program), Program::HALF.contains(&program), "{program:?}");
+        }
+    }
+
     /// M6 V16: every program that joins `frame.wgsl` joins `clouds.wgsl` right after it, once, whatever its list
     /// names, so a program added with `F::Frame` alone (or a list rewritten without the deck) still builds.
     #[test]
@@ -1799,7 +1775,7 @@ mod tests {
                     Some(frame) => {
                         assert_eq!(files.get(frame + 1), Some(&ShaderFile::Clouds), "{}", program.name());
                         assert_eq!(clouds, 1, "{} joins the deck once", program.name());
-                        let listed = program.listed_reading(read);
+                        let listed = program.listed();
                         assert!(
                             !listed.contains(&ShaderFile::Clouds),
                             "{} lists only the frame",

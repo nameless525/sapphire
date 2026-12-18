@@ -387,8 +387,10 @@ fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
     let cooked = Clip::read(&bytes).unwrap();
     let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
     let (mut fight, mut scene) = fixed_duel(&table, cooked);
-    let handle = scene.world_clock_mut().0.push_scale(ScaleSource::Cinematic, 500).unwrap();
-    fight.show.slow_motion = Some((500, handle));
+    let mut simulation = Simulation::new(sapphire_gameplay::SimConfig::default());
+    simulation.world_clock_mut().0.push_scale(ScaleSource::Cinematic, 500).unwrap();
+    fight.show.follow_slow_motion(&mut scene, &simulation);
+    assert_eq!(scene.world_clock_mut().0.scales().count(), 1);
     let poses = |scene: &Scene, show: &FightShow| {
         show.arena
             .as_ref()
@@ -402,7 +404,6 @@ fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
     fight.show.animate_fighters(&mut scene, &table, std::slice::from_ref(&table), 1.0, None);
     assert_eq!(poses(&scene, &fight.show), before);
     assert!(fight.show.fixed_fighters.iter().all(Option::is_some));
-    assert!(fight.show.slow_motion.is_none());
     assert_eq!(scene.world_clock_mut().0.scales().count(), 0);
     fight.finish().unwrap();
 }

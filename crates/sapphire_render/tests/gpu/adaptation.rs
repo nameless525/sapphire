@@ -279,28 +279,26 @@ fn skipped_frames_flush_uploads_before_the_next_draw() {
     use sapphire_rhi::wgpu;
 
     let mut harness = Harness::sized(settings(true), SIZE);
-    let mut packet = sapphire_render::FramePacket::default();
-    let gpu = &harness.gpu;
-    let marker = gpu.device().create_buffer(&wgpu::BufferDescriptor {
+    let mut time = 0.0;
+    let marker = harness.gpu.device().create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: 4,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
     for index in 1..=128u32 {
-        packet.frame += 1;
-        packet.time_seconds += FRAME_SECONDS;
-        harness.renderer.prepare(gpu, &packet);
-        gpu.queue().write_buffer(&marker, 0, &index.to_ne_bytes());
-        harness.renderer.finish_skipped_frame(gpu);
+        time += FRAME_SECONDS;
+        harness.lose(|packet| packet.time_seconds = time);
+        harness.gpu.queue().write_buffer(&marker, 0, &index.to_ne_bytes());
+        harness.renderer.finish_skipped_frame(&harness.gpu);
     }
     // Read the last write before submitting a graph or anything else that could flush it.
     marker.map_async(wgpu::MapMode::Read, .., |result| result.expect("map"));
-    gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    harness.gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     assert_eq!(&marker.get_mapped_range(..).expect("mapped")[..], &128u32.to_ne_bytes());
     marker.unmap();
     assert_eq!(harness.renderer.stats().adaptation.steps, 0);
-    let resumed = frame(&mut harness, 0.25, packet.time_seconds + FRAME_SECONDS);
+    let resumed = frame(&mut harness, 0.25, time + FRAME_SECONDS);
     assert!((resumed.middle().x - 0.25).abs() < 0.01);
     assert_eq!(harness.gpu.errors(), 0);
 }

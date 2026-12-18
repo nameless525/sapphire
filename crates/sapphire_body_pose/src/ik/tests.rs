@@ -531,6 +531,47 @@ fn a_foot_that_cannot_reach_brings_the_hips_down_and_no_bone_stretches() {
 }
 
 #[test]
+fn a_turn_catch_survives_an_initial_miss_and_mirrors_at_the_limit_of_reach() {
+    let catch = |free: usize, travel: f32, missed| {
+        let (mut pose, mut ik) = character();
+        let mut ankle = Vec3::ZERO;
+        for tick in 0..=12 {
+            let forward = if tick == 12 {
+                travel + if missed { 0.03 } else { 0.07 }
+            } else {
+                travel * (tick as f32 / 9.0).min(1.0)
+            };
+            let world = Affine3A::from_translation(Vec3::Z * forward);
+            let request = IkInput {
+                world_from_model: world,
+                feet: FeetInput { weight: 1.0, ..FeetInput::default() },
+                ..input()
+            };
+            let contact = if tick == 0 || tick == 12 {
+                FootContact::Stance
+            } else {
+                FootContact::TurnStep { phase: tick as f32 * 0.08 }
+            };
+            pose.reset();
+            if tick < 9 {
+                pose.locals_mut()[[LEFT_UPPER_LEG, RIGHT_UPPER_LEG][free]].translation.y += 0.07;
+            }
+            ik.solve_on_ground(&mut pose, request, contact, 1.0, |at, _| {
+                if missed && tick == 0 && at.x < 0.0 { None } else { Some(on_plane(at, Vec3::ZERO, Vec3::Y)) }
+            });
+            pose.finish();
+            ankle = world_position(&pose, world, [LEFT_FOOT, RIGHT_FOOT][free]);
+        }
+        ankle
+    };
+    let left = catch(0, 0.28, false);
+    let right = catch(1, 0.28, false);
+    assert!(left.with_x(-left.x).abs_diff_eq(right, 1e-4), "{left} vs {right}");
+    let held = catch(1, 0.0, true);
+    assert!(held.z.abs() < 0.01, "missed first probe, then caught at {held}");
+}
+
+#[test]
 fn a_public_reset_discards_the_takeoff_release_policy() {
     let (_, mut ik) = character();
     ik.set_prepared_release(true);

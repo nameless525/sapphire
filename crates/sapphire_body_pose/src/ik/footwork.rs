@@ -154,6 +154,9 @@ impl Footwork {
         let (support, remaining, elapsed, action) = match contact {
             FootContact::Brake { elapsed, support, remaining, speed } => {
                 let vigor = smoothstep(1.0, 5.8, speed);
+                // The controller supplies metres, the available reach and local targets use model units.
+                let remaining = remaining / scale;
+                let speed = speed / scale;
                 let from_world = frame.inverse();
                 let retained = initial[support].sole;
                 let anchor = from_world.transform_point3(retained.point(retained.low_pivot()));
@@ -227,7 +230,8 @@ impl Footwork {
                     let travel =
                         (actual + end_speed) * 0.5 * accelerating + end_speed * (remaining - accelerating);
                     let heel_lead = 0.191 + 0.043 * smoothstep(4.0, 2.1, end_speed);
-                    let ahead = travel + heel_lead * (0.70 + 0.30 * smoothstep(0.5, 2.0, end_speed));
+                    let ahead =
+                        travel / self.scale + heel_lead * (0.70 + 0.30 * smoothstep(0.5, 2.0, end_speed));
                     self.catch_heel = frame.transform_point3(Vec3::new(track(1 - self.support), 0.0, ahead));
                 }
                 if elapsed >= LAUNCH_CATCH + 3.0 && front_ball.is_none() {
@@ -509,4 +513,27 @@ fn shoe_turns(facing: Quat, side: usize, pitch: f32, toe_pitch: f32, math: PoseM
 
 fn hold(foot: DisplayedShoe, pivot: usize, turns: ShoeTurns, clearance: f32) -> ShoeTarget {
     ShoeTarget { pivot, point: foot.sole.point(pivot), clearance, turns }
+}
+
+#[test]
+fn root_travel_reaches_a_world_heel_once_at_every_scale() {
+    let brake = |remaining| FootContact::Brake { elapsed: 1.0, support: 0, remaining, speed: 2.0 };
+    let launch = |elapsed| FootContact::Launch { elapsed, support: 0, speed: 6.0, gait: 0.0, toe_off: 0.5 };
+    for scale in [0.5, 1.0, 2.0] {
+        let frame = Affine3A::from_scale(Vec3::splat(scale));
+        let shoes = [-0.1, 0.1].map(|x| {
+            let points = [0.0, 0.2].map(|z| frame.transform_point3(Vec3::new(x, 0.0, z)));
+            Some(DisplayedShoe {
+                sole: SoleHistory::new(points, [0.0; 2], None, 1.0 / 60.0),
+                turns: ShoeTurns { shoe: Quat::IDENTITY, toes: Quat::IDENTITY },
+            })
+        });
+        let heel = |contact| {
+            let mut step = Footwork::begin(contact, shoes, &frame, Quat::IDENTITY, scale, 0.8).unwrap();
+            step.advance(contact, shoes, &frame);
+            step.catch_heel.z
+        };
+        assert!((heel(brake(0.2)) - heel(brake(0.0)) - 0.2).abs() < 1e-5);
+        assert!((heel(launch(2.0)) - heel(launch(3.0)) - 0.1).abs() < 1e-5);
+    }
 }

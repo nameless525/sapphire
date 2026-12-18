@@ -828,7 +828,11 @@ impl FootPlacement {
             step.receiving_shift(pose.position(usize::from(self.hips)), world_from_model, displayed_soles)
                 * self.fade
         });
-        for (side, leg) in self.legs.iter().enumerate() {
+        // The loaded shoe determines the common pelvis shift before the opposite shoe tests
+        // its reach. Keep the order independent of which side is carrying the body.
+        let first = usize::from(self.gather.is_some_and(|gather| gather.pelvis_room(1) > 0.0));
+        for side in [first, 1 - first] {
+            let leg = &self.legs[side];
             let sole_motion = self.sole_motion(side);
             let foot = &mut self.feet[side];
             foot.goal = supporting(&input.ground[side], &probes[side], self.settings.min_normal_y);
@@ -959,7 +963,7 @@ impl FootPlacement {
                         let ground_shift = moves[side].y * scale;
                         let other = 1 - side;
                         let opposite_ball = displayed_soles[other].map(|sole| {
-                            if other < side {
+                            if other == first {
                                 let ball = self.legs[other].sole(pose, true)[1] + moves[other];
                                 world_from_model.transform_point3(ball)
                             } else {

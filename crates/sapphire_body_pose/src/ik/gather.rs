@@ -569,9 +569,10 @@ impl Gather {
             return ((difference.with_y(difference.y - ground_shift) * carry) + Vec3::Y * clearance)
                 * self.weight;
         }
-        let Some(anchor) = self.anchor[side] else { return Vec3::ZERO };
-        let difference = anchor.world - world[anchor.pivot];
+        // A catch or release can be established after a missed probe at turn entry.
+        let original = || self.anchor[side].map(|anchor| anchor.world - world[anchor.pivot]);
         if side == self.supporting {
+            let Some(difference) = original() else { return Vec3::ZERO };
             if let Some(started) = self.turning.and_then(|turn| turn.departure) {
                 let progress = ((self.phase - started) / (1.45 - started).max(0.1)).clamp(0.0, 1.0);
                 // It rises as it always has, and holds where it was planted until it's clear.
@@ -626,11 +627,13 @@ impl Gather {
             if !turn.lifts_from_ground {
                 return Vec3::ZERO;
             }
+            let Some(difference) = original() else { return Vec3::ZERO };
             let swing = smoothstep(0.12, 0.98, self.phase);
             let arch = math.sin(std::f32::consts::PI * self.phase.clamp(0.0, 1.0));
             let clearance = (0.068 * arch - lift.max(0.0)).max(0.0);
             return (difference * (1.0 - swing)).with_y(clearance) * self.weight;
         }
+        let Some(difference) = original() else { return Vec3::ZERO };
         let swing = smoothstep(0.0, 0.85, self.phase);
         let clearance = (0.05 - lift.max(0.0)).max(0.0) * math.sin(swing * std::f32::consts::PI);
         (difference * (1.0 - swing)).with_y(clearance) * self.weight

@@ -177,6 +177,8 @@ pub struct SequencerStats {
 pub struct TimelinePlayer {
     timeline: Arc<Timeline>,
     origin: Origin,
+    /// Unrolled camera bearings at the keys, so a seek through a pole agrees with a slow tilt.
+    bearings: Vec<Bearing>,
     /// Seconds: never goes back.
     playhead: f32,
     /// Where it was at the last advance's start.
@@ -192,7 +194,25 @@ impl TimelinePlayer {
     /// Ready at its first moment. The timeline's tracks were checked when it was read.
     #[must_use]
     pub fn new(timeline: Arc<Timeline>, origin: Origin) -> Self {
+        let mut bearings = Vec::new();
+        if let Some(camera) = &timeline.presentation.camera {
+            let mut bearing = Bearing::default();
+            for key in &camera.keys {
+                if key.ease == Ease::Cut {
+                    bearing = Bearing::default();
+                }
+                bearing = bearing.follow(Vec3::from(key.look_at) - Vec3::from(key.eye));
+                bearings.push(bearing);
+            }
+            // An opening vertical shot borrows its first defined side, up to the first cut.
+            for i in (1..bearings.len()).rev() {
+                if bearings[i - 1].side.is_none() && camera.keys[i].ease != Ease::Cut {
+                    bearings[i - 1] = bearings[i];
+                }
+            }
+        }
         Self {
+            bearings,
             timeline,
             origin,
             playhead: 0.0,
@@ -302,14 +322,16 @@ impl TimelinePlayer {
         }
         let camera = self.timeline.presentation.camera.as_ref()?;
         let (eye, look_at, roll, fov) = sample_camera(camera, self.playhead);
+        let forward = (Vec3::from(look_at) - Vec3::from(eye)).normalize_or(Vec3::Z);
         let eye = self.origin.point(eye);
-        let look_at = self.origin.point(look_at);
         let from = camera.keys.partition_point(|key| key.at <= self.before);
         let to = camera.keys.partition_point(|key| key.at <= self.playhead);
         let cut = camera.keys[from..to].iter().any(|key| key.ease == Ease::Cut);
         let (before, after, share) = between(&camera.keys, self.playhead, |key| key.at, |key| key.ease);
         let focus = ShotFocus::between(before, after, share, &self.origin);
-        Some(Shot { eye, rotation: looking(eye, look_at, roll), fov_y: fov.to_radians(), cut, focus })
+        let bearing = self.bearings[to.saturating_sub(1)].follow(forward);
+        let rotation = (Quat::from_rotation_y(self.origin.yaw) * bearing.rotation(forward, roll)).normalize();
+        Some(Shot { eye, rotation, fov_y: fov.to_radians(), cut, focus })
     }
 
     /// Where the view will jump to in the next `within` seconds, in order: each camera cut's eye, and the
@@ -504,20 +526,40 @@ fn sample_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
 #[must_use]
 pub fn looking(eye: Vec3, at: Vec3, roll: f32) -> Quat {
     let forward = (at - eye).normalize_or(Vec3::Z);
-    // Straight up or down, world up says nothing about the side: use the view's nearest.
-    let up = if forward.y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
-    let side = up.cross(forward).normalize();
-    let upward = forward.cross(side);
-    let unrolled = Quat::from_mat3(&Mat3::from_cols(side, upward, forward));
-    (unrolled * Quat::from_rotation_z(roll.to_radians())).normalize()
+    Bearing::default().follow(forward).rotation(forward, roll)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Bearing {
+    side: Option<Vec3>,
+    inverted: bool,
+}
+
+impl Bearing {
+    fn follow(self, forward: Vec3) -> Self {
+        let Some(side) = Vec3::Y.cross(forward).try_normalize() else { return self };
+        // Interpolated eye and aim give a straight segment in the horizontal plane.
+        // Opposite bearings pass through the pole. Keep the same side across it.
+        let crossed = self.side.is_some_and(|previous| {
+            previous.dot(side) < 0.0 && previous.cross(side).length_squared() < 1e-12
+        });
+        Self { side: Some(side), inverted: self.inverted ^ crossed }
+    }
+
+    fn rotation(self, forward: Vec3, roll: f32) -> Quat {
+        let side = self.side.unwrap_or(Vec3::X);
+        let side = if self.inverted { -side } else { side };
+        let upward = forward.cross(side);
+        let unrolled = Quat::from_mat3(&Mat3::from_cols(side, upward, forward));
+        (unrolled * Quat::from_rotation_z(roll.to_radians())).normalize()
+    }
 }
 
 /// How far `rotation`, a camera pose's (+Z its forward, +Y its up), is turned from upright about its backward, in
 /// radians: the roll a stage's orbit camera takes as its shake's (`OrbitCamera::set_shake`'s z), from the upright it
 /// looks with (`OrbitCamera::camera_data` looks with world up, +Y). Away from straight up or down that is the upright
 /// [`looking`] rolls from, so a shot of `roll` degrees gives minus `roll` in radians, away from a turn of half a
-/// circle; within a few degrees of vertical, where [`looking`] rolls from +Z's, it is what turns +Y's upright onto
-/// the shot. The one reckoning the arena's director and the editor's pilot share (M6 T16b).
+/// circle. The arena's director and the editor's pilot share this convention (M6 T16b).
 #[must_use]
 pub fn shake_roll(rotation: Quat) -> f32 {
     let forward = rotation * Vec3::Z;
@@ -535,8 +577,7 @@ mod tests {
     use super::*;
 
     /// A shot's roll reads back as the shake that turns a camera looking with world up (+Y), as a stage's orbit
-    /// camera looks, onto the shot (M6 T16b): away from straight up or down, minus the roll in radians; within the
-    /// band where [`looking`] rolls from +Z's upright instead (|forward.y| > 0.999), still the turn from +Y's.
+    /// camera looks, onto the shot (M6 T16b): away from straight up or down, minus the roll in radians.
     #[test]
     fn a_shots_roll_reads_back_as_the_shakes() {
         let eye = Vec3::new(1.0, 2.0, 3.0);
@@ -651,6 +692,30 @@ mod tests {
         // Straight down has no world up, and it's still a rotation.
         let down = looking(Vec3::Y, Vec3::ZERO, 0.0);
         assert!(close(down * Vec3::Z, Vec3::NEG_Y));
+    }
+
+    #[test]
+    fn a_tilt_keeps_its_side_through_vertical_with_and_without_roll() {
+        for up in [1.0, -1.0] {
+            for roll in [0.0, 20.0] {
+                let mut film = timeline(CUTSCENE);
+                let camera = Arc::make_mut(&mut film).presentation.camera.as_mut().unwrap();
+                for (key, z) in camera.keys.iter_mut().zip([0.08, -0.08, -0.12]) {
+                    key.eye = [0.0; 3];
+                    key.look_at = [0.0, up, z];
+                    key.roll_degrees = roll;
+                    key.ease = Ease::Linear;
+                }
+                let mut player = TimelinePlayer::new(film, Origin::default());
+                let mut previous = player.shot().unwrap().rotation;
+                for tick in 1..=96 {
+                    player.advance(1.0 / 32.0, None);
+                    let now = player.shot().unwrap().rotation;
+                    assert!(now.dot(previous).abs() > 0.999, "tick {tick}, roll {roll}");
+                    previous = now;
+                }
+            }
+        }
     }
 
     #[test]

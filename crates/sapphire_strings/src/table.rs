@@ -42,7 +42,7 @@ pub struct Run {
 }
 
 impl Run {
-    fn range(self) -> std::ops::Range<usize> {
+    pub(crate) fn range(self) -> std::ops::Range<usize> {
         self.start as usize..(self.start as usize).saturating_add(self.len as usize)
     }
 }
@@ -179,6 +179,8 @@ impl Versioned for StringTable {
 /// Bytes the runtime would refuse.
 #[derive(Debug, thiserror::Error)]
 pub enum StringsError {
+    #[error("the transformed string table exceeds 32-bit offsets")]
+    TooLarge,
     #[error("not a string table")]
     Format(#[from] SaveError),
     #[error("{what} {index} is out of bounds")]
@@ -209,7 +211,7 @@ impl StringTable {
         Ok(table)
     }
 
-    fn validate(&self) -> Result<(), StringsError> {
+    pub(crate) fn validate(&self) -> Result<(), StringsError> {
         if self.locale.is_empty() {
             return Err(StringsError::NoLocale);
         }
@@ -360,7 +362,14 @@ impl StringTable {
     /// What the table holds on the heap, near enough, for a stat.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
-        self.pool.capacity()
+        let strings = |values: &Vec<String>| {
+            values.capacity() * size_of::<String>() + values.iter().map(String::capacity).sum::<usize>()
+        };
+        self.locale.capacity()
+            + strings(&self.fallback)
+            + self.fonts.capacity() * size_of::<FontChain>()
+            + self.fonts.iter().map(|chain| chain.role.capacity() + strings(&chain.families)).sum::<usize>()
+            + self.pool.capacity()
             + self.entries.capacity() * size_of::<Entry>()
             + self.parts.capacity() * size_of::<Part>()
             + self.selects.capacity() * size_of::<Select>()
@@ -420,6 +429,18 @@ mod tests {
             args: vec![TermArg { name: span("case"), value: ArgValue::Text(span("in")) }],
             pool,
         }
+    }
+
+    #[test]
+    fn table_memory_includes_locale_fallbacks_and_font_chains() {
+        let mut table = table();
+        let before = table.heap_bytes();
+        table.fallback.reserve(64);
+        assert!(table.heap_bytes() >= before + 64 * std::mem::size_of::<String>());
+        let before = table.heap_bytes();
+        table.fonts[0].families.push("a".repeat(4096));
+        assert!(table.heap_bytes() >= before + 4096);
+        assert!(table.pseudolocalized().heap_bytes() >= 4096);
     }
 
     #[test]

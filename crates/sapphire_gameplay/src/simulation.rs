@@ -468,7 +468,8 @@ impl Simulation {
     /// ID this simulation never gave. Moves already running finish on what they started with; the
     /// next move to start reads this (M2 T2). So do hurtboxes and reactions, from the next step. A
     /// fighter takes the new numbers at once, each meter keeping what it's lost
-    /// ([`Fighter`]). See the `moves` module.
+    /// ([`Fighter`]). A counter left open by a finished dodge closes on replacement,
+    /// even if another actor still uses that revision. See the `moves` module.
     ///
     /// **Its `movement` is what the next step moves by.** Nothing moves now: position, velocity and
     /// what it's doing carry over, so a character in a jump finishes that jump's arc under the new
@@ -501,6 +502,11 @@ impl Simulation {
         let moves_by = world.resource::<MoveLibrary>().movement(id).copied();
         for actor in playing {
             let Some(entity) = world.resource::<ActorTable>().entity(actor) else { continue };
+            if let Some(mut runner) = world.get_mut::<MoveRunner>(entity)
+                && !runner.is_running()
+            {
+                runner.counter = None;
+            }
             if let Some(mut fighter) = world.get_mut::<Fighter>(entity) {
                 fighter.refit(def.as_ref());
             }

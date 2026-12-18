@@ -339,12 +339,12 @@ impl MoveLibrary {
     /// A revision of a set that something still reads.
     #[must_use]
     pub fn revision(&self, id: MoveSetId, number: u32) -> Option<&MoveSet> {
+        Some(&self.retained(id, number)?.set)
+    }
+
+    fn retained(&self, id: MoveSetId, number: u32) -> Option<&Revision> {
         // From the newest: almost every move reads the current one.
-        self.revisions(id)
-            .iter()
-            .rev()
-            .find(|revision| revision.number == number)
-            .map(|revision| &revision.set)
+        self.revisions(id).iter().rev().find(|revision| revision.number == number)
     }
 
     /// The move behind a reference.
@@ -355,7 +355,7 @@ impl MoveLibrary {
 
     /// The root's path through the move behind a reference, if it has a long warp window.
     fn root_path(&self, at: MoveRef) -> Option<&RootPath> {
-        let revision = self.revisions(at.set).iter().rev().find(|revision| revision.number == at.revision)?;
+        let revision = self.retained(at.set, at.revision)?;
         revision.root_paths.get(at.index as usize)?.as_ref()
     }
 
@@ -714,7 +714,8 @@ impl MoveRead {
         spawned: Option<&ResolvedProfile>,
     ) -> Self {
         let current = runner.running.and_then(|running| {
-            let mv = library.get(running.at)?;
+            let revision = library.retained(running.at.set, running.at.revision)?;
+            let mv = revision.set.move_at(running.at.index)?;
             let elapsed = runner.cursor.since(running.started_at);
             Some(CurrentMove {
                 at: running.at,
@@ -728,15 +729,14 @@ impl MoveRead {
                 frame_yaw: running.frame_yaw,
                 dodged: running.dodged,
                 aim: running.toward.and_then(|toward| {
-                    let profile = library.movement(running.at.set).or(spawned);
-                    let traversal = library.current(running.at.set)?.traversal()?;
+                    // The warp and its hand targets were chosen together at the start.
                     TraversalAim::of(
-                        traversal,
-                        library.current(running.at.set)?,
+                        revision.set.traversal()?,
+                        &revision.set,
                         mv.name(),
                         toward,
                         running.frame_yaw,
-                        profile,
+                        revision.movement.as_ref().or(spawned),
                     )
                 }),
             })

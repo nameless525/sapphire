@@ -1610,7 +1610,9 @@ impl DocumentSet {
             entry.disk = String::new();
         }
         entry.moves = self.layer_moves(id);
-        if !entry.moves.is_empty() {
+        if entry.moves.iter().any(|movement| !movement.saved.is_empty()) {
+            entry.version = journal::PARTIAL_MOVE_VERSION;
+        } else if !entry.moves.is_empty() {
             entry.version = journal::LAYER_MOVE_VERSION;
         }
         Some(entry)

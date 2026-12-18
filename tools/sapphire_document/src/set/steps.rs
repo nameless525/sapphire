@@ -223,14 +223,19 @@ impl DocumentSet {
             let members: Vec<_> = step
                 .parts
                 .iter()
-                .filter(|(member, _)| {
-                    step.waiting.contains(member)
-                        || self.files.get(member).is_some_and(|file| file.pending_moves.contains(&key))
-                })
                 .map(|(member, _)| *member)
+                .filter(|member| self.binary(*member).is_none())
                 .collect();
             if members.len() > 1 {
-                moves.push(LayerMove { key, members, at: ids.iter().position(|held| *held == part) });
+                let saved = members
+                    .iter()
+                    .copied()
+                    .filter(|member| {
+                        !step.waiting.contains(member)
+                            && !self.files.get(member).is_some_and(|file| file.pending_moves.contains(&key))
+                    })
+                    .collect();
+                moves.push(LayerMove { key, members, saved, at: ids.iter().position(|held| *held == part) });
             }
         }
         if let Some(gesture) = &self.gesture
@@ -248,7 +253,12 @@ impl DocumentSet {
                 .collect();
             if members.len() > 1 && members.contains(&id) {
                 members.sort_unstable();
-                moves.push(LayerMove { key, members, at: file.unsaved_mark().map(|_| ids.len()) });
+                moves.push(LayerMove {
+                    key,
+                    members,
+                    saved: Vec::new(),
+                    at: file.unsaved_mark().map(|_| ids.len()),
+                });
             }
         }
         moves
@@ -261,8 +271,10 @@ impl DocumentSet {
         let mut positions = std::collections::BTreeSet::new();
         for movement in &entry.moves {
             if movement.members.len() < 2
-                || !movement.members.contains(&entry.id)
+                || !movement.pending().any(|member| member == entry.id)
                 || !movement.members.windows(2).all(|pair| pair[0] < pair[1])
+                || !movement.saved.windows(2).all(|pair| pair[0] < pair[1])
+                || !movement.saved.iter().all(|id| movement.members.contains(id))
                 || !seen.insert(movement.key)
                 || movement.at.is_some_and(|at| {
                     !positions.insert(at)
@@ -294,7 +306,9 @@ impl DocumentSet {
                     self.steps.last_mut().expect("just added")
                 }
             };
-            step.waiting.retain(|id| *id != entry.id);
+            // Keep a reserved step for a saved member. Its absence rules out undoing the
+            // other side, but does not block saving the remaining edits.
+            step.waiting.retain(|id| *id != entry.id && !movement.saved.contains(id));
         }
         self.rebind_layer_moves(entry.id, &entry.moves, |at| ids.get(at).copied());
         Ok(())
@@ -333,7 +347,7 @@ impl DocumentSet {
                 {
                     return (true, Some(*missing));
                 }
-                pending.extend(movement.members);
+                pending.extend(movement.pending());
             }
         }
         (dirty, None)

@@ -1146,12 +1146,32 @@ fn a_crash_between_writes_keeps_the_saved_offer_until_its_peer_is_recovered() {
         fs::write(saved, &journal.offer(saved).expect("saved part").entry.text).expect("source");
         journal.close().expect("unlock");
         run_recovery_script(&files, first);
-        run_recovery_script(
-            &files,
-            r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), SaveAll"#,
-        );
+        let (recover, later) = if source {
+            (
+                r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron")"#,
+                r#"SetProperty(path:"instances[0].at[0]",value:"-7.0")"#,
+            )
+        } else {
+            (
+                r#"Recover("z/dressing.zonelayer.ron"), Recover("z/square.zone.ron")"#,
+                r#"SetProperty(path:"lights[0].intensity",value:"5.0")"#,
+            )
+        };
+        run_recovery_script(&files, &format!("{recover}, {later}"));
+        let mut editor = files.editor();
+        editor.keep_journal_at(&files.dir.0.join("journal"));
+        let offers = editor.journal().expect("journal").offers();
+        assert_eq!(offers.len(), 1);
+        let remaining = offers[0].entry.path.clone();
+        editor.run(Command::Recover(remaining)).expect("last part");
+        editor.run(Command::Undo).expect("later edit can be undone");
+        editor.run(Command::Undo).expect_err("the other part of the move was already saved");
+        editor.run(Command::SaveAll).expect("finish the original move");
         assert!(files.zone().placements.is_empty());
         assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+        assert_eq!(files.zone().lights[0].intensity, 4.0);
+        assert_eq!(files.layer(&files.dressing).instances[0].at[0], -6.0);
+        drop(editor);
         let journal = sapphire_document::Journal::open(&files.dir.0.join("journal")).expect("journal");
         assert!(journal.offers().is_empty());
     }
@@ -1354,7 +1374,9 @@ fn a_saved_move_part_is_no_longer_required_from_the_journal() {
     editor.keep_journal_at(&journal);
     let offers = editor.journal().expect("journal").offers();
     assert_eq!(offers.len(), 1);
-    assert_eq!(offers[0].entry.version, 2);
+    assert_eq!(offers[0].entry.version, 6);
+    let older = offers[0].entry.to_text().replacen("version: 6", "version: 5", 1);
+    assert!(sapphire_document::JournalEntry::parse(&older).is_err());
     files.run(&mut editor, r#"Recover("z/square.zone.ron"), SaveAll"#);
     assert!(files.zone().placements.is_empty());
     assert_eq!(files.layer(&files.dressing).placements[1].id, "post");

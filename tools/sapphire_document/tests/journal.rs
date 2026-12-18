@@ -649,14 +649,14 @@ fn an_entry_that_does_not_agree_with_itself_is_refused() {
 
     let no_move = entry.to_text().replacen("version: 2", "version: 5", 1);
     assert!(JournalEntry::parse(&no_move).expect_err("no layer move").contains("layer moves"));
-    let later = entry.to_text().replacen("version: 2", "version: 6", 1);
-    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 6"));
+    let later = entry.to_text().replacen("version: 2", "version: 7", 1);
+    assert!(JournalEntry::parse(&later).expect_err("another version").contains("version 7"));
     let unknown = entry.to_text().replacen("text:", "by: \"me\",\n    text:", 1);
     assert!(JournalEntry::parse(&unknown).is_err());
     // A later entry, with a field this editor doesn't know: refused by its version, not by the field.
-    let later = unknown.replacen("version: 2", "version: 6", 1);
+    let later = unknown.replacen("version: 2", "version: 7", 1);
     let why = JournalEntry::parse(&later).expect_err("another version");
-    assert!(why.contains("an entry of version 6"), "{why}");
+    assert!(why.contains("an entry of version 7"), "{why}");
 
     // Version 2 holds its text's hash: a text changed since doesn't read, and isn't taken back. A text's entry
     // stays at 2 beside binary documents' 3, so an editor from before them reads it.

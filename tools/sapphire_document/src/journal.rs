@@ -35,7 +35,7 @@
 //! change that has its hash but doesn't lay, which only a writer's fault leaves, is passed over for the one before
 //! it, and named.
 //!
-//! Only entries linking unsaved moves across layers are version 5. Their text and gesture frames
+//! Entries linking moves across layers use version 5, or 6 after a partial save. Their text and gesture frames
 //! follow the same rules, but an older reader must not take just one side of the move.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +57,8 @@ use crate::set::DocumentSet;
 pub const JOURNAL_VERSION: u32 = 4;
 /// A text in an unsaved layer move, with or without a gesture.
 pub const LAYER_MOVE_VERSION: u32 = 5;
+/// A linked move where at least one participant has reached disk already.
+pub const PARTIAL_MOVE_VERSION: u32 = 6;
 /// What a binary document's entry ([`Unsaved::Bytes`]) says.
 pub const BINARY_JOURNAL_VERSION: u32 = 3;
 /// What a text's entry says with no gesture under way: 2 holds its text's hash ([`JournalEntry::text_hash`]), and
@@ -64,7 +66,8 @@ pub const BINARY_JOURNAL_VERSION: u32 = 3;
 pub const TEXT_JOURNAL_VERSION: u32 = 2;
 /// The versions an entry may say: 1, the first, had no hash of its text, 2 no binary documents and 3 no changes
 /// after it; all still read, a text's at 3 too.
-const READS_VERSIONS: [u32; 5] = [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION, LAYER_MOVE_VERSION];
+const READS_VERSIONS: [u32; 6] =
+    [1, 2, BINARY_JOURNAL_VERSION, JOURNAL_VERSION, LAYER_MOVE_VERSION, PARTIAL_MOVE_VERSION];
 /// How many changes a version 4 entry takes before it's written whole again, so a gesture held for minutes
 /// leaves a file a reader goes through quickly: on the district walk's zone (3.9 MB), at most one whole write each
 /// 256 frames, about four seconds of a drag at 60 frames a second.
@@ -89,7 +92,8 @@ const SESSION_NAMES: u32 = 1024;
 #[serde(deny_unknown_fields)]
 pub struct JournalEntry {
     /// [`TEXT_JOURNAL_VERSION`] for a text's, [`JOURNAL_VERSION`] for a text's written while a gesture is under
-    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's, [`LAYER_MOVE_VERSION`] for linked moves.
+    /// way, [`BINARY_JOURNAL_VERSION`] for a binary document's, [`LAYER_MOVE_VERSION`] for linked moves,
+    /// [`PARTIAL_MOVE_VERSION`] for a partially saved move.
     pub version: u32,
     /// The document's ID, from its sidecar.
     pub id: AssetId,
@@ -115,7 +119,16 @@ pub struct JournalEntry {
 pub(crate) struct LayerMove {
     pub key: AssetId,
     pub members: Vec<AssetId>,
+    /// Still needed for joint undo, but these members no longer need an offer to finish saving.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved: Vec<AssetId>,
     pub at: Option<usize>,
+}
+
+impl LayerMove {
+    pub(crate) fn pending(&self) -> impl Iterator<Item = AssetId> + '_ {
+        self.members.iter().copied().filter(|id| !self.saved.contains(id))
+    }
 }
 
 /// What a journal knows of the edits between the file's bytes and an entry's text.
@@ -283,7 +296,7 @@ impl JournalEntry {
         }
         let refuse = |version| {
             format!(
-                "an entry of version {version}, where this editor reads versions 1 to {LAYER_MOVE_VERSION}"
+                "an entry of version {version}, where this editor reads versions 1 to {PARTIAL_MOVE_VERSION}"
             )
         };
         if let Ok(Version { version }) = ron::from_str(text)
@@ -297,11 +310,11 @@ impl JournalEntry {
             (1, Some(_)) => {
                 return Err("a version 1 entry with a hash of its text, which only 2 has".to_owned());
             }
-            (2..=LAYER_MOVE_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
-            (2..=LAYER_MOVE_VERSION, Some(_)) => {
+            (2..=PARTIAL_MOVE_VERSION, Some(hash)) if *hash == hash_of(entry.text.as_bytes()) => {}
+            (2..=PARTIAL_MOVE_VERSION, Some(_)) => {
                 return Err("its text doesn't have the hash it holds".to_owned());
             }
-            (version @ 2..=LAYER_MOVE_VERSION, None) => {
+            (version @ 2..=PARTIAL_MOVE_VERSION, None) => {
                 return Err(format!("a version {version} entry with no hash of its text"));
             }
             (version, _) => return Err(refuse(version)),
@@ -309,11 +322,11 @@ impl JournalEntry {
         if entry.version == JOURNAL_VERSION && !matches!(entry.unsaved, Unsaved::Steps(_)) {
             return Err(format!("a version {JOURNAL_VERSION} entry is a gesture's, with steps"));
         }
-        if entry.version == LAYER_MOVE_VERSION && entry.moves.is_empty() {
-            return Err(format!("a version {LAYER_MOVE_VERSION} entry must have layer moves"));
+        if (entry.version >= LAYER_MOVE_VERSION) == entry.moves.is_empty() {
+            return Err(format!("layer moves require a version {LAYER_MOVE_VERSION} or later entry"));
         }
-        if entry.version != LAYER_MOVE_VERSION && !entry.moves.is_empty() {
-            return Err(format!("layer moves require a version {LAYER_MOVE_VERSION} entry"));
+        if (entry.version == PARTIAL_MOVE_VERSION) != entry.moves.iter().any(|part| !part.saved.is_empty()) {
+            return Err(format!("a partially saved move requires a version {PARTIAL_MOVE_VERSION} entry"));
         }
         if let Unsaved::Bytes(hash) = &entry.unsaved {
             if entry.version != BINARY_JOURNAL_VERSION {
@@ -884,12 +897,12 @@ impl Journal {
                 })
                 .flat_map(|offer| &offer.entry.moves)
                 .chain(self.written.values().flat_map(|stamp| &stamp.moves))
-                .map(|movement| movement.key)
+                .flat_map(|movement| movement.pending().map(move |member| (movement.key, member)))
                 .collect();
             for (id, key) in std::mem::take(&mut self.transfers) {
                 let still_needed = self.by_key(&key).is_some_and(|taken| {
                     taken.entry.moves.iter().any(|movement| {
-                        outstanding.contains(&movement.key)
+                        outstanding.contains(&(movement.key, id))
                             && !self
                                 .written
                                 .get(&id)
@@ -972,7 +985,7 @@ impl Journal {
         while let Some(id) = pending.pop() {
             if keep.insert(id) {
                 for movement in &self.written[&id].moves {
-                    pending.extend(movement.members.iter().copied().filter(|member| {
+                    pending.extend(movement.pending().filter(|member| {
                         self.written
                             .get(member)
                             .is_some_and(|stamp| stamp.moves.iter().any(|part| part.key == movement.key))

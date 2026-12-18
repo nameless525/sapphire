@@ -1258,3 +1258,32 @@ fn a_replacement_adopted_on_a_frozen_clock_drops_the_old_graphs_state_left() {
     player.evaluate(&input(40.0, true, kick), source.as_slice(), 0);
     assert!(player.events().is_empty(), "nothing from the old graph's state: {:?}", player.events());
 }
+
+#[test]
+fn turn_support_follows_the_gaits_markers_in_shared_phase() {
+    let human = feature_humanoid_landing(12);
+    let source = human.source();
+    for target in [Target::Presentation, Target::Simulation] {
+        for synced in [true, false] {
+            let mut text = feature_text(OVER, target);
+            if !synced {
+                text = text.replacen(r#"sync: Some("feet"), "#, "", 1);
+            }
+            let binding = human.bind(&feature_program(&text, target));
+            let mut player = GraphPlayer::new(binding, human.pose(), 1);
+            player.evaluate(&walking(1.0, 1.5), source.as_slice(), 0);
+            let expected = if synced {
+                [0.0, 0.2]
+            } else if target == Target::Simulation {
+                [0.0, 0.5]
+            } else {
+                [0.4, 0.6]
+            };
+            for (side, down) in expected.into_iter().enumerate() {
+                assert!(wrap_half(player.heel_phase(side, source.as_slice()) - down).abs() < 1e-5);
+                assert_eq!(player.match_gait_phase(1.0, source.as_slice(), Some(side)), Some(side));
+                assert!(wrap_half(player.layers.phase - (down + 0.04)).abs() <= 0.095);
+            }
+        }
+    }
+}

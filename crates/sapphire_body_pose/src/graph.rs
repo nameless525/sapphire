@@ -736,9 +736,8 @@ impl GraphBinding {
     }
 
     /// A synced clip's position at `phase` of a cycle: counted from the first tick its sync group's
-    /// foot makes the group's marker, or from its start with no group or no such marker. The one place
-    /// the fixed step reads a clip's contacts, which a sync group makes a simulation input
-    /// (`sapphire_assets::clip`'s docs).
+    /// foot makes the group's marker, or from its start with no group or no such marker. The fixed
+    /// step reads contacts only through a sync group, including for turn reentry.
     fn synced_position(&self, clip: &ArchivedClip, group: Option<u8>, phase: f32) -> f32 {
         let ticks = f32::from(clip.ticks.to_native());
         let position = phase * ticks;
@@ -1939,6 +1938,45 @@ impl GraphPlayer {
             .min_by(|&left, &right| height(left).total_cmp(&height(right)))
     }
 
+    /// Where the receiving heel lands, in the base layer's shared phase.
+    /// A fixed graph opts into contact data only by joining a sync group.
+    fn heel_phase(&self, side: usize, clips: &(impl ClipSource + ?Sized)) -> f32 {
+        let nominal = 0.5 * side as f32;
+        let foot = if side == 0 { HumanBone::LeftFoot } else { HumanBone::RightFoot };
+        let marker = sapphire_assets::clip::Marker::Down;
+        let down = |clip: u16, group: Option<u8>, phase: f32| {
+            if self.graph.target() == Target::Simulation && group.is_none() {
+                return None;
+            }
+            let clip = self.graph.clip(clips, clip)?;
+            nearest_marker(
+                clip,
+                foot,
+                marker,
+                Reads::Loop,
+                |tick| self.graph.synced_phase(clip, group, tick) - phase,
+                nominal,
+            )
+        };
+        match &self.graph.states[usize::from(self.layers.state)].motion {
+            Motion::Blend(space) => {
+                let marked = || {
+                    space.samples.iter().zip(&self.layers.blend).filter_map(|(sample, &weight)| {
+                        if !sample.sync || weight <= 0.0 {
+                            return None;
+                        }
+                        Some((weight, down(sample.clip, space.group, sample.phase)?))
+                    })
+                };
+                // Resolve the seam relative to the heaviest stepping clip.
+                let Some((_, base)) = marked().max_by(|a, b| a.0.total_cmp(&b.0)) else { return nominal };
+                blended(marked(), base, true).rem_euclid(1.0)
+            }
+            Motion::Clip { clip, sync: Some(group), .. } => down(*clip, Some(*group), 0.0).unwrap_or(nominal),
+            _ => nominal,
+        }
+    }
+
     /// Compare both shoes from the drawn pose against the receiving gait. A turn specifies which
     /// shoe is stepping into support. A landing infers that support from the drawn pose.
     fn match_gait_phase(
@@ -1967,11 +2005,10 @@ impl GraphPlayer {
                 Some(usize::from(support_cost(1)? < support_cost(0)?))
             })
         });
+        // Give the receiving heel time to load after its authored contact.
+        let load = receiving.map(|side| 0.04 + self.heel_phase(side, clips));
         let mut score = |phase: f32| {
-            // Hero gaits share left and right heel strikes at 0 and 0.5. Match a new turn
-            // support around its arrival so the step still has time to accept weight.
-            let phase_from_load = receiving
-                .map_or(0.0, |side| (phase - (0.04 + 0.5 * side as f32) + 0.5).rem_euclid(1.0) - 0.5);
+            let phase_from_load = load.map_or(0.0, |load| wrap_half(phase - load));
             if phase_from_load.abs() > 0.095 {
                 return f32::INFINITY;
             }

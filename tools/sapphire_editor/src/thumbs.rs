@@ -526,12 +526,16 @@ impl ThumbnailView {
         if u64::from(level_bytes) != *bytes {
             return Err(format!("the index's {bytes} bytes aren't a level of {width} by {height}"));
         }
-        let read = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
-        let start = usize::try_from(*offset).map_err(|_| "an offset past the file")?;
-        let level = start
-            .checked_add(level_bytes as usize)
-            .and_then(|end| read.get(start..end))
-            .ok_or_else(|| format!("{} is shorter than the index says", file.display()))?;
+        let mut level = vec![0; level_bytes as usize];
+        std::fs::File::open(file).and_then(|mut input| read_level(&mut input, *offset, &mut level)).map_err(
+            |error| {
+                if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                    format!("{} is shorter than the index says", file.display())
+                } else {
+                    format!("{}: {error}", file.display())
+                }
+            },
+        )?;
         let size = wgpu::Extent3d { width: *width, height: *height, depth_or_array_layers: 1 };
         let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
             label: gpu.label("browser thumbnail"),
@@ -545,7 +549,7 @@ impl ThumbnailView {
         });
         gpu.queue().write_texture(
             texture.as_image_copy(),
-            level,
+            &level,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(row_bytes),
@@ -689,7 +693,8 @@ pub fn draw_thumbnail(stage: &mut Stage<ViewShow>, pack: &str, mesh: AssetId) ->
     // Its pack mounted with nothing laid out, then its bytes held on the CPU before the renderer takes them,
     // which lets go of them once it has: its bounds frame it.
     scene.lay_out_zone(content, pack, &[], renderer, gpu).map_err(|error| error.to_string())?;
-    let remaining = || READ_WAIT;
+    let started = Stopwatch::start();
+    let remaining = || READ_WAIT.saturating_sub(started.elapsed());
     let cooked = content.preload_cpu::<Mesh>(mesh, &remaining).map_err(|error| format!("{mesh}: {error}"))?;
     let bounds = cooked.view().streams.bounds.to_native();
     let laid = [LaidOut { mesh, transform: Mat4::from_translation(STANDS_AT) }];
@@ -718,4 +723,32 @@ pub fn draw_thumbnail(stage: &mut Stage<ViewShow>, pack: &str, mesh: AssetId) ->
     stage.check_gpu().map_err(|error| error.to_string())?;
     let pixels = readback.read(&stage.gpu)?;
     Ok(Capture { width: SIZE, height: SIZE, pixels })
+}
+
+/// The index identifies one already size-checked level, possibly far into a large texture tail.
+fn read_level(
+    input: &mut (impl std::io::Read + std::io::Seek),
+    offset: u64,
+    level: &mut [u8],
+) -> std::io::Result<()> {
+    input.seek(std::io::SeekFrom::Start(offset))?;
+    input.read_exact(level)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thumbnail_reads_one_indexed_level_and_requires_it_whole() {
+        let mut input = std::io::Cursor::new([0, 1, 2, 3, 4, 5, 6, 7]);
+        let mut level = [0; 3];
+        read_level(&mut input, 2, &mut level).expect("a level");
+        assert_eq!(level, [2, 3, 4]);
+        assert_eq!(input.position(), 5);
+        assert_eq!(
+            read_level(&mut input, 6, &mut level).expect_err("truncated").kind(),
+            std::io::ErrorKind::UnexpectedEof
+        );
+    }
 }

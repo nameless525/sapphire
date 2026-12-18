@@ -22,9 +22,10 @@
 //   `cargo xtask golden` builds that sandbox only when a scene it runs says so, and CI's golden inputs carry
 //   both (`sapphire_sandbox_dev`).
 // - `cook`: `mobile` for a phone tier's scene that draws the mobile cook, what a phone ships, rather than the
-//   desktop cook every other scene draws (M6 C18). Only Metal samples its ASTC textures, so such a scene has a
+//   desktop cook every other scene draws (M6 C18). Only Metal in hosted CI samples its ASTC textures, so such a scene has a
 //   Metal golden alone and no `ci_seconds`; lavapipe's and WARP's runs leave it out and say so. `cargo xtask
 //   golden` cooks it only when a scene it runs says so, and CI's last Metal shard draws them all.
+//   `cargo xtask golden-android` also draws the face and pit on an ASTC phone against its own references.
 //
 // A new golden is a row here and its Metal PNG (`cargo xtask golden --update --scene <name>`). Its first CI
 // run fails on the missing lavapipe and WARP goldens and uploads their captures with each shard's
@@ -7415,7 +7416,7 @@
             // cook, so nothing it holds shows what the mobile cook changes: terrain and shelter at half the samples,
             // water in 4 m squares, meshes without their finest level, people merged further, foliage atlases at half
             // size, textures capped and in ASTC, the face's SDF in 8 bits. Each is another scene's command line with
-            // `cook: mobile`, so the two images side by side show what the cook does. Metal alone draws them. An
+            // `cook: mobile`, so the two images side by side show what the cook does. Metal draws all eight in CI. An
             // image that moves with its twin's is re-taken with it, and a look change on terrain, water or foliage is
             // judged on both cooks. They stay few: `cargo xtask golden`'s last line gives their price.
             //

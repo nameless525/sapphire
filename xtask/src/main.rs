@@ -18,6 +18,7 @@ mod content;
 mod counts;
 mod editor;
 mod golden;
+mod golden_android;
 mod layers;
 mod link;
 mod patch;
@@ -215,6 +216,10 @@ Commands:
       draws: they are all in the last shard, and another backend leaves them out. A scene still
       running after --scene-timeout (default 900) is stopped and fails. Each scene's
       output is in target/golden/<scene>.log, and their times in timings.json there.
+  golden-android --device <serial> --references <dir> --out <new dir>
+      Install the dev sandbox with the mobile cook on a physical Android phone. Capture face
+      and terrain on Vulkan with ASTC and compare against this device's reviewed references.
+      Missing coverage or references fail. The command never updates references.
   counts [--update] [--differences <file>] [--walk <name>]... [--walk-timeout <seconds>]
       CI's scale lane (M5 X4): walk the benchmark district's tour (the ci preset, cooked beside
       the content as `bench-content --with-content` does, for desktop and for mobile: the phone
@@ -535,6 +540,13 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
                 shard: shard.as_deref(),
                 scene_timeout,
             })
+        }
+        "golden-android" => {
+            let serial = args.required::<String>("--device")?;
+            let references = args.required::<PathBuf>("--references")?;
+            let out = args.required::<PathBuf>("--out")?;
+            args.finish(false)?;
+            golden_android::run(&serial, &references, &out)
         }
         "counts" => {
             let update = args.flag("--update");

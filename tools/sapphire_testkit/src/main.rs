@@ -121,6 +121,8 @@ Usage:
       power or counters is marked so. --quick runs the arms at 200 frames at 320x180 and each
       sitting a minute. Only complete steps on the same device and build (xtask's fingerprints)
       and with the same manifests resume. `report` checks the original target and mode.
+  sapphire_testkit golden-mobile-args <goldens> <scene>
+      Resolve one mobile scene for the Android device check. Print each sandbox argument on its own line.
   sapphire_testkit measure <with lines.png> <without lines.png> [--region <x,y,width,height>]
       Measure two captures of one shot, drawn with lines and without (the sandbox's
       --outline-distance 0), over the region or the whole image, in output pixels: the
@@ -170,6 +172,7 @@ fn run(args: Vec<OsString>) -> Result<Vec<String>, String> {
         .collect::<Result<Vec<_>, _>>()?;
     match args.first().map(String::as_str) {
         Some("golden" | "store-shots") => {}
+        Some("golden-mobile-args") => return mobile_args(&args[1..]).map(|()| Vec::new()),
         Some("golden-needs") => return golden_needs(args.split_off(1)).map(|()| Vec::new()),
         Some("counts-needs") => {
             let walks = counts::select(&args[1..])?;
@@ -181,7 +184,7 @@ fn run(args: Vec<OsString>) -> Result<Vec<String>, String> {
         Some("phone") => return phone(args.split_off(1)),
         _ => {
             return Err(
-                "expected the `golden`, `golden-needs`, `store-shots`, `counts-needs`, `counts`, `scale`, `phone`, `measure`, \
+                "expected the `golden`, `golden-needs`, `golden-mobile-args`, `store-shots`, `counts-needs`, `counts`, `scale`, `phone`, `measure`, \
                  `compare` or `flashes` command"
                     .into(),
             );
@@ -611,6 +614,40 @@ fn whole_seconds(flag: &str, text: &str) -> Result<Duration, String> {
         Ok(seconds) if seconds > 0 => Ok(Duration::from_secs(seconds)),
         _ => Err(format!("invalid {flag} {text:?}: expected whole seconds from 1")),
     }
+}
+
+/// Android uses `compare`'s default gates and bundles the mobile cook without external fixture paths.
+#[allow(clippy::print_stdout, reason = "one argument per line for xtask")]
+fn mobile_args(args: &[String]) -> Result<(), String> {
+    let [dir, name] = args else { return Err("golden-mobile-args expects a directory and scene".into()) };
+    let scene = scenes::scenes(dir.as_ref())?
+        .into_iter()
+        .find(|scene| &scene.name == name)
+        .ok_or_else(|| format!("no golden scene {name}"))?;
+    if scene.cook != scenes::Cook::Mobile
+        || scene.thresholds != Thresholds::default()
+        || scene
+            .args
+            .iter()
+            .any(|arg| arg.is_empty() || arg.contains(['\r', '\n']) || arg.starts_with("tests/"))
+    {
+        return Err(format!(
+            "{name} requires a mobile scene with default gates and self-contained arguments"
+        ));
+    }
+    for arg in scene.args {
+        println!("{arg}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_android_pair_uses_the_committed_mobile_scenes_and_default_gates() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden");
+    for scene in ["cook-face-mobile-low", "cook-pit-mobile-low"] {
+        mobile_args(&[dir.to_owned(), scene.to_owned()]).unwrap();
+    }
+    assert!(mobile_args(&[dir.to_owned(), "water-falls-mobile-low".to_owned()]).is_err());
 }
 
 /// `measure`: prints one line of the two captures' lines and edges.

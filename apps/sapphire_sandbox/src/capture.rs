@@ -31,7 +31,7 @@
 //! differ by: a code value in a few pixels on Metal with nothing streaming, and more through a zone trip.
 //!
 //! Next to the PNG it writes `<name>.adapter.txt` (`backend=`, `adapter=`, `device_type=`,
-//! `driver=` lines) naming the GPU that rendered it, so golden-image tests
+//! `driver=` lines and, on stage captures, `astc=`) naming the GPU that rendered it, so golden-image tests
 //! (`cargo xtask golden`) compare against the right backend's reference.
 
 use std::fs::File;
@@ -390,7 +390,7 @@ pub(crate) fn game(
     };
     let captured = game_flow::capture::capture(platform.host(), show, &first, &capture, None)?;
     write_png(path, size.0, size.1, &captured.pixels)?;
-    write_adapter_info(path, &captured.adapter)?;
+    write_adapter_info(path, &captured.adapter, None)?;
     tracing::info!(target: LOG_TARGET, path = %path.display(), ?start, first_use = captured.first_use, "the game captured");
     Ok(())
 }
@@ -675,7 +675,7 @@ fn write_capture(
 ) -> Result<(), AppInitError> {
     gpu_failure(gpu).map_err(AppInitError::msg)?;
     write_png(path, width, height, pixels)?;
-    write_adapter_info(path, &gpu.caps().adapter)
+    write_adapter_info(path, &gpu.caps().adapter, Some(gpu.caps().texture_compression_astc))
 }
 
 /// Renders one frame of the scene and reads it back as tightly packed RGBA8 rows.
@@ -701,9 +701,13 @@ pub(crate) fn readback_fits(width: u32, height: u32, largest: u64) -> Result<(),
 }
 
 /// `<capture>.adapter.txt`: which GPU rendered the capture.
-fn write_adapter_info(path: &Path, adapter: &wgpu::AdapterInfo) -> Result<(), AppInitError> {
+fn write_adapter_info(
+    path: &Path,
+    adapter: &wgpu::AdapterInfo,
+    astc: Option<bool>,
+) -> Result<(), AppInitError> {
     let info_path = path.with_extension("adapter.txt");
-    let info = format!(
+    let mut info = format!(
         "backend={}\nadapter={}\ndevice_type={:?}\ndriver={} {}\n",
         adapter.backend.to_str(),
         adapter.name,
@@ -711,6 +715,9 @@ fn write_adapter_info(path: &Path, adapter: &wgpu::AdapterInfo) -> Result<(), Ap
         adapter.driver,
         adapter.driver_info,
     );
+    if let Some(enabled) = astc {
+        info.push_str(if enabled { "astc=true\n" } else { "astc=false\n" });
+    }
     std::fs::write(&info_path, info)
         .map_err(|error| AppInitError::msg(format!("{}: {error}", info_path.display())))
 }

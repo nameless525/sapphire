@@ -29,6 +29,7 @@ the scene alone, and the scene's add-on settings stay out of its extras (`settin
 import contextlib
 import os
 import tomllib
+import uuid
 
 import bpy
 import numpy as np
@@ -139,6 +140,8 @@ def outline_transforms(objects):
     for obj in objects:
         if obj.type != "MESH":
             continue
+        # Mirrored skins export inside out even without an outline layer.
+        transform = normal_transform(obj, objects)
         mesh = obj.data
         layer = mesh.attributes.get(mesh_data.OUTLINE_NORMAL)
         if layer is None or layer.data_type != "FLOAT_VECTOR":
@@ -149,7 +152,6 @@ def outline_transforms(objects):
                 f"{mesh_data.OUTLINE_NORMAL}, which the export must turn into the file's space but can't write "
                 "on linked data: make it local (Object > Relations > Make Local), or export it from its own file"
             )
-        transform = normal_transform(obj, objects)
         key = mesh.as_pointer()
         if key not in found:
             found[key] = (mesh, obj, transform)
@@ -170,17 +172,16 @@ def outline_transforms(objects):
 
 
 @contextlib.contextmanager
-def at_export_frame():
-    """The scene at the frame the exporter gathers at, frame 0 (it asks for the current frame only with
+def at_export_frame(selected_only):
+    """The exported scenes at the frame the exporter gathers at, frame 0 (it asks for the current frame only with
     `export_current_frame`, which `ENGINE_SETTINGS` leaves off), for the block's length, so the transforms read
     here are the ones it writes with; the frame put back after."""
-    scene = bpy.context.scene
-    frame, subframe = scene.frame_current, scene.frame_subframe
-    scene.frame_set(0)
-    try:
+    scenes = [bpy.context.scene] if selected_only else bpy.data.scenes
+    with contextlib.ExitStack() as restore:
+        for scene in scenes:
+            restore.callback(scene.frame_set, scene.frame_current, subframe=scene.frame_subframe)
+            scene.frame_set(0)
         yield
-    finally:
-        scene.frame_set(frame, subframe=subframe)
 
 
 @contextlib.contextmanager
@@ -300,8 +301,7 @@ def hull_previews_off():
 def _writing(filepath):
     """The name a file is written under before it takes its own: hidden, beside it, and still a `.glb` for the
     exporter. A cook skips hidden names, so a watch of the tree never cooks half a file."""
-    folder, name = os.path.split(filepath)
-    return os.path.join(folder, f".{name}.writing.glb")
+    return os.path.join(os.path.dirname(filepath), f".{uuid.uuid4().hex}.writing.glb")
 
 
 def export_glb(filepath, *, selected_only=False, animations=False, images=False, apply_modifiers=False):
@@ -317,7 +317,8 @@ def export_glb(filepath, *, selected_only=False, animations=False, images=False,
     warnings = []
     try:
         with (
-            at_export_frame(),
+            mesh_data.EditSelection(bpy.context),
+            at_export_frame(selected_only),
             marked_scenes(),
             every_materials_data_color(objects, warnings),
             outline_normals_in_gltf_space(objects),
@@ -416,7 +417,7 @@ def _run(operator, context, write, done):
     try:
         setting = foliage.for_export(exported_objects(settings.selected_only))
         written, warnings = write(path, options)
-    except (ValueError, RuntimeError, mesh_data.MeshDataError) as error:
+    except (OSError, ValueError, RuntimeError, mesh_data.MeshDataError) as error:
         operator.report({"ERROR"}, str(error))
         return {"CANCELLED"}
     for warning in warnings:

@@ -370,7 +370,7 @@ def hide_hull(obj):
         obj.data.attributes.remove(layer)
 
 
-class _EditSelection:
+class EditSelection:
     """In edit mode, leaves it for the operator's change and returns after, so the mesh's selection and
     data are current; outside edit mode does nothing."""
 
@@ -413,7 +413,7 @@ class SAPPHIRE_OT_material_id_assign(bpy.types.Operator):
     def execute(self, context):
         mesh = context.active_object.data
         try:
-            with _EditSelection(context) as selection:
+            with EditSelection(context) as selection:
                 assign_material_id(mesh, self.material_id, selection.faces(mesh))
         except MeshDataError as error:
             self.report({"ERROR"}, str(error))
@@ -436,7 +436,7 @@ class SAPPHIRE_OT_material_id_select(bpy.types.Operator):
 
     def execute(self, context):
         mesh = context.active_object.data
-        with _EditSelection(context):
+        with EditSelection(context):
             chosen = material_ids(mesh) == self.material_id
             mesh.polygons.foreach_set("select", chosen)
         return {"FINISHED"}
@@ -466,7 +466,7 @@ class SAPPHIRE_OT_data_color_set(bpy.types.Operator):
     def execute(self, context):
         mesh = context.active_object.data
         try:
-            with _EditSelection(context) as selection:
+            with EditSelection(context) as selection:
                 set_data_channel(mesh, self.channel, self.value, selection.vertices(mesh))
         except MeshDataError as error:
             self.report({"ERROR"}, str(error))
@@ -493,7 +493,7 @@ class SAPPHIRE_OT_outline_normals(bpy.types.Operator):
             self.report({"ERROR"}, "the source is the mesh itself: clear it to weld the mesh's own normals")
             return {"CANCELLED"}
         try:
-            with _EditSelection(context):
+            with EditSelection(context):
                 set_outline_normals(obj, source, context.evaluated_depsgraph_get())
         except MeshDataError as error:
             self.report({"ERROR"}, str(error))
@@ -513,7 +513,7 @@ class SAPPHIRE_OT_outline_normals_clear(bpy.types.Operator):
         return _mesh_poll(context) and OUTLINE_NORMAL in context.active_object.data.attributes
 
     def execute(self, context):
-        with _EditSelection(context):
+        with EditSelection(context):
             clear_outline_normals(context.active_object.data)
         return {"FINISHED"}
 
@@ -534,7 +534,7 @@ class SAPPHIRE_OT_hull_preview(bpy.types.Operator):
 
     def execute(self, context):
         obj = context.active_object
-        with _EditSelection(context):
+        with EditSelection(context):
             if self.show:
                 show_hull(obj, context.scene.sapphire.hull_pixel)
             else:

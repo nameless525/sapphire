@@ -492,7 +492,7 @@ mod backend {
     /// asks the backend to watch is kept for the test to read.
     #[cfg(test)]
     #[derive(Clone)]
-    pub(crate) struct Script(std::sync::Arc<std::sync::Mutex<Scripted>>);
+    pub(crate) struct Script(Arc<std::sync::Mutex<Scripted>>);
 
     #[cfg(test)]
     struct Scripted {
@@ -508,7 +508,7 @@ mod backend {
     impl Script {
         pub(super) fn new(debounce: Duration, max_wait: Duration) -> Self {
             let debounce = Debounce::new(debounce, max_wait);
-            Self(std::sync::Arc::new(std::sync::Mutex::new(Scripted {
+            Self(Arc::new(std::sync::Mutex::new(Scripted {
                 now: Duration::ZERO,
                 debounce,
                 reports: Vec::new(),

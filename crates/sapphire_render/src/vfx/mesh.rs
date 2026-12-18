@@ -200,34 +200,10 @@ impl GpuVfxMesh {
 /// The patterns at each level of a square of `size`: `VfxPattern::ALL`'s layers, each level a mean of the one
 /// above, down to one texel. Generated in code, so no art is involved.
 fn generate_patterns(size: u32) -> Vec<Vec<Vec<u8>>> {
-    let levels = u32::BITS - size.leading_zeros();
     VfxPattern::ALL
-        .map(|pattern| {
-            let at = |index: u32| (index as f32 + 0.5) / size as f32;
-            let mut mips: Vec<Vec<f32>> = Vec::with_capacity(levels as usize);
-            mips.push(
-                (0..size)
-                    .flat_map(|y| (0..size).map(move |x| (x, y)))
-                    .map(|(x, y)| pattern.coverage(at(x), at(y)))
-                    .collect(),
-            );
-            for level in 1..levels {
-                let side = (size >> level).max(1) as usize;
-                let above = &mips[level as usize - 1];
-                let mut mip = Vec::with_capacity(side * side);
-                for y in 0..side {
-                    for x in 0..side {
-                        let texel = |dx: usize, dy: usize| above[(2 * y + dy) * (2 * side) + 2 * x + dx];
-                        mip.push((texel(0, 0) + texel(1, 0) + texel(0, 1) + texel(1, 1)) * 0.25);
-                    }
-                }
-                mips.push(mip);
-            }
-            mips.into_iter()
-                .map(|mip| mip.into_iter().map(|value| (value * 255.0).round() as u8).collect())
-                .collect()
-        })
-        .to_vec()
+        .into_iter()
+        .map(|pattern| super::coverage_mips(size, |u, v| pattern.coverage(u, v)))
+        .collect()
 }
 
 /// The patterns on the GPU, every level uploaded.

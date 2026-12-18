@@ -924,3 +924,16 @@ fn a_non_unicode_tile_name_still_takes_a_side_whole() {
     assert_eq!(code, Some(1), "{said}");
     assert_eq!(merged, b"ours\n");
 }
+
+#[test]
+fn a_multiline_name_stays_on_one_marker_line_and_still_resolves() {
+    let base = YARD.replace(r#"id: "gate""#, r#"id: "gate\nwest""#);
+    let ours = base.replace("turn: 30.0,", "turn: 40.0,");
+    let theirs = base.replace("turn: 30.0,", "turn: 50.0,");
+    let merged = merge(Path::new(ZONE), &base, &ours, &theirs);
+    let mark = sapphire_document::merge::unresolved(&merged.text).expect("marker");
+    let named =
+        path("placements").join(Step::Key("gate\nwest".to_owned())).join(Step::Field("turn".to_owned()));
+    assert_eq!(mark.at, Some(named));
+    assert!(merged.text.lines().any(|line| line == r#"<<<<<<< ours: placements["gate\nwest"].turn"#));
+}

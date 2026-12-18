@@ -2527,6 +2527,9 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
 }
 
 #[cfg(test)]
+mod day;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

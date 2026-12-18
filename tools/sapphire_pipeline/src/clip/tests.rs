@@ -934,6 +934,35 @@ fn root_motion_holds_its_bound_on_a_rig_modeled_off_the_origin() {
     }
 }
 
+#[test]
+fn a_reflected_root_keeps_its_authored_axes() {
+    for scale in [Vec3::ONE, Vec3::new(1.0, -1.0, 1.0), Vec3::new(-1.0, 1.0, -1.0)] {
+        let mut skeleton = chain(1);
+        skeleton.rest[0].scale = scale.to_array();
+        let rest = skeleton.to_cooked().unwrap();
+        let rig = Skeleton::read(&rest).unwrap();
+        let mut sampled = SampledClip {
+            name: "reflection".into(),
+            rate: 60,
+            ticks: 2,
+            translations: vec![],
+            rotations: vec![],
+            scales: vec![],
+            weights: vec![],
+            root: None,
+        };
+        lift_root(&mut sampled, &skeleton, 0, RootTranslation::Ground, RootRotation::Yaw).unwrap();
+        let bytes = read(&cooked(&sampled, &skeleton, &ReductionError::default()));
+        let clip = Clip::read(&bytes).unwrap();
+        for tick in [0.0, 1.0, 2.0] {
+            let model = root_of(clip, tick) * model_of(&sample_pose(clip, rig, tick), rig)[0];
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                assert!(model.transform_vector3(axis).distance(axis * scale) < 1e-5);
+            }
+        }
+    }
+}
+
 /// A bone that doesn't move lifts nothing, and the clip's root is a held identity.
 #[test]
 fn a_still_root_lifts_nothing() {

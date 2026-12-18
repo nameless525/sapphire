@@ -506,11 +506,18 @@ pub fn retarget(
 
     let target_hips = target.map.joint(HumanBone::Hips).map(usize::from);
     let hips_pair = target_hips.zip(source.map.joint(HumanBone::Hips).map(usize::from));
-    // A model-space offset of the hips in their parent's space: the parent holds still, as joints
-    // above the hips do, since no bone maps them.
-    let to_parent = target_hips
-        .and_then(|hips| parent_of(target.skeleton, hips))
-        .map_or(Affine3::IDENTITY, |parent| target_rest[parent].inverse());
+    // A followed joint above the hips may turn. Place the full model point in its current
+    // frame, preserving the rest offset calculation for stationary parents.
+    let hips_local = |hips: usize, offset: Vec3, model: &[Affine3]| {
+        let rest = Vec3::from(target.skeleton.rest[hips].translation);
+        let Some(parent) = parent_of(target.skeleton, hips) else { return rest + offset };
+        let inverse = model[parent].inverse();
+        if model[parent] == target_rest[parent] {
+            rest + inverse.transform_vector3(offset)
+        } else {
+            inverse.transform_point3(target_rest[hips].translation + offset)
+        }
+    };
 
     let count = usize::from(sampled.ticks) + 1;
     let mut rotations: BTreeMap<u16, Vec<Quat>> = BTreeMap::new();
@@ -543,7 +550,6 @@ pub fn retarget(
             source_model[joint] = parent.map_or(affine, |parent| source_model[parent] * affine);
         }
 
-        let hips_rest = |hips: usize| Vec3::from(target.skeleton.rest[hips].translation);
         let mut offset = hips_pair.map_or(Vec3::ZERO, |(_, from)| {
             (source_model[from].translation - source_rest[from].translation) * scale
         });
@@ -576,7 +582,7 @@ pub fn retarget(
                 local
             };
             let translation = if Some(joint) == target_hips {
-                hips_rest(joint) + to_parent.transform_vector3(offset)
+                hips_local(joint, offset, &target_model)
             } else {
                 Vec3::from(target.skeleton.rest[joint].translation)
             };
@@ -596,7 +602,7 @@ pub fn retarget(
             offset.y += wanted - lowest(&target_soles, &target_model);
         }
         if let Some(hips) = target_hips {
-            let at = hips_rest(hips) + to_parent.transform_vector3(offset);
+            let at = hips_local(hips, offset, &target_model);
             if !at.is_finite() {
                 return Err(RetargetError::NonFinite { tick });
             }

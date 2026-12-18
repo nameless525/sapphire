@@ -224,6 +224,31 @@ const UNGROUNDED: RetargetOptions = RetargetOptions {
 };
 
 #[test]
+fn following_a_parent_above_the_hips_preserves_model_motion_and_grounding() {
+    let (skeleton, map) = rig(&[
+        ("Root", None, [0.0; 3], Quat::IDENTITY, None),
+        ("Hips", Some(0), [0.0, 1.0, 0.0], Quat::IDENTITY, Some(Hips)),
+        ("Foot", Some(1), [0.0; 3], Quat::IDENTITY, Some(LeftFoot)),
+    ]);
+    let body = Rig { skeleton: &skeleton, map: &map };
+    for (turn, ground) in [
+        (Quat::IDENTITY, false),
+        (Quat::from_rotation_y(QUARTER), false),
+        (Quat::IDENTITY, true),
+        (Quat::from_rotation_x(QUARTER), true),
+    ] {
+        let mut clip = turned(still(1), &[(0, turn)]);
+        clip.translations.push((1, vec![Vec3::new(0.5, 1.0, 0.0); 2]));
+        let options = RetargetOptions { scale: Some(1.0), ground, follow: vec!["Root".into()], ..UNGROUNDED };
+        let out = retarget(&clip, body, body, &options).unwrap();
+        let (input, output) = (pose(&clip, &skeleton, 0), pose(&out, &skeleton, 0));
+        for joint in [1, 2] {
+            assert!(at(&input, joint).distance(at(&output, joint)) < 1e-5, "{turn:?} joint {joint}");
+        }
+    }
+}
+
+#[test]
 fn the_scale_is_the_ratio_of_the_rigs_legs() {
     let (source_skeleton, source_map) = source_rig();
     let (target_skeleton, target_map) = target_rig();

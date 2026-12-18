@@ -134,7 +134,8 @@ use crate::keypose;
 /// 6: root motion's turn holds its bound on a rig off the origin, and a joint named by a name two joints
 /// share is an error, where it took the first.
 /// 7: contacts, events and the report, in a version 2 clip (M6 A1).
-pub const COOKER: Stage = Stage { name: "sclip", version: 7 };
+/// 8: preserve signed scales on root extraction and place the hips under their animated parent.
+pub const COOKER: Stage = Stage { name: "sclip", version: 8 };
 
 /// The `.sskel` writer. Bump its version whenever it changes output for the same import.
 pub const SKELETON_COOKER: Stage = Stage { name: "sskel", version: 1 };
@@ -531,6 +532,7 @@ pub fn lift_root(
         models.push(parent * local(sampled, index, tick));
     }
 
+    let scales = sampled.scales.iter().find(|(id, _)| *id == joint);
     let (_, first_rotation, first_position) = models[0].to_scale_rotation_translation();
     let mut root_translation = Vec::with_capacity(count);
     let mut root_rotation = Vec::with_capacity(count);
@@ -550,7 +552,14 @@ pub fn lift_root(
             RootTranslation::All => moved,
         };
         let root = Affine3::from_rotation_translation(turn, lifted);
-        let residual = parents[tick].inverse() * root.inverse() * models[tick];
+        let mut residual = parents[tick].inverse() * root.inverse() * models[tick];
+        // Decomposition puts a reflection on X. The clip keeps the original signed scales,
+        // so remove their signs first or the compensating half turn would play on top.
+        let scale = scales.map_or_else(|| Vec3::from(skeleton.rest[index].scale), |(_, track)| track[tick]);
+        let signs = scale.signum();
+        residual.matrix3.x_axis *= signs.x;
+        residual.matrix3.y_axis *= signs.y;
+        residual.matrix3.z_axis *= signs.z;
         let (_, kept_rotation, kept_translation) = residual.to_scale_rotation_translation();
         root_translation.push(lifted);
         root_rotation.push(turn);

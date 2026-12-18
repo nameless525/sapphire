@@ -92,6 +92,8 @@ pub struct ColliderGround {
     /// The closed solids among them (boxes, spheres' and capsules' prisms; not meshes, which have no underside),
     /// each its footprint's bounds and all its faces: what water stands outside of (M6 W3a).
     solids: Vec<Solid>,
+    /// The closed solids whose bounds reach each bucket, in input order.
+    solid_buckets: BTreeMap<(i64, i64), Vec<usize>>,
 }
 
 /// A closed, convex collider: its footprint's bounds on the ground plane, its lowest and highest corners' heights
@@ -147,12 +149,24 @@ impl ColliderGround {
                 Solid { low, high, bottom, top, faces }
             })
             .collect();
+        for (index, solid) in ground.solids.iter().enumerate() {
+            if !solid.faces.is_empty() {
+                for bucket in buckets(solid.low, solid.high)? {
+                    ground.solid_buckets.entry(bucket).or_default().push(index);
+                }
+            }
+        }
         Ok(ground)
     }
 
     /// The ground of `triangles`: those that face up, as `colliders_to_triangles` writes a top.
     pub fn new(triangles: &[Triangle]) -> Result<Self, ZoneCookError> {
-        let mut ground = Self { triangles: Vec::new(), buckets: BTreeMap::new(), solids: Vec::new() };
+        let mut ground = Self {
+            triangles: Vec::new(),
+            buckets: BTreeMap::new(),
+            solids: Vec::new(),
+            solid_buckets: BTreeMap::new(),
+        };
         for triangle in triangles {
             let corners = triangle.map(|corner| corner.map(f64::from));
             if up(&corners) <= 0.0 {
@@ -221,6 +235,11 @@ impl ColliderGround {
         if self.in_solid(x, z, surface) {
             return (None, true);
         }
+        self.under_faces(x, z, surface)
+    }
+
+    /// As [`Self::under`] after the caller has already ruled out a solid interior.
+    pub(super) fn under_faces(&self, x: f32, z: f32, surface: f32) -> (Option<f64>, bool) {
         let surface = f64::from(surface);
         let (mut bed, mut covered) = (None::<f64>, false);
         for (height, _) in self.faces_at(x, z) {
@@ -244,7 +263,11 @@ impl ColliderGround {
     /// Whether the point of a water surface at `surface` over `(x, z)` lies inside a closed solid: land, whatever
     /// lies under it (M6 W3a; the terrain's bed reads it too, M6 W13a).
     pub fn in_solid(&self, x: f32, z: f32, surface: f32) -> bool {
-        self.solids.iter().any(|solid| solid.holds(f64::from(x), f64::from(surface), f64::from(z)))
+        let (x, z) = (f64::from(x), f64::from(z));
+        let bucket = ((x / BUCKET).floor() as i64, (z / BUCKET).floor() as i64);
+        self.solid_buckets.get(&bucket).is_some_and(|indices| {
+            indices.iter().any(|&index| self.solids[index].holds(x, f64::from(surface), z))
+        })
     }
 }
 
@@ -284,6 +307,11 @@ impl ColliderGround {
         }
         nearest.map(f64::sqrt)
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static SOLID_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Solid {
@@ -332,6 +360,8 @@ impl Solid {
     /// Whether `(x, y, z)` lies in it, its faces included: between the lowest and the highest of its faces over
     /// `(x, z)`, as a vertical line meets a convex solid. Sums, products and quotients, as `faces_at`'s.
     fn holds(&self, x: f64, y: f64, z: f64) -> bool {
+        #[cfg(test)]
+        SOLID_TESTS.set(SOLID_TESTS.get() + 1);
         if !(self.low[0] <= x && x <= self.high[0] && self.low[1] <= z && z <= self.high[1]) {
             return false;
         }

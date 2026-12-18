@@ -130,6 +130,10 @@ pub fn check(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
             entry.push(Claimant { field: field.clone(), prefab, transform });
         }
     }
+    // Each plane adds at most one vertex to a convex polygon. Reuse both buffers
+    // across all six planes, every claimant's triangles and all claimed volumes.
+    let mut polygon = Vec::with_capacity(3 + 6);
+    let mut clipped = Vec::with_capacity(3 + 6);
     for (name, claimants) in &claimed {
         let collider = set.colliders.iter().find(|collider| collider.name == *name).expect("found above");
         // Each by the document that holds it (M6 T8b).
@@ -155,15 +159,18 @@ pub fn check(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
         for claimant in claimants {
             let triangles = plan.triangles(claimant.prefab, &claimant.field)?;
             for triangle in triangles.iter() {
-                let mut polygon: Vec<Vec3> = triangle
-                    .iter()
-                    .map(|&corner| volume.local(claimant.transform.transform_point3(corner)))
-                    .collect();
+                polygon.clear();
+                polygon.extend(
+                    triangle.iter().map(|&corner| volume.local(claimant.transform.transform_point3(corner))),
+                );
                 for axis in 0..3 {
-                    polygon = clip_plane(&polygon, |point| point[axis] + reach[axis]);
-                    polygon = clip_plane(&polygon, |point| reach[axis] - point[axis]);
+                    clip_plane(&polygon, &mut clipped, |point| point[axis] + reach[axis]);
+                    clip_plane(&clipped, &mut polygon, |point| reach[axis] - point[axis]);
+                    if polygon.is_empty() {
+                        break;
+                    }
                 }
-                for point in polygon {
+                for &point in &polygon {
                     least = least.min(point);
                     most = most.max(point);
                 }
@@ -190,8 +197,8 @@ pub fn check(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
 }
 
 /// Sutherland–Hodgman against one plane: what of `polygon` has `distance(point) >= 0`.
-fn clip_plane(polygon: &[Vec3], distance: impl Fn(Vec3) -> f32) -> Vec<Vec3> {
-    let mut out = Vec::with_capacity(polygon.len() + 1);
+fn clip_plane(polygon: &[Vec3], out: &mut Vec<Vec3>, distance: impl Fn(Vec3) -> f32) {
+    out.clear();
     for k in 0..polygon.len() {
         let (a, b) = (polygon[k], polygon[(k + 1) % polygon.len()]);
         let (da, db) = (distance(a), distance(b));
@@ -202,5 +209,4 @@ fn clip_plane(polygon: &[Vec3], distance: impl Fn(Vec3) -> f32) -> Vec<Vec3> {
             out.push(a + (b - a) * (da / (da - db)));
         }
     }
-    out
 }

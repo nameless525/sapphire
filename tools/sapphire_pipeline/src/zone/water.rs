@@ -234,7 +234,7 @@ impl<'a> WaterGround<'a> {
             return (None, true);
         }
         let (mut bed, mut covered) =
-            self.colliders.map_or((None, false), |colliders| colliders.under(x, z, surface));
+            self.colliders.map_or((None, false), |colliders| colliders.under_faces(x, z, surface));
         if let Some(height) = self.terrain.and_then(|terrain| terrain.height_at(x, z)) {
             let height = f64::from(height);
             if height > f64::from(surface) {
@@ -2365,6 +2365,31 @@ mod tests {
                 assert_eq!(cook.join().expect("cooks")[..], alone[..], "the same bytes beside others");
             }
         });
+    }
+
+    #[test]
+    fn water_checks_only_local_solids_and_checks_them_once() {
+        use crate::zone::scatter::SOLID_TESTS;
+
+        let solids: Vec<Vec<Triangle>> = (0..64)
+            .map(|index| {
+                let x = 2.0 + 16.0 * index as f32;
+                rectangle([x, 2.0], [x + 2.0, 4.0], 2.0)
+                    .into_iter()
+                    .chain(rectangle([x, 2.0], [x + 2.0, 4.0], -2.0))
+                    .collect()
+            })
+            .collect();
+        let bed = rectangle([-20.0, -20.0], [20.0, 20.0], -1.0);
+        let ground = ColliderGround::with_solids(&bed, &solids).unwrap();
+        let water = WaterGround::of(&ground);
+        SOLID_TESTS.set(0);
+        assert_eq!(water.under(5.0, 3.0, 0.0), (Some(-1.0), false));
+        assert_eq!(SOLID_TESTS.replace(0), 1);
+        assert_eq!(water.under(3.0, 3.0, 0.0), (None, true));
+        assert_eq!(SOLID_TESTS.replace(0), 1);
+        assert_eq!(water.under(-3.0, 3.0, 0.0), (Some(-1.0), false));
+        assert_eq!(SOLID_TESTS.get(), 0);
     }
 
     /// A rock standing on the bed through the surface is land: no depth there, and the shore's distance runs to

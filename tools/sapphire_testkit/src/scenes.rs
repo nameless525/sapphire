@@ -743,8 +743,17 @@ pub(crate) fn run_with_deadline(
 ) -> io::Result<Option<ExitStatus>> {
     let stdout = File::create(log)?;
     let stderr = stdout.try_clone()?;
-    let mut child = command.stdin(Stdio::null()).stdout(stdout).stderr(stderr).spawn()?;
-    let waited = wait_with_deadline(&mut child, timeout);
+    run_redirected(command.stdout(stdout).stderr(stderr), timeout, || false)
+}
+
+/// Poll a command whose output goes to files, stopping early if its measurement window closes.
+pub(crate) fn run_redirected(
+    command: &mut Command,
+    timeout: Duration,
+    ended: impl Fn() -> bool,
+) -> io::Result<Option<ExitStatus>> {
+    let mut child = command.stdin(Stdio::null()).spawn()?;
+    let waited = wait_with_deadline(&mut child, timeout, ended);
     if waited.is_err() {
         // Never leave it running.
         let _ = child.kill();
@@ -753,7 +762,11 @@ pub(crate) fn run_with_deadline(
     waited
 }
 
-fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
+fn wait_with_deadline(
+    child: &mut Child,
+    timeout: Duration,
+    ended: impl Fn() -> bool,
+) -> io::Result<Option<ExitStatus>> {
     let clock = Stopwatch::start();
     let mut delay = FIRST_POLL;
     loop {
@@ -761,7 +774,7 @@ fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option
             return Ok(Some(status));
         }
         let elapsed = clock.elapsed();
-        if elapsed >= timeout {
+        if elapsed >= timeout || ended() {
             // An error means it exited meanwhile; the wait reaps it either way.
             let _ = child.kill();
             child.wait()?;

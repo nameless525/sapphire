@@ -104,7 +104,9 @@ pub(crate) fn yaw_limit(tan_x: f32, depth: f32, distance: f32, reach: f32) -> f3
     let reach = reach.max(1e-3);
     let side = half_angle.sin() * distance / reach;
     let across = if side >= 1.0 { PI } else { half_angle + side.asin() };
-    let deep = ((depth - distance) / reach).clamp(-1.0, 1.0).acos();
+    // No limit is exactly PI. A runtime acos(-1) can round one step below it.
+    let ratio = (depth - distance) / reach;
+    let deep = if ratio <= -1.0 { PI } else { ratio.min(1.0).acos() };
     across.min(deep)
 }
 
@@ -207,6 +209,9 @@ mod tests {
         let (depth, distance, reach) = (5.0, 6.0, 3.0);
         let limit = yaw_limit(10.0, depth, distance, reach);
         assert!((distance + reach * limit.cos() - depth).abs() < 1e-3, "{limit}");
+        let boundary = std::hint::black_box(distance - reach);
+        assert_eq!(yaw_limit(10.0, boundary, distance, reach), PI);
+        assert!(yaw_limit(10.0, boundary + 0.01, distance, reach) < PI);
         assert_eq!(yaw_limit(10.0, 2.0, distance, reach), PI, "it can't get that close");
         assert_eq!(yaw_limit(10.0, 20.0, distance, reach), 0.0, "it needs to be dead ahead");
     }

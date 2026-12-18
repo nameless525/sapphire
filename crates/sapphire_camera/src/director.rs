@@ -350,7 +350,8 @@ impl Angle {
             self.goal = None;
             return;
         }
-        let goal = self.heading + pull.turn / pull.rate;
+        let turn = if snap { pull.full_turn } else { pull.turn };
+        let goal = self.heading + turn / pull.rate;
         let step = if snap {
             goal - self.heading
         } else {
@@ -386,6 +387,8 @@ impl Angle {
 /// scales with its weight, so one fading in or out never jumps.
 #[derive(Clone, Copy, Debug, Default)]
 struct Pull {
+    /// A cut lands on the actual goal. Only steering limits each rig's turn.
+    full_turn: f32,
     turn: f32,
     rate: f32,
     /// A pull is held to [`MOST_PULL`], so its goal moves along with the angle: not a goal to ramp toward.
@@ -395,6 +398,7 @@ struct Pull {
 impl Pull {
     /// A pull of `turn` radians (the short way to its goal) at `rate` per second.
     fn add(&mut self, turn: f32, rate: f32) {
+        self.full_turn += turn * rate;
         self.turn += turn.clamp(-MOST_PULL, MOST_PULL) * rate;
         self.rate += rate;
         self.held |= turn.abs() > MOST_PULL;

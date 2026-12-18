@@ -23,6 +23,38 @@ fn wrapped(angle: f32) -> f32 {
     sapphire_math::det::wrap_angle(angle)
 }
 
+#[test]
+fn a_cut_lands_on_the_rigs_goal_even_across_a_large_turn() {
+    let world = open_ground();
+    for rig in [Rig::Glide, Rig::Swim, Rig::Climb, Rig::LockOn, Rig::Combat] {
+        let moment = match rig {
+            Rig::LockOn | Rig::Combat => Moment::against(Vec3::ZERO, Vec3::Z * 10.0),
+            Rig::Climb => Moment::climbing(Vec3::ZERO, Vec3::NEG_Z),
+            _ => Moment::alone(Vec3::ZERO),
+        };
+        for rate in common::RATES {
+            let mut frame = moment.frame(1.0 / rate as f32);
+            frame.aspect = 4.0 / 3.0;
+            let mut camera = director();
+            camera.set_rig(rig, true);
+            for yaw in [-3.0, -0.9, 1.1, 3.0, 3.3] {
+                camera.look_from(yaw, 0.2);
+                camera.cut();
+                let pose = camera.update(&frame, &world);
+                if let Some(target) = frame.target {
+                    let point = pose.view().transform_point3(target.position + Vec3::Y);
+                    assert!(
+                        point.x.abs() < -point.z * (pose.fov_y * 0.5).tan() * frame.aspect,
+                        "{rig:?} at {yaw}: {point}"
+                    );
+                } else {
+                    assert!(yaw_of(&pose).abs() < 1e-4, "{rig:?} at {yaw}");
+                }
+            }
+        }
+    }
+}
+
 /// Look input adds to the yaw and pitch, as `CombatControls::look` gives them: a stick pushed right is a
 /// negative yaw, which turns the view right.
 #[test]

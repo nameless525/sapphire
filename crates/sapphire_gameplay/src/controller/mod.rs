@@ -814,6 +814,7 @@ pub(crate) fn move_characters(
     library: Res<'_, MoveLibrary>,
     mut characters: ResMut<'_, CharacterWorld>,
     zone: Option<Res<'_, SimZone>>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut actors: Query<'_, '_, MovedCharacter>,
 ) {
     let stopwatch = Stopwatch::start();
@@ -860,6 +861,7 @@ pub(crate) fn move_characters(
             &input,
             clock.0.last_delta(),
             &mut casts,
+            legacy.is_some(),
         );
         characters.climb_casts += u64::from(casts);
         let entered = !in_water(was) && in_water(controller.state.traversal);

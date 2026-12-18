@@ -1903,3 +1903,50 @@ fn a_held_ledge_restores_the_original_ground_normal() {
     rig.drive(ControllerDrive::strike(Vec3::X * 0.1));
     assert!((rig.feet().x - 0.1).abs() < 0.0001);
 }
+
+#[test]
+fn a_swim_start_and_a_plunge_integrate_across_substeps_and_honour_facing() {
+    use sapphire_zone::{WaterKind, WaterSample, WaterSurface};
+
+    let run = |parts, face, vertical, stick| {
+        let mut rig = Rig::new(vec![], Vec3::ZERO);
+        let p = rig.profile.authored();
+        let water = WaterSample {
+            surface_y: p.swim_depth * p.height + 0.00001,
+            flow: [0.0; 2],
+            body: 0,
+            kind: WaterKind::Lake,
+            surface: WaterSurface::Liquid,
+            swim: true,
+            depth: Some(10.0),
+        };
+        let input = ControllerInput {
+            drive: ControllerDrive { face, ..ControllerDrive::NONE },
+            water: Some(water),
+            stick,
+            jump: false,
+        };
+        rig.state.velocity.y = vertical;
+        for _ in 0..parts {
+            step_controller(
+                &mut rig.world,
+                BODY,
+                &mut rig.transform,
+                &mut rig.state,
+                &rig.profile,
+                &input,
+                SimDuration::from_subticks(TICK.as_subticks() / parts),
+            )
+            .unwrap();
+        }
+        assert_eq!(rig.state.traversal, sapphire_gameplay::TraversalMode::Swimming);
+        rig
+    };
+    let whole = run(1, None, -10.0, RIGHT);
+    let split = run(2, None, -10.0, RIGHT);
+    assert!(whole.feet().abs_diff_eq(split.feet(), 1e-5));
+    assert!(whole.state.velocity.abs_diff_eq(split.state.velocity, 1e-5));
+    assert!(whole.transform.yaw > 0.0);
+    assert!(run(1, Some(-1.0), -10.0, RIGHT).transform.yaw < 0.0);
+    assert!(run(1, None, 0.0, Vec2::ZERO).feet().length() < 1e-4);
+}

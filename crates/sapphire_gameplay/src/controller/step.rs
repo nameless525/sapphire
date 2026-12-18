@@ -73,7 +73,7 @@ pub fn step_controller(
     input: &ControllerInput,
     delta: SimDuration,
 ) -> Result<(), WorldError> {
-    step_counting(world, body, transform, state, profile, input, delta, &mut 0)
+    step_counting(world, body, transform, state, profile, input, delta, &mut 0, false)
 }
 
 /// [`step_controller`], adding to `casts` what a climb's tick casts (M6 A16a): the ground's probes aren't
@@ -88,6 +88,7 @@ pub(super) fn step_counting(
     input: &ControllerInput,
     delta: SimDuration,
     casts: &mut u32,
+    legacy: bool,
 ) -> Result<(), WorldError> {
     if world.body_pose(body).is_none() {
         return Err(WorldError::UnknownBody(body));
@@ -110,7 +111,7 @@ pub(super) fn step_counting(
         climb::let_go(state);
     }
     if let Some(water) = in_water(state, profile, world, body, input, delta)? {
-        return swim_tick(world, body, transform, state, profile, input, &water, delta);
+        return swim_tick(world, body, transform, state, profile, input, &water, delta, legacy);
     }
     let mut gliding = state.traversal == TraversalMode::Gliding && state.mode == GroundMode::Airborne;
     if gliding && (!input.drive.locomotion || tires(state, profile, delta)) {
@@ -193,13 +194,8 @@ pub(super) fn step_counting(
     }
 
     // A glide's facing is its heading, which its steering turned at its own rate.
-    let facing = if gliding {
-        None
-    } else {
-        drive.face.or_else(|| (want != Vec3::ZERO).then(|| det::yaw_of_direction(want)))
-    };
-    if let Some(target) = facing {
-        transform.yaw = det::turn_towards(transform.yaw, target, profile.turn_rate() * dt);
+    if !gliding {
+        turn(transform, profile, drive.face, want, dt);
     }
     let rotation = det::quat_from_rotation_y(transform.yaw);
     if rotation != tick.rotation {
@@ -261,6 +257,7 @@ fn swim_tick(
     input: &ControllerInput,
     water: &WaterSample,
     delta: SimDuration,
+    legacy: bool,
 ) -> Result<(), WorldError> {
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     let dt = delta.as_secs_f32();
@@ -268,20 +265,20 @@ fn swim_tick(
     let stick = if !moved && input.stick.is_finite() { input.stick } else { Vec2::ZERO };
     let feet = pose.position.y - profile.feet_to_center().y;
     state.mode = GroundMode::Airborne;
-    state.velocity = swim::velocity(state, profile, water, stick, feet, dt);
-    let mut motion = state.velocity * dt;
+    let drive = sanitized(&input.drive);
+    let (velocity, travel) = swim::motion(state, profile, water, stick, feet, dt);
+    state.velocity = velocity;
+    // Earlier recordings applied the final velocity throughout even an accelerating step.
+    let mut motion = if legacy { velocity * dt } else { travel };
     if moved {
-        let table = sanitized(&input.drive).root_motion;
+        let table = drive.root_motion;
         state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
         motion = Vec3::new(table.x, motion.y, table.z);
     }
     let mut tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
     tick.slide(state, motion, false)?;
-    if stick != Vec2::ZERO {
-        let want = Vec3::new(stick.x, 0.0, stick.y);
-        transform.yaw =
-            det::turn_towards(transform.yaw, det::yaw_of_direction(want), profile.turn_rate() * dt);
-    }
+    let facing = if legacy { None } else { drive.face };
+    turn(transform, profile, facing, Vec3::new(stick.x, 0.0, stick.y), dt);
     let rotation = det::quat_from_rotation_y(transform.yaw);
     if rotation != tick.rotation {
         tick.rotation = rotation;
@@ -289,6 +286,12 @@ fn swim_tick(
     }
     transform.position = tick.center - profile.feet_to_center();
     Ok(())
+}
+
+fn turn(transform: &mut ActorTransform, profile: &ResolvedProfile, face: Option<f32>, want: Vec3, dt: f32) {
+    if let Some(target) = face.or_else(|| (want != Vec3::ZERO).then(|| det::yaw_of_direction(want))) {
+        transform.yaw = det::turn_towards(transform.yaw, target, profile.turn_rate() * dt);
+    }
 }
 
 /// A drive with anything that can't be applied made safe: the world refuses non-finite motion, and

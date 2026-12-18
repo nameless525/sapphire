@@ -159,19 +159,25 @@ pub(super) fn leave(state: &mut ControllerState) {
     state.traversal = TraversalMode::None;
 }
 
-/// A swimming tick's velocity: across toward the stick's at the swim's speed, and up or down toward where its
-/// feet hold, from feet at height `feet` in `water`. `dt` is the tick's, in seconds.
-pub(super) fn velocity(
+/// Final velocity and displacement toward the stick and the swim line over `dt` seconds.
+pub(super) fn motion(
     state: &ControllerState,
     profile: &ResolvedProfile,
     water: &WaterSample,
     stick: Vec2,
     feet: f32,
     dt: f32,
-) -> Vec3 {
+) -> (Vec3, Vec3) {
     let p = profile.authored();
     let stick = stick.clamp_length_max(1.0) * p.swim_speed;
-    let across = move_towards(Vec2::new(state.velocity.x, state.velocity.z), stick, p.acceleration * dt);
+    let before = Vec2::new(state.velocity.x, state.velocity.z);
+    let change = stick - before;
+    let distance = change.length();
+    let limit = p.acceleration * dt;
+    let across = if distance <= limit { stick } else { before + change * (limit / distance) };
+    // A constant acceleration only lasts until the requested speed is reached.
+    let accelerating = (distance / p.acceleration).min(dt);
+    let travel = across * dt + (before - across) * (0.5 * accelerating);
     let (target, speed) = if state.traversal == TraversalMode::Diving {
         let floor = water.depth.map_or(f32::NEG_INFINITY, |depth| water.surface_y - depth);
         ((floor + FLOOR_CLEARANCE).max(water.surface_y - DEEPEST), DIVE_SPEED)
@@ -187,13 +193,12 @@ pub(super) fn velocity(
     } else {
         reach
     };
-    Vec3::new(across.x, up, across.y)
-}
-
-fn move_towards(from: Vec2, to: Vec2, max_step: f32) -> Vec2 {
-    let between = to - from;
-    let distance = between.length();
-    if distance <= max_step { to } else { from + between * (max_step / distance) }
+    let mut rise = up * dt;
+    if state.velocity.y.abs() > speed {
+        let braking = ((reach - state.velocity.y).abs() / PLUNGE_BRAKE).min(dt);
+        rise += (state.velocity.y - up) * (0.5 * braking);
+    }
+    (Vec3::new(across.x, up, across.y), Vec3::new(travel.x, rise, travel.y))
 }
 
 #[test]

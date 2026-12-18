@@ -4,6 +4,8 @@
 
 `player.moves.ron` holds the moves' numbers, and **they're tuned in the file**, in the timeline editor (`cargo xtask editor`) or by hand. This tool wrote its first draft and rewrites it only when asked with `--write-numbers`, which refuses to replace a file changed since it last wrote it. Nothing here can throw tuning away without `--force`.
 
+The player, cutscene, locomotion and hero reaction writers create missing key-pose sidecars. They verify the source ID and rig and preserve existing sidecars byte for byte, including extra rigs, events, contacts, reduction settings and comments. A new side variant inherits the row's `also` rigs. Keep both lists in sync when editing them.
+
 An incomplete comment, literal or delimiter structure refuses a numbers write, including a forced one, because its movement cannot be safely recovered. Unchanged key-pose documents, metadata and the ownership stamp keep their modification times.
 
 Its fighter's `movement` section, how the character moves, was never this tool's. `--write-numbers` carries over what the file holds, word for word, forced or not, writes today's numbers only into a file with none, and leaves the section out of the digest, so tuning it is no edit to refuse.

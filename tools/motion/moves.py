@@ -6,9 +6,7 @@ With no flag it writes nothing, and prints what `Move.check` finds in each move,
 `--write` writes the key-pose documents. `--write-numbers` writes `player.moves.ron` from `frames.py`, and
 refuses to replace a file changed since it last did, unless `--force` says to.
 """
-import contextlib
 import os
-import re
 import sys
 
 sys.dont_write_bytecode = True
@@ -916,32 +914,67 @@ the finisher reaches this too.
 
 MOVES = [light_1, light_2, light_3, dash_attack, dodge, skill, ultimate]
 
+RIG_ID = '6f8a81b6-29c4-485f-b161-847b001d561f'
 SIDECAR = '''(
     type: "sapphire::assets::AssetMeta",
     version: 1,
     data: (
         id: "%s",
         importer: KeyPose((
-            rig: "6f8a81b6-29c4-485f-b161-847b001d561f",
+            rig: "%s",
 %s        )),
     ),
 )
 '''
 
-# The other models a sidecar cooks its clip for, as a kind's documents add them (M5 C8, C12): the one line a
-# writer keeps from the sidecar it replaces, so a rewrite never unhooks a kind that borrows the clip.
-ALSO = re.compile(r'^[ \t]*also: \[[^\]]*\],[ \t]*\r?\n', re.MULTILINE)
+
+def _read_sidecar(path, id):
+    """Read the owned identity and a side variant's borrowing rigs without rewriting the document."""
+    try:
+        with open(path, encoding='utf-8', newline='') as file:
+            held = file.read()
+        doc = frames.ron_fields(held)
+        if doc['type'] != '"sapphire::assets::AssetMeta"' or doc['version'] != '1':
+            raise ValueError('expected AssetMeta version 1')
+        data = frames.ron_fields(doc['data'])
+        if data['id'] != f'"{id}"':
+            raise ValueError(f'expected id "{id}"')
+        importer = data['importer']
+        if not importer.startswith('KeyPose('):
+            raise ValueError('expected a KeyPose importer')
+        settings, = frames.ron_items(importer[len('KeyPose'):], '()')
+        fields = frames.ron_fields(settings)
+        if fields['rig'] not in (f'"{RIG_ID}"', f'Some("{RIG_ID}")'):
+            raise ValueError(f'expected rig "{RIG_ID}"')
+        return held, frames.ron_items(fields.get('also', '[]'))
+    except FileNotFoundError:
+        return None, []
+    except (ValueError, OSError, KeyError) as error:
+        sys.exit(f'{path}: cannot verify clip settings ({error}). Check the sidecar before regenerating.')
 
 
-def sidecar(path, id):
-    """The sidecar for the clip with `id`, keeping the `also` line of the one at `path`, if there is one."""
-    also = ''
-    with contextlib.suppress(FileNotFoundError):
-        with open(path, newline='') as file:
-            found = ALSO.search(file.read())
-        if found:
-            also = found.group(0).replace('\r\n', '\n')
-    return SIDECAR % (id, also)
+def sidecar(path, id, row=None):
+    """Create missing sidecars only. A new side variant inherits just its row's additional rigs."""
+    held, also = _read_sidecar(path, id)
+    if row is not None:
+        source, inherited = _read_sidecar(*row)
+        if source is not None:
+            if held is not None and also != inherited:
+                sys.exit(f'{path}: match "also" to {row[0]} before regenerating this side variant')
+            also = inherited
+    if held is not None:
+        return held
+    borrowed = f'            also: [{", ".join(also)}],\n' if also else ''
+    return SIDECAR % (id, RIG_ID, borrowed)
+
+
+def create_sidecar(path, text):
+    """Publish a missing sidecar without replacing any edit made during generation."""
+    try:
+        with open(path, 'x', encoding='utf-8', newline='') as file:
+            file.write(text)
+    except FileExistsError:
+        pass
 
 
 def main(args=None, folder=FOLDER, stamp=STAMP):
@@ -955,7 +988,7 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
     numbers = '--write-numbers' in args
     force = '--force' in args
     if force and not numbers:
-        sys.exit('--force goes with --write-numbers, the only write that ever refuses')
+        sys.exit('--force goes with --write-numbers')
     verbose = '-v' in args
     only = [a for a in args if not a.startswith('-')]
     built = {}
@@ -965,14 +998,16 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
         if not only or move.name in only:
             move.check(verbose=verbose)
     if writing:
+        documents = []
         for name, move in built.items():
-            # Keep the text-mode line endings these source files used before no-op writes.
             document = move.ron()
             if name == 'light_3':
                 document = add_sleeve_keys(move, document)
-            frames.write_changed(os.path.join(folder, name + '.keypose.ron'), document.replace('\n', os.linesep))
-            meta = os.path.join(folder, name + '.keypose.ron.meta')
-            frames.write_changed(meta, sidecar(meta, frames.IDS[name]).replace('\n', os.linesep))
+            path = os.path.join(folder, name + '.keypose.ron')
+            documents.append((path, document, sidecar(path + '.meta', frames.IDS[name])))
+        for path, document, meta in documents:
+            create_sidecar(path + '.meta', meta)
+            frames.write_changed(path, document)
         print(f'wrote the key-pose documents in {folder}')
         note = frames.numbers_note(folder, built)
         if note:

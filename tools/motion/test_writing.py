@@ -38,7 +38,7 @@ class Folder(unittest.TestCase):
         self.numbers = os.path.join(self.folder, frames.NUMBERS)
 
     def read(self, path=None):
-        with open(path or self.numbers, newline='') as f:
+        with open(path or self.numbers, encoding='utf-8', newline='') as f:
             return f.read()
 
     def tune(self, text='light_1 hits harder\n'):
@@ -52,9 +52,9 @@ class Folder(unittest.TestCase):
         also = '            also: ["2533d8d7-9400-4972-88f3-f99ff9473913", "d24300b3-9034-4deb-8bc9-9b621dc19915"],'
         plain = self.read(meta)
         self.assertNotIn('also', plain)
-        rig = '            rig: "6f8a81b6-29c4-485f-b161-847b001d561f",' + os.linesep
-        with open(meta, 'w', newline='') as f:
-            f.write(plain.replace(rig, rig + also + os.linesep))
+        rig = '            rig: "6f8a81b6-29c4-485f-b161-847b001d561f",\n'
+        with open(meta, 'w', encoding='utf-8', newline='') as f:
+            f.write(plain.replace(rig, rig + also + '\n'))
         return self.read(meta)
 
     def run_tool(self, *args):
@@ -78,6 +78,23 @@ class WritingNumbers(Folder):
             os.utime(path, ns=(1000000000, 1000000000))
         frames.write_numbers(self.folder, clips(), self.stamp)
         self.assertEqual([os.stat(path).st_mtime_ns for path in paths], [1000000000] * 3)
+
+    def test_crlf_only_is_a_no_op_but_tuning_is_still_protected(self):
+        frames.write_numbers(self.folder, clips(), self.stamp)
+        path = pathlib.Path(self.numbers)
+        data = path.read_bytes()
+        self.assertIn('m/s²', data.decode('utf-8'))
+        self.assertNotIn(b'\r', data)
+        held = data.replace(b'\n', b'\r\n')
+        path.write_bytes(held)
+        self.assertFalse(frames.write_numbers(self.folder, clips(), self.stamp))
+        self.assertIsNone(frames.numbers_note(self.folder, clips()))
+        self.assertEqual(path.read_bytes(), held)
+        tuned = held.replace(b'startup: 7', b'startup: 8')
+        path.write_bytes(tuned)
+        with self.assertRaises(SystemExit):
+            frames.write_numbers(self.folder, clips(), self.stamp)
+        self.assertEqual(path.read_bytes(), tuned)
 
     def test_it_refuses_a_file_changed_since_it_last_wrote_it(self):
         frames.write_numbers(self.folder, clips(), self.stamp)
@@ -121,7 +138,7 @@ class WritingNumbers(Folder):
         self.tune()
         with open(self.stamp, 'w') as f:
             f.write('someone else\n')
-        with open(self.numbers, 'w', newline='') as f:
+        with open(self.numbers, 'w', encoding='utf-8', newline='') as f:
             f.write(frames.numbers_text(clips()))
         self.assertFalse(frames.write_numbers(self.folder, clips(), self.stamp))
         self.tune()
@@ -141,7 +158,7 @@ class TheMovementSection(Folder):
     def retune(self, old='run_speed: 6.0', new='run_speed: 7.5'):
         text = self.read().replace(old, new)
         self.assertNotEqual(text, self.read())
-        with open(self.numbers, 'w', newline='') as f:
+        with open(self.numbers, 'w', encoding='utf-8', newline='') as f:
             f.write(text)
         return text
 
@@ -186,7 +203,7 @@ class TheMovementSection(Folder):
 
     def test_a_short_section_on_one_line_is_kept_too(self):
         section = frames._movement_span(self.written)
-        with open(self.numbers, 'w', newline='') as f:
+        with open(self.numbers, 'w', encoding='utf-8', newline='') as f:
             f.write(self.written[:section[0]] + '            movement: (jump_speed: 5.0),\n' + self.written[section[1]:])
         tuned = self.read()
         self.assertFalse(frames.write_numbers(self.folder, clips(), self.stamp))
@@ -194,7 +211,7 @@ class TheMovementSection(Folder):
 
     def test_a_file_without_one_gets_todays_numbers(self):
         section = frames._movement_span(self.written)
-        with open(self.numbers, 'w', newline='') as f:
+        with open(self.numbers, 'w', encoding='utf-8', newline='') as f:
             f.write(self.written[:section[0]] + self.written[section[1]:])
         self.assertTrue(frames.write_numbers(self.folder, clips(), self.stamp), "the rest is the tool's own")
         self.assertEqual(self.read(), self.written)
@@ -219,7 +236,7 @@ class TheMovementSection(Folder):
                 text = self.written.replace('run_speed: 6.0', 'run_speed: 7.5')
                 text = text.replace('        fighter: (', '        fighter: (\n            ' + noise)
                 text = text.replace('\n', '\r\n')
-                with open(self.numbers, 'w', newline='') as f:
+                with open(self.numbers, 'w', encoding='utf-8', newline='') as f:
                     f.write(text)
                 section = frames._movement_of(text)
                 frames.write_numbers(self.folder, clips(), self.stamp, force=True)
@@ -232,7 +249,7 @@ class TheMovementSection(Folder):
                       for replacement in ('movement: (), movement: (', 'movement (', 'movement: [')]
         for text in malformed:
             with self.subTest(text=text):
-                with open(self.numbers, 'w', newline='') as f:
+                with open(self.numbers, 'w', encoding='utf-8', newline='') as f:
                     f.write(text)
                 stamped = self.read(self.stamp)
                 with self.assertRaises(SystemExit) as refused:
@@ -297,6 +314,41 @@ class TheTool(Folder):
         self.run_tool('--write')
         self.assertEqual(self.read(meta), plain, 'with no sidecar to keep from, none')
 
+    def test_existing_sidecars_keep_comments_settings_and_original_bytes(self):
+        self.run_tool('--write')
+        folder = pathlib.Path(self.folder)
+        held = {}
+        extras = [
+            'also: ["d24300b3-9034-4deb-8bc9-9b621dc19915"], // shared\n',
+            'events:[(tick:0,name:"swing")],',
+            'also:[\n"d24300b3-9034-4deb-8bc9-9b621dc19915",\n],contacts:(ticks:4),',
+        ]
+        for name, settings in zip(frames.IDS, extras):
+            path = folder / (name + '.keypose.ron.meta')
+            text = self.read(path).replace('rig:', settings + ' /* rig: "wrong", */ rig:')
+            if name == 'light_2':
+                text = ''.join(text.splitlines())
+            held[path] = text.replace('\n', '\r\n').encode()
+            path.write_bytes(held[path])
+            os.utime(path, ns=(1000000000, 1000000000))
+        for _ in range(2):
+            self.run_tool('--write')
+            for path, data in held.items():
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(path.stat().st_mtime_ns, 1000000000)
+
+    def test_bad_sidecars_stop_before_writing_any_player_clip(self):
+        path = pathlib.Path(self.folder) / 'ultimate.keypose.ron.meta'
+        original = moves.sidecar(path, frames.IDS['ultimate'])
+        for bad in [original.replace(moves.RIG_ID, 'wrong').encode(),
+                    original.replace(frames.IDS['ultimate'], 'wrong').encode(),
+                    original[:-3].encode(), b'\xff']:
+            path.write_bytes(bad)
+            with self.assertRaisesRegex(SystemExit, path.name):
+                self.run_tool('--write')
+            self.assertEqual(path.read_bytes(), bad)
+            self.assertEqual(os.listdir(self.folder), [path.name])
+
     def test_force_alone_means_nothing(self):
         with self.assertRaises(SystemExit):
             self.run_tool('--force')
@@ -347,10 +399,6 @@ class Cutscenes(Folder):
         self.assertEqual(os.listdir(self.folder), [])
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class OtherWriters(Folder):
     """`hero_reactions.py` and `locomotion.py` write sidecars as `moves.py` does, and keep a borrowing kind's
     `also` the same way (M5 C12): Aster's and Wren's reactions and strides are theirs."""
@@ -372,6 +420,22 @@ class OtherWriters(Folder):
         self.run_main(hero_reactions, '--write', 'flinch')
         self.assertEqual(self.read(meta), borrowed)
 
+    def test_a_new_side_variant_takes_only_its_rows_borrowing_rigs(self):
+        self.addCleanup(setattr, hero_reactions, 'OUT', hero_reactions.OUT)
+        hero_reactions.OUT = pathlib.Path(self.folder)
+        self.run_main(hero_reactions, '--write', 'flinch')
+        row = hero_reactions.OUT / 'reaction_flinch.keypose.ron.meta'
+        variant = hero_reactions.OUT / 'reaction_flinch_behind.keypose.ron.meta'
+        initial = self.read(row)
+        borrowed = self.borrow(row)
+        row.write_bytes(borrowed.replace('also: [', 'events: [], also: [\n').encode())
+        self.run_main(hero_reactions, '--write', 'flinch_behind')
+        self.assertEqual(self.read(variant), borrowed.replace(hero_reactions.SOURCES['flinch'],
+                                                           hero_reactions.SOURCES['flinch_behind']))
+        row.write_bytes(initial.encode())
+        with self.assertRaisesRegex(SystemExit, 'match "also"'):
+            self.run_main(hero_reactions, '--write', 'flinch_behind')
+
     def test_a_stride_s_rewritten_sidecar_keeps_its_also(self):
         repo = locomotion.REPO
         locomotion.REPO = self.folder
@@ -383,3 +447,7 @@ class OtherWriters(Folder):
         borrowed = self.borrow(meta)
         self.run_main(locomotion, '--write', 'walk')
         self.assertEqual(self.read(meta), borrowed)
+
+
+if __name__ == '__main__':
+    unittest.main()

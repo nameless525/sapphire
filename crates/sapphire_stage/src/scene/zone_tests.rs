@@ -4819,13 +4819,23 @@ fn a_recooked_pond_changes_the_draw_and_twin_together() {
             loop {
                 walk.frame();
                 let bodies = walk.scene.water_twin().bodies();
+                // Even if another cook landed during the layout's uploads, the installed volumes
+                // and twin must describe one generation until its replacement is ready.
+                let volumes = walk.content.water_volumes();
+                assert_eq!(volumes.len(), bodies.len());
+                for (volume, body) in volumes.iter().zip(bodies) {
+                    assert_eq!(volume.surface == sapphire_zone::WaterSurface::Frozen, body.frozen);
+                }
                 if bodies.len() == usize::from(water)
                     && bodies.first().is_none_or(|body| body.frozen == frozen)
                 {
                     break;
                 }
                 frames += 1;
-                assert!(frames < 1000, "the cook did not reach the water twin");
+                assert!(
+                    frames < 1000,
+                    "the cook did not reach the water twin (layout={layout}, water={water}, frozen={frozen})"
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(walk.content.pipeline_inventory().ice, frozen);

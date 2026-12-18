@@ -3466,6 +3466,7 @@ impl Content {
         let water: Vec<DrawnWater> = if self.water { drawn_water(read) } else { Vec::new() };
         let sea = self.sea_to_draw(read);
         let twin = twin_water(read);
+        let source = WaterSource::read(&zone, &self.server);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
         let drawn = self.mount_zone_pack(pack, draws, renderer)?;
         let AskedLook { probes, sky, reflections } = self.ask_look(&zone)?;
@@ -3490,7 +3491,7 @@ impl Content {
                 .finish(probes, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(failed("reflection probes"))?;
         }
-        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = false;
         self.layout_sets.clear();
         self.zone_drawn = Some(drawn);
@@ -3509,14 +3510,17 @@ impl Content {
 
     /// Hold the current world while the replacement's water, terrain and foliage load. Both a zone's load
     /// and a whole layout use this path. Only the last step, after all required uploads, replaces the field.
+    /// The source must describe the same revision as `water`: any intervening upload wait can
+    /// publish a recook, which `follow_zone_water` must still see after this installation.
     fn take_zone_ground(
         &mut self,
-        zone: &Handle<Zone>,
+        source: WaterSource,
         water: ComingWater,
         foliage: Option<AssetId>,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
+        let zone = &source.zone;
         let id = zone.id();
         let failed = |what: &'static str| {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
@@ -3554,7 +3558,7 @@ impl Content {
         }
         self.take_zone_foliage(id, foliage, renderer, gpu)?;
         self.install_water(water);
-        self.watch_water(zone);
+        self.water_source = Some(source);
         self.zone_terrain = terrain;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
@@ -4087,6 +4091,7 @@ impl Content {
                 (Some(foliage.foliage), cells.collect())
             });
         let twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
+        let source = WaterSource::read(&zone, &self.server);
         let (water, ocean, ice) = water_pipelines(&bodies, sea);
         let draws = PipelineInventory {
             water,
@@ -4116,7 +4121,7 @@ impl Content {
                 .finish_with_budget(set, &remaining, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| AppInitError::msg(format!("zone {id}'s plants didn't load: {error}")))?;
         }
-        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.take_zone_ground(source, water, foliage, renderer, gpu)?;
         self.layout_zone = true;
         // A still view's grass is placed whole at once, as a capture's settles.
         self.zone_field.grass_chunks = u32::MAX;

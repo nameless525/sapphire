@@ -284,6 +284,7 @@ pub fn paint_labels(
     marks: &[RefusalMark],
 ) -> usize {
     let color = egui::Color32::from_rgb(REFUSED.r, REFUSED.g, REFUSED.b);
+    let painter = painter.with_clip_rect(rect);
     let font = egui::FontId::proportional(12.0);
     let mut painted = 0;
     for mark in marks {
@@ -591,12 +592,17 @@ mod tests {
         let rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(600.0, 400.0));
         let context = egui::Context::default();
         let mut painted = 0;
-        let input = egui::RawInput { screen_rect: Some(rect), ..egui::RawInput::default() };
+        let input = egui::RawInput { screen_rect: Some(rect.expand(200.0)), ..egui::RawInput::default() };
         let mut output = context.run_ui(input, |ui| {
             painted = paint_labels(ui.painter(), &camera, rect, &marks);
         });
         output.textures_delta.clear();
         assert_eq!(painted, 2, "the two in front of the eye and in the pane");
+        for shape in &output.shapes {
+            if matches!(shape.shape, egui::Shape::Text(_) | egui::Shape::Rect(_)) {
+                assert!(rect.contains_rect(shape.clip_rect), "label clipped to the image");
+            }
+        }
         // What was painted: each label's text, on a dark box, its bottom at its post's top.
         let texts: Vec<(String, egui::Rect)> = (output.shapes.iter())
             .filter_map(|clipped| match &clipped.shape {

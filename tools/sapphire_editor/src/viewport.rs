@@ -1221,7 +1221,8 @@ impl ViewportPane {
     }
 
     /// What the last frame of a zone drew of what's on over it, and what didn't fit (M6 T11): none before a zone's
-    /// frame.
+    /// frame. A look preview may leave this last zone reading in place. Closing the viewport or
+    /// losing the device discards it.
     #[must_use]
     pub const fn overlay_drawn(&self) -> Option<OverlayDrawn> {
         self.overlay_drawn
@@ -1267,7 +1268,8 @@ impl ViewportPane {
 
     /// What the renderer drew of the effect the look-dev stage shows, on its last frame (M6 T14): the sprites,
     /// meshes and decals, the simulation's particles and drops, and the pixels the sprites and trails shade, as the
-    /// bench counts them (M6 B5's [`VfxRenderStats::pixels`]).
+    /// bench counts them (M6 B5's [`VfxRenderStats::pixels`]). Zone frames may leave this last
+    /// look preview reading in place. Closing the viewport or losing the device discards it.
     #[must_use]
     pub const fn effect_counts(&self) -> Option<VfxRenderStats> {
         self.effect_counts
@@ -1305,6 +1307,12 @@ impl ViewportPane {
         self.status = None;
         self.camera = None;
         self.pilot = None;
+        self.overlay_drawn = None;
+        self.effect_counts = None;
+        self.adaptation = None;
+        self.eye = None;
+        self.look_status = None;
+        self.graph_source = GraphSource::NoStage;
         self.note = Some("The GPU went away: the viewport comes back with the next one".to_owned());
     }
 }
@@ -1603,8 +1611,7 @@ impl StageView {
                 self.stage = None;
                 self.sequenced = None;
             } else if !self.take_cook(content, pane) {
-                // Another cook holds the folder: the next frame looks again.
-                pane.settling = true;
+                // Keep the current stage and leave this generation pending.
                 return;
             }
             self.cooked = cooked;
@@ -1808,15 +1815,21 @@ impl StageView {
     /// another cook holds the folder.
     fn take_cook(&mut self, content: Option<&Path>, pane: &mut ViewportPane) -> bool {
         let (Some(stage), Some(content)) = (&mut self.stage, content) else { return true };
-        let lock = std::fs::File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(content.with_extension("lock"));
-        if let Ok(lock) = &lock
-            && matches!(lock.try_lock_shared(), Err(std::fs::TryLockError::WouldBlock))
-        {
-            return false;
+        let lock = match read_lock(content) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                pane.settling = true;
+                return false;
+            }
+            Err(error) => {
+                pane.note = Some(format!("Cannot lock the new cook: {error}"));
+                // Retry on the next UI pass without spinning on a persistent filesystem error.
+                pane.settling = false;
+                return false;
+            }
+        };
+        if pane.note.as_deref().is_some_and(|note| note.starts_with("Cannot lock the new cook:")) {
+            pane.note = None;
         }
         let release = std::fs::read(content.join(manifest::FILE_NAME))
             .map_err(|error| error.to_string())
@@ -2565,9 +2578,25 @@ impl StageView {
         pane.camera = None;
         pane.fixed = None;
         pane.look_status = None;
+        pane.overlay_drawn = None;
         pane.effect_counts = None;
         pane.adaptation = None;
         pane.eye = None;
+    }
+}
+
+/// Only a held shared lock permits reading the manifest and its packs as one cook.
+fn read_lock(content: &Path) -> std::io::Result<Option<std::fs::File>> {
+    let lock = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(content.with_added_extension("lock"))?;
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(Some(lock)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
 }
 
@@ -2608,6 +2637,34 @@ mod tests {
     use sapphire_stage::orbit::OrbitCamera;
 
     use super::*;
+
+    #[test]
+    fn losing_the_gpu_discards_preview_readings() {
+        let mut pane = ViewportPane {
+            overlay_drawn: Some(OverlayDrawn { marks: 4, ..OverlayDrawn::default() }),
+            effect_counts: Some(VfxRenderStats::default()),
+            ..ViewportPane::default()
+        };
+        pane.forget_gpu();
+        assert!(pane.overlay_drawn().is_none() && pane.effect_counts().is_none());
+    }
+
+    #[test]
+    fn a_remount_requires_a_read_lock_even_when_the_lock_file_is_unavailable() {
+        let root = std::env::temp_dir().join(format!("viewport_cook_lock_{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let content = root.join("preview.v2");
+        let path = content.with_added_extension("lock");
+        std::fs::create_dir(&path).unwrap();
+        assert!(read_lock(&content).is_err());
+        std::fs::remove_dir(&path).unwrap();
+        let writer = std::fs::File::create(&path).unwrap();
+        writer.lock().unwrap();
+        assert!(read_lock(&content).unwrap().is_none());
+        drop(writer);
+        assert!(read_lock(&content).unwrap().is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn a_failed_look_suppresses_only_its_own_preview_until_retry() {

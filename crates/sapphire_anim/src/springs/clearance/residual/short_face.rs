@@ -45,7 +45,7 @@ pub(in crate::springs::clearance) struct ShortFace {
 
 impl ShortFace {
     pub(in crate::springs::clearance) fn new(
-        fit: &crate::springs::clearance::Fit,
+        fit: &crate::springs::clearance::Fit<'_>,
         strands: &[Strand],
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,
         inverse_bind: impl Fn(usize) -> Option<Affine3A>,

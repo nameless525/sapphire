@@ -307,7 +307,7 @@ pub(super) struct DistalHand {
 
 impl DistalHand {
     pub(super) fn new(
-        fit: &crate::springs::clearance::Fit,
+        fit: &crate::springs::clearance::Fit<'_>,
         lock: &LockProfile,
         strand: &Strand,
         hair_faces: &[[u32; 3]],

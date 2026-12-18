@@ -58,7 +58,7 @@ pub(super) struct Underarm {
 
 impl Underarm {
     pub(super) fn new(
-        fit: &super::Fit,
+        fit: &super::Fit<'_>,
         binds: &[Bind],
         shirt_triangles: &[[usize; 3]],
         rest: &[Vec3],

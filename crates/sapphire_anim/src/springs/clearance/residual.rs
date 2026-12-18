@@ -358,7 +358,7 @@ enum Zone {
 }
 
 impl Zone {
-    fn accepts(self, center: Vec3, points: [Point; 3], fit: &super::Fit) -> bool {
+    fn accepts(self, center: Vec3, points: [Point; 3], fit: &super::Fit<'_>) -> bool {
         let (skeleton, profile) = (fit.skeleton, &fit.profile);
         let parts = points.iter().flat_map(|p| p.parts).filter(|p| p.weight > 0.0);
         match self {
@@ -395,7 +395,7 @@ impl Zone {
 
 impl Residual {
     pub(super) fn new(
-        fit: &super::Fit,
+        fit: &super::Fit<'_>,
         strands: &[Strand],
         tee_map: &[Option<usize>],
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,

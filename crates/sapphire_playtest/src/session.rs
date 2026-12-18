@@ -170,7 +170,10 @@ impl Session {
         // A keep, with the document that names the run's last ticks: a run's record waiting to be written may be
         // overtaken only by one whose document overtakes the one waiting with it, or the document on the disk
         // could name ticks no record ends at. So nothing is sent between the record and the document (M4 F4).
-        self.keep_run(replay, &trail, true);
+        if !self.check_ticks(&replay, &trail) {
+            return;
+        }
+        self.keep_run(replay, trail, true);
         self.run += 1;
         self.tick = 0;
         self.run_began = None;
@@ -247,7 +250,10 @@ impl Session {
             return;
         }
         if let Some((replay, trail)) = standing {
-            self.keep_run(replay, &trail, false);
+            if !self.check_ticks(&replay, &trail) {
+                return;
+            }
+            self.keep_run(replay, trail, false);
         }
         self.document.seconds = self.at();
         if !self.open_rows.is_empty() {
@@ -293,9 +299,19 @@ impl Session {
         self.clock.as_millis() as f64 / 1e3
     }
 
+    /// A run record must have exactly one checksum per tick. Refuse a bad pair before the
+    /// session names it, and leave the previous keep intact for a later corrected submission.
+    fn check_ticks(&mut self, replay: &Replay, trail: &Trail) -> bool {
+        if replay.ticks() != trail.ticks() {
+            self.writer.rejected_run(replay.ticks(), trail.ticks());
+            return false;
+        }
+        true
+    }
+
     /// Keeps the standing run's file and checksums in its journal as far as `replay` and `trail` go, if they've
     /// moved since the last keep, and says so in the document.
-    fn keep_run(&mut self, replay: Replay, trail: &Trail, ended: bool) {
+    fn keep_run(&mut self, replay: Replay, trail: Trail, ended: bool) {
         let ticks = replay.ticks();
         if ticks == 0 {
             return;
@@ -334,7 +350,7 @@ impl Session {
         kept.ended = ended;
         kept.checksum = format!("{:016x}", trail.end());
         let journal = self.dir.join(kept.journal.as_deref().expect("this session's runs each have one"));
-        self.writer.write(journal, Content::Run(Box::new(RunKept { replay, trail: trail.clone(), ended })));
+        self.writer.write(journal, Content::Run(Box::new(RunKept { replay, trail, ended })));
     }
 }
 
@@ -538,6 +554,70 @@ mod tests {
         Recording::new(scenario, scenario.config).unwrap()
     }
 
+    #[derive(Serialize, TypePath)]
+    struct Settings {
+        volume: u32,
+    }
+    impl Versioned for Settings {
+        const VERSION: u32 = 1;
+    }
+
+    #[test]
+    fn an_incomplete_checksum_trail_leaves_the_last_keep_until_corrected() {
+        let sessions = scratch("short-trail");
+        let mut session = Session::begin(&sessions, about(), Held::new(None)).unwrap();
+        let mut recording = new_run();
+        play(&mut recording, &mut session, 3);
+        session.flush(Some(so_far(&recording)));
+        let short = recording.trail().clone();
+        play(&mut recording, &mut session, 1);
+        session.flush(Some((recording.so_far(), short.clone())));
+        session.run_ended(recording.so_far(), short);
+        assert_eq!(session.stats().failed, 2);
+        assert_eq!(session.run(), 1);
+        assert_eq!(session.document().runs[0].ticks, 3);
+        let ticks = |s: &Session| Kept::read(s.dir()).unwrap().runs[0].as_ref().unwrap().replay.ticks();
+        assert_eq!(ticks(&session), 3);
+        session.flush(Some(so_far(&recording)));
+        assert_eq!(ticks(&session), 4);
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
+    #[test]
+    fn a_lost_job_retries_the_settings_before_publishing_the_document() {
+        struct Once {
+            disk: Arc<Held>,
+            fail: std::sync::atomic::AtomicBool,
+        }
+        impl Disk for Once {
+            fn replace(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+                if path.ends_with("settings-0.ron")
+                    && self.fail.swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    panic!("lost settings job");
+                }
+                self.disk.replace(path, bytes)
+            }
+
+            fn append(&self, path: &Path, at: u64, bytes: &[u8]) -> io::Result<()> {
+                self.disk.append(path, at, bytes)
+            }
+        }
+        let disk = Arc::new(Once { disk: Held::new(None), fail: true.into() });
+        let sessions = scratch("lost-settings");
+        let mut session = Session::begin(&sessions, about(), disk).unwrap();
+        session.settings(&Settings { volume: 40 });
+        session.flush(None);
+        assert_eq!(session.stats().failed, 1);
+        let kept = Kept::read(session.dir()).unwrap();
+        let path = session.dir().join(&kept.document.settings[0].file);
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            sapphire_serialize::to_ron(&Settings { volume: 40 }).unwrap()
+        );
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
     #[test]
     fn an_ordinary_frame_sends_the_keep_queued_behind_a_slow_write() {
         let sessions = scratch("queued");
@@ -549,13 +629,6 @@ mod tests {
         session.keep(Some(so_far(&recording)));
         play(&mut recording, &mut session, 3);
         session.mark(Some("late"));
-        #[derive(Serialize, TypePath)]
-        struct Settings {
-            volume: u32,
-        }
-        impl Versioned for Settings {
-            const VERSION: u32 = 1;
-        }
         session.settings(&Settings { volume: 40 });
         session.keep(Some(so_far(&recording)));
         disk.hold(false);

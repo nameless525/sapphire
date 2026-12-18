@@ -15,10 +15,11 @@
 //!
 //! # The test terrain
 //!
-//! [`generate`] writes a terrain of hills, a valley, a cliff and a hole over a rectangle of cells, on
+//! [`generate`] writes a terrain of hills, a valley, and a cliff over a rectangle of cells, on
 //! [`det`]'s maths and integer rounding, with its tiles, a layer table of five layers (the fifth standing in for
 //! the second on Mobile-Low) and the table's textures, each with its sidecar: the same bytes every run and on
-//! every machine. Nothing it writes is committed; a test writes it into a tree of its own.
+//! every machine. Only cell (0, 0) can contain a hole. Nothing it writes is committed. A test writes the
+//! files into a tree of its own.
 
 use std::path::{Path, PathBuf};
 
@@ -280,7 +281,8 @@ fn quantize(height: f32) -> u16 {
 /// The test terrain `name` over `cells` of `grid` (see the [module docs](self#the-test-terrain)): its document
 /// `<name>.terrain.ron`, a tile a cell `tiles/<name>.<x>.<z>.tile`, its table `<name>.terrainlayers.ron` and its
 /// textures under `layers/`, each with its sidecar's ID and importer. The valley runs along the first column of
-/// cells' middle, the cliff stands at the last column's middle, and a 3 m × 2 m hole opens in the first cell.
+/// cells' middle and the cliff stands at the last column's middle. When the range includes cell (0, 0),
+/// a 3 m × 2 m hole opens there at (4, 4), clipped to the cell on grids smaller than 8 m.
 pub fn generate(name: &str, grid: Grid, cells: CellRange) -> Result<Vec<Generated>, ZoneError> {
     let side = tile_side(grid)
         .map_err(|problem| ZoneError::Invalid { field: "grid.cell_size".to_owned(), problem })?;
@@ -446,6 +448,15 @@ mod tests {
     }
 
     #[test]
+    fn the_hole_stays_at_the_origin_when_the_fixture_moves() {
+        let cells = CellRange { min: [2, 3], max: [2, 3] };
+        let files = generate("shifted", Grid { cell_size: 16.0 }, cells).unwrap();
+        let file = files.iter().find(|file| file.path.ends_with(".tile")).unwrap();
+        let tile = TileFile::read(&file.bytes).unwrap();
+        assert!((0..16).all(|j| (0..16).all(|i| !tile.control(i, j).hole)));
+    }
+
+    #[test]
     fn the_test_terrain_is_the_same_bytes_every_run() {
         let cells = CellRange { min: [0, 0], max: [1, 1] };
         let grid = Grid { cell_size: 16.0 };
@@ -458,7 +469,7 @@ mod tests {
         tile.check(17, 16.0, LAYERS.len()).unwrap();
         let holes =
             (0..16).flat_map(|j| (0..16).map(move |i| (i, j))).filter(|&(i, j)| tile.control(i, j).hole);
-        assert_eq!(holes.count(), 6, "a 3 m × 2 m hole");
+        assert_eq!(holes.collect::<Vec<_>>(), [(4, 4), (5, 4), (6, 4), (4, 5), (5, 5), (6, 5)]);
         // Hills, a valley and a cliff: the heights span more than 10 m, and some neighbours differ by the cliff.
         let all: Vec<TileFile> = tiles.iter().map(|file| TileFile::read(&file.bytes).unwrap()).collect();
         let (low, high) = all

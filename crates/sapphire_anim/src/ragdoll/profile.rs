@@ -12,7 +12,7 @@ use sapphire_assets::ragdoll::{
 use sapphire_assets::rig::HumanBone;
 use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::det::{
-    quat_conjugate, quat_from_rotation_arc, quat_mul, quat_normalize_as_neon, quat_rotate,
+    quat_conjugate, quat_from_axis_angle, quat_mul, quat_normalize, quat_normalize_as_neon, quat_rotate,
 };
 use sapphire_math::{Quat, Transform, Vec3};
 
@@ -20,6 +20,22 @@ use super::maths::{Frame, unit};
 
 /// The most bodies a ragdoll has.
 pub const MAX_RAGDOLL_BODIES: usize = sapphire_assets::ragdoll::MAX_BODIES;
+
+/// The arc used by the M6 A13 profile format. Its opposition threshold and f32 evaluation
+/// order are part of the cooked body and joint frames, especially for nearly vertical legs.
+/// Changing these to follow the run-time arc requires a profile cooker version bump and migration.
+fn profile_arc(from: Vec3, to: Vec3) -> Quat {
+    const NEAR_UNIT: f32 = 1.0 - 2.0 * f32::EPSILON;
+    let dot = from.dot(to);
+    if dot > NEAR_UNIT {
+        Quat::IDENTITY
+    } else if dot < -NEAR_UNIT {
+        quat_from_axis_angle(from.any_orthonormal_vector(), PI)
+    } else {
+        let cross = from.cross(to);
+        quat_normalize(Quat::from_xyzw(cross.x, cross.y, cross.z, 1.0 + dot))
+    }
+}
 
 /// A body's shape, in the body's own frame, about its middle, which is its centre of mass, in the
 /// skeleton's model units.
@@ -269,7 +285,7 @@ impl RagdollProfile {
                 &rest[joint],
                 joint,
                 (from + to) * 0.5,
-                quat_from_rotation_arc(Vec3::Y, direction),
+                profile_arc(Vec3::Y, direction),
                 mass,
                 BodyShape::Capsule { half_height, radius },
             )
@@ -337,7 +353,7 @@ impl RagdollProfile {
             profile.bodies.push(cuboid(
                 feet[side],
                 ankle + flat * (length * 0.4) - Vec3::Y * (0.03 * size),
-                quat_from_rotation_arc(Vec3::Z, flat),
+                profile_arc(Vec3::Z, flat),
                 Vec3::new(0.045, 0.035, length * 0.6 / size),
                 1.0,
             ));

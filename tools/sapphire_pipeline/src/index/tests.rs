@@ -39,6 +39,7 @@ fn index() -> AssetIndex {
         kinds: BTreeMap::new(),
         packs: BTreeMap::new(),
         check: CheckSummary::default(),
+        source_findings: BTreeMap::new(),
         assets,
     }
 }
@@ -132,7 +133,7 @@ fn bumping_a_stage_the_index_holds_or_changing_a_row_misses_the_kept_index() {
 #[test]
 fn the_editors_reader_is_at_this_version() {
     assert_eq!(
-        VERSION, 1,
+        VERSION, 2,
         "the index's version changed: change sapphire_editor::browse::INDEX_VERSION and its reader with it"
     );
 }

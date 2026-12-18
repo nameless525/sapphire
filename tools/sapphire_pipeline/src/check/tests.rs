@@ -1448,8 +1448,16 @@ fn fixing_unused_terrain_invalidates_the_cached_check() {
         let report = cook_dir(tree.root(), &out, &options).unwrap();
         let audit = audit::write(tree.root(), &out, cook, cache, &report).unwrap();
         let idx = index::write(tree.root(), &out, cook, cache, &report, &audit.audit).unwrap();
-        let summary = index::AssetIndex::read(&idx.path).unwrap().check;
-        (summary.errors, summary.passes, idx.checked.is_some())
+        let index = index::AssetIndex::read(&idx.path).unwrap();
+        let errors = index
+            .source_findings
+            .get(&doc.path)
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding.severity == "error" && finding.waived.is_none())
+            .count();
+        assert_eq!(errors, index.check.errors as usize, "{:?}", index.source_findings);
+        (index.check.errors, index.check.passes, idx.checked.is_some())
     };
     fs::write(tree.root().join(&doc.path), damaged).unwrap();
     assert!(build(true).0 > 0);

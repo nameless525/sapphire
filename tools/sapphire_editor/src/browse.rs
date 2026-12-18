@@ -31,7 +31,7 @@ use sapphire_zone::ZoneDocument;
 use serde::Deserialize;
 
 /// The asset index's version this reads: the pipeline's `index::VERSION`.
-pub const INDEX_VERSION: u32 = 1;
+pub const INDEX_VERSION: u32 = 2;
 
 /// The index's file, beside a cook's loose files.
 pub const INDEX_FILE: &str = "index.json";
@@ -445,7 +445,7 @@ mod tests {
     fn an_index_of_another_version_is_refused_and_what_isnt_read_is_passed_over() {
         let id = "2c0ce8b4-10c6-4cdd-b546-4249a9601188";
         let text = format!(
-            r#"{{"version": 1, "cook": "desktop", "assets": {{"{id}": {{"kind": "texture", "source": "a.png",
+            r#"{{"version": 2, "source_findings": {{}}, "cook": "desktop", "assets": {{"{id}": {{"kind": "texture", "source": "a.png",
             "output": "a.ktx2", "pack": "content", "bytes": 3, "uses": [], "used_by": [],
             "texture": {{"vk_format": 145, "width": 256, "height": 256, "thumbnail": {{"level": 1, "width": 128,
             "height": 128, "offset": 80, "bytes": 16384}}}}}}}}}}"#
@@ -454,8 +454,8 @@ mod tests {
         let entry = &index.assets[&id.parse::<AssetId>().expect("an ID")];
         assert_eq!(entry.texture.map(|texture| texture.thumbnail.offset), Some(80));
         let later =
-            CookIndex::parse(&text.replacen("\"version\": 1", "\"version\": 2", 1)).expect_err("refused");
-        assert!(later.contains("version 2"), "{later}");
+            CookIndex::parse(&text.replacen("\"version\": 2", "\"version\": 3", 1)).expect_err("refused");
+        assert!(later.contains("version 3"), "{later}");
     }
 
     /// A mesh's thumbnail's key follows what it's drawn from: the mesh's bytes, a material's, a texture's tail
@@ -471,7 +471,7 @@ mod tests {
             "c532189a-26a8-424b-81a8-edc34f3b8440",
         );
         let text = format!(
-            r#"{{"version": 1, "assets": {{
+            r#"{{"version": 2, "assets": {{
             "{mesh}": {{"kind": "mesh", "source": "m.glb", "output": "m.bin", "pack": "p", "uses": ["{material}"]}},
             "{material}": {{"kind": "material", "source": "a.ron", "output": "a.bin", "pack": "p",
                 "uses": ["{texture}"], "used_by": ["{mesh}"]}},
@@ -542,7 +542,7 @@ mod tests {
             ),
         );
         write("z/yard.zone.ron.meta", &meta(zone, "Zone"));
-        write("target/content/loose/desktop/index.json", r#"{"version": 1, "assets": {}}"#);
+        write("target/content/loose/desktop/index.json", r#"{"version": 2, "assets": {}}"#);
         let mut documents = DocumentSet::new(vec![dir.join("z")]);
         documents.rescan().expect("scans");
         let thumbnailing =

@@ -350,6 +350,10 @@ fn expressions_bind_at_most_the_bound_slots_together() {
     // A slot bound again counts once.
     rig.expressions[1].material_colors.push(bind(0));
     CharacterRig::read(&cook(&rig)).unwrap();
+    rig.expressions[1].material_colors.push(MaterialColorBind { color: MaterialColor::Matcap, ..bind(5) });
+    CharacterRig::read(&cook(&rig)).expect("a matcap color binds no slot");
+    rig.expressions[1].material_colors.last_mut().unwrap().color = MaterialColor::Base;
+    assert!(matches!(CharacterRig::read(&cook(&rig)), Err(RigError::BoundSlots { slot: 5, .. })));
     let error = error_after(|r| {
         spread(r);
         r.expressions[1].texture_transforms =

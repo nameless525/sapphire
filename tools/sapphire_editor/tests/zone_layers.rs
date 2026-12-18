@@ -967,6 +967,60 @@ fn interrupt_layer_move(files: &Files) {
     files.run(&mut editor, r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#);
 }
 
+fn run_recovery_script(files: &Files, commands: &str) {
+    use sapphire_editor::cli::{RunArgs, run_script};
+    let script = files.dir.0.join(format!("recover{SCRIPT_SUFFIX}"));
+    fs::write(&script, format!("(version:1,commands:[{commands}])")).expect("script");
+    let journal = Some(files.dir.0.join("journal"));
+    run_script(Options::default(), &RunArgs { script, journal, capture: None }).expect("script runs");
+}
+
+#[test]
+fn a_crash_between_writes_keeps_the_saved_offer_until_its_peer_is_recovered() {
+    for source in [true, false] {
+        let files = Files::new("partially_saved");
+        interrupt_layer_move(&files);
+        let (saved, first) = if source {
+            (&files.zone, r#"Recover("z/square.zone.ron")"#)
+        } else {
+            (&files.dressing, r#"Recover("z/dressing.zonelayer.ron")"#)
+        };
+        let journal = sapphire_document::Journal::open(&files.dir.0.join("journal")).expect("journal");
+        fs::write(saved, &journal.offer(saved).expect("saved part").entry.text).expect("source");
+        journal.close().expect("unlock");
+        run_recovery_script(&files, first);
+        run_recovery_script(
+            &files,
+            r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), SaveAll"#,
+        );
+        assert!(files.zone().placements.is_empty());
+        assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+        let journal = sapphire_document::Journal::open(&files.dir.0.join("journal")).expect("journal");
+        assert!(journal.offers().is_empty());
+    }
+}
+
+#[test]
+fn script_cleanup_retains_the_destination_of_a_new_move_in_a_recovery() {
+    let files = Files::new("recovered_script_move");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&files.dir.0.join("journal"));
+    files.run(&mut editor, r#"SetProperty(path:"lights[0].intensity",value:"7.0")"#);
+    drop(editor);
+    run_recovery_script(
+        &files,
+        r#"Recover("z/square.zone.ron"), SelectPlacement(Some("post")),
+        MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+    );
+    run_recovery_script(
+        &files,
+        r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), SaveAll"#,
+    );
+    assert!(files.zone().placements.is_empty());
+    assert_eq!(files.zone().lights[0].intensity, 7.0);
+    assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+}
+
 #[test]
 fn recovering_a_move_in_either_order_restores_its_bound_undo_and_close() {
     for zone_first in [true, false] {

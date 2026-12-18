@@ -38,7 +38,7 @@
 //! Only entries linking unsaved moves across layers are version 5. Their text and gesture frames
 //! follow the same rules, but an older reader must not take just one side of the move.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -872,13 +872,32 @@ impl Journal {
             }
         }
         self.written = kept;
-        for (id, key) in std::mem::take(&mut self.transfers) {
-            if failed.iter().any(|(failed_id, _)| *failed_id == id) {
-                self.transfers.insert(id, key);
-            } else if let Err(error) = self.forget_offer(&key) {
-                self.failed += 1;
-                failed.push((id, error));
-                self.transfers.insert(id, key);
+        if !self.transfers.is_empty() {
+            // A kill between two source writes can leave one part already saved. Its offer
+            // still proves which move it belonged to until the other parts are taken too.
+            let outstanding: BTreeSet<_> = self
+                .offers
+                .iter()
+                .filter(|offer| {
+                    self.transfers.get(&offer.entry.id) != Some(&offer.key)
+                        || failed.iter().any(|(id, _)| *id == offer.entry.id)
+                })
+                .flat_map(|offer| &offer.entry.moves)
+                .chain(self.written.values().flat_map(|stamp| &stamp.moves))
+                .map(|movement| movement.key)
+                .collect();
+            for (id, key) in std::mem::take(&mut self.transfers) {
+                let still_needed = !self.written.contains_key(&id)
+                    && self.by_key(&key).is_some_and(|taken| {
+                        taken.entry.moves.iter().any(|movement| outstanding.contains(&movement.key))
+                    });
+                if still_needed || failed.iter().any(|(failed_id, _)| *failed_id == id) {
+                    self.transfers.insert(id, key);
+                } else if let Err(error) = self.forget_offer(&key) {
+                    self.failed += 1;
+                    failed.push((id, error));
+                    self.transfers.insert(id, key);
+                }
             }
         }
         self.unused_bytes.retain(|file, id| {
@@ -940,11 +959,27 @@ impl Journal {
     /// A headless run leaves unsaved recoveries for the next editor, even on success. Only changes
     /// belonging entirely to the script are transient. Dropping the journal releases all locks.
     pub fn close_script(self, documents: &DocumentSet) -> io::Result<()> {
-        if !self.written.keys().any(|id| documents.pending_recovery(*id)) {
+        // Moving a recovered object can create a new entry in a previously clean layer.
+        // Keep every connected part, even across a sequence of moves.
+        let mut keep = BTreeSet::new();
+        let mut pending: Vec<_> =
+            self.written.keys().copied().filter(|id| documents.pending_recovery(*id)).collect();
+        while let Some(id) = pending.pop() {
+            if keep.insert(id) {
+                for movement in &self.written[&id].moves {
+                    pending.extend(movement.members.iter().copied().filter(|member| {
+                        self.written
+                            .get(member)
+                            .is_some_and(|stamp| stamp.moves.iter().any(|part| part.key == movement.key))
+                    }));
+                }
+            }
+        }
+        if keep.is_empty() {
             return self.close();
         }
         for (id, stamp) in &self.written {
-            if !documents.pending_recovery(*id) {
+            if !keep.contains(id) {
                 remove_if_present(&self.entry_file(*id))?;
                 if let Some(file) = &stamp.bytes {
                     remove_if_present(file)?;

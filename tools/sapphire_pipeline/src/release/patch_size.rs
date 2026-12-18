@@ -214,13 +214,14 @@ impl fmt::Display for PatchSize {
         let percent = |bytes: u64| self.share(bytes) * 100.0;
         writeln!(
             f,
-            "release {} patches release {} (base install, no optional groups): {} bytes to fetch, {:.2}% of the cook's {}",
+            "release {} patches release {}: {} bytes to fetch, {:.2}% of the cook's {}",
             self.version,
             self.from,
             grouped(self.total()),
             percent(self.total()),
             grouped(self.cook_bytes)
         )?;
+        writeln!(f, "  base install, no optional groups")?;
         writeln!(f, "  {:<16}{:>14}", "manifest", grouped(self.manifest))?;
         writeln!(
             f,
@@ -339,6 +340,7 @@ mod tests {
             ),
             "{text}"
         );
+        assert!(text.contains("\n  base install, no optional groups\n"), "{text}");
         assert!(text.contains("\n  tables                   1,792  (1 changed pack)\n"), "{text}");
         assert!(
             text.contains(

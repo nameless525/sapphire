@@ -297,6 +297,29 @@ struct GpuMesh {
     canopy: Option<[[f32; 3]; 2]>,
 }
 
+/// Keep the original slot numbers, including embedded materials. A variant follows its base
+/// through in-place reloads and substitutes only the slots it overrides or hides.
+enum MeshMaterials {
+    Base(Vec<Option<AssetId>>),
+    Variant { base: MeshHandle, edits: HashMap<usize, Option<AssetId>> },
+}
+
+impl MeshMaterials {
+    fn visible(mesh: MeshHandle, all: &HashMap<MeshHandle, Self>) -> impl Iterator<Item = AssetId> + '_ {
+        let (base, edits) = match all.get(&mesh) {
+            Some(Self::Variant { base, edits }) => (all.get(base), Some(edits)),
+            base => (base, None),
+        };
+        let slots = match base {
+            Some(Self::Base(slots)) => slots.as_slice(),
+            _ => &[],
+        };
+        slots.iter().enumerate().filter_map(move |(index, material)| {
+            *edits.and_then(|edits| edits.get(&index)).unwrap_or(material)
+        })
+    }
+}
+
 /// What the renderer holds of loaded assets, by asset ID.
 struct GpuAssets {
     /// Textures, each from its tail's top up to the levels above it raised so far (M5 M4).
@@ -322,7 +345,7 @@ struct GpuAssets {
     replaced_looks: Vec<(MeshHandle, MeshHandle)>,
     /// The material assets each mesh on the renderer binds in its slots: what holding a mesh's textures
     /// whole holds ([`Content::keep_textures_whole`], M5 M5).
-    mesh_materials: HashMap<MeshHandle, Vec<AssetId>>,
+    mesh_materials: HashMap<MeshHandle, MeshMaterials>,
     /// The character's ID, whose mesh [`Self::character_mesh`] copies.
     character: AssetId,
     /// A copy of the character's mesh as last uploaded, while one is wanted.
@@ -814,11 +837,11 @@ impl GpuAssets {
                 renderer.free_mesh(previous.object.handle);
                 self.mesh_materials.remove(&previous.object.handle);
             }
-            let materials = mesh.materials.iter().filter_map(|slot| match &slot.material {
+            let materials = mesh.materials.iter().map(|slot| match &slot.material {
                 ArchivedSlotMaterial::Asset(material) => Some(*material),
                 ArchivedSlotMaterial::Embedded(_) => None,
             });
-            self.mesh_materials.insert(handle, materials.collect());
+            self.mesh_materials.insert(handle, MeshMaterials::Base(materials.collect()));
             self.meshes_replaced |= old.is_some();
             if let Some(copies) = copies {
                 copies.commit(&mut self.copies, renderer);
@@ -876,8 +899,13 @@ impl GpuAssets {
             }
             slots.extend(variant.hidden.iter().map(|slot| (slot.to_native(), VariantSlot::Hidden)));
             let handle = renderer.upload_mesh_variant(base.object.handle, &slots)?;
-            let materials = variant.materials.iter().map(|entry| entry.material).collect();
-            self.mesh_materials.insert(handle, materials);
+            let edits = variant
+                .materials
+                .iter()
+                .map(|entry| (entry.slot.to_native() as usize, Some(entry.material)))
+                .chain(variant.hidden.iter().map(|slot| (slot.to_native() as usize, None)))
+                .collect();
+            self.mesh_materials.insert(handle, MeshMaterials::Variant { base: base.object.handle, edits });
             self.variant_parts.insert(handle, parts.into_boxed_slice());
             if let Some(previous) = self.variants.insert(id, Held { slot, generation, object: handle }) {
                 renderer.free_mesh(previous.object);
@@ -1058,8 +1086,8 @@ impl GpuAssets {
         // A look's parts are held whole with it (M6 W19b), as what it draws.
         let parts = |mesh| self.variant_parts.get(mesh).into_iter().flatten().map(|part| &part.mesh);
         for mesh in meshes.iter().flat_map(|mesh| std::iter::once(mesh).chain(parts(mesh))) {
-            for material in self.mesh_materials.get(mesh).into_iter().flatten() {
-                for &(texture, _) in self.material_textures.get(material).into_iter().flatten() {
+            for material in MeshMaterials::visible(*mesh, &self.mesh_materials) {
+                for &(texture, _) in self.material_textures.get(&material).into_iter().flatten() {
                     self.levels.hold_whole_now(texture);
                 }
             }
@@ -5882,6 +5910,18 @@ pub(crate) mod new_renderer_tests {
         assert!(matches!(taken.refused[0].1, MountError::Duplicate { .. }));
     }
 
+    #[test]
+    fn a_variants_visible_materials_follow_its_bases_slots() {
+        let (base, costume) = (MeshHandle::from_raw(0), MeshHandle::from_raw(1));
+        let id = |n| AssetId::from_bytes([n; 16]);
+        let slots = |first| MeshMaterials::Base(vec![None, Some(id(first)), Some(id(2)), Some(id(3))]);
+        let edits = HashMap::from([(2, Some(id(4))), (3, None)]);
+        let mut meshes = HashMap::from([(base, slots(1)), (costume, MeshMaterials::Variant { base, edits })]);
+        assert_eq!(MeshMaterials::visible(costume, &meshes).collect::<Vec<_>>(), [id(1), id(4)]);
+        meshes.insert(base, slots(5));
+        assert_eq!(MeshMaterials::visible(costume, &meshes).collect::<Vec<_>>(), [id(5), id(4)]);
+    }
+
     /// The hair transmission `content` would upload `hair` with.
     fn transmission(content: &Content, hair: &Material) -> Option<f32> {
         let bytes = hair.to_cooked().expect("cooked");
@@ -9145,6 +9185,22 @@ mod tests {
             self.source.insert(PACK, pack);
             self.content.remount(PACK).expect("the new pack");
         }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn holding_only_a_costume_raises_its_inherited_texture() {
+        let mut stage = Stage::split_texture(&[10, 20, 30, 40], 2);
+        let costume = Variant { base: MESH, materials: Vec::new(), hidden: Vec::new(), attached: Vec::new() };
+        let asset = packed_with(LOOK, AssetKind::Variant, &costume.to_cooked().unwrap(), vec![MESH]);
+        stage.source.insert("costume", write_pack(vec![asset]).unwrap());
+        stage.content.mount_pack("costume").unwrap();
+        let _look = stage.content.hold::<Variant>(LOOK, &mut stage.renderer, &stage.gpu).unwrap();
+        let mesh = stage.content.gpu.variants[&LOOK].object;
+        stage.content.set_texture_streaming(true);
+        assert_eq!(stage.split_top(), (2, 2));
+        stage.content.keep_textures_whole([mesh]);
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
     }
 
     /// M5 M4: a material is ready, and draws, once its texture's tail is, and the stage raises the texture to

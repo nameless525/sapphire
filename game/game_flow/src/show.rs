@@ -59,7 +59,7 @@ use sapphire_ui::{Atlas, UiDrawList};
 use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
 use crate::game::{FlowContent, Game, GameSetup};
-use crate::menus::{flow_command, show_hud, show_title};
+use crate::menus::{flow_command, show_hud, show_save, show_title};
 use crate::photo::PhotoMode;
 
 /// `bindings`, a game's document, with the player's remaps and toggles over it, compiled; or the document as it
@@ -357,6 +357,25 @@ impl GameShow {
         self.follow_flow();
     }
 
+    /// A launch argument must start the requested run. Only an interactive player can choose
+    /// to play without saving when their profile cannot be used.
+    pub fn choose_unattended(&mut self, command: FlowCommand) -> Result<(), AppInitError> {
+        if let Some(game) = &self.game {
+            let status = game.save_status();
+            if command == FlowCommand::Continue && !game.flow().can_continue() {
+                if status == crate::game::SaveStatus::Ready {
+                    return Err(AppInitError::msg("--continue: no save found"));
+                }
+                return Err(AppInitError::msg(format!("--continue: no compatible save ({status:?})")));
+            }
+            if command == FlowCommand::NewGame && status.temporary() {
+                return Err(AppInitError::msg(format!("--new-game: saving unavailable ({status:?})")));
+            }
+        }
+        self.choose(command);
+        Ok(())
+    }
+
     /// Ends what's playing: the run, writing its file if it keeps one, and the game's save, waiting for its
     /// writes. What a quit calls.
     pub fn finish(&mut self) -> Result<(), String> {
@@ -364,7 +383,11 @@ impl GameShow {
             game.finish();
         }
         keep_ended_run(&mut self.ended_runs, self.shown.fight.combat.as_ref());
-        self.shown.fight.finish()
+        self.shown.fight.finish()?;
+        if self.game().is_some_and(|game| game.save_status() == crate::game::SaveStatus::Failed) {
+            return Err("the latest progress could not be saved".into());
+        }
+        Ok(())
     }
 
     /// Puts the mark on the pause (M4 F1), for a playtest's session to hear through [`Self::take_mark`]. Before
@@ -577,6 +600,7 @@ impl GameShow {
             if let Some(model) = menus.model_mut::<HudModel>(MenuScreen::HUD) {
                 show_hud(game.flow(), model);
             }
+            show_save(game.save_status(), menus);
         }
     }
 
@@ -1934,6 +1958,46 @@ mod tests {
         frame(&mut show, &mut clock);
         assert!(is_open(&show, MenuScreen::HUD), "a new game plays");
         assert_eq!(hud(&mut show), (false, false), "no foe, and the flow gives no objective");
+    }
+
+    #[test]
+    fn a_newer_save_offers_only_explicit_temporary_play() {
+        use game_ui::menus::MenuModel;
+        use sapphire_save::ProgressStore;
+        use std::fs;
+
+        #[derive(bevy_reflect::TypePath, serde::Serialize, serde::Deserialize)]
+        #[type_path = "sapphire::game"]
+        #[type_name = "Progress"]
+        struct Next(u8);
+        impl sapphire_reflect::Versioned for Next {
+            const VERSION: u32 = 3;
+        }
+        let dir = std::env::temp_dir().join(format!("game_flow-newer-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let next = ProgressStore::new(&dir, "progress", |path, bytes| fs::write(path, bytes));
+        next.write(&next.snapshot(&Next(3)).unwrap()).unwrap();
+        let store = crate::progress::progress_store(&dir, |_, _| panic!("temporary play cannot write"));
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let setup = GameSetup { store: Some(store), ..GameSetup::default() };
+        let game = Game::new(FlowContent { document, registered }, setup).unwrap();
+        let mut show = undrawn().with_game(game);
+        show.follow_flow();
+        let title = show.menus.as_mut().unwrap().model_mut::<MenuModel>(MenuScreen::TITLE).unwrap();
+        assert_eq!(title.save_notice, "title-tagline-newer");
+        assert_eq!(title.new_game, "title-new-temporary");
+        assert!(!title.can_continue);
+        assert!(show.choose_unattended(FlowCommand::Continue).is_err());
+        assert!(show.choose_unattended(FlowCommand::NewGame).is_err());
+        show.choose(FlowCommand::NewGame);
+        assert!(!show.game().unwrap().flow().can_continue());
+        let hud = show.menus.as_mut().unwrap().model_mut::<HudModel>(MenuScreen::HUD).unwrap();
+        assert!(hud.has_banner && hud.banner == "hud-banner-unsaved");
+        show.finish().unwrap();
+        assert_eq!(next.load().unwrap().unwrap().value.0, 3);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

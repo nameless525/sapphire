@@ -37,6 +37,7 @@
                 parent: "head",
                 text: (
                     key: "title-tagline",
+                    key_from: (path: "save_notice", prefix: "title-tagline"),
                     style: "tagline",
                     color: (200, 212, 240, 255),
                 ),
@@ -123,6 +124,7 @@
                 parent: "new",
                 text: (
                     key: "title-new",
+                    key_from: (path: "new_game", prefix: "title-new"),
                     style: "row",
                     color: (240, 246, 255, 255),
                 ),

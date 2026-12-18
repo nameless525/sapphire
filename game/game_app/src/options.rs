@@ -235,6 +235,11 @@ impl Options {
         let (saves, script, record, replay) =
             (self.saves(), self.script.clone(), self.record.clone(), self.replay.clone());
         Box::new(move |content| {
+            if saves {
+                std::fs::create_dir_all(&dir).map_err(|error| {
+                    AppInitError::msg(format!("creating save directory {}: {error}", dir.display()))
+                })?;
+            }
             let setup = GameSetup {
                 store: saves.then(|| progress_store(&dir, durable_replace)),
                 script: script.clone(),

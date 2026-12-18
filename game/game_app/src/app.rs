@@ -479,7 +479,7 @@ impl GameApp {
             tracing::info!(target: LOG_TARGET, "the game stands on a new GPU device");
         } else if let Some(command) = self.options.choose.take() {
             // Only the first show starts past its title: a reload goes back where the game was.
-            show.choose(command);
+            show.choose_unattended(command)?;
         } else {
             let notice = show.offer_flash_notice();
             tracing::info!(target: LOG_TARGET, notice, "the title is up");

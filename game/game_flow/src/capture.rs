@@ -167,7 +167,7 @@ pub fn capture_with(
         while stage.show.play_waits() {
             stage.skip_frame(1.0);
         }
-        stage.show.choose(command);
+        stage.show.choose_unattended(command)?;
     }
 
     let (width, height) = capture.size;

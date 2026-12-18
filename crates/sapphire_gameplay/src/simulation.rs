@@ -1526,9 +1526,13 @@ impl Simulation {
             return Err(StartFlagsError::Started);
         }
         let mut table = Flags::default();
-        // 0 is what a flag nobody set reads, so it starts nothing, and a replay's header doesn't hold it.
-        for &(name, value) in flags.iter().filter(|&&(_, value)| value != 0) {
-            if !table.set(name, value) {
+        // Resolve overrides before omitting zero values from the replay header. A final zero
+        // also releases its slot, so only the final nonzero names count against capacity.
+        let mut cleared = std::collections::BTreeSet::new();
+        for &(name, value) in flags.iter().rev() {
+            if value == 0 {
+                cleared.insert(name.as_u64());
+            } else if table.get(name) == 0 && !cleared.contains(&name.as_u64()) && !table.set(name, value) {
                 return Err(StartFlagsError::TooMany);
             }
         }

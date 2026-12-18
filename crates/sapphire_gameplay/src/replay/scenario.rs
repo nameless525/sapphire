@@ -794,6 +794,7 @@ pub struct FightWorld {
     config: SimConfig,
     actors: FightActors,
     initial_party: Party,
+    initial_flags: Box<crate::Flags>,
     /// Where it last entered a zone, which a restart starts at.
     door: Option<ZoneEntry>,
 }
@@ -859,6 +860,7 @@ impl FightWorld {
             )?;
         }
         self.simulation.restart_builtin_fight(self.config);
+        self.simulation.resource_mut::<crate::Flags>().copy_from(&self.initial_flags);
         self.cast = self
             .actors
             .spawn(&mut self.simulation, party, Some(self.initial_party))
@@ -930,6 +932,7 @@ impl PreparedFight {
             controller: player.controller.profile().expect("the player has a controller"),
         };
         Ok(FightWorld {
+            initial_flags: Box::new(simulation.flags().clone()),
             simulation,
             cast: cast.try_into().expect("a built-in fight's cast has two actors"),
             config,
@@ -1114,6 +1117,24 @@ mod tests {
         let before = fight.checksum();
         assert!(fight.restart().is_err());
         assert_eq!(fight.checksum(), before);
+    }
+
+    #[test]
+    fn restart_restores_the_flags_present_at_the_end_of_setup() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let first = Name::new("first");
+        let later = Name::new("later");
+        let mut world = prepared
+            .start_resettable_with_setup(scenario.config, &super::super::LiveMoves::default(), |sim, _| {
+                sim.start_with_flags(&[(first, 2)]).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        world.simulation.resource_mut::<crate::Flags>().set(first, 3);
+        world.simulation.resource_mut::<crate::Flags>().set(later, 4);
+        world.restart().unwrap();
+        assert!(world.flags().iter().eq([(first, 2)]));
     }
 
     #[test]

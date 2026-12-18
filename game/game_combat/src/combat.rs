@@ -66,7 +66,7 @@ use sapphire_dialogue::ConditionId;
 use sapphire_gameplay::replay::document::ScenarioDocument;
 use sapphire_gameplay::replay::{
     ARCHITECTURE, ActionSource, ChecksumFile, Divergence, FightWorld, KindOfEnemy, LiveMoves, Played, Player,
-    PreparedFight, RecordedTrail, Recording, Replay, ReplayCommand, ReplayError, RunStart, SCRIPTS, Scenario,
+    PreparedFight, RecordedTrail, Recording, Replay, ReplayCommand, RunStart, SCRIPTS, Scenario,
     ScenarioError, Script, Trail, checksums_file_name, find_scenario, find_script,
 };
 use sapphire_gameplay::zone::{ZoneEntry, ZoneGround};
@@ -236,8 +236,8 @@ enum Mode {
         recording: Recording,
         /// The script it plays. With none, it records the bindings it's given.
         script: Option<ScriptActions>,
-        /// The tick limit, once reached.
-        stopped: Option<ReplayError>,
+        /// The tick limit or the first command that failed during an automated recording.
+        stopped: Option<String>,
         /// The files its session has reached.
         files: SessionFiles,
         /// The timelines its script starts, each at the boundary before the step it names (M3 Q3).
@@ -603,13 +603,22 @@ impl Combat {
             let known: Vec<&str> = SCENARIOS.iter().map(|scenario| scenario.name).collect();
             return Err(format!("{what}: no scenario `{scenario}`; there's {known:?}"));
         };
-        let starts =
-            ScriptStarts::new(script.and_then(find_script).map_or(&[], |script| &script.commands[..]));
         let script = script.map(script_actions).transpose()?;
+        let starts = ScriptStarts::new(script.map_or(&[], |script| &script.commands[..]));
         let mut recording = Recording::starting_from(scenario, scenario.config, live, start, setup)
             .map_err(|error| format!("{what}: {error}"))?;
         if matches!(kind, Kind::Run { .. }) {
             recording = recording.go_on_past_limit();
+        }
+        if let Some(script) = script {
+            recording.check_script(script).map_err(|error| format!("{what}: {error}"))?;
+            if let Some((tick, command)) = script.commands.iter().find(|(_, command)| {
+                matches!(command, ReplayCommand::SkipTimeline { .. } | ReplayCommand::EnterZone(_))
+            }) {
+                return Err(format!(
+                    "{what}: {command:?} at tick {tick} requires presentation. Record with `cargo xtask replay --record` and play it with --replay"
+                ));
+            }
         }
         starts.clone().apply(&mut recording).map_err(|error| format!("{what}: {error}"))?;
         let files = SessionFiles::new(std::env::temp_dir());
@@ -976,9 +985,12 @@ impl Combat {
                 }
                 let asks = script.is_none();
                 if let Err(error) = recording.step(action_source(script, bindings)) {
-                    *stopped = Some(error);
+                    *stopped = Some(error.to_string());
                 } else if let Err(error) = starts.apply(recording) {
-                    tracing::warn!(target: LOG_TARGET, %error, "the script's command didn't take");
+                    *stopped = Some(format!(
+                        "script command at tick {} failed: {error}",
+                        recording.recorded_ticks()
+                    ));
                 }
                 asks
             }
@@ -1139,6 +1151,9 @@ impl Combat {
     /// An error if the run has left its recorded checksums, as far as it's got. Checked before a
     /// capture writes its picture, which then can't show another fight.
     pub(crate) fn check(&self) -> Result<(), String> {
+        if let Mode::Recording { script: Some(_), stopped: Some(error), .. } = &self.mode {
+            return Err(error.clone());
+        }
         let Mode::Replaying { player, name, recorded } = &self.mode else { return Ok(()) };
         player.check_commands()?;
         let Some(recorded) = recorded else { return Ok(()) };
@@ -1687,7 +1702,9 @@ impl ScriptStarts {
                 ReplayCommand::TimingAssist(step) => {
                     recording.set_timing_assist(step);
                 }
-                ReplayCommand::SkipTimeline { .. } | ReplayCommand::EnterZone(_) => {}
+                ReplayCommand::SkipTimeline { .. } | ReplayCommand::EnterZone(_) => {
+                    return Err(format!("presentation owns {command:?}"));
+                }
             }
         }
         Ok(())
@@ -2007,6 +2024,29 @@ mod tests {
         let mut play = Combat::replaying(&path, &LiveMoves::default(), |_, _, _| Ok(())).unwrap();
         play.step(&mut no_bindings);
         play.finish().unwrap();
+    }
+
+    #[test]
+    fn automated_recording_refuses_dropped_and_failed_script_commands() {
+        let scratch = Scratch::new("commands");
+        let start = |scenario: &str, script: &str| {
+            Combat::new(&CombatOption::Record {
+                path: scratch.0.clone(),
+                scenario: scenario.to_owned(),
+                script: Some(script.to_owned()),
+            })
+        };
+        for (scenario, script) in [("timelines", "cinematic-skipped"), ("zone-trip", "zone-trip")] {
+            let error = start(scenario, script).err().unwrap();
+            assert!(error.contains("--replay"), "{error}");
+        }
+        let mut combat = start("duel", "cinematic-watched").unwrap();
+        for _ in 0..130 {
+            combat.step(&mut no_bindings);
+        }
+        let error = combat.finish().unwrap_err();
+        assert!(error.contains("tick 120"), "{error}");
+        assert!(!scratch.0.exists());
     }
 
     fn recording(path: &Path, script: Option<&str>) -> Combat {

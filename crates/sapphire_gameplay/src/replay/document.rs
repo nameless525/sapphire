@@ -747,6 +747,8 @@ impl ScenarioSetUp for ScenarioDocument {
         run: &RunStart,
         zones: ZoneBuilders,
     ) -> Result<Vec<ActorId>, ScenarioError> {
+        // Callers may construct a document in memory without going through the build's registry.
+        self.check()?;
         if run.zone.is_some() && self.zone.is_none() && self.built.is_none() {
             return Err(invalid("zone", "a save's place needs a zone, and this names none"));
         }

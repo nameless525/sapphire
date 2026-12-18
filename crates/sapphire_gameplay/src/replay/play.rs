@@ -55,6 +55,11 @@ pub enum PlayError {
         "the recording ended at tick {tick}, at a live edit or its length's limit; it cannot record more ticks"
     )]
     RecordingEnded { tick: u32 },
+    #[error(
+        "script `{name}` drives too many of the {members} actors for one tick (capacity {})",
+        TickActions::CAPACITY
+    )]
+    ScriptCapacity { name: String, members: usize },
     /// A move's cinematic is the move's own steps, and the move has no way out (M3 Q3b).
     #[error("the timeline playing at tick {tick} is a move's cinematic, which can't be skipped")]
     Unskippable { tick: u32 },
@@ -252,6 +257,7 @@ impl Player {
         {
             setup(scenario, &mut sim, &cast)
                 .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
+            sim.start_with_flags(replay.starting_flags())?;
             let current = sim.tables_hash();
             if current != recorded {
                 return Err(PlayError::MovesChanged { recorded, current });
@@ -472,6 +478,10 @@ pub struct Recording {
     filled_at: Option<u32>,
     /// Whether the run goes on past that limit, rather than refusing a step there.
     past_limit: bool,
+    /// Commands already consumed at this exact boundary, including successful ones
+    /// before a refusal. The next scripted call resumes here.
+    script_boundary: usize,
+    script_neutral: u32,
 }
 
 impl Recording {
@@ -514,6 +524,9 @@ impl Recording {
         let (mut sim, cast) = live
             .start_from(scenario, config, start)
             .map_err(|source| PlayError::Setup { name: scenario.name.to_owned(), source })?;
+        // Both setup callbacks observe the same starting flags. A callback configures
+        // tables only, so restore the saved flags before the first checksum on either path.
+        sim.start_with_flags(&start.flags)?;
         let plain = sim.tables_hash();
         setup(scenario, &mut sim, &cast)
             .map_err(|reason| PlayError::Configure { name: scenario.name.to_owned(), reason })?;
@@ -528,6 +541,8 @@ impl Recording {
             edited_at: None,
             filled_at: None,
             past_limit: false,
+            script_boundary: 0,
+            script_neutral: 0,
         })
     }
 
@@ -652,15 +667,26 @@ impl Recording {
     /// input for, on neutral input: exactly the steps watching it would have run. See the `timeline`
     /// module, which is why this is all a skip is. A move's cinematic is refused, recording nothing.
     pub fn skip_timeline(&mut self, at_ms: u32) -> Result<(), PlayError> {
-        if self.tracked.sim.timeline().is_some_and(|run| run.owner.is_some()) {
-            return Err(PlayError::Unskippable { tick: self.recorded_ticks() });
-        }
-        self.keep_command(ReplayCommand::SkipTimeline { at_ms });
         let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
-        for _ in 0..self.tracked.sim.timeline_steps_held() {
+        for _ in 0..self.begin_skip(at_ms)? {
             self.step(&mut neutral)?;
         }
         Ok(())
+    }
+
+    fn begin_skip(&mut self, at_ms: u32) -> Result<u32, PlayError> {
+        if self.tracked.sim.timeline().is_some_and(|run| run.owner.is_some()) {
+            return Err(PlayError::Unskippable { tick: self.recorded_ticks() });
+        }
+        let held = self.tracked.sim.timeline_steps_held();
+        if self.keeps() && !self.past_limit && held > MAX_TICKS - self.recorded_ticks() {
+            return Err(ReplayError::TooManyTicks {
+                count: u64::from(self.recorded_ticks()) + u64::from(held),
+            }
+            .into());
+        }
+        self.keep_command(ReplayCommand::SkipTimeline { at_ms });
+        Ok(held)
     }
 
     /// Enters a zone on the shelf before the next step, with the cast's first travelling, and records that.
@@ -679,24 +705,38 @@ impl Recording {
         Ok(player)
     }
 
-    /// Runs `script`, its commands included, until the file holds at least `ticks` ticks.
+    /// Checks the resolved driven cast before taking any scripted steps or commands.
+    pub fn check_script(&self, script: &Script) -> Result<(), PlayError> {
+        let members = self.cast.len();
+        if !script.fits(members) {
+            return Err(PlayError::ScriptCapacity { name: script.name.clone(), members });
+        }
+        Ok(())
+    }
+
+    /// Runs `script` through the commands at `ticks`, in order. A subsequent call
+    /// with that script resumes at the first command not yet applied.
     /// Refuses to extend a file ended by a live edit, without consuming any actions or commands.
     pub fn run_script(&mut self, script: &Script, ticks: u32) -> Result<(), PlayError> {
-        if self.recorded_ticks() < ticks
-            && let Some(tick) = self.edited_at.or(self.filled_at)
-        {
-            return Err(PlayError::RecordingEnded { tick });
+        if ticks < self.recorded_ticks() {
+            return Ok(());
         }
+        if let Some(tick) = self.edited_at.or(self.filled_at) {
+            return if ticks == tick { Ok(()) } else { Err(PlayError::RecordingEnded { tick }) };
+        }
+        self.check_script(script)?;
         let mut source = script;
-        let mut commands = script.commands.iter().peekable();
-        while self.recorded_ticks() < ticks {
+        let start = script.commands.partition_point(|&(at, _)| at < self.recorded_ticks());
+        let mut commands = script.commands[start..].iter().skip(self.script_boundary).peekable();
+        let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
+        loop {
             if let Some(tick) = self.filled_at {
                 return Err(PlayError::RecordingEnded { tick });
             }
-            while let Some(&(_, command)) = commands.next_if(|&&(at, _)| at <= self.recorded_ticks()) {
+            while let Some(&(_, command)) = commands.next_if(|&&(at, _)| at == self.recorded_ticks()) {
                 match command {
                     ReplayCommand::PlayTimeline(id) => self.play_timeline(id)?,
-                    ReplayCommand::SkipTimeline { at_ms } => self.skip_timeline(at_ms)?,
+                    ReplayCommand::SkipTimeline { at_ms } => self.script_neutral = self.begin_skip(at_ms)?,
                     ReplayCommand::EnterZone(entry) => self.enter_zone(entry)?,
                     ReplayCommand::ReturnTo(checkpoint) => {
                         self.return_to_checkpoint(checkpoint)?;
@@ -709,10 +749,19 @@ impl Recording {
                         self.set_timing_assist(step);
                     }
                 }
+                self.script_boundary += 1;
             }
-            self.step(&mut source)?;
+            if self.recorded_ticks() == ticks {
+                return Ok(());
+            }
+            // A skip neutralizes just the steps the timeline holds. Commands still
+            // run in document order before their specified step, including during a skip.
+            if self.script_neutral > 0 {
+                self.step(&mut neutral)?;
+            } else {
+                self.step(&mut source)?;
+            }
         }
-        Ok(())
     }
 
     /// Asks `source` for the next tick's actions, records them and steps. Refuses at the file's limit
@@ -726,7 +775,11 @@ impl Recording {
             return Ok(());
         }
         match self.recorder.push(&actions) {
-            Ok(()) => self.tracked.step(&actions),
+            Ok(()) => {
+                self.script_boundary = 0;
+                self.script_neutral = self.script_neutral.saturating_sub(1);
+                self.tracked.step(&actions);
+            }
             Err(ReplayError::TooManyTicks { .. }) if self.past_limit => {
                 self.filled_at = Some(self.recorder.ticks());
                 self.tracked.step_unkept(&actions);
@@ -1183,12 +1236,71 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_command_runs_once_and_a_skip_refuses_before_the_first_overflowing_step() {
+        let scenario = find_scenario(&SCENARIOS, "timelines").unwrap();
+        let mut script = idle().clone();
+        script.commands.push((10, ReplayCommand::PlayTimeline(super::super::CINEMATIC)));
+        let mut recording = Recording::new(scenario, scenario.config).unwrap();
+        recording.run_script(&script, 10).unwrap();
+        assert_eq!(recording.so_far().commands(), script.commands);
+        recording.run_script(&script, 11).unwrap();
+        assert_eq!(recording.so_far().commands(), script.commands);
+        recording.recorder.fill();
+        let before = recording.simulation().tick();
+        assert!(matches!(recording.skip_timeline(0), Err(PlayError::File(ReplayError::TooManyTicks { .. }))));
+        assert_eq!(recording.simulation().tick(), before);
+        assert_eq!(recording.so_far().commands(), script.commands);
+    }
+
+    #[test]
+    fn both_setup_callbacks_see_the_same_saved_flags() {
+        let flag = Name::new("saved");
+        let start = RunStart { flags: vec![(flag, 7)], ..Default::default() };
+        let setup = |scenario: &Scenario, sim: &mut Simulation, cast: &[ActorId]| {
+            assert_eq!(sim.flags().get(flag), 7);
+            sim.start_with_flags(&[]).unwrap();
+            configure_tables(scenario, sim, cast)
+        };
+        let recording =
+            Recording::starting_from(melee(), melee().config, &LiveMoves::default(), &start, setup).unwrap();
+        let (replay, played) = recording.finish();
+        assert_eq!(replay.starting_flags(), start.flags);
+        let player = Player::new_with_setup(replay, &SCENARIOS, setup).unwrap();
+        assert_eq!(player.finish().trail, played.trail);
+    }
+
+    #[test]
+    fn a_split_script_never_repeats_a_command_or_delays_it_during_a_skip() {
+        let scenario = find_scenario(&SCENARIOS, "timelines").unwrap();
+        let mut script = find_script("cinematic-skipped").unwrap().clone();
+        for (tick, step) in [(170, TimingAssist::Wide), (190, TimingAssist::Off), (270, TimingAssist::Wider)]
+        {
+            script.commands.push((tick, ReplayCommand::TimingAssist(step)));
+        }
+        let run = |split| {
+            let mut recording = Recording::new(scenario, scenario.config).unwrap();
+            recording.run_script(&script, split).unwrap();
+            recording.run_script(&script, 300).unwrap();
+            let (replay, played) = recording.finish();
+            assert_eq!(replay.commands(), script.commands);
+            (replay.encode(), played.trail)
+        };
+        let once = run(0);
+        for split in [119, 120, 130, 170, 190, 270] {
+            assert_eq!(once, run(split));
+        }
+    }
+
+    #[test]
     fn every_script_records_and_plays_back_on_every_scenario() {
         for scenario in crate::replay::scenario::WITH_ZONES.iter() {
             for script in SCRIPTS.iter() {
                 let mut recording = Recording::new(scenario, scenario.config).unwrap();
                 // A script for everyone on a party's fight against twelve would press for more than a tick holds.
                 if !script.fits(recording.cast().len()) {
+                    assert!(matches!(recording.run_script(script, 2), Err(PlayError::ScriptCapacity { .. })));
+                    assert_eq!(recording.recorded_ticks(), 0);
+                    assert!(recording.so_far().commands().is_empty());
                     continue;
                 }
                 let mut source = script;

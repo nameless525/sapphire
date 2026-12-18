@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 
 use sapphire_gameplay::TickActions;
-use sapphire_gameplay::replay::{Player, Replay, ReplayCommand, SCRIPTS, Script};
+use sapphire_gameplay::replay::{Player, Recording, Replay, ReplayCommand, SCRIPTS, Script, find_scenario};
 
 /// The replays no script made: a run of the game's flow, which records its beats' commands itself.
 const NOT_SCRIPTED: &[&str] = &["ward-whole-walk"];
@@ -22,21 +22,24 @@ fn made(
     cast: &[sapphire_gameplay::ActorId],
 ) -> bool {
     let commands: Vec<_> =
-        script.commands.iter().copied().filter(|&(tick, _)| tick < replay.ticks()).collect();
+        script.commands.iter().copied().filter(|&(tick, _)| tick <= replay.ticks()).collect();
     if commands != replay.commands() || !script.fits(cast.len()) {
         return false;
     }
-    let mut held = false;
-    for (recorded, tick) in actions.iter().zip(0..) {
-        held |= commands.iter().any(|&(at, command)| {
-            u64::from(at) == tick && matches!(command, ReplayCommand::SkipTimeline { .. })
-        });
-        held &= *recorded == TickActions::NEUTRAL;
-        if !held && script.actions(tick, cast) != *recorded {
+    if commands.iter().any(|(_, command)| matches!(command, ReplayCommand::SkipTimeline { .. })) {
+        // Only the simulation knows how many steps a skip neutralizes. A real-time
+        // cutscene can leave the very next action live.
+        let scenario = find_scenario(&sapphire_replay::SCENARIOS, replay.scenario()).unwrap();
+        let mut recording = Recording::new(scenario, replay.config()).unwrap();
+        recording.run_script(script, replay.ticks()).unwrap();
+        let (fresh, _) = recording.finish();
+        if let Some(tick) = fresh.actions().zip(actions).position(|(expected, actual)| expected != *actual) {
+            eprintln!("{} differs at tick {tick} from script {}", replay.scenario(), script.name);
             return false;
         }
+        return fresh.ticks() == replay.ticks() && fresh.commands() == replay.commands();
     }
-    true
+    actions.iter().zip(0..).all(|(recorded, tick)| script.actions(tick, cast) == *recorded)
 }
 
 #[test]

@@ -160,7 +160,8 @@ pub struct CastMember {
     pub playable: Option<String>,
 }
 
-/// The cast's party, by places in the cast, the first on the field.
+/// The cast's party, by places in the cast. Slot zero leads, since zone starts,
+/// travel and the default input track all refer to the first cast member.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::gameplay"]
 #[serde(deny_unknown_fields)]
@@ -233,6 +234,12 @@ impl ScenarioDocument {
             return Err(invalid("flags", "its dialogues cook against a flag registry, and it names none"));
         }
         if let Some(party) = &self.party {
+            if party.members.first() != Some(&0) {
+                return Err(invalid(
+                    "party.members[0]",
+                    "put the leader first in the cast and start the party with slot 0",
+                ));
+            }
             for (index, &member) in party.members.iter().enumerate() {
                 if member >= self.cast.len() {
                     return Err(invalid(format!("party.members[{index}]"), "there's nobody at that place"));
@@ -275,8 +282,11 @@ mod tests {
             assert!(error.to_string().contains(&format!("`{field}`")), "{field}: {error}");
         }
         let mut document = arena_fight();
-        document.party = Some(CastParty { members: vec![9], swap_cooldown: 1, rest: 1 });
+        document.party = Some(CastParty { members: vec![0, 9], swap_cooldown: 1, rest: 1 });
         let error = document.check().expect_err("nobody's there");
+        assert!(error.to_string().contains("`party.members[1]`"), "{error}");
+        document.party = Some(CastParty { members: vec![1, 0], swap_cooldown: 1, rest: 1 });
+        let error = document.check().expect_err("the player would be benched");
         assert!(error.to_string().contains("`party.members[0]`"), "{error}");
     }
 

@@ -586,3 +586,26 @@ fn a_packs_length_is_at_most_its_assets_packed_lengths_and_the_overhead() {
     let len = write_pack(assets).unwrap().len() as u64;
     assert!(len <= bound && bound - len < 16 * 64, "{len} against {bound}");
 }
+
+#[test]
+fn metadata_admission_reserves_the_decoded_names_as_well_as_the_wire_table() {
+    let mut assets: Vec<_> = (1..=32)
+        .map(|n| PackAsset::encode(id(n), AssetKind::Mesh, Codec::None, &[1; 16], vec![], 3).unwrap())
+        .collect();
+    let plain = write_pack(assets.clone()).unwrap();
+    for (index, asset) in assets.iter_mut().enumerate() {
+        asset.name = Some(format!("asset-{index}"));
+    }
+    let named = write_pack(assets).unwrap();
+    let header = PackHeader::read(&named).unwrap();
+    let fixed = HEADER_LEN as u64
+        + header.toc_len()
+        + u64::from(header.entry_count) * size_of::<Entry>() as u64
+        + u64::from(header.block_count) * size_of::<Block>() as u64;
+    let budget = PackMetadataBudget::new(fixed);
+    let mut read = budget.begin().unwrap();
+    assert!(matches!(read.toc_read_len(&header, named.len() as u64), Err(PackError::MetadataBudget { .. })));
+    drop(read);
+    let mut read = budget.begin().unwrap();
+    read.toc_read_len(&PackHeader::read(&plain).unwrap(), plain.len() as u64).unwrap();
+}

@@ -1627,3 +1627,25 @@ fn eviction_counts_the_whole_texture_for_one_byte_of_excess() {
     server.update();
     assert_eq!(server.stats().evicted_bytes, size);
 }
+
+#[test]
+fn a_mixed_cut_stops_at_the_secondary_header() {
+    let first = write_part(textures(1), 0, 2, CUT).unwrap();
+    let second = write_part(textures(1), 1, 2, *b"othercut").unwrap();
+    assert_eq!(first.len(), second.len());
+    let source = Arc::new(SizedSource {
+        inner: CountedSource::default(),
+        file_len: first.len() as u64,
+        reads: Mutex::default(),
+    });
+    source.inner.inner.insert("cuts", first);
+    source.inner.inner.insert("cuts.1", second);
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    assert!(matches!(
+        server.mount_now("cuts"),
+        Err(MountError::Pack { source: PackError::OtherCut { .. }, .. })
+    ));
+    let reads = source.reads.lock().unwrap();
+    assert_eq!(reads.len(), 3);
+    assert_eq!(reads[2], (0, crate::pack::HEADER_LEN));
+}

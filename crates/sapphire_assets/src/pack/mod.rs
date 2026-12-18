@@ -843,10 +843,10 @@ fn block_len(size: u64, index: u32) -> u32 {
 /// Reads the names' section of a pack of `entries` assets. Nothing's asked of a name but to be text: what
 /// asks for one says what it expected.
 fn read_names(table: &[u8], entries: u32) -> Result<Vec<(u32, Box<str>)>, PackError> {
-    let mut names = Vec::new();
     if table.is_empty() {
-        return Ok(names);
+        return Ok(Vec::new());
     }
+    let mut names = Vec::with_capacity(entries as usize);
     let fail = |index: u32, reason| PackError::Toc { part: "name", index: index as usize, reason };
     let mut rest = table;
     for index in 0..entries {

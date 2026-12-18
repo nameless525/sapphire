@@ -137,7 +137,7 @@ Steamworks' language table, as the game's settings offer each (the "Localization
 | English | Yes | No | Yes |
 | Japanese | Yes | No | Yes |
 
-Full audio isn't claimed: the voices are placeholder sounds, the same in both languages (M4 R4).
+Keep Full audio unchecked in both rows. The [placeholder voices](../../content/vo/SOURCE.md) use different English and Japanese syllable patterns, without spoken words. Revisit coverage when the recorded lines are available.
 
 ## Content survey
 

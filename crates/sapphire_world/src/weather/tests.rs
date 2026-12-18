@@ -1050,6 +1050,22 @@ fn lightning_may_strike_by_any_state_that_could_show() {
     assert!(system.may_strike(), "the tool's");
 }
 
+#[test]
+fn a_released_storm_stays_declared_until_the_transition_ends() {
+    let document = default_weather();
+    let (clear, storm) = (index(&document, "clear"), index(&document, "storm"));
+    let mut system = WeatherSystem::new(document, Some(WeatherPlan::always(clear)));
+    system.set_override(Some(WeatherOverride { state: storm, seconds: None })).unwrap();
+    system.resolve(clock(0.0, DAY_SECONDS), Vec3::ZERO, None);
+    system.set_override(None).unwrap();
+    for t in [0.0, FRAME] {
+        system.resolve(clock(t, DAY_SECONDS), Vec3::ZERO, None);
+        assert!(system.may_strike() && system.may_precipitate() && system.may_storm());
+    }
+    system.resolve(clock(120.0, DAY_SECONDS), Vec3::ZERO, None);
+    assert!(!system.may_strike() && !system.may_precipitate() && !system.may_storm());
+}
+
 /// The air may turn cold by any state that could show (M6 Y7), as lightning may strike: the plan's, the override's,
 /// the tool's, and a cutscene's from the shot's first resolve; `Cold` and `Freezing` both, `Mild` neither. The plan's,
 /// the override's and the tool's each answer alone too, as a trip asks them of what it keeps (M6 line 51).

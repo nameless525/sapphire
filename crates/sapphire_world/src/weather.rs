@@ -1011,12 +1011,23 @@ impl WeatherSystem {
         self.shares.now
     }
 
+    /// The current stage can still draw an outgoing override after its request has gone.
+    /// Include its transition and any queued state until they finish. A trip carries the
+    /// requests alone and starts a fresh transition in its destination.
+    fn transitioning(&self) -> impl Iterator<Item = usize> {
+        self.world.into_iter().flat_map(|world| {
+            let moving = self.clock.is_some_and(|clock| world.progress(clock.seconds) < 1.0);
+            [world.from.filter(|_| moving), world.to, world.then.flatten()].into_iter().flatten()
+        })
+    }
+
     /// Whether the shares may go wet here (M6 Y2): wet already, or a state the plan may show or the
     /// override names wets. What a stage declares the wet surfaces' pipelines by.
     pub fn may_be_wet(&self) -> bool {
         self.shares.now.is_wet()
             || self.plan.as_ref().is_some_and(|plan| plan.may_be_wet(&self.document))
             || self.override_wets()
+            || self.transitioning().any(|state| wets(&self.document, Some(state)))
     }
 
     /// Whether rain or snow may fall here (M6 W6): a state the plan may show, the override's, the tool's
@@ -1025,6 +1036,7 @@ impl WeatherSystem {
     pub fn may_precipitate(&self) -> bool {
         self.tool_falls()
             || self.override_falls()
+            || self.transitioning().any(|state| falls(&self.document, Some(state)))
             || self.shot.is_some_and(|(state, _)| falls(&self.document, Some(state)))
             || self.plan.as_ref().is_some_and(|plan| plan.may_precipitate(&self.document))
     }
@@ -1039,6 +1051,7 @@ impl WeatherSystem {
             || now.ice > 0.0
             || self.tool_covers()
             || self.override_covers()
+            || self.transitioning().any(|state| covers(&self.document, Some(state)))
             || self.shot.is_some_and(|(state, _)| covers(&self.document, Some(state)))
             || self.plan.as_ref().is_some_and(|plan| plan.may_cover(&self.document))
     }
@@ -1072,6 +1085,7 @@ impl WeatherSystem {
     pub fn may_strike(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| plan.may_strike(&self.document))
             || self.override_strikes()
+            || self.transitioning().any(|state| strikes(&self.document, state))
             || self.shot.is_some_and(|(state, _)| strikes(&self.document, state))
             || self.tool_strikes()
     }
@@ -1096,6 +1110,7 @@ impl WeatherSystem {
     pub fn may_chill(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| plan.may_chill(&self.document))
             || self.override_chills()
+            || self.transitioning().any(|state| chills(&self.document, state))
             || self.shot.is_some_and(|(state, _)| chills(&self.document, state))
             || self.tool_chills()
     }
@@ -1120,6 +1135,7 @@ impl WeatherSystem {
         let storms = |state: usize| storms(&self.document, state);
         self.plan.as_ref().is_some_and(|plan| plan.states().any(storms))
             || self.override_storms()
+            || self.transitioning().any(storms)
             || self.shot.is_some_and(|(state, _)| storms(state))
             || self.tool_storms()
     }
@@ -1143,6 +1159,7 @@ impl WeatherSystem {
         let shows = |state: usize| halo_or_aurora(&self.document, state);
         self.plan.as_ref().is_some_and(|plan| plan.states().any(shows))
             || self.override_halo_or_aurora()
+            || self.transitioning().any(shows)
             || self.shot.is_some_and(|(state, _)| shows(state))
             || self.tool_halo_or_aurora()
     }

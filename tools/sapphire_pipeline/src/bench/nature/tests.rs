@@ -527,8 +527,8 @@ fn shed_tints_start_at_the_atlas_fill_in_linear_light() {
     let forest = forest::document(&nature, *nature.presets.get(Preset::Ci));
     for species in ["broadleaf", "blossom", "conifer", "willow"] {
         let path = dir().join(format!("../trees/species/{species}.tree.ron"));
-        let tree = crate::tree::read(&path).unwrap();
-        let tint = crate::tree::color(&tree.leaves.fill).unwrap().to_array();
+        let tree = tree::read(&path).unwrap();
+        let tint = tree::color(&tree.leaves.fill).unwrap().to_array();
         let sheds = matches!(species, "broadleaf" | "blossom");
         let kinds = forest.kinds.iter().filter(|kind| kind.name.starts_with(species));
         let mut ages = 0;

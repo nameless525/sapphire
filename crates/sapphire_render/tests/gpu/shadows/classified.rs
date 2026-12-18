@@ -1,7 +1,8 @@
 //! The classified receiver (M6 S3, `ShadowSettings::classify`): a cascade lookup whose reference passes
 //! or fails every caster under its footprint reads no tap, and only the rest read the map, so on Metal the
 //! pixels are the tent's. Twin renderers see the same frames, one classifying and one not, and on Metal
-//! their frames agree byte for byte; elsewhere they are reported, not judged (lavapipe drew 167 pixels apart
+//! the full grazing-light frames agree byte for byte. All backends must match on a flat receiver with a single
+//! box. The grazing-light comparison elsewhere is diagnostic (lavapipe drew 167 pixels apart
 //! by up to 45 codes in line 44's CI, for a cause not yet found). Each cascade's bounds hold the extremes
 //! of its map as it stands, a cached cascade's after it is drawn again too.
 
@@ -64,6 +65,30 @@ fn differences(a: &Frame, b: &Frame) -> (usize, u8) {
         }
     }
     (count, largest)
+}
+
+/// Isolate the footprint boundary and a receiver at its own caster depth from the grazing light,
+/// near-coincident slab and curved receivers in `poles`. A two-tone ground makes a change in the
+/// thresholded visibility stand out. Keep the edge pixels in the comparison on every backend.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_classified_box_shadow_matches_the_tent_on_every_backend() {
+    for (name, settings) in [("desktop", desktop()), ("mobile", mobile())] {
+        let draw =
+            |classify| box_scene(classifying(settings, classify), Vec3::new(-1.45, 0.0, 0.0), 4.0).render();
+        let tent = draw(false);
+        let classified = draw(true);
+        assert!(tent.shaded_at(Vec3::new(-1.5, 0.0, 0.0)), "{name}: inside the shadow");
+        assert!(tent.lit_at(Vec3::new(-1.5, 0.0, 0.8)), "{name}: beyond the side");
+        assert_eq!(tent.stats.shadows.cascade_bounds, 0);
+        assert!(classified.stats.shadows.cascade_bounds > 0);
+        let (count, largest) = differences(&tent, &classified);
+        if count != 0 {
+            tent.dump(&format!("box-{name}-tent"));
+            classified.dump(&format!("box-{name}-classified"));
+        }
+        assert_eq!(count, 0, "{name}: {count} receiver pixels differ by up to {largest} codes");
+    }
 }
 
 #[test]

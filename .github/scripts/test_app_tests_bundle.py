@@ -192,6 +192,8 @@ class AppTestsBundleTests(unittest.TestCase):
         self.stub("test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n", status=101)
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored", "--exact", "a"]), 101)
         # `harness = false`: no libtest line, so its status is the verdict.
+        self.stub("needs a GPU and cooked content; run it with --ignored\n")
+        self.assertEqual(app_tests_bundle.run(self.consumer, "replays", []), 1)
         self.stub("walked the ward with no hitch\n")
         self.assertEqual(app_tests_bundle.run(self.consumer, "replays", ["--ignored"]), 0)
 

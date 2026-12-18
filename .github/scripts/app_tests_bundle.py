@@ -316,6 +316,8 @@ def judged(status: int, output: str, arguments: list[str]) -> tuple[int, str | N
     libtest's result must have run a test, and with `--exact` one for each name it was given. A test with its own
     harness prints no such line and answers for itself by its status."""
     results = RESULT.findall(output)
+    if status == 0 and not results and "--ignored" not in arguments:
+        return 1, "custom app harness needs --ignored"
     if status != 0 or not results:
         return status, None
     ran = sum(int(passed) + int(failed) for passed, failed in results)

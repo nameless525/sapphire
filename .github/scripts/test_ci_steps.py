@@ -156,6 +156,8 @@ class CiStepsTests(unittest.TestCase):
         self.assertGreater(len(found), 20, "the reader found too few steps: has the workflow's shape changed?")
         problems = []
         for target, arguments in found:
+            if "--ignored" not in arguments:
+                problems.append(f"{target}: missing --ignored")
             if target not in built:
                 problems.append(f"{target}: not among the producer's `--test` builds")
             files = sources(target)

@@ -217,7 +217,7 @@ def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
             return True
     built = app_builds(text, dirs)
     for name, arguments in runs(text):
-        if name not in targets or package not in built.get(name, set()):
+        if "--ignored" not in arguments or name not in targets or package not in built.get(name, set()):
             continue
         exact = "--exact" in arguments
         skips = [arguments[i + 1] for i, argument in enumerate(arguments[:-1]) if argument == "--skip"]
@@ -339,6 +339,21 @@ class IgnoredTestsTests(unittest.TestCase):
         dirs = {"game_app": "game/game_app", "sapphire_gameplay": "crates/sapphire_gameplay"}
         self.assertTrue(run_by_ci("game/game_app/tests/zone_trip.rs", "a_trip", text, dirs))
         self.assertFalse(run_by_ci("crates/sapphire_gameplay/tests/zone_trip.rs", "a_trip", text, dirs))
+
+        inactive = text.replace("--ignored", "")
+        self.assertFalse(run_by_ci("game/game_app/tests/zone_trip.rs", "a_trip", inactive, dirs))
+
+    def test_gpu_shards_run_each_package_built_for_their_backend(self):
+        dirs = package_dirs()
+        for workflow in (CI, WORKFLOWS / "gpu-tests-warp.yml"):
+            text = workflow.read_text()
+            built = {directory for directory, _ in gpu_shard_scopes(text, dirs)}
+            selected = set()
+            for command in commands(text):
+                if "gpu_test_shards.py" in command:
+                    selected.update(set(shlex.split(command)) & set(dirs.values()))
+            self.assertTrue(built, workflow.name)
+            self.assertEqual(selected, built, workflow.name)
 
     def test_every_ignored_test_runs_somewhere(self):
         text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(WORKFLOWS.glob("*.yml")))

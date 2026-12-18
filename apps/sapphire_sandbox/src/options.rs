@@ -2681,6 +2681,9 @@ impl Options {
                 }
                 "--ui-walk" => {
                     ui_walk = value("--ui-walk")?.split(',').map(str::to_owned).collect();
+                    if ui_walk.iter().any(|step| step.trim().is_empty()) {
+                        return Err("--ui-walk needs a nonempty step between commas".into());
+                    }
                 }
                 "--ui-locale" => ui_locale = Some(value("--ui-locale")?),
                 "--ui-version" => options.ui_version = Some(value("--ui-version")?),
@@ -3179,6 +3182,10 @@ impl Options {
                 "--no-reflection-probes" => options.no_reflection_probes = true,
                 "--no-probe-grid" => options.no_probe_grid = true,
                 "--no-fog-volumes" => options.no_fog_volumes = true,
+                #[cfg(not(feature = "dev"))]
+                "--water" | "--ocean" | "--shore-waves" => {
+                    return Err(format!("{name} needs a development build (`--features dev`)"));
+                }
                 #[cfg(feature = "dev")]
                 "--water" => {
                     options.no_water = match value("--water")?.as_str() {
@@ -3208,6 +3215,9 @@ impl Options {
                 "--zone" => {
                     let raw = value("--zone")?;
                     let (stem, at) = raw.split_once(':').unwrap_or((&raw, "player_start"));
+                    if stem.trim().is_empty() || at.trim().is_empty() {
+                        return Err(format!("--zone expects <name>[:<spawn>], got {raw:?}"));
+                    }
                     options.zone = Some((stem.to_owned(), at.to_owned()));
                 }
                 "--mount" => options.mount.push(value("--mount")?),
@@ -3232,6 +3242,9 @@ impl Options {
                         raw.split_once(':').map_or(Ok((raw.as_str(), None)), |(spline, speed)| {
                             number(speed, "--zone-walk").map(|speed: f32| (spline, Some(speed)))
                         })?;
+                    if spline.trim().is_empty() {
+                        return Err(format!("--zone-walk expects <spline>[:<speed>], got {raw:?}"));
+                    }
                     let speed = speed.unwrap_or_else(|| sapphire_gameplay::arena::profile().run_speed);
                     options.zone_walk = Some((spline.to_owned(), speed));
                 }
@@ -4740,6 +4753,17 @@ impl Options {
             return Err("--ui-locale, --ui-scale, --ui-pseudo, --ui-plain, --ui-time, --ui-walk, --ui-turn, --ui-spin, \
                         --ui-dialogue, --ui-text, --ui-subtitle and --ui-under need --ui-game"
                 .to_owned());
+        }
+        if matches!(ui_game.as_deref(), Some(crate::screen::BOOT | crate::screen::BOOT_UPDATE)) {
+            for (given, flag) in [
+                (ui_dialogue.is_some(), "--ui-dialogue"),
+                (ui_subtitle.is_some(), "--ui-subtitle"),
+                (!ui_under.is_empty(), "--ui-under"),
+            ] {
+                if given {
+                    return Err(format!("{flag} is unavailable on a boot screen"));
+                }
+            }
         }
         options.ui_screen = ui_game.map(|screen| {
             let shown = ScreenOptions::of(&screen);
@@ -6882,6 +6906,39 @@ mod tests {
         let captured =
             ["--capture", "x.png", "--draw-every", "7", "--zone", "nature", "--zone-walk", "all:32"];
         assert!(parse(&[&captured[..], &trip[..]].concat()).is_err(), "not a bench");
+    }
+
+    #[test]
+    fn required_names_cannot_be_empty() {
+        for args in [
+            &["--capture", "a.png", "--zone", ""][..],
+            &["--capture", "a.png", "--zone", "ward:"],
+            &["--bench", "1", "--zone", "ward", "--zone-walk", ":2"],
+            &["--ui-game", "hud", "--ui-walk", "left,"],
+        ] {
+            assert!(parse(args).unwrap_err().contains(args[args.len() - 2]));
+        }
+    }
+
+    #[test]
+    fn boot_previews_refuse_unavailable_models_and_underlays() {
+        for screen in [crate::screen::BOOT, crate::screen::BOOT_UPDATE] {
+            parse(&["--ui-game", screen]).unwrap();
+            for (flag, value) in
+                [("--ui-dialogue", "1"), ("--ui-subtitle", "large:solid"), ("--ui-under", "hud")]
+            {
+                assert!(parse(&["--ui-game", screen, flag, value]).unwrap_err().contains(flag));
+            }
+        }
+    }
+
+    #[cfg(not(feature = "dev"))]
+    #[test]
+    fn water_probes_name_the_required_feature() {
+        for flag in ["--water", "--ocean", "--shore-waves"] {
+            let error = parse(&[flag, "off"]).unwrap_err();
+            assert!(error.contains(flag) && error.contains("--features dev"));
+        }
     }
 
     #[test]

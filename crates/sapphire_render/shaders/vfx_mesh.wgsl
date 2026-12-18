@@ -212,7 +212,10 @@ fn fs_vfx_mesh(in: VfxMeshVaryings, @builtin(front_facing) front: bool) -> @loca
 
 // Writes scene color's alpha alone, in the main pass, as `fs_vfx_mask` does a sprite's.
 @fragment
-fn fs_vfx_mesh_mask(in: VfxMeshVaryings) -> @location(0) vec4<f32> {
+fn fs_vfx_mesh_mask(in: VfxMeshVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if (in.layers.z & VFX_MESH_SOLID) != 0u && !front {
+        discard;
+    }
     return vec4<f32>(0.0, 0.0, 0.0, vfx_mesh_surface(in).coverage);
 }
 

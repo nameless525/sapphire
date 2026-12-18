@@ -356,7 +356,45 @@ The worked example is [tools/sapphire_editor/walks/zone_from_nothing.commands.ro
 7. **Play it in the game child:** `PlayInGame(Scenario(name: "<name>", script: "<inputs>", keep: Some("<path>.sreplay")))`, then `StopGame`, which lets the game quit and keeps its recording at `keep`. *Right:* `stopped the game, its recording kept at …`. *Wrong:* `stopped the game, keeping no recording: …` (the game didn't quit within 30 s, or wrote none).
 8. **Undo** takes the zone back step by step to its blank's bytes; saved so, one more undo deletes it and its sidecar. A grid or colliders document the zone names keeps its making until the zone's is taken back. *Wrong:* an undo of the making refused while the file holds edits: save it back to the blank first.
 
-### A traversal course (M6 A14 to A19)
+### A traversal station in an authored zone
+
+For exit test 7, use the [climb yard documents](../tools/sapphire_replay/walks/climb/). The yard has a floor and one six-metre wall. The player starts at Z = 0.55 m facing +Z, 45 cm from the face. The wall belongs to both `World` and `Climbable`. The zone names the collider set by its sidecar ID. The `climb-yard` scenario names those two documents and puts the player at the yard's `start` spawner on the shipped moves. The input waits ten ticks for grounding, presses jump to grab, then pushes toward the wall for 60 ticks.
+
+From the repository root on a clean scratch branch, save the starting commit and install the station. The replay build picks up the new scenario and input by filename. This single-zone walk has no shelf or navmesh to bake.
+
+```sh
+set -eu
+start=$(git rev-parse HEAD)
+fixture=tools/sapphire_replay/walks/climb
+test ! -e content/zones/climb_yard
+test ! -e content/scenarios/climb-yard.scenario.ron
+test ! -e content/scenarios/climb-yard.scenario.ron.meta
+test ! -e content/inputs/climb-yard.inputs.ron
+cp -R "$fixture/zones/climb_yard" content/zones/
+cp "$fixture"/scenarios/climb-yard.scenario.ron* content/scenarios/
+cp "$fixture"/inputs/climb-yard.inputs.ron content/inputs/
+```
+
+Cook both assets, then record and play back in a fresh directory. The runner checks the recording's checksums and allocations. The station test follows the first actor and requires at least one metre of rise during a single uninterrupted climb. Jump height and mantle travel earn no credit. The replay filename must match the scenario.
+
+```sh
+mkdir -p target
+run=$(mktemp -d "$PWD/target/climb-yard.XXXXXXXX")
+cargo run --locked -p sapphire_pipeline -- cook --source content/zones/climb_yard \
+    --out "$run/cooked" --cook desktop --locked
+cargo run --locked -p sapphire_replay -- record climb-yard --dir "$run/replays" --out "$run/out" \
+    --scenario climb-yard --script climb-yard
+cargo run --locked -p sapphire_replay -- check --dir "$run/replays" --out "$run/out" --replay climb-yard
+SAPPHIRE_CLIMB_REPLAY="$run/replays/climb-yard.sreplay" \
+    cargo test --locked -p sapphire_replay --test traversal_station -- --ignored
+sh tools/check_recipe.sh "$start"
+```
+
+For a negative control, change the wall's `groups` to `[World]` in the installed collider document, then repeat the second block in a new directory. The assets still cook and the new run replays, but the station test must fail with zero metres climbed. Keep the original tagged document for the passing walk. The same test works for another climb by recording its scenario under its own name.
+
+### Developer maintenance of the synthetic traversal course (M6 A14 to A19)
+
+The following steps maintain the engine's fixed regression scenes. The authored walk above is the exit 7 recipe.
 
 The course is a zone code builds: `crates/sapphire_synthetic_zone/src/course.rs` (ledges, the vault, the climbing wall and its wing, the plain wall, the grapple beam and its anchor, the glide drop and the pool), handed over only by the replay runner and a `dev` build's fight. Its scenario, inputs, replays and tests are what a new station or run adds; spec §5.13's and §5.21's "As built (M6 A14)" to "(M6 A19)" are the reference, and [development-iteration.md](development-iteration.md)'s "The traversal course" line has every check by station.
 
@@ -1007,7 +1045,7 @@ M3's first pillar counts each of these as a bug.
 - **A decal's shape, a projected decal and a lit or textured decal** (L7), and **a bend on a sprite or ribbon, refraction through a surface, a colour split along the bend, and bends on Mobile-Low** (L6).
 - **A cut-in's framed joint** (L10) is one of five (`CutInJoint`). Two characters in one cut-in, the character's weapon on its stand and a painted or 2D cut-in each need a design of their own.
 - **A line spoken on anything but a published cue or a conversation's line** needs code.
-- **A traversal course's stations** (A14 to A19): the course is a zone code builds (`sapphire_synthetic_zone::course`), so a block, anchor or pool on it, or a second course, is Rust; a zone document's colliders (`Group::Climbable`), anchors and water bodies are data, so the same stations in an authored zone take none. A run's proof is a test, code by design.
+- **A traversal course's stations** (A14 to A19): the course is a zone code builds (`sapphire_synthetic_zone::course`), so a block, anchor or pool on it, or a second course, is Rust; a zone document's colliders (`Group::Climbable`), anchors and water bodies are data, so the same stations in an authored zone take none. For the authored climb, use the existing `traversal_station` test.
 
 ### By area
 

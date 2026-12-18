@@ -1,0 +1,12 @@
+(
+    type: "sapphire::gameplay::ScenarioDocument",
+    version: 1,
+    data: (
+        about: "the player facing the climb yard's six metre wall",
+        max_actors: 1,
+        colliders: "content/zones/climb_yard/climb_yard.colliders.ron",
+        zone: "content/zones/climb_yard/climb_yard.zone.ron",
+        moves: ["content/combat/player/player.moves.ron"],
+        cast: [(moves: "player", at: "start", faction: 1)],
+    ),
+)

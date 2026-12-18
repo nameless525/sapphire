@@ -574,6 +574,10 @@ struct Voice {
     /// ever removed, so they sit side by side; a start counts once toward a limit while any of them lives, by its
     /// first live one ([`counts_start`]), and one made room for goes with all of them.
     start: VoiceId,
+    /// A layer of this start played, even if it finished before a pending layer could start.
+    counted: bool,
+    /// Stream rate and ring capacity at the last real start. A reload affects only future starts.
+    stream: Option<(u32, usize)>,
     /// The cue it plays, which its own limit counts by.
     cue: AssetId,
     sound: AssetId,
@@ -2201,6 +2205,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             id,
             mode: Mode::Asked,
             start: id,
+            counted: false,
+            stream: None,
             cue: request.cue,
             sound: first.sound,
             place,
@@ -2451,13 +2457,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         let leaving = self.music.rings_coming().filter(|sound| self.streamed.contains_key(sound)).count();
         let coming = rings.saturating_sub(open) as usize + self.yielded.len() + leaving;
         for _ in coming..wanted {
-            let (voices, streamed) = (&self.voices, &self.streamed);
+            let voices = &self.voices;
             let lowest = (0..voices.len())
                 .filter(|&index| {
                     let voice = &voices[index];
-                    matches!(voice.mode, Mode::Real(_))
-                        && !voice.protected
-                        && streamed.contains_key(&voice.sound)
+                    matches!(voice.mode, Mode::Real(_)) && !voice.protected && voice.stream.is_some()
                 })
                 .max_by(|&a, &b| standing(&voices[a], &voices[b]));
             let Some(index) = lowest else { return };
@@ -2518,7 +2522,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             (Mode::Asked, false, true) => {
                 self.voices[index].mode = Mode::Virtual;
                 self.voices[index].frozen = frozen;
-                self.stats.cues_played += u64::from(self.first_to_play(index));
+                self.count_played(index);
                 self.stats.voices_virtualized += 1;
             }
             (Mode::Virtual, false, true) => self.voices[index].frozen = frozen,
@@ -2534,15 +2538,17 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
     }
 
-    /// Whether the voice at `index`, asked for and now playing real or virtual, is its start's first to (M6 U4a):
-    /// a start is one cue played, whichever of its voices the caps let in.
-    fn first_to_play(&self, index: usize) -> bool {
+    /// A start counts once across all its layers, including a lead waiting for a ring.
+    fn count_played(&mut self, index: usize) {
+        if self.voices[index].counted {
+            return;
+        }
+        self.stats.cues_played += 1;
         let start = self.voices[index].start;
-        start_before(&self.voices, index).all(|voice| !voice.playing())
-            && self.voices[index + 1..]
-                .iter()
-                .take_while(|voice| voice.start == start)
-                .all(|voice| !voice.playing())
+        let first = index - start_before(&self.voices, index).count();
+        for voice in self.voices[first..].iter_mut().take_while(|voice| voice.start == start) {
+            voice.counted = true;
+        }
     }
 
     /// Starts the voice at `index` in the mixer: one just asked for from its sound's start, a virtual one where
@@ -2580,14 +2586,16 @@ impl<B: AudioBackend> AudioSystem<B> {
         match result {
             Ok(slot) => {
                 self.voices[index].mode = Mode::Real(slot);
+                self.voices[index].stream = self.streamed.get(&voice.sound).copied();
                 // The slot's voice is new: it has sat nothing out.
                 (self.voices[index].sat_out, self.voices[index].sat_out_owed) = (Duration::ZERO, 0.0);
                 self.voices[index].sent = voice.params;
                 self.voices[index].bent = self.bends(&voice);
                 if revived {
+                    self.voices[index].length = self.lengths.get(&voice.sound).copied().unwrap_or_default();
                     self.stats.voices_revived += 1;
                 } else {
-                    self.stats.cues_played += u64::from(self.first_to_play(index));
+                    self.count_played(index);
                 }
             }
             // The conversation's line is never dropped for want of a ring: it waits to start, its playhead with it,
@@ -2602,7 +2610,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             Err(StartError::MixerFull) if kept && voice.can_wait() => {
                 if !revived {
                     self.voices[index].mode = Mode::Virtual;
-                    self.stats.cues_played += u64::from(self.first_to_play(index));
+                    self.count_played(index);
                     self.stats.voices_virtualized += 1;
                 }
             }
@@ -2666,7 +2674,11 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     fn playable_pitch(&self, voice: &Voice, pitch: f32) -> f32 {
-        let Some(&(source, capacity)) = self.streamed.get(&voice.sound) else { return pitch };
+        let stream = match voice.mode {
+            Mode::Real(_) => voice.stream,
+            _ => self.streamed.get(&voice.sound).copied(),
+        };
+        let Some((source, capacity)) = stream else { return pitch };
         let rate = self.stats.device.sample_rate;
         let output = if rate == 0 { 48_000 } else { rate };
         crate::voice_sound::stream_pitch(pitch, source, output, capacity)
@@ -4166,6 +4178,62 @@ mod tests {
         assert!(started_sounds(&system.backend_mut().take_calls()).is_empty());
         let stats = system.stats();
         assert_eq!((stats.cues_played, stats.dropped_voice_limit), (1, 3));
+    }
+
+    fn stream() -> Arc<Sound> {
+        Arc::new(Sound { sample_rate: 48_000, channels: 1, frames: 96_000, vorbis: vec![0], mouth: None })
+    }
+
+    #[test]
+    fn a_reloaded_sound_yields_a_ring_only_if_its_live_voice_streams() {
+        for was_streamed in [true, false] {
+            let mut system = system_with(Cue { looped: true, ..plain_cue() });
+            if was_streamed {
+                system.add_streamed_sound(SOUND_A, stream());
+            }
+            let here = [actor_at(Vec3::ZERO)];
+            system.update(&frame(&here, &play(CueTarget::On(ACTOR))), &mut CueRng::new(1));
+            if was_streamed {
+                system.add_sound(SOUND_A, &decoded());
+            } else {
+                system.add_streamed_sound(SOUND_A, stream());
+            }
+            system.backend_mut().take_calls();
+            system.backend_mut().stream_stats = StreamStats { rings: 1, open: 1, ..StreamStats::default() };
+            system.music_rings = 1;
+            system.yield_rings();
+            assert_eq!(stopped(system.backend().calls()).len(), usize::from(was_streamed));
+            if was_streamed {
+                system.music_rings = 0;
+                system.place_voices();
+                assert!(matches!(system.voices[0].mode, Mode::Real(_)));
+                assert!(system.voices[0].stream.is_none(), "revived with the decoded sound");
+            }
+        }
+    }
+
+    #[test]
+    fn a_delayed_lead_counts_once_even_if_its_side_finished() {
+        let mut system = speaker(1.);
+        system.add_cue(
+            CUE,
+            Cue {
+                play: CueNode::Layer(vec![CueNode::Sound(SOUND_A), CueNode::Sound(SOUND_B)]),
+                bus: Bus::Voice,
+                ..plain_cue()
+            },
+        );
+        system.add_streamed_sound(SOUND_A, stream());
+        system.backend_mut().stream_stats = StreamStats { rings: 1, open: 1, ..StreamStats::default() };
+        let mut rng = CueRng::new(1);
+        say(&mut system, greet(1, false), &mut rng);
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_B]);
+        assert_eq!(system.stats().cues_played, 1);
+        system.backend_mut().finish(VoiceSlot(0));
+        system.backend_mut().stream_stats = StreamStats { rings: 1, free: 1, ..StreamStats::default() };
+        say(&mut system, greet(1, false), &mut rng);
+        assert_eq!(started_sounds(&system.backend_mut().take_calls()), [SOUND_A]);
+        assert_eq!(system.stats().cues_played, 1);
     }
 
     /// M6 U4a: a layered line holds, lets go and is cut as one, every voice of its start and not its own alone.

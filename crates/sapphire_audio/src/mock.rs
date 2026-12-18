@@ -224,6 +224,10 @@ impl AudioBackend for MockBackend {
         if !self.sounds.contains_key(&sound) {
             return Err(StartError::UnknownSound(sound));
         }
+        #[cfg(test)]
+        if self.stream_stats.rings > 0 && self.stream_stats.free == 0 && self.sounds[&sound] == 0 {
+            return Err(StartError::MixerFull);
+        }
         self.finished.remove(&slot);
         let VoiceStart { params, frozen, from_seconds, looped, fade_in, on_beat } = start;
         self.calls.push(MockCall::StartVoice {

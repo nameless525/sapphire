@@ -210,7 +210,7 @@ fn the_pitch_stays_within_its_limits() {
 fn a_high_target_cannot_store_a_pitch_turn_beyond_the_limit() {
     let world = common::ground_with_at(&[], -100.0);
     // Isolate lock-on. Combat would also pull the pitch toward its own, narrower limits.
-    let mut camera = common::director();
+    let mut camera = director();
     camera.set_rig(Rig::LockOn, true);
     let mut frame = Moment::against(Vec3::ZERO, Vec3::new(0.0, 20.0, 1.0)).frame(1.0 / 60.0);
     camera.update(&frame, &world);

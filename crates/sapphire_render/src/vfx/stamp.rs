@@ -7,7 +7,8 @@
 //!
 //! - **What the atlas costs to make:** it's generated, not read: [`stamp_atlas`] evaluates a shape's
 //!   signed distances at every full-size texel (8 × 512², about 2.1 M samples) and box-halves the levels, on the
-//!   CPU, once a renderer (a tier change's new renderer makes it again). Declared, that is the warm-up's work, off
+//!   CPU. One immutable copy remains in memory after first use, shared across renderers. Each renderer
+//!   uploads its own GPU copy. Declared, that is the warm-up's work, off
 //!   the frame's thread; an undeclared first stamp makes it on the frame's thread, a hitch the warm-up exists to
 //!   avoid. Its 5,592,400 bytes count in `VfxRenderStats::stamp_atlas_bytes` while it's held.
 //! - **Where they draw:** in the main pass with the decals, on every tier, first of them: after the opaque and
@@ -27,6 +28,8 @@
 //!   can't see a cast shadow, so a print in a shadow bends the key light it doesn't get, by at most
 //!   [`STAMP_BEND`](self) of it; and it changes no normal a later pass reads.
 //! - **Not in debug views,** which replay the main pass's meshes, as the decals aren't.
+
+use std::sync::LazyLock;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -241,9 +244,15 @@ fn builder(maker: &VfxMaker) -> (StampBuilder, wgpu::BindGroupLayout) {
     (builder, buffers)
 }
 
+/// One set of texels for every device and quality tier in this process.
+fn atlas_levels() -> &'static [Vec<Vec<u8>>] {
+    static LEVELS: LazyLock<Vec<Vec<Vec<u8>>>> = LazyLock::new(stamp_atlas);
+    &LEVELS
+}
+
 /// The atlas on the GPU, every shape's levels uploaded.
 fn upload_atlas(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
-    let atlas = stamp_atlas();
+    let atlas = atlas_levels();
     let mip_level_count = atlas[0].len() as u32;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("vfx stamp atlas"),
@@ -524,7 +533,10 @@ mod tests {
     /// The atlas's bytes are its levels' texels, as `upload_atlas` writes them.
     #[test]
     fn the_atlas_counts_every_level_it_uploads() {
-        let texels: usize = stamp_atlas().iter().flatten().map(Vec::len).sum();
+        let atlas = atlas_levels();
+        assert!(std::ptr::eq(atlas, atlas_levels()));
+        assert_eq!(atlas, stamp_atlas().as_slice());
+        let texels: usize = atlas.iter().flatten().map(Vec::len).sum();
         assert_eq!(ATLAS_BYTES, texels as u64);
         assert_eq!(ATLAS_BYTES, 5_592_400);
     }

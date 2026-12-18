@@ -13,9 +13,9 @@ use sapphire_save::ProgressStore;
 use sapphire_script::scenarios::{DIALOGUE_FLAG, FLAGS, SCRIPTED, ward_guide};
 use sapphire_script::{ConditionSet, Limits, ScriptHost, VmError, ask, attach, cook, host_of};
 
-/// The guide's choice that shows once the ward is lit, and the branch that sends a stranger back to the
+/// The guide's choice that shows until the ward is lit, and the branch that sends a stranger back to the
 /// greeting: the conditions in the order the cook meets them.
-const WARD_IS_LIT: ConditionId = ConditionId(0);
+const WARD_IS_DARK: ConditionId = ConditionId(0);
 const NEVER_MET: ConditionId = ConditionId(1);
 
 fn scenario() -> &'static Scenario {
@@ -87,10 +87,10 @@ fn the_guides_dialogue_cooks_against_the_registry_and_binds() {
 fn a_condition_reads_the_flags_as_they_stand() {
     let mut recording = Recording::new(scenario(), scenario().config).expect("starts");
     let mut set = conditions(&recording);
-    assert!(!ask(&mut recording, &mut set, WARD_IS_LIT));
+    assert!(ask(&mut recording, &mut set, WARD_IS_DARK));
     assert!(ask(&mut recording, &mut set, NEVER_MET));
     recording.apply_dialogue_effect(LIGHT_THE_WARD).expect("loaded");
-    assert!(ask(&mut recording, &mut set, WARD_IS_LIT), "at once, between steps");
+    assert!(!ask(&mut recording, &mut set, WARD_IS_DARK), "at once, between steps");
     assert!(!ask(&mut recording, &mut set, ConditionId(2)), "a number the set doesn't have");
     let stats = host_of(recording.simulation()).stats();
     assert_eq!((stats.conditions_asked, stats.conditions_faulted), (4, 1));
@@ -107,7 +107,7 @@ fn ten_thousand_questions_move_nothing() {
     let mut asked = 0_u32;
     loop {
         while asked < 10_000 && asked < (player.simulation().tick() as u32 + 1) * 17 {
-            let id = if asked.is_multiple_of(2) { WARD_IS_LIT } else { NEVER_MET };
+            let id = if asked.is_multiple_of(2) { WARD_IS_DARK } else { NEVER_MET };
             ask(&mut player, &mut set, id);
             asked += 1;
         }
@@ -256,7 +256,7 @@ fn walk_to_the_choice(dialogue: &Dialogue, talk: &mut Talk<'_>) -> DialogueWalk 
     let shown: Vec<_> = view.choices.iter().flatten().map(|choice| choice.line).collect();
     assert_eq!(
         shown,
-        ["dialogue-guide-choice-light", "dialogue-guide-choice-leave"],
+        ["dialogue-guide-choice-light", "dialogue-guide-choice-again", "dialogue-guide-choice-leave"],
         "the ward isn't lit yet"
     );
     walk

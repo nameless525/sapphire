@@ -440,3 +440,35 @@ fn a_menu_s_frames_allocate_nothing_once_warm() {
     });
     assert_eq!(counts.allocations, 0, "{counts:?}");
 }
+
+#[test]
+fn menu_replacement_checks_kinds_and_refreshes_reordered_handles() {
+    use sapphire_controls::{MenuError, menu_bindings};
+    use sapphire_input::{ActionKind, InputMap};
+    let mut controls = MenuControls::with_defaults().unwrap();
+    let mut bindings = menu_bindings().unwrap();
+    bindings.actions.reverse();
+    controls.replace_bindings(InputMap::new(bindings.clone()).unwrap()).unwrap();
+    let mut invalid = bindings.clone();
+    invalid.actions.iter_mut().find(|a| a.name == "ui_move").unwrap().kind = ActionKind::Button;
+    assert!(matches!(
+        controls.replace_bindings(InputMap::new(invalid).unwrap()),
+        Err(MenuError::WrongActionKind { name: "ui_move", .. })
+    ));
+    controls.push(ms(1), RawInput::Key { scancode: ARROW_DOWN, down: true });
+    assert_eq!(controls.update(ms(2)).step, Some(UiStep::Down));
+    controls.input_mut().replace_bindings(InputMap::new(menu_bindings().unwrap()).unwrap()).unwrap();
+    controls.push(ms(3), RawInput::Key { scancode: ARROW_DOWN, down: false });
+    controls.push(ms(4), RawInput::Key { scancode: ARROW_RIGHT, down: true });
+    assert_eq!(controls.update(ms(5)).step, Some(UiStep::Right));
+}
+
+#[test]
+fn repeat_deadlines_saturate_at_the_last_timestamp() {
+    let mut controls = MenuControls::with_defaults().unwrap();
+    let at = |n: u64| Timestamp::from_nanos(u64::MAX - n);
+    controls.push(at(3), RawInput::Key { scancode: ARROW_DOWN, down: true });
+    assert_eq!(controls.update(at(2)).step, Some(UiStep::Down));
+    assert_eq!(controls.update(at(1)).step, None);
+    assert_eq!(controls.update(at(0)).step, Some(UiStep::Down));
+}

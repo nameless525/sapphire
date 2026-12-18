@@ -54,11 +54,16 @@ const PRESET: Preset = Preset::Ci;
 /// Where the committed replays go on the device, in the app's own folder.
 const REPLAYS: &str = "phone-session-replays";
 
-pub fn run(mut args: Args) -> anyhow::Result<()> {
-    if args.next_is("tool") {
-        args.command();
-        return tool(args);
-    }
+struct SessionOptions {
+    platform: Platform,
+    device: Option<String>,
+    out: Option<PathBuf>,
+    quick: bool,
+    dry_run: bool,
+    options: platforms::Options,
+}
+
+fn parse(mut args: Args, folder: &Path) -> anyhow::Result<SessionOptions> {
     let platform = args.required::<Platform>("--platform")?;
     let device = args.value::<String>("--device")?;
     let out = args.value::<PathBuf>("--out")?;
@@ -80,21 +85,31 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
         "the session boots a private simulator of its own: drop --device"
     );
 
+    ensure!(device.as_deref().is_none_or(|id| !id.trim().is_empty()), "--device needs an identifier");
+    let options = platforms::Options {
+        release: true,
+        features: vec!["dev".to_owned()],
+        content: Some(bench_scale::content_folder(folder, PRESET, Cook::Mobile, CellLevels::On)),
+        identity,
+        profile,
+        ..platforms::Options::default()
+    };
+    platforms::check_session_options(platform, &options)?;
+    Ok(SessionOptions { platform, device, out, quick, dry_run, options })
+}
+
+pub fn run(mut args: Args) -> anyhow::Result<()> {
+    if args.next_is("tool") {
+        args.command();
+        return tool(args);
+    }
     let folder = commit_dir()?;
+    let SessionOptions { platform, device, out, quick, dry_run, options } = parse(args, &folder)?;
     let out = out
         .unwrap_or_else(|| folder.join(format!("{}{}", platform.name(), if quick { "-quick" } else { "" })));
     let testkit = bench_scale::build_testkit(&folder)?;
     bench_scale::put_together(&folder, PRESET, Cook::Mobile, &[CellLevels::On])?;
     let app = App::load(platforms::SANDBOX)?;
-    let options = platforms::Options {
-        release: true,
-        features: vec!["dev".to_owned()],
-        content: Some(bench_scale::content_folder(&folder, PRESET, Cook::Mobile, CellLevels::On)),
-        identity,
-        profile,
-        device: device.clone(),
-        ..platforms::Options::default()
-    };
     let bundle = platforms::bundle(platform, &app, &options)?;
     if dry_run {
         eprintln!(
@@ -229,6 +244,36 @@ fn commit_dir() -> anyhow::Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_session_bundles_the_district_and_keeps_device_selection_for_installation() {
+        let folder = std::env::temp_dir();
+        let parse = |args: &str| parse(Args::new(args.split_whitespace().map(str::to_owned)), &folder);
+        for args in [
+            "--platform android --device handset",
+            "--platform android",
+            "--platform ios --device handset --identity development --profile Cargo.toml",
+            "--platform ios-sim",
+        ] {
+            let session = parse(args).unwrap();
+            assert_eq!(session.device.as_deref(), args.contains("--device").then_some("handset"));
+            assert!(session.options.device.is_none());
+            assert!(session.options.release);
+            assert_eq!(session.options.features, ["dev"]);
+            assert_eq!(
+                session.options.content,
+                Some(bench_scale::content_folder(&folder, PRESET, Cook::Mobile, CellLevels::On))
+            );
+        }
+        for args in [
+            "--platform ios --device handset",
+            "--platform ios --device handset --identity development",
+            "--platform android --identity development",
+            "--platform ios-sim --device handset",
+        ] {
+            assert!(parse(args).is_err(), "{args}");
+        }
+    }
 
     /// Every replay a reading or an arm names is committed, so the session's copy holds it.
     #[test]

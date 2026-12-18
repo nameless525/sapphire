@@ -27,8 +27,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context as _, bail, ensure};
 
 use super::apple::{self, BundleLayout};
-use super::{App, Bundle, BundleClaim, Options, Platform, notices};
-use crate::content::{self, Cook};
+use super::{App, Bundle, BundleClaim, Options, PhoneContent, Platform, notices};
 use crate::{version, workspace};
 
 const TARGET: &str = "aarch64-apple-ios";
@@ -39,7 +38,7 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     super::require_macos_host(Platform::Ios)?;
     let sign_with = signing(options)?;
     let claim = BundleClaim::take(Platform::Ios)?;
-    let content = content::cook(Cook::Mobile)?;
+    let content = PhoneContent::of(options)?;
     // As for the simulator: cargo and CMake pick the device SDK for the target.
     let executable = super::executable(app, Some(TARGET), &[], options)?;
     let (template_path, template) = super::info_plist_template("ios")?;
@@ -49,7 +48,7 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
-    apple::assemble(&layout, app, &info_plist, &executable, &content.dir, &notices)?;
+    apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
     match sign_with {
         Some((identity, profile)) => sign(&layout.root, app, identity, profile)?,
         None => {
@@ -135,9 +134,10 @@ pub fn put_files(
 }
 
 /// The identity and profile to sign with, or `None` for ad hoc.
-fn signing(options: &Options) -> anyhow::Result<Option<(&str, &Path)>> {
+pub(super) fn signing(options: &Options) -> anyhow::Result<Option<(&str, &Path)>> {
     match (&options.identity, &options.profile) {
         (Some(identity), Some(profile)) => {
+            ensure!(!identity.trim().is_empty(), "--identity needs a certificate name or SHA-1");
             ensure!(profile.is_file(), "--profile {} is not a file", profile.display());
             Ok(Some((identity, profile)))
         }

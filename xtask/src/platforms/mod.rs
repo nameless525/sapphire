@@ -367,6 +367,17 @@ impl BundleClaim {
     }
 }
 
+/// Check the session before building the testkit or district. Unlike a standalone bundle, the
+/// session must be installable on the named phone.
+pub fn check_session_options(platform: Platform, options: &Options) -> anyhow::Result<()> {
+    check_device_options(platform, options)?;
+    check_build_options(platform, options)?;
+    if platform == Platform::Ios {
+        ensure!(ios::signing(options)?.is_some(), "an iPhone session needs --identity and --profile");
+    }
+    Ok(())
+}
+
 /// Assembles an installable bundle.
 pub fn bundle(platform: Platform, app: &App, options: &Options) -> anyhow::Result<Bundle> {
     check_device_options(platform, options)?;
@@ -416,8 +427,8 @@ fn check_build_options(platform: Platform, options: &Options) -> anyhow::Result<
         );
     }
     ensure!(
-        options.content.is_none() || matches!(platform, Platform::IosSim | Platform::Android),
-        "only the Simulator's and the emulator's bundles carry other content"
+        options.content.is_none() || matches!(platform, Platform::Ios | Platform::IosSim | Platform::Android),
+        "only phone bundles carry other content"
     );
     Ok(())
 }
@@ -707,7 +718,7 @@ mod tests {
         assert!(check_build_options(Platform::Android, &Options::default()).is_ok());
     }
 
-    /// Only the Simulator's and the emulator's `dev` bundles carry content other than the mobile cook (M5 Z2's
+    /// Only `dev` phone bundles carry content other than the mobile cook (M5 Z2's
     /// district), so nothing a player installs or a store takes is made that way.
     #[test]
     fn only_a_dev_phone_bundle_carries_other_content() {
@@ -717,10 +728,10 @@ mod tests {
             content: Some(dir.clone()),
             ..Options::default()
         };
-        for platform in [Platform::IosSim, Platform::Android] {
+        for platform in [Platform::Ios, Platform::IosSim, Platform::Android] {
             assert!(check_build_options(platform, &options(&["dev"])).is_ok(), "{platform}");
         }
-        for platform in [Platform::Desktop, Platform::MacOs, Platform::Ios] {
+        for platform in [Platform::Desktop, Platform::MacOs] {
             assert!(check_build_options(platform, &options(&["dev"])).is_err(), "{platform}");
         }
         assert!(PhoneContent::of(&options(&[])).is_err(), "a shipping build mounts what its release names");

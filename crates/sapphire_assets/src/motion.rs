@@ -114,7 +114,24 @@ impl Motion {
     /// Reads cooked bytes in place, checking the envelope, the archive and what it says by itself.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedMotion, MotionError> {
         let motion = sapphire_serialize::access::<Self>(bytes)?;
-        motion.to_motion().check()?;
+        let springs = rkyv::deserialize::<MotionSprings, rkyv::rancor::Error>(&motion.springs)
+            .expect("checked springs deserialize");
+        Self::check_fields(
+            springs,
+            motion.feet_weight.to_native(),
+            motion.look_weight.to_native(),
+            motion.cloth.iter().map(|sheet| {
+                (
+                    sheet.closed,
+                    sheet.lateral_compliance.to_native(),
+                    sheet.bend_compliance.to_native(),
+                    sheet.chains.iter().map(rkyv::string::ArchivedString::as_str),
+                )
+            }),
+            motion.wind.iter().map(|entry| {
+                (entry.response.to_native(), entry.chains.iter().map(rkyv::string::ArchivedString::as_str))
+            }),
+        )?;
         Ok(motion)
     }
 
@@ -138,26 +155,48 @@ impl Motion {
     /// and each sheet at least [`MotionSheet::fewest_chains`] chains, none named twice in any sheet or with
     /// an empty name.
     pub fn check(&self) -> Result<(), MotionError> {
-        let MotionSprings { root_inertia, anchor_inertia, swing_limit, bend_limit } = self.springs;
+        Self::check_fields(
+            self.springs,
+            self.feet_weight,
+            self.look_weight,
+            self.cloth.iter().map(|sheet| {
+                (
+                    sheet.closed,
+                    sheet.lateral_compliance,
+                    sheet.bend_compliance,
+                    sheet.chains.iter().map(String::as_str),
+                )
+            }),
+            self.wind.iter().map(|entry| (entry.response, entry.chains.iter().map(String::as_str))),
+        )
+    }
+
+    // Borrow chain names from either representation. Counts are checked before walking each table.
+    fn check_fields<'a, Chains: ExactSizeIterator<Item = &'a str>>(
+        springs: MotionSprings,
+        feet_weight: f32,
+        look_weight: f32,
+        cloth: impl ExactSizeIterator<Item = (bool, f32, f32, Chains)>,
+        wind: impl ExactSizeIterator<Item = (f32, Chains)>,
+    ) -> Result<(), MotionError> {
+        let MotionSprings { root_inertia, anchor_inertia, swing_limit, bend_limit } = springs;
         let numbers = [
             ("springs.root_inertia", root_inertia),
             ("springs.anchor_inertia", anchor_inertia),
             ("springs.swing_limit", swing_limit),
             ("springs.bend_limit", bend_limit),
-            ("feet_weight", self.feet_weight),
-            ("look_weight", self.look_weight),
+            ("feet_weight", feet_weight),
+            ("look_weight", look_weight),
         ];
         if let Some((field, value)) = numbers.into_iter().find(|(_, value)| !value.is_finite()) {
             return Err(invalid(field, format!("{value} isn't a number")));
         }
-        if self.cloth.len() > MAX_SHEETS {
-            return Err(invalid("cloth", format!("{} sheets, past {MAX_SHEETS}", self.cloth.len())));
+        if cloth.len() > MAX_SHEETS {
+            return Err(invalid("cloth", format!("{} sheets, past {MAX_SHEETS}", cloth.len())));
         }
         let mut named: Vec<(&str, usize)> = Vec::new();
-        for (index, sheet) in self.cloth.iter().enumerate() {
-            for (name, value) in
-                [("lateral_compliance", sheet.lateral_compliance), ("bend_compliance", sheet.bend_compliance)]
-            {
+        for (index, (closed, lateral, bend, chains)) in cloth.enumerate() {
+            for (name, value) in [("lateral_compliance", lateral), ("bend_compliance", bend)] {
                 // Written so a NaN fails.
                 if !(value >= 0.0 && value.is_finite()) {
                     return Err(invalid(
@@ -166,9 +205,9 @@ impl Motion {
                     ));
                 }
             }
-            let (count, needs) = (sheet.chains.len(), MotionSheet::fewest_chains(sheet.closed));
+            let (count, needs) = (chains.len(), MotionSheet::fewest_chains(closed));
             if count < needs {
-                let shape = if sheet.closed { "a closed sheet" } else { "an open sheet" };
+                let shape = if closed { "a closed sheet" } else { "an open sheet" };
                 return Err(invalid(
                     format!("cloth[{index}].chains"),
                     format!("{shape} joins at least {needs} chains, and this one names {count}"),
@@ -180,43 +219,46 @@ impl Motion {
                     format!("{count} chains, past {MAX_SHEET_CHAINS}"),
                 ));
             }
-            for (at, chain) in sheet.chains.iter().enumerate() {
-                let field = format!("cloth[{index}].chains[{at}]");
+            for (at, chain) in chains.enumerate() {
+                let field = || format!("cloth[{index}].chains[{at}]");
                 if chain.is_empty() {
-                    return Err(invalid(field, "a chain's name is empty"));
+                    return Err(invalid(field(), "a chain's name is empty"));
                 }
-                if let Some(&(_, first)) = named.iter().find(|(name, _)| name == chain) {
-                    return Err(invalid(field, format!("{chain:?} is named twice, first by cloth[{first}]")));
+                if let Some(&(_, first)) = named.iter().find(|(name, _)| *name == chain) {
+                    return Err(invalid(
+                        field(),
+                        format!("{chain:?} is named twice, first by cloth[{first}]"),
+                    ));
                 }
                 named.push((chain, index));
             }
         }
-        if self.wind.len() > MAX_WIND_ENTRIES {
-            return Err(invalid("wind", format!("{} entries, past {MAX_WIND_ENTRIES}", self.wind.len())));
+        if wind.len() > MAX_WIND_ENTRIES {
+            return Err(invalid("wind", format!("{} entries, past {MAX_WIND_ENTRIES}", wind.len())));
         }
         let mut given: Vec<(&str, usize)> = Vec::new();
-        for (index, entry) in self.wind.iter().enumerate() {
+        for (index, (response, chains)) in wind.enumerate() {
             // Written so a NaN fails.
-            if !(0.0..=MAX_WIND_RESPONSE).contains(&entry.response) {
+            if !(0.0..=MAX_WIND_RESPONSE).contains(&response) {
                 return Err(invalid(
                     format!("wind[{index}].response"),
-                    format!("{} isn't 0 to {MAX_WIND_RESPONSE}", entry.response),
+                    format!("{response} isn't 0 to {MAX_WIND_RESPONSE}"),
                 ));
             }
-            if entry.chains.is_empty() || entry.chains.len() > MAX_WIND_CHAINS {
+            if !(1..=MAX_WIND_CHAINS).contains(&chains.len()) {
                 return Err(invalid(
                     format!("wind[{index}].chains"),
-                    format!("{} chains, where 1 to {MAX_WIND_CHAINS} are", entry.chains.len()),
+                    format!("{} chains, where 1 to {MAX_WIND_CHAINS} are", chains.len()),
                 ));
             }
-            for (at, chain) in entry.chains.iter().enumerate() {
-                let field = format!("wind[{index}].chains[{at}]");
+            for (at, chain) in chains.enumerate() {
+                let field = || format!("wind[{index}].chains[{at}]");
                 if chain.is_empty() {
-                    return Err(invalid(field, "a chain's name is empty"));
+                    return Err(invalid(field(), "a chain's name is empty"));
                 }
-                if let Some(&(_, first)) = given.iter().find(|(name, _)| name == chain) {
+                if let Some(&(_, first)) = given.iter().find(|(name, _)| *name == chain) {
                     return Err(invalid(
-                        field,
+                        field(),
                         format!("{chain:?} is given a response twice, first by wind[{first}]"),
                     ));
                 }
@@ -341,6 +383,9 @@ mod tests {
             bad.wind = entries;
             let error = bad.check().expect_err(named).to_string();
             assert!(error.contains(named), "{named}: {error}");
+            let bytes = bad.to_cooked().unwrap();
+            let Err(archived) = Motion::read(&bytes) else { panic!("{named}") };
+            assert_eq!(archived.to_string(), error);
         }
     }
 
@@ -367,8 +412,12 @@ mod tests {
             ),
         ];
         for (cloth, named) in cases {
-            let error = motion(cloth).check().expect_err(named).to_string();
+            let bad = motion(cloth);
+            let error = bad.check().expect_err(named).to_string();
             assert!(error.contains(named), "{named}: {error}");
+            let bytes = bad.to_cooked().unwrap();
+            let Err(archived) = Motion::read(&bytes) else { panic!("{named}") };
+            assert_eq!(archived.to_string(), error);
         }
         let error = motion(vec![skirt(&["a", "b"], false), skirt(&["c", "b"], false)]).check().unwrap_err();
         assert!(error.to_string().contains("first by cloth[0]"), "{error}");

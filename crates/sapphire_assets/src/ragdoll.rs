@@ -158,7 +158,7 @@ impl CookedRagdoll {
     /// every number finite. That it fits a skeleton is `sapphire_anim`'s profile check, against that skeleton.
     pub fn read(bytes: &[u8]) -> Result<&ArchivedCookedRagdoll, RagdollAssetError> {
         let archived = cooked::access::<Self>(bytes)?;
-        archived.to_native().validate().map_err(RagdollAssetError::Damaged)?;
+        archived.validate().map_err(RagdollAssetError::Damaged)?;
         Ok(archived)
     }
 
@@ -175,10 +175,9 @@ impl ArchivedCookedRagdoll {
         rkyv::deserialize::<CookedRagdoll, rkyv::rancor::Error>(self)
             .expect("a checked ragdoll profile deserializes: nothing in it can fail")
     }
-}
 
-impl CookedRagdoll {
-    /// What [`Self::read`] checks.
+    /// Check fixed-size rows individually without copying the two tables into vectors.
+    /// See [`CookedRagdoll::read`].
     fn validate(&self) -> Result<(), String> {
         let count = self.bodies.len();
         // None: the cook made no ragdoll for this skeleton.
@@ -191,6 +190,8 @@ impl CookedRagdoll {
         let finite =
             |values: &[&[f32]]| values.iter().all(|values| values.iter().all(|value| value.is_finite()));
         for (index, body) in self.bodies.iter().enumerate() {
+            let body = rkyv::deserialize::<CookedBody, rkyv::rancor::Error>(body)
+                .expect("a checked body deserializes");
             let shape = match body.shape {
                 CookedShape::Capsule { half_height, radius } => [half_height, radius, 0.0],
                 CookedShape::Box { half_extents } => half_extents,
@@ -200,6 +201,8 @@ impl CookedRagdoll {
             }
         }
         for (index, joint) in self.joints.iter().enumerate() {
+            let joint = rkyv::deserialize::<CookedJoint, rkyv::rancor::Error>(joint)
+                .expect("a checked joint deserializes");
             if usize::from(joint.parent) >= count || usize::from(joint.child) >= count {
                 return Err(format!("joint {index} joins a body that isn't there"));
             }

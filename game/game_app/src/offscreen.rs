@@ -114,7 +114,7 @@ impl Picture {
         match self.taken {
             None if asked => Err(AppInitError::msg(
                 "--photo: photo mode never opened over a fight, so no picture was taken (a capture of 20 frames or \
-                 fewer, an --at-tick before photo mode opens, or a run that never reaches a fight)",
+                 fewer without --at-tick, or a run that never reaches a fight)",
             )),
             None => Ok(()),
             Some(Ok(path)) => {

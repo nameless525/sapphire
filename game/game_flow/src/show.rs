@@ -63,7 +63,7 @@ use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
 use crate::game::{FlowContent, Game, GameSetup};
 use crate::menus::{flow_command, show_hud, show_save, show_title};
-use crate::photo::{PhotoMode, Pictures, Saved};
+use crate::photo::{PhotoMode, Pictures, Publication, Saved};
 
 /// `bindings`, a game's document, with the player's remaps and toggles over it, compiled; or the document as it
 /// is, with a log line, if those don't compile, so a player's file can't stop the game.
@@ -100,6 +100,7 @@ pub struct Reload {
     /// A choice that had to wait for warm-up on the previous device.
     pending: Option<FlowCommand>,
     picture: Saved,
+    publishing: Option<Publication>,
 }
 
 /// See this module.
@@ -511,6 +512,7 @@ impl GameShow {
                 played: self.is_played(),
                 notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
                 picture: Saved::None,
+                publishing: None,
                 pending: match held {
                     Some(HeldPlay::Command(command)) => Some(command),
                     Some(HeldPlay::OpenFight) => Some(FlowCommand::Continue),
@@ -522,6 +524,7 @@ impl GameShow {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
         reload.picture = self.pictures.saved;
+        reload.publishing = self.pictures.publishing.clone();
         reload
     }
 
@@ -530,6 +533,7 @@ impl GameShow {
     /// content names no flow. Playback starts again from its file. A player returns to the pause.
     pub fn reload_from(&mut self, reload: &Reload) {
         self.pictures.saved = reload.picture;
+        self.pictures.publishing = reload.publishing.clone();
         if let Some(command) = reload.pending {
             self.choose(command);
             return;
@@ -1853,6 +1857,7 @@ mod tests {
             notice: false,
             pending: None,
             picture: Saved::None,
+            publishing: None,
         };
         let mut show = undrawn();
         show.play_waits = true;
@@ -2343,6 +2348,7 @@ mod tests {
             notice: false,
             pending: None,
             picture: Saved::None,
+            publishing: None,
         });
         show.play_ready();
         assert_eq!(show.game().unwrap().flow().state(), FlowState::Playing);
@@ -2396,6 +2402,7 @@ mod tests {
             notice: false,
             pending: None,
             picture: Saved::None,
+            publishing: None,
         };
         show.reload_from(&reload);
         assert_eq!(show.held, Some(HeldPlay::Reload(Box::new(reload))));

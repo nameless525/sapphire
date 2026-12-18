@@ -252,6 +252,7 @@ photo-saved-none = 右スティックかホイールでカメラを回せます�
 photo-saved-touch = 画面をドラッグしてカメラを回せます。
 photo-saved-saving = 画像を保存しています。
 photo-saved-done = 画像を保存しました。
+photo-saved-private = 画像をアプリ内にのみ保存しました。
 photo-saved-failed = 画像を保存できませんでした。
 
 dialogue-next = 次へ

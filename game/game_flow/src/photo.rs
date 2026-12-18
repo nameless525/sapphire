@@ -29,7 +29,7 @@
 
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, OnceLock, mpsc};
 
 use game_ui::photo::{PhotoAsk, PhotoModel};
 use sapphire_core::Name;
@@ -263,6 +263,8 @@ pub enum Saved {
     /// Drawn, and being written: another isn't taken until it's done.
     Saving,
     Done,
+    /// The file is safe in the app, but gallery publication failed or was declined.
+    Private,
     Failed,
 }
 
@@ -273,42 +275,50 @@ impl Saved {
             Self::None => "none",
             Self::Saving => "saving",
             Self::Done => "done",
+            Self::Private => "private",
             Self::Failed => "failed",
         }
     }
 }
 
+/// Completion can arrive after a lost device has replaced the show.
+pub(crate) type Publication = Arc<OnceLock<Saved>>;
+
 /// The show owns the write across visits to photo mode. A replacement show inherits its result.
 #[derive(Debug, Default)]
 pub(crate) struct Pictures {
     pub(crate) saved: Saved,
-    writing: Option<mpsc::Receiver<Result<PathBuf, String>>>,
+    writing: Option<mpsc::Receiver<Result<Publication, String>>>,
+    pub(crate) publishing: Option<Publication>,
 }
 
 impl Pictures {
     /// Called every frame, waiting only when the game may stop running.
     pub(crate) fn poll(&mut self, wait: bool) {
-        let Some(job) = &self.writing else { return };
-        let result = if wait {
-            job.recv().ok()
-        } else {
-            match job.try_recv() {
-                Ok(result) => Some(result),
-                Err(mpsc::TryRecvError::Empty) => return,
-                Err(mpsc::TryRecvError::Disconnected) => None,
+        if let Some(job) = &self.writing {
+            let result = if wait {
+                job.recv().ok()
+            } else {
+                match job.try_recv() {
+                    Ok(result) => Some(result),
+                    Err(mpsc::TryRecvError::Empty) => return,
+                    Err(mpsc::TryRecvError::Disconnected) => None,
+                }
+            };
+            self.writing = None;
+            match result.unwrap_or_else(|| Err("the picture job ended".to_owned())) {
+                Ok(publication) => self.publishing = Some(publication),
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
+                    self.saved = Saved::Failed;
+                }
             }
-        };
-        self.writing = None;
-        self.saved = match result.unwrap_or_else(|| Err("the picture job ended".to_owned())) {
-            Ok(path) => {
-                tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
-                Saved::Done
-            }
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "a picture isn't saved");
-                Saved::Failed
-            }
-        };
+        }
+        // Never block on the OS asking permission. The private file is already complete.
+        if let Some(&saved) = self.publishing.as_ref().and_then(|pending| pending.get()) {
+            self.saved = saved;
+            self.publishing = None;
+        }
     }
 }
 
@@ -497,7 +507,7 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
         photo.turn(turned);
     }
     // One picture writes at a time, even across visits to the screen.
-    let writing = stage.show.pictures.writing.is_some();
+    let writing = stage.show.pictures.writing.is_some() || stage.show.pictures.publishing.is_some();
     if picture && writing {
         tracing::info!(target: LOG_TARGET, "a picture is still saving: this one isn't taken");
     } else if picture && pictures.is_none() {
@@ -676,14 +686,29 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
 }
 
 /// Encodes `picture` and writes it into `pictures` on a job, saying how it went on the channel returned.
-fn write_off_frame(picture: Picture, pictures: PathBuf) -> mpsc::Receiver<Result<PathBuf, String>> {
+fn write_off_frame(picture: Picture, pictures: PathBuf) -> mpsc::Receiver<Result<Publication, String>> {
     let (sender, receiver) = mpsc::channel();
     sapphire_jobs::spawn_async(move || {
         let written = picture.png().map_err(|error| error.to_string()).and_then(|png| {
             sapphire_platform::save_picture(&pictures, &png, sapphire_time::calendar_seconds())
                 .map_err(|error| error.to_string())
         });
-        let _ = sender.send(written);
+        let published = written.map(|path| {
+            tracing::info!(target: LOG_TARGET, path = %path.display(), "a picture is saved");
+            let publication = Publication::default();
+            let result = publication.clone();
+            sapphire_platform::publish_picture(&path, move |outcome| {
+                let _ = result.set(match outcome {
+                    Ok(()) => Saved::Done,
+                    Err(error) => {
+                        tracing::warn!(target: LOG_TARGET, %error, "the picture remains private to the app");
+                        Saved::Private
+                    }
+                });
+            });
+            publication
+        });
+        let _ = sender.send(published);
     });
     receiver
 }
@@ -694,11 +719,11 @@ mod tests {
 
     #[test]
     fn the_picture_job_stays_busy_until_its_result_is_collected() {
-        for (result, expected) in
-            [(Ok(PathBuf::from("photo.png")), Saved::Done), (Err("full".into()), Saved::Failed)]
-        {
+        let finished = Publication::default();
+        finished.set(Saved::Done).unwrap();
+        for (result, expected) in [(Ok(finished), Saved::Done), (Err("full".into()), Saved::Failed)] {
             let (send, job) = mpsc::channel();
-            let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job) };
+            let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job), publishing: None };
             pictures.poll(false);
             assert!(pictures.writing.is_some());
             send.send(result).unwrap();
@@ -707,6 +732,23 @@ mod tests {
             pictures.poll(false);
             assert_eq!(pictures.saved, expected);
         }
+    }
+
+    #[test]
+    fn shutdown_drains_the_file_without_waiting_for_gallery_consent() {
+        let (send, job) = mpsc::channel();
+        let mut pictures = Pictures { saved: Saved::Saving, writing: Some(job), publishing: None };
+        let permission = Publication::default();
+        send.send(Ok(permission.clone())).unwrap();
+        pictures.poll(true);
+        assert!(pictures.writing.is_none());
+        assert_eq!(pictures.saved, Saved::Saving);
+        let mut next =
+            Pictures { saved: pictures.saved, publishing: pictures.publishing.clone(), writing: None };
+        permission.set(Saved::Private).unwrap();
+        next.poll(false);
+        assert_eq!(next.saved, Saved::Private);
+        assert!(next.publishing.is_none());
     }
 
     #[test]

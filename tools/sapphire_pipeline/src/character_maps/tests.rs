@@ -334,7 +334,7 @@ fn document_kinds_go_by_their_compound_extensions() {
     // Importers that decode images carry the image importer's version: the masks', and the ramp's for
     // its painted strips (since C7's review), so a change to the decoder recooks them all.
     for (kind, version) in
-        [(MapKind::FaceSdf, 1), (MapKind::Ilm, 1), (MapKind::LayerMask, 2), (MapKind::Ramp, 3)]
+        [(MapKind::FaceSdf, 2), (MapKind::Ilm, 1), (MapKind::LayerMask, 2), (MapKind::Ramp, 3)]
     {
         assert_eq!(kind.importer().version & 0xffff, image_import::IMPORTER.version, "{kind:?}");
         assert_eq!(kind.importer().version >> 16, version, "{kind:?}");

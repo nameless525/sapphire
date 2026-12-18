@@ -656,9 +656,9 @@ fn fs_inset(in: FullscreenVaryings) -> @location(0) vec4<f32> {
 }
 
 // The scene `offset` output pixels from the pixel, before exposure, clamped to the frame: a
-// neighbor for sharpening.
-fn scene_tap(position: vec2<f32>, uv: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
-    if post.composite.w > 0.0 {
+// neighbor for sharpening or split channels. A bend can move by a fraction of a texel.
+fn scene_tap(position: vec2<f32>, uv: vec2<f32>, offset: vec2<f32>, bent: bool) -> vec3<f32> {
+    if bent || post.composite.w > 0.0 {
         return scene_hdr(textureSampleLevel(texture0, linear_clamp, uv + offset * post.frame.yz, 0.0).rgb);
     }
     let last = vec2<i32>(textureDimensions(texture0)) - 1;
@@ -684,10 +684,10 @@ fn expand(color: vec3<f32>) -> vec3<f32> {
 // is why it is off by default (spec §5.12).
 fn sharpened(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     let center = compress(scene_at(position, uv));
-    let up = compress(scene_tap(position, uv, vec2<f32>(0.0, -1.0)));
-    let left = compress(scene_tap(position, uv, vec2<f32>(-1.0, 0.0)));
-    let right = compress(scene_tap(position, uv, vec2<f32>(1.0, 0.0)));
-    let down = compress(scene_tap(position, uv, vec2<f32>(0.0, 1.0)));
+    let up = compress(scene_tap(position, uv, vec2<f32>(0.0, -1.0), false));
+    let left = compress(scene_tap(position, uv, vec2<f32>(-1.0, 0.0), false));
+    let right = compress(scene_tap(position, uv, vec2<f32>(1.0, 0.0), false));
+    let down = compress(scene_tap(position, uv, vec2<f32>(0.0, 1.0), false));
     let lowest = min(min(up, left), min(right, down));
     let highest = max(max(up, left), max(right, down));
     // How far the lobe may go before the result leaves [0, 1].
@@ -909,13 +909,13 @@ fn chromatic_split(uv: vec2<f32>) -> f32 {
 
 // Chromatic aberration alone, before exposure: red sampled `split` of the way nearer its center
 // and blue farther, green the pixel's own.
-fn chromatic_aberration(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
+fn chromatic_aberration(position: vec2<f32>, uv: vec2<f32>, bent: bool) -> vec3<f32> {
     let center = post.effects.chromatic.xy;
     let offset = uv - center;
     let split = chromatic_split(uv);
     let red = textureSampleLevel(texture0, linear_clamp, center + offset * (1.0 - split), 0.0).r;
     let blue = textureSampleLevel(texture0, linear_clamp, center + offset * (1.0 + split), 0.0).b;
-    return scene_hdr(vec3<f32>(red, scene_at(position, uv).g, blue));
+    return scene_hdr(vec3<f32>(red, scene_tap(position, uv, vec2<f32>(0.0), bent).g, blue));
 }
 
 // A pixel's radial blur taps: tap i reads the frame at `center + offset × scale`, scales running
@@ -996,12 +996,12 @@ fn radial_blur(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
 
 // The scene at the pixel through the lens effects, before exposure: the radial blur (chromatic
 // aberration spread along it), or chromatic aberration alone.
-fn lens_scene(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
+fn lens_scene(position: vec2<f32>, uv: vec2<f32>, bent: bool) -> vec3<f32> {
     var color: vec3<f32>;
     if post.effects.lens.z > 0.0 {
         color = radial_blur(position, uv);
     } else {
-        color = chromatic_aberration(position, uv);
+        color = chromatic_aberration(position, uv, bent);
     }
     return color;
 }
@@ -1118,10 +1118,10 @@ fn glitch_offsets(uv: vec2<f32>) -> vec2<f32> {
 
 // The exposed scene at the pixel through the glitch's split: red read `split` output pixels to the right,
 // blue as far to the left, green the pixel's own. Whole pixels, so nothing is resampled.
-fn glitch_scene(position: vec2<f32>, uv: vec2<f32>, split: f32) -> vec3<f32> {
-    let red = scene_tap(position, uv, vec2<f32>(split, 0.0)).r;
-    let blue = scene_tap(position, uv, vec2<f32>(-split, 0.0)).b;
-    return vec3<f32>(red, scene_at(position, uv).g, blue) * post.composite.x;
+fn glitch_scene(position: vec2<f32>, uv: vec2<f32>, split: f32, bent: bool) -> vec3<f32> {
+    let red = scene_tap(position, uv, vec2<f32>(split, 0.0), bent).r;
+    let blue = scene_tap(position, uv, vec2<f32>(-split, 0.0), bent).b;
+    return vec3<f32>(red, scene_tap(position, uv, vec2<f32>(0.0), bent).g, blue) * post.composite.x;
 }
 
 // The CRT (M5 L9) over the finished display values at output pixel `position`, `uv` (the screen's, which
@@ -1214,9 +1214,9 @@ fn fs_composite(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     // The lens effects replace sharpening: a streaked or split frame has nothing to sharpen. So does
     // the glitch's split.
     if POST_LENS_EFFECTS {
-        scene = lens_scene(at.position.xy, at.uv) * post.composite.x;
+        scene = lens_scene(at.position.xy, at.uv, false) * post.composite.x;
     } else if glitched {
-        scene = glitch_scene(at.position.xy, at.uv, split);
+        scene = glitch_scene(at.position.xy, at.uv, split, false);
     } else {
         scene = plain_scene(in.position.xy, in.uv);
     }

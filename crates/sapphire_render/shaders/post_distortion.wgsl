@@ -135,9 +135,9 @@ fn fs_composite_distorted(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     let bent_position = at.position.xy + bend.pixels;
     var scene: vec3<f32>;
     if POST_LENS_EFFECTS {
-        scene = lens_scene(bent_position, bend.uv) * post.composite.x;
+        scene = lens_scene(bent_position, bend.uv, bend.bent) * post.composite.x;
     } else if glitched {
-        scene = glitch_scene(bent_position, bend.uv, split);
+        scene = glitch_scene(bent_position, bend.uv, split, bend.bent);
     } else {
         scene = bent_plain_scene(in.position.xy, in.uv, bend);
     }

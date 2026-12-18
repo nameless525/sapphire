@@ -459,6 +459,23 @@ fn writes_laid_on_a_tile_give_what_they_give_its_file() {
     let spare = Write { at: control, bytes: (1_u32 << 20).to_le_bytes().to_vec() };
     assert!(matches!(apply_writes(&mut tile, &[good, spare]), Err(TileError::Sample { i: 0, j: 0, .. })));
     assert_eq!(tile, flat(1000), "none of a refused list lands");
+
+    let [_, tint, heights, cover] = channel_offsets(SIDE);
+    let writes = [
+        Write { at: tint - 1, bytes: vec![0, 20, 30] },
+        Write { at: tint + 1, bytes: vec![40, 50] },
+        Write { at: heights - 1, bytes: vec![255, 11, 12] },
+        Write { at: heights + 1, bytes: vec![13] },
+        Write { at: cover - 1, bytes: vec![14, 15, 16] },
+    ];
+    let mut expected = tile.to_bytes();
+    for write in &writes {
+        expected[write.at..write.at + write.bytes.len()].copy_from_slice(&write.bytes);
+    }
+    let original_storage = tile.heights.as_ptr();
+    apply_writes(&mut tile, &writes).unwrap();
+    assert_eq!(tile.heights.as_ptr(), original_storage);
+    assert_eq!(tile.to_bytes(), expected);
 }
 
 /// A foliage stroke's cover (M6 G8): a capsule, hard-edged, each sample asked by its cover and its place, a seam's

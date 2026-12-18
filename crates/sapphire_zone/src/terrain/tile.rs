@@ -369,14 +369,30 @@ pub fn check_write(bytes: &[u8], at: usize, new: &[u8]) -> Result<(), TileError>
     else {
         return Err(TileError::Header("is too short to read".to_owned()));
     };
-    let end = at + new.len();
+    if !(MIN_SIDE..=MAX_SIDE).contains(&side) || file_len(side) != bytes.len() {
+        return Err(TileError::Header("the file length doesn't match its side".to_owned()));
+    }
+    check_body_write(side, at, new, |place| bytes[place])
+}
+
+pub(super) fn check_body_write(
+    side: u32,
+    at: usize,
+    new: &[u8],
+    read: impl Fn(usize) -> u8,
+) -> Result<(), TileError> {
+    let file = file_len(side);
+    let len = new.len();
+    let Some(end) = at.checked_add(len).filter(|&end| at >= HEADER_LEN && end <= file) else {
+        return Err(TileError::Outside { at, len, file });
+    };
     let samples = side as usize * side as usize;
     let [control, tint, ..] = channel_offsets(side);
     // The bytes at `from..from + 4` once the write lands.
     let landed = |from: usize| -> [u8; 4] {
         std::array::from_fn(|k| {
             let place = from + k;
-            if (at..end).contains(&place) { new[place - at] } else { bytes[place] }
+            if (at..end).contains(&place) { new[place - at] } else { read(place) }
         })
     };
     // The samples of a channel at `offset` the write meets.

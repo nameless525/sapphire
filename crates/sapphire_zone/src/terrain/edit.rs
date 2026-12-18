@@ -45,7 +45,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::tile::{HEADER_LEN, SAMPLE_BYTES, TileError, channel_offsets, check_write};
+use super::tile::{MAX_SIDE, MIN_SIDE, SAMPLE_BYTES, TileError, channel_offsets, check_body_write};
 use super::{Control, HeightRange, MAX_LAYERS, SPACING, TileFile, tile_side};
 use crate::document::ZoneError;
 use crate::grid::{CellCoord, Grid, MAX_COORDINATE};
@@ -642,20 +642,60 @@ fn writes(old: &TileFile, new: &TileFile) -> Vec<Write> {
 }
 
 /// Lays `writes` on `tile` in order, each a tile file's offset and bytes as [`stroke`] returns them, and each held to
-/// the file's write rule ([`check_write`]): what a running game takes of a stroke pushed to it (M6 W14b), which holds
+/// the file's write rule ([`super::tile::check_write`]): what a running game takes of a stroke pushed to it (M6 W14b), which holds
 /// a tile's channels and no file. Refused, with `tile` as it was, for a write outside the file's body (the header is
 /// never written) or one the format can't hold, naming the sample. Later writes land over earlier ones, so a frame's
 /// dabs may be sent one after another.
 pub fn apply_writes(tile: &mut TileFile, writes: &[Write]) -> Result<(), TileError> {
-    let mut bytes = tile.to_bytes();
-    for write in writes {
-        let (at, len) = (write.at, write.bytes.len());
-        let end = at.checked_add(len).filter(|&end| at >= HEADER_LEN && end <= bytes.len());
-        let Some(end) = end else { return Err(TileError::Outside { at, len, file: bytes.len() }) };
-        check_write(&bytes, at, &write.bytes)?;
-        bytes[at..end].copy_from_slice(&write.bytes);
+    let side = tile.side;
+    if !(MIN_SIDE..=MAX_SIDE).contains(&side) {
+        return Err(TileError::Header(format!("invalid tile side {side}")));
     }
-    *tile = TileFile::read(&bytes)?;
+    let samples = side as usize * side as usize;
+    if [tile.control.len(), tile.tint.len(), tile.heights.len(), tile.cover.len()]
+        .iter()
+        .any(|&n| n != samples)
+    {
+        return Err(TileError::Header("channel lengths don't match the tile side".to_owned()));
+    }
+    let [control, tint, heights, cover] = channel_offsets(side);
+    // All write constraints are per byte (unused control bits, edge bits, tint
+    // alpha). Every overlap of valid writes is valid too. Check all of them
+    // against the original channels before changing the first byte.
+    for write in writes {
+        check_body_write(side, write.at, &write.bytes, |place| {
+            if place < tint {
+                let offset = place - control;
+                tile.control[offset / 4].to_le_bytes()[offset % 4]
+            } else {
+                let offset = place - tint;
+                tile.tint[offset / 4][offset % 4]
+            }
+        })?;
+    }
+    for write in writes {
+        for (at, &value) in (write.at..).zip(&write.bytes) {
+            if at < tint {
+                let offset = at - control;
+                let word = &mut tile.control[offset / 4];
+                let mut bytes = word.to_le_bytes();
+                bytes[offset % 4] = value;
+                *word = u32::from_le_bytes(bytes);
+            } else if at < heights {
+                let offset = at - tint;
+                tile.tint[offset / 4][offset % 4] = value;
+            } else if at < cover {
+                let offset = at - heights;
+                let word = &mut tile.heights[offset / 2];
+                let mut bytes = word.to_le_bytes();
+                bytes[offset % 2] = value;
+                *word = u16::from_le_bytes(bytes);
+            } else {
+                let offset = at - cover;
+                tile.cover[offset / 2][offset % 2] = value;
+            }
+        }
+    }
     Ok(())
 }
 

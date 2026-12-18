@@ -29,6 +29,8 @@ pub(super) struct Mount {
     pub name: String,
     /// Each part's file, in part order.
     pub files: Vec<OpenPack>,
+    /// A read failed on this open, even if the source has since recovered.
+    pub read_failed: bool,
     pub parts: Arc<Parts>,
 }
 
@@ -350,7 +352,12 @@ impl AssetServer {
     fn attach(&mut self, name: &str, files: Vec<OpenPack>, parts: Parts) -> Result<(), MountError> {
         self.check_duplicates(name, &parts, None)?;
         let parts = Arc::new(parts);
-        let mount = self.mounts.insert(Mount { name: name.to_owned(), files, parts: parts.clone() });
+        let mount = self.mounts.insert(Mount {
+            name: name.to_owned(),
+            files,
+            read_failed: false,
+            parts: parts.clone(),
+        });
         self.index
             .extend(parts.entries().enumerate().map(|(index, entry)| (entry.id, (mount, index as u32))));
         let reloading = self.settle_mount(mount, &parts);

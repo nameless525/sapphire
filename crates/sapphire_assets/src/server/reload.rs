@@ -112,6 +112,27 @@ impl AssetServer {
         // The headers hold the tables of contents' hashes, so equal ones are the same pack, laid out
         // the same: reads in flight from the earlier files stay good.
         if parts.same_as(&old.parts) {
+            // A reconnected source may have invalidated the old reader.
+            // Refresh only a failed open. Healthy reads keep their place.
+            if old.read_failed {
+                self.mounts[mount].files = files;
+                self.mounts[mount].read_failed = false;
+                let reading: Vec<_> = self
+                    .slots
+                    .iter()
+                    .filter(|(_, slot)| {
+                        slot.mount == mount
+                            && slot.entry.is_some()
+                            && slot.held.is_none()
+                            && (slot.state == SlotState::Loading
+                                || slot.next.as_ref().is_some_and(|next| next.stage == NextStage::Loading))
+                    })
+                    .map(|(key, _)| key)
+                    .collect();
+                for key in reading {
+                    self.read(key);
+                }
+            }
             return Ok(RemountReport::default());
         }
         self.check_duplicates(name, &parts, Some(mount))?;
@@ -124,6 +145,7 @@ impl AssetServer {
         let parts = Arc::new(parts);
         let old_files = std::mem::replace(&mut self.mounts[mount].files, files);
         self.mounts[mount].parts = parts.clone();
+        self.mounts[mount].read_failed = false;
         self.index.retain(|_, &mut (other, _)| other != mount);
         self.index
             .extend(parts.entries().enumerate().map(|(index, entry)| (entry.id, (mount, index as u32))));

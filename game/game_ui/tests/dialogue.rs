@@ -123,7 +123,7 @@ impl Visit {
         self.show();
     }
 
-    fn model(&mut self) -> &DialogueModel {
+    fn model(&mut self) -> &mut DialogueModel {
         self.walk.menus.model_mut::<DialogueModel>(MenuScreen::DIALOGUE).expect("the panel's up")
     }
 

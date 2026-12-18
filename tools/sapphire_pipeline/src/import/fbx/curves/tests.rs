@@ -603,7 +603,7 @@ fn measure(name: &str, bytes: &[u8], rows: &mut Vec<(String, Worst)>) {
         for node in scene.nodes.iter().filter(|node| !node.is_root) {
             let mut channels = [Worst::default(), Worst::default(), Worst::default()];
             for &time in &times {
-                let own = evaluation.transform(node, time).unwrap();
+                let (own, _) = evaluation.transform(node, time).unwrap();
                 let theirs = ufbx::evaluate_transform(&stack.anim, node, time);
                 let scale = parent_scale(node);
                 let (t, r, s) = channel_differences(&own, &theirs);
@@ -791,7 +791,18 @@ fn the_hand_written_clips_sample_to_one_set_of_bits() {
         let clips = crate::import::fbx::clips::FbxClips::import(&bytes, with_mesh).unwrap();
         let (names, _) = crate::import::fbx::clips::plan(&bytes).unwrap();
         for index in 0..names.len() {
-            let clip = clips.sample(index, &crate::clip::ClipSettings::default()).unwrap();
+            let settings = crate::clip::ClipSettings::default();
+            let clip = match clips.sample(index, &settings) {
+                // Keep measuring the raw evaluator against the original bits, including
+                // ufbx's identity for Order6, even though that take cannot be exported.
+                Err(crate::import::gltf::clips::ClipImportError::SphericalRotation { joint, .. }) => {
+                    assert_eq!(joint, "Order6");
+                    clips
+                        .evaluate(index, &settings, crate::import::gltf::clips::CLIP_BUDGET, |_, _| Ok(()))
+                        .unwrap()
+                }
+                other => other.unwrap(),
+            };
             let mut add = |values: &[f32]| {
                 for value in values {
                     hasher.update(&value.to_bits().to_le_bytes());
@@ -923,3 +934,28 @@ fn an_fbx_mesh_imports_to_one_set_of_bits() {
 }
 
 const FBX_MESHES: &str = "97d2b5a22ae1237e8222dfcbc0a4640f08ed47f24049f44b6dc96806a7b26fdd";
+
+#[test]
+fn stationary_time_handles_and_collapsed_slopes_stay_finite() {
+    use crate::clip::ClipSettings;
+    use crate::import::fbx::clips::FbxClips;
+
+    for weight in [0u32, 3333, 10_000] {
+        let mut scene = Scene::default();
+        let stack = scene.stack("Curve", Some((0.0, 1.5)));
+        let layer = scene.layer(stack, &[]);
+        let node = scene.model("Joint", 0, &[r#""Lcl Translation", "Lcl Translation", "", "A",0,0,0"#]);
+        let packed = f32::from_bits(weight | (weight << 16));
+        let first = Key(0.0, 0.0, CUBIC_BROKEN | 0x0300_0000, [1.0, 1.0, packed, 0.0]);
+        let line = extrapolated(&[first, key(1.0, 1.0, CUBIC_BROKEN)], None, Some(('K', -1)));
+        scene.curves(layer, node, "Lcl Translation", &[("d|X", 0.0, line)]);
+        let clips = FbxClips::import(&scene.bytes(Y_UP, 100.0), false).unwrap();
+        let clip = clips.sample(0, &ClipSettings::default()).unwrap();
+        let keys = &clip.translations[0].1;
+        for (tick, point) in keys.iter().enumerate().take(32).skip(29) {
+            assert!((point.x - tick as f32 / 60.0).abs() < 1e-4);
+        }
+        let end = if weight == 0 { 1.0 } else { 1.5 };
+        assert!((keys[90].x - end).abs() < 1e-4);
+    }
+}

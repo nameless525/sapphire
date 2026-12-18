@@ -145,6 +145,8 @@ pub enum ClipImportError {
     Bvh(Box<import::bvh::BvhError>),
     #[error("animation {animation:?} has a time range from {begin} to {end} s, which no clip can hold")]
     TimeRange { animation: String, begin: f64, end: f64 },
+    #[error("animation {animation:?}: joint {joint:?} uses unsupported spherical FBX rotation")]
+    SphericalRotation { animation: String, joint: String },
     #[error("animation {animation:?}: joint {joint:?} isn't finite at tick {tick}")]
     NonFiniteSample { animation: String, joint: String, tick: usize },
     #[error(

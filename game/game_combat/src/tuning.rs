@@ -84,7 +84,7 @@ pub use crate::documents::error_chain;
 use crate::fight::{ENEMY_GRAPH, Fight, FightShow};
 use sapphire_stage::SceneShow;
 use sapphire_stage::anim_graph::{GraphDriver, SHOW_MOVES_PATH};
-use sapphire_stage::content::{Content, GraphKey, newest_text};
+use sapphire_stage::content::{Content, GraphKey};
 use sapphire_stage::scene::Scene;
 
 /// A document the sandbox swaps in while it runs, from hot reload or live link.
@@ -722,10 +722,10 @@ impl LiveTuning {
             let document = cooked.document.clone();
             let Some(set) = content.move_set(&cooked.handle) else { continue };
             let fight = LiveFight { combat: fight.combat.as_deref_mut(), scene: &mut *fight.scene };
-            let taken = set
-                .to_owned_set()
-                .map_err(|error| error_chain(&error))
-                .and_then(|set| self.take_moves(&document, self.newest_of(&document, set), fight));
+            let taken = set.to_owned_set().map_err(|error| error_chain(&error)).and_then(|set| {
+                let newest = self.newest_of(&document, set, &mut errors);
+                self.take_moves(&document, newest, fight)
+            });
             match taken {
                 Ok(what) => tracing::info!(target: LOG_TARGET, what, "a pack replaced the moves"),
                 Err(error) => errors.push(format!("{document}, from its pack: {error}")),
@@ -739,10 +739,22 @@ impl LiveTuning {
     /// nothing to say so, while the file went on saying otherwise. So where there's a file it's the word,
     /// over the tables the cook made. What a cook read is the same bytes, and so no edit past its own. With
     /// no file, on a phone, or one that doesn't read yet, the cook is all there is.
-    fn newest_of(&self, document: &str, cooked: MoveSet) -> MoveSet {
+    fn newest_of(&self, document: &str, cooked: MoveSet, errors: &mut Vec<String>) -> MoveSet {
         let named = self.files.iter().filter(|path| path.file_name().is_some_and(|name| name == document));
-        let Some(text) = newest_text(named) else { return cooked };
-        compile_document(&text, Some(&cooked)).map_or(cooked, |live| live.set)
+        let Some(path) = named.max_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
+        else {
+            return cooked;
+        };
+        let error = match std::fs::read_to_string(path) {
+            Ok(text) => match compile_document(&text, Some(&cooked)) {
+                Ok(live) => return live.set,
+                Err(error) => error_chain(&error),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return cooked,
+            Err(error) => error.to_string(),
+        };
+        errors.push(format!("{}: {error}. Falling back to the cooked moves", path.display()));
+        cooked
     }
 
     /// Once a frame, after its fixed steps and before it draws: says when a step first moves by what an edit
@@ -1119,6 +1131,24 @@ mod tests {
             hitbox.to += 2;
         }
         document.to_text().expect("writes")
+    }
+
+    #[test]
+    fn a_malformed_override_reports_its_path_and_fallback_and_recovers_on_the_next_save() {
+        let scratch = Scratch::new("override");
+        let name = scratch.0.file_name().unwrap().to_str().unwrap();
+        let tuning = tuning().reading(scratch.0.clone());
+        let cooked = MoveSetDocument::parse(SLICE).unwrap().compile().unwrap();
+        let mut errors = Vec::new();
+        assert_eq!(tuning.newest_of(name, cooked.clone(), &mut errors), cooked);
+        assert!(errors.is_empty());
+        std::fs::write(&scratch.0, "(broken").unwrap();
+        assert_eq!(tuning.newest_of(name, cooked.clone(), &mut errors), cooked);
+        let issue = errors.pop().unwrap();
+        assert!(issue.contains(name) && issue.contains("cooked moves"), "{issue}");
+        std::fs::write(&scratch.0, slower_text()).unwrap();
+        assert_ne!(tuning.newest_of(name, cooked.clone(), &mut errors), cooked);
+        assert!(errors.is_empty());
     }
 
     /// The rule the whole package is for, through the app's own path: pushed text, the next attempt.

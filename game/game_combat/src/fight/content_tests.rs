@@ -992,6 +992,25 @@ fn a_new_cooked_set_reaches_the_fight() {
     assert!(show.simulation().move_library().is_current(set, &show_moves(4)));
 }
 
+#[cfg(feature = "dev")]
+struct ScratchFolder(std::path::PathBuf);
+
+#[cfg(feature = "dev")]
+impl ScratchFolder {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("sapphire_sandbox_{name}_{}", std::process::id()));
+        std::fs::create_dir(&root).expect("a fresh scratch folder");
+        Self(root)
+    }
+}
+
+#[cfg(feature = "dev")]
+impl Drop for ScratchFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A cook reads a document when it starts, so one that started before the newest save brings what the
 /// file said then, which mustn't undo the save with nothing to say so. A cook of what the file says is
 /// no edit past its own.
@@ -1002,10 +1021,8 @@ fn a_cook_older_than_the_newest_save_leaves_the_save_playing() {
     let mut stage = Stage::new();
     stage.play_graph();
     let handle = stage.content.hold_move_set(MOVES).expect("in the pack");
-    let file = std::env::temp_dir()
-        .join(format!("sapphire_sandbox_older_cook_{}", std::process::id()))
-        .join("show.moves.ron");
-    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a folder");
+    let folder = ScratchFolder::new("older_cook");
+    let file = folder.0.join("show.moves.ron");
     let save = |longer_by: u32| {
         let text = include_str!("../../../../content/lookdev/character/show.moves.ron");
         let mut document = sapphire_moves::MoveSetDocument::parse(text).expect("parses");
@@ -1035,10 +1052,11 @@ fn a_cook_older_than_the_newest_save_leaves_the_save_playing() {
                 .iter()
                 .any(|change| matches!(change, AssetChange::Reloaded { kind: AssetKind::MoveSet, .. }));
             let fight = crate::tuning::LiveFight { combat: None, scene: &mut stage.scene };
-            assert_eq!(tuning.follow_packs(&changes, &stage.content, fight), Vec::<String>::new());
+            let errors = tuning.follow_packs(&changes, &stage.content, fight);
             if followed {
-                return;
+                return errors;
             }
+            assert!(errors.is_empty(), "{errors:?}");
         }
         panic!("the pack never landed");
     };
@@ -1048,21 +1066,22 @@ fn a_cook_older_than_the_newest_save_leaves_the_save_playing() {
 
     // Saved during the cook: seven ticks longer, where it read four.
     save(7);
-    land(&mut stage, &mut tuning, 4);
+    assert!(land(&mut stage, &mut tuning, 4).is_empty());
     assert!(plays(&stage, 7), "the save stands");
     assert_eq!(revision(&stage), Some(1), "one edit, not the cook and then the save");
 
     // The next cook reads the save, and is no edit.
-    land(&mut stage, &mut tuning, 7);
+    assert!(land(&mut stage, &mut tuning, 7).is_empty());
     assert!(plays(&stage, 7));
     assert_eq!(revision(&stage), Some(1));
 
-    // A file that doesn't read says nothing against a cook.
+    // A malformed save yields to the cook, with a diagnostic for the author.
     std::fs::write(&file, "half a docu").expect("half a save");
-    land(&mut stage, &mut tuning, 9);
+    let errors = land(&mut stage, &mut tuning, 9);
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains(file.to_str().unwrap()) && errors[0].contains("cooked moves"), "{errors:?}");
     assert!(plays(&stage, 9));
     assert_eq!(revision(&stage), Some(2));
-    std::fs::remove_dir_all(file.parent().expect("a folder")).expect("cleaned up");
 }
 
 /// The enemy's graph, which a bad save and a cook meet the same way: the save gives way to a cook that
@@ -1075,9 +1094,8 @@ fn an_enemys_graph_that_never_fits_keeps_nothing_waiting() {
     stage.play_fighters();
     let _fight = stage.start_fight();
     let joints = stage.enemy_joints();
-    let folder = std::env::temp_dir().join(format!("sapphire_sandbox_unfit_enemy_{}", std::process::id()));
-    std::fs::create_dir_all(&folder).expect("a folder");
-    let file = folder.join("warrior.animgraph.ron");
+    let folder = ScratchFolder::new("unfit_enemy");
+    let file = folder.0.join("warrior.animgraph.ron");
     stage.content.read_graphs_from(vec![(ENEMY_GRAPH, file.clone())]);
     let save = blinking_document(4).replace(&SWING.to_string(), &ENEMY_SWING.to_string());
     std::fs::write(&file, save).expect("the save");
@@ -1085,7 +1103,7 @@ fn an_enemys_graph_that_never_fits_keeps_nothing_waiting() {
     stage.source.insert(PACK, pack_with_decay(0.0, 1, 7));
     stage.content.remount(PACK).expect("the new pack");
     stage.frames_until(|stage| stage.enemy_joints() != joints);
-    std::fs::remove_dir_all(&folder).expect("cleaned up");
+    drop(folder);
     assert_eq!(decay_of(stage.content.graph_program_of(ENEMY_GRAPH).expect("a graph")), 7, "the cook's");
 
     stage.source.insert(PACK, pack_of_graph(0.0, 2, blinking_graph(9), SWING, 0));

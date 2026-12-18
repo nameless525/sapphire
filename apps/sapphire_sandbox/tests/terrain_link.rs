@@ -10,8 +10,10 @@
 //! It needs a `dev` build, a GPU and the `ci` benchmark cooked beside the content: `cargo xtask bench-content
 //! --preset ci --with-content`, then `cargo test -p sapphire_sandbox --features dev --test terrain_link --
 //! --ignored`. Without that cook, or on one the zone's format has moved past, it fails saying so. CI's app tests run
-//! it on lavapipe. Unix only, as `live_tuning`.
-#![cfg(all(feature = "dev", unix))]
+//! it on lavapipe.
+#![cfg(feature = "dev")]
+
+mod serve;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -148,6 +150,8 @@ impl App {
             .env("SAPPHIRE_LOG", "info,sapphire::stage::grass_push=debug")
             .env_remove("RUST_LOG")
             .env("SAPPHIRE_CONTENT_DIR", content)
+            .arg("--quit-on-stdin-eof")
+            .stdin(Stdio::piped())
             .stdout(file.try_clone().expect("the log"))
             .stderr(Stdio::from(file))
             .spawn()
@@ -233,8 +237,7 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        serve::stop(&mut self.child, &self.log);
         // The address goes with the app; its log stays for a failure to show.
         let _ = fs::remove_file(&self.said);
     }

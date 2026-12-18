@@ -8,9 +8,10 @@
 //!
 //! They need a `dev` build, a GPU and cooked content: `cargo xtask content`, then
 //! `cargo test -p sapphire_sandbox --features dev --test live_tuning -- --ignored --test-threads=1`. CI's
-//! `App tests` job runs them on lavapipe. Unix only, for the clean quit a `kill -TERM` gives, which is
-//! what writes a recording.
-#![cfg(all(feature = "dev", unix))]
+//! `App tests` job runs them on lavapipe.
+#![cfg(feature = "dev")]
+
+mod serve;
 
 use std::fs;
 use std::net::SocketAddr;
@@ -114,6 +115,8 @@ impl App {
             .env("SAPPHIRE_LOG", "info")
             .env_remove("RUST_LOG")
             .env("SAPPHIRE_CONTENT_DIR", workspace.join("target/content/desktop"))
+            .arg("--quit-on-stdin-eof")
+            .stdin(Stdio::piped())
             .stdout(file.try_clone().expect("the log"))
             .stderr(Stdio::from(file))
             .spawn()
@@ -187,22 +190,17 @@ impl App {
         }
     }
 
-    /// Quits as Ctrl-C does, and waits for a clean exit.
-    fn quit(mut self) -> String {
-        let pid = self.child.id().to_string();
-        let killed = Command::new("kill").args(["-TERM", &pid]).status().expect("kill runs");
-        assert!(killed.success());
-        let status = self.child.wait().expect("it exits");
-        let log = self.log();
-        assert!(status.success(), "it exited with {status}:\n{log}");
-        log
+    /// Wait for shutdown before reading the final log and recording.
+    fn quit(self) -> String {
+        let log = self.log.clone();
+        drop(self);
+        fs::read_to_string(log).expect("the final sandbox log")
     }
 }
 
 impl Drop for App {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        serve::stop(&mut self.child, &self.log);
     }
 }
 

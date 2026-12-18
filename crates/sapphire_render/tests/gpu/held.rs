@@ -4,6 +4,7 @@
 //! They need a GPU: run with `cargo test -p sapphire_render --test gpu held:: -- --ignored`.
 
 use std::f32::consts::PI;
+use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::AssetId;
@@ -64,7 +65,7 @@ fn target(gpu: &GpuContext, size: (u32, u32)) -> wgpu::Texture {
 
 /// Frames of one renderer, each with its own sky, so a frame drawn again shows.
 struct Harness {
-    gpu: GpuContext,
+    gpu: Arc<GpuContext>,
     renderer: Renderer,
     graph: GraphExecutor,
     ring: FramePacketRing,
@@ -75,7 +76,7 @@ struct Harness {
 
 impl Harness {
     fn new(settings: RenderSettings) -> Self {
-        let gpu = gpu();
+        let gpu = Arc::new(gpu());
         let renderer = Renderer::new(&gpu, FORMAT, settings).expect("renderer");
         let target = target(&gpu, SIZE);
         let mut graph = GraphExecutor::new();
@@ -175,6 +176,39 @@ fn read_back(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<u8> {
     gpu.device().poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     let mapped = buffer.get_mapped_range(..).expect("mapped");
     mapped.chunks_exact(row as usize).flat_map(|line| &line[..width as usize * 4]).copied().collect()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_tier_change_can_arm_and_disarm_the_live_interfaces_hold() {
+    let settings = RenderSettings { hold_scene: false, ..RenderSettings::default() };
+    let mut harness = Harness::new(settings);
+    let ui = screen();
+    harness.draw(0.3, Some(&ui), true);
+    let pages = harness.renderer.ui_page_state();
+    for hold_scene in [true, false, true] {
+        let mut build = harness
+            .renderer
+            .build_tier(&harness.gpu, RenderSettings { hold_scene, ..settings })
+            .expect("builds");
+        for _ in 0..600 {
+            if build.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.renderer.take_tier(build, None).expect("taken");
+        let before = harness.renderer.stats().pipelines.hitches();
+        let first = harness.draw(0.3, Some(&ui), true);
+        assert_eq!(harness.renderer.stats().hold.taken, hold_scene);
+        let second = harness.draw(0.8, Some(&ui), true);
+        assert_eq!(first == second, hold_scene);
+        let stats = harness.renderer.stats();
+        assert_eq!(stats.hold.held, hold_scene);
+        assert_eq!(stats.ui.pipelines, 1 + u32::from(hold_scene));
+        assert_eq!(stats.pipelines.hitches(), before);
+        assert_eq!(harness.renderer.ui_page_state(), pages);
+    }
 }
 
 /// A hold's first frame is the frame drawn without one, to the bit, the interface over it; each held frame after

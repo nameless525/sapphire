@@ -36,6 +36,8 @@ use crate::vfx::VfxParts;
 struct Held {
     mesh: MeshShape,
     post: PostShape,
+    /// Whether the UI is built and, if so, whether it can draw a held frame.
+    ui: Option<bool>,
     /// A grid held or expected, the reflection cube's prefilter, and reflection probes shown or expected
     /// ([`Ambient::held`](crate::ambient::Ambient)).
     ambient: (bool, bool, bool),
@@ -82,8 +84,14 @@ struct Held {
 pub struct TierBuild {
     settings: RenderSettings,
     held: Held,
-    receiver: mpsc::Receiver<Result<Box<Renderer>, RenderError>>,
-    done: Option<Result<Box<Renderer>, RenderError>>,
+    receiver: mpsc::Receiver<Result<BuiltTier, RenderError>>,
+    done: Option<Result<BuiltTier, RenderError>>,
+}
+
+#[derive(Debug)]
+struct BuiltTier {
+    renderer: Box<Renderer>,
+    hold: Option<crate::ui::HeldPipeline>,
 }
 
 impl TierBuild {
@@ -160,7 +168,7 @@ impl Renderer {
             (gpu.clone(), self.color_format, settings, held.clone());
         sapphire_jobs::spawn_warm_up(move || {
             profiling::scope!("Renderer::build_tier");
-            let built = build(&gpu, format, task_settings, shared, &task_held).map(Box::new);
+            let built = build(&gpu, format, task_settings, shared, &task_held);
             // The receiver may be gone: a build nobody waits for any more.
             let _ = sender.send(built);
         });
@@ -184,7 +192,7 @@ impl Renderer {
         if self.is_warming() {
             return Err(TierRefused::Warming);
         }
-        let mut next = build.done.take().expect("ready")?;
+        let BuiltTier { renderer: mut next, hold } = build.done.take().expect("ready")?;
         if build.held != self.held() {
             return Err(TierRefused::Stale);
         }
@@ -198,6 +206,7 @@ impl Renderer {
         self.ambient.hand_probes_to(&mut next.ambient, &next.queue, &next.shaders)?;
         self.settle_last_frame();
         self.swap_owners(&mut next);
+        self.ui.change_hold(self.settings.hold_scene, hold);
         tracing::info!(target: super::LOG_TARGET, temporal = self.settings.temporal, "the tier changed in place");
         Ok(())
     }
@@ -207,6 +216,7 @@ impl Renderer {
         Held {
             mesh: self.pipelines.shape(),
             post: self.post.held(),
+            ui: self.ui.pipeline_built().then(|| self.ui.holds()),
             ambient: self.ambient.held(),
             effects: self.vfx.held(),
             sky: self.sky.ready(),
@@ -327,7 +337,7 @@ fn build(
     settings: RenderSettings,
     shared: Shared,
     held: &Held,
-) -> Result<Renderer, RenderError> {
+) -> Result<BuiltTier, RenderError> {
     let mut next = Renderer::create(gpu, format, settings, shared)?;
     let on = BuildOn::Jobs;
     next.ambient.build_held(held.ambient, &next.shaders);
@@ -396,8 +406,9 @@ fn build(
             next.field.build_impostor(&next.device, &next.pipelines);
         }
     }
+    let hold = (settings.hold_scene && held.ui == Some(false)).then(|| next.ui.build_hold(&next.shaders));
     if gpu.is_lost() {
         return Err(RenderError::DeviceLost);
     }
-    Ok(next)
+    Ok(BuiltTier { renderer: Box::new(next), hold })
 }

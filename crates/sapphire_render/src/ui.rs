@@ -394,7 +394,7 @@ struct Built {
 
 /// The held frame's pipeline and what it reads: one texture, its group 0 (`ui.wgsl`'s `ui_held`).
 #[derive(Debug)]
-struct HeldPipeline {
+pub(crate) struct HeldPipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::PipelineLayout,
     group_layout: wgpu::BindGroupLayout,
@@ -531,6 +531,23 @@ impl Ui {
         }
     }
 
+    /// Only the held frame's pipeline changes with the tier. Keep the quads, pages and atlas live.
+    pub(crate) fn build_hold(&self, sources: &ShaderSources) -> HeldPipeline {
+        self.maker().make_held(sources)
+    }
+
+    /// A lazy UI learns the setting for its first build. One already drawn takes just the new pipeline.
+    pub(crate) fn change_hold(&mut self, holds: bool, pipeline: Option<HeldPipeline>) {
+        if self.holds != holds {
+            self.holds = holds;
+            if let Some(built) = &mut self.built {
+                debug_assert_eq!(pipeline.is_some(), holds);
+                built.held = pipeline;
+                self.stats.pipelines = 1 + u32::from(holds);
+            }
+        }
+    }
+
     fn maker(&self) -> UiMaker {
         UiMaker {
             device: self.device.clone(),
@@ -558,6 +575,30 @@ struct UiMaker {
 pub(crate) struct WarmedUi(Box<Built>);
 
 impl UiMaker {
+    fn make_held(&self, sources: &ShaderSources) -> HeldPipeline {
+        let device = &self.device;
+        let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: self.labels.then_some(HELD_LABEL),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: self.labels.then_some(HELD_LABEL),
+            bind_group_layouts: &[Some(&group_layout)],
+            immediate_size: 0,
+        });
+        let pipeline = build_held_pipeline(device, &layout, self.color_format, &self.builds, sources);
+        HeldPipeline { pipeline, layout, group_layout }
+    }
+
     fn make(&self, sources: &ShaderSources) -> WarmedUi {
         let maker = self;
         let device = &maker.device;
@@ -611,28 +652,7 @@ impl UiMaker {
             immediate_size: 0,
         });
         let pipeline = build_pipeline(device, &pipeline_layout, maker.color_format, &maker.builds, sources);
-        let held = maker.holds.then(|| {
-            let group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: maker.labels.then_some(HELD_LABEL),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                }],
-            });
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: maker.labels.then_some(HELD_LABEL),
-                bind_group_layouts: &[Some(&group_layout)],
-                immediate_size: 0,
-            });
-            let pipeline = build_held_pipeline(device, &layout, maker.color_format, &maker.builds, sources);
-            HeldPipeline { pipeline, layout, group_layout }
-        });
+        let held = maker.holds.then(|| maker.make_held(sources));
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: maker.labels.then_some("ui"),
             mag_filter: wgpu::FilterMode::Linear,

@@ -747,6 +747,7 @@ impl PreparedFight {
         live: &super::LiveMoves,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
         let mut sim = Simulation::new(config);
+        live.install_tuning(&mut sim);
         let (edited_player, edited_warrior) = (
             live.latest(document_file_name(PLAYER_MOVES_PATH)),
             live.latest(document_file_name(WARRIOR_MOVES_PATH)),
@@ -849,6 +850,7 @@ impl FightWorld {
     /// Start again at revision zero of the current moves, allocating no new storage. A live edit
     /// that no longer supports this party is refused before changing any state, allowing recovery.
     pub fn restart(&mut self) -> Result<(), ScenarioError> {
+        self.simulation.check_cinematics()?;
         let party = self.initial_party.is_formed();
         if party {
             crate::party::check_member_set(
@@ -1071,6 +1073,47 @@ mod tests {
             Box::leak(mesh.to_cooked().expect("writes").into_vec().into_boxed_slice());
         let refused = BakedZone { navmesh, ..*baked }.load().expect_err("no heights for its ground");
         assert!(format!("{refused:?}").contains("GroundHeights { ground: 1 }"), "{refused:?}");
+    }
+
+    #[test]
+    fn prepared_and_document_starts_take_the_same_tuning_and_cinematics() {
+        let prepared = PreparedFight::new(false).unwrap();
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let mut live = super::super::LiveMoves::default();
+        let mut fight = prepared.start_resettable(scenario.config, &live).unwrap();
+        let mut aim = fight.targeting();
+        aim.touch.range += 3.0;
+        aim.touch.keep_range += 3.0;
+        live.set_targeting(aim);
+        let mut body = fight.body_tuning();
+        body.look.rate += 0.5;
+        live.set_bodies(body);
+        let (tuned, _) = prepared.start(scenario.config, &live).unwrap();
+        assert_eq!(
+            (tuned.targeting().touch.range, tuned.body_tuning().look.rate),
+            (aim.touch.range, body.look.rate)
+        );
+
+        let mut document =
+            MoveSetDocument::parse(include_str!("../../../../content/combat/player/player.moves.ron"))
+                .unwrap();
+        for mv in &mut document.moves {
+            mv.cinematic = None;
+        }
+        live.remember(
+            document_file_name(PLAYER_MOVES_PATH),
+            document.compile_over(&prepared.player).unwrap(),
+        );
+        let (played, _) = live.start(scenario, scenario.config).unwrap();
+        assert_eq!(played.timeline_presentations().count(), 0);
+
+        document.moves[0].cinematic = Some("missing".into());
+        let edit = document.compile_over(&prepared.player).unwrap();
+        fight.step(&crate::TickActions::NEUTRAL);
+        fight.tune_move_set(MoveSetId(0), edit).unwrap();
+        let before = fight.checksum();
+        assert!(fight.restart().is_err());
+        assert_eq!(fight.checksum(), before);
     }
 
     #[test]

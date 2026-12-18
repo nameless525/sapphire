@@ -211,7 +211,10 @@ fn main() {
         if let Some(stem) = stem {
             let cooked = manifest.join("baked").join(format!("{stem}.smoves"));
             if cooked.is_file() {
-                baked.insert((stem.to_owned(), cooked));
+                assert!(
+                    baked.insert((stem.to_owned(), cooked)),
+                    "ambiguous bake {stem}.smoves for {relative}: give each baked move set a unique stem"
+                );
             }
         }
     }

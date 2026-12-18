@@ -99,6 +99,15 @@ impl LiveMoves {
         self.scripts.source(file_name)
     }
 
+    pub(super) fn install_tuning(&self, sim: &mut Simulation) {
+        if let Some(tuning) = self.targeting {
+            sim.tune_targeting(tuning);
+        }
+        if let Some(tuning) = self.bodies {
+            sim.tune_bodies(tuning).expect("a new simulation has taken no step and bound no body");
+        }
+    }
+
     /// A new simulation of `scenario` with `config`, as a build with these edits in its documents would
     /// make one: each edited set is revision 0, and all the setup does runs on it, so what it spawns has
     /// its numbers and a brain's first wait is drawn from it. As in that build, the setup can refuse an
@@ -119,12 +128,7 @@ impl LiveMoves {
         start: &RunStart,
     ) -> Result<(Simulation, Vec<ActorId>), ScenarioError> {
         let mut sim = Simulation::new(config);
-        if let Some(tuning) = self.targeting {
-            sim.tune_targeting(tuning);
-        }
-        if let Some(tuning) = self.bodies {
-            sim.tune_bodies(tuning).expect("a new simulation has taken no step and bound no body");
-        }
+        self.install_tuning(&mut sim);
         for (index, path) in scenario.documents.iter().enumerate() {
             let id = u32::try_from(index).ok().map(MoveSetId);
             if let (Some(id), Some(set)) = (id, self.latest(document_file_name(path))) {

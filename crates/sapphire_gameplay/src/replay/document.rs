@@ -767,7 +767,18 @@ impl ScenarioSetUp for ScenarioDocument {
         // Every cinematic the sets' moves name loads before them, in their order, as `fight_on`'s do (M3 Q3b,
         // Z5a): a second kind on the same moves names nothing they don't.
         let roster = self.roster()?;
-        let read = roster.moves.iter().map(|&path| Ok((path, moves_of(path)?)));
+        let first = sim.move_library().set_count();
+        let read = roster.moves.iter().enumerate().map(|(index, &path)| {
+            let id = crate::moves::MoveSetId((first + index) as u32);
+            let set = sim.resource_mut::<crate::moves::MoveLibrary>().take_stand_in(id);
+            Ok((
+                path,
+                match set {
+                    Some(edited) => edited,
+                    None => moves_of(path)?,
+                },
+            ))
+        });
         let read = read.collect::<Result<Vec<_>, ScenarioError>>()?;
         super::cinematics::add_cinematics(sim, read.iter().map(|(path, set)| (*path, set)))?;
         let controller = Some(sim.add_controller_profile(&ControllerProfile::default())?);

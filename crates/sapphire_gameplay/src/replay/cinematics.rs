@@ -114,7 +114,7 @@ fn missing(path: &str, label: &str, name: Name, documents: &[(&str, &str)]) -> S
     let written = document
         .and_then(|(_, text)| MoveSetDocument::parse(text).ok())
         .and_then(|document| document.moves.into_iter().find(|mv| mv.name == label)?.cinematic);
-    let name = written.unwrap_or_else(|| name.to_string());
+    let name = written.filter(|text| Name::new(text) == name).unwrap_or_else(|| name.to_string());
     ScenarioError::Document {
         field: format!("{path}: move `{label}`"),
         problem: format!("its cinematic `{name}` has no `{}{name}{TIMELINE}` beside it", folder_of(path)),

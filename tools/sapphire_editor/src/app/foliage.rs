@@ -154,6 +154,13 @@ struct Made {
 /// What a drag of a rule's number is in the history.
 const EDIT_RULE: &str = "edit a foliage rule";
 
+/// Placement names share one namespace across ordinary rules, grass and wall strokes.
+fn name_taken(document: &FoliageDocument, name: &str) -> bool {
+    document.rules.iter().any(|rule| rule.name == name)
+        || document.grass.iter().any(|grass| grass.name == name)
+        || document.walls.iter().any(|wall| wall.name == name)
+}
+
 impl Editor {
     /// The viewport's 3D preview of the cell the foliage pane shows (M6 G2c), if the current document is a
     /// foliage document the cook has placed: made again when the cook, the cell picked or the document moves.
@@ -494,10 +501,7 @@ impl Editor {
             let Some(read) = foliage.value() else {
                 return Err(Refused::Document("the foliage document doesn't read now".to_owned()));
             };
-            let taken = (read.walls.iter().map(|wall| &wall.name))
-                .chain(read.rules.iter().map(|rule| &rule.name))
-                .chain(read.grass.iter().map(|grass| &grass.name));
-            if taken.into_iter().any(|taken| taken == name) {
+            if name_taken(read, name) {
                 return Err(Refused::Document(format!(
                     "a wall stroke, rule or grass is called {name:?} already"
                 )));
@@ -563,14 +567,7 @@ impl Editor {
             let Some(read) = foliage.value() else {
                 return Err(Refused::Document("the foliage document doesn't read now".to_owned()));
             };
-            if read
-                .rules
-                .iter()
-                .map(|rule| &rule.name)
-                .chain(read.grass.iter().map(|grass| &grass.name))
-                .chain(read.walls.iter().map(|wall| &wall.name))
-                .any(|taken| taken == name)
-            {
+            if name_taken(read, name) {
                 return Err(Refused::Document(format!(
                     "a rule, grass or wall stroke is called {name:?} already"
                 )));
@@ -707,13 +704,9 @@ impl Editor {
         if let Some(kind) = document.kinds.first()
             && ui.button("Add a rule").clicked()
         {
-            let taken = |name: &str| {
-                document.rules.iter().any(|rule| rule.name == name)
-                    || document.grass.iter().any(|grass| grass.name == name)
-            };
             let name = (document.rules.len() + 1..)
                 .map(|n| format!("rule {n}"))
-                .find(|name| !taken(name))
+                .find(|name| !name_taken(&document, name))
                 .expect("a free name");
             asked.push(Command::AddFoliageRule { name, kind: kind.name.clone() });
         }

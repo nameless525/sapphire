@@ -3355,6 +3355,23 @@ fn the_brush_button_starts_with_something_the_zone_has() {
     }
 }
 
+#[test]
+fn the_next_rule_name_skips_wall_strokes() {
+    let dir = TestDir::new("rule_wall");
+    let text = foliage_cook::GROVE.replace(
+        "rules: [",
+        r#"walls: [(name: "rule 3", kind: "oak", vines: [(position: (0.0,0.0,0.0), yaw: 0)])], rules: ["#,
+    );
+    let grove = foliage_cook::Grove::with(&dir.0, &text);
+    let mut harness = harness(&grove.foliage);
+    harness.state_mut().run(Command::OpenPane(Pane::Foliage)).expect("foliage pane");
+    harness.run_steps(3);
+    press(&mut harness, "Add a rule");
+    assert!(text_of(&harness).contains(r#"name: "rule 4""#), "{:?}", harness.state().notice());
+    undo(&mut harness);
+    assert_eq!(text_of(&harness), text);
+}
+
 /// A rule's density typed on the foliage pane is one step of undo (M6 G7).
 #[test]
 fn a_foliage_rules_density_typed_is_one_step_of_undo() {

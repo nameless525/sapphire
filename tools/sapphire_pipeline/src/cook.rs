@@ -5240,7 +5240,7 @@ fn source_dependencies(
             Ok(Vec::new())
         }
         // A score holds only its stems' and stingers' IDs, but each stem is held to its segment's loop, from its
-        // source, and each stinger must be a cue (M6 U9).
+        // source, and each stinger must be a cue that plays without an emitter (M6 U9).
         ImportSettings::Score(_) => {
             let score = audio::read_score(bytes()?).map_err(audio_error(path))?;
             for segment in &score.segments {
@@ -5257,9 +5257,19 @@ fn source_dependencies(
                     audio::check_stem(&score, segment, &stem.name, &vorbis).map_err(audio_error(path))?;
                 }
             }
-            for id in score.stingers() {
-                if !assets.get(id).is_some_and(Planned::is_cue) {
+            for transition in &score.transitions {
+                let Some(id) = transition.stinger else { continue };
+                let Some(planned) = assets.get(id).filter(|planned| planned.is_cue()) else {
                     return Err(CookError::NotAStinger { path: path.to_owned(), id });
+                };
+                let bytes = look_at(&planned.asset.path, assets.files)?;
+                if audio::read_cue(&bytes).map_err(audio_error(path))?.looped {
+                    return Err(audio_error(path)(AudioCookError::LoopedCue {
+                        placement: format!(
+                            "stinger from `{}` to `{}` ({id})",
+                            transition.from, transition.to
+                        ),
+                    }));
                 }
             }
             Ok(Vec::new())
@@ -5276,9 +5286,10 @@ fn source_dependencies(
                         id: line.cue,
                     });
                 };
-                let cue = look_at(&planned.asset.path, assets.files)?;
-                audio::check_line(&line.key, &cue).map_err(audio_error(path))?;
-                for sound in audio::read_cue(&cue).map_err(audio_error(path))?.sounds() {
+                let bytes = look_at(&planned.asset.path, assets.files)?;
+                let cue = audio::read_cue(&bytes).map_err(audio_error(path))?;
+                audio::check_line_cue(&line.key, &cue, Some(line.cue)).map_err(audio_error(path))?;
+                for sound in cue.sounds() {
                     let voiced = assets.get(sound).is_some_and(|planned| {
                         matches!(
                             planned.asset.meta.importer,

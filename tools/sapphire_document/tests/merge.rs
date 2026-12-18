@@ -937,3 +937,13 @@ fn a_multiline_name_stays_on_one_marker_line_and_still_resolves() {
     assert_eq!(mark.at, Some(named));
     assert!(merged.text.lines().any(|line| line == r#"<<<<<<< ours: placements["gate\nwest"].turn"#));
 }
+
+#[test]
+fn a_signed_zero_edit_merges_with_another_axis_on_the_same_line() {
+    let ours = YARD.replace("(-6.0, 0.0, -6.0)", "(-5.0, 0.0, -6.0)");
+    let theirs = YARD.replace("(-6.0, 0.0, -6.0)", "(-6.0, -0.0, -6.0)");
+    let merged = merge(Path::new(ZONE), YARD, &ours, &theirs);
+    assert!(merged.is_clean(), "{merged:?}");
+    let post = &read_zone(&merged.text).placements[0];
+    assert_eq!(post.at.map(f32::to_bits), [-5.0, -0.0, -6.0].map(f32::to_bits));
+}

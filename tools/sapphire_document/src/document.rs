@@ -1337,6 +1337,10 @@ where
     /// [`Self::set_raw_text`], logging nothing: what a roll back along the log does.
     fn replace_text(&mut self, text: String) {
         let next = read(&text, self.schema);
+        self.install_text(text, next);
+    }
+
+    fn install_text(&mut self, text: String, next: Result<Parsed<T>, ReadFailure>) {
         if let Ok(parsed) = std::mem::replace(&mut self.parsed, next) {
             self.last_good = Some(parsed.value);
         }
@@ -1374,7 +1378,7 @@ where
         }
         self.end_gesture();
         self.push_step(external_step(label, &self.text, &text));
-        self.set_raw_text(text);
+        self.install_text(text, Ok(read));
         Ok(Outcome::Changed)
     }
 
@@ -1401,8 +1405,14 @@ where
             }
             _ => Vec::new(),
         };
-        for step in unsaved.iter().rev() {
-            self.set_raw_text(step.change.undo(&self.text).expect("undo runs in the order it was done"));
+        if !unsaved.is_empty() {
+            // Intermediate undo texts are never observed. Read the base once so it
+            // remains the last good value if the incoming file fails to parse.
+            let mut base = std::mem::take(&mut self.text);
+            for step in unsaved.iter().rev() {
+                base = step.change.undo(&base).expect("undo runs in the order it was done");
+            }
+            self.replace_text(base);
         }
         self.push_step(external_step("the file changed on disk", &self.text, &disk));
         self.set_raw_text(disk.clone());

@@ -1596,3 +1596,32 @@ fn a_reorder_moves_comments_before_and_after_a_comma() {
     assert!(document.redo());
     assert_eq!(document.text(), after);
 }
+
+#[test]
+fn a_rebase_reads_the_undo_base_once_and_rewrite_reuses_its_checked_value() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    let schema = Schema {
+        parse: |text| {
+            READS.fetch_add(1, Ordering::Relaxed);
+            (sample_schema().parse)(text)
+        },
+        ..sample_schema()
+    };
+    let mut doc = Document::open("(count: 0)".to_owned(), schema, Arc::new(registry_of::<Sample>()));
+    let base = "(count: 0,)";
+    READS.store(0, Ordering::Relaxed);
+    doc.rewrite("layout", base.to_owned()).expect("same value");
+    assert_eq!(READS.load(Ordering::Relaxed), 1);
+    doc.mark_saved();
+    for count in 1..=100 {
+        doc.set_text("count", &path("count"), &count.to_string()).expect("step");
+    }
+    READS.store(0, Ordering::Relaxed);
+    let refused = doc.rebase_on_disk("(".to_owned());
+    assert_eq!(refused.refused.len(), 100);
+    assert_eq!(READS.load(Ordering::Relaxed), 2);
+    assert_eq!(doc.last_good().expect("saved base").count, 0);
+    assert!(doc.undo());
+    assert_eq!(doc.text(), base);
+}

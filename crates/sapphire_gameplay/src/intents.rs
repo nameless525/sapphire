@@ -64,20 +64,25 @@ impl Default for IntentRing {
 }
 
 impl IntentRing {
-    /// Presses an intent on `clock`'s current reading: the one way a press gets in, for buttons and
-    /// brains alike. A brain calls this from [`crate::CombatSet::Intents`], after the buttons have
-    /// gone in.
+    /// Presses an intent on `clock`'s current reading.
     /// Returns whether a full ring gave up its oldest press for it.
     pub fn press(&mut self, intent: &IntentDef, clock: &LocalClock) -> bool {
+        self.press_at(intent, clock, clock.now())
+    }
+
+    /// A rise can land anywhere within the step. If the brain first sees the move after
+    /// its chosen tick, the earliest it can react is the start of this step.
+    pub(crate) fn press_at(&mut self, intent: &IntentDef, clock: &LocalClock, at: SimTime) -> bool {
         let now = clock.now();
+        let step_start =
+            SimTime::from_subticks(now.as_subticks().saturating_sub(clock.last_delta().as_subticks()));
+        let pressed_at = at.clamp(step_start, now);
         let entry = Intent {
             name: intent.name(),
             priority: intent.priority,
-            pressed_at: now,
-            step_start: SimTime::from_subticks(
-                now.as_subticks().saturating_sub(clock.last_delta().as_subticks()),
-            ),
-            expires_at: now + intent.buffer(),
+            pressed_at,
+            step_start,
+            expires_at: pressed_at + intent.buffer(),
         };
         let full = usize::from(self.len) == INTENT_RING_LEN;
         if full {

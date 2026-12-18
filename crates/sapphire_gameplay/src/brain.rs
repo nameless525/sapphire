@@ -249,8 +249,8 @@ pub struct SeenMove {
     pub name: Name,
     /// Which playing this is, of the actor's moves.
     pub serial: u32,
-    /// Whole ticks into it, as of the last step.
-    pub tick: u64,
+    /// Its start on the owner's clock, including fractional ticks.
+    pub started_at: SimTime,
 }
 
 /// Its target, as a brain reads it.
@@ -293,6 +293,8 @@ pub struct Seen {
 pub struct BrainOutput {
     /// An intent to press, as its place in the set's intents.
     pub press: Option<u32>,
+    /// A timed press within this step. Other presses use the current clock reading.
+    pub press_at: Option<SimTime>,
     pub stick: Stick,
     /// The yaw to turn toward this tick, already limited to the brain's turn rate.
     pub face: Option<f32>,
@@ -432,10 +434,10 @@ pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg3
             let Some(running) = seen.running else {
                 return stand_for(brain, def, seen, def.recover, rng);
             };
-            if let Some(at) = rise_at
-                && running.tick + 1 >= u64::from(at)
-            {
+            let crossing = rise_at.map(|at| running.started_at + SimDuration::from_ticks(u64::from(at)));
+            if let Some(crossing) = crossing.filter(|&at| at <= seen.now) {
                 output.press = def.rise.map(|rise| rise.intent());
+                output.press_at = Some(crossing);
                 brain.state = BrainState::Reacting { serial, rise_at: None };
             }
         }
@@ -527,6 +529,7 @@ fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Bra
     brain.stick = Stick::from_axes(direction.x * walk, direction.z * walk);
     BrainOutput {
         press: None,
+        press_at: None,
         stick: brain.stick,
         face: Some(facing_along(def, seen, direction)),
         waiting: false,
@@ -547,6 +550,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
             brain.stick = Stick::from_axes(x, z);
             return BrainOutput {
                 press: None,
+                press_at: None,
                 stick: brain.stick,
                 face: Some(facing_along(def, seen, direction)),
                 waiting: false,
@@ -569,6 +573,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
         brain.stick = Stick::CENTER;
         return BrainOutput {
             press: Some(def.attacks[index].intent()),
+            press_at: None,
             stick: Stick::CENTER,
             face: None,
             waiting: false,
@@ -577,7 +582,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
     brain.stick = way
         .map_or(Stick::CENTER, |(to_target, distance)| pacing_stick(def, brain.circle, to_target, distance));
     let waiting = ready && !seen.may_attack && seen.target.is_some();
-    BrainOutput { press: None, stick: brain.stick, face: facing(def, seen), waiting }
+    BrainOutput { stick: brain.stick, face: facing(def, seen), waiting, ..BrainOutput::default() }
 }
 
 /// What a target is doing, by what a player would read off a screen.
@@ -763,7 +768,7 @@ pub(crate) fn think(
             Some(SeenMove {
                 name: library.get(running.at)?.name(),
                 serial: running.serial,
-                tick: runner.cursor.since(running.started_at).whole_ticks(),
+                started_at: running.started_at,
             })
         });
         let tick = world_clock.0.ticks();
@@ -817,7 +822,8 @@ pub(crate) fn think(
             controller.drive = ControllerDrive { face: Some(face), ..ControllerDrive::NONE };
         }
         if let Some(intent) = output.press.and_then(|at| set.intents().get(at as usize)) {
-            stats.intents_overwritten += u64::from(ring.press(intent, &clock.0));
+            let at = output.press_at.unwrap_or(seen.now);
+            stats.intents_overwritten += u64::from(ring.press_at(intent, &clock.0, at));
             stats.intents_pressed += 1;
         }
     }

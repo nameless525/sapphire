@@ -441,6 +441,11 @@ impl Music {
         self.scores.iter().map(|(&id, loaded)| (id, &loaded.score))
     }
 
+    /// Seconds per beat on the current clock, for pending stingers.
+    pub(crate) fn beat_seconds(&self) -> Option<f64> {
+        self.scores.get(&self.playing.as_ref()?.score).map(LoadedScore::beat_seconds)
+    }
+
     /// Ends the score playing over its fade, keeping what still sounds in [`Self::fading`]. Whether one played.
     pub(crate) fn stop(&mut self, backend: &mut impl AudioBackend) -> bool {
         let Some(playing) = self.playing.take() else { return false };
@@ -550,7 +555,7 @@ impl Music {
                 let ours = playing.score == request.score;
                 let loaded = &self.scores[&playing.score];
                 // A streamed stem's first frames first, so the first beat comes with its sound (M6 U8b).
-                if !playing.started && backend.music_ready() {
+                if may_start && !playing.started && backend.music_ready() {
                     playing.started = true;
                     backend.play_music();
                 }
@@ -561,7 +566,9 @@ impl Music {
                 if !ours && playing.call_off(loaded, beats, backend, ending) {
                     step.end_stingers = true;
                 }
-                step.stinger = playing.advance(loaded, beats, backend, &mut self.counts, ending);
+                if may_start || !matches!(playing.moving, Some(Move::Readied { .. })) {
+                    step.stinger = playing.advance(loaded, beats, backend, &mut self.counts, ending);
+                }
                 let change = Change { request, before, beats, may_start };
                 let warned = &mut self.warned_segment;
                 if ours
@@ -1395,6 +1402,23 @@ mod tests {
         assert_eq!((stats.music_phase_changes, stats.music_transitions, stats.music_stingers), (3, 2, 1));
     }
 
+    #[test]
+    fn a_stinger_waits_for_the_beat_even_at_double_pitch() {
+        let mut system = playing();
+        system.add_cue(
+            STINGER,
+            Cue { play: CueNode::Sound(STINGER), bus: Bus::Music, pitch: [2.0; 2], ..Cue::default() },
+        );
+        system.backend_mut().set_music_beats(Some(1.2));
+        let (slot, beat) = stinger_of(&update(&mut system, Some("furious"), &[])).expect("stinger");
+        assert_eq!(beat, Some(2));
+        system.backend_mut().set_music_beats(Some(1.8));
+        for _ in 0..18 {
+            update(&mut system, Some("furious"), &[]);
+        }
+        assert!(update(&mut system, None, &[]).contains(&MockCall::StopVoice { slot, fade: STOP_FADE }));
+    }
+
     /// M6 U9: a readied segment whose streamed stems' rings aren't yet full waits to enter, the line taken from
     /// when they are; one transition is under way at a time, so a change asked meanwhile waits for it to end, the
     /// stems it left ended first.
@@ -1412,6 +1436,9 @@ mod tests {
         );
         system.backend_mut().hold_segment(false);
         system.backend_mut().set_music_beats(Some(2.97));
+        system.backend_mut().set_state(DeviceState::Suspended);
+        assert!(update(&mut system, Some("running"), &[]).is_empty());
+        system.backend_mut().set_state(DeviceState::Running);
         let calls = update(&mut system, Some("running"), &[]);
         // 15 ms short of beat 3 can't be sure of it: beat 4.
         assert_eq!(calls[0], MockCall::EnterSegment { beat: 4, fade: A_SECOND });

@@ -685,6 +685,8 @@ fn standing(a: &Voice, b: &Voice) -> std::cmp::Ordering {
 #[derive(Clone, Debug)]
 struct Speech {
     serial: u64,
+    /// The group survives the lead while longer layers finish.
+    start: Option<VoiceId>,
     /// The voice saying it and its sound, until it ends or is cut: none if it never started.
     voice: Option<(VoiceId, AssetId)>,
     /// Its playheads, so it's read as heard (M6 U15): on past its voice's end for the latency, emptied by a cut.
@@ -693,11 +695,12 @@ struct Speech {
 
 impl Speech {
     const fn new(serial: u64) -> Self {
-        Self { serial, voice: None, heard: HeardPlayhead::new() }
+        Self { serial, start: None, voice: None, heard: HeardPlayhead::new() }
     }
 
     /// Cut: its voice is gone, and so is what's heard of it.
     fn cut(&mut self) {
+        self.start = None;
         self.voice = None;
         self.heard = HeardPlayhead::new();
     }
@@ -1107,6 +1110,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Ends the score playing over its fade, as a stop does, and the next request starts it again (M6 U12b): what a
     /// pushed stem the music holds needs, since a stem's voices hold the sound they started with.
     pub fn restart_music(&mut self) {
+        self.sync_stingers();
         if self.music.stop(&mut self.backend) {
             self.end_waiting_stingers();
         }
@@ -1140,6 +1144,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// few frames for a readied segment's rings, up to its fade and 75 ms mid-transition. What it did, for a tool to
     /// say.
     pub fn add_score(&mut self, id: AssetId, score: Score) -> ScoreAdded {
+        self.sync_stingers();
         let added = self.music.add_score(id, score, &mut self.backend);
         if added == ScoreAdded::Restarted {
             self.end_waiting_stingers();
@@ -1322,6 +1327,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.end_voice(index, STOP_FADE);
         }
         self.voices.clear();
+        self.speech_rings = false;
         // A conversation's line is cut too, and not started again while it's asked for by the same serial.
         if let Some(speech) = &mut self.speech {
             speech.cut();
@@ -1506,6 +1512,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.reap_voices();
         }
         self.advance_voices(frame.dt, state);
+        self.sync_stingers();
         self.track_emitters(frame.emitters);
         self.follow_occlusion(frame.dt);
         self.end_loops_left_behind();
@@ -1533,13 +1540,17 @@ impl<B: AudioBackend> AudioSystem<B> {
             };
         }
         self.heard.clear();
+        let mut lines = [None; HEARD_LINES];
+        let mut pending = lines.iter_mut();
         for request in frame.lines {
             let Some(cue) = self.route_line(request.line) else { continue };
             if state.plays() {
                 let started =
                     self.start_cue(&CueRequest::new(cue, request.target), &frame.listener, random, None);
-                if let Some((id, _)) = started {
-                    self.hear_line(request.line, id);
+                if let Some((id, _)) = started
+                    && let Some(slot) = pending.next()
+                {
+                    *slot = Some((request.line, id));
                 }
             } else {
                 self.stats.dropped_no_output += 1;
@@ -1558,6 +1569,10 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats.music_transitions = self.music.counts.transitions;
         if state.plays() {
             self.place_voices(&frame.listener, &frame.rooms);
+            // Placement can still refuse the take (caps, no slot or no sound).
+            for (line, id) in lines.into_iter().flatten() {
+                self.hear_line(line, id);
+            }
         }
         self.follow_bus_gains(frame.dt);
         self.hear_speech(frame.dt, state);
@@ -1593,12 +1608,38 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
     }
 
+    /// Read the old clock before a stop or replacement. Waiting is in music beats, independent
+    /// of pitch. Only the part of this frame past the beat moves the sample cursor.
+    fn sync_stingers(&mut self) {
+        if !self.voices.iter().any(|voice| voice.beat.is_some()) {
+            return;
+        }
+        let Some(now) = self.backend.music_beats() else { return };
+        let Some(seconds) = self.music.beat_seconds() else { return };
+        for voice in &mut self.voices {
+            let Some(beat) = voice.beat else { continue };
+            let elapsed = (now - beat as f64) * seconds;
+            if elapsed < 0.0 {
+                voice.seconds = elapsed;
+            } else {
+                voice.beat = None;
+                let pitch =
+                    if matches!(voice.mode, Mode::Real(_)) { voice.sent.pitch } else { voice.params.pitch };
+                voice.seconds = elapsed * f64::from(pitch);
+                if voice.mode == Mode::Virtual && voice.seconds >= voice.length {
+                    voice.mode = Mode::Gone;
+                }
+            }
+        }
+        self.voices.retain(Voice::live);
+    }
+
     /// Ends the stingers still waiting on the music's clock, stopped or started again: they'd never sound, or sound
     /// on another score's beat.
     fn end_waiting_stingers(&mut self) {
         for index in 0..self.voices.len() {
             let voice = &self.voices[index];
-            if voice.beat.is_some() && voice.seconds < 0.0 {
+            if voice.beat.is_some() {
                 self.end_voice(index, STOP_FADE);
             }
         }
@@ -1640,7 +1681,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn hear_line(&mut self, line: LineKey, id: VoiceId) {
         let Some(voice) = self.voices.iter().find(|voice| voice.id == id) else { return };
         if self.heard.len() < HEARD_LINES {
-            let seconds = (voice.length / f64::from(voice.pitch.max(f32::MIN_POSITIVE))) as f32;
+            let pitch = voice.pitch * self.followed(voice).pitch;
+            let seconds = (voice.length / f64::from(pitch.max(f32::MIN_POSITIVE))) as f32;
             self.heard.push(HeardLine { line, seconds });
         }
     }
@@ -1764,7 +1806,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 played = played.min(self.sent[bus].playing_out);
             }
             voice.playing_out = (voice.playing_out - dt).max(0.0);
-            if played <= 0.0 {
+            if played <= 0.0 || voice.beat.is_some() {
                 continue;
             }
             match voice.mode {
@@ -1926,14 +1968,15 @@ impl<B: AudioBackend> AudioSystem<B> {
             && speech.serial == asked.serial
         {
             // The line's voice is its start's first, so its serial is the start's.
-            if let Some((start, _)) = speech.voice {
+            if let Some(start) = speech.start {
                 for voice in self.voices.iter_mut().filter(|voice| voice.start == start) {
                     voice.held = asked.held;
                 }
             }
             return;
         }
-        if let Some((start, _)) = self.speech.take().and_then(|speech| speech.voice) {
+        if let Some(start) = self.speech.take().and_then(|speech| speech.start) {
+            self.speech_rings = false;
             for index in (0..self.voices.len()).rev() {
                 if self.voices[index].start == start {
                     self.end_voice(index, STOP_FADE);
@@ -1947,6 +1990,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             if state.plays() {
                 let request = CueRequest::new(cue, asked.target);
                 speech.voice = self.start_cue(&request, listener, random, Some(asked.held));
+                speech.start = speech.voice.map(|(start, _)| start);
             } else {
                 self.stats.dropped_no_output += 1;
             }
@@ -2374,7 +2418,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         let voice = self.voices[index];
         let revived = voice.mode == Mode::Virtual;
         // A stinger short of its line waits for it on the music's clock (M6 U9), even coming back.
-        let on_beat = voice.beat.filter(|_| voice.seconds < 0.0);
+        let on_beat = voice.beat;
         let once = VoiceStart { looped: voice.looped, on_beat, ..VoiceStart::once(voice.params, frozen) };
         let start = if revived && on_beat.is_none() {
             let from_seconds =
@@ -3917,6 +3961,55 @@ mod tests {
         ends.sort_unstable();
         assert_eq!(ends, [2, 3]);
         assert_eq!(system.speaking(), None);
+    }
+
+    #[test]
+    fn a_longer_layer_still_holds_and_ends_after_the_lead() {
+        let mut system = speaker(1.0);
+        system.add_cue(
+            CUE,
+            Cue {
+                play: CueNode::Layer(vec![CueNode::Sound(SOUND_A), CueNode::Sound(SOUND_B)]),
+                bus: Bus::Voice,
+                ..plain_cue()
+            },
+        );
+        let mut rng = CueRng::new(1);
+        say(&mut system, greet(1, false), &mut rng);
+        system.backend_mut().finish(VoiceSlot(0));
+        system.backend_mut().take_calls();
+        for held in [true, false] {
+            say(&mut system, greet(1, held), &mut rng);
+            assert!(
+                system
+                    .backend_mut()
+                    .take_calls()
+                    .contains(&MockCall::FreezeVoice { slot: VoiceSlot(1), frozen: held })
+            );
+        }
+        say(&mut system, None, &mut rng);
+        assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(1), STOP_FADE)]);
+    }
+
+    #[test]
+    fn captions_take_the_initial_pitch_curve_and_require_a_voice() {
+        let mut system = speaker(1.0);
+        let line = [LineRequest { line: LineKey::of("greet"), target: CueTarget::Flat }];
+        let mut rng = CueRng::new(1);
+        let cue = Cue {
+            bus: Bus::Voice,
+            curves: vec![wet_curve(CurveTarget::Pitch, vec![point(0.0, 0.5), point(1.0, 2.0)])],
+            ..plain_cue()
+        };
+        system.add_cue(CUE, cue);
+        for (wet, expected) in [(0.0, 0.02), (1.0, 0.005)] {
+            let parameters = FrameParameters::NONE.with(WET, ParameterValue::Number(wet));
+            system.update(&AudioFrame { lines: &line, parameters, ..frame(&[], &[]) }, &mut rng);
+            assert!((system.heard_lines()[0].seconds - expected).abs() < 1e-6);
+        }
+        system.set_voice_caps(VoiceCaps { real: 1, virtual_voices: 0 });
+        system.update(&AudioFrame { lines: &line, ..frame(&[], &[]) }, &mut rng);
+        assert!(system.heard_lines().is_empty());
     }
 
     /// M6 U14: a frame's heard lines are the lines it started, each its sound's length over its cue's pitch; a

@@ -103,6 +103,8 @@ pub struct GameApp {
     real: RealClock,
     driver: FixedStepDriver,
     suspended: bool,
+    /// The previous iteration presented an regular frame.
+    steady: bool,
     /// Whether the fight has the pointer.
     pointer_held: bool,
     /// When a missing surface or device is next tried for.
@@ -193,6 +195,7 @@ impl App for GameApp {
             real: RealClock::new(),
             driver: FixedStepDriver::new(FixedStepConfig::default()),
             suspended: false,
+            steady: false,
             pointer_held: false,
             retry_due: Duration::ZERO,
             #[cfg(feature = "dev")]
@@ -235,6 +238,7 @@ impl App for GameApp {
     }
 
     fn iterate(&mut self, platform: &mut Platform) -> AppControl {
+        let steady = std::mem::take(&mut self.steady);
         let measured = self.real.update();
         // Where vsyncs start frames, the frame's time is its interval in whole vsyncs, so steady frames run
         // whole fixed steps whatever the scheduler's jitter.
@@ -321,15 +325,13 @@ impl App for GameApp {
         }
 
         // Presentation runs on the real clock, so the camera stays responsive in slow motion.
-        let dt = frame_time.min(MAX_PRESENTATION_DT);
-        // The thermal ladder's holds count real time, whatever the frame rate (M4 H4).
-        stage.hand_frame_time(dt);
-        let view_dt = stage.show.drive_view(dt);
+        let elapsed = frame_time.min(MAX_PRESENTATION_DT);
+        let view_dt = stage.show.drive_view(elapsed);
         // Photo mode's camera, choices and picture (M6 W18), between frames, at the frame's own size.
         let size = surface.as_ref().and_then(RenderSurface::size);
         let pictures = self.pictures.as_deref().zip(size);
         game_flow::photo::follow_photo(stage, steps.alpha, pictures);
-        let dt = dt.as_secs_f32();
+        let dt = elapsed.as_secs_f32();
         if let Some(opened) = self.sounds.as_mut().and_then(DeviceOpening::take) {
             self.sounds = None;
             match opened {
@@ -364,9 +366,13 @@ impl App for GameApp {
 
         // Between frames: the ladder's heat, a tier change while the show holds still, and the pace.
         let heat = platform.thermal();
-        if let Some(pacing) = self.tiers.frame(stage, heat) {
+        let tier = stage.quality.active().id;
+        let pacing = self.tiers.frame(stage, heat);
+        if let Some(pacing) = pacing {
             pace(platform, pacing);
         }
+        let stable = steady && pacing.is_none() && tier == stage.quality.active().id;
+        stage.hand_window_time(elapsed, if stable { frame_time } else { Duration::ZERO });
         let presented = match render(surface, stage, steps.alpha) {
             Ok(presented) => presented,
             Err(error) if stage.gpu.is_lost() => {
@@ -382,6 +388,8 @@ impl App for GameApp {
         };
         // A lost device's frame presents nothing it drew, and proves nothing.
         if presented && !stage.gpu.is_lost() {
+            // Quality separately excludes frames without a world from its measurement history.
+            self.steady = !stage.show.shows_photo_mode() && stage.quality.pinned_render_scale().is_none();
             // Rendering works with this pipeline cache, so the next boot may trust it.
             stage.gpu.confirm_pipeline_cache();
             self.losses.presented();
@@ -582,6 +590,7 @@ impl GameApp {
                 // `iterate` doesn't run while suspended on Android (or after a real iOS background), so the
                 // next frame would otherwise see the whole pause as one frame.
                 Duty::RestartClock => {
+                    self.steady = false;
                     self.real.update();
                     if let Some(OnDevice { game: Game::Booting(boot), .. }) = &mut self.on_device {
                         boot.restart_clock();

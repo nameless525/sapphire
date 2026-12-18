@@ -638,7 +638,13 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     /// game at 30 frames a second climbs as fast as one at 60 (M4 H4). Frames skipped for want of an image count
     /// too, toward the next drawn. A stage nobody hands a time to counts the tier's interval a frame.
     pub fn hand_frame_time(&mut self, dt: Duration) {
-        self.ladder_clock.hand(dt);
+        self.hand_window_time(dt, dt);
+    }
+
+    /// Hands the ladder its elapsed time, including skips, but only the preceding steady presentation
+    /// interval to dynamic resolution. Pass zero for that interval after an interruption.
+    pub fn hand_window_time(&mut self, elapsed: Duration, previous: Duration) {
+        self.ladder_clock.hand(elapsed, previous);
     }
 
     /// Starts building the renderer of the tier [`Quality::wanted_tier`] names on the warm-up's threads, which no
@@ -751,6 +757,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         let grid = self.content.zone_probe_grid();
         match self.renderer.take_tier(build, grid) {
             Ok(()) => {
+                self.ladder_clock.previous = Duration::ZERO;
                 self.take_tier_settings();
                 // The tier's motion and world, its effects' row and ambient motes together, which ends the world's
                 // effects as the sandbox's tier change does, so copies a drop trims don't draw on past the new cap
@@ -859,6 +866,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     /// A frame with nothing to draw into, for a window whose surface gave no image: still loaded, animated
     /// and prepared, so the renderer's persistent scene sees every packet's deltas.
     pub fn skip_frame(&mut self, alpha: f32) {
+        self.ladder_clock.previous = Duration::ZERO;
         self.load_warmup = None;
         self.follow_whole_textures();
         self.content.update(&mut self.renderer, &self.gpu);
@@ -982,7 +990,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.laps.prepare += laps.lap();
         self.laps.prepare_allocations = next_scope(&mut scope);
         let mut on_core = sapphire_platform::thread_cpu_time();
-        let timing = FrameTiming::new(&self.graph, FRAME);
+        let timing = FrameTiming::new(&self.graph, std::mem::take(&mut self.ladder_clock.previous));
         self.quality.follow_renderer(&self.renderer);
         self.quality.follow_world(self.renderer.draws_world((width, height)));
         // A pinned scale (a picture's) leaves the ladder and dynamic resolution where they stood.
@@ -1039,8 +1047,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
     }
 }
 
-/// The length dynamic resolution and tools are told a frame takes: frames here have no real length, so
-/// dynamic resolution follows GPU timings alone.
+/// The ladder's default interval for untimed, uncapped captures. These supply no CPU timing sample.
 pub const FRAME: Duration = Duration::from_micros(16_667);
 
 /// The thermal ladder's clock (M4 H4): what the window hands it of real time, else a frame at the tier's rate
@@ -1050,10 +1057,13 @@ struct LadderClock {
     now: Duration,
     /// Real time handed since the last frame that followed the heat.
     handed: Option<Duration>,
+    /// A single CPU fallback sample, consumed once. Zero means there was no steady presentation.
+    previous: Duration,
 }
 
 impl LadderClock {
-    fn hand(&mut self, dt: Duration) {
+    fn hand(&mut self, dt: Duration, previous: Duration) {
+        self.previous = previous;
         self.handed = Some(self.handed.unwrap_or_default() + dt);
     }
 
@@ -1150,7 +1160,7 @@ mod ladder_clock_tests {
         let mut frames = 0;
         while clock.now < hold {
             if handed {
-                clock.hand(Duration::from_secs(1) / rate);
+                clock.hand(Duration::from_secs(1) / rate, Duration::ZERO);
             }
             clock.advance(NonZeroU32::new(rate));
             frames += 1;
@@ -1171,8 +1181,11 @@ mod ladder_clock_tests {
         // Frames the window skipped count toward the next one drawn.
         let mut clock = LadderClock::default();
         for _ in 0..3 {
-            clock.hand(Duration::from_millis(20));
+            clock.hand(Duration::from_millis(20), Duration::from_millis(20));
         }
         assert_eq!(clock.advance(NonZeroU32::new(60)), Duration::from_millis(60));
+        assert_eq!(clock.previous, Duration::from_millis(20));
+        clock.hand(Duration::from_millis(20), Duration::ZERO);
+        assert!(clock.previous.is_zero());
     }
 }

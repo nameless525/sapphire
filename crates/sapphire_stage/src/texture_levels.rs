@@ -1108,7 +1108,8 @@ impl TextureLevels {
         add_pass(stats, !unlimited, [raised, lowered, started]);
         stats.raised_bytes += raised_bytes;
         stats.reraised_bytes += reraised_bytes;
-        count(wants, asked, streaming, arriving, stats);
+        let pass = TexturePass { arriving, finishing: unlimited };
+        count(wants, asked, streaming, pass, stats);
         if !unlimited {
             stats.walked = walked;
             self.stats.raising = raising;
@@ -1594,13 +1595,21 @@ fn add_pass(stats: &mut TextureStreamingStats, first: bool, [raised, lowered, st
     stats.started += started;
 }
 
+/// A capture may make several finishing passes within the same update. They can end
+/// waits but spend no additional frames in debt.
+#[derive(Clone, Copy, Default)]
+struct TexturePass {
+    arriving: bool,
+    finishing: bool,
+}
+
 /// The frame's counters: bytes held, debt and what's held whole. A texture's debt counts the frames its top
 /// has been coarser than what's wanted of it: its need while streaming, its wanted top otherwise.
 fn count(
     wants: &mut BTreeMap<AssetId, Wanted>,
     asked: &BTreeMap<AssetId, u32>,
     streaming: Option<TextureStreaming>,
-    arriving: bool,
+    pass: TexturePass,
     stats: &mut TextureStreamingStats,
 ) {
     let (mut resident, mut tails, mut count, mut held_whole) = (0, 0, 0, 0);
@@ -1635,7 +1644,7 @@ fn count(
         let pool_held = streaming.is_some() && wanted.choice.planned > required;
         // What holds it this frame, if it's waiting: its next level come and not raised, asked for and not come,
         // or not asked for yet; or the pool, while the views want more than it holds.
-        if shown > required {
+        if shown > required && !pass.finishing {
             let choice = &mut wanted.choice;
             if pool_held {
                 choice.held_over |= views_over;
@@ -1649,7 +1658,7 @@ fn count(
                 choice.held_by[by] = choice.held_by[by].saturating_add(1);
             }
         }
-        if wait(&mut wanted.choice, shown, required, pool_held, arriving, stats) {
+        if wait(&mut wanted.choice, shown, required, pool_held, pass, stats) {
             in_debt += 1;
             worst_debt = worst_debt.max(wanted.choice.debt);
             over_pool += u32::from(pool_held);
@@ -1688,16 +1697,16 @@ fn wait(
     top: u32,
     required: u32,
     pool_held: bool,
-    arriving: bool,
+    pass: TexturePass,
     stats: &mut TextureStreamingStats,
 ) -> bool {
     let in_debt = top > required;
     // A wait opens at its first frame in debt, or when it's needed finer than it held with its levels come at
     // once (a wait of 0 frames).
     if choice.debt == 0 && (in_debt || required < choice.counted_top) {
-        choice.arrival = arriving;
+        choice.arrival = pass.arriving;
     }
-    if in_debt {
+    if in_debt && !pass.finishing {
         choice.debt = choice.debt.saturating_add(1);
         choice.debt_held |= pool_held;
     }

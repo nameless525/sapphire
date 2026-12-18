@@ -365,7 +365,35 @@ fn count_wait_arriving(
         (waits.open, waits.longest_open) = (0, 0);
     }
     (stats.arrival.open, stats.arrival.longest_open) = (0, 0);
-    wait(choice, top, required, pool_held, arriving, stats);
+    wait(choice, top, required, pool_held, TexturePass { arriving, finishing: false }, stats);
+}
+
+#[test]
+fn capture_retries_can_close_a_wait_without_lengthening_it() {
+    let mut pair = Pair::new();
+    pair.frame(-1.0, 4.0);
+    let mut stats = TextureStreamingStats::default();
+    let mut pass = |levels: &mut TextureLevels, finishing| {
+        count(
+            &mut levels.textures,
+            &levels.asked,
+            Some(pair.streaming),
+            TexturePass { arriving: false, finishing },
+            &mut stats,
+        );
+    };
+    pass(&mut pair.levels, false);
+    let before = pair.levels.textures[&A].choice;
+    assert_eq!(before.debt, 1);
+    for _ in 0..4 {
+        pass(&mut pair.levels, true);
+    }
+    let after = pair.levels.textures[&A].choice;
+    assert_eq!((after.debt, after.held_by), (before.debt, before.held_by));
+    pair.levels.textures.get_mut(&A).unwrap().shape.as_mut().unwrap().top = 0;
+    pass(&mut pair.levels, true);
+    assert_eq!(pair.levels.textures[&A].choice.debt, 0);
+    assert_eq!(stats.all_waits().frames[1], 1);
 }
 
 /// The opening is an arrival (M5 Z2): a wait opened while a zone arrives is counted apart, in neither kind's
@@ -620,10 +648,10 @@ fn a_wait_open_across_a_start_over_lands_after_it_whole() {
     count_wait(&mut done, &mut stats, 5, 5, false);
     count_wait(&mut open, &mut stats, 5, 5, false);
     for _ in 0..3 {
-        wait(&mut done, 5, 2, false, false, &mut stats);
+        wait(&mut done, 5, 2, false, TexturePass::default(), &mut stats);
         count_wait(&mut open, &mut stats, 5, 2, false);
     }
-    wait(&mut done, 2, 2, false, false, &mut stats);
+    wait(&mut done, 2, 2, false, TexturePass::default(), &mut stats);
     count_wait(&mut open, &mut stats, 5, 2, true);
     assert_eq!((stats.waits.completed(), stats.pool_waits.open), (1, 1));
     start_waits_over(&mut stats);
@@ -883,7 +911,7 @@ impl Walker {
             wanted.on_gpu = *top;
             wanted.shape = Some(Shape { whole: whole(), top: wanted.staging.unwrap_or(*top), above: ABOVE });
         }
-        count(textures, asked, Some(streaming), false, stats);
+        count(textures, asked, Some(streaming), TexturePass::default(), stats);
     }
 
     /// Every texture's choice, in ID order.

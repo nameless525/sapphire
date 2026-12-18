@@ -1686,6 +1686,8 @@ impl Options {
         scene.set_froxel_sun_share(self.froxel_sun_share);
         scene.set_froxel_lookups(self.froxel_lookups.unwrap_or(true));
         crate::offscreen::set_motion_tier(scene, tier, self);
+        #[cfg(feature = "dev")]
+        scene.set_town_sources(self.town_look.day.as_deref(), self.town_look.light_rigs.as_deref());
         if let Some(rig) = &self.character_rig {
             scene.set_character_rig(rig)?;
         }
@@ -6237,6 +6239,12 @@ mod tests {
     fn day_and_light_rigs_files_are_the_towns() {
         assert!(parse(&["--day", "a_day.ron"]).is_err(), "no --look-dev");
         let (options, _) = parse(&["--look-dev", "hero", "--day", "no/such_day.ron"]).expect("flags");
+        #[cfg(feature = "dev")]
+        {
+            assert_eq!(crate::reload::day_source(&options), Path::new("no/such_day.ron"));
+            let (options, _) = parse(&["--look-dev", "hero", "--light-rigs", "x/mine.ron"]).unwrap();
+            assert_eq!(crate::reload::light_rigs_source(&options), Path::new("x/mine.ron"));
+        }
         let error = options.town_look.read().expect_err("no such file");
         assert!(error.contains("--day no/such_day.ron"), "{error}");
     }

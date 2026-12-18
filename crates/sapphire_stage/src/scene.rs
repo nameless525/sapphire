@@ -669,6 +669,11 @@ pub struct Scene {
     town_stand: Option<Vec3>,
     /// The partial day laid over the whole town ([`Self::set_town_look`], M6 T15a).
     town_over: Option<tod::TodVolumeId>,
+    /// The custom files selected at startup. Live link identifies sources by basename.
+    #[cfg(any(test, feature = "dev"))]
+    town_day_source: Option<String>,
+    #[cfg(any(test, feature = "dev"))]
+    town_rigs_source: Option<String>,
     /// The stage's own weather states and plan, while the town shows a look's weather in their place (M6 Y8).
     town_weather: Option<(Arc<WeatherDocument>, Option<WeatherPlan>)>,
     /// The zone being streamed.
@@ -1051,6 +1056,10 @@ impl Scene {
             studio_layout: None,
             town_stand: None,
             town_over: None,
+            #[cfg(any(test, feature = "dev"))]
+            town_day_source: None,
+            #[cfg(any(test, feature = "dev"))]
+            town_rigs_source: None,
             town_weather: None,
             zone: None,
             zone_walk: None,
@@ -1704,6 +1713,14 @@ impl Scene {
         self.ecs.world_mut().insert_resource(library);
     }
 
+    /// Configure the town's optional document overrides for both pushed and watched edits.
+    #[cfg(any(test, feature = "dev"))]
+    pub fn set_town_sources(&mut self, day: Option<&std::path::Path>, rigs: Option<&std::path::Path>) {
+        let name = |path: &std::path::Path| path.file_name().map(|name| name.to_string_lossy().into_owned());
+        self.town_day_source = day.and_then(name);
+        self.town_rigs_source = rigs.and_then(name);
+    }
+
     /// Replaces the character light rig presets with `rigs`, read from `origin` (a path or a file
     /// name), if `origin` is the presets' file for the day the scene runs on
     /// ([`Day::light_rigs_file_name`]: the shipped presets, or the look-dev stage's own), and says
@@ -1715,11 +1732,13 @@ impl Scene {
     pub fn replace_light_rigs(&mut self, origin: &str, rigs: LightRigLibrary) -> Result<Day, String> {
         let day = self.day();
         let name = std::path::Path::new(origin).file_name().and_then(std::ffi::OsStr::to_str);
-        if name != Some(day.light_rigs_file_name()) {
-            return Err(format!(
-                "the scene's light rigs come from {}, which alone replaces them",
-                day.light_rigs_file_name()
-            ));
+        let expected = self
+            .town_rigs_source
+            .as_deref()
+            .filter(|_| day == Day::LookDev)
+            .unwrap_or(day.light_rigs_file_name());
+        if name != Some(expected) {
+            return Err(format!("the scene's light rigs come from {expected}, which alone replaces them"));
         }
         self.take_stage_light_rigs(rigs);
         Ok(day)
@@ -3422,16 +3441,7 @@ impl Scene {
         }
         self.take_stage_day(look.day)?;
         self.take_stage_light_rigs(look.rigs);
-        let was = self.town_over.take();
-        let over = {
-            let mut time_of_day = self.time_of_day_mut();
-            if let Some(id) = was {
-                time_of_day.remove_volume(id);
-            }
-            let everywhere = tod::VolumeShape::Sphere { center: Vec3::ZERO, radius: TOWN_OVER_REACH };
-            look.over.map(|over| time_of_day.add_volume(tod::TodVolume::new(everywhere, Arc::new(over))))
-        };
-        self.town_over = over;
+        self.replace_town_overlay(look.over);
         match look.weather {
             Some(TownWeather { states, blend, shares }) => {
                 let system = &self.weather_system;
@@ -3450,6 +3460,19 @@ impl Scene {
         // where it would have brought them (M6 W9), as a look-dev capture's first frame does.
         self.soaking.clear();
         Ok(())
+    }
+
+    fn replace_town_overlay(&mut self, timeline: Option<tod::TodTimeline>) {
+        let was = self.town_over.take();
+        let over = {
+            let mut time_of_day = self.time_of_day_mut();
+            if let Some(id) = was {
+                time_of_day.remove_volume(id);
+            }
+            let everywhere = tod::VolumeShape::Sphere { center: Vec3::ZERO, radius: TOWN_OVER_REACH };
+            timeline.map(|over| time_of_day.add_volume(tod::TodVolume::new(everywhere, Arc::new(over))))
+        };
+        self.town_over = over;
     }
 
     /// The stage's own weather again, after a look's on the town (M6 Y8).
@@ -4890,8 +4913,8 @@ impl Scene {
     }
 
     /// Replaces the day's timeline with `timeline`, read from `origin` (a path or a file name),
-    /// if `origin` is the day's own document ([`Day::file_name`]) and the timeline is complete,
-    /// and says which day it replaced; otherwise keeps the day. Hot reload and live link both
+    /// if `origin` is the selected document. Only a custom town day may be partial, as at startup.
+    /// Returns the day it replaced. Hot reload and live link both
     /// come through here. While a zone's own day is live, the stage's waits for a zone that names
     /// none (Z3 review F5); a save of the zone's own day reaches the stage as the zone recooks
     /// ([`Scene::follow_content`]).
@@ -4899,14 +4922,25 @@ impl Scene {
     pub fn replace_day(&mut self, origin: &str, timeline: tod::TodTimeline) -> Result<Day, String> {
         let day = self.day();
         let name = std::path::Path::new(origin).file_name().and_then(std::ffi::OsStr::to_str);
-        if name != Some(day.file_name()) {
+        let custom = self.town_day_source.as_deref().filter(|_| day == Day::LookDev);
+        let expected = custom.unwrap_or(day.file_name());
+        if name != Some(expected) {
             return Err(format!(
-                "the scene runs on the {} ({}), which only that file replaces",
-                day.name(),
-                day.file_name()
+                "the scene runs on the {} ({expected}), which only that file replaces",
+                day.name()
             ));
         }
-        self.take_stage_day(timeline)?;
+        if custom.is_some() {
+            if timeline.is_complete() {
+                self.take_stage_day(timeline)?;
+                self.replace_town_overlay(None);
+            } else {
+                self.take_stage_day(lookdev::day())?;
+                self.replace_town_overlay(Some(timeline));
+            }
+        } else {
+            self.take_stage_day(timeline)?;
+        }
         Ok(day)
     }
 
@@ -7736,6 +7770,26 @@ mod tests {
         let replaced =
             plain.replace_light_rigs("crates/sapphire_world/default_light_rigs.ron", lookdev::light_rigs());
         assert_eq!(replaced, Ok(Day::Default));
+    }
+
+    #[test]
+    fn a_custom_town_day_and_rigs_accept_only_their_own_sources_and_keep_the_base_under_partial_days() {
+        let mut scene = scene();
+        scene.town_stand = Some(Vec3::ZERO);
+        scene.set_town_sources(Some("custom/day.ron".as_ref()), Some("custom/rigs.ron".as_ref()));
+        assert!(scene.replace_day("lookdev_day.ron", tod::default_day()).is_err());
+        assert!(scene.replace_light_rigs("lookdev_light_rigs.ron", lookdev::light_rigs()).is_err());
+        let rigs = sapphire_world::light_rig::default_rigs();
+        scene.replace_light_rigs("rigs.ron", rigs.clone()).unwrap();
+        let cave =
+            tod::TodTimeline::from_ron(include_str!("../../../content/looks/biomes/cave_day.ron")).unwrap();
+        scene.replace_day("day.ron", cave).unwrap();
+        assert_eq!(scene.time_of_day().timeline(), &lookdev::day());
+        assert!(scene.town_over.is_some());
+        scene.replace_day("day.ron", tod::default_day()).unwrap();
+        assert_eq!(scene.time_of_day().timeline(), &tod::default_day());
+        assert!(scene.town_over.is_none());
+        assert_eq!(scene.ecs.world().resource::<LightRigs>().0, rigs);
     }
 
     #[test]

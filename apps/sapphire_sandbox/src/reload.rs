@@ -68,7 +68,9 @@ fn remember_errors(known: &mut Vec<String>, incoming: impl IntoIterator<Item = S
 /// look-dev day's with `--look-dev` (in the repository this build was compiled from, as `sources`
 /// finds the engine's own).
 pub(crate) fn day_source(options: &crate::options::Options) -> PathBuf {
-    if options.in_town() {
+    if let Some(path) = &options.town_look.day {
+        path.clone()
+    } else if options.in_town() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/lookdev").join(Day::LookDev.file_name())
     } else {
         sources::default_day()
@@ -79,7 +81,9 @@ pub(crate) fn day_source(options: &crate::options::Options) -> PathBuf {
 /// look-dev stage's own with `--look-dev` (M1 C8; in the repository this build was compiled from,
 /// as `sources` finds the engine's own).
 pub(crate) fn light_rigs_source(options: &crate::options::Options) -> PathBuf {
-    if options.in_town() {
+    if let Some(path) = &options.town_look.light_rigs {
+        path.clone()
+    } else if options.in_town() {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../content/lookdev")
             .join(Day::LookDev.light_rigs_file_name())

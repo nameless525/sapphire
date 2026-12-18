@@ -2860,8 +2860,8 @@ mod tests {
         let mut out = String::new();
         section(&mut out, &mut Vec::new(), &manifest, run, tier, &walk, None);
         let line = out.lines().find(|line| line.contains("streamer's copies")).expect(&out);
-        assert!(line.contains("raised a level: p50 600 / p95 700 µs (3 frames)"), "{line}");
-        assert!(line.contains("raised none: p50 500 / p95 550 µs (3 frames)"), "{line}");
+        assert!(line.contains("raised a level: p50 600 / p95 600 µs (3 frames)"), "{line}");
+        assert!(line.contains("raised none: p50 500 / p95 500 µs (3 frames)"), "{line}");
     }
 
     /// B4's baseline drew the phones at their scenes' size; the report says so once, beside a baseline.

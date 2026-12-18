@@ -202,7 +202,7 @@ fn shard() -> VfxGeometry {
             [[side, next, tip], [side, next, butt]]
         })
         .collect();
-    solid(&points, &faces)
+    solid(&points, &faces, |[_, y, _]| y)
 }
 
 /// The chip (see [`VfxMeshShape::Chip`]): a corner on each half axis, and a face in each octant joining its three.
@@ -214,19 +214,19 @@ fn chip() -> VfxGeometry {
         .into_iter()
         .flat_map(|x| [2, 3].into_iter().flat_map(move |y| [4, 5].into_iter().map(move |z| [x, y, z])))
         .collect();
-    solid(&points, &faces)
+    solid(&points, &faces, |[_, _, z]| z)
 }
 
 /// A closed convex solid of `points` and its triangular `faces`, each wound counter-clockwise seen from outside
-/// (away from the points' middle), whichever way it was listed. Its UVs are its points' X and Z across it, and it
-/// has no open border, so no fade.
-fn solid(points: &[[f32; 3]], faces: &[[u16; 3]]) -> VfxGeometry {
+/// (away from the points' middle), whichever way it was listed. U follows X and V runs down the chosen axis.
+/// A closed solid has no open border, so no fade.
+fn solid(points: &[[f32; 3]], faces: &[[u16; 3]], axis: impl Fn([f32; 3]) -> f32) -> VfxGeometry {
     let middle = points.iter().map(|&point| Vec3::from(point)).sum::<Vec3>() / points.len() as f32;
     let vertices = points
         .iter()
-        .map(|&[x, y, z]| VfxMeshVertex {
-            position: [x, y, z],
-            uv: [(x + 0.5).clamp(0.0, 1.0), (0.5 - y).clamp(0.0, 1.0)],
+        .map(|&position| VfxMeshVertex {
+            position,
+            uv: [(position[0] + 0.5).clamp(0.0, 1.0), (0.5 - axis(position)).clamp(0.0, 1.0)],
             fade: 1.0,
         })
         .collect();
@@ -738,6 +738,11 @@ mod tests {
         for shape in [VfxMeshShape::Shard, VfxMeshShape::Petal] {
             assert!((extent(shape).y - 1.0).abs() < 1e-5, "{shape:?}: {}", extent(shape));
             assert!(extent(shape).x < 0.6 && extent(shape).z < 0.6, "{shape:?}: {}", extent(shape));
+        }
+        for (shape, axis) in [(VfxMeshShape::Chip, 2), (VfxMeshShape::Shard, 1)] {
+            for vertex in shape.geometry().vertices {
+                assert_eq!(vertex.uv[1], (0.5 - vertex.position[axis]).clamp(0.0, 1.0));
+            }
         }
         let chip = extent(VfxMeshShape::Chip);
         assert!(chip.y < chip.x * 0.5 && chip.y < chip.z * 0.5, "{chip}");

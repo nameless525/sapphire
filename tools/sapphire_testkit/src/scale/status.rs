@@ -95,18 +95,29 @@ impl Status {
     }
 
     fn parse(text: &str) -> Option<Self> {
-        let value = |key: &str| {
-            text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).map(str::to_owned)
+        let mut fields = std::collections::BTreeMap::new();
+        for line in text.lines() {
+            let (key, value) = line.split_once('=')?;
+            if fields.insert(key, value).is_some() {
+                return None;
+            }
+        }
+        let number = |value: &str| value.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+        let load = |key: &str| match fields.get(key).copied() {
+            None | Some("none") => Some(None),
+            Some(value) => Some(Some(number(value).filter(|&n| n <= f64::from(f32::MAX))?)),
         };
-        let number = |key: &str| value(key).and_then(|text| text.parse::<f64>().ok());
         Some(Self {
-            exit: value("exit")?.parse().ok(),
-            timed_out: value("timed_out")? == "true",
-            seconds: number("seconds")?,
-            load: number("load"),
-            load_end: number("load_end"),
-            opened: value("opened").is_none_or(|opened| opened == "true"),
-            command: value("command").unwrap_or_default(),
+            exit: match *fields.get("exit")? {
+                "none" => None,
+                value => Some(value.parse().ok()?),
+            },
+            timed_out: fields.get("timed_out")?.parse().ok()?,
+            seconds: number(fields.get("seconds")?)?,
+            load: load("load")?,
+            load_end: load("load_end")?,
+            opened: fields.get("opened").copied().unwrap_or("true").parse().ok()?,
+            command: fields.get("command").copied().unwrap_or_default().to_owned(),
         })
     }
 }
@@ -131,6 +142,16 @@ mod tests {
             command: "sandbox --bench 200".to_owned(),
         };
         assert_eq!(Status::parse(&status.format()), Some(status.clone()));
+        for (key, bad) in [
+            ("seconds=12.5", "seconds=NaN"),
+            ("timed_out=false", "timed_out=oops"),
+            ("opened=false", "opened=bad"),
+            ("load=3.25", "load=-1"),
+            ("load_end=none", "load_end=inf"),
+            ("exit=0", "exit=0\nexit=1"),
+        ] {
+            assert!(Status::parse(&status.format().replace(key, bad)).is_none(), "{bad}");
+        }
         assert!(status.complete());
         let failed = Status { exit: Some(1), ..status.clone() };
         assert!(!failed.complete());

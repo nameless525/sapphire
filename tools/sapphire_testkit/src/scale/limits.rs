@@ -228,8 +228,10 @@ pub fn calibrate(
         if missing.len() != before {
             continue;
         }
-        let Some(highest) = statuses.iter().filter_map(|status| status.load_end).reduce(f64::max) else {
-            missing.push(format!("{what}: no end load read (the OS gave none)"));
+        let Some(highest) =
+            statuses.iter().try_fold(0.0_f64, |high, status| Some(high.max(status.load_end?)))
+        else {
+            missing.push(format!("{what}: no end load read for at least one unit"));
             continue;
         };
         #[allow(clippy::cast_possible_truncation, reason = "a load, to a hundredth")]
@@ -246,7 +248,9 @@ pub fn calibrate(
     }
     // Each `--with` unit, named now or carried, checked against its sitting's own limit.
     let mut named: Vec<(&String, bool)> = with.iter().map(|name| (name, true)).collect();
-    named.extend(carried.iter().filter(|name| !with.contains(name)).map(|name| (name, false)));
+    named.extend(carried.iter().map(|name| (name, false)));
+    let mut seen = std::collections::BTreeSet::new();
+    named.retain(|&(name, _)| seen.insert(name));
     for (name, asked) in named {
         let Some(unit) = units.iter().find(|unit| unit.name == *name) else {
             let _ = writeln!(text, "dropped  --with {name}: the manifest no longer has it");
@@ -392,6 +396,12 @@ mod tests {
         let sittings = manifest.sittings(None);
         let folder = std::env::temp_dir().join(format!("testkit_busy_calibration_{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
+        ran(&folder, &sittings[0], Some(3.0), &[6.0, 7.0, 10.0]);
+        let last = &sittings[0].units.last().unwrap().name;
+        let mut incomplete = Status::read(&folder, last).unwrap();
+        incomplete.load_end = None;
+        incomplete.write(&folder, last).unwrap();
+        assert!(calibrate(&manifest, &folder, None, &[]).unwrap_err().contains("no end load"));
         // The reviewer's case: the first unit started at 12, and every unit ended at 18 to 20.
         ran(&folder, &sittings[0], Some(12.0), &[18.0, 19.0, 20.0]);
         let busy = calibrate(&manifest, &folder, None, &[]).unwrap_err();
@@ -547,9 +557,10 @@ mod tests {
         assert!(refused.contains("started at 12.0, over its bound of 11"), "{refused}");
         // Both quiet starts, both ends over 11: taken, trusted past the ceiling of 13.
         status(10.0, 13.9).write(&folder.join("void"), &unit).unwrap();
-        let said = with(&[&unit]).unwrap();
+        let said = with(&[&unit, &unit]).unwrap();
         let read = |folder: &Path| LoadLimits::read(folder).unwrap().limits.into_iter().next().unwrap();
         let limit = read(&folder);
+        assert_eq!(limit.with.len(), 1);
         assert_eq!((limit.highest, limit.limit), (9.0, 16.2), "{said}");
         assert!(!limit.suspect(&manifest), "a checked end isn't suspect");
         assert!(

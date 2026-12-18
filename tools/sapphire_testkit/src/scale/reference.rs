@@ -246,7 +246,13 @@ impl Reference {
                 owned.insert((figure.run.as_str(), figure.tier.as_str()));
             }
         }
+        let mut assigned = BTreeSet::new();
         for class in &self.classes {
+            for row in &class.rows {
+                if !assigned.insert((&class.tier, row)) {
+                    return Err(format!("{row} on {} is assigned to a class twice", class.tier));
+                }
+            }
             if class.rows.is_empty() || class.source.trim().is_empty() {
                 return Err(format!("class {:?} needs its rows and its source", class.name));
             }
@@ -256,7 +262,12 @@ impl Reference {
             }
         }
         for borrowed in &self.borrowed {
-            if borrowed.from == borrowed.run && borrowed.from_tier.is_none() {
+            if borrowed.from == borrowed.run
+                && borrowed
+                    .from_tier
+                    .as_ref()
+                    .is_none_or(|tier| borrowed.tiers.is_empty() || borrowed.tiers.contains(tier))
+            {
                 return Err(format!("{} borrows from itself", borrowed.run));
             }
             let lent = owned.iter().any(|&(run, tier)| {
@@ -526,6 +537,17 @@ mod tests {
             format!("{}, fallback: [(run: \"walk\", then: [\"walk\"], why: \"\")]", anchors(&one)),
             "other than itself",
         );
+        let class = r#"(name:"a", tier:"desktop-low", rows:["gpu taa"], macbook:1.0, source:"test")"#;
+        let other = class.replace("1.0", "2.0");
+        for pair in [format!("{class},{other}"), format!("{other},{class}")] {
+            refused(format!("{}, classes: [{pair}]", anchors(&one)), "class twice");
+        }
+        let loan = format!(
+            r#"{}, borrowed: [(run:"walk", tiers:["mobile-low"], from:"walk", from_tier:Some("mobile-low"), why:"same")]"#,
+            anchors(&one)
+        );
+        refused(loan.clone(), "from itself");
+        Reference::parse(&document(&loan.replace("Some(\"mobile-low\")", "Some(\"desktop-low\")"))).unwrap();
         let wrong_type = document(&anchors(&one)).replace("Reference", "ScaleBench");
         assert!(Reference::parse(&wrong_type).is_err());
         assert!(Reference::parse(&document(&anchors(&one)).replace("version: 1", "version: 2")).is_err());

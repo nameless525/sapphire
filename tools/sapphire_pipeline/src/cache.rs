@@ -575,6 +575,15 @@ impl Cache {
             let path = path.to_owned();
             move |source| CacheError { path, source }
         };
+        // Count a removal just once across cooks. On some filesystems two concurrent
+        // unlinks of the same path can both report success. Lock before collecting sizes.
+        let path = self.root.join("prune.lock");
+        let lock = match fs::File::options().create(true).truncate(false).write(true).open(&path) {
+            Ok(lock) => lock,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Pruned::default()),
+            Err(source) => return Err(CacheError { path, source }),
+        };
+        lock.lock().map_err(error(&path))?;
         let used = self.store.used.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let mut pruned = Pruned::default();
         pruned.kept += fs::metadata(self.root.join(STAT_FILE)).map_or(0, |metadata| metadata.len());
@@ -601,7 +610,7 @@ impl Cache {
                 };
                 let metadata = match entry.metadata() {
                     Ok(metadata) => metadata,
-                    // Removed meanwhile, by another cook's pruning.
+                    // Removed meanwhile, for example by a clean.
                     Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
                     Err(source) => return Err(error(&entry.path())(source)),
                 };

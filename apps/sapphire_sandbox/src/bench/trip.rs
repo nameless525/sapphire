@@ -86,8 +86,7 @@ impl TripStep {
                     .ok_or_else(|| {
                         AppInitError::msg("--trip-from needs a zone to stream: not with --stream off")
                     })?;
-                stage.scene.prefetch_zone(self.target.clone(), settings);
-                stage.scene.hurry_zone(zone);
+                stage.scene.select_zone(self.target.clone(), settings, &mut stage.content);
                 self.leg = Leg::Coming { asked: frame };
             }
             Leg::Standing | Leg::Over => {}

@@ -205,7 +205,7 @@ pub(super) struct NextZone {
     /// Someone's waiting under a wipe.
     hurried: bool,
     /// Where it's arrived at, once it can be read.
-    focus: [f32; 3],
+    focus: Option<[f32; 3]>,
     /// Its probe grid, sky, reflection probes, water and foliage, coming with it.
     look: ComingLook,
     /// Whether lightning may strike in it, once it's read (M6 Z3, [`WeatherReach::strikes`]): the stage loads the
@@ -351,12 +351,16 @@ impl ComingLook {
 impl NextZone {
     /// Streams it as `settings` say from now on: a streamer already built with others (a tier changed since it was
     /// asked for) is built again at its pace, its cells asked for again before it's ready.
-    fn restream(&mut self, settings: StreamSettings) {
+    fn restream(&mut self, arrive: u64, settings: StreamSettings) {
+        if self.target.arrive != arrive {
+            self.target.arrive = arrive;
+            self.focus = None;
+        }
         self.settings = settings;
         if let Coming::Near(streamer) = &mut self.coming {
             let pace = streamer.settings().budget.pace;
             let paced = StreamSettings { budget: StreamBudget { pace, ..settings.budget }, ..settings };
-            if streamer.settings() != paced {
+            if self.focus.is_none() || streamer.settings() != paced {
                 **streamer = Streamer::new(streamer.zone().clone(), paced);
             }
         }
@@ -453,7 +457,6 @@ impl NextZone {
                 EffectPipelines::zone_starts(placed, starts, on, library).declare(&mut warmed);
                 self.strikes = air.strikes;
                 let (server, _) = content.streaming_parts();
-                self.focus = arrival(server, zone, self.target.arrive);
                 let cooked = server.get(zone).expect("the zone is ready");
                 let presentation = &cooked.presentation;
                 let reflections = presentation.reflections.as_ref().copied().filter(|_| reflects);
@@ -502,7 +505,9 @@ impl NextZone {
                 return;
             }
             let (server, _) = content.streaming_parts();
-            streamer.prefetch(self.focus, server, self.hurried);
+            let focus =
+                self.focus.get_or_insert_with(|| arrival(server, streamer.zone(), self.target.arrive));
+            streamer.prefetch(*focus, server, self.hurried);
             if let Err(error) = self.look.follow(server, self.priority()) {
                 self.coming = Coming::Failed(error);
             }
@@ -520,8 +525,8 @@ impl NextZone {
 
     /// Lets go of what it holds, and of its pack.
     fn drop_with_pack(self, content: &mut Content) {
-        let Self { target, coming, .. } = self;
-        drop(coming);
+        let Self { target, coming, look, .. } = self;
+        drop((coming, look));
         content.drop_zone_prewarm(&target.pack);
         let (server, _) = content.streaming_parts();
         server.update();
@@ -1684,13 +1689,16 @@ impl Scene {
     }
 
     /// Brings zone `target` in over frames, while what's on stage stays: see the [module docs](self). Asking
-    /// for one on its way changes nothing but how it streams, which a tier change since may have changed (after M6 Z3's
-    /// review: its streamer is built again under `settings`), and asking for one that failed tries it again.
+    /// for another gate of the same zone, or changing tiers, starts its near cells afresh. Asking for one that
+    /// failed tries it again. A trip selects the destination with [`Self::select_zone`].
     pub fn prefetch_zone(&mut self, target: ZoneTarget, settings: StreamSettings) {
         let same = self.next_zones.iter().position(|next| next.target.zone == target.zone);
         if let Some(at) = same {
+            if self.next_zones[at].hurried {
+                return;
+            }
             if !matches!(self.next_zones[at].coming, Coming::Failed(_)) {
-                self.next_zones[at].restream(settings);
+                self.next_zones[at].restream(target.arrive, settings);
                 return;
             }
             self.next_zones.remove(at);
@@ -1700,7 +1708,7 @@ impl Scene {
             settings,
             coming: Coming::Mounting,
             hurried: false,
-            focus: [0.0; 3],
+            focus: None,
             look: ComingLook::default(),
             strikes: false,
         });
@@ -1728,6 +1736,21 @@ impl Scene {
             .filter(|next| !matches!(next.coming, Coming::Failed(_)))
             .filter_map(|next| next.look.read.as_ref().map(|read| &read.sounds))
             .filter(|sounds| !sounds.is_empty())
+    }
+
+    /// Selects a trip's pack and entrance before the first readiness check. A different pack cannot reuse
+    /// the pending mount, even if both supply the same zone.
+    pub fn select_zone(&mut self, target: ZoneTarget, settings: StreamSettings, content: &mut Content) {
+        if let Some(at) = self.next_zones.iter().position(|next| next.target.zone == target.zone) {
+            if self.next_zones[at].target.pack != target.pack {
+                self.next_zones.remove(at).drop_with_pack(content);
+            } else {
+                self.next_zones[at].hurried = false;
+            }
+        }
+        let zone = target.zone;
+        self.prefetch_zone(target, settings);
+        self.hurry_zone(zone);
     }
 
     /// Someone's waiting for zone `zone`, under a wipe: from now on it goes as fast as it can.
@@ -1848,6 +1871,7 @@ impl Scene {
             return None;
         }
         let NextZone { target, coming, focus, mut look, .. } = self.next_zones.remove(at);
+        let focus = focus.expect("a ready zone prefetched the cells near its arrival");
         // The layers its footsteps read, built as it came (M6 W13c): the swap only takes them.
         self.ground_layers = look.ground.take();
         let Coming::Near(streamer) = coming else { unreachable!("it was just looked at") };
@@ -2141,6 +2165,15 @@ impl Scene {
             })
             .collect();
         for target in targets {
+            // A hub can have several exits to one zone. Keep the first guess and never redirect a trip.
+            if let Some(next) = self.next_zones.iter_mut().find(|next| next.target.zone == target.zone)
+                && !matches!(next.coming, Coming::Failed(_))
+            {
+                if !next.hurried {
+                    next.restream(next.target.arrive, settings);
+                }
+                continue;
+            }
             self.prefetch_zone(target, settings);
         }
     }

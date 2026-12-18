@@ -218,6 +218,14 @@ impl FightShow {
     /// How a zone streams on this stage's tier, for the zones a trip brings in: what [`Fight::stand_part`] and
     /// [`FightShow::stand_in_zone`] set.
     pub fn set_zone_streaming(&mut self, settings: StreamSettings) {
+        if self.trips.settings != Some(settings)
+            && let Some(trip) = &mut self.trips.trip
+            && matches!(trip.phase, TripPhase::Covering | TripPhase::Swapping)
+        {
+            // The destination may already have been ready under the previous tier. Ask again before swapping.
+            trip.asked = false;
+            trip.ready = None;
+        }
         self.trips.settings = Some(settings);
     }
 
@@ -342,11 +350,11 @@ impl Fight {
                 zone.pack().clone_into(&mut trip.target.pack);
             }
             trip.same = scene.zone_on_stage() == Some(trip.target.zone);
-            trip.warm = trip.same || scene.zone_load(trip.target.zone) == ZoneLoad::Ready;
             if !trip.same {
-                scene.prefetch_zone(trip.target.clone(), settings);
-                scene.hurry_zone(trip.target.zone);
+                scene.select_zone(trip.target.clone(), settings, content);
             }
+            trip.warm =
+                trip.same || (trip.frames == 0 && scene.zone_load(trip.target.zone) == ZoneLoad::Ready);
         }
         if trip.ready.is_none() && trip.phase.holds_simulation() {
             if trip.same || scene.zone_load(trip.target.zone) == ZoneLoad::Ready {
@@ -511,6 +519,26 @@ mod tests {
 
     use super::*;
     use crate::combat::{Combat, CombatOption, no_bindings};
+
+    #[test]
+    fn a_tier_change_under_the_wipe_rechecks_the_selected_entrance_before_swapping() {
+        let mut fight = Fight::default();
+        let target = ZoneTarget { zone: AssetId::from_bytes([1; 16]), pack: "home".into(), arrive: 42 };
+        fight.show.set_zone_streaming(StreamSettings::DESKTOP);
+        fight.show.trips.begin(target.clone(), false, None);
+        for phase in [TripPhase::Covering, TripPhase::Swapping, TripPhase::Arriving] {
+            let trip = fight.show.trips.trip.as_mut().expect("under way");
+            trip.phase = phase;
+            trip.asked = true;
+            trip.ready = Some(Duration::ZERO);
+            fight.show.set_zone_streaming(StreamSettings::MOBILE);
+            let trip = fight.show.trips.trip.as_ref().expect("under way");
+            assert_eq!(trip.target, target);
+            assert_eq!(trip.asked, phase == TripPhase::Arriving);
+            assert_eq!(trip.ready.is_some(), trip.asked);
+            fight.show.set_zone_streaming(StreamSettings::DESKTOP);
+        }
+    }
 
     /// A replay's zone entry starts a trip inside the fixed step, and the step allocates nothing for it (M3
     /// Z1): the trip's first frame names the zone's pack from the simulation's ground.

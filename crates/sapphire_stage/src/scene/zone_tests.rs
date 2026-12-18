@@ -2548,6 +2548,72 @@ fn the_tools_weather_plan_holds_over_a_zones_and_gives_it_back() {
     assert_eq!(walk.scene.weather_system().stats().state, mist, "the zone's own plan, back at once");
 }
 
+/// Two distant gates share a pack. A trip or restart must settle the selected cells even after the
+/// other gate was fully prefetched, and a speculative request cannot change the selection.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_trip_settles_the_selected_gate_or_checkpoint() {
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[RoomLook::default()], no_limits());
+    let target = |name: &str| ZoneTarget { arrive: sapphire_core::Name::new(name).as_u64(), ..room(1) };
+    let bytes = SyntheticZone::SMALL
+        .dressed_zone_pack(1, vec![], vec![], |zone| {
+            for (name, x) in [("west", 16.0), ("east", 240.0)] {
+                zone.simulation.spawners.push(sapphire_zone::CookedSpawner {
+                    name: name.into(),
+                    id: target(name).arrive,
+                    position: [x, 0.0, 16.0],
+                    yaw_degrees: 0.0,
+                    spawns: "player".into(),
+                    patrol: None,
+                });
+            }
+            zone.simulation.spawners.sort_by_key(|s| s.id);
+            zone.simulation.checkpoints.push(sapphire_zone::CookedCheckpoint {
+                name: "home".into(),
+                id: target("home").arrive,
+                position: [240.0, 0.0, 240.0],
+                yaw_degrees: 0.0,
+                volume: sapphire_zone::CookedVolume::Box { half_extents: [1.0; 3] },
+            });
+        })
+        .expect("a pack");
+    source.insert(&room_pack(1), bytes);
+    let settings = StreamSettings::MOBILE;
+    let ready = |walk: &mut Walk| {
+        for _ in 0..10_000 {
+            if walk.scene.zone_load(room(1).zone) != ZoneLoad::Waiting {
+                break;
+            }
+            walk.frame();
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Ready);
+    };
+    walk.scene.prefetch_zone(target("west"), settings);
+    walk.scene.select_zone(target("east"), settings, &mut walk.content);
+    ready(&mut walk);
+    for name in ["west", "east", "home"] {
+        walk.scene.select_zone(target(name), settings, &mut walk.content);
+        assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Waiting);
+        walk.scene.prefetch_zone(target("west"), settings);
+        ready(&mut walk);
+        walk.scene.select_zone(target(name), settings, &mut walk.content);
+        assert_eq!(walk.scene.zone_load(room(1).zone), ZoneLoad::Ready);
+    }
+    let arrived = walk.scene.arrive_in_zone(room(1).zone, &mut walk.content).expect("ready");
+    assert_eq!(arrived.focus, Vec3::new(240.0, 0.0, 240.0));
+    let mut cells = Vec::new();
+    for _ in 0..1_000 {
+        walk.frame_seeing(|packet| cells.extend(packet.instances.cells.iter().map(|(_, entry)| entry.cell)));
+        if walk.scene.zone_settled() {
+            break;
+        }
+    }
+    assert!(walk.scene.zone_settled());
+    assert!(cells.contains(&63) && !cells.contains(&0) && !cells.contains(&56), "{cells:?}");
+}
+
 /// A tier change reaches a zone already coming (fixes after M6 Z3's review): asked for under one tier's streaming and
 /// ready, then asked again under another's, as the trip after a tier change at a pause asks for an exit prefetched
 /// before it, it arrives streaming the new tier's way.

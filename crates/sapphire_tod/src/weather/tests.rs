@@ -123,6 +123,17 @@ fn the_next_slot_is_where_the_state_may_change() {
 type Slots = Vec<(f32, Vec<(usize, u32)>)>;
 
 #[test]
+fn slots_stop_at_the_ends_of_the_day_counter() {
+    let schedule = WeatherSchedule::new(1, vec![(12.0, vec![(0, 1)])], 1).expect("valid");
+    assert_eq!(schedule.slot_at(i64::MIN, 11.0), (i64::MIN, 0));
+    assert_eq!(schedule.slot_start(i64::MIN, 11.0), (i64::MIN, 0.0));
+    assert_eq!(schedule.next_slot(i64::MIN, 11.0), (i64::MIN, 12.0));
+    assert_eq!(schedule.slot_start(i64::MIN + 1, 11.0), (i64::MIN, 12.0));
+    assert_eq!(schedule.next_slot(i64::MAX - 1, 13.0), (i64::MAX, 12.0));
+    assert_eq!(schedule.next_slot(i64::MAX, 13.0), (i64::MAX, DAY_HOURS));
+}
+
+#[test]
 fn a_bad_schedule_is_refused_by_its_field() {
     let cases: [(Slots, &str); 6] = [
         (vec![], "schedule"),
@@ -159,6 +170,21 @@ fn a_document_reads_writes_and_takes_its_defaults() {
     assert_eq!(document.seconds(0, 0), 30.0, "half a minute by default");
     let text = document.to_ron().expect("writes");
     assert_eq!(WeatherDocument::from_ron(&text).expect("reads back"), document);
+}
+
+#[test]
+fn a_transition_can_only_be_set_once_in_either_direction() {
+    for (from, to) in [("rain", "clear"), ("clear", "rain")] {
+        let transitions = Transitions {
+            pairs: vec![
+                TransitionPair { from: "clear".into(), to: "rain".into(), seconds: 3.0 },
+                TransitionPair { from: from.into(), to: to.into(), seconds: 9.0 },
+            ],
+            ..Transitions::default()
+        };
+        let result = WeatherDocument::new(vec![state("clear"), state("rain")], transitions);
+        assert_eq!(result.expect_err("duplicate pair").field, "transitions.pairs[1]");
+    }
 }
 
 #[test]

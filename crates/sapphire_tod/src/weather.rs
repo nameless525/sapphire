@@ -580,6 +580,12 @@ pub struct TransitionPair {
     pub seconds: f32,
 }
 
+impl TransitionPair {
+    fn connects(&self, from: &str, to: &str) -> bool {
+        (self.from == from && self.to == to) || (self.from == to && self.to == from)
+    }
+}
+
 fn one() -> f32 {
     1.0
 }
@@ -659,6 +665,12 @@ impl WeatherDocument {
                     return Err(WeatherError::new(field(name), format!("`{state}` isn't one of the states")));
                 }
             }
+            if document.transitions.pairs[..index].iter().any(|other| other.connects(&pair.from, &pair.to)) {
+                return Err(WeatherError::new(
+                    format!("transitions.pairs[{index}]"),
+                    "a transition between these states is already set",
+                ));
+            }
             check_seconds(pair.seconds).map_err(|problem| WeatherError::new(field("seconds"), problem))?;
         }
         Ok(document)
@@ -695,10 +707,7 @@ impl WeatherDocument {
         self.transitions
             .pairs
             .iter()
-            .find(|pair| {
-                (pair.from == from.name && pair.to == to.name)
-                    || (pair.from == to.name && pair.to == from.name)
-            })
+            .find(|pair| pair.connects(&from.name, &to.name))
             .map_or(self.transitions.seconds, |pair| pair.seconds)
     }
 
@@ -1214,13 +1223,18 @@ impl WeatherSchedule {
         self.seed
     }
 
+    fn next_index(&self, hours: f32) -> usize {
+        // Compare to the same float a slot publishes. Multiplying that hour back can round down.
+        let hours = super::timeline::wrapped_time(hours, DAY_HOURS);
+        self.slots.partition_point(|slot| slot.from as f32 / 100.0 <= hours)
+    }
+
     /// The slot `hours` of day `day` falls in, and the day that slot began on: the day before for an
     /// hour before the first slot, which belongs to the last slot of the night before.
+    /// On the earliest day the night slot's seed day is clamped to that day.
     pub fn slot_at(&self, day: i64, hours: f32) -> (i64, usize) {
-        // Compare to the same float a slot publishes. Multiplying that hour back can round down.
-        let hours = if hours.is_finite() { hours.rem_euclid(DAY_HOURS) } else { 0.0 };
-        match self.slots.partition_point(|slot| slot.from as f32 / 100.0 <= hours) {
-            0 => (day - 1, self.slots.len() - 1),
+        match self.next_index(hours) {
+            0 => (day.saturating_sub(1), self.slots.len() - 1),
             next => (day, next - 1),
         }
     }
@@ -1252,6 +1266,9 @@ impl WeatherSchedule {
     /// When the slot `hours` of day `day` falls in began, as a day and an hour: where the state last may have
     /// changed (M6 Y8, a scrub through the day shows the change in from there). Allocates nothing.
     pub fn slot_start(&self, day: i64, hours: f32) -> (i64, f32) {
+        if day == i64::MIN && self.next_index(hours) == 0 {
+            return (day, 0.0);
+        }
         let (start, slot) = self.slot_at(day, hours);
         (start, self.slots[slot].from as f32 / 100.0)
     }
@@ -1263,13 +1280,16 @@ impl WeatherSchedule {
 
     /// When the slot after the one `hours` of day `day` falls in begins, as a day and an hour: where
     /// the state may next change (M6 Y2, the shares' re-warm walks the schedule by it). Allocates
-    /// nothing.
+    /// nothing. At the end of the last representable day, returns `(i64::MAX, DAY_HOURS)`
+    /// to signal the end of iteration.
     pub fn next_slot(&self, day: i64, hours: f32) -> (i64, f32) {
-        let (start, slot) = self.slot_at(day, hours);
         let hour = |slot: &ScheduleSlot| slot.from as f32 / 100.0;
-        match self.slots.get(slot + 1) {
-            Some(next) => (start, hour(next)),
-            None => (start + 1, hour(&self.slots[0])),
+        match self.slots.get(self.next_index(hours)) {
+            Some(next) => (day, hour(next)),
+            None => match day.checked_add(1) {
+                Some(tomorrow) => (tomorrow, hour(&self.slots[0])),
+                None => (day, DAY_HOURS),
+            },
         }
     }
 

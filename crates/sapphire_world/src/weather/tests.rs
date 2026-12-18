@@ -1562,6 +1562,10 @@ fn a_scrub_on_adjacent_slots_keeps_the_immediately_outgoing_state() {
     let mist = index(&document, "mist");
     let slots = vec![(0.0, vec![(clear, 1)]), (18.3, vec![(rain, 1)]), (18.31, vec![(mist, 1)])];
     let plan = WeatherPlan::new(WeatherSchedule::new(1, slots, 10).unwrap(), vec![]);
+    let first = WeatherClock { day: i64::MIN, hours: 0.0, seconds: 0.0, day_length: Some(86400.0) };
+    assert_eq!(plan.played(&document, first, Vec3::ZERO), WeatherBlend::settled(clear));
+    let last = WeatherClock { day: i64::MAX, hours: 23.0, ..first };
+    assert_eq!(plan.played(&document, last, Vec3::ZERO), WeatherBlend::settled(mist));
     for (hours, from, to) in [(18.3, clear, rain), (18.31, rain, mist), (0.0, mist, clear)] {
         let time = WeatherClock { hours, seconds: 0.0, day: 1, day_length: Some(86400.0) };
         assert_eq!(

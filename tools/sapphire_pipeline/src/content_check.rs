@@ -15,6 +15,7 @@
 //! it's given (the hook's, the ones a commit stages) must each be a file under the tree: one that isn't is a
 //! typo, or a path it can't check, and is refused.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -179,10 +180,13 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
         }
     }
     // Each tool names a document as it found it; the walk's name is the one printed, and one fault is one row.
-    let walked: Vec<(PathBuf, &PathBuf)> = documents.iter().map(|path| (same_file(path), path)).collect();
+    let mut walked = HashMap::with_capacity(documents.len());
+    for path in &documents {
+        walked.entry(same_file(path)).or_insert(path);
+    }
     for problem in &mut found {
         let canonical = same_file(&problem.document);
-        if let Some((_, path)) = walked.iter().find(|(file, _)| *file == canonical) {
+        if let Some(path) = walked.get(&canonical) {
             problem.document = (*path).clone();
         }
     }

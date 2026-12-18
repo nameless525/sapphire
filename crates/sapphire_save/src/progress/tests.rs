@@ -317,6 +317,41 @@ fn with_newer_slot(dir: &TestDir, slot: Slot) -> (ProgressStore<ZoneStart>, Vec<
 }
 
 #[test]
+fn a_read_error_stops_rotation_before_any_replace() {
+    for slot in Slot::BOTH {
+        for newer in [false, true] {
+            let dir = TestDir::new("unreadable");
+            let saved = if newer {
+                with_newer_slot(&dir, slot).0
+            } else {
+                let saved = store(&dir);
+                write_saves(&saved, if slot == Slot::A { 3 } else { 2 });
+                saved
+            };
+            let slots = || Slot::BOTH.map(|slot| fs::read(saved.slot_path(slot)).unwrap());
+            let before = slots();
+            // A directory in the slot's place fails a read even for a privileged test process.
+            let path = saved.slot_path(slot);
+            let hidden = dir.path().join("hidden");
+            fs::rename(&path, &hidden).unwrap();
+            fs::create_dir(&path).unwrap();
+            let writer = ProgressStore::new(dir.path(), "progress", |_, _| panic!("unexpected replace"));
+            assert!(matches!(writer.load(), Err(LoadError::Unreadable(error)) if error.slot == slot));
+            let result = writer.write(&writer.snapshot(&zone(4)).unwrap());
+            assert!(matches!(result, Err(WriteError::Unreadable(error)) if error.slot == slot));
+            fs::remove_dir(&path).unwrap();
+            fs::rename(&hidden, &path).unwrap();
+            assert_eq!(slots(), before);
+            if newer {
+                assert!(matches!(saved.load(), Err(LoadError::Newer(_))));
+            } else {
+                assert_eq!(load(&saved).slot, slot);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_newer_schema_is_refused_and_never_overwritten() {
     for slot in Slot::BOTH {
         let dir = TestDir::new("newer");

@@ -62,7 +62,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub use aside::KEPT_ASIDE;
-pub use progress::{LoadError, LoadedSave, NewerSave, OtherSlot, ProgressStore, WriteError, Written};
+pub use progress::{
+    LoadError, LoadedSave, NewerSave, OtherSlot, ProgressStore, UnreadableSlot, WriteError, Written,
+};
 pub use settings::{LoadedSettings, SettingsFile, SettingsOutcome};
 pub use slot::{Slot, SlotFault};
 

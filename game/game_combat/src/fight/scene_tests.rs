@@ -1997,6 +1997,20 @@ fn ward_recording(name: &str) -> Combat {
     Combat::new(&option).expect("sets up")
 }
 
+#[test]
+fn the_cleared_courts_gate_stages_the_cast_duelist_before_the_first_step() {
+    let mut scene = ward_stage();
+    let combat = ward_recording("cast");
+    let simulation = combat.simulation();
+    let checksum = simulation.checksum();
+    let [_, opponent] = combat.cast() else { panic!("the court is a duel") };
+    scene.follow_simulation(simulation, combat.cast());
+    let arena = scene.show.arena.as_ref().expect("the duel");
+    let role = timeline::fighter_of_role(sapphire_core::Name::new("foe"), arena).expect("warden");
+    assert_eq!(arena.actor_of(role), Some(*opponent));
+    assert_eq!(simulation.checksum(), checksum);
+}
+
 /// What a frame of the ward's stage showed.
 struct WardFrame {
     eye: Vec3,

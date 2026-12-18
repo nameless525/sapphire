@@ -133,7 +133,7 @@ fn eyes(pose: &CharacterPose) -> EyeRig {
     }
 }
 
-fn character() -> (CharacterPose, CharacterIk) {
+pub(super) fn character() -> (CharacterPose, CharacterIk) {
     let mut pose = pose();
     let rig = IkRig::new(&pose, &bones(), Vec3::new(0.05, 0.03, 0.0), Some(eyes(&pose)), 0.0);
     let ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());

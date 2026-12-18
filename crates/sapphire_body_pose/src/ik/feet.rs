@@ -927,7 +927,6 @@ impl FootPlacement {
                     let tangent = (forward - normal * forward.dot(normal)).normalize_or(forward);
                     let pitch = weighted(math.rotation_arc(forward, tangent), planted * share, math);
                     pose.set_rotation(usize::from(toes), math.multiply(pitch, rotation));
-                    pose.refresh(&[toes]);
                 }
             }
             if self.sole_fade > 0.0 || use_authored || uses_gather {

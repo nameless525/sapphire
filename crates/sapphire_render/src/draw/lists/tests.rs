@@ -226,6 +226,9 @@ fn the_order_is_stable() {
     let (meshes, slots) = mixed();
     let list = built(&meshes, &slots);
     let again = built(&meshes, &slots);
+    let main = list.orders.sorted(ViewKind::Main, UNORM16, environment()).expect("main");
+    let scene = list.orders.sorted(ViewKind::ScenePrepass, UNORM16, environment()).expect("prepass");
+    assert!(std::ptr::eq(main, scene), "one colour order for both passes");
     for kind in ViewKind::ALL {
         assert_eq!(
             list.orders.sorted(kind, UNORM16, environment()),
@@ -371,6 +374,13 @@ fn a_view_counts_what_it_leaves_out() {
     let maps = lists.left_out(Walk::CharacterMaps);
     assert_eq!((maps.considered, maps.culled_by_pass), (5, 5));
     assert_eq!(lists.left_out(Walk::CharacterMap(0)), PassCounts::default(), "counted by the maps' pass");
+
+    // Slot 0 is replaced by its proxy. Each of the two maps drops that rejection.
+    let plan = |slot| SlotCaster { swapped: slot == 0, ..plan(slot) };
+    lists.compact_casters(&list, &CasterTests { plan, ..tests });
+    let maps = lists.left_out(Walk::CharacterMaps);
+    assert_eq!((maps.considered, maps.culled_by_pass), (3, 3));
+    assert_eq!(lists.list(Walk::CharacterMap(0)).expect("listed").len(), 1);
 }
 
 /// The mesh pool moves meshes when it compacts (M5 D9): the rebuilt list draws the same draws in

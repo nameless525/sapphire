@@ -266,6 +266,19 @@ fn demangle(name: &str) -> String {
     {
         return demangled;
     }
+    // PDB procedures and publics share this path on every host. The MSVC parser also accepts
+    // bare names without a function type, including truncated records. Keep those as written.
+    if name.starts_with('?')
+        && let Ok(symbol) = msvc_demangler::parse(name)
+        && matches!(
+            symbol.symbol_type,
+            msvc_demangler::Type::MemberFunction(..)
+                | msvc_demangler::Type::NonMemberFunction(..)
+                | msvc_demangler::Type::VCallThunk(..)
+        )
+    {
+        return msvc_demangler::serialize(&symbol, msvc_demangler::DemangleFlags::NAME_ONLY);
+    }
     name.to_owned()
 }
 
@@ -339,6 +352,11 @@ mod tests {
             "sapphire_crash::forced::forced_fault"
         );
         assert_eq!(demangle("_ZN4Luau8Compiler7compileEPKcm"), "Luau::Compiler::compile");
+        assert_eq!(demangle("?compile@Compiler@Luau@@QEAAXXZ"), "Luau::Compiler::compile");
+        assert_eq!(demangle("?add@Luau@@YAHHH@Z"), "Luau::add");
+        for truncated in ["?add@Luau@@", "?add@Luau@@YAH"] {
+            assert_eq!(demangle(truncated), truncated);
+        }
         assert_eq!(demangle("SDL_Init"), "SDL_Init");
     }
 

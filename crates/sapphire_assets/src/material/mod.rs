@@ -7,10 +7,11 @@
 //! |---|---|---|---|---|
 //! | Anime character | [`AnimeCharacterMaterial`] | [`AnimeCharacterParams`], 1872 B | base color, control, normal, ramp, face shadow, surface mask, matcap, expression | the anime character shader, its outlines and its eyes through hair (C1 grows it) |
 //! | Environment (stylized GGX) | [`EnvironmentMaterial`] | [`EnvironmentParams`], 144 B | base color, normal, mask, terminator band, emission | the environment shader (M1 W4), on meshes beside the anime character family |
-//! | Foliage | [`FoliageMaterial`] | [`FoliageParams`], 160 B | base color, mask | the foliage shader (M1 W6), on static meshes with a foliage stream |
+//! | Foliage | [`FoliageMaterial`] | [`FoliageParams`], 224 B | base color, mask | the foliage shader (M1 W6), on static meshes with a foliage stream |
 //! | Sky | [`SkyMaterial`] | [`SkyParams`], 96 B | moon, stars, Milky Way, clouds, cirrus, nebula | the sky (W2), which reads the block on the CPU |
 //! | Fog card | [`FogCardMaterial`] | [`FogCardParams`], 80 B | map | the fog card shader (M1 W3), on meshes |
 //! | Water | [`WaterMaterial`] | [`WaterParams`], 384 B | band map, normal map | the water shader (M6 W3b), over a body's cooked surface, which reads the block on the CPU |
+//! | Terrain | [`TerrainMaterial`] | [`TerrainParams`], 224 B | none (the layer table supplies the textures) | the terrain shader (M6 W13b), on terrain patches |
 //!
 //! Each document is a `Versioned` type with a stable name under `sapphire::render`
 //! (`(type: "sapphire::render::AnimeCharacterMaterial", version: 2, data: (...))`), registered

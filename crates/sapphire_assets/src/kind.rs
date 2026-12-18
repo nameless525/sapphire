@@ -153,13 +153,13 @@ pub enum AssetKind {
     /// instances (G2a).
     Scatter = 35,
     /// A lake's or a river's drawn surface (`.swater`, M6 W3a): [`WaterMesh`], its mesh and its info texture, a
-    /// zone's sub-asset its presentation names. It depends on nothing. CPU data, never uploaded by the server: the
-    /// renderer takes its vertices and texels (W3b).
+    /// zone's sub-asset its presentation names. It depends on nothing. The server uploads its vertices and
+    /// texels as a water body in the renderer (W3b).
     WaterMesh = 36,
     /// A costume or skin variant of a character (`.svariant`, M6 C9): [`Variant`], its base mesh's slots drawn with
     /// other materials or hidden and static meshes at its joints, by index on the cook that wrote it. It depends on its
-    /// base, its materials and its attachments' meshes, which wearing it draws. CPU data, never uploaded by the
-    /// server: the renderer draws it from its base's ranges (W19).
+    /// base, its materials and its attachments' meshes, which wearing it draws. The server uploads a mesh
+    /// over its base's ranges (W19).
     Variant = 37,
     /// A zone's cell of terrain (`.sterrain`, M6 W12a): [`TerrainTile`], its heights, control map, tint and cover at
     /// the cook's spacing, a zone's sub-asset its presentation names. It depends on nothing. CPU data, never
@@ -334,14 +334,8 @@ impl AssetKind {
         }
     }
 
-    /// Whether assets of this kind go to the GPU, through the asset server's upload queue. A rig,
-    /// a skeleton, a clip, a collider set, a sound, a cue, a move set, an animation graph, a zone, a
-    /// string table, a font, font chains, a navmesh, a timeline, a UI document, an encounter, a script, a
-    /// dialogue, an enemy, a score, voice lines, a playable kind, a character motion, a mix, an effects library, an
-    /// effect sheet, a foliage's kinds, a scatter set, a terrain tile, a terrain
-    /// layer table or a ragdoll profile is ready once it and its dependencies are decoded. A water mesh uploads (M6 W3b): its
-    /// surface and info texture become a body of the renderer's. A character variant uploads (M6 W19): it
-    /// becomes a mesh of the renderer's over its base's ranges.
+    /// Whether the asset server queues a GPU upload. Other kinds are ready once they are decoded
+    /// and their dependencies are ready.
     pub const fn uploads(self) -> bool {
         !matches!(
             self,
@@ -461,15 +455,10 @@ impl AssetKind {
         matches!(self, Self::VoiceLines)
     }
 
-    /// Whether an asset of this kind may depend on one of `kind`: meshes on materials and skeletons,
-    /// materials on textures, texture levels on their textures, clips on skeletons, cues on sounds, scores on sounds and their stingers' cues (M6 U9), voice lines on cues, animation
-    /// graphs on clips, zones on collider sets, navmeshes and encounters, font chains on fonts, enemies on
-    /// move sets, effects libraries on sheets, character variants on meshes and materials, terrain layer tables on
-    /// textures, and textures, rigs, probe grids, skeletons, collider sets, sounds, move sets, string
-    /// tables, fonts, navmeshes, timelines, UI documents, encounters, scripts, dialogues, reflection
-    /// probes, playable kinds, character motions, ambient characters, sheets, foliages, scatter sets, water meshes, terrain tiles, ragdoll profiles and ambiences on nothing. A zone's meshes and probes and an enemy's or a playable kind's
-    /// look aren't dependencies ([`Self::reach`]). The allowed pairs form no loop, so chains are at most four long (a variant's base's materials' textures) and
-    /// cycles can't exist, whatever a pack claims. A new kind takes its place in this order.
+    /// Whether an asset of this kind may depend on one of `kind`. A zone's meshes and probes and an
+    /// enemy's or a playable kind's look aren't dependencies ([`Self::reach`]). The allowed pairs form no
+    /// loop, so chains are at most four long (a variant's base's materials' textures). A new kind takes
+    /// its place in this order.
     pub const fn may_depend_on(self, kind: AssetKind) -> bool {
         matches!(
             (self, kind),

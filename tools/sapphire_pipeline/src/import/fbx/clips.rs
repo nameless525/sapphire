@@ -23,8 +23,8 @@
 //! to its latest. The clip is a whole number of ticks long, the last rounded up, and every channel
 //! is evaluated at every tick from ufbx's raw keys, in Rust ([`super::curves`]): its curves, their
 //! extrapolations and its layers, as ufbx evaluates them, so a clip is the same bytes on every
-//! architecture and a move may bake its tables from one. Morph weights come from blend channels by
-//! name, the first of a name for a target's whole track, as a glTF's first channel is. A channel with
+//! architecture and a move may bake its tables from one. Morph weights come from the first channel
+//! that contributed a shape to each imported target, the one that also set its rest weight. A channel with
 //! in-between shapes drives each of its targets by the weight FBX gives that shape at the channel's
 //! weight ([`super::channel_split`], M6 C13), as the mesh importer rests them.
 //!
@@ -33,15 +33,15 @@
 //! be finite, and a joint that isn't finite at some tick (ASCII files can hold `nan`) names itself,
 //! as does a property a connection drives, which ufbx would follow and this doesn't.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use sapphire_assets::clip::MAX_TICKS;
 use sapphire_assets::skeleton::Joint;
 
 use super::curves::{Connected, Evaluation};
 use super::{
-    FbxImportError, Skeleton, channel_keys, channel_split, channel_targets, flatten, import_scene_with,
-    joint_transform, load, name_of,
+    FbxImportError, Skeleton, channel_keys, channel_split, flatten, import_scene_with, joint_transform, load,
+    name_of,
 };
 use crate::cache::Stage;
 use crate::clip::{ClipSettings, SampledClip};
@@ -53,13 +53,14 @@ use crate::mesh::ImportedMesh;
 /// name does (a test keeps it in step with `Cargo.lock`). Bump the version whenever sampling changes
 /// output for the same file.
 ///
+/// 7: sample each target from the blend channel that set its default weight.
 /// 6: honour a single shape's authored full weight.
 /// 5: a channel with in-between shapes drives each of its targets by its shape's share (M6 C13). A file
 /// without in-betweens samples to the same clips as at 4.
 /// 4: curves and transforms evaluated in Rust from the raw keys, and rests with them (M6 A2).
 /// 3: clamp the last sample to LocalStop and retain unnamed morph channels.
 /// 2: root motion lifts in scalars, which can move a lifted track's last bit (M2 N1).
-pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 6 };
+pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 7 };
 
 /// The transform properties whose curves move a node.
 const TRANSFORM_PROPS: [&str; 3] = ["Lcl Translation", "Lcl Rotation", "Lcl Scaling"];
@@ -151,46 +152,12 @@ impl FbxClips {
         let mut channels = Vec::new();
         let mut morph_defaults = Vec::new();
         if with_mesh {
-            let mesh = import_scene_with(&scene, &animated).map_err(boxed)?.mesh;
-            morph_defaults = mesh.morph_targets.iter().map(|target| target.default_weight).collect();
-            let mut by_name: HashMap<String, (u32, Option<usize>)> = scene
-                .blend_channels
-                .iter()
-                .rev()
-                .map(|c| (name_of(&c.element), (c.element.typed_id, c.keyframes.len().checked_sub(1))))
-                .collect();
-            // A channel's in-betweens' targets, each its shape's key; the first channel of a name wins.
-            for channel in
-                scene.blend_channels.iter().filter(|c| c.keyframes.len() > 1 && !c.element.name.is_empty())
-            {
-                for (name, key) in channel_targets(channel, String::new) {
-                    by_name.entry(name).or_insert((channel.element.typed_id, key));
-                }
-            }
-            // An unnamed channel's generated name is local to its mesh, just as it is in
-            // the geometry importer; its element ID is not the imported target's name.
-            for mesh in scene.meshes.iter() {
-                let mesh_name = name_of(&mesh.element);
-                for (index, channel) in
-                    mesh.blend_deformers.iter().flat_map(|deformer| deformer.channels.iter()).enumerate()
-                {
-                    if channel.element.name.is_empty() && channel.target_shape.is_some() {
-                        for (name, key) in channel_targets(channel, || format!("{mesh_name}/{index}")) {
-                            let found = (channel.element.typed_id, key);
-                            by_name
-                                .entry(name)
-                                .and_modify(|seen| *seen = (*seen).min(found))
-                                .or_insert(found);
-                        }
-                    }
-                }
-            }
-            for (target, morph) in mesh.morph_targets.iter().enumerate() {
+            let imported = import_scene_with(&scene, &animated).map_err(boxed)?;
+            morph_defaults = imported.mesh.morph_targets.iter().map(|target| target.default_weight).collect();
+            for (target, (channel, key)) in imported.morph_channels.into_iter().enumerate() {
                 let target =
                     u16::try_from(target).map_err(|_| ClipImportError::TooManyTargets(target as u32))?;
-                if let Some(&(channel, key)) = by_name.get(&morph.name) {
-                    channels.push((target, channel, key));
-                }
+                channels.push((target, channel, key));
             }
         }
         Ok(Self { scene, joints, joint_nodes, channels, morph_defaults })

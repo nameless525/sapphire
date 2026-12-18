@@ -260,6 +260,8 @@ pub(crate) struct FbxImport {
     pub mesh: ImportedMesh,
     /// Per material slot of `mesh`.
     pub slots: Vec<SlotTextures>,
+    /// First contributing blend channel and shape key per imported morph, for clip sampling.
+    morph_channels: Vec<(u32, Option<usize>)>,
 }
 
 /// The textures a material slot's FBX material references, by the use the anime character family
@@ -449,6 +451,7 @@ fn import_scene_selecting(
         slots: Vec::new(),
         skeleton,
         targets: HashMap::new(),
+        morph_channels: Vec::new(),
         mirror: scene.metadata.mirror_axis,
     };
     for visit in (0..nodes.len()).filter(|&visit| meshes[visit]) {
@@ -758,6 +761,7 @@ struct Builder {
     skeleton: Option<Skeleton>,
     /// Morph target name → index into `mesh.morph_targets`.
     targets: HashMap<String, usize>,
+    morph_channels: Vec<(u32, Option<usize>)>,
     /// The axis ufbx mirrored the geometry in for handedness: its positions and normals, but not its UV
     /// sets, so an outline normal decoded from one is mirrored here.
     mirror: ufbx::MirrorAxis,
@@ -988,6 +992,7 @@ impl Builder {
                     }
                 };
                 let target = *self.targets.entry(name.clone()).or_insert_with(|| {
+                    self.morph_channels.push((channel.element.typed_id, key));
                     self.mesh.morph_targets.push(ImportedMorphTarget {
                         name: name.clone(),
                         default_weight,
@@ -1092,7 +1097,7 @@ impl Builder {
                 weights: skeleton.weights,
             });
         }
-        Ok(FbxImport { mesh: self.mesh, slots: self.slots })
+        Ok(FbxImport { mesh: self.mesh, slots: self.slots, morph_channels: self.morph_channels })
     }
 }
 

@@ -52,7 +52,7 @@ pub use in_game::{GAME_ANSWER, GAME_STARTUP};
 pub use sequencer::RATE;
 pub use zone::SNAP;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -1776,8 +1776,8 @@ impl Editor {
 
     /// The edges that make documents save together. Walk each layer list, tile list and set step once, joining
     /// through clean owners too. Starting at a tile or collider must reach the same group as starting at its zone.
-    fn save_links(&self) -> BTreeMap<AssetId, Vec<AssetId>> {
-        let mut links = BTreeMap::<AssetId, Vec<AssetId>>::new();
+    fn save_links(&self) -> SaveLinks {
+        let mut links = SaveLinks::new();
         let mut link = |a, b| {
             if a != b {
                 links.entry(a).or_default().push(b);
@@ -2543,9 +2543,11 @@ impl PaneUi for Editor {
     }
 }
 
+type SaveLinks = std::collections::BTreeMap<AssetId, Vec<AssetId>>;
+
 /// Visits a connected group once, removing its edges. A thousand tiles linked through one owner stay linear
 /// in the number of links, apart from the map and set lookups.
-fn save_group(links: &mut BTreeMap<AssetId, Vec<AssetId>>, first: AssetId) -> Vec<AssetId> {
+fn save_group(links: &mut SaveLinks, first: AssetId) -> Vec<AssetId> {
     let mut group = vec![first];
     let mut seen = BTreeSet::from([first]);
     let mut at = 0;

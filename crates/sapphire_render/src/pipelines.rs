@@ -2662,6 +2662,8 @@ pub(crate) struct MeshFingerprint {
     /// What the foliage field's are built from ([`Pipelines::field_generation`]), which the grass ring's edge
     /// turns alone (M6 G4b): without it a clone that lacks the edge would pass for the set that has it.
     pub field_generation: u32,
+    /// A declaration can change the weather kept for future meshes without adding a pipeline.
+    kept: SurfaceWeather,
     pub count: u32,
     pub scene_prepass: bool,
 }
@@ -3859,6 +3861,7 @@ impl Pipelines {
         MeshFingerprint {
             generation: self.generation,
             field_generation: self.field_generation,
+            kept: self.other_weather.kept,
             count: self.count(),
             scene_prepass: self.scene_prepass,
         }

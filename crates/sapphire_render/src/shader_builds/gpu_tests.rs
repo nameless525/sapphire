@@ -422,3 +422,21 @@ fn dropping_the_renderer_stops_its_build() {
     // Cancels the build and waits for its worker, which the drop lets past the gate, to stop.
     drop(harness);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn declaring_wet_surfaces_without_meshes_invalidates_a_shader_snapshot() {
+    let mut harness = Harness::new();
+    let before = harness.render();
+    let mut sources = ShaderSources::compiled_in();
+    let file = ShaderFile::Environment;
+    sources.set(file, format!("{}\n// Edited.\n", sources.get(file)));
+    let gate = harness.hold();
+    let request = harness.renderer.request_shader_sources(sources);
+    harness.renderer.prewarm(&PipelineInventory { wet_surfaces: true, ..Default::default() });
+    gate.open();
+    let outcome = harness.until_answered(&before, &before);
+    assert_eq!(outcome.request, request);
+    outcome.result.expect("built");
+    assert_eq!(harness.renderer.stats().shader_builds.restarted, 1);
+}

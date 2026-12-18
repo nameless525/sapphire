@@ -380,7 +380,7 @@ impl Job {
             + field.as_ref().map_or(0, WarmedField::count)
             + if froxels.is_some() { FroxelPipelines::COUNT } else { 0 }
             + vfx.as_ref().map_or(0, VfxPipelines::count)
-            + u32::from(ui.is_some())
+            + ui.as_ref().map_or(0, UiPipelines::count)
             + if measure.is_some() { MeasurePipelines::COUNT } else { 0 }
             + if unseen.is_some() { UnseenPipelines::COUNT } else { 0 }
             + u32::from(screen_reflections.is_some());

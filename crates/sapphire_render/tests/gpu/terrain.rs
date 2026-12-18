@@ -341,6 +341,7 @@ fn shader_edits_validate_the_held_terrain_field_and_ice_before_swapping() {
             "@binding(31) var<uniform> terrain_draw",
         ),
         (ShaderFile::Foliage, "fn vs_foliage_field(", "fn lost_field("),
+        (ShaderFile::Foliage, "fn vs_foliage_impostor(", "fn lost_impostor("),
         (ShaderFile::Environment, "fn vs_ice(", "fn lost_ice("),
     ] {
         let mut bad = good.clone();

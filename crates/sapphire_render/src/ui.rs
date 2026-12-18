@@ -407,6 +407,12 @@ pub(crate) struct UiPipelines {
     held: Option<wgpu::RenderPipeline>,
 }
 
+impl UiPipelines {
+    pub(crate) fn count(&self) -> u32 {
+        1 + u32::from(self.held.is_some())
+    }
+}
+
 /// The interface's GPU half. See the module docs.
 #[derive(Debug)]
 pub(crate) struct Ui {

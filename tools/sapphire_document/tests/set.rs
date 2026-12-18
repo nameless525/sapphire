@@ -314,6 +314,8 @@ fn a_save_writes_back_what_went_missing_and_touches_nothing_else() {
     assert_eq!(fs::read_to_string(&path).expect("reads"), read(PLAYER));
 
     fs::remove_file(sidecar_path(&path)).expect("gone");
+    set.can_save(id).expect("restorable");
+    assert!(!sidecar_path(&path).exists(), "preflight writes nothing");
     set.save(id).expect("saves");
     assert_eq!(identity::read_id(&sidecar_path(&path)).expect("reads"), id, "the same ID");
 }
@@ -969,4 +971,26 @@ fn a_look_made_on_another_thread_lands_only_with_news_and_never_over_a_newer_loo
     assert_eq!(set.land(look).expect("no walk failed"), None, "older than the set's look");
     assert_eq!((set.scans(), set.look_changes()), (scans, changes), "nothing taken");
     assert_eq!(set.sidecars().source_of(noted), Some(newest));
+}
+
+#[test]
+fn even_an_orphan_or_duplicate_reserves_its_id() {
+    let dir = TestDir::new("reserved");
+    let mut set = dir.set();
+    let id = AssetId::from_bytes([7; 16]);
+    let zone = dir.0.join("new.zone.ron");
+    let one = dir.0.join("first.zone.ron");
+    fs::write(sidecar_path(&one), identity::sidecar_text(id, None)).expect("sidecar");
+    for count in 0..=2 {
+        if count == 1 {
+            fs::write(&one, Kind::Zone.blank().expect("blank")).expect("source");
+        } else if count == 2 {
+            let copy = dir.0.join("second.zone.ron");
+            fs::copy(&one, &copy).expect("copy");
+            fs::copy(sidecar_path(&one), sidecar_path(&copy)).expect("copy sidecar");
+        }
+        let refused = Kind::Zone.create(&mut set, &zone, Some(id)).expect_err("reserved");
+        assert!(matches!(refused, SetError::Identity(IdentityError::Duplicate { .. })));
+        assert!(!zone.exists() && !sidecar_path(&zone).exists());
+    }
 }

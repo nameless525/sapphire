@@ -422,7 +422,7 @@ fn save_from_the_zone_saves_its_layers() {
     files.run(
         &mut editor,
         &format!(
-            "Grab(handle: Move(X), {}), DragTo({}), End, Save",
+            "Grab(handle: Move(X), {}), DragTo({}), Save",
             ray_through(Vec3::new(6.5, 0.0, 0.0)),
             ray_through(Vec3::new(8.5, 0.0, 0.0))
         ),
@@ -432,6 +432,13 @@ fn save_from_the_zone_saves_its_layers() {
     let collider = colliders.colliders.iter().find(|entry| entry.name == "gate").expect("the gate's");
     assert_eq!(collider.position, [10.0, 1.0, 0.0], "with the collider it moved");
     assert_eq!(files.disk()[0], ZONE, "the zone as it was");
+    let saved = files.disk();
+    files.run(&mut editor, &format!("DragTo({}), End, Save", ray_through(Vec3::new(9.5, 0.0, 0.0))));
+    assert_ne!(files.disk(), saved);
+    files.run(&mut editor, "Undo, Save");
+    assert_eq!(files.disk(), saved, "saving split the drag into two steps");
+    files.run(&mut editor, "Undo, Save");
+    assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS].map(str::to_owned));
 }
 
 /// The zone and its layers keep one history: an undo mid-drag of a layer's object takes the drag back, not the
@@ -853,4 +860,23 @@ fn closing_a_zone_keeps_what_a_step_joined_that_the_author_opened() {
     assert!(!open.contains(&loose_id), "opened by the step, it closes with the zone");
     assert!(!open.contains(&zone), "the zone closed");
     assert_eq!(fs::read_to_string(&files.zone).expect("the zone"), ZONE, "nothing saved");
+}
+
+#[test]
+fn a_changed_collider_sidecar_refuses_the_whole_save() {
+    let files = Files::new("changed_sidecar");
+    let mut editor = files.editor();
+    let before = files.disk();
+    files.run(&mut editor, r#"SetProperty(path: "placements[\"post\"].at[0]", value: "2.0")"#);
+    for meta in [COLLIDERS_META.replace("6a1f", "7a1f"), String::from("()")] {
+        files.dir.write("z/square.colliders.ron.meta", &meta);
+        for command in ["Save", "SaveAll"] {
+            assert!(editor.run(Command::parse(command).expect("command")).is_err());
+            assert_eq!(files.disk(), before);
+        }
+    }
+    files.dir.write("z/square.colliders.ron.meta", COLLIDERS_META);
+    files.run(&mut editor, "Save");
+    assert_eq!(files.zone().placements[0].at[0], 2.0);
+    assert_eq!(files.colliders().colliders[0].position[0], 2.0);
 }

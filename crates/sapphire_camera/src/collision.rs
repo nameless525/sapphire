@@ -391,7 +391,12 @@ impl Arm {
 
     /// `at`, or the nearest place out of everything it overlaps, if a few pushes find one: walls can stand
     /// too close together for the eye's sphere to fit between them.
-    fn clear_of_everything(&self, world: &PhysicsWorld, at: Vec3, stats: &mut CameraStats) -> Option<Vec3> {
+    pub(super) fn clear_of_everything(
+        &self,
+        world: &PhysicsWorld,
+        at: Vec3,
+        stats: &mut CameraStats,
+    ) -> Option<Vec3> {
         let mut at = at;
         for _ in 0..PUSHES_OUT {
             stats.casts += 1;
@@ -418,7 +423,7 @@ pub(crate) struct TakeoverEye {
 }
 
 impl TakeoverEye {
-    /// Setting out from `eye`, which is clear: the arm's, as the takeover gets its first share of the view.
+    /// Setting out from a clear eye, either the arm's or a checked exact shot's.
     pub(crate) fn at(eye: Vec3) -> Self {
         Self { eye, gap: Follow::new(Vec3::ZERO), last_place: eye, stuck_for: 0.0 }
     }

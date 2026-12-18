@@ -342,3 +342,22 @@ fn invalid_shots_cannot_replace_a_playing_takeover() {
         assert_eq!(camera.update(&alone(), &world), shot);
     }
 }
+
+#[test]
+fn enabling_collision_keeps_a_clear_shot_across_a_wall_and_frees_an_embedded_one() {
+    let world = ground_with(&[(Shape::Box { half_extents: Vec3::new(0.2, 20.0, 20.0) }, Vec3::X * 2.0)]);
+    for x in [4.0, 2.0] {
+        let mut camera = director();
+        camera.update(&alone(), &world);
+        let shot = shot_at(Vec3::new(x, 2.0, 0.0));
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Exact, blend_half_life: 0.0 });
+        camera.set_takeover(Some(shot));
+        assert_eq!(camera.update(&alone(), &world).eye, shot.eye);
+        camera.set_takeover_terms(TakeoverTerms { eye: ShotEye::Clear, blend_half_life: 0.0 });
+        let pose = camera.update(&alone(), &world);
+        assert!(eye_overlaps(&world, &pose, camera.tuning().collision.radius).is_none());
+        if x > 2.0 {
+            assert_eq!(pose.eye, shot.eye);
+        }
+    }
+}

@@ -284,6 +284,8 @@ pub struct CameraDirector {
     arm: Arm,
     /// How much of the view is on who it's framing, for an eye shut in: [`shut_in`], softened.
     shut_in: Follow<f32>,
+    /// The last point of interest while a close view eases back after target loss.
+    shut_in_point: Option<Vec3>,
     /// How far round that goes: the yaw's whole turn ([`looking`]).
     shut_in_turn: f32,
     clearing: Clearing,
@@ -293,6 +295,8 @@ pub struct CameraDirector {
     last_takeover: Option<CameraPose>,
     /// The eye, from a takeover's first share of the view until it's back where the rigs have theirs.
     takeover_eye: Option<TakeoverEye>,
+    /// Last unshaken exact eye. Switching to collision checks starts here if it fits.
+    exact_eye: Option<Vec3>,
     /// This takeover's own terms, if it has any.
     takeover_terms: Option<TakeoverTerms>,
     /// Lands the takeover's eye at the next update, leaving the rigs where they are.
@@ -447,12 +451,14 @@ impl CameraDirector {
             target_offset: Follow::new(Vec3::ZERO),
             arm: Arm::new(radius),
             shut_in: Follow::new(0.0),
+            shut_in_point: None,
             shut_in_turn: 0.0,
             clearing: Clearing::new(),
             shakes: ShakeStack::new(seed),
             takeover: None,
             last_takeover: None,
             takeover_eye: None,
+            exact_eye: None,
             takeover_terms: None,
             takeover_cut_pending: false,
             last_frame: None,
@@ -684,7 +690,14 @@ impl CameraDirector {
         if snap {
             self.shut_in_turn = 0.0;
         }
-        let looks = looking(eye, pivot, axes.forward, framed, share, &mut self.shut_in_turn);
+        if snap || framed.is_some() || share <= f32::EPSILON {
+            self.shut_in_point = framed;
+        }
+        let looks = looking(eye, pivot, axes.forward, self.shut_in_point, share, &mut self.shut_in_turn);
+        if framed.is_none() {
+            // A new target has no winding history with this one.
+            self.shut_in_turn = 0.0;
+        }
         let rotation = look_rotation(looks, &axes);
         let mut pose = CameraPose { eye, rotation, fov_y };
         let takeover_cut = std::mem::take(&mut self.takeover_cut_pending);
@@ -830,6 +843,7 @@ impl CameraDirector {
     /// Lays the takeover's shot over the rigs' `pose`. Its rotation and field of view blend at the pose. Its
     /// eye goes where the blend wants it by the collision's rule, until it's back where the rigs have theirs.
     fn step_takeover(&mut self, pose: &mut CameraPose, world: &PhysicsWorld, dt: f32, snap: bool) {
+        let previous_exact = self.exact_eye.take();
         let takeover = self.weight(Rig::Takeover);
         let shot = self.takeover.or(self.last_takeover).filter(|_| takeover > 0.0);
         if takeover <= 0.0 && !self.wanted[Rig::Takeover as usize] && self.takeover_eye.is_none() {
@@ -852,10 +866,17 @@ impl CameraDirector {
         }
         if self.is_eye_exact() {
             pose.eye = goal;
+            self.exact_eye = Some(goal);
             self.takeover_eye = None;
             return;
         }
-        let eye = self.takeover_eye.get_or_insert_with(|| TakeoverEye::at(self.arm.eye()));
+        let eye = self.takeover_eye.get_or_insert_with(|| {
+            let start = previous_exact
+                .filter(|_| !snap)
+                .and_then(|at| self.arm.clear_of_everything(world, at, &mut self.stats))
+                .unwrap_or_else(|| self.arm.eye());
+            TakeoverEye::at(start)
+        });
         pose.eye = eye.step(&self.arm, world, goal, &self.tuning.collision, dt, snap, &mut self.stats);
         if !self.wanted[Rig::Takeover as usize] && shot.is_none() && eye.is_there() {
             self.takeover_eye = None;

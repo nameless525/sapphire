@@ -613,3 +613,27 @@ fn clearing_treats_a_translated_floor_the_same_way() {
         }
     }
 }
+
+#[test]
+fn a_close_view_finishes_easing_out_after_a_fast_target_loss() {
+    let world =
+        ground_with(&[(Shape::Box { half_extents: Vec3::new(10.0, 5.0, 0.4) }, Vec3::new(0.0, 1.0, -1.0))]);
+    let mut camera = combat_director();
+    let mut tuning = camera.tuning().clone();
+    tuning.clearing.reach = 0.0;
+    tuning.combat.framing.blend_half_life = 0.001;
+    camera.set_tuning(tuning).unwrap();
+    let frame = Moment::against(PLAYER, Vec3::new(2.0, 0.0, 3.0)).frame(1.0 / 60.0);
+    for _ in 0..120 {
+        camera.update(&frame, &world);
+    }
+    let before = camera.pose().forward();
+    let mut last = before;
+    let alone = Moment::alone(PLAYER).frame(1.0 / 60.0);
+    for _ in 0..180 {
+        let next = camera.update(&alone, &world).forward();
+        assert!(last.angle_between(next) < 0.08);
+        last = next;
+    }
+    assert!(last.angle_between(before) > 0.2);
+}

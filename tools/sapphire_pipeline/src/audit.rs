@@ -80,7 +80,8 @@ pub const FILE_NAME: &str = "cook_audit.ron";
 /// isn't held to its control map, and the report lists it with its span ([`CookAudit::tiling`]); the whole
 /// report is kept as its text (M6 backfill).
 /// 6: shared meshes fold the owner's skeleton cut before rebuilding their levels.
-pub const AUDITOR: Stage = Stage { name: "audit", version: 6 };
+/// 7: hold variant material overrides to their destination slots too.
+pub const AUDITOR: Stage = Stage { name: "audit", version: 7 };
 
 /// How many of its control map's repeats a slot's UVs may span on either axis for its triangles to be held
 /// to the map's regions. Character UVs lie within one; past this the slot tiles, and testing each texel
@@ -543,6 +544,27 @@ pub fn audit(
         })
     })?;
 
+    // A variant changes what its base draws with. Check those bindings on the same import
+    // as the base's own, under the variant key (which holds each replacement and its maps).
+    let mut variants: HashMap<AssetId, Vec<Overrides<'_>>> = HashMap::new();
+    for asset in &report.assets {
+        let Some(source) = tree.source(asset.id) else { continue };
+        if !matches!(source.meta.importer, ImportSettings::Variant(_)) {
+            continue;
+        }
+        let path = &source.asset.path;
+        let bytes = source.bytes().map_err(|source| AuditError::Read { path: path.clone(), source })?;
+        let document = crate::variant::read(&bytes)
+            .map_err(|error| AuditError::Invalid { path: path.clone(), why: error.to_string() })?;
+        if !document.materials.is_empty() {
+            variants.entry(document.base).or_default().push(Overrides {
+                path,
+                key: asset.key,
+                materials: document.materials,
+            });
+        }
+    }
+
     let mesh_assets: Vec<(&CookedAsset, Option<&SourceAsset>)> = report
         .assets
         .iter()
@@ -560,8 +582,10 @@ pub fn audit(
             })
             .unwrap_or_default();
         materials.sort();
-        let key = CacheKey::audit(AUDITOR, "mesh", &(asset.key, materials));
-        cached(cache, files, key, || mesh_record(asset, source, &tree))
+        let overrides = variants.get(&asset.id).map_or(&[][..], Vec::as_slice);
+        let keys: Vec<_> = overrides.iter().map(|variant| variant.key).collect();
+        let key = CacheKey::audit(AUDITOR, "mesh", &(asset.key, materials, keys));
+        cached(cache, files, key, || mesh_record(asset, source, overrides, &tree))
     })?;
 
     let name_of = |id: AssetId| sources.get(&id).map(|source| names.source(&source.path));
@@ -965,9 +989,16 @@ struct SlotRecord {
     unfolding: Option<u32>,
 }
 
+struct Overrides<'a> {
+    path: &'a Path,
+    key: CacheKey,
+    materials: Vec<sapphire_assets::variant::SlotMaterialDocument>,
+}
+
 fn mesh_record(
     asset: &CookedAsset,
     source: Option<&SourceAsset>,
+    overrides: &[Overrides<'_>],
     tree: &Tree<'_>,
 ) -> Result<MeshRecord, AuditError> {
     let levels = cooked_levels(asset)?;
@@ -998,6 +1029,27 @@ fn mesh_record(
     let groups = merge_groups(path, settings, tree)?;
     let slots = slot_records(&mesh, settings.lods.is_authored(), &settings.materials, &groups, tree)?;
     refuse_unagreeing_folds(&asset.source, &slots, tree)?;
+    for variant in overrides {
+        // Merged slots take no overrides (variant::resolve). Use the replacement's own regions.
+        let bindings = variant.materials.iter().map(|entry| (entry.slot.clone(), entry.material)).collect();
+        let records = slot_records(&mesh, settings.lods.is_authored(), &bindings, &[], tree)?;
+        for (index, entry) in variant.materials.iter().enumerate() {
+            let slot = records.iter().find(|record| record.slot == entry.slot).ok_or_else(|| {
+                AuditError::Invalid {
+                    path: variant.path.to_owned(),
+                    why: format!("`materials[{index}].slot`: no slot `{}` on {}", entry.slot, path.display()),
+                }
+            })?;
+            refuse_unagreeing_folds(variant.path, std::slice::from_ref(slot), tree).map_err(|error| {
+                match error {
+                    AuditError::Invalid { path, why } => {
+                        AuditError::Invalid { path, why: format!("`materials[{index}].material`: {why}") }
+                    }
+                    other => other,
+                }
+            })?;
+        }
+    }
     let merged = merged_records(&groups);
     let generated = mesh
         .materials

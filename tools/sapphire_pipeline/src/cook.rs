@@ -8223,18 +8223,18 @@ mod tests {
         const LIMB: &str = "a1b2c3d4-0000-4000-8000-00000000000c";
         let scratch = Scratch::new("cook_fold_levels");
         // Region 1 everywhere, one value: the map folds.
-        let path = scratch.source().join("limb/control.png");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let control = scratch.source().join("limb/control.png");
+        fs::create_dir_all(control.parent().unwrap()).unwrap();
         let region = ilm::encode_material_id(MaterialId::new(1).unwrap());
         ::image::RgbaImage::from_pixel(
             16,
             16,
             ::image::Rgba([200, 150, 100, (region * 255.0).round() as u8]),
         )
-        .save_with_format(&path, ::image::ImageFormat::Png)
+        .save_with_format(&control, ::image::ImageFormat::Png)
         .unwrap();
         let settings = TextureSettings::from(TextureClass::Ilm(IlmSettings::default()));
-        write_sidecar(&path, CONTROL, ImportSettings::Texture(settings));
+        write_sidecar(&control, CONTROL, ImportSettings::Texture(settings));
         let skin = AnimeCharacterMaterial {
             control_map: Some(id(CONTROL)),
             regions: vec![CharacterRegion::default(); 2],
@@ -8257,6 +8257,58 @@ mod tests {
         assert_eq!(path.file_name(), limb.file_name());
         assert!(why.contains("slot `Skin`") && why.contains("every level"), "{why}");
         audited([Some(1.0); 3]).expect("every level's IDs agree with the map");
+
+        // The same material substituted by a costume must pass the same test on each cook.
+        let mesh = MeshSettings { lods: LodSettings::authored(1), ..MeshSettings::default() };
+        write_sidecar(&limb, LIMB, ImportSettings::Gltf(mesh));
+        let variant = scratch.source().join("limb/green.variant.ron");
+        let document = sapphire_assets::variant::CharacterVariant {
+            base: id(LIMB),
+            materials: vec![sapphire_assets::variant::SlotMaterialDocument {
+                slot: "Skin".into(),
+                material: id(SKIN),
+            }],
+            hidden: vec![],
+            attached: vec![],
+        };
+        fs::write(&variant, sapphire_serialize::to_ron(&document).unwrap()).unwrap();
+        write_sidecar(
+            &variant,
+            "a1b2c3d4-0000-4000-8000-00000000000d",
+            ImportSettings::Variant(Default::default()),
+        );
+        let cache = scratch.dir.path().join("cache");
+        let audit_variant = |cook| {
+            let report = scratch.cook_with(cook, true);
+            audit::write(&scratch.source(), &scratch.out_for(cook), cook, Some(&cache), &report)
+        };
+        for cook in [Cook::Desktop, Cook::Mobile] {
+            fs::write(&limb, fixture::gltf_with_region_ids([Some(1.0); 3])).unwrap();
+            audit_variant(cook).expect("matching replacement");
+            fs::write(&limb, fixture::gltf_with_region_ids([Some(1.0), Some(0.0), Some(1.0)])).unwrap();
+            let Err(audit::AuditError::Invalid { path, why }) = audit_variant(cook) else {
+                panic!("the variant's override disagrees on level 1");
+            };
+            assert_eq!(path, variant);
+            assert!(why.contains("materials[0].material") && why.contains("control_fold: false"), "{why}");
+        }
+        fs::write(&limb, fixture::gltf_with_region_ids([Some(1.0); 3])).unwrap();
+        audit_variant(Cook::Mobile).expect("the matching variant is cached");
+        ::image::RgbaImage::from_pixel(16, 16, ::image::Rgba([200_u8, 150, 100, 0]))
+            .save_with_format(&control, ::image::ImageFormat::Png)
+            .unwrap();
+        assert!(
+            matches!(audit_variant(Cook::Mobile), Err(audit::AuditError::Invalid { path, .. }) if path == variant)
+        );
+        let material = scratch.add_material(
+            "limb/skin.material.ron",
+            SKIN,
+            &AnimeCharacterMaterial { control_fold: false, ..skin },
+        );
+        audit_variant(Cook::Mobile).expect("keeping the map permits different vertex IDs");
+        let report = scratch.cook_with(Cook::Mobile, true);
+        let cooked = Material::from_cooked(&read_aligned(&asset(&report, &material).output)).unwrap();
+        assert_eq!(cooked.textures[AnimeCharacterMaterial::CONTROL].texture, Some(id(CONTROL)));
     }
 
     #[test]

@@ -116,15 +116,17 @@ fn cache_dir() -> PathBuf {
 #[derive(Debug)]
 pub struct Cooked {
     pub dir: PathBuf,
-    _lock: File,
+    lock: File,
 }
 
 impl Cooked {
     /// Pin a complete cook in the package's private staging area. Consume the guard so
     /// another cook can proceed as soon as the last file is copied, including on error.
     pub fn snapshot(self, out: &Path) -> anyhow::Result<()> {
-        workspace::remove_dir_if_exists(out)?;
-        workspace::copy_dir(&self.dir, out)
+        let copied = workspace::remove_dir_if_exists(out).and_then(|()| workspace::copy_dir(&self.dir, out));
+        // A concurrent child launch can briefly hold another descriptor for the same file.
+        // Release the lock explicitly before a writer tries to take it.
+        copied.and(self.lock.unlock().map_err(Into::into))
     }
 }
 
@@ -159,7 +161,7 @@ pub fn cook_reporting(cook: Cook, flags: CookFlags<'_>) -> anyhow::Result<Cooked
         File::lock_shared,
         &format!("to finish with the {cook} content"),
     )?;
-    Ok(Cooked { dir: out, _lock: lock })
+    Ok(Cooked { dir: out, lock })
 }
 
 /// Cooks `source` for `cook` into its folders under the cook's lock, held alone: returns the packs' folder and
@@ -389,8 +391,10 @@ mod tests {
             let writer = workspace::lock_file(&dir.with_extension("lock")).unwrap();
             lock.lock_shared().unwrap();
             assert!(writer.try_lock().is_err());
-            Cooked { dir: dir.clone(), _lock: lock }.snapshot(&out).unwrap();
+            let alias = lock.try_clone().unwrap();
+            Cooked { dir: dir.clone(), lock }.snapshot(&out).unwrap();
             writer.try_lock().unwrap();
+            drop(alias);
             fs::write(dir.join("shared.spack"), "new").unwrap();
             fs::write(dir.join("release.smanifest"), "updated").unwrap();
             assert_eq!(fs::read_to_string(out.join("release.smanifest")).unwrap(), "original");

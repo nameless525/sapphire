@@ -28,7 +28,7 @@
 //!   no longer matches. So a held map's cut-outs stay wanted for as long as it's held, and the stage
 //!   never lowers one below the level the held map reads it at.
 //!   The lines read an outlined character's base color through hulls whose footprint isn't the surface's,
-//!   so an outlined draw wants its base color whole.
+//!   so only an outline that survives the cutoff asks for its base color whole.
 //! - **Deformed meshes** stretch their surfaces as they pose: their bound is halved, one level finer.
 //! - **The foliage field** (M6 G2d) lists its own draws, which no draw list holds: each one it drew in the
 //!   main view reads its kind's submesh by the footprint at the distance of the draw's nearest chunk, at
@@ -451,17 +451,25 @@ impl CoverageEstimate {
             for source in SOURCES {
                 // Whichever level of detail an entry draws, its slot's density is the least over the levels
                 // (`TexelDensity::levels`): the entry's own level changes nothing.
+                let draw = |at: u32| match source {
+                    Source::Static(format) => inputs.list.commands[format_index(format)][variant.index()]
+                        .get(at as usize)
+                        .map(Drawn::of_static),
+                    Source::Deformed => {
+                        inputs.list.deformed[variant.index()].get(at as usize).map(Drawn::of_deformed)
+                    }
+                };
                 for entry in list.group(source, variant, DrawSet::Surfaces) {
-                    let draw = match source {
-                        Source::Static(format) => inputs.list.commands[format_index(format)][variant.index()]
-                            .get(entry.at as usize)
-                            .map(Drawn::of_static),
-                        Source::Deformed => inputs.list.deformed[variant.index()]
-                            .get(entry.at as usize)
-                            .map(Drawn::of_deformed),
-                    };
-                    if let Some(draw) = draw {
+                    if let Some(draw) = draw(entry.at) {
                         self.take(inputs, draw, view);
+                    }
+                }
+                // Insets already read the whole surface. A shadow sees only the cutout.
+                if view == View::Main && SurfaceVariant::OUTLINED.contains(&variant) {
+                    for entry in list.group(source, variant, DrawSet::Outlines) {
+                        if let Some(draw) = draw(entry.at) {
+                            self.fold(draw.material, 0.0, true);
+                        }
                     }
                 }
             }
@@ -506,25 +514,25 @@ impl CoverageEstimate {
         let eye = Sphere { center: footprint.eye, radius: 0.0 };
         for read in inputs.field.main {
             let meters = footprint.meters_per_pixel(eye, read.near);
-            self.take_field(inputs, read, meters);
+            self.take_field(inputs, read, meters, false);
         }
         for (cascade, reads) in inputs.field.cascades.iter().enumerate() {
             let Some(texel) = inputs.views.cascades[cascade] else { continue };
             for read in *reads {
-                self.take_field(inputs, read, texel);
+                self.take_field(inputs, read, texel, true);
             }
         }
     }
 
     /// Takes one field draw's bound, a pixel spanning `meters`, into its material's: its plants at the
     /// largest scale they take.
-    fn take_field(&mut self, inputs: &CoverageInputs<'_>, read: &FieldRead, meters: f32) {
+    fn take_field(&mut self, inputs: &CoverageInputs<'_>, read: &FieldRead, meters: f32, shadow: bool) {
         let record = inputs.meshes.get(read.mesh as usize);
         let density =
             record.map_or(0.0, |record| record.texel_density.of_draw(&record.lods, read.first_index));
         let bound = density / MAX_SCALE * meters * std::f32::consts::FRAC_1_SQRT_2;
         let bound = if bound.is_finite() && bound > 0.0 { bound } else { 0.0 };
-        self.fold(read.material as usize, bound, false);
+        self.fold(read.material as usize, bound, shadow);
     }
 
     /// Takes one draw's bound into its material's.
@@ -555,17 +563,17 @@ impl CoverageEstimate {
             let bound = density / (stretch * deformed) * meters * std::f32::consts::FRAC_1_SQRT_2;
             if bound.is_finite() && bound > 0.0 { bound } else { 0.0 }
         });
-        self.fold(draw.material, bound, draw.outline);
+        self.fold(draw.material, bound, matches!(view, View::Shadow(_)));
     }
 
-    /// Folds a draw's `bound` into material `material`'s; an outlined draw reads its base color whole.
-    fn fold(&mut self, material: usize, bound: f32, outline: bool) {
+    /// Surfaces contribute to all streamed maps. Shadow cutouts and hulls read only the base.
+    fn fold(&mut self, material: usize, bound: f32, base_only: bool) {
         let Some(entry) = self.materials.get_mut(material) else { return };
         if entry[0].is_infinite() && entry[1].is_infinite() {
             self.touched.push(material as u32);
         }
-        entry[0] = entry[0].min(bound);
-        entry[1] = entry[1].min(if outline { 0.0 } else { bound });
+        let channel = usize::from(base_only);
+        entry[channel] = entry[channel].min(bound);
     }
 }
 
@@ -576,7 +584,6 @@ struct Drawn {
     mesh: usize,
     first_index: u32,
     material: usize,
-    outline: bool,
     deformed: bool,
 }
 
@@ -587,7 +594,6 @@ impl Drawn {
             mesh: command.mesh.index(),
             first_index: command.indices.start,
             material: command.material.index(),
-            outline: command.outline,
             deformed: false,
         }
     }
@@ -598,7 +604,6 @@ impl Drawn {
             mesh: draw.mesh.index(),
             first_index: draw.indices.start,
             material: draw.material.index(),
-            outline: draw.outline,
             deformed: true,
         }
     }

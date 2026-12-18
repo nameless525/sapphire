@@ -506,6 +506,83 @@ fn textures_at_the_top_their_estimate_needs_draw_the_whole_textures_picture() {
     }
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn only_a_drawn_outline_wants_the_whole_base_and_a_shadow_reads_no_normal() {
+    use sapphire_assets::material::AlphaMode;
+    use sapphire_render::{CascadeCache, ShadowSettings};
+    let gpu = gpu();
+    let measure = |offscreen: bool, cutoff| {
+        let shadows = ShadowSettings { spots: 0, cache: CascadeCache::Held, ..ShadowSettings::default() };
+        let settings = RenderSettings {
+            msaa: Msaa::Off,
+            temporal: false,
+            shadows: offscreen.then_some(shadows),
+            ..RenderSettings::default()
+        };
+        let mut frames = Frames::with_settings(&gpu, settings);
+        let [color, normal] = [10, 11].map(|byte| AssetId::from_bytes([byte; 16]));
+        let base = whole_texture(&gpu, &mut frames, color, 1);
+        let pixels = vec![128; (SIDE * SIDE * 2) as usize];
+        let desc = TextureDesc {
+            format: TextureFormat::Rg8Unorm,
+            width: SIDE,
+            height: SIDE,
+            mip_level_count: 1,
+            swizzle: Swizzle::IDENTITY,
+        };
+        let bump =
+            GpuTexture::upload(&gpu, &Texture { desc, levels: vec![&pixels] }, "normal").expect("normal");
+        let mut doc = AnimeCharacterMaterial {
+            base_color_map: Some(color),
+            normal_map: Some(normal),
+            alpha: AlphaMode::Mask { cutoff: 0.5 },
+            ..AnimeCharacterMaterial::default()
+        };
+        doc.outline.width = 3.0;
+        doc.outline.curve.cutoff = cutoff;
+        let swizzles = [Swizzle::IDENTITY; AnimeCharacterMaterial::TEXTURE_SLOTS.len()];
+        let bytes = Material::from_document(&doc, &swizzles).expect("valid").to_cooked().expect("cook");
+        let material = frames
+            .renderer
+            .upload_material(Material::read(&bytes).expect("read"), |id| {
+                if id == color { Some(&base) } else { (id == normal).then_some(&bump) }
+            })
+            .expect("upload");
+        let origin = if offscreen { Vec3::new(25.0, 0.5, -15.0) } else { Vec3::new(-1.0, 0.5, -45.0) };
+        frames.show(&mesh(rectangle(origin, Vec3::X * 2.0, Vec3::Y * 2.0, [1.0; 2])), material);
+        let mut sample = || {
+            frames.render(&gpu);
+            frames.renderer.estimate_texture_coverage();
+            let stats = frames.renderer.stats();
+            let coverage = frames.renderer.texture_coverage();
+            let levels = [color, normal].map(|id| {
+                coverage
+                    .textures
+                    .iter()
+                    .find(|entry| entry.texture == id)
+                    .map(|entry| need(entry.uv_per_pixel))
+            });
+            (stats.passes.main.outline_draws, stats.passes.shadows().draws, levels)
+        };
+        let first = sample();
+        sample();
+        (first, sample())
+    };
+    let (fresh, held) = measure(true, 80.0);
+    assert!(fresh.1 > 0 && held.1 == 0);
+    assert_eq!(fresh.2, held.2);
+    assert!(fresh.2[0].is_some_and(|level| level > 0));
+    assert_eq!(fresh.2[1], None);
+    let (cut, _) = measure(false, 21.0);
+    let (shown, _) = measure(false, 80.0);
+    assert_eq!((cut.0, shown.0), (0, 1));
+    assert!(cut.2[0].is_some_and(|level| level > 0));
+    assert_eq!(shown.2[0], Some(0));
+    assert!(shown.2[1].is_some());
+    assert_eq!(cut.2[1], shown.2[1]);
+}
+
 /// An alpha-tested foliage card out of the main view's frustum, aside and ahead, whose shadow a
 /// cascade casts: a still view holds every cascade a cache that keeps drew (M5 D8), and a held map
 /// still reads the card's base colour, so the estimate wants it on every frame, not only on those

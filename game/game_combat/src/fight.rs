@@ -2051,9 +2051,7 @@ impl FightShow {
     /// (`Scene::replace_graph`). Those can land frames apart and its clips later still, so until all of it
     /// fits it keeps everything it has, and tries again as each part lands.
     fn replace_kind(&mut self, scene: &mut Scene, content: &mut Content, place: usize) {
-        if !self.warriors.iter().chain(&self.spares).any(|warrior| warrior.kind == place) {
-            return;
-        }
+        // Its stock may be the only copy until the first wave comes within warming distance.
         if let Err(error) = self.hold_graph_clips(scene, content) {
             tracing::warn!(target: LOG_TARGET, %error, "a fighter's graph lost a clip");
         }
@@ -2636,7 +2634,7 @@ impl SceneShow for FightShow {
         }
         // A new character is the scene's character's alone, and may have come in the same frame as a new
         // graph. An enemy waiting for the rest of it has the joints it had, which a new binding's aren't.
-        if !changes.graphs || self.warriors.is_empty() {
+        if !changes.graphs {
             return;
         }
         for slot in self.graph_slots().collect::<Vec<_>>() {

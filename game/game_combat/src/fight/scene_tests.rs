@@ -487,6 +487,25 @@ fn everyone_in_a_fight_stands_on_the_stage() {
     assert_eq!(scene.packet().characters.len(), 1 + 2 * (cast.len() - 2), "they aren't lit either");
 }
 
+#[test]
+fn a_precleared_walk_parks_the_preview_warrior_and_its_blade_until_needed() {
+    use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let (body, blade) = pair(&scene.show.warriors[0]);
+    for (name, drawn) in [("lantern-walk", false), ("arena-fight", true), ("lantern-walk", false)] {
+        let scenario = find_scenario(&SCENARIOS, name).expect("listed");
+        let (sim, cast) = scenario.start(scenario.config).expect("starts");
+        scene.follow_simulation(&sim, &cast);
+        for entity in [body, blade] {
+            assert_eq!(scene.world().get::<RenderMesh>(entity).is_some(), drawn, "{name}");
+        }
+        let packet = scene.frame_packet(1.0, Some((16, 9)));
+        assert_eq!(packet.characters.len(), if drawn { 3 } else { 1 });
+        scene.end_frame();
+    }
+}
+
 /// An encounter's waves come in fixed steps, with the fight well under way, so the warriors who'll draw them
 /// were there before its first step. Their arrival takes the heap for nothing, here or in the simulation, and
 /// the spares cost a frame nothing until then.

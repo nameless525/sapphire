@@ -1370,6 +1370,18 @@ impl ArenaActors {
         if let Some(change) = self.bind_free_warriors(simulation, cast) {
             return Some(change);
         }
+        // Keep the preview warrior for a wave still to come. A cleared walk has nobody left
+        // to bind it to, so put it with the hidden spares until a later run needs it.
+        if let Some(free) = self.seen.iter().skip(1).position(Option::is_none)
+            && let Some(zone) = simulation.zone()
+            && !zone.encounters().is_empty()
+            && zone
+                .encounters()
+                .iter()
+                .all(|encounter| encounter.phase() == sapphire_gameplay::EncounterPhase::Cleared)
+        {
+            return Some(self.take_off(free + 1));
+        }
         self.unseated(simulation, cast).map(|actor| RosterChange::Arrived(actor.id))
     }
 

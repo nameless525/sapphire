@@ -663,6 +663,33 @@ fn a_new_character_and_a_new_enemy_graph_in_one_pack_reach_the_enemy_too() {
     assert!(waiting, "the enemy's new graph reached it");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_skeleton_reloaded_before_warming_reaches_the_first_arrival() {
+    let mut stage = Stage::new();
+    stage.play_fighters();
+    let joints = stage.enemy_joints();
+    let walk = find_scenario(&SCENARIOS, "lantern-walk").expect("listed");
+    let (sim, cast) = walk.start(walk.config).expect("starts");
+    stage.show.follow_simulation(&mut stage.scene, &sim, &cast);
+    assert!(stage.show.warriors.is_empty());
+    // Leave only stock, as for a kind with no instance yet.
+    for spare in stage.show.spares.drain(..) {
+        stage.scene.world_mut().despawn(spare.body);
+        if let Some(blade) = spare.blade {
+            stage.scene.world_mut().despawn(blade);
+        }
+    }
+    stage.recook(0.0, 1);
+    stage.frames_until(|stage| {
+        let stock = &stage.show.stocks[0];
+        stock.driver.as_ref().expect("driver").player.pose().joint_count() == joints + 1
+            && stock.held.pose.palette.len() == joints + 1
+    });
+    stage.start_fight();
+    assert_eq!(stage.enemy_joints(), joints + 1);
+}
+
 /// A new version of the enemy with a joint more, as a re-export of its model makes: it plays on, on the
 /// new joints, and nothing draws it in its bind pose for want of a palette that fits.
 #[test]

@@ -206,7 +206,7 @@ fn the_language_switches_live_and_the_voice_stays_apart() {
     assert_eq!(loc.font_chain("display").unwrap(), ["Dela Gothic One", "Oxanium", "M PLUS 1"]);
 
     let generation = loc.generation();
-    loc.set_voice_locale("ja");
+    loc.set_voice_locale("ja").unwrap();
     assert_eq!(loc.settings(), &LocaleSettings { text: "ja".to_owned(), voice: "ja".to_owned() });
     assert_eq!(loc.generation(), generation, "voice moved alone");
     assert_eq!(loc.text("title"), "メインメニュー");
@@ -260,7 +260,12 @@ fn settings_survive_a_settings_file() {
     let settings = LocaleSettings { text: "ja".to_owned(), voice: "en".to_owned() };
     let written = ron::to_string(&settings).unwrap();
     assert_eq!(ron::from_str::<LocaleSettings>(&written).unwrap(), settings);
-    assert!(ron::from_str::<LocaleSettings>(r#"(text: "ja", voice: "en", subtitles: "ja")"#).is_err());
+    #[derive(serde::Deserialize)]
+    struct Settings {
+        locale: LocaleSettings,
+    }
+    let newer = r#"(locale:(text: "ja", voice: "en", subtitles: "ja"))"#;
+    assert_eq!(ron::from_str::<Settings>(newer).unwrap().locale, settings);
     assert_eq!(LocaleSettings::default(), LocaleSettings { text: "en".to_owned(), voice: "en".to_owned() });
 }
 
@@ -462,4 +467,27 @@ fn pseudo_selects_by_original_terms_while_showing_the_same_terms_as_pseudo_text(
     loc.set_pseudo(true);
     let correct = pseudolocalize("It is yours");
     assert!(format(&loc, "nested", &[]).contains(&correct));
+}
+
+#[test]
+fn tags_match_across_case_and_invalid_voice_settings_are_atomic() {
+    let mut loc = localizer("EN");
+    assert_eq!(loc.text_locale(), "en");
+    loc.set_text_locale("eN").unwrap();
+    let mut replacement = StringTable::read(EN).unwrap();
+    replacement.locale = "En".into();
+    loc.install(replacement).unwrap();
+    assert_eq!(loc.locales().collect::<Vec<_>>(), ["en", "ja"]);
+    let mut ja = StringTable::read(JA).unwrap();
+    ja.fallback = vec!["EN".into()];
+    loc.install(ja).unwrap();
+    let mut settings = LocaleSettings { text: "JA".into(), voice: String::new() };
+    assert!(loc.apply(&settings).is_err());
+    assert!(loc.set_voice_locale("not a language").is_err());
+    assert_eq!(loc.settings(), &LocaleSettings::default());
+    settings.voice = "fr-CA".into();
+    loc.apply(&settings).unwrap();
+    assert_eq!(loc.voice_locale(), "fr-CA");
+    assert_eq!(loc.text_locale(), "ja");
+    assert_eq!(loc.text("only-english"), "This has no Japanese yet");
 }

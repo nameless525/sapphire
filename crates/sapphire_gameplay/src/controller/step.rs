@@ -615,14 +615,14 @@ impl Tick<'_> {
         Ok(match ray {
             Some(ray) if self.profile.walkable(ray.normal) => {
                 if ray.distance <= (p.radius + reach(ray.normal)) / ray.normal.y {
-                    // A steep side contact bounds downward travel, but cannot lift us by
-                    // projecting the skin along an almost horizontal normal. The supporting
-                    // plane sets the resting height. Walkable step lips keep their own skin.
-                    let drop = if self.profile.walkable(hit.normal) {
+                    // Keep the round foot's skin over a step lip, even while its normal is
+                    // steep. A side graze asking to lift us beyond a step's perch
+                    // allowance cannot set the resting height. Use the supporting plane.
+                    let drop = if self.profile.walkable(hit.normal) || drop >= -STEP_PERCH {
                         drop
                     } else {
                         let supported = ray.distance - (p.radius + p.skin) / ray.normal.y;
-                        supported.min(drop.max(0.0))
+                        supported.min(0.0)
                     };
                     Footing::Ground { normal: ray.normal, drop }
                 } else {

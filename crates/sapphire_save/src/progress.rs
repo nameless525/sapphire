@@ -1,7 +1,6 @@
-//! Progress: two rotating slots, the newest whole one wins.
+//! Progress: two rotating slots, the newest usable one wins.
 
 use std::io;
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -17,7 +16,7 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 
 /// A game's progress on disk, as two files that take turns.
 ///
-/// A write replaces the slot that doesn't hold the newest save, so a write that goes wrong in any
+/// A write replaces the slot that doesn't hold the newest usable save, so a write that goes wrong in any
 /// way leaves the newest save as it was. "Newest" is a counter in the file, the generation, so a
 /// clock going backward means nothing here.
 ///
@@ -27,7 +26,8 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 /// |---|---|---|
 /// | No slots | `Ok(None)`: a new game | Generation 1, to slot A |
 /// | One whole slot, the other missing | That slot | To the missing one |
-/// | Both whole | The higher generation | Over the lower |
+/// | Both usable | The higher generation | Over the lower |
+/// | One whole but undecodable or incompatible, one usable | The usable one | Over the unusable one, kept aside first |
 /// | One damaged | The other, with [`OtherSlot::Damaged`] | Over the damaged one, kept aside first |
 /// | Both damaged | [`LoadError::AllSlotsDamaged`] | Generation 1, each kept aside as it's replaced |
 /// | Either slot unreadable | [`LoadError::Unreadable`] | [`WriteError::Unreadable`], since either could be newer |
@@ -35,7 +35,8 @@ use crate::{LOG_TARGET, Replace, Snapshot, check_name};
 /// | A slot from an older schema | Upgraded by the type's [`Versioned`] chain | As for any whole slot |
 /// | A whole slot at generation `u64::MAX` | That slot, as usual | [`WriteError::GenerationExhausted`]; both slots stay byte for byte |
 ///
-/// A damaged slot can't say how new it was, so a fall-back may have cost the last save or nothing.
+/// A bad checksum loses the generation. A whole frame still counts toward the next generation
+/// even when its contents cannot be used.
 /// A newer build's slot refuses even when the other slot would load: a player who plays on with
 /// the older build would rotate over it within two saves. An error from `load` leaves the choice
 /// with the game, since a write after [`LoadError::AllSlotsDamaged`] is how a player starts again.
@@ -46,7 +47,7 @@ pub struct ProgressStore<T> {
     dir: PathBuf,
     name: String,
     replace: Replace,
-    of: PhantomData<fn() -> T>,
+    accepts: Arc<dyn Fn(&T) -> bool + Send + Sync>,
 }
 
 impl<T> Clone for ProgressStore<T> {
@@ -55,7 +56,7 @@ impl<T> Clone for ProgressStore<T> {
             dir: self.dir.clone(),
             name: self.name.clone(),
             replace: self.replace.clone(),
-            of: PhantomData,
+            accepts: self.accepts.clone(),
         }
     }
 }
@@ -86,7 +87,7 @@ pub enum OtherSlot {
     Missing,
     /// Whole, and older.
     Older { generation: u64 },
-    /// A newer generation decoded, but didn't pass [`ProgressStore::load_matching`]'s check.
+    /// A newer generation decoded, but didn't pass [`ProgressStore::matching`]'s check.
     Incompatible,
     /// Couldn't be used.
     Damaged(SlotFault),
@@ -129,7 +130,7 @@ pub enum LoadError {
     Newer(#[from] NewerSave),
     #[error(transparent)]
     Unreadable(#[from] UnreadableSlot),
-    /// At least one save decoded, but none passed [`ProgressStore::load_matching`]'s check.
+    /// At least one save decoded, but none passed [`ProgressStore::matching`]'s check.
     #[error("no save matches this game's content")]
     Incompatible,
     /// Neither slot can be used. A slot that's missing is `None`.
@@ -172,7 +173,21 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
         replace: impl Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync + 'static,
     ) -> Self {
         check_name(name);
-        Self { dir: dir.into(), name: name.to_owned(), replace: Arc::new(replace), of: PhantomData }
+        Self {
+            dir: dir.into(),
+            name: name.to_owned(),
+            replace: Arc::new(replace),
+            accepts: Arc::new(|_| true),
+        }
+    }
+
+    /// Select only saves that fit the game's content. A load falls back to a compatible
+    /// generation and writes preserve that generation until a newer compatible save exists.
+    /// The check also runs on the writer's thread under the store's lock.
+    #[must_use]
+    pub fn matching(mut self, accepts: impl Fn(&T) -> bool + Send + Sync + 'static) -> Self {
+        self.accepts = Arc::new(accepts);
+        self
     }
 
     /// The path of `slot`'s file.
@@ -183,12 +198,6 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
     /// Reads the newest usable save, or `None` if nothing has been written. It only reads: a
     /// damaged slot stays until a write replaces it.
     pub fn load(&self) -> Result<Option<LoadedSave<T>>, LoadError> {
-        self.load_matching(|_| true)
-    }
-
-    /// Like [`Self::load`], but also tries the previous generation if the newest decoded value
-    /// doesn't fit the game's current content. The same newer-build and read-error guards apply.
-    pub fn load_matching(&self, accepts: impl Fn(&T) -> bool) -> Result<Option<LoadedSave<T>>, LoadError> {
         let [a, b] = self.read_slots()?;
         refuse_newer(&[(Slot::A, &a), (Slot::B, &b)], T::VERSION)?;
         // The higher generation first; on a tie, which only copied files can make, slot A.
@@ -204,13 +213,13 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
             Slot::B => [b, a],
         };
         let first = match self.decode(newest, newest_read) {
-            Ok(frame) if accepts(&frame.value) => {
+            Ok(frame) if (self.accepts)(&frame.value) => {
                 return Ok(Some(loaded(newest, frame, other_of(other_read))));
             }
             other => other,
         };
         match (first, self.decode(newest.other(), other_read)) {
-            (first, Ok(frame)) if accepts(&frame.value) => {
+            (first, Ok(frame)) if (self.accepts)(&frame.value) => {
                 let other = match first {
                     Ok(_) => OtherSlot::Incompatible,
                     Err(None) => OtherSlot::Missing,
@@ -237,7 +246,7 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
         to_save(value).map(Snapshot::new)
     }
 
-    /// Writes a snapshot over the slot that doesn't hold the newest save. It reads both slots
+    /// Writes a snapshot over the slot that doesn't hold the newest usable save. It reads both slots
     /// first, with no memory of an earlier load, so what's on disk is what it decides by. It can
     /// stall for as long as the storage does: see the crate docs.
     pub fn write(&self, snapshot: &Snapshot<Self>) -> Result<Written, WriteError> {
@@ -247,24 +256,47 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
         refuse_newer(&[(Slot::A, &a), (Slot::B, &b)], T::VERSION)?;
 
         let (a_generation, b_generation) = (a.generation(), b.generation());
-        let (target, target_read) = match (a_generation, b_generation) {
-            (Some(a_generation), Some(b_generation)) if a_generation > b_generation => (Slot::B, &b),
-            (Some(_), None) => (Slot::B, &b),
-            _ => (Slot::A, &a),
-        };
         let generation = a_generation
             .max(b_generation)
             .map_or(Some(1), |newest| newest.checked_add(1))
             .ok_or(WriteError::GenerationExhausted)?;
 
+        // A whole frame can still be unusable. Protect the same slot a load would pick,
+        // even if the other has a higher generation. On a tie a load prefers A.
+        let (mut target, older, newer) = if a_generation.is_some() && a_generation >= b_generation {
+            (Slot::B, &b, &a)
+        } else {
+            (Slot::A, &a, &b)
+        };
+        let mut reason = self.unusable(older);
+        if reason.is_none()
+            && older.generation().is_some()
+            && let Some(problem) = self.unusable(newer)
+        {
+            target = target.other();
+            reason = Some(problem);
+        }
         let path = self.slot_path(target);
-        if let SlotRead::Damaged(fault) = target_read {
-            keep_aside(&path, &fault.to_string());
+        if let Some(reason) = reason {
+            keep_aside(&path, &reason);
         }
 
         let file = slot::encode(generation, T::VERSION, &snapshot.bytes);
         (self.replace)(&path, &file).map_err(|source| WriteError::Io { path, source })?;
         Ok(Written { slot: target, generation, bytes: file.len() })
+    }
+
+    /// Why to keep a file aside before replacing it.
+    fn unusable(&self, read: &SlotRead) -> Option<String> {
+        match read {
+            SlotRead::Missing => None,
+            SlotRead::Damaged(fault) => Some(fault.to_string()),
+            SlotRead::Whole(frame) => match from_save::<T>(&frame.body) {
+                Ok(value) if (self.accepts)(&value) => None,
+                Ok(_) => Some("doesn't match this game's content".to_owned()),
+                Err(error) => Some(error.to_string()),
+            },
+        }
     }
 
     fn read_slots(&self) -> Result<[SlotRead; 2], UnreadableSlot> {

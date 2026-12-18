@@ -263,16 +263,25 @@ impl Game {
     /// What the flow names that the game hasn't got, which only the game can check: a scenario it doesn't
     /// hold, a timeline or dialogue the scenario doesn't load, a flag the registry doesn't name.
     pub fn new(content: FlowContent, mut setup: GameSetup) -> Result<Self, String> {
-        let loads = check(&content)?;
+        let Loads { timelines, dialogues, checkpoints, encounters } = check(&content)?;
         // Even an embedded caller supplying both gets a disposable run. New Game writes before tick one.
         if setup.replay.is_some() {
             setup.store = None;
         }
-        let (saved, save_status) = match &setup.store {
-            Some(store) => loads.progress(store, content.document.zone),
+        let seen = RunSeen::new(timelines.len(), encounters.len());
+        let zone = content.document.zone;
+        let store = setup.store.take().map(|store| {
+            store.matching(move |save| {
+                save.zone == zone
+                    && save.start.checkpoint.as_ref().is_none_or(|name| checkpoints.contains(name))
+                    && save.start.cleared.iter().all(|id| encounters.contains(id))
+            })
+        });
+        let (saved, save_status) = match &store {
+            Some(store) => load_progress(store),
             None => (None, SaveStatus::Ready),
         };
-        let kept = setup.store.take().filter(|_| !save_status.temporary()).map(Kept::new);
+        let kept = store.filter(|_| !save_status.temporary()).map(Kept::new);
         Ok(Self {
             flow: Flow::new(content.document, saved.is_some()),
             registered: content.registered,
@@ -282,9 +291,9 @@ impl Game {
             retry_in: 0.0,
             kept,
             setup,
-            seen: RunSeen::new(loads.timelines.len(), loads.encounters.len()),
-            timelines: loads.timelines,
-            dialogues: loads.dialogues,
+            seen,
+            timelines,
+            dialogues,
             stats: GameStats::default(),
         })
     }
@@ -617,29 +626,22 @@ struct Loads {
     encounters: Vec<AssetId>,
 }
 
-impl Loads {
-    fn progress(&self, store: &ProgressStore<Progress>, zone: AssetId) -> (Option<Progress>, SaveStatus) {
-        let saved = store.load_matching(|save| {
-            save.zone == zone
-                && save.start.checkpoint.as_ref().is_none_or(|name| self.checkpoints.contains(name))
-                && save.start.cleared.iter().all(|id| self.encounters.contains(id))
-        });
-        match saved {
-            Ok(Some(save)) if save.fell_back() => {
-                tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
-                (Some(save.value), SaveStatus::Recovered)
-            }
-            Ok(save) => (save.map(|held| held.value), SaveStatus::Ready),
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "no compatible save to continue");
-                let status = match error {
-                    LoadError::Incompatible => SaveStatus::Incompatible,
-                    LoadError::AllSlotsDamaged { .. } => SaveStatus::Damaged,
-                    LoadError::Newer(_) => SaveStatus::Newer,
-                    LoadError::Unreadable(_) => SaveStatus::Unreadable,
-                };
-                (None, status)
-            }
+fn load_progress(store: &ProgressStore<Progress>) -> (Option<Progress>, SaveStatus) {
+    match store.load() {
+        Ok(Some(save)) if save.fell_back() => {
+            tracing::warn!(target: LOG_TARGET, slot = %save.slot, "using the previous save");
+            (Some(save.value), SaveStatus::Recovered)
+        }
+        Ok(save) => (save.map(|held| held.value), SaveStatus::Ready),
+        Err(error) => {
+            tracing::warn!(target: LOG_TARGET, %error, "no compatible save to continue");
+            let status = match error {
+                LoadError::Incompatible => SaveStatus::Incompatible,
+                LoadError::AllSlotsDamaged { .. } => SaveStatus::Damaged,
+                LoadError::Newer(_) => SaveStatus::Newer,
+                LoadError::Unreadable(_) => SaveStatus::Unreadable,
+            };
+            (None, status)
         }
     }
 }

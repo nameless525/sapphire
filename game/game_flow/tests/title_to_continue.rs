@@ -282,6 +282,17 @@ fn the_title_uses_the_latest_compatible_place_or_stands_fresh_without_writing() 
             Combat::new(&game.first_run()).expect("the title's run stands");
             game.finish();
             assert_eq!(slots(), before);
+
+            if seeds > 0 {
+                let recovered = game.progress().cloned().unwrap();
+                game.command(FlowCommand::NewGame);
+                game.finish();
+                let fresh = store.load().unwrap().unwrap();
+                assert_eq!(fresh.value, Progress::new_game(WARD));
+                assert_eq!(fresh.generation, seeds + 2);
+                std::fs::write(store.slot_path(fresh.slot), b"damaged").unwrap();
+                assert_eq!(store.load().unwrap().unwrap().value, recovered);
+            }
         }
     }
 }

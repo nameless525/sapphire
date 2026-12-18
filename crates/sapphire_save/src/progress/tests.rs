@@ -387,7 +387,7 @@ fn a_newer_format_is_refused_even_where_this_build_cant_read_the_rest() {
 }
 
 #[test]
-fn a_whole_file_that_wont_decode_falls_back_and_rotates_out() {
+fn a_whole_file_that_wont_decode_is_replaced_before_the_only_usable_backup() {
     let dir = TestDir::new("undecodable");
     let store = store(&dir);
     write_saves(&store, 2);
@@ -397,13 +397,15 @@ fn a_whole_file_that_wont_decode_falls_back_and_rotates_out() {
     assert_eq!(save.value, zone(1));
     assert!(matches!(save.other, OtherSlot::Damaged(SlotFault::Undecodable(_))), "{:?}", save.other);
 
-    // The write goes over the lower generation, which here is the one that loads: the new save
-    // takes over at once, and the next write clears the bad file.
-    write_saves(&store, 1);
-    let save = load(&store);
-    assert_eq!((save.slot, save.generation), (Slot::A, 4));
-    write_saves(&store, 1);
-    assert!(!load(&store).fell_back());
+    let bad = fs::read(store.slot_path(Slot::B)).expect("read");
+    let written = store.write(&store.snapshot(&zone(4)).expect("snapshot")).expect("write");
+    assert_eq!((written.slot, written.generation), (Slot::B, 4));
+    assert_eq!(load(&store).value, zone(4));
+    assert_eq!(fs::read(dir.path().join("progress.b.sav.bad.1")).expect("kept"), bad);
+
+    // Lose that first write: the same checkpoint can still be recovered.
+    fs::write(store.slot_path(Slot::B), b"damaged").expect("damage");
+    assert_eq!(load(&store).value, zone(1));
 }
 
 #[test]

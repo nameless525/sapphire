@@ -408,7 +408,7 @@ fn sample_within(
             Property::Rotation => scene.joint_of_node.get(&node.index()).copied().map(Driven::Rotation),
             Property::Scale => scene.joint_of_node.get(&node.index()).copied().map(Driven::Scale),
             Property::MorphTargetWeights => {
-                let targets = node.mesh().map_or(0, |mesh| morph_targets(&mesh));
+                let targets = node.mesh().map_or(Ok(0), |mesh| super::morph_target_count(&mesh))?;
                 if targets == 0 {
                     return Err(ClipImportError::NoMorphTargets { at });
                 }
@@ -564,11 +564,6 @@ fn property_name(property: &Property) -> &'static str {
     }
 }
 
-/// How many morph targets a mesh's primitives have: its first's, as glTF has them all agree.
-fn morph_targets(mesh: &::gltf::Mesh<'_>) -> usize {
-    mesh.primitives().next().map_or(0, |primitive| primitive.morph_targets().len())
-}
-
 /// `channel`'s keys, every value checked. Its accessors and its counts are checked before a reader
 /// sees them.
 fn read_keys(
@@ -586,7 +581,8 @@ fn read_keys(
         Property::Translation | Property::Scale => (&accessors::ANIMATION_VEC3, 3),
         Property::Rotation => (&accessors::ANIMATION_ROTATION, 4),
         Property::MorphTargetWeights => {
-            let targets = channel.target().node().mesh().map_or(0, |mesh| morph_targets(&mesh));
+            let targets =
+                channel.target().node().mesh().map_or(Ok(0), |mesh| super::morph_target_count(&mesh))?;
             (&accessors::ANIMATION_WEIGHT, targets)
         }
     };

@@ -252,6 +252,14 @@ pub enum GltfImportError {
     UnsupportedMode { at: PrimitiveRef, mode: Mode },
     #[error("{at}: has no POSITION attribute")]
     MissingPositions { at: PrimitiveRef },
+    #[error("mesh {mesh}: malformed targetNames in mesh extras")]
+    TargetNames {
+        mesh: String,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("mesh {mesh}: its primitives disagree on the morph target count")]
+    TargetCount { mesh: String },
     #[error("{at}: node {node}'s transform has no finite inverse for normals")]
     DegenerateTransform { at: PrimitiveRef, node: usize },
     #[error("{at}: vertex {vertex}'s NORMAL is not finite")]
@@ -603,8 +611,8 @@ fn import_scene_within(
     let meshes = selected_meshes(document, &nodes, select);
     let skeleton = Skeleton::build(document, &nodes, &meshes, buffers, extra_joints)?;
     let mut selected_nodes = vec![false; document.nodes().len()];
-    for visit in &nodes {
-        selected_nodes[visit.node] = true;
+    for (visit, &selected) in nodes.iter().zip(&meshes) {
+        selected_nodes[visit.node] = selected;
     }
     let mut animated_morph_meshes = std::collections::HashSet::new();
     for animation in document.animations() {
@@ -619,6 +627,12 @@ fn import_scene_within(
             }
         }
     }
+    let mut reserved_targets = std::collections::HashSet::new();
+    for mesh in document.nodes().filter(|node| selected_nodes[node.index()]).filter_map(|node| node.mesh()) {
+        let count = morph_target_count(&mesh)?;
+        let names = morph_target_names(&mesh)?;
+        reserved_targets.extend((0..count).map(|k| morph_target_name(&mesh, &names, k)));
+    }
     let mut builder = Builder {
         buffers,
         mesh: ImportedMesh { lods: vec![Lod::default()], ..ImportedMesh::default() },
@@ -626,15 +640,7 @@ fn import_scene_within(
         slot_names: slot_names(document),
         skeleton,
         targets: HashMap::new(),
-        reserved_targets: (nodes.iter().zip(&meshes))
-            .filter(|(_, selected)| **selected)
-            .filter_map(|(visit, _)| document.nodes().nth(visit.node)?.mesh())
-            .flat_map(|mesh| {
-                let names = morph_target_names(&mesh);
-                let count = mesh.primitives().map(|p| p.morph_targets().len()).max().unwrap_or(0);
-                (0..count).map(move |k| morph_target_name(&mesh, &names, k))
-            })
-            .collect(),
+        reserved_targets,
         instances: HashMap::new(),
         animated_morph_meshes,
         targets_of_node: HashMap::new(),
@@ -1070,13 +1076,26 @@ struct MeshExtras {
     target_names: Vec<String>,
 }
 
+/// Geometry and animation use the same weight vector for every primitive of a mesh.
+pub(crate) fn morph_target_count(mesh: &Mesh<'_>) -> Result<usize, GltfImportError> {
+    let mut counts = mesh.primitives().map(|primitive| primitive.morph_targets().len());
+    let count = counts.next().unwrap_or(0);
+    if counts.any(|other| other != count) {
+        return Err(GltfImportError::TargetCount { mesh: describe(mesh.name(), Some(mesh.index())) });
+    }
+    Ok(count)
+}
+
 /// The names `mesh`'s extras give its morph targets, by index.
-pub(crate) fn morph_target_names(mesh: &Mesh<'_>) -> Vec<String> {
-    mesh.extras()
-        .as_ref()
-        .and_then(|raw| serde_json::from_str::<MeshExtras>(raw.get()).ok())
-        .unwrap_or_default()
-        .target_names
+pub(crate) fn morph_target_names(mesh: &Mesh<'_>) -> Result<Vec<String>, GltfImportError> {
+    let Some(raw) = mesh.extras().as_ref() else { return Ok(Vec::new()) };
+    // Extras can hold any JSON. Only an object can provide targetNames.
+    if !raw.get().trim_start().starts_with('{') {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<MeshExtras>(raw.get()).map(|extras| extras.target_names).map_err(|source| {
+        GltfImportError::TargetNames { mesh: describe(mesh.name(), Some(mesh.index())), source }
+    })
 }
 
 /// The name morph target `k` of `mesh` is imported (and merged) under: its name from the
@@ -1365,7 +1384,7 @@ impl Builder<'_> {
         if targets.is_empty() {
             return Ok(());
         }
-        let names = morph_target_names(mesh);
+        let names = morph_target_names(mesh)?;
         let defaults = node.weights().or(mesh.weights()).unwrap_or_default();
         let linear = Mat3::from_mat4(transform);
         let normal_matrix = linear.inverse().transpose();

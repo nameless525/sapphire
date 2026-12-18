@@ -47,7 +47,7 @@ pub(super) fn build(
                 Some(targets) => targets.clone(),
                 None => {
                     let mesh = document.meshes().nth(bind.mesh).expect("checked when the data was read");
-                    let name = morph_target_name(&mesh, &morph_target_names(&mesh), bind.target);
+                    let name = morph_target_name(&mesh, &morph_target_names(&mesh)?, bind.target);
                     let target = scene.mesh.morph_targets.iter().position(|target| target.name == name);
                     vec![target.ok_or_else(|| {
                         VrmImportError::reference(

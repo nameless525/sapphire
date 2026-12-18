@@ -157,7 +157,7 @@ pub(super) fn morph_bind(
             format!("names mesh {mesh}, but the document has {count}"),
         ));
     };
-    let targets = gltf_mesh.primitives().map(|primitive| primitive.morph_targets().len()).max().unwrap_or(0);
+    let targets = crate::import::gltf::morph_target_count(&gltf_mesh)?;
     if target >= targets {
         return Err(VrmImportError::reference(
             what(),

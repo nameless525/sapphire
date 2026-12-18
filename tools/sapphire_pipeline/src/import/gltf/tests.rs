@@ -821,3 +821,57 @@ fn base_normal_errors_do_not_depend_on_morphs() {
         triangle.targets.push(MorphGeometry { positions: vec![[0.1; 3]; 3], normals: vec![[0.1; 3]; 3] });
     }
 }
+
+fn face(count: usize) -> Geometry {
+    let mut mesh = slanted_triangle(true);
+    mesh.targets =
+        (0..count).map(|_| MorphGeometry { positions: vec![[0.1; 3]; 3], normals: Vec::new() }).collect();
+    mesh
+}
+
+#[test]
+fn inconsistent_target_counts_and_malformed_names_identify_the_mesh() {
+    let read = |a, b, extras| {
+        let mut writer = GltfWriter::default();
+        let mesh = writer.add_mesh("Face", &[(&face(a), None), (&face(b), None)]);
+        writer.set_mesh_field(mesh, "extras", extras);
+        let node = writer.add_node(json!({"mesh":mesh}));
+        writer.add_root(node);
+        import_slice(&writer.to_glb(), None)
+    };
+    for (a, b) in [(1, 2), (2, 1)] {
+        assert!(
+            matches!(read(a, b, json!({})), Err(GltfImportError::TargetCount { mesh }) if mesh.contains("Face"))
+        );
+    }
+    assert!(
+        matches!(read(2, 2, json!({"targetNames":["blink",2]})), Err(GltfImportError::TargetNames { mesh, .. }) if mesh.contains("Face"))
+    );
+    assert_eq!(read(2, 2, json!({"unrelated":2})).unwrap().morph_targets.len(), 2);
+}
+
+#[test]
+fn only_selected_weight_animations_split_instances() {
+    use super::clips::tests::{Track, animate};
+    let mut writer = GltfWriter::default();
+    let mesh = writer.add_mesh("Face", &[(&face(1), None)]);
+    let mut last = 0;
+    for name in ["First_LOD0", "Second_LOD0", "Excluded_LOD1"] {
+        last = writer.add_node(json!({"name":name,"mesh":mesh}));
+        writer.add_root(last);
+    }
+    animate(
+        &mut writer,
+        None,
+        &[Track {
+            node: last,
+            path: "weights",
+            times: &[0.0, 1.0],
+            values: &[0.0, 1.0],
+            interpolation: "LINEAR",
+        }],
+    );
+    let bytes = writer.to_glb();
+    assert_eq!(import_level(&bytes, None, 0).unwrap().morph_targets.len(), 1);
+    assert_eq!(import_slice(&bytes, None).unwrap().morph_targets.len(), 3);
+}

@@ -5583,7 +5583,7 @@ fn playable_references(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result
     let look = &document.look;
     reference("moves", "a move set document", document.moves, Planned::is_move_set)?;
     reference("look.mesh", "a mesh", look.mesh, Planned::is_mesh)?;
-    reference("look.rig", "a rig", look.rig, Planned::is_rig)?;
+    reference("look.rig", "a rig generated from a VRM mesh", look.rig, Planned::is_rig)?;
     reference("look.graph", "an animation graph", look.graph, Planned::is_anim_graph)?;
     if let Some(held) = &look.held {
         reference("look.held.mesh", "a mesh", held.mesh, Planned::is_mesh)?;
@@ -8907,6 +8907,26 @@ mod tests {
             matches!(&error, CookError::PlayableReference { field, what: "a variant document", .. } if field == "looks[0]"),
             "a mesh isn't a look: {error}"
         );
+
+        // The VRM passed the rig reference above. Neither authored character format below produces
+        // that sub-asset, even with the same mesh ID and a skeleton.
+        fs::remove_file(&heroine).unwrap();
+        fs::remove_file(sidecar_path(&heroine)).unwrap();
+        for fixture in ["character/test_character.glb", "fbx/test_character.fbx"] {
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(fixture);
+            let model = scratch.source().join("character").join(source.file_name().unwrap());
+            fs::copy(source, &model).unwrap();
+            sidecar(
+                &model,
+                "6f8a81b6-29c4-485f-b161-847b001d561f",
+                ImportSettings::for_new_sidecar(&model).unwrap(),
+            );
+            let error = refused(variant_id);
+            assert!(matches!(&error, CookError::PlayableReference { field, .. } if field == "look.rig"));
+            assert!(error.to_string().contains("VRM"), "{error}");
+            fs::remove_file(&model).unwrap();
+            fs::remove_file(sidecar_path(&model)).unwrap();
+        }
     }
 
     #[test]

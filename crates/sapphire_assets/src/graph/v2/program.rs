@@ -30,7 +30,8 @@
 //! - the first frame of an additive layer, or of each new reaction, samples its clip's first tick for
 //!   its reference.
 //!
-//! The heroine's converted graph is 10 an evaluation; her worst frame by v1's code is a landing's
+//! Before the slow walk, the heroine's converted graph cost 10 samples per evaluation
+//! (see [`MAX_CLIPS_SAMPLED`] for today's graph). Its worst frame by v1's code was a landing's
 //! hand-off, which starts a decay: 3 × 10 + 23 × 7 (her 7-clip ground) = 191, and 345 should a turn's
 //! hand-off fall on the same frame (11 × 2 × 7 more), plus one a new reference. The runtime (M6 A5b) keeps
 //! v1's phase matching by whole evaluations, so a converted graph plays v1's poses bit for bit, and no
@@ -803,6 +804,7 @@ impl GraphProgram {
                 && self.reactions.iter().all(|layer| clip(layer.clip) && mask(layer.mask)),
             "a layer's clip",
         )?;
+        fits(self.blink.as_ref().is_none_or(super::compile::valid_blink), "a blink")?;
         // What the eyes' clock divides by and reads within, and the compile's rules across fields: the
         // longest jump lands within the least hold, and a jump's blink has a blink to play and ends before
         // the next jump can start (`check_eyes` says each by its path), since the gaze at a tick reads only

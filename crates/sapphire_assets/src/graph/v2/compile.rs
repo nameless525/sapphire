@@ -654,6 +654,7 @@ fn blend_2d(
         if footwork.gaits.is_empty() {
             issues.push(format!("{at}.gaits"), "footwork hands to no gait");
         }
+        issues.limit(&format!("{at}.gaits"), footwork.gaits.len(), MAX_BLEND_SAMPLES);
         let gaits = footwork
             .gaits
             .iter()
@@ -671,11 +672,14 @@ fn blend_2d(
             .collect();
         let own = ProgramFootwork { brake, launch, gaits };
         // The runtime keeps one footwork for the graph, which each blend that has it turns on.
-        if program.footwork.first().is_some_and(|first| *first != own) {
-            issues.push(&at, "differs from an earlier blend's footwork: a graph's blends share one");
+        match program.footwork.first() {
+            Some(first) if *first != own => {
+                issues.push(&at, "differs from an earlier blend's footwork: a graph's blends share one");
+            }
+            Some(_) => {}
+            None => program.footwork.push(own),
         }
-        program.footwork.push(own);
-        program.footwork.len() as u16 - 1
+        0
     });
     program.blends.push(ProgramBlend {
         axes: BlendAxes::Two(x, y),
@@ -737,6 +741,10 @@ fn compile_transitions(
 ) -> (u16, u8) {
     let list = format!("{at}.transitions");
     issues.limit(&list, machine.transitions.len(), MAX_TRANSITIONS);
+    // The condition counters and spans assume the transition limit.
+    if machine.transitions.len() > MAX_TRANSITIONS {
+        return (0, 0);
+    }
     let mut steps = vec![0u16; machine.states.len()];
     let mut deepest = 0u8;
     for (index, transition) in machine.transitions.iter().enumerate() {
@@ -979,6 +987,12 @@ fn compile_events(graph: &AnimGraph, program: &mut GraphProgram, issues: &mut Is
         };
         program.events.push(ProgramEvent { name: event.name.clone(), from, min_weight: event.min_weight });
     }
+}
+
+pub(super) fn valid_blink(blink: &Blink) -> bool {
+    let mut issues = Issues::default();
+    check_blink(blink, &mut issues);
+    issues.0.is_empty()
 }
 
 fn check_blink(blink: &Blink, issues: &mut Issues) {

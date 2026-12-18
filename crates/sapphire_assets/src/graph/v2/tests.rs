@@ -327,6 +327,10 @@ fn a_cooked_program_reads_back_the_same_and_damage_is_refused() {
     };
     assert!(damaged(&|bad| bad.ops[0] = PoseOp::Clip { clip: 99, looping: false, sync: None, into: 0 }));
     assert!(damaged(&|bad| bad.layers.len += 1));
+    assert!(damaged(&|bad| {
+        bad.eyes = None;
+        bad.blink.as_mut().unwrap().every = [0, 0];
+    }));
     assert!(damaged(&|bad| bad.conditions[0] = ConditionOp::And));
     assert!(damaged(&|bad| bad.conditions[0] = ConditionOp::Truth(40)));
     assert!(damaged(&|bad| bad.cost.registers = 2));
@@ -415,7 +419,9 @@ fn a_second_blend_with_other_footwork_is_refused() {
         graph.resolve(|clip| AssetId::from_bytes([clip.name.len() as u8; 16]));
         graph.compile()
     };
-    compile("walk").unwrap_or_else(|error| panic!("the same footwork twice is one: {error}"));
+    let shared = compile("walk").unwrap_or_else(|error| panic!("the same footwork twice is one: {error}"));
+    assert_eq!(shared.footwork.len(), 1);
+    assert_eq!(shared.blends.iter().filter_map(|blend| blend.footwork).collect::<Vec<_>>(), [0, 0]);
     let Err(CompileError { issues }) = compile("run") else { panic!("another footwork compiled") };
     assert!(
         issues.iter().any(|issue| issue.path == r#"machines["air"].states["fall"].plays.footwork"#
@@ -1344,4 +1350,31 @@ fn a_machine_played_only_from_an_orphan_is_told_so() {
     assert!(said(r#"machines["lost"]"#, "plays nowhere"), "{issues:?}");
     assert!(said(r#"machines["upper"]"#, "inside machines no layer reaches"), "{issues:?}");
     assert!(!said(r#"machines["upper"]"#, "inside itself"), "{issues:?}");
+}
+
+#[test]
+fn footwork_and_transition_counts_are_checked_before_emission() {
+    let mut graph = graph();
+    let set_gaits = |graph: &mut AnimGraph, count| {
+        let Motion::Blend2D(ground) = &mut graph.machines[0].states[0].plays else { unreachable!() };
+        ground.footwork = Some(Footwork {
+            brake: ["idle".into(), "idle".into()],
+            launch: ["walk".into(), "walk".into()],
+            gaits: vec![FootworkGait { clip: "walk".into(), contact: 0.5 }; count],
+        });
+    };
+    set_gaits(&mut graph, crate::graph::MAX_BLEND_SAMPLES);
+    let program = graph.compile().unwrap();
+    assert_eq!(GraphProgram::read(&program.to_cooked().unwrap()).unwrap(), program);
+    set_gaits(&mut graph, crate::graph::MAX_BLEND_SAMPLES + 1);
+    let mut transition = graph.machines[0].transitions[3].clone();
+    transition.when = "grounded".into();
+    graph.machines[0].transitions = vec![transition; 65_536];
+    let issues = graph.check();
+    for path in [
+        r#"machines["locomotion"].states["ground"].plays.footwork.gaits"#,
+        r#"machines["locomotion"].transitions"#,
+    ] {
+        assert!(issues.iter().any(|issue| issue.path == path), "{path}: {issues:?}");
+    }
 }

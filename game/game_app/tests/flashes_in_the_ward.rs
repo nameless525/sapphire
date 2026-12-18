@@ -113,8 +113,10 @@ fn part() -> Result<(u32, u32), String> {
     };
     if let Some((from, to)) = raw.split_once("..") {
         return match (from.trim().parse::<u32>(), to.trim().parse::<u32>()) {
-            (Ok(from), Ok(to)) if from + RATE <= to => Ok((from, to)),
-            _ => Err(format!("SAPPHIRE_FLASH_PART: {raw:?} isn't <from>..<to>, a second or more")),
+            (Ok(from), Ok(to)) if from < WALK_FRAMES && to.saturating_sub(from) >= RATE => Ok((from, to)),
+            _ => Err(format!(
+                "SAPPHIRE_FLASH_PART: {raw:?} isn't <from>..<to> starting within the walk and spanning a second or more"
+            )),
         };
     }
     let parsed = raw
@@ -122,8 +124,14 @@ fn part() -> Result<(u32, u32), String> {
         .and_then(|(i, n)| Some((i.trim().parse::<u32>().ok()?, n.trim().parse::<u32>().ok()?)));
     match parsed {
         Some((i, n)) if (1..=n).contains(&i) => {
-            let from = (i - 1) * WALK_FRAMES / n;
-            let to = if i == n { u32::MAX } else { i * WALK_FRAMES / n };
+            if n > WALK_FRAMES {
+                return Err(format!(
+                    "SAPPHIRE_FLASH_PART: cannot split {WALK_FRAMES} frames into {n} nonempty parts"
+                ));
+            }
+            let boundary = |part| (u64::from(part) * u64::from(WALK_FRAMES) / u64::from(n)) as u32;
+            let from = boundary(i - 1);
+            let to = if i == n { u32::MAX } else { boundary(i) };
             Ok((from, to))
         }
         _ => Err(format!("SAPPHIRE_FLASH_PART: {raw:?} isn't <i>/<n> with 1 <= i <= n, or <from>..<to>")),

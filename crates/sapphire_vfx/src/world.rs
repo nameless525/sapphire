@@ -215,9 +215,10 @@ struct Slot {
     firing: u8,
     /// What its stateless emitters seed from in place of its slot and generation ([`VfxWorld::set_key`], M6 N16).
     key: Option<u32>,
-    /// The world's clock as it began, where its stateless emitters age from that clock ([`VfxWorld::set_world_aged`],
-    /// M6 N16) rather than from its own start.
-    world_aged: Option<f64>,
+    /// Endless stateless emitters count from the world clock, including their stop (see
+    /// [`VfxWorld::set_world_aged`]). Finite emitters still use the local clock.
+    world_aged: bool,
+    world_stop: f64,
     /// Its stateless emitters draw every second slot however near it is ([`VfxWorld::set_thinned`], M6 N16).
     thinned: bool,
     /// It plays thinned past its tier's stop line, never stopped ([`VfxWorld::keep_in_sight`], M6 H8b).
@@ -225,6 +226,16 @@ struct Slot {
 }
 
 impl Slot {
+    /// Read both times on the same clock and wrap them together before testing the last live particle.
+    fn stateless_age(&self, emitter: &StatelessEmitter, clock: f64, back: f32) -> (f32, Option<f32>) {
+        if self.world_aged && emitter.is_endless() {
+            emitter.wrapped_age(clock - f64::from(back), self.stopped.then_some(self.world_stop))
+        } else {
+            emitter
+                .wrapped_age(f64::from(self.age - back), self.stopped.then_some(f64::from(self.stopped_at)))
+        }
+    }
+
     fn retire(&mut self, index: u16, rings: &mut [TrailRing], free_slots: &mut Vec<u16>, effects: &mut u32) {
         if let Some(trail) = self.trail {
             rings[usize::from(trail)].live = false;
@@ -263,7 +274,8 @@ impl Slot {
             tint: Vec3::ONE,
             firing: u8::MAX,
             key: None,
-            world_aged: None,
+            world_aged: false,
+            world_stop: 0.0,
             thinned: false,
             in_sight: false,
             level: VfxLevel::Whole,
@@ -938,9 +950,8 @@ impl VfxWorld {
     /// placement's draws every loop from that loop's start (after M6 Z3's review). Set it with [`Self::set_key`], as
     /// the effect begins; unset, as until then, changes no bit.
     pub fn set_world_aged(&mut self, handle: EffectHandle) {
-        let clock = self.world_clock;
         if let Some(slot) = self.slot_mut(handle) {
-            slot.world_aged = Some(clock - f64::from(slot.age));
+            slot.world_aged = true;
         }
     }
 
@@ -1003,11 +1014,13 @@ impl VfxWorld {
     /// Stops `handle`'s effect: no more emission or samples, and it ends when its particles and its
     /// trail have.
     pub fn stop(&mut self, handle: EffectHandle) {
+        let clock = self.world_clock;
         if let Some(slot) = self.slot_mut(handle)
             && !slot.stopped
         {
             slot.stopped = true;
             slot.stopped_at = slot.age;
+            slot.world_stop = clock;
         }
     }
 
@@ -1395,7 +1408,7 @@ impl VfxWorld {
                 None => slot.stopped || emitters_done(effect, slot, &links[usize::from(slot.effect)]),
             } && meshes_done(effect, slot)
                 && decals_done(effect, slot, budget)
-                && stateless_done(effect, slot);
+                && stateless_done(effect, slot, self.world_clock);
             if !done {
                 continue;
             }
@@ -1825,24 +1838,18 @@ impl VfxWorld {
         for &index in by_age.iter() {
             let slot = &mut slots[usize::from(index)];
             let Some(places) = stateless_of.get(usize::from(slot.effect)) else { continue };
-            let age = slot.age - unplayed * slot.step;
-            let stopped = slot.stopped.then_some(slot.stopped_at);
+            let back = unplayed * slot.step;
             for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
                 let emitter = &stateless[usize::from(entry)];
-                // What the instance ages by: the world's clock for a world-aged effect's endless emitter, read whole
-                // every frame so a step's sum never differs with when it began; else its own, as a finite emitter
-                // counts from its effect's start (a looped placement's from its loop's, after M6 Z3's review).
-                let aged = match slot.world_aged {
-                    Some(begun) if emitter.is_endless() => {
-                        (clock - f64::from(unplayed * slot.step), stopped.map(|stop| begun + f64::from(stop)))
-                    }
-                    _ => (f64::from(age), stopped.map(f64::from)),
-                };
-                if age < emitter.delay() || emitter.last_age(stopped).is_some_and(|last| age >= last) {
+                // Delay is local even for a late placement drawing the world's history.
+                if slot.age - back < emitter.delay() {
+                    continue;
+                }
+                let (age, stop) = slot.stateless_age(emitter, clock, back);
+                if emitter.last_age(stop).is_some_and(|last| age >= last) {
                     continue;
                 }
                 if slot.level == VfxLevel::Stopped {
-                    let (age, stop) = emitter.wrapped_age(aged.0, aged.1);
                     let placement = &slot.placement;
                     let mut unseen =
                         StatelessInstance::new(placement.position, placement.rotation, age, 0, 0)
@@ -1869,7 +1876,6 @@ impl VfxWorld {
                         at
                     }
                 };
-                let (age, stop) = emitter.wrapped_age(aged.0, aged.1);
                 let placement = &slot.placement;
                 let (from, generation) =
                     slot.key.map_or((index, slot.generation.wrapping_sub(slot.begun)), |key| (KEYED, key));
@@ -2339,13 +2345,11 @@ fn meshes_done(effect: &Effect, slot: &Slot) -> bool {
 /// Whether every stateless emitter of `effect` (M6 N8a) can show nothing more: its effect keeps its place until its
 /// delay, its births' end or its stop and its longest life have gone by (M6 N9), what the GPU draws it for. An
 /// endless one plays until it's stopped. Allocates nothing.
-fn stateless_done(effect: &Effect, slot: &Slot) -> bool {
-    let stopped = slot.stopped.then_some(slot.stopped_at);
-    effect
-        .emitters
-        .iter()
-        .filter_map(EmitterDesc::stateless)
-        .all(|form| form.last_age(stopped).is_some_and(|last| slot.age >= last))
+fn stateless_done(effect: &Effect, slot: &Slot, clock: f64) -> bool {
+    effect.emitters.iter().filter_map(EmitterDesc::stateless).all(|form| {
+        let (age, stop) = slot.stateless_age(&form, clock, 0.0);
+        form.last_age(stop).is_some_and(|last| age >= last)
+    })
 }
 
 /// Whether every CPU emitter of `effect` has nothing left to emit.

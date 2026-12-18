@@ -1870,3 +1870,30 @@ fn ending_a_play_frees_all_its_layers_and_invalidates_the_handle() {
     assert_eq!(world.stats().dropped_trails, 0);
     assert_eq!(world.stats().particles, 2);
 }
+
+#[test]
+fn world_aged_motes_stop_on_the_same_clock_they_draw_on() {
+    let effect = endless_motes();
+    let emitter = effect.emitters[0].stateless().unwrap();
+    let budget = VfxBudget { max_effects: 1, ..VfxBudget::WORLD_DESKTOP_HIGH };
+    let mut world = world_of(vec![effect], budget);
+    world.advance(&OwnerSteps { world: 1200.0, owners: &[] });
+    let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    world.set_world_aged(handle);
+    world.advance(&OwnerSteps { world: 2400.0, owners: &[] });
+    for tick in 1..=600 {
+        world.advance(&ALL_RUN);
+        if tick == 300 || tick == 600 {
+            world.stop(handle);
+            let clock = 3600.0 + f64::from(tick) * f64::from(TICK);
+            let (_, stop) = emitter.wrapped_age(clock, Some(clock));
+            let instance = frame_of(&mut world).stateless[0];
+            assert_eq!(instance, instance.stopped_at(stop.unwrap()));
+            if tick == 300 {
+                assert!(world.resume(handle));
+            }
+        }
+    }
+    world.advance(&OwnerSteps { world: 1.1, owners: &[] });
+    assert!(!world.is_playing(handle));
+}

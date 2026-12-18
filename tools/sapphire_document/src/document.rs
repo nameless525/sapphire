@@ -509,14 +509,15 @@ where
         }
         let old = walk::get(old_root, &place)?;
         let value = self.read_as(old, path, literal)?;
-        let (old_text, new_text) =
-            (write::canonical(old, &self.registry)?, write::canonical(value.as_ref(), &self.registry)?);
+        // A literal may change only its spelling. Keep the two spellings through gesture
+        // compression and journal recovery. Its guard still compares canonical values.
+        let old_text = node.text(&self.text).to_owned();
         let guard = spans::timed(Part::Looks, || self.guard_at(path, &place))?;
         let record = |comments_lost| ChangeRecord {
             path: path.clone(),
             op: Op::Set,
             old: Some(old_text.clone()),
-            new: Some(new_text.clone()),
+            new: Some(literal.to_owned()),
             comments_lost,
             rewrote_whole: false,
             guard: guard.clone(),
@@ -1359,17 +1360,20 @@ where
             let HistoryStep { label, records, .. } = step;
             // A step goes back as one step.
             self.begin_gesture(&label);
-            let mut refused_owners = Vec::new();
+            let mut checked = std::collections::HashSet::new();
             for record in records {
-                // Absorption keeps one guard per owner in a gesture. A later record whose guard
-                // was absorbed depends on that first replay having succeeded.
-                let result = if record.guard_absorbed && refused_owners.contains(&record.guard.owner) {
-                    Err(Refused::Document(format!("an earlier edit of `{}` was refused", record.guard.owner)))
+                // Older journals could absorb a positional guard into an unguarded insertion.
+                // Require a successful check, even when no replay has failed yet.
+                let owner = &record.guard.owner;
+                let result = if record.guard_absorbed && !checked.contains(owner) {
+                    Err(Refused::Document(format!("no successful earlier check of `{owner}`")))
                 } else {
                     self.replay(&label, &record)
                 };
-                if result.is_err() && !refused_owners.contains(&record.guard.owner) {
-                    refused_owners.push(record.guard.owner.clone());
+                if result.is_err() {
+                    checked.remove(owner);
+                } else if record.guard.was.is_some() {
+                    checked.insert(owner.clone());
                 }
                 match result {
                     Ok(_) => rebased.kept += 1,
@@ -1419,7 +1423,24 @@ where
         match record.op {
             Op::Set => {
                 let new = record.new.as_deref().ok_or_else(|| stale("a set with no value".to_owned()))?;
-                self.set_text(label, path, new)
+                if self.set_text(label, path, new)? == Outcome::Changed {
+                    return Ok(Outcome::Changed);
+                }
+                // Same value. A spelling-only edit may be reapplied if nobody else
+                // changed the original spelling. Older records kept no such distinction.
+                let parsed = self.ready()?;
+                let root = parsed.value.as_partial_reflect();
+                let (node, taken) = walk::place(root, body(&parsed.tree), &self.text, path)?;
+                let now = node.text(&self.text);
+                if taken == path.steps().len() && record.old.as_deref() != Some(new) {
+                    if now == new {
+                        return Ok(Outcome::Unchanged);
+                    }
+                    if Some(now) == record.old.as_deref() {
+                        return self.set_literal(label, path, new);
+                    }
+                }
+                Err(stale(format!("the spelling of `{path}` could not be carried")))
             }
             Op::Insert { at } => {
                 let new =

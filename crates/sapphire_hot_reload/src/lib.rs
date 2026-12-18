@@ -92,6 +92,8 @@ pub struct Changes {
     /// Packs to remount, by name: `<name>.spack` in the content root changed (rewritten, renamed
     /// into place or removed), or one of its parts' files (`<name>.<part>.spack`, M6 K2), once a pack.
     pub packs: Vec<String>,
+    /// Each changed physical pack file, by stem, before grouping parts for a remount.
+    pub pack_stems: Vec<String>,
     /// The renderer's shader sources as they are now, when a WGSL file changed: every file's
     /// text, read again, a file that couldn't be read keeping the text it had.
     pub shaders: Option<ShaderSources>,
@@ -198,10 +200,13 @@ impl Watched {
             if Some(*watch) == self.packs
                 && pack
                 && let Some(stem) = name.file_stem().and_then(|stem| stem.to_str())
-                && let (pack, _) = pack_of_part(stem)
-                && !changes.packs.iter().any(|known| known == pack)
+                && !changes.pack_stems.iter().any(|known| known == stem)
             {
-                changes.packs.push(pack.to_owned());
+                changes.pack_stems.push(stem.to_owned());
+                let (pack, _) = pack_of_part(stem);
+                if !changes.packs.iter().any(|known| known == pack) {
+                    changes.packs.push(pack.to_owned());
+                }
             }
             if self.shaders.as_ref().is_some_and(|(shaders, _)| shaders == watch)
                 && name.to_str().and_then(ShaderFile::from_file_name).is_some()

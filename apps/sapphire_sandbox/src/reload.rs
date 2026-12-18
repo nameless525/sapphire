@@ -87,6 +87,25 @@ pub(crate) fn light_rigs_source(options: &crate::options::Options) -> PathBuf {
     }
 }
 
+/// A push shadows one physical file. Report every shadowed file, but still remount a pack
+/// once if a different part of it changed on disk in the same poll.
+fn disk_packs(
+    mut packs: Vec<String>,
+    mut stems: Vec<String>,
+    mut shadowed: impl FnMut(&str) -> Option<String>,
+    errors: &mut Vec<String>,
+) -> Vec<String> {
+    stems.retain(|stem| match shadowed(stem) {
+        None => true,
+        Some(warning) => {
+            errors.push(warning);
+            false
+        }
+    });
+    packs.retain(|pack| stems.iter().any(|stem| sapphire_assets::pack::pack_of_part(stem).0 == pack));
+    packs
+}
+
 /// Match the directory watcher and preserve the leaf name, including through atomic saves.
 fn watched_path(path: &Path) -> PathBuf {
     let Some(name) = path.file_name() else { return path.to_owned() };
@@ -217,18 +236,15 @@ impl Reload {
     pub fn update(&mut self, changes: &[AssetChange], frame: DocumentFrame<'_>, shaders: &mut ShaderEdits) {
         let DocumentFrame { content, renderer, gpu, scene, fight, tuning, host } = frame;
         let Some(hot) = &mut self.hot else { return };
-        let Changes { packs, shaders: new_shaders, documents, mut errors } = hot.poll();
+        let Changes { packs, pack_stems, shaders: new_shaders, documents, mut errors } = hot.poll();
         if packs.is_empty() && new_shaders.is_none() && documents.is_empty() && errors.is_empty() {
             self.complete_round(changes, errors);
             return;
         }
         profiling::scope!("hot reload");
+        let live = content.live_packs();
+        let packs = disk_packs(packs, pack_stems, |stem| cook_not_in_use(&live, stem), &mut errors);
         for pack in &packs {
-            // Live link's push is what the app reads: a remount would find nothing changed.
-            if let Some(warning) = cook_not_in_use(&content.live_packs(), pack) {
-                errors.push(warning);
-                continue;
-            }
             // A pack the app never mounted is no concern of its.
             if !content.is_mounted(pack) {
                 continue;
@@ -358,6 +374,27 @@ mod tests {
             vec![(Document::Camera, camera), (Document::Camera, also), (Document::Camera, copy)],
         );
         assert_eq!(reload.documents.iter().filter(|(_, doc, _)| *doc == Document::Camera).count(), 2);
+    }
+
+    #[test]
+    fn only_the_pushed_parts_disk_edit_is_shadowed() {
+        for pushed in ["zone", "zone.1"] {
+            for changed in [vec!["zone"], vec!["zone.1"], vec!["zone", "zone.1"]] {
+                let mut errors = Vec::new();
+                let reload = disk_packs(
+                    vec!["zone".to_owned()],
+                    changed.iter().map(|stem| (*stem).to_owned()).collect(),
+                    |stem| (stem == pushed).then(|| stem.to_owned()),
+                    &mut errors,
+                );
+                assert_eq!(errors.len(), usize::from(changed.contains(&pushed)));
+                if changed.iter().any(|stem| *stem != pushed) {
+                    assert_eq!(reload, ["zone"]);
+                } else {
+                    assert!(reload.is_empty());
+                }
+            }
+        }
     }
 
     #[test]

@@ -177,6 +177,10 @@ fn removed_and_renamed_files_are_changes() {
     let changes_made =
         changes(&mut reload, &[(packs_watch, "district.2.spack"), (packs_watch, "district.1.spack")]);
     assert_eq!(changes_made.packs, ["district"]);
+    assert_eq!(changes_made.pack_stems, ["district.2", "district.1"]);
+    let both = changes(&mut reload, &[(packs_watch, "district.spack"), (packs_watch, "district.1.spack")]);
+    assert_eq!(both.packs, ["district"]);
+    assert_eq!(both.pack_stems, ["district", "district.1"]);
 
     // A removed shader keeps the text it had, and says why.
     std::fs::remove_file(shaders.join("outline.wgsl")).unwrap();

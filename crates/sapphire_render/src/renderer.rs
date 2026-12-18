@@ -4793,7 +4793,7 @@ impl Renderer {
         );
         // Grass's interaction buffer's frame (M6 W15b) before the shadows plan theirs, which keep the fresh cascades'
         // maps by where it moves a plant (M6 S1g).
-        let trail_remade = self.prepare_trail(device, queue, packet);
+        let press_remade = self.prepare_trail(device, queue, packet);
         let materials = &self.materials;
         let push =
             WindPush::new(&packet.wind, &self.settings).with_previous(self.wind.last_drawn(), &self.settings);
@@ -4838,7 +4838,7 @@ impl Renderer {
         if packet.main_view().is_some() {
             self.characters.receive(self.shadows.received());
         }
-        self.prepare_field(device, queue, packet, &push, trail_remade);
+        self.prepare_field(device, queue, packet, &push, press_remade);
 
         // The interface's pipelines (the held frame's too, where it may hold) with its first quads. On a lost device
         // nothing draws.
@@ -7475,8 +7475,8 @@ impl Renderer {
     /// Grass's interaction buffer's frame (M6 W15b), before the shadows plan theirs: the foliage field's pipelines
     /// where a shader edit or a tier change dropped them (the trail's refill among them), then the trail's writes from
     /// the packet, so the shadow plan keeps the fresh cascades' maps by where it moves a plant (M6 S1g,
-    /// `GrassTrail::stirred`). Whether the trail's textures were made again, which the world's frame group binds too
-    /// ([`Self::prepare_field`]).
+    /// `GrassTrail::stirred`). Whether the press replaced the trenches buffer bound by the world's
+    /// frame group ([`Self::prepare_field`]).
     fn prepare_trail(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, packet: &FramePacket) -> bool {
         let settings = self.settings.foliage_field;
         if settings.enabled && self.field.has_kinds() {
@@ -7508,11 +7508,11 @@ impl Renderer {
             },
         };
         let read = self.pipelines.trail();
+        let press_generation = self.field.trail().press().generation();
         self.field.prepare_trail(device, queue, &trail, read);
         // Entity foliage reads it through foliage's scene group, made again when the trail's textures are.
         let generation = self.field.trail().bindings().generation;
-        let remade = generation != self.scene_trail;
-        if remade {
+        if generation != self.scene_trail {
             self.scene_trail = generation;
             self.scene_bind_groups = create_scene_bind_groups(
                 device,
@@ -7524,19 +7524,19 @@ impl Renderer {
                 self.field.trail(),
             );
         }
-        remade
+        press_generation != self.field.trail().press().generation()
     }
 
     /// The foliage field's frame (M6 G2a), after grass's trail's ([`Self::prepare_trail`]) and the shadows': its
-    /// culling, levels and draws in the main view and each cascade drawn. `trail_remade`: the trail's textures were
-    /// made again this frame, which the world's frame group binds.
+    /// culling, levels and draws in the main view and each cascade drawn. `press_remade`: the world's frame group
+    /// needs to bind a new trenches buffer.
     fn prepare_field(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         packet: &FramePacket,
         push: &WindPush,
-        trail_remade: bool,
+        press_remade: bool,
     ) {
         let settings = self.settings.foliage_field;
         let materials = &self.materials;
@@ -7581,7 +7581,7 @@ impl Renderer {
         // Its chunks' light lists on the per-object path (M6 G2d), after the instances'.
         self.lights.set_field_lists(self.field.light_lists());
         // The world's frame group binds the press (M6 V8b).
-        if trail_remade {
+        if press_remade {
             self.rebuild_frame_bind_groups();
         }
     }

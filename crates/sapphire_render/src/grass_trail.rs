@@ -894,7 +894,7 @@ fn texture_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
 pub(crate) struct TrailBindings<'a> {
     pub views: &'a [wgpu::TextureView; 2],
     pub uniforms: &'a wgpu::Buffer,
-    /// Turned when the trail's textures or deep snow's press's buffer (M6 V8a) are made again.
+    /// Turned when the trail's textures are made again.
     pub generation: u64,
 }
 
@@ -957,12 +957,7 @@ impl GrassTrail {
 
     /// What the field's group binds.
     pub(crate) fn bindings(&self) -> TrailBindings<'_> {
-        TrailBindings {
-            views: &self.views,
-            uniforms: &self.uniforms,
-            // Both only turn, so their sum turns whenever either does.
-            generation: self.generation + self.press.generation(),
-        }
+        TrailBindings { views: &self.views, uniforms: &self.uniforms, generation: self.generation }
     }
 
     /// Which of the buffer's two textures holds this frame's trail (M6 V8c): the field's group made for it is the
@@ -1030,6 +1025,14 @@ impl GrassTrail {
         self.draws = false;
         self.turned = false;
         self.stirred_pending = true;
+        // A disabled tier releases the buffer even when there is no camera. A missing camera
+        // alone keeps the current allocation until a frame can draw again.
+        let wanted = if buffer { *settings } else { GrassTrailSettings { texels: 0, ..*settings } };
+        if wanted != self.settings && (wanted.texels == 0 || eye.is_some()) {
+            self.settings = wanted;
+            self.frames.reset();
+            self.fit(device, queue);
+        }
         let Some(eye) = eye.filter(|_| buffer || bodies_only) else {
             self.frames.reset();
             self.area.clear();
@@ -1045,12 +1048,6 @@ impl GrassTrail {
                 GrassTrailStats { pipelines: u32::from(self.pipeline.is_some()), ..self.stats_bytes() };
             return;
         };
-        let wanted = if buffer { *settings } else { GrassTrailSettings { texels: 0, ..*settings } };
-        if wanted != self.settings {
-            self.settings = wanted;
-            self.frames.reset();
-            self.fit(device, queue);
-        }
         let frame = self.frames.frame(&self.settings, time, eye, bodies, wind);
         self.frames.area(&mut self.area);
         self.frames.stirred(&mut self.stirred_made);

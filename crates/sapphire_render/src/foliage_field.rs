@@ -3435,8 +3435,15 @@ impl FoliageField {
         self.trail.press_mut().set_pipeline(theirs);
         next.trail.press_mut().set_pipeline(ours);
         std::mem::swap(&mut self.gpu.generation, &mut next.gpu.generation);
+        self.unbind();
+    }
+
+    fn unbind(&mut self) {
         self.gpu.group = None;
         self.gpu.bound = None;
+        if let Some(held) = &mut self.gpu.held {
+            held.group = None;
+        }
     }
 
     fn pipeline(&self, format: PositionFormat, piece: FieldPiece) -> Option<&wgpu::RenderPipeline> {
@@ -3475,6 +3482,12 @@ impl FoliageField {
         let bodies = || inputs.characters.iter().map(|character| &character.body);
         self.trail.prepare(device, queue, settings, read, inputs.time, inputs.eye, bodies(), inputs.wind);
         self.trail.prepare_press(device, queue, &inputs.press, inputs.eye, bodies());
+        // Release the previous textures even if the field draws nothing and skips its next upload.
+        if let Some((_, _, generation)) = &self.gpu.bound
+            && *generation != self.trail.bindings().generation
+        {
+            self.unbind();
+        }
     }
 
     /// Grass's interaction buffer (M6 W15b), which entity foliage reads too.

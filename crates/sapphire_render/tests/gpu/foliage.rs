@@ -2627,6 +2627,45 @@ fn a_load_that_may_storm_after_a_field_builds_nothing_at_its_first_deck() {
     assert!(after.foliage_field.chunks_drawn > 0, "and drawn");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn switching_grass_off_releases_its_grid_and_switching_back_refills_it() {
+    let mut harness = Harness::new(RenderSettings::default());
+    let plant = plant(&mut harness);
+    let kind = FieldKind {
+        mesh: plant,
+        casts_shadows: false,
+        ring_grass: true,
+        impostor: None,
+        vine: false,
+        palettes: 0,
+    };
+    harness.renderer.set_field_kinds(&[kind]).expect("grass");
+    let plants = [FieldInstance::new(Vec3::ZERO, 0, 128, 0, 0)];
+    let chunk =
+        FieldChunk { kind: 0, roots_min: Vec3::ZERO, roots_max: Vec3::ZERO, instances: &plants, far: false };
+    harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
+    harness.render();
+    let initial = harness.renderer.stats().grass_trail;
+    assert!(initial.bytes > 0);
+    for (grass_trail, bytes, refills) in
+        [(GrassTrailSettings::OFF, 0, 0), (GrassTrailSettings::default(), initial.bytes, 1)]
+    {
+        let settings = RenderSettings { grass_trail, ..*harness.renderer.settings() };
+        let mut build = harness.renderer.build_tier(&harness.gpu, settings).expect("builds");
+        for _ in 0..600 {
+            if build.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.renderer.take_tier(build, None).expect("taken");
+        harness.render();
+        let trail = harness.renderer.stats().grass_trail;
+        assert_eq!((trail.bytes, trail.refills), (bytes, refills));
+    }
+}
+
 /// A tier change builds the field's pipelines inside its own build, for the formats the live field held (M6 G2b),
 /// and keeps its plants: the new tier's first frame draws them and builds nothing.
 #[test]

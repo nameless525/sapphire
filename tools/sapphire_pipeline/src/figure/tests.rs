@@ -96,6 +96,25 @@ fn a_loft_faces_outward_and_its_mirror_across_x() {
 }
 
 #[test]
+fn mirrored_prefixes_bind_the_same_joints_as_the_exact_names() {
+    for side in ["l", "r"] {
+        let mut figure = small();
+        let selectors = [format!("upperarm.{side}"), format!("lowerarm.{side}")];
+        let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+        arm.bones = selectors.to_vec();
+        let exact = build(&figure).unwrap().to_glb();
+        let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+        arm.bones = selectors.map(|name| format!("{name}*")).to_vec();
+        assert!(build(&figure).unwrap().to_glb() == exact, "side {side}");
+    }
+    let mut figure = small();
+    let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+    arm.bones = vec!["upperleg.l*".into()];
+    let Err(error) = build(&figure) else { panic!("the right leg is missing") };
+    assert!(error.to_string().contains("upperleg.r*"), "{error}");
+}
+
+#[test]
 fn its_uvs_lie_in_their_regions_cells() {
     let figure = small();
     let built = build(&figure).unwrap();

@@ -542,12 +542,14 @@ fn influences(rig: &Rig, bones: &[usize], blend: f32, point: Vec3) -> ([u16; 4],
     (joints, weights)
 }
 
-/// The name a joint takes across X: `.l` and `.r` swapped.
+/// Mirror the selector before expanding it, so a sided prefix names the other chain.
 fn mirrored(name: &str) -> String {
-    if let Some(stem) = name.strip_suffix(".l") {
-        format!("{stem}.r")
-    } else if let Some(stem) = name.strip_suffix(".r") {
-        format!("{stem}.l")
+    let selector = name.strip_suffix('*').unwrap_or(name);
+    let wildcard = &name[selector.len()..];
+    if let Some(stem) = selector.strip_suffix(".l") {
+        format!("{stem}.r{wildcard}")
+    } else if let Some(stem) = selector.strip_suffix(".r") {
+        format!("{stem}.l{wildcard}")
     } else {
         name.to_owned()
     }

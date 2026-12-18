@@ -804,6 +804,8 @@ pub struct AudioSystem<B: AudioBackend> {
     mix: MixState,
     /// Each bus as last sent, by place.
     sent: Vec<SentBus>,
+    /// Apply the saved music level before the first voice or score starts on a fresh mix.
+    prime_music: bool,
     /// Each ducking rule's level this frame, 0 to 1.
     levels: Vec<f32>,
     /// The mouth curves of the sounds that have one, which ducking rules follow (M6 U2).
@@ -878,6 +880,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             groups: Vec::new(),
             emitters: Vec::with_capacity(MAX_EMITTERS),
             sent: sent_of(&plain),
+            prime_music: true,
             levels: Vec::new(),
             mix: MixState::new(&plain),
             mouths: HashMap::new(),
@@ -933,6 +936,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.music.forget_playing();
         self.mix = MixState::new(mix);
         self.sent = sent_of(mix);
+        self.prime_music = true;
         self.levels = vec![0.0; mix.ducking.len()];
         self.groups.clone_from(&mix.groups);
         self.reverbs.clone_from(&mix.reverbs);
@@ -1507,6 +1511,16 @@ impl<B: AudioBackend> AudioSystem<B> {
         let suspended = self.background || self.interrupted;
         let state = if suspended { DeviceState::Suspended } else { self.stats.device.state };
         self.parameters = frame.parameters;
+        if self.prime_music {
+            self.prime_music = false;
+            let music = BusId::category(Bus::Music);
+            let sent = &mut self.sent[music.index()];
+            let gain = add_db(sent.gain_db, self.bus_volume_db[Bus::Music.index()]);
+            if gain != sent.gain_db {
+                self.backend.set_bus_gain(music, gain, Duration::ZERO);
+                sent.gain_db = gain;
+            }
+        }
 
         if state == DeviceState::Running {
             self.reap_voices();

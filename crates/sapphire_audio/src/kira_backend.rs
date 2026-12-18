@@ -26,7 +26,7 @@
 //! master (M6 U10, `master`): the player's dynamic range and the look-ahead limiter, after everything, the room's
 //! reverb included, which ends in the main track beside the mix's master.
 //!
-//! Each bus's track ends in a meter (M6 U12b, `meter`), which reads its level before the bus's gain and writes
+//! Each bus has a meter (M6 U12b, `meter`), which reads its level before the bus's gain and writes
 //! nothing back.
 
 use std::collections::HashMap;
@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kira::clock::{ClockHandle, ClockSpeed, ClockTime};
+use kira::command::{CommandReader, CommandWriter, command_writer_and_reader};
 use kira::effect::compressor::CompressorBuilder;
 use kira::effect::eq_filter::{EqFilterBuilder, EqFilterKind};
 use kira::effect::filter::{FilterBuilder, FilterHandle, FilterMode};
@@ -42,6 +43,7 @@ use kira::effect::{Effect, EffectBuilder};
 use kira::info::Info;
 use kira::track::{MainTrackBuilder, SendTrackBuilder, SendTrackHandle, TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Capacities, Decibels, Frame, Mix as Share, StartTime, Tween};
+use kira::{Parameter, Value};
 use sapphire_assets::AssetId;
 use sapphire_assets::cue::{Bus, SILENCE_DB};
 use sapphire_assets::mix::{BusEffect, EqKind, Mix, OutputProfile, Reverb};
@@ -82,6 +84,41 @@ struct BusTrack {
     filter: Option<FilterHandle>,
     open: bool,
     meter: Arc<BusMeter>,
+    music_gain: Option<CommandWriter<(Decibels, Duration)>>,
+}
+
+/// A track interpolates from its previous volume even for a zero-duration change, leaking a block
+/// of music at startup. Give music its own fader after the meter so a saved level can start exactly
+/// there. Live changes keep the same interpolation as the track.
+struct MusicGain {
+    gain: Parameter<Decibels>,
+    change: CommandReader<(Decibels, Duration)>,
+}
+
+impl Effect for MusicGain {
+    fn process(&mut self, input: &mut [Frame], dt: f64, info: &Info<'_>) {
+        if let Some((level, fade)) = self.change.read() {
+            if fade.is_zero() {
+                self.gain = Parameter::new(Value::Fixed(level), level);
+            } else {
+                self.gain.set(Value::Fixed(level), tween(fade));
+            }
+        }
+        let frames = input.len() as f64;
+        self.gain.update(dt * frames, info);
+        if self.gain.previous_value() == self.gain.value() {
+            let gain = self.gain.value().as_amplitude();
+            if gain != 1.0 {
+                for frame in input {
+                    *frame *= gain;
+                }
+            }
+        } else {
+            for (index, frame) in input.iter_mut().enumerate() {
+                *frame *= self.gain.interpolated_value((index + 1) as f64 / frames).as_amplitude();
+            }
+        }
+    }
 }
 
 /// What a [`Mix`] made: the master, every bus under it, the room's reverb, and which profile each of the master's
@@ -312,9 +349,10 @@ fn build_mix<O: Output>(
     for (place, bus) in mix.buses.iter().enumerate() {
         let children = (place + 1..mix.buses.len()).filter(|&other| mix.parent(other) == Some(place)).count();
         // A score's stems, the last one's fading out, and a transition's while the stems it left end (M6 U9).
-        let stems = if place == BusId::category(Bus::Music).index() { 3 * MAX_STEMS } else { 0 };
+        let music = place == BusId::category(Bus::Music).index();
+        let stems = if music { 3 * MAX_STEMS } else { 0 };
         let mut builder = TrackBuilder::new()
-            .volume(Decibels(bus.volume_db))
+            .volume(if music { Decibels::IDENTITY } else { Decibels(bus.volume_db) })
             .sound_capacity(MAX_SLOTS + stems)
             .sub_track_capacity(children);
         let filtered = mix
@@ -329,15 +367,21 @@ fn build_mix<O: Output>(
         for effect in &bus.effects {
             builder.add_built_effect(build_effect(effect));
         }
-        // Last, so it reads what the bus's effects made of it: it writes nothing back.
+        // Read after the bus effects, before the fader.
         let meter = Arc::new(BusMeter::default());
         builder.add_effect(MeterBuilder(Arc::clone(&meter)));
+        let music_gain = music.then(|| {
+            let (writer, change) = command_writer_and_reader();
+            let gain = Parameter::new(Value::Fixed(Decibels(bus.volume_db)), Decibels::IDENTITY);
+            builder.add_built_effect(Box::new(MusicGain { gain, change }));
+            writer
+        });
         let parent = match mix.parent(place) {
             Some(parent) => &mut buses[parent].track,
             None => &mut master,
         };
         let track = parent.add_sub_track(builder).ok()?;
-        buses.push(BusTrack { track, filter, open: true, meter });
+        buses.push(BusTrack { track, filter, open: true, meter, music_gain });
     }
     Some(MixTracks {
         profiles: mix.profiles.iter().map(|profile| (profile.profile, profile.volume_db)).collect(),
@@ -622,7 +666,11 @@ impl<O: Output> AudioBackend for KiraBackend<O> {
 
     fn set_bus_gain(&mut self, bus: BusId, gain_db: f32, fade: Duration) {
         if let Some(bus) = self.bus(bus) {
-            bus.track.set_volume(Decibels(gain_db), tween(fade));
+            if let Some(music) = &mut bus.music_gain {
+                music.write((Decibels(gain_db), fade));
+            } else {
+                bus.track.set_volume(Decibels(gain_db), tween(fade));
+            }
         }
     }
 

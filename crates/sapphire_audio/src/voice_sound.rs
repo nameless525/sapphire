@@ -552,6 +552,9 @@ struct VoiceSound {
     owed: usize,
     playhead: Playhead,
     gain_db: Parameter<f32>,
+    /// The latest unclocked gain. A held track still reads commands, but skips processing.
+    gain_target: Option<f32>,
+    processed: bool,
     pan: Parameter<f32>,
     pitch: Parameter<f32>,
     cutoff_hz: Parameter<f32>,
@@ -600,6 +603,8 @@ impl SoundData for Voice {
                 behind: None,
             },
             gain_db: fixed(params.gain_db),
+            gain_target: None,
+            processed: true,
             pan: fixed(params.pan),
             pitch: fixed(params.pitch),
             cutoff_hz: fixed(cutoff_of(params.low_pass_hz)),
@@ -704,6 +709,8 @@ impl VoiceSound {
 impl Sound for VoiceSound {
     fn on_start_processing(&mut self) {
         if let Some(Set { params, tween }) = self.set.read() {
+            self.gain_target =
+                matches!(tween.start_time, kira::StartTime::Immediate).then_some(params.gain_db);
             self.gain_db.set(Value::Fixed(params.gain_db), tween);
             self.pan.set(Value::Fixed(params.pan), tween);
             self.pitch.set(Value::Fixed(params.pitch), tween);
@@ -711,6 +718,17 @@ impl Sound for VoiceSound {
             self.send_db.set(Value::Fixed(params.send_db), tween);
             self.opening = !params.low_pass_hz.is_finite();
         }
+        // A whole callback passed without processing the voice. Set both ends of the next
+        // ramp while the track is held, including the gain that feeds the room.
+        if !self.processed
+            && let Some(gain) = self.gain_target.take()
+        {
+            self.gain_db = Parameter::new(Value::Fixed(gain), gain);
+            if let Some(last) = &mut self.last {
+                last.amplitude = Decibels(gain).as_amplitude();
+            }
+        }
+        self.processed = false;
         if let Some(Freeze { frozen, fade }) = self.freeze.read() {
             match (frozen, self.state) {
                 (true, State::Playing | State::Pausing) => {
@@ -734,6 +752,7 @@ impl Sound for VoiceSound {
     }
 
     fn process(&mut self, out: &mut [Frame], dt: f64, info: &Info<'_>) {
+        self.processed = true;
         let length = dt * out.len() as f64;
         self.gain_db.update(length, info);
         self.pan.update(length, info);
@@ -776,7 +795,10 @@ impl Sound for VoiceSound {
             // Holding its place, a fade to a pause or a stop is there at once; a stream that can't go on ends.
             match self.state {
                 _ if how == SitOut::Broken => self.set_state(State::Stopped),
-                State::Pausing => self.set_state(State::Paused),
+                State::Pausing => {
+                    self.playhead.fade = 0.0;
+                    self.set_state(State::Paused);
+                }
                 State::Stopping => self.set_state(State::Stopped),
                 _ => {}
             }

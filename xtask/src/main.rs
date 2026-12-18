@@ -337,7 +337,8 @@ Options:
                  Build the app with these Cargo features (comma-separated), such as `dev`
                  for the debug overlay.
   --exe <path>   Use a prebuilt executable of the app instead of building one
-                 (desktop, macos, ios-sim and ios).
+                 (desktop, macos, ios-sim and ios). Match the build's --app and --features
+                 for NOTICES.txt. See docs/m6-handoff.md for the optional build record.
   --dry-run      Build and bundle, then print the launch commands instead of running them.
   --show         ios-sim: also show the simulator in Simulator.app.
   --identity <name or SHA-1>, --profile <file.mobileprovision>

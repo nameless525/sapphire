@@ -433,6 +433,72 @@ fn check_build_options(platform: Platform, options: &Options) -> anyhow::Result<
     Ok(())
 }
 
+/// A prebuilt executable's optional build record. The notices are computed for this checkout
+/// and these options, so reject a record that describes another build or a replaced executable.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Prebuilt {
+    app: String,
+    target: String,
+    features: std::collections::BTreeSet<String>,
+    commit: String,
+    blob: String,
+}
+
+fn check_prebuilt(exe: &Path, app: &App, target: Option<&str>, features: &[String]) -> anyhow::Result<()> {
+    let mut path = exe.as_os_str().to_owned();
+    path.push(".sapphire-build.json");
+    let path = Path::new(&path);
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!(
+                "warning: no {}. NOTICES.txt is unverified for --exe. Check that the binary matches \
+                 this revision, --app {}, target {} and --features {features:?}",
+                path.display(),
+                app.package,
+                target.unwrap_or("host")
+            );
+            return Ok(());
+        }
+        Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
+    };
+    let record: Prebuilt =
+        serde_json::from_slice(&bytes).with_context(|| format!("reading {}", path.display()))?;
+    let target = match target {
+        Some(target) => target.to_owned(),
+        None => notices::host_triple()?,
+    };
+    let commit =
+        workspace::output(Command::new("git").current_dir(workspace::root()).args(["rev-parse", "HEAD"]))?;
+    let blob = workspace::output(Command::new("git").args(["hash-object", "--no-filters", "--"]).arg(exe))?;
+    record
+        .check(&app.package, &target, features, commit.trim(), blob.trim())
+        .with_context(|| format!("--exe disagrees with {}", path.display()))
+}
+
+impl Prebuilt {
+    fn check(
+        &self,
+        app: &str,
+        target: &str,
+        features: &[String],
+        commit: &str,
+        blob: &str,
+    ) -> anyhow::Result<()> {
+        ensure!(self.app == app, "expected --app {}", self.app);
+        ensure!(self.target == target, "expected target {}", self.target);
+        ensure!(
+            self.features == features.iter().cloned().collect(),
+            "expected --features {:?}",
+            self.features
+        );
+        ensure!(self.commit == commit, "expected revision {}", self.commit);
+        ensure!(self.blob == blob, "executable bytes have changed");
+        Ok(())
+    }
+}
+
 /// The app's executable: `--exe` if given, else a fresh cargo build for `target` with the
 /// extra environment `env`.
 fn executable(
@@ -444,6 +510,7 @@ fn executable(
     match &options.exe {
         Some(exe) => {
             ensure!(exe.is_file(), "--exe {} is not a file", exe.display());
+            check_prebuilt(exe, app, target, &options.features)?;
             Ok(exe.clone())
         }
         None => workspace::build_binary(
@@ -876,6 +943,26 @@ mod tests {
             bundle_name: bundle_name.into(),
             display_name: DisplayName { en: "Game".into(), ja: "ゲーム".into() },
         }
+    }
+
+    #[test]
+    fn prebuilt_notices_must_match_the_build_record() {
+        let mut record: Prebuilt = serde_json::from_str(
+            r#"{
+            "app":"game_app", "target":"host", "features":["dev"], "commit":"abc", "blob":"def"
+        }"#,
+        )
+        .unwrap();
+        let dev = ["dev".to_owned()];
+        assert!(record.check(GAME, "host", &dev, "abc", "def").is_ok());
+        assert!(record.check(GAME, "host", &[], "abc", "def").is_err());
+        assert!(record.check(SANDBOX, "host", &dev, "abc", "def").is_err());
+        assert!(record.check(GAME, "other", &dev, "abc", "def").is_err());
+        assert!(record.check(GAME, "host", &dev, "aaa", "def").is_err());
+        assert!(record.check(GAME, "host", &dev, "abc", "ddd").is_err());
+        record.features.clear();
+        assert!(record.check(GAME, "host", &dev, "abc", "def").is_err());
+        assert!(record.check(GAME, "host", &[], "abc", "def").is_ok());
     }
 
     #[test]

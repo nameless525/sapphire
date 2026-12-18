@@ -153,7 +153,7 @@ pub fn for_build(app: &App, target: Option<&str>, features: &[String]) -> anyhow
 }
 
 /// The host's target triple, as `rustc` names it: what a build with no `--target` builds for.
-fn host_triple() -> anyhow::Result<String> {
+pub(super) fn host_triple() -> anyhow::Result<String> {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let info = workspace::output(Command::new(rustc).arg("-vV"))?;
     info.lines()

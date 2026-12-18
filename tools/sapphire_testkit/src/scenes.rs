@@ -69,6 +69,8 @@ const MAX_POLL: Duration = Duration::from_millis(50);
 pub struct Scene {
     /// The goldens' file stem.
     pub name: String,
+    /// Width and height required even when creating or replacing a reference.
+    pub dimensions: (u32, u32),
     /// The sandbox's arguments after `--capture <png>`: `--size` and `--capture-ticks` from the row, then its
     /// base's arguments and its own.
     pub args: Vec<String>,
@@ -644,11 +646,25 @@ fn run_scene(
         Ok(error(Status::Error, Some(family.clone()), what))
     };
 
+    let actual = match Image::read_png(&capture) {
+        Ok(image) => image,
+        Err(why) => return unreadable(why),
+    };
+    if (actual.width, actual.height) != scene.dimensions {
+        keep()?;
+        return Ok(error(
+            Status::Error,
+            Some(family),
+            format!(
+                "scene requires {:?}, got {}x{}. The capture is at {}",
+                scene.dimensions,
+                actual.width,
+                actual.height,
+                kept.display()
+            ),
+        ));
+    }
     if mode == Mode::Update {
-        // Read first: a capture cut short would pass for a golden until a run compared against it.
-        if let Err(why) = Image::read_png(&capture) {
-            return unreadable(why);
-        }
         fs::create_dir_all(&paths.goldens).map_err(|e| io_error("failed to create", &paths.goldens, e))?;
         fs::copy(&capture, &golden_path).map_err(|e| io_error("failed to write", &golden_path, e))?;
         eprintln!("updated  {} {:.1} s", golden_path.display(), seconds());
@@ -666,10 +682,8 @@ fn run_scene(
         return Ok(outcome(Status::NoGolden, in_ci.then_some(message)));
     }
 
-    let compared = Image::read_png(&golden_path).and_then(|golden| {
-        let actual = Image::read_png(&capture)?;
-        golden::compare(&golden, &actual, &scene.thresholds)
-    });
+    let compared =
+        Image::read_png(&golden_path).and_then(|golden| golden::compare(&golden, &actual, &scene.thresholds));
     let comparison = match compared {
         Ok(comparison) => comparison,
         Err(why) => return unreadable(why),
@@ -876,6 +890,7 @@ mod tests {
     fn scene(name: &str, args: &[&str]) -> Scene {
         Scene {
             name: name.to_owned(),
+            dimensions: (FAKE_SIDE, FAKE_SIDE),
             args: args.iter().map(|&arg| arg.to_owned()).collect(),
             thresholds: Thresholds::default(),
             ci_seconds: None,
@@ -1899,6 +1914,45 @@ mod tests {
                 &[("fake-missing-count", "error"), ("fake-chatty", status)],
             );
         }
+    }
+
+    #[test]
+    fn the_capture_must_match_the_row_even_on_update() {
+        let root = std::env::temp_dir().join(format!("sapphire_testkit_size_{}", std::process::id()));
+        let paths = Paths {
+            sandbox: PathBuf::from("unused"),
+            dev_sandbox: None,
+            content: PathBuf::from("unused"),
+            mobile: None,
+            goldens: root.join("goldens"),
+            out: root.join("out"),
+        };
+        fs::create_dir_all(&paths.goldens).unwrap();
+        let golden = paths.goldens.join("size.vulkan-lavapipe.png");
+        let row = |size: u32| {
+            let text = format!(
+                r#"(type:"sapphire::testkit::GoldenScenes",version:1,data:(scenes:[
+                (name:"size", ticks:1, size:"{size}x{size}")]))"#
+            );
+            fs::write(paths.goldens.join(document::FILE_NAME), text).unwrap();
+            scenes(&paths.goldens).unwrap()
+        };
+        let capture = |size, mode| {
+            let scenes = row(size);
+            let chosen = select(&scenes, Selection::All, LAVAPIPE).unwrap();
+            run_scenes(&chosen, &paths, mode, DEFAULT_SCENE_TIMEOUT, &|_| fake("chatty")).unwrap()
+        };
+        let large = FAKE_SIDE * 2;
+        assert!(capture(large, Mode::Update)[0].contains("scene requires"));
+        assert!(!golden.exists());
+        fake_image(large).write_png(&golden).unwrap();
+        let original = fs::read(&golden).unwrap();
+        assert!(capture(large, Mode::Update)[0].contains("scene requires"));
+        assert_eq!(fs::read(&golden).unwrap(), original);
+        assert!(paths.out.join("size.vulkan-lavapipe.actual.png").is_file());
+        assert!(capture(FAKE_SIDE, Mode::Update).is_empty());
+        assert!(capture(large, Mode::Compare)[0].contains("scene requires"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn check_fake_run(group: &str, mode: Mode, expected: &[(&'static str, &'static str)]) {

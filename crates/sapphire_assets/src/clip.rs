@@ -417,7 +417,7 @@ impl VectorRange {
         }
         bounds.map_or_else(Self::default, |(min, max)| Self {
             min,
-            step: [0, 1, 2].map(|axis| (max[axis] - min[axis]) / UNORM16_MAX),
+            step: [0, 1, 2].map(|axis| range_step(min[axis], max[axis])),
         })
     }
 
@@ -430,7 +430,7 @@ impl VectorRange {
     #[must_use]
     pub fn decode(&self, key: PackedVector) -> [f32; 3] {
         let key = key.get();
-        [0, 1, 2].map(|axis| self.min[axis] + f32::from(key[axis]) * self.step[axis])
+        [0, 1, 2].map(|axis| from_unorm16(key[axis], self.min[axis], self.step[axis]))
     }
 }
 
@@ -440,7 +440,7 @@ impl ArchivedVectorRange {
     #[must_use]
     pub fn decode(&self, key: PackedVector) -> [f32; 3] {
         let key = key.get();
-        [0, 1, 2].map(|axis| self.min[axis].to_native() + f32::from(key[axis]) * self.step[axis].to_native())
+        [0, 1, 2].map(|axis| from_unorm16(key[axis], self.min[axis].to_native(), self.step[axis].to_native()))
     }
 }
 
@@ -461,7 +461,7 @@ impl WeightRange {
             *min = min.min(value);
             *max = max.max(value);
         }
-        bounds.map_or_else(Self::default, |(min, max)| Self { min, step: (max - min) / UNORM16_MAX })
+        bounds.map_or_else(Self::default, |(min, max)| Self { min, step: range_step(min, max) })
     }
 
     /// The nearest key to `value`, which should lie inside the range (it is clamped).
@@ -472,7 +472,7 @@ impl WeightRange {
     /// The value `key` holds.
     #[must_use]
     pub fn decode(&self, key: u16) -> f32 {
-        self.min + f32::from(key) * self.step
+        from_unorm16(key, self.min, self.step)
     }
 }
 
@@ -481,12 +481,45 @@ impl ArchivedWeightRange {
     #[inline]
     #[must_use]
     pub fn decode(&self, key: u16) -> f32 {
-        self.min.to_native() + f32::from(key) * self.step.to_native()
+        from_unorm16(key, self.min.to_native(), self.step.to_native())
     }
 }
 
+// Keep ordinary cooks and samples bit-for-bit. Opposite finite endpoints can have a difference
+// larger than f32::MAX even when the step and every decoded value are representable.
+fn range_step(min: f32, max: f32) -> f32 {
+    let step = (max - min) / UNORM16_MAX;
+    if (min + UNORM16_MAX * step).is_finite() {
+        return step;
+    }
+    let wide = ((f64::from(max) - f64::from(min)) / f64::from(UNORM16_MAX)) as f32;
+    // Rounding the step up can place the final decoded key beyond f32::MAX.
+    if wide.is_finite() && !from_unorm16(u16::MAX, min, wide).is_finite() { wide.next_down() } else { wide }
+}
+
 fn to_unorm16(value: f32, min: f32, step: f32) -> u16 {
-    if step > 0.0 { ((value - min) / step).round().clamp(0.0, UNORM16_MAX) as u16 } else { 0 }
+    if step <= 0.0 {
+        return 0;
+    }
+    let delta = value - min;
+    if delta.is_finite() {
+        (delta / step).round() as u16
+    } else {
+        ((f64::from(value) - f64::from(min)) / f64::from(step)).round() as u16
+    }
+}
+
+#[inline]
+fn from_unorm16(key: u16, min: f32, step: f32) -> f32 {
+    let key = f32::from(key);
+    let value = min + key * step;
+    if value.is_finite() { value } else { key.mul_add(step, min) }
+}
+
+#[inline]
+fn interpolate(a: f32, b: f32, u: f32) -> f32 {
+    let delta = b - a;
+    if delta.is_finite() { a + delta * u } else { a * (1.0 - u) + b * u }
 }
 
 /// The blend of unit quaternions `a` and `b` along the short way around, by `u` and renormalized:
@@ -507,7 +540,7 @@ pub fn nlerp(a: [f32; 4], b: [f32; 4], u: f32) -> [f32; 4] {
 #[inline]
 #[must_use]
 pub fn lerp3(a: [f32; 3], b: [f32; 3], u: f32) -> [f32; 3] {
-    [0, 1, 2].map(|axis| a[axis] + (b[axis] - a[axis]) * u)
+    [0, 1, 2].map(|axis| interpolate(a[axis], b[axis], u))
 }
 
 /// Where a position falls among a track's keys, as offsets into the track.
@@ -565,7 +598,7 @@ pub enum ClipError {
          clip's end"
     )]
     KeyTicks { channel: &'static str, target: u16 },
-    #[error("the {channel} track of {target} has a range that isn't finite")]
+    #[error("the {channel} track of {target} has a nonfinite range or a negative step")]
     Range { channel: &'static str, target: u16 },
     #[error("rotation key {key} isn't a unit quaternion")]
     RotationKey { key: usize },
@@ -677,7 +710,7 @@ impl ArchivedClip {
         let span = key_span(&self.weight_ticks[first..first + count], position);
         let from = track.range.decode(self.weight_keys[first + span.from].to_native());
         let to = track.range.decode(self.weight_keys[first + span.to].to_native());
-        from + (to - from) * span.blend
+        interpolate(from, to, span.blend)
     }
 
     /// Checks every invariant in [`ClipError`]. [`Clip::read`] calls it.
@@ -714,8 +747,9 @@ impl ArchivedClip {
             let target = track.joint.to_native();
             let keys = (track.first.to_native(), track.count.to_native());
             check_track(channel, target, joints, keys, self.vector_ticks.as_slice(), end)?;
-            let range = track.range.min.iter().chain(&track.range.step).map(|c| c.to_native());
-            if range.chain(top(&track.range)).all(f32::is_finite) {
+            if (0..3).all(|axis| {
+                valid_range(track.range.min[axis].to_native(), track.range.step[axis].to_native())
+            }) {
                 Ok(())
             } else {
                 Err(ClipError::Range { channel, target })
@@ -733,7 +767,7 @@ impl ArchivedClip {
             let keys = (track.first.to_native(), track.count.to_native());
             check_track("weight", target, targets, keys, self.weight_ticks.as_slice(), end)?;
             let (min, step) = (track.range.min.to_native(), track.range.step.to_native());
-            if !(min.is_finite() && step.is_finite() && (min + UNORM16_MAX * step).is_finite()) {
+            if !valid_range(min, step) {
                 return Err(ClipError::Range { channel: "weight", target });
             }
         }
@@ -871,9 +905,8 @@ pub fn is_event_name(name: &str) -> bool {
     (1..=MAX_EVENT_NAME).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-/// Each axis's highest value in `range`, which must be finite too.
-fn top(range: &ArchivedVectorRange) -> [f32; 3] {
-    [0, 1, 2].map(|axis| range.min[axis].to_native() + UNORM16_MAX * range.step[axis].to_native())
+fn valid_range(min: f32, step: f32) -> bool {
+    min.is_finite() && step.is_finite() && step >= 0.0 && from_unorm16(u16::MAX, min, step).is_finite()
 }
 
 fn in_order(channel: &'static str, targets: impl Iterator<Item = u16>) -> Result<(), ClipError> {
@@ -996,6 +1029,33 @@ mod tests {
         assert_eq!(weights.encode(0.0), 0);
         assert_eq!(weights.encode(1.0), u16::MAX);
         assert!((weights.decode(weights.encode(0.5)) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tracks_spanning_opposite_finite_extremes_round_trip() {
+        for extent in [2e38, f32::MAX] {
+            let mut clip = sample();
+            let vector = VectorRange::enclosing([[-extent; 3], [extent; 3]]);
+            let weight = WeightRange::enclosing([-extent, extent]);
+            clip.translations[0].range = vector;
+            clip.weights[0].range = weight;
+            for (index, value) in [-extent, extent].into_iter().enumerate() {
+                clip.vector_keys[index] = vector.encode([value; 3]);
+                clip.weight_keys[index] = weight.encode(value);
+                assert!((weight.decode(clip.weight_keys[index]) - value).abs() <= weight.step);
+                assert_eq!(
+                    vector.decode(clip.vector_keys[index]),
+                    [weight.decode(clip.weight_keys[index]); 3]
+                );
+            }
+            let bytes = clip.to_cooked().unwrap();
+            let read = Clip::read(&bytes).unwrap();
+            for tick in [0.0, 15.0, 30.0] {
+                let sampled = read.weight(&read.weights[0], tick);
+                assert!(sampled.is_finite());
+                assert_eq!(read.vector(&read.translations[0], tick), [sampled; 3]);
+            }
+        }
     }
 
     #[test]
@@ -1274,6 +1334,16 @@ mod tests {
                 "a range whose top isn't finite",
                 |c| c.scales[0].range.step[0] = f32::MAX,
                 |e| matches!(e, ClipError::Range { channel: "scale", .. }),
+            ),
+            (
+                "a descending scale range",
+                |c| c.scales[0].range.step[0] = -1.0,
+                |e| matches!(e, ClipError::Range { channel: "scale", .. }),
+            ),
+            (
+                "a descending weight range",
+                |c| c.weights[0].range.step = -1.0,
+                |e| matches!(e, ClipError::Range { channel: "weight", .. }),
             ),
             (
                 "a weight range that isn't finite",

@@ -289,6 +289,14 @@ impl InFlight {
         running
     }
 
+    /// Dropped in the ring's BTreeMap order. Cancel a job before returning
+    /// to its coordinate could claim its plants as the replacement's.
+    fn drop_chunks(&self, dropped: &[[i32; 2]]) {
+        if !dropped.is_empty() {
+            self.forget(|chunk| dropped.binary_search(&chunk).is_ok());
+        }
+    }
+
     /// Forgets each chunk `which` picks that isn't yet handed over (M6 W14c: the ground under it changed): a take
     /// never hands its plants over, and a waiting take doesn't wait for it.
     fn forget(&self, which: impl Fn([i32; 2]) -> bool) {
@@ -500,6 +508,7 @@ impl ZoneGrass {
                     .all(|cell| bed.planned.binary_search(&cell).is_err() || cells.holds_set(cell))
         };
         self.ring.follow(eye, radius, budget, ready, &mut self.start, &mut self.dropped);
+        self.batches.drop_chunks(&self.dropped);
         for &chunk in &self.dropped {
             cells.remove_grass(bed.cell_of(chunk), chunk);
         }
@@ -649,6 +658,20 @@ mod tests {
         first.finish(0, (Vec::new(), 1));
         assert_eq!(took(&mut in_flight, false), (vec![1, 104, 507], 0));
         assert!(in_flight.is_empty());
+    }
+
+    #[test]
+    fn returning_to_a_dropped_coordinate_takes_only_the_new_job() {
+        let mut in_flight = InFlight::default();
+        let old = batch(0..1);
+        let new = batch(0..1);
+        in_flight.push(Arc::clone(&old));
+        in_flight.drop_chunks(&old.chunks);
+        in_flight.push(Arc::clone(&new));
+        old.finish(0, (Vec::new(), 1));
+        assert_eq!(took(&mut in_flight, false), (vec![], 1));
+        new.finish(0, (Vec::new(), 2));
+        assert_eq!(took(&mut in_flight, false), (vec![2], 0));
     }
 
     /// M6 W14c: a chunk placed on ground a push has since changed is forgotten, done or still running: a take never

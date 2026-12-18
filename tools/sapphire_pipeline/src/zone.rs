@@ -2910,6 +2910,44 @@ pub fn cook_navigation(
     Ok(cooked.into_vec())
 }
 
+/// Switching two spawners' patrols can leave the same splines in the navigation key.
+/// Check the approaches on every cook, even when the mesh came from the cache.
+pub(crate) fn patrol_warning(plan: &ZonePlan, bytes: &[u8]) -> Result<Option<String>, ZoneCookError> {
+    let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::with_capacity(bytes.len());
+    aligned.extend_from_slice(bytes);
+    let mesh = NavMesh::read(&aligned).map_err(|error| ZoneCookError::Navigation(error.into()))?;
+    let mut graph = NavGraph::new(mesh);
+    if let Some(terrain) = &plan.terrain {
+        graph = graph.with_ground_heights(Arc::new(terrain::FieldHeights(terrain.field()?)));
+    }
+    let document = plan.document();
+    let mut search = PathSearch::new(&graph, u32::MAX);
+    let mut warnings = Vec::new();
+    for (index, spawner) in document.spawners.iter().enumerate() {
+        let Some(name) = &spawner.patrol else { continue };
+        let Some(spline) = document.splines.iter().find(|spline| spline.name == *name) else { continue };
+        // Match gameplay's Patrols::start, including its first-in-spline tie break.
+        let start = Vec3::from_array(spawner.position);
+        let distance = |point: &[f32; 3]| {
+            let (x, z) = (point[0] - start.x, point[2] - start.z);
+            x * x + z * z
+        };
+        let nearest = spline.points.iter().min_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let Some(goal) = nearest else { continue };
+        // The bake already checks the locations and the walk between the spline's points.
+        if let Some(from) = graph.locate(start, Reach::CHARACTER)
+            && let Some(to) = graph.locate(Vec3::from_array(*goal), Reach::CHARACTER)
+            && search.find(&graph, from, to, &mut []).end == RouteEnd::Unreachable
+        {
+            warnings.push(format!(
+                "spawners[{index}].patrol (`{}`) cannot reach spline `{name}` at {goal:?}",
+                spawner.name
+            ));
+        }
+    }
+    Ok((!warnings.is_empty()).then(|| warnings.join("; ")))
+}
+
 /// Each patrol point not on `graph`, or with no way to it from the one before: what a document can't say for
 /// itself, so a walker can't be sent somewhere it would stand and stare. Every one, in order (M6 T11): a point
 /// after one off the mesh is held to a way from the last point that is on it, so one cook names both.

@@ -1304,7 +1304,8 @@ pub struct CookedAsset {
     pub ships_with: Vec<AssetId>,
     /// What the cook warns of it that its bytes leave out, on every cook of it, cooked, cached or up to date:
     /// why a ragdoll profile is the cook's none, so its kinds play their authored defeats (M6 A13), or what a
-    /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]). `cook` prints it as
+    /// zone's day or a material breaks of the look rule (M6 W23, [`zone::look_rule`]), or a spawner that
+    /// cannot reach its patrol. `cook` prints it as
     /// `warning: <source>: <this>`.
     pub warning: Option<String>,
     /// What the cook did to it past its source, when it cooked it here (neither from the cache nor up to
@@ -3843,6 +3844,9 @@ fn asset_warning(
     let SourceAsset { path, meta } = &planned.asset;
     match (&planned.part, &meta.importer) {
         (Part::Ragdoll, _) => ragdoll_warning(path, meta.id, &cooked()?, assets),
+        (Part::Navigation, _) if assets.zones[path].document().patrols().next().is_some() => {
+            zone::patrol_warning(&assets.zones[path], &cooked()?).map_err(zone_error(path))
+        }
         (Part::Own, ImportSettings::Zone(_)) => {
             Ok(zone::look_rule::zone_warning(path, assets.zones[path].document(), assets.files))
         }

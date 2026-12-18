@@ -1301,7 +1301,7 @@ impl CombatHud {
         // A two-point bar's field has too little margin for the rim and its antialiasing.
         // Give the rim room inside the shape, insetting the track back to the fill's bounds.
         let track = look.track(scale);
-        let inset = track.outline.min(bars.poise.height() * 0.5);
+        let inset = track.outline.min(bars.poise.height().min(bars.poise.width()) * 0.5);
         let pad = Vec2::splat(inset);
         let outer = Rect::new(bars.poise.min - pad, bars.poise.max + pad);
         painter.bar(outer, 0.0, (0.0, 1.0), track.grown(-inset));

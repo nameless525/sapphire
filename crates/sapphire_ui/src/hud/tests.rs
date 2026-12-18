@@ -262,6 +262,15 @@ fn empty_poise_tracks_keep_their_rims_outside_the_fill() {
     }
 }
 
+#[test]
+fn no_rim_remains_when_the_enemy_has_no_room_for_its_bars() {
+    let design = HudDesign { bars_gap: 640.0, ..*HudDesign::shipped() };
+    let layout = HudLayout::designed(UiMetrics::new(Vec2::new(640.0, 360.0), Insets::default()), &design);
+    assert_eq!(layout.enemy.poise.width(), 0.0);
+    let alone = draw(&layout, &HudValues { enemy: None, ..values() });
+    assert_eq!(draw(&layout, &values()).quads.len(), alone.quads.len());
+}
+
 /// A boss's bars draw in the boss's place, wider than a foe's, with an inked mark across its health for each
 /// phase it has room for, and none at either end of the bar (M3 B3).
 #[test]

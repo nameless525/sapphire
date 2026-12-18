@@ -3178,9 +3178,15 @@ mod tests {
             assert_eq!(plan.stats.moving_casters, 0);
         }
         let fresh = plan.casters[0].cascades & 0b0011;
-        assert_eq!(frame(&mut plan, 0.0), fresh, "the first calm pose");
+        // A cube can leave the third cascade when its wind margin shrinks.
+        // This is that cascade's turn, so its change of membership also earns a draw.
+        let windy = [plan.casters[0].cascades, plan.casters[1].cascades];
+        let calm = frame(&mut plan, 0.0);
+        let left = (windy[0] & !plan.casters[0].cascades) | (windy[1] & !plan.casters[1].cascades);
+        assert_eq!(left & !0b0100, 0);
+        assert_eq!(calm, fresh | left, "the first calm pose");
         plan.not_drawn();
-        assert_eq!(frame(&mut plan, 0.0), fresh, "the dropped calm draw is retried");
+        assert_eq!(frame(&mut plan, 0.0), calm, "the dropped calm draw is retried");
         assert_eq!(frame(&mut plan, 0.0), 0, "calm settles again");
     }
 

@@ -2445,6 +2445,9 @@ impl Ambient {
             composing = active.schedule.frame(keys, sky, faces, cube.caught_up, eye, &active.boxes);
             if composing != 0 {
                 block.compose = active.compose_uniforms(keys);
+                // Composition must see the scale for the ambient it is accepting, even if
+                // the last change was too small to project on its own (including a capture).
+                schedule.seen = sky;
                 if !*projected {
                     schedule.reproject();
                 }

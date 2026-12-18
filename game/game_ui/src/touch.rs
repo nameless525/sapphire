@@ -125,7 +125,11 @@ impl TouchControls {
     pub fn set_layout(&mut self, layout: HudLayout) {
         let old = self.layout.metrics.size;
         let new = layout.metrics.size;
-        if !new.is_finite() || new.min_element() <= 0.0 {
+        if !new.is_finite()
+            || new.min_element() <= 0.0
+            || !layout.stick.radius.is_finite()
+            || layout.stick.radius <= 0.
+        {
             return;
         }
         let old = Vec2::new(if old.x > 0.0 { old.x } else { 1.0 }, if old.y > 0.0 { old.y } else { 1.0 });
@@ -200,7 +204,7 @@ impl TouchControls {
     }
 
     /// One finger's event at `position` in UI points. Returns whether the controls took it: all
-    /// landings do, and every later event of a finger they know.
+    /// usable landings do, and every later event of a finger they know.
     pub fn touch(&mut self, at: Timestamp, finger: FingerId, phase: TouchPhase, position: Vec2) -> bool {
         self.fire_holds(at);
         let slot = self.touches.iter().position(|touch| touch.is_some_and(|t| t.finger == finger));
@@ -209,6 +213,15 @@ impl TouchControls {
                 // Its last release never came. What it held ends as if canceled.
                 if let Some(slot) = slot {
                     self.let_go(slot, at, ButtonEventKind::Canceled);
+                }
+                let size = self.layout.metrics.size;
+                let stick = self.layout.stick;
+                if !position.is_finite()
+                    || !size.is_finite()
+                    || size.min_element() <= 0.
+                    || (stick.zone.contains(position) && (!stick.radius.is_finite() || stick.radius <= 0.))
+                {
+                    return false;
                 }
                 self.land(at, finger, position);
                 true
@@ -220,8 +233,12 @@ impl TouchControls {
             }
             TouchPhase::Up => {
                 let Some(slot) = slot else { return false };
-                self.moved(slot, position);
-                self.let_go(slot, at, ButtonEventKind::Released);
+                if position.is_finite() {
+                    self.moved(slot, position);
+                    self.let_go(slot, at, ButtonEventKind::Released);
+                } else {
+                    self.let_go(slot, at, ButtonEventKind::Canceled);
+                }
                 true
             }
             // Where a finger was when the OS took it back says nothing about what it meant.
@@ -339,10 +356,16 @@ impl TouchControls {
     fn moved(&mut self, slot: usize, position: Vec2) {
         let Some(touch) = &mut self.touches[slot] else { return };
         let (owner, last, landed) = (touch.owner, touch.at, touch.landed);
+        if !(position - last).is_finite() || !(position - landed).is_finite() {
+            return;
+        }
         touch.at = position;
         match owner {
             Owner::Stick => {
                 let radius = self.layout.stick.radius;
+                if !radius.is_finite() || radius <= 0. {
+                    return;
+                }
                 let dead_zone = self.tuning.stick_dead_zone;
                 let stick = &mut self.pending.stick;
                 stick.thumb = position;
@@ -366,7 +389,10 @@ impl TouchControls {
             }
             Owner::Camera => {
                 let delta = position - last;
-                self.pending.camera_delta += Vec2::new(delta.x, -delta.y);
+                let next = self.pending.camera_delta + Vec2::new(delta.x, -delta.y);
+                if next.is_finite() {
+                    self.pending.camera_delta = next;
+                }
             }
             Owner::Nothing => {}
         }
@@ -414,7 +440,7 @@ impl TouchControls {
 /// the rim.
 fn stick_value(position: Vec2, dead_zone: f32) -> Vec2 {
     let length = position.length();
-    if length <= dead_zone || dead_zone >= 1.0 {
+    if !length.is_finite() || !dead_zone.is_finite() || length <= dead_zone.max(0.) || dead_zone >= 1.0 {
         return Vec2::ZERO;
     }
     position / length * ((length - dead_zone) / (1.0 - dead_zone)).min(1.0)

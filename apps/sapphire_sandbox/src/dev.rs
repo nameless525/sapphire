@@ -427,6 +427,7 @@ impl DevTools {
             camera: frame.scene.packet().main_view().map(|view| view.camera),
             debug_labels: &frame.scene.packet().debug.labels,
             screen_effects: Some(frame.scene.screen_effects()),
+            world_vfx: frame.scene.world_effect_stats().vfx,
             combat,
             assets: Some(frame.assets),
             // The process's footprint is a system call (a file's read on Linux): only while something shows.

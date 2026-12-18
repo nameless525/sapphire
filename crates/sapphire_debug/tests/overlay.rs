@@ -81,6 +81,7 @@ impl App {
             time_of_day: None,
             characters: &[],
             screen_effects: None,
+            world_vfx: Default::default(),
             combat: None,
             assets: None,
             // The ledger's rows draw whenever the stats panel shows (M6 X2).

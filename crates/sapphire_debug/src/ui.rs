@@ -322,9 +322,10 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
         budget_row(ui, "Game side (of §3.2's total)", stages.game_side(), tier.game_side());
         // Spring bones and the clothes' clearance, inside extract (M4 H5).
         budget_row(ui, "  Secondary motion", stages.secondary_motion, tier.secondary_motion());
-        // What the effects' steps and frame write took this frame (M2 E2), where any played.
-        if frame.render.vfx.sprites > 0 || frame.render.vfx.ribbon_points > 0 {
-            budget_row(ui, "  VFX simulation", frame.render.vfx.simulation.simulation, tier.vfx_simulation());
+        // Both simulations spend the same frame budget even if every effect is culled.
+        let time = frame.render.vfx.simulation.simulation + frame.world_vfx.simulation;
+        if !time.is_zero() {
+            budget_row(ui, "  VFX simulation", time, tier.vfx_simulation());
         }
         budget_row(ui, "CPU critical path", stages.total(), tier.cpu_critical_path());
         let gpu = frame.graph.gpu_timings();
@@ -548,7 +549,9 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
         row(ui, "Post layers", post_text(&render.post));
         row(ui, "Screen effects", effects_text(&render.post.effects, view.frame.screen_effects));
         row(ui, "Fog", fog_text(&render.fog));
-        row(ui, "Effects", vfx_text(&render.vfx));
+        row(ui, "Primary VFX", simulation_text(&render.vfx.simulation));
+        row(ui, "World VFX", simulation_text(&view.frame.world_vfx));
+        row(ui, "VFX drawn", vfx_text(&render.vfx, &view.frame.world_vfx));
         let taa = &render.temporal;
         let taa = if taa.enabled {
             let ((input_w, input_h), (output_w, output_h)) = (taa.input_size, taa.output_size);
@@ -1091,36 +1094,52 @@ fn pacing(ui: &mut Ui, frame: &OverlayFrame<'_>) {
     });
 }
 
-/// The sky's layers drawn this frame and its cube (M1 W2).
-/// The shadows' counters (M1 R4) on one line.
-/// What the frame's effects drew, against the cost §3.2 budgets, and what the caps cost them.
-fn vfx_text(vfx: &sapphire_render::VfxRenderStats) -> String {
-    let simulation = &vfx.simulation;
-    // Every live effect off screen (M6 E1) draws none, which the line says rather than "none".
-    if vfx.all_culled() {
-        return format!("{} effects, all off screen", vfx.effects_tested);
-    }
-    if vfx.sprites == 0 && vfx.ribbon_points == 0 {
-        return "none".to_owned();
-    }
-    let dropped = simulation.dropped_particles
-        + simulation.dropped_ribbon_points
-        + simulation.dropped_effects
-        + simulation.dropped_trails
-        + simulation.dropped_events;
-    format!(
-        "{} effects ({} off screen): {} sprites, {} ribbons of {} points, {} a frame, {:.0} µs to simulate, \
-         {dropped} dropped",
-        simulation.effects,
-        vfx.effects_culled,
-        vfx.sprites,
-        simulation.ribbons,
-        vfx.ribbon_points,
-        format_bytes(vfx.bytes),
-        simulation.simulation.as_secs_f64() * 1e6,
-    )
+/// One writer's live effects and cost, independent of what the view test kept.
+fn simulation_text(stats: &sapphire_render::VfxStats) -> String {
+    let dropped = stats.dropped_particles
+        + stats.dropped_ribbon_points
+        + stats.dropped_effects
+        + stats.dropped_trails
+        + stats.dropped_events
+        + stats.dropped_meshes
+        + stats.dropped_mesh_particles
+        + stats.dropped_decals
+        + stats.dropped_distortions
+        + stats.dropped_sprite_bends
+        + stats.dropped_stateless;
+    format!("{} active, {:.0} µs, {dropped} dropped", stats.effects, stats.simulation.as_secs_f64() * 1e6)
 }
 
+/// Both writers share these render counters. Mesh particles are already in the mesh total.
+fn vfx_text(vfx: &sapphire_render::VfxRenderStats, world: &sapphire_render::VfxStats) -> String {
+    let mut drawn = Vec::new();
+    for (count, name) in [
+        (vfx.sprites, "sprites"),
+        (vfx.ribbon_points, "ribbon points"),
+        (vfx.meshes, "meshes"),
+        (vfx.decals, "decals"),
+        (vfx.stamps, "stamps"),
+        (vfx.distortions, "mesh bends"),
+        (vfx.sprite_bends, "sprite bends"),
+        (vfx.stateless_instances, "stateless instances"),
+    ] {
+        if count > 0 {
+            drawn.push(format!("{count} {name}"));
+        }
+    }
+    if drawn.is_empty() {
+        if vfx.all_culled() {
+            return format!("{} effects, all off screen", vfx.effects_tested);
+        }
+        if vfx.simulation.effects > 0 || world.effects > 0 || vfx.effects_tested > 0 {
+            return "live, nothing drawn".to_owned();
+        }
+        return "none".to_owned();
+    }
+    format!("{}, {} off screen, {} uploaded", drawn.join(", "), vfx.effects_culled, format_bytes(vfx.bytes))
+}
+
+/// The shadows' counters (M1 R4) on one line.
 fn shadow_text(shadows: &sapphire_render::ShadowStats) -> String {
     if !shadows.enabled {
         return "off".to_owned();
@@ -1251,6 +1270,7 @@ fn interface_text(stats: &sapphire_render::UiStats) -> String {
     text
 }
 
+/// The sky's layers drawn this frame and its cube (M1 W2).
 fn sky_text(sky: &sapphire_render::SkyStats) -> String {
     let clouds = if sky.lit_clouds { "lit clouds" } else { "clouds" };
     let layers: Vec<&str> =
@@ -1925,5 +1945,31 @@ mod tests {
         assert_eq!(particles_time(&timed(&[(Composite.pass(), 7), (shared, 90)])), us(90));
         let without = after_resolve::shared_pass(&[Composite, Precipitation]);
         assert_eq!(particles_time(&timed(&[(without, 30), (Beams.pass(), 5)])), None);
+    }
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::{simulation_text, vfx_text};
+    use sapphire_render::{VfxRenderStats, VfxStats};
+    use std::time::Duration;
+
+    #[test]
+    fn both_effect_writers_remain_visible_with_or_without_draws() {
+        let mut draw = VfxRenderStats::default();
+        assert_eq!(vfx_text(&draw, &VfxStats::default()), "none");
+        let world = VfxStats { effects: 1, simulation: Duration::from_micros(42), ..Default::default() };
+        assert!(simulation_text(&world).starts_with("1 active, 42 µs"));
+        assert_eq!(vfx_text(&draw, &world), "live, nothing drawn");
+        draw.sprites = 14;
+        assert!(vfx_text(&draw, &world).contains("14 sprites"));
+        draw.meshes = 24;
+        draw.mesh_particles = 24;
+        draw.simulation.effects = 1;
+        assert!(vfx_text(&draw, &world).contains("14 sprites, 24 meshes"));
+        draw.sprites = 0;
+        assert!(vfx_text(&draw, &world).contains("24 meshes"));
+        let culled = VfxRenderStats { effects_tested: 2, effects_culled: 2, ..Default::default() };
+        assert_eq!(vfx_text(&culled, &world), "2 effects, all off screen");
     }
 }

@@ -93,6 +93,8 @@ pub struct OverlayFrame<'a> {
     /// The world's screen effects and their presets, if the app runs them (M1 P3): the effects
     /// panel's.
     pub screen_effects: Option<(&'a EffectStack, &'a EffectLibrary)>,
+    /// The world's effects append to the primary simulation's frame but report their own cost.
+    pub world_vfx: sapphire_render::VfxStats,
     /// The fight, while the combat panel shows ([`DebugOverlay::shows_combat`]) and the app has
     /// combat at all (M2 T1).
     pub combat: Option<&'a CombatSnapshot>,

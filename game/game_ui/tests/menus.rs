@@ -1165,3 +1165,40 @@ fn page_keys_read_a_short_privacy_list_without_activating_a_row() {
         assert!(walk.commands.is_empty());
     }
 }
+
+#[test]
+fn wardrobe_inherits_the_character_angle_then_turns_its_own_preview() {
+    use sapphire_input::RawInput;
+    use sapphire_platform::TouchPhase;
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Keyboard);
+    let room = MenuScreen::named("wardrobe");
+    let yaw = |walk: &Walk| {
+        let mut views = Vec::new();
+        walk.menus.inset_shots(&mut |shot| views.push((shot.inset, shot.yaw)));
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].0, 0);
+        views[0].1
+    };
+    walk.menus.open(CHARACTER);
+    walk.settle();
+    walk.menus.turn_insets(0.1);
+    walk.frame();
+    let character = yaw(&walk);
+    assert_ne!(character, 0.);
+    walk.choose(CHARACTER, "wardrobe");
+    assert_eq!(yaw(&walk), character);
+    let tree = walk.tree(room);
+    let from = tree.screen_rect(tree.find("showcase").unwrap()).center();
+    for (phase, dx) in
+        [(TouchPhase::Down, 0.), (TouchPhase::Moved, 15.), (TouchPhase::Moved, 80.), (TouchPhase::Up, 80.)]
+    {
+        let at = walk.now();
+        walk.menus
+            .controls_mut()
+            .push(at, RawInput::Touch { finger: 1, phase, position: from + Vec2::new(dx, 0.) });
+        walk.frame();
+    }
+    assert_ne!(yaw(&walk), character);
+    walk.back(room);
+    assert_eq!(yaw(&walk), character);
+}

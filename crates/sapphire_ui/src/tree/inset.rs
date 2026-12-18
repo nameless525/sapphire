@@ -79,6 +79,19 @@ impl UiTree {
         self.nodes.iter().any(|node| node.inset.is_some())
     }
 
+    /// Starts a new view of an existing showcase at the angle the player left it.
+    pub fn set_inset_yaw(&mut self, number: u16, yaw: f32) {
+        if yaw.is_finite()
+            && let Some(inset) = self
+                .nodes
+                .iter_mut()
+                .filter_map(|node| node.inset.as_mut())
+                .find(|inset| inset.setup.inset == number)
+        {
+            inset.yaw = yaw.rem_euclid(360.0);
+        }
+    }
+
     /// Turns every inset shown by `across` of a drag over its whole width: a stick's x, from -1 to 1, times
     /// the seconds it was held turns an inset [`UiInset::turn`] degrees a second at full tilt.
     pub fn turn_insets(&mut self, across: f32) {

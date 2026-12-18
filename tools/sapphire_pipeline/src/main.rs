@@ -648,11 +648,12 @@ fn run(command: Command) -> anyhow::Result<()> {
             );
         }
         Command::UpgradeGraphs { content } => {
-            let written = anim_graph::upgrade_tree(&content)?;
-            for (path, comments) in &written {
+            let mut written = 0;
+            anim_graph::upgrade_tree_with(&content, |path, comments| {
                 eprintln!("wrote {} ({comments} comment line(s) dropped)", path.display());
-            }
-            eprintln!("{}: {} graph(s) moved to version 2", content.display(), written.len());
+                written += 1;
+            })?;
+            eprintln!("{}: {written} graph(s) moved to version 2", content.display());
         }
         Command::Cook {
             source,

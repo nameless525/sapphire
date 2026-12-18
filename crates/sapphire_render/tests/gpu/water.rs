@@ -2232,6 +2232,12 @@ fn refraction_copies_the_scene_only_with_a_surface_in_view() {
             assert_eq!(sky.stats.water.draws + sky.stats.water.underside_draws, 0);
             assert_eq!((sky.stats.water.refraction_copies, sky.stats.water.refraction_bytes), (0, 0));
 
+            // Looking straight up close enough to straddle all four side planes.
+            harness.camera = CameraData::look_at(Vec3::Y, Vec3::Y * 2.0, Vec3::Z, FOV, 1.0, 0.05);
+            let rear = harness.settle(1);
+            assert_eq!(rear.stats.water.bound_pixels, 0);
+            assert_eq!((rear.stats.water.draws, rear.stats.water.refraction_copies), (0, 0));
+
             // From below, the underside alone: no copy either.
             harness.camera = CameraData::look_at(
                 Vec3::new(0.0, -1.0, 0.0),

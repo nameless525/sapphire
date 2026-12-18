@@ -2888,15 +2888,21 @@ struct Drawn {
 }
 
 /// The pixels of a `size` view that the box from `min` to `max` covers through `clip_from_world`, held to the
-/// view: the whole view where any corner is behind the eye, none where the box lies wholly outside a side.
+/// view: none where the whole box is outside a clip plane, the whole view where it straddles the eye.
 fn bound_pixels(clip_from_world: Mat4, min: Vec3, max: Vec3, (width, height): (u32, u32)) -> u64 {
     let corners: [Vec4; 8] = std::array::from_fn(|i| {
         let pick = |bit, low: f32, high: f32| if i & bit == 0 { low } else { high };
         clip_from_world * Vec4::new(pick(1, min.x, max.x), pick(2, min.y, max.y), pick(4, min.z, max.z), 1.0)
     });
-    // Wholly past one side of the view: nothing.
+    // WebGPU clips depth to [0, w], including when the near plane maps to w.
     let outside = |test: fn(Vec4) -> bool| corners.iter().all(|&corner| test(corner));
-    if outside(|c| c.x > c.w) || outside(|c| c.x < -c.w) || outside(|c| c.y > c.w) || outside(|c| c.y < -c.w)
+    if outside(|c| c.x > c.w)
+        || outside(|c| c.x < -c.w)
+        || outside(|c| c.y > c.w)
+        || outside(|c| c.y < -c.w)
+        || outside(|c| c.z < 0.0)
+        || outside(|c| c.z > c.w)
+        || outside(|c| c.w <= 0.0)
     {
         return 0;
     }
@@ -3197,6 +3203,18 @@ mod tests {
         // Two metres across at six, through 0.9 rad: about 0.35 of the view each way.
         assert!((1000..=1500).contains(&pixels), "{pixels}");
         assert_eq!(bound_pixels(view(), Vec3::new(40.0, 0.0, 0.0), Vec3::new(42.0, 0.0, 2.0), (100, 100)), 0);
+    }
+
+    #[test]
+    fn wide_water_behind_the_eye_or_outside_depth_range_doesnt_draw() {
+        let pixels = |projection, low, high| {
+            bound_pixels(projection, Vec3::new(-20.0, -20.0, low), Vec3::new(20.0, 20.0, high), (640, 360))
+        };
+        let reverse = directx::perspective_infinite_reverse(0.9, 1.0, 0.1);
+        assert_eq!(pixels(reverse, 1.0, 2.0), 0);
+        assert_eq!(pixels(reverse, -0.05, -0.01), 0);
+        assert_eq!(pixels(reverse, -0.2, 1.0), 640 * 360);
+        assert_eq!(pixels(projection(), -140.0, -120.0), 0);
     }
 
     #[test]

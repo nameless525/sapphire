@@ -1,7 +1,6 @@
 """The generated figures' clips: what's committed is what the posing makes, and a hand lets go of the
 weapon as a blend starts."""
 import importlib
-import re
 import unittest
 
 import figure_pose as fp
@@ -12,12 +11,6 @@ import figure_pose as fp
 POSED = sorted(spec.name.removesuffix('.figure.ron') for spec in (fp.REPO / 'tools/figures').glob('*.figure.ron')
                if (fp.REPO / 'tools/motion' / spec.name.replace('.figure.ron', '.py')).exists())
 FIGURES = [(importlib.import_module(name), name) for name in POSED]
-NUMBER = re.compile(r'-?\d+(?:\.\d+)?')
-# Each number is written to 4 decimals, so another machine's libm can round one the other way.
-TOLERANCE = 2e-4
-# An angle on the wrap reads -180 on one machine and 180 on another (Linux's libm put the boss's
-# forearm on the other side), the same turn, so numbers are compared as turns.
-FULL_TURN = 360.0
 # How far a hand or foot may fall short of its target: a first draft's, read against the figures'
 # reach (the Lancer's arm is 0.47 m, the boss's 1.06 m).
 MAX_MISS = 0.06
@@ -33,11 +26,7 @@ class FigureClipTests(unittest.TestCase):
                 samples = fp.sample(rig, clip)
                 path = folder / f'{clip.name}.keypose.ron'
                 made, committed = fp.ron(f'{name}.py', clip, samples), path.read_text()
-                self.assertEqual(NUMBER.sub('#', made), NUMBER.sub('#', committed),
-                                 f'{path.name}: run tools/motion/{name}.py --write')
-                for a, b in zip(NUMBER.findall(made), NUMBER.findall(committed)):
-                    apart = abs(float(a) - float(b)) % FULL_TURN
-                    self.assertLessEqual(min(apart, FULL_TURN - apart), TOLERANCE, path.name)
+                self.assertTrue(fp.same_pose(made, committed), path.name)
                 meta = path.with_suffix('.ron.meta')
                 self.assertEqual(fp.meta(module.RIG_ID, name, clip.name), meta.read_text(), meta.name)
 
@@ -48,6 +37,36 @@ class FigureClipTests(unittest.TestCase):
                 for tick, _, pose, miss in fp.sample(rig, clip):
                     self.assertLess(miss, MAX_MISS, f'{clip.name} tick {tick}')
                     self.assertGreater(min(fp.soles(rig, pose)), -0.015, f'{clip.name} tick {tick}')
+
+    def test_only_a_half_turn_can_change_sign(self):
+        self.assertEqual(fp.angle(180), fp.angle(-180))
+        self.assertTrue(fp.same_pose('(x: 180, y: 0)', '(x: -180, y: 0)'))
+        for field in ('tick', 'hips', 'root', 'root_turn', 'x'):
+            self.assertFalse(fp.same_pose(f'{field}: 0', f'{field}: 360'))
+
+    def test_dense_span_must_fit_both_pose_and_weapon(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        clip = fp.Clip('test', '', 10, [lancer.at(0, lancer.STANCE), lancer.at(9, dense=1)])
+        samples = fp.sample(rig, clip)
+        self.assertEqual(samples[-1][0], 10)
+        self.assertIn('(at: 10,', fp.motion(clip, samples, ('spear', 1.25)))
+        clip.keys[-1]['dense'] = 2
+        with self.assertRaisesRegex(ValueError, 'dense span'):
+            fp.sample(rig, clip)
+        with self.assertRaisesRegex(ValueError, 'dense span'):
+            fp.motion(clip, samples, ('spear', 1.25))
+
+    def test_half_turn_keeps_two_hands_apart(self):
+        import lancer
+        rig = fp.Rig(fp.REPO / 'content/combat/lancer/lancer.glb')
+        clip = fp.Clip('reverse', '', 4, [
+            lancer.at(0, lancer.STANCE, aim=fp.Z), lancer.at(4, aim=(0, 0, -1)),
+        ])
+        tick, key, pose, _ = fp.sample(rig, clip)[1]
+        self.assertEqual(tick, 2)
+        self.assertAlmostEqual(fp.length(key['aim']), 1.0)
+        self.assertAlmostEqual(fp.length(fp.sub(pose.slot('Left')[0], pose.slot('Right')[0])), key['hold'])
 
     def test_a_hand_lets_go_as_a_blend_starts_and_takes_hold_as_it_ends(self):
         holding = dict(fp.DEFAULTS, hold=0.3, reach=None, tick=0)

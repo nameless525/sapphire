@@ -1,17 +1,9 @@
 """A zone's ambient cast's clips (M5 C10): what's committed is what `ambient.py` makes, every limb reaches
 its target, and each gesture starts and ends where standing is."""
-import re
 import unittest
 
 import ambient
 import figure_pose as fp
-
-# As `test_figure_pose.py` compares a figure's clips: 4 decimals written, so another machine's libm can
-# round one the other way, and an angle on the wrap compared as a turn.
-NUMBER = re.compile(r'-?\d+(?:\.\d+)?')
-TOLERANCE = 2e-4
-FULL_TURN = 360.0
-
 
 class AmbientClipTests(unittest.TestCase):
     def setUp(self):
@@ -22,10 +14,7 @@ class AmbientClipTests(unittest.TestCase):
         for clip in ambient.CLIPS:
             path = folder / f'{clip.name}.keypose.ron'
             made, committed = fp.ron('ambient.py', clip, fp.sample(self.rig, clip)), path.read_text()
-            self.assertEqual(NUMBER.sub('#', made), NUMBER.sub('#', committed), f'{path.name}: run tools/motion/ambient.py --write')
-            for a, b in zip(NUMBER.findall(made), NUMBER.findall(committed)):
-                apart = abs(float(a) - float(b)) % FULL_TURN
-                self.assertLessEqual(min(apart, FULL_TURN - apart), TOLERANCE, path.name)
+            self.assertTrue(fp.same_pose(made, committed), path.name)
             meta = path.with_suffix('.ron.meta')
             self.assertEqual(fp.meta(ambient.RIG_ID, 'ambient', clip.name), meta.read_text(), meta.name)
 

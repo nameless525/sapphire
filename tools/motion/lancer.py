@@ -6,7 +6,7 @@ recovery are the move's frame data to come (part 2's `lancer.moves.ron`), so a c
 move's: thrust 16 + 5 + 20, sweep 22 + 8 + 26, vault 30 + 6 + 34 ticks.
 
 The spear is skinned to `handslot.r`: `grip` puts that slot, `aim` points the spear from it toward the
-tip (1.33 m out), and `hold` puts the left hand on the shaft that far ahead of the right.
+tip (1.49 m out, 2.39 m from the butt), and `hold` puts the left hand on the shaft that far ahead of the right.
 """
 import sys
 from pathlib import Path

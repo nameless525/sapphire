@@ -27,6 +27,8 @@ from mathutils.bvhtree import BVHTree
 from mathutils.geometry import closest_point_on_tri
 from mathutils.interpolate import poly_3d_calc
 
+from . import materials
+
 MATERIAL_ID = "_MATERIAL_ID"
 OUTLINE_NORMAL = "_OUTLINE_NORMAL"
 DATA_COLOR = "sapphire_data"
@@ -250,7 +252,10 @@ def outline_width(material):
     """The outline width in pixels a material's extras give its generated material (`character_shading`'s
     fourth number), or the engine's default."""
     if material is not None and "character_shading" in material:
-        return float(material["character_shading"][3])
+        try:
+            return materials.read_extra(material, "character_shading")[3]
+        except materials.ExtrasError as error:
+            raise MeshDataError(f"{material.name}: {error}") from error
     return DEFAULT_OUTLINE_WIDTH
 
 
@@ -559,11 +564,15 @@ class SAPPHIRE_OT_hull_preview(bpy.types.Operator):
 
     def execute(self, context):
         obj = context.active_object
-        with EditSelection(context):
-            if self.show:
-                show_hull(obj, context.scene.sapphire.hull_pixel)
-            else:
-                hide_hull(obj)
+        try:
+            with EditSelection(context):
+                if self.show:
+                    show_hull(obj, context.scene.sapphire.hull_pixel)
+                else:
+                    hide_hull(obj)
+        except MeshDataError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 

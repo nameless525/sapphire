@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import bmesh
@@ -110,6 +111,22 @@ class ExportTest(AddonTest):
 
 
 class PanelTest(AddonTest):
+    def test_malformed_extras_can_be_removed(self):
+        material = bpy.data.materials.new("Shading")
+        self.obj.data.materials.append(material)
+        for key, value in (("rim", 3), ("rim_regions", [[1, 2]]), ("character_shading", [1, 2])):
+            material[key] = value
+            panel = MagicMock()
+            sapphire.materials.SAPPHIRE_PT_material.draw(panel, SimpleNamespace(material=material))
+            self.assertEqual(panel.layout.operator.return_value.key, key)
+            if key == "character_shading":
+                with self.assertRaisesRegex(mesh_data.MeshDataError, "character_shading"):
+                    mesh_data.show_hull(self.obj, 0.002)
+            del material[key]
+        sapphire.materials.set_extras(material, character_shading=[0, 0.5, 0.5, 3.5], rim={"width": 2})
+        self.assertEqual(mesh_data.outline_width(material), 3.5)
+        self.assertEqual(sapphire.materials.extras(material)["rim"], {"width": 2})
+
     def test_hull_follows_world_normal_at_constant_world_width(self):
         mesh_data.set_outline_normals(self.obj)
         mesh_data.show_hull(self.obj, 0.002)

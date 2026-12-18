@@ -487,6 +487,9 @@ fn run(command: Command) -> anyhow::Result<()> {
             for (model, id) in &plant.models {
                 println!("{id} {}", model.display());
             }
+            for warning in &plant.warnings {
+                eprintln!("warning: gen-plant: {warning}");
+            }
             // Last, so it isn't read as done.
             if let Some(note) = plant.kept_note() {
                 eprintln!("warning: gen-plant: {note}");

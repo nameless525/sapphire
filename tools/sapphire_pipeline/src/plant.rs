@@ -41,6 +41,8 @@ pub struct Plant {
     pub generated: Generated,
     /// Each age's or variant's model, under the folder it was written into, with its ID.
     pub models: Vec<(PathBuf, AssetId)>,
+    /// Model sidecars needing attention and possible leftovers from an earlier spec.
+    pub warnings: Vec<String>,
 }
 
 impl Plant {
@@ -80,23 +82,27 @@ pub fn write(spec: &Path, atlas: Option<u32>, out: &Path, existing: Existing) ->
         Err(invalid(format!("it names its species `{name}`: a spec's file is named for its species")))
     };
     let mut sources = Vec::new();
-    if let Some(stem) = file.strip_suffix(tree::SPEC_EXTENSION) {
+    let (name, role) = if let Some(stem) = file.strip_suffix(tree::SPEC_EXTENSION) {
         let species = tree::read(spec)?;
         named(stem, &species.name)?;
         alone(&out.join(&species.name), Role::Tree).map_err(invalid)?;
         bench::trees::species_sources_as(&species, sized(1024, 2048)?, &plant_id, &mut sources)?;
+        (stem, Role::Tree)
     } else if let Some(stem) = file.strip_suffix(cover::SPEC_EXTENSION) {
         let species = cover::read(spec)?;
         named(stem, &species.name)?;
         alone(&out.join(&species.name), Role::Cover).map_err(invalid)?;
         bench::cover::species_sources_as(&species, sized(512, 1024)?, &plant_id, &mut sources)?;
+        (stem, Role::Cover)
     } else {
         let why =
             format!("a plant's spec is a `*{}` or a `*{}`", tree::SPEC_EXTENSION, cover::SPEC_EXTENSION);
         return Err(invalid(why));
-    }
-    let models = (sources.iter().filter(|source| source.path.ends_with(".glb")))
-        .map(|source| (out.join(&source.path), plant_id(&source.path)))
+    };
+    let planned: Vec<_> = sources
+        .iter()
+        .filter(|source| source.path.ends_with(".glb"))
+        .map(|source| out.join(&source.path))
         .collect();
     let outputs = (sources.into_iter())
         .flat_map(|source| {
@@ -104,7 +110,40 @@ pub fn write(spec: &Path, atlas: Option<u32>, out: &Path, existing: Existing) ->
             source.into_outputs(name, id)
         })
         .collect();
-    Ok(Plant { generated: write_files(out, outputs, existing)?, models })
+    let generated = write_files(out, outputs, existing)?;
+    let mut models = Vec::new();
+    let mut warnings = Vec::new();
+    for path in &planned {
+        let sidecar = meta::sidecar_path(path);
+        match meta::read(&sidecar) {
+            Ok(meta) if meta.cook && matches!(meta.importer, meta::ImportSettings::Gltf(_)) => {
+                models.push((path.clone(), meta.id))
+            }
+            Ok(_) => warnings.push(format!("{} does not cook a glTF model", sidecar.display())),
+            Err(error) => warnings.push(format!("cannot read {} ({error})", sidecar.display())),
+        }
+    }
+    // Only flag pairs that still carry the generator's identity and role. A hand
+    // edit or an old kind may still depend on them even with --force.
+    let prefix = format!("{name}_");
+    if let Ok(entries) = fs::read_dir(out.join(name)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(file) = path.file_name().and_then(|file| file.to_str()) else { continue };
+            if file.starts_with(&prefix)
+                && file.ends_with(".glb")
+                && !planned.contains(&path)
+                && path.is_file()
+                && let Ok(meta) = meta::read(&meta::sidecar_path(&path))
+                && meta.budget.and_then(|budget| budget.role) == Some(role)
+                && meta.id == plant_id(&format!("{name}/{file}"))
+            {
+                warnings.push(format!("{} ({}) is no longer generated. Check dependent foliage kinds before removing it and its sidecar", path.display(), meta.id));
+            }
+        }
+    }
+    warnings.sort();
+    Ok(Plant { generated, models, warnings })
 }
 
 /// Whether the plant folder `folder` holds no plant of another form than `form`, as its models' sidecars cast them:
@@ -210,6 +249,33 @@ mod tests {
         assert_eq!((forced.generated.replaced.len(), forced.kept_note()), (1, None));
         assert_ne!(fs::read(model).expect("there"), was, "the changed spec's model");
         assert_eq!(forced.models, first.models, "by the same ID");
+    }
+
+    #[test]
+    fn reported_models_follow_retained_sidecars_and_renamed_variants() {
+        let dir = TempDir::new("gen-plant-sidecars");
+        let spec = dir.path().join("meadow_grass.cover.ron");
+        fs::write(&spec, GRASS).unwrap();
+        let out = dir.path().join("content");
+        let run = |mode| write(&spec, None, &out, mode).unwrap();
+        let first = run(Existing::Keep);
+        let (model, original) = &first.models[0];
+        let sidecar = meta::sidecar_path(model);
+        let custom = AssetId::from_bytes([42; 16]);
+        let text = fs::read_to_string(&sidecar).unwrap();
+        fs::write(&sidecar, text.replace(&original.to_string(), &custom.to_string())).unwrap();
+        assert_eq!(run(Existing::Keep).models[0].1, custom);
+        fs::write(&sidecar, "broken").unwrap();
+        let broken = run(Existing::Keep);
+        assert!(broken.models.is_empty() && broken.warnings[0].contains("clump.glb.meta"));
+        assert_eq!(run(Existing::Replace).models, first.models);
+        fs::write(&spec, GRASS.replace("clump", "tuft")).unwrap();
+        let renamed = run(Existing::Replace);
+        assert_eq!(renamed.warnings.len(), 1);
+        assert!(renamed.warnings[0].contains(&original.to_string()) && model.exists());
+        fs::remove_file(model).unwrap();
+        fs::remove_file(sidecar).unwrap();
+        assert!(run(Existing::Keep).warnings.is_empty());
     }
 
     #[test]

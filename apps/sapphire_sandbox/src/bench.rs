@@ -218,7 +218,7 @@ fn check_built_once(stage: &Stage) -> Result<(), AppInitError> {
     let twice = sapphire_render::built_twice(&built);
     tracing::info!(
         target: LOG_TARGET,
-        tier = stage.quality.active().id.name(),
+        tier = stage.quality.active().id.key(),
         dev = cfg!(feature = "dev"),
         built = built.len(),
         built_twice = twice.len(),

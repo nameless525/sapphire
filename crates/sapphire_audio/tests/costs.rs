@@ -46,7 +46,7 @@ fn sound() -> DecodedSound {
 }
 
 fn system(sound: &DecodedSound) -> AudioSystem<KiraBackend<OfflineOutput>> {
-    let Ok(backend) = KiraBackend::<OfflineOutput>::new(RATE);
+    let backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
     let mut system = AudioSystem::new(backend);
     system.add_sound(SOUND, sound);
     system.add_cue(
@@ -225,11 +225,12 @@ fn voice_against_kiras_static_sound(sound: &DecodedSound, voices: usize) {
         .collect();
     let kira_frames: Arc<[Frame]> = sound.samples.iter().map(|&sample| Frame::from_mono(sample)).collect();
     let kiras = || {
-        let Ok(mut manager) = AudioManager::<OfflineOutput>::new(AudioManagerSettings {
+        let mut manager = AudioManager::<OfflineOutput>::new(AudioManagerSettings {
             internal_buffer_size: 128,
             backend_settings: RATE,
             ..AudioManagerSettings::default()
-        });
+        })
+        .expect("a supported sample rate");
         let mut builder = TrackBuilder::new().sound_capacity(MAX_VOICES);
         builder.add_effect(FilterBuilder::new().mode(FilterMode::LowPass).cutoff(20_000.0).mix(Mix::DRY));
         let mut track = manager.add_sub_track(builder).expect("a track");
@@ -248,7 +249,7 @@ fn voice_against_kiras_static_sound(sound: &DecodedSound, voices: usize) {
         (manager, track)
     };
     let ours = |low_pass_hz: f32| {
-        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(RATE);
+        let mut backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
         backend.add_sound(SOUND, sound);
         for (n, &voice) in params.iter().enumerate() {
             let sfx = BusId::category(Bus::Sfx);
@@ -423,7 +424,7 @@ fn what_streaming_costs() {
         })
         .collect();
     for streams in [1, MAX_STREAMS] {
-        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(RATE);
+        let mut backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
         for (id, sound) in &stems {
             backend.add_streamed_sound(*id, Arc::clone(sound));
         }

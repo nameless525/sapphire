@@ -81,7 +81,7 @@ impl SoundStorage {
         let samples = if samples.iter().all(|sample| sample.abs() <= 1.0) {
             Samples::Integer(samples.iter().map(|&sample| (sample * INTEGER_SCALE).round() as i16).collect())
         } else {
-            Samples::Float(samples.into())
+            Samples::Float(samples.iter().copied().map(finite_sample).collect())
         };
         Self { sample_rate: sound.sample_rate, stereo, samples }
     }
@@ -107,11 +107,20 @@ impl SoundStorage {
     }
 }
 
+/// A single invalid sample must never persist in interpolation or filter history.
+fn finite_sample(sample: f32) -> f32 {
+    if sample.is_finite() { sample } else { 0.0 }
+}
+
 /// A decoded sample as a voice hears it: on the 16-bit grid a whole sound is held on where it fits, so a streamed
 /// sound plays a whole one's samples (M6 U8a); past full scale, as decoded. A sound held whole with a sample past
 /// full scale keeps every sample as decoded, so streamed it differs by under half a step of that grid, -96 dB.
 pub(crate) fn as_heard(sample: f32) -> f32 {
-    if sample.abs() <= 1.0 { ((sample * INTEGER_SCALE).round() as i16).amplitude() } else { sample }
+    if sample.abs() <= 1.0 {
+        ((sample * INTEGER_SCALE).round() as i16).amplitude()
+    } else {
+        finite_sample(sample)
+    }
 }
 
 /// One sample, in whatever the storage holds.
@@ -484,6 +493,9 @@ impl Playhead {
             let sample = kira::interpolate_frame(behind.unwrap_or(now), now, then, beyond, fraction);
             if FILTER {
                 filtered += (sample - filtered) * coefficient;
+                // Even finite inputs may overflow the interpolator or this difference.
+                filtered.left = finite_sample(filtered.left);
+                filtered.right = finite_sample(filtered.right);
             } else {
                 filtered = sample;
             }
@@ -1031,6 +1043,21 @@ mod tests {
         let loud = storage(vec![0.5, 1.2, -0.3], 1);
         assert!(matches!(loud.samples, Samples::Float(_)), "past full scale stays exact");
         assert_eq!(loud.bytes(), 12);
+    }
+
+    #[test]
+    fn a_filtered_voice_recovers_after_a_bad_frame() {
+        let mut samples = sine(200.0, 0.2);
+        samples[300..305].copy_from_slice(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, -f32::MAX]);
+        let params = VoiceParams { low_pass_hz: 1_000.0, ..VoiceParams::NEUTRAL };
+        let (mut sound, _handle) = play(&storage(samples, 1), VoiceSettings::once(params, false));
+        let out = render(&mut *sound, 8_192, &MockInfoBuilder::new().build());
+        assert!(out.iter().all(|frame| frame.left.is_finite() && frame.right.is_finite()));
+        assert!(rms(&out[6_144..]) > 0.2);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(as_heard(bad), 0.0);
+        }
+        assert_eq!(as_heard(1.5), 1.5);
     }
 
     #[test]

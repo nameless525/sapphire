@@ -203,7 +203,7 @@ impl Heard {
 /// The mixer, with everything the shipped table plays, through `mix`, heard as `heard` says.
 fn mixer(heard: Heard, mix: &Mix) -> AudioSystem<KiraBackend<OfflineOutput>> {
     let shipped = &*SHIPPED;
-    let Ok(backend) = KiraBackend::<OfflineOutput>::new(RATE);
+    let backend = KiraBackend::<OfflineOutput>::new(RATE).expect("a supported sample rate");
     let mut audio = AudioSystem::new(backend);
     audio.set_mix(mix).expect("the mix checks");
     audio.set_output_profile(heard.profile);

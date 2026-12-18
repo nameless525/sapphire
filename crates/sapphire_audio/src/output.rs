@@ -598,11 +598,14 @@ impl OfflineOutput {
     }
 
     /// [`Self::render`], into `out`: what the audio callback does, with no allocation of its own.
+    /// An incomplete final stereo frame is silenced and never advances the renderer.
     pub fn render_into(&mut self, out: &mut [f32]) {
         if self.suspended {
             out.fill(0.0);
             return;
         }
+        let (out, tail) = out.split_at_mut(out.len() / 2 * 2);
+        tail.fill(0.0);
         let renderer = self.renderer.as_mut().expect("kira starts its backend on creation");
         for block in out.chunks_mut(OFFLINE_BLOCK * 2) {
             renderer.on_start_processing();
@@ -618,6 +621,8 @@ impl OfflineOutput {
             out.fill(T::EQUILIBRIUM);
             return;
         }
+        let (out, tail) = out.split_at_mut(out.len() / 2 * 2);
+        tail.fill(T::EQUILIBRIUM);
         let renderer = self.renderer.as_mut().expect("kira starts its backend on creation");
         for block in out.chunks_mut(OFFLINE_BLOCK * 2) {
             mix_as(renderer, block, 2, &mut self.scratch);
@@ -630,9 +635,12 @@ impl OfflineOutput {
 impl Backend for OfflineOutput {
     /// The sample rate.
     type Settings = u32;
-    type Error = std::convert::Infallible;
+    type Error = sapphire_assets::sound::SoundError;
 
     fn setup(sample_rate: u32, _internal_buffer_size: usize) -> Result<(Self, u32), Self::Error> {
+        if !sapphire_assets::sound::SOUND_SAMPLE_RATES.contains(&sample_rate) {
+            return Err(Self::Error::SampleRate { rate: sample_rate });
+        }
         let scratch = vec![0.0; CONVERTED_FRAMES * 2];
         Ok((
             Self { renderer: None, scratch, sample_rate, suspended: false, callbacks: 0, frames: 0 },
@@ -1013,6 +1021,37 @@ mod tests {
         let backend = KiraBackend::<OfflineOutput>::new(RATE).expect("an offline mixer");
         let mut backend = playing(backend);
         backend.output_mut().render(frames)
+    }
+
+    #[test]
+    fn offline_setup_refuses_unsuitable_rates_before_the_first_render() {
+        for rate in [0, 100, 7_999, 192_001] {
+            assert!(matches!(KiraBackend::<OfflineOutput>::new(rate),
+                Err(sapphire_assets::sound::SoundError::SampleRate { rate: found }) if found == rate));
+        }
+        for rate in [8_000, RATE, 192_000] {
+            let mut backend = KiraBackend::<OfflineOutput>::new(rate).unwrap();
+            assert_eq!(backend.output_mut().render(512).len(), 1_024);
+        }
+    }
+
+    #[test]
+    fn offline_stereo_ignores_and_clears_one_trailing_sample() {
+        let expected = tone_as_floats(512);
+        let mut mixer = playing(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+        let mut floats = vec![1.0; 1_025];
+        mixer.output_mut().render_into(&mut floats);
+        assert_eq!(floats[..1_024], expected);
+        assert_eq!(floats[1_024], 0.0);
+        let mut converted = playing(KiraBackend::<OfflineOutput>::new(RATE).unwrap());
+        let mut samples = vec![1_i16; 1_025];
+        converted.output_mut().render_samples(&mut samples);
+        assert_eq!(samples[..1_024], expected.into_iter().map(device_sample::<i16>).collect::<Vec<_>>());
+        assert_eq!(samples[1_024], 0);
+        for mixer in [&mut mixer, &mut converted] {
+            let status = mixer.output_mut().status();
+            assert_eq!((status.callbacks, status.frames), (1, 512));
+        }
     }
 
     /// A device with no `f32` used to refuse every stream, and every retry 5 s later, for good.

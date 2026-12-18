@@ -2018,7 +2018,8 @@ impl OfflineAudio {
 
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
         let zone_cues = ZoneCues::holding(loaded.ambience.clone());
-        let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
+        let mut backend = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE)
+            .map_err(|error| AppInitError::msg(error.to_string()))?;
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         let desk = Desk::of(loaded.mix.as_ref());

@@ -293,13 +293,15 @@ impl Host for ScriptHost<'_> {
     }
 }
 
-/// Whether a command ends the set's gesture: what a step can't hold.
+/// Commands that end the gesture or write files that cancelling it can't restore.
 fn ends_a_step(command: &Command) -> bool {
     matches!(
         command,
         Command::Begin(_)
             | Command::End
             | Command::Cancel
+            | Command::New { .. }
+            | Command::NewAs { .. }
             | Command::Undo
             | Command::Redo
             | Command::Save
@@ -552,6 +554,33 @@ mod tests {
         let error = host.run(&zone).expect_err("the step was ended");
         assert!(error.contains("it ended the step under way"), "{error}");
         host.cancel_step();
+    }
+
+    #[test]
+    fn a_script_step_cannot_make_files_it_cannot_roll_back() {
+        let copy = Copy::new("creation");
+        let mut editor = copy.editor();
+        let vm = EditorVm::new(Limits::default()).expect("a VM");
+        let mut host = ScriptHost::new(&mut editor, copy.dir.clone());
+        for command in [
+            r#"New(kind: Zone, path: "new.zone.ron")"#,
+            r#"NewAs(kind: Zone, path: "new.zone.ron", id: "bd4875b9-430b-47f7-83b3-72e646d71883")"#,
+        ] {
+            let script = format!(
+                "editor.step(\"rename\", function() editor.run({RENAME:?}) editor.run({command:?}) end)"
+            );
+            let error = vm.run("make.edit.luau", &script, &mut host).expect_err("a creation").to_string();
+            let name = command.split('(').next().expect("a command name");
+            assert!(error.contains(&format!("{name} would end the step")), "{error}");
+            assert!(host.editor.documents().dirty().is_empty());
+            assert!(!copy.dir.join("new.zone.ron").exists());
+            assert!(!copy.dir.join("new.zone.ron.meta").exists());
+        }
+        host.begin_step("another").expect("a new step");
+        host.run(RENAME).expect("the same edit");
+        host.end_step().expect("the step can finish");
+        host.run(r#"New(kind: Zone, path: "new.zone.ron")"#).expect("creation outside a step");
+        assert!(copy.dir.join("new.zone.ron").exists());
     }
 
     /// The editor's script host with a binding made to panic: `Panic` panics in the host, before any command

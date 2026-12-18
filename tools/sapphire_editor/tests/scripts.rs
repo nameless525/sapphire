@@ -8300,6 +8300,8 @@ mod water {
 
     #[test]
     fn a_water_probe_keeps_the_exact_body_name_in_both_paths() {
+        use sapphire_document::walk;
+
         let dir = TestDir::new("water_name");
         let shore = Shore::new(&dir.0);
         let text = ZONE.replace("brook", r"po\nd");
@@ -8312,7 +8314,12 @@ mod water {
         assert_eq!(zone.water[0].probe, None);
         assert_eq!(zone.water[1].probe.as_deref(), Some("po\nd probe"));
         assert_eq!(zone.reflections[1].name, "po\nd probe");
-        assert_eq!(editor.selection()[0].path.to_string(), "reflections[\"po\nd probe\"]");
+        // Property paths escape a newline for display and restore it when resolving the key.
+        let printed = editor.selection()[0].path.to_string();
+        assert_eq!(printed, r#"reflections["po\nd probe"]"#);
+        let path = printed.parse().expect("the printed selection parses");
+        let selected = walk::get(&zone, &path).expect("the selected probe");
+        assert_eq!(walk::name_of(selected), Some("po\nd probe"));
         assert!(refused(&mut editor, place).contains("already"));
         assert_eq!(text_of(&editor), edited);
         run(&mut editor, &dir, "Undo");

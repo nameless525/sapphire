@@ -1964,6 +1964,17 @@ impl MaterialDocument for AnimeCharacterMaterial {
             color(&field("subsurface_color"), &region.subsurface_color)?;
             color(&field("specular_color"), &region.specular_color)?;
             non_negative(&field("specular_size"), region.specular_size)?;
+            // A black region has no highlight. It can still carry the default Blinn size on
+            // a material using GGX for other regions.
+            if region.specular_color.iter().any(|&value| value > 0.0) {
+                match self.specular.model {
+                    SpecularModel::Blinn if region.specular_size < 1.0 => {
+                        return Err(invalid(&field("specular_size"), "a Blinn exponent must be at least 1"));
+                    }
+                    SpecularModel::Ggx => unit(&field("specular_size"), region.specular_size)?,
+                    SpecularModel::Blinn => {}
+                }
+            }
             unit(&field("specular_mask"), region.specular_mask)?;
             unit(&field("shadow_bias"), region.shadow_bias)?;
             unit(&field("specular_threshold"), region.specular_threshold)?;
@@ -1985,7 +1996,8 @@ impl MaterialDocument for AnimeCharacterMaterial {
             if (region.sees_through() || region.glass > 0.0)
                 && !matches!(self.surface, CharacterSurface::Body)
             {
-                return Err(invalid(&field("opacity"), "see-through and glass regions are for bodies"));
+                let control = if region.sees_through() { "opacity" } else { "glass" };
+                return Err(invalid(&field(control), "see-through and glass regions are for bodies"));
             }
             if region.sees_through() && matches!(self.alpha, AlphaMode::Blend) {
                 return Err(invalid(&field("opacity"), "a blended material sees through by its alpha"));
@@ -1996,7 +2008,7 @@ impl MaterialDocument for AnimeCharacterMaterial {
         }
         self.dissolve.validate()?;
         self.rim.validate()?;
-        non_negative("specular.softness", self.specular.softness)?;
+        unit("specular.softness", self.specular.softness)?;
         unit("specular.albedo", self.specular.albedo)?;
         if let Some(matcap) = &self.matcap {
             non_negative("matcap.strength", matcap.strength)?;
@@ -2022,7 +2034,16 @@ impl MaterialDocument for AnimeCharacterMaterial {
                 non_negative("surface.hair_shadow.distance", face.hair_shadow.distance)?;
                 unit("surface.hair_shadow.strength", face.hair_shadow.strength)?;
                 non_negative("surface.hair_shadow.softness", face.hair_shadow.softness)?;
-                face.through_hair.map_or(Ok(()), |t| t.validate("surface.through_hair"))
+                if let Some(through) = face.through_hair {
+                    through.validate("surface.through_hair")?;
+                    if through.opacity > 0.0
+                        && face.mask_map.is_none()
+                        && !matches!(self.alpha, AlphaMode::Blend)
+                    {
+                        return Err(invalid("surface.mask_map", "a face drawn through hair needs its mask"));
+                    }
+                }
+                Ok(())
             }
             CharacterSurface::Hair(hair) => {
                 let h = &hair.highlight;
@@ -2099,7 +2120,10 @@ impl MaterialDocument for AnimeCharacterMaterial {
         if self.regions.iter().any(CharacterRegion::sees_through) {
             flags |= MaterialFlags::ALPHA_TEST;
         }
-        if self.outline.width > 0.0 {
+        if self.outline.width > 0.0
+            && self.outline.model_scale > 0.0
+            && self.regions.iter().any(|region| region.outline_width > 0.0)
+        {
             flags |= MaterialFlags::OUTLINE;
         }
         if self.draws_through_hair() {

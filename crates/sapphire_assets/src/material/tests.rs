@@ -527,6 +527,9 @@ fn face_materials_bind_their_maps_and_pack_their_settings() {
     let unmasked = FaceShading { mask_map: None, ..face };
     let document = AnimeCharacterMaterial { surface: CharacterSurface::Face(unmasked), ..Default::default() };
     assert!(!document.flags().contains(MaterialFlags::THROUGH_HAIR));
+    assert!(document.validate().unwrap_err().to_string().starts_with("`surface.mask_map"));
+    let transparent = AnimeCharacterMaterial { alpha: AlphaMode::Blend, ..document };
+    transparent.validate().unwrap();
     // An eye draws all of itself through, unless its opacity is 0.
     let eye = |opacity| AnimeCharacterMaterial {
         surface: CharacterSurface::Eye(EyeShading {
@@ -1009,6 +1012,20 @@ fn materials_without_the_new_settings_pack_and_write_as_before() {
 }
 
 #[test]
+fn an_outline_needs_positive_width_at_every_scale_in_at_least_one_region() {
+    let mut material = layered();
+    material.outline.model_scale = 0.0;
+    assert!(!material.flags().contains(MaterialFlags::OUTLINE));
+    material.outline.model_scale = 1.0;
+    for region in &mut material.regions {
+        region.outline_width = 0.0;
+    }
+    assert!(!material.flags().contains(MaterialFlags::OUTLINE));
+    material.regions[1].outline_width = 0.5;
+    assert!(material.flags().contains(MaterialFlags::OUTLINE));
+}
+
+#[test]
 fn layers_validate_their_ranges() {
     let invalid = |edit: fn(&mut AnimeCharacterMaterial)| {
         let mut document = layered();
@@ -1016,6 +1033,15 @@ fn layers_validate_their_ranges() {
         document.validate().unwrap_err().to_string()
     };
     assert!(layered().validate().is_ok());
+    assert!(invalid(|m| m.specular.softness = 1.5).starts_with("`specular.softness"));
+    assert!(invalid(|m| m.regions[0].specular_size = 1.5).starts_with("`regions[0].specular_size"));
+    assert!(invalid(|m| m.specular.model = SpecularModel::Blinn).starts_with("`regions[0].specular_size"));
+    let mut boundary = layered();
+    boundary.regions[0].specular_size = 1.0;
+    boundary.specular.softness = 1.0;
+    boundary.validate().unwrap();
+    boundary.specular.model = SpecularModel::Blinn;
+    boundary.validate().unwrap();
     assert!(invalid(|m| m.specular.albedo = 1.5).starts_with("`specular.albedo"));
     assert!(invalid(|m| m.regions[0].metallic = -0.1).starts_with("`regions[0].metallic"));
     assert!(invalid(|m| m.regions[0].roughness = 2.0).starts_with("`regions[0].roughness"));
@@ -1052,7 +1078,15 @@ fn layers_validate_their_ranges() {
             m.regions[0].glass = 0.5;
             m.surface = CharacterSurface::Face(FaceShading::new(id(RAMP)));
         })
-        .contains("for bodies")
+        .starts_with("`regions[0].glass")
+    );
+    assert!(
+        invalid(|m| {
+            m.layer_mask = None;
+            m.regions[0].opacity = 0.5;
+            m.surface = CharacterSurface::Face(FaceShading::new(id(RAMP)));
+        })
+        .starts_with("`regions[0].opacity")
     );
     assert!(invalid(|m| m.dissolve.scale = 0.0).starts_with("`dissolve.scale"));
     assert!(invalid(|m| m.dissolve.edge = 1.5).starts_with("`dissolve.edge"));

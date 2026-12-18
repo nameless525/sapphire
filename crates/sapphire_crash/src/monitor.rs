@@ -705,23 +705,46 @@ impl DumpWriter {
         self.writing.lock().unwrap_or_else(|poison| poison.into_inner())
     }
 
-    fn finish(&self, mut dump: MinidumpBinary, final_name: &str) -> io::Result<()> {
-        // Edited through the writer's own handle, which holds the partial's lock: Windows refuses a
-        // second handle's writes to a locked range. A dump that can't be edited is still kept: it's
-        // still the only record of the crash.
+    fn finish(&self, dump: MinidumpBinary, final_name: &str) -> io::Result<()> {
         let edits = minidump_edit::Edits {
             environment: cfg!(target_os = "linux"),
             home: self.home.as_deref(),
             executable: self.executable.as_deref(),
         };
-        if let Err(err) = minidump_edit::apply(&mut dump.file, &edits) {
-            eprintln!(
-                "sapphire_crash monitor: the minidump is kept as written, as it couldn't be edited: {err}"
-            );
+        Self::publish(dump, &self.dump_dir.join(final_name), |source, out| {
+            minidump_edit::apply(source, out, &edits)
+        })
+    }
+
+    /// Keep the writer's dump locked and untouched until the edited copy has reached disk.
+    fn publish(
+        mut dump: MinidumpBinary,
+        final_path: &Path,
+        edit: impl FnOnce(&mut File, &mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let staged = dump.path.with_extension("edit.partial");
+        // Create exclusively so the scratch file cannot alias the original.
+        let result = File::create_new(&staged).and_then(|mut out| {
+            let _ = out.try_lock();
+            let result = edit(&mut dump.file, &mut out)
+                .and_then(|()| out.sync_all())
+                .and_then(|()| fs::rename(&staged, final_path));
+            if result.is_err() {
+                let _ = fs::remove_file(&staged);
+            }
+            result
+        });
+        match result {
+            Ok(()) => {
+                let _ = fs::remove_file(&dump.path);
+                Ok(())
+            }
+            Err(err) => {
+                eprintln!("sapphire_crash monitor: keeping the unedited minidump: {err}");
+                dump.file.sync_all()?;
+                fs::rename(&dump.path, final_path)
+            }
         }
-        dump.file.sync_all()?;
-        // The partial's lock goes with `dump.file`, after the rename.
-        fs::rename(&dump.path, self.dump_dir.join(final_name))
     }
 }
 
@@ -757,6 +780,26 @@ impl ServerHandler for DumpWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_edit_publishes_the_whole_original() {
+        use std::io::Write;
+        let dir = crate::test_support::ScratchDir::new("edit");
+        let path = dir.path().join("sample.dmp.partial");
+        let published = dir.path().join("sample.dmp");
+        let mut file = report::create_partial(&path).unwrap();
+        let mut original = [0u8; 32];
+        original[..4].copy_from_slice(b"MDMP");
+        file.write_all(&original).unwrap();
+        let dump = MinidumpBinary { file, path, contents: None };
+        DumpWriter::publish(dump, &published, |_, out| {
+            out.write_all(b"MDMPchanged")?;
+            Err(io::Error::other("storage failure"))
+        })
+        .unwrap();
+        assert_eq!(fs::read(published).unwrap(), original);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     fn args(list: &[&str]) -> impl Iterator<Item = OsString> {
         list.iter().map(OsString::from).collect::<Vec<_>>().into_iter()

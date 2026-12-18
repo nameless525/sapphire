@@ -397,7 +397,8 @@ pub(crate) fn cleanup_stale_partials(dir: &Path, current_run_id: &str) {
         let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(PARTIAL_SUFFIX)) else {
             continue;
         };
-        // The stem is the final report name, e.g. `<run>.dmp`; anything else isn't ours.
+        // The monitor may have left both the original and its unfinished edit.
+        let stem = stem.strip_suffix(".edit").filter(|name| name.ends_with(".dmp")).unwrap_or(stem);
         let Some((_, run_id, _)) = classify(stem) else {
             continue;
         };
@@ -690,6 +691,7 @@ mod tests {
         for name in [
             partial_name(&minidump_file_name(&old_run, 0)),
             partial_name(&minidump_file_name(&old_run, 2)),
+            format!("{old_run}.2.dmp.edit.partial"),
             partial_name(&panic_file_name(&old_run, 3)),
             partial_name(&native_file_name(&old_run)),
         ] {

@@ -18,7 +18,7 @@
 //! - killed while a block it asked for stalls, fetches at the next launch only what wasn't staged whole (no
 //!   pack's header or table again), and stands on release 2.
 //!
-//! What it measured goes to `<out>/report.txt` (default `target/patch-rehearsal/`).
+//! What it measured goes to `<out>/report.txt` (default `target/patch-screen/`).
 //!
 //! `patch sizes <name>=<content dir>... [--cook desktop|mobile] [--out <dir>]` measures what a player downloads
 //! for edits (M4 Z1, spec §3.7): release 1 of the workspace's cook, then for each named copy of `content/` its
@@ -92,7 +92,7 @@ pub fn run(args: Vec<String>) -> anyhow::Result<()> {
         Some("rehearse") => {
             let out = args
                 .value::<PathBuf>("--out")?
-                .unwrap_or_else(|| workspace::output_dir().join("patch-rehearsal"));
+                .unwrap_or_else(|| workspace::output_dir().join("patch-screen"));
             args.finish(false)?;
             rehearse(&out)
         }
@@ -474,6 +474,62 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
+/// Only the marked scratch tree belongs to this command. The report directory
+/// can hold unrelated files, including a previous successful report.
+struct Scratch {
+    dir: PathBuf,
+    _lock: File,
+}
+
+impl Scratch {
+    fn prepare(out: &Path, command: &str, edits: &[Edit]) -> anyhow::Result<Self> {
+        let source = workspace::root().join(content::SOURCE_DIR);
+        let sources = std::iter::once(&source).chain(edits.iter().map(|edit| &edit.source));
+        fs::create_dir_all(out)?;
+        let root = out.canonicalize()?;
+        for source in sources {
+            let source = source.canonicalize().with_context(|| format!("reading {}", source.display()))?;
+            ensure!(
+                !root.starts_with(&source) && !source.starts_with(&root),
+                "patch output {} overlaps source {}",
+                root.display(),
+                source.display()
+            );
+        }
+        ensure!(
+            !root.join(".patch-rehearsal").try_exists()?,
+            "{} belongs to the timed rehearsal",
+            root.display()
+        );
+        let lock = workspace::lock_file(&root.join(".patch-report.lock"))?;
+        lock.try_lock().context("locking the patch report directory")?;
+        let dir = root.join(format!("patch-{command}-work"));
+        let marker = dir.join(".xtask");
+        if dir.try_exists()? {
+            ensure!(
+                dir.symlink_metadata()?.is_dir()
+                    && marker.symlink_metadata()?.is_file()
+                    && fs::read_to_string(&marker)? == command,
+                "refusing to replace unrecognized patch workspace {}",
+                dir.display()
+            );
+            fs::remove_dir_all(&dir)?;
+        }
+        fs::create_dir(&dir)?;
+        fs::write(marker, command)?;
+        fs::create_dir(dir.join("logs"))?;
+        Ok(Self { dir, _lock: lock })
+    }
+
+    fn publish(&self, text: &str) -> anyhow::Result<PathBuf> {
+        let report = self.dir.with_file_name("report.txt");
+        let pending = self.dir.join("report.txt");
+        fs::write(&pending, text)?;
+        fs::rename(pending, &report)?;
+        Ok(report)
+    }
+}
+
 /// What the rehearsal made, by path under its directory.
 struct Rehearsal {
     out: PathBuf,
@@ -483,8 +539,8 @@ struct Rehearsal {
 
 /// Exit test 2's lane (see the [module docs](self)).
 fn rehearse(out: &Path) -> anyhow::Result<()> {
-    workspace::remove_dir_if_exists(out)?;
-    fs::create_dir_all(out.join("logs"))?;
+    let scratch = Scratch::prepare(out, "rehearse", &[])?;
+    let out = &scratch.dir;
     let mut rehearsal = Rehearsal { out: out.to_owned(), game: dev_game()?, report: String::new() };
     let r = &mut rehearsal;
 
@@ -631,8 +687,7 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
         after.len()
     );
 
-    let report = out.join("report.txt");
-    fs::write(&report, &r.report)?;
+    let report = scratch.publish(&r.report)?;
     eprint!("{}", r.report);
     eprintln!("patch rehearsal passed; report in {}", report.display());
     Ok(())
@@ -749,8 +804,8 @@ fn dir_bytes(dir: &Path) -> anyhow::Result<u64> {
 
 /// `patch sizes` (see the [module docs](self)).
 fn sizes(out: &Path, cook: Cook, edits: &[Edit]) -> anyhow::Result<()> {
-    workspace::remove_dir_if_exists(out)?;
-    fs::create_dir_all(out.join("logs"))?;
+    let scratch = Scratch::prepare(out, "sizes", edits)?;
+    let out = &scratch.dir;
     let mut sizes = Rehearsal { out: out.to_owned(), game: dev_game()?, report: String::new() };
     let r = &mut sizes;
 
@@ -809,8 +864,7 @@ fn sizes(out: &Path, cook: Cook, edits: &[Edit]) -> anyhow::Result<()> {
         );
     }
 
-    let report = out.join("report.txt");
-    fs::write(&report, &r.report)?;
+    let report = scratch.publish(&r.report)?;
     eprint!("{}", r.report);
     eprintln!("patch sizes measured; report in {}", report.display());
     Ok(())
@@ -904,6 +958,39 @@ impl Rehearsal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_owned_scratch_is_replaced_and_failed_runs_leave_the_report() {
+        let out = std::env::temp_dir().join(format!("xtask-patch-report-{}", std::process::id()));
+        fs::create_dir(&out).unwrap();
+        let report = out.join("report.txt");
+        let sentinel = out.join("results.json");
+        fs::write(&report, "previous").unwrap();
+        fs::write(&sentinel, "keep").unwrap();
+        for command in ["rehearse", "sizes"] {
+            let dir = out.join(format!("patch-{command}-work"));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(".xtask"), "someone else").unwrap();
+            assert!(Scratch::prepare(&out, command, &[]).is_err());
+            assert_eq!(fs::read_to_string(dir.join(".xtask")).unwrap(), "someone else");
+            fs::remove_dir_all(&dir).unwrap();
+
+            drop(Scratch::prepare(&out, command, &[]).unwrap());
+            let edit = Edit { name: "edit".into(), source: dir.join("logs") };
+            assert!(Scratch::prepare(&out, command, &[edit]).is_err());
+            assert!(dir.join("logs").exists());
+            drop(Scratch::prepare(&out, command, &[]).unwrap());
+            assert_eq!(fs::read_to_string(&report).unwrap(), "previous");
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep");
+        }
+        fs::write(out.join(".patch-rehearsal"), "").unwrap();
+        assert!(Scratch::prepare(&out, "rehearse", &[]).is_err());
+        fs::remove_file(out.join(".patch-rehearsal")).unwrap();
+        Scratch::prepare(&out, "rehearse", &[]).unwrap().publish("ready").unwrap();
+        assert_eq!(fs::read_to_string(report).unwrap(), "ready");
+        assert_eq!(fs::read_to_string(sentinel).unwrap(), "keep");
+        fs::remove_dir_all(out).unwrap();
+    }
 
     /// xtask doesn't link `sapphire_patch`, so it reads the key from its source.
     #[test]

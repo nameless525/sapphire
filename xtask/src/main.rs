@@ -114,7 +114,7 @@ Commands:
       from release 1 in its boot, stands on release 2 again at its next launch, refuses a release
       signed by a key it doesn't trust, and resumes a download killed mid-block. Fails unless
       each draws what it should; the bytes each fetched go to <dir>/report.txt (default
-      target/patch-rehearsal/).
+      target/patch-screen/).
   patch sizes <name>=<content dir>... [--cook desktop|mobile] [--out <dir>]
       What a player downloads for each edit (M4 Z1): release 1 of the workspace's cook, then each
       named copy of content/ cooked as release 2, a patch of it, which the game (dev, no window)

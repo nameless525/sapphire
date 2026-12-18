@@ -774,7 +774,7 @@ fn build(
                 constants: &[(override_constant::STEPS, f64::from(resolution.steps()))],
                 ..Default::default()
             },
-            cache: None,
+            cache: builds.cache(),
         },
     )
 }

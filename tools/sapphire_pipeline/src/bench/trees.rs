@@ -133,7 +133,7 @@ pub(crate) fn species_sources_as(
         };
         let model = Source::asset(
             model_path(species, age),
-            tree::mesh::tree_glb(species, age, &skeleton),
+            tree::mesh::tree_glb(species, age, &skeleton)?,
             ImportSettings::Gltf(mesh),
         );
         sources.push(model.with_budget(Budget { role: Some(Role::Tree), waive: Vec::new() }));

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::atlas;
 use super::grow::Skeleton;
-use super::{BARK_SLOT, Brush, LEAVES_SLOT, TreeSpecies};
+use super::{BARK_SLOT, Brush, LEAVES_SLOT, TreeError, TreeSpecies};
 use crate::color::unorm8;
 use crate::gltf_writer::{Geometry, GltfWriter};
 use crate::samples::noise::{Rng, smoothstep};
@@ -22,7 +22,8 @@ const FOOT: f32 = 0.12;
 pub const STRAND_ASPECT: f32 = 4.0;
 
 /// `species` at age `age`, grown as `skeleton`, as a binary glTF.
-pub fn tree_glb(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Vec<u8> {
+/// Refuses an age that cannot fill both material slots.
+pub fn tree_glb(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Result<Vec<u8>, TreeError> {
     let wood = wood(species, skeleton);
     let leaves = cards(species, age, skeleton);
     let name = format!("{}_{}", species.name, species.ages[age].name);
@@ -30,10 +31,20 @@ pub fn tree_glb(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Vec<u
 }
 
 /// A binary glTF of one mesh `name` at the root, a primitive and a material slot for each of `parts`, in order.
-pub(super) fn slots_glb(name: &str, parts: &[(&str, &Geometry)]) -> Vec<u8> {
+pub(super) fn slots_glb(name: &str, parts: &[(&str, &Geometry)]) -> Result<Vec<u8>, TreeError> {
     let mut gltf = GltfWriter::default();
     let mut primitives: Vec<(&Geometry, Option<usize>)> = Vec::new();
     for &(slot, geometry) in parts {
+        if geometry.positions.is_empty() || geometry.indices.is_empty() {
+            let hint =
+                if slot == BARK_SLOT { ". Increase growth.leader or reduce wood.thinnest" } else { "" };
+            let why = format!("required slot {slot} has no triangles{hint}");
+            return Err(TreeError::Model { name: name.to_owned(), why });
+        }
+        if !geometry.positions.iter().chain(&geometry.normals).flatten().all(|v| v.is_finite()) {
+            let why = format!("slot {slot} has a non-finite position or normal");
+            return Err(TreeError::Model { name: name.to_owned(), why });
+        }
         let material = gltf.add_material(json!({
             "name": slot,
             "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0] },
@@ -43,7 +54,7 @@ pub(super) fn slots_glb(name: &str, parts: &[(&str, &Geometry)]) -> Vec<u8> {
     let mesh = gltf.add_mesh(name, &primitives);
     let root = gltf.add_node(json!({ "name": name, "mesh": mesh }));
     gltf.add_root(root);
-    gltf.to_glb()
+    Ok(gltf.to_glb())
 }
 
 /// The wood: a tube along each chain of main children (the thickest child carries its parent's chain on;

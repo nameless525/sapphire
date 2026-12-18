@@ -212,6 +212,33 @@ mod tests {
         assert_eq!(forced.models, first.models, "by the same ID");
     }
 
+    /// A failed forced rerun preserves every model, sidecar, atlas and material.
+    fn rejected_edits(name: &str, original: &str, edits: &[String], wanted: &[&str]) {
+        let dir = TempDir::new(&format!("gen-plant-refused-{name}"));
+        let out = dir.path().join("content");
+        let spec = dir.path().join(name);
+        fs::write(&spec, original).unwrap();
+        let files = write(&spec, Some(64), &out, Existing::Keep).unwrap().generated.created;
+        let snapshot = || files.iter().map(|path| fs::read(path).unwrap()).collect::<Vec<_>>();
+        let before = snapshot();
+        for edit in edits {
+            fs::write(&spec, edit).unwrap();
+            let error = write(&spec, Some(64), &out, Existing::Replace).unwrap_err().to_string();
+            assert!(wanted.iter().all(|part| error.contains(*part)), "{error}");
+            assert_eq!(before, snapshot());
+        }
+    }
+
+    #[test]
+    fn trees_need_bark_at_every_age_before_replacing_any_file() {
+        rejected_edits(
+            "broadleaf.tree.ron",
+            TREE,
+            &[TREE.replace("leader: 0.42", "leader: 0.1"), TREE.replace("thinnest: 0.022", "thinnest: 1.0")],
+            &["broadleaf_young", "Bark", "wood.thinnest"],
+        );
+    }
+
     #[test]
     fn a_tree_and_a_cover_of_one_name_are_never_mixed() {
         let dir = TempDir::new("gen-plant-twin");

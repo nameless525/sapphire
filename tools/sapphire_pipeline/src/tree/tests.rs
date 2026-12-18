@@ -112,7 +112,8 @@ fn trees_stand_on_their_roots_at_their_heights_with_their_wood_wound_outward() {
     for species in species() {
         for (index, age) in species.ages.iter().enumerate() {
             let skeleton = grow::grow(&species, index);
-            let mesh = import::gltf::import_slice(&mesh::tree_glb(&species, index, &skeleton), None).unwrap();
+            let bytes = mesh::tree_glb(&species, index, &skeleton).unwrap();
+            let mesh = import::gltf::import_slice(&bytes, None).unwrap();
             let what = format!("{} {}", species.name, age.name);
             let names: Vec<&str> = mesh.materials.iter().map(|slot| slot.name.as_str()).collect();
             assert_eq!(names, [BARK_SLOT, LEAVES_SLOT], "{what}");

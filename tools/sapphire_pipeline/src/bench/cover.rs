@@ -197,7 +197,7 @@ fn variant_sources(
         ..MeshSettings::default()
     };
     let model =
-        Source::asset(model_path(species, variant), species.model_glb(variant), ImportSettings::Gltf(mesh));
+        Source::asset(model_path(species, variant), species.model_glb(variant)?, ImportSettings::Gltf(mesh));
     sources.push(model.with_budget(Budget { role: Some(Role::Cover), waive: Vec::new() }));
     variant_files(painted, named, sources)
 }

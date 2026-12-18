@@ -3466,7 +3466,14 @@ impl SceneShow for Fight {
         self.show.follow_content(scene, content, changes);
         self.advance_trip(scene, content);
         #[cfg(feature = "dev")]
-        self.follow_live_terrain(scene, content);
+        {
+            let zone = self.combat.as_ref().and_then(|combat| {
+                let simulation = combat.simulation();
+                simulation.zone_ground(simulation.current_zone()?).map(|zone| zone.asset())
+            });
+            content.pin_water(zone);
+            self.follow_live_terrain(scene, content);
+        }
         if let Some(combat) = &self.combat {
             self.show.follow_volumes(scene, combat.simulation(), combat.cast());
             // The story's weather (M6 Y6): a beat of the zone's weather plan whose flag a script, a conversation or

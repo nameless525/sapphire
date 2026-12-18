@@ -239,6 +239,11 @@ impl AssetServer {
         self.untyped_generation(handle.untyped())
     }
 
+    /// Whether a replacement is still pending behind a ready handle.
+    pub fn is_reloading<T: Asset>(&self, handle: &Handle<T>) -> bool {
+        self.slot(handle.untyped()).is_some_and(|slot| slot.next.is_some())
+    }
+
     /// [`Self::generation`] for an untyped handle.
     pub fn untyped_generation(&self, handle: &UntypedHandle) -> u32 {
         self.slot(handle).map_or(0, |slot| slot.generation)

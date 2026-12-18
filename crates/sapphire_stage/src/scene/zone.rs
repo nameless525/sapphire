@@ -1919,6 +1919,7 @@ impl Scene {
             .map(|exit| exit.pack.as_str().to_owned())
             .collect();
         let foliage = (look.foliage, look.foliage_meshes, look.foliage_atlases, look.far_trees);
+        content.watch_water(streamer.zone());
         content.arrive_zone_draws(look.draws);
         content.arrive_in_zone(look.grid, look.sky, look.reflections, look.water, look.terrain, foliage);
         // The arrived zone's water (M6 W5), as `open_zone` takes it: its splashes declared while it holds water it
@@ -2383,18 +2384,12 @@ impl Scene {
                 }
                 None => self.shelter.clear(),
             }
-            // The water the characters' waterlines read (M6 W9).
-            let zone_id = zone.streamer.zone().id();
-            let water =
-                server.get(zone.streamer.zone()).map(|zone| (zone_id, zone.simulation.water.as_slice()));
-            self.soaking.follow_water(water);
             // The grass about the camera's own eye, not a held focus (M6 W15a), once the streaming's parts are done.
             drop(meshes);
             let at = eye + zone.stand;
             content.follow_zone_grass(zone.streamer.zone(), [at.x, at.z], (-zone.stand).to_array());
         } else {
             self.shelter.clear();
-            self.soaking.follow_water(None);
             // A whole layout's grass about the camera's eye (M6 W14c), its zone lying at the world's origin.
             if let Some(zone) = self.layout_zone() {
                 let eye = self.ecs.world().resource::<OrbitCamera>().eye();

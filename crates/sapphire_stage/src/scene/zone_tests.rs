@@ -4653,3 +4653,54 @@ fn a_walk_among_a_zones_plants_builds_no_pipeline_after_its_load() {
     let report = walk.renderer.first_use_report().to_string();
     assert!(!report.contains("foliage field"), "{report}");
 }
+
+#[cfg(any(feature = "dev", feature = "tools"))]
+#[test]
+#[ignore = "needs a GPU"]
+fn a_recooked_pond_changes_the_draw_and_twin_together() {
+    for layout in [false, true] {
+        let source = Arc::new(MemoryPackSource::new());
+        let pond = RoomLook { water: true, ..RoomLook::default() };
+        let mut walk =
+            Walk::dressed_rooms_in(source.clone(), SMALL, std::slice::from_ref(&pond), no_limits());
+        let pack = room_pack(0);
+        if layout {
+            walk.scene
+                .lay_out_whole_zone(&mut walk.content, &pack, &[], &mut walk.renderer, &walk.gpu)
+                .unwrap();
+        } else {
+            walk.trip(0, small_settings());
+        }
+        walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+        walk.frame();
+        assert!(!walk.scene.water_twin().bodies()[0].frozen);
+        for (water, frozen) in [(true, true), (true, false), (false, false)] {
+            let look = RoomLook { water, frozen, ..RoomLook::default() };
+            source.insert(&pack, dressed_room(SMALL, 0, 1, &look));
+            walk.content.remount(&pack).expect("a new cook");
+            if layout {
+                walk.scene.close_layout();
+                walk.scene
+                    .lay_out_whole_zone(&mut walk.content, &pack, &[], &mut walk.renderer, &walk.gpu)
+                    .unwrap();
+            }
+            let mut frames = 0;
+            loop {
+                walk.frame();
+                let bodies = walk.scene.water_twin().bodies();
+                if bodies.len() == usize::from(water)
+                    && bodies.first().is_none_or(|body| body.frozen == frozen)
+                {
+                    break;
+                }
+                frames += 1;
+                assert!(frames < 1000, "the cook did not reach the water twin");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(walk.content.pipeline_inventory().ice, frozen);
+            assert_eq!(walk.renderer.stats().water.shown, u32::from(water));
+            assert_eq!(walk.renderer.stats().ice_surfaces.draws, u32::from(frozen));
+            assert_eq!(walk.content.water_volumes().len(), usize::from(water));
+        }
+    }
+}

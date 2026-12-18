@@ -180,7 +180,9 @@ use sapphire_world::weather::WeatherSystem;
 use sapphire_zone::water::{
     ArchivedWaterKind, ArchivedWaterShape, WaterShape, WaterSurface as ZoneWaterSurface,
 };
-use sapphire_zone::{ArchivedZone, ArchivedZonePresentation, Foliage, ScatterSet, WaterMesh, Zone};
+use sapphire_zone::{
+    ArchivedZone, ArchivedZonePresentation, CookedWaterVolume, Foliage, ScatterSet, WaterMesh, Zone,
+};
 
 use crate::zone_field::{ZoneField, shed_effects};
 
@@ -369,6 +371,8 @@ struct GpuAssets {
     stale_reflections: Vec<ReflectionProbesHandle>,
     /// Every water body's surface uploaded (`.swater`, M6 W3b), by ID, as its handle on the renderer.
     water: HashMap<AssetId, Held<WaterHandle>>,
+    /// A visible surface replaced by a cook stays on screen until its new zone rows are ready.
+    previous_water: HashMap<AssetId, WaterHandle>,
     /// How the zone on stage draws each of its bodies, by its surface's ID: its material's ID, its reflection
     /// probe, its margin onto land, a river's falls and where its current comes to rest, and whether it's frozen
     /// (M6 V6), from its presentation and simulation. A body draws with its material once that's uploaded, the
@@ -441,6 +445,7 @@ impl GpuAssets {
             covered_show: false,
             reflections_whole: true,
             stale_reflections: Vec::new(),
+            previous_water: HashMap::new(),
             water: HashMap::new(),
             water_looks: HashMap::new(),
             water_changed: false,
@@ -556,7 +561,8 @@ impl GpuAssets {
     /// uploaded, its probe and its margin (M6 W3b). A few bodies a zone, so each update sets them all.
     fn follow_water_looks(&self, renderer: &mut Renderer) {
         for (id, held) in &self.water {
-            renderer.set_water_look(held.object, self.water_look(*id));
+            let handle = self.previous_water.get(id).copied().unwrap_or(held.object);
+            renderer.set_water_look(handle, self.water_look(*id));
         }
     }
 
@@ -952,9 +958,14 @@ impl GpuAssets {
             let look = self.water_look(id);
             let handle = renderer.upload_water(surface, WaterLook { shown: false, ..look })?;
             if let Some(previous) = self.water.insert(id, Held { slot, generation, object: handle }) {
-                renderer.free_water(previous.object);
-            }
-            if look.shown {
+                if look.shown
+                    && let std::collections::hash_map::Entry::Vacant(slot) = self.previous_water.entry(id)
+                {
+                    slot.insert(previous.object);
+                } else {
+                    renderer.free_water(previous.object);
+                }
+            } else if look.shown {
                 renderer.set_water_look(handle, look);
             }
         } else if let Some(probes) = upload.get::<ReflectionProbes>() {
@@ -1431,6 +1442,7 @@ pub struct Content {
     /// The zone on stage's water bodies as the twin reads them (M6 H1a): each one's shape from the zone's own
     /// volumes, and the material its surface names, whether the water draws or not ([`twin_water`]).
     zone_twin: Vec<TwinWater>,
+    water_source: Option<WaterSource>,
     /// The water, terrain and foliage on stage are a layout's ([`Self::mount_zone_layout`], M6 H7, W14c), which the
     /// next layout lets go of ([`Self::leave_zone_layout`]).
     layout_zone: bool,
@@ -2158,6 +2170,7 @@ impl Content {
             zone_water: Vec::new(),
             zone_water_materials: Vec::new(),
             zone_twin: Vec::new(),
+            water_source: None,
             layout_zone: false,
             layout_sets: Vec::new(),
             water_stamp: 0,
@@ -2214,6 +2227,7 @@ impl Content {
         self.gpu.free_stale(renderer);
         let assets = &mut self.gpu;
         self.server.upload(|upload| assets.upload(upload, renderer, gpu));
+        self.follow_zone_water(renderer);
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
@@ -3231,6 +3245,7 @@ impl Content {
         let sea = self.sea_to_draw(read);
         let twin = twin_water(read);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
+        self.watch_water(&zone);
         self.zone_twin = twin;
         self.zone_drawn = Some(self.mount_zone_pack(pack, draws, renderer)?);
         // A zone with no grid leaves the renderer the one it had, as a load screen always has.
@@ -3427,6 +3442,11 @@ impl Content {
         }
         // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
         // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
+        self.install_water(water);
+        self.gpu.give_back = GiveBack::Arrived;
+    }
+
+    fn install_water(&mut self, water: ComingWater) {
         let ComingWater { meshes, materials, looks, twin, sea } = water;
         self.zone_water = meshes;
         self.zone_twin = twin;
@@ -3434,7 +3454,96 @@ impl Content {
         self.gpu.water_looks = looks;
         self.gpu.zone_sea = sea;
         self.gpu.water_changed = true;
-        self.gpu.give_back = GiveBack::Arrived;
+    }
+
+    pub(crate) fn watch_water(&mut self, zone: &Handle<Zone>) {
+        self.water_source = Some(WaterSource::read(zone, &self.server));
+    }
+
+    pub(crate) fn water_volumes(&self) -> &[CookedWaterVolume] {
+        self.water_source.as_ref().map_or(&[], |source| source.volumes.as_slice())
+    }
+
+    /// A live fight keeps the collision volumes it entered with. A presentation-only edit can still land.
+    #[cfg(feature = "dev")]
+    pub fn pin_water(&mut self, zone: Option<AssetId>) {
+        if let Some(source) = &mut self.water_source {
+            let pinned = zone == Some(source.zone.id());
+            if source.pinned && !pinned && source.blocked {
+                source.seen = None;
+            }
+            source.pinned = pinned;
+        }
+    }
+
+    /// A layout or a load can finish while an older generation is still readable. Follow the eventual
+    /// publication here, before publishing the draw list and the twin's stamp together.
+    fn follow_zone_water(&mut self, renderer: &mut Renderer) {
+        if let Some(source) = &mut self.water_source {
+            if self.server.is_reloading(&source.zone) {
+                return;
+            }
+            let version = self.server.generation(&source.zone);
+            if source.seen != Some(version) {
+                let Some(zone) = self.server.get(&source.zone) else { return };
+                let volumes = WaterSource::volumes(zone);
+                source.seen = Some(version);
+                source.pending = None;
+                source.blocked = true;
+                if source.pinned && volumes != source.volumes {
+                    tracing::warn!(target: LOG_TARGET, zone = %source.zone.id(), "water physics changed, restart the fight to take the new water");
+                    return;
+                }
+                let water = if self.water { drawn_water(zone) } else { Vec::new() };
+                let sea = zone_sea(zone).filter(|_| self.water).zip(self.sea_draw);
+                let twin = twin_water(zone);
+                let (water_pass, ocean, ice) = water_pipelines(&water, sea);
+                let inventory = PipelineInventory { water: water_pass, ocean, ice, ..Default::default() };
+                match ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::High) {
+                    Ok(next) => {
+                        source.pending = Some(WaterChange { next, volumes, inventory, request: None })
+                    }
+                    Err(error) => {
+                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water")
+                    }
+                }
+            }
+            if let Some(change) = &mut source.pending {
+                let request = match change.request {
+                    Some(request) if renderer.owns_warm_up(request) => request,
+                    _ => *change.request.insert(renderer.warm(&change.inventory)),
+                };
+                if change.next.meshes.iter().any(|mesh| self.server.is_reloading(mesh))
+                    || change.next.materials.iter().any(|material| self.server.is_reloading(material))
+                {
+                    return;
+                }
+                match change.next.follow(&self.server) {
+                    Err(error) => {
+                        tracing::error!(target: LOG_TARGET, %error, "keeping the previous zone water");
+                        source.pending = None;
+                    }
+                    Ok(true) if renderer.is_warm(request) => {
+                        let change = source.pending.take().expect("the replacement just finished");
+                        if let Some(draws) = &mut self.zone_drawn {
+                            draws.water = change.inventory.water;
+                            draws.ocean = change.inventory.ocean;
+                            draws.ice = change.inventory.ice;
+                        }
+                        source.blocked = false;
+                        source.volumes = change.volumes;
+                        self.install_water(change.next);
+                    }
+                    _ => return,
+                }
+            }
+            if self.water_source.as_ref().is_some_and(|source| source.blocked) {
+                return;
+            }
+        }
+        for (_, old) in self.gpu.previous_water.drain() {
+            renderer.free_water(old);
+        }
     }
 
     /// Lays a frame of a brush's strokes on the zone on stage's terrain (M6 W14b: a terrain push on the live link,
@@ -3740,6 +3849,7 @@ impl Content {
         self.zone_water = Vec::new();
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();
+        self.water_source = None;
         self.gpu.water_looks = HashMap::new();
         self.gpu.zone_sea = None;
         self.gpu.water_changed = true;
@@ -3793,6 +3903,7 @@ impl Content {
         // that fails partway (a water material, a surface or a tile that doesn't load) left: its twin, looks and sea,
         // its terrain and its foliage.
         self.layout_zone = true;
+        self.watch_water(&zone);
         self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         let (water, ocean, ice) = water_pipelines(&bodies, sea);
         let draws = PipelineInventory {
@@ -9629,6 +9740,40 @@ pub(crate) type ComingFoliage = (
     Option<Vec<Handle<TextureAsset>>>,
     Option<Handle<ScatterSet>>,
 );
+
+/// Source generation read for the current zone or editor layout, and an in-flight replacement.
+struct WaterSource {
+    zone: Handle<Zone>,
+    seen: Option<u32>,
+    volumes: Vec<CookedWaterVolume>,
+    pending: Option<WaterChange>,
+    blocked: bool,
+    pinned: bool,
+}
+
+struct WaterChange {
+    next: ComingWater,
+    volumes: Vec<CookedWaterVolume>,
+    inventory: PipelineInventory,
+    request: Option<WarmUpRequest>,
+}
+
+impl WaterSource {
+    fn read(zone: &Handle<Zone>, server: &AssetServer) -> Self {
+        Self {
+            zone: zone.clone(),
+            seen: Some(server.generation(zone)),
+            volumes: Self::volumes(server.get(zone).expect("the installed zone is ready")),
+            pending: None,
+            blocked: false,
+            pinned: false,
+        }
+    }
+
+    fn volumes(zone: &ArchivedZone) -> Vec<CookedWaterVolume> {
+        zone.simulation.water.iter().map(|body| body.to_native()).collect()
+    }
+}
 
 /// The water of a zone a trip is bringing (M6 W3b), asked for ahead of its arrival with the rest of its look:
 /// its surfaces, uploaded unshown as they come, the materials they name, and how each draws, which

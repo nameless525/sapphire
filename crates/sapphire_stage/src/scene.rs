@@ -2144,6 +2144,8 @@ impl Scene {
         if content.water_stamp() != self.water_stamp {
             self.water_stamp = content.water_stamp();
             self.water_twin = self.water_twin.with_bodies(content.water_bodies());
+            self.soaking.set_water(content.water_volumes());
+            self.wakes.zone_water = self.wakes.water_drawn && content.holds_zone_water();
         }
         if self.reflection_hours != content.reflection_hours() {
             self.reflection_hours.clear();

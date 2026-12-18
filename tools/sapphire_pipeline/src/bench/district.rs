@@ -42,7 +42,7 @@
 //!
 //! # The crowd
 //!
-//! A preset with `crowd` (the budget's) gives the zone ambient characters (M5 C10, `sapphire_zone::ambient`):
+//! A preset with `crowd` gives the zone ambient characters (M5 C10, `sapphire_zone::ambient`):
 //! in front of every block side's buildings, `posts_per_side` people standing, facing the fronts or along the
 //! street, and `walkers_per_side` walking its length there and back, each side a walk of its own, so the
 //! crowd's cells are the blocks'. Its cast and graph are the shipped content's (the proving hub's, in

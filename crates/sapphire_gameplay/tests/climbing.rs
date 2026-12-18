@@ -174,6 +174,18 @@ fn a_press_before_a_climbable_face_grabs_it() {
     assert!(!view.controller.state.events.jumped, "the press grabbed, and didn't jump");
 }
 
+#[test]
+fn a_climbable_wall_must_be_the_first_solid_face() {
+    for group in [Group::World, Group::CharacterBlocker, Group::CameraBlocker] {
+        let cover = block(2, Vec3::new(-3.0, 0.0, FACE_Z), Vec3::new(3.0, 6.0, FACE_Z + 0.1), group.mask());
+        let mut behind = wall(6.0, climbable());
+        behind.pose.position.z += 0.2;
+        let (mut sim, actor) = heroine(vec![floor(), cover, behind], 0.0);
+        step(&mut sim, actor, Buttons::JUMP, Stick::CENTER);
+        assert_eq!(climbing(&sim, actor), group == Group::CameraBlocker, "{group:?}");
+    }
+}
+
 /// The stick toward the face climbs straight up it at the climbing speed, each tick a sweep and the hold's ray.
 #[test]
 fn the_stick_toward_the_face_climbs_up_it() {

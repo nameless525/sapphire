@@ -511,15 +511,26 @@ impl Running for PipelineCook {
             let (packs, files) = (rewritten(&self.before, &after), written(&self.before, &after));
             return Some(Ok(Cooked { packs, files }));
         }
-        let refusal = fs::read_to_string(self.plan.refusal())
-            .ok()
-            .and_then(|text| sapphire_serialize::from_ron::<CookRefusal>(&text).ok());
-        Some(Err(refusal.unwrap_or_else(|| {
-            // It stopped before it could say why: what it printed last is all there is.
-            let log = fs::read_to_string(self.plan.log()).unwrap_or_default();
-            CookRefusal::general(stopped(&self.plan.pipeline, &status.to_string(), &log))
-        })))
+        Some(Err(read_refusal(&self.plan, &status.to_string())))
     }
+}
+
+fn read_refusal(plan: &CookPlan, status: &str) -> CookRefusal {
+    let path = plan.refusal();
+    let problem = match fs::read_to_string(&path) {
+        Ok(text) => match sapphire_serialize::from_ron::<CookRefusal>(&text) {
+            Ok(refusal) => return refusal,
+            Err(error) => Some(error.to_string()),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => Some(error.to_string()),
+    };
+    let log = fs::read_to_string(plan.log()).unwrap_or_default();
+    let fallback = stopped(&plan.pipeline, status, &log);
+    CookRefusal::general(match problem {
+        Some(why) => format!("couldn't read {}: {why}\n{fallback}", path.display()),
+        None => fallback,
+    })
 }
 
 /// Why the cooker at `pipeline` ended as `status` with no refusal written, from what it printed.
@@ -813,6 +824,13 @@ mod tests {
         assert_eq!((refusal.source, refusal.field), (None, None), "{}", refusal.message);
         assert!(refusal.message.starts_with("the cooker stopped"), "{}", refusal.message);
         assert!(!plan.refusal().exists());
+        let record = sapphire_serialize::to_ron(&stale).unwrap();
+        fs::write(plan.log(), "last log line").unwrap();
+        fs::write(plan.refusal(), record.replace("version: 2", "version: 999")).unwrap();
+        let message = read_refusal(&plan, "failed").message;
+        assert!(message.contains("999") && message.contains("last log line"), "{message}");
+        fs::write(plan.refusal(), record).unwrap();
+        assert_eq!(read_refusal(&plan, "failed"), stale);
         fs::remove_dir_all(dir).unwrap();
     }
 

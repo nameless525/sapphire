@@ -52,7 +52,11 @@ impl Snapshot {
             };
             let text = document.text();
             if Kind::of(path) == Some(Kind::Moves) {
-                let running = cook.and_then(|cook| cook.move_set_of(path).ok().flatten());
+                let running = cook
+                    .map(|cook| cook.move_set_of(path))
+                    .transpose()
+                    .map_err(|why| format!("{name}: {why}"))?
+                    .flatten();
                 let live =
                     compile_document(text, running.as_ref()).map_err(|error| format!("{name}: {error}"))?;
                 snapshot.moves.remember(&name, live.set);

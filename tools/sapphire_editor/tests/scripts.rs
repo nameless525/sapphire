@@ -242,6 +242,38 @@ fn a_file_of_no_kind_is_refused_and_no_sidecar_is_written() {
     }
 }
 
+#[test]
+fn play_distinguishes_a_missing_move_set_from_an_unreadable_one() {
+    use sapphire_assets::{
+        AssetId, AssetKind,
+        pack::{Codec, PackAsset, write_pack},
+    };
+    use sapphire_document::identity::{sidecar_path, sidecar_text};
+    use sapphire_editor::{
+        cooked::Cook,
+        play::{Snapshot, fight_documents},
+    };
+
+    let dir = TestDir::new("play_moves");
+    let path = dir.write("warrior.moves.ron", WARRIOR);
+    let id = AssetId::from_bytes([7; 16]);
+    fs::write(sidecar_path(&path), sidecar_text(id, None)).expect("moves ID");
+    let editor = editor(&dir, Some(&path));
+    for key in [id.sub_asset("other"), id] {
+        let asset = PackAsset::encode(key, AssetKind::MoveSet, Codec::None, b"unreadable", Vec::new(), 1)
+            .expect("asset");
+        fs::write(dir.0.join("game.spack"), write_pack(vec![asset]).expect("pack")).expect("write");
+        let cook = Cook::open(&dir.0).expect("pack");
+        let snapshot = Snapshot::take(editor.documents(), Some(&cook), fight_documents(None).expect("fight"));
+        if key == id {
+            let why = snapshot.expect_err("malformed move set");
+            assert!(why.contains("warrior.moves.ron") && why.contains(&id.to_string()), "{why}");
+        } else {
+            snapshot.expect("standalone move");
+        }
+    }
+}
+
 mod ui {
     use super::*;
 

@@ -1733,7 +1733,7 @@ impl ArenaActors {
     /// How long the fight's gone on, for a HUD with no clock of its own.
     pub(crate) fn fight_time(&self) -> Duration {
         let tick = self.followed_run.map_or(0, |(_, _, tick)| tick);
-        Duration::from_nanos(tick.saturating_mul(1_000_000_000 / u64::from(TICK_HZ)))
+        sapphire_time::duration_of_ticks(tick)
     }
 
     /// The camera director, if it's on: what a fight's shakes go to.

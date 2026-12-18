@@ -54,3 +54,22 @@ pub const SUBTICKS_PER_TICK: u32 = 1000;
 
 /// Length of one fixed step in seconds, for integrators that need a float `dt`.
 pub const TICK_SECONDS: f32 = 1.0 / TICK_HZ as f32;
+
+/// Elapsed unscaled time at the end of `ticks` fixed steps, rounded down once to nanoseconds.
+/// The full tick counter fits even when it would overflow a sub-tick or nanosecond counter.
+#[must_use]
+pub fn duration_of_ticks(ticks: u64) -> std::time::Duration {
+    let hz = u64::from(TICK_HZ);
+    let nanos = ticks % hz * 1_000_000_000 / hz;
+    std::time::Duration::new(ticks / hz, nanos as u32)
+}
+
+#[test]
+fn fixed_step_durations_round_only_the_remainder() {
+    for ticks in [1, 59, 60, 3600, 216_000, u64::MAX] {
+        assert_eq!(
+            duration_of_ticks(ticks).as_nanos(),
+            u128::from(ticks) * 1_000_000_000 / u128::from(TICK_HZ)
+        );
+    }
+}

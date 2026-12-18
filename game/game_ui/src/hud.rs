@@ -240,7 +240,7 @@ impl FightHud {
 
     fn fight_time(&mut self, time: Duration) {
         if self.window_metrics.is_none() && self.options.mode == HudMode::Live {
-            self.now = Timestamp::from_nanos(time.as_nanos() as u64);
+            self.now = Timestamp::from_nanos(u64::try_from(time.as_nanos()).unwrap_or(u64::MAX));
         }
     }
 
@@ -668,9 +668,7 @@ impl ShownFight {
 /// Shows the hits `sim`'s latest step landed, once however often it's read.
 pub fn show_damage(hud: &mut FightHud, scene: &Scene, sim: &Simulation) {
     // Offscreen events arrive before the next draw updates the HUD's clock.
-    hud.fight_time(Duration::from_nanos(
-        sim.tick().saturating_mul(1_000_000_000 / u64::from(sapphire_time::TICK_HZ)),
-    ));
+    hud.fight_time(sapphire_time::duration_of_ticks(sim.tick()));
     if !hud.reads_hits_of(sim.tick()) {
         return;
     }
@@ -801,6 +799,15 @@ mod fight_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offscreen_time_does_not_wrap_at_the_timestamps_limit() {
+        let mut hud = FightHud::for_fight(HudOptions { mode: HudMode::Live, ..HudOptions::default() });
+        hud.fight_time(sapphire_time::duration_of_ticks(216_000));
+        assert_eq!(hud.now.as_nanos(), 3_600_000_000_000);
+        hud.fight_time(sapphire_time::duration_of_ticks(u64::MAX));
+        assert_eq!(hud.now.as_nanos(), u64::MAX);
+    }
 
     /// With a fight on, live mode's bars are the fight's, on the fight's clock where there's no other.
     #[test]

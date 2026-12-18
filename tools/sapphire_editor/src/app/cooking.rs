@@ -58,13 +58,7 @@ impl Editor {
         if let Ok(cooked) = ended {
             self.push_packs_to_game(cooked);
         }
-        let source = ended.as_ref().err().and_then(|refusal| refusal.source.as_deref()?.canonicalize().ok());
-        self.refused = source.and_then(|source| {
-            let documents = &self.documents;
-            documents.ids().find(|id| {
-                documents.path(*id).and_then(|path| path.canonicalize().ok()) == Some(source.clone())
-            })
-        });
+        self.refused = self.properties.mark_refusals(&self.documents, ended.as_ref().err());
         self.refresh_problems();
     }
 

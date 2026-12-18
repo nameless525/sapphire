@@ -1106,12 +1106,26 @@ fn the_cooks_refusals_are_marked_where_they_stand_until_moved_back() {
         .collect();
     assert_eq!(rows, refusing_cook::REFUSED);
 
+    // Properties names its list entries by key, even though the cook numbered them.
+    for (field, name) in [("spawners[1]", "lost"), ("checkpoints[0]", "gate")] {
+        harness
+            .state_mut()
+            .run(Command::SelectField(sapphire_editor::commands::Picked {
+                document: path.clone(),
+                path: field.to_owned(),
+            }))
+            .expect("select refused field");
+        harness.run_steps(4);
+        assert!(harness.query_by_label(&format!("{name} (refused)")).is_some(), "{field}");
+    }
+
     toggle(&mut harness);
     assert!(harness.state_mut().zone_overlay().expect("a zone").refused.is_empty(), "off: nothing marked");
     assert!(harness.query(By::new().label_contains("Refused: ")).is_none());
     toggle(&mut harness);
 
     drag(&mut harness, false);
+    assert!(harness.query_by_label("gate (refused)").is_none());
     assert!(harness.query(By::new().label_contains("Refused: 0")).is_some(), "the next cook clears them");
     assert!(harness.state_mut().zone_overlay().expect("a zone").refused.is_empty());
     assert_eq!(fs::read_to_string(&path).expect("saved"), refusing_cook::ZONE);

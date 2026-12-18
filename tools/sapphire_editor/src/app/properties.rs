@@ -10,6 +10,8 @@
 //! Some values get a widget of their own, picked by their type rather than by the document (M6 T15b, `materials`):
 //! a ramp's row and its stops, and a colour marked [`LinearRgb`], with a picker beside its numbers.
 
+use std::collections::{HashMap, HashSet};
+
 use bevy_reflect::{PartialReflect, TypeInfo};
 use egui::{Color32, RichText, Ui};
 use sapphire_assets::AssetId;
@@ -69,6 +71,8 @@ pub(super) struct PropertiesPanel {
     /// same without comparing it, so a pass at rest makes nothing.
     of: Option<(AssetId, u64)>,
     nodes: Vec<Node>,
+    /// Cook paths by document, in the same keyed form as the tree.
+    refused: HashMap<AssetId, HashSet<PropertyPath>>,
     /// The document's issues, and the document and revision they were checked at: checked again when it has
     /// another, but not while a drag holds it, whose every frame is one (M6 T12); the issues of where it was let
     /// go show when it is.
@@ -116,6 +120,35 @@ impl Asked {
 }
 
 impl PropertiesPanel {
+    /// Mark every refused property while retaining the primary source for the summary.
+    pub(super) fn mark_refusals(
+        &mut self,
+        documents: &DocumentSet,
+        refusal: Option<&crate::cook::CookRefusal>,
+    ) -> Option<AssetId> {
+        self.refused.clear();
+        let refusal = refusal?;
+        let open: HashMap<_, _> =
+            documents.ids().filter_map(|id| Some((documents.path(id)?.canonicalize().ok()?, id))).collect();
+        let mut primary = None;
+        for (index, issue) in refusal.all().enumerate() {
+            let Some(source) = issue.source.and_then(|path| path.canonicalize().ok()) else { continue };
+            let Some(&id) = open.get(&source) else { continue };
+            if index == 0 {
+                primary = Some(id);
+            }
+            let Some(path) = issue.field.and_then(|field| field.parse::<PropertyPath>().ok()) else {
+                continue;
+            };
+            let named = documents
+                .any(id)
+                .and_then(AnyDocument::value_reflect)
+                .and_then(|value| walk::named(value, &path).ok());
+            self.refused.entry(id).or_default().insert(named.unwrap_or(path));
+        }
+        primary
+    }
+
     /// A drag's frame of `zone` moved only what's at `path`, from revision `from` to `to`: the tree is made again
     /// there alone at the next pass, if it was made at `from` or at the first of the frames since. `plain` is `path`
     /// with its entry by its place, if that's known.
@@ -243,10 +276,8 @@ impl Editor {
 
     fn node_header(&mut self, ui: &mut Ui, id: AssetId, node: &Node, in_list: bool, asked: &mut Vec<Asked>) {
         let written = node.leaf.as_ref().is_none_or(|leaf| leaf.written);
-        let refused = self.refused_field(id).is_some_and(|(field, _)| {
-            !field.is_empty()
-                && (node.path.to_string() == field
-                    || node.option.as_ref().is_some_and(|(path, _)| path.to_string() == field))
+        let refused = self.properties.refused.get(&id).is_some_and(|fields| {
+            fields.contains(&node.path) || node.option.as_ref().is_some_and(|(path, _)| fields.contains(path))
         });
         let selected = self.field.as_ref().is_some_and(|field| {
             field.document == id

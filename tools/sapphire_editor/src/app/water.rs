@@ -30,6 +30,7 @@ use sapphire_document::Document;
 use sapphire_document::zone::edit_with_colliders;
 use sapphire_document::{PropertyPath, Refused};
 use sapphire_render::debug_view::DEBUG_VIEW;
+use sapphire_zone::water::{MAX_RIVER_SPEED, MAX_RIVER_WIDTH, MIN_RIVER_WIDTH};
 use sapphire_zone::{WaterBody, WaterShape, ZoneDocument};
 
 use super::Editor;
@@ -43,6 +44,14 @@ const MOVE_BODY: &str = "move a water body";
 const TURN_WAVE: &str = "turn a wave";
 const SHAPE_WAVE: &str = "shape a wave";
 const PLACE_PROBE: &str = "place a water probe";
+
+/// egui parses the displayed text again on focus loss. Always show a round-tripping
+/// value, even when a drag snaps to coarser increments.
+fn water_number(value: &mut f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .clamp_existing_to_range(false)
+        .custom_formatter(|number, _| (number as f32).to_string())
+}
 
 /// The pane's state: the zone it follows and the rivers' read.
 #[derive(Debug, Default)]
@@ -193,6 +202,14 @@ impl Editor {
             rivers_ui(ui, self.river_marks());
         }
         for command in asked {
+            // Finish any pending material commands before switching to the displayed body.
+            if matches!(command, Command::PlaceWaterProbe { .. }) {
+                let Some(zone) = self.water.zone else { continue };
+                self.make_current(zone);
+                if self.current_zone() != Some(zone) {
+                    return;
+                }
+            }
             self.act(command);
         }
     }
@@ -249,7 +266,7 @@ impl Editor {
                 ui.horizontal(|ui| {
                     ui.label("Height");
                     let mut value = *height;
-                    let response = ui.add(egui::DragValue::new(&mut value).speed(0.05).max_decimals(2));
+                    let response = ui.add(water_number(&mut value).speed(0.05).max_decimals(2));
                     self.number_gesture(&response, MOVE_BODY, zone);
                     if response.changed() {
                         let path = format!("{key}.shape.height");
@@ -270,8 +287,7 @@ impl Editor {
                         ui.horizontal(|ui| {
                             for (axis, value) in point.at.iter().enumerate() {
                                 let mut value = *value;
-                                let response =
-                                    ui.add(egui::DragValue::new(&mut value).speed(0.05).max_decimals(2));
+                                let response = ui.add(water_number(&mut value).speed(0.05).max_decimals(2));
                                 self.number_gesture(&response, MOVE_BODY, zone);
                                 if response.changed() {
                                     let path = format!("{at}.at[{axis}]");
@@ -279,14 +295,13 @@ impl Editor {
                                 }
                             }
                         });
-                        for (field, value) in [("width", point.width), ("speed", point.speed)] {
+                        for (field, value, range) in [
+                            ("width", point.width, MIN_RIVER_WIDTH..=MAX_RIVER_WIDTH),
+                            ("speed", point.speed, 0.0..=MAX_RIVER_SPEED),
+                        ] {
                             let mut value = value;
-                            let response = ui.add(
-                                egui::DragValue::new(&mut value)
-                                    .speed(0.05)
-                                    .range(0.0..=100.0)
-                                    .max_decimals(2),
-                            );
+                            let response =
+                                ui.add(water_number(&mut value).speed(0.05).range(range).max_decimals(2));
                             self.number_gesture(&response, MOVE_BODY, zone);
                             if response.changed() {
                                 let path = format!("{at}.{field}");
@@ -381,12 +396,27 @@ impl Editor {
                     let entry = format!("{list}[{index}]");
                     ui.label(index.to_string());
                     let mut degrees = heading(way);
+                    // Keep typed text in the widget until committed. Feeding each keystroke
+                    // through sin/cos and atan2 can change the angle and reset the edit buffer.
                     let response = ui.add(
-                        egui::DragValue::new(&mut degrees).speed(1.0).range(0.0..=359.9).max_decimals(1),
+                        water_number(&mut degrees)
+                            .speed(1.0)
+                            .range(0.0..=360.0)
+                            .max_decimals(1)
+                            .update_while_editing(false),
                     );
+                    let original = response.id.with("wave before drag");
+                    if response.drag_started() {
+                        ui.data_mut(|data| data.insert_temp(original, way));
+                    }
                     self.number_gesture(&response, TURN_WAVE, id);
                     if response.changed() {
-                        let [x, z] = direction(degrees, way);
+                        let like = if response.dragged() {
+                            ui.data(|data| data.get_temp(original)).unwrap_or(way)
+                        } else {
+                            way
+                        };
+                        let [x, z] = direction(degrees, like);
                         let gesture = !self.documents.any(id).is_some_and(|file| file.in_gesture());
                         if gesture {
                             asked.push(Command::Begin(TURN_WAVE.to_owned()));
@@ -413,7 +443,7 @@ impl Editor {
                             ui.label("");
                             continue;
                         };
-                        let response = ui.add(egui::DragValue::new(&mut value).speed(speed).max_decimals(3));
+                        let response = ui.add(water_number(&mut value).speed(speed).max_decimals(3));
                         self.number_gesture(&response, SHAPE_WAVE, id);
                         if response.changed() {
                             asked.push(Command::SetProperty {

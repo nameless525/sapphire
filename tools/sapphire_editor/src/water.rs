@@ -186,15 +186,21 @@ pub fn heading(direction: [f32; 2]) -> f32 {
     direction[1].atan2(direction[0]).to_degrees().rem_euclid(360.0)
 }
 
-/// The way `degrees` from +x toward +z heads, as long as `like` (or 1 where it has no length), to three decimals,
-/// so the document's text stays short.
+/// The way `degrees` from +x toward +z heads, as long as `like` (or 1 where it has no length).
 #[must_use]
 pub fn direction(degrees: f32, like: [f32; 2]) -> [f32; 2] {
-    let length = Vec3::new(like[0], 0.0, like[1]).length();
+    let length = like[0].hypot(like[1]);
     let length = if length > 0.0 && length.is_finite() { length } else { 1.0 };
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let round = |value: f32| (value * 1000.0).round() / 1000.0 + 0.0;
-    [round(cos * length), round(sin * length)]
+    match degrees.rem_euclid(360.0) {
+        0.0 => [length, 0.0],
+        90.0 => [0.0, length],
+        180.0 => [-length, 0.0],
+        270.0 => [0.0, -length],
+        degrees => {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            [cos * length, sin * length]
+        }
+    }
 }
 
 /// The name of a body's own probe: `<body> probe`. Not the body's own name, which the probe the cook places for a
@@ -314,6 +320,10 @@ mod tests {
         assert_eq!(heading([0.0, -1.0]), 270.0);
         assert_eq!(direction(90.0, [2.0, 0.0]), [0.0, 2.0]);
         assert_eq!(direction(180.0, [0.0, 0.0]), [-1.0, 0.0]);
+        assert_eq!(direction(360.0, [2.0, 0.0]), [2.0, 0.0]);
+        let short = direction(45.0, [0.0003, 0.0]);
+        assert!((short[0].hypot(short[1]) - 0.0003).abs() < 1e-9);
+        assert!((heading(short) - 45.0).abs() < 0.001);
         for degrees in [0.0, 33.0, 145.5, 300.0] {
             assert!((heading(direction(degrees, [0.6, 0.8])) - degrees).abs() < 0.1, "{degrees}");
         }

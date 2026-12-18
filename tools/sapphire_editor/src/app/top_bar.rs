@@ -290,7 +290,7 @@ fn offer_preview(offer: &sapphire_document::Offer) -> String {
         Unsaved::Steps(steps) => {
             if let Some(change) = steps.last().and_then(|step| step.records.last()) {
                 preview.push_str(&format!(
-                    "{} → {}",
+                    "{} = {}",
                     change.path,
                     short(change.new.as_deref().unwrap_or("removed"))
                 ));

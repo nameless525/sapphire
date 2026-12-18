@@ -278,6 +278,27 @@ fn an_anchors_cone_height_and_bearing_refuse_a_press() {
     assert_eq!(sim.stats().grapples_started, 1);
 }
 
+#[test]
+fn short_offsets_still_have_a_bearing_and_both_cone_edges_count() {
+    let away = ", facing: Some((yaw_degrees: 0.0, within_degrees: 60.0))";
+    let sides = ", facing: Some((yaw_degrees: 180.0, within_degrees: 90.0))";
+    for (x, z, cone, accepted) in [
+        (0.0, 0.0, away, true),
+        (0.0, 0.09, away, false),
+        (0.0, 0.11, away, false),
+        (0.0, -0.09, "", false),
+        (0.0, -0.11, "", false),
+        (-1.0, 0.0, sides, true),
+        (1.0, 0.0, sides, true),
+    ] {
+        let anchors = anchor("side", Vec3::new(x, 6.0, z), 8.0, cone);
+        let (mut sim, actor) = heroine(3.0, &anchors);
+        assert_eq!(press_after(&mut sim, actor, 3), u64::from(accepted), "{anchors}");
+        assert_eq!(sim.stats().grapples_started, u64::from(accepted), "{anchors}");
+        assert_eq!(sim.stats().grapples_refused, u64::from(!accepted), "{anchors}");
+    }
+}
+
 /// Of two anchors in reach, the nearer is grappled.
 #[test]
 fn the_nearest_anchor_in_reach_is_grappled() {

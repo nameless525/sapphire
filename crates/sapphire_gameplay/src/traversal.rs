@@ -247,13 +247,16 @@ impl Anchor {
         }
         let across = flat(to);
         let length = across.length();
-        if length > ANCHOR_CLEAR {
+        // Directly overhead there is no horizontal bearing. For all other bearings allow
+        // the normalized direction and the cone's sine and cosine to round independently.
+        const DOT_SLACK: f32 = 1e-6;
+        if length > 0.0 {
             let bearing = across / length;
-            if bearing.dot(flat(forward)) < GRAPPLE_BEARING_COS {
+            if bearing.dot(flat(forward)) < GRAPPLE_BEARING_COS - DOT_SLACK {
                 return None;
             }
             if let Some((heading, within)) = self.facing
-                && (-bearing).dot(heading) < within
+                && (-bearing).dot(heading) < within - DOT_SLACK
             {
                 return None;
             }

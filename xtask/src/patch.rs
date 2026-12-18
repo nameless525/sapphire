@@ -142,6 +142,8 @@ fn hex(digits: &str) -> [u8; 32] {
 /// One request the host answered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Served {
+    /// The HTTP method, or "?" for an unreadable request.
+    pub method: &'static str,
     /// The path asked for, from the release's root, with no leading `/`.
     pub path: String,
     /// The bytes asked for, first and last, if a range was.
@@ -326,10 +328,10 @@ impl Shared {
     fn answer(&self, stream: &mut TcpStream, request: Result<Request, u16>) -> io::Result<()> {
         let request = match request {
             Ok(request) => request,
-            Err(status) => return self.status_only(stream, "", None, status, &[]),
+            Err(status) => return self.status_only(stream, None, status, &[]),
         };
         let Some(file) = self.file(&request.path) else {
-            return self.status_only(stream, &request.path, request.range, 404, &[]);
+            return self.status_only(stream, Some(request), 404, &[]);
         };
         let mut file = File::open(&file)?;
         let len = file.metadata()?.len();
@@ -340,7 +342,7 @@ impl Shared {
             }
             Some(_) => {
                 let range = format!("Content-Range: bytes */{len}\r\n");
-                return self.status_only(stream, &request.path, request.range, 416, range.as_bytes());
+                return self.status_only(stream, Some(request), 416, range.as_bytes());
             }
         };
         if let Some(stall) = &self.stall
@@ -376,7 +378,7 @@ impl Shared {
             io::copy(&mut file.take(count), stream)?
         };
         stream.flush()?;
-        self.logged(Served { path: request.path, range: request.range, status, bytes: sent });
+        self.logged(Some(request), status, sent);
         Ok(())
     }
 
@@ -384,8 +386,7 @@ impl Shared {
     fn status_only(
         &self,
         stream: &mut TcpStream,
-        path: &str,
-        range: Option<(u64, u64)>,
+        request: Option<Request>,
         status: u16,
         extra: &[u8],
     ) -> io::Result<()> {
@@ -394,11 +395,16 @@ impl Shared {
         stream.write_all(extra)?;
         stream.write_all(b"\r\n")?;
         stream.flush()?;
-        self.logged(Served { path: path.to_owned(), range, status, bytes: 0 });
+        self.logged(request, status, 0);
         Ok(())
     }
 
-    fn logged(&self, served: Served) {
+    fn logged(&self, request: Option<Request>, status: u16, bytes: u64) {
+        let (method, path, range) = match request {
+            Some(request) => (if request.head { "HEAD" } else { "GET" }, request.path, request.range),
+            None => ("?", String::new(), None),
+        };
+        let served = Served { method, path, range, status, bytes };
         let total = {
             let mut total = self.total.lock().expect("the total");
             *total += served.bytes;
@@ -407,7 +413,10 @@ impl Shared {
         if self.echo {
             let range =
                 served.range.map(|(first, last)| format!(" bytes={first}-{last}")).unwrap_or_default();
-            eprintln!("GET /{}{range} {} {} bytes (total {total})", served.path, served.status, served.bytes);
+            eprintln!(
+                "{method} /{}{range} {} {} bytes (total {total})",
+                served.path, served.status, served.bytes
+            );
         }
         self.log.lock().expect("the log").push(served);
     }
@@ -881,7 +890,7 @@ fn installed(cook: &Path, manifest: &Path, out: &Path) -> anyhow::Result<PathBuf
 
 /// A controlled online check must actually reach the host.
 fn only_manifest(log: &[Served]) -> bool {
-    matches!(log, [served] if served.path == release::MANIFEST && served.status == 200
+    matches!(log, [served] if served.method == "GET" && served.path == release::MANIFEST && served.status == 200
         && served.range.is_none() && served.bytes > 0)
 }
 
@@ -1031,6 +1040,7 @@ mod tests {
     #[test]
     fn a_downloads_bytes_are_counted_by_kind() {
         let served = |path: &str, range: Option<(u64, u64)>, bytes| Served {
+            method: "GET",
             path: path.to_owned(),
             range,
             status: if range.is_some() { 206 } else { 200 },
@@ -1111,7 +1121,7 @@ mod tests {
             let head = String::from_utf8(reply).unwrap();
             let len: usize =
                 head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
-            let mut body = vec![0; len];
+            let mut body = vec![0; if request.starts_with("HEAD ") { 0 } else { len }];
             stream.read_exact(&mut body).unwrap();
             format!(
                 "{}|{}",
@@ -1133,11 +1143,20 @@ mod tests {
         );
         assert_eq!(ask("GET /../outside HTTP/1.1\r\n\r\n"), "HTTP/1.1 404 Not Found|");
         assert_eq!(ask("GET /packs HTTP/1.1\r\n\r\n"), "HTTP/1.1 404 Not Found|");
+        assert_eq!(ask("HEAD /release.smanifest HTTP/1.1\r\n\r\n"), "HTTP/1.1 200 OK|");
         let log = host.take_log();
-        assert_eq!(log.len(), 5);
+        assert_eq!(log.len(), 6);
+        assert_eq!((log[0].method, log[0].bytes), ("GET", 8));
+        assert_eq!((log[5].method, log[5].bytes), ("HEAD", 0));
         assert_eq!(
             log[1],
-            Served { path: "packs/a.spack".to_owned(), range: Some((16, 19)), status: 206, bytes: 4 }
+            Served {
+                method: "GET",
+                path: "packs/a.spack".to_owned(),
+                range: Some((16, 19)),
+                status: 206,
+                bytes: 4
+            }
         );
         drop(host);
         fs::remove_dir_all(&dir).unwrap();
@@ -1145,7 +1164,8 @@ mod tests {
 
     #[test]
     fn an_online_check_requires_one_nonempty_successful_manifest() {
-        let manifest = Served { path: release::MANIFEST.to_owned(), range: None, status: 200, bytes: 9 };
+        let manifest =
+            Served { method: "GET", path: release::MANIFEST.to_owned(), range: None, status: 200, bytes: 9 };
         assert!(only_manifest(std::slice::from_ref(&manifest)));
         assert!(!only_manifest(&[]));
         assert!(!only_manifest(&[manifest.clone(), manifest.clone()]));
@@ -1156,13 +1176,20 @@ mod tests {
     #[test]
     fn table_ranges_are_recognized_even_after_retries() {
         let served = |path: &str, first| Served {
+            method: "GET",
             path: path.to_owned(),
             range: Some((first, first + 1)),
             status: 206,
             bytes: 2,
         };
         let log = [
-            Served { path: "release.smanifest".to_owned(), range: None, status: 200, bytes: 9 },
+            Served {
+                method: "GET",
+                path: "release.smanifest".to_owned(),
+                range: None,
+                status: 200,
+                bytes: 9,
+            },
             served("packs/a.spack", 0),
             served("packs/a.spack", 0),
             served("packs/a.spack", 256),

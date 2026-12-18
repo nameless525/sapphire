@@ -29,9 +29,9 @@
 //! # Drawing only on a change
 //!
 //! An inset draws only in a frame where what it shows changed: its view (camera, size, exposure,
-//! ambient, backdrop), its instances' deltas, the poses sent for them, their character entries, or
-//! the grade. Otherwise its picture holds, costing the interface's one draw. A frame that never ran
-//! leaves every picture it would have drawn to draw again, and so does replacing what drew one
+//! ambient, backdrop), its instances' deltas, the poses sent for them, their character entries,
+//! the world's sun or the grade. Otherwise its picture holds, costing the interface's one draw.
+//! A frame that never ran leaves every picture it would have drawn to draw again, and so does replacing what drew one
 //! (M3 Z5c): a shader reload's pipelines (or the fallback to the compiled-in shaders), a mesh or
 //! material reloaded in place or adopted, or a probe grid set. Each is caught where the renderer
 //! replaces it, not compared each frame. Time alone doesn't move a held picture, so a breathing
@@ -323,6 +323,7 @@ struct InsetTarget {
     /// What its picture shows, once drawn: the view without its range, its characters' entries, the
     /// last pose sent and the grade. `None` until drawn, and after a frame that never ran.
     drawn: Option<(InsetView, [u32; 8], u64)>,
+    instances: Vec<crate::InstanceId>,
     characters: Vec<CharacterInstance>,
     /// This frame's characters, swapped with `characters` when it draws.
     scratch: Vec<CharacterInstance>,
@@ -389,12 +390,11 @@ impl Insets {
             target.live = false;
             target.draw = false;
         }
-        for view in &packet.insets {
-            let live = self.targets.iter().filter(|target| target.live).count();
-            let sizes = self.settings.sizes_on(view, bindings.device.limits().max_texture_dimension_2d);
-            let taken = self.targets.iter().any(|target| target.live && target.inset == view.inset);
-            let (Some((picture, scene)), false, true) = (sizes, taken, live < MAX_INSETS) else {
-                self.stats.over_limit += 1;
+        let views = packet.active_insets();
+        for view in views.clone() {
+            let Some((picture, scene)) =
+                self.settings.sizes_on(view, bindings.device.limits().max_texture_dimension_2d)
+            else {
                 continue;
             };
             let index = match self.targets.iter().position(|target| target.inset == view.inset) {
@@ -415,7 +415,7 @@ impl Insets {
         self.stands.resize(slots.len(), 0);
         self.cameras.clear();
         let grade = bindings.post.inset_grade();
-        let views = packet.insets.iter();
+        self.stats.over_limit = (packet.insets.len() - self.targets.len()) as u32;
         for (index, target) in self.targets.iter_mut().enumerate() {
             let Some(view) = views.clone().find(|view| view.inset == target.inset) else { continue };
             let instances = packet.inset_instances(view).unwrap_or_default();
@@ -458,7 +458,7 @@ impl Insets {
 
     /// Whether any inset the frame shows asks for a soft backdrop (M5 L8).
     pub(crate) fn any_soft_backdrop(&self, packet: &FramePacket) -> bool {
-        packet.insets.iter().any(|view| crate::post::focus::backdrop_blur(view.soft_backdrop) > 0.0)
+        packet.active_insets().any(|view| crate::post::focus::backdrop_blur(view.soft_backdrop) > 0.0)
     }
 
     /// The last prepared frame's, with the transient bytes of `samples` per pixel and a depth in `depth`.
@@ -590,6 +590,7 @@ impl InsetTarget {
             post_uniforms: PostUniforms::default(),
             backdrop: Vec3::ZERO,
             drawn: None,
+            instances: Vec::new(),
             characters: Vec::new(),
             scratch: Vec::new(),
         }
@@ -665,6 +666,9 @@ impl InsetTarget {
             Some((drawn, drawn_grade, pose)) => {
                 drawn != key
                     || drawn_grade != grade
+                    || self.instances != instances
+                    || self.constants.sun_direction != world.sun_direction
+                    || self.constants.sun_radiance != world.sun_radiance
                     || moved
                     || (posed && hasher.finish() != pose)
                     || self.characters != self.scratch
@@ -676,6 +680,8 @@ impl InsetTarget {
         }
         let pose = if posed { hasher.finish() } else { self.drawn.map_or(0, |(_, _, pose)| pose) };
         self.drawn = Some((key, grade, pose));
+        self.instances.clear();
+        self.instances.extend_from_slice(instances);
         std::mem::swap(&mut self.characters, &mut self.scratch);
         let ambient = view.ambient;
         self.constants = FrameUniforms {

@@ -1123,7 +1123,7 @@ impl CharacterList {
 /// The inset that names instance `id`, if one does (M3 U6).
 fn inset_of(packet: &FramePacket, id: InstanceId) -> Option<&InsetView> {
     let names = |inset: &&InsetView| packet.inset_instances(inset).is_some_and(|ids| ids.contains(&id));
-    packet.insets.iter().find(names)
+    packet.active_insets().find(names)
 }
 
 #[cfg(test)]

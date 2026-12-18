@@ -146,8 +146,12 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     let upper = triple.to_uppercase().replace('-', "_");
     env.push((format!("CARGO_TARGET_{upper}_RUSTFLAGS"), rustflags.join(" ").into()));
     let lower = triple.replace('-', "_");
-    env.push((format!("CFLAGS_{lower}"), cflags.join(" ").into()));
-    env.push((format!("CXXFLAGS_{lower}"), cflags.join(" ").into()));
+    let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml"))?;
+    for compiler in ["CFLAGS", "CXXFLAGS"] {
+        let key = format!("{compiler}_{lower}");
+        let flags = compiler_flags(std::env::var_os(&key), config["env"].get(&key), &cflags)?;
+        env.push((key, flags));
+    }
     if msvc {
         // cmake-rs reads the target's own toolchain variable before the plain one.
         env.push((
@@ -156,6 +160,29 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
         ));
     }
     Ok(env)
+}
+
+/// Cargo normally supplies its configured target flags to xtask. A directly invoked
+/// binary needs the same fallback. An explicit caller value takes precedence.
+fn compiler_flags(
+    prior: Option<OsString>,
+    configured: Option<&toml::Value>,
+    remaps: &[String],
+) -> anyhow::Result<OsString> {
+    let mut flags = match (prior, configured) {
+        (Some(flags), _) => flags,
+        (None, Some(value)) => OsString::from(
+            value.as_str().context("the target compiler flags in .cargo/config.toml must be a string")?,
+        ),
+        _ => OsString::new(),
+    };
+    for remap in remaps {
+        if !flags.is_empty() {
+            flags.push(" ");
+        }
+        flags.push(remap);
+    }
+    Ok(flags)
 }
 
 /// The CMake toolchain file that has CMake's builds link the C runtime statically in a shipping Windows build.
@@ -346,6 +373,15 @@ mod tests {
     /// Windows' link already leaves its debug information in the PDB alone.
     #[test]
     fn each_target_links_for_its_symbols() {
+        let config: toml::Table = toml::from_str(include_str!("../../../.cargo/config.toml")).unwrap();
+        let mac = config["env"].get("CXXFLAGS_aarch64_apple_darwin");
+        let map = ["-ffile-prefix-map=/work=/sapphire".to_owned()];
+        for (prior, expected) in [(None, "-ffp-contract=off"), (Some(OsString::from("-DTEST")), "-DTEST")] {
+            assert_eq!(
+                compiler_flags(prior, mac, &map).unwrap(),
+                OsString::from(format!("{expected} {}", map[0]))
+            );
+        }
         let first = |target| {
             let (name, value) = link_env(target, &[]).unwrap().swap_remove(0);
             format!("{name}={}", value.display())

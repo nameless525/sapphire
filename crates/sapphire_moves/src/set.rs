@@ -753,10 +753,11 @@ impl TraversalMoves {
         if !profile.can_top_out(highest.up_to) {
             let hands = profile.height + profile.skin;
             return Err(format!(
-                "a climber tops out from {hands} to {} m (height plus skin and up to one climb step): \
-                 check `step_height` ({} m), `mantle_min_height` ({} m), `mantle_max_height` ({} m) \
-                 and the highest mantle's `up_to` ({} m)",
+                "a climber tops out from {hands} to {} m (height plus skin and up to one climb step \
+                 at `climb_speed` {} m/s): check `step_height` ({} m), `mantle_min_height` ({} m), \
+                 `mantle_max_height` ({} m) and the highest mantle's `up_to` ({} m)",
                 hands + profile.climb_rise_limit(),
+                profile.climb_speed,
                 profile.step_height,
                 profile.mantle_min_height,
                 profile.mantle_max_height,

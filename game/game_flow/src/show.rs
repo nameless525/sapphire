@@ -454,11 +454,8 @@ impl GameShow {
     /// file and the save are written, as a quit writes them, and what's returned says where the next show
     /// takes the game back to ([`Self::reload_from`]).
     pub fn end_for_reload(&mut self) -> Reload {
-        let reload = Reload {
-            settings: self.menus.as_deref().map_or(&self.setup.settings, GameMenus::settings).clone(),
-            run: self.fight_open,
-            played: self.is_played(),
-        };
+        let reload =
+            Reload { settings: self.settings().clone(), run: self.fight_open, played: self.is_played() };
         if let Err(error) = self.finish() {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
@@ -485,6 +482,12 @@ impl GameShow {
             self.follow_pause();
         }
         tracing::info!(target: LOG_TARGET, paused = self.controls.is_paused(), "the game is back where it was saved");
+    }
+
+    /// The player's current choices, available even before the first renderer and menus are built.
+    #[must_use]
+    pub fn settings(&self) -> &PlayerSettings {
+        self.menus().map_or(&self.setup.settings, GameMenus::settings)
     }
 
     /// The menus, from [`Self::stand`] on.

@@ -91,9 +91,7 @@ impl Graphics {
 /// dynamic resolution, so that the first renderer made is the one they chose.
 #[must_use]
 pub fn starting_quality(show: &GameShow, class: FormFactor) -> QualitySettings {
-    show.menus().map_or_else(QualitySettings::default, |menus| {
-        Graphics::of(menus.settings(), class).quality_settings(QualitySettings::default())
-    })
+    Graphics::of(show.settings(), class).quality_settings(QualitySettings::default())
 }
 
 /// What the platform paces frames to: [`Pacing::rate`] for `Platform::set_frame_rate` (a phone's pace, a
@@ -229,6 +227,27 @@ mod tests {
         assert_eq!(graphics.heat(hot).state, ThermalState::Severe, "hotter goes deeper anyway");
         let off = Graphics::of(&PlayerSettings::default(), FormFactor::Desktop);
         assert_eq!((off.heat(cool), off.cap()), (cool, None));
+    }
+
+    #[test]
+    fn the_first_renderer_uses_the_players_settings_before_menus_stand() {
+        use game_ui::menus::MenuDocument;
+
+        let screens = MenuDocument::from_ron(include_str!("../../../content/ui/menus.ron")).unwrap();
+        for quality in [QualityChoice::Low, QualityChoice::High, QualityChoice::Automatic] {
+            for dynamic_resolution in [true, false] {
+                let settings = PlayerSettings { quality, dynamic_resolution, ..PlayerSettings::default() };
+                let mut show = GameShow::new(Default::default(), screens.clone(), settings).unwrap();
+                for class in [FormFactor::Desktop, FormFactor::Mobile] {
+                    let first = starting_quality(&show, class);
+                    assert_eq!(first.tier, quality.tier(class));
+                    assert_eq!(first.dynamic_resolution, dynamic_resolution);
+                }
+                let reload = show.end_for_reload();
+                assert_eq!(reload.settings.quality, quality);
+                assert_eq!(reload.settings.dynamic_resolution, dynamic_resolution);
+            }
+        }
     }
 
     #[test]

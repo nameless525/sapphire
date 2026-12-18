@@ -1040,12 +1040,14 @@ fn a_cached_replacement_is_not_an_external_user_of_its_shared_texture() {
         drop(material);
         let mut budgets = unlimited();
         let size = server.in_use(AssetKind::Texture);
-        let total = size + server.in_use(AssetKind::Material);
+        let holder = server.in_use(AssetKind::Material);
         budgets.resident[AssetKind::Texture.index()] = size - 1;
         server.set_budgets(budgets);
         server.update();
         assert_eq!(server.is_resident(id(TEXTURE)), pinned);
-        assert_eq!(server.stats().evicted_bytes, if pinned { 0 } else { total });
+        let stats = server.stats();
+        assert_eq!(stats.evicted_bytes, if pinned { 0 } else { size });
+        assert_eq!(stats.evicted_other_bytes, if pinned { 0 } else { holder });
     }
 }
 

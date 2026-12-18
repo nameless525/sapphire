@@ -104,19 +104,22 @@ impl Fight {
     pub fn with_library(name: &str, table: &sapphire_cues::CueTable, effects: VfxLibrary) -> Self {
         let presets = ScreenLibrary::default_effects();
         let tuning = CameraTuning::default_tuning();
-        let cues = CueDispatcher::new(table, &effects, &presets, &tuning).expect("resolves");
+        let mut cues = CueDispatcher::new(table, &effects, &presets, &tuning).expect("resolves");
         let mut audio = AudioSystem::new(MockBackend::new());
         load_cue_documents(&mut audio);
         audio.backend_mut().reserve_calls(1 << 14);
 
         let mut world = ScaledClock::new();
         let screen = EffectStack::new(world.new_local_clock());
+        let player = player(name);
+        let capacity = player.replay().config().max_actors as usize;
+        cues.reserve_actors(capacity);
         Self {
-            player: player(name),
+            player,
             cues,
             marks: {
                 let mut marks = CueMarks::default();
-                marks.reserve_actors(16);
+                marks.reserve_actors(capacity);
                 marks
             },
             vfx: VfxWorld::new(effects, VfxBudget::DESKTOP_LOW, 7),
@@ -139,6 +142,10 @@ impl Fight {
     pub fn restart(&mut self, name: &str) {
         self.player = player(name);
         self.marks.start_over();
+        self.cues.start_over();
+        let capacity = self.player.replay().config().max_actors as usize;
+        self.marks.reserve_actors(capacity);
+        self.cues.reserve_actors(capacity);
     }
 
     /// One fixed step and what fires in it: the hits it published, or `None` past the replay's end.
@@ -162,8 +169,8 @@ impl Fight {
             stand_of: &stand_of,
         };
         self.cues.read_step(sim.tick(), sim.cues(), &mut step);
-        // The cast's first is the player.
-        self.marks.read_step(sim, self.player.cast().first().copied(), &mut self.cues, &mut step);
+        let player = self.player.cast().first().map(|&id| sim.party().on_field(id));
+        self.marks.read_step(sim, player, &mut self.cues, &mut step);
         self.cues.advance_effects(sim, &mut self.vfx);
         hits
     }

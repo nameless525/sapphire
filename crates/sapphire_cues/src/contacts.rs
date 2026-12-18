@@ -19,7 +19,7 @@ use sapphire_anim::{FiredEvent, GraphPlayer};
 use sapphire_assets::graph::v2::Foot;
 use sapphire_core::Name;
 use sapphire_gameplay::ActorId;
-use sapphire_math::{Affine3A, Quat, Vec3};
+use sapphire_math::{Affine3A, Vec3};
 use sapphire_physics::{Group, GroupMask, HitTarget, PhysicsWorld, QueryFilter, RayTally};
 use sapphire_zone::{Ground, GroundLayers, SurfaceMap};
 
@@ -133,7 +133,15 @@ fn contact_of(
         Some(joint) => {
             let model = pose.model()[joint];
             // How the foot turned from rest, carried round the model's front: a rig's own foot axes don't count.
-            let turned = Quat::from_mat3a(&model.matrix3).normalize() * pose.rest_rotation(joint).inverse();
+            // Nonuniform scale can shear the model matrix. Accumulate just the joint rotations,
+            // matching the rest chain, and keep the scaled matrix for the contact position.
+            let mut rotation = pose.locals()[joint].rotation;
+            let mut parent = pose.parent(joint);
+            while let Some(at) = parent {
+                rotation = pose.locals()[at].rotation * rotation;
+                parent = pose.parent(at);
+            }
+            let turned = rotation.normalize() * pose.rest_rotation(joint).inverse();
             let front = world_from_model.transform_vector3(turned * Vec3::Z);
             let yaw = if front.x.hypot(front.z) > 1e-4 {
                 sapphire_math::det::yaw_of_direction(front)
@@ -159,4 +167,69 @@ fn contact_of(
         contact.ground = footing.ground;
     }
     contact
+}
+
+#[cfg(test)]
+mod tests {
+    use sapphire_anim::{CharacterPose, FiredFoot, GraphBinding};
+    use sapphire_assets::{
+        AssetId,
+        clip::{Clip, DEFAULT_RATE},
+        graph::v2::{AnimGraph, Contact as Marker},
+        skeleton::{Joint, JointTransform, Skeleton},
+    };
+    use sapphire_math::Quat;
+
+    use super::*;
+
+    #[test]
+    fn a_scaled_root_moves_the_contact_without_changing_its_turn() {
+        let id = AssetId::from_bytes([7; 16]);
+        let joints = [
+            Joint { name: "root".into(), parent: None, rest: JointTransform::IDENTITY },
+            Joint {
+                name: "foot".into(),
+                parent: Some(0),
+                rest: JointTransform { translation: [0., 0., 1.], ..JointTransform::IDENTITY },
+            },
+        ];
+        let rig = Skeleton::new(&joints).to_cooked().unwrap();
+        let skeleton = Skeleton::read(&rig).unwrap();
+        let bytes = Clip {
+            name: "rest".into(),
+            skeleton: Some(AssetId::from_bytes([9; 16])),
+            joint_count: 2,
+            rate: DEFAULT_RATE,
+            ticks: 30,
+            ..Clip::default()
+        }
+        .to_cooked()
+        .unwrap();
+        let clips = [(id, Clip::read(&bytes).unwrap())];
+        let mut graph = AnimGraph::from_document(
+            r#"(type:"sapphire::assets::AnimGraph",version:1,data:(
+            clips:[(name:"rest",source:"07070707-0707-0707-0707-070707070707")],
+            locomotion:(start:"standing",states:[(name:"standing",plays:Clip(clip:"rest",looping:true))]),
+        ))"#,
+        )
+        .unwrap();
+        graph.resolve(|_| id);
+        let binding =
+            GraphBinding::from_program(&graph.compile().unwrap(), skeleton, None, 0, clips.as_slice())
+                .unwrap();
+        let mut player = GraphPlayer::new(binding.into(), CharacterPose::new(skeleton, &[], &[], vec![]), 5);
+        let event = FiredEvent {
+            name: Name::new("step"),
+            foot: Some(FiredFoot { foot: Foot::Left, contact: Marker::Down, joint: Some(1) }),
+        };
+        for scale in [Vec3::ONE, Vec3::splat(0.5), Vec3::new(1., 2., 0.5)] {
+            player.pose_mut().locals_mut()[0].scale = scale;
+            player.pose_mut().locals_mut()[1].rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+            player.pose_mut().finish();
+            let step =
+                contact_of(&player, &event, Affine3A::IDENTITY, 0., None, None, &mut RayTally::default());
+            assert!((step.yaw.to_degrees() - 90.).abs() < 0.01);
+            assert_eq!(step.at.z, scale.z);
+        }
+    }
 }

@@ -853,6 +853,7 @@ impl GameShow {
         menus.open(MenuScreen::TITLE);
         menus.set_display_scale(self.offscreen.scale);
         self.menus = Some(Box::new(menus));
+        self.follow_flow();
         self.follow_presentation();
         // A fight that goes between zones covers each trip's load (M3 W4), from the one atlas.
         let trips =

@@ -51,6 +51,34 @@ impl Status {
         fs::write(path(folder, unit), self.format())
     }
 
+    /// Seal the successful process's log in the status. Checking a partial
+    /// rerun against the previous status must not skip a truncated log.
+    pub(super) fn write_result(&self, folder: &Path, unit: &str) -> io::Result<()> {
+        if !self.complete() {
+            return self.write(folder, unit);
+        }
+        let log = fs::read(folder.join(format!("{unit}.log")))?;
+        let mut status = self.format();
+        let _ = writeln!(status, "log_digest={}", blake3::hash(&log));
+        fs::write(path(folder, unit), status)
+    }
+
+    /// Before log digests the only available check is that the log reads.
+    pub(super) fn checked_log(folder: &Path, unit: &str) -> io::Result<String> {
+        let log = fs::read_to_string(folder.join(format!("{unit}.log")))?;
+        let status = fs::read_to_string(path(folder, unit))?;
+        match status.lines().find_map(|line| line.strip_prefix("log_digest=")) {
+            Some(saved) if saved != blake3::hash(log.as_bytes()).to_hex().as_str() => {
+                return Err(io::Error::other("log changed after the unit completed"));
+            }
+            None if status.lines().any(|line| line.starts_with("command=preparation=")) => {
+                return Err(io::Error::other("missing log digest in the completed status"));
+            }
+            _ => {}
+        }
+        Ok(log)
+    }
+
     fn format(&self) -> String {
         let mut text = String::new();
         let number =

@@ -290,7 +290,7 @@ fn wait_for_quiet(
 /// Whether a unit's status in `out` says it's complete.
 fn done(out: &Path, unit: &Unit) -> bool {
     Status::read(out, &unit.name).is_some_and(|status| status.complete())
-        && out.join(format!("{}.log", unit.name)).is_file()
+        && Status::checked_log(out, &unit.name).is_ok()
 }
 
 /// Runs one unit, a timed one with whether it opened its sitting and the load its start is held to; returns why it
@@ -431,7 +431,7 @@ pub(crate) fn run_named(
         opened: start.is_none_or(|(opened, _)| opened),
         command: line,
     };
-    status.write(out, name).map_err(|e| format!("failed to write {}'s status: {e}", name))?;
+    status.write_result(out, name).map_err(|e| format!("failed to write {}'s status: {e}", name))?;
     eprintln!(
         "{} {} in {:.0} s",
         if status.complete() { "done    " } else { "FAILED  " },
@@ -515,8 +515,8 @@ mod tests {
                 opened: true,
                 command: stamp.clone(),
             };
-            status.write(&paths.out, &unit.name).unwrap();
-            fs::write(paths.out.join(format!("{}.log", unit.name)), "").unwrap();
+            fs::write(paths.out.join(format!("{}.log", unit.name)), "log").unwrap();
+            status.write_result(&paths.out, &unit.name).unwrap();
         }
         // Every unit of sitting 1 is complete, so running it starts no sandbox (which isn't executable).
         assert_eq!(run(&manifest, &paths, Select::Sitting(1), None), Ok(Vec::new()));
@@ -534,6 +534,12 @@ mod tests {
                 .unwrap_err()
                 .contains("no sittings 2 to 99")
         );
+        let unit = &first.units[0];
+        let log = paths.out.join(format!("{}.log", unit.name));
+        fs::write(&log, "lo").unwrap();
+        assert!(!done(&paths.out, unit), "truncated log");
+        fs::remove_file(&log).unwrap();
+        assert!(!done(&paths.out, unit), "missing log");
         fs::remove_dir_all(&out).unwrap();
     }
 

@@ -39,7 +39,7 @@ pub mod studio;
 mod translated;
 mod verdict;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -443,6 +443,9 @@ impl Rounds {
                 Entry::NotExercised => None,
             })
             .collect();
+        if entries.len() != self.rounds.len() {
+            return CountCell::Missing;
+        }
         match (read.first(), entries.is_empty()) {
             (None, true) => CountCell::Missing,
             (None, false) => CountCell::NotExercised,
@@ -451,6 +454,47 @@ impl Rounds {
                 CountCell::Read(first)
             }
             (Some(_), _) => CountCell::Differs(read),
+        }
+    }
+
+    /// Exactness applies even to rows outside the summary tables, including
+    /// a row explicitly unexercised in one round but missing in another.
+    fn check_counts(&self, out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, arm: &str) {
+        if !run.exact() || self.rounds.is_empty() {
+            return;
+        }
+        let keys: BTreeSet<_> =
+            self.rounds.iter().flat_map(|r| r.log.counted.iter().map(|(key, _)| key)).collect();
+        for (phase, row) in keys {
+            if crate::counts::REPORTED.iter().any(|(reported, _)| *reported == row) {
+                continue;
+            }
+            let first = self.rounds[0].log.counted(phase, row);
+            if self.rounds.iter().all(|r| r.log.counted(phase, row) == first) {
+                continue;
+            }
+            let readings = self
+                .rounds
+                .iter()
+                .map(|round| {
+                    let value = match round.log.counted(phase, row) {
+                        Some(Entry::Read(c)) => {
+                            format!("{}/{}/{}", c.p50, c.p95, c.worst)
+                        }
+                        Some(Entry::NotExercised) => "not exercised".into(),
+                        None => "missing".into(),
+                    };
+                    format!("r{} {value}", round.round)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let unit = if arm.is_empty() { run.name.clone() } else { format!("{} {arm}", run.name) };
+            let why = format!(
+                "{unit} on {}: the count {row:?} differs between rounds ({phase}: {readings})",
+                tier.name
+            );
+            let _ = writeln!(out, "- **Fail:** {why}");
+            failures.push(why);
         }
     }
 
@@ -479,6 +523,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     let manifest = inputs.manifest;
     let mut out = String::new();
     let mut failures = Vec::new();
+    let _ = writeln!(out, "# {}: {}\n", manifest.title(), inputs.commit);
     let preparation =
         super::preparation::verify(manifest, inputs.logs, inputs.smoke.then_some(super::manifest::SMOKE));
     let preset = match preparation {
@@ -490,11 +535,20 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         }
     };
     let units: Vec<Unit> = manifest.every_unit(None);
-    let statuses: BTreeMap<&str, Option<Status>> =
+    let mut statuses: BTreeMap<&str, Option<Status>> =
         units.iter().map(|unit| (unit.name.as_str(), Status::read(inputs.logs, &unit.name))).collect();
+    for (name, status) in &mut statuses {
+        if status.as_ref().is_some_and(Status::complete)
+            && let Err(error) = Status::checked_log(inputs.logs, name)
+        {
+            let why = format!("{name}: cannot read completed log: {error}");
+            let _ = writeln!(out, "**Fail:** {why}");
+            failures.push(why);
+            *status = None;
+        }
+    }
     let done = statuses.values().filter(|status| status.as_ref().is_some_and(Status::complete)).count();
 
-    let _ = writeln!(out, "# {}: {}\n", manifest.title(), inputs.commit);
     let _ = writeln!(
         out,
         "The `{}` district{}, {} round(s) of each run. A time is one round's own, named: the round a verdict \
@@ -585,27 +639,21 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         let run = &manifest.runs[unit.run];
         let entry = not_run.entry(run.name.as_str()).or_default();
         let status = &statuses[unit.name.as_str()];
-        if status.as_ref().is_some_and(Status::complete) {
-            let path = inputs.logs.join(format!("{}.log", unit.name));
-            if let Err(error) = std::fs::read_to_string(&path) {
-                failures.push(format!("{}: cannot read completed log: {error}", unit.name));
-            }
-        } else if status.is_none()
+        if status.is_none()
             && !inputs.smoke
             && unit.device.is_none()
             && !run.timed
             && run.read.contains(&Read::Pipelines)
             && exit_seven
         {
-            failures.push(format!("{}: missing exit test 7 counting unit", unit.name));
+            let why = format!("{}: missing exit test 7 counting unit", unit.name);
+            let _ = writeln!(out, "- **Fail:** {why}");
+            failures.push(why);
         }
         entry.1 += 1;
         if status.is_none() {
             entry.0 += 1;
         }
-    }
-    for problem in &failures {
-        let _ = writeln!(out, "- **Fail:** {problem}");
     }
     let not_run: Vec<String> = not_run
         .into_iter()
@@ -728,6 +776,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 stood_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
+                rounds.check_counts(&mut notes, &mut failures, run, tier, &variant.name);
                 if run.read.contains(&Read::Pipelines) && !rounds.rounds.is_empty() {
                     pipelines(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 }
@@ -855,6 +904,7 @@ fn section(
         rounds_table(out, rounds);
     }
     let beside_name = run.beside.as_deref().unwrap_or("baseline");
+    rounds.check_counts(out, failures, run, tier, "");
     bursts::diagnostics(out, rounds);
     let blind = not_seen(run, tier, &[("", rounds)], None);
     seen_floors_note(out, run, tier, &[("", rounds)], None);
@@ -894,10 +944,10 @@ fn section(
                         matches!(rounds.counted(phase, row), CountCell::Read(_) | CountCell::Differs(_))
                     }))
                     .collect();
-                count_table(out, failures, run, tier, rounds, beside, beside_name, &rows);
+                count_table(out, rounds, beside, beside_name, &rows);
             }
             Read::Streaming => {
-                streaming_table(out, failures, run, tier, rounds, beside, beside_name);
+                streaming_table(out, run, tier, rounds, beside, beside_name);
                 streaming_notes(out, rounds);
             }
             Read::Cast => {
@@ -913,7 +963,7 @@ fn section(
                     );
                     let _ = writeln!(out, "| {} | {cell} | {over} |", title(row));
                 }
-                count_rows(out, failures, run, tier, rounds, None, &CAST_COUNTED, false);
+                count_rows(out, rounds, None, &CAST_COUNTED, false);
                 let _ = writeln!(out);
             }
             Read::Memory => memory_table(out, tier, rounds, beside, beside_name),
@@ -1884,28 +1934,14 @@ fn over_note(readings: &[(&str, f64)], budget: f64) -> String {
         .join(", ")
 }
 
-#[allow(clippy::too_many_arguments, reason = "one table's inputs, each named")]
-fn count_table(
-    out: &mut String,
-    failures: &mut Vec<String>,
-    run: &Run,
-    tier: &Tier,
-    rounds: &Rounds,
-    beside: Option<&Rounds>,
-    beside_name: &str,
-    rows: &[&str],
-) {
+fn count_table(out: &mut String, rounds: &Rounds, beside: Option<&Rounds>, beside_name: &str, rows: &[&str]) {
     let _ = writeln!(out, "Counts ({} phase), p50 / p95 / worst @ metres:\n", phase_of_counts(rounds));
-    count_rows(out, failures, run, tier, rounds, beside.map(|beside| (beside, beside_name)), rows, true);
+    count_rows(out, rounds, beside.map(|beside| (beside, beside_name)), rows, true);
     let _ = writeln!(out);
 }
 
-#[allow(clippy::too_many_arguments, reason = "one table's inputs, each named")]
 fn count_rows(
     out: &mut String,
-    failures: &mut Vec<String>,
-    run: &Run,
-    tier: &Tier,
     rounds: &Rounds,
     beside: Option<(&Rounds, &str)>,
     rows: &[&str],
@@ -1919,21 +1955,6 @@ fn count_rows(
     }
     for row in rows {
         let cell = rounds.counted(phase, row);
-        if let CountCell::Differs(readings) = &cell
-            && run.exact()
-            && !crate::counts::REPORTED.iter().any(|(reported, _)| reported == row)
-        {
-            failures.push(format!(
-                "{} on {}: the count \"{row}\" differs between rounds ({})",
-                run.name,
-                tier.name,
-                readings
-                    .iter()
-                    .map(|(round, c)| format!("r{round} {}/{}/{}", c.p50, c.p95, c.worst))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        }
         let (text, over) = count_text(&cell);
         if header {
             let base = beside.map_or_else(
@@ -1949,10 +1970,8 @@ fn count_rows(
 
 /// The phase a unit's counts come from: `cpu` for a measured bench, `drawn` for a counting one.
 fn phase_of_counts(rounds: &Rounds) -> &'static str {
-    let counting = rounds
-        .rounds
-        .first()
-        .is_some_and(|round| round.log.counted.iter().any(|((phase, _), _)| phase == "drawn"));
+    let counting =
+        rounds.rounds.iter().any(|round| round.log.counted.iter().any(|((phase, _), _)| phase == "drawn"));
     if counting { "drawn" } else { "cpu" }
 }
 
@@ -2126,7 +2145,6 @@ fn pace_note(run: &Run, tier: &Tier) -> String {
 
 fn streaming_table(
     out: &mut String,
-    failures: &mut Vec<String>,
     run: &Run,
     tier: &Tier,
     rounds: &Rounds,
@@ -2135,7 +2153,7 @@ fn streaming_table(
 ) {
     let _ = writeln!(out, "{}\n", pace_note(run, tier));
     if phase_of_counts(rounds) == "drawn" {
-        count_table(out, failures, run, tier, rounds, beside, beside_name, &STREAMING);
+        count_table(out, rounds, beside, beside_name, &STREAMING);
         return;
     }
     let _ = writeln!(
@@ -2148,18 +2166,6 @@ fn streaming_table(
     let _ = writeln!(out, "|---|---|---|---|---|");
     for row in STREAMING {
         let cells = LAPS.map(|(phase, _)| rounds.counted(phase, row));
-        if run.exact() {
-            for cell in &cells {
-                if let CountCell::Differs(_) = cell {
-                    failures.push(format!(
-                        "{} on {}: the count \"{row}\" differs between rounds ({})",
-                        run.name,
-                        tier.name,
-                        count_text(cell).0
-                    ));
-                }
-            }
-        }
         let [(cold, cold_over), (warm, warm_over)] = [count_text(&cells[0]), count_text(&cells[1])];
         let (over, lap) = if cell_worst(&cells[0]) >= cell_worst(&cells[1]) {
             (cold_over, "cold")
@@ -2898,6 +2904,25 @@ mod tests {
         let simulation = text.lines().find(|line| line.starts_with("| Simulation |")).unwrap();
         assert!(simulation.contains("not exercised"), "{simulation}");
         assert!(text.contains("**Not run yet**, units by run: "), "the units with no log are counted");
+    }
+
+    #[test]
+    fn missing_counts_differ_from_measured_and_unexercised_even_outside_the_table() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let run = batch.run("counted-night").unwrap();
+        let line = count_line("drawn", "another count", [1, 2, 3], None);
+        let absent = "x INFO sapphire::sandbox: count row not exercised phase=drawn row=\"another count\"";
+        for (logs, expected) in [
+            (vec![line.as_str()], false),
+            (vec![line.as_str(), ""], true),
+            (vec!["", absent], true),
+            (vec![absent, line.as_str()], true),
+            (vec![absent, absent], false),
+        ] {
+            let mut failures = Vec::new();
+            rounds(&logs).check_counts(&mut String::new(), &mut failures, run, &batch.tiers[0], "dry");
+            assert_eq!(!failures.is_empty(), expected, "{logs:?}");
+        }
     }
 
     #[test]

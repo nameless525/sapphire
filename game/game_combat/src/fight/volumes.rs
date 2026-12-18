@@ -171,7 +171,7 @@ impl FightShow {
             // isn't starting now.
             volumes.phases.clear();
             volumes.phases.extend(encounters.iter().map(SimEncounter::phase));
-            volumes.stats.encounters += encounters.len() as u32;
+            volumes.stats.encounters = encounters.len() as u32;
             // Room for everyone, so an arrival grows nothing: a few words a fighter.
             let planned = zone.planned();
             arena.reserve(planned);

@@ -2553,3 +2553,23 @@ fn a_strike_at_reduced_flashes_spends_none_of_the_fights_flashes() {
     assert!(!shown && heaviest > HELD_FLASH, "the strike was a flash of the fight's: {heaviest}");
     assert!(run(true, past).0, "and at reduced it wasn't");
 }
+
+#[test]
+fn encounter_count_describes_just_the_current_zone_on_return() {
+    use sapphire_gameplay::replay::{GROUND_START, HUB_START, SCENARIOS, find_scenario};
+
+    let bytes = clip().to_cooked().unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(Clip::read(&bytes).unwrap()))].into_iter());
+    let (mut stage, _, _) = fighting(&table);
+    let scenario = find_scenario(&SCENARIOS, "zone-trip").unwrap();
+    let (mut simulation, cast) = scenario.start(scenario.config).unwrap();
+    for entry in [GROUND_START, HUB_START, GROUND_START] {
+        simulation.enter_zone(entry, cast[0]).unwrap();
+        stage.follow_simulation(&simulation, &cast);
+        stage.follow_volumes(&simulation, &cast);
+        assert_eq!(
+            stage.show.volume_stats().encounters as usize,
+            simulation.zone().unwrap().encounters().len()
+        );
+    }
+}

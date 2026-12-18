@@ -234,6 +234,9 @@ Usage:
       takes it; --next-keys takes the quoted digits. The seed is never printed.
 
 Options:
+  A separate -h, --help, -V or --version always selects help or version. For a path named
+  like a flag, join it to the option with = (for example, --out=-h).
+
   --all                      extract-materials: every material, not only textured ones.
   --model <MODEL>            new-character: the character's model.
   --role <ROLE>              new-character: the role its new sidecar casts it in.
@@ -1474,6 +1477,18 @@ mod tests {
         write_graph(Refuse(ErrorKind::BrokenPipe), "root").unwrap();
         let error = write_graph(Refuse(ErrorKind::PermissionDenied), "root").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn flag_names_as_paths_use_the_equals_form() {
+        for flag in ["-h", "--help", "-V", "--version"] {
+            let global = parse(&[flag]).unwrap();
+            assert_eq!(parse(&["gen-samples", "--out", flag]).unwrap(), global);
+            assert_eq!(
+                parse(&["gen-samples", &format!("--out={flag}")]).unwrap(),
+                Command::GenSamples { out: flag.into(), force: false },
+            );
+        }
     }
 
     #[test]

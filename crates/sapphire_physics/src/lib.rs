@@ -4,6 +4,10 @@
 //! Everything public here is an engine type. Geometry queries come from `parry3d`, which no public
 //! signature names, so changing that (or moving to Jolt) touches only this crate.
 //!
+//! Queries with an invalid shape, pose or ray origin, or a negative or nonfinite range,
+//! report no hits. A zero range includes a hit at the start. [`PhysicsWorld::cast_body`]
+//! reports an invalid translated body pose as [`WorldError::InvalidBody`].
+//!
 //! # Why `parry3d` and not Rapier
 //!
 //! The plan's default was `rapier3d` with its `enhanced-determinism` feature. M2 D3's spike

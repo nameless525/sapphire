@@ -92,6 +92,10 @@ impl Patrols {
         self.runs.iter().position(|run| run.name == name).map(|index| PatrolId(index as u16))
     }
 
+    pub(crate) fn contains(&self, id: PatrolId) -> bool {
+        (id.0 as usize) < self.runs.len()
+    }
+
     fn run(&self, id: PatrolId) -> Run {
         self.runs[id.0 as usize]
     }

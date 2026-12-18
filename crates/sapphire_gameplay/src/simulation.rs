@@ -1296,7 +1296,7 @@ impl Simulation {
 
     /// Sets a live actor with a brain walking `patrol` from its nearest point, between steps, with no foe
     /// until it notices one. Returns whether it can: it needs a brain whose document has a `watch`, since
-    /// that says how, on the brain it fights with now. See [`crate::brain`].
+    /// that says how, and a patrol registered here. See [`crate::brain`].
     pub fn give_patrol(&mut self, id: ActorId, patrol: PatrolId) -> bool {
         let world = self.ecs.world_mut();
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
@@ -1306,7 +1306,7 @@ impl Simulation {
             .and_then(|set| world.resource::<MoveLibrary>().mind(set))
             .and_then(|kind| kind.brain(mind))
             .is_some_and(|def| def.watch.is_some());
-        if !(on && watches) {
+        if !(on && watches && world.resource::<Patrols>().contains(patrol)) {
             return false;
         }
         let position = world.get::<ActorTransform>(entity).expect("every pooled entity has a place").position;

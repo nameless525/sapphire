@@ -386,7 +386,8 @@ cargo run --locked -p sapphire_replay -- record climb-yard --dir "$run/replays" 
     --scenario climb-yard --script climb-yard
 cargo run --locked -p sapphire_replay -- check --dir "$run/replays" --out "$run/out" --replay climb-yard
 SAPPHIRE_CLIMB_REPLAY="$run/replays/climb-yard.sreplay" \
-    cargo test --locked -p sapphire_replay --test traversal_station -- --ignored
+    cargo test --locked -p sapphire_replay --test traversal_station -- --ignored --exact \
+    the_player_climbs_at_least_a_metre_on_the_authored_station
 sh tools/check_recipe.sh "$start"
 ```
 

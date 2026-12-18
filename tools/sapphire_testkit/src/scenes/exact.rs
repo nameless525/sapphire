@@ -146,7 +146,7 @@ fn difference(golden: &Image, image: &Image, approval: Option<&Approval>) -> Res
         return Err("different dimensions".to_owned());
     }
     let (mut rgb, mut alpha) = (0_usize, 0_usize);
-    for (a, b) in golden.rgba.chunks_exact(4).zip(image.rgba.chunks_exact(4)) {
+    for (a, b) in golden.rgba.as_chunks::<4>().0.iter().zip(image.rgba.as_chunks::<4>().0) {
         rgb += usize::from(a[..3] != b[..3]);
         alpha += usize::from(a[3] != b[3]);
     }

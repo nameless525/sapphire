@@ -59,6 +59,7 @@ use sapphire_assets::{AssetChange, AssetId, AssetKind, Handle};
 use sapphire_camera::CameraTuning;
 use sapphire_core::Name;
 use sapphire_cues::CueTable;
+use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::Entity;
 use sapphire_gameplay::replay::{LiveMoves, compile_document, document_file_name};
 use sapphire_gameplay::targeting::TargetingTuning;
@@ -391,6 +392,7 @@ struct Source {
 
 /// A set's newest moves, which no attempt has played yet.
 struct Waiting {
+    show: bool,
     document: String,
     set: MoveSetId,
     stopwatch: Stopwatch,
@@ -398,6 +400,8 @@ struct Waiting {
 
 /// A set's newest `movement`, which no step has moved by yet.
 struct Moving {
+    show: bool,
+    run: (WorldId, u64),
     document: String,
     set: MoveSetId,
     /// The simulation's tick as the edit landed: a step after this reads it.
@@ -587,46 +591,57 @@ impl LiveTuning {
         self.check_takes(document)?;
         let LiveFight { combat, scene } = fight;
         let mut played = None;
-        let mut moved_by = None;
-        let mut tick = 0;
+        let mut moves_differently = false;
+        let mut observe = |sim: &Simulation, show, before, (id, tuned)| {
+            if let Tuned::Replaced { .. } = tuned {
+                self.waiting.retain(|w| w.show != show || w.document != document);
+                self.waiting.push(Waiting {
+                    document: document.to_owned(),
+                    show,
+                    set: id,
+                    stopwatch: Stopwatch::start(),
+                });
+                if before != set.movement().copied() {
+                    moves_differently = true;
+                    self.moving.retain(|m| m.show != show || m.document != document);
+                    self.moving.push(Moving {
+                        document: document.to_owned(),
+                        show,
+                        set: id,
+                        run: (sim.world().id(), sim.run_generation()),
+                        tick: sim.tick(),
+                        stopwatch: Stopwatch::start(),
+                    });
+                }
+            }
+            if played.is_none() || matches!(tuned, Tuned::Replaced { .. }) {
+                played = Some(tuned);
+            }
+        };
         if let Some(combat) = combat.filter(|combat| combat.plays(document).is_some()) {
-            moved_by = current_movement(combat.simulation(), combat.plays(document));
-            played = combat.tune(document, set.clone())?;
-            tick = combat.simulation().tick();
+            let before = current_movement(combat.simulation(), combat.plays(document));
+            if let Some(tuned) = combat.tune(document, set.clone())? {
+                observe(combat.simulation(), false, before, tuned);
+            }
         }
-        let show_set = scene.graph_show().and_then(|show| show.plays(document));
-        if let Some(show) = scene.graph_show().filter(|_| show_set.is_some()) {
-            moved_by = current_movement(show.simulation(), show_set);
+        let before =
+            scene.graph_show().and_then(|show| current_movement(show.simulation(), show.plays(document)));
+        if let Some(tuned) = scene.tune_show(document, set.clone()) {
+            observe(scene.graph_show().expect("the tuned show").simulation(), true, before, tuned);
         }
-        if let Some(show) = scene.tune_show(document, set.clone()) {
-            played = Some(show);
-            tick = scene.graph_show().map_or(tick, |show| show.simulation().tick());
-        }
-        let moves_differently = moved_by != set.movement().copied();
-        let unchanged = matches!(played, Some((_, Tuned::Unchanged { .. })));
-        if !unchanged {
+        if !matches!(played, Some(Tuned::Unchanged { .. })) {
             self.moves.remember(document, set);
             self.count_edit(document);
         }
         Ok(match played {
-            Some((set, Tuned::Replaced { revision })) => {
-                self.waiting.retain(|waiting| waiting.document != document);
-                let (document, stopwatch) = (document.to_owned(), Stopwatch::start());
+            Some(Tuned::Replaced { revision }) => {
                 let mut reply = format!("moves of {document}, as revision {revision}");
                 if moves_differently {
                     reply.push_str("; the next step moves by its new numbers");
-                    self.moving.retain(|moving| moving.document != document);
-                    self.moving.push(Moving {
-                        document: document.clone(),
-                        set,
-                        tick,
-                        stopwatch: Stopwatch::start(),
-                    });
                 }
-                self.waiting.push(Waiting { document, set, stopwatch });
                 reply
             }
-            Some((_, Tuned::Unchanged { revision })) => {
+            Some(Tuned::Unchanged { revision }) => {
                 format!("moves of {document} with the same moves, still revision {revision}")
             }
             None => format!("moves of {document}, for the next fight: none plays it now"),
@@ -763,17 +778,31 @@ impl LiveTuning {
         if self.waiting.is_empty() && self.moving.is_empty() {
             return;
         }
-        let combat = combat.map(|combat| (combat.simulation(), combat.cast()));
-        let show = scene.graph_show().map(|show| (show.simulation(), show.cast()));
+        // Set IDs and revisions are local to one simulation. Re-resolve a document
+        // after a restart, and only observe a run still using the edit we installed.
+        let observed = |document: &str, set: MoveSetId, show: bool| {
+            let (sim, cast, id) = if show {
+                let show = scene.graph_show()?;
+                (show.simulation(), show.cast(), show.plays(document)?)
+            } else {
+                let combat = combat?;
+                (combat.simulation(), combat.cast(), combat.plays(document)?)
+            };
+            (id == set && sim.move_library().current(id)? == self.moves.latest(document)?)
+                .then_some((sim, cast))
+        };
         self.moving.retain(|moving| {
-            let stepped = [combat, show].into_iter().flatten().find_map(|(sim, cast)| {
-                let actor = cast
-                    .iter()
-                    .map(|actor| sim.party().on_field(*actor))
-                    .find(|actor| sim.actor(*actor).is_some_and(|view| view.moves.set == Some(moving.set)))?;
-                (sim.tick() > moving.tick).then_some((sim, actor))
-            });
-            let Some((sim, actor)) = stepped else { return true };
+            let Some((sim, cast)) = observed(&moving.document, moving.set, moving.show) else { return false };
+            let same_run = moving.run == (sim.world().id(), sim.run_generation());
+            let edited_at = if same_run { moving.tick } else { 0 };
+            if sim.tick() <= edited_at {
+                return true;
+            }
+            let actor = cast
+                .iter()
+                .map(|actor| sim.party().on_field(*actor))
+                .find(|actor| sim.actor(*actor).is_some_and(|view| view.moves.set == Some(moving.set)));
+            let Some(actor) = actor else { return true };
             let movement = sim.movement_of(actor).map(|movement| *movement.authored());
             let velocity =
                 sim.actor(actor).map_or(sapphire_math::Vec3::ZERO, |view| view.controller.state.velocity);
@@ -790,17 +819,17 @@ impl LiveTuning {
             false
         });
         self.waiting.retain(|waiting| {
-            let playing = [combat, show].into_iter().flatten().find_map(|(sim, cast)| {
-                cast.iter().find_map(|actor| {
-                    let actor = &sim.party().on_field(*actor);
-                    let current = sim.actor(*actor)?.moves.current?;
-                    // The newest, which a fight started over from an edit has as its revision 0.
-                    let newest = sim.move_library().current_revision(waiting.set);
-                    let new = current.at.set == waiting.set && Some(current.at.revision) == newest;
-                    new.then_some((sim, *actor, current.at))
-                })
+            let Some((sim, cast)) = observed(&waiting.document, waiting.set, waiting.show) else {
+                return false;
+            };
+            let playing = cast.iter().find_map(|actor| {
+                let actor = sim.party().on_field(*actor);
+                let current = sim.actor(actor)?.moves.current?;
+                let newest = sim.move_library().current_revision(waiting.set);
+                let new = current.at.set == waiting.set && Some(current.at.revision) == newest;
+                new.then_some((actor, current.at))
             });
-            let Some((sim, actor, at)) = playing else { return true };
+            let Some((actor, at)) = playing else { return true };
             tracing::info!(
                 target: LOG_TARGET,
                 document = waiting.document,
@@ -1495,6 +1524,63 @@ mod tests {
         assert_eq!(library.current_revision(id), Some(0));
         assert!(library.is_current(id, &edited));
         assert_eq!(combat.simulation().tick(), 0);
+    }
+
+    #[test]
+    fn a_movement_edit_observes_the_first_step_after_a_restart() {
+        const PLAYER: &str = "player.moves.ron";
+        let mut live = tuning();
+        live.sources.push(Source {
+            path: "content/combat/player/player.moves.ron".into(),
+            document: Document::Moves,
+            edits: 0,
+        });
+        let mut combat = a_fight();
+        let mut scene = scene();
+        for _ in 0..45 {
+            combat.step(&mut no_bindings);
+        }
+        let id = combat.plays(PLAYER).unwrap();
+        let current = combat.simulation().move_library().current(id).unwrap();
+        let mut doc =
+            MoveSetDocument::parse(include_str!("../../../content/combat/player/player.moves.ron")).unwrap();
+        let mut profile = current.movement().copied().unwrap_or_default();
+        profile.run_speed = if profile.run_speed == 8.0 { 7.5 } else { 8.0 };
+        doc.fighter.as_mut().unwrap().movement = Some(profile);
+        let set = compile_document(&doc.to_text().unwrap(), Some(current)).unwrap().set;
+        live.take_moves(PLAYER, set, LiveFight { combat: Some(&mut combat), scene: &mut scene }).unwrap();
+        assert_eq!(live.moving[0].tick, 45);
+        combat.restart();
+        live.after_steps(Some(&combat), &scene);
+        assert_eq!(live.moving.len(), 1);
+        combat.step(&mut no_bindings);
+        live.after_steps(Some(&combat), &scene);
+        assert_eq!(combat.simulation().tick(), 1);
+        assert_eq!(
+            combat.simulation().movement_of(combat.cast()[0]).unwrap().authored().run_speed,
+            profile.run_speed
+        );
+        assert!(live.moving.is_empty());
+    }
+
+    #[test]
+    fn a_scenario_reusing_the_slot_discards_the_observation_before_any_attempt() {
+        let scratch = Scratch::new("other-scenario");
+        let mut duel = recording(&scratch.0);
+        let mut scene = scene();
+        let mut live = tuning();
+        live.moves_document(
+            SLICE_FILE,
+            &slower_text(),
+            None,
+            LiveFight { combat: Some(&mut duel), scene: &mut scene },
+        )
+        .unwrap();
+        let arena = a_fight();
+        assert_eq!(arena.plays("player.moves.ron"), Some(live.waiting[0].set));
+        assert!(arena.plays(SLICE_FILE).is_none());
+        live.after_steps(Some(&arena), &scene);
+        assert!(live.waiting.is_empty(), "remove before a move could read the unrelated revision");
     }
 
     /// In `arena-captain` the captain plays a copy of the warrior's moves (M3 B3b): a live edit of the

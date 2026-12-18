@@ -495,6 +495,9 @@ impl GameApp {
     fn follow_pointer(&mut self) {
         let playing = self.show().is_some_and(|show| show.is_played() && !show.controls.is_paused());
         let held = self.desktop && playing && self.window.has_keyboard_focus();
+        if let Some(show) = self.show_mut() {
+            show.controls.input_mut().set_relative_mouse(held);
+        }
         if held != self.pointer_held {
             self.pointer_held = held;
             self.window.set_relative_mouse(held);

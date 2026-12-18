@@ -2294,3 +2294,50 @@ fn a_rejected_stick_still_tilted_leaves_the_next_capture_for_a_button() {
     rig.update(6);
     assert_eq!(rig.input.take_captured(), Some(Source::Pad(PadButton::North)));
 }
+
+#[test]
+fn malformed_pointers_cancel_without_poisoning_later_motion() {
+    let mut rig = Rig::new(drag_map(), &["main"]);
+    rig.input.set_points_per_coordinate(0.5);
+    rig.input.set_points_per_coordinate(f32::INFINITY);
+    rig.push(1, RawInput::MouseAt { position: Vec2::NAN });
+    rig.touch(2, 0, TouchPhase::Down, 5., 5.);
+    rig.touch(3, 0, TouchPhase::Canceled, f32::NAN, 5.);
+    let event = |t| {
+        Event::MouseMotion(sapphire_platform::MouseMotionEvent {
+            timestamp: ms(t),
+            window: WindowId::from_raw(1),
+            x: 20.,
+            y: 0.,
+            dx: 20.,
+            dy: 0.,
+        })
+    };
+    rig.input.handle_event(&event(4));
+    rig.update(5);
+    let pointers = rig.input.pointers();
+    assert_eq!(pointers.len(), 3);
+    assert!(pointers.iter().all(|p| p.position.is_finite()));
+    assert_eq!(pointers[1].phase, sapphire_input::PointerPhase::Canceled);
+    assert_eq!(pointers[2].position.x, 10.);
+    assert_eq!(rig.value("pan").x, 10.);
+    rig.input.set_relative_mouse(true);
+    rig.input.handle_event(&event(6));
+    rig.update(7);
+    assert_eq!(rig.value("pan").x, 20.);
+}
+
+#[test]
+fn synthetic_capture_requires_a_supported_key_or_connected_pad() {
+    let mut rig = Rig::new(drag_map(), &["main"]);
+    rig.input.capture_next(CaptureFrom::Keyboard);
+    rig.push(1, RawInput::Key { scancode: Scancode(512), down: true });
+    rig.update(2);
+    assert!(rig.input.is_capturing());
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(3, RawInput::PadButton { pad: 0, button: PadButton::South, down: true });
+    rig.push(4, RawInput::PadAxis { pad: 0, axis: PadAxis::LeftX, value: 1. });
+    rig.update(5);
+    assert!(rig.input.is_capturing());
+    assert_eq!(rig.input.take_captured(), None);
+}

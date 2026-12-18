@@ -441,7 +441,10 @@ impl InputSystem {
     /// The window's size in window coordinates. Resizes arriving through
     /// [`handle_event`](Self::handle_event) update it; set it once at startup.
     pub fn set_window_size(&mut self, width: f32, height: f32) {
-        self.adapter.window_size = Vec2::new(width, height);
+        let size = Vec2::new(width, height);
+        if size.is_finite() && size.min_element() > 0. {
+            self.adapter.window_size = size;
+        }
     }
 
     /// What a window coordinate is in points ([`Window::points_per_coordinate`]), which touches are
@@ -452,7 +455,15 @@ impl InputSystem {
     ///
     /// [`Window::points_per_coordinate`]: sapphire_platform::Window::points_per_coordinate
     pub fn set_points_per_coordinate(&mut self, points: f32) {
-        self.adapter.points_per_coordinate = points;
+        if points.is_finite() && points > 0. {
+            self.adapter.points_per_coordinate = points;
+        }
+    }
+
+    /// Mirrors the window's mouse mode. Relative deltas are device motion, independent of
+    /// window coordinates. In cursor mode deltas, like positions, are converted to points.
+    pub fn set_relative_mouse(&mut self, relative: bool) {
+        self.adapter.relative_mouse = relative;
     }
 
     /// Queues a platform event for the next update. Events that aren't input are ignored,
@@ -511,10 +522,20 @@ impl InputSystem {
     /// boundary that combines them, so action values stay finite even for synthetic input or extreme
     /// authored scales.
     pub fn push(&mut self, timestamp: Timestamp, input: RawInput) {
+        // Even a malformed release must retire its contact without generating a gesture.
+        let input = match input {
+            RawInput::Touch { finger, phase: TouchPhase::Canceled | TouchPhase::Up, position }
+                if !position.is_finite() =>
+            {
+                RawInput::Touch { finger, phase: TouchPhase::Canceled, position: Vec2::ZERO }
+            }
+            _ => input,
+        };
         let valid = match input {
+            RawInput::Key { scancode, .. } => usize::from(scancode.0) < crate::devices::KEY_COUNT,
+            RawInput::MouseAt { position } => position.is_finite(),
             RawInput::MouseMotion { delta } | RawInput::MouseWheel { delta } => delta.is_finite(),
             RawInput::Touch { finger, .. } if finger >= MAX_FINGERS => false,
-            RawInput::Touch { phase: TouchPhase::Canceled, .. } => true,
             RawInput::Touch { position, .. } => position.is_finite(),
             RawInput::Virtual { value, .. } => value.is_finite(),
             RawInput::PadAxis { value, .. } => value.is_finite(),

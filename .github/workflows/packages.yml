@@ -258,7 +258,10 @@ jobs:
       - name: Read the version as Windows does
         shell: pwsh
         run: |
-          $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo("$PWD/target/package/windows/SapphireGame/game_app.exe")
+          $package = Get-Content -Raw target/package/windows/package.json | ConvertFrom-Json
+          $app = Join-Path "$PWD/target/package/windows" $package.app_path
+          "PACKAGED_GAME_DIR=$app" >> $env:GITHUB_ENV
+          $info = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $app 'game_app.exe'))
           $info | Format-List FileVersion, ProductVersion, ProductName, FileDescription, OriginalFilename
           if (-not $info.ProductVersion) { throw "no VERSIONINFO" }
       # The packaged game, launched as Steam launches it: the loader reads the manifest at process creation
@@ -270,7 +273,7 @@ jobs:
           SAPPHIRE_GPU_BACKEND: dx12
         run: |
           $run = Join-Path $env:RUNNER_TEMP 'packaged'
-          Copy-Item -Recurse target/package/windows/SapphireGame $run
+          Copy-Item -Recurse -LiteralPath $env:PACKAGED_GAME_DIR -Destination $run
           curl.exe -sSfL --retry 5 -o warp.zip https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.warp/1.0.21/microsoft.direct3d.warp.1.0.21.nupkg
           if ((Get-FileHash warp.zip -Algorithm SHA256).Hash -ne "EA44B77EB30EEC14427193E20F40CDB2E4C31ED11AB39CB880538FDF4BAC2681") { throw "WARP package checksum mismatch" }
           tar.exe -xf warp.zip build/native/bin/x64/d3d10warp.dll

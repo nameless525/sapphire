@@ -48,7 +48,9 @@ pub(super) struct GroundFootwork {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Brake { remaining: f32, speed: f32 },
-    Launch { speed: f32 },
+    // `from` only seeds the first IK step. Later draws and the graph's own
+    // history use the current speed, which IK also retains after that solve.
+    Launch { speed: f32, from: f32 },
 }
 
 impl GroundFootwork {
@@ -66,7 +68,7 @@ impl GroundFootwork {
         out.flag(matches!(self.action, Action::Launch { .. }));
         match self.action {
             Action::Brake { remaining, speed } => out.floats(&[remaining, speed]),
-            Action::Launch { speed } => out.f32(speed),
+            Action::Launch { speed, .. } => out.f32(speed),
         }
     }
 }
@@ -111,7 +113,7 @@ impl GraphPlayer {
             && speed - old.speed > 0.12 * dt
             && (old.speed < 0.40 || braking && old.speed < 2.25)
         {
-            Some(Action::Launch { speed })
+            Some(Action::Launch { speed, from: old.speed })
         } else {
             None
         };
@@ -128,7 +130,7 @@ impl GraphPlayer {
         self.footwork = active.and_then(|mut phrase| match phrase.action {
             Action::Brake { .. } => (self.gather_requested || speed < 0.25).then_some(phrase),
             Action::Launch { .. } => {
-                phrase.action = Action::Launch { speed };
+                phrase.action = Action::Launch { speed, from: 0.0 };
                 (phrase.elapsed(input.ticks) < LAUNCH_LIMIT && !self.gather_requested).then_some(phrase)
             }
         });
@@ -149,13 +151,23 @@ impl GraphPlayer {
         Some(catch)
     }
 
+    /// Previous controller speed in metres per second for the first IK sample
+    /// of a launch. Its interval is the launch contact's elapsed time.
+    #[must_use]
+    pub fn launch_speed_before(&self) -> f32 {
+        match self.footwork.map(|phrase| phrase.action) {
+            Some(Action::Launch { from, .. }) => from,
+            _ => 0.0,
+        }
+    }
+
     pub(crate) fn ground_foot_contact(&self) -> Option<FootContact> {
         let phrase = self.footwork?;
         let elapsed = phrase.elapsed(self.drawn?).max(0.0);
         let support = phrase.support;
         Some(match phrase.action {
             Action::Brake { remaining, speed } => FootContact::Brake { elapsed, support, remaining, speed },
-            Action::Launch { speed } => {
+            Action::Launch { speed, .. } => {
                 let Motion::Blend(space) = &self.graph.states[usize::from(self.layers.state)].motion else {
                     return None;
                 };
@@ -200,7 +212,7 @@ pub(super) fn write_body(
             let vigor = smoothstep(0.0, 5.4, speed);
             (0, (0.45 + 0.55 * vigor) * smoothstep(24.0, BRAKE_SETTLED, elapsed))
         }
-        Action::Launch { speed } => {
+        Action::Launch { speed, .. } => {
             let vigor = smoothstep(1.8, 4.5, speed);
             (1, (0.52 + 0.48 * vigor) * smoothstep(17.0, 10.0, elapsed))
         }

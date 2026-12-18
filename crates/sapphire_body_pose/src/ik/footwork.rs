@@ -142,6 +142,7 @@ impl Footwork {
         facing: Quat,
         scale: f32,
         leg_span: f32,
+        launch_speed_before: f32,
     ) -> Option<Self> {
         let initial = [shoes[0]?, shoes[1]?];
         let (FootContact::Brake { support, .. } | FootContact::Launch { support, .. }) = contact else {
@@ -185,7 +186,7 @@ impl Footwork {
                 0.0,
                 0.0,
                 Action::Launch {
-                    speed: 0.0,
+                    speed: launch_speed_before,
                     gait: 0.0,
                     toe_off: 0.0,
                     front_ball: None,
@@ -223,8 +224,9 @@ impl Footwork {
             ) => {
                 if self.elapsed < 4.0 {
                     let remaining = (LAUNCH_CATCH - elapsed).max(0.0) / 60.0;
-                    let acceleration =
-                        ((actual - *speed) * 60.0 / (elapsed - self.elapsed).max(0.5)).clamp(0.0, 60.0);
+                    let acceleration = ((actual - *speed) * 60.0
+                        / (elapsed - self.elapsed).max(f32::EPSILON))
+                    .clamp(0.0, 60.0);
                     let accelerating = ((6.0 - actual) / acceleration.max(1e-3)).clamp(0.0, remaining);
                     let end_speed = (actual + acceleration * accelerating).min(6.0);
                     let travel =
@@ -528,12 +530,24 @@ fn root_travel_reaches_a_world_heel_once_at_every_scale() {
                 turns: ShoeTurns { shoe: Quat::IDENTITY, toes: Quat::IDENTITY },
             })
         });
-        let heel = |contact| {
-            let mut step = Footwork::begin(contact, shoes, &frame, Quat::IDENTITY, scale, 0.8).unwrap();
+        let predict = |contact, previous| {
+            let mut step =
+                Footwork::begin(contact, shoes, &frame, Quat::IDENTITY, scale, 0.8, previous).unwrap();
             step.advance(contact, shoes, &frame);
             step.catch_heel.z
         };
+        let heel = |contact| predict(contact, 0.0);
         assert!((heel(brake(0.2)) - heel(brake(0.0)) - 0.2).abs() < 1e-5);
         assert!((heel(launch(2.0)) - heel(launch(3.0)) - 0.1).abs() < 1e-5);
+        for elapsed in [0.25, 1.0] {
+            let speed = 1.5 + 0.2 * elapsed;
+            let contact = FootContact::Launch { support: 0, elapsed, speed, gait: 0.0, toe_off: 0.5 };
+            let rolling = predict(contact, 1.5);
+            let end = 1.5 + 0.2 * LAUNCH_CATCH;
+            let travel = (speed + end) * 0.5 * (LAUNCH_CATCH - elapsed) / 60.0;
+            let lead = 0.191 + 0.043 * smoothstep(4.0, 2.1, end);
+            assert!((rolling - (travel + scale * lead)).abs() < 1e-5);
+            assert!(heel(contact) > rolling + 0.15);
+        }
     }
 }

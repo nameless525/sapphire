@@ -1977,7 +1977,7 @@ impl Quality {
             tier: self.active,
             device_tier: self.device,
             base_scale: self.base_scale,
-            render_scale: self.render_scale,
+            render_scale: self.pinned.unwrap_or(self.render_scale),
             dynamic: self.dynamic.stats(),
             ladder: self.ladder.stats(),
             upscaler_fallback: self.upscaler_fallback(),
@@ -3230,8 +3230,11 @@ mod tests {
             assert_eq!(quality.render_scale((2560, 1440), &over), 1.0, "frame {frame}");
         }
         assert_eq!(quality.pinned_render_scale(), Some(1.0));
+        assert_eq!(quality.stats().render_scale, 1.0);
+        assert_eq!(quality.stats().base_scale, 0.75);
         assert_eq!(format!("{:?}", quality.stats().dynamic), stood, "dynamic resolution as it stood");
         quality.pin_render_scale(None);
+        assert_eq!(quality.stats().render_scale, 0.75);
         assert_eq!(quality.render_scale((2560, 1440), &steady), 0.75, "the tier's again");
         quality.pin_render_scale(Some(f32::NAN));
         assert_eq!(quality.render_scale((2560, 1440), &steady), 1.0);

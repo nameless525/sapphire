@@ -467,7 +467,7 @@ impl GameShow {
 
     /// Takes the game back where the show [`Self::end_for_reload`] ended was, once this one's stood: where a
     /// run was open, past the title as its continue goes, to the save, or to the fight's start where the
-    /// content names no flow. A run someone was playing waits at the pause, the "tap to continue".
+    /// content names no flow. Playback starts again from its file. A player returns to the pause.
     pub fn reload_from(&mut self, reload: &Reload) {
         if !reload.run {
             return;
@@ -476,7 +476,9 @@ impl GameShow {
             self.held = Some(HeldPlay::Reload(Box::new(reload.clone())));
             return;
         }
-        self.choose(FlowCommand::Continue);
+        // A replay starts at its own title with no save, just as it did on the first device.
+        let replay = self.game.as_ref().is_some_and(Game::is_playback);
+        self.choose(if replay { FlowCommand::NewGame } else { FlowCommand::Continue });
         if reload.played && self.is_played() {
             self.controls.set_paused(true);
             self.pause_flow();
@@ -1910,6 +1912,21 @@ mod tests {
         frame(&mut show, &mut clock);
         assert!(is_open(&show, MenuScreen::HUD), "a new game plays");
         assert_eq!(hud(&mut show), (false, false), "no foe, and the flow gives no objective");
+    }
+
+    #[test]
+    fn playback_starts_again_on_a_replacement_device_without_a_save() {
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let setup = GameSetup { replay: Some("run.sreplay".into()), ..GameSetup::default() };
+        let game = Game::new(FlowContent { document, registered }, setup).unwrap();
+        let mut show = undrawn().with_game(game);
+        show.play_waits = true;
+        show.reload_from(&Reload { settings: PlayerSettings::default(), run: true, played: false });
+        show.play_ready();
+        assert_eq!(show.game().unwrap().flow().state(), FlowState::Playing);
+        assert_eq!(show.game().unwrap().stats().saves.asked, 0);
     }
 
     /// While play waits for what the boot left to warm on the title (M4 C7), the title's new game, a chosen

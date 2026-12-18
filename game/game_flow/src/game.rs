@@ -254,6 +254,10 @@ impl Game {
         &self.flow
     }
 
+    pub(crate) fn is_playback(&self) -> bool {
+        self.setup.replay.is_some()
+    }
+
     #[must_use]
     pub fn progress(&self) -> Option<&Progress> {
         self.progress.as_ref()

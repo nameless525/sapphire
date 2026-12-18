@@ -881,6 +881,41 @@ fn a_renderer_without_water_builds_no_water_pipeline() {
     assert_eq!(frame.stats.water.draws, 1);
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn only_the_first_valid_surface_builds_the_shared_water_passes() {
+    let mut config = settings();
+    config.temporal = true;
+    config.water.refraction = true;
+    config.water.caustics = sapphire_render::WaterCaustics::Dive;
+    let lake = Lake::new(OPEN, 4);
+    let look = WaterLook { shown: true, ..Default::default() };
+    let shared = |harness: &Harness| {
+        let built = harness.renderer.built_pipelines();
+        ["water refraction copy", "water dive"]
+            .map(|name| built.iter().filter(|p| p.pipeline.contains(name)).count())
+    };
+    let mut inland = Harness::new(config, AMBIENT);
+    let mut wrong_size = lake.surface();
+    wrong_size.info.texels = &wrong_size.info.texels[..1];
+    assert!(inland.renderer.upload_water(wrong_size, look).is_err());
+    let mut partial = lake.surface();
+    partial.indices = &partial.indices[..2];
+    assert!(inland.renderer.upload_water(partial, look).is_err());
+    assert_eq!(shared(&inland), [0, 0]);
+    inland.lake(&lake, None);
+    assert_eq!(shared(&inland), [1, 1]);
+    inland.renderer.upload_sea(-1.0, None, look).expect("a sea");
+    assert_eq!(shared(&inland), [1, 1]);
+
+    let mut ocean = Harness::on(inland.gpu.clone(), config, AMBIENT);
+    ocean.renderer.upload_sea(-1.0, None, look).expect("a sea");
+    assert_eq!(shared(&ocean), [1, 1]);
+    ocean.renderer.prewarm(&PipelineInventory { water: true, ..Default::default() });
+    ocean.lake(&lake, None);
+    assert_eq!(shared(&ocean), [1, 1]);
+}
+
 /// Every shipped tier's renderer draws a body, each with its own constants (the desktops reading the scene
 /// prepass's depth under temporal AA), without a validation error.
 #[test]

@@ -947,13 +947,20 @@ pub(crate) struct WaterPipelines {
 
 impl WaterPipelines {
     /// Each pair `parts` lists, from one module, in one batch, and the refraction copy's and the dive's with them
-    /// where the builder refracts and dives.
-    fn build(builder: &WaterBuilder, sources: &ShaderSources, on: BuildOn, parts: WaterParts) -> Self {
+    /// where the builder refracts and dives. Shared passes belong to the first pair built
+    /// with this builder and shader source. Adding the second pair keeps them.
+    fn build(
+        builder: &WaterBuilder,
+        sources: &ShaderSources,
+        on: BuildOn,
+        parts: WaterParts,
+        shared: bool,
+    ) -> Self {
         let module = shaders::module(&builder.device, Program::Water, sources);
         let module = &module;
         let wanted = [(false, parts.bodies), (true, parts.sea)];
-        let copy = builder.copy_layout.as_ref().filter(|_| parts.any());
-        let dive = builder.dive_layout.as_ref().filter(|_| parts.any());
+        let copy = builder.copy_layout.as_ref().filter(|_| shared);
+        let dive = builder.dive_layout.as_ref().filter(|_| shared);
         // The cooked bodies' rest depth (M6 W10) after their pair, where the renderer traces; then the copy (M6 W4)
         // and the dive (M6 H4).
         let rest = builder.rest_layout.is_some();
@@ -1871,7 +1878,8 @@ impl Water {
     pub(crate) fn build(&mut self, sources: &ShaderSources, on: BuildOn, parts: WaterParts) {
         let missing = self.pipelines.missing(parts);
         if missing.any() {
-            self.pipelines.fill(WaterPipelines::build(&self.builder, sources, on, missing));
+            let shared = !self.held().any();
+            self.pipelines.fill(WaterPipelines::build(&self.builder, sources, on, missing, shared));
             self.stats.pipelines = self.pipelines.count();
         }
     }
@@ -1891,18 +1899,18 @@ impl Water {
         clouds: bool,
         on: BuildOn,
     ) -> Option<Step<WaterPipelines>> {
-        let (builder, wanted) = match self.builder.expecting(fog_volumes.as_deref(), clouds) {
+        let (builder, wanted, shared) = match self.builder.expecting(fog_volumes.as_deref(), clouds) {
             Some(builder) => {
                 let held = self.pipelines.parts();
                 let wanted = WaterParts { bodies: held.bodies || parts.bodies, sea: held.sea || parts.sea };
-                (builder, wanted)
+                (builder, wanted, true)
             }
-            None => (self.builder.clone(), self.pipelines.missing(parts)),
+            None => (self.builder.clone(), self.pipelines.missing(parts), !self.held().any()),
         };
         if !wanted.any() {
             return None;
         }
-        Some(Box::new(move |sources, _| WaterPipelines::build(&builder, sources, on, wanted)))
+        Some(Box::new(move |sources, _| WaterPipelines::build(&builder, sources, on, wanted, shared)))
     }
 
     /// Takes what a warm-up built, where a body didn't build its own meanwhile; or, with `fog_volumes` its load's
@@ -1936,7 +1944,7 @@ impl Water {
                 };
                 self.pipelines = built;
                 if lacking.any() {
-                    self.pipelines.fill(WaterPipelines::build(&self.builder, sources, on, lacking));
+                    self.build(sources, on, lacking);
                 }
             }
             None if built.parts().any() => self.pipelines.fill(built),
@@ -1961,7 +1969,7 @@ impl Water {
         self.debug = None;
         let parts = self.pipelines.parts();
         if parts.any() {
-            self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);
+            self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts, true);
         }
     }
 
@@ -1974,7 +1982,7 @@ impl Water {
         self.debug = None;
         let parts = self.pipelines.parts();
         if parts.any() {
-            self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts);
+            self.pipelines = WaterPipelines::build(&self.builder, sources, on, parts, true);
         }
     }
 
@@ -1986,7 +1994,7 @@ impl Water {
         }
         let builder = self.builder.clone();
         Some(Box::new(move |sources, _cancel| {
-            WaterPipelines::build(&builder, sources, BuildOn::ThisThread, parts)
+            WaterPipelines::build(&builder, sources, BuildOn::ThisThread, parts, true)
         }))
     }
 

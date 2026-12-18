@@ -11,7 +11,6 @@ license.workspace = true
 sapphire_anim.workspace = true
 sapphire_assets.workspace = true
 sapphire_audio.workspace = true
-sapphire_camera.workspace = true
 sapphire_core.workspace = true
 sapphire_ecs.workspace = true
 # bevy's `Component` / `Resource` derives resolve the `bevy_ecs` crate by name (see sapphire_ecs).

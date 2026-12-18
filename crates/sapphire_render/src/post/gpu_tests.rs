@@ -486,7 +486,7 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
         ("the world's, in the character mask's variant", "character_tap(input.rgb, 1.0, input.a)"),
     ];
     for (tap, expression) in taps {
-        let evaluator = GpuEvaluator::new(wgsl, Some(size_of::<PostUniforms>()), expression, 4);
+        let evaluator = GpuEvaluator::new(wgsl, Some(size_of::<PostUniforms>()), expression, 6);
         for exposure in [-1.0, 0.0, 0.9, 3.0] {
             // What this exposure takes exactly to the ceiling.
             let at_ceiling = ceiling / 2f32.powf(exposure);

@@ -355,6 +355,7 @@ fn due(
 ) -> Due {
     let leaving = formed.active_slot();
     let member = table.entity(leaving.actor).and_then(|entity| actors.get(entity).ok());
+    let mut expires = None;
     let forced = match member {
         // Fallen: when its reaction has played out, and whatever freeze it's under is over.
         Some((clock, _, _, runner, _, _, controller, fighter)) if fighter.is_defeated() => {
@@ -380,10 +381,23 @@ fn due(
                     .and_then(|running| library.get(running.at))
                     .and_then(sapphire_moves::Move::cinematic)
                     .is_none();
-            // The ring lets go of what's expired later in the step, so a press can still be here on the
-            // first tick it can't fire.
-            if !can_leave || !ring.iter().any(|press| press.name == SWAP_INTENT && press.expires_at > now) {
+            if !can_leave {
                 return Due::Nothing;
+            }
+            let Some(end) =
+                ring.iter().filter(|press| press.name == SWAP_INTENT).map(|press| press.expires_at).max()
+            else {
+                return Due::Nothing;
+            };
+            // A buffered press may expire within this step, even the first step after hitstop.
+            // It must overlap both slots' readiness strictly before that instant.
+            if end <= now {
+                let delta = clock.0.last_delta().as_subticks();
+                let start = now.as_subticks().saturating_sub(delta);
+                if end <= leaving.ready_at || end.as_subticks() <= start {
+                    return Due::Nothing;
+                }
+                expires = Some((end.as_subticks() - start, delta));
             }
             false
         }
@@ -392,7 +406,16 @@ fn due(
     };
     let can_come_in = |slot: PartySlot| {
         let (clock, .., fighter) = actors.get(table.entity(slot.actor)?).ok()?;
-        Some(!fighter.is_defeated() && (forced || slot.ready_at <= clock.0.now()))
+        if fighter.is_defeated() || (!forced && slot.ready_at > clock.0.now()) {
+            return Some(false);
+        }
+        // Compare fractions of the step because the two local clocks can run at different rates.
+        Some(expires.is_none_or(|(valid, span)| {
+            let delta = clock.0.last_delta().as_subticks();
+            let start = clock.0.now().as_subticks().saturating_sub(delta);
+            let wait = slot.ready_at.as_subticks().saturating_sub(start);
+            wait == 0 || u128::from(wait) * u128::from(span) < u128::from(valid) * u128::from(delta)
+        }))
     };
     match formed.others().find(|&(_, slot)| can_come_in(slot) == Some(true)) {
         Some((to, _)) => Due::Swap { to, forced },

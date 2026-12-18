@@ -312,3 +312,29 @@ fn a_trip_brings_the_zones_encounters_and_checkpoints() {
     assert_eq!(ground.encounters()[0].phase(), EncounterPhase::Running);
     assert_eq!(ground.stats().encounters_started, 2);
 }
+
+#[test]
+fn reentering_the_same_zone_abandons_the_fight_without_clearing_it() {
+    let (mut sim, cast) = started();
+    let player = cast[0];
+    sim.enter_zone(GROUND_START, player).expect("ground");
+    let yard = Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 };
+    sim.teleport(player, yard).expect("standing");
+    neutral(&mut sim, 1);
+    assert_eq!(sim.zone().expect("ground").encounters()[0].phase(), EncounterPhase::Running);
+
+    for steps in [32, 1] {
+        sim.enter_zone(GROUND_START, player).expect("again");
+        neutral(&mut sim, steps);
+        let ground = sim.zone().expect("ground");
+        assert_eq!(ground.zone_start().cleared, []);
+        assert_eq!(ground.encounters()[0].phase(), EncounterPhase::Waiting);
+        assert_eq!(sim.actors().len(), 1);
+    }
+
+    sim.teleport(player, yard).expect("standing");
+    neutral(&mut sim, 1);
+    let ground = sim.zone().expect("ground");
+    assert_eq!(ground.stats().encounters_started, 2);
+    assert_eq!(ground.encounters()[0].waves_begun(), 1);
+}

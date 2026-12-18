@@ -1038,6 +1038,11 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
     world.resource_scope(|world, mut shelf: Mut<'_, ZoneShelf>| {
         let shelf = &mut *shelf;
         let (to, from) = (usize::from(entry.zone.0), shelf.current.map(|id| usize::from(id.0)));
+        // Entry despawned the non-travellers even if we're standing on the same row. Abandon their
+        // fights before the director mistakes their absence for a victory.
+        if let Some(mut zone) = world.get_resource_mut::<SimZone>() {
+            zone.left();
+        }
         if from == Some(to) {
             return;
         }
@@ -1047,12 +1052,7 @@ pub(crate) fn swap_in(world: &mut World, entry: ZoneEntry) {
         if let Some(navigation) = incoming.navigation.take() {
             world.insert_resource(navigation);
         }
-        // What the zone left had done goes back to its row with it, less the fights the entry's despawns
-        // ended (`SimZone::left`); a zone the simulation started in, which no row holds, is done with.
-        let left = world.remove_resource::<SimZone>().map(|mut zone| {
-            zone.left();
-            zone
-        });
+        let left = world.remove_resource::<SimZone>();
         if let Some(zone) = incoming.zone.take() {
             world.insert_resource(zone);
         }

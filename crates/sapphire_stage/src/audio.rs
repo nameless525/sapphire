@@ -2001,7 +2001,7 @@ pub struct OfflineAudio {
     zone_cues: ZoneCues,
     /// The weather's thunders asked of the mixer (M6 W8b), in all: [`Self::thunders_asked`].
     thunders: u64,
-    /// A frame's samples, interleaved, which nothing reads.
+    /// One block of interleaved stereo samples, reused between renders.
     block: Vec<f32>,
     /// `--offline-audio`'s `--cue` (M6 U12b), as [`DeviceAudio`]'s.
     repeating: Option<Repeating>,
@@ -2052,7 +2052,7 @@ impl OfflineAudio {
             ambience_streams,
             zone_cues,
             thunders: 0,
-            block: vec![0.0; OFFLINE_RATE as usize],
+            block: vec![0.0; 2 * OFFLINE_BLOCK],
             repeating: None,
             desk,
         })
@@ -2203,17 +2203,43 @@ impl OfflineAudio {
     /// render runs faster than real time, so the worker is given the time a device's pace would give it, which isn't
     /// the mix's.
     pub fn mix(&mut self, dt: f32) -> Duration {
-        let samples = ((dt * OFFLINE_RATE as f32) as usize * 2).min(self.block.len());
+        self.mix_with(dt, |_| {})
+    }
+
+    /// As [`Self::mix`], passing each rendered block of interleaved 48 kHz stereo to `hear` for inspection.
+    /// The time spent in `hear` is excluded from the mixing time.
+    pub fn mix_with(&mut self, dt: f32, mut hear: impl FnMut(&[f32])) -> Duration {
+        let frames = dt * OFFLINE_RATE as f32;
+        if !(0.0..usize::MAX as f32).contains(&frames) {
+            return Duration::ZERO;
+        }
+        let mut frames = frames as usize;
         let backend = self.system.backend_mut();
         let mut took = Duration::ZERO;
-        for block in self.block[..samples].chunks_mut(2 * OFFLINE_BLOCK) {
+        while frames > 0 {
+            let count = frames.min(OFFLINE_BLOCK);
+            let block = &mut self.block[..2 * count];
             // False with nothing streamed; a worker that died has ended its streams, which play silence.
             let _settled = backend.settle_streams();
             let stopwatch = Stopwatch::start();
             backend.output_mut().render_into(block);
             took += stopwatch.elapsed();
+            hear(block);
+            frames -= count;
         }
         took
+    }
+
+    /// The conversation sound and playhead heard at the last update, if any.
+    #[must_use]
+    pub fn speaking(&self) -> Option<sapphire_audio::Speaking> {
+        self.system.speaking()
+    }
+
+    /// The master's look-ahead, as in [`DeviceAudio::mix_latency`].
+    #[must_use]
+    pub fn mix_latency(&self) -> Duration {
+        self.system.mix_latency()
     }
 
     /// As [`DeviceAudio::thunders_asked`].

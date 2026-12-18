@@ -692,6 +692,32 @@ fn tone() -> DecodedSound {
     DecodedSound { sample_rate: RATE, channels: 1, samples }
 }
 
+#[test]
+fn a_long_offline_mix_reaches_the_same_silence_as_four_quarters() {
+    let mut walk = Walk::new();
+    walk.stand(Vec3::ZERO, 1);
+    for dt in [1.0, 0.25] {
+        let mut clip = tone();
+        clip.samples.extend_from_within(..12_000);
+        let (_, cue, _) = cue(MEADOW, false, None);
+        let payload = Loaded {
+            cues: vec![(MEADOW, cue, vec![(sound_of(MEADOW), Held::Whole(clip))])],
+            ..Loaded::default()
+        };
+        let mut audio = OfflineAudio::with_loaded(payload, None).unwrap();
+        let requests = [CueRequest::new(MEADOW, CueTarget::On(CHARACTER))];
+        let scene = SceneSound { ambience: None, ..walk.scene.sound() };
+        audio.update(DT, scene, CueSounds { requests: &requests, ..CueSounds::NONE });
+        let mut samples = Vec::new();
+        for _ in 0..(1.0 / dt) as usize {
+            audio.mix_with(dt, |block| samples.extend_from_slice(block));
+        }
+        assert_eq!(samples.len(), 2 * OFFLINE_RATE as usize);
+        assert!(samples[OFFLINE_RATE as usize..].iter().any(|v| v.abs() > 0.01));
+        audio.mix_with(0.05, |block| assert!(block.iter().all(|v| v.abs() < 0.0001)));
+    }
+}
+
 /// The review's fifth: a bed with a hard edge whose hours open and shut while the listener stands in it comes in
 /// and goes out over [`AMBIENCE_FADE`], measured on a steady tone's envelope: never more than a twentieth of its
 /// level between two 10 ms blocks, where a start at its level or a 5 ms cut moves all of it.

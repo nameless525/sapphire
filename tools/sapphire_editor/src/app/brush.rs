@@ -104,8 +104,8 @@ pub(super) struct BrushPanel {
     heights: Heights,
     /// Its disc under the pointer, while it's over the ground.
     disc: Option<Disc>,
-    /// Whether a press in the viewport is the brush's, until its release.
-    held: bool,
+    /// Where the viewport last sent the brush, until the press ends.
+    held: Option<egui::Pos2>,
     /// A pen's pressure this pass, as the window hands it beside egui's events (`None`: a mouse, which presses at
     /// 1).
     pen: Option<f32>,
@@ -145,7 +145,7 @@ impl BrushPanel {
         let up = self.settings.is_some() && zone.is_some() && self.target.map(|(at, _)| at) == zone;
         let (Some(camera), Some(settings), true) = (camera, self.settings.clone(), up) else {
             self.disc = None;
-            if std::mem::take(&mut self.held) {
+            if self.held.take().is_some() {
                 asked.push(Command::BrushUp);
             }
             return false;
@@ -154,7 +154,7 @@ impl BrushPanel {
         let pressure = self.pen.unwrap_or(1.0);
         let over = pointer.interact_pos().or_else(|| pointer.hover_pos()).filter(|at| rect.contains(*at));
         let field = terrain.and_then(|terrain| self.heights.follow(documents, terrain).ok());
-        let held = self.held;
+        let held = self.held.is_some();
         self.disc = over.and_then(|at| {
             let ground = Ground::none().on_terrain(field.clone());
             let point = level_or_ground(&ground, camera.ray(at, rect)).ok()?;
@@ -163,7 +163,7 @@ impl BrushPanel {
         // A press is the brush's only on the viewport itself, not on a window or a popup lying over it. It's read
         // from the pass's events: egui's own press origin is the last press of any button, and it forgets a press
         // released in the pass it came in. Such a tap's stroke starts and ends here: one dab, at its own pressure.
-        if !self.held
+        if !held
             && pointer.primary_pressed()
             && response.contains_pointer()
             && let Some(at) = response
@@ -179,40 +179,38 @@ impl BrushPanel {
                 pressure,
             });
             if pointer.primary_down() {
-                self.held = true;
+                self.held = Some(at);
             } else {
                 asked.push(Command::BrushUp);
             }
             return true;
         }
-        if !self.held {
-            return false;
-        }
+        let Some(sent) = self.held else { return false };
         // A press the editor didn't take (its `BrushDown` refused) is no stroke, so its reason stands.
         if self.stroke.is_none() && !asked.iter().any(|command| matches!(command, Command::BrushDown { .. }))
         {
-            self.held = false;
+            self.held = None;
             return false;
         }
         if response.ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
             asked.push(Command::BrushCancel);
-            self.held = false;
+            self.held = None;
             return true;
         }
-        if !pointer.primary_down() {
-            asked.push(Command::BrushUp);
-            self.held = false;
-            return true;
-        }
-        if pointer.delta() != egui::Vec2::ZERO
-            && let Some(at) = pointer.interact_pos()
+        if let Some(at) = response.ctx.input(crate::input::drag_position)
+            && at != sent
         {
+            self.held = Some(at);
             let ray = camera.ray(at, rect);
             asked.push(Command::BrushTo {
                 from: ray.origin.to_array(),
                 toward: ray.direction.to_array(),
                 pressure,
             });
+        }
+        if !pointer.primary_down() {
+            asked.push(Command::BrushUp);
+            self.held = None;
         }
         true
     }
@@ -840,6 +838,9 @@ mod tests {
             };
             let mut asked = Vec::new();
             for events in passes {
+                if brush.held.is_some() {
+                    brush.stroke = Some(Stroking { last: None, pending: None });
+                }
                 asked.clear();
                 let input = egui::RawInput { screen_rect: Some(screen), events, ..egui::RawInput::default() };
                 let mut output = context.run_ui(input, |ui| {
@@ -853,7 +854,7 @@ mod tests {
                 });
                 output.textures_delta.clear();
             }
-            (asked, brush.held)
+            (asked, brush.held.is_some())
         };
         let moved = vec![egui::Event::PointerMoved(at)];
         // A tap's stroke: its dab's pressure and direction.
@@ -898,6 +899,23 @@ mod tests {
                 "the dab is where the primary button was last pressed, {point:?}: {asked:?}"
             );
         }
+
+        // The release position wins over a later hover in the same pass and isn't repeated
+        // if the previous pass already sent it.
+        let release = press(other, egui::PointerButton::Primary, false);
+        let (asked, held) = run(
+            vec![moved.clone(), vec![button(true)], vec![release.clone(), egui::Event::PointerMoved(at)]],
+            None,
+        );
+        assert!(!held);
+        assert!(
+            matches!(&asked[..], [Command::BrushTo { toward: ray, .. }, Command::BrushUp] if *ray == toward(other))
+        );
+        let (asked, _) = run(
+            vec![moved.clone(), vec![button(true)], vec![egui::Event::PointerMoved(other)], vec![release]],
+            None,
+        );
+        assert!(matches!(asked[..], [Command::BrushUp]));
 
         // Outside the viewport, and on a window lying over it, a tap or a held press asks nothing.
         let outside = egui::pos2(700.0, 200.0);

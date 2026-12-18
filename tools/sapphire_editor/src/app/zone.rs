@@ -585,22 +585,21 @@ impl ZonePanel {
             self.held = None;
             return false;
         }
-        if !pointer.primary_down() {
-            asked.push(Command::End);
-            self.held = None;
-            return true;
-        }
         // A frame where it hasn't moved asks nothing, unless an undo or a save ended its gesture under it: then the
         // rest of the drag is a step of its own.
         let in_gesture = (self.drag.as_ref())
             .and_then(|drag| documents.file(drag.document))
             .is_some_and(|file| file.in_gesture());
-        if let Some(at) = pointer.interact_pos()
-            && (at != sent || !in_gesture)
+        if let Some(at) = response.ctx.input(crate::input::drag_position)
+            && (at != sent || (pointer.primary_down() && !in_gesture))
         {
             let ray = camera.ray(at, rect);
             asked.push(Command::DragTo { from: ray.origin.to_array(), toward: ray.direction.to_array() });
             self.held = Some((handle, at));
+        }
+        if !pointer.primary_down() {
+            asked.push(Command::End);
+            self.held = None;
         }
         true
     }

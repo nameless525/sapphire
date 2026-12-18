@@ -89,8 +89,8 @@ use sapphire_dialogue::{DialogueDocument, FlagRegistry};
 use sapphire_math::Vec3;
 use sapphire_moves::{EnemyDocument, MoveSet, MoveSetDocument, MoveSetError, PlayableDocument};
 use sapphire_physics::PhysicsWorld;
-use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
+use sapphire_serialize::{AssetId, ron};
 use sapphire_timeline::TimelineDocument;
 use sapphire_zone::{BuiltZone, CookedWaterSurface, EncounterDocument, Zone, ZoneDocument, ZonePresentation};
 
@@ -162,9 +162,7 @@ pub(super) fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
     struct Identity {
         id: AssetId,
     }
-    sapphire_serialize::ron::from_str::<Sidecar>(text)
-        .map(|meta| meta.data.id)
-        .map_err(|error| invalid(path, error.to_string()))
+    ron::from_str::<Sidecar>(text).map(|meta| meta.data.id).map_err(|error| invalid(path, error.to_string()))
 }
 
 /// The pack of the zone whose sidecar holds `id`, as a cook names it, among the zones this build holds.

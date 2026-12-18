@@ -649,7 +649,26 @@ fn arm_ended(out: &Path, name: &str, rows: &[String]) -> Ended {
         return Ended::Failed(status.describe());
     }
     let log = fs::read_to_string(out.join(format!("{name}.log"))).unwrap_or_default();
+    if name.starts_with("phone-warm-up.") && cache_seed(&log).is_some_and(|bytes| bytes > 0) {
+        return Ended::Failed("the warm-up loaded an existing pipeline cache".into());
+    }
     arm_fault(&log, rows).map_or(Ended::Complete, Ended::Failed)
+}
+
+/// Vulkan records how many bytes it read from the app's persistent pipeline cache.
+/// A backend without a cache (or a missing log line) makes no such claim.
+fn cache_seed(log: &str) -> Option<u64> {
+    log.lines()
+        .filter(|line| line.contains("pipeline cache opened"))
+        .filter_map(|line| {
+            crate::scale::log::fields(line)
+                .into_iter()
+                .find(|(key, _)| *key == "seeded_bytes")?
+                .1
+                .parse::<u64>()
+                .ok()
+        })
+        .max()
 }
 
 /// Why an arm's log shows it measured nothing, if it does.
@@ -834,6 +853,17 @@ fn arms(text: &mut String, probes: &ScaleBench, out: &Path, units: &[(Unit, Vec<
         if run != Some(unit.run) {
             run = Some(unit.run);
             let _ = writeln!(text, "\n**`{}`**: {}.\n", named.name, named.about);
+            if named.name == "phone-warm-up" {
+                let seed = fs::read_to_string(out.join(format!("{}.log", unit.name)))
+                    .ok()
+                    .and_then(|log| cache_seed(&log));
+                let state = match seed {
+                    Some(0) => "started empty",
+                    Some(_) => "loaded a previous cache",
+                    None => "no seed count reported",
+                };
+                let _ = writeln!(text, "\nPipeline cache: {state}.\n");
+            }
             let columns = columns(named);
             let _ = writeln!(text, "| Arm | Tier | Ran | {} | Log |", columns.join(" | "));
             let _ = writeln!(text, "|---|---|---|{}---|", "---|".repeat(columns.len()));
@@ -1204,6 +1234,7 @@ mod tests {
                 .to_owned()
         };
         assert!(row("warm-up").ends_with("| ran here; its figures decide nothing |"), "{}", row("warm-up"));
+        assert!(text.contains("Pipeline cache: no seed count reported.\n\n| Arm | Tier | Ran |"));
         assert!(row("vertex-or-pixel").ends_with("| failed |"));
         assert!(row("tour-sitting").ends_with("| ran here; its figures decide nothing |"));
         assert!(row("fight-sitting").ends_with("| failed |"), "{}", row("fight-sitting"));
@@ -1282,6 +1313,13 @@ mod tests {
             Ended::Failed("its log has no bench result (no frames measured)".to_owned())
         );
         assert_eq!(arm_ended(&out, "never", &[]), Ended::Missing);
+        let warm = "phone-warm-up.mobile-high.android.r1";
+        status(warm, 9.0);
+        for bytes in [0, 4096] {
+            let log = format!("INFO pipeline cache opened seeded_bytes={bytes}\n{arm}");
+            fs::write(out.join(format!("{warm}.log")), log).unwrap();
+            assert_eq!(arm_ended(&out, warm, &[]) == Ended::Complete, bytes == 0);
+        }
 
         let window = fs::read_to_string(fixtures.join("window.log")).unwrap();
         status("window", 9.0);

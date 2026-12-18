@@ -89,13 +89,61 @@ pub fn run(app: &App, options: &Options, args: &[String]) -> anyhow::Result<()> 
     workspace::run(&mut launch)
 }
 
+/// Only devicectl's JSON file is a supported interface. The session holds the bundle
+/// claim throughout device selection and installation. Keep no device inventory afterwards.
+fn device_info(device: &str, query: &[&str]) -> anyhow::Result<serde_json::Value> {
+    let file = super::bundle_dir(Platform::Ios).join(format!("device-{}.json", std::process::id()));
+    let result = workspace::run(
+        Command::new("xcrun")
+            .args(["devicectl", "device", "info"])
+            .args(query)
+            .args(["--device", device, "--quiet", "--json-output"])
+            .arg(&file),
+    )
+    .and_then(|()| Ok(serde_json::from_slice(&fs::read(&file)?)?));
+    if file.exists() {
+        fs::remove_file(file)?;
+    }
+    result
+}
+
+/// Resolve even a user-visible device name to the hardware's stable identifier.
+pub(super) fn device_identifier(device: &str) -> anyhow::Result<String> {
+    let info = device_info(device, &["details"])?;
+    let id = info
+        .pointer("/result/hardwareProperties/udid")
+        .or_else(|| info.pointer("/result/identifier"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .context("devicectl gave no identifier for this phone")?;
+    Ok(id.to_owned())
+}
+
 /// Installs `bundle` on the device `device`, uninstalling `app` first so its pipeline cache starts cold (M6 X3).
 /// Owed a device: written to Apple's documentation of `devicectl`, and never run here.
 pub fn install_fresh(device: &str, app: &App, bundle: &Path) -> anyhow::Result<()> {
-    // Uninstalling fails when it isn't installed.
-    let _ = Command::new("xcrun")
-        .args(["devicectl", "device", "uninstall", "app", "--device", device, &app.bundle_id])
-        .output();
+    super::ensure_removed(
+        || {
+            let info =
+                device_info(device, &["apps", "--include-default-apps", "--bundle-id", &app.bundle_id])?;
+            let apps = info
+                .pointer("/result/apps")
+                .and_then(serde_json::Value::as_array)
+                .context("devicectl returned no application list")?;
+            Ok(!apps.is_empty())
+        },
+        || {
+            workspace::run(Command::new("xcrun").args([
+                "devicectl",
+                "device",
+                "uninstall",
+                "app",
+                "--device",
+                device,
+                &app.bundle_id,
+            ]))
+        },
+    )?;
     workspace::run(
         Command::new("xcrun").args(["devicectl", "device", "install", "app", "--device", device]).arg(bundle),
     )

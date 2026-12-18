@@ -529,6 +529,19 @@ pub fn launch_on(platform: Platform, device: &str, app: &App, args: &[String]) -
     }
 }
 
+/// Query first so absence is unambiguous even where the uninstall tool uses the same
+/// exit status for a missing package, a refusal and a lost device.
+fn ensure_removed(
+    mut installed: impl FnMut() -> anyhow::Result<bool>,
+    uninstall: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if installed()? {
+        uninstall()?;
+        ensure!(!installed()?, "the app is still installed after removal, so its cache may be warm");
+    }
+    Ok(())
+}
+
 /// Installs `bundle`, `app`'s, on a phone already connected, `device`, fresh: `app` uninstalled first so its
 /// pipeline cache starts cold (M6 X3). A simulator or the emulator is [`boot`]'s.
 pub fn install_fresh(platform: Platform, device: &str, app: &App, bundle: &Bundle) -> anyhow::Result<()> {
@@ -593,7 +606,7 @@ pub fn set_log_buffer(platform: Platform, device: &str, size: &str) -> anyhow::R
 /// The caller fingerprints this local description before recording it.
 pub fn session_device(platform: Platform, id: &str) -> anyhow::Result<(bool, String)> {
     match platform {
-        Platform::Ios => Ok((true, id.to_owned())),
+        Platform::Ios => Ok((true, ios::device_identifier(id)?)),
         Platform::IosSim => Ok((false, ios_sim::session_profile(id)?)),
         Platform::Android => android::session_device(id),
         _ => bail!("{platform} has no phone session"),
@@ -711,6 +724,16 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn a_fresh_install_requires_verified_absence() {
+        ensure_removed(|| Ok(false), || panic!("nothing to remove")).unwrap();
+        let mut replies = [true, false].into_iter();
+        ensure_removed(|| Ok(replies.next().unwrap()), || Ok(())).unwrap();
+        assert!(ensure_removed(|| Ok(true), || Ok(())).is_err());
+        assert!(ensure_removed(|| Ok(true), || bail!("lost transport")).is_err());
+        assert!(ensure_removed(|| bail!("failed query"), || panic!("unknown state")).is_err());
+    }
 
     #[test]
     fn an_incremental_build_is_a_desktops_and_isnt_a_release() {

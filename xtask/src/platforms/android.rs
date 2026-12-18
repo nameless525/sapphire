@@ -384,9 +384,7 @@ pub fn launch(serial: &str, app: &App, args: &[String]) -> anyhow::Result<()> {
 /// cold (M6 X3: the phone session's first reading is the cold warm-up).
 pub fn install_fresh(serial: &str, app: &App, apk: &Path) -> anyhow::Result<()> {
     let adb = Adb { program: adb()?, serial: serial.to_owned() };
-    // Uninstalling fails when it isn't installed.
-    let _ = adb.command().args(["uninstall", &app.bundle_id]).output();
-    workspace::run(adb.command().arg("install").arg(apk))
+    adb.install_fresh(app, apk)
 }
 
 /// Puts `files` in `folder` of `app`'s cache on the device `serial`, through `/data/local/tmp` and `run-as`
@@ -584,9 +582,7 @@ impl Emulator {
         };
         let mut emulator = Self { adb: Adb { program, serial }, process };
         emulator.adb.wait_for_boot(Some(&mut emulator.process))?;
-        // Uninstalling fails when it isn't installed, which a fresh emulator's state may well be.
-        let _ = emulator.adb.command().args(["uninstall", &app.bundle_id]).output();
-        workspace::run(emulator.adb.command().arg("install").arg(apk))?;
+        emulator.adb.install_fresh(app, apk)?;
         Ok(emulator)
     }
 
@@ -1162,6 +1158,21 @@ struct Adb {
 }
 
 impl Adb {
+    fn install_fresh(&self, app: &App, apk: &Path) -> anyhow::Result<()> {
+        super::ensure_removed(
+            || {
+                let listing = workspace::output(self.command().args(["shell", "pm", "list", "packages"]))?;
+                ensure!(
+                    !listing.is_empty() && listing.lines().all(|line| line.starts_with("package:")),
+                    "unexpected Android package list"
+                );
+                Ok(listing.lines().any(|line| line.strip_prefix("package:") == Some(&app.bundle_id)))
+            },
+            || workspace::run(self.command().args(["uninstall", &app.bundle_id])),
+        )?;
+        workspace::run(self.command().arg("install").arg(apk))
+    }
+
     /// Picks the device: `ANDROID_SERIAL` if set, else the one connected device (an
     /// emulator that is still booting counts), else [`AVD`], reusing an instance that is
     /// already starting or booting it. Returns once Android has finished booting.
@@ -1725,6 +1736,21 @@ mod tests {
 scenario=$2
 shift 2
 line() { printf '10-27 12:00:00.000  4242  4260 %s\n' "$1"; }
+case "$scenario" in
+    absent|present|lost|retained)
+        case "$1" in
+            shell)
+                echo package:android
+                echo package:dev.sapphire.sandbox.other
+                if [ "$scenario" != absent ] && [ ! -f "$0.removed" ]; then echo package:dev.sapphire.sandbox; fi ;;
+            uninstall)
+                if [ "$scenario" = absent ] || [ "$scenario" = lost ]; then exit 1; fi
+                if [ "$scenario" = present ]; then : > "$0.removed"; fi ;;
+            install) : > "$0.installed" ;;
+            *) exit 2 ;;
+        esac
+        exit 0 ;;
+esac
 if [ "$scenario" = short ]; then
     case "$1 $2" in
         "shell am") for arg in "$@"; do token="$arg"; done; echo "$token" > "$0.token" ;;
@@ -1851,6 +1877,18 @@ esac
     fn a_run_succeeds_once_main_returns() {
         follow("finished").unwrap();
         assert!(follow("failed").unwrap_err().to_string().contains("status 12"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_waits_for_a_clean_device() {
+        let turn = FakeAdb::turn();
+        for scenario in ["absent", "present", "lost", "retained"] {
+            let fake = FakeAdb::new(&turn, scenario);
+            let success = matches!(scenario, "absent" | "present");
+            assert_eq!(fake.adb.install_fresh(&test_app(), Path::new("fixture.apk")).is_ok(), success);
+            assert_eq!(fake.dir.join("adb.installed").exists(), success);
+        }
     }
 
     #[cfg(unix)]

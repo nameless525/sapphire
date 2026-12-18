@@ -152,6 +152,22 @@ pub fn encounter_path(id: AssetId) -> Option<&'static str> {
     })
 }
 
+/// The embedded look for a kind of enemy, including its figure measurements. A kind supplied by a
+/// pack alone has no document here.
+///
+/// # Errors
+///
+/// If the sidecar or the matching enemy document is invalid.
+pub fn enemy_look(id: AssetId) -> Result<Option<sapphire_moves::EnemyLookDocument>, ScenarioError> {
+    for &(path, text) in NAMED_DOCUMENTS {
+        if path.ends_with(".enemy.ron.meta") && id_in(text, path)? == id {
+            let document = path.trim_end_matches(".meta");
+            return Ok(Some(EnemyDocument::parse(named(document)?)?.look));
+        }
+    }
+    Ok(None)
+}
+
 /// The ID in a sidecar's `text`, from `path`.
 fn id_in(text: &str, path: &str) -> Result<AssetId, ScenarioError> {
     let id = text.split("id:").nth(1).and_then(|rest| rest.split('"').nth(1));

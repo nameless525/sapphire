@@ -711,6 +711,10 @@ fn a_new_skeleton_under_the_enemy_plays_on() {
     assert!(arena.take_fall(1, true).is_some(), "it can fall");
     arena.lie_down(1);
 
+    // The replacement driver and the held pose must agree on this kind's measurements.
+    stage.show.assets.kinds[0].look.shape.body_radius = 0.47;
+    let radius = stage.show.held_enemy(&stage.content).unwrap().figure.body_radius;
+    assert_eq!(radius, 0.47);
     // The character's in the pack too, and while part of it has landed its pose may not fit.
     stage.recook(0.0, 1);
     stage.frames_until(|stage| stage.enemy_joints() != joints && stage.versions() == (1, 1, 1));
@@ -721,6 +725,8 @@ fn a_new_skeleton_under_the_enemy_plays_on() {
         let stats = stage.step_fight(&mut fight);
         assert_eq!(stats.ignored_poses, 0, "{stats:?}");
     }
+    let body = stage.show.warriors[0].body;
+    assert_eq!(stage.scene.world().get::<Figure>(body).unwrap().body_radius, radius);
     let hand = stage.show.arena.as_deref_mut().expect("an arena").blade_hand(1).expect("a blade");
     assert_eq!(enemy::joint_names(Some(&held.joint))[hand], held.joint);
 }

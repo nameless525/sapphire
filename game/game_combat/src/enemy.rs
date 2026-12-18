@@ -79,6 +79,8 @@ pub struct Look {
     pub framed_radius: f32,
     /// It breathes in the cold (M6 Y9): a kind that doesn't stands [`sapphire_stage::scene::Breathless`].
     pub breathes: bool,
+    /// Its figure in model units, with the skull offset in head joint space.
+    pub shape: FigureShape,
 }
 
 impl Look {
@@ -94,7 +96,28 @@ impl Look {
             eyes: look.eyes(),
             framed_radius: look.framed_radius,
             breathes: look.breathes,
+            shape: SHAPE,
         }
+    }
+
+    /// Use the same embedded measurements for the simulation and presentation. A pack can replace
+    /// the mesh, in which case the original mesh's measurements no longer apply.
+    pub(crate) fn for_kind(id: AssetId, look: &EnemyLook) -> Result<Self, String> {
+        let source =
+            sapphire_gameplay::replay::document::enemy_look(id).map_err(|error| error.to_string())?;
+        Ok(Self::of(look).with_figure(source.as_ref()))
+    }
+
+    fn with_figure(mut self, source: Option<&sapphire_moves::EnemyLookDocument>) -> Self {
+        if let Some(source) = source.filter(|source| source.mesh == self.mesh) {
+            if let Some(offset) = source.head_center {
+                self.shape.head_center = Vec3::from(offset);
+            }
+            if let Some(radius) = source.body_radius {
+                self.shape.body_radius = radius;
+            }
+        }
+        self
     }
 
     /// How big it draws.
@@ -108,7 +131,8 @@ impl Look {
     /// one ([`KIND`]).
     #[must_use]
     pub fn warrior() -> Self {
-        Self::of(&sapphire_gameplay::replay::warrior_enemy().expect("it compiles").look)
+        Self::for_kind(KIND, &sapphire_gameplay::replay::warrior_enemy().expect("it compiles").look)
+            .expect("its measurements")
     }
 }
 
@@ -255,11 +279,11 @@ pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Res
     pose::hold(&mut pose, &joints, &turns());
     let (_, head_rotation, head) = pose.model()[head_joint].to_scale_rotation_translation();
     let figure = Figure {
-        head: head + head_rotation * HEAD_CENTER,
+        head: head + head_rotation * look.shape.head_center,
         feet: Vec3::new(head.x, 0.0, head.z),
-        body_radius: SHAPE.body_radius,
+        body_radius: look.shape.body_radius,
         face: Quat::IDENTITY,
-        expression: SHAPE.expression,
+        expression: look.shape.expression,
         binds: sapphire_assets::rig::ExpressionBinds::NONE,
     };
     let grip = hand_slot.map(|hand| Grip { hand, at: Mat4::from(pose.model()[hand]) });
@@ -274,6 +298,7 @@ pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Res
 pub(crate) fn driver(
     skin: &Skin,
     skeleton: &ArchivedSkeleton,
+    shape: FigureShape,
     binding: Arc<GraphBinding>,
     ground: Arc<PhysicsWorld>,
     motion: &CharacterMotion,
@@ -283,8 +308,16 @@ pub(crate) fn driver(
     let joints = rig_joints(skeleton)?;
     let head = joints.joint(HumanBone::Head).ok_or("the rig has no head")?;
     let pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
-    let figure = FigureJoints::new(&pose, &joints, head, 0.0, SHAPE);
-    let ik = IkDriver::new(ik_rig(skeleton, &pose)?, ground, IkControls::of(motion), motion, body);
+    // FigureJoints rotates from the rest pose. Held figures and IK read joint space directly.
+    let rest = FigureShape { head_center: pose.rest_rotation(head) * shape.head_center, ..shape };
+    let figure = FigureJoints::new(&pose, &joints, head, 0.0, rest);
+    let ik = IkDriver::new(
+        ik_rig(skeleton, &pose, shape.head_center)?,
+        ground,
+        IkControls::of(motion),
+        motion,
+        body,
+    );
     Ok(GraphDriver::new(GraphPlayer::new(binding, pose, GRAPH_SEED), figure).with_ik(ik))
 }
 
@@ -321,8 +354,12 @@ fn check_counts(skin: &Skin, skeleton: &ArchivedSkeleton) -> Result<(), String> 
 
 /// What IK reads of `skeleton`, over `pose`, in the model's space with its soles at 0. No eyes and no
 /// neck: its head alone turns. Fails if the rig lacks a joint.
-pub(crate) fn ik_rig(skeleton: &ArchivedSkeleton, pose: &CharacterPose) -> Result<IkRig, String> {
-    Ok(IkRig::new(pose, &ik_bones(skeleton)?, HEAD_CENTER, None, 0.0))
+pub(crate) fn ik_rig(
+    skeleton: &ArchivedSkeleton,
+    pose: &CharacterPose,
+    head_center: Vec3,
+) -> Result<IkRig, String> {
+    Ok(IkRig::new(pose, &ik_bones(skeleton)?, head_center, None, 0.0))
 }
 
 /// The warrior's humanoid bones as a rig, and nothing else of one: what its graph's impact (M6 A8) finds its
@@ -358,7 +395,7 @@ pub(crate) fn simulation_profile(
     BodyProfile::bind_named(
         assets,
         &bones,
-        HEAD_CENTER,
+        look.shape.head_center,
         BodyProfileOptions {
             tuning,
             floor: 0.0,
@@ -444,6 +481,26 @@ mod tests {
         assert_eq!(carried.body_radius, 0.0, "it adds no capsule");
     }
 
+    #[test]
+    fn a_kinds_figure_uses_its_mesh_measurements_before_scaling() {
+        let bytes = sapphire_anim::Skeleton::new(&rig()).to_cooked().unwrap();
+        let skeleton = sapphire_anim::Skeleton::read(&bytes).unwrap();
+        let skin = skin_over(skeleton.len());
+        let original = Look { scale: 1.0, ..Look::warrior() };
+        assert_eq!(original.shape, SHAPE);
+        let mut source = sapphire_gameplay::replay::document::enemy_look(KIND).unwrap().unwrap();
+        source.head_center = Some([0.0, 0.47, 0.03]);
+        source.body_radius = Some(0.54);
+        let custom = original.clone().with_figure(Some(&source));
+        let a = held(&skin, skeleton, &original).unwrap();
+        let b = held(&skin, skeleton, &custom).unwrap();
+        assert!((a.figure.head.distance(b.figure.head) - 0.20).abs() < 1e-5);
+        assert_eq!((a.figure.body_radius, b.figure.body_radius), (0.30, 0.54));
+        assert_eq!(a.sizes, b.sizes);
+        source.mesh = AssetId::from_bytes([0xfe; 16]);
+        assert_eq!(original.with_figure(Some(&source)).shape, SHAPE);
+    }
+
     /// A kind whose weapon is skinned into its mesh holds nothing else, and needs no hand slot.
     #[test]
     fn a_kind_that_holds_nothing_poses_without_a_hand_slot() {
@@ -475,7 +532,7 @@ mod tests {
         let bytes = sapphire_anim::Skeleton::new(&joints).to_cooked().expect("cooked");
         let skeleton = sapphire_anim::Skeleton::read(&bytes).expect("a valid skeleton");
         let pose = CharacterPose::new(skeleton, &[], &[], Vec::new());
-        let Err(error) = ik_rig(skeleton, &pose) else { panic!("it has only hips") };
+        let Err(error) = ik_rig(skeleton, &pose, HEAD_CENTER) else { panic!("it has only hips") };
         assert!(error.contains("no \"spine\""), "{error}");
         let error = held(&skin_over(1), skeleton, &Look::warrior()).expect_err("no joints");
         assert!(error.contains("no \"handslot.r\""), "{error}");

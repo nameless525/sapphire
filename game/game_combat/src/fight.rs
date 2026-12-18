@@ -892,7 +892,7 @@ impl FightShow {
             return Err(AppInitError::msg("the enemy isn't loaded"));
         };
         let (motion, body) = (content.character_motion(), content.body_tuning());
-        enemy::driver(skin, skeleton, Arc::new(binding), ground, motion, body)
+        enemy::driver(skin, skeleton, kind.look.shape, Arc::new(binding), ground, motion, body)
             .map_err(|error| AppInitError::msg(format!("enemy {}: {error}", kind.id)))
     }
 
@@ -2462,7 +2462,7 @@ fn load_kind(
     let failed = |error: AppInitError| AppInitError::msg(format!("the enemy {id} didn't load: {error}"));
     let document: Handle<Enemy> = content.hold(id, renderer, gpu).map_err(failed)?;
     let look = content.read(&document).ok_or_else(|| failed(AppInitError::msg("its kind isn't resident")))?;
-    let look = Look::of(&look.look());
+    let look = Look::for_kind(id, &look.look()).map_err(AppInitError::msg)?;
     content.keep_mesh_copy(look.mesh);
     let mesh = content.hold(look.mesh, renderer, gpu).map_err(failed)?;
     let held =

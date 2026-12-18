@@ -20,6 +20,8 @@
 //!         look: (
 //!             mesh: "...", graph: "...",
 //!             scale: 1.0, height: 2.0, eyes_below_crown: 0.2, framed_radius: 0.45,
+//!             // Optional measurements in model units, from the embedded document, as for the name.
+//!             head_center: Some((0.0, 0.22, 0.03)), body_radius: Some(0.28),
 //!             // Breath in the cold, unless it never breathes: a construct, a bell (M6 Y9). Unwritten, it does.
 //!             breathes: false,
 //!         ),
@@ -153,6 +155,13 @@ pub struct EnemyLookDocument {
     pub eyes_below_crown: f32,
     /// How wide a camera frames it, in metres from its middle.
     pub framed_radius: f32,
+    /// Skull centre in head joint space, default (0, 0.27, 0.03). Like the name, these two measurements
+    /// are read from the embedded document for a matching mesh. They leave the cooked layout unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head_center: Option<[f32; 3]>,
+    /// Radius of the model's torso for shadow and occlusion, before scaling. Defaults to 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_radius: Option<f32>,
     /// It breathes: in the cold its breath puffs from its head (M6 Y7). A construct or a bell doesn't (M6 Y9).
     /// Unwritten, it does, so every kind written before reads as it did.
     #[serde(default = "breathes", skip_serializing_if = "breathes_as_default")]
@@ -266,6 +275,16 @@ impl EnemyDocument {
             if !(value.is_finite() && value >= least) {
                 return Err(invalid(format!("look.{what}"), format!("{value} isn't a length")));
             }
+        }
+        if let Some(offset) = look.head_center
+            && !offset.iter().all(|value| (value * look.scale).is_finite())
+        {
+            return Err(invalid("look.head_center", "the scaled offset must be finite"));
+        }
+        if let Some(radius) = look.body_radius
+            && !((radius * look.scale).is_finite() && radius * look.scale > 0.0)
+        {
+            return Err(invalid("look.body_radius", "the scaled radius must be positive and finite"));
         }
         if look.eyes_below_crown >= look.height * look.scale {
             return Err(invalid("look.eyes_below_crown", "its eyes would be under its feet"));
@@ -606,6 +625,17 @@ mod tests {
         assert_eq!(cooked(&with).as_slice(), cooked(&document()).as_slice());
     }
 
+    #[test]
+    fn embedded_figure_measurements_round_trip_without_changing_the_pack() {
+        let mut custom = document();
+        custom.look.head_center = Some([0.0, 0.4, -0.08]);
+        custom.look.body_radius = Some(0.5);
+        let text = sapphire_serialize::to_ron(&custom).unwrap();
+        assert_eq!(EnemyDocument::parse(&text).unwrap(), custom);
+        let cooked = |doc: EnemyDocument| doc.compile(&moves()).unwrap().to_cooked().unwrap();
+        assert_eq!(cooked(custom).as_slice(), cooked(document()).as_slice());
+    }
+
     /// A kind breathes unless it says it doesn't (M6 Y9): every shipped kind, which says nothing of it, reads
     /// and writes back as it did, and one that doesn't breathe cooks so.
     #[test]
@@ -691,6 +721,9 @@ mod tests {
             ("`phases[0]`", |d| d.phases[0].at = PER_MILLE),
             ("`name`", |d| d.name.clear()),
             ("`look.scale`", |d| d.look.scale = 0.0),
+            ("`look.head_center`", |d| d.look.head_center = Some([f32::NAN; 3])),
+            ("`look.body_radius`", |d| d.look.body_radius = Some(0.0)),
+            ("`look.body_radius`", |d| d.look.body_radius = Some(f32::INFINITY)),
             ("`look.height`", |d| d.look.height = f32::NAN),
             ("`look.eyes_below_crown`", |d| d.look.eyes_below_crown = 9.0),
         ];

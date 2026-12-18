@@ -186,16 +186,28 @@ impl Path {
     /// the whole of an island for nothing.
     #[must_use]
     pub fn wants_search(&self, to: Vec3, to_polygon: Option<u32>) -> bool {
+        self.needs_search(to, to_polygon, false)
+    }
+
+    fn needs_search(&self, to: Vec3, to_polygon: Option<u32>, legacy: bool) -> bool {
         let Searched::Ended(end) = self.searched else {
             return true;
         };
         let moved = to_polygon.is_some() && self.searched_for.distance(to) > REPATH_DISTANCE;
         let last = self.corridor_len.saturating_sub(1);
-        if self.truncated && self.at == last {
+        let changed = to_polygon.is_some_and(|goal| goal != self.corridor[last as usize]);
+        if moved && changed {
             return true;
         }
-        let near_end = end == RouteEnd::Reached && self.at == last;
-        (moved || near_end) && to_polygon.is_some_and(|goal| goal != self.corridor[last as usize])
+        if legacy {
+            return match end {
+                RouteEnd::Reached => self.corridor_len as usize == CORRIDOR_POLYGONS && self.at == last,
+                RouteEnd::Unreachable => false,
+                RouteEnd::OutOfNodes => self.at > 0 || self.corridor_len <= 1,
+            };
+        }
+        end == RouteEnd::OutOfNodes
+            || self.at == last && (self.truncated || end == RouteEnd::Reached && changed)
     }
 
     /// Feeds what it holds to `write`, every field that decides what it does next, in a fixed order, for a
@@ -296,7 +308,7 @@ pub struct Navigation {
     graph: NavGraph,
     search: PathSearch,
     queue: Queue,
-    legacy_lines: bool,
+    legacy_routing: bool,
     budget: u32,
     left: u32,
     stats: NavStats,
@@ -318,7 +330,7 @@ impl Navigation {
             graph,
             search,
             queue: Queue::default(),
-            legacy_lines: false,
+            legacy_routing: false,
             budget,
             left: budget,
             stats: NavStats::default(),
@@ -346,7 +358,7 @@ impl Navigation {
 
     /// Refills the budget. Once a tick, ahead of that tick's first [`Self::follow`].
     pub fn begin_tick(&mut self) {
-        self.legacy_lines = false;
+        self.legacy_routing = false;
         self.left = self.budget;
         let queue = &mut self.queue;
         if queue.turn != 0 {
@@ -360,14 +372,14 @@ impl Navigation {
     /// Discard queued work when all actors' paths are reset, e.g. on leaving the zone.
     pub fn reset_searches(&mut self) {
         self.queue = Queue::default();
-        self.legacy_lines = false;
+        self.legacy_routing = false;
     }
 
-    /// Play the recorded straight-line decisions from before finite portal tests.
-    /// Only affects this tick's [`Self::line`] and [`Self::way`]. Every new tick
-    /// and every zone reset restores the current rules.
+    /// For replay playback before finite portal tests and queued searches. A path
+    /// denied a search kept walking its old route, or headed straight for the goal.
+    /// Call after [`Self::begin_tick`]. New ticks and zone resets restore current rules.
     pub fn use_legacy_lines(&mut self) {
-        self.legacy_lines = true;
+        self.legacy_routing = true;
     }
 
     /// The queue and resumable search at a tick boundary. A tick without contention or
@@ -399,7 +411,7 @@ impl Navigation {
     pub fn line(&self, position: Vec3, target: Vec3) -> Option<bool> {
         let here = self.graph.locate(position, Reach::CHARACTER)?;
         let there = self.graph.locate(target, Reach::CHARACTER)?;
-        Some(self.graph.line_between(here, there, self.legacy_lines))
+        Some(self.graph.line_between(here, there, self.legacy_routing))
     }
 
     /// Which way a character at `position` should go to get to `target`: straight there while the line's
@@ -415,14 +427,14 @@ impl Navigation {
             return Way::Straight;
         };
         let goal = self.graph.locate(target, Reach::CHARACTER);
-        if goal.is_some_and(|goal| self.graph.line_between(here, goal, self.legacy_lines)) {
+        if goal.is_some_and(|goal| self.graph.line_between(here, goal, self.legacy_routing)) {
             path.clear();
             return Way::Straight;
         }
         match self.follow_from(path, here, goal, target, true) {
             Steer::Walk(direction) => Way::Along(direction),
             Steer::Arrived => Way::Arrived,
-            Steer::NoPath if goal.is_some() => Way::Waiting,
+            Steer::NoPath if goal.is_some() && !self.legacy_routing => Way::Waiting,
             Steer::NoPath => Way::Straight,
         }
     }
@@ -465,13 +477,14 @@ impl Navigation {
             path.clear();
         }
 
-        if path.wants_search(target, goal.map(|goal| goal.polygon))
+        if path.needs_search(target, goal.map(|goal| goal.polygon), self.legacy_routing)
             && let Some(goal) = goal
         {
-            if !self.search_for(path, here, goal, target) {
+            if self.search_for(path, here, goal, target) {
+                moved_on = false;
+            } else if !self.legacy_routing {
                 return Steer::NoPath;
             }
-            moved_on = false;
         } else if let (Some(goal), true) = (goal, path.route_end() == Some(RouteEnd::Reached))
             && goal.polygon == path.corridor[path.corridor_len as usize - 1]
             && path.goal.distance(goal.position) > REGOAL_DISTANCE
@@ -511,7 +524,9 @@ impl Navigation {
             || (queue.turn != 0 && queue.turn != path.ticket)
         {
             self.stats.deferred += 1;
-            queue.defer(path);
+            if !self.legacy_routing {
+                queue.defer(path);
+            }
             return false;
         }
         queue.turn = 0;
@@ -536,6 +551,8 @@ impl Navigation {
         self.stats.worst_tick = self.stats.worst_tick.max(self.budget - self.left);
         if end == RouteEnd::OutOfNodes {
             self.stats.out_of_nodes += 1;
+        }
+        if end == RouteEnd::OutOfNodes && !self.legacy_routing {
             work.ticket = queue.ticket(path);
             path.clear();
             path.ticket = work.ticket;
@@ -546,13 +563,14 @@ impl Navigation {
         path.ticket = 0;
         let route = self.search.route(work.to, end, expanded, &mut path.corridor);
         path.corridor_len = route.polygons;
-        path.truncated = route.truncated;
+        path.truncated = !self.legacy_routing && route.truncated;
         path.at = 0;
         path.searched = Searched::Ended(route.end);
         path.searched_for = target;
         // A route that stops short walks as far as it goes: to the middle of its last polygon, on the ground
         // for a ground polygon.
-        let arrives = route.end == RouteEnd::Reached && !route.truncated;
+        let full = self.legacy_routing && route.polygons as usize == CORRIDOR_POLYGONS;
+        let arrives = route.end == RouteEnd::Reached && !route.truncated && !full;
         path.goal = if arrives {
             goal.position
         } else {
@@ -666,6 +684,43 @@ mod tests {
         let mut second = Path::new();
         assert_eq!(nav.way(&mut second, floor(2.5, 3.5), floor(7.5, 2.5)), Way::Waiting, "its search waits");
         assert_eq!(nav.take_stats().deferred, 1);
+    }
+
+    #[test]
+    fn old_playback_walks_its_existing_route_on_a_deferred_search_without_queuing() {
+        let bytes = walled();
+        let mut nav = Navigation::with_budget(NavMesh::read(&bytes).expect("read"), MIN_SEARCH_NODES);
+        let mut path = Path::new();
+        let from = floor(2.5, 2.5);
+        let goal = floor(7.5, 2.5);
+        nav.begin_tick();
+        nav.use_legacy_lines();
+        let along = nav.way(&mut path, from, goal);
+        assert!(matches!(along, Way::Along(_)));
+        let moved = floor(7.5, 4.5);
+        assert_eq!(nav.way(&mut path, from, moved), along);
+        assert_eq!(nav.way(&mut Path::new(), from, moved), Way::Straight);
+        assert_eq!(nav.take_stats().deferred, 2);
+        nav.write_state(&mut |_| panic!("no queue in the recording"));
+        nav.begin_tick();
+        assert!(matches!(nav.way(&mut Path::new(), from, goal), Way::Along(_)));
+        assert_eq!(nav.way(&mut path, from, moved), Way::Waiting);
+    }
+
+    #[test]
+    fn old_playback_takes_the_partial_route_and_retries_after_a_polygon() {
+        let bytes = strip(100);
+        let mut nav = Navigation::with_budget(NavMesh::read(&bytes).expect("read"), 16);
+        let mut path = Path::new();
+        nav.begin_tick();
+        nav.use_legacy_lines();
+        assert_eq!(nav.follow(&mut path, at(0.5), at(90.5)), Steer::Walk(Vec3::X));
+        assert_eq!(path.route_end(), Some(RouteEnd::OutOfNodes));
+        nav.write_state(&mut |_| panic!("no queue in the recording"));
+        nav.begin_tick();
+        nav.use_legacy_lines();
+        nav.follow(&mut path, at(1.5), at(90.5));
+        assert_eq!(nav.take_stats().searches, 2);
     }
 
     /// Pushed past the corner it was going for, with no polygon crossed, it doesn't go back for it.

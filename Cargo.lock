@@ -4953,6 +4953,7 @@ name = "sapphire_replay"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "bevy_ecs",
  "sapphire_core",
  "sapphire_ecs",
  "sapphire_gameplay",

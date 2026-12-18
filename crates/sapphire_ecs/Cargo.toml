@@ -16,9 +16,5 @@ sapphire_time.workspace = true
 bevy_tasks.workspace = true
 sapphire_core.workspace = true
 
-[features]
-# CI exercises alternate valid system orders. Off for ordinary builds and timings.
-ci-shuffle = ["bevy_ecs/debug"]
-
 [lints]
 workspace = true

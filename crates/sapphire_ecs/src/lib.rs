@@ -133,26 +133,6 @@ pub struct Interpolation {
     pub alpha: f32,
 }
 
-#[cfg(feature = "ci-shuffle")]
-thread_local! {
-    static SHUFFLE_SEED: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-}
-
-/// Exercise a different valid system order for worlds built on this thread during
-/// `run`. CI uses this around the ordinary replay constructor. Other tests running
-/// concurrently and worlds created after this scope retain their normal settings.
-#[cfg(feature = "ci-shuffle")]
-pub fn with_schedule_shuffle<T>(seed: u64, run: impl FnOnce() -> T) -> T {
-    struct Restore(Option<u64>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SHUFFLE_SEED.set(self.0);
-        }
-    }
-    let _restore = Restore(SHUFFLE_SEED.replace(Some(seed)));
-    run()
-}
-
 /// A [`World`] with the engine schedules, run in frame order.
 pub struct Ecs {
     world: World,
@@ -174,14 +154,6 @@ impl Ecs {
         world.add_schedule(Schedule::new(Presentation));
         world.add_schedule(single_threaded(Extract.intern()));
         world.add_schedule(single_threaded(Cleanup.intern()));
-        #[cfg(feature = "ci-shuffle")]
-        if let Some(seed) = SHUFFLE_SEED.get() {
-            use bevy_ecs::schedule::ScheduleBuildSettings;
-            world.resource_mut::<Schedules>().configure_schedules(ScheduleBuildSettings {
-                shuffle_seed: Some(seed),
-                ..Default::default()
-            });
-        }
         world.schedule_scope(FixedFirst, |_, schedule| {
             schedule.configure_sets((SimSet::Input, SimSet::Clocks).chain());
             schedule.add_systems(tick_clocks.in_set(SimSet::Clocks));
@@ -308,35 +280,6 @@ mod tests {
 
     fn log(entry: &'static str) -> impl FnMut(ResMut<'_, Log>) {
         move |mut log: ResMut<'_, Log>| log.0.push(entry)
-    }
-
-    #[cfg(feature = "ci-shuffle")]
-    #[test]
-    fn ci_schedule_shuffle_varies_unordered_systems_only() {
-        let mut orders = std::collections::BTreeSet::new();
-        for seed in 1..=16 {
-            let mut ecs = with_schedule_shuffle(seed, Ecs::new);
-            ecs.world_mut().insert_resource(Log::default());
-            let input = move |clock: Res<'_, WorldClock>, mut log: ResMut<'_, Log>| {
-                assert_eq!(clock.0.ticks(), 0, "schedule seed {seed}");
-                log.0.push("input");
-            };
-            let clocks = move |clock: Res<'_, WorldClock>, mut log: ResMut<'_, Log>| {
-                assert_eq!(clock.0.ticks(), 1, "schedule seed {seed}");
-                log.0.push("clocks");
-            };
-            ecs.add_systems(FixedFirst, input.in_set(SimSet::Input))
-                .add_systems(FixedFirst, clocks.after(SimSet::Clocks))
-                .add_systems(FixedCombat, (log("a"), log("b"), log("c"), log("d")))
-                .add_systems(FixedPost, log("post"));
-            ecs.startup();
-            ecs.fixed_step();
-            let log = &ecs.world().resource::<Log>().0;
-            assert_eq!(log[..2], ["input", "clocks"], "schedule seed {seed}");
-            assert_eq!(log[6], "post", "schedule seed {seed}");
-            orders.insert(log[2..6].to_vec());
-        }
-        assert!(orders.len() > 1, "seeds 1 through 16 gave only {orders:?}");
     }
 
     #[test]

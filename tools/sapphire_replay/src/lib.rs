@@ -486,27 +486,5 @@ pub fn list(dir: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Every tick, including the starting world, must agree on this architecture.
-/// Only the schedule builder changes. Inputs and simulation RNG seeds stay fixed.
 #[cfg(all(test, feature = "ci-shuffle"))]
-#[test]
-fn ci_schedule_shuffle_preserves_recorded_combat_and_traversal() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
-    for name in ["arena-energy", "arena-scripted", "course-mantle"] {
-        let bytes = fs::read(replay_path(&dir, name)).unwrap();
-        let play = || {
-            let mut player = Player::new(Replay::decode(&bytes).unwrap(), &SCENARIOS).unwrap();
-            player.run_to_end();
-            player.finish().trail
-        };
-        let normal = play();
-        for seed in [1, 2, 7, 16] {
-            eprintln!("playing {name} with schedule seed {seed}");
-            let shuffled = sapphire_ecs::with_schedule_shuffle(seed, play);
-            assert_eq!(shuffled.ticks(), normal.ticks(), "{name} schedule seed {seed}");
-            for tick in 0..=normal.ticks() {
-                assert_eq!(shuffled.at(tick), normal.at(tick), "{name} schedule seed {seed}, tick {tick}");
-            }
-        }
-    }
-}
+mod ci_schedule_shuffle;

@@ -25,12 +25,13 @@ sapphire_script.workspace = true
 sapphire_synthetic_zone.workspace = true
 
 [dev-dependencies]
+bevy_ecs.workspace = true
 # A system for a test's world to allocate in.
 sapphire_ecs.workspace = true
 
 [features]
 # CI exercises alternate valid system orders. Off for ordinary builds and timings.
-ci-shuffle = ["sapphire_ecs/ci-shuffle"]
+ci-shuffle = ["bevy_ecs/debug"]
 
 [lints]
 workspace = true

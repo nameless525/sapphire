@@ -298,7 +298,7 @@ jobs:
         run: cargo --locked xtask --locked replay
       - name: Check fixed steps under seeded ECS schedule shuffles
         if: runner.os == 'Linux'
-        run: cargo test --locked --package sapphire_ecs --package sapphire_replay --features ci-shuffle --lib ci_schedule_shuffle
+        run: cargo test --locked --package sapphire_replay --features ci-shuffle --lib ci_schedule_shuffle
       - name: Upload this architecture's checksums
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

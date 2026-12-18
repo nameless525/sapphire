@@ -24,6 +24,8 @@ use std::path::Path;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage};
 
+use crate::color::{linear_to_srgb, srgb_to_linear, unorm8};
+
 /// The master's file name, in the icon directory (`platform/icon/`).
 pub const MASTER_FILE_NAME: &str = "icon.png";
 /// The master's side, and the least a replacement may have: App Store Connect's icon is 1024 px.
@@ -95,8 +97,9 @@ const LINUX_SIZE: u32 = 512;
 /// | `windows/app.ico` | Seven sizes, 16 to 256 px, each a PNG, on the desktop grid |
 /// | `linux/icon_512.png` | 512 px, on the desktop grid |
 pub fn sets(master: &RgbImage) -> io::Result<Vec<(String, Vec<u8>)>> {
-    let square = |side: u32| imageops::resize(master, side, side, FilterType::Lanczos3);
-    let desktop = desktop_master(master);
+    let linear = decode_rgb(master);
+    let square = |side: u32| resize_rgb(&linear, side);
+    let desktop = desktop_from_linear(&linear);
     let desktop_at = |side: u32| resize_straight(&desktop, side);
     let mut files = vec![
         ("ios/Assets.xcassets/Contents.json".to_owned(), CATALOG_CONTENTS.as_bytes().to_vec()),
@@ -160,8 +163,29 @@ const DESKTOP_RADIUS: f32 = 185.0;
 /// The master on the desktop grid: resized into the rounded body, transparent outside it, its edge
 /// antialiased with 4×4 samples. Straight (not premultiplied) alpha, as PNGs hold it.
 pub fn desktop_master(master: &RgbImage) -> RgbaImage {
+    desktop_from_linear(&decode_rgb(master))
+}
+
+fn decode(channel: u8) -> f32 {
+    static LINEAR: std::sync::LazyLock<[f32; 256]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.0)));
+    LINEAR[usize::from(channel)]
+}
+
+fn decode_rgb(master: &RgbImage) -> image::Rgb32FImage {
+    image::Rgb32FImage::from_fn(master.width(), master.height(), |x, y| {
+        Rgb(master.get_pixel(x, y).0.map(decode))
+    })
+}
+
+fn resize_rgb(master: &image::Rgb32FImage, side: u32) -> RgbImage {
+    let resized = imageops::resize(master, side, side, FilterType::Lanczos3);
+    RgbImage::from_fn(side, side, |x, y| Rgb(resized.get_pixel(x, y).0.map(|c| unorm8(linear_to_srgb(c)))))
+}
+
+fn desktop_from_linear(master: &image::Rgb32FImage) -> RgbaImage {
     let body = DESKTOP_BODY as u32;
-    let inner = imageops::resize(master, body, body, FilterType::Lanczos3);
+    let inner = resize_rgb(master, body);
     let offset = DESKTOP_OFFSET as u32;
     RgbaImage::from_fn(MASTER_SIZE, MASTER_SIZE, |x, y| {
         let mut covered = 0;
@@ -212,12 +236,7 @@ fn resize_straight(image: &RgbaImage, side: u32) -> RgbaImage {
         image::ImageBuffer::<Rgba<f32>, Vec<f32>>::from_fn(image.width(), image.height(), |x, y| {
             let Rgba([r, g, b, a]) = *image.get_pixel(x, y);
             let alpha = f32::from(a) / 255.0;
-            Rgba([
-                f32::from(r) / 255.0 * alpha,
-                f32::from(g) / 255.0 * alpha,
-                f32::from(b) / 255.0 * alpha,
-                alpha,
-            ])
+            Rgba([decode(r) * alpha, decode(g) * alpha, decode(b) * alpha, alpha])
         });
     let resized = imageops::resize(&premultiplied, side, side, FilterType::Lanczos3);
     RgbaImage::from_fn(side, side, |x, y| {
@@ -226,7 +245,7 @@ fn resize_straight(image: &RgbaImage, side: u32) -> RgbaImage {
         if alpha <= 0.0 {
             return Rgba([0, 0, 0, 0]);
         }
-        let channel = |c: f32| ((c / alpha).clamp(0.0, 1.0) * 255.0).round() as u8;
+        let channel = |c: f32| unorm8(linear_to_srgb(c / alpha));
         Rgba([channel(r), channel(g), channel(b), (alpha * 255.0).round() as u8])
     })
 }
@@ -367,6 +386,19 @@ mod tests {
         RgbaImage::from_pixel(1024, 1024, Rgba([10, 20, 30, 255])).save(&opaque).unwrap();
         assert!(read_master(&opaque).is_ok());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn icon_filters_average_light_and_preserve_the_color_of_transparent_edges() {
+        let master = RgbImage::from_fn(2, 2, |x, y| Rgb([if x == y { 255 } else { 0 }; 3]));
+        assert_eq!(resize_rgb(&decode_rgb(&master), 1).get_pixel(0, 0).0, [188; 3]);
+        let rgba = |alpha| {
+            RgbaImage::from_fn(2, 2, |x, y| if x == y { Rgba([255; 4]) } else { Rgba([0, 0, 0, alpha]) })
+        };
+        assert_eq!(resize_straight(&rgba(255), 1).get_pixel(0, 0).0, [188, 188, 188, 255]);
+        let edge = resize_straight(&rgba(0), 1).get_pixel(0, 0).0;
+        assert_eq!(&edge[..3], &[255; 3]);
+        assert!(edge[3].abs_diff(128) <= 1);
     }
 
     /// Every set has its files at their sizes, and the desktop's are transparent outside the rounded body.

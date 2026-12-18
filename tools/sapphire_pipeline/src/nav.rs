@@ -153,6 +153,8 @@ pub enum NavBakeError {
     TooManyTiles { tiles: u64, limit: u64 },
     #[error("`{field}` at {position:?} isn't on the navmesh: nothing a character could stand on lies there")]
     OffMesh { field: String, position: [f32; 3] },
+    #[error("could not start a navigation bake worker: {message}")]
+    WorkerStart { message: String },
     #[error("baking tile {coord:?} stopped: no tile finished for {seconds} s")]
     Stalled { coord: [i32; 2], seconds: u64 },
     #[error("baking tile {coord:?} panicked: {message}")]

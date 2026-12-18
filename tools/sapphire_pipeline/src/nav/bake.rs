@@ -529,6 +529,7 @@ pub fn bake_cached(
         bake_tile(&job.ground, job.coord, &on_threads)
     })
     .map_err(|stopped| match stopped {
+        Stopped::Start { message } => NavBakeError::WorkerStart { message },
         Stopped::Stalled { index } => {
             NavBakeError::Stalled { coord: coords[index], seconds: STALL_LIMIT.as_secs() }
         }

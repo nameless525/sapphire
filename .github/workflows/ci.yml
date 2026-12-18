@@ -965,7 +965,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play, nature-walks,
+        lane: [walk-desktop-low, walk-mobile-low, walk-mobile-high, wave-bench, district-play,
+               nature-desktop-high, nature-mobile-low,
                exit-day-desktop-high, exit-day-mobile-low, app-replays, the-rest]
     runs-on: ubuntu-24.04
     # Each lane's tests took 12 to 23 minutes on M3's last runs, and a lane adds about 2 to set up. On M4's
@@ -988,8 +989,7 @@ jobs:
       # first run, and past the step's 45 with the zones' frames lost in its second. It runs on Metal (67 s on a
       # Mac Studio), by hand and from line 49 in `nightly-metal`.
       LOADS_ONCE: a_load_builds_each_pipeline_once_on_every_tier
-      # The nature zone's two long walks (M6 W1b), lanes of their own by the same rule: the day's a tier a lane,
-      # its tests this name and `_on_desktop_high` or `_on_mobile_low`.
+      # Both nature walks run a tier per lane. The prefixes also skip both tiers in app-replays.
       EVERY_FEATURE_WALK: the_every_feature_walk_plays_with_no_hitch_cold_and_warm
       EXIT_RUNS_DAY: the_exit_runs_day_plays_with_no_hitch_cold_and_warm
     steps:
@@ -1078,15 +1078,17 @@ jobs:
       - name: The district's play in the app (dev sandbox, offscreen)
         if: matrix.lane == 'district-play'
         run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$DISTRICT_PLAY"
-      # Exit test 7's hitches in W1's zone (M6 W1b): the every-feature walk with a trip into the nature zone from the
-      # district, rain starting and the camera going under the sea, counted by the dev sandbox's zone walk bench cold
-      # and then warm on Desktop-High and Mobile-Low (the desktop cook for both, as the district's play reads it):
-      # four walks of 11,000 frames, a frame in 25 drawn at 64x36, with no first use, no pipeline built on the
-      # frame's thread and no frame waiting. Untimed here until its first run: the scale lane's nature walks (7,980
-      # frames, 1,140 drawn at 320x180) take 10 to 20 minutes of job time on lavapipe, and these draw 440 at 64x36.
+      # The four walks together exceeded 90 minutes on lavapipe. Keep that allowance per tier and
+      # share a fresh driver cache only between its two 11,000-frame runs, cold first.
       - name: The every-feature walk in the app (dev sandbox, offscreen)
-        if: matrix.lane == 'nature-walks'
-        run: python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --exact "$EVERY_FEATURE_WALK"
+        if: startsWith(matrix.lane, 'nature-')
+        env:
+          LANE: ${{ matrix.lane }}
+          MESA_SHADER_CACHE_DIR: ${{ runner.temp }}/${{ matrix.lane }}
+        run: |
+          tier="${LANE#nature-}"
+          python3 .github/scripts/app_tests_bundle.py run replays -- --ignored --test-threads=1 --no-capture \
+            --exact "${EVERY_FEATURE_WALK}_on_${tier//-/_}"
       # Exit test 15's day (M6 Y9) held as the every-feature walk is (M6 W1b): its storm, strike, cave, snow and
       # aurora, walks of 7,000 frames, a frame in seven drawn (1,000) at 64x36, cold then warm on the same two
       # tiers, a tier a lane.

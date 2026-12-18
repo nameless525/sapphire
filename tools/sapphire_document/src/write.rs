@@ -59,19 +59,27 @@ pub fn styled(
     let registration = value.get_represented_type_info().and_then(|info| registry.get(info.type_id()));
     let written = |config: PrettyConfig| -> Result<String, ValueTextError> {
         let serializer = TypedReflectSerializer::new(value, registry);
-        let written = options(style.implicit_some)
+        options(style.implicit_some)
             .to_string_pretty(&serializer, config)
-            .map_err(|error| ValueTextError(error.to_string()))?;
-        Ok(match registration {
-            Some(registration) => without_defaults(written, registration, registry),
-            None => written,
-        })
+            .map_err(|error| ValueTextError(error.to_string()))
     };
-    let one = written(one_line())?;
+    let mut one = written(one_line())?;
+    let mut omitted = Vec::new();
+    if let Some(registration) = registration {
+        one = without_defaults(one, registration, registry, &mut omitted);
+    }
     if one.len() <= ONE_LINE {
         return Ok(one);
     }
-    let lines = written(PrettyConfig::new().new_line(style.newline.to_owned()).indentor("    "))?;
+    let mut lines = written(PrettyConfig::new().new_line(style.newline.to_owned()).indentor("    "))?;
+    if let Some(registration) = registration
+        && !omitted.is_empty()
+        && let Some(candidate) = omit_fields(&lines, &omitted)
+        && let Ok(checked) = read(&candidate, registration, registry)
+        && canonical(checked.as_ref(), registry)? == canonical(value, registry)?
+    {
+        lines = candidate;
+    }
     // RON writes a string's newlines as escapes, so a newline here is always the layout's.
     Ok(lines.replace(style.newline, &format!("{}{}", style.newline, style.indent)))
 }
@@ -79,7 +87,12 @@ pub fn styled(
 /// `text` without the fields it can go without: tried one at a time, last first, and kept out only if the
 /// type's own parser reads the same value. What's a default is the parser's to say, and reflection can't
 /// see `#[serde(default)]`.
-fn without_defaults(mut text: String, registration: &TypeRegistration, registry: &TypeRegistry) -> String {
+fn without_defaults(
+    mut text: String,
+    registration: &TypeRegistration,
+    registry: &TypeRegistry,
+    omitted: &mut Vec<usize>,
+) -> String {
     let same_as = |candidate: &str, whole: &str| {
         read(candidate, registration, registry)
             .and_then(|value| canonical(value.as_ref(), registry))
@@ -95,7 +108,7 @@ fn without_defaults(mut text: String, registration: &TypeRegistration, registry:
         let mut fields = Vec::new();
         written_fields(&tree, &mut fields);
         let mut changed = false;
-        for next in fields.into_iter().rev() {
+        for (index, next) in fields.into_iter().enumerate().rev() {
             if next.start >= before {
                 continue;
             }
@@ -104,6 +117,7 @@ fn without_defaults(mut text: String, registration: &TypeRegistration, registry:
             if let Some(candidate) = layout::apply(&text, &[removal])
                 && same_as(&candidate, &whole)
             {
+                omitted.push(index);
                 text = candidate;
                 changed = true;
                 // A successful removal invalidates byte spans. Rejected trials leave every remaining
@@ -115,6 +129,25 @@ fn without_defaults(mut text: String, registration: &TypeRegistration, registry:
             return text;
         }
     }
+}
+
+/// The compact and multiline forms write the same fields in the same order.
+/// Removing them last first keeps every earlier index valid. A parent removed
+/// after its children already includes their lines, so omit just the parent.
+fn omit_fields(text: &str, omitted: &[usize]) -> Option<String> {
+    let mut fields = Vec::new();
+    written_fields(&scan(text).ok()?, &mut fields);
+    let mut splices = Vec::new();
+    let mut past = 0;
+    for &index in omitted.iter().rev() {
+        let next = fields.get(index)?;
+        if next.start >= past {
+            let removal = layout::removal(text, next.start, next.end, next.previous_end);
+            past = removal.range.end;
+            splices.push(removal);
+        }
+    }
+    layout::apply(text, &splices)
 }
 
 struct WrittenField {
@@ -144,4 +177,46 @@ pub fn read(
 ) -> Result<Box<dyn PartialReflect>, ValueTextError> {
     let seed = TypedReflectDeserializer::new(registration, registry);
     options(true).from_str_seed(text, seed).map_err(|error| ValueTextError(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
+    use serde::{Deserialize, Serialize};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static TRIALS: AtomicUsize = AtomicUsize::new(0);
+
+    fn counted<'de, D: serde::Deserializer<'de>>(de: D) -> Result<String, D::Error> {
+        TRIALS.fetch_add(1, Ordering::Relaxed);
+        String::deserialize(de)
+    }
+
+    #[derive(Debug, PartialEq, Reflect, Serialize, Deserialize)]
+    #[reflect(Serialize, Deserialize)]
+    struct Example {
+        #[serde(deserialize_with = "counted")]
+        text: String,
+        #[serde(default)]
+        width: u32,
+        #[serde(default)]
+        height: u32,
+    }
+
+    #[test]
+    fn multiline_reuses_the_compact_omissions_with_one_final_check() {
+        let registry = crate::registry_of::<Example>();
+        let check = |n| {
+            let value = Example { text: "x".repeat(n), width: 0, height: 0 };
+            let style = Style { implicit_some: true, newline: "\n", indent: " " };
+            TRIALS.store(0, Ordering::Relaxed);
+            let text = styled(&value, &registry, style).expect("write");
+            let trials = TRIALS.load(Ordering::Relaxed);
+            assert!(!text.contains("width") && !text.contains("height"), "{text}");
+            assert_eq!(ron::from_str::<Example>(&text).expect("read"), value);
+            trials
+        };
+        assert_eq!(check(120), check(10) + 1);
+    }
 }

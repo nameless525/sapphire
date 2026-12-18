@@ -216,8 +216,12 @@ impl Game {
     ///
     /// What the flow names that the game hasn't got, which only the game can check: a scenario it doesn't
     /// hold, a timeline or dialogue the scenario doesn't load, a flag the registry doesn't name.
-    pub fn new(content: FlowContent, setup: GameSetup) -> Result<Self, String> {
+    pub fn new(content: FlowContent, mut setup: GameSetup) -> Result<Self, String> {
         let (timelines, dialogues) = check(&content)?;
+        // Even an embedded caller supplying both gets a disposable run. New Game writes before tick one.
+        if setup.replay.is_some() {
+            setup.store = None;
+        }
         let zone = content.document.zone;
         let saved = setup.store.as_ref().and_then(progress::load).filter(|saved| {
             let ours = saved.zone == zone;
@@ -567,13 +571,51 @@ mod tests {
         holds: (banner: 2.0, defeat: 3.0, victory: 5.0),
     ))"#;
 
-    fn ward() -> Game {
+    fn ward_content() -> FlowContent {
         let document =
             FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).expect("the flow reads");
         let registry =
             FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).expect("the flags read");
         let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
-        Game::new(FlowContent { document, registered }, GameSetup::default()).expect("the ward's flow stands")
+        FlowContent { document, registered }
+    }
+
+    fn ward() -> Game {
+        Game::new(ward_content(), GameSetup::default()).expect("the ward's flow stands")
+    }
+
+    #[test]
+    fn playback_leaves_both_slots_alone_even_when_given_a_store() {
+        use sapphire_save::Slot;
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("game_flow-replay-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = progress::progress_store(&dir, |path, bytes| fs::write(path, bytes));
+        for saved in [
+            include_str!("../../../tests/saves/ward-gate.progress.ron"),
+            include_str!("../../../tests/saves/ward-court.progress.ron"),
+        ] {
+            let progress = sapphire_serialize::from_ron(saved).unwrap();
+            store.write(&store.snapshot(&progress).unwrap()).unwrap();
+        }
+        let slots = || [Slot::A, Slot::B].map(|slot| fs::read(store.slot_path(slot)).unwrap());
+        let before = slots();
+        let replay =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays/ward-whole-walk.sreplay");
+        let setup = GameSetup { replay: Some(replay), store: Some(store.clone()), ..GameSetup::default() };
+        let mut game = Game::new(ward_content(), setup).unwrap();
+        assert!(game.progress().is_none());
+        let mut combat = Combat::new(&game.first_run()).unwrap();
+        game.command(FlowCommand::NewGame);
+        game.finish();
+        assert_eq!(slots(), before);
+        step(&mut game, &mut combat);
+        assert!(game.progress().unwrap().start.checkpoint.is_some());
+        game.finish();
+        assert_eq!(game.stats().saves.asked, 0);
+        assert_eq!(slots(), before);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// The game's flow starts from no zone code builds (M5 B5): the benchmark district is a development build's,

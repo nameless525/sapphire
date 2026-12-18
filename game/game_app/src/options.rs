@@ -188,10 +188,9 @@ impl Options {
         Ok(options)
     }
 
-    /// Whether the game keeps a save: always in a window, and in a capture only where `--save-dir` says, so
-    /// a run nobody's watching leaves nobody's save changed.
+    /// Playback never touches progress. Other captures keep it only with `--save-dir`.
     fn saves(&self) -> bool {
-        self.capture.is_none() || self.save_dir.is_some()
+        self.replay.is_none() && (self.capture.is_none() || self.save_dir.is_some())
     }
 
     /// Whether the game patches: always in a window, and in a capture only where `--patch-dir` says, so a run
@@ -397,6 +396,18 @@ mod tests {
         assert!(options.patches());
         assert!(parse(&[]).unwrap().patches(), "a window's game patches");
         assert_eq!(parse(&["--open-fight"]).unwrap().choose, Some(FlowCommand::NewGame));
+    }
+
+    #[test]
+    fn playback_never_attaches_the_players_save() {
+        for args in [
+            &["--replay", "a.sreplay"][..],
+            &["--replay", "a.sreplay", "--save-dir", "saves"],
+            &["--replay", "a.sreplay", "--capture", "a.png"],
+            &["--replay", "a.sreplay", "--capture", "a.png", "--save-dir", "saves"],
+        ] {
+            assert!(!parse(args).unwrap().saves(), "{args:?}");
+        }
     }
 
     #[test]

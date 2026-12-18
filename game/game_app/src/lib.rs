@@ -27,7 +27,7 @@
 //! For runs nobody's playing:
 //! - `--new-game` or `--continue`: past the title at once, as its row would. `--open-fight` is `--new-game`.
 //! - `--script <name>`: each run plays this script, not whoever's there, and logs how it's going.
-//! - `--save-dir <dir>`: the save's kept here. A capture keeps one only where this says.
+//! - `--save-dir <dir>`: the save's kept here. A capture needs this to save. Playback ignores it.
 //! - `--record <dir>`: each run's replay is kept here, `<scenario>-<n>.sreplay`.
 //! - `--capture <png>`, with `--size <w>x<h>` and `--ticks <n>`: draws that many steps with no window, writes
 //!   the last frame and exits. With `--photo` (and `--new-game`, `--continue` or `--replay`), photo mode opens over

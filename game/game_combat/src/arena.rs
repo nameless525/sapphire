@@ -1913,6 +1913,7 @@ impl ArenaActors {
         surfaces: SurfaceMap,
         layers: Option<Arc<GroundLayers>>,
     ) {
+        self.swim_events.clear();
         let mut spawns = self.ground.spawns();
         self.followed_run = Some((simulation.world().id(), simulation.run_generation(), simulation.tick()));
         for (place, fighter) in self.fighters.iter_mut().enumerate() {
@@ -1922,6 +1923,7 @@ impl ArenaActors {
             };
             let actor = id.and_then(|id| simulation.actor(id));
             self.seen[place] = actor;
+            fighter.surface = None;
             fighter.signals = FighterSignals { cut: true, ..Default::default() };
             let Some(actor) = actor else { continue };
             fighter.root = Root::standing(actor.position, actor.yaw);
@@ -1936,6 +1938,7 @@ impl ArenaActors {
         self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces).with_layers(layers);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
+            camera.spawn_yaw = self.ground.spawns.player.yaw();
             camera.start_over();
         }
     }
@@ -2199,6 +2202,32 @@ mod tests {
                 let mode = sim.actor(player).unwrap().controller.state.traversal;
                 assert_eq!(WaterFollow::of(mode, surface), WaterFollow::Swimmer(2.0));
             }
+        }
+    }
+
+    #[test]
+    fn arrival_faces_the_new_door_and_leaves_the_previous_zones_water_behind() {
+        let (mut actors, mut world, _, _) = fight();
+        let mut swimmer = course_swim();
+        while swimmer.step() {
+            follow_all(&mut actors, &mut world, swimmer.simulation(), swimmer.cast());
+            if actors.fighters[0].surface.is_some() {
+                break;
+            }
+        }
+        assert!(actors.fighters[0].surface.is_some());
+        actors.stroke(0, Vec3::ZERO);
+        assert!(!actors.swim_events().events().is_empty());
+
+        for yaw in [std::f32::consts::PI, 0.0] {
+            let mut dry = Simulation::new(Default::default());
+            let player = dry.spawn(sapphire_gameplay::ActorSpawn { yaw, ..Default::default() }).unwrap();
+            actors.drive_camera(1.0 / 60.0, Vec2::X, 0.0);
+            actors.arrive(&dry, &[player], built().world, SurfaceMap::default(), None);
+            assert!(actors.fighters.iter().all(|fighter| fighter.surface.is_none()));
+            assert!(actors.swim_events().events().is_empty());
+            actors.present(&mut world, 1.0, Some(16.0 / 9.0));
+            assert!((actors.heading().unwrap() - yaw).cos() > 0.99);
         }
     }
 

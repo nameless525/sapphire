@@ -20,7 +20,6 @@ mod ios;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 
 use crate::dirs::user_dir;
 use crate::durable::{OsSteps, ReplaceSteps, publish_with};
@@ -136,19 +135,18 @@ fn save_with(
 
 /// Publish a player's completed [`save_picture`] on the phone's gallery. Call on the writing
 /// job, as Android copies the image into MediaStore. Desktop files are already in place.
-/// Poll the result from the game loop. Never wait on the frame thread, as iOS may need consent.
-pub fn publish_picture(path: &Path) -> mpsc::Receiver<Result<(), String>> {
-    let (sender, receiver) = mpsc::channel();
+/// Completion may arrive on an OS callback thread after the job ends. Never wait for it on
+/// the frame thread, as iOS may need consent.
+pub fn publish_picture(path: &Path, complete: impl Fn(Result<(), String>) + Send + Sync + 'static) {
     #[cfg(target_os = "ios")]
-    objc2::rc::autoreleasepool(|_| ios::publish(path, sender));
+    objc2::rc::autoreleasepool(|_| ios::publish(path, std::sync::Arc::new(complete)));
     #[cfg(target_os = "android")]
-    let _ = sender.send(android::publish(path));
+    complete(android::publish(path));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = path;
-        let _ = sender.send(Ok(()));
+        complete(Ok(()));
     }
-    receiver
 }
 
 /// `picture-YYYYMMDD-HHMMSS` for `seconds` since the Unix epoch, in UTC.

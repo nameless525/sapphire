@@ -4,7 +4,6 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -19,17 +18,19 @@ unsafe extern "C" {}
 const ADD_ONLY: isize = 1;
 const AUTHORIZED: isize = 3;
 
-pub(super) fn publish(path: &Path, result: Sender<Result<(), String>>) {
+type Completion = Arc<dyn Fn(Result<(), String>) + Send + Sync>;
+
+pub(super) fn publish(path: &Path, complete: Completion) {
     let Some(path) = path.to_str().filter(|_| path.is_absolute()) else {
-        let _ = result.send(Err("Photos needs an absolute PNG path".into()));
+        complete(Err("Photos needs an absolute PNG path".into()));
         return;
     };
     let path = path.to_owned();
     let authorized = RcBlock::new(move |status: isize| {
         if status == AUTHORIZED {
-            add(&path, result.clone());
+            add(&path, complete.clone());
         } else {
-            let _ = result.send(Err(format!("Photos did not grant add-only access ({status})")));
+            complete(Err(format!("Photos did not grant add-only access ({status})")));
         }
     });
     // SAFETY: +requestAuthorizationForAccessLevel:handler: takes PHAccessLevel and a copied
@@ -39,7 +40,7 @@ pub(super) fn publish(path: &Path, result: Sender<Result<(), String>>) {
     }
 }
 
-fn add(path: &str, result: Sender<Result<(), String>>) {
+fn add(path: &str, complete: Completion) {
     let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), false);
     let requested = Arc::new(AtomicBool::new(false));
     let created = requested.clone();
@@ -57,7 +58,7 @@ fn add(path: &str, result: Sender<Result<(), String>>) {
         } else {
             Err("Photos could not add the picture".into())
         };
-        let _ = result.send(outcome);
+        complete(outcome);
     });
     // SAFETY: the shared library is thread-safe. Photos copies the void (^)(void) and
     // void (^)(BOOL, NSError *) blocks. Their captures live independently of the calling thread.

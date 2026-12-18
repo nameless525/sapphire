@@ -583,12 +583,29 @@ pub struct OfflineOutput {
     suspended: bool,
     callbacks: u64,
     frames: u64,
+    /// Frame count and elapsed audio time as of the last rate change.
+    rate_start: (u64, u64),
 }
 
 /// Frames per block of [`OfflineOutput::render`]: about what a device asks for.
 const OFFLINE_BLOCK: usize = 512;
 
 impl OfflineOutput {
+    /// Simulate the device changing rate while the same mixer and voices continue playing.
+    pub fn set_sample_rate(&mut self, rate: u32) -> Result<(), sapphire_assets::sound::SoundError> {
+        if !sapphire_assets::sound::SOUND_SAMPLE_RATES.contains(&rate) {
+            return Err(sapphire_assets::sound::SoundError::SampleRate { rate });
+        }
+        if rate != self.sample_rate {
+            self.rate_start = (self.frames, self.status().audio_nanos);
+            self.sample_rate = rate;
+            if let Some(renderer) = &mut self.renderer {
+                renderer.on_change_sample_rate(rate);
+            }
+        }
+        Ok(())
+    }
+
     /// Renders `frames` frames of interleaved stereo. Suspended, it renders silence and the mixer
     /// doesn't move, as a paused stream's doesn't.
     pub fn render(&mut self, frames: usize) -> Vec<f32> {
@@ -643,7 +660,15 @@ impl Backend for OfflineOutput {
         }
         let scratch = vec![0.0; CONVERTED_FRAMES * 2];
         Ok((
-            Self { renderer: None, scratch, sample_rate, suspended: false, callbacks: 0, frames: 0 },
+            Self {
+                renderer: None,
+                scratch,
+                sample_rate,
+                suspended: false,
+                callbacks: 0,
+                frames: 0,
+                rate_start: (0, 0),
+            },
             sample_rate,
         ))
     }
@@ -670,7 +695,10 @@ impl Output for OfflineOutput {
             channels: 2,
             callbacks: self.callbacks,
             frames: self.frames,
-            audio_nanos: (self.frames as u128 * 1_000_000_000 / u128::from(self.sample_rate.max(1))) as u64,
+            audio_nanos: self.rate_start.1.saturating_add(
+                (u128::from(self.frames - self.rate_start.0) * 1_000_000_000 / u128::from(self.sample_rate))
+                    as u64,
+            ),
             ..DeviceStatus::default()
         }
     }

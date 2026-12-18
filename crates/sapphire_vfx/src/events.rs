@@ -153,6 +153,9 @@ impl Links {
 }
 
 fn place_of(effect: &Effect, name: &str) -> Option<usize> {
+    if name.trim().is_empty() {
+        return None;
+    }
     effect.emitters.iter().position(|emitter| emitter.name == name)
 }
 

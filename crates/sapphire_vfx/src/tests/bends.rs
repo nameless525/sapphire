@@ -94,6 +94,14 @@ fn a_bend_is_refused_on_a_stateless_lit_or_painted_emitter_and_past_its_strength
     };
     let bend = || bending("haze", 1, 0.01).emitters[0].clone();
     assert!(!refused(bend(), "render"));
+    let repeat = |interval, life| EmitterDesc {
+        spawn: Spawn::Repeat { count: 1, interval, times: 0 },
+        lifetime: (life, life),
+        ..bend()
+    };
+    assert!(!refused(repeat(60.0, 240.0), "render"));
+    assert!(refused(repeat(60.1, 240.0), "render"));
+    assert!(refused(repeat(60.0, 240.1), "render"));
     assert!(refused(
         EmitterDesc {
             render: Render::Bend(Distortion { bend: Bend::Shimmer, strength: Curve(vec![(0.0, 0.2)]) }),

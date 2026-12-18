@@ -122,6 +122,7 @@ pub struct Erosion {
 /// When a flipbook turns its frames.
 #[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum FrameTiming {
     /// Every frame once over the layer's life, evenly.
     #[default]

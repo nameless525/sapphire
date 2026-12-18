@@ -34,6 +34,7 @@ pub const MAX_DECAL_SIZE: f32 = 64.0;
 /// a cone and a lane reach the way the placement faces.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum DecalShape {
     /// A disc of `radius`.
     Disc { radius: f32 },
@@ -353,6 +354,9 @@ mod tests {
         assert!(unnamed.contains("decal layer 0"), "{unnamed}");
         let misspelled = error(&format!("(shape: Disc(radius: 1.0), lifetime: 1.0, {WHITE}, outlin: 0.1)"));
         assert!(misspelled.contains("outlin"), "{misspelled}");
+        let sector = format!("(shape: Sector(radius: 1.0, angle: 45.0), lifetime: 1.0, {WHITE})");
+        library(&sector);
+        assert!(error(&sector.replace("angle: 45.0", "angle: 45.0, iner: 0.5")).contains("iner"));
         let one = format!("(shape: Disc(radius: 1.0), lifetime: 1.0, {WHITE})");
         let many = [one.as_str(); MAX_DECAL_LAYERS + 1].join(", ");
         assert!(error(&many).contains("more than 2 decal layers"));

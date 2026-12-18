@@ -1476,6 +1476,21 @@ mod tests {
     }
 
     #[test]
+    fn a_device_before_the_host_does_not_choose_the_default_preset() {
+        let text = small().replace(
+            "preset: \"ci\",",
+            r#"devices: [
+            (name: "sim", about: "a simulator",
+             preset: "ci"),
+        ],
+        preset: "budget","#,
+        );
+        let manifest = ScaleBench::parse(&text).unwrap();
+        assert_eq!(manifest.preset, "budget");
+        assert_eq!(manifest.devices[0].preset, "ci");
+    }
+
+    #[test]
     fn replay_estimates_complete_every_lap_even_in_smoke() {
         let mut manifest = committed("scale.ron");
         let mut run = manifest.run("counted-fight").unwrap().clone();

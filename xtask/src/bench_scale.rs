@@ -89,25 +89,34 @@ const COMMITTED: [&str; 7] = [
 /// The file `prepare` names its preset in, so `run` mounts what was prepared.
 const PREPARED: &str = "preset";
 
+fn options(command: &str, args: &mut Args) -> anyhow::Result<(Option<Preset>, bool, Manifest)> {
+    let preset = args.value::<Preset>("--preset")?;
+    let smoke = args.flag("--smoke");
+    let which = if args.flag("--probes") { Manifest::Probes } else { Manifest::Batch };
+    ensure!(preset.is_none() || matches!(command, "prepare" | "run"), "--preset goes with prepare or run");
+    ensure!(
+        !smoke || matches!(command, "plan" | "run" | "report" | "calibrate" | "device"),
+        "--smoke is unsupported for {command}"
+    );
+    ensure!(
+        which != Manifest::Probes || matches!(command, "plan" | "run" | "calibrate" | "report"),
+        "--probes goes with plan, run, calibrate or report"
+    );
+    Ok((preset, smoke, which))
+}
+
 pub fn run(mut args: Args) -> anyhow::Result<()> {
     let Some(command) = args.command() else {
         bail!("bench-scale expects `prepare`, `plan`, `run`, `calibrate` or `report`");
     };
-    let preset = args.value::<Preset>("--preset")?;
-    let smoke = args.flag("--smoke");
-    let which = if args.flag("--probes") { Manifest::Probes } else { Manifest::Batch };
+    let (preset, smoke, which) = options(&command, &mut args)?;
     let folder = commit_dir()?;
     // `launch` runs inside `device`, whose parent already owns the batch.
     let _batch = if command == "launch" { None } else { Some(batch_lock(&folder)?) };
-    if which == Manifest::Probes && !matches!(command.as_str(), "plan" | "run" | "calibrate" | "report") {
-        bail!(
-            "--probes goes with `plan`, `run`, `calibrate` or `report`: the probes run from the batch's `prepare`"
-        );
-    }
     match command.as_str() {
         "prepare" => {
             args.finish(false)?;
-            prepare(&folder, preset.map_or_else(manifest_preset, Ok)?)
+            prepare(&folder, preset)
         }
         "plan" => {
             args.finish(false)?;
@@ -175,7 +184,6 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
             workspace::run(&mut testkit)
         }
         "device" => {
-            ensure!(preset.is_none(), "a device's preset is the manifest's, in its `devices`");
             let platform = args.required::<Platform>("--platform")?;
             let mut tiers = Vec::new();
             while let Some(tier) = args.value::<String>("--tier")? {
@@ -226,10 +234,7 @@ fn device(
         "the benches at scale walk on `--platform ios-sim` or `android`, not `{platform}`"
     );
     let testkit = build_testkit(folder)?;
-    let mut ask = Command::new(&testkit);
-    ask.args(["scale", "preset", "--manifest"]).arg(workspace::root().join(MANIFEST));
-    ask.args(["--device", platform.name()]);
-    let preset: Preset = workspace::output(&mut ask)?.trim().parse()?;
+    let preset = manifest_preset(&testkit, Some(platform.name()))?;
     put_together(folder, preset, Cook::Mobile, &[CellLevels::On])?;
 
     let app = App::load(platforms::SANDBOX)?;
@@ -266,10 +271,12 @@ fn device(
 /// Cooks both cooks of the content at the preset (with its kinds past `ci`) and of the preset's district, with
 /// its cells' levels and without (D6's pair, M5 Z2), puts each content and district together, builds the
 /// sandbox and the testkit into `bin/` and records the crowds' replays.
-fn prepare(folder: &Path, preset: Preset) -> anyhow::Result<()> {
+fn prepare(folder: &Path, preset: Option<Preset>) -> anyhow::Result<()> {
     fs::create_dir_all(folder)?;
     // A failed prepare can have replaced just part of the previous one.
     fs::write(folder.join(PREPARED), "incomplete")?;
+    let testkit = build_testkit(folder)?;
+    let preset = preset.map_or_else(|| manifest_preset(&testkit, None), Ok)?;
     for cook in [Cook::Desktop, Cook::Mobile] {
         put_together(folder, preset, cook, &[CellLevels::On, CellLevels::Off])?;
     }
@@ -287,7 +294,6 @@ fn prepare(folder: &Path, preset: Preset) -> anyhow::Result<()> {
         SANDBOX,
     )?;
     copy_into_bin(folder, &sandbox, SANDBOX)?;
-    build_testkit(folder)?;
 
     let replays = folder.join("replays");
     let runner = replay::runner()?;
@@ -444,20 +450,15 @@ pub(crate) fn commit_key() -> anyhow::Result<String> {
     Ok(format!("{}{}", hash.trim(), if dirty { "-dirty" } else { "" }))
 }
 
-/// The preset the manifest names, read without the testkit's parser (xtask depends on no engine crate).
-fn manifest_preset() -> anyhow::Result<Preset> {
-    let path = workspace::root().join(MANIFEST);
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    preset_in(&text).with_context(|| format!("{} names no `preset: \"…\"`", path.display()))?.parse()
-}
-
-fn preset_in(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with("//"))
-        .find_map(|line| line.strip_prefix("preset:"))
-        .and_then(|rest| rest.trim().strip_prefix('"'))
-        .and_then(|rest| rest.split('"').next())
+/// Ask the same parser that plans the units, including the device's own
+/// preset only when a device was requested.
+fn manifest_preset(testkit: &Path, device: Option<&str>) -> anyhow::Result<Preset> {
+    let mut ask = Command::new(testkit);
+    ask.args(["scale", "preset", "--manifest"]).arg(workspace::root().join(MANIFEST));
+    if let Some(name) = device {
+        ask.args(["--device", name]);
+    }
+    workspace::output(&mut ask)?.trim().parse()
 }
 
 /// The preset `prepare` last made for this commit.
@@ -551,7 +552,7 @@ test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
         assert!(manifest.contains(&format!("content: Some(\"{}\")", &CellLevels::Off.suffix()[1..])));
     }
 
-    /// `prepare` copies the sandbox before the testkit, into a commit's folder that has no `bin/` yet.
+    /// The first binary copied into a new batch creates its `bin/` folder.
     #[test]
     fn a_binary_is_copied_into_a_folder_with_no_bin_yet() {
         let root = std::env::temp_dir().join(format!("xtask_copy_into_bin_{}", std::process::id()));
@@ -563,21 +564,14 @@ test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
         let to = copy_into_bin(&folder, &built, SANDBOX).unwrap();
         assert_eq!(to, bin(&folder, SANDBOX));
         assert_eq!(fs::read_to_string(&to).unwrap(), "a binary");
-        // And again beside it, as the testkit follows the sandbox.
+        // And again beside it.
         let second = copy_into_bin(&folder, &built, TESTKIT).unwrap();
         assert_eq!(fs::read_to_string(second).unwrap(), "a binary");
         fs::remove_dir_all(&root).unwrap();
     }
 
-    /// M6's probes (M6 B9) run from the batch's prepared content: their preset is the batch's, and their logs go
-    /// in a folder of their own, so no probe's unit or report lands among the batch's.
     #[test]
-    fn the_probes_share_the_batchs_preset_and_keep_their_own_logs() {
-        let read = |manifest: Manifest| {
-            fs::read_to_string(workspace::root().join(manifest.path())).expect("the committed manifest")
-        };
-        let (batch, probes) = (read(Manifest::Batch), read(Manifest::Probes));
-        assert_eq!(preset_in(&probes), preset_in(&batch));
+    fn the_probes_and_batch_keep_their_own_logs() {
         let folders = [false, true].map(|smoke| [Manifest::Batch.out(smoke), Manifest::Probes.out(smoke)]);
         let folders: Vec<&str> = folders.into_iter().flatten().collect();
         let mut distinct = folders.clone();
@@ -609,11 +603,14 @@ test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
     }
 
     #[test]
-    fn the_manifests_preset_is_read_from_its_text() {
-        let text = "// preset: \"double\" is in a comment\n(\n    data: (\n        preset: \"budget\",\n";
-        assert_eq!(preset_in(text), Some("budget"));
-        assert_eq!(preset_in("(data: ())"), None);
-        let committed = fs::read_to_string(workspace::root().join(MANIFEST)).expect("the committed manifest");
-        assert!(preset_in(&committed).is_some_and(|name| name.parse::<Preset>().is_ok()));
+    fn the_shared_flags_are_accepted_only_where_used() {
+        let parse =
+            |cmd, line: &str| options(cmd, &mut Args::new(line.split_whitespace().map(str::to_owned)));
+        assert!(parse("prepare", "--smoke").is_err());
+        for command in ["report", "plan", "calibrate", "device", "launch"] {
+            assert!(parse(command, "--preset double").is_err());
+        }
+        assert_eq!(parse("prepare", "--preset ci").unwrap().0, Some(Preset::Ci));
+        assert!(parse("run", "--smoke").unwrap().1);
     }
 }

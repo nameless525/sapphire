@@ -5603,6 +5603,31 @@ mod audition {
     }
 
     #[test]
+    fn an_unknown_phase_never_replaces_the_audition_request() {
+        let dir = TestDir::new("audition_bad_phase");
+        let content = Content::new(&dir.0);
+        let mut drone = score(-12.0, 120.0);
+        content.cook(&mix(false), &drone, false);
+        let mut editor = auditioning(&content);
+        let music = |phase: &str| {
+            Command::AuditionMusic { score: content.score.clone(), phase: phase.into() }.to_text()
+        };
+        let why = refused(&mut editor, &music("runing"));
+        assert!(why.contains("runing") && why.contains("running"), "{why}");
+        assert!(audition(&mut editor).sound(STEM).is_none());
+        run(&mut editor, &dir, &music("running"));
+        let _ = audition(&mut editor).render(9_600);
+        drone.phases[0].name = "walking".into();
+        content.cook(&mix(false), &drone, false);
+        let why = refused(&mut editor, &music("running"));
+        assert!(why.contains("running") && why.contains("walking"), "{why}");
+        let mixer = audition(&mut editor).mixer().expect("offline");
+        assert!(mixer.music_holds(STEM));
+        assert_eq!(mixer.stats().music_unknown_phases, 0);
+        run(&mut editor, &dir, &music("walking"));
+    }
+
+    #[test]
     fn a_score_saved_as_it_plays_swaps_in_place_or_restarts() {
         let dir = TestDir::new("audition_score");
         let content = Content::new(&dir.0);

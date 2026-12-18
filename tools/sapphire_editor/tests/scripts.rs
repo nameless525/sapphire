@@ -1651,6 +1651,25 @@ mod panes {
     }
 
     #[test]
+    fn timeline_playback_pauses_when_the_current_document_changes() {
+        let dir = TestDir::new("pause_timeline");
+        let first = dir.write("s/first.timeline.ron", SQUARE_LOOK);
+        dir.write("s/second.timeline.ron", SQUARE_LOOK);
+        dir.write("s/other.cue.ron", CUE);
+        let mut editor = editor(&dir, Some(&first));
+        run(&mut editor, &dir, r#"PlayTimeline, Open("s/second.timeline.ron")"#);
+        draw(&mut editor);
+        assert_eq!(editor.playhead(), Some(0));
+        run(
+            &mut editor,
+            &dir,
+            r#"Scrub(90), PlayTimeline, Open("s/other.cue.ron"), Open("s/second.timeline.ron")"#,
+        );
+        run(&mut editor, &dir, r#"Open("s/first.timeline.ron"), PlayTimeline, Close"#);
+        assert_eq!(editor.playhead(), Some(90));
+    }
+
+    #[test]
     fn a_key_dragged_in_the_sequencer_writes_its_time_alone() {
         let dir = TestDir::new("sequencer_drag");
         let path = dir.write("s/square_look.timeline.ron", SQUARE_LOOK);

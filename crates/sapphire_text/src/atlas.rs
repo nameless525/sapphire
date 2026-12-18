@@ -112,7 +112,7 @@ pub struct GlyphAtlas {
     pages: Vec<BucketedAtlasAllocator>,
     glyphs: HashMap<GlyphKey, Entry>,
     /// A swash cache key for each font, which it must keep to reuse what it read from the font.
-    keys: HashMap<(u64, u32), (CacheKey, u32)>,
+    keys: HashMap<(u64, u32), (CacheKey, u32, u64)>,
     scaler: ScaleContext,
     image: Image,
     /// Scratch for eviction's sort.
@@ -185,6 +185,13 @@ impl GlyphAtlas {
             self.glyphs.clear();
         }
         self.store = pages.store;
+        // Blank glyphs consume no page space and thus never participate in page eviction.
+        // Sweep periodically, keeping recently drawn blanks and recently scaled fonts.
+        if self.frame.is_multiple_of(64) {
+            let keep = self.frame.saturating_sub(u64::from(self.config.keep_frames));
+            self.glyphs.retain(|_, entry| entry.place.is_some() || entry.last_used >= keep);
+            self.keys.retain(|_, (_, _, used)| *used >= keep);
+        }
     }
 
     /// What it did this frame, and how full it is.
@@ -231,15 +238,17 @@ impl GlyphAtlas {
 
     /// Where a glyph at `x` pixels lands: its whole pixel, its share of one, and its key.
     fn key(&self, run: &crate::ShapedRun, coords: u64, glyph: &ShapedGlyph, x: f32) -> (f32, f32, GlyphKey) {
-        let bins = f32::from(self.config.subpixel_bins.max(1));
-        let snapped = (x * bins).round() / bins;
-        let (whole, share) = (snapped.floor(), snapped - snapped.floor());
+        let bins = self.config.subpixel_bins.max(1);
+        let snapped = (x * f32::from(bins)).round() as i64;
+        let whole = snapped.div_euclid(i64::from(bins)) as f32;
+        let subpixel = snapped.rem_euclid(i64::from(bins)) as u8;
+        let share = f32::from(subpixel) / f32::from(bins);
         let key = GlyphKey {
             font: (run.font.data.id(), run.font.index),
             coords,
             glyph: glyph.id,
             ppem: (run.ppem * 64.0) as u32,
-            subpixel: (share * bins) as u8,
+            subpixel,
         };
         (whole, share, key)
     }
@@ -262,20 +271,21 @@ impl GlyphAtlas {
         list: &mut UiDrawList,
     ) {
         let side = self.config.page_size as f32;
-        // The whole text snaps first, so every quad lands on whole pixels.
+        // Coverage glyphs land on whole pixels. Distance fields keep the fractional pen.
         let origin_px = [(origin[0] * scale).round(), (origin[1] * scale).round()];
         for run in &text.runs {
             let coords = coords_key(&run.coords);
             let field = field_of(run);
             for glyph in &text.glyphs[run.glyphs.start as usize..run.glyphs.end as usize] {
-                let pen = [origin_px[0] + glyph.x, (origin_px[1] + glyph.y).round()];
                 if let Some((field, cell)) = field.and_then(|field| Some((field, field.glyph(glyph.id)?))) {
+                    let pen = [origin[0] * scale + glyph.x, origin[1] * scale + glyph.y];
                     self.draw_field_glyph(field, cell, pen, run.ppem, scale, color, list);
                     continue;
                 }
                 let (whole, share, key) = self.key(run, coords, glyph, origin_px[0] + glyph.x);
                 let Some(place) = self.entry(key, run, share, list) else { continue };
-                let (x0, y0) = (whole + f32::from(place.left), pen[1] + f32::from(place.top));
+                let (x0, y0) =
+                    (whole + f32::from(place.left), (origin_px[1] + glyph.y).round() + f32::from(place.top));
                 let (w, h) = (f32::from(place.width), f32::from(place.height));
                 let uv = [
                     f32::from(place.x) / side,
@@ -354,15 +364,16 @@ impl GlyphAtlas {
         list: &mut UiDrawList,
     ) -> Option<Place> {
         let data = run.font.data.as_ref();
-        let (cache_key, offset) = *self.keys.entry(key.font).or_insert_with(|| {
+        let (cache_key, offset, used) = self.keys.entry(key.font).or_insert_with(|| {
             let font = FontRef::from_index(data, run.font.index as usize).unwrap_or(FontRef {
                 data,
                 offset: 0,
                 key: CacheKey::new(),
             });
-            (font.key, font.offset)
+            (font.key, font.offset, self.frame)
         });
-        let font = FontRef { data, offset, key: cache_key };
+        *used = self.frame;
+        let font = FontRef { data, offset: *offset, key: *cache_key };
         let mut scaler = self
             .scaler
             .builder(font)

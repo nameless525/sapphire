@@ -302,6 +302,10 @@ fn blank_glyphs_draw_nothing_and_cost_one_try() {
     let stats = frame(&mut text, &mut atlas, "   ", &mut list);
     assert_eq!((stats.rasterized, list.quads.len(), stats.pages), (0, 0, 0));
     assert_eq!(stats.glyphs, 1, "remembered, so it isn't scaled again");
+    for _ in 0..64 {
+        atlas.begin_frame(UiPageState::NO_RENDERER);
+    }
+    assert_eq!(atlas.stats().glyphs, 0);
 }
 
 #[test]
@@ -360,4 +364,20 @@ fn a_zero_warm_budget_does_not_pin_cached_glyphs() {
     let stats = frame(&mut text, &mut atlas, "M", &mut list);
     assert_eq!(stats.evicted, 1);
     assert_eq!(list.quads.len(), 1);
+}
+
+#[test]
+fn thirds_use_distinct_bins_on_both_sides_of_the_origin() {
+    let mut text = text_system();
+    let mut shaped = text.shape("A", &STYLE, 1., None).clone();
+    let mut atlas = GlyphAtlas::new(AtlasConfig { page_size: 128, subpixel_bins: 3, ..Default::default() });
+    let mut list = UiDrawList::default();
+    atlas.begin_frame(UiPageState::NO_RENDERER);
+    for x in [10., 10. + 1. / 3., 10. + 2. / 3., -9. - 1. / 3., -9. - 2. / 3.] {
+        shaped.glyphs[0].x = x;
+        atlas.draw(&shaped, [0., 0.], 1., [255; 4], &mut list);
+    }
+    assert_eq!(atlas.stats().glyphs, 3);
+    assert_eq!(list.quads[1].uv, list.quads[4].uv);
+    assert_eq!(list.quads[2].uv, list.quads[3].uv);
 }

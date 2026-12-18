@@ -115,3 +115,22 @@ fn warming_a_title_from_the_field_rasterizes_nothing() {
     assert!(atlas.warm(text.shape(TITLE, &style(96.0), 1.0, None), &mut budget, &mut list), "nothing to do");
     assert!(list.page_uploads.is_empty() && atlas.stats().rasterized == 0);
 }
+
+#[test]
+fn only_coverage_snaps_its_origin_to_a_pixel() {
+    let mut text = text_with(&field(title_ids()[1]));
+    let shaped = text.shape(TITLE, &style(64.), 1., None);
+    let mut atlas = GlyphAtlas::new(AtlasConfig::default());
+    atlas.begin_frame(UiPageState::NO_RENDERER);
+    let mut draw = |origin| {
+        let mut list = UiDrawList::default();
+        atlas.draw(shaped, origin, 1., [255; 4], &mut list);
+        list.quads
+    };
+    let whole = draw([10., 20.]);
+    let shifted = draw([10.25, 20.25]);
+    for axis in 0..2 {
+        assert_eq!(whole[1].origin[axis], shifted[1].origin[axis]);
+        assert!((shifted[0].origin[axis] - whole[0].origin[axis] - 0.25).abs() < 1e-4);
+    }
+}

@@ -366,6 +366,7 @@ pub struct Instance {
     /// Degrees about the zone's X, Y and Z, in place of `turn`: see [`orientation`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<[f32; 3]>,
+    /// An even number of axes may be negative. Instances share their mesh's triangle winding.
     #[serde(default = "unit_scale")]
     pub scale: [f32; 3],
     /// Stays for as long as the zone does, in no cell.
@@ -1682,6 +1683,12 @@ pub(crate) fn check_dressing(
         check_finite(instance.turn).map_err(invalid(field("turn")))?;
         check_rotation(instance.turn, instance.rotation).map_err(invalid(field("rotation")))?;
         check_scale(instance.scale).map_err(invalid(field("scale")))?;
+        if instance.scale.iter().filter(|&&axis| axis < 0.0).count() % 2 == 1 {
+            return Err(ZoneError::invalid(
+                field("scale"),
+                "a mirrored instance reverses its triangle winding: use a mirrored placement or mesh",
+            ));
+        }
         check_claims(&instance.colliders, &field("colliders"), colliders)?;
         if instance.far && !instance.backdrop {
             return Err(ZoneError::invalid(
@@ -1873,6 +1880,24 @@ mod tests {
         let split = mirrored.shape_transform() * Mat4::from_scale(Vec3::from(mirrored.mirror()));
         assert!(split.abs_diff_eq(whole, 1e-5), "{split:?} against {whole:?}");
         assert!(document.has_split());
+    }
+
+    #[test]
+    fn only_placements_can_reverse_the_mesh_winding() {
+        let mut document = full();
+        document.placements[0].scale[0] = -1.0;
+        for negatives in 0..=3 {
+            document.instances[0].scale = std::array::from_fn(|i| if i < negatives { -1.0 } else { 1.0 });
+            let layer = crate::ZoneLayer { instances: document.instances.clone(), ..Default::default() };
+            for result in [document.check(), layer.check()] {
+                if negatives % 2 == 1 {
+                    let reason = result.expect_err("mirrored instance").to_string();
+                    assert!(reason.contains("instances[0].scale") && reason.contains("mirrored"), "{reason}");
+                } else {
+                    result.expect("winding preserved");
+                }
+            }
+        }
     }
 
     #[test]

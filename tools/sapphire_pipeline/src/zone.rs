@@ -299,7 +299,7 @@ pub mod water;
 
 /// Reads and checks the document, its prefabs' too. Bump the version whenever that changes output for
 /// the same document.
-pub const IMPORTER: Stage = Stage { name: "zone document", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "zone document", version: 2 };
 
 /// The `.szone` writer. Bump the version whenever it changes output for the same document and cells.
 /// 2: M6 H2, the sea names its coast's `.swater`.
@@ -2416,7 +2416,7 @@ const LAYER_LISTS: [&str; 3] = ["placements", "instances", "lights"];
 
 /// How a zone's layers parse (M6 T8b), as [`IMPORTER`] is how its document does: a layer's parse is kept by its
 /// bytes under it. Bump the version whenever that changes.
-pub const LAYER_IMPORTER: Stage = Stage { name: "zone layer", version: 1 };
+pub const LAYER_IMPORTER: Stage = Stage { name: "zone layer", version: 2 };
 
 /// A zone document whole (M6 T8b): its own lists with each layer's appended ([`read_whole`]), and where each
 /// entry came from, so a refusal after the merge names the document that holds the entry, by its own index.

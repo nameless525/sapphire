@@ -804,6 +804,16 @@ fn a_folded_control_map_draws_as_the_map_did() {
     assert_eq!(map_counts.draws, folded_counts.draws);
     assert!(map_counts.control_draws > 0, "{map_counts:?}");
     assert_eq!(folded_counts.control_draws, 0, "{folded_counts:?}");
+
+    // Adoption onto the live handle must match a direct update in both directions.
+    let prepared = harness.material(&mapped, &[(CONTROL, &control)]).expect("mapped");
+    harness.renderer.adopt_materials(&[(material, prepared)]).expect("adopt");
+    assert_eq!(harness.render().pixels, with_map.pixels);
+    assert_eq!(harness.renderer.stats().passes.main.control_draws, map_counts.control_draws);
+    let prepared = harness.material(&folded, &[]).expect("folded");
+    harness.renderer.adopt_materials(&[(material, prepared)]).expect("adopt");
+    assert_eq!(harness.render().pixels, without.pixels);
+    assert_eq!(harness.renderer.stats().passes.main.control_draws, 0);
 }
 
 #[test]

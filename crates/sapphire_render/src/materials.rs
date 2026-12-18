@@ -277,11 +277,13 @@ impl Materials {
         let (head, tail) = self.records.split_at_mut(second);
         let (left, right) = (&mut head[first], &mut tail[0]);
         self.families[left.family.index()].swap(left.slot, right.slot);
-        std::mem::swap(&mut left.flags, &mut right.flags);
-        std::mem::swap(&mut left.layer, &mut right.layer);
-        std::mem::swap(&mut left.reflects, &mut right.reflects);
-        std::mem::swap(&mut left.traced, &mut right.traced);
-        std::mem::swap(&mut left.group, &mut right.group);
+        // Move the entire payload, including the control-map flag. Only the handle's own
+        // bookkeeping stays behind. The two families match by preflight.
+        std::mem::swap(left, right);
+        std::mem::swap(&mut left.slot, &mut right.slot);
+        std::mem::swap(&mut left.generation, &mut right.generation);
+        std::mem::swap(&mut left.uses, &mut right.uses);
+        std::mem::swap(&mut left.upload, &mut right.upload);
     }
 
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {

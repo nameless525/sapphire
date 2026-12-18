@@ -10,6 +10,12 @@
 //! An optional group's install (M6 U13b) is killed the same way: after every kill the group is held whole or not
 //! at all, and the next round's install finishes it.
 //!
+//! The kills aim at the install itself, not at the helper's start or exit: the helper says on its stdout when its
+//! install begins, and when it has returned with how long it took by its own clock; each round sleeps from the first
+//! word a random part of a little more than an install's length (the median of five runs' own times). Timed from
+//! the spawn, as they were, the kills mostly landed in the process's start or after the install was over (a macOS
+//! runner had 2 of 240 group kills land mid-install, 2026-12-18).
+//!
 //! Its own `main` (`harness = false`), because the test binary is also the helper.
 
 #![allow(clippy::print_stdout, reason = "with no harness, this says how the kills landed")]
@@ -17,8 +23,9 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -30,12 +37,23 @@ use sapphire_patch::{InstallOutcome, Installation};
 
 const ROUNDS: usize = 120;
 
+/// What a helper writes to its stdout as its install begins.
+const BEGINS: &str = "installing";
+/// What a helper writes to its stdout once its install has returned `Ok`, before the install's length in
+/// microseconds.
+const ENDS: &str = "installed";
+
 /// The helper: installs what's staged in `staging` over the app that shipped `shipped`, with its root at
 /// `root`, and exits 0 once it's installed.
 fn installer(shipped: &Path, root: &Path, staging: &Path) -> ExitCode {
     let mut installation = Installation::open(ShippedDir(shipped.to_owned()), root, &[]).expect("opens");
+    tell(BEGINS);
+    let started = clock();
     match installation.install(staging, NOW, APP_BUILD) {
-        Ok(InstallOutcome::Installed { .. } | InstallOutcome::UpToDate { .. }) => ExitCode::SUCCESS,
+        Ok(InstallOutcome::Installed { .. } | InstallOutcome::UpToDate { .. }) => {
+            tell(&format!("{ENDS} {}", started.elapsed().as_micros()));
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("the helper's install: {error}");
             ExitCode::from(2)
@@ -46,13 +64,102 @@ fn installer(shipped: &Path, root: &Path, staging: &Path) -> ExitCode {
 /// The group's helper: installs the group staged in `staging` beside the release the app shipped.
 fn group_installer(shipped: &Path, root: &Path, staging: &Path) -> ExitCode {
     let mut installation = Installation::open(ShippedDir(shipped.to_owned()), root, &[]).expect("opens");
+    tell(BEGINS);
+    let started = clock();
     match installation.install_group(staging, GROUP) {
-        Ok(_) => ExitCode::SUCCESS,
+        Ok(_) => {
+            tell(&format!("{ENDS} {}", started.elapsed().as_micros()));
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("the helper's group install: {error}");
             ExitCode::from(2)
         }
     }
+}
+
+/// Now, for the helper to time its own install: timed by the test, the length could come out near zero when the test
+/// is woken late on a loaded machine and reads both of the helper's words at once.
+fn clock() -> Instant {
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "spreads the kills over an install's length; nothing here ships"
+    )]
+    Instant::now()
+}
+
+/// Tells the test where the helper's install is, at once: the test times its kills from [`BEGINS`].
+fn tell(word: &str) {
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{word}").expect("tells the test");
+    out.flush().expect("tells the test now");
+}
+
+/// Starts the helper `exe` as `role` on `shipped`, `root` and `staging`, its stdout piped to say where its
+/// install is. The pipe stays open as long as the `Child`, so the helper's last word never meets a closed pipe.
+fn start(exe: &Path, role: &str, shipped: &Path, root: &Path, staging: &Path) -> Child {
+    Command::new(exe)
+        .arg(role)
+        .arg(shipped)
+        .arg(root)
+        .arg(staging)
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("starts")
+}
+
+/// Waits until the helper says `word`, and returns what it said after it; `None` if it ended without saying it
+/// (its exit status tells why).
+fn hear(out: &mut impl BufRead, word: &str) -> Option<String> {
+    let mut line = String::new();
+    out.read_line(&mut line).expect("reads the helper");
+    if line.is_empty() {
+        return None;
+    }
+    let rest = line.trim_end().strip_prefix(word);
+    let rest = rest.unwrap_or_else(|| panic!("the helper said {line:?}, not {word:?}"));
+    Some(rest.trim_start().to_owned())
+}
+
+/// How long the helper's install takes, from its start to its return by the helper's own clock: the median of five
+/// runs, each from `afresh` and not killed. A median, so the first, cold run doesn't set it.
+fn install_length(spawn: impl Fn() -> Child, afresh: impl Fn()) -> Duration {
+    let mut lengths: Vec<Duration> = (0..5)
+        .map(|_| {
+            afresh();
+            let mut helper = spawn();
+            let mut out = BufReader::new(helper.stdout.as_mut().expect("piped"));
+            let begun = hear(&mut out, BEGINS).is_some();
+            let micros = hear(&mut out, ENDS);
+            drop(out);
+            let status = helper.wait().expect("waits");
+            assert!(begun && status.success(), "an install that isn't killed finishes: {status}");
+            let micros = micros.expect("the helper says how long its install took");
+            Duration::from_micros(micros.parse().expect("a length in microseconds"))
+        })
+        .collect();
+    afresh();
+    lengths.sort();
+    lengths[lengths.len() / 2]
+}
+
+/// Plays a round: spawns the helper, waits for its install to begin, sleeps a random part of 1.2 × `length` and
+/// kills it if it's still running. Returns whether it was killed; a helper that wasn't has exited 0.
+fn kill_round(spawn: impl Fn() -> Child, length: Duration, random: &mut u64, round: usize) -> bool {
+    let mut helper = spawn();
+    if hear(&mut BufReader::new(helper.stdout.as_mut().expect("piped")), BEGINS).is_none() {
+        let status = helper.wait().expect("reaps the helper");
+        panic!("round {round}: the helper ended before its install began: {status}");
+    }
+    let wait = length.mul_f64(1.2).as_micros() as u64;
+    thread::sleep(Duration::from_micros(next_random(random) % wait.max(1)));
+    let killed = helper.try_wait().expect("polls").is_none();
+    if killed {
+        helper.kill().expect("kills the helper");
+    }
+    let status = helper.wait().expect("reaps the helper");
+    assert!(killed || status.success(), "round {round}: the helper failed: {status}");
+    killed
 }
 
 /// Kills a group's install at a moment that changes each round: held whole or not at all after each.
@@ -62,49 +169,24 @@ fn group_kill_loop(dir: &TestDir) {
         (dir.join("group-shipped"), dir.join("group-root"), dir.join("group-staging"));
     content.write_install_without(&shipped, 1, &[GROUP]);
     let exe = std::env::current_exe().expect("this test's path");
-    let spawn = || {
-        Command::new(&exe)
-            .arg("--group-installer")
-            .arg(&shipped)
-            .arg(&root)
-            .arg(&staging)
-            .spawn()
-            .expect("starts")
-    };
+    let spawn = || start(&exe, "--group-installer", &shipped, &root, &staging);
     let afresh = || {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&staging);
         stage_group(&staging, &content, 1, GROUP);
     };
-    afresh();
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "spreads the kills over an install's length; nothing here ships"
-    )]
-    let started = Instant::now();
-    assert!(spawn().wait().expect("waits").success(), "a group install that isn't killed finishes");
-    let whole = started.elapsed();
-    afresh();
+    let length = install_length(spawn, afresh);
 
     let mut random = 0x0047_726f_7570_7321;
     let (mut held, mut not, mut half, mut rounds) = (0, 0, 0, 0);
-    // A group's install is short, and on a fast machine most kills can land before it starts or after it's
-    // held: past its 60 rounds it goes on, to four times as many at most, until enough have landed each way to
-    // prove anything (a macOS runner had 2 of 60 land mid-install, 2026-12-07).
-    for round in 0..ROUNDS * 2 {
+    // Half the rounds at least, and then on until enough have landed each way to prove anything, as a margin
+    // for a machine whose installs vary.
+    for round in 0..ROUNDS {
         if round >= ROUNDS / 2 && half >= 3 && held >= 3 {
             break;
         }
         rounds += 1;
-        let mut helper = spawn();
-        let wait = whole.mul_f64(1.2).as_micros() as u64;
-        thread::sleep(Duration::from_micros(next_random(&mut random) % wait.max(1)));
-        let killed = helper.try_wait().expect("polls").is_none();
-        if killed {
-            helper.kill().expect("kills the helper");
-        }
-        let status = helper.wait().expect("reaps the helper");
-        assert!(killed || status.success(), "round {round}: the helper failed: {status}");
+        let killed = kill_round(spawn, length, &mut random, round);
         let installation = Installation::open(ShippedDir(shipped.clone()), &root, &[]).expect("opens");
         assert_starts_on(&installation, &shipped, &content, 1);
         if installation.holds(GROUP) {
@@ -119,7 +201,7 @@ fn group_kill_loop(dir: &TestDir) {
         }
     }
     println!(
-        "{rounds} rounds over a {whole:?} group install: {not} killed before it was held ({half} with a part in \
+        "{rounds} rounds over a {length:?} group install: {not} killed before it was held ({half} with a part in \
          place or half made), {held} held"
     );
     assert!(half >= 3, "too few kills landed mid-install to prove anything");
@@ -139,38 +221,18 @@ fn kill_loop(dir: &TestDir) {
     let (shipped, root, staging) = (dir.join("shipped"), dir.join("root"), dir.join("staging"));
     first.write_install(&shipped, 1);
     let exe = std::env::current_exe().expect("this test's path");
-    let spawn = || {
-        Command::new(&exe).arg("--installer").arg(&shipped).arg(&root).arg(&staging).spawn().expect("starts")
-    };
+    let spawn = || start(&exe, "--installer", &shipped, &root, &staging);
     let afresh = || {
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&staging);
         stage(&staging, &first, &second, 2);
     };
-
-    // How long a whole install takes, process start included: the kills spread over a little more.
-    afresh();
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "spreads the kills over an install's length; nothing here ships"
-    )]
-    let started = Instant::now();
-    assert!(spawn().wait().expect("waits").success(), "an install that isn't killed finishes");
-    let whole = started.elapsed();
-    afresh();
+    let length = install_length(spawn, afresh);
 
     let mut random = 0x5361_7070_6869_7265;
     let (mut before, mut after, mut finished, mut mid) = (0, 0, 0, 0);
     for round in 0..ROUNDS {
-        let mut helper = spawn();
-        let wait = whole.mul_f64(1.2).as_micros() as u64;
-        thread::sleep(Duration::from_micros(next_random(&mut random) % wait.max(1)));
-        let killed = helper.try_wait().expect("polls").is_none();
-        if killed {
-            helper.kill().expect("kills the helper");
-        }
-        let status = helper.wait().expect("reaps the helper");
-        assert!(killed || status.success(), "round {round}: the helper failed: {status}");
+        let killed = kill_round(spawn, length, &mut random, round);
 
         let mut installation = Installation::open(ShippedDir(shipped.clone()), &root, &[]).expect("opens");
         if installation.version() == 2 {
@@ -193,7 +255,7 @@ fn kill_loop(dir: &TestDir) {
         }
     }
     println!(
-        "{ROUNDS} rounds over a {whole:?} install: {before} killed before the switch ({mid} with packs half \
+        "{ROUNDS} rounds over a {length:?} install: {before} killed before the switch ({mid} with packs half \
          made), {after} killed after it, {finished} finished"
     );
     assert!(mid >= 5, "too few kills landed mid-install to prove anything");

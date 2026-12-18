@@ -795,7 +795,7 @@ mod tests {
     fn subsetting_keeps_mac_english_and_skips_empty_family_records() {
         // Replace Oxanium's name table in memory with two family records in platform order.
         let mut font = fs::read(third_party(OXANIUM)).unwrap();
-        let record = font[12..].chunks_exact(16).find(|entry| &entry[..4] == b"name").unwrap();
+        let record = font[12..].as_chunks::<16>().0.iter().find(|entry| &entry[..4] == b"name").unwrap();
         let start = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
         let data = &mut font[start..];
         let words: [u16; 15] = [0, 2, 30, 1, 0, 0, 1, 3, 0, 3, 1, 0x409, 1, 6, 3];

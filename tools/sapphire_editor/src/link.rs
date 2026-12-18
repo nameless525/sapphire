@@ -9,7 +9,7 @@
 //! old device says lands on a new one.
 //!
 //! Nothing piles up behind a slow device or a missing one, where each push can take the connection's whole
-//! deadline: the thread holds one push of each file at most, the newest save, and a new address sends back
+//! deadline: the thread holds one push of each kind per file, and a new address sends back
 //! what was waiting for the old one. So the newest text waits for what's already out and no more, and what
 //! never went says so in [`Link::earlier_push`].
 //!
@@ -142,6 +142,32 @@ enum Payload {
     Terrain(TerrainEdit),
 }
 
+/// A document and its tile edits have the same file name but independent delivery and replies.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum PushKind {
+    Document,
+    Pack,
+    Terrain(sapphire_assets::AssetId, u32),
+}
+
+impl Payload {
+    fn kind(&self) -> PushKind {
+        match self {
+            Self::Document(_) => PushKind::Document,
+            Self::Pack(_) => PushKind::Pack,
+            Self::Terrain(edit) => PushKind::Terrain(edit.zone, edit.side),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Latest {
+    id: u64,
+    pending: bool,
+    /// Stable position in the device pane's answers, once the first reply arrives.
+    row: Option<usize>,
+}
+
 /// A push the thread hasn't begun.
 #[derive(Debug)]
 struct WaitingPush {
@@ -156,7 +182,7 @@ struct WaitingPush {
 struct Waiting {
     /// The address to move to, with the count of addresses so far, which the reports made after this repeat.
     address: Option<(u64, Option<SocketAddr>)>,
-    /// To the newest address, oldest first, one of each file.
+    /// To the newest address, oldest first, one of each kind per file.
     pushes: Vec<WaitingPush>,
     /// Cvars to set, oldest first, one of each name: a value dragged sends the newest and no more.
     cvars: Vec<(u64, String, String)>,
@@ -228,7 +254,7 @@ impl Mailbox {
         let mut replaced = waiting
             .pushes
             .iter()
-            .position(|other| other.origin == push.origin)
+            .position(|other| other.origin == push.origin && other.payload.kind() == push.payload.kind())
             .map(|index| waiting.pushes.remove(index));
         if let Some(earlier) = &mut replaced
             && let (Payload::Terrain(earlier), Payload::Terrain(later)) =
@@ -434,8 +460,8 @@ pub struct Link {
     /// What the newest push of each file came to on this device, whatever the text in front of the person: what a
     /// game the editor plays has taken (M6 T19).
     answers: Vec<(String, Pushed)>,
-    /// Only the newest request for a file can supply its answer, even if an older one is in flight.
-    awaiting: HashMap<String, u64>,
+    /// Only the newest request of each kind can supply its answer, even if an older one is in flight.
+    latest: HashMap<(String, PushKind), Latest>,
     /// Pushes from this one on went to the device there is now.
     device_from: u64,
     /// What the terrain pushes to the device there is now came to, until [`Self::take_terrain_answers`] (M6 W14c).
@@ -488,7 +514,7 @@ impl Link {
             last_push: None,
             earlier_push: None,
             answers: Vec::new(),
-            awaiting: HashMap::new(),
+            latest: HashMap::new(),
             device_from: 0,
             terrain_answers: Vec::new(),
             attempts: Vec::new(),
@@ -532,7 +558,7 @@ impl Link {
         self.audio_trouble = None;
         self.clear_push();
         self.answers.clear();
-        self.awaiting.clear();
+        self.latest.clear();
         self.terrain_answers.clear();
         self.device_from = self.next_push;
         if !self.thread_runs() {
@@ -566,7 +592,9 @@ impl Link {
     fn send(&mut self, origin: String, payload: Payload) {
         let id = self.next_push;
         self.next_push += 1;
-        self.awaiting.insert(origin.clone(), id);
+        let latest = self.latest.entry((origin.clone(), payload.kind())).or_default();
+        latest.id = id;
+        latest.pending = true;
         if !self.thread_runs() {
             return;
         }
@@ -784,11 +812,13 @@ impl Link {
                         let took = matches!(pushed, Pushed::Took { .. });
                         self.terrain_answers.push(TerrainAnswer { origin: origin.clone(), cells, took });
                     }
-                    if self.awaiting.get(&origin) == Some(&id) {
-                        self.awaiting.remove(&origin);
-                        match self.answers.iter_mut().find(|(file, _)| *file == origin) {
-                            Some((_, answer)) => answer.clone_from(&pushed),
-                            None => self.answers.push((origin.clone(), pushed.clone())),
+                    if let Some(latest) = self.latest.values_mut().find(|entry| entry.id == id) {
+                        latest.pending = false;
+                        if let Some(row) = latest.row {
+                            self.answers[row].1.clone_from(&pushed);
+                        } else {
+                            latest.row = Some(self.answers.len());
+                            self.answers.push((origin.clone(), pushed.clone()));
                         }
                     }
                     if id >= self.current_from {
@@ -861,10 +891,20 @@ impl Link {
     /// has been answered.
     #[must_use]
     pub fn answer(&self, origin: &str) -> Option<&Pushed> {
-        if self.awaiting.contains_key(origin) {
+        let (_, latest) =
+            self.latest.iter().filter(|((file, _), _)| file == origin).max_by_key(|(_, entry)| entry.id)?;
+        self.reply(latest)
+    }
+
+    pub(crate) fn answer_for(&self, key: &(String, PushKind)) -> Option<&Pushed> {
+        self.reply(self.latest.get(key)?)
+    }
+
+    fn reply(&self, latest: &Latest) -> Option<&Pushed> {
+        if latest.pending {
             return None;
         }
-        self.answers.iter().find(|(file, _)| file == origin).map(|(_, pushed)| pushed)
+        Some(&self.answers[latest.row?].1)
     }
 
     /// What each terrain push to this device came to since the last call, in the order they were answered (M6 W14c):
@@ -873,7 +913,7 @@ impl Link {
         std::mem::take(&mut self.terrain_answers)
     }
 
-    /// What the newest push of each file came to on this device, in the order they were first answered.
+    /// The last answer per file and payload kind on this device, in the order they were first answered.
     #[must_use]
     pub fn answers(&self) -> &[(String, Pushed)] {
         &self.answers
@@ -1394,6 +1434,17 @@ mod tests {
                         let _ = answers.recv_timeout(Duration::from_secs(5));
                         ReplyBody::DocumentApplied { owner: "moves".to_owned() }
                     }
+                    RequestBody::Terrain(edit) => {
+                        let bytes: Vec<_> = edit
+                            .tiles
+                            .iter()
+                            .flat_map(|tile| &tile.writes)
+                            .flat_map(|write| &write.bytes)
+                            .copied()
+                            .collect();
+                        let _ = seen_out.send(format!("{bytes:?}"));
+                        ReplyBody::TerrainApplied(Default::default())
+                    }
                     _ => ReplyBody::Status(DeviceStatus::default()),
                 };
                 if write_frame(&mut stream, &Reply { id: request.id, body }).is_err() {
@@ -1457,6 +1508,37 @@ mod tests {
         assert!(matches!(link.last_push(), Some(Pushed::Took { owner, .. }) if owner == "moves"));
         assert_eq!(link.earlier_push(), None, "these were all of the text there still is");
         assert!(seen.try_recv().is_err(), "nothing else went");
+    }
+
+    #[test]
+    fn a_terrain_document_cannot_displace_its_waiting_strokes() {
+        use sapphire_livelink::protocol::{TileWrite, TileWrites};
+
+        let (address, seen, answer) = device();
+        let mut link = Link::new(Some(address));
+        link.push("a.moves.ron".to_owned(), "gate".to_owned());
+        assert_eq!(document_at(&seen), "gate");
+        let origin = "hills.terrain.ron".to_owned();
+        let zone = sapphire_assets::AssetId::from_bytes([5; 16]);
+        for byte in [1, 2] {
+            let write = TileWrite { at: u32::from(byte), bytes: vec![byte] };
+            let tile = TileWrites { cell: [0, 0], writes: vec![write] };
+            link.push_terrain(origin.clone(), TerrainEdit { zone, side: 65, tiles: vec![tile] });
+        }
+        link.push(origin.clone(), "source".to_owned());
+        answer.send(()).expect("release");
+        assert_eq!(document_at(&seen), "[1, 2]");
+        assert_eq!(document_at(&seen), "source");
+        link.poll();
+        assert!(matches!(
+            link.answer_for(&(origin.clone(), PushKind::Terrain(zone, 65))),
+            Some(Pushed::Took { .. })
+        ));
+        assert_eq!(link.answer(&origin), None, "document still waiting");
+        answer.send(()).expect("document answer");
+        settle(&mut link);
+        assert!(matches!(link.answer_for(&(origin.clone(), PushKind::Document)), Some(Pushed::Took { .. })));
+        assert_eq!(link.take_terrain_answers(), [TerrainAnswer { origin, cells: vec![[0, 0]], took: true }]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::time::Duration;
 use super::*;
 use crate::cook::Cooked;
 use crate::game::{GameTarget, Sandbox, takes_live};
+use crate::link::PushKind;
 
 /// How long a script waits for a game it started to answer: a cold start builds its scene's pipelines, slowly on a
 /// CPU rasterizer.
@@ -218,7 +219,7 @@ impl Editor {
                 self.game_held.push(Held::Document { origin, text });
                 return;
             }
-            self.pushed_to_game(&origin);
+            self.pushed_to_game(&origin, PushKind::Document);
         }
         self.link.push(origin, text);
     }
@@ -302,7 +303,7 @@ impl Editor {
         }
         let Some(name) = self.documents.path(terrain).and_then(Path::file_name) else { return };
         let name = name.to_string_lossy().into_owned();
-        self.pushed_to_game(&name);
+        self.pushed_to_game(&name, PushKind::Terrain(edit.zone, edit.side));
         self.link.push_terrain(name, edit);
     }
 
@@ -397,7 +398,7 @@ impl Editor {
             return;
         }
         let Some(name) = file.file_stem().and_then(|stem| stem.to_str()).map(str::to_owned) else { return };
-        self.pushed_to_game(&name);
+        self.pushed_to_game(&name, PushKind::Pack);
         self.link.push_pack(name, file);
     }
 
@@ -443,9 +444,9 @@ impl Editor {
     }
 
     /// Notes that `origin` went to the game, once each, for a script's wait to read its answer.
-    fn pushed_to_game(&mut self, origin: &str) {
-        if !self.game_pushes.iter().any(|pushed| pushed == origin) {
-            self.game_pushes.push(origin.to_owned());
+    fn pushed_to_game(&mut self, origin: &str, kind: PushKind) {
+        if !self.game_pushes.iter().any(|(file, what)| file == origin && *what == kind) {
+            self.game_pushes.push((origin.to_owned(), kind));
         }
     }
 
@@ -455,7 +456,7 @@ impl Editor {
         let terrain_problem = self.live_zone_problem.take();
         let refused: Vec<String> = pushed
             .iter()
-            .filter_map(|origin| match self.link.answer(origin) {
+            .filter_map(|key @ (origin, _)| match self.link.answer_for(key) {
                 None => Some(format!("{origin}: no answer from the game")),
                 Some(Pushed::Took { .. }) => None,
                 Some(Pushed::ReloadFailed(outcome)) => {

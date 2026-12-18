@@ -306,7 +306,7 @@ pub struct Editor {
     /// What a save or a cook had for a game still starting, sent once it says where it listens.
     game_held: Vec<in_game::Held>,
     /// The files pushed to a game since a script last waited for it, whose answers that wait reads.
-    game_pushes: Vec<String>,
+    game_pushes: Vec<(String, crate::link::PushKind)>,
     /// Zone owning the live tile state. Reopening a different zone under the same stem mustn't redirect it.
     live_zone: Option<AssetId>,
     /// A local edit that could not be addressed to one open zone.

@@ -8533,7 +8533,7 @@ mod tests {
         let leaf = scene.world_effects.find("falling_leaf").unwrap();
         let leaf = scene
             .world_effects
-            .spawn(leaf, sapphire_vfx::Placement::turned(Vec3::ZERO, glam::Quat::IDENTITY))
+            .spawn(leaf, sapphire_vfx::Placement::turned(Vec3::ZERO, Quat::IDENTITY))
             .unwrap();
         scene.start_run_over();
         assert!(!scene.world_effects.is_playing(bolt));

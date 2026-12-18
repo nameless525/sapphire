@@ -69,6 +69,7 @@ struct Pair {
 struct Read {
     pair: Pair,
     revisions: (Option<u64>, Option<u64>),
+    disk: Option<blake3::Hash>,
     states: Result<Arc<WeatherDocument>, String>,
     /// The zone's plan over the library: `None` with no zone, or one with no plan.
     setup: Result<Option<WeatherSetup>, String>,
@@ -83,6 +84,19 @@ struct Shown {
     over: Option<u64>,
     scrubbed: Result<Arc<Scrubbed>, String>,
     look: Option<Arc<TownLook>>,
+}
+
+impl WeatherPanel {
+    /// A library named by the zone can change on disk while it has no document revision.
+    pub(super) fn poll_library(&mut self) {
+        let Some(read) = self.read.as_ref().filter(|read| read.pair.library.1.is_none()) else { return };
+        let disk =
+            std::fs::read_to_string(&read.pair.library.0).ok().map(|text| blake3::hash(text.as_bytes()));
+        if read.disk != disk {
+            self.read = None;
+            self.shown = None;
+        }
+    }
 }
 
 /// What a drag of a weight or a region's number is in the history.
@@ -134,8 +148,7 @@ impl Editor {
         Some(Pair { library: (path, open), zone: Some(current) })
     }
 
-    /// The library and plan of `pair` as they read now, read again only when either's revision moves (a library
-    /// read from its file, only when the zone's does).
+    /// The library and plan as they read now, refreshed by revision or a change on disk.
     fn weather_read(&mut self, pair: Pair) -> &Read {
         let revision =
             |id: Option<AssetId>| id.and_then(|id| self.documents.any(id)).map(|file| file.revision());
@@ -143,6 +156,7 @@ impl Editor {
         let fresh =
             self.weather.read.as_ref().is_some_and(|read| read.pair == pair && read.revisions == revisions);
         if !fresh {
+            let mut disk = None;
             let states = match pair.library.1.and_then(|id| self.documents.get::<WeatherDocument>(id)) {
                 Some(open) => open
                     .last_good()
@@ -150,7 +164,10 @@ impl Editor {
                     .ok_or_else(|| "the weather library has never read".to_owned()),
                 None => std::fs::read_to_string(&pair.library.0)
                     .map_err(|error| error.to_string())
-                    .and_then(|text| WeatherDocument::from_ron(&text).map_err(|error| error.to_string()))
+                    .and_then(|text| {
+                        disk = Some(blake3::hash(text.as_bytes()));
+                        WeatherDocument::from_ron(&text).map_err(|error| error.to_string())
+                    })
                     .map(Arc::new)
                     .map_err(|why| format!("{}: {why}", pair.library.0.display())),
             };
@@ -163,7 +180,7 @@ impl Editor {
                 (Err(why), Some(_)) => Err(why.clone()),
                 (_, None) => Ok(None),
             };
-            self.weather.read = Some(Read { pair, revisions, states, setup });
+            self.weather.read = Some(Read { pair, revisions, states, setup, disk });
         }
         self.weather.read.as_ref().expect("just read")
     }

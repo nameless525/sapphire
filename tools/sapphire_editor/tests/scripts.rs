@@ -3661,6 +3661,44 @@ mod panes {
         dir.write("w/weather_day.zone.ron", WEATHER_DAY)
     }
 
+    #[test]
+    fn weather_refreshes_a_closed_library_even_at_the_same_hour() {
+        use sapphire_tod::weather::TemperatureKey;
+        let dir = TestDir::new("closed_weather");
+        let mut editor = editor(&dir, Some(&weather_day(&dir)));
+        let cold = |editor: &mut Editor| {
+            editor
+                .weather_scrub()
+                .unwrap()
+                .unwrap()
+                .states
+                .states()
+                .iter()
+                .filter(|state| state.temperature == Some(TemperatureKey::Cold))
+                .count()
+        };
+        let old = cold(&mut editor);
+        let changed = PRESETS.replacen("temperature: Mild", "temperature: Cold", 1);
+        let path = dir.write("w/presets.weather.ron", &changed);
+        editor.poll(10.0);
+        assert_eq!(cold(&mut editor), old + 1);
+        fs::write(&path, "incomplete").unwrap();
+        editor.poll(20.0);
+        assert!(editor.weather_scrub().unwrap().is_err());
+        fs::write(&path, PRESETS).unwrap();
+        editor.poll(30.0);
+        assert_eq!(cold(&mut editor), old);
+        run(
+            &mut editor,
+            &dir,
+            r#"Open("w/presets.weather.ron"),
+            SetProperty(path:"states[1].look?.keys[2].time",value:"13.0")"#,
+        );
+        fs::write(&path, changed).unwrap();
+        editor.poll(40.0);
+        assert_eq!(cold(&mut editor), old, "the open dirty library wins");
+    }
+
     /// The twin of a state picked on the weather pane: `WeatherState` scrubs it all day, and a name the library hasn't
     /// is refused.
     #[test]

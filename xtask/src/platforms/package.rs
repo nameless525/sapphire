@@ -124,6 +124,20 @@ pub fn default_out() -> PathBuf {
 /// Where a signed package lays its content's release out for a host, inside the package.
 const RELEASE_DIR: &str = "release";
 
+/// Only temporary siblings of the staged package. Preserve its own checks on a
+/// failed build and never clean anything after the output claim is released.
+struct Scratch<'a>(&'a Path);
+
+impl Drop for Scratch<'_> {
+    fn drop(&mut self) {
+        for suffix in ["icons", "content", "gradle", "unpacked"] {
+            if let Err(error) = workspace::remove_dir_if_exists(&self.0.with_extension(suffix)) {
+                eprintln!("warning: {error:#}");
+            }
+        }
+    }
+}
+
 /// Packages the game for `target` under `out`, and returns where. `dev` allows a build that isn't a
 /// release's, marked dev ([`crate::version`]). With `release`, the content's release is signed and laid out
 /// for its host in `release/` ([`release::publish`]), and the app carries the signed manifest; without it,
@@ -164,6 +178,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     let stage = claim.staging(target.name())?;
     workspace::remove_dir_if_exists(&stage)?;
     fs::create_dir_all(&stage).with_context(|| format!("failed to create {}", stage.display()))?;
+    let scratch = Scratch(&stage);
     let icons = stage.with_extension("icons");
     super::make_icons(&icons)?;
     let content = stage.with_extension("content");
@@ -267,6 +282,7 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     if build.kind == Kind::Release {
         Build::of(&current, false).context("the release checkout changed during packaging")?;
     }
+    drop(scratch);
     let packaged = claim.publish(&stage)?;
     Ok(packaged.path.clone())
 }
@@ -545,6 +561,27 @@ fn copy(from: &Path, to: &Path) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use crate::platforms::test_game;
+
+    #[test]
+    fn only_failed_package_scratch_is_removed() {
+        let out = std::env::temp_dir().join(format!("xtask-scratch-{}", std::process::id()));
+        let stage = out.join("partial/android");
+        fs::create_dir_all(out.join("android")).unwrap();
+        fs::write(out.join("android/old"), "published").unwrap();
+        let fail = || -> anyhow::Result<()> {
+            let _scratch = Scratch(&stage);
+            fs::create_dir_all(stage.join("checks"))?;
+            for suffix in ["icons", "content", "gradle", "unpacked"] {
+                fs::create_dir_all(stage.with_extension(suffix).join("assets"))?;
+            }
+            anyhow::bail!("failed");
+        };
+        assert!(fail().is_err());
+        assert!(stage.join("checks").is_dir());
+        assert_eq!(fs::read_dir(out.join("partial")).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(out.join("android/old")).unwrap(), "published");
+        fs::remove_dir_all(out).unwrap();
+    }
 
     #[test]
     fn package_preparation_resolves_output_and_checks_the_enclosing_build() {

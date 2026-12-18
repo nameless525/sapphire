@@ -464,8 +464,8 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
     let sources = ShaderSources::compiled_in();
     let wgsl = sources.get(ShaderFile::Post);
     let infinite = f32::INFINITY;
-    // `BLOOM_MAX`, f11's largest.
-    let ceiling = 65024.0;
+    // Five mantissa bits and the largest finite exponent of the compact blue channel.
+    let ceiling = (2.0 - 1.0 / 32.0) * 32768.0;
     let taps = [
         ("the world's", "prefilter_tap(input.rgb, input.a)"),
         ("a character's", "character_tap(input.rgb, 0.0, input.a)"),
@@ -538,6 +538,9 @@ fn sharpening_stays_finite_on_infinite_scene_color() {
             for (result, input) in results.iter().zip(inputs) {
                 let finite = result.iter().all(|c| c.is_finite());
                 assert!(finite, "{step} at {exposure} EV: {input:?} gives {result:?}");
+                if step == "compress" {
+                    assert!(result[..3].iter().all(|c| (0.0..=1.0).contains(c)));
+                }
             }
             for pair in results.chunks(2) {
                 let same = pair[0].iter().zip(pair[1]).all(|(a, b)| (a - b).abs() <= 1e-4 * b.abs());
@@ -1312,4 +1315,46 @@ fn extreme_gradients_preserve_their_intended_tint_on_the_actual_frame() {
     let radial = GradientShape::Radial { center: Vec2::new(f32::MAX, 0.0) };
     let hidden = render(layer(radial, f32::MAX, f32::MAX));
     assert!(max_step(&plain, &hidden) <= 1, "packing and shader use the same actual aspect");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn the_bloom_store_ceiling_fits_every_packed_channel() {
+    let instance = GpuInstance::new(&GpuInstanceDesc::default()).expect("instance");
+    let gpu = GpuContext::new(&instance, &GpuContextDesc::default(), None).expect("device");
+    let format = wgpu::TextureFormat::Rg11b10Ufloat;
+    if !gpu.format_support(format).renderable {
+        return;
+    }
+    let source = ShaderSources::compiled_in();
+    let [r, g, b, _] =
+        evaluate_on_gpu(source.get(ShaderFile::Post), None, "bloom_store(input.rgb)", &[[f32::INFINITY; 4]])
+            [0];
+    let color = wgpu::Color { r: r.into(), g: g.into(), b: b.into(), a: 1.0 };
+    let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let mut encoder = gpu.device().create_command_encoder(&Default::default());
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &texture.create_view(&Default::default()),
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+        })],
+        ..Default::default()
+    });
+    gpu.queue().submit([encoder.finish()]);
+    let bits = u32::from_le_bytes(read_texture(&gpu, &texture)[0]);
+    for shift in [6, 17, 27] {
+        assert_ne!((bits >> shift) & 31, 31, "nonfinite channel in {bits:#010x}");
+    }
+    assert_eq!(bits >> 22, (30 << 5) | 31, "blue reaches its last finite value");
 }

@@ -94,7 +94,7 @@
 //! - **The vignette's tint** ([`Vignette::color`], and [`VignetteTint`], a screen effect's over it, M6 W27): the corners multiply toward a color rather
 //!   than black.
 //! - **Sharpening** ([`PostParams::sharpening`], the player's): RCAS (FSR 1's robust
-//!   contrast-adaptive sharpening) on exposed light compressed by its luma, five taps a pixel
+//!   contrast-adaptive sharpening) on exposed light compressed by its brightest channel, five taps a pixel
 //!   at the fused pass's resolution (bilinear from a smaller scene, which makes it a bilinear
 //!   upscale with sharpening; the scene's own where the edge upscaler follows). Off by default:
 //!   spec §5.12's R7 and P2 notes measure where it helps and where it doesn't.

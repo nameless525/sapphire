@@ -193,9 +193,8 @@ const FLARE_STREAK: u32 = 3u;
 const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // The largest finite f16, as temporal.wgsl has it: scene color can hold infinities.
 const COLOR_MAX: f32 = 65504.0;
-// The most light a bloom level takes: f11's largest, which f16 holds too. Past what its format
-// holds, a backend may store infinity.
-const BLOOM_MAX: f32 = 65024.0;
+// The blue channel in Rg11b10Ufloat tops out at 64512 (R/G at 65024, f16 at 65504).
+const BLOOM_MAX: f32 = 64512.0;
 // FSR 1's RCAS limit, 1/4 - 1/16: the strongest negative lobe sharpening uses.
 const RCAS_LIMIT: f32 = 0.1875;
 
@@ -311,6 +310,11 @@ fn character_tap(color: vec3<f32>, world: f32, weight: f32) -> vec4<f32> {
     return vec4<f32>(bright * karis, karis);
 }
 
+// Clamp at the final store after the Karis division or glare addition.
+fn bloom_store(color: vec3<f32>) -> vec4<f32> {
+    return vec4<f32>(min(color, vec3<f32>(BLOOM_MAX)), 1.0);
+}
+
 // The first level: exposure and the threshold per tap, then a Karis average, so a lone very
 // bright pixel can't flicker into a big blob of bloom as it moves.
 @fragment
@@ -324,12 +328,12 @@ fn fs_bloom_prefilter(in: FullscreenVaryings) -> @location(0) vec4<f32> {
             + character_tap(taps.corners[1], world_at(in.uv + vec2<f32>(1.0, -1.0) * texel), 1.0)
             + character_tap(taps.corners[2], world_at(in.uv + vec2<f32>(-1.0, 1.0) * texel), 1.0)
             + character_tap(taps.corners[3], world_at(in.uv + vec2<f32>(1.0, 1.0) * texel), 1.0);
-        return vec4<f32>(sum.rgb / sum.a, 1.0);
+        return bloom_store(sum.rgb / sum.a);
     }
     let sum = prefilter_tap(taps.center, 4.0) + prefilter_tap(taps.corners[0], 1.0)
         + prefilter_tap(taps.corners[1], 1.0) + prefilter_tap(taps.corners[2], 1.0)
         + prefilter_tap(taps.corners[3], 1.0);
-    return vec4<f32>(sum.rgb / sum.a, 1.0);
+    return bloom_store(sum.rgb / sum.a);
 }
 
 @fragment
@@ -425,7 +429,7 @@ fn fs_bloom_up_glare(in: FullscreenVaryings) -> @location(0) vec4<f32> {
         + sample0(in.uv + vec2<f32>(-0.5, 0.5) * texel) + sample0(in.uv + vec2<f32>(0.5, 0.5) * texel));
     let own = textureLoad(texture1, vec2<i32>(in.position.xy), 0).rgb;
     let bloom = mix(own, wide / 12.0, post.bloom.w);
-    return vec4<f32>(min(bloom + glare(in.uv), vec3<f32>(BLOOM_MAX)), 1.0);
+    return bloom_store(bloom + glare(in.uv));
 }
 
 // Same as frame.wgsl's; post passes don't include it. WESL imports will share it (M1).
@@ -455,20 +459,29 @@ fn vignette(uv: vec2<f32>, size: vec2<f32>) -> f32 {
     return 1.0 - post.vignette.x * vignette_reach(uv, size);
 }
 
+// Bound each HDR tap before combining or weighting it.
+fn scene_hdr(color: vec3<f32>) -> vec3<f32> {
+    return clamp(color, vec3<f32>(0.0), vec3<f32>(COLOR_MAX));
+}
+
+fn inset_hdr(color: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(scene_hdr(color.rgb), color.a);
+}
+
 // The scene at the pixel, before exposure. A uniform branch: at render scale 1 scene color is
 // loaded texel for texel, as it always was; a smaller scene is filtered up bilinearly at the
 // pixel's position.
 fn scene_at(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     if post.composite.w > 0.0 {
-        return textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb;
+        return scene_hdr(textureSampleLevel(texture0, linear_clamp, uv, 0.0).rgb);
     }
-    return textureLoad(texture0, vec2<i32>(position), 0).rgb;
+    return scene_hdr(textureLoad(texture0, vec2<i32>(position), 0).rgb);
 }
 
 // Exposed scene-linear light to display values (sRGB-encoded): the shaper into the two grading
 // LUTs, which hold the tone curve and grade.
 fn graded(color: vec3<f32>) -> vec3<f32> {
-    let shaped = log2(1.0 + max(color, vec3<f32>(0.0)) * post.lut.x) * post.lut.y;
+    let shaped = log2(1.0 + scene_hdr(color) * post.lut.x) * post.lut.y;
     let coordinate = shaped * post.lut.z + post.lut.w;
     var display = textureSampleLevel(lut_a, linear_clamp, coordinate, 0.0).rgb;
     // A uniform branch: grade B costs a second LUT fetch only while it is blending in, and
@@ -497,7 +510,7 @@ fn fs_post(in: FullscreenVaryings) -> @location(0) vec4<f32> {
 
 // One texel of an inset's scene, clamped to its edge: what `inset_footprint` weighs.
 fn inset_texel(texel: vec2<i32>, last: vec2<i32>) -> vec4<f32> {
-    return textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0);
+    return inset_hdr(textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0));
 }
 
 // The box of an inset's scene under the picture pixel at `position` (M6 E2): every scene texel its footprint
@@ -513,7 +526,7 @@ fn inset_footprint(position: vec2<f32>) -> vec4<f32> {
         let pixel = floor(position);
         let odd = pixel - 2.0 * floor(pixel * 0.5);
         let center = (pixel + 0.5) * 1.5 + (1.0 - 2.0 * odd) / 12.0;
-        return textureSampleLevel(texture0, linear_clamp, center / size, 0.0);
+        return inset_hdr(textureSampleLevel(texture0, linear_clamp, center / size, 0.0));
     }
     let ratio = size / picture;
     let low = floor(position) * ratio;
@@ -625,7 +638,7 @@ fn fs_inset(in: FullscreenVaryings) -> @location(0) vec4<f32> {
     } else if post.composite.w > 0.0 {
         scene = inset_footprint(in.position.xy);
     } else {
-        scene = textureSampleLevel(texture0, linear_clamp, in.uv, 0.0);
+        scene = inset_hdr(textureSampleLevel(texture0, linear_clamp, in.uv, 0.0));
     }
     let backdrop = saturate(scene.a);
     var light = scene.rgb;
@@ -646,22 +659,22 @@ fn fs_inset(in: FullscreenVaryings) -> @location(0) vec4<f32> {
 // neighbor for sharpening.
 fn scene_tap(position: vec2<f32>, uv: vec2<f32>, offset: vec2<f32>) -> vec3<f32> {
     if post.composite.w > 0.0 {
-        return textureSampleLevel(texture0, linear_clamp, uv + offset * post.frame.yz, 0.0).rgb;
+        return scene_hdr(textureSampleLevel(texture0, linear_clamp, uv + offset * post.frame.yz, 0.0).rgb);
     }
     let last = vec2<i32>(textureDimensions(texture0)) - 1;
     let pixel = clamp(vec2<i32>(position + offset), vec2<i32>(0), last);
-    return textureLoad(texture0, pixel, 0).rgb;
+    return scene_hdr(textureLoad(texture0, pixel, 0).rgb);
 }
 
-// Exposed light compressed by its luma into [0, 1), where sharpening works, and back. Infinities
+// Exposed light compressed by its brightest channel into [0, 1), where sharpening works, and back. Infinities
 // take the largest finite color first, as in temporal.wgsl, or the division is NaN.
 fn compress(color: vec3<f32>) -> vec3<f32> {
-    let exposed = clamp(color, vec3<f32>(0.0), vec3<f32>(COLOR_MAX)) * post.composite.x;
-    return exposed / (1.0 + dot(exposed, LUMA));
+    let exposed = scene_hdr(color) * post.composite.x;
+    return exposed / (1.0 + max3(exposed));
 }
 
 fn expand(color: vec3<f32>) -> vec3<f32> {
-    return color / max(1.0 - dot(color, LUMA), 1e-4);
+    return color / max(1.0 - max3(color), 1e-4);
 }
 
 // The exposed scene at the pixel, sharpened: RCAS (FSR 1's robust contrast-adaptive
@@ -902,7 +915,7 @@ fn chromatic_aberration(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
     let split = chromatic_split(uv);
     let red = textureSampleLevel(texture0, linear_clamp, center + offset * (1.0 - split), 0.0).r;
     let blue = textureSampleLevel(texture0, linear_clamp, center + offset * (1.0 + split), 0.0).b;
-    return vec3<f32>(red, scene_at(position, uv).g, blue);
+    return scene_hdr(vec3<f32>(red, scene_at(position, uv).g, blue));
 }
 
 // A pixel's radial blur taps: tap i reads the frame at `center + offset × scale`, scales running
@@ -935,7 +948,7 @@ fn radial_weighted(ray: RadialRay, scale: f32, color: vec3<f32>) -> RadialSum {
 
 fn radial_tap(ray: RadialRay, index: f32) -> RadialSum {
     let scale = ray.near - ray.step * (index + ray.jitter);
-    let color = textureSampleLevel(texture0, linear_clamp, ray.center + ray.offset * scale, 0.0).rgb;
+    let color = scene_hdr(textureSampleLevel(texture0, linear_clamp, ray.center + ray.offset * scale, 0.0).rgb);
     return radial_weighted(ray, scale, color);
 }
 

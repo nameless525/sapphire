@@ -68,7 +68,7 @@ fn bend_at(here: vec2<f32>, uv: vec2<f32>) -> Bend {
 fn bent_scene(position: vec2<f32>, uv: vec2<f32>, bend: Bend) -> vec3<f32> {
     var scene = scene_at(position, uv);
     if bend.bent {
-        scene = textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb;
+        scene = scene_hdr(textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb);
     }
     return scene;
 }
@@ -109,7 +109,7 @@ fn composited_bent(scene: vec3<f32>, in: FullscreenVaryings, bent: vec2<f32>, si
 // does, filtered at its place, unsharpened.
 fn bent_plain_scene(position: vec2<f32>, uv: vec2<f32>, bend: Bend) -> vec3<f32> {
     if bend.bent {
-        return textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb * post.composite.x;
+        return scene_hdr(textureSampleLevel(texture0, linear_clamp, bend.uv, 0.0).rgb) * post.composite.x;
     }
     return plain_scene(position, uv);
 }

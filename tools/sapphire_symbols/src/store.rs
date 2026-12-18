@@ -6,6 +6,7 @@
 use std::fs;
 use std::io::{BufWriter, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, anyhow, bail};
 
@@ -89,20 +90,8 @@ impl Store {
         }
         let dir = path.parent().expect("a store path has a directory");
         fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
-        let partial = path.with_extension("sym.partial");
-        let written = (|| {
-            let file = fs::File::create(&partial)?;
-            let mut out = BufWriter::new(file);
-            crate::sym::write(&packaged.module, &packaged.symbols, &mut out)?;
-            out.flush()?;
-            fs::rename(&partial, &path)?;
-            anyhow::Ok(())
-        })();
-        if let Err(error) = written {
-            let _ = fs::remove_file(&partial);
-            return Err(error.context(format!("failed to write {}", path.display())));
-        }
-        eprintln!("wrote {} from {}", path.display(), packaged.symbols.display());
+        publish(&path, |out| crate::sym::write(&packaged.module, &packaged.symbols, out))
+            .with_context(|| format!("failed to write {}", path.display()))?;
         Ok(path)
     }
 
@@ -112,6 +101,45 @@ impl Store {
     pub fn fill(&self, packaged: &[Packaged]) -> anyhow::Result<Vec<PathBuf>> {
         packaged.iter().map(|packaged| self.ensure(packaged)).collect()
     }
+}
+
+/// Peers may have missed the same cache entry. Each writer owns only its temporary file.
+/// Close it before the atomic rename, including on Windows where open handles can prevent it.
+fn publish(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<fs::File>) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (partial, file) = loop {
+        let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+        let partial = path.with_extension(format!("sym.{}.{serial}.partial", std::process::id()));
+        match fs::File::create_new(&partial) {
+            Ok(file) => break (partial, file),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let written = (|| {
+        let mut out = BufWriter::new(file);
+        write(&mut out)?;
+        out.flush()?;
+        drop(out);
+        if path.is_file() {
+            return Ok(());
+        }
+        // Two complete files for the same ID can race here. Some filesystems allow
+        // replacement and others refuse a rename onto the winner.
+        match fs::rename(&partial, path) {
+            Ok(()) => {
+                eprintln!("wrote {}", path.display());
+                Ok(())
+            }
+            Err(_) if path.is_file() => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    })();
+    let _ = fs::remove_file(partial);
+    written
 }
 
 impl std::str::FromStr for DebugId {
@@ -136,6 +164,37 @@ impl std::str::FromStr for DebugId {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_writers_never_share_a_partial_file() {
+        let root = std::env::temp_dir().join(format!("sapphire-symbols-publish-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for fail in [false, true] {
+            let path = root.join("sample.sym");
+            let ready = std::sync::Barrier::new(2);
+            let fill = |fail: bool| {
+                publish(&path, |out| {
+                    out.write_all(b"MODULE")?;
+                    ready.wait();
+                    assert!(!path.exists() || fs::read(&path).unwrap() == b"MODULE complete");
+                    if fail {
+                        bail!("interrupted")
+                    }
+                    out.write_all(b" complete")?;
+                    Ok(())
+                })
+            };
+            std::thread::scope(|scope| {
+                let peer = scope.spawn(|| fill(fail));
+                fill(false).unwrap();
+                assert_eq!(peer.join().unwrap().is_err(), fail);
+            });
+            assert_eq!(fs::read(&path).unwrap(), b"MODULE complete");
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn debug_ids_read_back() {

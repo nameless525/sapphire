@@ -569,6 +569,11 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             if items.front() != retry.as_ref() {
                 retry = None;
             }
+            watcher.retain(|id| {
+                id == shaders
+                    || next.packs.as_ref().is_some_and(|(watch, _)| *watch == id)
+                    || next.documents.iter().any(|(watch, _, _)| *watch == id)
+            });
             active = next;
             since = sapphire_time::calendar_seconds();
             heartbeat = Stopwatch::start();

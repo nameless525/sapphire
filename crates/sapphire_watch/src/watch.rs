@@ -178,9 +178,29 @@ impl FileWatcher {
             std::fs::metadata(&dir).map_err(|source| WatchError::Io { path: dir.clone(), source })?;
         self.backend.watch(&dir).map_err(|message| WatchError::Backend { path: dir.clone(), message })?;
         tracing::debug!(target: LOG_TARGET, dir = %dir.display(), "watching");
-        self.states.push(DirState { identity: DirIdentity::of(&metadata), ..DirState::default() });
+        let state = DirState { identity: DirIdentity::of(&metadata), ..DirState::default() };
+        if let Some(index) = self.dirs.iter().position(|dir| dir.as_os_str().is_empty()) {
+            self.dirs[index] = dir;
+            self.states[index] = state;
+            return Ok(WatchId(index));
+        }
+        self.states.push(state);
         self.dirs.push(dir);
         Ok(WatchId(self.dirs.len() - 1))
+    }
+
+    /// Stop watching directories no longer used. Discarded IDs are invalid and may be
+    /// reused. IDs retained by another subscriber stay unchanged.
+    pub fn retain(&mut self, mut keep: impl FnMut(WatchId) -> bool) {
+        for (index, dir) in self.dirs.iter_mut().enumerate() {
+            if !dir.as_os_str().is_empty() && !keep(WatchId(index)) {
+                self.backend.unwatch(dir);
+                // Canonical paths are never empty. Stale backend events still name
+                // their old path, so they cannot target a different replacement.
+                *dir = PathBuf::new();
+                self.states[index] = DirState::default();
+            }
+        }
     }
 
     /// The directory `watch` is, canonical.
@@ -222,6 +242,9 @@ impl FileWatcher {
     /// again, reporting every file in them.
     fn check_dirs(&mut self) {
         for (index, (dir, state)) in self.dirs.iter().zip(&mut self.states).enumerate() {
+            if dir.as_os_str().is_empty() {
+                continue;
+            }
             let named = std::mem::take(&mut state.named);
             let Some(metadata) = std::fs::metadata(dir).ok().filter(std::fs::Metadata::is_dir) else {
                 let problem = format!("the watched directory {} is gone", dir.display());

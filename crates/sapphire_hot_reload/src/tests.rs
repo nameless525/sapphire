@@ -215,7 +215,10 @@ fn directories_are_watched_once_and_missing_ones_fail() {
     let mut reload = HotReload::new(TEST_DEBOUNCE).unwrap();
     assert!(reload.watch_document(Path::new("")).is_err());
     // A name alone is a file where the app runs, as `--watch-document x.moves.ron` names one.
-    reload.watch_document(Path::new("Cargo.toml")).expect("a file here");
+    let document = reload.watch_document(Path::new("Cargo.toml")).expect("a file here");
+    let (id, _, path) = &reload.watched.documents[document.0];
+    assert_eq!(*path, reload.watcher.dir(*id).join("Cargo.toml"));
+    assert!(path.is_absolute());
 }
 
 /// The longest [`the_platforms_events_reach_hot_reload`] waits: a saturated Mac's FSEvents has

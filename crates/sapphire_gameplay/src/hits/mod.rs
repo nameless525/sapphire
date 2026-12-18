@@ -359,10 +359,16 @@ impl HitQuery {
     /// Sweeps one volume through this step's span and notes what it touches. See the
     /// [type's docs](Self) for the order to call this in.
     pub fn sweep(&mut self, world: &PhysicsWorld, volume: &VolumeSweep<'_>) {
-        self.sweep_excluding(world, volume, None);
+        self.sweep_excluding(world, volume, None, false);
     }
 
-    fn sweep_excluding(&mut self, world: &PhysicsWorld, volume: &VolumeSweep<'_>, omit: Option<ActorId>) {
+    fn sweep_excluding(
+        &mut self,
+        world: &PhysicsWorld,
+        volume: &VolumeSweep<'_>,
+        omit: Option<ActorId>,
+        legacy: bool,
+    ) {
         profiling::scope!("HitQuery::sweep");
         // Sweeps come in instance order, so an earlier instance's contacts this step were checked
         // against its records as they were made, and nothing still needs what goes here.
@@ -387,7 +393,7 @@ impl HitQuery {
         let stop = (volume.group, volume.path.name());
         let mut stopped_in = self.stopped.volley_of(volume.attacker, volume.instance, stop);
         let mut travelled = 0.0;
-        let capped = volume.walk(|sub| {
+        let capped = volume.walk_timed(legacy, |sub| {
             self.cast(world, volume, (&filter, omit), sub, travelled, &mut stopped_in);
             travelled += sub.motion;
         });

@@ -404,7 +404,7 @@ fn pacing_stick(def: &BrainDef, circle: i8, to_target: Vec3, distance: f32) -> S
 /// Runs one brain for one tick of its owner's clock: see the [module docs](self). **Frozen is
 /// [`Seen::delta`] zero,** which reaches none of this: the caller doesn't call it.
 pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
-    decide(brain, def, seen, rng, &|_| true)
+    decide(brain, def, seen, rng, &|_| true, None)
 }
 
 fn decide(
@@ -413,6 +413,7 @@ fn decide(
     seen: &Seen,
     rng: &mut Pcg32,
     eligible: &dyn Fn(u32) -> bool,
+    legacy_cursor: Option<SimTime>,
 ) -> BrainOutput {
     if seen.defeated {
         brain.state = BrainState::Defeated;
@@ -451,8 +452,16 @@ fn decide(
             let Some(running) = seen.running else {
                 return stand_for(brain, def, seen, def.recover, rng);
             };
-            let crossing = rise_at.map(|at| running.started_at + SimDuration::from_ticks(u64::from(at)));
-            if let Some(crossing) = crossing.filter(|&at| at <= seen.now) {
+            let crossing = rise_at.and_then(|at| {
+                // Earlier recordings predicted one whole tick and pressed at the reading.
+                if let Some(cursor) = legacy_cursor {
+                    return (cursor.since(running.started_at).whole_ticks() + 1 >= u64::from(at))
+                        .then_some(seen.now);
+                }
+                let at = running.started_at + SimDuration::from_ticks(u64::from(at));
+                (at <= seen.now).then_some(at)
+            });
+            if let Some(crossing) = crossing {
                 output.press = def.rise.map(|rise| rise.intent());
                 output.press_at = Some(crossing);
                 brain.state = BrainState::Reacting { serial, rise_at: None };
@@ -701,6 +710,7 @@ pub(crate) fn think(
     mut rng: ResMut<'_, SimRng>,
     mut stats: ResMut<'_, MoveStats>,
     patrols: Res<'_, Patrols>,
+    legacy: Option<Res<'_, crate::simulation::LegacyTiming>>,
     mut crowd: ResMut<'_, Crowd>,
     mut navigation: Option<ResMut<'_, SimNavigation>>,
     mut minds: Query<
@@ -845,7 +855,8 @@ pub(crate) fn think(
                     crate::moves::would_start(runner, &library, &ring, clock, fighter.energy(), intent)
                 })
         };
-        let mut output = decide(&mut brain, def, &seen, &mut rng.0, &eligible);
+        let legacy_cursor = legacy.is_some().then_some(runner.cursor);
+        let mut output = decide(&mut brain, def, &seen, &mut rng.0, &eligible, legacy_cursor);
         if let (Some(index), Some(zone)) = (directed, zone.as_deref_mut()) {
             let attacking = matches!(brain.state, BrainState::Attacking { .. });
             zone.settle(index, id, attacking, output.waiting, tick);

@@ -1339,6 +1339,59 @@ mod tests {
         assert_eq!(replay.ticks(), 20);
     }
 
+    #[test]
+    fn targeting_warns_once_at_the_last_recorded_tick() {
+        use std::sync::{Arc, Mutex};
+        use tracing::span::{Attributes, Id, Record};
+
+        #[derive(Clone, Default)]
+        struct Warnings(Arc<Mutex<Vec<u64>>>);
+
+        impl tracing::field::Visit for Warnings {
+            fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+                if field.name() == "tick" {
+                    self.0.lock().unwrap().push(value);
+                }
+            }
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        }
+
+        impl tracing::Subscriber for Warnings {
+            fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+                *metadata.level() == tracing::Level::WARN && metadata.target() == crate::LOG_TARGET
+            }
+            fn new_span(&self, _: &Attributes<'_>) -> Id {
+                Id::from_u64(1)
+            }
+            fn record(&self, _: &Id, _: &Record<'_>) {}
+            fn record_follows_from(&self, _: &Id, _: &Id) {}
+            fn event(&self, event: &tracing::Event<'_>) {
+                event.record(&mut self.clone());
+            }
+            fn enter(&self, _: &Id) {}
+            fn exit(&self, _: &Id) {}
+        }
+
+        let scratch = Scratch::new("targeting");
+        let mut combat = recording(&scratch.0);
+        for _ in 0..20 {
+            combat.step(&mut no_bindings);
+        }
+        let log = Warnings::default();
+        tracing::subscriber::with_default(log.clone(), || {
+            let mut weights = TargetingTuning::shipped();
+            combat.tune_targeting(weights).unwrap();
+            assert_eq!(combat.edited_at(), None);
+            weights.soft_lock.direction *= 0.9;
+            combat.tune_targeting(weights).unwrap();
+            combat.tune_targeting(weights).unwrap();
+            combat.step(&mut no_bindings);
+            combat.tune_targeting(TargetingTuning::shipped()).unwrap();
+        });
+        assert_eq!(combat.edited_at(), Some(20));
+        assert_eq!(*log.0.lock().unwrap(), [20]);
+    }
+
     /// With no fight running, an edit waits for the next, whose file says what it ran on.
     #[test]
     fn an_edit_with_no_fight_running_is_what_the_next_one_starts_from() {

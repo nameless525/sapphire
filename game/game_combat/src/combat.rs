@@ -640,6 +640,19 @@ impl Combat {
             .map_or(Vec::new(), |scenario| scenario.sets_of(document).collect())
     }
 
+    /// Only the first change to the recording's tables ends the file.
+    #[cfg(feature = "dev")]
+    fn report_edit(before: Option<u32>, recording: &Recording, source: &str) {
+        if let (None, Some(tick)) = (before, recording.edited_at()) {
+            tracing::warn!(
+                target: LOG_TARGET,
+                source,
+                tick,
+                "a live edit ends the recording's file at this tick: the fight goes on, unrecorded",
+            );
+        }
+    }
+
     /// Gives this fight a live edit of the document with this file name, between steps: what the set
     /// that plays it did with it, if one does. A replay refuses, since it plays what it recorded and
     /// [`Self::check`] would fail it for anything else. A recording ends its file at the first edit
@@ -665,14 +678,7 @@ impl Combat {
                     recording.tune_move_set(copy, set.clone());
                 }
                 let tuned = recording.tune_move_set(id, set);
-                if let (None, Some(tick)) = (ended, recording.edited_at()) {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        document,
-                        tick,
-                        "a live edit ends the recording's file at this tick: the fight goes on, unrecorded",
-                    );
-                }
+                Self::report_edit(ended, recording, document);
                 Ok(tuned.map(|tuned| (id, tuned)))
             }
             Mode::Fighting(fight) => {
@@ -703,14 +709,7 @@ impl Combat {
             Mode::Recording { recording, .. } => {
                 let ended = recording.edited_at();
                 let reloaded = recording.edit(reload)?;
-                if let (None, Some(tick)) = (ended, recording.edited_at()) {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        script = source_name,
-                        tick,
-                        "a live edit ends the recording's file at this tick: the fight goes on, unrecorded",
-                    );
-                }
+                Self::report_edit(ended, recording, source_name);
                 Ok(reloaded)
             }
             // A fight with no file is the built-in arena or party, whose world takes no systems of its own,
@@ -741,13 +740,7 @@ impl Combat {
             Mode::Recording { recording, .. } => {
                 let ended = recording.edited_at();
                 let replaced = recording.edit(edit)?;
-                if let (None, Some(tick)) = (ended, recording.edited_at()) {
-                    tracing::warn!(
-                        target: LOG_TARGET,
-                        tick,
-                        "a terrain edit ends the recording's file at this tick: the fight goes on, unrecorded",
-                    );
-                }
+                Self::report_edit(ended, recording, "terrain");
                 Ok(replaced)
             }
             Mode::Fighting(fight) => fight.sim.edit_terrain(cells).map_err(|error| error.to_string()),
@@ -766,7 +759,9 @@ impl Combat {
                 Err(format!("`{name}` is a replay, which plays what it recorded: it takes no live edits"))
             }
             Mode::Recording { recording, .. } => {
+                let ended = recording.edited_at();
                 recording.tune_targeting(weights);
+                Self::report_edit(ended, recording, "targeting");
                 Ok(())
             }
             Mode::Fighting(fight) => {

@@ -1397,6 +1397,12 @@ fn a_stateless_emitter_moves_no_cpu_spark() {
     assert_eq!(stats.particles as usize, alone.len());
     let (after, stats) = sprites(vec![effect("motes", vec![motes()]), effect("sparks", vec![sparks()])]);
     assert_eq!(after, alone, "after an effect of stateless emitters");
+    let library = EffectLibrary::default_effects();
+    let mut colored = effect("motes", vec![motes()]);
+    colored.meshes = library.effect(library.find("shock_ring").unwrap()).unwrap().meshes.clone();
+    assert!(colored.meshes.iter().any(|layer| layer.has_color()));
+    let (after, _) = sprites(vec![colored, effect("sparks", vec![sparks()])]);
+    assert_eq!(after, alone, "adding color beside motes leaves the sparks alone");
     assert_eq!(stats.effects, 2, "the stateless effect keeps its place while its motes may show (M6 N9)");
 }
 

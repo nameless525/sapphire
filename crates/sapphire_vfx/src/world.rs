@@ -88,6 +88,7 @@ impl OwnerSteps<'_> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub position: Vec3,
+    /// Relative to the world. At spawn or update, a non-unit turn is normalized, a zero or invalid one ignored.
     pub rotation: Quat,
     /// The point its beams reach for (M6 N6, [`BeamEnd::Target`](crate::BeamEnd::Target)), in the world, if its owner
     /// gives one: a cue's dispatcher gives the blow's other end. An effect with none draws no such beam.
@@ -95,6 +96,21 @@ pub struct Placement {
 }
 
 impl Placement {
+    fn normalized(mut self) -> Self {
+        let turn = self.rotation;
+        if !turn.is_normalized() {
+            let scale = turn.to_array().into_iter().map(f32::abs).fold(0.0, f32::max);
+            self.rotation = if turn.is_finite() && scale > 0.0 {
+                sapphire_math::det::quat_normalize(Quat::from_array(
+                    turn.to_array().map(|value| value / scale),
+                ))
+            } else {
+                Quat::IDENTITY
+            };
+        }
+        self
+    }
+
     pub fn at(position: Vec3) -> Self {
         Self { position, rotation: Quat::IDENTITY, target: None }
     }
@@ -775,7 +791,8 @@ impl VfxWorld {
         let mark = desc.mark;
         if desc.emitters.iter().all(EmitterDesc::is_stateless)
             && desc.trail.is_none()
-            && desc.meshes.iter().all(MeshLayerDesc::bends_only)
+            // Older standalone color layers count as a spawn in the recorded random sequence.
+            && (!desc.emitters.is_empty() || desc.meshes.iter().all(MeshLayerDesc::bends_only))
         {
             return self.start(effect, owner, placement);
         }
@@ -854,7 +871,7 @@ impl VfxWorld {
             begun: slot.begun,
             effect: effect.0,
             owner,
-            placement,
+            placement: placement.normalized(),
             trail,
             ground: placement.position.y,
             emitted_from: placement.position,
@@ -875,7 +892,7 @@ impl VfxWorld {
     /// target gives it again, or they draw none.
     pub fn set_placement(&mut self, handle: EffectHandle, placement: Placement) {
         if let Some(slot) = self.slot_mut(handle) {
-            slot.placement = placement;
+            slot.placement = placement.normalized();
         }
     }
 

@@ -2,9 +2,9 @@
 //! colored, patterned, scrolled, eroded and flipped through over its own life, all from the document. See
 //! [`MeshLayerDesc`].
 //!
-//! A layer takes no random numbers, so adding one to an effect moves no spark of it or of any effect spawned
-//! after it, and it resolves on its owner's clock as sprites do: frozen in its owner's hitstop, read back
-//! along the owner's last step.
+//! A layer takes no random numbers. Adding one beside emitters leaves their sequence and later sparks alone.
+//! For compatibility, a standalone colored mesh still counts as a spawn in the sequence. A layer resolves
+//! on its owner's clock as sprites do, frozen in its owner's hitstop and read back along its last step.
 
 use bevy_reflect::{Reflect, ReflectDeserialize, ReflectSerialize};
 use glam::{Quat, Vec2, Vec3};
@@ -679,6 +679,25 @@ mod tests {
         assert!(world.is_playing(handle));
         let frame = step(&mut world, 0.3);
         assert!(frame.meshes.is_empty() && !world.is_playing(handle), "{:?}", frame.stats);
+    }
+
+    #[test]
+    fn scaled_or_unusable_placement_turns_apply_consistently_to_mesh_offsets() {
+        let ring = format!("(shape: Ring, lifetime: 1.0, offset: (1.0,0.0,0.0), {WHITE})");
+        let mut world = world(&ring, "", VfxBudget::DESKTOP_LOW);
+        let turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let place = |rotation| Placement::turned(Vec3::ZERO, rotation);
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, place(turn * 2.0)).unwrap();
+        let frame = step(&mut world, 0.1);
+        let mesh = &frame.meshes[0];
+        assert!((mesh.position - turn * Vec3::X).length() < 1e-5);
+        assert!((mesh.position - mesh.rotation * Vec3::X).length() < 1e-5);
+        for bad in [Quat::from_array([0.0; 4]), Quat::NAN] {
+            world.set_placement(handle, place(bad));
+            let frame = step(&mut world, 0.1);
+            let mesh = &frame.meshes[0];
+            assert_eq!((mesh.position, mesh.rotation), (Vec3::X, Quat::IDENTITY));
+        }
     }
 
     /// Adding a layer to an effect moves none of its particles: a layer takes no random numbers.

@@ -10,7 +10,7 @@ text-to-speech voices. Licensed with the rest of the workspace.
 |---|---|
 | **Author** | The Sapphire project |
 | **Made by** | `cargo run -p sapphire_soundgen`, from the workspace root: `tools/sounds/*.sound.ron` into `content/` |
-| **Made on** | macOS on arm64, 2026-11-09 (UTC); the ambience 2026-11-30; the thunder 2026-12-07 |
+| **Made on** | macOS on arm64, 2026-11-09 (UTC); the ambience 2026-11-30; the thunder 2026-12-07 and the pulse, drums, bells and toll 2026-12-18 |
 | **Format** | Ogg Vorbis, mono, 24 kHz, quality 0.3 (`vorbis_rs`, a fixed stream serial for each file) |
 | **License** | The workspace's |
 
@@ -25,10 +25,10 @@ here: the tests check that this table names every file a spec makes.
 | File | What it is | SHA-256 |
 |---|---|---|
 | `music/lantern_pad.ogg` | Held chords (A minor, F, C, G), four bars of 4/4 at 120 beats a minute (192,000 frames) | `0fcec9e374a4234ed23c39abd1ccb73531f5f5f8d21bbbd9ac470a8105f40992` |
-| `music/lantern_pulse.ogg` | An eighth-note bass pulse, the same length | `8bd2fd94a433a123fda343681eba5a6e15d204a69c117f9fa8aeecaf0d3a2a06` |
-| `music/lantern_drums.ogg` | Synthesized kick, snare and hat, the same length | `adaf9706ed47cdedba1c6d8f82c02283c6056a2109f69f1b860ea3899e1fdf3d` |
-| `music/lantern_bells.ogg` | A pentatonic bell tune, the same length | `e22fb1e2c6386c24aa7f421be216c28e4a321f981a7fa8c243d98b3b09c810d5` |
-| `music/lantern_toll.ogg` | A great bell tolled on each bar's root, the same length, for a boss's `tolling` phase (M3 Z5a) | `7670287d921863973dca1c948a3994a3b6fe4e91748d5ab27ef35817828ed2d8` |
+| `music/lantern_pulse.ogg` | An eighth-note bass pulse, the same length | `dccd16195b894bc123958560f04a931b1ad8c85a7a09abbd397de4f3ba14445e` |
+| `music/lantern_drums.ogg` | Synthesized kick, snare and hat, the same length | `537f04ed94a250c8e23a8d12d2b2c4e36bbed132acdbf2b291be92f73cbcfbf8` |
+| `music/lantern_bells.ogg` | A pentatonic bell tune, the same length | `42dbe581fb82f10ef63a11d2b0a4a7c7cfe89f546c2cd7bf70e76bb07c14891e` |
+| `music/lantern_toll.ogg` | A great bell tolled on each bar's root, the same length, for a boss's `tolling` phase (M3 Z5a) | `3fdc21ec76afae7da1138ee4fa99d5cb391807bef62fea53fad7cadee8d2c69a` |
 | `ambience/breeze.ogg` | A breeze's low hush of softened noise, swelling once a bar, eight bars of 4/4 at 120 (16 s): a zone's bed (M6 U7) | `8355f78e571ad485e605c3dfb7cc2f28355af5ae0ed0f1accd953cfcb5407356` |
 | `ambience/rain.ogg` | Rain's bright, steady hiss, four bars (8 s): a zone's bed (M6 U7) | `0fbbfe27ec969a641b335a2e4011bc5190f69d48e6c89019a9fe15c25588ff12` |
 | `ambience/trickle.ogg` | A trickle of water's mid hush, two bars (4 s): a zone's emitter (M6 U7) | `8fec42756c326755cec4fab1fed94873ce767a3592cee17ca2ad96e8948fab0f` |

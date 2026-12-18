@@ -410,3 +410,21 @@ fn a_high_toll_omits_partials_that_would_fold_back() {
     assert!(strength(freq) > 0.01);
     assert!(strength(f64::from(SAMPLE_RATE) - 2.5 * freq) < 0.001);
 }
+
+#[test]
+fn isolated_kick_and_bell_fade_to_silence_at_their_original_cutoffs() {
+    let drums = Part::Drums(Drums { kick: vec![0.], fill: vec![], snare: vec![], hats_per_beat: 0, seed: 1 });
+    let bells = Part::Bells(Bells { tune: vec![Some(76), None, None, None] });
+    for (part, cutoff) in [(drums, 10_800), (bells, 38_400)] {
+        let file = generate(&Sound {
+            path: "note.ogg".into(),
+            sound: Synth::Stem(Stem { tempo_bpm: 120., beats_per_bar: 4, bars: 1, part }),
+        })
+        .unwrap();
+        assert_eq!(file.samples.len(), 48_000);
+        assert!(file.samples[cutoff..].iter().all(|&x| x == 0.));
+        let tail = &file.samples[cutoff - 100..cutoff];
+        let step = tail.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0., f32::max);
+        assert!(tail.last().unwrap().abs() < step, "{:?} vs {step}", tail.last());
+    }
+}

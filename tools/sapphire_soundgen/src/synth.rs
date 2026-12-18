@@ -1,6 +1,5 @@
-//! The instruments and the voice: how each part sounds, played from what its spec says. Each is
-//! written so that a spec of M3's constants makes M3's samples to the bit, which the committed files
-//! hold: change an expression's order here and every stem it plays moves.
+//! The instruments and the voice. The committed files hold each to its spec, to the bit on macOS
+//! arm64. Changing expression order can change the encoded stream.
 
 use std::f64::consts::TAU;
 
@@ -59,6 +58,15 @@ pub(crate) fn hz(note: u8) -> f64 {
 struct Ring(Vec<f32>);
 
 impl Ring {
+    /// Exponential decays still have energy at cutoff. Ease the last five milliseconds down to
+    /// zero before mixing, so even a release across the loop seam ends without a step.
+    fn decaying(&mut self, start: f64, seconds: f64, mut voice: impl FnMut(f64) -> f64) {
+        self.add(start, seconds, |t| {
+            let left = ((seconds - t) / 0.005).min(1.);
+            voice(t) * (left * left * (3. - 2. * left))
+        });
+    }
+
     /// Adds `seconds` of `voice(t)`, from `start` seconds into the loop.
     fn add(&mut self, start: f64, seconds: f64, mut voice: impl FnMut(f64) -> f64) {
         let first = (start * f64::from(SAMPLE_RATE)).round() as usize;
@@ -121,7 +129,7 @@ fn play_pulse(ring: &mut Ring, clock: &Clock, pulse: &Pulse) {
         for pluck in 0..clock.beats_per_bar * pulse.per_beat {
             let start = bar as f64 * clock.bar + f64::from(pluck) * clock.beat / f64::from(pulse.per_beat);
             let accent = if pluck % pulse.per_beat == 0 { 1.0 } else { 0.7 };
-            ring.add(start, 0.3, |t| {
+            ring.decaying(start, 0.3, |t| {
                 let octave = if 2. * root < NYQUIST { 0.35 * (TAU * 2.0 * root * t).sin() } else { 0. };
                 let tone = (TAU * root * t).sin() + octave;
                 tone * (-t / 0.12).exp() * (t / 0.004).min(1.0) * accent
@@ -144,18 +152,18 @@ fn play_drums(ring: &mut Ring, clock: &Clock, drums: &Drums) {
         let top = f64::from(bar) * clock.bar;
         let fill = if bar + 1 == clock.bars { drums.fill.as_slice() } else { &[] };
         for &beat in drums.kick.iter().chain(fill) {
-            ring.add(top + beat * clock.beat, 0.45, kick);
+            ring.decaying(top + beat * clock.beat, 0.45, kick);
         }
         for &beat in &drums.snare {
             let burst: Vec<f64> = (0..(0.25 * rate) as usize).map(|_| noise.next()).collect();
-            ring.add(top + beat * clock.beat, 0.25, |t| {
+            ring.decaying(top + beat * clock.beat, 0.25, |t| {
                 let sample = burst[((t * rate) as usize).min(burst.len() - 1)];
                 0.5 * sample * (-t / 0.09).exp() + 0.4 * (TAU * 190.0 * t).sin() * (-t / 0.06).exp()
             });
         }
         for hat in 0..clock.beats_per_bar * drums.hats_per_beat {
             let burst: Vec<f64> = (0..(0.08 * rate) as usize + 1).map(|_| noise.next()).collect();
-            ring.add(top + f64::from(hat) * clock.beat / f64::from(drums.hats_per_beat), 0.08, |t| {
+            ring.decaying(top + f64::from(hat) * clock.beat / f64::from(drums.hats_per_beat), 0.08, |t| {
                 // A first difference of noise: its highs.
                 let at = ((t * rate) as usize).min(burst.len() - 2);
                 0.18 * (burst[at + 1] - burst[at]) * (-t / 0.025).exp()
@@ -169,7 +177,7 @@ fn play_bells(ring: &mut Ring, clock: &Clock, bells: &Bells) {
     for (beat, note) in bells.tune.iter().enumerate() {
         let Some(note) = *note else { continue };
         let carrier = hz(note);
-        ring.add(beat as f64 * clock.beat, 1.6, |t| {
+        ring.decaying(beat as f64 * clock.beat, 1.6, |t| {
             // At the top of the register even the first upper sideband can fold.
             let index = if 4.5 * carrier < NYQUIST { 2.5 * (-t / 0.3).exp() } else { 0. };
             (TAU * carrier * t + index * (TAU * 3.5 * carrier * t).sin()).sin()
@@ -196,7 +204,7 @@ const TOLL_PARTIALS: [(f64, f64, f64); 7] = [
 fn play_toll(ring: &mut Ring, clock: &Clock, toll: &Toll) {
     for (bar, &note) in toll.notes.iter().enumerate() {
         let strike = hz(note);
-        ring.add(bar as f64 * clock.bar, 2.0 * clock.bar, |t| {
+        ring.decaying(bar as f64 * clock.bar, 2.0 * clock.bar, |t| {
             let tone: f64 = TOLL_PARTIALS
                 .iter()
                 .filter(|&&(ratio, ..)| strike * ratio < NYQUIST)

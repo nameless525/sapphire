@@ -4391,16 +4391,7 @@ impl Scene {
             *life_falling = falling_by_kind(&weather_frame.precipitation);
             *life_falling_framed = true;
             weather_system.write(&mut time_of_day);
-            // The weather's lightning (M6 W8b) at its rate, about the camera, held inside the region the camera stands
-            // in only while that region's own state is the one striking (no override, tool or shot over it); its
-            // flash over the states and under the volumes.
-            let regions = weather_system.plan().map_or(&[][..], WeatherPlan::regions);
-            let stats = weather_system.stats();
-            let region = (stats.region)
-                .filter(|_| !stats.overridden && !stats.tool && stats.cutscene_weight == 0.0)
-                .and_then(|index| regions.get(index));
-            let inside =
-                region.map(|region| move |place: Vec3| region.shape.distance(place + zone_stand) <= 0.0);
+            // Clip only the strikes contributed by a region, even across a transition.
             let view = LightningView {
                 seconds: packet.time_seconds,
                 per_minute: weather_frame.lightning,
@@ -4408,7 +4399,11 @@ impl Scene {
                 camera: probe,
                 looking: camera.listener().forward,
             };
-            lightning.update(view, inside.as_ref().map(|inside| inside as &dyn Fn(Vec3) -> bool));
+            lightning.update_by(view, |draw, place| {
+                weather_system
+                    .lightning_region(draw)
+                    .is_none_or(|region| region.shape.distance(place + zone_stand) <= 0.0)
+            });
             time_of_day.set_lightning_flash(lightning.flash());
             // The shares stand for the day's keyed weather while the zone's plan (or the stage's) is live.
             let shares_lead = zone_air.shares_lead(weather_system);

@@ -1621,3 +1621,38 @@ fn forgotten_lightning_sounds_no_thunder_on_its_way() {
     assert_eq!(heard(false), 1, "its thunder, seconds after");
     assert_eq!(heard(true), 0, "forgotten");
 }
+
+#[test]
+fn regional_bounds_follow_the_contribution_to_the_lightning_rate() {
+    let document = default_weather();
+    let [clear, storm] = ["clear", "storm"].map(|name| index(&document, name));
+    let system = |base, state| {
+        let region = WeatherRegion {
+            shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 1.0 },
+            priority: 0,
+            state,
+        };
+        let plan = WeatherPlan::new(WeatherSchedule::always(base), vec![region]);
+        WeatherSystem::new(Arc::clone(&document), Some(plan))
+    };
+    let at = |seconds| clock(seconds, 86_400.0);
+    let outside = Vec3::splat(10.0);
+    let mut schedule = system(storm, clear);
+    let rate = schedule.resolve(at(0.0), outside, None).lightning;
+    assert!(rate > 0.0);
+    assert_eq!(schedule.resolve(at(1.0), Vec3::ZERO, None).lightning, rate);
+    assert!(schedule.stats().region.is_some());
+    assert!(schedule.lightning_region(0.5).is_none(), "still the schedule's strike");
+    let mut regional = system(clear, storm);
+    regional.resolve(at(0.0), Vec3::ZERO, None);
+    regional.resolve(at(1.0), outside, None);
+    assert!(regional.lightning_region(0.5).is_some(), "still the region's strike");
+    let halfway = 1.0 + 0.5 * f64::from(document.seconds(storm, clear));
+    regional.resolve(at(halfway), outside, Some(("storm", 0.5)));
+    // One half regional under a half-weight shot. Of three quarters total
+    // one quarter comes from the region, i.e. one strike in three.
+    assert!(regional.lightning_region(0.33).is_some());
+    assert!(regional.lightning_region(0.34).is_none());
+    regional.resolve(at(halfway), Vec3::ZERO, None);
+    assert!(regional.lightning_region(0.99).is_some(), "also after reversal");
+}

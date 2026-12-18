@@ -420,6 +420,12 @@ impl Lightning {
     /// One frame: the strikes the clock passed since the last frame, the flash at `view`'s time, and the thunders now
     /// due. `inside` says whether a place lies in the region whose state strikes, if one does. Allocates nothing.
     pub fn update(&mut self, view: LightningView, inside: Option<&dyn Fn(Vec3) -> bool>) {
+        self.update_by(view, |_, place| inside.is_none_or(|test| test(place)));
+    }
+
+    /// Like [`Self::update`], with a separate source draw per natural strike, shared by
+    /// all placement retries. Forced strikes bypass the test.
+    pub fn update_by(&mut self, view: LightningView, inside: impl Fn(f64, Vec3) -> bool) {
         let now = view.seconds;
         self.ruled = self.rule.take();
         self.bolts = [None; MAX_FRAME_STRIKES];
@@ -430,7 +436,8 @@ impl Lightning {
             for slot in slot_of(last)..=slot_of(now) {
                 let strike = strike_in(view.seed, cell, slot, view.per_minute);
                 if let Some(strike) = strike.filter(|strike| strike.at > last && strike.at <= now) {
-                    self.fall(strike, view, inside);
+                    let source = Draw::new(view.seed, cell, slot).unit(4);
+                    self.fall(strike, view, Some(&|place| inside(source, place)));
                 }
             }
             if let Some(strike) = self.forced.filter(|strike| strike.at > last && strike.at <= now) {

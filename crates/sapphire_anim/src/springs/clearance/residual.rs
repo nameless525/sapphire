@@ -1,5 +1,4 @@
 //! Bounded presentation residual for the heroine's two long front locks.
-use sapphire_assets::{mesh::Mesh, skeleton::ArchivedSkeleton};
 
 use super::{Affine3A, CharacterPose, Frame, Point, Quat, Strand, Vec3, degrees_between, limited_turn};
 
@@ -359,12 +358,13 @@ enum Zone {
 }
 
 impl Zone {
-    fn accepts(self, center: Vec3, points: [Point; 3], skeleton: &ArchivedSkeleton) -> bool {
+    fn accepts(self, center: Vec3, points: [Point; 3], fit: &super::Fit) -> bool {
+        let (skeleton, profile) = (fit.skeleton, &fit.profile);
         let parts = points.iter().flat_map(|p| p.parts).filter(|p| p.weight > 0.0);
         match self {
-            Self::Tee => center.y >= 0.86,
+            Self::Tee => center.y >= profile.upper_min_y,
             Self::Arm => {
-                center.y >= 0.86
+                center.y >= profile.upper_min_y
                     && parts.clone().any(|part| {
                         let name = skeleton.names[part.joint].as_str();
                         (name.contains("Arm") || name.contains("Shoulder") || name.contains("Hand"))
@@ -380,9 +380,9 @@ impl Zone {
                 } else {
                     ["J_Bip_R_UpperLeg", "J_Bip_R_LowerLeg"]
                 };
-                (0.33..=0.63).contains(&center.y)
-                    && center.x.abs() <= 0.08
-                    && center.z.abs() <= 0.085
+                (profile.leg_y[0]..=profile.leg_y[1]).contains(&center.y)
+                    && center.x.abs() <= profile.leg_half_width
+                    && center.z.abs() <= profile.leg_half_depth
                     && parts
                         .filter(|p| names.contains(&skeleton.names[p.joint].as_str()))
                         .map(|p| p.weight)
@@ -395,14 +395,14 @@ impl Zone {
 
 impl Residual {
     pub(super) fn new(
-        mesh: &Mesh,
-        skeleton: &ArchivedSkeleton,
+        fit: &super::Fit,
         strands: &[Strand],
         tee_map: &[Option<usize>],
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,
     ) -> Option<Self> {
+        let (mesh, skeleton, profile) = (fit.mesh, fit.skeleton, &fit.profile);
         let lod = mesh.lods.first()?;
-        let triangles = |material: &'static str| {
+        let triangles = |material| {
             lod.submeshes
                 .iter()
                 .filter(move |p| mesh.materials[p.material as usize].name == material)
@@ -416,16 +416,16 @@ impl Residual {
         let mut skin_map = vec![None; mesh.streams.len()];
         let mut patches = Vec::new();
         for (material, limit, zone) in [
-            ("Tops_01_CLOTH", 720, Zone::Tee),
-            ("Body_00_SKIN", 240, Zone::Arm),
-            ("Body_00_SKIN", 48, Zone::LeftLeg),
-            ("Body_00_SKIN", 48, Zone::RightLeg),
+            (profile.shirt_material, 720, Zone::Tee),
+            (profile.body_material, 240, Zone::Arm),
+            (profile.body_material, 48, Zone::LeftLeg),
+            (profile.body_material, 48, Zone::RightLeg),
         ] {
             let mut candidates = Vec::new();
             for face in triangles(material) {
                 let [Some(a), Some(b), Some(c)] = face.map(|i| vertex(i as usize)) else { continue };
                 let center = (a.0 + b.0 + c.0) / 3.0;
-                if zone.accepts(center, [a.1, b.1, c.1], skeleton) {
+                if zone.accepts(center, [a.1, b.1, c.1], fit) {
                     candidates.push((center, face));
                 }
             }
@@ -453,13 +453,13 @@ impl Residual {
             }
         }
         let mut locks = Vec::new();
-        let hair_faces: Vec<_> = triangles("Hair_00_HAIR").collect();
+        let hair_faces: Vec<_> = triangles(profile.hair_material).collect();
         let mut hair_ids: Vec<_> = hair_faces.iter().flatten().copied().collect();
         hair_ids.sort_unstable();
         hair_ids.dedup();
         for (strand_index, strand) in strands.iter().enumerate() {
             let name = skeleton.names[strand.joints[0]].as_str();
-            if !matches!(name, "J_Sec_Hair1_11" | "J_Sec_Hair1_12") {
+            if !matches!(profile.strand_id(name), Some(11 | 12)) {
                 continue;
             }
             let joints: [usize; LINKS] = strand.joints.get(..LINKS)?.try_into().ok()?;
@@ -517,15 +517,14 @@ impl Residual {
         }
         let distal = locks
             .iter()
-            .find(|lock| skeleton.names[lock.joints[0]].as_str() == "J_Sec_Hair1_11")
+            .find(|lock| profile.strand_id(skeleton.names[lock.joints[0]].as_str()) == Some(11))
             .and_then(|lock| {
                 DistalHand::new(
-                    mesh,
-                    skeleton,
+                    fit,
                     lock,
                     &strands[lock.strand],
                     &hair_faces,
-                    triangles("Body_00_SKIN"),
+                    triangles(profile.body_material),
                     &vertex,
                 )
             });

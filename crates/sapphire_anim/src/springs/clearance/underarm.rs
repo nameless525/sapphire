@@ -1,19 +1,16 @@
 //! Pose-driven right underarm fold relief on the exact cooked garment and skin.
 use super::{MorphPoint, Point};
 use crate::{Bind, CharacterPose};
-use sapphire_assets::{mesh::Mesh, skeleton::ArchivedSkeleton};
 use sapphire_math::{Affine3A, Vec3};
 
-const TARGET: &str = "__r10_right_underarm";
 const FOLD: f32 = 0.0003;
-const PATCH_CENTER: Vec3 = Vec3::new(-0.21, 1.19, 0.01);
-const PATCH_REACH: f32 = 0.23;
 /// The half-life, in presented ticks, of the weight a solve gave up: a fold no gain clears, or one
 /// that's gone, lets the relief go over a few frames instead of at once.
 const RELEASE_HALF_LIFE: f32 = 4.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Underarm {
+    target_name: &'static str,
     target: usize,
     authored: [usize; 3],
     chest: Bind,
@@ -61,21 +58,20 @@ pub(super) struct Underarm {
 
 impl Underarm {
     pub(super) fn new(
-        mesh: &Mesh,
-        skeleton: &ArchivedSkeleton,
+        fit: &super::Fit,
         binds: &[Bind],
         shirt_triangles: &[[usize; 3]],
-        mapped: &[Option<usize>],
+        rest: &[Vec3],
         point: impl Fn(usize) -> Option<(Vec3, Point)>,
         shirt_morphs: &[MorphPoint],
     ) -> Option<Self> {
+        let (mesh, skeleton, profile) = (fit.mesh, fit.skeleton, &fit.profile);
         let target_named = |name| mesh.morph_targets.iter().position(|target| target.name == name);
-        let target = target_named(TARGET)?;
-        let authored = [
-            target_named("__sleeve_p8_left")?,
-            target_named("__sleeve_p8_right_onset")?,
-            target_named("__sleeve_p8_right_crest")?,
-        ];
+        let target = target_named(profile.underarm_target)?;
+        let [Some(left), Some(onset), Some(crest)] = profile.sleeve_targets.map(target_named) else {
+            return None;
+        };
+        let authored = [left, onset, crest];
         let joint = |name| skeleton.names.iter().position(|joint| joint.as_str() == name);
         let bind = |name| {
             let joint = joint(name)?;
@@ -88,19 +84,15 @@ impl Underarm {
         if shape.is_empty() || shape.len() > 64 {
             return None;
         }
-        let shirt_count = shirt_triangles.iter().flatten().copied().max()? + 1;
+        let shirt_count = rest.len();
         let mut changed = vec![false; shirt_count];
         for entry in &shape {
             changed[entry.shirt_point] = true;
         }
-        let mut rest = vec![Vec3::ZERO; shirt_count];
-        for (index, slot) in mapped.iter().copied().enumerate() {
-            if let Some(slot) = slot {
-                rest[slot] = point(index)?.0;
-            }
-        }
         let weld = |at: Vec3| (at * 100_000.0).round().as_ivec3();
-        let near = |at: Vec3| at.distance_squared(PATCH_CENTER) < PATCH_REACH * PATCH_REACH;
+        let near = |at: Vec3| {
+            at.distance_squared(profile.underarm_center) < profile.underarm_reach * profile.underarm_reach
+        };
         let cloth_welds: Vec<_> = rest.iter().copied().map(weld).collect();
         // Each shirt triangle a pair names once, in `cloth_triangles`, the first time it's named.
         let mut cloth_triangles = Vec::new();
@@ -135,15 +127,20 @@ impl Underarm {
         let mut skin_triangles = Vec::new();
         let mut arm = Vec::new();
         let lod = mesh.lods.first()?;
-        for part in
-            lod.submeshes.iter().filter(|part| mesh.materials[part.material as usize].name == "Body_00_SKIN")
+        for part in lod
+            .submeshes
+            .iter()
+            .filter(|part| mesh.materials[part.material as usize].name == profile.body_material)
         {
             let start = part.first_index as usize;
             let end = start + part.index_count as usize;
             for &face in mesh.indices[start..end].as_chunks::<3>().0 {
                 let [a, b, c] = face.map(|id| point(id as usize));
                 let [(pa, a), (pb, b), (pc, c)] = [a?, b?, c?];
-                if ![pa, pb, pc].into_iter().any(|p| near(p) || (p.x < -0.13 && p.y > 1.03)) {
+                if ![pa, pb, pc]
+                    .into_iter()
+                    .any(|p| near(p) || (p.x < profile.arm_max_x && p.y > profile.arm_min_y))
+                {
                     continue;
                 }
                 let tri = std::array::from_fn(|k| {
@@ -200,10 +197,11 @@ impl Underarm {
         }
         let centre =
             |points: &[Vec3], triangle: &[usize; 3]| triangle.map(|i| points[i]).iter().sum::<Vec3>() / 3.0;
-        let cloth_tree = BoxTree::new(&cloth_triangles.iter().map(|t| centre(&rest, t)).collect::<Vec<_>>());
+        let cloth_tree = BoxTree::new(&cloth_triangles.iter().map(|t| centre(rest, t)).collect::<Vec<_>>());
         let skin_tree =
             BoxTree::new(&skin_triangles.iter().map(|t| centre(&skin_rest, t)).collect::<Vec<_>>());
         Some(Self {
+            target_name: profile.underarm_target,
             target,
             authored,
             chest,
@@ -235,7 +233,7 @@ impl Underarm {
     }
 
     pub(super) fn morph_slot(&self) -> (&'static str, usize) {
-        (TARGET, self.target)
+        (self.target_name, self.target)
     }
 
     pub(super) fn clear(&self, pose: &mut CharacterPose) {
@@ -247,7 +245,8 @@ impl Underarm {
     pub(super) fn continue_from(&mut self, old: Option<&Self>) {
         self.weight = old
             .filter(|old| {
-                self.target == old.target
+                self.target_name == old.target_name
+                    && self.target == old.target
                     && self.authored == old.authored
                     && self.chest == old.chest
                     && self.upper == old.upper
@@ -626,6 +625,7 @@ mod tests {
         use super::{Affine3A, Bind, Bits, Point, Underarm};
         let bind = Bind { joint: 0, inverse_bind: Affine3A::IDENTITY };
         let old = Underarm {
+            target_name: "sleeve",
             target: 0,
             authored: [1, 2, 3],
             chest: bind,
@@ -661,6 +661,10 @@ mod tests {
         assert_eq!(new.weight, old.weight);
         assert_eq!(new.posed_skin[0], Vec3::ZERO);
         assert_eq!(settled_weight(0.0, new.weight, 1.0, Some(4.0)), 0.28);
+        new.target_name = "other";
+        new.continue_from(Some(&old));
+        assert_eq!(new.weight, 0.0);
+        new.clone_from(&old);
         new.skin[0].parts[0].joint = 2;
         new.continue_from(Some(&old));
         assert_eq!(new.weight, 0.0);

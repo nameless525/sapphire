@@ -1,8 +1,10 @@
 //! Presentation contact for the heroine's long hair and deforming shirt.
 
+mod profile;
 mod residual;
 mod underarm;
 
+pub use profile::ClearanceProfile;
 use residual::{Residual, short_face::LOCKS, short_face::ShortFace};
 use sapphire_assets::mesh::Mesh;
 use sapphire_assets::rig::{ArchivedCharacterRig, ArchivedColliderShape, ArchivedSpringTip, HumanBone};
@@ -712,8 +714,21 @@ fn strand_order(count: usize, schedule: ClearanceSchedule) -> impl Iterator<Item
         .filter(move |&strand| strand < count)
 }
 
+struct Fit<'a> {
+    mesh: &'a Mesh,
+    skeleton: &'a ArchivedSkeleton,
+    profile: ClearanceProfile<'a>,
+}
+
 impl Clearance {
-    pub(super) fn new(mesh: &Mesh, skeleton: &ArchivedSkeleton, rig: &ArchivedCharacterRig) -> Option<Self> {
+    pub(super) fn new(
+        mesh: &Mesh,
+        skeleton: &ArchivedSkeleton,
+        rig: &ArchivedCharacterRig,
+        profile: &ClearanceProfile<'_>,
+    ) -> Option<Self> {
+        let profile = profile.in_model()?;
+        let fit = Fit { mesh, skeleton, profile };
         let skin = mesh.skin.as_ref()?;
         if skin.joint_count as usize != skeleton.names.len()
             || skin.joint_count != rig.joint_count.to_native()
@@ -756,7 +771,7 @@ impl Clearance {
         let mut rest = Vec::new();
         let mut triangles = Vec::new();
         let mut mapped = vec![None; mesh.streams.len()];
-        for face in indices("Tops_01_CLOTH")?.as_chunks::<3>().0 {
+        for face in indices(profile.shirt_material)?.as_chunks::<3>().0 {
             let mut triangle = [0; 3];
             for (corner, &index) in triangle.iter_mut().zip(face) {
                 let index = index as usize;
@@ -788,13 +803,14 @@ impl Clearance {
                 }
             }
         }
-        let underarm = Underarm::new(mesh, skeleton, &binds, &triangles, &mapped, point, &shirt_morphs);
-        let mut hair = indices("Hair_00_HAIR")?.to_vec();
+        let underarm = Underarm::new(&fit, &binds, &triangles, &rest, point, &shirt_morphs);
+        let mut hair = indices(profile.hair_material)?.to_vec();
         hair.sort_unstable();
         hair.dedup();
         let points: Vec<_> = hair.into_iter().filter_map(|index| point(index as usize)).collect();
         let mut strands = Vec::new();
-        for spring in rig.springs.iter().filter(|spring| spring.name.as_str() == "Hair") {
+        let mut seen = [false; 12];
+        for spring in rig.springs.iter().filter(|spring| spring.name.as_str() == profile.hair_spring) {
             let joints: Vec<_> = spring.joints.iter().map(|j| usize::from(j.joint.to_native())).collect();
             let tip = match &spring.tip {
                 ArchivedSpringTip::Point { offset } => Some(Vec3::from_array(offset.map(|c| c.to_native()))),
@@ -804,7 +820,10 @@ impl Clearance {
                 return None;
             }
             let name = skeleton.names[joints[0]].as_str();
-            let id: u8 = name.strip_prefix("J_Sec_Hair1_")?.parse().ok()?;
+            let id = profile.strand_id(name)?;
+            if std::mem::replace(&mut seen[usize::from(id - 1)], true) {
+                return None;
+            }
             let candidates: Vec<_> = points
                 .iter()
                 .copied()
@@ -819,7 +838,7 @@ impl Clearance {
                 10 => joint(HumanBone::RightUpperArm),
                 _ => None,
             };
-            let samples = spread(&candidates);
+            let samples = spread(&candidates, 0.012 * profile.scale);
             let probe_count = samples.len() + (joints.len() + usize::from(tip.is_some()) - 1) * 6;
             strands.push(Strand {
                 joints,
@@ -867,12 +886,11 @@ impl Clearance {
                 Some(Limb { joint, offset, tail, radius })
             })
             .collect();
-        let residual = Residual::new(mesh, skeleton, &strands, &mapped, point);
+        let residual = Residual::new(&fit, &strands, &mapped, point);
 
         let short_face = {
             ShortFace::new(
-                mesh,
-                skeleton,
+                &fit,
                 &strands,
                 point,
                 |joint| {
@@ -1944,7 +1962,7 @@ fn write_relief(pose: &mut CharacterPose, chest: Frame, joint: usize, relief: Re
 
 /// Keep samples along the full strand, including its edges, without carrying thousands of
 /// seam-duplicated vertices into the frame loop.
-fn spread(candidates: &[(Vec3, Point)]) -> Vec<Point> {
+fn spread(candidates: &[(Vec3, Point)], spacing: f32) -> Vec<Point> {
     let mut result = Vec::new();
     let mut gaps = vec![f32::INFINITY; candidates.len()];
     let Some((mut next, _)) = candidates.iter().enumerate().min_by(|(_, a), (_, b)| a.0.y.total_cmp(&b.0.y))
@@ -1959,7 +1977,7 @@ fn spread(candidates: &[(Vec3, Point)]) -> Vec<Point> {
         }
         let (farthest, &gap) =
             gaps.iter().enumerate().max_by(|(_, a), (_, b)| a.total_cmp(b)).expect("one point");
-        if gap < 0.012_f32.powi(2) {
+        if gap < spacing.powi(2) {
             break;
         }
         next = farthest;

@@ -2,22 +2,13 @@
 use sapphire_math::Mat3;
 
 use super::{
-    Affine3A, Angles, ArchivedSkeleton, Bounds, CharacterPose, Contact, DrawSample, Field, Link, LockProfile,
-    MAX_ANGLE, MAX_RATE, Mesh, Node, Patch, Point, Quat, Sample, SamplePart, Strand, SurfaceVertex, Triangle,
-    Vec3, WeightedPoint, Zone, jacobian, layout, place_links, posed_sample, sample_position,
+    Affine3A, Angles, Bounds, CharacterPose, Contact, DrawSample, Field, Link, LockProfile, MAX_ANGLE,
+    MAX_RATE, Node, Patch, Point, Quat, Sample, SamplePart, Strand, SurfaceVertex, Triangle, Vec3,
+    WeightedPoint, Zone, jacobian, layout, place_links, posed_sample, sample_position,
 };
 
 const FAMILIES: [&str; 5] =
     ["J_Bip_L_Thumb", "J_Bip_L_Index", "J_Bip_L_Middle", "J_Bip_L_Ring", "J_Bip_L_Little"];
-// The cooker drops the unweighted VRM fingertip end nodes. These local
-// positions come from the five named end nodes of this heroine profile.
-const TIP: [Vec3; 5] = [
-    Vec3::new(0.022_038_998, -8.345_795e-8, 1.530_876_3e-7),
-    Vec3::new(0.023_368_407, -8.568_288e-8, -8.913_02e-8),
-    Vec3::new(0.024_743_27, 4.369_200_3e-7, 1.518_125_9e-8),
-    Vec3::new(0.020_898_132, 2.448_655e-8, 4.258_938e-8),
-    Vec3::new(0.019_241_221, -2.611_625_7e-7, -3.070_731_6e-8),
-];
 const FINGERS: usize = 15;
 const PALM: &str = "J_Bip_L_Hand";
 const MAX_PALM_FACES: usize = 192;
@@ -296,6 +287,7 @@ struct Trial {
 pub(super) struct DistalHand {
     pub(super) strand: usize,
     fingers: [[usize; 2]; FINGERS],
+    fingertips: [Vec3; 5],
     shaft: Vec3,
     skin: Vec<Skin>,
     samples: Vec<Sample>,
@@ -315,14 +307,14 @@ pub(super) struct DistalHand {
 
 impl DistalHand {
     pub(super) fn new(
-        mesh: &Mesh,
-        skeleton: &ArchivedSkeleton,
+        fit: &crate::springs::clearance::Fit,
         lock: &LockProfile,
         strand: &Strand,
         hair_faces: &[[u32; 3]],
         body_faces: impl Iterator<Item = [u32; 3]>,
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,
     ) -> Option<Self> {
+        let (mesh, skeleton) = (fit.mesh, fit.skeleton);
         let mut fingers = [[0; 2]; FINGERS];
         let mut skin = Vec::new();
         let body: Vec<_> = body_faces.collect();
@@ -448,6 +440,7 @@ impl DistalHand {
         Some(Self {
             strand: lock.strand,
             fingers,
+            fingertips: fit.profile.fingertips,
             shaft,
             skin,
             samples,
@@ -479,6 +472,7 @@ impl DistalHand {
         if self.skin.len() == old.skin.len()
             && self.strand == old.strand
             && self.fingers == old.fingers
+            && self.fingertips == old.fingertips
             && self.shaft == old.shaft
             && self.samples == old.samples
             && self.faces == old.faces
@@ -677,7 +671,7 @@ impl DistalHand {
             let bones = std::array::from_fn(|i| {
                 let [a, b] = self.fingers[i];
                 let end = if a == b {
-                    pose.model()[a].transform_point3(TIP[i / 3])
+                    pose.model()[a].transform_point3(self.fingertips[i / 3])
                 } else {
                     pose.model()[b].translation.into()
                 };

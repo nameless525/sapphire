@@ -3,7 +3,6 @@ use super::{Field, Node, Patch, Point, SurfaceVertex, Zone, layout, spread};
 use crate::springs::clearance::{
     Affine3A, CharacterPose, Frame, MorphPoint, Probe, Quat, Strand, Vec3, limited_turn,
 };
-use sapphire_assets::{mesh::Mesh, skeleton::ArchivedSkeleton};
 use sapphire_math::Mat3;
 
 const MAX_PATCHES: usize = 768;
@@ -46,13 +45,13 @@ pub(in crate::springs::clearance) struct ShortFace {
 
 impl ShortFace {
     pub(in crate::springs::clearance) fn new(
-        mesh: &Mesh,
-        skeleton: &ArchivedSkeleton,
+        fit: &crate::springs::clearance::Fit,
         strands: &[Strand],
         vertex: impl Fn(usize) -> Option<(Vec3, Point)>,
         inverse_bind: impl Fn(usize) -> Option<Affine3A>,
         offsets: impl Fn(usize, Vec3) -> [Vec3; 4],
     ) -> Option<Self> {
+        let (mesh, skeleton, profile) = (fit.mesh, fit.skeleton, &fit.profile);
         let lod = mesh.lods.first()?;
         let triangles = |name| {
             lod.submeshes
@@ -66,15 +65,12 @@ impl ShortFace {
         };
         let head = skeleton.names.iter().position(|name| name.as_str() == "J_Bip_C_Head")?;
         let from_rest = inverse_bind(head)?;
-        let hair: Vec<_> = triangles("Hair_00_HAIR").collect();
+        let hair: Vec<_> = triangles(profile.hair_material).collect();
         let mut locks = Vec::new();
         let mut support = Vec::new();
         for (strand, chain) in strands.iter().enumerate() {
             let root = chain.joints[0];
-            if !matches!(
-                skeleton.names[root].as_str(),
-                "J_Sec_Hair1_02" | "J_Sec_Hair1_03" | "J_Sec_Hair1_04"
-            ) {
+            if !matches!(profile.strand_id(skeleton.names[root].as_str()), Some(2..=4)) {
                 continue;
             }
             let pivot: Vec3 = inverse_bind(root)?.inverse().translation.into();
@@ -106,7 +102,8 @@ impl ShortFace {
                 &candidates
                     .iter()
                     .map(|&(rest, points)| {
-                        let exposed = feather(rest.distance(pivot), 0.018, 0.036);
+                        let exposed =
+                            feather(rest.distance(pivot), 0.018 * profile.scale, 0.036 * profile.scale);
                         (
                             rest,
                             Sample {
@@ -134,15 +131,17 @@ impl ShortFace {
         let mut rest_skin = Vec::new();
         let mut mapped = vec![None; mesh.streams.len()];
         let mut patches = Vec::new();
-        for source in triangles("Face_00_SKIN") {
+        for source in triangles(profile.face_material) {
             let [Some(a), Some(b), Some(c)] = source.map(|id| vertex(id as usize)) else { continue };
             let center = (a.0 + b.0 + c.0) / 3.0;
-            // Cooked heroine rest-model coordinates. Exclude the rear scalp, and retain
+            // Exclude the rear scalp, and retain
             // the contiguous, outward-facing cheek around the actual ribbon footprint.
-            if !(1.41..=1.55).contains(&center.y)
-                || center.z < 0.023
+            if !(profile.cheek_y[0]..=profile.cheek_y[1]).contains(&center.y)
+                || center.z < profile.cheek_min_z
                 || (b.0 - a.0).cross(c.0 - a.0).z <= 0.0
-                || !support.iter().any(|position| position.distance_squared(center) < 0.025 * 0.025)
+                || !support.iter().any(|position| {
+                    position.distance_squared(center) < profile.cheek_reach * profile.cheek_reach
+                })
             {
                 continue;
             }

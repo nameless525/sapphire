@@ -1273,10 +1273,10 @@ impl Sky {
             tier: settings,
             measure_deck: false,
         };
-        // The plainest material's variants now, behind the load, so night falling never
-        // compiles a pipeline mid-game; a material with more builds its own when it arrives.
-        // The main pass's take the fog's constants, which a load decides: they wait for the first warm-up, or
-        // the first frame without one ([`Self::owes_start`], M6 Z1c).
+        // Build the plain material's cube variants now. A material with more
+        // features builds its own variants when it arrives.
+        // Main-pass variants need the load's fog constants, so they wait for warm-up
+        // or the first frame without one ([`Self::owes_start`], M6 Z1c).
         let mut pipelines = SkyPipelines::new(shaders::module(device, Program::Sky, sources), &builder);
         pipelines.build_cube(&builder, Layers::drawable(Features::default(), false, false), BuildOn::Jobs);
         tracing::debug!(
@@ -1578,7 +1578,7 @@ impl Sky {
             });
         let material_index = material.index() as u32;
         let material = materials[material.index()].bind_group();
-        let built = "`prepare` builds every variant its sky material can draw, the plainest at creation";
+        let built = "sky variants must be ready after warm-up or deferred startup and frame preparation";
         let pipeline = self.pipelines.main[layers.index()].as_ref().expect(built);
         let cube_pipeline = self.pipelines.cube[layers.cube_index()].as_ref().expect(built);
         let inputs = CubeInputs {

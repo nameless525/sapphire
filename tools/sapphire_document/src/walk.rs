@@ -173,7 +173,11 @@ pub fn written_name<'n>(value: &dyn PartialReflect, name: &'n str) -> &'n str {
 /// placements have IDs, M6 T8a, and an atmosphere volume has both, its ID being what stays put when it's renamed).
 #[must_use]
 pub fn name_of(entry: &dyn PartialReflect) -> Option<&str> {
-    let ReflectRef::Struct(fields) = through(entry).reflect_ref() else { return None };
+    let entry = through(entry);
+    if let Some(place) = entry.try_downcast_ref::<crate::graph_layout::NodePlace>() {
+        return Some(&place.node);
+    }
+    let ReflectRef::Struct(fields) = entry.reflect_ref() else { return None };
     let text = |field: &str| fields.field(field)?.try_downcast_ref::<String>().map(String::as_str);
     text("id").or_else(|| text("name"))
 }

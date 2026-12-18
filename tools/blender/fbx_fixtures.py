@@ -471,7 +471,11 @@ def keep_every_materials_vertex_colors():
             if not info["forced"]
         }
         for material, used in list(self.material_idxs_using_vc.items()):
-            self.material_idxs_using_vc[material] = by_key.get(used, used)
+            # Blender 5.2.5 keeps a list of color attributes where 5.2.0 kept one name.
+            if isinstance(used, str):
+                self.material_idxs_using_vc[material] = by_key.get(used, used)
+            else:
+                self.material_idxs_using_vc[material] = [by_key.get(name, name) for name in used]
         write_colors(self)
 
     creator._PrimitiveCreator__manage_color_attributes = fixed
@@ -511,8 +515,6 @@ def humanoid_walk():
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "motion"))
     import capture  # noqa: E402: the walk's numbers, from tools/motion
 
-    # The walk alone: no injected slide.
-    capture.SLIDE = 0.0
     import mathutils
 
     scene = empty_scene()
@@ -579,7 +581,7 @@ def humanoid_walk():
         # aligned with the world, so a bone's pose is that turn seen in its own rest axes.
         turns = {}
         for side in ("Left", "Right"):
-            thigh, knee, foot = capture.solve_leg(hips, capture.ankle_at(frame, side)[0], side)
+            thigh, knee, foot = capture.solve_leg(hips, capture.ankle_at(frame, side, slide=0.0)[0], side)
             turns[side + "UpLeg"] = math.degrees(thigh)
             turns[side + "Leg"] = math.degrees(knee)
             turns[side + "Foot"] = math.degrees(foot)

@@ -1,6 +1,11 @@
 """Holds the synthetic capture: the committed BVH is what `capture.py` writes, and its feet, read back from
 the file's own numbers, slide where it says and nowhere else."""
+import contextlib
+import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import capture
 
@@ -50,6 +55,20 @@ def _ankles(text):
 
 
 class CaptureTests(unittest.TestCase):
+    def test_write_rejects_unknown_arguments(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / 'walk.bvh'
+            output.write_bytes(b'old')
+            with patch.multiple(capture, OUTPUT=str(output), REPO=folder), contextlib.redirect_stderr(io.StringIO()):
+                for argv in (['--wriet'], ['--write', '--wriet'], ['--writ']):
+                    with self.assertRaises(SystemExit) as error:
+                        capture.main(argv)
+                    self.assertNotEqual(error.exception.code, 0)
+                    self.assertEqual(output.read_bytes(), b'old')
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(capture.main(['--write']), 0)
+                self.assertEqual(output.read_bytes(), capture.bvh().encode())
+
     def test_the_committed_file_is_what_the_generator_writes(self):
         with open(capture.OUTPUT, encoding='utf-8', newline='') as f:
             committed = f.read()

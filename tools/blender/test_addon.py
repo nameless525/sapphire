@@ -17,6 +17,7 @@ import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import fbx_fixtures
 import sapphire
 import test_character
 from sapphire import bake, check, export, foliage, mesh_data, pipeline
@@ -108,6 +109,30 @@ class ExportTest(AddonTest):
                 self.assertEqual(scene.frame_current_final, 0)
                 raise RuntimeError("failure")
         self.assertEqual(scene.frame_current_final, 5.25)
+
+
+class FixtureTest(AddonTest):
+    def test_color_patch_handles_both_exporter_layouts(self):
+        from io_scene_gltf2.blender.exp.primitive_extract import PrimitiveCreator
+
+        state = SimpleNamespace(
+            vc_infos=[dict(color="Data", forced=False, gltf_name="COLOR_0")],
+            material_idxs_using_vc={0: "Data", 1: ["Data", "other"]},
+        )
+        method = "_PrimitiveCreator__manage_color_attributes"
+        with patch.object(PrimitiveCreator, method, lambda self: None, create=True):
+            fbx_fixtures.keep_every_materials_vertex_colors()
+            getattr(PrimitiveCreator, method)(state)
+        self.assertEqual(state.material_idxs_using_vc, {0: "COLOR_0", 1: ["COLOR_0", "other"]})
+
+    def test_blender_walk_leaves_the_bvh_slide_in_place(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "motion"))
+        import capture
+
+        before = capture.bvh()
+        fbx_fixtures.humanoid_walk()
+        self.assertEqual(capture.bvh(), before)
+        self.assertEqual(capture.SLIDE, 0.05)
 
 
 class PanelTest(AddonTest):

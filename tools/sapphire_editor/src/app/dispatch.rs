@@ -295,7 +295,7 @@ impl Editor {
             Command::Push => match self.current() {
                 Some(file) => {
                     let (name, text) = (file.file_name(), file.text().to_owned());
-                    self.link.push(name, text);
+                    self.push_document(name, text);
                 }
                 None => self.refuse("nothing to push: no document is open"),
             },

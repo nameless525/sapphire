@@ -305,6 +305,8 @@ struct FakeGame {
     seen: Arc<Mutex<Vec<String>>>,
     texts: Arc<Mutex<Vec<String>>>,
     terrain: Arc<Mutex<Vec<TerrainEdit>>>,
+    refuse_documents: Arc<AtomicBool>,
+    pack_answer: Arc<Mutex<PackOutcome>>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -323,7 +325,11 @@ impl FakeGame {
         let address = link.address();
         let (seen, stop) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
         let (texts, terrain) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+        let refuse_documents = Arc::new(AtomicBool::new(false));
+        let pack_answer = Arc::new(Mutex::new(PackOutcome::default()));
         let thread = std::thread::spawn({
+            let refuse_documents = Arc::clone(&refuse_documents);
+            let pack_answer = Arc::clone(&pack_answer);
             let (seen, texts, stop) = (Arc::clone(&seen), Arc::clone(&texts), Arc::clone(&stop));
             let terrain = Arc::clone(&terrain);
             move || {
@@ -336,11 +342,16 @@ impl FakeGame {
                         Some(Push::Document { origin, text, reply, .. }) => {
                             seen.lock().expect("seen").push(origin);
                             texts.lock().expect("texts").push(text);
-                            reply.reply(ReplyBody::DocumentApplied { owner: "moves".to_owned() });
+                            if refuse_documents.load(Ordering::Relaxed) {
+                                reply.refuse("bad moves");
+                            } else {
+                                reply.reply(ReplyBody::DocumentApplied { owner: "moves".to_owned() });
+                            }
                         }
                         Some(Push::Pack { pack, reply }) => {
                             seen.lock().expect("seen").push(pack.name().to_owned());
-                            reply.reply(ReplyBody::PackApplied(PackOutcome::default()));
+                            let answer = pack_answer.lock().expect("pack answer").clone();
+                            reply.reply(ReplyBody::PackApplied(answer));
                         }
                         Some(Push::Terrain { reply, .. }) if Some(requests + 1) == refused => {
                             requests += 1;
@@ -358,7 +369,7 @@ impl FakeGame {
                 }
             }
         });
-        Self { address, seen, texts, terrain, stop, thread: Some(thread) }
+        Self { address, seen, texts, terrain, refuse_documents, pack_answer, stop, thread: Some(thread) }
     }
 
     /// Each terrain edit it took, in order.
@@ -848,6 +859,67 @@ fn the_last_save_before_close_reaches_a_starting_game() {
         editor.link().answer("slice.moves.ron").is_some() && !editor.link().is_waiting()
     });
     assert_eq!(device.texts(), [SLICE]);
+}
+
+#[test]
+fn a_script_stops_on_failed_asset_reloads_and_can_retry_on_the_same_link() {
+    use sapphire_livelink::protocol::{AssetFailure, AssetGeneration};
+
+    let dir = TestDir::new("failed_assets");
+    let device = FakeGame::start();
+    let id = AssetId::from_bytes([7; 16]);
+    let other = AssetId::from_bytes([8; 16]);
+    let asset = PackAsset::encode(id, AssetKind::Rig, Codec::Lz4, b"a rig", Vec::new(), 3).expect("an asset");
+    let pack = dir.0.join("shared.spack");
+    fs::write(&pack, write_pack(vec![asset]).expect("a pack")).expect("written");
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.cook_with(Box::new(Wrote(vec![pack])));
+    play_hills(&mut editor, &dir.0, &device);
+    *device.pack_answer.lock().expect("pack answer") = PackOutcome {
+        mounted: true,
+        changed: 2,
+        reloaded: vec![AssetGeneration { id: other, kind: AssetKind::Rig, generation: 2 }],
+        failed: vec![AssetFailure { id, kind: AssetKind::Rig, error: "invalid rig".into() }],
+        ..PackOutcome::default()
+    };
+    let error =
+        editor.run_script(&Script::new(vec![Command::Save, Command::Close])).expect_err("failed reload");
+    assert_eq!(error.index, 1);
+    for expected in ["shared", &id.to_string(), "Rig", "invalid rig"] {
+        assert!(error.why.contains(expected), "{}", error.why);
+    }
+    assert!(editor.current().is_some());
+    assert!(matches!(editor.link().answer("shared"), Some(Pushed::ReloadFailed(_))));
+    device.pack_answer.lock().expect("pack answer").failed.clear();
+    editor.run_script(&Script::new(vec![Command::Undo, Command::Save])).expect("retry");
+    assert!(matches!(editor.link().answer("shared"), Some(Pushed::Took { .. })));
+}
+
+#[test]
+fn explicit_push_checks_each_reply_in_both_script_languages() {
+    let dir = TestDir::new("explicit");
+    let device = FakeGame::start();
+    let mut editor = editor_with_an_edit(&dir.0);
+    play_hills(&mut editor, &dir.0, &device);
+    let edited = editor.current().expect("the slice").text().to_owned();
+    editor.run_script(&Script::new(vec![Command::Push])).expect("accepted");
+    assert_eq!(device.texts(), std::slice::from_ref(&edited));
+    device.refuse_documents.store(true, Ordering::Relaxed);
+    let commands = Script::new(vec![Command::Push, Command::Undo]);
+    let refused = editor.run_script(&commands).expect_err("refused");
+    assert_eq!(refused.index, 1);
+    assert!(refused.why.contains("slice.moves.ron") && refused.why.contains("bad moves"), "{}", refused.why);
+    let script = dir.0.join("push.edit.luau");
+    fs::write(&script, "editor.run(\"Push\")\neditor.run(\"Undo\")").expect("script");
+    let why = editor.run_luau(&script).expect_err("refused");
+    assert!(why.contains("slice.moves.ron") && why.contains("bad moves"), "{why}");
+    device.refuse_documents.store(false, Ordering::Relaxed);
+    editor.run_script(&Script::new(vec![Command::Push])).expect("accepted again");
+    drop(device);
+    let error = editor.run_script(&commands).expect_err("the game disconnected");
+    assert_eq!(error.index, 1);
+    assert!(error.why.contains("slice.moves.ron"), "{}", error.why);
+    assert_eq!(editor.current().expect("the slice").text(), edited);
 }
 
 /// Another Play ends the game playing; one that can't start leaves the link where it was before either; the

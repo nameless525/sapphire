@@ -401,16 +401,19 @@ impl Editor {
             self.link.poll();
             self.heal_live_terrain();
             self.poll_game();
+            let answered = self.link.device().is_some();
+            if !self.link.is_waiting() && self.game_held.is_empty() {
+                self.refused_by_game()?;
+                if answered && self.game.is_some() {
+                    return Ok(());
+                }
+            }
             let Some(game) = &self.game else {
                 let died = self.game_died.as_ref().map_or_else(String::new, |died| {
                     format!("the game stopped by itself ({}):\n{}", died.status, died.log.join("\n"))
                 });
                 return Err(died);
             };
-            let answered = self.link.device().is_some();
-            if answered && !self.link.is_waiting() && self.game_held.is_empty() {
-                return self.refused_by_game();
-            }
             let patience = if answered { GAME_ANSWER } else { GAME_STARTUP };
             if started.elapsed() >= patience {
                 let what = if answered { "answer what was pushed" } else { "answer" };
@@ -437,13 +440,17 @@ impl Editor {
         let pushed = std::mem::take(&mut self.game_pushes);
         let refused: Vec<String> = pushed
             .iter()
-            .filter_map(|origin| match self.link.answer(origin)? {
-                Pushed::Took { .. } => None,
-                Pushed::Refused(refusals) => {
+            .filter_map(|origin| match self.link.answer(origin) {
+                None => Some(format!("{origin}: no answer from the game")),
+                Some(Pushed::Took { .. }) => None,
+                Some(Pushed::ReloadFailed(outcome)) => {
+                    Some(format!("{origin}: {}", crate::link::pack_report(outcome)))
+                }
+                Some(Pushed::Refused(refusals)) => {
                     let why: Vec<&str> = refusals.iter().map(|refusal| refusal.message.as_str()).collect();
                     Some(format!("the game refused {origin}: {}", why.join("; ")))
                 }
-                Pushed::Failed(why) => Some(format!("{origin} didn't reach the game: {why}")),
+                Some(Pushed::Failed(why)) => Some(format!("{origin} didn't reach the game: {why}")),
             })
             .collect();
         if refused.is_empty() { Ok(()) } else { Err(refused.join("\n")) }
@@ -495,6 +502,10 @@ impl Editor {
                     Pushed::Took { owner, milliseconds } => (
                         Color32::from_rgb(120, 214, 130),
                         format!("{file}: took it in {milliseconds} ms: {owner}"),
+                    ),
+                    Pushed::ReloadFailed(outcome) => (
+                        Color32::from_rgb(255, 130, 115),
+                        format!("{file}: {}", crate::link::pack_report(outcome)),
                     ),
                     Pushed::Refused(refusals) => (
                         Color32::from_rgb(255, 130, 115),

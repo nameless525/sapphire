@@ -105,6 +105,8 @@ fn refusal_of_line(line: &str) -> Refusal {
 pub enum Pushed {
     /// The device took it: what it replaced, in its words, and how long it took to say so.
     Took { owner: String, milliseconds: u32 },
+    /// The device took the pack but kept old versions of some assets.
+    ReloadFailed(Box<PackOutcome>),
     /// The device kept what it had, and said why.
     Refused(Vec<Refusal>),
     /// It never got that far, or the answer didn't come back.
@@ -432,6 +434,8 @@ pub struct Link {
     /// What the newest push of each file came to on this device, whatever the text in front of the person: what a
     /// game the editor plays has taken (M6 T19).
     answers: Vec<(String, Pushed)>,
+    /// Only the newest request for a file can supply its answer, even if an older one is in flight.
+    awaiting: HashMap<String, u64>,
     /// Pushes from this one on went to the device there is now.
     device_from: u64,
     /// What the terrain pushes to the device there is now came to, until [`Self::take_terrain_answers`] (M6 W14c).
@@ -484,6 +488,7 @@ impl Link {
             last_push: None,
             earlier_push: None,
             answers: Vec::new(),
+            awaiting: HashMap::new(),
             device_from: 0,
             terrain_answers: Vec::new(),
             attempts: Vec::new(),
@@ -527,6 +532,7 @@ impl Link {
         self.audio_trouble = None;
         self.clear_push();
         self.answers.clear();
+        self.awaiting.clear();
         self.terrain_answers.clear();
         self.device_from = self.next_push;
         if !self.thread_runs() {
@@ -560,6 +566,7 @@ impl Link {
     fn send(&mut self, origin: String, payload: Payload) {
         let id = self.next_push;
         self.next_push += 1;
+        self.awaiting.insert(origin.clone(), id);
         if !self.thread_runs() {
             return;
         }
@@ -777,7 +784,8 @@ impl Link {
                         let took = matches!(pushed, Pushed::Took { .. });
                         self.terrain_answers.push(TerrainAnswer { origin: origin.clone(), cells, took });
                     }
-                    if id >= self.device_from {
+                    if self.awaiting.get(&origin) == Some(&id) {
+                        self.awaiting.remove(&origin);
                         match self.answers.iter_mut().find(|(file, _)| *file == origin) {
                             Some((_, answer)) => answer.clone_from(&pushed),
                             None => self.answers.push((origin.clone(), pushed.clone())),
@@ -833,7 +841,7 @@ impl Link {
 
     #[must_use]
     pub fn is_waiting(&self) -> bool {
-        self.waiting > 0
+        self.waiting > 0 && self.worker.as_ref().is_some_and(|worker| !worker.is_finished())
     }
 
     /// What became of the last push of the text and to the device there are now.
@@ -853,6 +861,9 @@ impl Link {
     /// has been answered.
     #[must_use]
     pub fn answer(&self, origin: &str) -> Option<&Pushed> {
+        if self.awaiting.contains_key(origin) {
+            return None;
+        }
         self.answers.iter().find(|(file, _)| file == origin).map(|(_, pushed)| pushed)
     }
 
@@ -1110,7 +1121,11 @@ fn push(
     let took = match payload {
         Payload::Document(text) => connection.push_document(origin, text),
         Payload::Pack(path) => match std::fs::read(&path) {
-            Ok(bytes) => connection.push_pack(origin, &bytes).map(|outcome| pack_took(&outcome)),
+            Ok(bytes) => match connection.push_pack(origin, &bytes) {
+                Ok(outcome) if !outcome.failed.is_empty() => return Pushed::ReloadFailed(Box::new(outcome)),
+                Ok(outcome) => Ok(pack_report(&outcome)),
+                Err(error) => Err(error),
+            },
             Err(error) => return Pushed::Failed(format!("{}: {error}", path.display())),
         },
         // A frame merged past a frame's size goes as several, in order (M6 W14b): none is lost to `MAX_FRAME`.
@@ -1143,19 +1158,21 @@ fn push(
 }
 
 /// What a device did with a pushed pack, in the words a document's answer has.
-fn pack_took(outcome: &PackOutcome) -> String {
+pub(crate) fn pack_report(outcome: &PackOutcome) -> String {
     let what = if outcome.mounted { "remounted" } else { "served to what mounts it later" };
-    let failed = match outcome.failed.len() {
-        0 => String::new(),
-        failed => format!(", {failed} failed and keep what they were"),
-    };
-    format!(
-        "the pack, {what}: {} of {} bytes sent, {} assets changed, {} reloaded{failed}",
+    let mut report = format!(
+        "the pack, {what}: {} of {} bytes sent, {} assets changed, {} reloaded",
         outcome.received,
         outcome.len,
         outcome.changed,
         outcome.reloaded.len()
-    )
+    );
+    for failure in &outcome.failed {
+        use std::fmt::Write as _;
+        let _ =
+            write!(report, "\n{} ({:?}) kept its old version: {}", failure.id, failure.kind, failure.error);
+    }
+    report
 }
 
 #[cfg(test)]
@@ -1433,6 +1450,8 @@ mod tests {
         assert!(link.is_waiting());
         answer.send(()).expect("the device");
         assert_eq!(document_at(&seen), "save 29");
+        link.poll();
+        assert_eq!(link.answer("a.moves.ron"), None, "the first reply cannot answer the last save");
         answer.send(()).expect("the device");
         settle(&mut link);
         assert!(matches!(link.last_push(), Some(Pushed::Took { owner, .. }) if owner == "moves"));

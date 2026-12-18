@@ -45,6 +45,9 @@ impl Editor {
                     format!("Took it in {milliseconds} ms: {owner}"),
                 );
             }
+            Some(Pushed::ReloadFailed(outcome)) => {
+                ui.colored_label(Color32::from_rgb(255, 130, 115), crate::link::pack_report(outcome));
+            }
             Some(Pushed::Refused(refusals)) => {
                 ui.colored_label(
                     Color32::from_rgb(255, 130, 115),
@@ -59,6 +62,7 @@ impl Editor {
         if let Some(earlier) = self.link.earlier_push() {
             let came_to = match &earlier.pushed {
                 Pushed::Took { .. } => "taken".to_owned(),
+                Pushed::ReloadFailed(outcome) => crate::link::pack_report(outcome),
                 Pushed::Refused(refusals) => format!("refused, {} problems", refusals.len()),
                 Pushed::Failed(why) => format!("not pushed: {why}"),
             };

@@ -68,7 +68,7 @@ pub struct ContentFs {
 
 impl ContentFs {
     pub(crate) fn new(mut root: String) -> Self {
-        if !root.ends_with(['/', '\\']) {
+        if !root.ends_with(std::path::is_separator) {
             root.push('/');
         }
         Self { root, over: Arc::default() }
@@ -369,6 +369,24 @@ mod tests {
     fn root_always_ends_with_a_separator() {
         assert_eq!(ContentFs::new(String::from("/data/content")).root(), "/data/content/");
         assert_eq!(ContentFs::new(String::from("content/")).root(), "content/");
+        #[cfg(windows)]
+        assert_eq!(ContentFs::new(String::from(r"content\")).root(), r"content\");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_at_the_end_of_a_directory_is_part_of_its_name() {
+        let dir = std::env::temp_dir().join(format!("sapphire_backslash_{}", std::process::id()));
+        let root = dir.join(r"content\");
+        std::fs::create_dir_all(&root).expect("content directory");
+        std::fs::write(root.join("data.bin"), b"child").expect("child");
+        std::fs::write(dir.join(r"content\data.bin"), b"sibling").expect("sibling");
+        let fs = ContentFs::new(root.to_string_lossy().into_owned());
+        assert_eq!(fs.read("data.bin").expect("stream"), b"child");
+        let mut bytes = [0; 5];
+        fs.open_reader("data.bin").expect("reader").read_exact_at(0, &mut bytes).expect("positioned");
+        assert_eq!(&bytes, b"child");
+        std::fs::remove_dir_all(dir).expect("clean up");
     }
 
     #[test]

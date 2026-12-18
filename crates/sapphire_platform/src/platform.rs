@@ -44,6 +44,9 @@ pub enum PlatformError {
     /// The OS wouldn't set up the app's audio; it can run on without sound.
     #[error("the audio session: {0}")]
     AudioSession(String),
+    /// Linux has no absolute data directory or home to put the user's files in.
+    #[error("neither XDG_DATA_HOME nor HOME names an absolute directory")]
+    NoUserDirectory,
     /// A platform directory couldn't be created.
     #[error("cannot create {}", path.display())]
     Io {

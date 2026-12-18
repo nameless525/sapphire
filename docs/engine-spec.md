@@ -1380,7 +1380,7 @@ Each module below follows the same template:
   - Apple: create a Metal view with `SDL_Metal_CreateView`, get its layer with `SDL_Metal_GetLayer`, and pass it to wgpu as `SurfaceTargetUnsafe::CoreAnimationLayer`.
 - **File system.** A virtual file system with two roots:
   - `pkg://` is read-only: pack files from the install directory, app bundle or downloaded-content directory.
-  - `user://` is writable: `SDL_GetPrefPath`, holding settings, saves, the pipeline cache and logs.
+  - `user://` holds settings and saves. Linux uses an absolute `XDG_DATA_HOME` or `$HOME/.local/share`, then the organization and app name. Other platforms use `SDL_GetPrefPath`. The platform checks directory creation before returning the path. Pipeline caches and logs use `cache_dir`.
   - Packs are opened with positioned reads (`read_at` on Unix, `seek_read` on Windows). On Android, ship only a small boot pack inside the APK and read it through `SDL_IOFromFile`, which handles APK assets. Main packs live as normal files in app storage.
   - **M5 (Decision, [m5-plan.md](m5-plan.md) §3, "No memory mapping"):** packs aren't memory-mapped, and stay so: a mount reads the header and table, and each asset is one ranged read of its blocks. Only assets stored raw would gain, and textures are zstd. This section first planned mapping where the OS allows.
 - **Async IO.** One IO thread with a priority queue (critical, high, normal, prefetch), cancellation, and completion callbacks into the job system. io_uring and DirectStorage are *later*, and only if profiling demands them.

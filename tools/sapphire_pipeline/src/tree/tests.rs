@@ -190,6 +190,41 @@ fn the_skeleton_branches_and_thins_by_the_pipe_model() {
     }
 }
 
+#[test]
+fn coincident_nodes_share_the_widest_ring_and_a_collapsed_tree_is_refused() {
+    use grow::{Node, Skeleton};
+
+    let species = &species()[0];
+    let mut skeleton = Skeleton {
+        nodes: vec![
+            Node { position: Vec3::ZERO, parent: None, radius: 0.2 },
+            Node { position: Vec3::ZERO, parent: Some(0), radius: 0.1 },
+            Node { position: Vec3::Y, parent: Some(1), radius: 0.08 },
+        ],
+        height: 1.0,
+        center: Vec3::Y,
+    };
+    let wood = mesh::wood(species, &skeleton);
+    assert!((Vec3::from(wood.positions[0]).length() - 0.2).abs() < 1e-6);
+    assert!(wood.positions.iter().chain(&wood.normals).flatten().all(|v| v.is_finite()));
+    let bytes = mesh::tree_glb(species, 0, &skeleton).unwrap();
+    import::gltf::import_slice(&bytes, None).unwrap();
+    skeleton.nodes[2].position = Vec3::ZERO;
+    let error = mesh::tree_glb(species, 0, &skeleton).unwrap_err();
+    assert!(error.to_string().contains(BARK_SLOT), "{error}");
+}
+
+#[test]
+fn a_strand_atlas_needs_room_for_the_clear_border_and_its_leaves() {
+    let willow = species().into_iter().find(|s| s.leaves.brush == Brush::Strand).unwrap();
+    for side in [2, 8, 16] {
+        let error = atlas::atlas_png(&willow, side).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+    let image = image::load_from_memory(&atlas::atlas_png(&willow, 128).unwrap()).unwrap().to_rgba8();
+    assert!(image.pixels().any(|pixel| pixel[3] > 128));
+}
+
 /// The atlas's cells are clear at their borders, so no sample or mip reaches a neighbour's leaves, and
 /// painted inside: neither a speck nor a filled square.
 #[test]

@@ -24,9 +24,21 @@ pub const STRAND_ASPECT: f32 = 4.0;
 /// `species` at age `age`, grown as `skeleton`, as a binary glTF.
 /// Refuses an age that cannot fill both material slots.
 pub fn tree_glb(species: &TreeSpecies, age: usize, skeleton: &Skeleton) -> Result<Vec<u8>, TreeError> {
+    let name = format!("{}_{}", species.name, species.ages[age].name);
+    if skeleton.nodes.is_empty()
+        || skeleton
+            .nodes
+            .iter()
+            .enumerate()
+            .any(|(i, node)| node.parent.is_some_and(|parent| parent as usize >= i))
+    {
+        return Err(TreeError::Model {
+            name,
+            why: "expected a root and parents before their children".into(),
+        });
+    }
     let wood = wood(species, skeleton);
     let leaves = cards(species, age, skeleton);
-    let name = format!("{}_{}", species.name, species.ages[age].name);
     slots_glb(&name, &[(BARK_SLOT, &wood), (LEAVES_SLOT, &leaves)])
 }
 
@@ -85,15 +97,23 @@ pub(crate) fn wood(species: &TreeSpecies, skeleton: &Skeleton) -> Geometry {
         }
         // From the parent's position (inside the parent), at the start's radius.
         let mut points = Vec::new();
-        let mut radii = Vec::new();
+        let mut radii = Vec::<f32>::new();
         if let Some(parent) = nodes[start as usize].parent {
             points.push(nodes[parent as usize].position);
             radii.push(nodes[start as usize].radius);
         }
         let mut at = Some(start);
         while let Some(node) = at.filter(|&node| nodes[node as usize].radius >= wood.thinnest) {
-            points.push(nodes[node as usize].position);
-            radii.push(nodes[node as usize].radius);
+            let sample = nodes[node as usize];
+            // A coincident run has one ring at its widest radius. A chain
+            // with no direction left contributes no bark.
+            if points.last() == Some(&sample.position) {
+                let radius = radii.last_mut().expect("one radius per point");
+                *radius = radius.max(sample.radius);
+            } else {
+                points.push(sample.position);
+                radii.push(sample.radius);
+            }
             at = main[node as usize];
         }
         if points.len() < 2 {

@@ -1299,6 +1299,35 @@ mod panes {
     }
 
     #[test]
+    fn a_number_held_across_save_or_undo_restarts_one_step() {
+        for boundary in ["Save", "Undo"] {
+            let dir = TestDir::new("drag_boundary");
+            let path = dir.write("hit_heavy.cue.ron", CUE);
+            let mut editor = editor(&dir, Some(&path));
+            run(
+                &mut editor,
+                &dir,
+                r#"OpenPane(Properties), Begin("edit 0"),
+                SetProperty(path: "volume_db[0]", value: "-2.80")"#,
+            );
+            run(&mut editor, &dir, boundary);
+            let saved = text_of(&editor);
+            assert_same(&saved, &file(&path), boundary);
+            run(
+                &mut editor,
+                &dir,
+                r#"Begin("edit 0"),
+                SetProperty(path: "volume_db[0]", value: "-2.70"),
+                SetProperty(path: "volume_db[0]", value: "-2.60"),
+                SetProperty(path: "volume_db[0]", value: "-2.50"), End"#,
+            );
+            assert_ne!(text_of(&editor), saved);
+            run(&mut editor, &dir, "Undo");
+            assert_same(&text_of(&editor), &saved, "one step after the boundary");
+        }
+    }
+
+    #[test]
     fn properties_edit_a_document_the_editor_knows_nothing_of() {
         let dir = TestDir::new("properties");
         let path = dir.write("hit_heavy.cue.ron", CUE);

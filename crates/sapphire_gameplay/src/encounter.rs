@@ -646,6 +646,13 @@ impl SimZone {
         }
     }
 
+    /// After [`Self::left`], these are the only ways this row can differ from its initial state.
+    pub(crate) fn has_parked_progress(&self) -> bool {
+        self.latest_checkpoint().is_some()
+            || self.triggers.iter().any(|trigger| trigger.fires != 0)
+            || self.encounters.iter().any(|encounter| encounter.phase != EncounterPhase::Waiting)
+    }
+
     /// What goes in a simulation's `tables_hash`.
     pub(crate) const fn tables(&self) -> u64 {
         self.tables

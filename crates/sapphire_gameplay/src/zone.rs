@@ -21,8 +21,8 @@
 //! **What pins it:** every row's digest goes in [`Simulation::tables_hash`](crate::Simulation::tables_hash),
 //! so a replay refuses to start on zones that aren't the ones it recorded, and from the first entry the
 //! current zone's goes in [`Simulation::checksum`](crate::Simulation::checksum), so the first tick a run
-//! differs at says so if it's in another. A simulation with an empty shelf hashes what it always did, so no
-//! recorded replay moved for any of this.
+//! differs at says so if it's in another. A parked row contributes its progress, if any. A shelf
+//! with no parked progress therefore keeps its original checksum layout.
 //!
 //! Nothing here runs in a step, so the shelf and a swap may allocate, but for [`TerrainHeights::height_at`],
 //! which a navmesh's ground polygons read in the step (M6 W12c) and which allocates nothing: a binary search
@@ -1003,10 +1003,19 @@ impl ZoneShelf {
         }
     }
 
-    /// For the state checksum: which zone it's in, once it's in one.
+    /// The active zone's identity and any progress that will return on a later entry. The active
+    /// zone's state is written separately, while its row holds no [`SimZone`].
     pub(crate) fn write_state(&self, hasher: &mut StateHasher) {
         if let Some(zone) = self.current.and_then(|current| self.row(current)) {
             hasher.u64(zone.digest);
+        }
+        for (index, row) in self.rows.iter().enumerate() {
+            let Some(parked) = row.as_ref().and_then(ZoneGround::zone) else { continue };
+            if parked.has_parked_progress() {
+                hasher.bytes(b"parked");
+                hasher.u32(index as u32);
+                parked.write_state(hasher);
+            }
         }
     }
 }

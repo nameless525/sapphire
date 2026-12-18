@@ -386,9 +386,19 @@ impl TerrainShape {
     pub fn validate(&self) -> Result<(), TerrainError> {
         let steps = self.cell_size / self.spacing;
         let real = self.spacing > 0.0 && steps.fract() == 0.0 && (2.0..=4096.0).contains(&steps);
-        // Written so a NaN end is refused too.
-        let ordered = self.height_min < self.height_max;
-        if !real || self.cells.contains(&0) || !ordered {
+        let span = self.height_max - self.height_min;
+        let samples_fit = self
+            .cells
+            .iter()
+            .all(|cells| cells.checked_mul(steps as u32).and_then(|count| count.checked_add(1)).is_some());
+        if !real
+            || self.cells.contains(&0)
+            || !span.is_finite()
+            || span <= 0.0
+            || !samples_fit
+            || self.cells[0].checked_mul(self.cells[1]).is_none()
+            || !self.corner().into_iter().chain(self.far()).all(f32::is_finite)
+        {
             return Err(TerrainError::Shape(*self));
         }
         Ok(())

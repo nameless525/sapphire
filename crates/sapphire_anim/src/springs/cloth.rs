@@ -90,7 +90,7 @@ pub enum ClothError {
     EmptyChain(String),
     #[error("a sheet needs at least {needs} chains, and this one has {has}")]
     TooFewChains { has: usize, needs: usize },
-    #[error("{field} is {value}, where it must be 0 or more")]
+    #[error("{field} is {value}, where it must be nonnegative and finite at every substep rate")]
     BadCompliance { field: &'static str, value: f32 },
 }
 
@@ -214,7 +214,10 @@ impl SpringBones {
             for (field, value) in
                 [("lateral_compliance", sheet.lateral_compliance), ("bend_compliance", sheet.bend_compliance)]
             {
-                if !(value >= 0.0 && value.is_finite()) {
+                // A quality change can increase the rate after binding. The scaled
+                // XPBD coefficient must stay finite even at the shortest step.
+                let max_rate = (SPRING_TICK_HZ * super::Substeps::Four.count()) as f32;
+                if !(value >= 0.0 && (value * (max_rate * max_rate)).is_finite()) {
                     return Err(ClothError::BadCompliance { field, value });
                 }
             }

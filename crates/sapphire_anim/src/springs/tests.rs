@@ -552,6 +552,21 @@ fn the_anchor_inertia_is_the_share_of_the_anchors_motion_chains_feel() {
     assert!(all > some * 1.2, "and with all it swings more: {all} m against {some}");
 }
 
+#[test]
+fn nonfinite_tuning_preserves_each_previous_value() {
+    let mut springs = Character::new(&hair(), Substeps::Two).springs;
+    springs.set_tuning(SpringTuning {
+        root_inertia: 0.5,
+        anchor_inertia: f32::NAN,
+        swing_limit: f32::INFINITY,
+        bend_limit: f32::NAN,
+    });
+    assert_eq!(springs.tuning, SpringTuning { root_inertia: 0.5, ..SpringTuning::VRM });
+    springs.set_tuning(SpringTuning { root_inertia: f32::NAN, ..SpringTuning::VRM });
+    assert_eq!(springs.tuning.root_inertia, 0.5);
+    assert!(springs.swing_cone.cos.is_finite() && springs.bend_cone.cos.is_finite());
+}
+
 /// The tuned step holds what the clock promises: 30, 60 and 120 Hz draw about the same hair.
 #[test]
 fn the_tuning_keeps_to_the_rates() {
@@ -1106,6 +1121,13 @@ fn a_fast_capsule_never_passes_through_hair() {
     // Across the capsule's length, as an arm sweeping past a strand end on.
     let shape = ColliderShape::Capsule { offset: [0.0, -0.1, 0.0], radius, tail: [0.0, 0.1, 0.0] };
     a_fast_pass_stays_out(shape, radius + 0.01);
+}
+
+#[test]
+fn a_point_crossing_a_point_has_no_surface_contact() {
+    let point = Placed { start: Vec3::ZERO, axis: Vec3::ZERO, radius: 0.0 };
+    assert_eq!(contact(-Vec3::X, Vec3::X, &point, &point, 0.0), None);
+    assert!(contact(-Vec3::X, Vec3::X, &point, &point, 0.1).is_some());
 }
 
 /// The path test is what stops a fast collider stepping over a tail: a discrete test at the sub-step's

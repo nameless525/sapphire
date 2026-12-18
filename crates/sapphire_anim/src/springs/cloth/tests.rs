@@ -587,6 +587,10 @@ fn a_sheet_that_cant_be_worn_is_refused() {
             ClothSheet { bend_compliance: -1.0, ..sheet(&["skirt 0", "skirt 1"], false) },
             ClothError::BadCompliance { field: "bend_compliance", value: -1.0 },
         ),
+        (
+            ClothSheet { lateral_compliance: f32::MAX, ..sheet(&["skirt 0", "skirt 1"], false) },
+            ClothError::BadCompliance { field: "lateral_compliance", value: f32::MAX },
+        ),
     ];
     for (sheet, error) in refused {
         assert_eq!(springs.set_cloth(rig, &[sheet]), Err(error));

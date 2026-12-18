@@ -927,6 +927,9 @@ impl Placed {
 #[inline]
 fn contact(from: Vec3, to: Vec3, was: &Placed, now: &Placed, hit_radius: f32) -> Option<Vec3> {
     let reach = now.radius + hit_radius;
+    if reach <= 0.0 {
+        return None;
+    }
     let square = reach * reach;
     let nearest = now.nearest(to);
     let end = to - nearest;
@@ -1485,11 +1488,14 @@ impl SpringBones {
     }
 
     /// Takes `tuning` from now on. [`SpringTuning::VRM`] is VRM's step as it is written.
+    /// Each nonfinite setting leaves its previous value in effect.
     pub fn set_tuning(&mut self, tuning: SpringTuning) {
+        let finite = |next: f32, previous| if next.is_finite() { next } else { previous };
         let tuning = SpringTuning {
-            root_inertia: tuning.root_inertia.clamp(0.0, 1.0),
-            anchor_inertia: tuning.anchor_inertia.clamp(0.0, 1.0),
-            ..tuning
+            root_inertia: finite(tuning.root_inertia, self.tuning.root_inertia).clamp(0.0, 1.0),
+            anchor_inertia: finite(tuning.anchor_inertia, self.tuning.anchor_inertia).clamp(0.0, 1.0),
+            swing_limit: finite(tuning.swing_limit, self.tuning.swing_limit),
+            bend_limit: finite(tuning.bend_limit, self.tuning.bend_limit),
         };
         if self.tuning != tuning {
             self.wake();

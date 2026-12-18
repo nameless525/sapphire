@@ -1138,6 +1138,8 @@ pub struct ArenaActors {
     ultimate_cost: u32,
     /// Whether the player's lock-on is on.
     locked_on: bool,
+    /// Live bindings resolve Hold or Toggle into a level. Older scripts and replays send pulses.
+    lock_on_level: bool,
     /// The world, retained-storage run and tick last followed. None before observing a fight.
     followed_run: Option<(WorldId, u64, u64)>,
     /// How far the graphs' clocks run ahead of the fighters' own under a timeline's hold, in ticks: what a
@@ -1187,6 +1189,7 @@ impl ArenaActors {
             shown: None,
             ultimate_cost: 0,
             locked_on: false,
+            lock_on_level: false,
             followed_run: None,
             held: 0.0,
             follows: shot == ArenaShot::Follow,
@@ -1755,6 +1758,14 @@ impl ArenaActors {
         (self.camera.as_mut().map(|camera| &mut camera.director), &self.seen, &self.kinds)
     }
 
+    /// Selects the meaning of the lock-on action before following a run.
+    pub(crate) fn set_lock_on_level(&mut self, level: bool) {
+        if self.lock_on_level != level {
+            self.lock_on_level = level;
+            self.set_lock_on(false);
+        }
+    }
+
     /// Holds the line from the player to whoever the soft lock has, or lets go: the director's own rig,
     /// which blends in and out over its own half-life.
     pub(crate) fn set_lock_on(&mut self, on: bool) {
@@ -1863,10 +1874,13 @@ impl ArenaActors {
         self.shown = shown;
         self.boss = shown.and_then(|shown| boss_bar(simulation, shown));
         self.party = party_values(simulation);
-        // The press rather than the hold: a button that's held stays locked, and pressing again lets go.
-        let pressed = self.seen[0].is_some_and(|player| player.controls.pressed().contains(Buttons::LOCK_ON));
-        if stepped && pressed {
-            self.set_lock_on(!self.locked_on);
+        if stepped {
+            let controls = self.seen[0].map(|player| player.controls);
+            if self.lock_on_level {
+                self.set_lock_on(controls.is_some_and(|c| c.current.buttons.contains(Buttons::LOCK_ON)));
+            } else if controls.is_some_and(|c| c.pressed().contains(Buttons::LOCK_ON)) {
+                self.set_lock_on(!self.locked_on);
+            }
         }
         came_in
     }
@@ -3297,8 +3311,8 @@ mod tests {
         assert!(!actors.graph_input(0, 1.0).expect("a fight").cut);
     }
 
-    /// The player's lock-on button turns the director's rig on, on the press, and off on the next; a
-    /// held button stays where it is, and a new fight keeps it.
+    /// Legacy recordings send pulses. Live bindings resolve both Hold and Toggle to the level
+    /// that should be displayed, so a falling edge turns the rig off.
     #[test]
     fn the_lock_on_button_turns_the_directors_rig() {
         use sapphire_gameplay::{ActorActions, TickActions};
@@ -3329,6 +3343,22 @@ mod tests {
         step(&mut actors, Buttons::LOCK_ON);
         assert!(!actors.locked_on);
         assert!(wanted(&mut actors, &mut world) < 0.01);
+
+        actors.set_lock_on_level(true);
+        for _ in 0..2 {
+            step(&mut actors, Buttons::LOCK_ON);
+            step(&mut actors, Buttons::LOCK_ON);
+            assert!(wanted(&mut actors, &mut world) > 0.99);
+            step(&mut actors, Buttons::NONE);
+            assert!(wanted(&mut actors, &mut world) < 0.01);
+        }
+        step(&mut actors, Buttons::LOCK_ON);
+        actors.set_lock_on_level(false);
+        assert!(!actors.locked_on, "a live latch must not carry into a pulse recording");
+        step(&mut actors, Buttons::NONE);
+        step(&mut actors, Buttons::LOCK_ON);
+        step(&mut actors, Buttons::NONE);
+        assert!(actors.locked_on);
     }
 
     /// What a canvas is asked to draw, whatever it is.

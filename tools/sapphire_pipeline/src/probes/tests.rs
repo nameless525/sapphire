@@ -793,7 +793,7 @@ fn procedural_maps_tint_light_and_keep_their_texels_in_impostors() {
     let path = scratch.path().join("bark.surface.ron");
     let map = AssetId::from_bytes([1; 16]);
     let settings = ImportSettings::ProceduralTexture(crate::procedural::ProceduralSettings {
-        max_size: crate::texture::MaxSize { desktop: None, mobile: std::num::NonZeroU32::new(16) },
+        max_size: texture::MaxSize { desktop: None, mobile: std::num::NonZeroU32::new(16) },
         ..Default::default()
     });
     for (color, channel) in [("#ff0000", 0), ("#0000ff", 2)] {

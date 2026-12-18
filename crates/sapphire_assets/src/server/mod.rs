@@ -1146,7 +1146,10 @@ impl AssetServer {
             let handle = slot.handle.clone();
             // One that no mounted pack holds has nothing to try again.
             let retry = matches!(slot.state, SlotState::Failed(_)) && slot.entry.is_some();
-            self.raise(key, priority);
+            if priority < slot.priority {
+                self.raise(key, priority);
+                self.admit();
+            }
             if retry {
                 self.resolve(key);
             }
@@ -1351,7 +1354,9 @@ impl AssetServer {
 
     /// Retains a decoded asset before any GPU upload. Loading screens can bind CPU
     /// consumers without advancing the renderer or marking a GPU asset as uploaded.
-    /// `remaining` reads the caller's loading budget before each wait.
+    /// `remaining` reads the caller's loading budget before each wait. Since
+    /// uploads cannot drain here, a held read and its dependencies may exceed
+    /// the admission cap. They count against it until uploaded or released.
     pub fn finish_cpu<T: Asset>(
         &mut self,
         handle: &Handle<T>,
@@ -1367,7 +1372,13 @@ impl AssetServer {
                 LoadState::Loading => {}
             }
             let timeout = remaining();
-            if timeout.is_zero() || !self.wait(timeout) {
+            if timeout.is_zero() {
+                return Err(LoadError::Stalled { id: handle.id() });
+            }
+            if self.slots[handle.key()].held.is_some() {
+                self.admit_dependencies(handle.key());
+            }
+            if !self.wait(timeout) {
                 return Err(LoadError::Stalled { id: handle.id() });
             }
         }

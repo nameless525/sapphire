@@ -351,3 +351,41 @@ fn held_and_admitted_bytes_go_with_what_unmounts() {
     assert_eq!((stats.held_back, stats.admitted), (0, 0), "{stats:?}");
     assert!(handles.iter().all(|handle| matches!(server.state(handle), LoadState::Failed(_))));
 }
+
+#[test]
+fn cpu_preload_reserves_its_read_without_draining_the_upload_queue() {
+    let assets = textures(3);
+    let size = assets[0].size;
+    let (mut server, _) = serve(assets, AssetBudgets { admission: size, ..unlimited() });
+    let one = server.load::<TextureAsset>(id(1)).unwrap();
+    let clock = Stopwatch::start();
+    let left = || Duration::from_secs(10).saturating_sub(clock.elapsed());
+    server.finish_cpu(&one, &left).unwrap();
+    let two = server.load::<TextureAsset>(id(2)).unwrap();
+    let _three = server.load::<TextureAsset>(id(3)).unwrap();
+    assert!(matches!(server.finish_cpu(&two, &|| Duration::ZERO), Err(LoadError::Stalled { .. })));
+    assert_eq!(server.stats().held_back, 2);
+    let bytes = server.finish_cpu(&two, &left).unwrap();
+    assert_eq!(bytes.cooked_bytes(), texture_bytes(8, 8, 2));
+    assert_eq!(server.stats().admitted, 2 * size);
+    assert_eq!(server.stats().held_back, 1);
+    let mut sent = Vec::new();
+    server.upload(record(&mut sent));
+    assert_eq!(sent, [(AssetKind::Texture, id(1)), (AssetKind::Texture, id(2))]);
+    assert_eq!(server.stats().held_back, 0);
+}
+
+#[test]
+fn loading_a_held_asset_again_admits_it_at_the_higher_priority() {
+    let mut assets = textures(3);
+    let size = assets[0].size;
+    assets[1] = packed(id(2), AssetKind::Texture, &texture_bytes(16, 16, 2));
+    let (mut server, _) = serve(assets, AssetBudgets { admission: 2 * size, ..unlimited() });
+    let _one = server.load::<TextureAsset>(id(1)).unwrap();
+    let _big = server.load_with::<TextureAsset>(id(2), LoadPriority::Prefetch).unwrap();
+    let _fit = server.load_with::<TextureAsset>(id(3), LoadPriority::Prefetch).unwrap();
+    assert_eq!(server.stats().held_back, 2);
+    let _again = server.load_with::<TextureAsset>(id(3), LoadPriority::Critical).unwrap();
+    assert_eq!(server.stats().held_back, 1);
+    assert_eq!(server.stats().reads_in_flight, 2);
+}

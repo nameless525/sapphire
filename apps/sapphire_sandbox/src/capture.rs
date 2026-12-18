@@ -9,7 +9,8 @@
 //! draws. That's for a fight beside the renderer on a software GPU: its picture's history isn't the full run's.
 //!
 //! With `SAPPHIRE_CAPTURE_SEQUENCE=<dir>` set, every one of those frames is read back and written to `<dir>`
-//! as `frame-NNNNN.png`, the captured one last: a sequence for `sapphire_testkit flashes` to judge (M4 A3).
+//! (a folder with no PNGs, separate from the capture) as `frame-NNNNN.png`, the captured one last:
+//! a sequence for `sapphire_testkit flashes` to judge (M4 A3).
 //! `--capture-step 1` makes it the fight at 60 fps; frames `--draw-every` loses aren't written.
 //!
 //! `--capture-every <ticks>` (M6 W25) writes a sequence beside the PNG, to judge shimmer, ghosting and pops by: the
@@ -66,6 +67,26 @@ const HISTORY_ONLY_ENV: &str = "SAPPHIRE_CAPTURE_HISTORY_ONLY";
 
 /// The directory a capture writes each of its frames to, for a flash analysis (M4 A3).
 const SEQUENCE_ENV: &str = "SAPPHIRE_CAPTURE_SEQUENCE";
+
+/// The analyser reads every PNG in the directory, including old frames and an extra copy of the last
+/// frame if the ordinary capture is written there too.
+fn prepare_flash_sequence(dir: &Path, capture: &Path) -> Result<(), AppInitError> {
+    std::fs::create_dir_all(dir)?;
+    let output = sapphire_core::path::resolve_existing_prefix(capture)?;
+    if output.parent() == Some(dir.canonicalize()?.as_path()) {
+        return Err(AppInitError::msg(format!("write --capture outside {SEQUENCE_ENV}")));
+    }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+            return Err(AppInitError::msg(format!(
+                "{SEQUENCE_ENV} found {}. Choose a folder without PNGs to avoid mixing sequences",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
 
 /// Where frame `index` of [`SEQUENCE_ENV`]'s sequence goes in `dir`: names that sort in the frames' order.
 fn sequence_frame(dir: &Path, index: u32) -> PathBuf {
@@ -341,7 +362,7 @@ pub(crate) fn run(
     let history_only = history_only_requested(std::env::var_os(HISTORY_ONLY_ENV).as_deref())?;
     let every_frame = std::env::var_os(SEQUENCE_ENV).map(PathBuf::from);
     if let Some(dir) = &every_frame {
-        std::fs::create_dir_all(dir)?;
+        prepare_flash_sequence(dir, path)?;
     }
     let sequence = every.map(|every| Sequence { path, every, step: frames.step, ticks, count: frames.count });
     let (mut kept, mut settled_between) = (0_u32, 0_u32);
@@ -835,6 +856,25 @@ mod tests {
         assert_eq!(kept(7, 90, (2, 6), 6), named(&[78, 84, 90]), "by tick, not by frame");
         assert_eq!(kept(4, 90, (1, 1), 3), named(&[87, 88, 89, 90]), "every frame");
         assert_eq!(kept(4, 90, (1, 2), 8), named(&[88, 90]), "none of the overlay's warm-up");
+    }
+
+    #[test]
+    fn flash_frames_never_mix_with_the_capture_or_a_previous_run() {
+        let root = std::env::temp_dir().join(format!("sapphire-flash-sequence-{}", std::process::id()));
+        let dir = root.join("frames");
+        let capture = root.join("last.png");
+        prepare_flash_sequence(&dir, &capture).unwrap();
+        assert!(prepare_flash_sequence(&dir, &dir.join("../frames/last.png")).is_err());
+        std::fs::write(dir.join("readme.txt"), "notes").unwrap();
+        prepare_flash_sequence(&dir, &capture).unwrap();
+        for index in 0..60 {
+            std::fs::write(sequence_frame(&dir, index), [index as u8]).unwrap();
+            assert!(prepare_flash_sequence(&dir, &capture).is_err());
+        }
+        for index in 0..60 {
+            assert_eq!(std::fs::read(sequence_frame(&dir, index)).unwrap(), [index as u8]);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A folder that holds frames of this name that a sequence wouldn't write over stops it, naming the first (M6

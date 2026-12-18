@@ -168,8 +168,9 @@ struct Names<'d, 'a> {
     headers: &'d [UnitHeader<Reader<'a>>],
     /// Units parsed to follow a reference into them, by their offset.
     units: RefCell<HashMap<usize, Rc<Unit<'a>>>>,
-    /// By the entry's offset in `.debug_info`.
-    cache: RefCell<HashMap<usize, Option<Rc<str>>>>,
+    /// A lookup at the reference limit can find only the entry's plain name. Never
+    /// reuse that answer for a caller with enough depth left to reach the linkage name.
+    cache: RefCell<HashMap<(usize, u32), Option<Rc<str>>>>,
 }
 
 impl<'a> Names<'_, 'a> {
@@ -181,7 +182,7 @@ impl<'a> Names<'_, 'a> {
         entry: &gimli::DebuggingInformationEntry<Reader<'a>>,
         depth: u32,
     ) -> anyhow::Result<Option<Rc<str>>> {
-        let key = entry.offset().to_debug_info_offset(&unit.header).map(|offset| offset.0);
+        let key = entry.offset().to_debug_info_offset(&unit.header).map(|offset| (offset.0, depth));
         if let Some(key) = key
             && let Some(name) = self.cache.borrow().get(&key)
         {

@@ -205,12 +205,6 @@ impl Dump {
                 func.name.clone_from(public);
             }
         }
-        // A public symbol inside a function names the same code worse.
-        let mut covered = self.functions.iter().map(|(&start, func)| start..start + func.size).peekable();
-        self.publics.retain(|&address, _| {
-            while covered.next_if(|range| range.end <= address).is_some() {}
-            covered.peek().is_none_or(|range| !range.contains(&address))
-        });
         // Functions may overlap (identical code folded, or a DWARF error): each ends where the next starts.
         let starts: Vec<u64> = self.functions.keys().copied().collect();
         for (index, (&start, func)) in self.functions.iter_mut().enumerate() {
@@ -218,6 +212,12 @@ impl Dump {
                 func.size = func.size.min(next - start);
             }
         }
+        // A public symbol inside a function names the same code worse.
+        let mut covered = self.functions.iter().map(|(&start, func)| start..start + func.size).peekable();
+        self.publics.retain(|&address, _| {
+            while covered.next_if(|range| range.end <= address).is_some() {}
+            covered.peek().is_none_or(|range| !range.contains(&address))
+        });
         for (&start, func) in &self.functions {
             let end = start + func.size;
             writeln!(out, "FUNC {start:x} {:x} 0 {}", func.size, one_line(&func.name))?;
@@ -368,6 +368,12 @@ mod tests {
         dump.add_public(0x10, "_ZN1a5outer17h0123456789abcdefE");
         dump.add_public(0x50, "_ZN1a5after17h0123456789abcdefE");
         dump.add_public(0x60, "_ZN1a4last17h0123456789abcdefE");
+        // The overlapping range originally reaches 0x90 but is clamped to 0x78 by the next.
+        // A public after the second range lies outside the final coverage of both.
+        dump.add_function(0x70..0x90, "overlap", &[], &[]);
+        dump.add_function(0x78..0x80, "short", &[], &[]);
+        dump.add_public(0x7c, "inside");
+        dump.add_public(0x88, "outside");
         let module = Module {
             format: Format::Elf,
             arch: "arm64",
@@ -389,7 +395,10 @@ INLINE 0 2 0 0 18 c
 20 4 9 0
 FUNC 24 1c 0 a::next
 FUNC 50 8 0 a::after
+FUNC 70 8 0 overlap
+FUNC 78 8 0 short
 PUBLIC 60 0 a::last
+PUBLIC 88 0 outside
 ";
         assert_eq!(text, expected);
     }

@@ -2191,9 +2191,7 @@ impl ArenaActors {
             // Input accumulates between presentations. A skipped surface frame still ends that
             // interval, or a held stick can apply seconds of motion on the first frame back.
             let Some(aspect) = aspect else {
-                camera.dt = 0.0;
-                camera.look = Vec2::ZERO;
-                camera.zoom = 0.0;
+                camera.discard_input();
                 return;
             };
             // A traversal mode's rig takes the view while it lasts, from the framing rigs.
@@ -2222,10 +2220,6 @@ impl ArenaActors {
             let mut view = world.resource_mut::<OrbitCamera>();
             view.set_pose(pose.eye, pose.rotation, pose.fov_y);
             view.set_shake(Vec3::ZERO, Vec3::ZERO);
-        } else if let Some(camera) = &mut self.camera {
-            // This frame had no drawable surface. A later frame gets its own elapsed
-            // time and input, even after a long stretch of skipped surface acquisitions.
-            camera.discard_input();
         }
     }
 

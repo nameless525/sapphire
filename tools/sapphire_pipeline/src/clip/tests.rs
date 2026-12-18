@@ -452,7 +452,7 @@ fn the_reconstruction_stays_within_the_stated_bound() {
 /// the other's skin. It's an error wherever a joint being shared has one, and only there.
 #[test]
 fn a_name_two_joints_share_cant_share_a_rig() {
-    use super::source::{RigMismatch, joint_remap};
+    use super::source::{RigMismatch, joint_remap, joint_remap_cut};
 
     let joint = |name: &str, parent: Option<u16>, x: f32| Joint {
         name: name.to_owned(),
@@ -487,6 +487,16 @@ fn a_name_two_joints_share_cant_share_a_rig() {
     ];
     for (name, source, shared, expected) in rows {
         assert_eq!(joint_remap(source, &Skeleton::new(shared)), expected, "{name}");
+    }
+    let cut = ["part".to_owned()];
+    let root = Skeleton::new(&one[..1]);
+    assert_eq!(joint_remap_cut(&one, &root, &cut).unwrap(), [Some(0), None]);
+    let kept = Skeleton::new(&one);
+    for (source, shared) in [(&twins, &root), (&one, &kept), (&twins, &kept)] {
+        assert_eq!(
+            joint_remap_cut(source, shared, &cut),
+            Err(RigMismatch::AmbiguousName { joint: "part".into() })
+        );
     }
 }
 

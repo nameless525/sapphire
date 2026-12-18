@@ -336,7 +336,8 @@ pub struct Recipe {
 /// mesh cooks to the same bytes on x86-64 and AArch64 (M4 C6).
 /// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
 /// 9: distinguish a merged mesh by the generated material IDs it binds.
-pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 9 };
+/// 10: check dropped joint names before cutting a shared skin.
+pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 10 };
 
 /// What a source's skeleton's ID is derived from.
 pub const SKELETON: &str = sapphire_assets::skeleton::SKELETON_SUB_ASSET;
@@ -6479,6 +6480,8 @@ fn import_mesh(
     let remap = shared
         .map(|(shared, cut)| {
             let skin = mesh.skin.as_mut().ok_or_else(|| clip_error(ClipCookError::NoSkeleton))?;
+            clip::source::check_cut_names(&skin.joints, shared, cut)
+                .map_err(|source| clip_error(source.into()))?;
             skeleton::cut_shared(skin, cut);
             joint_remap(&skin.joints, shared).map_err(|source| clip_error(source.into()))
         })

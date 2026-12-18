@@ -218,6 +218,35 @@ pub fn joint_remap(joints: &[Joint], shared: &Skeleton) -> Result<Vec<u16>, RigM
         .collect()
 }
 
+/// A name used for a dropped joint must identify one joint on each side. Check this
+/// before removing anything, while both the kept and dropped names are still known.
+pub(crate) fn check_cut_names(
+    joints: &[Joint],
+    shared: &Skeleton,
+    cut: &[String],
+) -> Result<(), RigMismatch> {
+    if cut.is_empty() {
+        return Ok(());
+    }
+    let mut dropped = HashMap::new();
+    for name in cut {
+        dropped.entry(name).and_modify(|unique| *unique = false).or_insert(true);
+    }
+    for name in &shared.names {
+        if let Some(unique) = dropped.get_mut(name) {
+            *unique = false;
+        }
+    }
+    for joint in joints {
+        if let Some(unique) = dropped.get_mut(&joint.name)
+            && !std::mem::take(unique)
+        {
+            return Err(RigMismatch::AmbiguousName { joint: joint.name.clone() });
+        }
+    }
+    Ok(())
+}
+
 /// [`joint_remap`] onto a skeleton its cook cut (M6 C8, [`crate::skeleton`]): a joint named in `cut`,
 /// the joints that cook's cut dropped from the owner, maps to `None` and its keys are ignored
 /// ([`remap_cut_tracks`]). Everything else is held as [`joint_remap`] holds it, so a joint of the source
@@ -227,6 +256,7 @@ pub fn joint_remap_cut(
     shared: &Skeleton,
     cut: &[String],
 ) -> Result<Vec<Option<u16>>, RigMismatch> {
+    check_cut_names(joints, shared, cut)?;
     let dropped: Vec<bool> = joints.iter().map(|joint| cut.contains(&joint.name)).collect();
     // The rest, as a skeleton of their own: a kept joint under a dropped one keeps that parent's name, so
     // its parent is wrong in the shared skeleton, as it would be anyway.

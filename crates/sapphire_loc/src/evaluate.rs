@@ -31,7 +31,7 @@ enum Bound<'a> {
 /// What a select chooses by.
 enum Selection<'a> {
     Text(&'a str),
-    Number { decimal: Decimal, value: f64 },
+    Number { decimal: Decimal, exact: Option<f64> },
     Nothing,
 }
 
@@ -162,8 +162,9 @@ impl<'a, 'o> Walk<'a, 'o> {
                 .find(|variant| matches!(variant.key, VariantKey::Name(name) if table.str(name) == *text)),
             // An exact number before a plural category, wherever each is written: `[0]` after `[other]`
             // still means zero.
-            Selection::Number { decimal, value } => {
-                let exact = variants.iter().find(|variant| variant.key == VariantKey::Number(*value));
+            Selection::Number { decimal, exact } => {
+                let exact = exact
+                    .and_then(|key| variants.iter().find(|variant| variant.key == VariantKey::Number(key)));
                 exact.or_else(|| {
                     let category = plural_name(loaded.plurals.category_for(decimal));
                     variants.iter().find(|variant| {
@@ -194,7 +195,10 @@ impl<'a, 'o> Walk<'a, 'o> {
             // A term's attribute, whose plain text is what's chosen by.
             Expression::Term { key, .. } => {
                 let found = self.localizer.find_semantic(link, table.str(key));
-                let Some((holder, entry)) = found else { return Selection::Nothing };
+                let Some((holder, entry)) = found else {
+                    count(&self.localizer.counters().unknown_keys);
+                    return Selection::Nothing;
+                };
                 match (entry.pattern, self.localizer.link(holder)) {
                     (Pattern::Plain(span), Some(loaded)) => Selection::Text(loaded.semantic().str(span)),
                     _ => Selection::Nothing,
@@ -213,7 +217,11 @@ impl<'a, 'o> Walk<'a, 'o> {
         match bound(name, scope, format) {
             Some(Bound::Text(text)) => Selection::Text(text),
             Some(Bound::Integer(value, format)) => {
-                Selection::Number { decimal: integer_decimal(value, format), value: value as f64 }
+                // Keys use f64. Only compare an integer that survives the conversion.
+                // A wider round trip catches i64::MAX rounding up and saturating back.
+                let key = value as f64;
+                let exact = (key as i128 == i128::from(value)).then_some(key);
+                Selection::Number { decimal: integer_decimal(value, format), exact }
             }
             Some(Bound::Float(value, format)) => number_selection(value, format),
             // It still chooses, by the default, but it's counted as one shown would be.
@@ -262,7 +270,8 @@ fn bound<'a>(name: &str, scope: Scope<'a>, explicit: Option<NumberFormat>) -> Op
 }
 
 fn number_selection<'a>(value: f64, format: NumberFormat) -> Selection<'a> {
-    float_decimal(value, format).map_or(Selection::Nothing, |decimal| Selection::Number { decimal, value })
+    float_decimal(value, format)
+        .map_or(Selection::Nothing, |decimal| Selection::Number { decimal, exact: Some(value) })
 }
 
 fn integer_decimal(value: i64, format: NumberFormat) -> Decimal {
@@ -326,6 +335,7 @@ mod tests {
             assert_eq!(show(42.125, digits), "42.125");
             assert_eq!(show(-42.125, digits), "-42.125");
         }
+        assert_eq!(show(1e12, 20), show(1e12, 0));
         assert_eq!(show(1.005, 2), "1.01");
         assert_eq!(show(-2.005, 2), "-2.01");
         assert_eq!(show(-0.0001, 2), "0");

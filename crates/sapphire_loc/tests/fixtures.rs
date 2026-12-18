@@ -491,3 +491,34 @@ fn tags_match_across_case_and_invalid_voice_settings_are_atomic() {
     assert_eq!(loc.text_locale(), "ja");
     assert_eq!(loc.text("only-english"), "This has no Japanese yet");
 }
+
+#[test]
+fn adjacent_integers_do_not_alias_an_exact_variant() {
+    use sapphire_strings::VariantKey;
+    let mut table = StringTable::read(EN).unwrap();
+    let key = 1_i64 << 53;
+    for variant in &mut table.variants {
+        if variant.key == VariantKey::Number(0.) {
+            variant.key = VariantKey::Number(key as f64);
+        }
+    }
+    let mut loc = localizer("en");
+    loc.install(table).unwrap();
+    let lives = |n| format(&loc, "lives", &[("lives", Value::Integer(n))]);
+    assert_eq!(lives(key), "No lives left");
+    assert_eq!(lives(key + 1), "9,007,199,254,740,993 lives");
+}
+
+#[test]
+fn a_missing_selector_term_is_counted_once_and_keeps_the_default() {
+    let mut table = StringTable::read(EN).unwrap();
+    let key = table.entry("-sword.gender").unwrap().key;
+    table.entries.retain(|entry| entry.key != key);
+    let mut loc = localizer("en");
+    loc.install(table).unwrap();
+    assert_eq!(format(&loc, "sword-taken", &[]), "They are yours");
+    assert_eq!(loc.stats().unknown_keys, 1);
+    loc.install(StringTable::read(EN).unwrap()).unwrap();
+    assert_eq!(format(&loc, "sword-taken", &[]), "It is yours");
+    assert_eq!(loc.stats().unknown_keys, 1);
+}

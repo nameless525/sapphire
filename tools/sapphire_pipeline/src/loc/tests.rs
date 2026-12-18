@@ -444,3 +444,13 @@ label = { -item.kind ->
     tree.write("en/a.ftl", &text.replace("{ kind }", "fruit"));
     tree.cook().unwrap();
 }
+
+#[test]
+fn integral_variant_keys_must_round_trip() {
+    let text = "label = { $n ->\n    [9007199254740993] exact\n   *[other] other\n}\n";
+    let tree = Tree::new("number-key", text, "other = 例\n");
+    let error = tree.failure();
+    assert!(error.contains("9007199254740993"), "{error}");
+    tree.write("en/a.ftl", &text.replace("9007199254740993", "9007199254740992"));
+    tree.cook().unwrap();
+}

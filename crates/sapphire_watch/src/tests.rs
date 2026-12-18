@@ -85,6 +85,23 @@ fn retiring_a_directory_stops_checks_and_keeps_other_watch_ids() {
     assert_eq!(watcher.watch(&other).unwrap(), keep);
 }
 
+#[test]
+fn a_pathless_overflow_recovers_edits_and_deletions_once() {
+    let root = TempDir::new("overflow");
+    let (mut watcher, script) = FileWatcher::scripted(TEST_DEBOUNCE, MAX_WAIT);
+    std::fs::write(root.join("edited"), "old").unwrap();
+    std::fs::write(root.join("deleted"), "old").unwrap();
+    watcher.watch(&root.0).unwrap();
+    std::fs::write(root.join("edited"), "new").unwrap();
+    std::fs::remove_file(root.join("deleted")).unwrap();
+    script.send(Ok(Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan)));
+    let events = poll(&mut watcher, &script).unwrap();
+    assert!(events.errors[0].contains("dropped file events"));
+    assert_eq!(events.changed, ["deleted", "edited"]);
+    script.set_time(ms(2000));
+    assert_eq!(poll(&mut watcher, &script), None);
+}
+
 /// A poll that reported something: when, on the script's time, and the names and errors.
 #[derive(Debug, PartialEq)]
 struct Poll {

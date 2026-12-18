@@ -226,7 +226,7 @@ pub fn check(aab: &Path, expected: &Expected<'_>, tools: &Tools, work: &Path) ->
         download.1
     );
 
-    let printed = workspace::output(Command::new(&tools.keytool).arg("-printcert").arg("-jarfile").arg(aab))?;
+    let printed = workspace::output(&mut print_certificate(&tools.keytool, aab))?;
     let certificate = Certificate::parse(&printed)?;
     ensure!(
         certificate.is_debug() == (expected.key == Key::Debug),
@@ -236,6 +236,16 @@ pub fn check(aab: &Path, expected: &Expected<'_>, tools: &Tools, work: &Path) ->
         expected.key.name()
     );
     Ok(Checked { apks, badging, key: expected.key, certificate, download, symbols })
+}
+
+/// Only this command needs English field names, even when the JDK defaults to another locale.
+fn print_certificate(keytool: &Path, aab: &Path) -> Command {
+    let mut command = Command::new(keytool);
+    command
+        .args(["-J-Duser.language=en", "-J-Duser.country=US", "-J-Dfile.encoding=UTF-8"])
+        .args(["-printcert", "-jarfile"])
+        .arg(aab);
+    command
 }
 
 /// `--name=<path>`, as bundletool takes paths.
@@ -379,7 +389,7 @@ struct Badging {
     target_sdk: String,
     debuggable: bool,
     launchable: Option<String>,
-    vulkan: bool,
+    vulkan: Option<String>,
     native_code: Vec<String>,
 }
 
@@ -399,8 +409,9 @@ impl Badging {
                 "targetSdkVersion" => badging.target_sdk = quoted(value).collect(),
                 "application-debuggable" => badging.debuggable = true,
                 "launchable-activity" => badging.launchable = attribute(value, "name"),
-                "uses-feature" => {
-                    badging.vulkan |= attribute(value, "name").as_deref() == Some(VULKAN_FEATURE)
+                "uses-feature" if attribute(value, "name").as_deref() == Some(VULKAN_FEATURE) => {
+                    ensure!(badging.vulkan.is_none(), "duplicate {VULKAN_FEATURE}");
+                    badging.vulkan = Some(attribute(value, "version").unwrap_or_default());
                 }
                 "native-code" => badging.native_code = quoted(value).map(str::to_owned).collect(),
                 _ => {}
@@ -428,12 +439,22 @@ impl Badging {
             "its launcher activity is {launchable}, but xtask built {}",
             expected.activity
         );
-        ensure!(self.vulkan, "it doesn't require {VULKAN_FEATURE}");
+        let version =
+            self.vulkan.as_deref().with_context(|| format!("it doesn't require {VULKAN_FEATURE}"))?;
+        let parsed = match version.strip_prefix("0x") {
+            Some(hex) => u32::from_str_radix(hex, 16),
+            None => version.parse(),
+        };
+        ensure!(
+            parsed.ok() == Some(VULKAN_1_1),
+            "expected {VULKAN_FEATURE} version {VULKAN_1_1:#x}, found {version:?}"
+        );
         Ok(())
     }
 }
 
 /// The feature that keeps the game off devices without Vulkan 1.1 (the manifest's `uses-feature`).
+const VULKAN_1_1: u32 = 0x0040_1000;
 const VULKAN_FEATURE: &str = "android.hardware.vulkan.version";
 
 /// The single-quoted strings in `text`, as aapt2 prints values.
@@ -605,6 +626,12 @@ mod tests {
         fails(BADGING.replace("GameActivity'", "OtherActivity'"), "launcher activity");
         fails(BADGING.replace("vulkan.version", "vulkan.level"), "doesn't require");
 
+        fails(BADGING.replace("uses-feature:", "uses-feature-not-required:"), "doesn't require");
+        for version in ["", " version='4194304'", " version='0x402000'", " version='bad'"] {
+            fails(BADGING.replace(" version='4198400'", version), "0x401000");
+        }
+        Badging::parse(&BADGING.replace("4198400", "0x401000")).unwrap().check(&expected()).unwrap();
+
         let split = Badging::parse(
             "package: name='com.example.sapphire.game' split='config.arm64_v8a'\nnative-code: 'arm64-v8a'\n",
         );
@@ -614,6 +641,18 @@ mod tests {
 
     #[test]
     fn reads_the_signer() {
+        let command = print_certificate(Path::new("keytool"), Path::new("game.aab"));
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "-J-Duser.language=en",
+                "-J-Duser.country=US",
+                "-J-Dfile.encoding=UTF-8",
+                "-printcert",
+                "-jarfile",
+                "game.aab",
+            ]
+        );
         let printed = "Signer #1:\n\nSignature:\n\nOwner: C=US, O=Android, CN=Android Debug\n\
             Issuer: C=US, O=Android, CN=Android Debug\nCertificate fingerprints:\n\t SHA1: AA:BB\n\t SHA256: 01:02:03\n";
         let certificate = Certificate::parse(printed).unwrap();

@@ -1700,7 +1700,7 @@ fn textured_materials_sample_through_their_swizzle() {
         linear_at(&read_back(&gpu, &target_texture), size, size.0 as usize / 2)
     };
 
-    // On every device: an uncompressed texture whose swizzle reverses its color channels.
+    // The same texels with their channels reversed and in their original order.
     let reversed = Swizzle([Component::B, Component::G, Component::R, Component::One]);
     let srgb = |c: f32| {
         (if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } * 255.0).round() as u8
@@ -1716,6 +1716,9 @@ fn textured_materials_sample_through_their_swizzle() {
     };
     let texture = GpuTexture::upload(&gpu, &Texture { desc, levels: vec![&texels] }, "reversed").unwrap();
     assert_near(center_color(&texture), [0.2, 0.5, 0.8], "the swizzle reverses the channels");
+    let desc = TextureDesc { swizzle: Swizzle::IDENTITY, ..desc };
+    let rgba = GpuTexture::upload(&gpu, &Texture { desc, levels: vec![&texels] }, "rgba").unwrap();
+    assert_near(center_color(&rgba), [0.8, 0.5, 0.2], "the identity keeps the channels");
 
     // The material checks what it binds: a texture whose swizzle differs from the one it was
     // cooked against, or none at all, is an error.

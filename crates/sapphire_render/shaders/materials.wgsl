@@ -395,12 +395,17 @@ fn material_has_texture(modes: vec4<u32>, slot: u32) -> bool {
     return (modes.x & (1u << slot)) != 0u;
 }
 
+const SWIZZLE_IDENTITY: u32 = 0x688u;
+
 // The logical channels of a texel sampled from texture slot `slot`: A2's swizzle, by the code
 // in the block's `swizzles` (3 bits per component naming its source: 0–3 R, G, B, A, 4 zero,
 // 5 one; see `sapphire_assets::material::swizzle_code`). ASTC stores two-channel data as
 // luminance plus alpha, so without this its normal maps and masks would read (x, x, x, y).
 fn material_swizzle(sampled: vec4<f32>, swizzles: vec4<u32>, slot: u32) -> vec4<f32> {
     let code = (swizzles[slot / 2u] >> (12u * (slot % 2u))) & 0xfffu;
+    if code == SWIZZLE_IDENTITY {
+        return sampled;
+    }
     var logical: vec4<f32>;
     for (var component = 0u; component < 4u; component++) {
         let source = (code >> (3u * component)) & 7u;

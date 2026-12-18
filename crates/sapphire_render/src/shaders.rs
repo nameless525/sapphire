@@ -3129,10 +3129,14 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
 
     #[test]
     fn wgsl_material_constants_match_rust() {
+        use sapphire_assets::material::swizzle_code;
+        use sapphire_assets::texture::Swizzle;
+
         use crate::pipelines::material_binding;
         type M = AnimeCharacterMaterial;
         type P = AnimeCharacterParams;
         let character = validate(Program::AnimeCharacter);
+        assert_eq!(wgsl_u32(&character, "SWIZZLE_IDENTITY"), swizzle_code(Swizzle::IDENTITY));
         let slots = [
             ("CHARACTER_BASE_COLOR", M::BASE_COLOR),
             ("CHARACTER_CONTROL", M::CONTROL),

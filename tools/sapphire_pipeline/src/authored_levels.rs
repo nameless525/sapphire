@@ -43,7 +43,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use glam::Vec3;
+use glam::{Affine3, Mat4, Vec3};
 use sapphire_assets::mesh::{Lod, Submesh, VERTEX_COLOR_NEUTRAL};
 
 #[cfg(doc)]
@@ -113,6 +113,10 @@ pub enum LevelError {
          before)"
     )]
     SameShape { level: u32, before: u32 },
+    #[error(
+        "level {level}'s rest position is nonfinite: check its morphs, joint transforms and inverse binds"
+    )]
+    NonFiniteRest { level: u32 },
     #[error(
         "level {level}'s slot `{slot}` has no {set}, and LOD0's has: the outline would change where the level \
          switches, so export {set} on every level"
@@ -319,6 +323,43 @@ fn bind_remap(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<V
         .collect()
 }
 
+/// Evaluate the surface the renderer sees at rest just for error measurement. Packing still needs the
+/// original bind-space positions and the full morph deltas.
+fn rest_positions(mesh: &ImportedMesh, level: u32) -> Result<Vec<Vec3>, LevelError> {
+    let mut positions: Vec<_> = mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect();
+    for target in &mesh.morph_targets {
+        if target.default_weight != 0.0 {
+            for delta in &target.deltas {
+                positions[delta.vertex as usize] += Vec3::from(delta.position) * target.default_weight;
+            }
+        }
+    }
+    if let Some(skin) = &mesh.skin {
+        let model = crate::clip::rest_model(&sapphire_assets::skeleton::Skeleton::new(&skin.joints));
+        let palette: Vec<_> = skin
+            .binds
+            .iter()
+            .map(|bind| {
+                let inverse = Affine3::from_mat4(Mat4::from_cols_array_2d(&bind.inverse_bind_matrix));
+                model[usize::from(bind.joint)] * inverse
+            })
+            .collect();
+        for (position, weights) in positions.iter_mut().zip(&skin.weights) {
+            let mut rest = Vec3::ZERO;
+            for (&bind, &weight) in weights.binds.iter().zip(&weights.weights) {
+                if weight > 0.0 {
+                    rest += palette[usize::from(bind)].transform_point3(*position) * weight;
+                }
+            }
+            *position = rest;
+        }
+    }
+    if positions.iter().any(|p| !p.is_finite()) {
+        return Err(LevelError::NonFiniteRest { level });
+    }
+    Ok(positions)
+}
+
 /// `lod0` with `levels` (levels 1, 2… in order) after it, each [`check`]ed and renumbered into LOD0's slots,
 /// palette and targets, its triangles a level of [`ImportedMesh::lods`], as the [module docs](self) say. A level
 /// uses no slot the level before left out ([`LevelError::SlotReturns`]), and its shape differs from the level
@@ -341,9 +382,7 @@ pub fn join(mut lod0: ImportedMesh, levels: Vec<ImportedMesh>) -> Result<Importe
             .copied()
             .collect()
     };
-    let positions_of =
-        |mesh: &ImportedMesh| -> Vec<Vec3> { mesh.vertices.iter().map(|v| Vec3::from(v.position)).collect() };
-    let (lod0_positions, lod0_triangles) = (positions_of(&lod0), triangles_of(&lod0));
+    let (lod0_positions, lod0_triangles) = (rest_positions(&lod0, 0)?, triangles_of(&lod0));
     let (mut before_positions, mut before_triangles) = (lod0_positions.clone(), lod0_triangles.clone());
     let mut before_slots = used_slots(&lod0);
     let mut error = 0.0f32;
@@ -354,7 +393,7 @@ pub fn join(mut lod0: ImportedMesh, levels: Vec<ImportedMesh>) -> Result<Importe
             return Err(LevelError::SlotReturns { level: index, slot: slot.clone(), before: index - 1 });
         }
         let binds = bind_remap(&lod0, &level, index)?;
-        let (positions, triangles) = (positions_of(&level), triangles_of(&level));
+        let (positions, triangles) = (rest_positions(&level, index)?, triangles_of(&level));
         let step = deviation(&before_positions, &before_triangles, &positions, &triangles);
         if step == 0.0 {
             return Err(LevelError::SameShape { level: index, before: index - 1 });

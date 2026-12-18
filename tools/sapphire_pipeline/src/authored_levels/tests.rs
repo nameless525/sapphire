@@ -189,6 +189,52 @@ fn the_fixture_cooks_its_levels_verbatim() {
     }
 }
 
+#[test]
+fn authored_error_uses_the_rest_surface_without_baking_it_into_the_vertices() {
+    let (base, levels) = gltf_levels();
+    let bytes = fbx_bytes();
+    for (mut base, mut far) in [
+        (base, levels[0].clone()),
+        (fbx::import_level(&bytes, 0).unwrap(), fbx::import_level(&bytes, 1).unwrap()),
+    ] {
+        let measure =
+            |a: &ImportedMesh, b: &ImportedMesh| join(a.clone(), vec![b.clone()]).unwrap().lods[1].error;
+        let baseline = measure(&base, &far);
+        for mesh in [&mut base, &mut far] {
+            mesh.skin.as_mut().unwrap().joints[0].rest.scale = [5.0; 3];
+        }
+        let joined = join(base.clone(), vec![far.clone()]).unwrap();
+        assert!((joined.lods[1].error - baseline * 5.0).abs() < 1e-5);
+        assert_eq!(&joined.vertices[base.vertices.len()..], far.vertices);
+
+        // Cancel the scale in the inverse binds. The tip's translation already undoes its local offset.
+        for mesh in [&mut base, &mut far] {
+            for bind in &mut mesh.skin.as_mut().unwrap().binds {
+                for column in &mut bind.inverse_bind_matrix[..3] {
+                    for component in &mut column[..3] {
+                        *component /= 5.0;
+                    }
+                }
+            }
+        }
+        assert!((measure(&base, &far) - baseline).abs() < 1e-5);
+    }
+}
+
+#[test]
+fn rest_morphs_are_applied_before_nonuniform_skin_scale() {
+    let (mut base, _) = gltf_levels();
+    base.skin.as_mut().unwrap().joints[0].rest.scale = [2.0, 1.0, 3.0];
+    let before = rest_positions(&base, 0).unwrap();
+    let morph = &mut base.morph_targets[0];
+    morph.default_weight = 0.5;
+    let delta = morph.deltas[0];
+    let index = delta.vertex as usize;
+    let after = rest_positions(&base, 0).unwrap();
+    let expected = Vec3::from(delta.position) * 0.5 * Vec3::new(2.0, 1.0, 3.0);
+    assert!((after[index] - before[index] - expected).length() < 1e-6);
+}
+
 /// The glTF's levels, by name, and the FBX's, by group, cook to the same levels and switch distances.
 #[test]
 fn the_fbx_and_gltf_fixtures_cook_the_same_levels() {

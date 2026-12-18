@@ -202,6 +202,28 @@ fn with(edit: impl FnOnce(&mut Crafted)) -> Vec<u8> {
 }
 
 #[test]
+fn version_five_pins_the_setup_bits_and_one_digest_per_setting_command() {
+    let file = |layout: u32, setup: u8, commands: &[u8]| {
+        with(|file| {
+            file.version = 5;
+            file.body = joined(&[&layout.to_le_bytes(), &[setup], &[17; 8], commands, &file.body]);
+        })
+    };
+    for (layout, setup) in [(0, 0), (5, 0), (1, 8)] {
+        assert_eq!(Replay::decode(&file(layout, setup, &[])), Err(ReplayError::BadSetup));
+    }
+    // Two commands at tick zero, first a timeline, then Wide timing assist.
+    let commands = joined(&[&2_u32.to_le_bytes(), &[0; 9], &[0, 0, 0, 0, 6, 1, 0, 0, 0]]);
+    let bytes = file(2, 7, &joined(&[&commands, &[8; 8]]));
+    let replay = Replay::decode(&bytes).unwrap();
+    assert!(!replay.recorded_plain());
+    assert!(replay.lock_on_level() && replay.exact_timing());
+    assert_eq!(replay.commands().len(), 2);
+    assert_eq!(replay.encode(), bytes);
+    assert!(Replay::decode(&file(2, 7, &commands)).is_err());
+}
+
+#[test]
 fn saved_start_sections_have_independent_version_boundaries() {
     let saved = |layout: u32, section: &[u8]| {
         with(|file| {

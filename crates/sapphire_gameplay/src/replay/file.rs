@@ -96,10 +96,10 @@ pub const FLAGS_FORMAT_VERSION: u32 = 3;
 /// The longest checkpoint name a start holds.
 const MAX_CHECKPOINT_NAME: usize = 255;
 
-/// [`FORMAT_VERSION`]'s layout, without its zone's start or its starting flags (M3 Q1).
+/// A run with commands but no starting flags or zone start (M3 Q1).
 pub const COMMANDS_FORMAT_VERSION: u32 = 2;
 
-/// [`FORMAT_VERSION`]'s layout, without its zone's start, its starting flags or its commands.
+/// A run with actions only.
 pub const PLAIN_FORMAT_VERSION: u32 = 1;
 
 /// The longest replay: four hours at 60 Hz, past any session anyone would keep. The bound on what a
@@ -509,6 +509,8 @@ impl Cursor {
 /// | n | the checkpoint's name, UTF-8 (layout 4) |
 /// | 2 | how many encounters it has cleared (layout 4) |
 /// | 16 each | a cleared encounter's ID, ascending (layout 4) |
+/// | … | the body: runs of equal ticks, up to the digest |
+/// | 8 | XXH3-64 of every byte before it |
 ///
 /// A command's kind is 0 for a timeline played (its argument the timeline's ID), 1 for one skipped (how far
 /// in, in milliseconds), 2 for a return to a checkpoint (the checkpoint's place in its zone's list), 3 for
@@ -516,8 +518,6 @@ impl Cursor {
 /// effect's in the low), 5 for the player's auto-target strength (M4 A1: 0 weak, 1 normal, 2 strong) and 6
 /// for the player's timing assist (M4 A6: 0 off, 1 wide, 2 wider). A kind this build doesn't know is refused
 /// by its index, and so is a strength or a step it doesn't.
-/// | … | the body: runs of equal ticks, up to the digest |
-/// | 8 | XXH3-64 of every byte before it |
 ///
 /// A run is its length in ticks, in LEB128, then one tick in [`TickActions`]' own layout. Runs add
 /// up to the tick count, and a run is never empty or followed by a run of the same actions, so one
@@ -533,12 +533,11 @@ impl Cursor {
 /// The zone's start is a save's place in the scenario's zone (B4's [`ZoneStart`], M3 G1): its latest
 /// checkpoint and the encounters it has cleared, which the scenario's setup takes before the first step.
 ///
-/// A file with no zone's start is in [`FLAGS_FORMAT_VERSION`], with no flags either in
-/// [`COMMANDS_FORMAT_VERSION`], and with no commands either in
-/// [`PLAIN_FORMAT_VERSION`], so each run has one encoding.
+/// Layout 4 includes a zone start. Without one, the last populated section selects layout
+/// 3 (flags), 2 (commands) or 1 (actions only). In legacy versions 1 through 4 the format
+/// version doubles as the layout. Version 5 carries a separate layout after the name.
 ///
-/// The magic and both versions come first and never move, so any later format is refused by name.
-/// There are no upgrades: a replay of another version says so, and is recorded again.
+/// The magic and both versions come first and never move. Unknown versions are refused by name.
 ///
 /// # Crafted files
 ///

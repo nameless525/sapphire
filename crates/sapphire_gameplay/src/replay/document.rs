@@ -1081,6 +1081,42 @@ mod tests {
     /// The zones code builds, as the replay runner hands them over: the benchmark district and nature zone.
     const ZONES: ZoneBuilders = sapphire_synthetic_zone::ZONES;
 
+    #[test]
+    fn the_ward_characters_attack_and_skill_match_the_help_screen() {
+        let scenario = crate::replay::find_scenario(&crate::replay::SCENARIOS, "ward-run").unwrap();
+        let starts = |buttons: Buttons, pressed: fn(u32) -> bool| {
+            let (mut sim, cast) = scenario.start(scenario.config).unwrap();
+            let mut previous = None;
+            let mut starts = Vec::new();
+            for tick in 0..130 {
+                let mut actions = TickActions::NEUTRAL;
+                if pressed(tick) {
+                    actions.set(cast[0], ActorActions { buttons, stick: Stick::CENTER }).unwrap();
+                }
+                sim.step(&actions);
+                let playing = sim.actor(cast[0]).unwrap().moves.current;
+                if let Some(mv) = playing
+                    && previous != Some(mv.serial)
+                {
+                    starts.push((tick, mv.name));
+                }
+                previous = playing.map(|mv| mv.serial);
+            }
+            starts
+        };
+        assert_eq!(starts(Buttons::LIGHT, |tick| tick < 120), [(0, Name::new("light_1"))]);
+        assert!(starts(Buttons::HEAVY, |tick| tick < 120).is_empty());
+        let combo = starts(Buttons::LIGHT, |tick| matches!(tick, 0 | 6 | 22));
+        assert_eq!(
+            combo.into_iter().map(|(_, name)| name).collect::<Vec<_>>(),
+            ["light_1", "light_2", "light_3"].map(Name::new)
+        );
+        assert_eq!(
+            starts(Buttons::SKILL, |tick| tick.is_multiple_of(2)),
+            [0, 52, 104].map(|tick| (tick, Name::new("skill")))
+        );
+    }
+
     fn arena_fight() -> ScenarioDocument {
         sapphire_serialize::from_ron(
             SCENARIO_DOCUMENTS.iter().find(|(name, _)| *name == "arena-fight").expect("held").1,

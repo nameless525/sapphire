@@ -120,7 +120,10 @@ fn mirrored_stretch(from: Affine3, to: Affine3, stretch: Vec3) -> Option<Vec3> {
     if !stretch.is_finite() {
         return None;
     }
-    if stretch.x == stretch.y && stretch.y == stretch.z {
+    // Within the shear tolerance every axis already stretches by the same amount.
+    // Projecting exporter noise onto another frame would introduce new roundoff each mirror.
+    let tolerance = 1e-5 * stretch.abs().max_element();
+    if stretch.max_element() - stretch.min_element() <= tolerance {
         return Some(stretch);
     }
     let inverse = super::checked_inverse(from)?;
@@ -129,7 +132,6 @@ fn mirrored_stretch(from: Affine3, to: Affine3, stretch: Vec3) -> Option<Vec3> {
         let axis = inverse.transform_vector3(Vec3::new(-v.x, v.y, v.z)).try_normalize()?;
         let stretched = axis * stretch;
         let factor = axis.dot(stretched);
-        let tolerance = 1e-5 * stretch.abs().max_element();
         (stretched.distance(axis * factor) <= tolerance).then_some(factor)
     };
     Some(Vec3::new(along(Vec3::X)?, along(Vec3::Y)?, along(Vec3::Z)?))
@@ -228,9 +230,17 @@ pub fn mirror(sampled: &SampledClip, rig: Rig<'_>) -> Result<SampledClip, Mirror
                     };
                     let mut scale = Vec3::from(skeleton.rest[joint].scale);
                     if scale_of[partner].is_some() {
-                        let stretch = local_scale(partner) / Vec3::from(skeleton.rest[partner].scale);
+                        let original = Vec3::from(skeleton.rest[partner].scale);
+                        let sample = local_scale(partner);
+                        let stretch = sample / original;
                         let error = MirrorError::Scale { joint: joint as u16, partner: partner as u16, tick };
-                        scale *= mirrored_stretch(rest[partner], rest[joint], stretch).ok_or(error)?;
+                        let reflected = mirrored_stretch(rest[partner], rest[joint], stretch).ok_or(error)?;
+                        // Preserve the sample exactly when both the rest and the stretch agree.
+                        scale = if original == scale && reflected == stretch {
+                            sample
+                        } else {
+                            scale * reflected
+                        };
                     }
                     (local, translation, scale)
                 }

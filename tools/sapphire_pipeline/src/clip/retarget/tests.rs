@@ -242,6 +242,10 @@ fn a_mirror_stretches_the_reflected_model_axis_or_refuses_shear() {
             ));
             input.scales[0].1.fill(Vec3::splat(2.0));
             clip::mirror::mirror(&input, body).expect("uniform scaling needs no shear");
+            let noisy = Vec3::new(1.0, 1.0 - f32::EPSILON, 1.0 + f32::EPSILON);
+            input.scales[0].1.fill(noisy);
+            let mirrored = clip::mirror::mirror(&input, body).unwrap();
+            assert_eq!(mirrored.scales, vec![(2, vec![noisy; 2])]);
             continue;
         }
         let out = result.unwrap();

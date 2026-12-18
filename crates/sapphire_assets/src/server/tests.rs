@@ -1272,7 +1272,23 @@ fn a_release_holds_what_mounts() {
         "{refused}"
     );
     source.insert("zone", zone);
-    server.mount_now("zone").expect("the release's zone");
+    server.mount("zone").unwrap();
+    let old = server.receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+    let updated_zone = zone_pack(8);
+    let mut recook = release.clone();
+    recook.packs[1] = released("zone", &updated_zone);
+    source.insert("zone", updated_zone);
+    server.mount_only_released(&recook);
+    server.complete(old);
+    assert!(matches!(server.mount_state("zone"), MountState::Mounting));
+    assert!(server.wait(Duration::from_secs(3)));
+    let texture = server.load::<TextureAsset>(id(9)).unwrap();
+    server
+        .finish(&texture, |upload| {
+            assert_eq!(upload.get::<TextureAsset>().unwrap().desc.width, 8);
+            Ok(())
+        })
+        .unwrap();
 
     // A remount is held to it as a mount is.
     source.insert("shared", write_pack(textures(1)).unwrap());

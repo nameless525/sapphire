@@ -1077,6 +1077,9 @@ impl AssetServer {
     /// it ran on the new cook's own manifest (`sapphire_stage`'s `Content::take_cook`, behind its `tools`
     /// feature, which a shipped game doesn't have; M6 T5).
     pub fn mount_only_released(&mut self, release: &Manifest) {
+        for pending in &mut self.pending_mounts {
+            pending.check_release(self.release.as_deref(), &release.packs);
+        }
         self.release = Some(release.packs.clone().into());
     }
 
@@ -1791,8 +1794,7 @@ impl AssetServer {
         match completion {
             Completion::Asset { key, request, result } => self.complete_read(key, request, result),
             Completion::Mount { request, result, metadata } => {
-                self.complete_mount(request, result);
-                drop(metadata);
+                self.complete_mount(request, result, metadata);
             }
         }
     }

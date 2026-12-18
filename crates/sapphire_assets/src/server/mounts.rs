@@ -109,6 +109,16 @@ impl Parts {
 pub(super) struct PendingMount {
     name: String,
     request: u64,
+    restart: bool,
+}
+
+impl PendingMount {
+    /// A worker checks the release it started with. Only that pack's
+    /// entries determine whether its result still applies after a cook.
+    pub(super) fn check_release(&mut self, before: Option<&[ReleasedPack]>, after: &[ReleasedPack]) {
+        let part = |pack: &&ReleasedPack| crate::pack::pack_of_part(&pack.name).0 == self.name;
+        self.restart |= before.is_none_or(|before| !before.iter().filter(part).eq(after.iter().filter(part)));
+    }
 }
 
 /// Where a pack is, from [`AssetServer::mount_state`].
@@ -262,7 +272,7 @@ impl AssetServer {
         self.failed_mounts.retain(|(failed, _)| failed != name);
         self.mount_requests += 1;
         let request = self.mount_requests;
-        self.pending_mounts.push(PendingMount { name: name.to_owned(), request });
+        self.pending_mounts.push(PendingMount { name: name.to_owned(), request, restart: false });
         self.reads_in_flight += 1;
         let (source, sender, name) = (self.source.clone(), self.sender.clone(), name.to_owned());
         let release = self.release.clone();
@@ -315,12 +325,21 @@ impl AssetServer {
         &mut self,
         request: u64,
         result: Result<(Vec<OpenPack>, Parts), MountError>,
+        metadata: PackMetadataRead,
     ) {
         let Some(pending) = self.pending_mounts.iter().position(|pending| pending.request == request) else {
             return;
         };
-        let PendingMount { name, .. } = self.pending_mounts.remove(pending);
-        let attached = result.and_then(|(files, parts)| self.attach(&name, files, parts));
+        let PendingMount { name, restart, .. } = self.pending_mounts.remove(pending);
+        let attached = if restart {
+            // Give the stale open's files and reservation back before
+            // starting the replacement, even under a single-open budget.
+            drop(result);
+            drop(metadata);
+            self.mount(&name)
+        } else {
+            result.and_then(|(files, parts)| self.attach(&name, files, parts))
+        };
         if let Err(error) = attached {
             tracing::warn!(target: LOG_TARGET, pack = name, %error, "pack didn't mount");
             self.failed_mounts.push((name, error));

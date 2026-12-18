@@ -172,9 +172,12 @@ impl MenuControls {
             });
         }
         let mut scroll = self.input.state(ids.scroll).value();
+        let mut scroll_focus =
+            matches!(self.input.last_device(), Some(sapphire_input::DeviceKind::Gamepad(_)));
         if let Some(page) = ids.page {
             for event in self.input.events() {
                 if event.action == page && event.kind == ActionEventKind::Triggered {
+                    scroll_focus = true;
                     scroll.y += event.value.x;
                 }
             }
@@ -184,6 +187,7 @@ impl MenuControls {
             confirm: self.input.state(ids.confirm).fire_count() > 0,
             back: self.input.state(ids.back).fire_count() > 0,
             scroll,
+            scroll_focus,
             pointers: &self.pointers,
         }
     }

@@ -458,12 +458,21 @@ fn a_wheel_moves_the_list_under_the_mouse() {
     show.frame(2.0);
     assert_eq!(show.tree.scroll_offset(other), Some(48.0));
     assert_eq!(offset(&show), 0.0);
+    // A stick scrolls around focus without moving the cursor. The wheel still targets it.
+    show.tree.input(&UiInput { scroll_focus: true, ..input }, at(2.));
+    show.frame(3.);
+    assert_eq!(offset(&show), 48.);
+    assert_eq!(show.tree.scroll_offset(other), Some(48.));
+    show.tree.input(&input, at(3.));
+    show.frame(4.);
+    assert_eq!(offset(&show), 48.);
+    assert_eq!(show.tree.scroll_offset(other), Some(96.));
     // Away from anything that scrolls, it moves what holds focus.
-    show.pointers(2.0, &[mouse(UiPointerPhase::Move, Vec2::new(900.0, 500.0), 2.0)]);
-    show.tree.input(&input, at(2.0));
-    show.frame(3.0);
-    assert_eq!(offset(&show), 48.0);
-    assert_eq!(show.tree.scroll_offset(other), Some(48.0));
+    show.pointers(4.0, &[mouse(UiPointerPhase::Move, Vec2::new(900.0, 500.0), 4.0)]);
+    show.tree.input(&input, at(4.0));
+    show.frame(5.0);
+    assert_eq!(offset(&show), 96.0);
+    assert_eq!(show.tree.scroll_offset(other), Some(96.0));
 }
 
 #[test]

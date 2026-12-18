@@ -389,6 +389,7 @@ fn a_wheel_and_a_stick_go_through_a_list() {
     let mut show = Show::new();
     show.push(RawInput::MouseWheel { delta: Vec2::new(0.0, -2.0) });
     let input = show.controls.update(ms(16));
+    assert!(!input.scroll_focus);
     assert_eq!(input.scroll, Vec2::new(0.0, 96.0), "two notches toward you");
     show.tree.input(&input, ms(16));
     show.frame(1000);
@@ -397,7 +398,9 @@ fn a_wheel_and_a_stick_go_through_a_list() {
 
     show.push(RawInput::PadAxis { pad: 0, axis: PadAxis::RightY, value: 1.0 });
     show.frame(16);
-    let moved_at_first = show.controls.update(ms(show.now + 16)).scroll;
+    let input = show.controls.update(ms(show.now + 16));
+    assert!(input.scroll_focus);
+    let moved_at_first = input.scroll;
     assert!(moved_at_first.y > 10.0 && moved_at_first.y < 20.0, "{moved_at_first}");
 }
 

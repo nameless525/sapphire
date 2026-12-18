@@ -106,6 +106,8 @@ pub struct UiInput<'a> {
     pub back: bool,
     /// Points to go through what scrolls, +y further down it.
     pub scroll: Vec2,
+    /// A stick or page key scrolls around focus even while the cursor is over another list.
+    pub scroll_focus: bool,
     pub pointers: &'a [UiPointer],
 }
 
@@ -176,7 +178,6 @@ impl UiTree {
             }
         }
         if let Some(step) = input.step {
-            self.hover = None;
             self.focus_shown = true;
             self.step(step, now);
         }
@@ -196,7 +197,7 @@ impl UiTree {
             }
         }
         if input.scroll.is_finite() && input.scroll != Vec2::ZERO {
-            self.scroll_by(input.scroll, now);
+            self.scroll_by(input.scroll, input.scroll_focus, now);
         }
         if input.back {
             self.events.push(UiEvent::Back);
@@ -542,7 +543,7 @@ impl UiTree {
 
     /// Goes through what the pointer is over, or else what holds focus, or else the first thing that
     /// scrolls.
-    fn scroll_by(&mut self, amount: Vec2, now: Timestamp) {
+    fn scroll_by(&mut self, amount: Vec2, focus: bool, now: Timestamp) {
         let active = |node: &super::Node| {
             node.visible && node.final_opacity > 0. && node.scroll.is_some_and(|scroll| scroll.extent > 0.)
         };
@@ -559,6 +560,7 @@ impl UiTree {
         };
         let scroller = self
             .hover
+            .filter(|_| !focus)
             .and_then(|point| self.targets(point).scroller)
             .or_else(around_focus)
             .or_else(|| self.nodes.iter().position(active).map(|at| at as u32));

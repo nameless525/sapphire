@@ -649,6 +649,7 @@ mod tests {
     }
 
     #[derive(Serialize, TypePath)]
+    #[type_path = "sapphire::test"]
     struct Settings {
         volume: u32,
     }

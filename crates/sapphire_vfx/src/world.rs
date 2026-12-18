@@ -132,7 +132,8 @@ struct EmitterState {
     owed: f32,
     /// Seconds to go before it starts, or before a repeat's next burst.
     delay_left: f32,
-    time_left: f32,
+    /// A finite rate's seconds from activation, negative while waiting.
+    elapsed: f64,
     /// The bursts a repeat has fired.
     bursts: u32,
     /// Where its noise starts in the noise's lattice (M6 N2), from a stream of its own.
@@ -851,9 +852,7 @@ impl VfxWorld {
         };
         for (state, emitter) in slot.emitters.iter_mut().zip(&desc.emitters) {
             state.delay_left = emitter.delay;
-            if let Spawn::Rate { duration, .. } = emitter.spawn {
-                state.time_left = duration;
-            }
+            state.elapsed = -f64::from(emitter.delay);
         }
         self.by_age.push(index);
         self.effects += 1;
@@ -2166,7 +2165,7 @@ pub(crate) struct ParticleState {
 }
 
 /// How many particles `emitter` owes in this step, its effect having been `moved` meters since it last emitted.
-/// Rates use remaining intervals rather than subtracting large absolute ages; bursts retain their existing
+/// Rates use their own clock rather than subtracting large absolute ages; bursts retain their existing
 /// absolute-clock admission boundary.
 fn owed_particles(emitter: &EmitterDesc, state: &mut EmitterState, age: f32, step: f32, moved: f32) -> u32 {
     match emitter.spawn {
@@ -2182,14 +2181,20 @@ fn owed_particles(emitter: &EmitterDesc, state: &mut EmitterState, age: f32, ste
             count
         }
         Spawn::Rate { per_second, duration } => {
+            if duration > 0.0 {
+                // Count through each endpoint, including births that did not fit. The last step always
+                // reconciles against the authored duration regardless of how the caller divided it.
+                let target = |time: f64| (time.max(0.0) * f64::from(per_second)).floor();
+                let previous = target(state.elapsed);
+                state.elapsed = (state.elapsed + f64::from(step)).min(f64::from(duration));
+                return (target(state.elapsed) - previous) as u32;
+            }
             let active = (step - state.delay_left).max(0.0);
             state.delay_left = (state.delay_left - step).max(0.0);
             if state.delay_left > 0.0 {
                 return 0;
             }
-            let elapsed = if duration > 0.0 { active.min(state.time_left) } else { active };
-            state.time_left = (state.time_left - elapsed).max(0.0);
-            let owed = state.owed + per_second * elapsed;
+            let owed = state.owed + per_second * active;
             // Keep a finite fractional remainder even when the count saturates. Every finite
             // f32 rate/step product fits in f64; ordinary counts stay on the f32 path.
             if owed.is_finite() {
@@ -2197,7 +2202,7 @@ fn owed_particles(emitter: &EmitterDesc, state: &mut EmitterState, age: f32, ste
                 state.owed = owed - whole;
                 whole as u32
             } else {
-                let owed = f64::from(state.owed) + f64::from(per_second) * f64::from(elapsed);
+                let owed = f64::from(state.owed) + f64::from(per_second) * f64::from(active);
                 state.owed = (owed - owed.floor()) as f32;
                 u32::MAX
             }
@@ -2378,9 +2383,7 @@ fn emitters_done(effect: &Effect, slot: &Slot, links: &Links) -> bool {
             // A sub-emitter fires only at its events (M6 N3), which particles still alive keep the effect for.
             _ if links.is_sub(place) => true,
             Spawn::Burst { .. } => state.fired,
-            Spawn::Rate { duration, .. } => {
-                duration > 0.0 && state.delay_left == 0.0 && state.time_left == 0.0
-            }
+            Spawn::Rate { duration, .. } => duration > 0.0 && state.elapsed >= f64::from(duration),
             Spawn::Repeat { times, .. } => times > 0 && state.bursts >= times,
             Spawn::PerMeter { .. } => false,
         }

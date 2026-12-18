@@ -906,7 +906,7 @@ fn a_rates_duration_bounds_how_many_it_emits() {
         world.advance(&ALL_RUN);
     }
     let particles = world.stats().particles;
-    assert!((29..=31).contains(&particles), "half a second at 60: {particles}");
+    assert_eq!(particles, 30);
 }
 
 /// Sub-tick samples, smoothed: the strip runs through every sample, with points between.
@@ -1896,4 +1896,26 @@ fn world_aged_motes_stop_on_the_same_clock_they_draw_on() {
     }
     world.advance(&OwnerSteps { world: 1.1, owners: &[] });
     assert!(!world.is_playing(handle));
+}
+
+#[test]
+fn a_finite_rate_owes_its_whole_births_across_tick_rates_and_drops() {
+    for (per_second, duration, expected) in [(5.0, 0.2, 1), (4.0, 1.0, 4), (9.9, 0.2, 1)] {
+        let mut effect = burst(1);
+        effect.emitters[0].spawn = Spawn::Rate { per_second, duration };
+        effect.emitters[0].delay = 0.125;
+        effect.emitters[0].lifetime = (3.0, 3.0);
+        for max_particles in [0, 8] {
+            for step in [1.0 / 30.0, TICK, TICK * 0.5, 0.13] {
+                let budget = VfxBudget { max_particles, ..VfxBudget::DESKTOP_LOW };
+                let mut world = world_of(vec![effect.clone()], budget);
+                world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+                for _ in 0..(1.5 / step) as u32 {
+                    world.advance(&OwnerSteps { world: step, owners: &[] });
+                }
+                let stats = world.stats();
+                assert_eq!(u64::from(stats.particles) + stats.dropped_particles, expected);
+            }
+        }
+    }
 }

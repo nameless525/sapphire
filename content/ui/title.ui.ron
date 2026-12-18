@@ -20,7 +20,7 @@
             (
                 name: "head",
                 parent: "root",
-                layout: (direction: Column, gap: 4, margin: (bottom: 16)),
+                layout: (direction: Column, gap: 4, margin: (bottom: 16), shrink: 0),
             ),
             (
                 name: "name",
@@ -46,7 +46,10 @@
             (
                 name: "foot",
                 parent: "root",
-                layout: (direction: Row, wrap: true, justify: SpaceBetween, align: End, gap: 12),
+                // Keep the heading and full-size rows on a short display. Only this end scrolls.
+                layout: (direction: Row, wrap: true, justify: SpaceBetween, align: End, gap: 12, min_height: Points(64)),
+                mask: true,
+                scroll: Vertical,
             ),
             (
                 name: "menu",

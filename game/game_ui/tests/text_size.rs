@@ -365,3 +365,38 @@ fn long_headings_wrap_inside_the_notice_and_remapping_panel() {
         }
     }
 }
+
+#[test]
+fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
+    for language in ["en", "ja"] {
+        let mut menus = menus_with(PlayerSettings { size: "large".to_owned(), ..largest(language) });
+        menus.set_can_continue(true);
+        menus.set_display_scale(3.);
+        let mut list = UiDrawList::default();
+        let mut frame = 0;
+        for name in ["title", "character", "remap_keys", "remap_pad"] {
+            let screen = MenuScreen::named(name);
+            menus.close_all();
+            menus.open(screen);
+            for (width, height) in [(667, 375), (720, 360), (844, 390)] {
+                for _ in 0..30 {
+                    frame += 1;
+                    menus.update(Timestamp::from_nanos(1_000_000_000 + frame * 16_666_667));
+                    list.reset();
+                    menus.draw((width * 3, height * 3), &mut list);
+                }
+                let tree = menus.tree(screen).unwrap();
+                let overflow = tree.overflowing();
+                assert!(overflow.is_empty(), "{language} {name} at {width}: {overflow:?}");
+                if screen == MenuScreen::TITLE {
+                    let heading = tree.screen_rect(tree.find("name").unwrap());
+                    let actions = tree.screen_rect(tree.find("foot").unwrap());
+                    assert!(heading.min.y >= 0. && heading.max.y <= actions.min.y);
+                    assert_eq!(tree.focus_name(), Some("continue"));
+                    assert!(tree.focus_in_view());
+                    assert!(actions.height() >= 48.);
+                }
+            }
+        }
+    }
+}

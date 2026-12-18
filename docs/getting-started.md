@@ -22,6 +22,7 @@ How to build Sapphire, run its apps on every platform, and use the tools it give
 | macOS and iOS | Xcode 26 or newer, and an iOS Simulator runtime (`xcodebuild -downloadPlatform iOS`). |
 | Android | JDK 17 (`JAVA_HOME` set for Gradle) and the Android SDK (`ANDROID_HOME`, or `~/Library/Android/sdk`) with NDK r28 or newer, `platforms;android-36`, `build-tools;36.0.0`, `platform-tools` and an emulator image. `cargo xtask run --platform android` boots an AVD named `sapphire_api36` when no device is connected. |
 | Linux | SDL3's build dependencies: the X11, Wayland, xkbcommon and udev development headers. |
+| Local CI script tests | Python 3.11 or newer for `tomllib` and `TestCase.enterContext`. Run `python3 .github/scripts/run_tests.py -v` from the repository root. |
 
 ## Run it
 

@@ -76,6 +76,15 @@ pub struct Burst {
     pub active_p95_us: f64,
 }
 
+/// Measured work, excluding warm-up. Only replays complete laps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub requested: u64,
+    pub laps: u64,
+    pub steps: u64,
+    pub drawn: u64,
+}
+
 /// A phase's pipeline line: what was built after the load, and the hour its first frame drew at.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pipelines {
@@ -274,6 +283,7 @@ pub struct Log {
     pub memory: BTreeMap<String, Memory>,
     pub trips: BTreeMap<String, Vec<Trip>>,
     pub pipelines: BTreeMap<String, Pipelines>,
+    pub work: BTreeMap<String, Work>,
     pub pipeline_errors: Vec<String>,
     pub bursts: Vec<Burst>,
     pub burst_errors: Vec<String>,
@@ -564,6 +574,11 @@ impl Log {
                 if walk {
                     log.over_budget_frames = int("over_budget_frames");
                 }
+                if let [Some(requested), Some(laps), Some(steps), Some(drawn)] =
+                    ["requested", "laps", "steps", "drawn"].map(int)
+                {
+                    log.work.insert(phase.to_owned(), Work { requested, laps, steps, drawn });
+                }
                 let mut count = |key| {
                     let mut values = fields.iter().filter(|(name, _)| *name == key);
                     let value = values.next().and_then(|(_, value)| value.parse::<u64>().ok());
@@ -776,11 +791,12 @@ mod tests {
     /// phase its count rows took, so the report's pipelines table shows them rather than assuming none.
     #[test]
     fn a_counting_walks_pipelines_are_read_from_its_walk_line() {
-        let line = "2026-11-15T10:00:00.000000Z  INFO sapphire::sandbox: zone walk frames=7660 \
+        let line = "2026-11-15T10:00:00.000000Z  INFO sapphire::sandbox: zone walk frames=7660 requested=7600 laps=0 steps=7600 drawn=1086 \
                     streaming_us_p50=0.0 prewarmed=812 first_use=0 rebuilt=0 warmed_off_frame=812 frame_thread=0 \
                     frame_waits=3";
         let log = Log::parse(line);
         assert_eq!(log.pipelines.get("drawn").map(|built| built.frame_waits), Some(3), "{log:?}");
+        assert_eq!(log.work["drawn"], Work { requested: 7600, laps: 0, steps: 7600, drawn: 1086 });
     }
 
     #[test]

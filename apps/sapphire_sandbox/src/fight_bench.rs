@@ -1052,12 +1052,14 @@ impl Run<'_> {
         self.first_traced = self.trace.len();
         self.stage.content.start_texture_waits_over();
         let (mut played, mut fight, mut start_over) = (0_u32, 0_u32, phase != Phase::First);
+        let mut stepped = 0_u64;
         let at_start = pipelines(self.stage);
         let mut after_first_frame = at_start;
         let mut first_hour = 0.0;
         loop {
             self.stage.lose_frames = self.draw_every.is_some_and(|every| played % every != 0);
             let frame = self.frame(phase, played, fight, start_over)?;
+            stepped += u64::from(frame.steps);
             self.trace.push(frame);
             played += 1;
             self.read_gpu_times();
@@ -1079,6 +1081,10 @@ impl Run<'_> {
                 tracing::info!(
                     target: LOG_TARGET,
                     phase = phase.name(),
+                    requested = frames,
+                    laps = if endless { 0 } else { fight + 1 },
+                    steps = stepped,
+                    drawn = self.draw_every.map_or(played, |every| played.div_ceil(every.get())),
                     at_start,
                     after_first_frame,
                     at_end = pipelines(self.stage),
@@ -2722,6 +2728,26 @@ mod tests {
         let flight = uploads_in_flight(&[0, 0, 0, 0, 7, 0, 0, 0, 0]);
         assert_eq!(flight, [false, false, false, true, true, true, true, false, false]);
         assert!(uploads_in_flight(&[]).is_empty());
+    }
+
+    #[test]
+    fn the_planner_prices_the_replays_we_play() {
+        use sapphire_gameplay::replay::{Replay, find_script};
+        use sapphire_testkit::scale::manifest::ScaleBench;
+        let replays = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/replays");
+        for text in [include_str!("../../../bench/scale.ron"), include_str!("../../../bench/probes.ron")] {
+            let manifest = ScaleBench::parse(text).unwrap();
+            for run in &manifest.runs {
+                let Some(file) = run.replay() else { continue };
+                let ticks = if file == "crowd-60.sreplay" {
+                    find_script("chase-laps").unwrap().ticks
+                } else {
+                    let bytes = std::fs::read(replays.join(file)).unwrap();
+                    Replay::decode(&bytes).unwrap().ticks()
+                };
+                assert_eq!(manifest.replay_ticks[file], ticks, "{file}");
+            }
+        }
     }
 
     /// What the manifests' test of walks that outlast their rail counts on is what a bench does (M6 Z3): the steps a

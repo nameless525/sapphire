@@ -2074,6 +2074,11 @@ impl DrawnCounts {
         self.assets = assets;
     }
 
+    /// Measured draws, excluding warm-up and skipped frames.
+    pub(crate) fn measured(&self) -> usize {
+        self.frames.len()
+    }
+
     /// Writes the trace, if there is one, to `path`.
     pub(crate) fn write_trace(&self, path: &std::path::Path) -> std::io::Result<()> {
         match &self.trace {

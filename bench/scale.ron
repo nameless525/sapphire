@@ -61,6 +61,16 @@
     version: 1,
     data: (
         preset: "budget",
+        // Length in simulation steps. Each phase completes its last replay before stopping.
+        replay_ticks: {
+            "crowd-60.sreplay": 1698,
+            "dialogue-closeup.sreplay": 36,
+            "district-encounter.sreplay": 1600,
+            "district-ultimate.sreplay": 1600,
+            "nature-encounter.sreplay": 1600,
+            "party-three-kinds.sreplay": 1200,
+            "zone-trip.sreplay": 720,
+        },
         rounds: 2,
         sitting_seconds: 600,
         // A round whose machine read more than this as its sitting's first unit started is void; a later start and

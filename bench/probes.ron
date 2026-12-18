@@ -49,6 +49,14 @@
     data: (
         title: Some("M6's probes"),
         preset: "budget",
+        // Length in simulation steps. Each phase completes its last replay before stopping.
+        replay_ticks: {
+            "course-swim.sreplay": 2550,
+            "district-encounter.sreplay": 1600,
+            "district-ultimate.sreplay": 1600,
+            "nature-encounter.sreplay": 1600,
+            "party-three-kinds.sreplay": 1200,
+        },
         rounds: 2,
         sitting_seconds: 600,
         load_bound: 8.0,
@@ -3665,7 +3673,6 @@
                 ],
                 tiers: ["mobile-high"],
                 frames: Count(200),
-                phases: 1,
                 rounds: Some(1),
                 read: [Pipelines],
                 timed: false,

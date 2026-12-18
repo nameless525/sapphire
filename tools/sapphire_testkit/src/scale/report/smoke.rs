@@ -52,17 +52,31 @@ pub(in crate::scale) fn report(
     for unit in units {
         let Some(status) = Status::read(logs, &unit.name) else { continue };
         let run = &manifest.runs[unit.run];
+        let mut work = String::new();
         let problems = if status.complete() {
             match Status::checked_log(logs, &unit.name) {
-                Ok(text) => schema(run, &Log::parse(&text)),
+                Ok(text) => {
+                    let log = Log::parse(&text);
+                    for (phase, actual) in &log.work {
+                        let _ = write!(
+                            work,
+                            " ({phase}: {} requested, {} laps, {} steps, {} draws)",
+                            actual.requested, actual.laps, actual.steps, actual.drawn
+                        );
+                    }
+                    schema(run, &log)
+                }
                 Err(error) => vec![error.to_string()],
             }
         } else {
             vec![status.describe()]
         };
         if problems.is_empty() {
-            let requested = manifest.frames(run, &manifest.tiers[unit.tier], Some(SMOKE));
-            let _ = writeln!(out, "- {} ({requested} requested): log read", unit.name);
+            if work.is_empty() {
+                let requested = manifest.frames(run, &manifest.tiers[unit.tier], Some(SMOKE));
+                let _ = write!(work, " ({requested} requested)");
+            }
+            let _ = writeln!(out, "- {}{work}: log read", unit.name);
             completed += 1;
         } else {
             let why = format!("{}: {}", unit.name, problems.join(", "));

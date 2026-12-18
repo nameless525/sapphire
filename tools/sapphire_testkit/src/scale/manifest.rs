@@ -21,6 +21,9 @@ pub struct ScaleBench {
     pub title: Option<String>,
     /// The benchmark preset the district's runs mount (`cargo xtask bench-content --preset`).
     pub preset: String,
+    /// Replay lengths by file name. Older manifests omit them and price the requested frames only.
+    #[serde(default)]
+    pub replay_ticks: BTreeMap<String, u32>,
     /// Rounds of each run, unless the run says otherwise.
     pub rounds: u32,
     /// The longest a sitting may plan, in seconds, by its units' stated lengths: one whole-machine hold.
@@ -540,6 +543,12 @@ impl ScaleBench {
             if let Some(owned) = run.args.iter().find(|arg| RUNNER_FLAGS.contains(&arg.as_str())) {
                 return Err(format!("{what}: {owned} is the runner's: the tier, `size` or `frames` give it"));
             }
+            if !self.replay_ticks.is_empty()
+                && let Some(file) = run.replay()
+                && self.replay_ticks.get(file).is_none_or(|ticks| *ticks == 0)
+            {
+                return Err(format!("{what}: missing or empty replay length for {file}"));
+            }
             if run.read.is_empty() {
                 return Err(format!("{what} is read for nothing"));
             }
@@ -928,6 +937,17 @@ impl ScaleBench {
         smoke.map_or(frames, |smoke| frames.min(smoke.frames))
     }
 
+    /// Requested frames are a minimum. Count the final, possibly short step
+    /// frame of every lap. Delays waiting for a restart are extra wall time.
+    fn work_frames(&self, run: &Run, tier: &Tier, smoke: Option<Smoke>) -> u64 {
+        let requested = u64::from(self.frames(run, tier, smoke));
+        let Some(ticks) = run.replay().and_then(|file| self.replay_ticks.get(file)) else {
+            return requested;
+        };
+        let lap = u64::from(ticks.div_ceil(tier.steps));
+        requested.div_ceil(lap) * lap
+    }
+
     /// A unit's stated length: its load, then its phases' frames at the tier's rate, or its pace where that's
     /// slower, in whole seconds.
     fn seconds(&self, run: &Run, tier: &Tier, smoke: Option<Smoke>) -> u32 {
@@ -944,7 +964,7 @@ impl ScaleBench {
         frames_a_second: u32,
         startup_seconds: u32,
     ) -> u64 {
-        let frames = u64::from(self.frames(run, tier, smoke)) * u64::from(run.phases);
+        let frames = self.work_frames(run, tier, smoke) * u64::from(run.phases);
         let rate = run.pace(&tier.name).map_or(frames_a_second, |pace| pace.min(frames_a_second));
         u64::from(startup_seconds) + frames.div_ceil(u64::from(rate.max(1)))
     }
@@ -1090,6 +1110,12 @@ impl ScaleBench {
 }
 
 impl Run {
+    /// The replay all arms play, if any.
+    pub fn replay(&self) -> Option<&str> {
+        let pair = self.args.windows(2).find(|pair| pair[0] == "--replay")?;
+        pair[1].rsplit('/').next()
+    }
+
     /// Whether it runs on the tier called `tier`.
     pub fn on(&self, tier: &str) -> bool {
         self.tiers.is_empty() || self.tiers.iter().any(|name| name == tier)
@@ -1447,6 +1473,30 @@ mod tests {
         assert_eq!(stood, ["fog-volumes on mobile-low: 7600 steps go 760 m along `valley`, 396 m long"]);
         probes.runs[0].stands = Some("it looks at the mist".into());
         assert!(probes.outlasted(&rails).is_empty());
+    }
+
+    #[test]
+    fn replay_estimates_complete_every_lap_even_in_smoke() {
+        let mut manifest = committed("scale.ron");
+        let mut run = manifest.run("counted-fight").unwrap().clone();
+        for ticks in [1_600_u32, 1_601] {
+            manifest.replay_ticks.insert(run.replay().unwrap().to_owned(), ticks);
+            for tier in &manifest.tiers {
+                let lap = ticks.div_ceil(tier.steps);
+                for minimum in [1, 200, lap - 1, lap, lap + 1] {
+                    run.frames = Frames::Count(minimum);
+                    let actual = if minimum <= lap { lap } else { 2 * lap };
+                    assert_eq!(manifest.work_frames(&run, tier, None), u64::from(actual));
+                    assert_eq!(manifest.work_frames(&run, tier, Some(SMOKE)), u64::from(lap));
+                    assert_eq!(
+                        manifest.seconds(&run, tier, None),
+                        tier.startup_seconds + actual.div_ceil(tier.frames_a_second)
+                    );
+                }
+            }
+        }
+        let walk = manifest.run("counted").unwrap();
+        assert_eq!(manifest.work_frames(walk, &manifest.tiers[3], Some(SMOKE)), 200);
     }
 
     #[test]
@@ -2441,10 +2491,8 @@ mod tests {
         }
     }
 
-    /// The planning figures key nothing (M6 B10c): under the MacBook's figures, which planned every batch before the
-    /// Mac Studio's, both manifests name every unit (timed, counted and a device's) as they do now, in the same order
-    /// and with the same arguments, so a batch's logs, its folder (the commit, `cargo xtask bench-scale`) and the
-    /// reference's figures (run, arm, tier, row) read as they did. Only stated lengths move, and so the sittings.
+    /// Rates change the manifest digest, stated lengths and sittings (M6 B10c). The same runs
+    /// keep their unit names and arguments under either machine's rates.
     #[test]
     fn the_planning_figures_move_no_units_name_or_arguments() {
         for text in

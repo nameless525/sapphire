@@ -146,7 +146,7 @@ impl ZoneWalk {
     }
 
     /// Says what it measured, against the budgets of m3-plan §3.2 and the asset server's.
-    fn log(mut self, stage: &Stage, options: &Options) {
+    fn log(mut self, stage: &Stage, options: &Options, requested: u32, drawn: usize) {
         let (Some(stream), false) = (stage.scene.stream_stats(), self.streaming.is_empty()) else { return };
         self.streaming.sort_unstable();
         self.uploads.sort_unstable();
@@ -157,6 +157,10 @@ impl ZoneWalk {
         tracing::info!(
             target: LOG_TARGET,
             frames = self.streaming.len(),
+            requested,
+            laps = 0,
+            steps = requested,
+            drawn,
             streaming_us_p50 = format_args!("{:.1}", at(&self.streaming, 50)),
             streaming_us_p99 = format_args!("{:.1}", at(&self.streaming, 99)),
             streaming_us_worst = format_args!("{:.1}", at(&self.streaming, 100)),
@@ -679,7 +683,7 @@ pub(crate) fn run(
     drop(in_play);
     stage.lose_frames = false;
     log_warm_up(&warm_up);
-    zone_walk.log(&stage, options);
+    zone_walk.log(&stage, options, frames, drawn.as_ref().map_or(0, DrawnCounts::measured));
     if let Some(drawn) = &mut drawn {
         drawn.log(&stage);
         if let Some(path) = options.bench_trace.as_ref().filter(|_| draw_every.is_some()) {

@@ -69,6 +69,14 @@ pub enum ZoneGround {
     Meshes,
 }
 
+/// The table and tiles stay the same handles throughout a zone. Its material can change to one
+/// with a lower generation, so keep that identity and revision outside the sum.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TerrainVersions {
+    table_and_tiles: u64,
+    material: Option<(AssetId, u32)>,
+}
+
 /// A zone's terrain, asked for: see the [module docs](self).
 pub(crate) struct ZoneTerrain {
     /// The zone it's of, for the log.
@@ -80,7 +88,7 @@ pub(crate) struct ZoneTerrain {
     /// Where each of `tiles` goes in [`TerrainTiles::tiles`], row after row along +Z.
     places: Vec<usize>,
     /// The generations it was last given to a renderer at, or refused at.
-    given: Option<(u64, bool)>,
+    given: Option<(TerrainVersions, bool)>,
     /// The meshes its tiles name as their stand-ins, placed undrawn ([`Self::read_stand_ins`]).
     stand_ins: StandIns,
     /// The terrain material its layer table names, once the table is in (M6 W13b): a dependency of the table, so
@@ -238,12 +246,12 @@ impl ZoneTerrain {
         self.stand_ins.take_moved()
     }
 
-    /// Every generation added up: one moves whenever a new version of the table, its material or a tile is
-    /// swapped in.
-    fn generations(&self, server: &AssetServer) -> u64 {
+    fn generations(&self, server: &AssetServer) -> TerrainVersions {
         let tiles = self.tiles.iter().map(|tile| u64::from(server.generation(tile)));
-        let material = self.material.as_ref().map_or(0, |material| u64::from(server.generation(material)));
-        u64::from(server.generation(&self.layers)) + material + tiles.sum::<u64>()
+        TerrainVersions {
+            table_and_tiles: u64::from(server.generation(&self.layers)) + tiles.sum::<u64>(),
+            material: self.material.as_ref().map(|material| (material.id(), server.generation(material))),
+        }
     }
 
     /// Holds the material the resident table names, asking for it when the table names another than it holds
@@ -841,7 +849,11 @@ fn ground_of(
 /// holding a terrain or not: `None` when it holds these already, or they were refused; else whether they're a later
 /// version than it gave (a cooked pack landing), not the first give nor the same versions given again to a renderer
 /// that lost its terrain (a new device).
-fn give_again(given: Option<(u64, bool)>, generations: u64, has_terrain: bool) -> Option<bool> {
+fn give_again(
+    given: Option<(TerrainVersions, bool)>,
+    generations: TerrainVersions,
+    has_terrain: bool,
+) -> Option<bool> {
     match given {
         Some((given, refused)) if given == generations && (refused || has_terrain) => None,
         _ => Some(given.is_some_and(|(given, _)| given != generations)),
@@ -1000,16 +1012,31 @@ mod tests {
     /// lost its terrain (a new device), or versions it holds or refused.
     #[test]
     fn a_later_version_is_said_once_and_a_new_device_is_not_a_later_version() {
-        assert_eq!(give_again(None, 7, false), Some(false), "the first give");
-        assert_eq!(give_again(Some((7, false)), 7, true), None, "held already");
-        assert_eq!(give_again(Some((7, true)), 7, false), None, "refused at these versions");
+        let old = super::TerrainVersions { table_and_tiles: 7, material: None };
+        let new = super::TerrainVersions { table_and_tiles: 8, material: None };
+        assert_eq!(give_again(None, old, false), Some(false), "the first give");
+        assert_eq!(give_again(Some((old, false)), old, true), None, "held already");
+        assert_eq!(give_again(Some((old, true)), old, false), None, "refused at these versions");
         assert_eq!(
-            give_again(Some((7, false)), 7, false),
+            give_again(Some((old, false)), old, false),
             Some(false),
             "a new device: the same versions again"
         );
-        assert_eq!(give_again(Some((7, false)), 8, true), Some(true), "a cooked pack landed");
-        assert_eq!(give_again(Some((7, true)), 8, false), Some(true), "a later version after a refusal");
-        assert_eq!(give_again(Some((8, false)), 8, true), None, "once");
+        assert_eq!(give_again(Some((old, false)), new, true), Some(true), "a cooked pack landed");
+        assert_eq!(give_again(Some((old, true)), new, false), Some(true), "a later version after a refusal");
+        assert_eq!(give_again(Some((new, false)), new, true), None, "once");
+    }
+
+    #[test]
+    fn switching_materials_cannot_hide_a_table_and_tile_edit() {
+        let [a, b] = [AssetId::from_bytes([1; 16]), AssetId::from_bytes([2; 16])];
+        let old = super::TerrainVersions { table_and_tiles: 0, material: Some((a, 2)) };
+        for material in [None, Some((b, 0))] {
+            let new = super::TerrainVersions { table_and_tiles: 2, material };
+            assert_eq!(give_again(Some((old, false)), new, true), Some(true));
+            assert_eq!(give_again(Some((new, false)), new, true), None);
+        }
+        let replaced = super::TerrainVersions { material: Some((b, 2)), ..old };
+        assert_eq!(give_again(Some((old, false)), replaced, true), Some(true));
     }
 }

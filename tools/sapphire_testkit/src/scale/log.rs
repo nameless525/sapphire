@@ -200,7 +200,7 @@ pub struct Excluded {
     pub on_core_worst: Option<f64>,
     /// A restart's own time within its frame: 0 for a reason that isn't one.
     pub restart_p50: f64,
-    pub restart_worst: f64,
+    pub restart_worst: Option<f64>,
     /// The most a restart's own share allocated on the frame's thread (M6 J2), where the bench counts allocations
     /// by thread; a log from before J2, a reason that isn't a restart, or a target counting only the whole process
     /// has none.
@@ -409,7 +409,7 @@ impl Log {
                         worst_tick: int("worst_tick"),
                         on_core_worst: float("on_core_us_worst"),
                         restart_p50: read("restart_us_p50"),
-                        restart_worst: read("restart_us_worst"),
+                        restart_worst: float("restart_us_worst"),
                         restart_allocations_worst: int("restart_allocations_worst"),
                         allocations: int("allocations").unwrap_or(0),
                         allocations_worst: int("allocations_worst").unwrap_or(0),
@@ -883,14 +883,14 @@ mod tests {
         let ((phase, reason), restart) = &log.excluded[0];
         assert_eq!((phase.as_str(), reason.as_str()), ("cpu", "restart"));
         assert_eq!((restart.frames, restart.cpu_worst, restart.worst_tick), (2, 9200.0, Some(1201)));
-        assert_eq!((restart.on_core_worst, restart.restart_worst), (Some(8900.0), 7880.0));
+        assert_eq!((restart.on_core_worst, restart.restart_worst), (Some(8900.0), Some(7880.0)));
         assert_eq!((restart.allocations, restart.allocations_worst), (22_200, 11_100));
         assert_eq!(restart.restart_allocations_worst, None, "a line from before J2");
         assert_eq!(log.excluded[1].1, Excluded::default(), "none left out");
         let spread = &log.excluded[2].1;
         assert_eq!(
             (spread.frames, spread.restart_worst, spread.restart_allocations_worst),
-            (3, 21.0, Some(4))
+            (3, Some(21.0), Some(4))
         );
         assert_eq!(spread.allocations_worst, 8_754, "the frames' own, apart from the restart's share");
         let ((_, core), efficiency) = &log.by_core[0];

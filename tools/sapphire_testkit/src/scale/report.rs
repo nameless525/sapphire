@@ -190,16 +190,20 @@ impl Round {
 
     /// The round's restart's own time in µs (the restart row, M6 B3): the worst of its CPU phase's restarts (`fight
     /// excluded … reason="restart"`), or in a log from before B3 its one restart (`fight phase`'s `restart_us`).
-    /// `None` where neither line reads above 0. A walk's phase line reads a few tenths of a µs, the cost of
-    /// restarting nothing, so this is `Some` on a walk too: only the restart row's own gate, a run that replays
-    /// (`translated`'s `--replay`), keeps walks out of it.
+    /// A measured zero costs nothing. A missing duration or zero restart frames
+    /// cannot establish the cost. Use the old phase field only on older logs.
     fn restart(&self) -> Option<f64> {
-        let excluded =
-            self.log.excluded.iter().find(|((phase, reason), _)| phase == "cpu" && reason == studio::RESTART);
-        excluded
-            .map(|(_, read)| read.restart_worst)
-            .or_else(|| self.log.restart_us.get("cpu").copied())
-            .filter(|restart| *restart > 0.0)
+        let reading = if self.log.excluded.is_empty() {
+            self.log.restart_us.get("cpu").copied()
+        } else {
+            self.log
+                .excluded
+                .iter()
+                .find(|((phase, reason), _)| phase == "cpu" && reason == studio::RESTART)
+                .filter(|(_, read)| read.frames > 0)
+                .and_then(|(_, read)| read.restart_worst)
+        };
+        reading.filter(|us| us.is_finite() && *us >= 0.0)
     }
 
     /// Whether a row timed in `phase` counts: the display's lock voids the GPU's rows alone, a busy machine every
@@ -1637,7 +1641,10 @@ fn excluded_table(out: &mut String, rounds: &Rounds) {
                 let own = excluded.restart_allocations_worst.map_or_else(String::new, |count| {
                     format!(", {} allocated on its thread", thousands(count))
                 });
-                format!("{} / {}{own}", ms(excluded.restart_p50), ms(excluded.restart_worst))
+                excluded.restart_worst.map_or_else(
+                    || "not read".to_owned(),
+                    |worst| format!("{} / {}{own}", ms(excluded.restart_p50), ms(worst)),
+                )
             } else {
                 String::new()
             };
@@ -1754,6 +1761,25 @@ fn rounds_table(out: &mut String, rounds: &Rounds) {
         let _ = writeln!(out, "| {name} | {lock} | {floor} | {chance} | {frame} |");
     }
     let _ = writeln!(out);
+    for round in rounds.rounds.iter().filter(|r| r.void()) {
+        let mut peaks = Vec::new();
+        for name in ["secondary motion", "texture streaming"] {
+            if let Some(Entry::Read(timed)) = round.log.timed("cpu", name) {
+                peaks.push(format!("{name} {}", ms(timed.worst)));
+            }
+        }
+        if let Some(us) = round.restart() {
+            peaks.push(format!("restart {}", ms(us)));
+        }
+        if !peaks.is_empty() {
+            let _ = writeln!(
+                out,
+                "r{} CPU peaks excluded from exit 4 (ms): {}.\n",
+                round.round,
+                peaks.join(", ")
+            );
+        }
+    }
 }
 
 /// A timed row's cells as a verdict reads it: its figure, and where the backend overlaps its passes the figure a

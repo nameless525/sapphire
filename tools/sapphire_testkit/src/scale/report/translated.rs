@@ -415,7 +415,7 @@ fn judge(rounds: &Rounds, reference: &Reference, run: &Run, arm: Option<&str>, t
     // lap reads a restart of a few tenths of a µs): its restarts' own time at the worst of every valid round, against
     // exit test 4's line, through the unit's own restart figure or the district fight's.
     let replays = run.args.iter().any(|arg| arg == "--replay");
-    if replays && rounds.rounds.iter().any(|round| round.restart().is_some()) {
+    if replays && run.phases > 1 {
         let held = Held { ms: RESTART_MS, stated: Some("exit test 4".to_owned()) };
         let key = Key { run: &run.name, arm, tier, row: RESTART, at: Percentile::Worst };
         let factor = reference.factor(key).or_else(|| {
@@ -747,10 +747,41 @@ mod tests {
         // A walk's lap reads a restart of a few tenths of a µs, and a walk replays nothing: no line.
         let walk = Rounds { rounds: vec![restart(1, 0.05, None, 0.1), restart(2, 0.05, None, 0.1)] };
         assert!(restart_line(judge(&walk, &reference, &unit("tour", ""), None, "desktop-high")).is_none());
-        let still = fight(&[([1.0, 2.0, 3.0], 0.05)]);
+        for name in ["district-fight", "fight-ships"] {
+            let verdict = |log: &str| {
+                let rounds = super::super::tests::rounds(&[log, log]);
+                restart_line(judge(&rounds, &reference, &replaying(name), None, "desktop-high"))
+                    .unwrap()
+                    .verdict
+            };
+            let read = "x INFO sapphire::sandbox: fight excluded phase=cpu reason=restart frames=2 restart_us_worst=0";
+            assert_eq!(verdict(read), Verdict::Pass);
+            assert_eq!(verdict(""), Verdict::Unproven(0));
+            assert_eq!(verdict(&read.replace("frames=2", "frames=0")), Verdict::Unproven(0));
+            assert_eq!(verdict(&read.replace("restart_us_worst=0", "")), Verdict::Unproven(0));
+        }
+    }
+
+    #[test]
+    fn display_lock_excludes_cpu_peaks_and_restarts_but_keeps_cpu_p95() {
+        let read = |lock, us| {
+            row("cpu", "secondary motion", [us; 3], 500)
+                + &row("gpu", "gpu frame", [us; 3], 12000)
+                + &reading(lock)
+                + &format!(
+                    "x INFO sapphire::sandbox: fight excluded phase=cpu reason=restart frames=2 restart_us_worst={us}\n"
+                )
+        };
+        let rounds = super::super::tests::rounds(&[&read(0.04, 300.0), &read(0.631, 1567.4)]);
+        let cpu = |at| each_round(&rounds, "cpu", "secondary motion", at, false);
+        assert_eq!(cpu(Percentile::P95).len(), 2);
+        assert_eq!(cpu(Percentile::Worst), [(1, 0.3)]);
+        assert_eq!(each_round(&rounds, "gpu", "gpu frame", Percentile::P95, false), [(1, 0.3)]);
+        let mut text = String::new();
+        super::super::rounds_table(&mut text, &rounds);
         assert!(
-            restart_line(judge(&still, &reference, &replaying("district-fight"), None, "desktop-high"))
-                .is_none()
+            text.contains("r2 CPU peaks excluded from exit 4 (ms): secondary motion 1.567, restart 1.567"),
+            "{text}"
         );
     }
 

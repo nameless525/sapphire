@@ -3537,6 +3537,25 @@ mod tests {
         source
     }
 
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_ripple_beyond_the_image_keeps_the_probe_and_a_bend_behind_the_eye_keeps_the_pixel() {
+        let text = shaders::ShaderFile::Reflections.compiled_in();
+        let start = text.find("fn water_trace_coverage(").expect("coverage");
+        let end = text[start..].find("\n}\n").expect("its end") + start + 3;
+        let source = look_functions(&["water_bent_pixel"]) + &text[start..end];
+        let projected = shaders::evaluate_on_gpu(
+            &source,
+            None,
+            "vec4f(water_bent_pixel(input, vec2f(8), vec2f(4.5)), water_trace_coverage(input.xy, vec2f(8)), 0.0)",
+            &[[1.61, 1.53, 0.0, -0.158], [0.5, 0.5, 0.0, 1.0], [0.9375, 0.5, 0.0, 0.0], [0.5, 0.0, 0.0, 1.0]],
+        );
+        assert_eq!(projected[0], [4.5, 4.5, 0.0, 0.0]);
+        assert_eq!(projected[1], [6.0, 2.0, 1.0, 0.0]);
+        assert_eq!(projected[2], [4.5, 4.5, 0.5, 0.0]);
+        assert_eq!(projected[3][2], 0.0);
+    }
+
     /// The ripples calm instead of glittering (M6 H8a): a noise octave's slope has no mean, so fading it out leaves the
     /// surface flat, not tilted; and what a pixel shows of it falls from all, where the pixel is small beside its
     /// cells, to nothing where it's as wide as three quarters of one, never rising in between.

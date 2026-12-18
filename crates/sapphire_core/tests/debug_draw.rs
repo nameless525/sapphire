@@ -306,6 +306,20 @@ fn a_step_holds_through_frames_on_the_real_path() {
 }
 
 #[test]
+fn an_empty_second_step_expires_the_first_only_if_it_advanced() {
+    for advanced in [false, true] {
+        let mut drawing = Drawing::new(true);
+        dd::begin_step();
+        dd::line(Vec3::ZERO, Vec3::X, Color::RED);
+        dd::end_step();
+        dd::begin_step();
+        dd::end_step_with_clock(advanced);
+        assert_eq!(drawing.collect(1.0).lines.is_empty(), advanced);
+        assert_eq!(drawing.collect(1.0).lines.is_empty(), advanced, "no further step");
+    }
+}
+
+#[test]
 fn turning_it_off_drops_what_waits_and_what_it_held() {
     let mut drawing = Drawing::new(true);
     dd::line(Vec3::ZERO, Vec3::X, Style::new(Color::RED).for_seconds(100.0));

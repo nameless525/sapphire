@@ -3662,7 +3662,10 @@ impl Scene {
         if let Some(show) = &mut self.graph_show {
             show.step();
         }
-        debug_draw::end_step();
+        debug_draw::end_step_with_clock(
+            debug_draw::enabled()
+                && self.ecs.world().resource::<WorldClock>().0.last_delta().as_subticks() != 0,
+        );
     }
 
     /// Prepares the entity clock query after assembling the scene, before the first step.

@@ -115,6 +115,8 @@ static RINGS: Mutex<Vec<Arc<Ring>>> = Mutex::new(Vec::new());
 
 /// Fixed steps begun, numbering their draws. 0 means outside a step, so it starts from 1.
 static STEP: AtomicU32 = AtomicU32::new(0);
+/// The last completed step that moved the clock, including one that drew nothing.
+static ADVANCED: AtomicU32 = AtomicU32::new(0);
 
 /// Calls made as their thread was ending, after its ring was gone.
 static LATE: AtomicU32 = AtomicU32::new(0);
@@ -162,8 +164,15 @@ pub(super) fn begin_step() {
     LOCAL_STEP.with(|local| local.set(step));
 }
 
-pub(super) fn end_step() {
-    LOCAL_STEP.with(|local| local.set(0));
+pub(super) fn end_step(advanced: bool) {
+    let step = LOCAL_STEP.replace(0);
+    if advanced && step != 0 {
+        ADVANCED.store(step, Ordering::Relaxed);
+    }
+}
+
+pub(super) fn advanced_step() -> u32 {
+    ADVANCED.load(Ordering::Relaxed)
 }
 
 /// The number of the step begun last.

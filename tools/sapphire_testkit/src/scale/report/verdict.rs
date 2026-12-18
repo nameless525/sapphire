@@ -500,13 +500,10 @@ pub(super) const DEPTH_ONLY: &str = "gpu depth only";
 /// Every timed row `keep` takes, in the `cpu` and `gpu` phases: the least round's p95 against its budget, by the
 /// rules the module's doc gives for a backend that overlaps its passes and a void round.
 fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl Fn(&str) -> bool) {
-    let Some(first) = rounds.rounds.first() else { return };
-    let rows: Vec<(String, String)> = first
-        .log
-        .timed
-        .iter()
-        .filter(|((phase, row), _)| (phase == "cpu" || phase == "gpu") && keep(row))
-        .map(|(key, _)| key.clone())
+    let rows: Vec<_> = rounds
+        .timed_keys()
+        .filter(|(phase, row)| (phase == "cpu" || phase == "gpu") && keep(row))
+        .cloned()
         .collect();
     if rows.is_empty() {
         findings.fail(format!("{name}: no timed row logged"));
@@ -514,10 +511,10 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
     }
     // A tier's column is adopted when its pass rows carry budgets (M5 B4): Desktop-High's and Mobile-High's carry
     // only proposed figures, so a row with no budget there is one the runbook leaves unjudged ("no column").
-    let figures: Vec<(bool, bool)> = first
-        .log
-        .timed
+    let figures: Vec<(bool, bool)> = rounds
+        .rounds
         .iter()
+        .flat_map(|round| &round.log.timed)
         .filter(|((phase, row), _)| phase == "gpu" && row != "gpu frame")
         .filter_map(|(_, entry)| match entry {
             Entry::Read(timed) => Some((timed.budget.is_some(), timed.proposed.is_some())),
@@ -571,6 +568,19 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
         }
     }
     for (phase, row) in rows {
+        let mut budget = None;
+        for round in &rounds.rounds {
+            match round.log.timed(&phase, &row) {
+                None => findings.fail(format!("{name} r{} {phase}: missing {row}", round.round)),
+                Some(Entry::Read(timed)) => {
+                    let figure = (timed.budget, timed.proposed);
+                    if *budget.get_or_insert(figure) != figure {
+                        findings.fail(format!("{name} r{} {row}: inconsistent budget", round.round));
+                    }
+                }
+                Some(Entry::NotExercised) => {}
+            }
+        }
         if phase == "cpu" {
             let timed = match rounds.judged(&phase, &row) {
                 TimedCell::Round(_, timed) => timed,
@@ -589,13 +599,7 @@ fn timed_rows(findings: &mut Findings, name: &str, rounds: &Rounds, keep: impl F
         }
         let pass_row = overlaps && row != "gpu frame";
         // A row no round read (not exercised) judges nothing, as a row with no budget fails nothing.
-        let Some(first) = rounds.rounds.iter().find_map(|round| match round.log.timed(&phase, &row) {
-            Some(Entry::Read(timed)) => Some(timed),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let (budget, proposed) = (first.budget, first.proposed);
+        let Some((budget, proposed)) = budget else { continue };
         unadopted(findings, &row, budget, proposed);
         // The least valid round's p95, as the report's tables read it: a pass row's on its frames with no upload
         // in flight (`Rounds::quiet`), every other row's on every frame.
@@ -960,6 +964,27 @@ mod tests {
              capacity_before=67108864 floor_before=67108864 capacity={capacity} floor={floor} in_use=1 \
              meshes_freed=9\n"
         )
+    }
+
+    #[test]
+    fn each_report_discovers_late_rows_and_flags_the_incomplete_round() {
+        let frame = timed("gpu", "gpu frame", 7000.0, 8000.0, "Some(10000)", "None");
+        let both = format!(
+            "{frame}{}{}",
+            timed("gpu", "gpu main", 15000.0, 18000.0, "Some(10000)", "None"),
+            count("lights", 30, "Some(25)")
+        );
+        for logs in [[&frame, &both], [&both, &frame]] {
+            let readings = rounds(&[logs[0], logs[1]]);
+            let mut findings = Findings::default();
+            timed_rows(&mut findings, "walk", &readings, |_| true);
+            assert!(findings.failed.iter().any(|issue| issue.contains("missing gpu main")));
+            assert!(findings.failed.iter().any(|issue| issue.contains("gpu main p95")));
+            let mut table = String::new();
+            super::super::timed_table(&mut table, &readings, None, "prior", "gpu", |_| true);
+            assert_eq!(table.to_lowercase().matches("| gpu main |").count(), 1);
+            assert_eq!(super::super::budgeted_counts(&readings), ["lights"]);
+        }
     }
 
     fn waits(p99: &str, longest_open: u32) -> String {

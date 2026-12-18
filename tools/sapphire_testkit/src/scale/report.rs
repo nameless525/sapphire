@@ -335,6 +335,16 @@ enum CountCell {
 }
 
 impl Rounds {
+    /// First-seen order across the entire run, including a pass missing in round one.
+    fn timed_keys(&self) -> impl Iterator<Item = &super::log::Key> {
+        let mut seen = BTreeSet::new();
+        self.rounds
+            .iter()
+            .flat_map(|round| &round.log.timed)
+            .map(|(key, _)| key)
+            .filter(move |&key| seen.insert(key))
+    }
+
     /// The row as a verdict reads it: the round with the least p95 of those that count ([`Round::valid`]), with that
     /// round's own p50 and worst frame, so the figures are a frame a round produced.
     fn judged(&self, phase: &str, row: &str) -> TimedCell {
@@ -1299,8 +1309,11 @@ fn share_of(
         };
         (part > 0 && whole > 0).then_some((part, whole))
     };
-    let (part, whole) =
-        rounds.rounds.iter().filter_map(counts).min_by(|a, b| (a.0 * b.1).cmp(&(b.0 * a.1)))?;
+    let (part, whole) = rounds
+        .rounds
+        .iter()
+        .filter_map(counts)
+        .min_by(|a, b| (u128::from(a.0) * u128::from(b.1)).cmp(&(u128::from(b.0) * u128::from(a.1))))?;
     let of = share.whole.as_ref().map_or_else(|| "its cap".to_owned(), |row| format!("`{row}`"));
     let from = format!("`{}` {} of {of} {}, `{who}`", share.part, thousands(part), thousands(whole));
     Some((part as f64 * 100.0 / whole as f64, from))
@@ -1502,15 +1515,16 @@ fn locks_note(out: &mut String, rounds: &Rounds, what: &str) {
 /// Count rows that came with a budget, in the order the bench logged them, from the phase the table reads (a
 /// counting walk's `drawn` as a measured walk's `cpu`).
 fn budgeted_counts(rounds: &Rounds) -> Vec<String> {
-    let Some(first) = rounds.rounds.first() else { return Vec::new() };
     let read = phase_of_counts(rounds);
-    first
-        .log
-        .counted
+    let mut seen = BTreeSet::new();
+    rounds
+        .rounds
         .iter()
+        .flat_map(|round| &round.log.counted)
         .filter(|((phase, _), entry)| {
             phase == read && matches!(entry, Entry::Read(counted) if counted.budget.is_some())
         })
+        .filter(|((_, row), _)| seen.insert(row))
         .map(|((_, row), _)| row.clone())
         .collect()
 }
@@ -1523,14 +1537,8 @@ fn timed_table(
     phase: &str,
     keep: impl Fn(&str) -> bool,
 ) {
-    let Some(first) = rounds.rounds.first() else { return };
-    let rows: Vec<&str> = first
-        .log
-        .timed
-        .iter()
-        .filter(|((p, row), _)| p == phase && keep(row))
-        .map(|((_, row), _)| row.as_str())
-        .collect();
+    let rows: Vec<&str> =
+        rounds.timed_keys().filter(|(p, row)| p == phase && keep(row)).map(|(_, row)| row.as_str()).collect();
     let _ = writeln!(out, "{} rows ({} phase):\n", if phase == "gpu" { "GPU" } else { "CPU" }, phase);
     if rows.is_empty() {
         let _ = writeln!(out, "missing: the log has no {phase} rows.\n");
@@ -2689,6 +2697,25 @@ mod tests {
                     trace: None,
                 })
                 .collect(),
+        }
+    }
+
+    #[test]
+    fn large_shares_compare_without_wrapping() {
+        let mut batch = manifest();
+        let tier = &batch.tiers[0];
+        let run = &mut batch.runs[0];
+        run.share = Some(crate::scale::manifest::Share {
+            of: "pixels".into(),
+            row: 50.0,
+            part: "pixels".into(),
+            whole: None,
+            cap: [(tier.name.clone(), 1 << 32)].into(),
+        });
+        for [a, b] in [[1 << 32, 1 << 31], [1 << 31, 1 << 32]] {
+            let readings =
+                Rounds { rounds: vec![counted_round(1, "pixels", a), counted_round(2, "pixels", b)] };
+            assert_eq!(share_of(run, tier, &[], Some(&("walk", readings))).unwrap().0, 50.0);
         }
     }
 

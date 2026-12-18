@@ -458,7 +458,7 @@ impl Editor {
             | Command::GraphDropStale => self.graph_command(command),
             Command::PickEffect(name) => self.pick_effect(name),
             Command::EffectTime(ticks) => self.effect_time(*ticks),
-            Command::PlayEffect(on) => self.effects.view.playing = *on,
+            Command::PlayEffect(on) => self.play_effect(*on),
             Command::EffectLoop(ticks) => self.effect_loop(*ticks),
             Command::EffectsShot(shot) => self.effects.view.shot = *shot,
             Command::EffectsTier(tier) => self.effects.view.tier = *tier,

@@ -1227,6 +1227,7 @@ impl Editor {
             }
         }
         self.selection.retain(|object| object.document != id);
+        self.forget_effects(id);
         self.screen.forget(id);
         self.materials.forget(id);
         self.forget_made(id);

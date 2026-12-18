@@ -62,8 +62,8 @@ pub enum Took {
     Nothing,
     /// A step of the document's own, or a set step whole.
     Step,
-    /// A set step this document's part of went alone, since the rest of it (the documents in `left`) was gone
-    /// from where it would be found: what the editor says it left out.
+    /// This document's part went alone. `left` names every untouched document, including any
+    /// that still held their part of the step.
     Apart { label: String, left: Vec<PathBuf> },
 }
 
@@ -316,7 +316,12 @@ impl DocumentSet {
             }
             self.steps.retain(|kept| *kept != step);
             self.own(id, redo);
-            let left = missing.iter().map(|other| self.path_of(*other)).collect();
+            let left = step
+                .parts
+                .iter()
+                .filter(|(other, _)| *other != id)
+                .map(|(other, _)| self.path_of(*other))
+                .collect();
             return Ok(Took::Apart { label: step.label, left });
         }
         for (other, part) in &step.parts {
@@ -362,6 +367,13 @@ impl DocumentSet {
             .steps
             .iter()
             .filter(|step| step.parts.iter().any(|(part_of, _)| *part_of == id))
+            // A last part can be evicted by an edit through an individual document
+            // between calls to prune_steps. A group with no history left joins nothing.
+            .filter(|step| {
+                step.parts
+                    .iter()
+                    .any(|&(member, part)| self.holds(member, part, false) || self.holds(member, part, true))
+            })
             .flat_map(|step| step.parts.iter().map(|(other, _)| *other))
             .filter(|other| *other != id && self.files.contains_key(other))
             .collect();
@@ -370,7 +382,7 @@ impl DocumentSet {
         joined
     }
 
-    /// The set steps a document open holds a part of, oldest first.
+    /// Set steps, oldest first, including any whose last part was evicted since pruning.
     #[must_use]
     pub fn set_steps(&self) -> &[SetStep] {
         &self.steps

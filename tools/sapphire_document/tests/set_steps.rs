@@ -836,3 +836,45 @@ fn a_missing_collider_does_not_bind_unrelated_edits() {
     set.end_gesture();
     assert!(!set.set_step(zone, false).expect("joined").bound);
 }
+
+#[test]
+fn a_partial_undo_reports_even_the_open_member_it_did_not_undo() {
+    let dir = TestDir::new("three_way");
+    let mut set = dir.set();
+    let [a, b, c] =
+        ["a", "b", "c"].map(|name| open(&mut set, &dir.write(&format!("{name}.cue.ron"), &read(CUE))));
+    set.begin_gesture("group");
+    for id in [a, b, c] {
+        set.edit(id).expect("open").set_ron("volume", &path("volume_db[0]"), "-0.5").expect("edit");
+    }
+    set.end_gesture();
+    let retained = text(&set, b);
+    set.close(c);
+    let Took::Apart { mut left, .. } = set.undo(a).expect("undo") else { panic!("a partial undo") };
+    left.sort();
+    assert_eq!(left, [dir.0.join("b.cue.ron"), dir.0.join("c.cue.ron")]);
+    assert_eq!(text(&set, b), retained);
+    assert_eq!(text(&set, a), read(CUE));
+}
+
+#[test]
+fn evicting_the_last_part_of_a_set_step_separates_future_saves() {
+    let dir = TestDir::new("evict");
+    let mut set = dir.set();
+    let a = open(&mut set, &dir.write("a.moves.ron", &read(PLAYER)));
+    let b = open(&mut set, &dir.write("b.moves.ron", &read(PLAYER)));
+    let startup = path("moves[0].startup");
+    set.begin_gesture("group");
+    for id in [a, b] {
+        set.edit(id).expect("open").set_ron("group", &startup, "9").expect("edit");
+    }
+    set.end_gesture();
+    for id in [a, b] {
+        assert_eq!(set.joined(a), [b]);
+        let document = set.get_mut::<sapphire_moves::MoveSetDocument>(id).expect("moves");
+        document.set_history_limit(0);
+        document.set_text("individual", &startup, "8").expect("edit");
+    }
+    assert!(set.joined(a).is_empty());
+    assert!(set.joined(b).is_empty());
+}

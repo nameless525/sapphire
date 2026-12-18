@@ -1136,9 +1136,10 @@ impl GameShow {
             // arena's, whose objective is the document's own: its foe.
             model.has_objective = self.game.is_none();
         }
-        if let Some(values) = values {
+        if let Some((hp, max_hp)) = fight.show.player_health() {
             menus.visit_models(|model: &mut CharacterModel| {
-                model.hp = (values.player.hp * model.max_hp as f32).round() as i32;
+                model.hp = i32::try_from(hp).unwrap_or(i32::MAX);
+                model.max_hp = i32::try_from(max_hp).unwrap_or(i32::MAX);
             });
         }
     }

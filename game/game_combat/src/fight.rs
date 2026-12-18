@@ -1911,6 +1911,12 @@ impl FightShow {
         Some((arena.hud_values()?, arena.fight_time()))
     }
 
+    /// The player's current and maximum health in points, once a fight has stepped.
+    #[must_use]
+    pub fn player_health(&self) -> Option<(u32, u32)> {
+        self.arena.as_deref()?.player_health()
+    }
+
     /// The key of the name of the foe the HUD shows, as its kind of enemy names it (M4 X2), a boss's on its
     /// bar: what `game_ui`'s `HudModel::follow_fight` takes. Nobody's before [`Self::load_kinds`] has stood
     /// its kind by.

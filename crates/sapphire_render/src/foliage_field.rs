@@ -64,7 +64,7 @@
 //!   through their cards (a lamp's ground is a few metres off, where a canopy proxy's hull reads as a hard
 //!   polygon, M6 line 51), and draws them after the instances; grass casts into
 //!   none, and the phones have no spot shadows. Before the shadow plan, the field signs each chosen tile's
-//!   casters (each chunk's cell, that cell's placing, its place and its casting level, and the casting
+//!   casters (each chunk's cell, its placing and its casting level, and the casting
 //!   kinds' texture turns), which the plan folds into the tile's signature: a plant arriving or leaving,
 //!   changing level or casting through a changed texture draws the tile again, and a casting kind in the
 //!   wind draws it every frame, as a windy instance does. Off with [`FieldSettings::spot_casters`].
@@ -918,6 +918,9 @@ type Run = [u32; 4];
 /// A placed chunk.
 #[derive(Clone, Copy, Debug)]
 struct Chunk {
+    /// A spot tile knows this chunk by the placing it first arrived in, independent of
+    /// non-casting grass arriving in the same cell.
+    placing: u64,
     kind: u32,
     roots: (Vec3, Vec3),
     /// Its first plant in its cell's, and in the field's buffer (its range's, M6 G2e).
@@ -1019,9 +1022,6 @@ struct Fade {
 struct Cell {
     chunks: Vec<Chunk>,
     plants: Vec<FieldInstance>,
-    /// Which placing put it there, counted over the field's life: what a spot tile's signature knows
-    /// its plants by (M6 G2d).
-    placing: u64,
 }
 
 impl Cell {
@@ -1245,7 +1245,7 @@ struct FieldLists {
     /// came first and the row read 0).
     repacks: u64,
     repacks_counted: u64,
-    /// Cells placed over the field's life: the next one's [`Cell::placing`].
+    /// Chunks placed over the field's life, for [`Chunk::placing`].
     placings: u64,
     /// Per kind, as [`FoliageField::casters`] last found it: how far a plant reaches past its root and
     /// whether it moves in the frame's wind, or `None` where it casts no shadow or its mesh is gone.
@@ -1583,8 +1583,7 @@ impl FieldLists {
     /// Places `chunks` as cell `cell`, replacing what it held; whether the plants of a kind that
     /// casts changed, which leaves the kept cascades' maps stale. Laid out at the next [`Self::settle`].
     fn place(&mut self, cell: [i32; 2], chunks: &[FieldChunk<'_>]) -> Result<bool, FieldError> {
-        self.placings += 1;
-        let mut placed = Cell { placing: self.placings, ..Cell::default() };
+        let mut placed = Cell::default();
         for (index, chunk) in chunks.iter().enumerate() {
             if chunk.kind as usize >= self.kinds.len() {
                 return Err(FieldError::NoKind { chunk: index, kind: chunk.kind, kinds: self.kinds.len() });
@@ -1600,7 +1599,9 @@ impl FieldLists {
             let (held, cast, lights, lit, fade) = (None, None, ObjectLightList::default(), 0, None);
             let (kind, far, kept) = (chunk.kind, chunk.far, KeptChunk::default());
             let sink = worst_sink(chunk.instances);
+            self.placings += 1;
             placed.chunks.push(Chunk {
+                placing: self.placings,
                 kind,
                 roots,
                 local,
@@ -1709,14 +1710,14 @@ impl FieldLists {
 
     /// What casts into the spot tile `fit` looks through (M6 G2d), by [`Self::cast_reach`] and the trail's furthest
     /// push from it (M6 W28e, [`trail_shift`]): a signature
-    /// of its casting chunks there, each its cell, the cell's placing, its place in the cell and the
+    /// of its casting chunks there, each its cell, its own placing and the
     /// level it last cast at (all ones for none), and of the casting kinds' texture turns; and whether
     /// any of them moves in the frame's wind.
     fn spot_casters(&self, fit: &SpotFit) -> (u64, bool) {
         let mut signature = Signature::default();
         let (mut any, mut windy) = (false, false);
         for (coord, cell) in &self.cells {
-            for (index, chunk) in cell.chunks.iter().enumerate() {
+            for chunk in &cell.chunks {
                 let reach = self.cast_reach.get(chunk.kind as usize).copied().flatten();
                 let Some((reach, moves)) = reach.filter(|_| chunk.count > 0 && !chunk.far) else { continue };
                 let reach = reach + chunk.wind;
@@ -1729,11 +1730,10 @@ impl FieldLists {
                 any = true;
                 windy |= moves;
                 for word in
-                    [coord[0] as u32, coord[1] as u32, cell.placing as u32, (cell.placing >> 32) as u32]
+                    [coord[0] as u32, coord[1] as u32, chunk.placing as u32, (chunk.placing >> 32) as u32]
                 {
                     signature.word(word);
                 }
-                signature.word(index as u32);
                 signature.word(chunk.cast.map_or(u32::MAX, u32::from));
             }
         }
@@ -1755,26 +1755,37 @@ impl FieldLists {
         let old = old.unwrap_or(&none);
         let mut kept = vec![false; old.chunks.len()];
         let mut placed = vec![false; new.chunks.len()];
-        // The stage sends a cell's chunks in the order it held them, so the search starts past the last kept.
-        let mut from = 0;
-        let Cell { chunks, plants: sent, .. } = &mut *new;
-        for (chunk, placed) in chunks.iter_mut().zip(&mut placed) {
-            let count = chunk.count;
-            if count == 0 {
-                *placed = true;
-                continue;
-            }
-            let bytes: &[u8] =
-                bytemuck::cast_slice(&sent[chunk.local as usize..(chunk.local + count) as usize]);
-            let same = |at: &usize| {
-                let held = &old.chunks[*at];
-                !kept[*at]
-                    && held.count == count
-                    && bytemuck::cast_slice::<_, u8>(old.plants_of(held)) == bytes
-            };
-            if let Some(at) = (from..old.chunks.len()).chain(0..from).find(same) {
-                (kept[at], *placed, from) = (true, true, at + 1);
-                chunk.first = old.chunks[at].first;
+        let Cell { chunks, plants: sent } = &mut *new;
+        // Match complete chunks first. A new grass chunk with the same plant bytes as
+        // a tree must not take the tree's history or displace it from its own range.
+        for exact in [true, false] {
+            let mut from = 0;
+            for (chunk, placed) in chunks.iter_mut().zip(&mut placed) {
+                let count = chunk.count;
+                if *placed || count == 0 {
+                    *placed = true;
+                    continue;
+                }
+                let bytes: &[u8] =
+                    bytemuck::cast_slice(&sent[chunk.local as usize..(chunk.local + count) as usize]);
+                let same = |at: &usize| {
+                    let held = &old.chunks[*at];
+                    !kept[*at]
+                        && held.count == count
+                        && (!exact
+                            || (held.kind == chunk.kind
+                                && held.roots == chunk.roots
+                                && held.far == chunk.far))
+                        && bytemuck::cast_slice::<_, u8>(old.plants_of(held)) == bytes
+                };
+                if let Some(at) = (from..old.chunks.len()).chain(0..from).find(same) {
+                    (kept[at], *placed, from) = (true, true, at + 1);
+                    if exact {
+                        *chunk = Chunk { local: chunk.local, ..old.chunks[at] };
+                    } else {
+                        chunk.first = old.chunks[at].first;
+                    }
+                }
             }
         }
         for (chunk, _) in old.chunks.iter().zip(&kept).filter(|(_, kept)| !**kept) {

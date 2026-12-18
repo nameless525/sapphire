@@ -657,11 +657,18 @@ struct Slot {
     /// A new version on its way while the asset stays ready with the one it has (hot reload).
     /// Only a ready asset has one.
     next: Option<Next>,
+    /// A replacement could not resolve this dependency. Applies only to
+    /// `entry`, cleared whenever that entry changes or disappears.
+    retry_dependency: Option<AssetId>,
 }
 
 impl Slot {
     fn users(&self) -> usize {
         Arc::strong_count(&self.handle.inner) - 1
+    }
+
+    fn wanted(&self) -> bool {
+        self.users() > 0 || self.pins > 0
     }
 
     /// A replacement reserves its decoded bytes while the current version stays live.
@@ -1178,6 +1185,7 @@ impl AssetServer {
             loaded: false,
             replaces: false,
             next: None,
+            retry_dependency: None,
         });
         self.recount(key, 0);
         self.by_id.insert(id, key);

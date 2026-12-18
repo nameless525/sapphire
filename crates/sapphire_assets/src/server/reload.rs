@@ -77,6 +77,7 @@ fn failed_dependency(slot: &Slot) -> Option<AssetId> {
         SlotState::Failed(
             LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. },
         ) => Some(dependency),
+        SlotState::Ready => slot.retry_dependency,
         _ => None,
     }
 }
@@ -164,6 +165,7 @@ impl AssetServer {
             let (id, kind) = (slot.handle.id(), slot.handle.kind());
             let was_present = slot.entry.is_some();
             slot.mount = mount;
+            slot.retry_dependency = None;
             let found = parts.position(id);
             let found_kind = found.map(|index| parts.entry(index).kind);
             slot.entry = found.filter(|_| found_kind == Some(kind));
@@ -215,11 +217,17 @@ impl AssetServer {
             pending.extend_from_slice(&slot.parents);
             if slot.mount != mount
                 && slot.entry.is_some()
-                && slot.users() > 0
+                && slot.wanted()
                 && failed_dependency(slot).is_some()
             {
-                self.resolve(key);
-                retried += 1;
+                if slot.state == SlotState::Ready {
+                    let parts = self.mounts[slot.mount].parts.clone();
+                    self.slots[key].retry_dependency = None;
+                    retried += u32::from(self.relocate(key, &parts));
+                } else {
+                    self.resolve(key);
+                    retried += 1;
+                }
             }
         }
         retried
@@ -280,7 +288,7 @@ impl AssetServer {
                     return false;
                 }
                 let slot = &self.slots[key];
-                if slot.users() == 0 && slot.pins == 0 {
+                if !slot.wanted() {
                     // Cached and unused: the next load reads the new version.
                     self.remove(key);
                     return false;
@@ -291,7 +299,7 @@ impl AssetServer {
             SlotState::Failed(_) => {
                 // A failed asset that something still wants loads again: the new pack may have
                 // fixed it or what it depends on, or hold it again.
-                let retry = slot.users() > 0;
+                let retry = slot.wanted();
                 if retry {
                     self.resolve(key);
                 }
@@ -446,6 +454,11 @@ impl AssetServer {
 
     /// Reports that a new version of the asset in `key` failed.
     fn reload_failed(&mut self, key: SlotKey, error: LoadError) {
+        if let LoadError::Dependency { dependency, .. } | LoadError::DependencyKind { dependency, .. } =
+            &error
+        {
+            self.slots[key].retry_dependency = Some(*dependency);
+        }
         let handle = &self.slots[key].handle;
         let (id, kind) = (handle.id(), handle.kind());
         tracing::warn!(target: LOG_TARGET, %id, %kind, error = error_chain(&error), "reload failed; keeping the loaded version");

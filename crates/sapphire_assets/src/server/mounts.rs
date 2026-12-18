@@ -413,6 +413,7 @@ impl AssetServer {
             .filter(|(_, slot)| slot.mount == key && slot.entry.is_some())
             .map(|(slot_key, slot)| {
                 slot.entry = None;
+                slot.retry_dependency = None;
                 slot_key
             })
             .collect();

@@ -831,3 +831,60 @@ fn a_probe_grid_uploads_and_reloads_in_place() {
     assert_eq!(reloaded, [(seen[0].0, 1, 3)]);
     assert_eq!(server.generation(&grid), 1);
 }
+
+#[test]
+fn a_zone_material_retries_when_its_new_texture_moves_to_shared() {
+    let texture = |n| packed(id(n), AssetKind::Texture, &texture_bytes(4, 4, n));
+    let material = |n| packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(n))));
+    for undo in [false, true] {
+        let (mut server, source) = serve(vec![texture(5)], unlimited());
+        source.insert("zone", write_pack(vec![texture(TEXTURE), material(TEXTURE), texture(4)]).unwrap());
+        server.mount_now("zone").unwrap();
+        let handle = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&handle, |_| Ok(())).unwrap();
+        assert!(!server.is_resident(id(4)));
+
+        source.insert("shared", write_pack(vec![texture(5), texture(4)]).unwrap());
+        assert!(matches!(server.remount("shared"), Err(MountError::Duplicate { .. })));
+        source.insert("zone", write_pack(vec![texture(TEXTURE), material(4)]).unwrap());
+        server.remount("zone").unwrap();
+        assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(TEXTURE)));
+        assert!(matches!(server.take_changes().as_slice(), [AssetChange::ReloadFailed { .. }]));
+        if undo {
+            source.insert("zone", write_pack(vec![texture(TEXTURE), material(TEXTURE)]).unwrap());
+            server.remount("zone").unwrap();
+        }
+        server.remount("shared").unwrap();
+        let mut uploads = Vec::new();
+        settle(&mut server, recording(&mut uploads));
+        if undo {
+            assert!(uploads.is_empty());
+            assert_eq!(server.generation(&handle), 0);
+        } else {
+            assert_eq!(uploads, [(AssetKind::Texture, id(4), 0), (AssetKind::Material, id(MATERIAL), 1)]);
+            assert_eq!(server.get(&handle).unwrap().textures[0].texture(), Some(id(4)));
+            assert_eq!(server.generation(&handle), 1);
+        }
+    }
+}
+
+#[test]
+fn a_pin_keeps_a_failed_material_eligible_for_recovery() {
+    let (mut server, _) = serve(character(), unlimited());
+    let material = server.load::<Material>(id(MATERIAL)).unwrap();
+    server.finish(&material, |_| Ok(())).unwrap();
+    server.pin(&material);
+    server.pin(&material);
+    server.unpin(&material);
+    let weak = material.downgrade();
+    drop(material);
+    server.unmount("shared").unwrap();
+    server.reupload_all();
+    server.mount_now("shared").unwrap();
+    let mut uploads = Vec::new();
+    settle(&mut server, recording(&mut uploads));
+    assert_eq!(uploads, [(AssetKind::Texture, id(TEXTURE), 0), (AssetKind::Material, id(MATERIAL), 0)]);
+    let material = server.upgrade(weak).unwrap();
+    assert_eq!(server.state(&material), LoadState::Ready);
+    server.unpin(&material);
+}

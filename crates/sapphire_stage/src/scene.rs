@@ -3097,7 +3097,7 @@ impl Scene {
         let source = world.get_entity(of).map_err(|_| "the cut-in's character is gone".to_owned())?;
         let mesh = *source.get::<RenderMesh>().ok_or("the cut-in's character has no mesh")?;
         let rig = *source.get::<CharacterLightRig>().ok_or("the cut-in's character has no light rig")?;
-        let (figure, pose) = (source.get::<Figure>().copied(), source.get::<RenderPose>().cloned());
+        let (figure, pose) = (player.render_figure(), player.render_pose());
         let at = cutin::stand();
         let stand = CutInStand {
             player,
@@ -3110,12 +3110,10 @@ impl Scene {
             reach: Vec3::from(cutin.camera.offset).length(),
             framed: at,
         };
-        let mut stood = world.spawn((stand, mesh, rig, RenderTransform(Mat4::from_translation(at))));
-        stood.insert(figure.unwrap_or(self.figure));
-        if let Some(pose) = pose {
-            stood.insert(pose);
-        }
-        self.cutin = Some(stood.id());
+        let rig = CharacterLightRig { head: figure.head, ..rig };
+        let transform = RenderTransform(Mat4::from_translation(at));
+        self.cutin = Some(world.spawn((stand, mesh, rig, transform, figure, pose)).id());
+        self.extract_poses();
         Ok(())
     }
 
@@ -3349,7 +3347,20 @@ impl Scene {
         let mut character = self.ecs.world_mut().entity_mut(self.character);
         character.remove::<ClipPlayer>();
         character.remove::<Turntable>();
-        character.insert((driver, figure));
+        if character.get::<RenderPose>().is_some_and(|pose| driver.fits(pose)) {
+            // Keep the held pose and the figure it draws until the show advances.
+            if !character.contains::<Figure>() {
+                character.insert(figure);
+            }
+        } else {
+            let figure = driver.render_figure();
+            character.insert((driver.render_pose(), figure));
+            if let Some(mut rig) = character.get_mut::<CharacterLightRig>() {
+                rig.head = figure.head;
+            }
+        }
+        character.insert(driver);
+        self.extract_poses();
         self.animating = self.players.iter(self.ecs.world()).next().is_some();
         self.graph_show = None;
         self.character_waits = false;
@@ -6734,6 +6745,27 @@ mod tests {
             let drawn = drawn(scene, alpha, id);
             scene.end_frame();
             drawn
+        }
+
+        #[test]
+        fn direct_graph_setup_initializes_only_missing_or_mismatched_poses() {
+            let bytes = clip().to_cooked().expect("cooked");
+            let cooked = Clip::read(&bytes).expect("a valid clip");
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut fresh = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+            let id = extract::instance_id(fresh.character);
+            fresh.pose_character_by_graph(driver(&table));
+            assert_eq!(drawn(&mut fresh, 1.0, id).palette.expect("initial pose").len(), 5);
+
+            let mut scene = stage();
+            let entity = scene.character;
+            let held = scene.world().get::<RenderPose>(entity).unwrap().clone();
+            scene.pose_character_by_graph(driver(&table));
+            assert_eq!(scene.world().get::<RenderPose>(entity), Some(&held));
+            scene.world_mut().entity_mut(entity).insert(RenderPose::default());
+            scene.pose_character_by_graph(driver(&table));
+            let pose = scene.world().get::<RenderPose>(entity).unwrap();
+            assert!(driver(&table).fits(pose));
         }
 
         /// The graph writes what a clip does, and its actor places the character: the first frame

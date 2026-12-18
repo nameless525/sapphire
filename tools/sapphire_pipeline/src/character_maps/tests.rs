@@ -723,21 +723,22 @@ fn a_map_is_capped_per_cook_as_a_texture_is() {
     assert_eq!(new.desc.mip_level_count, old.desc.mip_level_count - 2);
     assert_eq!(new.levels[..], old.levels[2..]);
 
-    // A committed sidecar writes back as it was, and keys as the variant's index then its settings.
+    // The sidecar still round-trips. Postcard still writes the variant index then its settings.
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat/lancer/lancer.ilm.ron.meta");
     let text = fs::read_to_string(&path).unwrap();
     let meta: AssetMeta = from_ron(&text).unwrap();
     let ImportSettings::CharacterMap(settings, MaxSize::NONE) = &meta.importer else { panic!("{text}") };
     assert_eq!(to_ron(&meta).unwrap(), text);
-    let key = |importer: &ImportSettings| sapphire_serialize::postcard::to_allocvec(importer).unwrap();
+    let postcard = |importer: &ImportSettings| sapphire_serialize::postcard::to_allocvec(importer).unwrap();
     let mut plain = vec![3];
     plain.extend(sapphire_serialize::postcard::to_allocvec(settings).unwrap());
-    assert_eq!(key(&meta.importer), plain);
+    assert_eq!(postcard(&meta.importer), plain);
     let capped = ImportSettings::CharacterMap(*settings, max_size);
     let text = to_ron(&AssetMeta::new(meta.id, capped.clone())).unwrap();
     assert!(text.contains("mobile: Some(16)"), "{text}");
     assert_eq!(from_ron::<AssetMeta>(&text).unwrap().importer, capped);
-    assert_ne!(key(&capped), key(&meta.importer));
+    assert_ne!(postcard(&capped), postcard(&meta.importer));
+    assert_ne!(crate::cache::sidecar_key(&capped), crate::cache::sidecar_key(&meta.importer));
 }
 
 #[test]

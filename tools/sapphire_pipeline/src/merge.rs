@@ -113,8 +113,7 @@ pub struct MergeGroup {
     pub name: String,
     /// Its members, by slot name: two or more, each in one group.
     pub slots: Vec<String>,
-    /// The cooks that merge it. Always written: cache keys encode settings with postcard, which doesn't
-    /// name fields, so leaving it out would key two lists of groups alike.
+    /// The cooks that merge it. Always written, even when both cooks merge it.
     #[serde(default)]
     pub cooks: Cooks,
 }

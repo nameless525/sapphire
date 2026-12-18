@@ -47,8 +47,7 @@ use crate::mesh::ImportedSkin;
 
 /// The most joints each cook keeps: `None` keeps the source's ([module docs](self)).
 ///
-/// Both cooks are written once one is set, as [`MaxSize`](crate::texture::MaxSize)'s are: cache keys
-/// don't name fields.
+/// Both cooks are written once one is set, as for [`MaxSize`](crate::texture::MaxSize).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct JointCap {

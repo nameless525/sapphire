@@ -160,7 +160,7 @@ fn the_shipped_states_are_the_twelve_and_read_back() {
     assert_eq!(clear.wind_share, 0.0, "clear leaves the zone's wind bit for bit");
     // Rough sense: the storm is the darkest noon, and snow brings snow.
     let noon = |name: &str| {
-        let mut look = crate::tod::default_day().evaluate(12.0);
+        let mut look = tod::default_day().evaluate(12.0);
         document.apply_looks(WeatherBlend::settled(index(&document, name)), &mut look, 12.0);
         look.sky.horizon.length()
     };
@@ -464,7 +464,7 @@ fn layers_choose_in_order() {
 #[test]
 fn the_system_hands_time_of_day_its_states() {
     let mut world = sapphire_time::ScaledClock::new();
-    let mut tod = TimeOfDay::new(crate::tod::default_day(), world.new_local_clock(), 12.0).expect("complete");
+    let mut tod = TimeOfDay::new(tod::default_day(), world.new_local_clock(), 12.0).expect("complete");
     let base = tod.resolve(Vec3::ZERO, 1.0).look;
     let document = default_weather();
     let storm = index(&document, "storm");

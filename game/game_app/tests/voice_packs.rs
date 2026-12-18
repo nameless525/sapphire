@@ -408,8 +408,13 @@ fn greet(
         assert!(audio.speaking().is_some());
     } else {
         assert!(last_open > length * 0.75, "{voice}: mouth last open at {last_open} s");
-        let signal =
-            samples.chunks_exact(2).rposition(|pair| pair.iter().any(|v| v.abs() > THRESHOLD)).unwrap() + 1;
+        let signal = samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .rposition(|pair| pair.iter().any(|v| v.abs() > THRESHOLD))
+            .unwrap()
+            + 1;
         let heard = signal as f32 / 48_000.0 - audio.mix_latency().as_secs_f32();
         assert!((heard - expected).abs() < DT, "{voice}: last signal at {heard} s, source {expected} s");
     }

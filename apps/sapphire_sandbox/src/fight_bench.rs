@@ -2460,8 +2460,8 @@ mod tests {
             passes: vec![pass(shadows::PASSES[0], 0), pass(MAIN_PASS, 10)],
             start: Some(Duration::from_secs(5)),
         };
-        let (read, cost) = sapphire_core::alloc::count_in_scope(|| GpuTimes::of(&timings, 0, false));
-        if sapphire_core::alloc::PER_THREAD_COUNTS {
+        let (read, cost) = alloc::count_in_scope(|| GpuTimes::of(&timings, 0, false));
+        if alloc::PER_THREAD_COUNTS {
             assert_eq!(cost.allocations, 0);
         }
         assert_eq!(read.span, Some(Duration::from_micros(20)), "Metal's frames have a span");

@@ -858,11 +858,7 @@ mod tests {
         let ward = combat.simulation().zone().expect("the ward");
         assert_eq!(ward.checkpoint("platform"), None, "the ward has no platform");
         let ward_names: Vec<String> = (0..ward.checkpoint_count() as u32)
-            .map(|raw| {
-                ward.checkpoint_name(sapphire_gameplay::CheckpointId::from_raw(raw))
-                    .expect("listed")
-                    .to_owned()
-            })
+            .map(|raw| ward.checkpoint_name(CheckpointId::from_raw(raw)).expect("listed").to_owned())
             .collect();
         combat.enter_zone(GROUND, "", Name::new("player_start").as_u64(), |_| None).expect("on the shelf");
         step(&mut game, &mut combat);

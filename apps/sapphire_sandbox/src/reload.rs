@@ -123,9 +123,6 @@ pub(crate) struct Reload {
     /// The shader files as hot reload last read them: compiled in until one changes on disk, as
     /// `HotReload` starts.
     shaders_read: ShaderSources,
-    /// The shader files whose text changed on disk since one of hot reload's requests was last
-    /// swapped in: every request takes all of them from the disk.
-    shaders_changed: Vec<ShaderFile>,
     /// Edits of the shaders swapped in.
     shader_rebuilds: u32,
     reloaded_documents: u32,
@@ -150,7 +147,6 @@ impl Reload {
             watching: String::new(),
             documents: Vec::new(),
             shaders_read: ShaderSources::compiled_in(),
-            shaders_changed: Vec::new(),
             shader_rebuilds: 0,
             reloaded_documents: 0,
             errors: Vec::new(),
@@ -214,11 +210,6 @@ impl Reload {
     /// of those that failed, retained with the other recent reload failures.
     pub fn shaders_answered(&mut self, answered: &mut Answered) {
         self.shader_rebuilds += answered.reloaded;
-        // Swapped in, so they are in use. Requests are made after answers are taken, and an answer
-        // covers the requests before it, so none newer can be waiting here with other files.
-        if answered.reloaded > 0 {
-            self.shaders_changed.clear();
-        }
         remember_errors(&mut self.errors, answered.reload_errors.drain(..));
     }
 
@@ -320,19 +311,16 @@ impl Reload {
         shaders: &mut ShaderEdits,
     ) {
         for file in ShaderFile::ALL {
-            if read.get(file) != self.shaders_read.get(file) && !self.shaders_changed.contains(&file) {
-                self.shaders_changed.push(file);
+            if read.get(file) != self.shaders_read.get(file) {
+                shaders.saved(file, read.get(file));
             }
         }
         self.shaders_read = read;
         // A file saved with the text it had changes nothing, but tries a failed edit again.
-        if self.shaders_changed.is_empty() {
+        if !shaders.has_saves() {
             return;
         }
-        let mut sources = shaders.base(renderer);
-        for &file in &self.shaders_changed {
-            sources.set(file, self.shaders_read.get(file).to_owned());
-        }
+        let sources = shaders.base(renderer);
         shaders.request(renderer, sources, Origin::HotReload);
     }
 

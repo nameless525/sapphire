@@ -109,20 +109,38 @@ pub struct GameStats {
 /// What a run has done that the flow asks about and the simulation doesn't keep: the checkpoints that have
 /// been the latest, and the timelines a beat played that have ended. Fixed in size. Its checkpoints and
 /// encounters are the flow's zone's, by their places there, so they're marked only while the run is in it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Debug, Default)]
 struct RunSeen {
     /// By checkpoint, one bit each: past 64, a checkpoint counts as reached only while it's the latest.
     reached: u64,
-    /// By place in [`Game::timelines`], one bit each.
-    ended: u64,
+    /// By place in [`Game::timelines`], allocated before the first step.
+    ended: Box<[bool]>,
     /// The timeline a beat played, by place in [`Game::timelines`], until it ends.
     playing: Option<usize>,
-    /// By encounter, one bit each, those cleared before the run's first step, as a save's are: they didn't
+    /// By encounter, those cleared before the run's first step, as a save's are: they didn't
     /// begin or end in this run, so a beat waiting on one beginning or being cleared doesn't fire for them. A
     /// save written as the last fight's cleared would otherwise win again on every continue.
-    cleared_before: u64,
+    cleared_before: Box<[bool]>,
     /// Whether a step has been looked at, which [`Self::cleared_before`] is taken at.
     looked: bool,
+}
+
+impl RunSeen {
+    fn new(timelines: usize, encounters: usize) -> Self {
+        Self {
+            ended: vec![false; timelines].into_boxed_slice(),
+            cleared_before: vec![false; encounters].into_boxed_slice(),
+            ..Self::default()
+        }
+    }
+
+    fn reset(&mut self) {
+        self.reached = 0;
+        self.ended.fill(false);
+        self.playing = None;
+        self.cleared_before.fill(false);
+        self.looked = false;
+    }
 }
 
 /// A run's simulation, as the flow reads it.
@@ -147,7 +165,7 @@ impl FlowView for RunView<'_> {
 
     fn timeline_ended(&self, timeline: AssetId) -> bool {
         let place = self.timelines.iter().position(|&(asset, _)| asset == timeline);
-        place.is_some_and(|place| place < 64 && self.seen.ended & (1 << place) != 0)
+        place.is_some_and(|place| self.seen.ended[place])
     }
 
     fn checkpoint_reached(&self, name: &str) -> bool {
@@ -178,7 +196,7 @@ impl RunView<'_> {
     fn phase_this_run(&self, encounter: AssetId) -> Option<EncounterPhase> {
         let zone = self.sim.zone().filter(|_| self.home)?;
         let place = zone.encounters().iter().position(|held| held.id() == encounter)?;
-        let before = place < 64 && self.seen.cleared_before & (1 << place) != 0;
+        let before = self.seen.cleared_before.get(place).copied().unwrap_or(false);
         (!before).then(|| zone.encounters()[place].phase())
     }
 }
@@ -258,9 +276,9 @@ impl Game {
             retry_in: 0.0,
             kept,
             setup,
+            seen: RunSeen::new(loads.timelines.len(), loads.encounters.len()),
             timelines: loads.timelines,
             dialogues: loads.dialogues,
-            seen: RunSeen::default(),
             stats: GameStats::default(),
         })
     }
@@ -309,7 +327,7 @@ impl Game {
             _ => RunStart::default(),
         };
         self.stats.runs += 1;
-        self.seen = RunSeen::default();
+        self.seen.reset();
         if let Some(path) = &self.setup.replay {
             return CombatOption::Replay { path: path.clone(), to_end: false };
         }
@@ -358,11 +376,9 @@ impl Game {
         if !self.seen.looked && home {
             self.seen.looked = true;
             let encounters = sim.zone().map_or(&[][..], |zone| zone.encounters());
-            for (place, encounter) in encounters.iter().enumerate().take(64) {
+            for (cleared, encounter) in self.seen.cleared_before.iter_mut().zip(encounters) {
                 // Cleared on its first step is cleared before it: a fight takes longer than a step.
-                if encounter.phase() == EncounterPhase::Cleared {
-                    self.seen.cleared_before |= 1 << place;
-                }
+                *cleared = encounter.phase() == EncounterPhase::Cleared;
             }
         }
         if let Some(zone) = sim.zone().filter(|_| home)
@@ -375,9 +391,7 @@ impl Game {
             let id = self.timelines[place].1;
             if sim.timeline().is_none_or(|playing| playing.id != id) {
                 self.seen.playing = None;
-                if place < 64 {
-                    self.seen.ended |= 1 << place;
-                }
+                self.seen.ended[place] = true;
             }
         }
         let view = RunView {
@@ -549,9 +563,7 @@ fn play_beat(
             stats.refused += 1;
             tracing::warn!(target: LOG_TARGET, %timeline, %error, "a beat's timeline didn't play");
             // It ends now, where the flow and a beat waiting on its end look for it.
-            if place < 64 {
-                seen.ended |= 1 << place;
-            }
+            seen.ended[place] = true;
         }
     }
 }
@@ -769,6 +781,11 @@ mod tests {
     fn a_timeline_the_run_refuses_has_ended() {
         let mut game = ward();
         let mut fight = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("stands");
+        // A beat can refer to a timeline beyond the first machine word of a scenario's list.
+        let gate = game.timelines[0];
+        game.timelines = vec![(GROUND, TimelineId::from_raw(0)); 64];
+        game.timelines.push(gate);
+        game.seen = RunSeen::new(game.timelines.len(), 65);
         let loaded = game.timelines.len();
         play_beat(&mut fight, &game.timelines, &mut game.seen, &mut game.stats, COURT_GATE, None);
         assert_eq!(game.stats().refused, 1);
@@ -781,6 +798,9 @@ mod tests {
         };
         assert!(view.timeline_ended(COURT_GATE), "the flow goes on from it");
         assert_eq!(game.timelines.len(), loaded, "nothing grows");
+        game.seen.cleared_before[64] = true;
+        game.seen.reset();
+        assert!(!game.seen.ended[64] && !game.seen.cleared_before[64]);
     }
 
     /// A step of `combat` with nobody pressing anything, and the game after it.

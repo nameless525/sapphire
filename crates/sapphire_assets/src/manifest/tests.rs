@@ -447,3 +447,19 @@ fn a_signed_successor_rotates_the_keys() {
         "the old key is out"
     );
 }
+
+#[test]
+fn a_manifest_body_leaves_room_for_the_signature_count() {
+    let mut manifest = required(1);
+    manifest.files.clear();
+    let space = MAX_LEN - manifest.body().unwrap().len() - 1;
+    manifest.files = (0..MAX_FILES)
+        .map(|index| {
+            let width = space / MAX_FILES + usize::from(index < space % MAX_FILES) - 42;
+            file(&format!("{index:04}{}", "x".repeat(width - 4)), "", true)
+        })
+        .collect();
+    assert_eq!(manifest.encode(&[]).unwrap().len(), MAX_LEN);
+    manifest.files.last_mut().unwrap().path.push('x');
+    assert_eq!(manifest.body(), Err(ManifestError::TooLong(MAX_LEN + 1)));
+}

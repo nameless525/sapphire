@@ -350,13 +350,16 @@ impl Manifest {
     /// The bytes a signature covers. Fails if the manifest breaks a rule a reader checks.
     pub fn body(&self) -> Result<Vec<u8>, ManifestError> {
         self.check()?;
-        let mut out = Vec::with_capacity(
-            FIXED_LEN
-                + 32 * self.successor_keys.len()
-                + self.cook.len()
-                + self.packs.iter().map(|pack| 42 + pack.name.len() + group_len(pack)).sum::<usize>()
-                + self.files.iter().map(|file| 42 + file.path.len()).sum::<usize>(),
-        );
+        let len = FIXED_LEN
+            + 32 * self.successor_keys.len()
+            + self.cook.len()
+            + self.packs.iter().map(|pack| 42 + pack.name.len() + group_len(pack)).sum::<usize>()
+            + self.files.iter().map(|file| 42 + file.path.len()).sum::<usize>();
+        // Even an unsigned manifest ends with a signature count.
+        if len + 1 > MAX_LEN {
+            return Err(ManifestError::TooLong(len + 1));
+        }
+        let mut out = Vec::with_capacity(len);
         out.extend_from_slice(&MAGIC);
         out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         out.extend_from_slice(&self.version.to_le_bytes());

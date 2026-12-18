@@ -276,6 +276,10 @@ impl CutEnergy {
         self.fingers + self.palm
     }
 
+    fn better_release(self, excess: f32, (best, before): (f32, Self)) -> bool {
+        self.palm <= before.palm && (excess < best || (excess == best && self.total() < before.total()))
+    }
+
     fn improves(self, score: f32, before: Self, before_score: f32) -> bool {
         self.palm <= before.palm && score < before_score
     }
@@ -666,7 +670,7 @@ impl DistalHand {
         lock: &LockProfile,
         base_angles: Angles,
         dt: f32,
-        allowed: impl Fn(&CharacterPose, &[super::PlacedLink; 4]) -> bool,
+        violation: impl Fn(&CharacterPose, &[super::PlacedLink; 4]) -> f32,
     ) {
         if dt > 0.0 || !self.had_pose {
             let parents = lock.joints.map(|joint| Link::current(joint, pose, chest));
@@ -717,23 +721,53 @@ impl DistalHand {
                 };
                 let prior = self.extra;
                 let release = (-dt / 4.0).exp2();
-                let mut target = project(prior.map(|a| a * release));
+                let request = prior.map(|a| a * release);
+                let mut target = project(request);
+                let links_at = |angles: DistalAngles| {
+                    place_links(&parents, [Vec3::ZERO, Vec3::ZERO, angles[0], angles[1]])
+                };
+                let excess =
+                    if target.0 == [Vec3::ZERO; 2] { 0.0 } else { violation(pose, &links_at(target.0)) };
                 let prior_side = self.side;
                 let mut side = prior_side;
                 let mut active = [None; FINGERS];
                 let near = posed
                     .iter()
                     .fold(Bounds::EMPTY, |bounds, sample| bounds.with_point(super::base_position(*sample)));
-                if bones.iter().any(|bone| {
+                let nearby = bones.iter().any(|bone| {
                     let mut bounds = bone.bounds();
                     // Allow room for the already retained two-link bend and its bounded step.
                     bounds.lo -= Vec3::splat(0.050);
                     bounds.hi += Vec3::splat(0.050);
                     overlap(near, bounds)
-                }) {
+                });
+                if nearby || excess > 0.0 {
                     for skin in &mut self.skin {
                         skin.refit(pose, chest);
                     }
+                }
+                // The projected release is itself a candidate, even outside the hand's broad phase
+                // and on the zero-cut fast path. Keep the rate and palm bounds, then minimize any
+                // unavoidable garment excess before comparing finger cuts.
+                if excess > 0.0 {
+                    self.position_ribbon(posed, &links_at(target.0));
+                    let mut best = (excess, self.cut_energy());
+                    for share in [0.75, 0.5, 0.25, 0.0] {
+                        let candidate = project(request.map(|angle| angle * share));
+                        let links = links_at(candidate.0);
+                        let excess = violation(pose, &links);
+                        if excess > best.0 {
+                            continue;
+                        }
+                        self.position_ribbon(posed, &links);
+                        let cuts = self.cut_energy();
+                        if cuts.better_release(excess, best) {
+                            target = candidate;
+                            best = (excess, cuts);
+                        }
+                    }
+                }
+                if nearby {
                     let shared = (prior[0] + prior[1]) * 0.5;
                     let continuation = shared.normalize_or_zero() * (TERMINAL * dt).to_radians();
                     let limit = |request: DistalAngles| {
@@ -758,7 +792,8 @@ impl DistalHand {
                             (candidate.0[0] - release_angles[0] + candidate.0[1] - release_angles[1]) * 0.5;
                         let cuts = solver.cut_energy();
                         let score = cuts.total() + 0.001 * step.length_squared();
-                        if cuts.improves(score, best.cut_energy, best.score) && allowed(pose, &links) {
+                        if cuts.improves(score, best.cut_energy, best.score) && violation(pose, &links) == 0.0
+                        {
                             *best = Trial { score, angles: candidate, side: route, cut_energy: cuts };
                         }
                     };
@@ -894,6 +929,17 @@ fn remember(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_zero_cut_release_still_has_to_clear_the_shirt() {
+        let clear = CutEnergy::default();
+        let crease = CutEnergy { fingers: 0.00001, palm: 0.0 };
+        assert!(clear.better_release(0.0, (0.006, clear)));
+        assert!(crease.better_release(0.0, (0.006, clear)));
+        assert!(crease.better_release(0.002, (0.006, clear)));
+        assert!(!clear.better_release(0.006, (0.0, crease)));
+        assert!(!CutEnergy { fingers: 0.0, palm: 0.00001 }.better_release(0.0, (0.006, clear)));
+    }
 
     #[test]
     fn a_finger_improvement_cannot_deepen_the_palm_contact() {

@@ -952,14 +952,17 @@ impl Residual {
             distal.apply(pose, chest, lock, self.locks[index].angles, dt, |pose, links| {
                 // The hand response may use only clearance the incumbent fit leaves
                 // available on its current tee and bare-skin patches.
-                lock.samples.iter().all(|sample| {
-                    let posed = posed_sample(sample, pose.model(), chest);
-                    let (before, _) =
-                        here.contact(&profile.nodes, profile.leg_root, base_position(posed), None);
-                    let after = sample_position(posed, links).0;
-                    let (after, _) = here.contact(&profile.nodes, profile.leg_root, after, None);
-                    after.depth <= before.depth + 0.001
-                })
+                lock.samples
+                    .iter()
+                    .map(|sample| {
+                        let posed = posed_sample(sample, pose.model(), chest);
+                        let (before, _) =
+                            here.contact(&profile.nodes, profile.leg_root, base_position(posed), None);
+                        let after = sample_position(posed, links).0;
+                        let (after, _) = here.contact(&profile.nodes, profile.leg_root, after, None);
+                        after.depth - (before.depth + 0.001)
+                    })
+                    .fold(0.0, f32::max)
             });
         }
     }

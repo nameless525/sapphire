@@ -885,3 +885,34 @@ fn closing_a_zone_keeps_what_a_step_joined_that_the_author_opened() {
     assert!(!open.contains(&zone), "the zone closed");
     assert_eq!(fs::read_to_string(&files.zone).expect("the zone"), ZONE, "nothing saved");
 }
+
+#[test]
+fn closing_one_layer_rolls_back_the_move_whole_or_keeps_both_open() {
+    for later in [false, true] {
+        let files = Files::new("close_layer");
+        let mut editor = files.editor();
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        );
+        if later {
+            files.run(&mut editor, r#"SetProperty(path: "lights[0].intensity", value: "9.0")"#);
+        }
+        files.run(&mut editor, r#"Open("z/dressing.zonelayer.ron"), Close"#);
+        assert!(editor.closing_note().expect("a question").contains("move to a layer"));
+        if later {
+            let why = editor.run(Command::CloseWithoutSaving).expect_err("a later edit");
+            assert!(why.contains("intensity"), "{why}");
+            assert_eq!(editor.documents().dirty().len(), 2);
+            files.run(&mut editor, "SaveAndClose");
+            assert!(files.zone().placements.is_empty());
+            let layer = files.layer(&files.dressing);
+            assert_eq!(layer.placements.len(), 2);
+            assert_eq!(layer.placements[1].colliders, ["post"]);
+        } else {
+            files.run(&mut editor, r#"CloseWithoutSaving, Open("z/square.zone.ron"), Save"#);
+            assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS]);
+            assert!(editor.documents().dirty().is_empty());
+        }
+    }
+}

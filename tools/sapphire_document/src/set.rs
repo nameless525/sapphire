@@ -153,6 +153,8 @@ pub trait AnyDocument: FileDocument {
     fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
     /// [`Document::unsaved`].
     fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    /// Whether undoing or redoing to the saved text crosses this step. Unknown if history can't say.
+    fn crosses_save(&self, id: StepId) -> Option<bool>;
     /// [`Document::unsaved_mark`].
     fn unsaved_mark(&self) -> Option<UnsavedMark>;
     /// [`Document::gesture_step`].
@@ -364,6 +366,10 @@ where
 
     fn unsaved(&self) -> Option<Vec<HistoryStep>> {
         Self::unsaved(self)
+    }
+
+    fn crosses_save(&self, id: StepId) -> Option<bool> {
+        Self::crosses_save(self, id)
     }
 
     fn unsaved_mark(&self) -> Option<UnsavedMark> {

@@ -600,7 +600,7 @@ impl Editor {
                     self.refuse(why);
                 }
             },
-            Command::CloseWithoutSaving => self.close(id),
+            Command::CloseWithoutSaving => self.discard_and_close(id),
             _ => self.closing = None,
         }
     }

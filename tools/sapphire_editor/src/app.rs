@@ -960,6 +960,7 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
+        self.documents.end_gesture();
         let Some(id) = self.current else { return };
         // What closing closes, and each of those documents' tiles (M6 G7), asked about if any has edits; so are a
         // foliage document's terrain's, which its grass is stroked into and which stay open (M6 G8).
@@ -970,6 +971,7 @@ impl Editor {
             .chain(&tiles)
             .chain(&self.strokes_beside(id))
             .any(|document| self.documents.is_dirty(*document))
+            || !matches!(self.close_rollback(id), Ok(None))
         {
             self.closing = Some(id);
         } else {
@@ -1069,6 +1071,16 @@ impl Editor {
     #[must_use]
     pub fn closing_note(&self) -> Option<String> {
         let closing = self.closing?;
+        match self.close_rollback(closing) {
+            Ok(Some((_, redo, label))) => {
+                let action = if redo { "redo" } else { "undo" };
+                return Some(format!(
+                    "Close without saving will {action} `{label}` in all its files. Save and close saves them together."
+                ));
+            }
+            Err(why) => return Some(why),
+            Ok(None) => {}
+        }
         let stays = self.stays_with(closing);
         let names: Vec<String> = (stays.iter())
             .filter_map(|document| self.documents.path(*document)?.file_name())
@@ -1095,6 +1107,81 @@ impl Editor {
                  and Close without saving keeps them."
             )
         })
+    }
+
+    /// A bound edit crossing the close boundary must go back whole. Only offer an automatic rollback
+    /// when it is the next step in every participant and lies between each one and its save point.
+    fn close_rollback(&self, id: AssetId) -> Result<Option<(AssetId, bool, &str)>, String> {
+        let closes = self.closes_with(id);
+        let mut rollback = None;
+        for step in self.documents.set_steps().iter().rev().filter(|step| step.bound) {
+            if !step.parts.iter().any(|(member, _)| closes.contains(member)) {
+                continue;
+            }
+            let pending = |&(member, part): &(AssetId, sapphire_document::StepId)| {
+                self.documents.any(member)?.crosses_save(part)
+            };
+            if !step.parts.iter().any(|&(member, part)| {
+                self.documents.file(member).is_some_and(|file| {
+                    file.is_dirty()
+                        && (file.holds(part, false) || file.holds(part, true))
+                        && pending(&(member, part)) != Some(false)
+                })
+            }) {
+                continue;
+            }
+            let label = step.label.as_str();
+            if !step.parts.iter().all(|part| pending(part) == Some(true)) {
+                return Err(format!("Cannot discard part of `{label}`. Save the group before closing."));
+            }
+            if step.parts.iter().all(|(member, _)| closes.contains(member)) {
+                continue;
+            }
+            let (first, part) = step.parts[0];
+            let redo = self.documents.file(first).is_some_and(|file| file.holds(part, true));
+            for &(member, part) in &step.parts {
+                let Some(file) = self.documents.file(member) else {
+                    return Err(format!("A file of `{label}` is missing. Keep editing."));
+                };
+                let (next, edit) = if redo {
+                    (file.redo_id(), file.redo_label())
+                } else {
+                    (file.undo_id(), file.undo_label())
+                };
+                if next != Some(part) {
+                    let path = self.documents.path(member).expect("an open file").display();
+                    let edit = edit.unwrap_or("another edit");
+                    return Err(format!(
+                        "Cannot discard `{label}`: resolve `{edit}` in {path} first or save the group."
+                    ));
+                }
+            }
+            if rollback.is_some() {
+                return Err("Several linked edits would split. Undo them first or save the group.".to_owned());
+            }
+            rollback = Some((first, redo, label));
+        }
+        Ok(rollback)
+    }
+
+    fn discard_and_close(&mut self, id: AssetId) {
+        if !self.take_typed() {
+            self.refuse("fix or drop the typed value before closing");
+            return;
+        }
+        self.documents.end_gesture();
+        match self.close_rollback(id) {
+            Err(why) => return self.refuse(why),
+            Ok(Some((first, redo, _))) => {
+                let result = if redo { self.documents.redo(first) } else { self.documents.undo(first) };
+                if let Err(error) = result {
+                    return self.refuse(error.to_string());
+                }
+                self.after_history();
+            }
+            Ok(None) => {}
+        }
+        self.close(id);
     }
 
     fn close(&mut self, id: AssetId) {

@@ -385,7 +385,7 @@ pub fn whitewash_png() -> io::Result<Vec<u8>> {
         let wobble = 0.6 * (fbm(Vec2::new(p.x * 8.0, p.y * 4.0), (8, 4), 2, 0x3a05) - 0.5);
         let along = p.x * STREAKS as f32 + wobble;
         let column = along.floor().rem_euclid(STREAKS as f32) as u32;
-        let within = (along.fract() - 0.5).abs();
+        let within = (along.rem_euclid(1.0) - 0.5).abs();
         let present = random(column, 0x3a06) < 0.6;
         let length = 0.12 + 0.5 * random(column, 0x3a07);
         let strength = 0.2 + 0.35 * random(column, 0x3a08);
@@ -1175,7 +1175,9 @@ mod tests {
     /// -p sapphire_pipeline --profile tools -- gen-lookdev --out content/lookdev --force`.
     #[test]
     fn the_committed_content_is_generated() {
-        for (name, generated) in made(content_files()).unwrap() {
+        let mut outputs = files();
+        outputs.extend(content_files());
+        for (name, generated) in made(outputs).unwrap() {
             let committed = std::fs::read(lookdev_dir().join(&name)).unwrap();
             if committed == generated {
                 continue;

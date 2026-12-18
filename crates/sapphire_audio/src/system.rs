@@ -23,7 +23,8 @@ use crate::backend::{
     VIRTUAL_FADE, VoiceParams, VoiceSlot, VoiceStart,
 };
 use crate::events::{
-    BlendPath, CueParameters, CuePlan, EmitterParameters, Followed, FrameParameters, Inputs, ParameterValue,
+    BlendPath, Choices, CueParameters, CuePlan, EmitterParameters, Followed, FrameParameters, Inputs,
+    ParameterValue,
 };
 use crate::latency::{HeardPlayhead, MAX_DEVICE_LATENCY, MAX_OUTPUT_DELAY, OutputLatency};
 use crate::master::DynamicRange;
@@ -252,6 +253,14 @@ impl StartedCue {
     pub fn sounds(&self) -> &[AssetId] {
         &self.sounds[..self.len]
     }
+}
+
+/// Kept in request order even when the mixer has to start higher-ranked voices first.
+struct Proposed {
+    id: VoiceId,
+    cue: AssetId,
+    request: Option<usize>,
+    choices: Choices,
 }
 
 /// The most [`StartedCue`]s an update keeps room for without allocating (M6 U12a): past it, a start plays and isn't
@@ -796,6 +805,8 @@ pub struct AudioSystem<B: AudioBackend> {
     /// Slots no voice holds, as a stack.
     free_slots: Vec<VoiceSlot>,
     next_id: u64,
+    frame_id: u64,
+    proposed: Vec<Proposed>,
     caps: VoiceCaps,
     /// The mix's voice groups, by place (M6 U3).
     groups: Vec<VoiceGroup>,
@@ -876,6 +887,8 @@ impl<B: AudioBackend> AudioSystem<B> {
             rings_owed: false,
             free_slots: (0..MAX_SLOTS as u32).rev().map(VoiceSlot).collect(),
             next_id: 0,
+            frame_id: 0,
+            proposed: Vec::with_capacity(MAX_LIVE + 1),
             caps: VoiceCaps::MAX,
             groups: Vec::new(),
             emitters: Vec::with_capacity(MAX_EMITTERS),
@@ -1047,6 +1060,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 }
             }
         }
+        self.proposed.retain(|start| start.cue != id);
         self.cues.insert(id, (cue, plan));
         self.generation += 1;
     }
@@ -1554,10 +1568,13 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         self.started.clear();
+        self.frame_id = self.frame_id.wrapping_add(1);
         for (index, request) in frame.cues.iter().enumerate() {
             if state.plays() {
-                if let Some((id, _)) = self.start_cue(request, frame, random, None) {
-                    self.list_start(index, request.cue, id);
+                if self.start_cue(request, frame, random, None).is_some()
+                    && let Some(start) = self.proposed.last_mut()
+                {
+                    start.request = Some(index);
                 }
             } else {
                 self.drop_no_output(state);
@@ -1602,6 +1619,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats.music_transitions = self.music.counts.transitions;
         if state.plays() {
             self.place_voices();
+            self.confirm_starts();
             // Placement can still refuse the take (caps, no slot or no sound).
             for (line, id) in lines.into_iter().flatten() {
                 self.hear_line(line, id);
@@ -1692,21 +1710,32 @@ impl<B: AudioBackend> AudioSystem<B> {
         spoken.cue()
     }
 
-    /// Keeps the start of the frame's cue request `request`, whose first voice `id` just started, among
-    /// [`Self::started_cues`]: its voices are pushed together, last. Past [`STARTED_CUES`] in a frame, the rest go
-    /// unlisted rather than allocate.
-    fn list_start(&mut self, request: usize, cue: AssetId, id: VoiceId) {
-        if self.started.len() >= STARTED_CUES {
-            return;
-        }
-        let mut started = StartedCue { request, cue, sounds: [cue; MAX_START_SOUNDS], len: 0 };
-        let first = self.voices.iter().rposition(|voice| voice.id == id).unwrap_or(self.voices.len());
-        for voice in self.voices[first..].iter().take_while(|voice| voice.start == id).take(MAX_START_SOUNDS)
-        {
-            started.sounds[started.len] = voice.sound;
-            started.len += 1;
-        }
-        self.started.push(started);
+    /// The mixer may still have refused every layer. Keep only actual starts in the tree's
+    /// history and the audition list. A protected line waiting for a ring is still pending.
+    fn confirm_starts(&mut self) {
+        let voices = &self.voices;
+        self.proposed.retain(|start| {
+            let first = voices.partition_point(|voice| voice.start < start.id);
+            let mut group = voices[first..].iter().take_while(|voice| voice.start == start.id);
+            if !group.clone().any(Voice::playing) {
+                return group.next().is_some();
+            }
+            if let Some((_, plan)) = self.cues.get_mut(&start.cue) {
+                plan.confirm(&start.choices);
+            }
+            if let Some(request) = start.request
+                && self.started.len() < STARTED_CUES
+            {
+                let mut listed =
+                    StartedCue { request, cue: start.cue, sounds: [start.cue; MAX_START_SOUNDS], len: 0 };
+                for voice in group.filter(|voice| voice.playing()).take(MAX_START_SOUNDS) {
+                    listed.sounds[listed.len] = voice.sound;
+                    listed.len += 1;
+                }
+                self.started.push(listed);
+            }
+            false
+        });
     }
 
     /// Keeps the line `line`, whose voice `id` just started, among [`Self::heard_lines`]: its sound's length over
@@ -2048,7 +2077,17 @@ impl<B: AudioBackend> AudioSystem<B> {
     ) -> Option<(VoiceId, AssetId)> {
         let started = self.start_picked(request, frame, random, speech);
         if let Some((_, plan)) = self.cues.get_mut(&request.cue) {
-            plan.settle(started.is_some());
+            if let Some((id, _)) = started {
+                // A storm may displace more starts in one update than the mixer can keep.
+                if self.proposed.len() == MAX_LIVE + 1 {
+                    self.proposed.retain(|start| {
+                        self.voices.binary_search_by_key(&start.id, |voice| voice.start).is_ok()
+                    });
+                }
+                self.proposed.push(Proposed { id, cue: request.cue, request: None, choices: plan.propose() });
+            } else {
+                plan.settle(false);
+            }
         }
         started
     }
@@ -2077,6 +2116,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         // picks.
         let (pick, volume, pitch) = (random.next_u32(), random.next_unit(), random.next_unit());
         let inputs = Inputs { emitter, frame: &self.parameters, start: &request.parameters };
+        plan.begin_frame(self.frame_id);
         let picks = plan.pick(pick, &inputs);
         let curved = plan.has_curves();
         let Some(&first) = picks.as_slice().first() else {
@@ -4229,6 +4269,26 @@ mod tests {
         ask(&mut system, CUE, CueTarget::Flat, &mut rng);
         assert_eq!((live(&system), system.stats().dropped_voice_limit), (MAX_LIVE, 4));
         assert_eq!(system.stats().voices_stolen, 0, "one eligible victim cannot make two places");
+    }
+
+    #[test]
+    fn only_placed_starts_are_listed_and_move_the_sequence() {
+        let mut system = AudioSystem::new(MockBackend::new());
+        let play = CueNode::Sequence(vec![CueNode::Sound(SOUND_A), CueNode::Sound(SOUND_B)]);
+        system.add_cue(CUE, Cue { play, ..plain_cue() });
+        system.set_voice_caps(VoiceCaps { real: 1, virtual_voices: 0 });
+        let mut rng = CueRng::new(1);
+        ask(&mut system, CUE, CueTarget::Flat, &mut rng);
+        assert!(system.started_cues().is_empty(), "missing sound");
+        system.add_sound(SOUND_A, &decoded());
+        system.add_sound(SOUND_B, &decoded());
+        let both = [CueRequest::new(CUE, CueTarget::Flat); 2];
+        system.update(&frame(&[], &both), &mut rng);
+        assert_eq!(system.started_cues().len(), 1);
+        assert_eq!(system.started_cues()[0].sounds(), [SOUND_A]);
+        system.backend_mut().finish(VoiceSlot(0));
+        ask(&mut system, CUE, CueTarget::Flat, &mut rng);
+        assert_eq!(system.started_cues()[0].sounds(), [SOUND_B]);
     }
 
     /// M6 U4a: a start refused by its limit moves its sequence on by nothing, so asking every frame while one

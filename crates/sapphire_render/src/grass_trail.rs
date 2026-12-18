@@ -85,6 +85,8 @@
 //! [`GrassTrailStats`] in `RenderStats::grass_trail`: the bodies and blasts written this frame, the refills
 //! drawn, the texels the camera's move brought in, and the buffer's bytes (the memory ledger's `grass trail`).
 
+use std::collections::HashSet;
+
 use bevy_reflect::Reflect;
 use bytemuck::{Pod, Zeroable};
 use glam::{Vec2, Vec3};
@@ -94,6 +96,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::CharacterBody;
 use crate::bounds::Sphere;
+use crate::characters::{BodyKey, body_key};
 use crate::mesh_pool::MeshRecord;
 use crate::snow_press::{PressInputs, SnowPress, SnowPressStats};
 use crate::terrain::TerrainFrame;
@@ -603,6 +606,7 @@ pub struct TrailFrames {
     pending: bool,
     /// Scratch: the frame's bodies, each once, nearest the eye first.
     distinct: Vec<CharacterBody>,
+    keys: HashSet<BodyKey>,
 }
 
 /// What one frame writes ([`TrailFrames::frame`]).
@@ -671,8 +675,9 @@ impl TrailFrames {
         // Each body once, nearest the eye first, ties by place, so the order is the bodies' alone.
         let distinct = &mut self.distinct;
         distinct.clear();
+        self.keys.clear();
         for body in bodies.into_iter().filter(|body| body.is_valid() && body.radius > 0.0) {
-            if !distinct.contains(body) {
+            if self.keys.insert(body_key(body)) {
                 distinct.push(*body);
             }
         }

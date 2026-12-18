@@ -197,10 +197,9 @@ fn rest_normal(texel: vec2<i32>, depth: f32) -> vec3<f32> {
     return select(n, -n, dot(n, view.position.xyz - centre) < 0.0);
 }
 
-// Where water starts this pass's pixel `id`'s ray, at that pixel's centre: the lakes' and rivers' drawn rest depth
-// there, or the sea's rest plane where the view ray through it meets the plane from above within its reach,
-// whichever is nearer; asking where that surface faces up. Depth 0 (the far plane) where no water lies.
-fn water_start(id: vec2<u32>) -> ReflectionStart {
+// Rasterized lakes and rivers use the rest depth texel's centre. For the analytic sea,
+// intersect the ray through the same scene pixel as the opaque depth it competes with.
+fn water_start(id: vec2<u32>, scene: vec2<f32>) -> ReflectionStart {
     let uv = (vec2<f32>(id) + 0.5) / reflections.sizes.xy;
     let up = vec3<f32>(0.0, 1.0, 0.0);
     var start = ReflectionStart(uv, 0.0, up, false);
@@ -212,16 +211,18 @@ fn water_start(id: vec2<u32>) -> ReflectionStart {
         }
     }
     if reflections.water.y > 0.0 {
-        let near = view.world_from_clip * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 1.0, 1.0);
+        let near = view.world_from_clip * vec4<f32>(scene.x * 2.0 - 1.0, 1.0 - scene.y * 2.0, 1.0, 1.0);
         let dir = normalize(near.xyz / near.w - view.position.xyz);
         let rise = reflections.water.x - view.position.y;
         if rise < 0.0 && dir.y < 0.0 {
             let at = view.position.xyz + dir * (rise / dir.y);
             if length(at.xz - view.position.xz) < reflections.water.w {
                 let clip = view.clip_from_world * vec4<f32>(at, 1.0);
-                let depth = clip.z / clip.w;
-                if depth > start.depth {
-                    start = ReflectionStart(uv, depth, up, true);
+                if clip.w > 0.0 && clip.z > 0.0 && clip.z <= clip.w {
+                    let depth = clip.z / clip.w;
+                    if depth > start.depth {
+                        start = ReflectionStart(scene, depth, up, true);
+                    }
                 }
             }
         }
@@ -238,7 +239,7 @@ fn reflection_start(id: vec2<u32>, pixel: vec2<u32>) -> ReflectionStart {
     // Nothing drawn there (the sky's far plane) never asks.
     start.asks = textureLoad(reflection_mask, pixel, 0).g > 0.0 && start.depth > 0.0;
     start.normal = oct_decode(textureLoad(reflection_normals, pixel, 0).xy);
-    let water = water_start(id);
+    let water = water_start(id, start.uv);
     // Water that covers the pixel decides: a fall's face starts nothing, whatever lies behind it.
     if water.depth > start.depth {
         start = water;

@@ -820,6 +820,59 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a GPU"]
+    fn the_sea_starts_on_the_visible_scene_ray_and_lakes_keep_their_rest_texel() {
+        let text = crate::shaders::ShaderFile::ScreenReflections.compiled_in();
+        let between = |a: &str, b: &str| &text[text.find(a).unwrap()..text.find(b).unwrap()];
+        let start = between("fn water_start(", "fn reflection_start(")
+            .replace("textureLoad(reflection_water_depth, id, 0)", "reflections.water.z")
+            .replace("rest_normal(vec2<i32>(id), depth)", "up");
+        let source = [
+            between("struct ScreenReflectionUniforms", "// Group 2,"),
+            between("struct ReflectionStart", "fn rest_point("),
+            r#"
+struct Camera {
+    clip_from_world: mat4x4f, world_from_clip: mat4x4f, position: vec3f
+}
+const x = vec4f(1,0,0,0);
+const y = vec4f(0,1,0,0);
+const z = vec4f(0,0,1,0);
+const w = vec4f(0,0,0,1);
+var<private> view: Camera = Camera(mat4x4f(x,y,-w,0.1*z),mat4x4f(x,y,10.*w,-z),vec3f(0));
+var<private> reflections: ScreenReflectionUniforms;
+const REFLECTION_START_FACING: f32 = 0.95;
+fn probe(p: vec4f) -> vec4f {
+    reflections.sizes = vec4f(12,12,p.z,p.z);
+    reflections.water = vec4f(-p.x,1,p.y,100);
+    let scene = vec2f(13.5,17.5) / p.z;
+    let at = water_start(vec2u(6,8), scene);
+    return vec4f(at.uv, at.depth, max(0.2, at.depth));
+}
+"#,
+            &start,
+        ]
+        .join("\n");
+        let values = crate::shaders::evaluate_on_gpu(
+            &source,
+            None,
+            "probe(input)",
+            &[
+                [0.02, 0.0, 24.0, 0.0],
+                [0.125, 0.0, 24.0, 0.0],
+                [0.125, 0.0, 23.0, 0.0],
+                [1.0, 0.3, 24.0, 0.0],
+            ],
+        );
+        assert_eq!(values[0][3], 0.2, "the sea before the near plane leaves the scene depth");
+        for (sample, side) in values[1..3].iter().zip([24.0, 23.0]) {
+            assert!((sample[1] - 17.5 / side).abs() < 1e-5);
+            assert!((sample[3] - 0.1 * (35.0 / side - 1.0) / 0.125).abs() < 1e-5);
+        }
+        assert_eq!(values[3][3], 0.3, "the lake hides the distant sea");
+        assert!((values[3][1] - 8.5 / 12.0).abs() < 1e-5);
+    }
+
+    #[test]
     fn only_a_temporal_resolve_traces() {
         assert!(traces(ScreenReflections::Half, true));
         assert!(!traces(ScreenReflections::Half, false));

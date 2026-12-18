@@ -336,3 +336,24 @@ fn a_filled_ribbon_cap_keeps_combats_and_never_cuts_a_ribbon() {
         "the world's ribbon doesn't fit whole, and takes none of combat's"
     );
 }
+
+#[test]
+fn the_strip_cap_follows_the_eye_without_a_wrap_center() {
+    let budget = VfxBudget { max_ribbon_points: 10, ..VfxBudget::DESKTOP_HIGH };
+    for offset in [0.0, 50.0, -50.0] {
+        let effect = beam(BeamEnd::Local([0.0, 2.0, 0.0]), 8, 0.0);
+        let mut world = world_of(vec![effect], budget);
+        for x in [0.0, 10.0] {
+            world.spawn(EffectId(0), OwnerId(1), Placement::at(Vec3::X * (offset + x))).unwrap();
+        }
+        for _ in 0..5 {
+            world.advance(&ALL_RUN);
+        }
+        for (eye, nearest) in [(12.0, 10.0), (-2.0, 0.0), (5.0, 0.0)] {
+            world.set_eye(Some(Vec3::X * (offset + eye)));
+            let frame = frame_of(&mut world);
+            assert_eq!(frame.ribbon_points.len(), 9);
+            assert_eq!(frame.ribbon_points[0].base.x, offset + nearest);
+        }
+    }
+}

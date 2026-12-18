@@ -1725,7 +1725,7 @@ impl VfxWorld {
     }
 
     /// The live effects' strips (M6 N6), after their trails, their effects nearest the eye first
-    /// ([`Self::set_wrap_center`]; M6 W27, after M6 Z3's review, the stateless cap's rule), then in the order they
+    /// ([`Self::set_eye`], falling back to [`Self::set_wrap_center`] with levels off), then in the order they
     /// started: each ribbon emitter's particles joined in the order they were born, and each of a beam emitter's
     /// particles a beam, as [`crate::Render`] says, under the budget's cap on ribbon points past `first`, where this
     /// world's begin, which the trails share. A ribbon and a beam each draw whole or not at all, so a far one never
@@ -1754,8 +1754,10 @@ impl VfxWorld {
             budget,
             dropped_ribbon_points,
             wrap_center,
+            eye,
             ..
         } = self;
+        let camera = eye.unwrap_or(*wrap_center);
         strip_order.clear();
         for (index, particle) in particles.iter().enumerate() {
             let slot = &slots[usize::from(particle.slot)];
@@ -1763,7 +1765,7 @@ impl VfxWorld {
                 let younger = u32::MAX - slot.births.wrapping_sub(particle.serial);
                 let (drawn, emitter) = (slot.drawn, particle.emitter);
                 // A squared distance is never negative, so its bits order as it does; one not finite goes last.
-                let distance = slot.placement.position.distance_squared(*wrap_center);
+                let distance = slot.placement.position.distance_squared(camera);
                 let near = if distance.is_finite() { distance.to_bits() } else { u32::MAX };
                 strip_order.push(StripEntry { near, drawn, emitter, younger, index: index as u32 });
             }

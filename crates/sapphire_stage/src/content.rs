@@ -1313,14 +1313,16 @@ impl HeldGraph {
     }
 }
 
-/// What a tool's weather, laid over every zone's from a load on, brings to what the zones draw through (M6 Z1c,
-/// [`Content::expect_weather`]): a storm deck, whose shadow every receiver takes as a constant, and a cover, whose
-/// terrain is a set of its own. What else it brings adds pipelines and changes none, so the scene's own declaration
-/// builds it.
+/// What a weather laid over every zone's from a load on (a tool's, or what photo mode may lay wherever it opens)
+/// brings to what the zones draw through (M6 Z1c, [`Content::expect_weather`]): a storm deck, whose shadow every
+/// receiver takes as a constant, and a cover, whose terrain is a set of its own; and wet surfaces, whose twins, like
+/// the cover's, are built with the packs' meshes rather than in a warm-up of their own after them (M6 Z1d). What
+/// else it brings adds a pipeline or two and changes none, so the scene's own declaration builds it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LaidWeather {
     pub storms: bool,
     pub covers: bool,
+    pub wet: bool,
 }
 
 impl LaidWeather {
@@ -1332,6 +1334,9 @@ impl LaidWeather {
             storms: weather.may_storm(),
             covers: weather.may_cover()
                 || shares.is_some_and(|shares| shares.is_covered() || shares.ice > 0.0),
+            // As the scene declares its wet surfaces ([`crate::scene::Scene::may_be_wet`]): by the shares where the
+            // tool sets them, else by what the weather may show.
+            wet: shares.map_or_else(|| weather.may_be_wet(), |shares| shares.is_wet()),
         }
     }
 }
@@ -3085,6 +3090,7 @@ impl Content {
         let mut air = scene::weather_reach(presentation);
         air.storms |= self.laid_weather.storms;
         air.covers |= self.laid_weather.covers;
+        air.wet |= self.laid_weather.wet;
         air
     }
 
@@ -9670,5 +9676,29 @@ impl ComingWater {
             }
         }
         Ok(ready)
+    }
+}
+
+#[cfg(test)]
+mod laid_weather_tests {
+    use std::sync::Arc;
+
+    use sapphire_world::weather::{WeatherPlan, default_weather};
+
+    use super::*;
+
+    /// A laid weather's wet surfaces are the scene's (M6 Z1d): shares the tool sets decide them, so a dry share under
+    /// a plan that rains lays none, and with no shares the plan's rain does.
+    #[test]
+    fn a_laid_weather_is_wet_as_the_scene_declares_it() {
+        let shipped = default_weather();
+        let rain = shipped.state("rain").expect("shipped");
+        let raining = WeatherSystem::new(Arc::clone(&shipped), Some(WeatherPlan::always(rain)));
+        assert!(LaidWeather::of(&raining, None).wet, "the plan's rain");
+        assert!(!LaidWeather::of(&raining, Some(Weather::DRY)).wet, "dry shares over the plan's rain");
+        let dry = WeatherSystem::new(shipped, None);
+        let wet = Weather { wetness: 1.0, ..Weather::DRY };
+        assert!(LaidWeather::of(&dry, Some(wet)).wet, "wet shares with no plan");
+        assert!(!LaidWeather::of(&dry, None).wet, "nothing wets");
     }
 }

@@ -48,7 +48,7 @@ use sapphire_render::{PipelineInventory, Renderer, UiPageState, VfxFrame};
 use sapphire_rhi::GpuContext;
 use sapphire_serialize::AssetId;
 use sapphire_stage::audio::{CueSounds, Heard};
-use sapphire_stage::content::Content;
+use sapphire_stage::content::{Content, LaidWeather};
 use sapphire_stage::scene::{Scene, StreamSettings};
 use sapphire_stage::{ContentChanges, FrameLaps, SceneShow};
 use sapphire_time::{FixedStepDriver, FixedSteps, Stopwatch};
@@ -778,6 +778,17 @@ impl GameShow {
             self.shown.wipe_trips(ZoneWipe::load(self.atlas.clone(), content, renderer, gpu)?);
         }
         Ok(())
+    }
+
+    /// The weather photo mode may lay over every zone (M6 W18, V5), where the game's screens hold it: wet surfaces and
+    /// a cover, wherever it opens. Read from the screens' document, so a boot says it with the packs before the
+    /// screens load ([`Content::expect_weather`]), and the environment's and foliage's twins for those weathers build
+    /// in the packs' warm-up with the surfaces they twin, not in the declared step after it (M6 Z1d). The show's own
+    /// declaration ([`SceneShow::declare_pipelines`]) still says them, behind it.
+    #[must_use]
+    pub fn laid_weather(&self) -> LaidWeather {
+        let photo = self.setup.screens.screens.iter().any(|screen| screen.model == ScreenModel::Photo);
+        LaidWeather { storms: false, covers: photo, wet: photo }
     }
 
     /// The language the player reads, as their settings say: what the boot's screen shows (M4 H2).

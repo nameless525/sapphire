@@ -683,6 +683,11 @@ impl Boot {
                     renderer.count_hitches_from_now();
                     self.report.renderer = self.started.elapsed();
                     let content = self.content.as_mut().expect("content until the stage stands");
+                    // What photo mode may lay over every zone, said first, so the zone's weathers are declared
+                    // with its surfaces (M6 Z1d).
+                    content.expect_weather(
+                        self.show.as_deref().expect("a show until the stage stands").laid_weather(),
+                    );
                     // The first zone's pack, mounted, so the packs' keys are its too.
                     let zone = self.plan.as_ref().expect("taken above").zone_stem();
                     content.expect_zone(zone)?;

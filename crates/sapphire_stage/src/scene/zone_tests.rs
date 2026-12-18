@@ -3792,7 +3792,7 @@ fn lighting_a_zone_stood_in_waits_for_no_read() {
 fn a_tools_weather_stays_declared_once_its_zone_opens() {
     let looks = [RoomLook::default()];
     let mut walk = Walk::dressed_rooms(SMALL, &looks, no_limits());
-    walk.content.expect_weather(crate::LaidWeather { storms: true, covers: true });
+    walk.content.expect_weather(crate::LaidWeather { storms: true, covers: true, wet: false });
     walk.content.expect_zone("room_0").expect("declared");
     let declared = walk.content.pipeline_inventory();
     assert!(declared.storm_sky && declared.cover_surfaces, "declared: {declared:?}");

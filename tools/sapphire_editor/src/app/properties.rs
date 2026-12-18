@@ -327,7 +327,7 @@ impl Editor {
         }
         let field = egui::Id::unique(("property value", id, node.path.to_string()));
         let at = TypedAt::Property { document: id, path: node.path.clone(), label: node.label.clone() };
-        self.text_field(ui, field, at, &leaf.literal);
+        self.text_field(ui, field, |_| at, &leaf.literal);
     }
 
     /// Whether the field at `path` in the document `id` is a region's control value its material's control map
@@ -399,7 +399,13 @@ impl Editor {
     }
 
     /// A text field over `literal`, as [`Typed`] holds it: on the screen, and in the text when it lets go.
-    pub(super) fn text_field(&mut self, ui: &mut Ui, field: egui::Id, at: TypedAt, literal: &str) {
+    pub(super) fn text_field(
+        &mut self,
+        ui: &mut Ui,
+        field: egui::Id,
+        at: impl FnOnce(&Self) -> TypedAt,
+        literal: &str,
+    ) {
         let typed = self.typed.as_ref();
         let here = typed.filter(|typed| typed.field == field);
         let waiting_elsewhere = typed.is_some_and(|typed| typed.refused.is_some() && typed.field != field);
@@ -409,7 +415,7 @@ impl Editor {
             edit = edit.text_color(Color32::from_rgb(255, 120, 110));
         }
         if ui.add_enabled(!waiting_elsewhere, edit).changed() {
-            self.keep_typing(Typed { at, field, text: buffer, refused: None }, literal);
+            self.keep_typing(Typed { at: at(self), field, text: buffer, refused: None }, literal);
         }
     }
 }

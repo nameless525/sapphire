@@ -421,7 +421,7 @@ pub(crate) enum TypedAt {
     /// A property of any document.
     Property { document: AssetId, path: PropertyPath, label: String },
     /// A field every selected object has, by its path under each.
-    Shared { path: PropertyPath, label: String },
+    Shared { objects: Vec<ObjectId>, path: PropertyPath, label: String },
 }
 
 impl TypedAt {
@@ -1770,8 +1770,14 @@ impl Editor {
                 let result = self.spell(*id, &label, path, &typed.text);
                 (result, Command::SetProperty { path: path.to_string(), value: typed.text.clone() })
             }
-            TypedAt::Shared { path, .. } => {
-                let result = self.set_shared(path, &typed.text);
+            TypedAt::Shared { objects, path, .. } => {
+                // SetShared replays on the selection. If a target vanished, neither edit a subset nor record
+                // a command for different objects.
+                let result = if self.selection == *objects {
+                    self.set_shared(path, &typed.text)
+                } else {
+                    Err(EditError("the objects being edited are no longer all selected".to_owned()))
+                };
                 (result, Command::SetShared { path: path.to_string(), value: typed.text.clone() })
             }
         };

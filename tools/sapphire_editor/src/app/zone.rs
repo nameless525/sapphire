@@ -1269,6 +1269,9 @@ impl Editor {
 
     /// Selects the placement of the current zone called `id` alone, or nothing: refused if it has none.
     pub fn select_placement(&mut self, id: Option<&str>) {
+        if !self.can_select() {
+            return;
+        }
         let Some(id) = id else {
             self.selection.clear();
             return;
@@ -1295,6 +1298,9 @@ impl Editor {
     /// Selects what a ray from `from` toward `toward` picks in the current zone: what [`Command::PickInZone`] does.
     /// Refused for a ray or a reach that isn't a number; a reach is at most [`crate::pick::MAX_REACH`].
     pub(super) fn pick_in_zone(&mut self, from: [f32; 3], toward: [f32; 3], reach: f32, adding: bool) {
+        if !self.can_select() {
+            return;
+        }
         let Some(_) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return;
@@ -1316,6 +1322,9 @@ impl Editor {
 
     /// Selects what a box holds in the current zone: what [`Command::SelectInBox`] does.
     pub(super) fn select_in_box(&mut self, view: &[f32; 16], from: [f32; 2], to: [f32; 2], adding: bool) {
+        if !self.can_select() {
+            return;
+        }
         let Some(_) = self.current_zone() else {
             self.refuse("the current document isn't a zone");
             return;

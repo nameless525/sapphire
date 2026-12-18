@@ -113,7 +113,7 @@ impl Editor {
             // A name or a bare word, as the file writes it: see `Typed`.
             let field = egui::Id::unique(("inspector value", entry, &value.path));
             let at = TypedAt::Entry { entry, path: value.path.clone() };
-            self.text_field(ui, field, at, &value.literal);
+            self.text_field(ui, field, |_| at, &value.literal);
         }
         ui.end_row();
     }

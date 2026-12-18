@@ -1159,6 +1159,48 @@ fn three_placements_selected_take_one_edit_and_one_undo() {
     assert_eq!(open_text(&mut harness, &colliders).as_deref(), Some(YARD_COLLIDERS), "and their colliders");
 }
 
+#[test]
+fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
+    let dir = TestDir::new("shared_click");
+    let path = dir.write("y/yard.zone.ron", YARD);
+    let colliders = dir.write("y/yard.colliders.ron", YARD_COLLIDERS);
+    dir.write("y/yard.colliders.ron.meta", YARD_COLLIDERS_META);
+    let mut h = harness(&path);
+    h.state_mut().record_to(dir.0.join("click.ron"));
+    h.run_steps(2);
+    h.get(By::new().label_contains("(-6.00, 0.00, -6.00)")).click();
+    h.run_steps(2);
+    h.get(By::new().label_contains("(6.35, 0.00, -6.00)")).click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    h.get_by_label("Properties").click();
+    h.run_steps(3);
+    for value in ["bad", "9.0"] {
+        beside(&h, "at[1]", Role::TextInput).click();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        beside(&h, "at[1]", Role::TextInput).type_text(value);
+        h.run_steps(2);
+        h.get(By::new().label_contains("(0.00, 0.00, 3.00)")).click();
+        h.run_steps(3);
+        if value == "bad" {
+            assert_eq!(h.state().selected_placements(), [0, 1]);
+            assert_eq!(text_of(&h), YARD);
+        }
+    }
+    assert_eq!(h.state().selected_placements(), [2]);
+    let raised = text_of(&h);
+    assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"));
+    assert!(raised.contains("(0.0, 0.0, 3.0)"));
+    let mut replay = Editor::new(Options::default());
+    replay.run_script(h.state().recorded().expect("the clicks")).expect("a replay");
+    assert_eq!(replay.current().expect("yard").text(), raised);
+    assert_eq!(replay.selected_placements(), [2]);
+    undo(&mut h);
+    assert_eq!(text_of(&h), YARD);
+    assert_eq!(open_text(&mut h, &colliders).as_deref(), Some(YARD_COLLIDERS));
+}
+
 const EVERY_KIND: &str = include_str!("zones/every_kind.zone.ron");
 
 /// What a document's undo and redo hold, in bytes and steps, by its path.

@@ -418,3 +418,106 @@ fn what_the_densest_cells_grass_costs() {
         cell.x, cell.z, cooked.grid.cell_size, times[7], times[14]
     );
 }
+
+#[test]
+fn grass_uses_the_initiating_zones_terrain_and_history() {
+    use sapphire_document::identity::{sidecar_path, sidecar_text};
+    let dir = TestDir::new("shared");
+    let grove = Grove::on_terrain(&dir.0);
+    let write = |name: &str, id: AssetId, bytes: &[u8]| {
+        let path = grove.foliage.with_file_name(name);
+        fs::write(&path, bytes).expect("source");
+        fs::write(sidecar_path(&path), sidecar_text(id, None)).expect("sidecar");
+        path
+    };
+    let zone = grove.foliage.with_file_name("grove.zone.ron");
+    let terrain = AssetId::from_bytes([2; 16]);
+    let tile = AssetId::from_bytes([3; 16]);
+    let other = write(
+        "other.zone.ron",
+        AssetId::from_bytes([1; 16]),
+        fs::read_to_string(&zone)
+            .expect("zone")
+            .replace(&foliage_cook::TERRAIN.to_string(), &terrain.to_string())
+            .as_bytes(),
+    );
+    write(
+        "other.terrain.ron",
+        terrain,
+        format!(
+            r#"(type:"sapphire::zone::TerrainDocument",version:1,data:(
+        spacing:1.0,heights:(min:0.0,max:64.0),layers:"{}",cells:(min:(-1,-1),max:(-1,-1)),
+        tiles:[(cell:(-1,-1),tile:"{tile}")]))"#,
+            foliage_cook::LAYERS
+        )
+        .as_bytes(),
+    );
+    let cell = CellCoord { x: -1, z: -1 };
+    let original = grove.tile(cell).to_bytes();
+    let other_tile = write("other.-1.-1.tile", tile, &original);
+    let mut editor = on_the_grove(&grove);
+    let clear = r#"FoliageStroke(kind:"clump", from:(-20.0,-20.0), to:(-20.0,-20.0), radius:4.0, density:0)"#;
+    assert!(refused(&mut editor, clear).contains("different ground"));
+    editor.run(Command::Open(other)).expect("other zone");
+    editor.run(Command::Open(zone)).expect("grove zone");
+    for stroke in [
+        clear,
+        r#"Brush(Some((paints: Foliage(kind:"clump", density:0), radius:4.0, strength:1.0, falloff:0.5))),
+        BrushDown(from:(-20.0,50.0,-20.0),toward:(0.0,-1.0,0.0),pressure:1.0), BrushUp"#,
+    ] {
+        run(&mut editor, &dir, stroke);
+        let changed = tiles(&editor, &grove);
+        assert!(changed[&cell] != original);
+        run(&mut editor, &dir, "Undo");
+        assert!(tiles(&editor, &grove)[&cell] == original);
+        run(&mut editor, &dir, "Redo, SaveAll");
+        assert!(grove.tile(cell).to_bytes() == changed[&cell]);
+        assert!(fs::read(&other_tile).expect("other ground") == original);
+        run(&mut editor, &dir, "Undo, SaveAll");
+    }
+}
+
+#[test]
+fn a_detached_brush_requires_rearming_even_after_undo() {
+    let dir = TestDir::new("detach");
+    let grove = Grove::on_terrain(&dir.0);
+    let mut editor = on_the_grove(&grove);
+    run(&mut editor, &dir, r#"Open("content/g/grove.zone.ron")"#);
+    let before = tiles(&editor, &grove);
+    for (paints, field) in [
+        ("Terrain(Raise(0.5))", "terrain"),
+        (r#"Foliage(kind:"clump", density:0)"#, "terrain"),
+        (r#"Foliage(kind:"clump", density:0)"#, "foliage"),
+    ] {
+        run(
+            &mut editor,
+            &dir,
+            &format!(
+                r#"Brush(Some((paints:{paints}, radius:4.0, strength:1.0, falloff:0.5))),
+            SetProperty(path:"{field}", value:"None")"#
+            ),
+        );
+        let down = "BrushDown(from:(-20.0,50.0,-20.0),toward:(0.0,-1.0,0.0),pressure:1.0)";
+        assert!(refused(&mut editor, down).contains("take up the brush again"));
+        run(&mut editor, &dir, "BrushUp, Undo");
+        assert!(editor.brush().is_none());
+        assert!(tiles(&editor, &grove) == before);
+    }
+    assert_eq!(editor.brush_stats().dabs, 0);
+}
+
+#[test]
+fn a_standalone_terrain_edit_invalidates_its_tiles_redo() {
+    let dir = TestDir::new("redo");
+    let grove = Grove::on_terrain(&dir.0);
+    let mut editor = on_the_grove(&grove);
+    run(
+        &mut editor,
+        &dir,
+        r#"Open("content/g/hills.terrain.ron"),
+        TerrainEdit(edit:Raise(1.0), centre:(-32.0,-20.0), radius:4.0, strength:1.0, falloff:0.5), Undo"#,
+    );
+    assert!(editor.history_labels().1.is_some());
+    run(&mut editor, &dir, r#"SetProperty(path:"heights.max",value:"80.0")"#);
+    assert!(editor.history_labels().1.is_none());
+}

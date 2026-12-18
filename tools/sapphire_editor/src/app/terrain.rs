@@ -41,17 +41,24 @@ impl Editor {
             return Ok(id);
         }
         let path = self.documents.find(id).ok_or_else(|| format!("{id} isn't under the editor's roots"))?;
-        kind.open(&mut self.documents, &path).map_err(|error| error.to_string())
+        if Kind::of(&path) != Some(kind) {
+            return Err(format!("{id} isn't a {kind:?} document"));
+        }
+        let opened = kind.open(&mut self.documents, &path).map_err(|error| error.to_string())?;
+        if opened != id {
+            return Err(format!("the file for {id} now has ID {opened}"));
+        }
+        Ok(id)
     }
 
     pub(super) fn terrain_edit(&mut self, edit: Edit, brush: &Brush) {
+        if !self.take_typed() {
+            return;
+        }
         let id = match self.stroked_terrain() {
             Ok(id) => id,
             Err(why) => return self.refuse(why),
         };
-        if !self.take_typed() {
-            return;
-        }
         // A command is a stroke of its own: each tile it writes goes to a game whole.
         self.live_whole.clear();
         let result = terrain::stroke(&mut self.documents, id, edit, brush)

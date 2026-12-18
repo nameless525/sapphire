@@ -46,6 +46,7 @@ use sapphire_zone::{FoliageDocument, ZoneDocument};
 use super::{Editor, zone};
 use crate::brush::{BrushSettings, Disc, MIN_BIT_STRENGTH, Paints, dab_due};
 use crate::commands::Command;
+use crate::foliage::{StrokedInto, stroked_into};
 use crate::gizmo::{Ray, ViewCamera};
 use crate::ground::{Ground, Heights, Meeting, REACH};
 
@@ -71,13 +72,13 @@ pub struct BrushStats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Target {
     Terrain(AssetId),
-    Foliage(AssetId),
+    Foliage(AssetId, Option<AssetId>),
 }
 
 impl Target {
     const fn document(self) -> AssetId {
         match self {
-            Self::Terrain(id) | Self::Foliage(id) => id,
+            Self::Terrain(id) | Self::Foliage(id, _) => id,
         }
     }
 }
@@ -274,6 +275,9 @@ impl Editor {
         if let Err(why) = settings.check() {
             return self.refuse(why);
         }
+        if !self.take_typed() {
+            return;
+        }
         let Some(zone) = self.current_zone() else { return self.refuse("the brush paints a zone: open one") };
         let target = match &settings.paints {
             Paints::Terrain(edit) => {
@@ -292,22 +296,22 @@ impl Editor {
             }
             Paints::Foliage { kind, .. } => self.stroked_foliage().and_then(|foliage| {
                 let read = self.documents.get::<FoliageDocument>(foliage).and_then(Document::value);
-                match read {
-                    Some(read) if read.kind_index(kind).is_none() => {
-                        Err(format!("`{kind}` isn't one of the foliage document's kinds"))
+                let read = read.ok_or("the foliage document doesn't read now")?;
+                let grass = match stroked_into(read, kind)? {
+                    StrokedInto::Cover(_) => Some(self.terrain_under(Some(zone), foliage, kind)?),
+                    StrokedInto::Tiles => {
+                        // The brush follows the terrain even when the foliage has its own tiles.
+                        let _ = self.stroked_terrain();
+                        None
                     }
-                    _ => Ok(Target::Foliage(foliage)),
-                }
+                };
+                Ok(Target::Foliage(foliage, grass))
             }),
         };
         let target = match target {
             Ok(target) => target,
             Err(why) => return self.refuse(why),
         };
-        // A foliage brush lies on the terrain too, where the zone has one.
-        if matches!(target, Target::Foliage(_)) {
-            let _ = self.stroked_terrain();
-        }
         self.brush.settings = Some(settings.clone());
         self.brush.shown = settings.clone();
         self.brush.target = Some((zone, target));
@@ -338,15 +342,59 @@ impl Editor {
         level_or_ground(&ground, ray)
     }
 
+    /// Recheck the binding after edits, undo or a file reload. Never use another zone's references
+    /// to carry on or save a stroke. A detached brush has to be taken up again deliberately.
+    fn check_brush(&mut self, zone: AssetId, settings: &BrushSettings) -> bool {
+        let read = self.documents.get::<ZoneDocument>(zone).and_then(Document::value);
+        let valid = read.is_some_and(|read| {
+            let terrain_reads = |id| {
+                read.terrain == Some(id)
+                    && self
+                        .documents
+                        .get::<sapphire_zone::TerrainDocument>(id)
+                        .and_then(Document::value)
+                        .is_some()
+            };
+            match (self.brush.target, &settings.paints) {
+                (Some((_, Target::Terrain(id))), Paints::Terrain(_)) => terrain_reads(id),
+                (Some((_, Target::Foliage(id, grass))), Paints::Foliage { kind, .. })
+                    if read.foliage == Some(id) =>
+                {
+                    let Some(foliage) = self.documents.get::<FoliageDocument>(id).and_then(Document::value)
+                    else {
+                        return false;
+                    };
+                    match stroked_into(foliage, kind) {
+                        Ok(StrokedInto::Tiles) => grass.is_none(),
+                        Ok(StrokedInto::Cover(_)) => grass.is_some_and(terrain_reads),
+                        Err(_) => false,
+                    }
+                }
+                _ => false,
+            }
+        });
+        if !valid {
+            if self.brush.stroking() {
+                self.brush_cancel();
+            }
+            self.take_brush(None);
+            self.refuse("the brush's target changed or doesn't read: take up the brush again");
+        }
+        valid
+    }
+
     /// Starts a stroke: what [`Command::BrushDown`] does.
     pub(super) fn brush_down(&mut self, from: [f32; 3], toward: [f32; 3], pressure: f32) {
         let (Some(settings), Some((zone, _))) = (self.brush.settings.clone(), self.brush.target) else {
             return self.refuse("the brush isn't up: take it up from the zone pane first");
         };
+        if !self.take_typed() {
+            return;
+        }
         if self.current_zone() != Some(zone) {
             return self.refuse("the brush was taken up on another zone");
         }
-        if !self.take_typed() {
+        if !self.check_brush(zone, &settings) {
             return;
         }
         if self.brush.stroke.is_some() {
@@ -370,6 +418,9 @@ impl Editor {
         else {
             return self.refuse("no stroke of the brush is under way");
         };
+        if !self.check_brush(zone, &settings) {
+            return;
+        }
         let at = match self.brush_point(zone, from, toward) {
             Ok(at) => at,
             Err(why) => return self.refuse(why),
@@ -403,6 +454,12 @@ impl Editor {
 
     /// Ends the stroke, saving what it painted: what [`Command::BrushUp`] does.
     pub(super) fn brush_up(&mut self) {
+        if self.brush.stroking()
+            && let (Some((zone, _)), Some(settings)) = (self.brush.target, self.brush.settings.clone())
+            && !self.check_brush(zone, &settings)
+        {
+            return;
+        }
         // Where it was let go, if that wasn't dabbed and is half the spacing on from the last dab: the stroke reaches
         // its release, and a tap that jitters is still one dab.
         if let (Some(settings), Some(Stroking { pending: Some((at, pressure)), last })) =
@@ -422,9 +479,9 @@ impl Editor {
         // tile that isn't written.
         let document = target.document();
         // A stroke of grass wrote the tiles of the terrain beside the foliage document (M6 G8).
-        let terrain = match &self.brush.settings {
-            Some(BrushSettings { paints: Paints::Foliage { kind, .. }, .. }) => self.grown_on(document, kind),
-            _ => None,
+        let terrain = match target {
+            Target::Foliage(_, grass) => grass,
+            Target::Terrain(_) => None,
         };
         let mut saves: Vec<AssetId> = (self.owned_tiles(document).into_iter())
             .chain(terrain.into_iter().flat_map(|terrain| self.owned_tiles(terrain)))
@@ -451,7 +508,7 @@ impl Editor {
 
     /// One dab of `settings` at `at`, pressed at `pressure`, inside the stroke's step.
     fn dab(&mut self, settings: &BrushSettings, at: Vec3, pressure: f32) {
-        let Some((_, target)) = self.brush.target else { return };
+        let Some((zone, target)) = self.brush.target else { return };
         let last = self.brush.stroke.and_then(|stroke| stroke.last);
         let centre = [at.x, at.z];
         let result = match (&settings.paints, target) {
@@ -470,7 +527,7 @@ impl Editor {
                     self.live_terrain(terrain, stroked);
                 })
             }
-            (Paints::Foliage { kind, density }, Target::Foliage(foliage)) => {
+            (Paints::Foliage { kind, density }, Target::Foliage(foliage, _)) => {
                 let stroke = Stroke {
                     from: last.unwrap_or(centre),
                     to: centre,
@@ -478,7 +535,7 @@ impl Editor {
                     density: *density,
                 };
                 // What a dab doesn't paint isn't said: a stroke passes over ground with nothing to paint.
-                self.stroke_foliage(foliage, kind, &stroke).map(|_| ())
+                self.stroke_foliage(Some(zone), foliage, kind, &stroke).map(|_| ())
             }
             _ => Err("the brush paints another document than it was taken up on".to_owned()),
         };

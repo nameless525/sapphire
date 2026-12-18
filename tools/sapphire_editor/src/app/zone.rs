@@ -888,6 +888,7 @@ impl Editor {
             .filter(|id| {
                 self.documents.get::<ZoneDocument>(*id).is_some()
                     || self.documents.get::<sapphire_zone::FoliageDocument>(*id).is_some()
+                    || self.documents.get::<sapphire_zone::TerrainDocument>(*id).is_some()
             })
             .collect();
         self.zone.seen.retain(|zone, _| zones.contains(zone));

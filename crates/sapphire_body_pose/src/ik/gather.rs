@@ -295,6 +295,13 @@ impl Gather {
         self.weight > 0.0 || self.retains_turn_catch(1 - self.supporting) || self.has_departing_shoe()
     }
 
+    pub(super) fn settled(self) -> bool {
+        !self.returning
+            && self.guard_step.is_none_or(|step| step.elapsed >= step.seconds)
+            && !self.has_departing_shoe()
+            && self.turning.is_none_or(|turn| turn.reach_release.is_none())
+    }
+
     pub(super) fn is_returning(&self) -> bool {
         self.returning
     }
@@ -852,6 +859,7 @@ mod tests {
         );
         let seconds = gather.guard_step.unwrap().seconds;
         assert!(gather.advance(Some(1.0), seconds * 0.5));
+        assert!(!gather.settled());
         assert!(gather.correction(0, guard[0], 0.0, 0.0, PoseMath::Legacy).y > 0.06);
         let moved = guard[1].map(|point| point + Vec3::Z * 0.03);
         assert!(
@@ -860,6 +868,7 @@ mod tests {
         );
         assert!(gather.advance(Some(1.0), seconds * 0.5));
         assert!(gather.correction(0, guard[0], 0.0, 0.0, PoseMath::Legacy).abs_diff_eq(Vec3::ZERO, 1e-6));
+        assert!(gather.settled());
         assert_eq!(gather.guard_support_to_check(), None, "only one transfer");
     }
 

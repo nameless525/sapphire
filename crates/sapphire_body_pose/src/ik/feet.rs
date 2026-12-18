@@ -385,7 +385,15 @@ impl Plane {
 
 /// The plane a foot stands on: see the [module docs](self).
 fn supporting(ground: &FootGround, probe: &FootProbe, min_normal_y: f32) -> Option<Plane> {
-    let usable = |hit: Option<GroundHit>| hit.filter(|hit| hit.normal.y >= min_normal_y).map(Plane::of);
+    let usable = |hit: Option<GroundHit>| {
+        hit.filter(|hit| {
+            hit.point.is_finite()
+                && hit.normal.is_finite()
+                && hit.normal.y > 1e-5
+                && hit.normal.y >= min_normal_y
+        })
+        .map(Plane::of)
+    };
     match (usable(ground.ankle), usable(ground.ball), probe.ball) {
         (Some(ankle), Some(ball), Some(place)) => {
             // A hair of slack, so one plane seen twice is never told apart by rounding.
@@ -505,7 +513,10 @@ pub struct FootPlacement {
     takeoff_phase: Option<f32>,
     takeoff_support: Option<TakeoffSupport>,
     takeoff_carry: Option<TakeoffCarry>,
-    /// Whether anything has been seen since a [`Self::reset`]: the first ground is taken at once.
+    /// Presentation may skip a solved, disabled pose. This scheduling flag does not
+    /// affect solve history or consume the first active sample.
+    solved: bool,
+    /// Whether placement has been active since a [`Self::reset`]: the first ground is taken at once.
     started: bool,
 }
 
@@ -550,6 +561,7 @@ impl FootPlacement {
             takeoff_phase: None,
             takeoff_support: None,
             takeoff_carry: None,
+            solved: false,
             started: false,
         }
     }
@@ -595,7 +607,9 @@ impl FootPlacement {
     /// Whether another step would move nothing, for the same ground.
     #[must_use]
     pub fn is_settled(&self) -> bool {
-        self.fade == self.fade_goal
+        self.solved
+            && self.takeoff_carry.is_none()
+            && self.fade == self.fade_goal
             && self.sole_fade == self.sole_goal()
             && self.pin_fade == self.pin_goal()
             && self
@@ -603,7 +617,9 @@ impl FootPlacement {
                 .iter()
                 .enumerate()
                 .all(|(side, foot)| foot.authored.settled_in(self.sole_motion(side)))
-            && (matches!(self.contact, FootContact::Gather { .. }) || self.gather.is_none())
+            && self
+                .gather
+                .is_none_or(|gather| matches!(self.contact, FootContact::Gather { .. }) && gather.settled())
             && self.footwork.is_none_or(Footwork::settled)
             && if self.fade == 0.0 {
                 self.drop == 0.0
@@ -620,6 +636,7 @@ impl FootPlacement {
     pub fn reset(&mut self) {
         self.airborne = false;
         self.prepared_release = false;
+        self.solved = false;
         self.started = false;
         self.clear_contacts();
     }
@@ -711,6 +728,7 @@ impl FootPlacement {
         world_from_model: &Affine3A,
         dt: f32,
     ) {
+        self.solved = true;
         self.fade_goal = input.weight.clamp(0.0, 1.0);
         // The hips ease more slowly than the fade goes, so they outlast it: off means they're home too.
         if self.fade == 0.0 && self.fade_goal == 0.0 {
@@ -1385,5 +1403,7 @@ mod tests {
         let wall = hit(Vec3::ZERO, Vec3::new(1.0, 0.2, 0.0));
         assert_eq!(supporting(&FootGround { ankle: wall, ball: None }, &probe, 0.5), None);
         assert_eq!(supporting(&FootGround::default(), &probe, 0.5), None);
+        let wall = hit(Vec3::ZERO, Vec3::X);
+        assert_eq!(supporting(&FootGround { ankle: wall, ball: None }, &probe, 0.0), None);
     }
 }

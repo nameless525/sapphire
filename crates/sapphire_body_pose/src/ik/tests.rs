@@ -1492,6 +1492,7 @@ fn the_hips_come_home_after_a_fade_with_no_jump() {
 #[test]
 fn hips_on_their_way_home_are_not_settled() {
     let (mut pose, mut ik) = character();
+    assert!(!ik.feet().unwrap().is_settled(), "ground not yet sampled");
     let world = Affine3A::IDENTITY;
     let ground = |probe: Vec3| Some(GroundHit { point: Vec3::new(probe.x, -0.18, probe.z), normal: Vec3::Y });
     for _ in 0..60 {

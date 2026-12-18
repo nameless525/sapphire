@@ -975,11 +975,17 @@ static CRASH_GUARD: Mutex<Option<CrashGuard>> = Mutex::new(None);
 /// logging, crash capture, then the job system (spec §5.2).
 ///
 /// Called from `main` on desktop and iOS (after `sapphire_crash::run_monitor_if_requested`),
-/// and from `SDL_main` on Android, where it must not panic. Each process runs `SDL_main` once:
+/// and through the argument-taking hook on Android. Each process runs `SDL_main` once:
 /// the app leaves `SDL_HINT_ANDROID_ALLOW_RECREATE_ACTIVITY` off, so SDL exits the process when
 /// the activity is recreated (which is why the manifest handles every configuration change).
 /// Only the first call does anything all the same.
 pub fn startup() {
+    let args: Vec<_> = std::env::args_os().map(|arg| arg.to_string_lossy().into_owned()).collect();
+    startup_with_args(&args);
+}
+
+/// Android supplies the launch arguments through SDL_main, independently of the process's.
+fn startup_with_args(args: &[String]) {
     static STARTUP: Once = Once::new();
     STARTUP.call_once(|| {
         // Mobile has no visible stderr: route log lines to logcat / the unified log.
@@ -997,16 +1003,7 @@ pub fn startup() {
         let guard = install_crash_capture();
         *CRASH_GUARD.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = guard;
 
-        // `--compute-threads <n>` fixes the compute pool's threads (M5 X4: a counted walk's worker count is the
-        // walk's). A bad value is reported by the full parse, which fails the run; here it leaves the default.
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        let compute_threads = options::compute_threads_requested(&args).ok().flatten();
-        let config = sapphire_jobs::JobConfig {
-            compute_threads: compute_threads.and_then(|threads| usize::try_from(threads.get()).ok()),
-            ..sapphire_jobs::JobConfig::default()
-        };
-        // `--worker-class off` (M6 J3's arm) starts the workers as before; a bad value is the full parse's to report.
-        let classed = options::worker_classes_requested(&args).unwrap_or(true);
+        let (config, classed) = worker_settings(args);
         let jobs = sapphire_jobs::init_with_starts(config, worker_starts(classed));
         tracing::info!(
             target: LOG_TARGET,
@@ -1016,6 +1013,18 @@ pub fn startup() {
             "job system ready"
         );
     });
+}
+
+/// Skip the program name as the full parse does. Bad values leave the defaults here so the
+/// full parse can report them before the run starts.
+fn worker_settings(args: &[String]) -> (sapphire_jobs::JobConfig, bool) {
+    let flags = args.get(1..).unwrap_or_default();
+    let compute_threads = options::compute_threads_requested(flags).ok().flatten();
+    let config = sapphire_jobs::JobConfig {
+        compute_threads: compute_threads.and_then(|threads| usize::try_from(threads.get()).ok()),
+        ..sapphire_jobs::JobConfig::default()
+    };
+    (config, options::worker_classes_requested(flags).unwrap_or(true))
 }
 
 /// How the job system's workers start (M6 J3): as the game's do ([`sapphire_stage::worker_starts`]), in their kinds'
@@ -1089,7 +1098,7 @@ fn install_crash_capture() -> Option<CrashGuard> {
 
 sapphire_platform::export_android_main!(
     SandboxApp,
-    init = startup,
+    init_with_args = startup_with_args,
     offscreen = OffscreenApp,
     when = asks_offscreen
 );
@@ -1100,6 +1109,21 @@ mod tests {
 
     fn args(list: &[&str]) -> Vec<String> {
         list.iter().map(|&arg| arg.to_owned()).collect()
+    }
+
+    #[test]
+    fn worker_startup_and_the_app_read_the_same_launch_arguments() {
+        use super::{options::Options, worker_settings};
+        for launch in [args(&["sandbox"]), args(&["sandbox", "--compute-threads", "1", "--worker-class=off"])]
+        {
+            let (jobs, classed) = worker_settings(&launch);
+            let (app, _) = Options::parse(&launch).expect("valid launch");
+            assert_eq!(jobs.compute_threads, app.compute_threads.map(|threads| threads.get() as usize));
+            assert_eq!(classed, !app.unclassed_workers);
+        }
+        let invalid = args(&["sandbox", "--compute-threads", "0"]);
+        assert_eq!(worker_settings(&invalid).0.compute_threads, None);
+        assert!(Options::parse(&invalid).is_err());
     }
 
     /// Android's entry picks the app by this, so a replay launched by an intent with a capture or a

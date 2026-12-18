@@ -70,6 +70,7 @@ use sapphire_zone::water::river::stretch_falls;
 use sapphire_zone::{RiverPoint, WaterBody, WaterKind, WaterShape};
 use serde::Serialize;
 
+use super::ZoneCookError;
 use super::scatter::ColliderGround;
 use crate::cache::Stage;
 use crate::cook::Cook;
@@ -264,7 +265,27 @@ impl<'a> WaterGround<'a> {
 }
 
 /// Each body's sizes on `cook`, in the document's order: none for the sea (see the [module docs](self#sizes)).
-pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
+pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Result<Vec<Option<Sizes>>, ZoneCookError> {
+    // A fall always has fine sections, however coarse the rest of the mesh becomes. At the
+    // largest finite spacing every ordinary span is already down to its fewest squares.
+    let mut minimum = Vec::with_capacity(bodies.len());
+    for (index, body) in bodies.iter().enumerate() {
+        let least = if body.shape.kind() == WaterKind::Ocean { 0 } else { quads(body, f32::MAX) };
+        if least > MAX_QUADS {
+            return Err(ZoneCookError::invalid(
+                format!("water[{index}].shape"),
+                format!("{} needs at least {least} quads, over the limit of {MAX_QUADS}", body.name),
+            ));
+        }
+        minimum.push(least);
+    }
+    let bytes = minimum.iter().sum::<u64>() * QUAD_BYTES;
+    if bytes > mesh_budget(cook) {
+        return Err(ZoneCookError::invalid(
+            "water",
+            format!("the meshes need at least {bytes} bytes, over the budget of {}", mesh_budget(cook)),
+        ));
+    }
     let mut sizes: Vec<Option<Sizes>> = bodies
         .iter()
         .map(|body| {
@@ -290,12 +311,16 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
         if total <= mesh_budget(cook) {
             break;
         }
-        let mut largest = 0;
-        for index in 1..bodies.len() {
-            if squares(&sizes[index], &bodies[index]) > squares(&sizes[largest], &bodies[largest]) {
-                largest = index;
+        let mut largest = None;
+        let mut most = 0;
+        for index in 0..bodies.len() {
+            let count = squares(&sizes[index], &bodies[index]);
+            if count > minimum[index] && count > most {
+                largest = Some(index);
+                most = count;
             }
         }
+        let largest = largest.expect("over budget with a minimum that fits");
         let sizes = sizes[largest].as_mut().expect("the sea has no squares, so it's never the largest");
         sizes.spacing *= 2.0;
     }
@@ -305,7 +330,7 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
         let total: u64 =
             sizes.iter().zip(bodies).map(|(sizes, body)| texels(sizes, body) * TEXEL_BYTES).sum();
         if total <= info_budget(cook) {
-            return sizes;
+            return Ok(sizes);
         }
         let mut largest = 0;
         for index in 1..bodies.len() {
@@ -319,11 +344,11 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Vec<Option<Sizes>> {
 }
 
 /// What the zone's lakes and rivers leave of [`info_budget`] on `cook` for the sea's coast (M6 H2), in bytes.
-pub fn sea_room(bodies: &[WaterBody], cook: Cook) -> u64 {
-    let used: u64 = (sizes(bodies, cook).iter().zip(bodies))
+pub fn sea_room(bodies: &[WaterBody], cook: Cook) -> Result<u64, ZoneCookError> {
+    let used: u64 = (sizes(bodies, cook)?.iter().zip(bodies))
         .map(|(sizes, body)| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels() * TEXEL_BYTES))
         .sum();
-    info_budget(cook).saturating_sub(used)
+    Ok(info_budget(cook).saturating_sub(used))
 }
 
 /// What keys the sea's coast (M6 H2) in place of the zone's document: its ID, shape and margin, its cook's
@@ -2544,6 +2569,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn waterfall_sections_must_fit_even_at_the_coarsest_spacing() {
+        let fall =
+            |height: f32| river(&[([0.0, height, 0.0], 1.0, 1.0), ([10.0, -height, 0.0], 1.0, 1.0)], 0.0);
+        for cook in [Cook::Desktop, Cook::Mobile] {
+            let error = sizes(&[fall(16_384.0)], cook).unwrap_err().to_string();
+            assert!(error.contains("water[0].shape") && error.contains("65546"), "{error}");
+            let small = sizes(&[fall(2.0)], cook).unwrap();
+            assert_eq!(small[0].unwrap().spacing, spacing(cook));
+        }
+        let error = sizes(&[fall(10_000.0), fall(10_000.0)], Cook::Mobile).unwrap_err().to_string();
+        assert!(error.contains("water") && error.contains("budget"), "{error}");
+        // The waterfall is larger even at its minimum. Coarsen only the lake once the fall saturates.
+        let wide = lake(&[[0.0, 0.0], [1500.0, 0.0], [1500.0, 1500.0], [0.0, 1500.0]], 0.0, 0.0);
+        let mixed = sizes(&[fall(15_000.0), wide], Cook::Mobile).unwrap();
+        assert_eq!(mixed[0].unwrap().spacing, 16.0, "one ordinary span along the fall");
+        assert!(mixed[1].unwrap().spacing > 8.0);
+    }
+
     /// A body too large for its squares or its texels doubles them; a zone past its info budget doubles its
     /// largest body's texel until it fits; the sea has no sizes.
     #[test]
@@ -2551,30 +2595,36 @@ mod tests {
         let wide = lake(&[[0.0, 0.0], [2000.0, 0.0], [2000.0, 2000.0], [0.0, 2000.0]], 0.0, 1.0);
         let sea = body("sea", WaterShape::Ocean { height: 0.0 }, 1.0);
         let small = Some(Sizes { spacing: 2.0, texel: 1.0 });
-        assert_eq!(sizes(&[race(), sea.clone()], Cook::Desktop), [small, None]);
-        assert_eq!(sizes(&[race()], Cook::Mobile), [Some(Sizes { spacing: 4.0, texel: 2.0 })]);
+        assert_eq!(sizes(&[race(), sea.clone()], Cook::Desktop).unwrap(), [small, None]);
+        assert_eq!(sizes(&[race()], Cook::Mobile).unwrap(), [Some(Sizes { spacing: 4.0, texel: 2.0 })]);
         let wide4 = Some(Sizes { spacing: 8.0, texel: 4.0 });
-        assert_eq!(sizes(std::slice::from_ref(&wide), Cook::Desktop), [wide4]);
+        assert_eq!(sizes(std::slice::from_ref(&wide), Cook::Desktop).unwrap(), [wide4]);
         // The phones' 1 MiB holds a 2 km square at 8 m texels, since a texel takes 8 bytes (M6 H8a).
         assert_eq!(
-            sizes(std::slice::from_ref(&wide), Cook::Mobile),
+            sizes(std::slice::from_ref(&wide), Cook::Mobile).unwrap(),
             [Some(Sizes { spacing: 8.0, texel: 8.0 })]
         );
         // Sixteen of them pass the desktops' 12 MiB of meshes: each doubles its squares until they fit.
         let many = vec![wide.clone(); 16];
-        let total: u64 = (sizes(&many, Cook::Desktop).iter().zip(&many))
+        let total: u64 = (sizes(&many, Cook::Desktop).unwrap().iter().zip(&many))
             .map(|(sizes, body)| quads(body, sizes.expect("a lake's").spacing) * QUAD_BYTES)
             .sum();
         assert!(total <= mesh_budget(Cook::Desktop), "{total}");
-        assert!(sizes(&many, Cook::Desktop).iter().all(|sizes| sizes.expect("a lake's").spacing == 16.0));
+        assert!(
+            sizes(&many, Cook::Desktop).unwrap().iter().all(|sizes| sizes.expect("a lake's").spacing == 16.0)
+        );
         // Two of them pass the phones' 3 MiB of meshes and 1 MiB of texels: the first doubles its squares and its
         // texels, then the second, now the larger.
         let two = [wide.clone(), sea, wide];
         let wide8 = Some(Sizes { spacing: 16.0, texel: 8.0 });
-        assert_eq!(sizes(&two, Cook::Mobile), [wide8, None, wide8]);
-        assert_eq!(sizes(&two, Cook::Desktop), [wide4, None, wide4], "the desktops' 4 MiB holds both");
+        assert_eq!(sizes(&two, Cook::Mobile).unwrap(), [wide8, None, wide8]);
+        assert_eq!(
+            sizes(&two, Cook::Desktop).unwrap(),
+            [wide4, None, wide4],
+            "the desktops' 4 MiB holds both"
+        );
         for cook in [Cook::Desktop, Cook::Mobile] {
-            let sizes = sizes(&two, cook);
+            let sizes = sizes(&two, cook).unwrap();
             let total: u64 = (sizes.iter().zip(&two))
                 .filter_map(|(sizes, body)| sizes.map(|sizes| rect(body, sizes.texel).texels() * TEXEL_BYTES))
                 .sum();
@@ -2623,7 +2673,7 @@ mod tests {
     #[test]
     fn a_surfaces_key_holds_its_id_the_triangulation_and_its_sizes() {
         let body = race();
-        let sizes = sizes(std::slice::from_ref(&body), Cook::Desktop)[0];
+        let sizes = sizes(std::slice::from_ref(&body), Cook::Desktop).unwrap()[0];
         let key = recipe(&body, sizes, None);
         assert_eq!(key, recipe_on(&body, sizes, crate::nav::TRIANGULATION, None));
         assert_ne!(
@@ -2774,11 +2824,12 @@ mod tests {
     #[test]
     fn the_seas_room_and_key_follow_its_lakes() {
         let sea = body("bay", WaterShape::Ocean { height: 0.0 }, 2.0);
-        assert_eq!(sea_room(std::slice::from_ref(&sea), Cook::Desktop), info_budget(Cook::Desktop));
+        assert_eq!(sea_room(std::slice::from_ref(&sea), Cook::Desktop).unwrap(), info_budget(Cook::Desktop));
         let pond = lake(&ELL, 1.5, 1.0);
         let lakes = [sea.clone(), pond.clone()];
-        let used = rect(&pond, sizes(&lakes, Cook::Desktop)[1].expect("drawn").texel).texels() * TEXEL_BYTES;
-        assert_eq!(sea_room(&lakes, Cook::Desktop), info_budget(Cook::Desktop) - used);
+        let used = rect(&pond, sizes(&lakes, Cook::Desktop).unwrap()[1].expect("drawn").texel).texels()
+            * TEXEL_BYTES;
+        assert_eq!(sea_room(&lakes, Cook::Desktop).unwrap(), info_budget(Cook::Desktop) - used);
         let key = |cook, room| sea_recipe(&sea, cook, room, None);
         assert_eq!(key(Cook::Desktop, 10), key(Cook::Desktop, 10));
         assert_ne!(key(Cook::Desktop, 10), key(Cook::Desktop, 11));

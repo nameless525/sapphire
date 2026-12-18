@@ -3611,7 +3611,7 @@ fn asset_key(
         Part::FarTrees => {
             assets.zones[path].foliage_recipe().expect("only a zone with foliage gathers far trees")
         }
-        Part::Water(body) => assets.zones[path].water_recipe(*body, cook),
+        Part::Water(body) => assets.zones[path].water_recipe(*body, cook).map_err(zone_error(path))?,
         Part::Shelter(cell) => assets.zones[path].shelter_recipe(*cell, cook),
         Part::Terrain(cell) => {
             assets.zones[path].terrain().expect("only a zone with terrain plans tiles").recipe(*cell)

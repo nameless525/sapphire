@@ -1597,14 +1597,14 @@ impl ZonePlan {
     /// margin, the sizes the zone's water gives it and the triangles' version ([`nav::TRIANGULATION`]: its bed is
     /// the colliders' triangles), the colliders being its dependency, and the terrain's heights and holes if the
     /// zone has terrain (M6 W13a) ([`water`]).
-    pub fn water_recipe(&self, body: u64, cook: Cook) -> blake3::Hash {
+    pub fn water_recipe(&self, body: u64, cook: Cook) -> Result<blake3::Hash, ZoneCookError> {
         let (index, water) = self.water_body(body);
         let terrain = self.terrain.as_ref().map(terrain::TerrainPlan::bed_recipe);
         if water.shape.kind() == sapphire_zone::WaterKind::Ocean {
-            let room = water::sea_room(&self.document.water, cook);
-            return water::sea_recipe(water, cook, room, terrain);
+            let room = water::sea_room(&self.document.water, cook)?;
+            return Ok(water::sea_recipe(water, cook, room, terrain));
         }
-        water::recipe(water, water::sizes(&self.document.water, cook)[index], terrain)
+        Ok(water::recipe(water, water::sizes(&self.document.water, cook)?[index], terrain))
     }
 
     /// The terrain's field the water's beds lie on (M6 W13a) and the scatter sets' plants stand on (M6 G2b), if
@@ -1630,11 +1630,11 @@ impl ZonePlan {
         let colliders = colliders.map(|colliders| self.water_ground.of(colliders)).transpose()?;
         let terrain = self.terrain_field()?;
         let ground = water::WaterGround { colliders: colliders.as_deref(), terrain: terrain.as_deref() };
-        let mesh = match water::sizes(&self.document.water, cook)[index] {
+        let mesh = match water::sizes(&self.document.water, cook)?[index] {
             Some(sizes) => water::cook(water, ground, sizes).map_err(|(field, problem)| {
                 ZoneCookError::invalid(format!("water[{index}].{field}"), problem)
             })?,
-            None => water::cook_sea(water, ground, cook, water::sea_room(&self.document.water, cook)),
+            None => water::cook_sea(water, ground, cook, water::sea_room(&self.document.water, cook)?),
         };
         let cooked = mesh.to_cooked()?;
         sapphire_zone::WaterMesh::read(&cooked)?;

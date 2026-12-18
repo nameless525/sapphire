@@ -3324,7 +3324,7 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
     let ground = zone::scatter::ColliderGround::from_cooked(&colliders).unwrap();
     let text = fs::read_to_string(tree.content().join("town.zone.ron")).unwrap();
     let document = ZoneDocument::from_ron(&text).unwrap();
-    let sizes = zone::water::sizes(&document.water, Cook::Desktop);
+    let sizes = zone::water::sizes(&document.water, Cook::Desktop).unwrap();
 
     for (index, body) in document.water.iter().enumerate() {
         let at = zone.simulation.water.iter().position(|volume| volume.name == body.name.as_str()).unwrap();
@@ -3333,7 +3333,7 @@ fn a_zones_lakes_and_rivers_cook_to_drawn_surfaces_that_ship_with_it() {
             assert_eq!(surface.mesh.as_ref().copied(), Some(water_id("sea")), "the sea's coast");
             assert_eq!(surface.probe.as_ref().copied(), None, "and reflects the sky");
             let bytes = read_aligned(&by_id(&report, water_id("sea")).output);
-            let room = zone::water::sea_room(&document.water, Cook::Desktop);
+            let room = zone::water::sea_room(&document.water, Cook::Desktop).unwrap();
             let ground = zone::water::WaterGround::of(&ground);
             let alone = zone::water::cook_sea(body, ground, Cook::Desktop, room).to_cooked().unwrap();
             assert_eq!(&bytes[..], &alone[..], "the coast is the sea's on the zone's colliders");

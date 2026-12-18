@@ -92,7 +92,7 @@ fn the_waters_beds_lie_on_the_terrain() {
     use crate::zone::water::{self as drawn, WaterGround};
     let bodies = simulation::water();
     let field = land::terrain_field();
-    let sizes = drawn::sizes(&bodies, Cook::Desktop);
+    let sizes = drawn::sizes(&bodies, Cook::Desktop).unwrap();
     let deep = |ground: WaterGround<'_>, index: usize, sizes| {
         let mesh = drawn::cook(&bodies[index], ground, sizes).expect("cooks");
         let texels = &mesh.info.texels;
@@ -136,7 +136,7 @@ fn every_body_keeps_its_texel_in_the_info_budget() {
     let field = land::terrain_field();
     let ground = WaterGround { colliders: None, terrain: Some(&field) };
     for cook in [Cook::Desktop, Cook::Mobile] {
-        let sizes = drawn::sizes(&bodies, cook);
+        let sizes = drawn::sizes(&bodies, cook).unwrap();
         let mut total = 0;
         for (index, body) in bodies.iter().enumerate().take(3) {
             let sizes = sizes[index].expect("a lake or a river has its sizes");
@@ -157,7 +157,7 @@ fn every_body_keeps_its_texel_in_the_info_budget() {
             );
             total += bytes;
         }
-        let room = drawn::sea_room(&bodies, cook);
+        let room = drawn::sea_room(&bodies, cook).unwrap();
         let coast = drawn::cook_sea(&bodies[3], ground, cook, room).info;
         let bytes = coast.texels.len() as u64 * drawn::TEXEL_BYTES;
         eprintln!("the sea on {cook:?}: {bytes} bytes at {} m, in {room}", coast.texel);

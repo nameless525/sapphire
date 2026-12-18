@@ -85,8 +85,11 @@ impl MeterEffect {
         }
         let (mut peak, mut sum) = (0.0_f32, 0.0_f32);
         for frame in input {
-            peak = peak.max(frame.left.abs()).max(frame.right.abs());
-            sum += frame.left * frame.left + frame.right * frame.right;
+            // One invalid channel must neither hide its neighbour nor leave a stale peak.
+            let left = if frame.left.is_finite() { frame.left } else { 0. };
+            let right = if frame.right.is_finite() { frame.right } else { 0. };
+            peak = peak.max(left.abs()).max(right.abs());
+            sum += left * left + right * right;
         }
         // A block of `n` frames moves the mean as `n` steps of a one-pole would.
         let steps = input.len() as f32 / (METER_SECONDS * self.sample_rate as f32).max(1.0);
@@ -97,9 +100,7 @@ impl MeterEffect {
         if !self.mean_square.is_finite() || self.mean_square < 1e-20 {
             self.mean_square = 0.0;
         }
-        if peak.is_finite() {
-            self.meter.peak.fetch_max(peak.to_bits() + 1, Ordering::Relaxed);
-        }
+        self.meter.peak.fetch_max(peak.to_bits() + 1, Ordering::Relaxed);
         self.meter.mean_square.store(self.mean_square.to_bits(), Ordering::Relaxed);
     }
 }
@@ -164,6 +165,18 @@ mod tests {
         }
         // Ten time constants of the mean square are five of its root: more than 40 dB down.
         assert!(meter.read().rms < 0.01 * 0.5 / 2_f32.sqrt(), "{:?}", meter.read());
+    }
+
+    #[test]
+    fn invalid_channels_count_as_silence_inside_a_new_block() {
+        let meter = Arc::new(BusMeter::default());
+        let mut writer = MeterEffect::new(Arc::clone(&meter));
+        writer.measure(&[Frame::new(0.5, f32::INFINITY)]);
+        let first = meter.read();
+        assert_eq!(first.peak, 0.5);
+        assert!(first.rms > 0.);
+        writer.measure(&[Frame::new(f32::NAN, f32::NEG_INFINITY)]);
+        assert_eq!(meter.read().peak, 0.);
     }
 
     #[test]

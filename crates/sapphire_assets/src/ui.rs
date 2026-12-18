@@ -1992,14 +1992,8 @@ where
 {
     sapphire_serialize::from_ron::<T>(text).map_err(|error| match error {
         DocumentError::Parse(spanned) => {
-            let line = spanned.span.start.line;
-            let quoted = text.lines().nth(line.saturating_sub(1)).unwrap_or_default().trim();
-            UiError::Malformed {
-                line,
-                column: spanned.span.start.col,
-                message: spanned.code.to_string(),
-                text: quoted.to_owned(),
-            }
+            let (line, column, quoted) = sapphire_serialize::document::parse_location(text, &spanned);
+            UiError::Malformed { line, column, message: spanned.code.to_string(), text: quoted.to_owned() }
         }
         other => UiError::Document(Box::new(other)),
     })

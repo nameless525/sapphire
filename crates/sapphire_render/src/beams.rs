@@ -505,6 +505,9 @@ impl BeamDraw {
             Beam { light: beam.light * kept.share, ..beam }
         }));
         self.drawn = self.kept.len() as u32;
+        if self.drawn == 0 {
+            *self.bound.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 
     /// Writes the uniforms of the beams [`Self::prepare`] chose, each with those of the frame's drawn fog `volumes` it
@@ -523,6 +526,7 @@ impl BeamDraw {
     /// Has the frame draw nothing.
     pub(crate) fn skip(&mut self) {
         (self.drawn, self.offered) = (0, 0);
+        *self.bound.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Where the lights of the beams this frame draws stand (each beam's `position`, its light's), with the share of

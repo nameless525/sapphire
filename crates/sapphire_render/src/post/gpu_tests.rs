@@ -322,7 +322,7 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
         settings.post_effects,
         settings.depth_of_field,
         settings.distortion.any(),
-        settings.upscaler,
+        super::Upscaler::Edge { sharpen: 50 },
         settings.shafts,
         false,
         settings.adaptation,
@@ -349,10 +349,19 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
     let bind = |cache: &mut super::CachedBindGroup| {
         cache.get(gpu.device(), None, &layout, &[&post.no_bloom]).clone()
     };
+    bind(&mut post.bind_groups.upscale_edge);
+    bind(&mut post.bind_groups.upscale_sharpen);
     let prefilter = bind(&mut post.bind_groups.prefilter);
     bind(&mut post.bind_groups.down[0]);
     bind(&mut post.bind_groups.up[0]);
     bind(&mut post.bind_groups.composite);
+    assert!(post.ready_upscale((48, 36), (64, 48)));
+    assert!(!post.bind_groups.upscale_edge.is_empty());
+    assert!(!post.bind_groups.upscale_sharpen.is_empty());
+    assert!(!post.ready_upscale((64, 48), (64, 48)));
+    assert!(post.bind_groups.upscale_edge.is_empty());
+    assert!(post.bind_groups.upscale_sharpen.is_empty());
+    assert!(post.ready_upscale((36, 48), (48, 64)), "pipelines stay ready after rotation");
     let enabled =
         PostParams { bloom: BloomParams { intensity: 1.0, ..BloomParams::default() }, ..passthrough() };
     post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));

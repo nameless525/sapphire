@@ -539,6 +539,7 @@ impl FroxelDraw {
     /// Has the frame light nothing.
     pub(crate) fn skip(&mut self) {
         (self.runs, self.looked_up, self.lights) = (false, false, (0, 0));
+        *self.bound.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Whether the frame lights the grid.

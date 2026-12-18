@@ -1858,7 +1858,13 @@ impl PostProcess {
         {
             metal_fx.ready(&self.builder.device, self.builder.output_format, input, output);
         }
-        self.upscales(input, output)
+        let active = self.upscales(input, output);
+        if !active {
+            // With no next cache miss, both views would outlive eviction from the transient pool.
+            self.bind_groups.upscale_edge = CachedBindGroup::default();
+            self.bind_groups.upscale_sharpen = CachedBindGroup::default();
+        }
+        active
     }
 
     /// A frame that never ran (M6 W17b): MetalFX's output it cleared is still to clear.

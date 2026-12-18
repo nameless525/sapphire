@@ -1116,6 +1116,9 @@ impl PrecipitationDraw {
             let streaks = streak_table(layer.kind).map_or(0, |table| (table * STREAK_TABLE_BYTES) as u32);
             self.draws.push(LayerDraw { offset, drops_offset, streaks, drops, sheets, at_water });
         }
+        if self.draws.is_empty() {
+            *self.bound.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
+        }
     }
 
     /// Builds the pipeline over froxel fog's grid (M6 V14b) from `sources` on this thread, unless it's built or the
@@ -1243,6 +1246,7 @@ impl PrecipitationDraw {
     /// Has the frame draw nothing.
     pub(crate) fn skip(&mut self) {
         self.draws.clear();
+        *self.bound.get_mut().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     /// Whether the frame has drops to draw.

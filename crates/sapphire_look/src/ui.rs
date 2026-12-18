@@ -191,7 +191,7 @@ pub enum UiSource {
     /// A glyph page, by its number.
     Page(u16),
     /// One of [`UiDrawList::fields`], by its place there.
-    Field(u16),
+    Field(u32),
 }
 
 /// A run of [`UiDrawList::quads`] that reads a glyph page or a field, not the list's atlas.
@@ -510,14 +510,12 @@ impl UiDrawList {
     /// Adds a quad over `field`, naming it in [`Self::fields`] if this list doesn't yet, and joining
     /// the run before it if that reads the same field. Allocates nothing once the vectors have grown.
     pub fn push_field_quad(&mut self, field: &Arc<UiAtlas>, quad: UiQuad) {
-        let at = match self.fields.iter().position(|named| Arc::ptr_eq(named, field)) {
-            Some(at) => at,
-            None => {
-                self.fields.push(Arc::clone(field));
-                self.fields.len() - 1
-            }
-        };
-        self.push_run_quad(UiSource::Field(at as u16), quad);
+        let at = self.fields.iter().position(|named| Arc::ptr_eq(named, field)).unwrap_or(self.fields.len());
+        let Ok(index) = u32::try_from(at) else { return };
+        if at == self.fields.len() {
+            self.fields.push(Arc::clone(field));
+        }
+        self.push_run_quad(UiSource::Field(index), quad);
     }
 
     fn push_run_quad(&mut self, source: UiSource, quad: UiQuad) {
@@ -654,6 +652,10 @@ mod tests {
         assert_eq!(list.quads[0].texels, UI_MULTI_FIELD);
         list.reset();
         assert!(list.fields.is_empty() && Arc::strong_count(&one) == 1, "a reset list holds no field");
+        list.fields.resize(65_536, one);
+        list.push_field_quad(&two, quad);
+        list.push_field_quad(&two, quad);
+        assert_eq!(list.runs, [UiRun { first: 0, count: 2, source: UiSource::Field(65_536) }]);
     }
 
     #[test]

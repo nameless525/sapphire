@@ -646,6 +646,7 @@ impl InstanceSlots {
             self.remeshed.clear();
             drawn_changed = true;
         }
+        let remeshed = self.meshed.len();
         for instance in &deltas.changed {
             let slot = match self.ids.get(&instance.id) {
                 Some(&slot) => {
@@ -674,6 +675,12 @@ impl InstanceSlots {
                 entry.dirty = true;
                 self.dirty.push(slot);
             }
+        }
+        if remeshed > 0 && self.meshed.len() > remeshed {
+            // A mesh replacement and a redirect in the same packet may name the same slot.
+            // Both the patch budget and the skinning reset count distinct changes.
+            self.meshed.sort_unstable();
+            self.meshed.dedup();
         }
         for (id, part) in &deltas.cells {
             if let Some(&slot) = self.ids.get(id) {
@@ -1488,6 +1495,20 @@ mod tests {
         assert_eq!(slots.meshed(), [0]);
         assert!(!slots.apply(&deltas(&[], &[])), "only once");
         assert_eq!(slots.meshed(), [] as [u32; 0]);
+    }
+
+    #[test]
+    fn a_remesh_and_a_redirect_share_one_changed_slot() {
+        let mut slots = InstanceSlots::default();
+        slots.apply(&deltas(&[instance(1, 0, 0.0)], &[]));
+        slots.remesh(MeshHandle::from_raw(0));
+        assert!(slots.apply(&deltas(&[instance(1, 1, 0.0)], &[])));
+        assert_eq!(slots.meshed(), [0]);
+        assert_eq!(slots.mesh(0), Some(MeshHandle::from_raw(1)));
+        let mut changes = ListChanges::default();
+        changes.slots_changed(&slots);
+        assert_eq!(changes.whole, None);
+        assert_eq!(changes.slots, [0]);
     }
 
     #[test]

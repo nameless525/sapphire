@@ -3,15 +3,14 @@
 //! | Platform | Location |
 //! |---|---|
 //! | macOS | `~/Pictures/<name>/` |
-//! | Windows | `%USERPROFILE%\Pictures\<name>\` |
+//! | Windows | Pictures known folder, else `%USERPROFILE%\Pictures\`, under the app name |
 //! | Linux | `$XDG_PICTURES_DIR/<name>/`, else the one `user-dirs.dirs` names, else `~/Pictures/<name>/` |
 //! | iOS | `Documents/Pictures/` in the app container |
 //! | Android | `pictures/` in the app's internal files directory ([`user_dir`]) |
 //!
 //! The phones' places are the app's own container, which a player can't yet browse (the app doesn't share its
 //! documents with the Files app): the photo library and Android's shared pictures need the Photos framework and
-//! the media store, and a person to grant them on a device, and are owed (M6 W18's "Can't yet"). Windows takes the profile's own Pictures folder, not one the
-//! known-folder API would redirect (OneDrive's, say): also owed, as is a sandboxed Mac build's, which would need
+//! the media store, and a person to grant them on a device, and are owed (M6 W18's "Can't yet"). A sandboxed Mac build would need
 //! the pictures entitlement. With none of these found, pictures go under [`user_dir`].
 
 use std::ffi::OsString;
@@ -26,11 +25,25 @@ use crate::{AppMetadata, PlatformError};
 /// phones. Nothing is made until a picture is saved there ([`save_picture`]), so asking costs nothing on disk.
 pub fn pictures_dir(metadata: &AppMetadata) -> Result<PathBuf, PlatformError> {
     let read = |path: &Path| std::fs::read_to_string(path).ok();
-    Ok(match os_pictures_root(Os::CURRENT, |name| std::env::var_os(name), read) {
+    let root = os_pictures_root(Os::CURRENT, |name| std::env::var_os(name), read);
+    #[cfg(windows)]
+    let root = {
+        use sdl3_sys::filesystem::{SDL_FOLDER_PICTURES, SDL_GetUserFolder};
+        // SAFETY: SDL accepts this folder from any thread. Copy its borrowed path on success.
+        let known = unsafe { crate::sdl::borrowed_string(SDL_GetUserFolder(SDL_FOLDER_PICTURES)) };
+        windows_pictures_root(known, root)
+    };
+    Ok(match root {
         Some(root) if matches!(Os::CURRENT, Os::Ios) => root,
         Some(root) => root.join(metadata.name),
         None => user_dir(metadata)?.join("pictures"),
     })
+}
+
+/// SDL resolves FOLDERID_Pictures, including redirection. A failed lookup leaves the profile fallback.
+#[cfg(any(windows, test))]
+fn windows_pictures_root(known: Option<String>, fallback: Option<PathBuf>) -> Option<PathBuf> {
+    known.map(PathBuf::from).filter(|path| path.is_absolute()).or(fallback)
 }
 
 /// The OS's per-user pictures root, already the app's own on iOS; `None` where pictures go under
@@ -65,7 +78,7 @@ fn os_pictures_root(
 fn user_dirs_pictures(text: &str, home: &Path) -> Option<PathBuf> {
     let value = text.lines().find_map(|line| line.trim().strip_prefix("XDG_PICTURES_DIR="))?;
     let value = value.trim().trim_matches('"');
-    let path = match value.strip_prefix("$HOME") {
+    let path = match value.strip_prefix("$HOME/") {
         Some(rest) => home.join(rest.trim_start_matches('/')),
         None => PathBuf::from(value),
     };
@@ -146,8 +159,21 @@ mod tests {
     }
 
     #[test]
+    fn redirected_windows_pictures_precede_the_profile_fallback() {
+        let profile = std::env::temp_dir().join("profile/Pictures");
+        let redirected = std::env::temp_dir().join("redirected/Pictures");
+        assert_eq!(
+            windows_pictures_root(Some(redirected.to_string_lossy().into_owned()), Some(profile.clone())),
+            Some(redirected)
+        );
+        assert_eq!(windows_pictures_root(None, Some(profile.clone())), Some(profile));
+    }
+
+    #[test]
     fn linux_reads_the_pictures_folder_xdg_user_dirs_names() {
         let home = Path::new("/home/user");
+        assert_eq!(user_dirs_pictures("XDG_PICTURES_DIR=$HOME2/Photos", home), None);
+        assert_eq!(user_dirs_pictures("XDG_PICTURES_DIR=$HOME", home), None);
         let text = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_PICTURES_DIR=\"$HOME/画像\"\n";
         assert_eq!(user_dirs_pictures(text, home), Some(home.join("画像")));
         assert_eq!(user_dirs_pictures("XDG_PICTURES_DIR=\"$HOME/\"", home), None, "turned off");

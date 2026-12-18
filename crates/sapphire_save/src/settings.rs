@@ -149,13 +149,13 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath + Default> SettingsF
 
     /// Serializes `value` into plain bytes, for [`write`](Self::write) to put on disk later and
     /// elsewhere.
-    pub fn snapshot(&self, value: &T) -> Result<Snapshot<T>, DocumentError> {
+    pub fn snapshot(&self, value: &T) -> Result<Snapshot<Self>, DocumentError> {
         to_ron(value).map(|text| Snapshot::new(text.into_bytes()))
     }
 
     /// Replaces the file. Whatever goes wrong, the old file or the new one is there whole. It can
     /// stall for as long as the storage does: see the crate docs.
-    pub fn write(&self, snapshot: &Snapshot<T>) -> io::Result<()> {
+    pub fn write(&self, snapshot: &Snapshot<Self>) -> io::Result<()> {
         let _lock = WriteLock::take(&self.lock_path);
         (self.replace)(&self.path, &snapshot.bytes)
     }

@@ -73,14 +73,26 @@ const LOG_TARGET: &str = "sapphire::save";
 /// How a store puts a file on the disk, whole, from what the caller gave it.
 type Replace = Arc<dyn Fn(&Path, &[u8]) -> io::Result<()> + Send + Sync>;
 
-/// A value of `T` serialized into plain bytes, ready to go to a job and be written there. It holds
-/// no reference to the game's state, so the frame goes on while it's written.
-pub struct Snapshot<T> {
+/// Serialized bytes ready for a worker. The store type `S` identifies both the value and its encoding,
+/// so settings and progress snapshots stay distinct even for the same value type.
+///
+/// ```compile_fail,E0308
+/// use sapphire_save::{ProgressStore, SettingsFile};
+/// fn mix<T>(settings: &SettingsFile<T>, progress: &ProgressStore<T>, value: &T)
+/// where
+///     T: sapphire_reflect::Versioned + sapphire_reflect::TypePath + serde::Serialize
+///         + serde::de::DeserializeOwned + Default,
+/// {
+///     let snapshot = settings.snapshot(value).unwrap();
+///     progress.write(&snapshot).unwrap();
+/// }
+/// ```
+pub struct Snapshot<S> {
     bytes: Vec<u8>,
-    of: PhantomData<fn() -> T>,
+    of: PhantomData<fn() -> S>,
 }
 
-impl<T> Snapshot<T> {
+impl<S> Snapshot<S> {
     fn new(bytes: Vec<u8>) -> Self {
         Self { bytes, of: PhantomData }
     }
@@ -91,7 +103,7 @@ impl<T> Snapshot<T> {
     }
 }
 
-impl<T> std::fmt::Debug for Snapshot<T> {
+impl<S> std::fmt::Debug for Snapshot<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Snapshot").field("len", &self.bytes.len()).finish()
     }

@@ -233,14 +233,14 @@ impl<T: Versioned + Serialize + DeserializeOwned + TypePath> ProgressStore<T> {
 
     /// Serializes `value` into plain bytes, for [`write`](Self::write) to put on disk later and
     /// elsewhere.
-    pub fn snapshot(&self, value: &T) -> Result<Snapshot<T>, SaveError> {
+    pub fn snapshot(&self, value: &T) -> Result<Snapshot<Self>, SaveError> {
         to_save(value).map(Snapshot::new)
     }
 
     /// Writes a snapshot over the slot that doesn't hold the newest save. It reads both slots
     /// first, with no memory of an earlier load, so what's on disk is what it decides by. It can
     /// stall for as long as the storage does: see the crate docs.
-    pub fn write(&self, snapshot: &Snapshot<T>) -> Result<Written, WriteError> {
+    pub fn write(&self, snapshot: &Snapshot<Self>) -> Result<Written, WriteError> {
         let lock_path = self.dir.join(format!("{}.lock", self.name));
         let _lock = WriteLock::take(&lock_path);
         let [a, b] = self.read_slots()?;

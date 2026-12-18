@@ -1838,7 +1838,7 @@ mod tests {
                 let body = &doc.water[0];
                 let liquid = WaterBody { surface: WaterSurface::Liquid, ..body.clone() };
                 for target in [Cook::Desktop, Cook::Mobile] {
-                    let sizes = Sizes { spacing: spacing(target), texel: texel(target) };
+                    let sizes = Sizes { spacing: spacing(target), texel: super::texel(target) };
                     assert_ne!(recipe(body, Some(sizes), None), recipe(&liquid, Some(sizes), None));
                     let mesh = cook(body, WaterGround::NONE, sizes).expect("mesh");
                     WaterMesh::read(&mesh.to_cooked().expect("archives")).expect("reads");

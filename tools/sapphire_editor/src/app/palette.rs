@@ -46,7 +46,7 @@ impl Editor {
                     palette.refused = None;
                 }
                 let entered = response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
+                if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
                     open = false;
                 }
                 // The words before any arguments find it.

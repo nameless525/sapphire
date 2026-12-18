@@ -368,6 +368,9 @@ pub struct Editor {
     by_hand: Vec<AssetId>,
     /// What's being typed in the inspector, which is on the screen and not yet in the text.
     typed: Option<Typed>,
+    /// A document text field can still have focus after Undo consumes its draft. Redo is then the
+    /// document's too. Search fields and other ordinary text edits keep their own history.
+    document_field: Option<egui::Id>,
     /// The number that has the keyboard, and its document, whose typing is one gesture: unlike a name it lands
     /// in the text key by key, since only its widget holds what's typed, and a save has to find it there.
     typing_number: Option<(egui::Id, AssetId)>,
@@ -546,6 +549,7 @@ impl Editor {
             closing: None,
             by_hand: Vec::new(),
             typed: None,
+            document_field: None,
             typing_number: None,
             viewport: ViewportPane::default(),
             palette: None,
@@ -2413,11 +2417,17 @@ impl Editor {
             return;
         }
         let typing = ctx.egui_wants_keyboard_input();
-        if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
-            self.act(Command::Redo);
-        }
-        if pressed(Modifiers::COMMAND, Key::Z) {
-            self.act(Command::Undo);
+        let editing_document = ctx.memory(|memory| {
+            self.document_field.is_some_and(|id| memory.has_focus(id))
+                || self.typing_number.is_some_and(|(id, _)| memory.has_focus(id))
+        });
+        if editing_document || !ctx.text_edit_focused() {
+            if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) {
+                self.act(Command::Redo);
+            }
+            if pressed(Modifiers::COMMAND, Key::Z) {
+                self.act(Command::Undo);
+            }
         }
         if pressed(Modifiers::COMMAND, Key::S) {
             self.act(Command::SaveAndPush);

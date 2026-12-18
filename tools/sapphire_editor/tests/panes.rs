@@ -350,6 +350,46 @@ fn the_browser_opens_each_document_as_its_kind() {
     assert!(has_row(&harness, "hit_heavy.cue.ron !"));
 }
 
+#[test]
+fn undo_in_find_edits_the_filter_and_leaves_the_document_alone() {
+    let dir = TestDir::new("filter_history");
+    let mut h = harness(&dir.write("yard.zone.ron", YARD));
+    h.state_mut()
+        .run(Command::SetProperty { path: "grid.cell_size".into(), value: "32.0".into() })
+        .expect("edit");
+    let edited = text_of(&h);
+    assert_ne!(edited, YARD);
+    h.run_steps(2);
+    beside(&h, "Find", Role::TextInput).click();
+    h.run_steps(1);
+    beside(&h, "Find", Role::TextInput).type_text("unmatched");
+    h.run_steps(2);
+    assert!(!has_row(&h, "yard.zone.ron *"));
+    undo(&mut h);
+    assert!(has_row(&h, "yard.zone.ron *"));
+    assert_eq!(text_of(&h), edited);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run_steps(2);
+    assert!(!has_row(&h, "yard.zone.ron *"));
+    assert_eq!(text_of(&h), edited);
+}
+
+#[test]
+fn clicking_an_unindexed_document_clears_the_previous_where_used_target() {
+    let dir = TestDir::new("pick_without_id");
+    let path = dir.write("yard.zone.ron", YARD);
+    dir.write("empty.colliders.ron", YARD_COLLIDERS);
+    let mut h = harness(&path);
+    h.run_steps(2);
+    row(&h, "yard.zone.ron").click();
+    h.run_steps(2);
+    assert!(has_row(&h, "Where used"));
+    row(&h, "empty.colliders.ron").click();
+    h.run_steps(2);
+    assert_eq!(name_of(&h), "empty.colliders.ron");
+    assert!(!has_row(&h, "Where used"));
+}
+
 /// The timeline's edits are its document's, whichever the top bar was on: it comes back, so what's saved or undone
 /// next is what was just changed.
 #[test]

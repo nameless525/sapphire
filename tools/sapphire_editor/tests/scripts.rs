@@ -4647,6 +4647,14 @@ mod recorded {
         harness.key_press(Key::Escape);
         harness.run_steps(2);
         assert!(!harness.state().palette_is_open());
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::P);
+        harness.run_steps(2);
+        harness.get_by_label("Find").click();
+        harness.run_steps(2);
+        assert!(harness.state().palette_is_open());
+        harness.key_press(Key::Escape);
+        harness.run_steps(2);
+        assert!(!harness.state().palette_is_open());
         assert_same(harness.state().current().expect("a file").text(), WARRIOR, "nothing ran");
     }
 }

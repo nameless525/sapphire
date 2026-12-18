@@ -240,8 +240,10 @@ impl Editor {
             });
         self.browser.listing = listing;
         self.browser.others_open = others_open;
-        if let Some(pick) = pick {
-            self.browser.picked = Some(pick);
+        // A clicked document might still have no indexed sidecar. Never keep the previous
+        // asset's Where used button on that row.
+        if open.is_some() || pick.is_some() {
+            self.browser.picked = pick;
         }
         if carried.is_some() {
             self.browser.carried = carried;

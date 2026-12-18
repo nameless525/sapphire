@@ -414,7 +414,11 @@ impl Editor {
         if here.is_some_and(|typed| typed.refused.is_some()) {
             edit = edit.text_color(Color32::from_rgb(255, 120, 110));
         }
-        if ui.add_enabled(!waiting_elsewhere, edit).changed() {
+        let response = ui.add_enabled(!waiting_elsewhere, edit);
+        if response.has_focus() {
+            self.document_field = Some(field);
+        }
+        if response.changed() {
             self.keep_typing(Typed { at: at(self), field, text: buffer, refused: None }, literal);
         }
     }

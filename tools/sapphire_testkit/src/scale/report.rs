@@ -1146,6 +1146,11 @@ fn not_seen(
             }
             let phase = phase_of_counts(rounds);
             for round in &rounds.rounds {
+                if let Some(row) = &seen.timing
+                    && round.pair_figure(row).is_none_or(|(_, p95)| !p95.is_finite() || p95 <= 0.0)
+                {
+                    short.push(format!("{who} r{} lacks a valid `{row}` timing", round.round));
+                }
                 let read = counted_at(round, phase, &seen.row, seen.at);
                 if read < least {
                     let who = if who.is_empty() { String::new() } else { format!("{who} ") };
@@ -2556,7 +2561,7 @@ mod tests {
     }
 
     /// A run's rounds from each round's log text, the first round 1.
-    fn rounds(logs: &[&str]) -> Rounds {
+    pub(super) fn rounds(logs: &[&str]) -> Rounds {
         Rounds {
             rounds: (1..)
                 .zip(logs)
@@ -3287,6 +3292,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         }];
         let tier = &batch.tiers[0];
@@ -3378,6 +3384,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         }];
         let tier = &batch.tiers[0];
@@ -3417,6 +3424,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         }];
         let tier = &batch.tiers[0];
@@ -3440,6 +3448,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: vec![tier.into()],
             at,
+            timing: None,
             counted: false,
         };
         run.seen = vec![
@@ -3510,6 +3519,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: true,
         }];
         lake.counted_by = BTreeMap::from([("desktop-low".to_owned(), "counted-lake".to_owned())]);
@@ -3938,5 +3948,32 @@ mod tests {
         let mut none = String::new();
         overlap_table(&mut none, &rounds(&[&fight_round(1_400.0, [3_000.0, 12_000.0, 13_000.0], None)]));
         assert!(none.is_empty(), "{none}");
+    }
+
+    #[test]
+    fn the_coast_dive_and_the_desktop_caustics_pass_must_run() {
+        let coast = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        let probes = ScaleBench::parse(include_str!("../../../../bench/probes.ron")).unwrap();
+        let dive = coast.run("nature-coast").unwrap();
+        let sun = probes.run("water-caustics").unwrap();
+        let wet = count_line("cpu", "water frames under water", [0, 1, 1], None);
+        let pass = count_line("cpu", "water dive passes", [0, 1, 1], None);
+        let untimed = format!("{wet}\n{pass}");
+        let full = format!(
+            "{untimed}\nx INFO sapphire::sandbox: fight row phase=\"gpu\" row=\"gpu main under water\" samples=10 p50_us=1 p95_us=2 p99_us=3 worst_us=3 worst_tick=1"
+        );
+        for tier in &coast.tiers {
+            assert_eq!(
+                not_seen(dive, tier, &[("walk", &rounds(&[""])), ("dive", &rounds(&[&wet, ""]))], None).len(),
+                1
+            );
+            assert!(
+                not_seen(sun, tier, &[("off", &rounds(&[&wet])), ("on", &rounds(&[&full]))], None).is_empty()
+            );
+            assert_eq!(
+                not_seen(sun, tier, &[("on", &rounds(&[&wet, &untimed]))], None).len(),
+                if tier.name.starts_with("desktop") { 3 } else { 0 }
+            );
+        }
     }
 }

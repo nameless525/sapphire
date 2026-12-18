@@ -811,6 +811,7 @@
                 exercised: ["cpu frame", "gpu frame", "main draws", "field draws"],
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 11, row: "field cull", ms: {"desktop-high": 0.15, "desktop-low": 0.2, "mobile-high": 0.25, "mobile-low": 0.4}),
                 ],
                 proposals: Some(1.5),
             ),
@@ -827,8 +828,10 @@
                 ],
                 rows: ["cpu frame", "gpu frame", "gpu main", "gpu post", "draw calls"],
                 exercised: ["cpu frame", "gpu frame", "main draws", "terrain patches", "water grid draws"],
+                seen: [(row: "water frames under water", arm: Some("dive"), least: 1, at: P95)],
                 lines: [
                     (test: 11, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                    (test: 11, row: "water twin", ms: {"desktop-high": 0.05, "desktop-low": 0.05, "mobile-high": 0.05, "mobile-low": 0.05}),
                 ],
                 proposals: Some(1.5),
             ),

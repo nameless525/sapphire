@@ -563,6 +563,22 @@ mod tests {
         let shadows =
             reference.factor(key("tour-dusk", "desktop-high", "gpu shadows", Percentile::P95)).unwrap();
         assert!(matches!(shadows.how, How::Class("shadow cascades redrawn")), "{shadows:?}");
+        // Nature's fight takes its own High anchors. Only the Low tiers need the walk.
+        for (tier, ms, expected) in [
+            ("desktop-high", 11.4, 3.4021),
+            ("desktop-low", 14.0, 4.5404),
+            ("mobile-high", 13.0, 4.2735),
+            ("mobile-low", 26.0, 10.0716),
+        ] {
+            let factor = reference.factor(key("nature-fight", tier, "gpu frame", Percentile::P95)).unwrap();
+            assert!((factor.value().unwrap() * ms - expected).abs() < 0.0001, "{tier}: {factor:?}");
+            match tier {
+                "desktop-low" | "mobile-low" => {
+                    assert!(matches!(factor.how, How::Borrowed { from: "nature-walk", .. }))
+                }
+                _ => assert!(matches!(factor.how, How::Own)),
+            }
+        }
         // Every figure is a run, arm and tier of the batch's or the probes' manifest, as is every lender; a unit
         // that borrows may be one still to come.
         let manifests: Vec<_> = ["bench/scale.ron", "bench/probes.ron"]

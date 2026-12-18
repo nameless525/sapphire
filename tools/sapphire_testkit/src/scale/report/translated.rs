@@ -46,7 +46,8 @@ use crate::scale::status::Status;
 /// The rows M6 added with only a proposal in spec §3.2 and §3.3, which a run's `proposals` holds to it (M6 Z3): the
 /// GPU's at that many times their proposal, the CPU's at 1.0, as exit test 11 says ("each within its proposal"). On
 /// the phones rain, snow and light beams draw in the main pass, so there their cost is `gpu main`'s, judged there.
-const NEW_ROWS: [&str; 9] = [
+const NEW_ROWS: [&str; 10] = [
+    "field cull",
     "physical animation",
     "water twin",
     "gpu eye adaptation",
@@ -1371,5 +1372,44 @@ mod tests {
         // Without a reference, no such section.
         let (without, _) = report(&Inputs { reference: None, ..inputs });
         assert!(!without.contains("## Judged on the Mac Studio"));
+    }
+
+    #[test]
+    fn nature_cpu_limits_require_both_rounds_with_their_own_or_borrowed_factor() {
+        let batch = ScaleBench::parse(include_str!("../../../../../bench/scale.ron")).unwrap();
+        for (tier, cull) in
+            [("desktop-high", 150), ("desktop-low", 200), ("mobile-high", 250), ("mobile-low", 400)]
+        {
+            for (run, name, limit) in
+                [("nature-forest", "field cull", cull), ("nature-coast", "water twin", 50)]
+            {
+                for borrowed in [true, false] {
+                    let source = if borrowed { "fight" } else { run };
+                    let anchor = FRAME
+                        .replace("fight", source)
+                        .replace("desktop-high", tier)
+                        .replace("gpu frame", "cpu frame")
+                        .replace("Some(4.0)", "Some(10.0)");
+                    let loan = format!("(run: \"{run}\", from: \"fight\", why: \"test\")");
+                    let reference = reference(&anchor, if borrowed { &loan } else { "" });
+                    let verdict = |samples: [i32; 2]| {
+                        let logs = samples.map(|us| {
+                            if us == 0 { String::new() } else { row("cpu", name, [f64::from(us); 3], 1) }
+                        });
+                        let rounds = super::super::tests::rounds(&[&logs[0], &logs[1]]);
+                        judge(&rounds, &reference, batch.run(run).unwrap(), borrowed.then_some("walk"), tier)
+                            .into_iter()
+                            .find(|l| l.row == name)
+                            .unwrap()
+                            .verdict
+                    };
+                    assert_eq!(verdict([0, 0]), Verdict::Unproven(0));
+                    assert_eq!(verdict([0, limit]), Verdict::Unproven(1));
+                    assert_eq!(verdict([limit - 1, limit]), Verdict::Pass);
+                    assert!(matches!(verdict([limit + 1, limit]), Verdict::Over(_)));
+                    assert!(matches!(verdict([limit, limit + 1]), Verdict::Over(_)));
+                }
+            }
+        }
     }
 }

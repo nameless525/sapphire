@@ -483,7 +483,8 @@ const ROWS: [Row; 63] = [
     // (0.05 ms a tier, proposed), outside the total; only the frames with a floater placed.
     cpu_row("water twin", |t| t.timed.water_twin, UNBUDGETED).proposing_all([50, 50, 50, 50]),
     // Of `render`, the foliage field's cull and listing (M6 G2a), in `prepare`: only the frames it culled.
-    cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED),
+    cpu_row("field cull", |t| (!t.timed.field_cull.is_zero()).then_some(t.timed.field_cull), UNBUDGETED)
+        .proposing_all([150, 200, 250, 400]),
     // Of `content`, the zone's grass ring (M6 W15a): the jobs pool's time placing the chunks a frame took (summed,
     // none of it the frame thread's), and the frame thread's wait for those still on the pool, which a counted or
     // timed walk owes (a game's frame takes what's done). Only the frames that took or waited.

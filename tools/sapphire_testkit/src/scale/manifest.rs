@@ -294,6 +294,9 @@ pub struct Run {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seen {
+    /// Where the count proves a timed pass ran, require its timing in the same round.
+    #[serde(default)]
+    pub timing: Option<String>,
     /// A count row of the bench's (`count row`), by name.
     pub row: String,
     /// The arm that must show it; every arm where none is named.
@@ -1249,7 +1252,19 @@ mod tests {
                 ("nature-forest", 1),
                 ("nature-coast", 1),
             ] {
-                assert_eq!(held(&batch, unit, 11, tier), vec![("gpu frame".to_owned(), ms); arms], "{unit}");
+                let mut expected = vec![("gpu frame".to_owned(), ms); arms];
+                if unit == "nature-forest" {
+                    let limit = match tier {
+                        "desktop-high" => 0.15,
+                        "desktop-low" => 0.2,
+                        "mobile-high" => 0.25,
+                        _ => 0.4,
+                    };
+                    expected.push(("field cull".into(), limit));
+                } else if unit == "nature-coast" {
+                    expected.push(("water twin".into(), 0.05));
+                }
+                assert_eq!(held(&batch, unit, 11, tier), expected, "{unit}");
                 assert_eq!(batch.run(unit).unwrap().proposals, Some(1.5), "{unit}");
             }
         }
@@ -1424,6 +1439,7 @@ mod tests {
             tier_least: BTreeMap::new(),
             tiers: Vec::new(),
             at: SeenAt::P50,
+            timing: None,
             counted: false,
         };
         assert!(anywhere.tiers.iter().all(|tier| plain.judges(&tier.name)), "none named judges every tier");

@@ -54,11 +54,10 @@
 //! The tour ([`TOUR`]) walks the street centrelines (+X is east, +Z south): north up the avenue from the
 //! start through the plaza, east along a street to the district's end and back its whole length west (the
 //! long view), south down a lane, past crossing lanes that walls close, east along the plaza's southern edge
-//! and north into its middle. Nothing is placed within [`CORRIDOR`] of it. Lots are given
-//! building variants nearest the tour first, so every variant stands beside it, and texture sets are given
-//! out to the variants' slots and then to cells' palette entries, those whose nearest use is nearest the tour
-//! first, so every set is drawn by something within [`SEEN`] of the tour: generation fails rather than make a
-//! set it can't see.
+//! and north into its middle. Nothing is placed within [`CORRIDOR`] of it. The lots nearest the tour
+//! choose building variants first. There may be fewer such lots than variants of a particular footprint.
+//! Texture sets go to the variants' slots and then to cells' palette entries in order of their nearest use.
+//! Generation checks that every set has at least one user within [`SEEN`] of the tour.
 //!
 //! # The probes
 //!
@@ -1528,22 +1527,29 @@ impl Assignment {
         let slots = variants as usize * BUILDING_SLOTS.len();
         let mut palettes: BTreeMap<[u32; 2], Vec<usize>> =
             plan.cells().into_iter().map(|cell| (cell, vec![0; palette])).collect();
-        for (k, ((cell, entry), _)) in entries.iter().enumerate() {
-            palettes.get_mut(cell).expect("every cell")[*entry] = slots + k;
-        }
-        let seen = slots + entries.iter().filter(|(_, away)| *away <= SEEN).count();
-        if seen < sets as usize {
-            return Err(format!(
-                "the tour passes {seen} slots and palette entries, fewer than the {sets} texture sets, so it \
-                 wouldn't see them all: more building variants, a larger palette, or fewer sets"
-            ));
-        }
         let users = slots + entries.len();
-        Ok(Self {
-            variants: assigned,
-            palettes,
-            sets: (0..users).map(|user| (user % sets as usize) as u32).collect(),
-        })
+        let bound: Vec<u32> = (0..users).map(|user| (user % sets as usize) as u32).collect();
+        // A distant or unused variant contributes no coverage. Count its set only
+        // if a nearby lot or palette entry actually uses the same binding.
+        let mut missing: BTreeSet<u32> = (0..sets).collect();
+        for (&variant, away) in assigned.iter().zip(distances) {
+            if away <= SEEN {
+                let start = variant as usize * BUILDING_SLOTS.len();
+                for set in &bound[start..start + BUILDING_SLOTS.len()] {
+                    missing.remove(set);
+                }
+            }
+        }
+        for (k, ((cell, entry), away)) in entries.into_iter().enumerate() {
+            palettes.get_mut(&cell).expect("every cell")[entry] = slots + k;
+            if away <= SEEN {
+                missing.remove(&bound[slots + k]);
+            }
+        }
+        if !missing.is_empty() {
+            return Err(format!("texture sets missing within {SEEN} m of the tour: {missing:?}"));
+        }
+        Ok(Self { variants: assigned, palettes, sets: bound })
     }
 }
 

@@ -452,3 +452,16 @@ fn a_district_refuses_an_oversized_crowd_before_making_posts() {
     config.walkers_per_side = sapphire_zone::ambient::MAX_WALKERS;
     assert!(crowd(&district, scale, &plan).unwrap_err().contains("people"));
 }
+
+#[test]
+fn the_tour_cannot_count_unused_variants_toward_texture_coverage() {
+    let mut district: BenchDistrict = read_document(&dir().join("district.ron")).unwrap();
+    district.buildings.variants = 60;
+    district.buildings.gap = [5.0, 6.0];
+    let plan = Plan::new(&district, district.presets.ci.cells);
+    let slots = plan.props.iter().map(|prop| (prop.prefab.clone(), 4)).collect();
+    let assign = |sets| Assignment::new(&plan, &district.buildings, 4, sets, &slots);
+    let Err(error) = assign(300) else { panic!("the tour misses some building variants") };
+    assert!(error.contains("texture sets missing") && error.contains("120"), "{error}");
+    assert!(assign(4).is_ok());
+}

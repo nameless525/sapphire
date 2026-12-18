@@ -121,6 +121,7 @@ impl FightShow {
         presentation: Option<(&Content, Option<&Simulation>)>,
     ) {
         profiling::scope!("animate fighters");
+        self.sample_timeline(alpha);
         let simulation = presentation.and_then(|(_, simulation)| simulation);
         let moves = simulation.map(Simulation::move_library);
         let warrior_versions = if self.fixed_fighters[1].is_some() {

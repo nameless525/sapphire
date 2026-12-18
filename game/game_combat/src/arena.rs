@@ -1070,6 +1070,8 @@ pub(crate) enum FighterKind {
 struct StageFighter {
     entity: Entity,
     root: Root,
+    /// This frame's world-space mark, independent of the simulation and its interpolated root.
+    staged: Option<sapphire_sequencer::Placed>,
     /// What its graph has yet to hear.
     signals: FighterSignals,
     /// A warrior's blade, which is drawn on its own, and the joint that holds it and where that is in the
@@ -1089,6 +1091,7 @@ impl StageFighter {
         Self {
             entity: parts.warrior,
             root: Root::standing(Vec3::ZERO, 0.0),
+            staged: None,
             signals: FighterSignals::default(),
             blade: parts.blade,
             kind: FighterKind::Enemy(parts.kind),
@@ -1139,6 +1142,9 @@ pub struct ArenaActors {
     kinds: Vec<StagedKind>,
     /// The foe the player has now, which the HUD shows and the character looks at.
     shown: Option<ActorId>,
+    /// An encounter's leading actor keeps the role even as the stage's roster changes order.
+    encounter_foe: Option<ActorId>,
+    has_encounters: bool,
     /// What the player's set's `ultimate` costs, as of the last step: nothing without one.
     ultimate_cost: u32,
     /// Whether the player's lock-on is on.
@@ -1178,6 +1184,7 @@ impl ArenaActors {
         let character = StageFighter {
             entity: player,
             root: Root::at(spawns.player),
+            staged: None,
             signals: FighterSignals::default(),
             blade: None,
             kind: FighterKind::Playable,
@@ -1190,6 +1197,8 @@ impl ArenaActors {
             seen: vec![None; 2],
             kinds: Vec::new(),
             shown: None,
+            encounter_foe: None,
+            has_encounters: false,
             ultimate_cost: 0,
             locked_on: false,
             followed_run: None,
@@ -1528,6 +1537,28 @@ impl ArenaActors {
         self.camera.as_ref().map_or(0.0, |camera| camera.director.weight(Rig::Takeover))
     }
 
+    pub(crate) fn staged_foe(&self) -> Option<usize> {
+        if self.has_encounters {
+            self.place_of(self.encounter_foe?)
+        } else {
+            (self.fighters.len() > 1).then_some(1)
+        }
+    }
+
+    fn follow_encounters(&mut self, simulation: &Simulation) {
+        let encounters = simulation.zone().map_or(&[][..], SimZone::encounters);
+        self.has_encounters = !encounters.is_empty();
+        let mut running =
+            encounters.iter().filter(|e| e.phase() == sapphire_gameplay::EncounterPhase::Running);
+        // The first authored spawner plays the lead. Don't guess when several rooms are active.
+        self.encounter_foe =
+            running.next().and_then(|e| e.fighters().next()).filter(|_| running.next().is_none());
+    }
+
+    pub(crate) fn stage_at(&mut self, fighter: usize, placed: Option<sapphire_sequencer::Placed>) {
+        self.fighters[fighter].staged = placed;
+    }
+
     /// The place of `actor`, if it's on the stage.
     fn place_of(&self, actor: ActorId) -> Option<usize> {
         self.seen.iter().position(|seen| seen.is_some_and(|seen| seen.id == actor))
@@ -1629,7 +1660,9 @@ impl ArenaActors {
     /// the water, as they slow the wind.
     pub(crate) fn drawn(&self, fighter: usize, alpha: f32) -> Mat4 {
         let mut root = self.fighters[fighter].root.transform(alpha);
-        if let Some(view) = &self.seen[fighter] {
+        if let Some(placed) = self.fighters[fighter].staged {
+            root = Mat4::from_rotation_translation(Quat::from_rotation_y(placed.yaw), placed.position);
+        } else if let Some(view) = &self.seen[fighter] {
             let at = root.w_axis.truncate();
             let bob = swim::bob(self.waves.as_ref(), view.controller.state.traversal, at, self.wave_seconds);
             if bob != 0.0 {
@@ -1851,6 +1884,7 @@ impl ArenaActors {
                 camera.director.cut();
             }
         }
+        self.follow_encounters(simulation);
         let shown = self.foe_to_show(started_over);
         came_in[1] = self.shown.zip(shown).is_some_and(|(was, is)| was != is);
         self.shown = shown;
@@ -1936,6 +1970,7 @@ impl ArenaActors {
             }
         }
         self.ground = ArenaGround::of_zone(ground, spawns).with_surfaces(surfaces).with_layers(layers);
+        self.follow_encounters(simulation);
         self.shown = None;
         if let Some(camera) = &mut self.camera {
             camera.start_over();

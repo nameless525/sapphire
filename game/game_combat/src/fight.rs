@@ -1521,10 +1521,31 @@ impl FightShow {
         self.timeline.as_ref().is_some_and(TimelineShow::holds_simulation) || self.trips.holds_simulation()
     }
 
+    /// Sample before animation, or at packet extraction when the frame has no animation pass.
+    fn sample_timeline(&mut self, alpha: f32) {
+        if let Some(show) = &mut self.timeline {
+            show.sample(alpha);
+        }
+        if let Some(arena) = &mut self.arena {
+            for fighter in 0..arena.fighter_count() {
+                let mark = self
+                    .timeline
+                    .as_ref()
+                    .and_then(|show| show.cue_of_fighter(fighter, arena))
+                    .and_then(|cue| cue.placed);
+                arena.stage_at(fighter, mark);
+                if let Some(Some(fixed)) = self.fixed_fighters.get_mut(fighter) {
+                    fixed.renderer.stage_at(mark.map(|_| arena.drawn(fighter, alpha)));
+                }
+            }
+        }
+    }
+
     /// Moves the timeline to this frame and gives the director its shot, ahead of the director's own frame.
     /// A timeline over is gone from here: every post track ended on nothing, and the director's blend out
     /// goes on by itself.
     fn present_timeline(&mut self, scene: &mut Scene, alpha: f32) {
+        self.sample_timeline(alpha);
         let weight = self.arena.as_deref().map_or(0.0, ArenaActors::takeover_weight);
         let Some(show) = &mut self.timeline else {
             // A shot's focus fades with the blend back to the gameplay camera.

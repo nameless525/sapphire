@@ -1619,9 +1619,22 @@ impl<B: AudioBackend> AudioSystem<B> {
         if state == DeviceState::Running {
             self.music.heard(frame.dt);
         }
-        self.music_rings = if state.plays() { self.rings_for_music(frame.music) } else { 0 };
-        let may_start = state.plays() && self.music_rings == 0;
-        let step = self.music.update(frame.music, &frame.parameters, may_start, &mut self.backend);
+        let step = self.music.update(
+            frame.music,
+            &frame.parameters,
+            state.plays(),
+            &mut self.backend,
+            |stems, backend| {
+                let wanted = stems.iter().filter(|stem| self.streamed.contains_key(&stem.sound)).count();
+                if wanted == 0 {
+                    return 0;
+                }
+                // A backend with no rings (the mock, or a mixer streaming its own way) has no pool to wait for.
+                let StreamStats { rings, free, .. } = backend.streams();
+                if rings > 0 && wanted > free as usize { wanted } else { 0 }
+            },
+        );
+        self.music_rings = step.rings;
         self.follow_stingers(step, frame, random);
         self.stats.music_phase_changes = self.music.counts.phase_changes;
         self.stats.music_unknown_phases = self.music.counts.unknown_phases;
@@ -2403,18 +2416,6 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.place(index, wants[index], keeps[index]);
         }
         self.yield_rings();
-    }
-
-    /// Every ring the stems of the score `music` would start take, if fewer are free (M6 U8b): the score waits for
-    /// them, as the one playing plays on, rather than failing for want of a ring. None if it starts now.
-    fn rings_for_music(&self, music: Option<MusicRequest<'_>>) -> usize {
-        let wanted = self.music.starting(music).filter(|sound| self.streamed.contains_key(sound)).count();
-        if wanted == 0 {
-            return 0;
-        }
-        // A backend with no rings (the mock, or a mixer streaming its own way) has no pool to wait for.
-        let StreamStats { rings, free, .. } = self.backend.streams();
-        if rings > 0 && wanted > free as usize { wanted } else { 0 }
     }
 
     /// Gives the rings a score or the conversation's line waits for (M6 U8b): when fewer are free or on their way

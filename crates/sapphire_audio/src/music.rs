@@ -350,6 +350,8 @@ pub(crate) struct Stinger {
 /// What a frame of [`Music::update`] asks of the voices (M6 U9).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct MusicStep {
+    /// The rings still needed for the requested score or segment, zero if it could start.
+    pub rings: usize,
     /// A transition's stinger, to start on the clock.
     pub stinger: Option<Stinger>,
     /// The stingers waiting on the music's clock end: it stopped or started again, where they'd never sound or sound
@@ -520,37 +522,19 @@ impl Music {
         self.ending = [None; 2];
     }
 
-    /// The sounds of the stems [`Self::update`] would start now for `request` if the output plays (M6 U8b): a
-    /// score's as it starts, those of its asked phase's segment, or a transition's segment's as it's readied (M6 U9);
-    /// none while neither would (a new score waiting for the stems still sounding), if the score failed, or if it
-    /// isn't loaded.
-    pub fn starting(&self, request: Option<MusicRequest<'_>>) -> impl Iterator<Item = AssetId> + '_ {
-        let stems = request.and_then(|request| match &self.playing {
-            Some(playing) if playing.score == request.score => {
-                let loaded = &self.scores[&playing.score];
-                transition_to(loaded, playing, request, self.beats).map(|(segment, _)| loaded.stems(segment))
-            }
-            _ if self.failed == Some(request.score) || !self.room_for_a_score() => None,
-            _ => self.scores.get(&request.score).map(|loaded| {
-                let segment = loaded.phase_of(request).map_or(0, |phase| loaded.phases[phase].0);
-                loaded.stems(segment)
-            }),
-        });
-        stems.into_iter().flatten().map(|stem| stem.sound)
-    }
-
     /// One frame: starts, changes or ends the music as `request` asks, its stems' levels at `parameters`'
-    /// intensity. `may_start` says whether stems may start now, the output heard and the rings they take free,
-    /// without which no score starts and no transition is readied. Another score waits while the one playing holds
+    /// intensity. A score or segment starts only while the output plays and `rings_needed` says
+    /// every ring it needs is free. Another score waits while the one playing holds
     /// two sets of stems, which goes on to end its transition, or while two sets ended still sound; but a transition
     /// not yet heard, readied or entered before its line, it calls off ([`Playing::call_off`]) and starts once the
     /// stems left allow.
-    pub fn update(
+    pub fn update<B: AudioBackend>(
         &mut self,
         request: Option<MusicRequest<'_>>,
         parameters: &FrameParameters,
-        may_start: bool,
-        backend: &mut impl AudioBackend,
+        plays: bool,
+        backend: &mut B,
+        rings_needed: impl FnOnce(&[Stem], &B) -> usize,
     ) -> MusicStep {
         let mut step = MusicStep::default();
         let Some(request) = request else {
@@ -572,21 +556,27 @@ impl Music {
                 let ours = playing.score == request.score;
                 let loaded = &self.scores[&playing.score];
                 // A streamed stem's first frames first, so the first beat comes with its sound (M6 U8b).
-                if may_start && !playing.started && backend.music_ready() {
+                if plays && !playing.started && backend.music_ready() {
                     playing.started = true;
                     backend.play_music();
                 }
-                // Decisions to ready a transition read the clock as the frame before did, as `starting` did this
-                // frame; lines are placed by the clock now.
+                // Decisions to ready a transition use the previous frame's clock. Lines use the clock now.
                 let (before, beats) = (self.beats, backend.music_beats());
                 let ending = &mut self.ending;
                 if !ours && playing.call_off(loaded, beats, backend, ending) {
                     step.end_stingers = true;
                 }
-                if may_start || !matches!(playing.moving, Some(Move::Readied { .. })) {
+                if plays || !matches!(playing.moving, Some(Move::Readied { .. })) {
                     step.stinger = playing.advance(loaded, beats, backend, &mut self.counts, ending);
                 }
-                let change = Change { request, before, beats, may_start };
+                // Advancing can finish a fade, allowing another segment on this very update.
+                if plays
+                    && ours
+                    && let Some((segment, _)) = transition_to(loaded, playing, request, before)
+                {
+                    step.rings = rings_needed(loaded.stems(segment), backend);
+                }
+                let change = Change { request, before, beats, may_start: plays && step.rings == 0 };
                 let warned = &mut self.warned_segment;
                 if ours
                     && let Some(stinger) =
@@ -597,7 +587,14 @@ impl Music {
                 playing.follow_intensity(loaded, parameters, beats, backend);
                 self.beats = beats;
             }
-            _ if may_start && room => {
+            _ if plays && room => {
+                if let Some(loaded) = self.scores.get(&request.score) {
+                    let segment = loaded.phase_of(request).map_or(0, |phase| loaded.phases[phase].0);
+                    step.rings = rings_needed(loaded.stems(segment), backend);
+                    if step.rings > 0 {
+                        return step;
+                    }
+                }
                 self.start(request, parameters, backend);
                 step.end_stingers = true;
                 self.beats = None;
@@ -1607,6 +1604,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_next_segment_checks_its_rings_on_the_beat_a_fade_ends() {
+        let mut system = playing();
+        system.backend_mut().set_music_beats(Some(5.3));
+        update(&mut system, Some("furious"), &[]);
+        system.backend_mut().set_music_beats(Some(8.0));
+        let stem = sapphire_assets::sound::Sound {
+            sample_rate: 48_000,
+            channels: 1,
+            frames: 96_000,
+            vorbis: vec![0],
+            mouth: None,
+        };
+        system.add_streamed_sound(STEMS[0], std::sync::Arc::new(stem));
+        system.backend_mut().take_calls();
+        system.backend_mut().stream_stats.rings = 1;
+        system.backend_mut().stream_stats.open = 1;
+        assert_eq!(update(&mut system, Some("running"), &[]), [MockCall::EndLeftSegment]);
+        system.backend_mut().stream_stats.open = 0;
+        system.backend_mut().stream_stats.free = 1;
+        assert_eq!(
+            update(&mut system, Some("running"), &[]),
+            [MockCall::ReadySegment, MockCall::EnterSegment { beat: 10, fade: HALF_A_SECOND }]
+        );
+    }
+
     /// M6 U9, after its line review's second round: both places of the stems just ended fill, a transition's left
     /// stems ended on the update that enters the next, and that one called off the update after for another score:
     /// the main segment's stems twice, left and then entered again. Both count as on their way back, and still do
@@ -1623,7 +1646,7 @@ mod tests {
         music.add_score(OTHER, score(), &mut backend);
         let frame = |music: &mut Music, backend: &mut MockBackend, score, phase| {
             let request = Some(MusicRequest { score, phase, instead: None });
-            music.update(request, &FrameParameters::NONE, true, backend);
+            music.update(request, &FrameParameters::NONE, true, backend, |_, _| 0);
             backend.take_calls()
         };
         frame(&mut music, &mut backend, SCORE, "waiting");

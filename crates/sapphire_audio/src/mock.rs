@@ -127,6 +127,8 @@ pub struct MockBackend {
     refuse_mixes: bool,
     #[cfg(test)]
     pub(crate) fail_music: Option<StartError>,
+    #[cfg(test)]
+    pub(crate) stream_stats: StreamStats,
 }
 
 impl MockBackend {
@@ -391,6 +393,13 @@ impl AudioBackend for MockBackend {
 
     /// The mock streams nothing.
     fn streams(&self) -> StreamStats {
-        StreamStats::default()
+        #[cfg(test)]
+        {
+            self.stream_stats
+        }
+        #[cfg(not(test))]
+        {
+            StreamStats::default()
+        }
     }
 }

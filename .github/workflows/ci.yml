@@ -339,6 +339,8 @@ jobs:
       # The development sandbox first, set aside as sapphire_sandbox_dev, for the scenes that say `dev: true`
       # (M6 A16b: the traversal course is a zone only a dev build carries); then the shipping one, which every
       # other scene plays in, at its own path. An estimated 3 to 6 more minutes: the dev features' crates.
+      - name: Link the sandbox with Tracy
+        run: cargo build --locked --package sapphire_sandbox --features tracy
       - name: Build capture executables
         shell: bash
         run: |
@@ -697,6 +699,9 @@ jobs:
           shared-key: golden
           env-vars: ${{ env.RUST_CACHE_ENV_VARS }}
           save-if: ${{ env.SAVE_RUST_CACHE }}
+      - name: Link the sandbox with Tracy
+        if: matrix.shard == 1
+        run: cargo build --locked --package sapphire_sandbox --features tracy
       - name: Build the sandbox
         run: cargo build --package sapphire_sandbox --locked
       - name: Golden images
@@ -942,6 +947,8 @@ jobs:
       # graph, compiling only the tool: the sandbox the tests start is the same executable.
       - name: Game options in dev builds
         run: cargo test --locked --package game_app --features dev --lib
+      - name: Test the playtest game
+        run: cargo test --locked --package game_app --features playtest --lib
       - name: Build the app tests
         run: |
           messages="$RUNNER_TEMP/app-tests.jsonl"
@@ -1617,6 +1624,8 @@ jobs:
       # (`___isPlatformVersionAtLeast`, see sapphire_platform/build.rs) and only release links failed.
       - name: Build for device (release)
         run: cargo build --package sapphire_sandbox --package game_app --target aarch64-apple-ios --release --locked
+      - name: Check the playtest game on device
+        run: cargo check --locked --package game_app --target aarch64-apple-ios --features playtest --release
       # The simulator builds the development configuration (`dev`: the debug overlay, live link,
       # and hot reload without its desktop file watcher), which the M1 exit run's simulator leg
       # runs (review BC-002); the device build above stays the shipping one, without it.
@@ -1660,6 +1669,10 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
           cargo --locked xtask --locked bundle --app game_app --platform android
+      - name: Bundle the playtest game
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865" JAVA_HOME="$JAVA_HOME_17_X64"
+          cargo --locked xtask --locked bundle --app game_app --platform android --features playtest
       # The development configuration as well (live link, and hot reload without the desktop file
       # watcher), which the M1 exit run's emulator and phone legs run (review BC-002). The cook is
       # cached by now, so this adds the dev library and a Gradle run, in a directory of its own

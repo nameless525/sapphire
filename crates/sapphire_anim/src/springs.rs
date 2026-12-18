@@ -1659,6 +1659,9 @@ impl SpringBones {
         self.centers_was.clone_from(&other.centers_was);
         self.set_tuning(other.tuning);
         self.world = other.world;
+        if let Some(cloth) = &mut self.cloth {
+            cloth.scale = Frame::of(&self.world).scale;
+        }
         self.world_rotation = other.world_rotation;
         self.origin = other.origin;
         self.drawn_at = other.drawn_at;

@@ -1324,6 +1324,9 @@ impl Clearance {
             self.waking = true;
             return;
         }
+        if let Some(underarm) = &mut self.underarm {
+            underarm.continue_from(old.underarm.as_ref());
+        }
         if let (Some(residual), Some(old)) = (&mut self.residual, &old.residual) {
             residual.continue_from(old);
         }

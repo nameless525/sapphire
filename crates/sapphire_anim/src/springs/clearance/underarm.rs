@@ -243,6 +243,25 @@ impl Underarm {
     }
 
     /// Lets the relief go, as a cut does: nothing held until it solves again.
+    /// Keep only the last solved weight. The incoming fit owns its trees and scratch.
+    pub(super) fn continue_from(&mut self, old: Option<&Self>) {
+        self.weight = old
+            .filter(|old| {
+                self.target == old.target
+                    && self.authored == old.authored
+                    && self.chest == old.chest
+                    && self.upper == old.upper
+                    && self.lower == old.lower
+                    && self.shape == old.shape
+                    && self.skin == old.skin
+                    && self.skin_triangles == old.skin_triangles
+                    && self.cloth_triangles == old.cloth_triangles
+                    && self.cloth == old.cloth
+                    && self.arm == old.arm
+            })
+            .map_or(0.0, |old| old.weight);
+    }
+
     pub(super) fn reset(&mut self) {
         self.weight = 0.0;
     }
@@ -601,6 +620,54 @@ fn cut(a: [Vec3; 3], b: [Vec3; 3]) -> f32 {
 mod tests {
     use super::{BoxTree, cut, overlap, pose_limit, settled_weight};
     use sapphire_math::Vec3;
+
+    #[test]
+    fn only_a_matching_sleeve_keeps_its_weight() {
+        use super::{Affine3A, Bind, Bits, Point, Underarm};
+        let bind = Bind { joint: 0, inverse_bind: Affine3A::IDENTITY };
+        let old = Underarm {
+            target: 0,
+            authored: [1, 2, 3],
+            chest: bind,
+            upper: bind,
+            lower: 1,
+            shape: vec![],
+            cloth_triangles: vec![],
+            skin_triangles: vec![],
+            cloth: vec![],
+            arm: vec![],
+            moving: vec![],
+            moving_rank: vec![],
+            cloth_first: Bits::new(0, 0),
+            cloth_second: Bits::new(0, 0),
+            arm_partners: Bits::new(0, 0),
+            cloth_tree: BoxTree::new(&[]),
+            skin_tree: BoxTree::new(&[]),
+            active_cloth: vec![],
+            active_arm: vec![],
+            skin: vec![Point::default()],
+            posed_skin: vec![Vec3::X],
+            candidate: vec![],
+            offsets: vec![],
+            stock_bounds: vec![],
+            swept_bounds: vec![],
+            skin_bounds: vec![],
+            weight: 0.56,
+        };
+        let mut new = old.clone();
+        new.reset();
+        new.posed_skin[0] = Vec3::ZERO;
+        new.continue_from(Some(&old));
+        assert_eq!(new.weight, old.weight);
+        assert_eq!(new.posed_skin[0], Vec3::ZERO);
+        assert_eq!(settled_weight(0.0, new.weight, 1.0, Some(4.0)), 0.28);
+        new.skin[0].parts[0].joint = 2;
+        new.continue_from(Some(&old));
+        assert_eq!(new.weight, 0.0);
+        new.clone_from(&old);
+        new.continue_from(None);
+        assert_eq!(new.weight, 0.0);
+    }
 
     #[test]
     fn sleeve_fold_guard_detects_a_crossing_but_excludes_a_touch() {

@@ -542,6 +542,29 @@ fn cloth_survives_a_new_version_of_the_character() {
     }
 }
 
+#[test]
+fn identical_reload_keeps_scaled_link_lengths_without_actor_motion() {
+    for scale in [1.0, 2.0] {
+        let mut old = Character::new(&Skirt::SMALL, Substeps::Two, Some(2));
+        let mut new = Character::new(&Skirt::SMALL, Substeps::Two, Some(2));
+        for tick in 0..40 {
+            old.set_pose(still(0.0));
+            old.world = Affine3A::from_scale(Vec3::splat(scale));
+            let frame = old.frame_at(f64::from(tick), true, true);
+            if tick == 20 {
+                new.springs.continue_from(&old.springs);
+            }
+            old.springs.update(&mut old.pose, &frame);
+            if tick >= 20 {
+                new.set_pose(still(0.0));
+                new.springs.update(&mut new.pose, &frame);
+                assert_eq!(old.tails(), new.tails());
+                assert_eq!(old.springs.cloth_strain(), new.springs.cloth_strain());
+            }
+        }
+    }
+}
+
 /// A sheet names chains the rig has, each once, enough of them, with compliances that make sense.
 #[test]
 fn a_sheet_that_cant_be_worn_is_refused() {

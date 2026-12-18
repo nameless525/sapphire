@@ -402,36 +402,56 @@ impl NavGraph {
     #[must_use]
     pub fn walks_straight(&self, from: Location, to: Location) -> bool {
         let mut polygon = from.polygon;
+        let mut entered = 0.0;
         for _ in 0..LINE_POLYGONS {
             if polygon == to.polygon {
                 return true;
             }
             // Where the line leaves this polygon: the first of the edges with its end beyond them.
-            let mut leaving: Option<(f32, Option<u32>)> = None;
+            let mut leaving: Option<(f64, Option<u32>)> = None;
+            let mut outside = false;
             for corner in self.corner_range(polygon) {
                 let (a, b) = self.edge(polygon, corner);
-                // In `f32`, as P3 first walked them: `cross_xz` widens only what `f32` can't hold.
-                let at_end = cross_xz(a, b, to.position) as f32;
+                let at_end = cross_xz_wide(a, b, to.position);
                 if at_end >= 0.0 {
                     continue;
                 }
-                let at_start = cross_xz(a, b, from.position) as f32;
+                outside = true;
+                let at_start = cross_xz_wide(a, b, from.position);
+                if at_start < 0.0 {
+                    continue;
+                }
+                // Stitching can split one side into several edges. Only cross the segment
+                // straddling the walk, even when every segment gives the same exit fraction.
+                let side_a = cross_xz_wide(from.position, to.position, a);
+                let side_b = cross_xz_wide(from.position, to.position, b);
+                if side_a > 0.0 || side_b < 0.0 {
+                    continue;
+                }
                 let along = at_start / (at_start - at_end);
+                if along < entered {
+                    continue;
+                }
+                // At a shared corner prefer a way through, then the lower polygon ID.
                 let across = self.neighbour(corner);
-                let first = leaving.is_none_or(|(least, way)| {
-                    along < least || (along == least && way.is_none() && across.is_some())
-                });
-                if first {
+                if leaving.is_none_or(|(least, way)| {
+                    along < least
+                        || (along == least && across.unwrap_or(NO_NEIGHBOUR) < way.unwrap_or(NO_NEIGHBOUR))
+                }) {
                     leaving = Some((along, across));
                 }
             }
             match leaving {
+                None if outside => return false,
                 // It ends over this polygon: on the edge of its own, or on another floor than this.
                 None => {
                     let gap = (self.height_over(polygon, to.position) - to.position.y).abs();
                     return gap <= Reach::CHARACTER.vertical;
                 }
-                Some((_, Some(across))) => polygon = across,
+                Some((along, Some(across))) => {
+                    polygon = across;
+                    entered = along;
+                }
                 Some((_, None)) => return false,
             }
         }
@@ -839,6 +859,44 @@ pub(crate) mod tests {
         assert!(!walks(&graph, (6.5, 5.5), (2.5, 5.5)), "through it the other way");
         assert!(!walks(&graph, (3.5, 1.5), (5.5, 2.5)), "clipping its corner");
         assert!(walks(&graph, (3.5, 1.5), (5.5, 1.5)), "past its end");
+    }
+
+    #[test]
+    fn a_split_side_only_opens_on_the_bridge() {
+        use crate::{Navigation, Path, Way};
+        // A on the left, B above a two-metre notch, C on the right under B.
+        // A's right side has a portal above the notch and a wall beside it.
+        let points = [(-2, 0), (-2, 4), (0, 4), (0, 2), (0, 0), (4, 4), (4, 2), (2, 2), (2, 0), (4, 0)];
+        let wall = NO_NEIGHBOUR;
+        for turns in 0..4 {
+            let rotate = |mut x: i32, mut z: i32| {
+                for _ in 0..turns {
+                    (x, z) = (-z, x);
+                }
+                [x, 0, z]
+            };
+            for first in 0..5 {
+                let mut mesh = NavMesh {
+                    cell_size: 1.0,
+                    cell_height: 1.0,
+                    vertices: points.map(|(x, z)| rotate(x, z)).to_vec(),
+                    polygon_starts: vec![0, 5, 10, 14],
+                    corners: vec![0, 1, 2, 3, 4, 3, 2, 5, 6, 7, 8, 7, 6, 9],
+                    neighbours: vec![wall, wall, 1, wall, wall, 0, wall, wall, 2, wall, wall, 1, wall, wall],
+                    ..NavMesh::default()
+                };
+                mesh.corners[..5].rotate_left(first);
+                mesh.neighbours[..5].rotate_left(first);
+                let bytes = mesh.to_cooked().expect("write");
+                let mut nav = Navigation::new(NavMesh::read(&bytes).expect("read"));
+                let point = |x, z| Vec3::from_array(rotate(x, z).map(|v| v as f32));
+                for (a, b) in [(-1, 3), (3, -1)] {
+                    assert_eq!(nav.line(point(a, 3), point(b, 3)), Some(true));
+                    assert_eq!(nav.line(point(a, 1), point(b, 1)), Some(false));
+                    assert!(matches!(nav.way(&mut Path::new(), point(a, 1), point(b, 1)), Way::Along(_)));
+                }
+            }
+        }
     }
 
     #[test]

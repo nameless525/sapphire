@@ -267,7 +267,11 @@ impl EnemyDocument {
                 return Err(invalid(format!("look.{what}"), format!("{value} isn't a length")));
             }
         }
-        if look.eyes_below_crown >= look.height * look.scale {
+        let crown = look.height * look.scale;
+        if !crown.is_finite() || crown <= 0.0 {
+            return Err(invalid("look.height", "the scaled height must be finite and positive"));
+        }
+        if look.eyes_below_crown >= crown {
             return Err(invalid("look.eyes_below_crown", "its eyes would be under its feet"));
         }
         if look.held.as_ref().is_some_and(|held| held.joint.is_empty()) {
@@ -439,6 +443,9 @@ impl EnemyMind {
     /// What it relies on of itself, for bytes from anywhere.
     fn check(&self) -> Result<(), EnemyError> {
         let damaged = |what: &str| Err(EnemyError::Damaged(what.to_owned()));
+        if self.boss.as_ref().is_some_and(String::is_empty) {
+            return damaged("its boss name is empty");
+        }
         if self.brains.is_empty() || self.brains.len() > MAX_BRAINS {
             return damaged("its brains aren't 1 to MAX_BRAINS");
         }
@@ -457,7 +464,11 @@ impl EnemyMind {
             return damaged("more phases than MAX_ENEMY_PHASES");
         }
         let mut above = PER_MILLE;
+        let mut phase_names = BTreeSet::new();
         for phase in &self.phases {
+            if phase.name.is_some_and(|name| !phase_names.insert(name)) {
+                return damaged("two phases have one name");
+            }
             if phase.at >= above {
                 return damaged("its phases don't fall from first to last");
             }
@@ -533,7 +544,10 @@ impl Enemy {
         let enemy = rkyv::deserialize::<Self, rkyv::rancor::Error>(archived).map_err(CookedError::from)?;
         enemy.mind.check()?;
         let look = &enemy.look;
-        let lengths = [look.scale, look.height, look.framed_radius];
+        if look.held.as_ref().is_some_and(|held| held.joint.is_empty()) {
+            return Err(EnemyError::Damaged("its held joint name is empty".to_owned()));
+        }
+        let lengths = [look.scale, look.height, look.framed_radius, look.crown()];
         if !lengths.iter().all(|length| length.is_finite() && *length > 0.0)
             || !(look.eyes_below_crown.is_finite() && (0.0..look.crown()).contains(&look.eyes_below_crown))
         {
@@ -692,6 +706,10 @@ mod tests {
             ("`name`", |d| d.name.clear()),
             ("`look.scale`", |d| d.look.scale = 0.0),
             ("`look.height`", |d| d.look.height = f32::NAN),
+            ("`look.height`", |d| {
+                d.look.height = f32::MAX;
+                d.look.scale = 2.0;
+            }),
             ("`look.eyes_below_crown`", |d| d.look.eyes_below_crown = 9.0),
         ];
         for (field, spoil) in cases {
@@ -741,7 +759,19 @@ mod tests {
                 e.mind.brains[1] = copy;
             }),
             ("a scale of nothing", |e| e.look.scale = 0.0),
+            ("unbounded crown", |e| {
+                e.look.height = f32::MAX;
+                e.look.scale = 2.0;
+            }),
+            ("empty boss", |e| e.mind.boss = Some(String::new())),
+            ("empty socket", |e| e.look.held = Some(HeldLook { mesh: e.look.mesh, joint: String::new() })),
+            ("duplicate phase", |e| e.mind.phases[2].name = e.mind.phases[1].name),
         ];
+        let mut unnamed = good.clone();
+        for phase in &mut unnamed.mind.phases {
+            phase.name = None;
+        }
+        assert_eq!(Enemy::from_cooked(&unnamed.to_cooked().unwrap()).unwrap(), unnamed);
         for (what, damage) in rows {
             let mut enemy = good.clone();
             damage(&mut enemy);

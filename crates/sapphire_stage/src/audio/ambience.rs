@@ -90,6 +90,11 @@ const _: () = assert!(MAX_SOUND_EMITTERS + MAX_BEDS <= IDS_PER_ZONE as usize);
 
 /// What the ambience asks of the mixer.
 pub(crate) trait MixerKnows {
+    /// The shared emitter budget left after the scene and fighters.
+    fn slots(&self) -> usize {
+        MAX_HEARD
+    }
+
     /// How far from the listener `cue` is heard: its attenuation's `far`, infinite for a flat cue; none for one
     /// the mixer wasn't given, which plays nothing (`AudioSystem::cue_reach`).
     fn reach(&self, cue: AssetId) -> Option<f32>;
@@ -294,6 +299,9 @@ impl Ambience {
         self.beds.clear();
         self.requests.clear();
         let parameters = self.parameters(hearing, base);
+        // Losing a slot to a fighter retires that loop immediately. A normal change of
+        // selection still fades out over AMBIENCE_FADE while it retains its slot.
+        self.held.truncate(mixer.slots());
         match hearing.sounds {
             Some(sounds) => {
                 if !self.sounds.as_ref().is_some_and(|taken| Arc::ptr_eq(taken, sounds)) {
@@ -336,7 +344,7 @@ impl Ambience {
     }
 
     /// Where `emitter` is in [`Self::held`], if it is.
-    fn held_at(&self, emitter: EmitterId) -> Option<usize> {
+    pub(super) fn held_at(&self, emitter: EmitterId) -> Option<usize> {
         self.held.binary_search_by_key(&emitter, |held| held.emitter).ok()
     }
 
@@ -447,7 +455,7 @@ impl Ambience {
             .sort_unstable_by(|a, b| b.closeness.total_cmp(&a.closeness).then(a.emitter.cmp(&b.emitter)));
         let (mut heard, mut streamed) = (0, 0);
         for candidate in &mut self.candidates {
-            if heard == MAX_HEARD || (candidate.streaming && streamed == AMBIENCE_STREAMS) {
+            if heard == mixer.slots() || (candidate.streaming && streamed == AMBIENCE_STREAMS) {
                 continue;
             }
             heard += 1;
@@ -476,7 +484,7 @@ impl Ambience {
             }
             // A new one waits for room: those fading out still hold theirs.
             let streams_held = self.held.iter().filter(|held| held.streaming).count();
-            if self.held.len() == MAX_HEARD || (candidate.streaming && streams_held == AMBIENCE_STREAMS) {
+            if self.held.len() == mixer.slots() || (candidate.streaming && streams_held == AMBIENCE_STREAMS) {
                 left_out += 1;
                 continue;
             }

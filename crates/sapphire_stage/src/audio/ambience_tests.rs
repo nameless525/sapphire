@@ -683,6 +683,34 @@ fn the_frames_parameters_are_set_without_sounds() {
     assert_eq!(walk.mixer.ambience.stats().beds, 0);
 }
 
+#[test]
+fn a_loop_waits_for_a_shared_emitter_slot_and_gets_it_back() {
+    let mut walk = Walk::new();
+    walk.stand(Vec3::ZERO, 1);
+    let emitters = (1..=6)
+        .map(|id| CookedSoundEmitter {
+            id,
+            name: format!("brook{id}"),
+            position: [0.1 * id as f32, 0.0, 0.0],
+            cue: BROOK,
+            hours: None,
+        })
+        .collect();
+    let scene = SceneSound {
+        ambience: Some(Arc::new(CookedZoneSounds { emitters, ..Default::default() })),
+        listener: Listener::default(),
+        ..walk.scene.sound()
+    };
+    let fighters: Vec<_> = (1..=58).map(|n| Emitter::new(EmitterId(n), Vec3::ZERO, false)).collect();
+    let mut mixer = Mixer::new();
+    for (actors, starts) in [(58, 5), (57, 1), (58, 0), (58, 0), (57, 1)] {
+        mixer.update_with(&scene, &CueSounds { emitters: &fighters[..actors], ..CueSounds::NONE });
+        assert_eq!(mixer.emitters.len(), sapphire_audio::MAX_EMITTERS);
+        assert_eq!(mixer.requests.len(), starts);
+        assert_eq!(did(mixer.system.backend_mut().take_calls()).started.len(), starts);
+    }
+}
+
 /// A tone of a quarter of full scale at 200 Hz, half a second, which loops with no seam.
 fn tone() -> DecodedSound {
     const RATE: u32 = 48_000;

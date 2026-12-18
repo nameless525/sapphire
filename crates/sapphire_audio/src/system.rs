@@ -86,7 +86,7 @@ impl Default for VoiceCaps {
 }
 
 /// Emitters tracked at once: the actors a frame reports, and those gone with voices still ringing.
-const MAX_EMITTERS: usize = 64;
+pub const MAX_EMITTERS: usize = 64;
 
 /// A voice moves only when its gain changes by this many decibels, ...
 const GAIN_STEP_DB: f32 = 0.05;
@@ -1770,7 +1770,9 @@ impl<B: AudioBackend> AudioSystem<B> {
             if !tracked.reported {
                 tracked.emitter.hitstop = false;
             }
-            tracked.reported || voices.iter().any(|voice| voice.place == Place::On(tracked.emitter.id))
+            // Missing loops end in this update. They need no slot, even while the backend fades them.
+            tracked.reported
+                || voices.iter().any(|voice| !voice.looped && voice.place == Place::On(tracked.emitter.id))
         });
         // Reclaim retired entries before admitting replacements. Preserve request order under
         // overload and update existing entries above even when no new entries will fit.
@@ -1813,6 +1815,32 @@ impl<B: AudioBackend> AudioSystem<B> {
     pub fn cue_reach(&self, cue: AssetId) -> Option<f32> {
         let cue = &self.cues.get(&cue)?.0;
         Some(cue.attenuation.map_or(f32::INFINITY, |attenuation| attenuation.far))
+    }
+
+    /// How many slots a group can use alongside `others` (distinct emitters), including the
+    /// group's existing emitters. Gone emitters with voices still ringing keep their slot, as in
+    /// tracking. The group calls this before deciding which loops it can start.
+    #[must_use]
+    pub fn emitter_slots(
+        &self,
+        others: &[Emitter],
+        limit: usize,
+        in_group: impl Fn(EmitterId) -> bool,
+    ) -> usize {
+        let mut slots = MAX_EMITTERS.saturating_sub(others.len());
+        if slots.saturating_sub(self.emitters.len()) >= limit {
+            return limit;
+        }
+        for tracked in &self.emitters {
+            let id = tracked.emitter.id;
+            if !in_group(id)
+                && !others.iter().any(|e| e.id == id)
+                && self.voices.iter().any(|voice| !voice.looped && voice.place == Place::On(id))
+            {
+                slots = slots.saturating_sub(1);
+            }
+        }
+        slots.min(limit)
     }
 
     /// Whether a voice on `emitter` plays (M6 U6), real or virtual, as of the last update: what measures occlusion

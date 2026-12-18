@@ -69,7 +69,7 @@ pub(crate) const SOUNDS_FROM: f32 = 1.0;
 pub(crate) const SHORT_OF: f32 = 0.5;
 
 /// The most emitters measured at once: the mixer's own count of emitters it tracks.
-pub(crate) const MAX_MEASURED: usize = 64;
+pub(crate) const MAX_MEASURED: usize = sapphire_audio::MAX_EMITTERS;
 
 /// What a ray may meet: scenery alone, every body left out.
 const SCENERY: QueryFilter = QueryFilter::new(Group::World.mask()).excluding_groups(GroupMask::ALL);

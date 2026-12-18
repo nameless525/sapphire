@@ -844,7 +844,9 @@ impl Gathered<'_> {
             seconds: scene.seconds,
             dt,
         };
-        let knows = Knows { system, streams: self.ambience_streams };
+        let slots = system
+            .emitter_slots(self.emitters, ambience::MAX_HEARD, |id| self.ambience.held_at(id).is_some());
+        let knows = Knows { system, streams: self.ambience_streams, slots };
         let asked = self.ambience.frame(&hearing, fight.parameters, &knows);
         self.emitters.extend_from_slice(asked.points);
         self.requests.extend_from_slice(asked.requests);
@@ -866,11 +868,16 @@ impl Gathered<'_> {
 
 /// What the ambience asks of the mixer, answered by `system` and the ambience's streamed cues.
 struct Knows<'a, B: AudioBackend> {
+    slots: usize,
     system: &'a AudioSystem<B>,
     streams: &'a [AssetId],
 }
 
 impl<B: AudioBackend> MixerKnows for Knows<'_, B> {
+    fn slots(&self) -> usize {
+        self.slots
+    }
+
     fn reach(&self, cue: AssetId) -> Option<f32> {
         self.system.cue_reach(cue)
     }

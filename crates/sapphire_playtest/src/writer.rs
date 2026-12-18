@@ -113,6 +113,8 @@ pub(crate) struct Writer {
     grown: HashMap<PathBuf, Grown>,
     /// The batch in flight.
     in_flight: Option<Receiver<Vec<Outcome>>>,
+    /// Whether a failed batch can retry immediately. Repeated failures wait for the next keep.
+    retry: bool,
     stats: WriterStats,
 }
 
@@ -123,6 +125,7 @@ impl Writer {
             waiting: BTreeMap::new(),
             grown: HashMap::new(),
             in_flight: None,
+            retry: false,
             stats: WriterStats::default(),
         }
     }
@@ -137,6 +140,9 @@ impl Writer {
     /// the record overtaken, which now won't be written, so it waits for the next document, which names the new
     /// one. Sent, it would name ticks the run's journal skips past.
     pub(crate) fn write(&mut self, path: PathBuf, content: Content) {
+        if matches!(content, Content::Document(_)) {
+            self.retry = true;
+        }
         let record = matches!(content, Content::Run(_));
         let Some(overtaken) = self.waiting.insert(path, content) else { return };
         self.stats.overtaken += 1;
@@ -147,9 +153,17 @@ impl Writer {
         }
     }
 
+    /// An ordinary frame between complete keeps. Never dispatch a partial batch.
+    pub(crate) fn advance(&mut self) {
+        if self.in_flight.is_some() {
+            self.poll();
+        }
+    }
+
     /// Hears how the batch in flight went, and sends what's waiting once it has.
     pub(crate) fn poll(&mut self) {
         if let Some(in_flight) = &self.in_flight {
+            let queued = !self.waiting.is_empty();
             match in_flight.try_recv() {
                 Ok(outcomes) => self.report(outcomes),
                 Err(TryRecvError::Empty) => return,
@@ -158,6 +172,9 @@ impl Writer {
                 Err(TryRecvError::Disconnected) => self.lost(),
             }
             self.in_flight = None;
+            if !queued && !std::mem::take(&mut self.retry) {
+                return;
+            }
         }
         if self.waiting.is_empty() {
             return;

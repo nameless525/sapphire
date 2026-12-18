@@ -11,7 +11,8 @@
 //! came since the last: a run's new ticks and `frames.csv`'s new rows are added to files that only grow, and
 //! `session.ron` is replaced whole, last, once everything it names is on the disk. So a process killed at any
 //! moment, mid-keep too, leaves a session whose files agree as of the last keep or the one before it, and
-//! loses at most the seconds since (M4 F3).
+//! loses the seconds since the last completed write (M4 F3). A slow or failing disk can extend that
+//! interval. Each frame checks for completion and sends the next waiting keep as soon as possible.
 //!
 //! # The format
 //!
@@ -98,7 +99,7 @@ pub const FRAMES_FILE: &str = "frames.csv";
 /// The directory, in a session's, that holds a directory per run.
 pub const RUNS_DIR: &str = "runs";
 
-/// How often a session is written while nothing happens: a killed process loses at most this much.
+/// How often a session requests a write while nothing happens. Storage can take longer to commit it.
 pub const KEEP_EVERY: Duration = Duration::from_secs(10);
 
 /// The longest session kept: four hours of play, as long as a replay may be.

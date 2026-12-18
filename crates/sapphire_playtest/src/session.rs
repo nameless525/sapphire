@@ -134,6 +134,11 @@ impl Session {
         heat: ThermalReading,
         tick: u64,
     ) {
+        // An event can queue settings before the matching document. Its keep will poll instead.
+        // Keep draining a full session too, without changing the snapshot it took at the limit.
+        if !self.asked {
+            self.writer.advance();
+        }
         if self.document.ended.is_some() {
             return;
         }
@@ -159,7 +164,7 @@ impl Session {
     /// The standing run ended with `replay` and `trail`: it's kept as it ended, at once, and the next run has the
     /// next number. A run with no ticks, the title's, is kept nowhere and leaves the number to the next.
     pub fn run_ended(&mut self, replay: Replay, trail: Trail) {
-        if replay.ticks() == 0 {
+        if self.document.ended.is_some() || replay.ticks() == 0 {
             return;
         }
         // A keep, with the document that names the run's last ticks: a run's record waiting to be written may be
@@ -237,6 +242,10 @@ impl Session {
     /// batch sent between [`Self::run_ended`]'s record and its document carried the record with the document
     /// before, naming ticks that record had overtaken.
     pub fn keep(&mut self, standing: Option<(Replay, Trail)>) {
+        // Reaching the limit requests exactly one last snapshot. Later flushes may only drain it.
+        if self.document.ended.is_some() && !self.asked {
+            return;
+        }
         if let Some((replay, trail)) = standing {
             self.keep_run(replay, &trail, false);
         }
@@ -263,6 +272,7 @@ impl Session {
     pub fn end(mut self, standing: Option<(Replay, Trail)>) -> WriterStats {
         if self.document.ended.is_none() {
             self.document.ended = Some(Ending::Quit { at: self.at() });
+            self.asked = true;
         }
         self.flush(standing);
         let stats = self.writer.stats();
@@ -528,6 +538,78 @@ mod tests {
         Recording::new(scenario, scenario.config).unwrap()
     }
 
+    #[test]
+    fn an_ordinary_frame_sends_the_keep_queued_behind_a_slow_write() {
+        let sessions = scratch("queued");
+        let disk = Held::new(None);
+        let mut session = Session::begin(&sessions, about(), disk.clone()).unwrap();
+        let mut recording = new_run();
+        play(&mut recording, &mut session, 1);
+        disk.hold(true);
+        session.keep(Some(so_far(&recording)));
+        play(&mut recording, &mut session, 3);
+        session.mark(Some("late"));
+        #[derive(Serialize, TypePath)]
+        struct Settings {
+            volume: u32,
+        }
+        impl Versioned for Settings {
+            const VERSION: u32 = 1;
+        }
+        session.settings(&Settings { volume: 40 });
+        session.keep(Some(so_far(&recording)));
+        disk.hold(false);
+
+        // Zero time passes on the session clock. Only ordinary frames can hear and send the keeps.
+        for _ in 0..5000 {
+            session.frame(Duration::ZERO, FRAME, ThermalReading::default(), 4);
+            assert!(!session.wants_keep());
+            if session.stats().batches >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(session.stats().batches, 2);
+        let kept = Kept::read(session.dir()).unwrap();
+        assert_eq!(kept.document.marks[0].tick, 4);
+        assert!(session.dir().join(&kept.document.settings[0].file).exists());
+        assert_eq!(kept.runs[0].as_ref().unwrap().replay.ticks(), 4);
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
+    #[test]
+    fn a_full_session_drains_its_last_keep_without_taking_later_runs() {
+        let sessions = scratch("full");
+        let disk = Held::new(None);
+        let mut session = Session::begin(&sessions, about(), disk.clone()).unwrap();
+        let dir = session.dir().to_owned();
+        let mut recording = new_run();
+        play(&mut recording, &mut session, 2);
+        disk.hold(true);
+        session.keep(Some(so_far(&recording)));
+        play(&mut recording, &mut session, 2);
+        session.mark(None);
+        session.frame(Duration::from_secs(MAX_SECONDS.into()), FRAME, ThermalReading::default(), 4);
+        assert!(session.wants_keep());
+        session.keep(Some(so_far(&recording)));
+        let frozen = session.document().clone();
+        play(&mut recording, &mut session, 6);
+        let (replay, trail) = so_far(&recording);
+        session.run_ended(replay, trail);
+        session.mark(None);
+        session.left_foreground();
+        disk.hold(false);
+        session.flush(Some(so_far(&recording)));
+        let mut second = new_run();
+        play(&mut second, &mut session, 2);
+        session.end(Some(so_far(&second)));
+        let kept = Kept::read(&dir).unwrap();
+        assert_eq!(kept.document, frozen);
+        assert_eq!(kept.runs[0].as_ref().unwrap().replay.ticks(), 4);
+        assert_eq!(disk.documents(), 2);
+        fs::remove_dir_all(sessions).unwrap();
+    }
+
     /// Plays a run of 90 ticks into a session under `sessions` on `disk`: a keep at tick 30 held in flight
     /// while one at tick 60 waits behind it; then, once the first is written and heard and before anything
     /// else is sent, the run's end at tick 90; then a flush. Gives the session's directory.
@@ -542,10 +624,10 @@ mod tests {
         play(&mut recording, &mut session, 30);
         // Waits behind it: the run's record at tick 60, and the document naming it.
         session.keep(Some(so_far(&recording)));
+        play(&mut recording, &mut session, 30);
         disk.hold(false);
         // The first keep is written and heard, and nothing more is sent: the next send is the run's end's.
         session.writer.wait_in_flight();
-        play(&mut recording, &mut session, 30);
         let (replay, trail) = so_far(&recording);
         session.run_ended(replay, trail);
         session.flush(None);

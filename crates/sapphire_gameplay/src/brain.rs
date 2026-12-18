@@ -730,6 +730,9 @@ pub(crate) fn think(
 ) {
     if let Some(navigation) = navigation.as_deref_mut() {
         navigation.navigation_mut().begin_tick();
+        if legacy.is_some() {
+            navigation.navigation_mut().use_legacy_lines();
+        }
     }
     crowd.clear();
     for (id, entity) in table.iter() {

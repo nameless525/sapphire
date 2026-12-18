@@ -106,7 +106,8 @@ pub struct BetweenSteps;
 pub struct SimRng(pub Pcg32);
 
 /// Replays recorded before the format 5 exact-timing flag used a whole-tick recovery
-/// estimate and a rounded sweep angle. Live simulations never install this resource.
+/// estimate, rounded sweep angles and the original navigation line test. Live
+/// simulations never install this resource.
 #[derive(Resource)]
 pub(crate) struct LegacyTiming;
 

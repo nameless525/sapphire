@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -1876,10 +1876,7 @@ impl FakeDevice {
     /// One that calls itself `platform`, playing a move on each actor it's given, at `address` if it's told
     /// one, where a device that was there a moment ago may still be letting go.
     fn playing(address: Option<SocketAddr>, platform: &'static str, actors: &'static [(u32, &str)]) -> Self {
-        let address = address.unwrap_or_else(|| {
-            let free = TcpListener::bind("127.0.0.1:0").expect("a port");
-            free.local_addr().expect("its address")
-        });
+        let address = address.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], 0)));
         let started = Stopwatch::start();
         let link = loop {
             let packs = Arc::new(LivePacks::new(MemoryPackSource::new()));
@@ -1891,6 +1888,7 @@ impl FakeDevice {
                 }
             }
         };
+        let address = link.address();
         let refusal = Arc::new(Mutex::new(None::<String>));
         let documents = Arc::new(Mutex::new(Vec::new()));
         let answers = Arc::new(Answers {

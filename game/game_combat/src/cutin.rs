@@ -100,6 +100,9 @@ impl CutIns {
     /// Plays cut-ins, or not (`--cutins off`); off cuts one playing at the next animation.
     pub fn set_on(&mut self, on: bool) {
         self.on = on;
+        if !on {
+            self.asked = None;
+        }
     }
 
     /// Fades in place with its lines still (flashes reduced), or slides as authored.
@@ -119,10 +122,11 @@ impl CutIns {
             self.stats.unplayable += 1;
             return None;
         }
+        let label = self.names.get(usize::from(name))?;
+        let named = self.library.cutins().iter().filter(|cutin| cutin.name == **label);
+        let duration = named.map(|cutin| cutin.panel.seconds()).reduce(f32::max)?;
         self.asked = Some((name, 0.0));
-        let name = self.names.get(usize::from(name))?;
-        let named = self.library.cutins().iter().filter(|cutin| cutin.name == **name);
-        named.map(|cutin| cutin.panel.seconds()).reduce(f32::max)
+        Some(duration)
     }
 
     /// Moves a playing cut-in, and one asked for and not yet stood, on by `view_dt` seconds of the presentation's
@@ -140,13 +144,16 @@ impl CutIns {
     /// Stands an asked-for cut-in, poses a playing one, and takes away one that's over, on `scene` with
     /// `content`: what the frame's animation does. The sound of one it stood, to play flat this frame.
     pub fn animate(&mut self, scene: &mut Scene, content: &Content) -> Option<AssetId> {
+        if !self.on {
+            if self.playing.is_some() {
+                self.cut(scene);
+            }
+            return None;
+        }
         let mut sound = None;
         // Its stand's springs readied off the frame, so the first cut-in doesn't hitch.
         if let (true, Some(kind)) = (self.can_play(), content.character_kind()) {
             scene.prepare_cutin(content, kind);
-        }
-        if !self.on && self.playing.is_some() {
-            self.cut(scene);
         }
         if let Some((name, seconds)) = self.asked.take() {
             sound = self.stand(scene, content, name, seconds);
@@ -208,20 +215,23 @@ impl CutIns {
     /// Draws a playing cut-in's panel for a target of `size` pixels into `list`, under the quads from `under` on:
     /// what was drawn after the game's view, the HUD's. Allocates nothing once the list has grown.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList, under: u32) {
+        self.picture = None;
         let Some(playing) = self.playing else { return };
-        if list.viewport[0] <= 0.0 || list.viewport[1] <= 0.0 {
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        if !list.viewport.iter().all(|side| side.is_finite() && *side > 0.0) {
             list.viewport = [size.0 as f32, size.1 as f32];
         }
         let viewport = list.viewport;
         let panel = &self.library.cutins()[playing.entry].panel;
+        let Some(quad) = panel.quad(playing.seconds, self.still, viewport) else { return };
         let [x0, y0, x1, y1] = panel.picture_rect(viewport);
         let pixels = |points: f32, side: u32, across: f32| {
             ((points * side as f32 / across).round() as u32).clamp(1, side.max(1))
         };
         self.picture = Some((pixels(x1 - x0, size.0, viewport[0]), pixels(y1 - y0, size.1, viewport[1])));
-        if let Some(quad) = panel.quad(playing.seconds, self.still, viewport) {
-            list.insert_inset_quads(under, CUTIN_INSET, &[quad]);
-        }
+        list.insert_inset_quads(under, CUTIN_INSET, &[quad]);
     }
 
     /// What its interface drew this frame, for the scene to shoot: `None` while none plays.
@@ -290,11 +300,16 @@ mod tests {
         cutins.asked = None;
         cutins.ask(0, None, player);
         assert_eq!(cutins.asked, Some((0, 0.0)), "a timeline's, at a place");
-        cutins.asked = None;
+        cutins.advance(0.1);
+        assert_eq!(cutins.ask(1, None, player), None);
+        assert_eq!(cutins.asked, Some((0, 0.1)), "the invalid index left the request intact");
         cutins.set_on(false);
+        assert_eq!(cutins.asked, None);
         assert!(!cutins.can_play());
         cutins.ask(0, None, player);
         assert_eq!(cutins.asked, None, "pinned off");
+        cutins.set_on(true);
+        assert!(cutins.ask(0, None, player).is_some());
     }
 
     /// The presentation's clock: a frame's view time moves it, whatever hit stop or slow motion do to the
@@ -332,6 +347,18 @@ mod tests {
         cutins.draw((1280, 720), &mut list, 0);
         assert!(list.quads.is_empty() && list.inset_runs.is_empty());
         assert!(cutins.shot().is_none());
+    }
+
+    #[test]
+    fn the_scene_only_shoots_a_panel_the_ui_drew() {
+        let mut cutins = playing(0.0);
+        for (size, visible) in [((1280, 720), false), ((1280, 720), true), ((0, 0), false)] {
+            let mut list = UiDrawList::default();
+            cutins.draw(size, &mut list, 0);
+            assert_eq!(!list.quads.is_empty(), visible);
+            assert_eq!(cutins.shot().is_some(), visible);
+            cutins.advance(0.4);
+        }
     }
 
     #[test]

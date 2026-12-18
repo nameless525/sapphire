@@ -123,6 +123,15 @@ enum Target {
     Listen(SocketAddr, Option<TcpListener>),
 }
 
+/// A restart can interrupt the handshake or the initial status. Incompatible builds
+/// need the version diagnostic instead of an endless wait for the same peer.
+fn disconnected(error: &anyhow::Error) -> bool {
+    matches!(
+        error.downcast_ref::<LinkError>(),
+        Some(LinkError::Closed | LinkError::Io(_) | LinkError::TimedOut(_) | LinkError::Stalled(_))
+    )
+}
+
 impl Target {
     fn connect(&mut self) -> anyhow::Result<Client> {
         match self {
@@ -141,9 +150,13 @@ impl Target {
                 // A device that dialed and went (an app restarted) left a connection in the backlog
                 // that handshakes from its buffer and then reads as closed: take the next.
                 loop {
-                    let mut client = Client::accept(listener)?;
-                    if client.status().is_ok() {
-                        return Ok(client);
+                    let accepted = Client::accept(listener).and_then(|mut client| {
+                        client.status()?;
+                        Ok(client)
+                    }).map_err(anyhow::Error::from);
+                    match accepted {
+                        Err(error) if disconnected(&error) => std::thread::sleep(POLL),
+                        result => return result,
                     }
                 }
             }
@@ -151,16 +164,21 @@ impl Target {
     }
 
     /// Connects again after the connection closed, until it works.
-    fn reconnect(&mut self) -> (Client, DeviceStatus) {
+    fn reconnect(&mut self) -> anyhow::Result<(Client, DeviceStatus)> {
         eprintln!("the connection closed; waiting for the device");
         loop {
-            if let Ok(mut client) = self.connect()
-                && let Ok(status) = client.status()
-            {
-                eprintln!("connected again");
-                return (client, status);
+            let connected = self.connect().and_then(|mut client| {
+                let status = client.status()?;
+                Ok((client, status))
+            });
+            match connected {
+                Ok(pair) => {
+                    eprintln!("connected again");
+                    return Ok(pair);
+                }
+                Err(error) if disconnected(&error) => std::thread::sleep(Duration::from_secs(1)),
+                Err(error) => return Err(error),
             }
-            std::thread::sleep(Duration::from_secs(1));
         }
     }
 }
@@ -523,7 +541,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             heartbeat = Stopwatch::start();
         }
         if client.is_closed() {
-            let (connected, status) = target.reconnect();
+            let (connected, status) = target.reconnect()?;
             client = connected;
             print_status(&status);
             let next = Subscriptions::install(&mut watcher, content, &extra, &status)?;
@@ -693,6 +711,30 @@ mod tests {
     use sapphire_livelink::{LinkMode, LiveLink, LivePacks, Push};
 
     use super::*;
+
+    #[test]
+    fn watch_retries_a_dropped_handshake_but_reports_both_versions() {
+        use sapphire_livelink::protocol::Preamble;
+        use std::io::Write as _;
+        use std::net::TcpStream;
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut target = Target::Listen(address, Some(listener));
+        let ours = Preamble::CURRENT.version;
+        let peer = ours + 1;
+        let device = std::thread::spawn(move || {
+            drop(TcpStream::connect(address).unwrap());
+            let mut stream = TcpStream::connect(address).unwrap();
+            stream.write_all(&Preamble { version: peer }.to_bytes()).unwrap();
+            let _ = Preamble::read(&mut stream);
+        });
+        let error = target.reconnect().unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<LinkError>(), Some(LinkError::Version { peer: p, ours: o }) if (*p, *o) == (peer, ours))
+        );
+        device.join().unwrap();
+    }
 
     /// A pack of one asset in a file of its own under the system's temporary directory.
     fn pack_file(name: &str) -> PathBuf {

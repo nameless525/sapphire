@@ -317,7 +317,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         read.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
         d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let data = read.get_mapped_range(..).unwrap();
-        for (label, b) in ["wall only", "wall plus bar"].iter().zip(data.chunks_exact(16)) {
+        for (label, b) in ["wall only", "wall plus bar"].iter().zip(data.as_chunks::<16>().0) {
             let f = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
             assert!((f(2) - 12.0).abs() < 0.001, "{steps} steps, {label}: depth {}", f(2));
             assert!((0.0..f(3)).contains(&(f(1) - f(2))), "{steps} steps, {label}: outside thickness");

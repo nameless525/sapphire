@@ -703,6 +703,17 @@ pub struct MeshSettings {
     pub merge: Vec<crate::merge::MergeGroup>,
 }
 
+/// The source's name without the compound extension recognized by the importer. Keep
+/// unexpected names intact when an output helper is called outside source discovery.
+pub(crate) fn source_stem<'a>(source: &'a Path, suffix: &str) -> &'a str {
+    let name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+    let split = name.len().saturating_sub(suffix.len());
+    match name.split_at_checked(split) {
+        Some((stem, found)) if found.eq_ignore_ascii_case(suffix) => stem,
+        _ => name,
+    }
+}
+
 /// The sidecar of `source`: its whole file name with `.meta` appended.
 pub fn sidecar_path(source: &Path) -> PathBuf {
     let mut path = source.as_os_str().to_owned();
@@ -1206,6 +1217,25 @@ mod tests {
             "Gltf((lods: (levels: [(triangle_ratio: 0.5, max_error: 0.1), (triangle_ratio: 0.6, max_error: 0.2)])))",
         );
         assert!(from_ron::<AssetMeta>(&rising).is_err(), "ratios must fall level by level");
+    }
+
+    #[test]
+    fn output_helpers_only_strip_the_expected_suffix_at_a_character_boundary() {
+        type Output = fn(&Path, &str) -> PathBuf;
+        let cases: [(&str, Output); 6] = [
+            (".variant.ron", variant::output_path),
+            (".keypose.ron", keypose::output_path),
+            (".material.ron", material::output_path),
+            (".moves.ron", moves::output_path),
+            (".dialogue.ron", dialogue::output_path),
+            (".locale.ron", loc::output_path),
+        ];
+        for (suffix, output) in cases {
+            let valid = format!("森{}", suffix.to_ascii_uppercase());
+            assert_eq!(output(Path::new(&valid), "out"), Path::new("森.out"));
+            let unexpected = format!("森{}", "x".repeat(suffix.len() - 2));
+            assert_eq!(output(Path::new(&unexpected), "out"), PathBuf::from(format!("{unexpected}.out")));
+        }
     }
 
     #[test]

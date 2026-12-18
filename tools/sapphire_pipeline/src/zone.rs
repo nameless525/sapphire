@@ -570,8 +570,7 @@ pub fn is_source(path: &Path) -> bool {
 
 /// A zone source's file name without its suffix.
 pub fn stem(relative: &Path) -> &str {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    &name[..name.len().saturating_sub(SOURCE_SUFFIX.len())]
+    crate::meta::source_stem(relative, SOURCE_SUFFIX)
 }
 
 /// The cooked file a zone source at `relative` writes: `town.zone.ron` → `town.szone`.

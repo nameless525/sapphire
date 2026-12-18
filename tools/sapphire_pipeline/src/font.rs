@@ -173,8 +173,7 @@ pub fn is_chains_source(path: &Path) -> bool {
 
 /// The cooked file a chains document at `relative` writes: `ui.fontchains.ron` → `ui.sfontc`.
 pub fn chains_output_path(relative: &Path, extension: &str) -> PathBuf {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = &name[..name.len().saturating_sub(CHAINS_SOURCE_SUFFIX.len())];
+    let stem = crate::meta::source_stem(relative, CHAINS_SOURCE_SUFFIX);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 

@@ -179,8 +179,7 @@ fn ends_with(path: &Path, suffix: &str) -> bool {
 
 /// The cooked file a document at `relative` writes: `smoke_puff.sheet.ron` → `smoke_puff.ssheet`.
 pub fn output_path(relative: &Path, extension: &str) -> PathBuf {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = &name[..name.len().saturating_sub(SOURCE_SUFFIX.len())];
+    let stem = crate::meta::source_stem(relative, SOURCE_SUFFIX);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 

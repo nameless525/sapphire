@@ -169,8 +169,7 @@ pub fn is_locale_source(path: &Path) -> bool {
 
 /// The tag of the locale document at `path`: its file name, up to the suffix.
 pub fn locale_of_document(path: &Path) -> &str {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    &name[..name.len().saturating_sub(LOCALE_SUFFIX.len())]
+    crate::meta::source_stem(path, LOCALE_SUFFIX)
 }
 
 /// The cooked file a locale document at `relative` writes: `ja.locale.ron` → `ja.sloc`.

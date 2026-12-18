@@ -112,8 +112,7 @@ pub fn is_source(path: &Path) -> bool {
 
 /// The document's name without its suffix: its clip's.
 pub fn stem(path: &Path) -> String {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    name[..name.len().saturating_sub(SOURCE_SUFFIX.len())].to_owned()
+    crate::meta::source_stem(path, SOURCE_SUFFIX).to_owned()
 }
 
 /// The cooked file a document at `relative` writes: `swing.keypose.ron` → `swing.sclip`.

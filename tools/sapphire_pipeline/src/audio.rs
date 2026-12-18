@@ -217,8 +217,7 @@ pub fn mix_output_path(relative: &Path, extension: &str) -> PathBuf {
 }
 
 fn output_path(relative: &Path, suffix: &str, extension: &str) -> PathBuf {
-    let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stem = &name[..name.len().saturating_sub(suffix.len())];
+    let stem = crate::meta::source_stem(relative, suffix);
     relative.with_file_name(format!("{stem}.{extension}"))
 }
 

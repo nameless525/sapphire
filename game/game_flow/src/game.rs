@@ -21,7 +21,7 @@ use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE, SHIPPED_DIR, ship
 use sapphire_core::Name;
 use sapphire_dialogue::FlagRegistry;
 use sapphire_gameplay::replay::{RunStart, find_scenario};
-use sapphire_gameplay::{ActorId, DialogueId, EncounterPhase, Simulation, TimelineId};
+use sapphire_gameplay::{ActorId, CheckpointId, DialogueId, EncounterPhase, Simulation, TimelineId};
 use sapphire_save::ProgressStore;
 use sapphire_serialize::AssetId;
 
@@ -113,6 +113,8 @@ pub struct GameStats {
 struct RunSeen {
     /// By checkpoint, one bit each: past 64, a checkpoint counts as reached only while it's the latest.
     reached: u64,
+    /// An encounter's awarded retry point, until the next physical checkpoint activation.
+    retry: Option<(u64, CheckpointId)>,
     /// By place in [`Game::timelines`], one bit each.
     ended: u64,
     /// The timeline a beat played, by place in [`Game::timelines`], until it ends.
@@ -328,6 +330,7 @@ impl Game {
         let home = in_zone(sim, self.flow.document().zone);
         if !self.seen.looked && home {
             self.seen.looked = true;
+            self.seen.retry = None;
             let encounters = sim.zone().map_or(&[][..], |zone| zone.encounters());
             for (place, encounter) in encounters.iter().enumerate().take(64) {
                 // Cleared on its first step is cleared before it: a fight takes longer than a step.
@@ -380,10 +383,34 @@ impl Game {
         }
         let Some(progress) = &self.progress else { return };
         let Some(zone) = sim.zone().filter(|_| in_zone(sim, progress.zone)) else { return };
-        if !progress.moved_on(zone, sim.flags()) {
+        // An alignment teleports the player during combat. A retry can only be awarded after
+        // that encounter clears, without moving the player again or changing the simulation.
+        let reached = zone.stats().checkpoints_reached;
+        if self.seen.retry.is_some_and(|(at, _)| at != reached) {
+            self.seen.retry = None;
+        }
+        let checkpoint = self.seen.retry.map(|(_, id)| id).or_else(|| zone.latest_checkpoint());
+        if !progress.moved_on_at(zone, sim.flags(), checkpoint.and_then(|id| zone.checkpoint_name(id))) {
             return;
         }
-        let Some(next) = progress.after(&zone.zone_start(), sim.flags()) else { return };
+        let mut start = zone.zone_start();
+        if !zone.encounters().iter().any(|encounter| encounter.phase() == EncounterPhase::Running) {
+            for beat in &self.flow.document().beats {
+                if beat.retry_after_clear
+                    && let When::Started(id) = beat.when
+                    && start.cleared.contains(&id)
+                    && !progress.start.cleared.contains(&id)
+                    && let Some(point) = beat.align.as_deref().and_then(|name| zone.checkpoint(name))
+                {
+                    self.seen.retry = Some((reached, point));
+                    break;
+                }
+            }
+        }
+        if let Some((_, point)) = self.seen.retry {
+            start.checkpoint = zone.checkpoint_name(point).map(str::to_owned);
+        }
+        let Some(next) = progress.after(&start, sim.flags()) else { return };
         tracing::info!(
             target: LOG_TARGET,
             checkpoint = next.start.checkpoint.as_deref(),

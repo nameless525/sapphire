@@ -137,6 +137,10 @@ impl Progress {
     #[must_use]
     pub fn moved_on(&self, zone: &SimZone, flags: &Flags) -> bool {
         let checkpoint = zone.latest_checkpoint().and_then(|id| zone.checkpoint_name(id));
+        self.moved_on_at(zone, flags, checkpoint)
+    }
+
+    pub(crate) fn moved_on_at(&self, zone: &SimZone, flags: &Flags, checkpoint: Option<&str>) -> bool {
         if checkpoint != self.start.checkpoint.as_deref() {
             return true;
         }

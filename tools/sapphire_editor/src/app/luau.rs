@@ -10,7 +10,8 @@
 //! ([`sapphire_document::DocumentSet::gestures`]), and what the step did before it is then a step of its own.
 //! `Begin`, `End` and `Cancel` are `editor.step`'s alone, and a pointer's `Grab` and `DragTo` are refused, since a
 //! script could never let go of what it grabbed. A step still under way when the host goes (a panic unwinding
-//! past the script) is cancelled.
+//! past the script) is cancelled. As with undo, new tile files and sidecars remain on disk when cancelled.
+//! Retry TerrainTiles with matching bytes (the same height and layer) to reuse them.
 //!
 //! Reads go by property path, the paths `SetProperty` takes, a value at a time: an open document as it is now,
 //! with its edits, and any other as its file says, read and parsed again only when its length or time of change

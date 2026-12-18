@@ -6581,6 +6581,29 @@ mod terrain {
     }
 
     #[test]
+    fn a_cancelled_step_leaves_terrain_tiles_for_a_matching_retry() {
+        let dir = TestDir::new("cancel_tiles");
+        let (mut editor, terrain) = hills(&dir);
+        let script = dir.write(
+            "cancel.edit.luau",
+            &format!(
+                r#"editor.step("tiles", function()
+    editor.run("{}")
+    error("stop here")
+end)"#,
+                STEPS[0]
+            ),
+        );
+        let why = editor.run_luau(&script).expect_err("cancelled");
+        assert!(why.contains("stop here"), "{why}");
+        assert_same(&text_of(&editor), &terrain_text(), "cancelled");
+        assert!(terrain.with_file_name("hills.0.0.tile").is_file());
+        refused(&mut editor, "TerrainTiles(height: 1.0, layer: 0)");
+        run(&mut editor, &dir, STEPS[0]);
+        assert_ne!(text_of(&editor), terrain_text());
+    }
+
+    #[test]
     fn play_reports_a_changed_tile_until_saved() {
         use sapphire_editor::play::{Snapshot, fight_documents};
 

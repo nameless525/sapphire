@@ -2414,6 +2414,34 @@ fn a_camera_behind_the_nature_falls_is_in_no_water_where_the_land_closed_the_hol
     }
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn closing_a_wet_zone_gives_back_the_stage_and_releases_its_look() {
+    let look = RoomLook {
+        grid: Some(vec![6.0]),
+        reflections: Some(1),
+        sky: true,
+        water: true,
+        day: true,
+        weather: Some(ZoneWeather { wetness: 0.25, puddles: 0.5 }),
+        ..RoomLook::default()
+    };
+    let mut walk = Walk::dressed_rooms(SMALL, &[look], no_limits());
+    let day = walk.scene.time_of_day().timeline().clone();
+    walk.trip(0, small_settings());
+    walk.frame_seeing(|packet| assert_eq!(packet.weather.wetness, 0.25));
+    assert!(walk.content.zone_sky_material().is_some());
+    assert!(!walk.content.water_bodies().is_empty());
+    let report = walk.scene.close_zone(&mut walk.content).expect("open").expect("closed");
+    assert_eq!(report.held, 0, "{report:?}");
+    walk.frame_seeing(|packet| assert_eq!(packet.weather.wetness, 0.0));
+    assert_eq!(walk.scene.time_of_day().timeline(), &day);
+    assert!(walk.content.zone_sky_material().is_none());
+    assert!(walk.content.water_bodies().is_empty());
+    assert!(walk.content.probe_hours().is_empty());
+    assert!(walk.content.reflection_hours().is_empty());
+}
+
 /// A trip brings the look of the zone it arrives in (M5 M6): its probe grid on the renderer in place of the
 /// last one's, or none, its day, its sky material and its air; and a zone that names none of them gives the
 /// stage its own back. A zone coming next leaves the grid on the renderer the one on stage's until it's arrived

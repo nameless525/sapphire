@@ -3520,12 +3520,6 @@ impl Content {
         self.zone_terrain.as_ref().map_or_else(Vec::new, |terrain| terrain.pushed().cell_edits())
     }
 
-    /// Lets go of the zone on stage's terrain: the next update takes it off the renderer (M6 W13a). A zone's
-    /// close.
-    pub(crate) fn leave_zone_terrain(&mut self) {
-        self.zone_terrain = None;
-    }
-
     /// Declares the arriving zone's `draws` ([`Self::zone_draws`]) in place of the last zone's
     /// ([`Self::pipeline_inventory`], M6 Z1c): what a renderer made from here on builds for it. Its trip warmed these
     /// and what the zone may start among the world's effects, which the stage declares itself once it has arrived,
@@ -3538,15 +3532,16 @@ impl Content {
         self.zone_drawn = Some(draws);
     }
 
-    /// Declares the zone on stage no more ([`Self::pipeline_inventory`], M6 Z1c): a renderer made from here on builds
-    /// nothing for it. A zone's close.
-    pub(crate) fn leave_zone_draws(&mut self) {
+    /// Standalone close: let go of the whole look before unmounting its pack. The next update
+    /// takes the grid, reflections and water off the renderer, as on arrival in a zone without them.
+    pub(crate) fn leave_zone(&mut self) {
         self.zone_drawn = None;
-    }
-
-    /// Lets go of the zone on stage's sea: the next update takes it off the renderer (M6 H1b). A zone's close.
-    pub(crate) fn leave_zone_sea(&mut self) {
-        self.gpu.zone_sea = None;
+        self.zone_probes = None;
+        self.zone_sky = None;
+        self.zone_reflections = None;
+        self.gpu.wanted_grid = None;
+        self.gpu.wanted_reflections = None;
+        self.clear_zone_ground();
     }
 
     /// Gives the renderer the zone on stage's terrain once it's in, again for a new version or a new renderer, or
@@ -3738,6 +3733,10 @@ impl Content {
         if !std::mem::take(&mut self.layout_zone) {
             return;
         }
+        self.clear_zone_ground();
+    }
+
+    fn clear_zone_ground(&mut self) {
         self.zone_water = Vec::new();
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();

@@ -618,6 +618,7 @@ impl ZoneStage {
 
 /// What a zone says it looks like, read from its presentation (M5 M6): what [`Scene`] takes as it opens and as a
 /// trip arrives in it. Its probe grid and its sky material are assets, which the content holds.
+#[derive(Default)]
 pub struct ZoneLook {
     day: Option<TodTimeline>,
     rigs: Option<LightRigLibrary>,
@@ -2215,25 +2216,23 @@ impl Scene {
     /// wipe (M3 W4). What's unused of its assets goes with the call, and what the app holds unloads as
     /// it lets go.
     pub fn close_zone(&mut self, content: &mut Content) -> Option<Result<UnmountReport, MountError>> {
-        // Its atmosphere and wind volumes lie in its space, so they go with it, whether or not it got as far as
-        // opening. Not in `close_zone_keeping`: an arrival's has already taken the next zone's look, its volumes with
-        // it.
-        self.wind_volumes.set_zone(&[]);
-        self.zone_air.fog_volumes.clear();
-        self.zone_air.froxels = None;
-        let mut time_of_day = self.ecs.world_mut().resource_mut::<TimeOfDay>();
-        for id in self.zone_air.volumes.drain(..) {
-            time_of_day.remove_volume(id);
+        // An empty look restores the stage's own day, rigs, wind and plan, including any edits
+        // made while the zone was open. An arrival has already installed its replacement instead.
+        if self.zone_air.own.is_some() {
+            self.take_zone_look(ZoneLook::default()).expect("the stage's own day was already complete");
+            self.zone_air.own = None;
+            self.zone_air.plan_given_back = false;
         }
-        // Its terrain and its sea too (M6 W13a, H1b): the next content update takes them off the renderer. And its
-        // ground's layers (M6 W13c).
-        content.leave_zone_terrain();
-        content.leave_zone_sea();
-        content.leave_zone_draws();
-        // Its plants leave the foliage field with its foliage (M6 G2b); an arrival's field takes the next zone's.
-        content.close_zone_field();
+        self.zone_air.sky = None;
+        self.zone_air.sheds = EffectPipelines::default();
+        #[cfg(feature = "dev")]
+        {
+            self.zone_air.look_version = None;
+        }
+        content.leave_zone();
+        content.set_zone_covers(self.may_cover());
         self.ground_layers = None;
-        // And its prints, which lay on its ground (M6 V7): an arrival's look clears them as it takes the next.
+        // A partially opened zone can have prints even without a look.
         self.footprints.clear();
         self.zone_air.prints = false;
         // And its water's splashes (M6 W5): a stage left with no zone declares none.

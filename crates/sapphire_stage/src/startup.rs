@@ -16,7 +16,9 @@ use sapphire_platform::{DeviceClass, Os, PlatformLogSink};
 /// let guard = Rc::new(());
 /// startup.start(|| Some(guard.clone()), || assert_eq!(Rc::strong_count(&guard), 2));
 /// startup.start(|| unreachable!(), || unreachable!());
+/// assert_eq!(startup.guard_status(Rc::strong_count), Some(2));
 /// startup.shutdown();
+/// assert_eq!(startup.guard_status(Rc::strong_count), None);
 /// assert_eq!(Rc::strong_count(&guard), 1);
 /// ```
 pub struct AppStartup<G> {
@@ -51,6 +53,11 @@ impl<G> AppStartup<G> {
             *self.guard.lock().unwrap_or_else(|error| error.into_inner()) = guard;
             start_workers();
         });
+    }
+
+    /// Read a diagnostic from the installed guard without transferring ownership.
+    pub fn guard_status<T>(&self, read: impl FnOnce(&G) -> T) -> Option<T> {
+        self.guard.lock().unwrap_or_else(|error| error.into_inner()).as_ref().map(read)
     }
 
     /// Release crash capture after the desktop loop returns.

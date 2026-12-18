@@ -90,11 +90,7 @@ impl Playtest {
         match Session::begin(&dir.join(SESSIONS_DIR), about, Arc::new(Durable)) {
             Ok(mut session) => {
                 use sapphire_crash::{CrashGuard, NativeCapture};
-                let native = crate::CRASH_GUARD
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .as_ref()
-                    .map(CrashGuard::native_capture);
+                let native = crate::PROCESS.guard_status(CrashGuard::native_capture);
                 session.crash_capture_at_launch(match native {
                     Some(NativeCapture::Minidump) => "minidump",
                     Some(NativeCapture::SignalRecord) => "signal record",

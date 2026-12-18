@@ -270,6 +270,7 @@ pub struct Installation<S> {
     shipped: S,
     /// The keys this build trusts, compiled into it (m4-plan §3 "What's signed").
     root_keys: Vec<PublicKey>,
+    app_build: u32,
     /// What the app shipped and where the root keeps the rest.
     layout: Layout,
     /// The installed patch's release, if it's the current one.
@@ -290,7 +291,21 @@ impl<S: Shipped> Installation<S> {
     /// names, signed it (`verify_strict`): one signed only by a key a later patch rotated to starts nothing until
     /// an app build trusts that key, so a release that rotates is signed by the old key and the new while builds
     /// move ([`Manifest`]'s "Keys").
+    ///
+    /// This unversioned entry point is for tools inspecting any release. Apps
+    /// should use [`Self::open_for_build`] to enforce the release's build floor.
     pub fn open(shipped: S, root: &Path, root_keys: &[PublicKey]) -> Result<Self, InstallError> {
+        Self::open_for_build(shipped, root, root_keys, u32::MAX)
+    }
+
+    /// As [`Self::open`], selecting only patches this app build can run.
+    /// A rolled-back app leaves a newer build's patch intact on disk.
+    pub fn open_for_build(
+        shipped: S,
+        root: &Path,
+        root_keys: &[PublicKey],
+        app_build: u32,
+    ) -> Result<Self, InstallError> {
         let bytes =
             shipped.read(manifest::FILE_NAME).map_err(|source| InstallError::ShippedUnreadable { source })?;
         let mut shipped_release =
@@ -313,8 +328,9 @@ impl<S: Shipped> Installation<S> {
             .collect();
         let layout = Layout { shipped_release, shipped_optional, root: root.to_owned() };
         let mut installation =
-            Self { shipped, root_keys: root_keys.to_vec(), layout, patch: None, opened: None };
-        installation.patch = installation.launch_patch();
+            Self { shipped, root_keys: root_keys.to_vec(), app_build, layout, patch: None, opened: None };
+        installation.patch =
+            installation.launch_patch().filter(|patch| patch.manifest.min_app_build <= app_build);
         installation.opened = installation.patch.as_ref().map(|patch| patch.manifest.clone());
         Ok(installation)
     }
@@ -461,7 +477,7 @@ impl<S: Shipped> Installation<S> {
         self.refresh()?;
         let signed = staging.manifest()?.ok_or(InstallError::NothingStaged)?;
         let from = self.version();
-        let next = match self.current().accept_successor(&signed, now, app_build) {
+        let next = match self.current().accept_successor(&signed, now, app_build.min(self.app_build)) {
             Ok(next) => next,
             Err(ManifestError::NotNewer { installed, offered }) if offered == installed => {
                 clear(&staging, steps);
@@ -756,7 +772,16 @@ impl<S: Shipped> Installation<S> {
     /// A writer must decide against the release under the lock. Falling back to
     /// shipped content on a read failure could let it overwrite a newer release.
     fn refresh(&mut self) -> Result<(), InstallError> {
-        self.patch = self.read_patch().map_err(InstallError::Refresh)?;
+        let disk = self.read_patch().map_err(InstallError::Refresh)?;
+        if let Some(patch) = &disk
+            && patch.manifest.min_app_build > self.app_build
+        {
+            return Err(InstallError::Refresh(format!(
+                "release {} requires app build {}",
+                patch.manifest.version, patch.manifest.min_app_build
+            )));
+        }
+        self.patch = disk;
         Ok(())
     }
 

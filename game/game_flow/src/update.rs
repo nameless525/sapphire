@@ -120,10 +120,11 @@ impl Patches {
         let shipped = host.content().clone();
         let mut patches = Self { installation: None, shipped, setup, host: host.clone() };
         let root = patches.setup.dir.join(INSTALLED);
-        let mut installation = match Installation::open(
+        let mut installation = match Installation::open_for_build(
             patches.shipped.clone(),
             &root,
             &patches.setup.root_keys,
+            patches.setup.app_build,
         ) {
             Ok(installation) => installation,
             Err(error) => {
@@ -188,8 +189,13 @@ impl Patches {
             };
             let root = self.setup.dir.join(INSTALLED);
             // The boot's own, to install with on the updater's thread: opening again is a read and a stat a file.
-            let installation = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys)
-                .map_err(|error| error.to_string())?;
+            let installation = Installation::open_for_build(
+                self.shipped.clone(),
+                &root,
+                &self.setup.root_keys,
+                self.setup.app_build,
+            )
+            .map_err(|error| error.to_string())?;
             let download = Download::start(request, transport).map_err(|error| error.to_string())?;
             let watch = download.watch();
             let (sender, messages) = mpsc::channel();
@@ -235,7 +241,12 @@ impl Patches {
     /// Reads which release is current from the disk again, after a boot installed one: the content follows.
     pub fn reopen(&mut self) {
         let root = self.setup.dir.join(INSTALLED);
-        if let Ok(installation) = Installation::open(self.shipped.clone(), &root, &self.setup.root_keys) {
+        if let Ok(installation) = Installation::open_for_build(
+            self.shipped.clone(),
+            &root,
+            &self.setup.root_keys,
+            self.setup.app_build,
+        ) {
             self.installation = Some(installation);
             self.follow_current();
         }
@@ -329,10 +340,11 @@ impl Patches {
         let version = self.installation.as_ref()?.version();
         let (shipped, root, keys) =
             (self.shipped.clone(), self.setup.dir.join(INSTALLED), self.setup.root_keys.clone());
+        let app_build = self.setup.app_build;
         let group = name.to_owned();
         let (sender, deleting) = mpsc::channel();
         let spawned = std::thread::Builder::new().name("group-delete".to_owned()).spawn(move || {
-            let _ = sender.send(delete_on_thread(shipped, &root, &keys, &group, version));
+            let _ = sender.send(delete_on_thread(shipped, &root, &keys, &group, version, app_build));
         });
         match spawned {
             Ok(_) => Some(GroupDelete { group: name.to_owned(), deleting }),
@@ -694,8 +706,10 @@ fn delete_on_thread(
     keys: &[PublicKey],
     group: &str,
     version: u64,
+    app_build: u32,
 ) -> Result<(Installation<ContentFs>, usize), String> {
-    let mut installation = Installation::open(shipped, root, keys).map_err(|error| error.to_string())?;
+    let mut installation =
+        Installation::open_for_build(shipped, root, keys, app_build).map_err(|error| error.to_string())?;
     if installation.version() != version {
         return Err(format!(
             "release {} is current, not {version}: the delete waits on the next launch",
@@ -740,8 +754,9 @@ impl GroupStart {
             make_patch_dir(&self.dir)?;
             clear_group_staging(&self.dir);
             let root = self.dir.join(INSTALLED);
-            let installation = Installation::open(self.shipped, &root, &self.root_keys)
-                .map_err(|error| error.to_string())?;
+            let installation =
+                Installation::open_for_build(self.shipped, &root, &self.root_keys, self.app_build)
+                    .map_err(|error| error.to_string())?;
             if installation.version() != self.version {
                 return Ok(Started::Moved { installed: installation.version() });
             }
@@ -1289,7 +1304,7 @@ mod tests {
         let running = patches.installation.take();
         assert!(!patches.adopt(fetched(&patches)), "a process on no release takes none");
         patches.installation = running;
-        let refused = delete_on_thread(patches.shipped.clone(), &root, &[], "vo_ja", 1).err();
+        let refused = delete_on_thread(patches.shipped.clone(), &root, &[], "vo_ja", 1, 1).err();
         assert!(
             refused.as_deref().is_some_and(|error| error.starts_with("release 0 is current, not 1")),
             "{refused:?}"

@@ -1123,6 +1123,23 @@ fn an_install_refuses_what_it_cant_trust_or_finish() {
     assert_eq!(app.install().expect("installs"), InstallOutcome::Installed { from: 1, to: 2 });
 }
 
+#[test]
+fn a_rolled_back_build_skips_a_newer_builds_patch_without_removing_it() {
+    let dir = TestDir::new("app_build");
+    let (first, second) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().unwrap();
+    let minimum = second.manifest(2, EXPIRES).min_app_build;
+    let open =
+        |build| Installation::open_for_build(ShippedDir(app.shipped.clone()), &app.root, &[], build).unwrap();
+    let mut older = open(minimum - 1);
+    assert_eq!(older.version(), 1);
+    older.confirm_launch().unwrap();
+    assert_eq!(older.version(), 1);
+    assert_eq!(open(minimum).version(), 2);
+}
+
 /// The installed patch is the current release only while it's usable; else the app starts on what it
 /// shipped, and the next confirmed launch removes the patch.
 #[test]

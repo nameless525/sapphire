@@ -199,9 +199,11 @@ Commands:
   editor [<file.moves.ron>] [--link <address:port>]
       Cook, build and open the combat timeline editor. It opens a window, for a person at the
       machine; `--capture <png>` draws a frame with none (docs/development-iteration.md).
-  golden [--update] [--scene <name> | --shard <index>/<count>] [--scene-timeout <seconds>]
+  golden [--update | --exact] [--scene <name> | --shard <index>/<count>] [--scene-timeout <seconds>]
       Render the golden scenes with the sandbox's offscreen capture (640x360, no window)
       and compare them with tests/golden/<scene>.<backend family>.png using FLIP.
+      --exact adds the M6 byte checks, drawing both members of any selected pair
+      and writing target/golden/exact.txt.
       Failures leave .actual.png and .diff.png files under target/golden/. A scene with
       no golden for this backend family fails in CI and is skipped locally. --update
       writes this family's goldens instead. --shard renders slice <index> of <count>
@@ -522,6 +524,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         "patch" => patch::run(args.rest()),
         "editor" => editor::run(args.rest()),
         "golden" => {
+            let exact = args.flag("--exact");
             let update = args.flag("--update");
             let scene = args.value::<String>("--scene")?;
             let shard = args.value::<String>("--shard")?;
@@ -529,6 +532,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
             args.finish(false)?;
             golden::run(&golden::Golden {
                 update,
+                exact,
                 scene: scene.as_deref(),
                 shard: shard.as_deref(),
                 scene_timeout,

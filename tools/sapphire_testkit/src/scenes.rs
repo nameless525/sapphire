@@ -29,6 +29,7 @@
 
 mod costs;
 pub mod document;
+pub mod exact;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -214,6 +215,21 @@ pub fn run(
     let scenes = scenes(&paths.goldens)?;
     let adapter = Adapter::of_this_run();
     let selected = select(&scenes, selection, adapter)?;
+    let failures = capture_selected(paths, mode, &selected, timeout)?;
+    if mode == Mode::Update && adapter.mobile_cook && failures.is_empty() {
+        for name in left_to_retake(&scenes, &selected) {
+            eprintln!("{name} draws this frame on the mobile cook: judge it and re-take it too");
+        }
+    }
+    Ok(failures)
+}
+
+fn capture_selected(
+    paths: &Paths,
+    mode: Mode,
+    selected: &Selected<'_>,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
     if paths.dev_sandbox.is_none()
         && let Some(scene) = selected.drawn.iter().find(|scene| scene.dev)
     {
@@ -232,13 +248,7 @@ pub fn run(
         command.env(CONTENT_DIR_ENV, content_for(paths, scene));
         command
     };
-    let failures = run_scenes(&selected, paths, mode, timeout, &sandbox)?;
-    if mode == Mode::Update && adapter.mobile_cook && failures.is_empty() {
-        for name in left_to_retake(&scenes, &selected) {
-            eprintln!("{name} draws this frame on the mobile cook: judge it and re-take it too");
-        }
-    }
-    Ok(failures)
+    run_scenes(selected, paths, mode, timeout, &sandbox)
 }
 
 /// The scenes that draw the mobile cook, aren't in `updated` and draw the frame of one that is (the same command
@@ -308,11 +318,15 @@ pub fn needs(goldens: &Path, selection: Selection<'_>) -> Result<Needs, String> 
 
 fn needs_on(goldens: &Path, selection: Selection<'_>, adapter: Adapter) -> Result<Needs, String> {
     let scenes = scenes(goldens)?;
-    let drawn = select(&scenes, selection, adapter)?.drawn;
-    Ok(Needs {
+    Ok(requirements(&select(&scenes, selection, adapter)?))
+}
+
+fn requirements(selected: &Selected<'_>) -> Needs {
+    let drawn = &selected.drawn;
+    Needs {
         dev_sandbox: drawn.iter().any(|scene| scene.dev),
         mobile_content: drawn.iter().any(|scene| scene.cook == Cook::Mobile),
-    })
+    }
 }
 
 /// What picking a run's scenes depends on about where it draws them.
@@ -887,7 +901,7 @@ mod tests {
     }
 
     /// A scene of `args` alone, with no CI times, for the runner's own tests.
-    fn scene(name: &str, args: &[&str]) -> Scene {
+    pub(super) fn scene(name: &str, args: &[&str]) -> Scene {
         Scene {
             name: name.to_owned(),
             dimensions: (FAKE_SIDE, FAKE_SIDE),
@@ -909,7 +923,7 @@ mod tests {
 
     /// The stateless motes' pair (M6 N8b, exit test 14): drawn a frame each tick and a frame each second tick to
     /// the same tick, their Metal goldens are the same bytes, since nothing of a stateless particle is kept between
-    /// frames. Each passes against its own golden within its gates, so only this holds them to each other.
+    /// frames. The exact exit run also checks both live captures against each other.
     #[test]
     fn the_stateless_pair_is_the_same_bytes() {
         let read = |name: &str| {
@@ -1761,7 +1775,7 @@ mod tests {
     /// The side of a fake sandbox's capture.
     const FAKE_SIDE: u32 = 8;
 
-    fn fake_image(side: u32) -> Image {
+    pub(super) fn fake_image(side: u32) -> Image {
         Image { width: side, height: side, rgba: [40, 80, 120, 255].repeat((side * side) as usize) }
     }
 
@@ -1773,7 +1787,7 @@ mod tests {
     /// This test binary started again as a fake sandbox doing `behaviour`, with only
     /// [`fake_sandbox`] selected. The runner adds the capture's arguments after the `--`, where the
     /// test harness takes them as test names to match exactly, which they never do.
-    fn fake(behaviour: &str) -> Command {
+    pub(super) fn fake(behaviour: &str) -> Command {
         let mut command = Command::new(std::env::current_exe().expect("the test binary"));
         command
             .args(["--exact", "scenes::tests::fake_sandbox", "--nocapture", "--"])
@@ -1824,7 +1838,8 @@ mod tests {
                 monitor.wait().expect("the fake monitor's exit");
                 std::process::exit(42);
             }
-            "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" | "missing-count" => {
+            "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" | "missing-count"
+            | "one-code" => {
                 assert_eq!(std::env::var("SAPPHIRE_LOG").unwrap(), "info");
                 if behaviour != "missing-count" {
                     eprintln!("captured frame first_use=0");
@@ -1832,7 +1847,11 @@ mod tests {
                 if behaviour == "chatty" {
                     chatter(2000);
                 }
-                fake_image(FAKE_SIDE).write_png(&capture).expect("the capture");
+                let mut image = fake_image(FAKE_SIDE);
+                if behaviour == "one-code" {
+                    image.rgba[0] += 1;
+                }
+                image.write_png(&capture).expect("the capture");
                 if behaviour == "truncated" {
                     let bytes = fs::read(&capture).expect("the capture");
                     fs::write(&capture, &bytes[..bytes.len() / 2]).expect("half the capture");

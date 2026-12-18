@@ -1,4 +1,4 @@
-//! `cargo xtask golden [--update] [--scene <name> | --shard <index>/<count>]
+//! `cargo xtask golden [--update | --exact] [--scene <name> | --shard <index>/<count>]
 //! [--scene-timeout <seconds>]`: golden-image tests (spec §9 gate 3).
 //!
 //! Cooks the desktop content and the benchmark's `ci` district beside it (`bench::with_content`, M5 X4: the
@@ -34,6 +34,7 @@ const TESTKIT: &str = "sapphire_testkit";
 /// What `cargo xtask golden` runs.
 pub struct Golden<'a> {
     pub update: bool,
+    pub exact: bool,
     pub scene: Option<&'a str>,
     pub shard: Option<&'a str>,
     /// Seconds a scene may take before the testkit stops it (its default when `None`).
@@ -66,6 +67,9 @@ impl Golden<'_> {
     /// The testkit's arguments that pick the run's scenes.
     fn selection(&self) -> Vec<&str> {
         let mut args = Vec::new();
+        if self.exact {
+            args.push("--exact");
+        }
         if let Some(scene) = self.scene {
             args.extend(["--scene", scene]);
         }
@@ -77,6 +81,9 @@ impl Golden<'_> {
 }
 
 pub fn run(golden: &Golden<'_>) -> anyhow::Result<()> {
+    if golden.exact && golden.update {
+        bail!("--exact and --update can't be combined");
+    }
     let app = App::load(SANDBOX)?;
     let env = platforms::host_build_env()?;
     let testkit = workspace::build_binary(

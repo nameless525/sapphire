@@ -233,6 +233,7 @@ impl DocumentSet {
             }
             return result;
         };
+        let bound = gesture.bound;
         let marked: Vec<AssetId> = gesture.joined.iter().map(|(id, _)| *id).collect();
         let marks: Vec<(AssetId, Mark)> = crate::spans::timed(crate::spans::Part::Marks, || {
             marked
@@ -263,6 +264,7 @@ impl DocumentSet {
             }
             if let Some(gesture) = &mut self.gesture {
                 gesture.joined = kept;
+                gesture.bound = bound;
             }
         }
         // Each document's hold let go: with the outermost edit's, its log goes too, its marks done with (M6 T12d).

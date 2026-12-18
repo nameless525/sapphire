@@ -640,3 +640,34 @@ fn the_journal_brings_back_each_document_a_set_step_touched() {
     }
     next.close().expect("closed");
 }
+
+#[test]
+fn a_refused_bound_edit_leaves_the_outer_gestures_binding_alone() {
+    let dir = TestDir::new("nested");
+    let (mut set, zone, _) = zone_and_colliders(&dir);
+    let moves = open(&mut set, &dir.write("a.moves.ron", &read(PLAYER)));
+    let cue = open(&mut set, &dir.write("b.cue.ron", &read(CUE)));
+    for bound in [false, true] {
+        set.begin_gesture("outer");
+        set.edit(moves).expect("open").set_ron("drag", &path("moves[0].startup"), "9").unwrap();
+        set.edit(cue).expect("open").set_ron("drag", &path("volume_db[0]"), "-0.5").unwrap();
+        let carry = |set: &mut DocumentSet, x: &str| {
+            edit_with_colliders(set, zone, "move", |zone| {
+                zone.set_spelled("move", &path("placements[1].at[0]"), x)
+            })
+            .expect("lands")
+        };
+        if bound {
+            carry(&mut set, "7.0");
+        }
+        for _ in 0..2 {
+            let _ = set.together("inner", |set| {
+                carry(set, "8.0");
+                Err::<(), _>("cancel")
+            });
+        }
+        set.end_gesture();
+        assert_eq!(set.set_step(cue, false).expect("joined").bound, bound);
+        assert_eq!(set.undo(cue), Ok(Took::Step));
+    }
+}

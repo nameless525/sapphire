@@ -1491,6 +1491,9 @@ impl SpringBones {
             anchor_inertia: tuning.anchor_inertia.clamp(0.0, 1.0),
             ..tuning
         };
+        if self.tuning != tuning {
+            self.wake();
+        }
         self.tuning = tuning;
         self.swing_cone = Cone::new(tuning.swing_limit);
         self.bend_cone = Cone::new(tuning.bend_limit);
@@ -1574,7 +1577,11 @@ impl SpringBones {
     /// `None`. The plane is in the model's space, as the next frame's `world_from_model` places it, so a
     /// caller gives it each frame from what it finds under the feet (spec §5.13, M5 C2).
     pub fn set_floor(&mut self, floor: Option<SpringFloor>) {
-        self.floor = floor.filter(|floor| floor.normal.is_finite() && floor.point.is_finite());
+        let floor = floor.filter(|floor| floor.normal.is_finite() && floor.point.is_finite());
+        if floor != self.floor {
+            self.wake();
+            self.floor = floor;
+        }
     }
 
     /// The floor it keeps its tails above.
@@ -1685,7 +1692,28 @@ impl SpringBones {
             return self.settling || (!self.resting && ticks > self.shown_at);
         }
         let stirred = self.air_of(wind) != self.air;
-        self.settling || (ticks > self.drawn_at && (!self.resting || *world != self.world || stirred))
+        self.settling
+            || self.targets_stale
+            || self.moved_waiting
+            || (ticks > self.drawn_at && (!self.resting || *world != self.world || stirred))
+    }
+
+    /// Checks an active frame whose pose didn't move. When no job is needed, advance
+    /// the resting clock just as an idle update would. Waiting turns retain their time.
+    #[must_use]
+    pub fn schedule(&mut self, ticks: f64, world: &Affine3A, wind: Vec3) -> bool {
+        let due = self.is_due(ticks, world, wind);
+        if !due && self.pace != SpringPace::Wait && ticks > self.drawn_at {
+            self.index = self.index_at(ticks);
+            self.drawn_at = ticks;
+        }
+        due
+    }
+
+    /// Start stepping again without disturbing the two motion samples.
+    fn wake(&mut self) {
+        self.resting = false;
+        self.still_for = 0;
     }
 
     /// The air its chains lean into in `wind`: none with no chain that leans, or air that isn't a number.

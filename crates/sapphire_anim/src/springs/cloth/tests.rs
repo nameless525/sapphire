@@ -439,6 +439,12 @@ fn a_still_skirt_settles_and_stops() {
             assert!(stopped.is_some(), "{substeps:?}, {iterations} iterations: never stopped");
             assert!(character.springs.is_resting());
             assert!(character.springs.cloth_strain() < 0.02, "{}", character.springs.cloth_strain());
+            character.springs.ease_cloth_iterations(iterations);
+            assert!(character.springs.is_resting());
+            character.springs.ease_cloth_iterations(0);
+            let frame = character.frame_at(ticks + 1.0, false, true);
+            assert!(character.springs.update(&mut character.pose, &frame).wrote_pose);
+            assert!(character.springs.cloth_weight().unwrap() < 1.0);
         }
     }
 }

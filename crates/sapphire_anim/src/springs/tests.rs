@@ -1416,6 +1416,57 @@ fn a_calm_frame_or_no_response_steps_to_the_bits_of_springs_before_the_wind() {
     }
 }
 
+#[test]
+fn skipping_idle_jobs_keeps_the_first_gust_on_its_own_tick() {
+    for steps in [Substeps::One, Substeps::Two, Substeps::Four] {
+        let mut direct = Character::new(&hair(), steps);
+        let mut gated = Character::new(&hair(), steps);
+        for character in [&mut direct, &mut gated] {
+            leaning(character, &hair(), &strand_by(0.3)).unwrap();
+            character.frame(still, 0.0);
+        }
+        let mut skipped = 0;
+        for half in 1..=1201 {
+            let ticks = f64::from(half) * 0.5;
+            let wind = if (601..=1200).contains(&half) { Vec3::X * 3.5 } else { Vec3::ZERO };
+            let frame = SpringFrame { wind, ..direct.frame_at(ticks, false, true) };
+            let actual = if gated.springs.schedule(ticks, &gated.world, wind) {
+                gated.springs.update(&mut gated.pose, &frame)
+            } else {
+                skipped += 1;
+                SpringWork::default()
+            };
+            let expected = direct.springs.update(&mut direct.pose, &frame);
+            assert_eq!(actual.substeps, expected.substeps);
+            assert_eq!(gated.springs.tails, direct.springs.tails);
+            assert_eq!(gated.world_of(TIP), direct.world_of(TIP));
+        }
+        assert!(skipped > 100);
+    }
+}
+
+#[test]
+fn a_constraint_change_wakes_the_strand_in_place() {
+    let mut character = Character::new(&hair(), Substeps::Two);
+    character.frame(still, 0.0);
+    for tick in 1..=300 {
+        let frame = character.frame_at(f64::from(tick), false, true);
+        character.springs.update(&mut character.pose, &frame);
+    }
+    let springs = &mut character.springs;
+    let tails = springs.tails.clone();
+    springs.set_floor(None);
+    springs.set_tuning(springs.tuning);
+    assert!(springs.is_resting());
+    let mut limited = springs.clone();
+    limited.set_tuning(SpringTuning { swing_limit: 0.1, ..limited.tuning });
+    springs.set_floor(Some(SpringFloor { normal: Vec3::Y, point: Vec3::Y * 1.02 }));
+    for changed in [&mut limited, springs] {
+        assert_eq!(changed.tails, tails);
+        assert!(changed.schedule(301.0, &character.world, Vec3::ZERO));
+    }
+}
+
 /// A still character's hair stirs when the air changes, leans downwind, says how many chains the wind
 /// moved, and comes to rest leaning when the air holds.
 #[test]
@@ -1455,6 +1506,21 @@ fn a_still_characters_hair_stirs_in_a_gust_and_rests_leaning_into_steady_air() {
     assert!(rested, "it rests in air that holds");
     let leaning_tip = character.world_of(TIP);
     assert!(leaning_tip.x - calm_tip.x > 0.01, "the tip leans downwind: {calm_tip} to {leaning_tip}");
+    let steady = character.springs.clone();
+    let posed = character.pose.clone();
+    for response in [0.3, 0.01, 0.6, -1.0] {
+        character.springs = steady.clone();
+        character.pose.clone_from(&posed);
+        let edited = leaning(&mut character, &hair(), &strand_by(response));
+        assert_eq!(edited.is_ok(), response >= 0.0);
+        assert_eq!(steady.tails, character.springs.tails);
+        let frame = in_air(&character, ticks + 1.0);
+        let changed = response != 0.3;
+        assert_eq!(character.springs.is_due(frame.ticks, &character.world, air), changed);
+        assert_eq!(character.springs.update(&mut character.pose, &frame).wrote_pose, changed);
+    }
+    character.springs = steady;
+    character.pose = posed;
     // The air dropping stirs it again, and calm air moves nothing by wind.
     ticks += 1.0;
     let frame = character.frame_at(ticks, false, true);

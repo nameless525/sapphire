@@ -668,10 +668,10 @@ impl ClipPlayer {
 
     /// Whether running springs have anything to do at `ticks` in air `wind` on a frame whose pose didn't
     /// move.
-    pub(crate) fn springs_due(&self, ticks: f64, transform: &RenderTransform, wind: Vec3) -> bool {
+    pub(crate) fn springs_due(&mut self, ticks: f64, transform: &RenderTransform, wind: Vec3) -> bool {
         self.springs
-            .as_ref()
-            .is_some_and(|springs| springs.is_due(ticks, &Affine3A::from_mat4(transform.0), wind))
+            .as_mut()
+            .is_some_and(|springs| springs.schedule(ticks, &Affine3A::from_mat4(transform.0), wind))
     }
 
     /// The air its springs lean into this frame where `view` sees it (M6 Y3, [`SpringView::air`]): zero

@@ -202,7 +202,9 @@ impl SpringBones {
     /// Allocates; updating doesn't.
     pub fn set_cloth(&mut self, rig: &ArchivedCharacterRig, sheets: &[ClothSheet]) -> Result<(), ClothError> {
         if sheets.is_empty() {
-            self.cloth = None;
+            if self.cloth.take().is_some() {
+                self.wake();
+            }
             return Ok(());
         }
         // Each sheet's chains as their swings, root first.
@@ -324,9 +326,13 @@ impl SpringBones {
     /// character with no cloth ignores it.
     pub fn set_cloth_iterations(&mut self, iterations: u32) {
         if let Some(cloth) = &mut self.cloth {
+            let before = (cloth.iterations, cloth.weight);
             cloth.iterations = iterations.min(MAX_CLOTH_ITERATIONS);
             cloth.on = iterations > 0;
             cloth.settle();
+            if before != (cloth.iterations, cloth.weight) {
+                self.wake();
+            }
         }
     }
 
@@ -335,6 +341,9 @@ impl SpringBones {
     /// chains up, or let them go, without a pop. Going off, it solves at the iterations it had until it
     /// is out, then not at all; a change of iterations while on is at once. A frozen clock eases nothing.
     pub fn ease_cloth_iterations(&mut self, iterations: u32) {
+        if self.cloth_iterations() == Some(iterations.min(MAX_CLOTH_ITERATIONS)) {
+            return;
+        }
         let Some(cloth) = &mut self.cloth else { return };
         if iterations == 0 {
             cloth.on = false;
@@ -345,6 +354,7 @@ impl SpringBones {
             cloth.iterations = iterations.min(MAX_CLOTH_ITERATIONS);
             cloth.on = true;
         }
+        self.wake();
     }
 
     /// The cloth's iterations a sub-step as last asked, 0 once asked to go off (though it may still be

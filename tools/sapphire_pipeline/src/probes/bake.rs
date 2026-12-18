@@ -157,6 +157,10 @@ pub enum BakeError {
     TooLarge { bricks: u32, spacing: f32 },
     #[error("{0}")]
     Settings(&'static str),
+    #[error(
+        "probe coefficient {0} is outside the finite half-float range. Reduce emission or bounce strength"
+    )]
+    Coefficient(f32),
     #[error("no geometry near the bake box: no bricks to keep")]
     Empty,
     /// A reflection probe whose rays meet backfaces past `MAX_BACKFACE_SHARE`: it stands inside
@@ -255,7 +259,7 @@ pub fn bake(
     let lighting = Lighting { surfel_rays: settings.surfel_rays, bounces: settings.bounces };
     let surfel_light = light_surfels(scene, keys, lighting, &rays, &surfels, threads);
     let probes = bake_probes(keys, settings, &rays, &layout, &surfels, &surfel_light, threads);
-    Ok((layout.into_grid(settings, keys, probes), growth))
+    Ok((layout.into_grid(settings, keys, probes)?, growth))
 }
 
 /// The threads a bake runs on: the machine's, up to 32. What it bakes doesn't depend on how many.
@@ -363,11 +367,22 @@ impl Layout {
         self.origin + Vec3::new(probe[0] as f32, probe[1] as f32, probe[2] as f32) * self.spacing
     }
 
-    fn into_grid(self, settings: &BakeSettings, keys: &[BakeKey], probes: Vec<BakedProbe>) -> ProbeGrid {
-        let half = |value: f32| half::f16::from_f32(value).to_bits();
+    fn into_grid(
+        self,
+        settings: &BakeSettings,
+        keys: &[BakeKey],
+        probes: Vec<BakedProbe>,
+    ) -> Result<ProbeGrid, BakeError> {
+        let half = |value: f32| {
+            if value.abs() <= half::f16::MAX.to_f32() {
+                Ok(half::f16::from_f32(value).to_bits())
+            } else {
+                Err(BakeError::Coefficient(value))
+            }
+        };
         let order = settings.visibility_coefficients as usize;
         let probes = dilate(&self, probes);
-        ProbeGrid {
+        Ok(ProbeGrid {
             origin: self.origin.to_array(),
             spacing: self.spacing,
             bricks: self.bricks,
@@ -377,11 +392,18 @@ impl Layout {
             visibility_coefficients: settings.visibility_coefficients,
             visibility: probes
                 .iter()
-                .flat_map(|probe| probe.visibility[..order].iter().map(|&v| half(v)))
-                .collect(),
-            bounce: probes.iter().flat_map(|probe| probe.bounce.iter().map(|&v| half(v))).collect(),
+                .flat_map(|probe| &probe.visibility[..order])
+                .copied()
+                .map(half)
+                .collect::<Result<_, _>>()?,
+            bounce: probes
+                .iter()
+                .flat_map(|probe| &probe.bounce)
+                .copied()
+                .map(half)
+                .collect::<Result<_, _>>()?,
             probe_data: probes.iter().map(|probe| probe.data.to_bits()).collect(),
-        }
+        })
     }
 }
 
@@ -699,6 +721,8 @@ fn bake_probes(
                 continue;
             };
             let point = position + d * hit.t;
+            // A probe resolves every key's light for this ray before casting the next.
+            far.clear();
             let target = surfels.target(scene, &hit, point, &mut far);
             if target == Target::Blocked {
                 backfaces += 1;
@@ -756,16 +780,12 @@ fn dilate(layout: &Layout, mut probes: Vec<BakedProbe>) -> Vec<BakedProbe> {
             }
             let mut sum: Option<(BakedProbe, f32)> = None;
             for dz in -1i32..=1 {
+                let Some(z) = coordinates[2].checked_add_signed(dz) else { continue };
                 for dy in -1i32..=1 {
+                    let Some(y) = coordinates[1].checked_add_signed(dy) else { continue };
                     for dx in -1i32..=1 {
-                        let neighbor = [dx, dy, dz]
-                            .iter()
-                            .zip(coordinates)
-                            .map(|(&d, &c)| c.checked_add_signed(d))
-                            .collect::<Option<Vec<u32>>>();
-                        let Some(neighbor) = neighbor.and_then(|n| lookup.get(&[n[0], n[1], n[2]])) else {
-                            continue;
-                        };
+                        let Some(x) = coordinates[0].checked_add_signed(dx) else { continue };
+                        let Some(neighbor) = lookup.get(&[x, y, z]) else { continue };
                         if !filled[*neighbor] || *neighbor == index {
                             continue;
                         }
@@ -850,4 +870,28 @@ fn parallel_map<T: Send>(threads: usize, count: usize, f: impl Fn(usize) -> T + 
         }
     });
     out.into_iter().map(|value| value.expect("every slot was filled")).collect()
+}
+
+#[test]
+fn dilation_reaches_the_origin_in_successive_passes_and_preserves_validity() {
+    let layout = Layout {
+        origin: Vec3::ZERO,
+        spacing: 1.0,
+        bricks: [1; 3],
+        table: vec![0],
+        brick_probes: Vec::new(),
+        probes: (0..4).map(|x| [x, 0, 0]).collect(),
+        grown: [0; 3],
+    };
+    let sample = |value, valid| BakedProbe {
+        visibility: [value; sh::L2],
+        bounce: vec![value; sh::L1 * 3],
+        data: ProbeData { free: [0; 6], valid },
+    };
+    let mut probes = vec![sample(0.0, false); 3];
+    probes.push(sample(0.5, true));
+    let filled = dilate(&layout, probes);
+    for (index, probe) in filled.into_iter().enumerate() {
+        assert_eq!(probe, sample(0.5, index == 3));
+    }
 }

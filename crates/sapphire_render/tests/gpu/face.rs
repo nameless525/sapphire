@@ -1166,9 +1166,9 @@ fn a_face_and_the_skin_beside_it_take_the_weather_alike() {
     }
 }
 
-/// A merged body says which of its tiles are skin (M6 Z3): on a 2 × 2 atlas whose second tile (the top right:
-/// u past a half, v short of it) alone is skin, that quarter soaks as a body all of skin does and the other three
-/// as cloth, to a code value; dry, all draw alike.
+/// A merged body says which tiles are skin (M6 Z3). Once wet, every tile must match its unmerged
+/// material to a code value, including tile 23 (the last skin bit) and tile 32 (always cloth).
+/// Dry, all draw alike.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_merged_body_soaks_its_skin_by_tile() {
@@ -1179,7 +1179,6 @@ fn a_merged_body_soaks_its_skin_by_tile() {
 
 fn check_merged_skin(grid: u32, skin_tile: u32) {
     let mut harness = Harness::new();
-    let sdf = harness.sdf(|_| 0.5, never);
     let mut skin = face_material(plain_face());
     skin.surface = CharacterSurface::Body;
     skin.base_color = [0.9, 0.7, 0.6, 1.0];
@@ -1191,31 +1190,28 @@ fn check_merged_skin(grid: u32, skin_tile: u32) {
     let mut tiles = [0; AnimeCharacterParams::MAX_REGIONS];
     tiles[0] = 1 << skin_tile;
     let merged = AnimeCharacterMaterial { merged_skin: Some(MergedSkin { grid, tiles }), ..cloth.clone() };
-    let at = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::splat(0.3));
-    let spots = [-0.66f32, 0.0, 0.66];
-    let squares = [&merged, &skin, &cloth].map(|document| {
-        let material = harness.material(document, &[(SDF, &sdf)]);
-        harness.mesh(&square(), material)
-    });
-    let ids: Vec<InstanceId> = squares.iter().zip(spots).map(|(&mesh, x)| harness.add(mesh, at(x))).collect();
-    // Sample each tile's middle, including tile 32 on the six-wide atlas with skin at tile zero.
-    let center = |cell: u32| 0.6 * ((cell as f32 + 0.5) / grid as f32 - 0.5);
+    // Wet sheen depends on the view direction. Draw all three materials over the same square so
+    // every comparison uses the same view and half vector, including on the edge of the highlight.
+    let material = harness.material(&merged, &[]);
+    let mesh = harness.mesh(&square(), material);
+    let id = harness.add(mesh, Mat4::IDENTITY);
+    harness.character(id, toward(50.0, 20.0), HeadBasis::REST, FaceExpression::default());
+    let center = |cell: u32| ((cell as f32 + 0.5) * SIDE as f32 / grid as f32) as usize;
     for wetness in [0.0, 1.0] {
-        for &id in &ids {
-            harness.character(id, toward(50.0, 20.0), HeadBasis::REST, FaceExpression::default());
-            harness.weather(id, CharacterWeather { wetness, ..CharacterWeather::DRY });
-        }
-        let frame = harness.render();
-        let read = |x: f32, (dx, dy): (f32, f32)| {
-            let (x, y) = frame.pixel_of(Vec3::new(x + dx, dy, 0.0));
-            frame.pixels[y * SIDE as usize + x]
-        };
+        harness.weather(id, CharacterWeather { wetness, ..CharacterWeather::DRY });
+        let frames = [&merged, &skin, &cloth].map(|document| {
+            harness.update(material, document, &[]);
+            harness.render().pixels
+        });
         let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
         for tile in 0..grid * grid {
-            let offset = (center(tile % grid), -center(tile / grid));
-            let [merged, skin, cloth] = spots.map(|x| read(x, offset));
+            let pixel = center(tile / grid) * SIDE as usize + center(tile % grid);
+            let [merged, skin, cloth] = frames.each_ref().map(|frame| frame[pixel]);
             let like = if tile == skin_tile { skin } else { cloth };
-            assert!(near(merged, like), "wetness {wetness}, tile {tile}: {merged:?}, not {like:?}");
+            assert!(
+                near(merged, like),
+                "grid {grid}, wetness {wetness}, tile {tile}: {merged:?}, expected {like:?}"
+            );
             if wetness > 0.0 {
                 assert!(!near(skin, cloth), "tile {tile}: skin {skin:?} and cloth {cloth:?} soak apart");
             } else {

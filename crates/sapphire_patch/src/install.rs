@@ -718,7 +718,12 @@ impl<S: Shipped> Installation<S> {
         let _lock = self.lock()?;
         // A boot may still be using its previous view after a device loss.
         // Leave both releases intact until a launch on the new one succeeds.
-        let disk = self.launch_patch();
+        let disk = match self.read_patch() {
+            // An invalid release can be retired. A failed read leaves its
+            // contents unknown, so keep everything until a later launch.
+            Err(InstallError::Refresh(_)) => None,
+            result => result?,
+        };
         if disk.as_ref().map(|patch| &patch.signed) != self.patch.as_ref().map(|patch| &patch.signed) {
             tracing::info!(
                 target: "sapphire::patch",
@@ -767,7 +772,7 @@ impl<S: Shipped> Installation<S> {
     /// A writer must decide against the release under the lock. Falling back to
     /// shipped content on a read failure could let it overwrite a newer release.
     fn refresh(&mut self) -> Result<(), InstallError> {
-        let disk = self.read_patch().map_err(InstallError::Refresh)?;
+        let disk = self.read_patch()?;
         if let Some(patch) = &disk
             && patch.manifest.min_app_build > self.app_build
         {
@@ -786,32 +791,41 @@ impl<S: Shipped> Installation<S> {
             Ok(patch) => patch,
             Err(why) => {
                 let root = self.root().display();
-                tracing::warn!(target: "sapphire::patch", root = %root, why, "the installed patch isn't used");
+                tracing::warn!(target: "sapphire::patch", root = %root, %why, "the installed patch isn't used");
                 None
             }
         }
     }
 
     /// The installed patch's release, if there is one and it's usable (see [`Self::current`]).
-    fn read_patch(&self) -> Result<Option<Patch>, String> {
+    fn read_patch(&self) -> Result<Option<Patch>, InstallError> {
         let path = self.root().join(manifest::FILE_NAME);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(format!("its manifest can't be read: {error}")),
+            Err(source) => return Err(InstallError::Io { path, source }),
         };
         let shipped = &self.layout.shipped_release;
         let trusted: Vec<PublicKey> = self.root_keys.iter().chain(&shipped.successor_keys).copied().collect();
-        let patch = Manifest::verify(&bytes, &trusted)
-            .map_err(|error| format!("its manifest isn't one this build takes: {error}"))?;
+        let patch = Manifest::verify(&bytes, &trusted).map_err(|error| {
+            InstallError::Refresh(format!("its manifest isn't one this build takes: {error}"))
+        })?;
         if patch.version <= shipped.version {
-            return Err(format!("it's release {}, and the app shipped {}", patch.version, shipped.version));
+            return Err(InstallError::Refresh(format!(
+                "it's release {}, and the app shipped {}",
+                patch.version, shipped.version
+            )));
         }
         if patch.cook != shipped.cook {
-            return Err(format!("it's the {} cook, and the app's is {}", patch.cook, shipped.cook));
+            return Err(InstallError::Refresh(format!(
+                "it's the {} cook, and the app's is {}",
+                patch.cook, shipped.cook
+            )));
         }
         if let Some(path) = shipped.unpatchable_change(&patch) {
-            return Err(format!("{path} isn't what the app shipped, and the simulation reads it"));
+            return Err(InstallError::Refresh(format!(
+                "{path} isn't what the app shipped, and the simulation reads it"
+            )));
         }
         // An optional group the install doesn't hold, or lost a file of, is only not held (M6 U13b).
         let sizes = patch
@@ -821,10 +835,19 @@ impl<S: Shipped> Installation<S> {
             .map(|pack| (self.pack_location(pack), pack.size))
             .chain(patch.files.iter().map(|file| (self.file_location(file), file.size)));
         for (location, size) in sizes {
-            if let Location::Patched(path) = location
-                && fs::metadata(&path).map(|metadata| metadata.len()).ok() != Some(size)
-            {
-                return Err(format!("{} is missing or the wrong size", path.display()));
+            if let Location::Patched(path) = location {
+                match fs::metadata(&path) {
+                    Ok(metadata) if metadata.len() == size => continue,
+                    Err(source) if source.kind() != io::ErrorKind::NotFound => {
+                        return Err(InstallError::Io { path, source });
+                    }
+                    _ => {
+                        return Err(InstallError::Refresh(format!(
+                            "{} is missing or the wrong size",
+                            path.display()
+                        )));
+                    }
+                }
             }
         }
         Ok(Some(Patch { manifest: patch, signed: bytes.into() }))

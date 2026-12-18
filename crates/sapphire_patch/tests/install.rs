@@ -1189,6 +1189,25 @@ fn an_install_refuses_what_it_cant_trust_or_finish() {
 }
 
 #[test]
+fn a_manifest_read_error_cannot_retire_the_installed_release() {
+    let dir = TestDir::new("manifest_unreadable");
+    let (first, second) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &second, 2);
+    app.install().unwrap();
+    let pointer = app.root.join("release.smanifest");
+    let saved = fs::read(&pointer).unwrap();
+    fs::remove_file(&pointer).unwrap();
+    fs::create_dir(&pointer).unwrap();
+    let mut fallback = app.open();
+    assert_eq!(fallback.version(), 1);
+    assert!(matches!(fallback.confirm_launch(), Err(InstallError::Io { .. })));
+    fs::remove_dir(&pointer).unwrap();
+    fs::write(pointer, saved).unwrap();
+    assert_starts_on(&app.open(), &app.shipped, &second, 2);
+}
+
+#[test]
 fn a_rolled_back_build_skips_a_newer_builds_patch_without_removing_it() {
     let dir = TestDir::new("app_build");
     let (first, second) = (first_release(), second_release());

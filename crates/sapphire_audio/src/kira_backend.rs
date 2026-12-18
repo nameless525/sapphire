@@ -346,7 +346,7 @@ fn build_mix<O: Output>(
     for (place, profile) in mix.profiles.iter().enumerate() {
         for effect in &profile.effects {
             let on = Arc::new(AtomicBool::new(place == home));
-            master.add_built_effect(Box::new(Switched::new(build_effect(effect), Arc::clone(&on))));
+            master.add_built_effect(Box::new(Switched::new(effect, Arc::clone(&on))));
             switches.push((place, on));
         }
     }
@@ -432,8 +432,8 @@ fn build_effect(effect: &BusEffect) -> Box<dyn Effect> {
 }
 
 /// One of an output profile's effects on the master (M6 U2): in the signal while its profile plays, crossing
-/// over [`PROFILE_EASE_SECONDS`] each way, and out of it, unprocessed, otherwise. The dry signal it crosses
-/// from goes in a buffer made before the mixer runs.
+/// over [`PROFILE_EASE_SECONDS`] each way. A bypassed effect drains into the dry buffer on silence,
+/// then sleeps. The buffer is made before the mixer runs.
 struct Switched {
     inner: Box<dyn Effect>,
     on: Arc<AtomicBool>,
@@ -442,12 +442,28 @@ struct Switched {
     /// How far a frame moves `share`.
     step: f32,
     dry: Vec<Frame>,
+    drain_seconds: f64,
+    remaining: f64,
 }
 
 impl Switched {
-    fn new(inner: Box<dyn Effect>, on: Arc<AtomicBool>) -> Self {
+    fn new(effect: &BusEffect, on: Arc<AtomicBool>) -> Self {
         let share = if on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
-        Self { inner, on, share, step: 1.0, dry: Vec::new() }
+        // Sixteen release constants leave less than a millionth of a compressor's history.
+        // Allow long low-frequency resonances to die away in the filters too.
+        let drain_seconds = match *effect {
+            BusEffect::Compressor { release_ms, .. } => 16. * f64::from(release_ms) / 1000.,
+            _ => 10.,
+        };
+        Self {
+            inner: build_effect(effect),
+            on,
+            share,
+            step: 1.0,
+            dry: Vec::new(),
+            drain_seconds,
+            remaining: 0.,
+        }
     }
 
     fn ease_at(&mut self, sample_rate: u32) {
@@ -474,8 +490,16 @@ impl Effect for Switched {
     fn process(&mut self, input: &mut [Frame], dt: f64, info: &Info<'_>) {
         let target = if self.on.load(Ordering::Relaxed) { 1.0 } else { 0.0 };
         if target == 0.0 && self.share == 0.0 {
+            if self.remaining > 0.
+                && let Some(drain) = self.dry.get_mut(..input.len())
+            {
+                drain.fill(Frame::ZERO);
+                self.inner.process(drain, dt, info);
+                self.remaining -= dt * input.len() as f64;
+            }
             return;
         }
+        self.remaining = self.drain_seconds;
         // Wholly in, or a buffer longer than the one it was made for, which kira never gives.
         if (target == 1.0 && self.share == 1.0) || input.len() > self.dry.len() {
             self.share = target;
@@ -945,5 +969,39 @@ mod tests {
         assert!(backend.output_mut().render(2048).iter().all(|&sample| sample == 0.0));
         backend.fade_stem(2, 0.0, 0, Duration::ZERO);
         assert!(backend.output_mut().render(2048).iter().any(|sample| sample.abs() > 0.01));
+    }
+
+    #[test]
+    fn a_bypassed_profile_releases_its_compressor() {
+        use kira::info::MockInfoBuilder;
+        let info = MockInfoBuilder::new().build();
+        let effect = BusEffect::Compressor {
+            threshold_db: -30.,
+            ratio: 8.,
+            attack_ms: 1.,
+            release_ms: 100.,
+            makeup_db: 0.,
+        };
+        let on = Arc::new(AtomicBool::new(true));
+        let mut switched = Switched::new(&effect, Arc::clone(&on));
+        switched.init(48_000, 128);
+        let block = |effect: &mut Switched, amplitude| {
+            let mut input = [Frame::new(amplitude, amplitude); 128];
+            effect.process(&mut input, 1. / 48_000., &info);
+            input[127].left
+        };
+        for _ in 0..40 {
+            block(&mut switched, 1.);
+        }
+        assert!(block(&mut switched, 1.) < 0.1);
+        on.store(false, Ordering::Relaxed);
+        for _ in 0..800 {
+            block(&mut switched, 0.);
+        }
+        assert!(switched.remaining <= 0.);
+        on.store(true, Ordering::Relaxed);
+        for _ in 0..40 {
+            assert!((block(&mut switched, 0.01) - 0.01).abs() < 1e-5);
+        }
     }
 }

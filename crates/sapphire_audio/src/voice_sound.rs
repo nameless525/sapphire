@@ -494,8 +494,9 @@ impl Playhead {
             if FILTER {
                 filtered += (sample - filtered) * coefficient;
                 // Even finite inputs may overflow the interpolator or this difference.
-                filtered.left = finite_sample(filtered.left);
-                filtered.right = finite_sample(filtered.right);
+                let clean = |x: f32| if x.abs() < 1e-30 { 0. } else { finite_sample(x) };
+                filtered.left = clean(filtered.left);
+                filtered.right = clean(filtered.right);
             } else {
                 filtered = sample;
             }
@@ -720,7 +721,11 @@ impl VoiceSound {
             left: (1.0 - pan).sqrt(),
             right: (1.0 + pan).sqrt(),
             step: f64::from(self.sample_rate) * f64::from(pitch) / f64::from(rate),
-            coefficient: 1.0 - (-std::f32::consts::TAU * cutoff / rate).exp(),
+            coefficient: if self.opening && self.cutoff_hz.value() >= OPEN_CUTOFF_HZ {
+                1.
+            } else {
+                1.0 - (-std::f32::consts::TAU * cutoff / rate).exp()
+            },
             send: if self.send_db.value() > SILENCE_DB {
                 Decibels(self.send_db.value()).as_amplitude()
             } else {
@@ -807,7 +812,8 @@ impl Sound for VoiceSound {
         let from = self.last.replace(to).unwrap_or(to);
         let fade_to = if self.state == State::Playing { 1.0 } else { 0.0 };
         let fade_step = self.fade_rate * dt as f32;
-        let filter = !(self.opening && self.cutoff_hz.value() >= OPEN_CUTOFF_HZ);
+        // Run the last ramp all the way to dry before taking the bypass.
+        let filter = from.coefficient != 1. || to.coefficient != 1.;
         let sitting_out = self.sits_out(out.len(), from.step.max(to.step));
         if let Some(how @ (SitOut::Broken | SitOut::Hold)) = sitting_out {
             out.fill(Frame::ZERO);
@@ -1398,5 +1404,29 @@ mod tests {
         }
         let stats = streams.stats();
         assert!(stats.underruns > 0 && stats.skipped > 0, "{stats:?}");
+    }
+
+    #[test]
+    fn the_opening_ramp_reaches_dry_before_bypass_at_high_rates() {
+        let rate = 192_000;
+        let samples = (0..2048).map(|i| if i % 2 == 0 { 0.5 } else { -0.5 }).collect();
+        let storage = Arc::new(SoundStorage::new(&DecodedSound { sample_rate: rate, channels: 1, samples }));
+        let closed = VoiceParams { low_pass_hz: 1_000., ..VoiceParams::NEUTRAL };
+        let (mut sound, mut handle) = play(&storage, VoiceSettings::once(closed, false));
+        let info = MockInfoBuilder::new().build();
+        let dt = 1. / f64::from(rate);
+        let mut process = || {
+            let mut block = [Frame::ZERO; BUFFER];
+            sound.on_start_processing();
+            sound.process(&mut block, dt, &info);
+            block
+        };
+        process();
+        handle.set(VoiceParams::NEUTRAL, Tween { duration: Duration::ZERO, ..Tween::default() });
+        let ramp = process();
+        assert!(ramp[0].left.abs() < 0.05);
+        assert!(ramp[BUFFER / 2].left.abs() < 0.3);
+        assert!((ramp[BUFFER - 1].left.abs() - 0.5).abs() < 1e-4);
+        assert!(process().iter().all(|frame| frame.left.abs() == as_heard(0.5)));
     }
 }

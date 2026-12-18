@@ -31,7 +31,7 @@
 //!   the far cheek staying lit a little longer, and eye sockets, the nose and the chin shadowed
 //!   early by a top light. Monotonic by construction.
 //! - **The anti-aliased face (M6 C6):** `face_edges_head.glb`, the same head, whose sidecar binds
-//!   its face slot to `face_edges.material.ron`, the face's material reading
+//!   the face and eyelids to `face_edges.material.ron` and `lid_edges.material.ron`, both reading
 //!   `face_edges.facesdf.ron`: the same two angle fields' masks at [`EDGES_SIZE`]², each texel
 //!   lit by the share of [`EDGES_SAMPLES`]² points across it inside the lit region
 //!   (`masks_edges/`), read with `edges: AntiAliased`. The sandbox's `--face-layout edges` draws
@@ -102,6 +102,7 @@ pub const EYE_SHADOW_FILE_NAME: &str = "eye_shadow.png";
 pub const EDGES_HEAD_FILE_NAME: &str = "face_edges_head.glb";
 pub const EDGES_SDF_FILE_NAME: &str = "face_edges.facesdf.ron";
 pub const EDGES_MATERIAL_FILE_NAME: &str = "face_edges.material.ron";
+pub const EDGES_LID_MATERIAL_FILE_NAME: &str = "lid_edges.material.ron";
 pub const IRIS_FILE_NAME: &str = "iris.png";
 pub const HIGHLIGHT_FILE_NAME: &str = "eye_highlight.png";
 
@@ -131,6 +132,7 @@ pub const HIGHLIGHT_ID: AssetId = AssetId::from_text("9120fd6f-78c7-4fac-8658-bd
 pub const EDGES_HEAD_ID: AssetId = AssetId::from_text("8572ebba-dbb6-4cb7-952c-3a23544fb2ca");
 pub const EDGES_SDF_ID: AssetId = AssetId::from_text("a8435fa6-c1a9-464d-bbb6-afd17a12e60e");
 pub const EDGES_MATERIAL_ID: AssetId = AssetId::from_text("e7b7fb85-37bf-4466-bff0-a03facebd2b1");
+pub const EDGES_LID_MATERIAL_ID: AssetId = AssetId::from_text("b1194524-4d48-47dd-a8c2-d43b870ad8a6");
 
 /// The material slots' names, which the head's sidecar binds.
 pub const FACE_SLOT: &str = "Face";
@@ -138,7 +140,7 @@ pub const HAIR_SLOT: &str = "Hair";
 pub const BANGS_SLOT: &str = "Bangs";
 pub const BROWS_SLOT: &str = "Brows";
 /// The eyes' slots (M1 C6), in the order the head's mesh lists them, each with the material its
-/// sidecar binds it to.
+/// ordinary sidecar binds it to. The edges head overrides the Lids slot.
 pub const EYE_SLOTS: [(&str, AssetId); 6] = [
     ("EyeWhite", EYE_WHITE_MATERIAL_ID),
     ("EyeShadow", EYE_SHADOW_MATERIAL_ID),
@@ -213,6 +215,7 @@ pub fn files() -> Vec<Output> {
         Output::plain(path(EDGES_HEAD_FILE_NAME), head_glb),
         Output::plain(path(EDGES_SDF_FILE_NAME), || edges_sdf_document().into_bytes()),
         Output::plain(path(EDGES_MATERIAL_FILE_NAME), || edges_material_document().into_bytes()),
+        Output::plain(path(EDGES_LID_MATERIAL_FILE_NAME), || edges_lid_material_document().into_bytes()),
     ];
     // Threshold fields do not depend on the selected light angle: the first of a family's masks that's
     // missing works its field out, the rest of the family shares it, and it goes with the last of them.
@@ -568,6 +571,11 @@ pub fn edges_material_document() -> String {
 /// without an outline, which would line the lids' edges.
 pub fn lid_material_document() -> String {
     document(&face_material(0.0, SDF_ID))
+}
+
+/// Outline-free lids reading the same anti-aliased map as the edges head.
+pub fn edges_lid_material_document() -> String {
+    document(&face_material(0.0, EDGES_SDF_ID))
 }
 
 /// The face's material, its outline `outline` pixels wide, reading the face map `shadow_map`.
@@ -1942,11 +1950,14 @@ mod tests {
             (EDGES_HEAD_FILE_NAME, EDGES_HEAD_ID),
             (EDGES_SDF_FILE_NAME, EDGES_SDF_ID),
             (EDGES_MATERIAL_FILE_NAME, EDGES_MATERIAL_ID),
+            (EDGES_LID_MATERIAL_FILE_NAME, EDGES_LID_MATERIAL_ID),
         ] {
             assert_eq!(sidecar(name).id, id, "{name}");
         }
-        // The anti-aliased face (M6 C6) is the same head, its face drawn with its own material.
-        for (head, face) in [(HEAD_FILE_NAME, MATERIAL_ID), (EDGES_HEAD_FILE_NAME, EDGES_MATERIAL_ID)] {
+        for (head, face, lids) in [
+            (HEAD_FILE_NAME, MATERIAL_ID, LID_MATERIAL_ID),
+            (EDGES_HEAD_FILE_NAME, EDGES_MATERIAL_ID, EDGES_LID_MATERIAL_ID),
+        ] {
             let bindings = sidecar(head).importer.mesh().expect("a mesh").materials.clone();
             for (slot, id) in [
                 (FACE_SLOT, face),
@@ -1957,8 +1968,18 @@ mod tests {
             .into_iter()
             .chain(EYE_SLOTS)
             {
+                let id = if slot == "Lids" { lids } else { id };
                 assert_eq!(bindings.get(slot), Some(&id), "{head}: the {slot} slot draws its document");
             }
+        }
+        for (face, lids) in [
+            (material_document(), lid_material_document()),
+            (edges_material_document(), edges_lid_material_document()),
+        ] {
+            let mut skin: AnimeCharacterMaterial = sapphire_serialize::from_ron(&face).unwrap();
+            assert!(skin.outline.width > 0.0);
+            skin.outline.width = 0.0;
+            assert_eq!(document(&skin), lids, "same shading except for the outline");
         }
         let textures = AnyMaterialDocument::from_ron(&material_document()).unwrap().textures();
         for id in [SDF_ID, BASE_COLOR_ID, MASK_ID, EXPRESSION_ID] {

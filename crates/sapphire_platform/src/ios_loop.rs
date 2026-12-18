@@ -31,29 +31,8 @@ use sdl3_sys::system::SDL_SetiOSAnimationCallback;
 use sdl3_sys::version::{SDL_VERSION, SDL_VERSIONNUM};
 use sdl3_sys::video::SDL_Window;
 
+use crate::mobile::{SDL_InitMainCallbacks, SDL_IterateMainCallbacks, SDL_QuitMainCallbacks};
 use crate::{LOG_TARGET, sdl};
-
-// SDL's main-callback machinery (`src/main/SDL_main_callbacks.h`): not public API, but SDL is
-// linked statically, so its definitions are part of this binary. These are the calls SDL's own
-// iOS entry makes. They aren't versioned like the public API, so any SDL upgrade, patch releases
-// included, must re-check them and this file's copy of SDL's iOS entry against SDL's sources. The
-// workspace pins `sdl3-sys` exactly, and the assertion below stops the build until someone has.
-unsafe extern "C" {
-    /// Stores the callbacks, runs `appinit`, then installs SDL's event watch, which delivers
-    /// lifecycle events (backgrounding, memory warnings, termination) the moment they happen.
-    fn SDL_InitMainCallbacks(
-        argc: c_int,
-        argv: *mut *mut c_char,
-        appinit: SDL_AppInit_func,
-        appiter: SDL_AppIterate_func,
-        appevent: SDL_AppEvent_func,
-        appquit: SDL_AppQuit_func,
-    ) -> SDL_AppResult;
-    /// Pumps and dispatches queued events, then runs `appiter` unless the app is quitting.
-    fn SDL_IterateMainCallbacks(pump_events: bool) -> SDL_AppResult;
-    /// Removes the event watch, runs `appquit` and shuts SDL down.
-    fn SDL_QuitMainCallbacks(result: SDL_AppResult);
-}
 
 const _: () = assert!(
     SDL_VERSION == SDL_VERSIONNUM(3, 4, 18),

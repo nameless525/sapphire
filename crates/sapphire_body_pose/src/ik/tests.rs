@@ -1044,6 +1044,12 @@ fn looking_fades_in_and_out_from_the_pose() {
     let fade_ticks = (LookSettings::default().fade / TICK).ceil() as usize;
     looking(&mut pose, &mut ik, Some(target), 1.0, TICK);
     let early = head_forward(&pose);
+    let fade = ik.look().unwrap().fade();
+    for dt in [-1.0, f32::NAN, f32::INFINITY] {
+        looking(&mut pose, &mut ik, None, 1.0, dt);
+        assert_eq!(ik.look().unwrap().fade(), fade);
+        assert_eq!(head_forward(&pose), early);
+    }
     let mut last = early;
     for _ in 0..fade_ticks {
         looking(&mut pose, &mut ik, Some(target), 1.0, TICK);

@@ -55,8 +55,10 @@ pub struct AuthoredHeadLook {
 
 impl AuthoredHeadLook {
     /// Starts an authored neck/head control envelope, leaving eyes under the existing IK policy.
+    /// Nonfinite retention leaves procedural look in full control.
     pub fn new(movement: Name, retained: f32, source_ticks: [f32; 4]) -> Self {
-        Self { movement, retained: retained.clamp(0.0, 1.0), source_ticks, last: None, outgoing: None }
+        let retained = if retained.is_finite() { retained.clamp(0.0, 1.0) } else { 0.0 };
+        Self { movement, retained, source_ticks, last: None, outgoing: None }
     }
 
     /// Move whose authored source position drives the envelope.

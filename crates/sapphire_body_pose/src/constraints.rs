@@ -61,6 +61,7 @@ impl Constraints {
 
     /// Orders a rig's actual read/write dependencies. Roll and rotation read their source's local
     /// rotation; aim also reads model-space positions and the destination parent's orientation.
+    /// Nonfinite weights contribute zero rotation.
     /// `parents` must be a valid skeleton hierarchy. Out-of-range constraints are dropped.
     pub fn try_new(parents: &[u16], constraints: &[Constraint]) -> Result<Self, ConstraintCycle> {
         let count = parents.len();
@@ -111,7 +112,7 @@ impl Constraints {
             steps.push(Step {
                 joint: constraint.joint,
                 source: constraint.source,
-                weight: constraint.weight.clamp(0.0, 1.0),
+                weight: if constraint.weight.is_finite() { constraint.weight.clamp(0.0, 1.0) } else { 0.0 },
                 kind: constraint.kind,
                 chain: start..chains.len() as u32,
             });
@@ -301,6 +302,17 @@ mod tests {
         for math in [PoseMath::Legacy, PoseMath::Pinned] {
             assert!(twist(rotation, Vec3::X, math).abs_diff_eq(Quat::from_rotation_x(0.6), 1e-6));
             assert!(twist(Quat::from_rotation_z(0.8), Vec3::X, math).abs_diff_eq(Quat::IDENTITY, 1e-6));
+        }
+    }
+
+    #[test]
+    fn rig_weights_are_bounded_and_nonfinite_weights_are_inactive() {
+        for (weight, expected) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (-1.0, 0.0), (2.0, 1.0)] {
+            let joint = Constraint { joint: 1, source: 0, weight, kind: ConstraintKind::Rotation };
+            assert_eq!(Constraints::new(&[NO_PARENT, 0], &[joint]).steps[0].weight, expected);
+            let mut head =
+                crate::AuthoredHeadLook::new(sapphire_core::Name::new("jab"), weight, [0.0, 1.0, 2.0, 3.0]);
+            assert_eq!(head.weight(1.0, Some((1, 1.0)), false), 1.0 - expected);
         }
     }
 

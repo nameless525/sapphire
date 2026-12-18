@@ -293,6 +293,7 @@ impl LookAt {
         head_weight: f32,
     ) {
         self.fade_goal = 0.0;
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
         let fresh = self.fade == 0.0;
         let weight = weight.clamp(0.0, 1.0);
         if fresh && (target.is_none() || weight == 0.0) {

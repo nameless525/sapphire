@@ -221,8 +221,9 @@ impl Share {
         if !(self.tau > 0.0 && self.tau.is_finite()) {
             return Some(0.0);
         }
-        // The share passes the line on its way to the target, so both differences share a sign.
-        let at = self.tau * ((self.from - self.target) / (line - self.target)).ln();
+        // A target on or just beyond the line crosses when the share snaps to it.
+        let distance = (line - self.target).abs().max(ARRIVES);
+        let at = self.tau * ((self.from - self.target).abs() / distance).ln();
         Some(at.clamp(0.0, seconds))
     }
 }
@@ -828,6 +829,21 @@ mod tests {
         let slow_mist = Accumulation { wetness: share(0.3, 3_600.0), ..Accumulation::default() };
         let misted = dusty.settle(slow_mist, Temperature::Mild, 600.0);
         assert_eq!(misted.sand, still.sand, "never slower than the wind clears it");
+    }
+
+    #[test]
+    fn puddles_refill_when_the_snow_snaps_to_half_cover() {
+        let snow = Weather { snow: 1.0, ..Weather::DRY };
+        let toward = Accumulation {
+            puddles: share(0.8, 120.0),
+            snow: share(SNOW_COVERS, 600.0),
+            ..Accumulation::default()
+        };
+        let hourly = (0..24).fold(snow, |weather, _| weather.settle(toward, Temperature::Cold, 3600.0));
+        assert_eq!(hourly.puddles, 0.8);
+        for seconds in [86400.0, f64::INFINITY] {
+            assert_eq!(snow.settle(toward, Temperature::Cold, seconds), hourly);
+        }
     }
 
     /// Puddles under snow: past half a cover of snow the puddles drain, and fill again once it has

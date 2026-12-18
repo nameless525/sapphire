@@ -124,13 +124,10 @@ pub const MOST_PICTURE_PIXELS: u64 = 4 * DESKTOP_PICTURE_PIXELS;
 #[must_use]
 pub fn picture_times(window: (u32, u32), scale: u32, most: u32) -> u32 {
     let (width, height) = (window.0.max(1), window.1.max(1));
-    (1..=scale.max(1))
-        .rev()
-        .find(|&scale| {
-            let (wide, tall) = (u64::from(width) * u64::from(scale), u64::from(height) * u64::from(scale));
-            wide <= u64::from(most) && tall <= u64::from(most) && wide * tall <= MOST_PICTURE_PIXELS
-        })
-        .unwrap_or(1)
+    let side_limit = most / width.max(height);
+    let area = u64::from(width) * u64::from(height);
+    let pixel_limit = (MOST_PICTURE_PIXELS / area).isqrt() as u32;
+    scale.min(side_limit).min(pixel_limit).max(1)
 }
 
 /// The render scale a picture `size` pixels big draws at: 1, every pixel drawn, within `budget`; past it, the
@@ -620,12 +617,29 @@ impl Picture {
     /// The encoder's.
     pub fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
         let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&self.pixels)?;
+        encode_png(&mut bytes, self.width, self.height, &self.pixels)?;
         Ok(bytes)
     }
+}
+
+/// Writes `rgba`, tightly packed 8-bit sRGB RGBA rows, as a PNG.
+///
+/// # Errors
+///
+/// Returns the encoder's error, including any failure to finish the file.
+pub fn encode_png(
+    out: impl std::io::Write,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), png::EncodingError> {
+    let mut encoder = png::Encoder::new(out, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    writer.finish()
 }
 
 /// The stage's frame drawn again with no interface, at `scale` times `size`, held at most to what the device
@@ -634,7 +648,7 @@ impl Picture {
 ///
 /// # Errors
 ///
-/// The GPU's, a frame's or the readback's.
+/// An empty or oversized window, or a failure from the GPU, a frame or the readback.
 pub fn take_picture<H: FrameHooks<GameShow>>(
     stage: &mut Stage<GameShow, H>,
     alpha: f32,
@@ -642,12 +656,15 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
     scale: u32,
 ) -> Result<Picture, AppInitError> {
     let most = stage.gpu.device().limits().max_texture_dimension_2d;
+    if size.0 == 0 || size.1 == 0 || size.0.max(size.1) > most {
+        return Err(AppInitError::msg(format!("cannot take a picture at {} × {}", size.0, size.1)));
+    }
     let asked = scale;
     let scale = picture_times(size, scale, most);
     if scale < asked {
         tracing::info!(target: LOG_TARGET, ?size, scale, "the picture is taken smaller than asked, to fit");
     }
-    let (width, height) = (size.0.max(1) * scale, size.1.max(1) * scale);
+    let (width, height) = (size.0 * scale, size.1 * scale);
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let base = stage.quality.tier().resolution.base_scale(size.1);
@@ -861,7 +878,11 @@ mod tests {
         };
         assert_eq!(picture.boxed_down(2).pixels, [65, 65, 66, 255]);
         let png = picture.png().expect("encodes");
-        assert_eq!(&png[1..4], b"PNG");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();
+        assert_eq!(reader.info().srgb, Some(png::SrgbRenderingIntent::Perceptual));
+        let mut pixels = [0; 16];
+        reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(pixels.as_slice(), picture.pixels);
     }
 
     #[test]
@@ -895,6 +916,7 @@ mod tests {
     fn a_picture_is_at_most_twice_4k() {
         const MOST: u32 = 16_384;
         assert_eq!(picture_times((1920, 1080), 2, MOST), 2);
+        assert_eq!(picture_times((1920, 1080), u32::MAX, 3840), 2);
         assert_eq!(picture_times((3840, 2160), 2, MOST), 2, "4K's is 7680 x 4320");
         assert_eq!(picture_times((5120, 2880), 2, MOST), 1, "5K's is taken at its size");
         assert_eq!(picture_times((6016, 3384), 2, MOST), 1);

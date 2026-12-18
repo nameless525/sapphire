@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use game_flow::boot::BootUpdate;
 use game_flow::capture::GameCapture;
-use game_flow::photo::{picture_scale, take_picture};
+use game_flow::photo::{encode_png, picture_scale, take_picture};
 use game_flow::show::GameShow;
 use game_flow::update::Patches;
 use game_ui::menus::PlayerSettings;
@@ -128,12 +128,7 @@ impl Picture {
 
 fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), AppInitError> {
     let file = BufWriter::new(File::create(path)?);
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
-    encoder.write_header()?.write_image_data(rgba)?;
-    Ok(())
+    encode_png(file, width, height, rgba).map_err(AppInitError::msg)
 }
 
 #[cfg(test)]

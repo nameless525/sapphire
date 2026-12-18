@@ -130,6 +130,9 @@ impl Walk {
                 let (clock, tool) = stage_state(stage);
                 let found = self.found.as_ref().map(|(clock, tool, _)| (clock.clone(), tool.clone()));
                 self.stepped = found.is_some_and(|found| found.0 != clock && found.1 != tool);
+                for empty in [(0, SIZE.1), (SIZE.0, 0)] {
+                    assert!(take_picture(stage, 1.0, empty, 1).is_err());
+                }
                 let one = picture(stage, 1, self);
                 let two = picture(stage, 2, self);
                 self.pictures = one.zip(two);

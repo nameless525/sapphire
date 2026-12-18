@@ -1550,7 +1550,6 @@ dependencies = [
  "game_combat",
  "game_flow",
  "game_ui",
- "png",
  "profiling",
  "sapphire_assets",
  "sapphire_audio",

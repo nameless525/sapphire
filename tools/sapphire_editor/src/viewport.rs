@@ -356,7 +356,7 @@ impl OutsideView {
         Self {
             focus: camera.position + forward * Self::DISTANCE,
             yaw: (-forward.x).atan2(-forward.z),
-            pitch: (-forward.y).clamp(-1.0, 1.0).asin(),
+            pitch: (-forward.y).atan2(forward.x.hypot(forward.z)),
             distance: Self::DISTANCE,
             fov_y: 2.0 * (1.0 / camera.proj.y_axis.y).atan(),
         }
@@ -375,7 +375,7 @@ impl OutsideView {
     }
 
     /// The view of a camera key (M6 T16b): from its eye, at its look-at, with its field of view. Its roll is the
-    /// stage's to turn ([`ViewShow::roll`]).
+    /// stage's to turn ([`ViewShow::roll_degrees`]).
     #[must_use]
     pub fn of_key(key: &CameraKey) -> Self {
         let (eye, look_at) = (Vec3::from(key.eye), Vec3::from(key.look_at));
@@ -383,7 +383,7 @@ impl OutsideView {
         Self {
             focus: look_at,
             yaw: (-forward.x).atan2(-forward.z),
-            pitch: (-forward.y).clamp(-1.0, 1.0).asin(),
+            pitch: (-forward.y).atan2(forward.x.hypot(forward.z)),
             distance: eye.distance(look_at),
             fov_y: key.fov_degrees.to_radians(),
         }
@@ -487,10 +487,8 @@ pub struct ViewShow {
     pub view: Option<Frustum>,
     /// A screen over it all.
     pub screen: Option<ScreenStack>,
-    /// How far the outside view turns about where it looks, in radians about its backward, as the fight's camera
-    /// turns a shot's roll ([`sapphire_stage::orbit::OrbitCamera::set_shake`]): a pilot's keeps the timeline's
-    /// (M6 T16b), and any other view is upright.
-    pub roll: f32,
+    /// A pilot keeps the timeline key's roll in degrees about its forward. Other views are upright.
+    pub roll_degrees: f32,
     /// The camera key selected while piloting, drawn with its targets (M6 T16b).
     pub shot: Option<ShotMarks>,
 }
@@ -615,8 +613,9 @@ impl SceneShow for ViewShow {
         self.fight.present(scene, alpha, aspect);
         if let Some(view) = &self.outside {
             let mut camera = scene.camera_mut();
-            camera.set_view(view.eye(), view.forward(), view.fov_y);
-            camera.set_shake(Vec3::new(0.0, 0.0, self.roll), Vec3::ZERO);
+            let eye = view.eye();
+            camera.set_pose(eye, sapphire_sequencer::looking(eye, view.focus, self.roll_degrees), view.fov_y);
+            camera.set_shake(Vec3::ZERO, Vec3::ZERO);
         }
         self.view = aspect
             .map(|aspect| Frustum::of(ViewCamera::of(&scene.camera().camera_data(aspect)).view_projection()));
@@ -936,7 +935,7 @@ pub struct TimelineShown {
 /// from with [`play_frames`].
 pub fn play_timeline(stage: &mut Stage<ViewShow>, timeline: Arc<Timeline>) {
     stage.show.outside = None;
-    stage.show.roll = 0.0;
+    stage.show.roll_degrees = 0.0;
     stage.show.shot = None;
     stage.show.fight.show.play_timeline(timeline, Origin::default());
 }
@@ -2051,13 +2050,7 @@ impl StageView {
             Some((piloted, view)) if piloted == id => view,
             _ => self.pilot.insert((id, OutsideView::of_key(&held))).1,
         };
-        // And its roll, about the pilot's own view as the arena's director turns a timeline's:
-        // `sapphire_sequencer::shake_roll`, from the upright the stage's camera looks with.
-        let roll = sapphire_sequencer::shake_roll(sapphire_sequencer::looking(
-            view.eye(),
-            view.focus,
-            held.roll_degrees,
-        ));
+        let roll = held.roll_degrees;
         let show = &mut stage.show;
         let marks = key.zip(pane.camera).map(|((_, key), camera)| {
             let role = key.focus.as_ref().and_then(|focus| match &focus.on {
@@ -2069,8 +2062,8 @@ impl StageView {
         if marks.is_some() {
             sapphire_core::debug_draw::set_enabled(true);
         }
-        if show.outside != Some(view) || show.roll != roll || show.shot != marks {
-            (show.outside, show.roll, show.shot) = (Some(view), roll, marks);
+        if show.outside != Some(view) || show.roll_degrees != roll || show.shot != marks {
+            (show.outside, show.roll_degrees, show.shot) = (Some(view), roll, marks);
             self.settling = SETTLING_FRAMES;
         }
         self.piloted = true;
@@ -2610,14 +2603,12 @@ mod tests {
     use crate::markers::{ObjectKind, SELECTED, ZoneObject, keyed};
 
     /// A rolled camera key's frustum (M6 T16b) is drawn where the camera the key cuts to frames: each corner the
-    /// marks draw lands on that corner of the camera's own frame, turned by the shake the arena's director turns a
-    /// timeline's roll into ([`sapphire_sequencer::shake_roll`]). The shake's turn is a small angle's, so a roll of
-    /// a few degrees is matched to a few thousandths of the frame.
+    /// marks draw lands on that corner of the camera's own frame.
     #[test]
     fn a_rolled_keys_frustum_is_drawn_at_its_cameras_corners() {
         let (eye, look_at) = (Vec3::new(1.0, 1.6, -3.0), Vec3::new(0.5, 1.2, 2.0));
         let aspect = 1.6;
-        for roll in [-4.0, -3.0, 0.0, 6.0] {
+        for roll in [-90.0, -4.0, -3.0, 0.0, 6.0, 90.0] {
             let key = CameraKey {
                 at: 0.0,
                 eye: eye.to_array(),
@@ -2629,9 +2620,7 @@ mod tests {
             };
             let marks = ShotMarks { key, aspect, arrows: Vec::new(), distance: None, role_head: None };
             let mut camera = OrbitCamera::shot(Vec3::ZERO, 0.0, 0.0, 5.0, 0.8);
-            camera.set_view(eye, look_at - eye, 35.0_f32.to_radians());
-            let shake = sapphire_sequencer::shake_roll(sapphire_sequencer::looking(eye, look_at, roll));
-            camera.set_shake(Vec3::new(0.0, 0.0, shake), Vec3::ZERO);
+            camera.set_pose(eye, sapphire_sequencer::looking(eye, look_at, roll), 35.0_f32.to_radians());
             let data = camera.camera_data(aspect);
             let expected =
                 [Vec2::new(-1.0, -1.0), Vec2::new(1.0, -1.0), Vec2::new(1.0, 1.0), Vec2::new(-1.0, 1.0)];

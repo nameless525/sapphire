@@ -513,7 +513,7 @@ pub fn looking(eye: Vec3, at: Vec3, roll: f32) -> Quat {
 /// looks with (`OrbitCamera::camera_data` looks with world up, +Y). Away from straight up or down that is the upright
 /// [`looking`] rolls from, so a shot of `roll` degrees gives minus `roll` in radians, away from a turn of half a
 /// circle; within a few degrees of vertical, where [`looking`] rolls from +Z's, it is what turns +Y's upright onto
-/// the shot. The one reckoning the arena's director and the editor's pilot share (M6 T16b).
+/// the shot. To preserve a full shot at a pole, pass its rotation directly to the camera.
 #[must_use]
 pub fn shake_roll(rotation: Quat) -> f32 {
     let forward = rotation * Vec3::Z;

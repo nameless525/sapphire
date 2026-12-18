@@ -49,8 +49,8 @@
 //!   (`sapphire_camera::CameraFrame::bystanders`). The player's lock-on button holds the line to it,
 //!   through the director's own rig
 //!   ([`ArenaActors::set_lock_on`]). Shakes are the director's own calls too, for E3, made on
-//!   [`ArenaCamera::director`], which [`ArenaActors::director`] hands to `crate::cues`. `OrbitCamera::set_view`
-//!   keeps the view upright, so a shake's roll goes through `OrbitCamera::set_shake` ([`roll_of`]).
+//!   [`ArenaCamera::director`], which [`ArenaActors::director`] hands to `crate::cues`. The full pose,
+//!   including roll, goes to [`OrbitCamera::set_pose`].
 //! - **Moves (G2, O3, in) and hits (G3):** `arena-fight` loads the player's real moves and the
 //!   `arena` scenario the test moves, and both aim warps, so a script's `Buttons` start them; the script
 //!   `arena-walk` (`content/inputs/`) presses only jump. Hits ask the simulation's `PhysicsWorld`, in
@@ -898,12 +898,6 @@ fn blow_from(hit: &HitCue, by: Option<Vec3>, actor: &ActorView) -> Vec2 {
     // A character at yaw 0 faces +Z, its left +X.
     let own = Quat::from_rotation_y(-actor.yaw) * world;
     Vec2::new(own.x, own.z)
-}
-
-/// How far a view is turned about where it looks, from upright, as [`OrbitCamera::set_shake`] takes it:
-/// radians about its backward: [`sapphire_sequencer::shake_roll`], which the editor's pilot shares (M6 T16b).
-fn roll_of(rotation: Quat) -> f32 {
-    sapphire_sequencer::shake_roll(rotation)
 }
 
 /// Whether `view` is someone to fight, for someone of `side`: up, and not of that side.
@@ -2094,8 +2088,8 @@ impl ArenaActors {
             };
             let pose = camera.director.update(&frame, &self.ground.world);
             let mut view = world.resource_mut::<OrbitCamera>();
-            view.set_view(pose.eye, pose.forward(), pose.fov_y);
-            view.set_shake(Vec3::new(0.0, 0.0, roll_of(pose.rotation)), Vec3::ZERO);
+            view.set_pose(pose.eye, pose.rotation, pose.fov_y);
+            view.set_shake(Vec3::ZERO, Vec3::ZERO);
         }
     }
 
@@ -3029,18 +3023,6 @@ mod tests {
         assert_eq!(hurt.player.hp, player.health() as f32 / 300.0);
         assert_eq!(hurt.player.hp_points, Some(player.health()));
         assert_eq!(hurt.player.poise, player.poise() as f32 / player.max_poise() as f32);
-    }
-
-    /// A view's roll, read back: nothing for an upright one, and either way for one that's turned.
-    #[test]
-    fn a_shakes_roll_is_read_about_the_views_backward() {
-        let upright = Quat::from_rotation_y(0.7) * Quat::from_rotation_x(-0.3);
-        assert!(roll_of(upright).abs() < 1e-5, "{}", roll_of(upright));
-        for roll in [0.04, -0.04] {
-            // The view's backward is -forward, and +Z is where a pose looks.
-            let turned = upright * Quat::from_rotation_z(-roll);
-            assert!((roll_of(turned) - roll).abs() < 1e-5, "{} against {roll}", roll_of(turned));
-        }
     }
 
     /// The soft lock's choice is what the camera frames: the first warrior before a fight says, then who

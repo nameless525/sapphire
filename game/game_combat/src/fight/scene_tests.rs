@@ -1157,8 +1157,32 @@ fn a_new_fight_cuts_the_view_once_and_a_swap_doesnt() {
     assert!(swapping.simulation().party().swaps() > 0, "it swapped");
 }
 
-/// A shake's roll, which `OrbitCamera::set_view` can't take, reaches the frame's view: everything
-/// sums on the director's pose, so the roll is read back off it.
+#[test]
+fn the_packet_keeps_the_directors_pose_through_the_pole_and_large_rolls() {
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    for (z, roll) in [(20.0, 0.0), (19.999, -30.0), (20.001, 30.0), (25.0, 90.0), (25.0, -90.0)] {
+        let mut timeline = square_look();
+        let track = Arc::make_mut(&mut timeline).presentation.camera.as_mut().expect("camera");
+        track.blend_in = 0.0;
+        for key in &mut track.keys {
+            key.eye = [30.0, 3.0, 20.0];
+            key.look_at = [30.0, 0.0, z];
+            key.roll_degrees = roll;
+        }
+        scene.show.play_timeline(timeline, Origin::default());
+        scene.drive_arena_camera(1.0 / 60.0, Vec2::ZERO, 0.0);
+        let data = scene.frame_packet(1.0, Some((640, 360))).main_view().expect("view").camera;
+        scene.end_frame();
+        let arena = scene.show.arena.as_mut().expect("arena");
+        assert_eq!(arena.takeover_weight(), 1.0);
+        let pose = arena.director().expect("director").pose();
+        assert!(data.view.inverse().is_finite());
+        assert_eq!(data.position, pose.eye);
+        assert!(data.view.abs_diff_eq(pose.view(), 1e-5));
+    }
+}
+
+/// The director's shake rolls the view the frame draws.
 #[test]
 fn a_directors_shake_rolls_the_view_the_frame_draws() {
     let (mut scene, _) = arena_stage(ArenaShot::Director);

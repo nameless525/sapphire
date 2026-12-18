@@ -668,9 +668,14 @@ pub(crate) fn edit_terrain(world: &mut World, cells: &[TerrainCellEdit]) -> Resu
         let earlier = characters.edited.iter().position(|edited| Arc::ptr_eq(&edited.now, &field.heights));
         records.push((cell, earlier, field.clone()));
     }
+    let original = (characters.before_edits.is_none() && !records.is_empty())
+        .then(|| Box::new(characters.physics().statics_copy()));
     let replaced = replace_terrain_cells(characters.physics_mut(), cells)?;
     if replaced == 0 {
         return Ok(0);
+    }
+    if original.is_some() {
+        characters.before_edits = original;
     }
     for (cell, earlier, cooked) in records {
         let Some((_, field, _)) = cell_field(characters.physics(), cell) else { continue };
@@ -1291,6 +1296,59 @@ mod terrain_tests {
     /// Where `actor` stands.
     fn feet(sim: &crate::Simulation, actor: ActorId) -> Vec3 {
         sim.actor(actor).expect("alive").position
+    }
+
+    #[test]
+    fn live_heights_and_holes_survive_reentry_but_expire_on_departure() {
+        for (metres, hole) in [(1.0, false), (-1.0, false), (0.0, true)] {
+            let (mut sim, profile, mut edit) = flat_terrain_run(metres);
+            if hole {
+                edit.holes.fill(!0);
+            }
+            let cooked = sim.physics().statics_digest();
+            let floor = |sim: &crate::Simulation, x| sim.physics().floor_below(Vec3::new(x, 60., 8.), 64.);
+            let level = floor(&sim, 24.).unwrap();
+            let position = Vec3::new(24., level, 8.);
+            let [home, away] = [1, 2].map(|id| {
+                let ground = ZoneGround {
+                    asset: AssetId::from_bytes([id; 16]),
+                    pack: String::new(),
+                    digest: cooked,
+                    physics: sim.physics().statics_copy(),
+                    navigation: None,
+                    spawners: vec![SimSpawner { id: 1, position, yaw: 0. }],
+                    cooked: Vec::new(),
+                    zone: None,
+                    tables: 0,
+                };
+                ZoneEntry { zone: sim.add_zone(ground).unwrap(), spawner: 0 }
+            });
+            let player = sim
+                .spawn(crate::ActorSpawn { position, controller: Some(profile), ..Default::default() })
+                .unwrap();
+            sim.enter_zone(home, player).unwrap();
+            sim.edit_terrain(std::slice::from_ref(&edit)).unwrap();
+            sim.edit_terrain(&[edit]).unwrap();
+            let changed = sim.physics().statics_digest();
+            assert_ne!(changed, cooked);
+            sim.enter_zone(home, player).unwrap();
+            assert_eq!(sim.physics().statics_digest(), changed);
+            assert_eq!(floor(&sim, 8.), Some(level));
+            if hole {
+                assert_eq!(floor(&sim, 24.), None);
+            } else {
+                assert!((feet(&sim, player).y - level - metres).abs() < 0.01);
+            }
+            sim.enter_zone(away, player).unwrap();
+            assert!(sim.world().resource::<CharacterWorld>().edited.is_empty());
+            sim.enter_zone(home, player).unwrap();
+            for _ in 0..=30 {
+                assert_eq!(sim.physics().statics_digest(), cooked);
+                assert_eq!(floor(&sim, 24.), Some(level));
+                assert!((feet(&sim, player).y - level).abs() < 0.01);
+                sim.step(&crate::TickActions::NEUTRAL);
+            }
+        }
     }
 
     /// M6 W14d (a fix after its third review): after a raise, everything placed at the cook's height on the cell

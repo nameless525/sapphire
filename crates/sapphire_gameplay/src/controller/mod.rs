@@ -625,6 +625,9 @@ pub struct CharacterWorld {
     /// stands its actor on ([`crate::zone::on_edited_ground`]). Empty in any simulation no live edit reached, so
     /// in every replay; no checksum reads it.
     pub(crate) edited: Vec<crate::zone::EditedCell>,
+    /// The untouched statics while the current zone has live terrain. A departure shelves these
+    /// with the zone, matching the renderer which drops unsaved brush strokes on departure.
+    pub(crate) before_edits: Option<Box<PhysicsWorld>>,
 }
 
 impl CharacterWorld {
@@ -638,6 +641,7 @@ impl CharacterWorld {
             swims_started: 0,
             last_time: Duration::ZERO,
             edited: Vec::new(),
+            before_edits: None,
         }
     }
 
@@ -691,12 +695,17 @@ impl CharacterWorld {
             return Err(PhysicsWorldError::TooSmall { capacity: physics.body_capacity(), needed });
         }
         self.physics = physics;
+        self.before_edits = None;
         self.edited.clear();
         Ok(())
     }
 
     /// Trades the world's statics for those of `zone`, its bodies staying.
     pub(crate) fn swap_statics(&mut self, zone: &mut PhysicsWorld) {
+        if let Some(mut original) = self.before_edits.take() {
+            self.physics.swap_statics(&mut original);
+            self.edited.clear();
+        }
         self.physics.swap_statics(zone);
     }
 

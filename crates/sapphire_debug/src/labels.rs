@@ -33,10 +33,21 @@ pub(crate) fn paint(ctx: &egui::Context, camera: &CameraData, labels: &[DebugLab
 /// Where `label`'s point lands on a screen of `size` points, or `None` behind the camera.
 fn project(clip_from_world: Mat4, label: &DebugLabel, size: Vec2) -> Option<Pos2> {
     let clip = clip_from_world * label.position.extend(1.0);
-    (clip.w > 0.0).then(|| {
-        let (x, y) = (clip.x / clip.w, clip.y / clip.w);
-        Pos2::new((x * 0.5 + 0.5) * size.x, (0.5 - y * 0.5) * size.y)
-    })
+    if !clip.is_finite() || clip.w <= 0.0 {
+        return None;
+    }
+    let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+    let point = Pos2::new((x * 0.5 + 0.5) * size.x, (0.5 - y * 0.5) * size.y);
+    // The backing extends one point left. Allow several em per byte on the other side to
+    // retain overhanging text, tabs and multiple lines without shaping anything first.
+    let reach = FONT_SIZE * 4.0 * (label.text.as_str().len() + 1) as f32;
+    let left = point.x + OFFSET;
+    (point.is_finite()
+        && left - 1.0 < size.x
+        && left + reach > 0.0
+        && point.y + reach > 0.0
+        && point.y - reach < size.y)
+        .then_some(point)
 }
 
 pub(crate) fn color(color: Color) -> Color32 {
@@ -72,6 +83,15 @@ mod tests {
         let up_right = at(Vec3::new(1.0, 1.0, 0.0)).expect("in front of the camera");
         assert!(up_right.x > 400.0, "{up_right:?}");
         assert!(up_right.y < 200.0, "screen rows grow downward: {up_right:?}");
+    }
+
+    #[test]
+    fn far_offscreen_labels_skip_layout_but_left_edge_text_survives() {
+        assert!(at(Vec3::X * 100.0).is_none());
+        assert!(at(Vec3::Y * 100.0).is_none());
+        assert!(at(Vec3::NAN).is_none());
+        let edge = Vec3::X * (-10.0 * 0.5_f32.tan() - 0.1);
+        assert!(at(edge).is_some_and(|point| point.x < 0.0));
     }
 
     #[test]

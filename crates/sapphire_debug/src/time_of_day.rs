@@ -32,7 +32,7 @@ use egui::{Color32, Mesh, Rect, RichText, Sense, Stroke, TextureHandle, TextureO
 use sapphire_math::Vec3;
 use sapphire_math::color::linear_to_srgb;
 use sapphire_render::{CharacterGi, CharacterInstance, CharacterLighting, DirectionalLight, SkyDisc};
-use sapphire_world::tod::{DAY_HOURS, TimeOfDay, TodFrame, TodLook};
+use sapphire_world::tod::{DAY_HOURS, TimeOfDay, TodFrame, TodLook, TodTimeline};
 
 use crate::budget::format_ms;
 
@@ -93,13 +93,31 @@ impl TodControls {
 /// The panel's state across frames.
 #[derive(Default)]
 pub(crate) struct TodPanel {
-    /// The day strip's colors and the timeline they were made from (its address and revision).
-    strip: Option<((usize, u64), Vec<StripColumn>)>,
+    /// A replacement world can reuse both the timeline address and revision. Keep the actual keys.
+    strip: Option<(TodTimeline, Vec<StripColumn>)>,
     /// The preview, and its texture in the egui context that drew it last.
     preview: Option<(PreviewInputs, TextureHandle)>,
 }
 
 impl TodPanel {
+    fn update_strip(&mut self, source: &TodTimeline) {
+        if self.strip.as_ref().is_none_or(|(made_from, _)| made_from != source) {
+            let columns = (0..STRIP_COLUMNS)
+                .map(|column| {
+                    let hours = (column as f32 + 0.5) * DAY_HOURS / STRIP_COLUMNS as f32;
+                    let look = source.evaluate(hours);
+                    let key = look.key_light();
+                    StripColumn {
+                        zenith: display(look.sky.zenith, look.exposure),
+                        horizon: display(look.sky.horizon, look.exposure),
+                        key: display(key.color * key.intensity, look.exposure),
+                    }
+                })
+                .collect();
+            self.strip = Some((source.clone(), columns));
+        }
+    }
+
     /// Forgets what belongs to the egui context: the overlay replaced it (after device loss),
     /// and a texture handle only means something to the context that made it. The preview is
     /// made again in the new one when next drawn (DT-004).
@@ -190,22 +208,7 @@ pub(crate) fn panel(
 
 /// The day strip: the base timeline over 24 hours, scrubbed by clicking or dragging.
 fn day_strip(ui: &mut Ui, state: &mut TodPanel, controls: &mut TodControls, tod: &TimeOfDay) {
-    let source = (std::ptr::from_ref(tod.timeline()) as usize, tod.revision());
-    if state.strip.as_ref().is_none_or(|(made_from, _)| *made_from != source) {
-        let columns = (0..STRIP_COLUMNS)
-            .map(|column| {
-                let hours = (column as f32 + 0.5) * DAY_HOURS / STRIP_COLUMNS as f32;
-                let look = tod.timeline().evaluate(hours);
-                let key = look.key_light();
-                StripColumn {
-                    zenith: display(look.sky.zenith, look.exposure),
-                    horizon: display(look.sky.horizon, look.exposure),
-                    key: display(key.color * key.intensity, look.exposure),
-                }
-            })
-            .collect();
-        state.strip = Some((source, columns));
-    }
+    state.update_strip(tod.timeline());
     let Some((_, columns)) = &state.strip else { return };
 
     let width = ui.available_width().max(240.0);
@@ -691,6 +694,27 @@ mod tests {
         let mut world = ScaledClock::new();
         let clock = world.new_local_clock();
         (world, TimeOfDay::new(default_day(), clock, 10.0).expect("complete"))
+    }
+
+    #[test]
+    fn the_day_strip_tracks_an_in_place_world_replacement() {
+        let (mut world, mut tod) = time_of_day();
+        let mut panel = TodPanel::default();
+        panel.update_strip(tod.timeline());
+        let colors = |panel: &TodPanel| {
+            panel.strip.as_ref().unwrap().1.iter().map(|col| col.zenith).collect::<Vec<_>>()
+        };
+        let before = colors(&panel);
+        let mut keys = tod.timeline().keys().to_vec();
+        for key in &mut keys {
+            key.sky = Some(Default::default());
+        }
+        tod = TimeOfDay::new(TodTimeline::new(keys).unwrap(), world.new_local_clock(), 10.0).unwrap();
+        panel.update_strip(tod.timeline());
+        assert_ne!(before, colors(&panel));
+        let storage = panel.strip.as_ref().unwrap().1.as_ptr();
+        panel.update_strip(tod.timeline());
+        assert_eq!(panel.strip.as_ref().unwrap().1.as_ptr(), storage);
     }
 
     #[test]

@@ -362,7 +362,7 @@ pub enum Motion {
         clip: String,
         #[serde(default)]
         looping: bool,
-        /// A sync group whose phase it plays at.
+        /// A sync group whose phase it plays at. Requires a looping clip.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sync: Option<String>,
     },
@@ -415,6 +415,14 @@ pub struct Blend2D {
     /// Authored starts and stops over the blend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footwork: Option<Footwork>,
+}
+
+fn valid_rate([low, high]: [f32; 2]) -> bool {
+    low.is_finite() && high.is_finite() && 0.0 < low && low <= high
+}
+
+fn valid_speeds([low, high]: [f32; 2]) -> bool {
+    low.is_finite() && high.is_finite() && low >= 0.0 && high > low
 }
 
 pub(crate) fn default_rate() -> [f32; 2] {

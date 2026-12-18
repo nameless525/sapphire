@@ -282,6 +282,10 @@ fn a_cooked_program_reads_back_the_same_and_damage_is_refused() {
         matches!(GraphProgram::read(&cooked), Err(GraphError::Damaged(_)))
     };
     assert!(damaged(&|bad| bad.ops[0] = PoseOp::Clip { clip: 99, looping: false, sync: None, into: 0 }));
+    assert!(damaged(&|bad| bad.ops[4] = PoseOp::Clip { clip: 0, looping: false, sync: Some(0), into: 0 }));
+    assert!(damaged(&|bad| bad.blends[0].rate = [2.0, 0.5]));
+    assert!(damaged(&|bad| bad.samples[0].phase = f32::NAN));
+    assert!(damaged(&|bad| bad.entries[0].moving[0].fade = [0.6, 0.6]));
     assert!(damaged(&|bad| bad.layers.len += 1));
     assert!(damaged(&|bad| bad.conditions[0] = ConditionOp::And));
     assert!(damaged(&|bad| bad.conditions[0] = ConditionOp::Truth(40)));
@@ -451,6 +455,12 @@ fn refusals_name_the_path_of_what_they_refuse() {
             r#"y: "velocity_x""#,
             r#"machines["locomotion"].states["ground"].plays.y"#,
             "two parameters",
+        ),
+        (
+            r#"clip: "fall", looping: true"#,
+            r#"clip: "fall", looping: false, sync: Some("feet")"#,
+            r#"machines["air"].states["fall"].plays.sync"#,
+            "looping clip",
         ),
         (
             r#"sync: Some("feet")"#,

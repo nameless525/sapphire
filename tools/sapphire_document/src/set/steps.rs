@@ -382,7 +382,7 @@ impl DocumentSet {
             self.prune_steps();
             if let Some(key) = movement {
                 for (id, _) in &parts {
-                    self.files.get_mut(id).expect("joined").pending_moves.insert(key);
+                    self.files.get_mut(id).expect("joined").cross_layer_move(key);
                 }
             }
             self.steps.push(SetStep { label, parts, bound, movement, waiting: Vec::new() });
@@ -534,11 +534,7 @@ impl DocumentSet {
         for (other, _) in &step.parts {
             self.own(*other, redo);
             if let Some(key) = step.movement {
-                // Undo and Redo both cross the same boundary, reversing this part's save state.
-                let moves = &mut self.files.get_mut(other).expect("held").pending_moves;
-                if !moves.remove(&key) {
-                    moves.insert(key);
-                }
+                self.files.get_mut(other).expect("held").cross_layer_move(key);
             }
         }
         Ok(Took::Step)

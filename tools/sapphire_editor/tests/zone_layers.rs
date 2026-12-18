@@ -1009,6 +1009,31 @@ fn moving_through_a_clean_layer_keeps_both_undo_steps_across_recovery() {
 }
 
 #[test]
+fn an_unrelated_offer_cannot_replace_a_clean_intermediate_layer() {
+    let files = Files::new("competing_layer");
+    let journal = files.dir.0.join("journal");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(
+        &mut editor,
+        r#"Open("z/dressing.zonelayer.ron"), SetProperty(path:"instances[0].at[0]",value:"-7.0")"#,
+    );
+    drop(editor);
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    let other = editor.journal().expect("journal").offer(&files.dressing).expect("other edit").key.clone();
+    files.run(
+        &mut editor,
+        r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron")),
+        MoveToLayer(Some("lights/night.zonelayer.ron"))"#,
+    );
+    editor.run(Command::RecoverOffer(other.clone())).expect_err("the layer holds two pending moves");
+    files.run(&mut editor, "SaveAll");
+    assert_eq!(files.layer(&files.night).placements[0].id, "post");
+    assert!(editor.journal().expect("journal").by_key(&other).is_some());
+}
+
+#[test]
 fn branching_after_undoing_a_saved_move_cannot_discard_one_side() {
     for movement in [
         r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,

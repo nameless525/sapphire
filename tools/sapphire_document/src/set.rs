@@ -685,6 +685,14 @@ struct OpenFile {
 }
 
 impl OpenFile {
+    /// Applying, undoing or redoing the same move reverses this file's save state.
+    /// A binary stroke can share the gesture, but only text entries carry move IDs.
+    fn cross_layer_move(&mut self, key: AssetId) {
+        if self.document.as_text().is_some() && !self.pending_moves.remove(&key) {
+            self.pending_moves.insert(key);
+        }
+    }
+
     fn pending_recovery(&self) -> bool {
         match self.recovery {
             Recovery::None => false,
@@ -1463,7 +1471,7 @@ impl DocumentSet {
         };
         let id = entry.id;
         if let Some(open) = self.files.get(&id)
-            && open.document.is_dirty()
+            && (open.document.is_dirty() || self.bridges_moves(id))
         {
             return Err(SetError::OpenWithEdits { path: open.path.clone() });
         }

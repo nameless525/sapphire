@@ -160,6 +160,40 @@ fn the_test_terrain_cooks_in_a_zone_on_both_cooks_with_one_simulation() {
 }
 
 #[test]
+fn split_layer_textures_are_assembled_once_on_a_miss_and_never_on_a_hit() {
+    let png = |red| {
+        let mut bytes = io::Cursor::new(Vec::new());
+        ::image::RgbaImage::from_pixel(256, 256, ::image::Rgba([red, 40, 160, 255]))
+            .write_to(&mut bytes, ::image::ImageFormat::Png)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let (tree, files) = terrain_tree("terrain-layer-cache", "", |files| {
+        for file in files.iter_mut().filter(|file| file.path.ends_with("_albedo.png")) {
+            file.bytes = png(75);
+        }
+    });
+    let table = id_of(&files, ".terrainlayers.ron");
+    let albedo = files.iter().find(|file| file.path.ends_with("_albedo.png")).unwrap();
+    let run = |assemblies, status| {
+        LAYER_ASSEMBLIES.set(0);
+        let report = cook_on(&tree, Cook::Desktop, "desktop", 1).unwrap();
+        assert_eq!(LAYER_ASSEMBLIES.get(), assemblies);
+        let level = by_id(&report, TextureLevel::id(albedo.sidecar.0, 0));
+        let layers = by_id(&report, table);
+        assert_eq!(layers.status, status);
+        (level.key, layers.key, layers.output_hash)
+    };
+    let cold = run(1, CookStatus::Cooked);
+    assert_eq!(cold, run(0, CookStatus::UpToDate));
+    tree.write_at(&tree.content().join("ground").join(&albedo.path), &png(240));
+    let edited = run(1, CookStatus::Cooked);
+    assert_ne!(cold.0, edited.0);
+    assert_ne!(cold.1, edited.1);
+    assert_ne!(cold.2, edited.2);
+}
+
+#[test]
 fn the_terrain_cook_is_the_same_bytes_twice_and_on_one_and_eight_threads() {
     let cook = |name: &str, on: Cook, workers: usize| {
         let (tree, _) = terrain_tree(name, "", |_| {});

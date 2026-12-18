@@ -4122,9 +4122,7 @@ fn cook_source(
         ImportSettings::Variant(_) => cook_variant(path, bytes, assets),
         ImportSettings::Ambience(_) => ambience::cook(bytes)
             .map_err(|source| CookError::Ambience { path: path.to_owned(), source: Box::new(source) }),
-        ImportSettings::TerrainLayers(_) => {
-            cook_terrain_layers(path, bytes, assets, true).map(|(bytes, _)| bytes)
-        }
+        ImportSettings::TerrainLayers(_) => cook_terrain_layers(path, bytes, assets),
         ImportSettings::Effects(_) => effects::cook(bytes)
             .map_err(|source| CookError::Effects { path: path.to_owned(), source: Box::new(source) }),
         ImportSettings::EffectSheet(_) => {
@@ -5146,9 +5144,7 @@ fn source_dependencies(
             variant_inputs(path, bytes()?, assets).map(|inputs| inputs.dependencies)
         }
         // Its textures as this cook made them, each slot's held to one shape (M6 W12a).
-        ImportSettings::TerrainLayers(_) => {
-            cook_terrain_layers(path, bytes()?, assets, false).map(|(_, keys)| keys)
-        }
+        ImportSettings::TerrainLayers(_) => terrain_layer_keys(path, bytes()?, assets),
         // It names effects by name and assets not at all (M6 N1).
         // It names its sheets by their IDs, which must be sheets' (M6 N4a); it reads none of their output.
         ImportSettings::Effects(_) => {
@@ -5722,21 +5718,63 @@ fn cook_variant(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8
     Ok(cooked.into_vec())
 }
 
+/// The table reads the whole texture. The plan already names its contiguous
+/// levels above the tail, so a hit needs no texture reads or array assembly.
+fn terrain_layer_keys(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<Dependency>, CookError> {
+    let error = |source| CookError::TerrainLayers {
+        path: path.to_owned(),
+        cook: assets.cook,
+        source: Box::new(source),
+    };
+    let document = terrain::read_layers(bytes).map_err(error)?;
+    let mut keys = Vec::new();
+    let mut seen = HashSet::new();
+    for id in document.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]) {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(texture) =
+            assets.get(id).filter(|planned| planned.is_texture()).and_then(|_| assets.cooked(id))
+        else {
+            continue; // A missing slot is diagnosed by field when assembling the table.
+        };
+        keys.push(Dependency::Asset { id, key: texture.key });
+        for level in 0..sapphire_assets::texture_level::MAX_LEVELS {
+            let level_id = TextureLevel::id(id, level);
+            let Some(mip) = assets
+                .get(level_id)
+                .filter(|planned| planned.part == Part::Level { texture: id, level })
+                .and_then(|_| assets.cooked(level_id))
+            else {
+                break;
+            };
+            keys.push(Dependency::Asset { id: level_id, key: mip.key });
+        }
+    }
+    if let Some(id) = document.material
+        && let Some(material) =
+            assets.get(id).filter(|planned| planned.is_material()).and_then(|_| assets.cooked(id))
+    {
+        keys.push(Dependency::Asset { id, key: material.key });
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LAYER_ASSEMBLIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Cooks a terrain's layer table against its textures as this cook made them, each slot's held to one size, format
-/// and level count (M6 W12a), and held whole in the table, its tail's levels and every level above (M6 W13b): its
-/// bytes, and the textures', their levels' and its material's keys, which key it. Each layer's albedo's mean (M6
-/// G4d) is taken from its source before compression where `means` asks for it (the cook); keying asks only that
-/// each has a source to take it from, and the albedo's own key covers that source.
-fn cook_terrain_layers(
-    path: &Path,
-    bytes: &[u8],
-    assets: &Assets<'_>,
-    means: bool,
-) -> Result<(Vec<u8>, Vec<Dependency>), CookError> {
+/// and level count (M6 W12a), and held whole in the table, its tail's levels and every level above (M6 W13b).
+/// Take each distinct albedo's mean from its source before compression (M6 G4d). The texture key already
+/// covers that source, so a cache hit needs no decoding or rasterization.
+fn cook_terrain_layers(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vec<u8>, CookError> {
+    #[cfg(test)]
+    LAYER_ASSEMBLIES.set(LAYER_ASSEMBLIES.get() + 1);
     let cook = assets.cook;
     let error = |source| CookError::TerrainLayers { path: path.to_owned(), cook, source: Box::new(source) };
     let document = terrain::read_layers(bytes).map_err(error)?;
-    let mut keys = Vec::new();
     let mut shapes = HashMap::new();
     for id in document.layers.iter().flat_map(|layer| [layer.albedo, layer.normal]) {
         if shapes.contains_key(&id) {
@@ -5751,7 +5789,6 @@ fn cook_terrain_layers(
             read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
         let tail = sapphire_assets::texture::TextureTail::from_ktx2(&texture)
             .map_err(|source| error(LayersCookError::Cooked { id, source }))?;
-        keys.push(Dependency::Asset { id, key: cooked.key });
         // Its levels above the tail, from the largest, then the tail's own.
         let mut whole = Vec::new();
         for level in 0..tail.above {
@@ -5761,7 +5798,6 @@ fn cook_terrain_layers(
             let bytes = read_cooked(cooked)
                 .map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
             whole.extend_from_slice(&TextureLevel::read(&bytes).map_err(|why| unread(why.to_string()))?.data);
-            keys.push(Dependency::Asset { id: level_id, key: cooked.key });
         }
         for level in &tail.texture.levels {
             whole.extend_from_slice(level);
@@ -5777,18 +5813,16 @@ fn cook_terrain_layers(
         let bytes =
             read_cooked(cooked).map_err(|source| CookError::Read { path: cooked.output.clone(), source })?;
         family = Material::read(&bytes).ok().map(|material| material.family);
-        keys.push(Dependency::Asset { id, key: cooked.key });
     }
     let texture = |id| shapes.get(&id).map(|(desc, whole): &(_, Vec<u8>)| (*desc, whole.as_slice()));
     let mut taken = HashMap::new();
     for id in document.layers.iter().map(|layer| layer.albedo) {
         if let std::collections::hash_map::Entry::Vacant(slot) = taken.entry(id) {
-            slot.insert(albedo_mean(id, assets, means)?);
+            slot.insert(albedo_mean(id, assets, true)?);
         }
     }
     let mean = |id| taken.get(&id).copied().flatten();
-    let cooked = terrain::cook_layers(bytes, texture, mean, |_| family).map_err(error)?;
-    Ok((cooked, keys))
+    terrain::cook_layers(bytes, texture, mean, |_| family).map_err(error)
 }
 
 /// The mean colour of texture `id`'s source, linear RGB (M6 G4d): its image imported or its procedural document

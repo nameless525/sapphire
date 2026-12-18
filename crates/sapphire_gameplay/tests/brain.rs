@@ -1085,3 +1085,31 @@ fn every_intent_a_brain_can_press_has_no_button() {
         assert_eq!(shipped.intents()[at as usize].button, None);
     }
 }
+
+#[test]
+fn undoing_an_incompatible_edit_restores_the_enemy_on_restart() {
+    let prepared = replay::PreparedFight::new(false).unwrap();
+    let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+    let live = replay::LiveMoves::default();
+    let start = || prepared.start_resettable(scenario.config, &live).unwrap();
+    let mut fight = start();
+    let id = fight.cast()[1];
+    let set = fight.actor(id).unwrap().moves.set.unwrap();
+    let renamed = WARRIOR.replace(r#""lunge""#, r#""charge""#);
+    let moves = MoveSetDocument::parse(&renamed).unwrap().compile().unwrap();
+    fight.tune_move_set(set, moves).unwrap();
+    assert!(fight.move_library().mind(set).is_none());
+    fight.tune_move_set(set, replay::warrior_moves().unwrap()).unwrap();
+    assert!(fight.move_library().mind(set).is_some());
+    for _ in 0..2 {
+        fight.restart().unwrap();
+        let mut fresh = start();
+        assert_eq!(fight.tables_hash(), fresh.tables_hash());
+        for _ in 0..300 {
+            fight.step(&TickActions::NEUTRAL);
+            fresh.step(&TickActions::NEUTRAL);
+            assert_eq!(fight.checksum(), fresh.checksum());
+        }
+        assert!(fight.actor(id).unwrap().moves.started > 0);
+    }
+}

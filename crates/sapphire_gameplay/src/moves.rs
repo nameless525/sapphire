@@ -198,7 +198,7 @@ pub struct MoveLibrary {
 struct Mind {
     given: EnemyMind,
     hash: u64,
-    fitted: EnemyMind,
+    fitted: Option<EnemyMind>,
 }
 
 fn revision(number: u32, set: MoveSet) -> Revision {
@@ -242,14 +242,14 @@ impl MoveLibrary {
         let set = self.current(id).ok_or(EnemyError::Damaged(format!("no set {}", id.raw())))?;
         let fitted = given.fitted_to(set)?;
         let hash = xxh3_64(&given.to_cooked()?);
-        self.minds[id.0 as usize] = Some(Mind { given, hash, fitted });
+        self.minds[id.0 as usize] = Some(Mind { given, hash, fitted: Some(fitted) });
         Ok(())
     }
 
     /// The kind of enemy the set is, if it's one, fitted to the set's current revision.
     #[must_use]
     pub fn mind(&self, id: MoveSetId) -> Option<&EnemyMind> {
-        self.minds.get(id.0 as usize)?.as_ref().map(|mind| &mind.fitted)
+        self.minds.get(id.0 as usize)?.as_ref()?.fitted.as_ref()
     }
 
     /// The brain at `place` in the set's kind of enemy, or its first for a place a new mind no longer has.
@@ -297,15 +297,11 @@ impl MoveLibrary {
         let number = revisions.last().map_or(0, |current| current.number + 1);
         revisions.retain(|revision| in_use(revision.number));
         revisions.push(revision(number, set));
-        // The mind fits the new revision by its intents' names. One that no longer fits, as when an edit
-        // takes away an intent it presses, goes: its fighters stand there, as a set with no brain's did.
-        let set = &revisions.last().expect("just pushed").set;
-        let slot = &mut self.minds[id.0 as usize];
-        if let Some(mind) = slot {
-            match mind.given.fitted_to(set) {
-                Ok(fitted) => mind.fitted = fitted,
-                Err(_) => *slot = None,
-            }
+        // Keep the source even when an edit removes an intent. Fighters stand still until a
+        // compatible revision (including undo) lets us fit it again by name.
+        if let Some(mind) = &mut self.minds[id.0 as usize] {
+            let set = &revisions.last().expect("just pushed").set;
+            mind.fitted = mind.given.fitted_to(set).ok();
         }
         Some(number)
     }

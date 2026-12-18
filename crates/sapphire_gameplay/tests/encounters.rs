@@ -208,6 +208,24 @@ fn a_token_rests_before_the_next_can_take_it() {
     assert!(starts >= 3, "{starts}");
 }
 
+#[test]
+fn enabling_an_attacking_brain_again_keeps_its_token_and_random_stream() {
+    let (mut sim, _) = Small { tokens: 1, ..Small::default() }.start(8).expect("starts");
+    for _ in 0..1000 {
+        sim.step(&TickActions::NEUTRAL);
+        let holder = sim.actors().find(|actor| actor.brain.is_attacking()).map(|actor| actor.id);
+        if let Some(holder) = holder {
+            let before = sim.checksum();
+            assert!(sim.give_brain(holder));
+            assert_eq!(sim.checksum(), before);
+            assert_eq!(most_attacking(&mut sim, 1000), 1);
+            assert!(sim.zone().unwrap().stats().tokens_taken > 1);
+            return;
+        }
+    }
+    panic!("no token taken");
+}
+
 /// A token's holder who goes gives it back, even though no brain of theirs thinks again.
 #[test]
 fn a_holder_who_goes_gives_the_token_back() {

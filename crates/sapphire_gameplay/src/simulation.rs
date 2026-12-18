@@ -1246,7 +1246,7 @@ impl Simulation {
 
     /// Gives a live actor a brain, from its next step, between steps: it picks its own foes, with the brain
     /// its kind of enemy's phases name for its health, or the kind's first. Returns whether its set is a kind
-    /// of enemy's ([`Self::add_enemy`]). See [`crate::brain`].
+    /// of enemy's ([`Self::add_enemy`]). A brain already thinking keeps its state. See [`crate::brain`].
     pub fn give_brain(&mut self, id: ActorId) -> bool {
         let world = self.ecs.world_mut();
         let Some(entity) = world.resource::<ActorTable>().entity(id) else { return false };
@@ -1257,6 +1257,9 @@ impl Simulation {
         else {
             return false;
         };
+        if world.get::<Brain>(entity).is_some_and(Brain::is_on) {
+            return true;
+        }
         let now = world.get::<EntityClock>(entity).expect("every pooled entity has a clock").0.now();
         let mut rng = world.resource::<SimRng>().0;
         let brain = Brain::fighting(def, now, &mut rng);

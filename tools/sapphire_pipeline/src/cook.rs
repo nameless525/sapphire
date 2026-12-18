@@ -6195,14 +6195,7 @@ fn check_encounter_in(
     let bytes = look_at(source, assets.files)?;
     let encounter = encounter::read(&bytes)
         .map_err(|error| CookError::Encounter { path: source.clone(), source: Box::new(error) })?;
-    // The encounter reads the zone's triggers and spawners, never its ground: a zone on terrain (M6 W13a) is
-    // held with its field left out, which only its cook makes, and its kinds of ground with it (M6 W13c), since
-    // a `surfaces` naming the terrain's kind or its layers' is refused on a zone without terrain.
-    let simulation = assets.reads.zone_simulation(path, || {
-        let simulation = ZoneDocument { terrain: None, surfaces: None, ..document.clone() }.simulation();
-        simulation.map_err(|error| zone_error(path)(error.into()))
-    })?;
-    encounter.check_in(&simulation).map_err(|error| {
+    encounter.check_in_document(document).map_err(|error| {
         let problem = format!("{}: {error}", source.display());
         zone_error(path)(ZoneCookError::invalid(field, problem))
     })
@@ -6272,30 +6265,12 @@ struct KeyReads<'a> {
     /// Each foliage document, by its bytes' hash: a forest's impostors and its other parts each key from it, and a
     /// `budget` no-op cook parsed its 220 KiB a part (a fifth of the time keying what reads something cooked).
     foliage: Mutex<HashMap<blake3::Hash, Arc<sapphire_zone::FoliageDocument>>>,
-    /// What the simulation reads of each zone, by its source, as its encounters are held to it: each of a zone's
-    /// parts that checks what it names cloned the whole document and checked it again for each encounter.
-    simulations: Mutex<HashMap<PathBuf, Arc<sapphire_zone::ZoneSimulation>>>,
     /// What each output was cached as at the last cook into this folder, which a cook of nothing new asks rather
     /// than each entry's header ([`crate::cache::OutputRecord`]).
     outputs: crate::cache::OutputRecord,
 }
 
 impl KeyReads<'_> {
-    /// What the simulation reads of the zone at `path`, as its plan holds it, by `read` the first time it's asked
-    /// for: one plan a zone a cook.
-    fn zone_simulation(
-        &self,
-        path: &Path,
-        read: impl FnOnce() -> Result<sapphire_zone::ZoneSimulation, CookError>,
-    ) -> Result<Arc<sapphire_zone::ZoneSimulation>, CookError> {
-        if let Some(simulation) = self.simulations.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
-            return Ok(Arc::clone(simulation));
-        }
-        let simulation = Arc::new(read()?);
-        let mut kept = self.simulations.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(Arc::clone(kept.entry(path.to_owned()).or_insert(simulation)))
-    }
-
     /// The foliage document whose bytes hash to `hash`, by `read` the first time it's asked for.
     fn foliage_document(
         &self,

@@ -776,7 +776,7 @@ fn alpha_to_coverage_softens_card_edges_under_msaa_where_tiers_ask() {
 /// An upright card in the plane x = 0, from the ground to 1 m up and across z in -0.5..0.5, its
 /// map's `u` along +z, standing on ground that takes shadows, with the sun 45° up toward +x: the
 /// card's shadow falls on x in -1..0. Seen from above the shadow, the card edge-on beside it.
-fn card_shadow(alpha_cutoff: f32) -> Frame {
+fn card_shadow(alpha_cutoff: f32) -> Harness {
     let settings = RenderSettings {
         msaa: Msaa::Off,
         temporal: false,
@@ -814,7 +814,35 @@ fn card_shadow(alpha_cutoff: f32) -> Frame {
     let floor = mesh(vec![square(Vec3::ZERO, Vec3::Y, Vec3::X, 3.0)], None);
     let floor = harness.mesh(&floor, &[ground]);
     harness.add(floor, Mat4::IDENTITY);
-    harness.render()
+    harness
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_masked_card_can_switch_its_shadow_off_and_on() {
+    let mut harness = card_shadow(0.5);
+    let on = *harness.renderer.settings();
+    let shadow = |frame: Frame| {
+        let (x, y) = frame.pixel_of(Vec3::new(-0.5, 0.0, 0.25));
+        frame.linear(x, y).x
+    };
+    let shaded = shadow(harness.render());
+    for settings in [RenderSettings { shadows: None, ..on }, on] {
+        let mut build = harness.renderer.build_tier(&harness.gpu, settings).expect("builds");
+        for _ in 0..600 {
+            if build.is_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        harness.renderer.take_tier(build, None).expect("taken");
+        let light = shadow(harness.render());
+        if settings.shadows.is_none() {
+            assert!(light > shaded + 0.1, "without shadows the ground receives the sun");
+        } else {
+            assert!((light - shaded).abs() < 0.02, "the card casts again");
+        }
+    }
 }
 
 #[test]
@@ -828,12 +856,12 @@ fn shadow_casters_cut_cards_out() {
         (brightness(-0.25), brightness(0.25), brightness(0.9))
     };
     // Alpha-tested, the leaves' half casts and the clear half lets the sun through.
-    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.5));
+    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.5).render());
     assert!(beside > 0.3, "the ground beside the shadow is lit: {beside}");
     assert!((clear - beside).abs() < 0.02, "the sun through the clear half: {clear} against {beside}");
     assert!(leaves < 0.4 * beside, "the leaves' shadow: {leaves} against {beside}");
     // Opaque (a cutoff of 0, as bark), the whole card casts.
-    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.0));
+    let (clear, leaves, beside) = lit_and_shaded(&card_shadow(0.0).render());
     assert!(clear < 0.4 * beside && leaves < 0.4 * beside, "{clear}, {leaves} against {beside}");
 }
 

@@ -3901,15 +3901,22 @@ impl Pipelines {
             self.prepare_draws(device, format, &draws, on);
             let slot = format_index(format);
             let built = self.mesh[slot].as_ref().expect("prepared above").built_pieces();
-            // A shape taken from a renderer that tests `Equal` lists its twins; one that may not (another tier, or
-            // a device without the stencil) has no tie bit to build them on (M6 F5).
-            let equal = self.target.equal_depth;
-            let twin = |piece: &Piece| matches!(piece, Piece::EqualSurface(_) | Piece::EqualOutline(_));
-            let missing: Vec<Piece> = pieces
-                .iter()
-                .copied()
-                .filter(|piece| !built.contains(piece) && (equal || !twin(piece)))
-                .collect();
+            // Replay only pieces whose layouts and attachments exist on the destination tier.
+            let supported = |piece: &Piece| match piece {
+                Piece::EqualSurface(_) | Piece::EqualOutline(_) => self.target.equal_depth,
+                Piece::FoliageCaster(_) | Piece::MaskedCaster => self.target.foliage_caster_layout.is_some(),
+                Piece::Shared(_) => self.scene_prepass && self.target.shares_characters,
+                Piece::ScenePrepass
+                | Piece::OutlinePrepass
+                | Piece::MaskedScenePrepass
+                | Piece::MaskedOutlinePrepass
+                | Piece::TwoSidedScenePrepass(_)
+                | Piece::EnvironmentPrepass
+                | Piece::FoliagePrepass(_) => self.scene_prepass,
+                _ => true,
+            };
+            let missing: Vec<Piece> =
+                pieces.iter().copied().filter(|piece| !built.contains(piece) && supported(piece)).collect();
             let (target, modules) = (&self.target, &self.modules);
             let builds =
                 missing.iter().map(|&piece| move || piece.build(device, target, modules, format)).collect();

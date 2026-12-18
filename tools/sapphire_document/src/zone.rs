@@ -1027,7 +1027,7 @@ fn fresh_name(name: &str, taken: &[String]) -> String {
 #[must_use]
 pub fn version_of(source: &str) -> Option<u32> {
     let tree = text::scan(source).ok()?;
-    tree.field("version").filter(|_| tree.field("type").is_some())?.text(source).parse().ok()
+    tree.version(source)
 }
 
 /// An ID no entry of `zone` has: eight hexadecimal digits, drawn at random, and again while one has it (the

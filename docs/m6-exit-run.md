@@ -1211,7 +1211,7 @@ The union of §1's "Owed" lines and each section's, by who owes it, as written b
   - a phone driver's cold compile (exit test 7) and a phone's warm-up on the device (15);
   - a phone's storage for exit test 8's hold;
   - a phone's speaker, wired headphones and Bluetooth, a real call (13);
-  - from M6's packages ([m6-handoff.md](m6-handoff.md), "Device checks still owed"): Android's memory pressure, which trims on iOS only (X2), and photo mode's pictures saved on a phone of each OS (W18);
+  - from M6's packages ([m6-handoff.md](m6-handoff.md), "Device checks still owed"): Android's filtered memory pressure notifications (X2), and photo mode's pictures saved on a phone of each OS (W18);
   - X3's phone session, its one command run on the day a phone is connected (exit test 5's last row), which decides what each reading settles by package; its reading 14 is `phone-nature` (M6 Z1), which this Mac doesn't time (`timed: false`; one round, run here among the counts alone, timed on the phone).
 - **A Vulkan or DX12 GPU, Windows and Linux:** exclusive pass times (exit tests 1 and 2: on Metal a pass overlaps the others, so a serial figure is a split of the frame); a discrete PC's frame (11); a desktop driver's cache (7); Blender on Windows and Linux (10); Windows and Linux windows (9).
 - **An M1 to M4 Mac and the MacBook:** the factors join two Apple GPUs, neither a reference device; a line read through a factor is a distance kept, never a device's budget met.

@@ -138,10 +138,8 @@ pub enum LifecycleEvent {
     DidEnterForeground,
     /// A hint that memory is short: trim caches that are cheap to rebuild.
     ///
-    /// On Android it is not a reliable emergency signal: SDL reports every
-    /// `onTrimMemory` callback as `LowMemory`, including the one Android sends on every
-    /// trip to the background. Don't drop caches that are expensive to rebuild on every
-    /// pause. On iOS it is the system's memory warning, which is worth acting on.
+    /// The system's memory warning on iOS. On Android the activity supplies the trim
+    /// level SDL leaves out, so hiding the UI or entering the background alone sends none.
     LowMemory,
     /// The OS is terminating the app. [`App::quit`](crate::App::quit) may never run.
     Terminating,

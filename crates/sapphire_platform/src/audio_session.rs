@@ -231,13 +231,14 @@ mod imp {
 
 #[cfg(target_os = "android")]
 mod imp {
-    use std::ffi::{CStr, c_void};
+    use std::ffi::c_void;
 
-    use jni_sys::{JNI_OK, JNIEnv, JNINativeMethod, JavaVM, jclass, jint, jmethodID, jobject};
+    use jni_sys::{JNI_OK, JNIEnv, JNINativeMethod, JavaVM, jclass, jint, jobject};
     use sdl3_sys::system::{SDL_GetAndroidActivity, SDL_GetAndroidJNIEnv};
     use sdl3_sys::timer::SDL_GetTicksNS;
 
     use super::UntilDone;
+    use crate::android_activity::{caught, env_and_activity, on_activity};
     use crate::call_watch::CallWatch;
 
     /// `tracing` target for what the OS says of the app's audio.
@@ -270,6 +271,10 @@ mod imp {
             let (env, activity) = env_and_activity()?;
             let table = *env;
             let class = ((*table).v1_1.GetObjectClass)(env, activity);
+            if caught(env) || class.is_null() {
+                ((*table).v1_1.DeleteLocalRef)(env, activity);
+                return Err("could not get the activity class".into());
+            }
             let registered = ((*table).v1_1.RegisterNatives)(env, class, &raw const method, 1);
             let threw = caught(env);
             ((*table).v1_1.DeleteLocalRef)(env, class);
@@ -346,75 +351,6 @@ mod imp {
                 tracing::info!(target: LOG_TARGET, "audio mode asked for on a return; the main thread reports it")
             }
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "can't ask for the audio mode"),
-        }
-    }
-
-    /// SDL's JNI environment and a new local reference to the activity, which the caller releases.
-    ///
-    /// # Safety
-    ///
-    /// On SDL's thread.
-    unsafe fn env_and_activity() -> Result<(*mut JNIEnv, jobject), String> {
-        // SAFETY: on SDL's thread, as the caller promises.
-        let env = unsafe { SDL_GetAndroidJNIEnv() }.cast::<JNIEnv>();
-        if env.is_null() {
-            return Err(format!("SDL has no JNI environment: {}", crate::sdl::last_error()));
-        }
-        // SAFETY: as above.
-        let activity: jobject = unsafe { SDL_GetAndroidActivity() }.cast();
-        if activity.is_null() {
-            return Err(format!("SDL has no activity: {}", crate::sdl::last_error()));
-        }
-        Ok((env, activity))
-    }
-
-    /// Clears a pending Java exception, which the JVM's log describes: whether there was one.
-    ///
-    /// # Safety
-    ///
-    /// `env` is valid on this thread.
-    unsafe fn caught(env: *mut JNIEnv) -> bool {
-        // SAFETY: as the caller promises; the throwable is a local reference, released here.
-        unsafe {
-            let table = *env;
-            let thrown = ((*table).v1_1.ExceptionOccurred)(env);
-            if thrown.is_null() {
-                return false;
-            }
-            ((*table).v1_1.ExceptionDescribe)(env);
-            ((*table).v1_1.ExceptionClear)(env);
-            ((*table).v1_1.DeleteLocalRef)(env, thrown);
-            true
-        }
-    }
-
-    /// Calls the activity's method `name` of `signature` through `call`, with its class's local references made
-    /// and released here.
-    ///
-    /// # Safety
-    ///
-    /// On SDL's thread; `call` makes the call JNI documents for the method's signature.
-    unsafe fn on_activity<T>(
-        name: &CStr,
-        signature: &CStr,
-        call: impl FnOnce(*mut JNIEnv, jobject, jmethodID) -> T,
-    ) -> Result<T, String> {
-        // SAFETY: on SDL's thread, as the caller promises; the method ID is the activity's class's own, used on the
-        // activity before either reference goes.
-        unsafe {
-            let (env, activity) = env_and_activity()?;
-            let table = *env;
-            let class = ((*table).v1_1.GetObjectClass)(env, activity);
-            let method = ((*table).v1_1.GetMethodID)(env, class, name.as_ptr(), signature.as_ptr());
-            let result = if caught(env) || method.is_null() {
-                Err(format!("the activity has no {}", name.to_string_lossy()))
-            } else {
-                let result = call(env, activity, method);
-                if caught(env) { Err(format!("{} threw", name.to_string_lossy())) } else { Ok(result) }
-            };
-            ((*table).v1_1.DeleteLocalRef)(env, class);
-            ((*table).v1_1.DeleteLocalRef)(env, activity);
-            result
         }
     }
 

@@ -44,12 +44,10 @@ impl Os {
     }
 
     /// Whether [`LifecycleEvent::LowMemory`](crate::LifecycleEvent::LowMemory) means the system
-    /// is short of memory, so caches that can be rebuilt are worth dropping. True only on iOS,
-    /// where it is the system's memory warning. Android's SDL reports every `onTrimMemory` as
-    /// `LowMemory`, the one sent on every trip to the background included, so dropping caches
-    /// on it would make every return slower; desktops never send it.
+    /// is short of memory. iOS warns directly and Android's platform event has
+    /// already excluded routine background notifications.
     pub const fn memory_warnings_are_pressure(self) -> bool {
-        matches!(self, Self::Ios)
+        matches!(self, Self::Ios | Self::Android)
     }
 }
 
@@ -158,11 +156,10 @@ pub fn is_emulator() -> bool {
 mod tests {
     use super::*;
 
-    /// Review PA-004: only iOS's memory warnings are worth trimming caches for.
     #[test]
-    fn only_ios_memory_warnings_are_pressure() {
+    fn both_mobile_platforms_deliver_memory_pressure() {
         for os in [Os::Windows, Os::MacOs, Os::Linux, Os::Ios, Os::Android] {
-            assert_eq!(os.memory_warnings_are_pressure(), os == Os::Ios, "{os:?}");
+            assert_eq!(os.memory_warnings_are_pressure(), os.device_class() == DeviceClass::Mobile, "{os:?}");
         }
     }
 

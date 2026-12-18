@@ -308,6 +308,13 @@ impl Platform {
             Event::Lifecycle { event: transition, .. } if self.repeats_last_transition(transition) => {
                 return None;
             }
+            // SDL reports every trim, including routine hiding of the UI. Only forward pressure.
+            #[cfg(target_os = "android")]
+            Event::Lifecycle { event: LifecycleEvent::LowMemory, .. }
+                if !crate::android_activity::take_memory_pressure() =>
+            {
+                return None;
+            }
             // Frames between leaving the foreground and coming back may stall or sleep, so their
             // intervals aren't measured.
             Event::Lifecycle { event: LifecycleEvent::WillEnterBackground, .. } => self.frame_clock.pause(),

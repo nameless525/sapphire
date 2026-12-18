@@ -601,7 +601,7 @@ impl GameApp {
         }
     }
 
-    /// A memory warning (iOS's; elsewhere it trims nothing): the stood stage's content unloads what nothing holds
+    /// On a memory pressure warning from iOS or Android, the stood stage's content unloads what nothing holds
     /// or pins, through the path the sandbox takes too (`Content::memory_warning`, review PA-004, M6 X2), and
     /// logs what that freed. A boot trims nothing: what it loads, it's about to hold, and dropping it would
     /// read it again under the boot screen.

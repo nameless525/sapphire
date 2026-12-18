@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.libsdl.app.SDLActivity;
@@ -124,6 +125,24 @@ public final class $(CLASS) extends SDLActivity {
                 Log.w(TAG, "can't write " + TOMBSTONES_LAST, e);
             }
         }
+    }
+
+    // SDL queues at most one low-memory event. Record pressure before SDL posts it, and
+    // never let a routine UI_HIDDEN or BACKGROUND overwrite a pending warning.
+    private final AtomicInteger memoryPressure = new AtomicInteger();
+
+    @Override
+    public void onTrimMemory(int level) {
+        if ((level >= TRIM_MEMORY_RUNNING_LOW && level < TRIM_MEMORY_UI_HIDDEN)
+                || level >= TRIM_MEMORY_MODERATE) {
+            memoryPressure.set(level);
+        }
+        super.onTrimMemory(level);
+    }
+
+    /** Called on SDL's thread when dispatching its low-memory event. */
+    public int takeMemoryPressure() {
+        return memoryPressure.getAndSet(0);
     }
 
     /**

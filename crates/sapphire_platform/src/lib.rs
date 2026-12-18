@@ -151,6 +151,8 @@ unsafe extern "C" {}
 const LOG_TARGET: &str = "sapphire::platform";
 
 #[cfg(target_os = "android")]
+mod android_activity;
+#[cfg(target_os = "android")]
 mod android_loop;
 mod app;
 mod audio_session;

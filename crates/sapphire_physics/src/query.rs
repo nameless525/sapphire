@@ -637,7 +637,9 @@ impl PhysicsWorld {
             .map(|(leaf, hit)| (HitTarget::Static(self.statics[leaf as usize].id), hit.0));
 
         let mut reach = best.map_or(limit, |hit| hit.1.distance);
-        let swept = swept_box(mover, start, direction, reach);
+        // The strict comparison bound can be infinity at f32::MAX. Only the finite path
+        // belongs in the swept box, where a stationary axis would multiply infinity by zero.
+        let swept = swept_box(mover, start, direction, reach.min(f32::MAX));
         for body in &self.bodies {
             if !selector.takes_body(body) || !body.aabb.intersects(&swept) {
                 continue;

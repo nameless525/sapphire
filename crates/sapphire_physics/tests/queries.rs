@@ -1632,3 +1632,19 @@ fn a_bodys_groups_change_where_it_stands() {
     assert_eq!(world.body_pose(BodyId(1)), Some(Pose::at(Vec3::ZERO)));
     assert!(matches!(world.set_body_groups(BodyId(2), gone), Err(WorldError::UnknownBody(_))));
 }
+
+#[test]
+fn an_axis_aligned_sweep_at_maximum_range_keeps_nearby_bodies() {
+    for axis in [Vec3::X, Vec3::NEG_Y, Vec3::Z] {
+        let mut world = world(Vec::new());
+        world.add_body(in_the_world(1, SPHERE, axis * 3.0)).expect("fits");
+        for range in [100.0, f32::MAX / 2.0, f32::MAX] {
+            let first = world.cast_shape(&SPHERE, Pose::IDENTITY, axis, range, &ALL).expect("a body");
+            assert_close(first.distance, 2.0);
+            let mut hits = [ShapeHit::NONE];
+            let all = world.cast_shape_all(&SPHERE, Pose::IDENTITY, axis, range, &ALL, &mut hits);
+            assert_eq!(all.found, 1);
+            assert_eq!(hits[0], first);
+        }
+    }
+}

@@ -2,7 +2,7 @@
 //! files, priorities, tickets and errors of its reads.
 
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -205,8 +205,10 @@ struct Shared {
 #[derive(Default)]
 struct State {
     queue: BinaryHeap<Request>,
-    /// Open files by number; `None` once closed. Each is locked only while it is read.
-    files: Vec<Option<Arc<Mutex<ContentReader>>>>,
+    /// Only open files occupy the table. A fresh number on every open keeps stale handles
+    /// from referring to a replacement, even while an old read is still queued.
+    files: HashMap<IoFile, Arc<Mutex<ContentReader>>>,
+    next_file: u64,
     next_ticket: u64,
     shutdown: bool,
 }
@@ -250,7 +252,7 @@ impl std::fmt::Debug for IoThread {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (queued, files) = {
             let state = self.shared.lock();
-            (state.queue.len(), state.files.iter().filter(|file| file.is_some()).count())
+            (state.queue.len(), state.files.len())
         };
         f.debug_struct("IoThread")
             .field("content", &*self.content.lock().unwrap_or_else(PoisonError::into_inner))
@@ -285,17 +287,21 @@ impl IoThread {
         let reader = content.open_reader(path)?;
         let len = reader.len();
         let mut state = self.shared.lock();
-        let number = u32::try_from(state.files.len()).expect("fewer than 2^32 files opened");
-        state.files.push(Some(Arc::new(Mutex::new(reader))));
-        Ok((IoFile(number), len))
+        let number = u32::try_from(state.next_file).map_err(|_| ContentError::Open {
+            path: path.to_owned(),
+            message: "IO file numbers exhausted".to_owned(),
+        })?;
+        state.next_file += 1;
+        let file = IoFile(number);
+        state.files.insert(file, Arc::new(Mutex::new(reader)));
+        Ok((file, len))
     }
 
     /// Closes `file`. Reads of it still queued fail with [`ReadError::Closed`]; a read in
     /// progress finishes.
     pub fn close(&self, file: IoFile) {
-        if let Some(slot) = self.shared.lock().files.get_mut(file.0 as usize) {
-            *slot = None;
-        }
+        let reader = self.shared.lock().files.remove(&file);
+        drop(reader);
     }
 
     /// Queues a read of `len` bytes of `file` from `offset`; `done` gets the bytes, or the error,
@@ -376,7 +382,7 @@ fn serve(shared: &Shared) {
                     return;
                 }
                 if let Some(request) = state.queue.pop() {
-                    let reader = state.files.get(request.file.0 as usize).cloned().flatten();
+                    let reader = state.files.get(&request.file).cloned();
                     break (request, reader);
                 }
                 state = shared.wake.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -661,14 +667,25 @@ mod tests {
         wait_started.recv_timeout(Duration::from_secs(10)).expect("the first read started");
         let (sender, results) = mpsc::channel();
         read(&io, file, 10, 4, IoPriority::Normal, &sender);
+        let capacity = io.shared.lock().files.capacity();
         io.close(file);
         read(&io, file, 20, 4, IoPriority::Normal, &sender);
+        for _ in 0..256 {
+            let (opened, _) = io.open("data.bin").expect("open again");
+            io.close(opened);
+        }
+        let (replacement, _) = io.open("data.bin").expect("replacement");
+        io.close(file);
+        assert_eq!(io.shared.lock().files.len(), 1);
+        assert_eq!(io.shared.lock().files.capacity(), capacity, "only one file at a time");
+        read(&io, replacement, 0, 1, IoPriority::Normal, &sender);
         release.send(()).expect("the IO thread waits");
         assert_eq!(results.recv().expect("served").1, Err("the file was closed".into()));
         assert_eq!(results.recv().expect("served").1, Err("the file was closed".into()));
+        assert_eq!(results.recv().expect("served").1, Ok(vec![0]));
 
         // Queued reads are cancelled when the thread stops.
-        let (file, _) = io.open("data.bin").expect("open again");
+        let file = replacement;
         let (release, held) = mpsc::channel::<()>();
         let (started, wait_started) = mpsc::channel();
         io.read(

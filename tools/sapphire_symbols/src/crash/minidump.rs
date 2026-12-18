@@ -1,5 +1,8 @@
 //! A desktop minidump, walked by `minidump-processor` with the store's `.sym` files.
 
+mod elf;
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
@@ -21,7 +24,9 @@ pub(super) fn read(bytes: Vec<u8>, reader: &Reader<'_>) -> anyhow::Result<Crash>
             reader.module(&module.code_file(), &id.breakpad().to_string())?;
         }
     }
-    let provider = Named { symbolizer: &reader.symbolizer, packaged: reader.packaged };
+    let maps = dump.get_stream::<minidump::MinidumpLinuxMaps<'_>>().unwrap_or_default();
+    let bases = elf::split_bases(&modules, &maps, reader.packaged);
+    let provider = Named { symbolizer: &reader.symbolizer, packaged: reader.packaged, bases };
     let state = block_on(minidump_processor::process_minidump(&dump, &provider))
         .context("minidump-processor can't read it")?;
 
@@ -33,7 +38,17 @@ pub(super) fn read(bytes: Vec<u8>, reader: &Reader<'_>) -> anyhow::Result<Crash>
         summary.push(assertion.clone());
     }
     let threads = selected(&state.threads, state.requesting_thread, &mut summary)
-        .map(|stack| thread(stack, &provider, reader))
+        .map(|stack| {
+            for frame in &stack.frames {
+                if let Some(module) = &frame.module && provider.base(module).is_none() {
+                    summary.push(format!(
+                        "{} at {:#x}: no verified ELF image base. Need the header mapping and matching native symbols",
+                        leaf(&module.code_file()), frame.instruction
+                    ));
+                }
+            }
+            thread(stack, &provider, reader)
+        })
         .into_iter()
         .collect();
     Ok(Crash { kind: "minidump", summary, threads })
@@ -68,7 +83,7 @@ fn thread(stack: &CallStack, provider: &Named<'_>, reader: &Reader<'_>) -> Threa
             .iter()
             .map(|frame| Frame {
                 address: frame.instruction,
-                module: frame.module.as_ref().map(|module| {
+                module: frame.module.as_ref().and_then(|module| {
                     let named = provider.renamed(module).and_then(|renamed| renamed.debug_file);
                     let code_file = module.code_file();
                     if let Some(id) = module.debug_identifier()
@@ -86,7 +101,7 @@ fn thread(stack: &CallStack, provider: &Named<'_>, reader: &Reader<'_>) -> Threa
                         }
                     }
                     let name = named.unwrap_or_else(|| leaf(&code_file).to_owned());
-                    (name, frame.instruction.wrapping_sub(module.base_address()))
+                    Some((name, frame.instruction.checked_sub(provider.base(module)?)?))
                 }),
                 // `minidump-unwind` lists them innermost first already, as `Frame` does.
                 inlined: frame
@@ -115,20 +130,28 @@ fn thread(stack: &CallStack, provider: &Named<'_>, reader: &Reader<'_>) -> Threa
 struct Named<'a> {
     symbolizer: &'a Symbolizer,
     packaged: &'a [Packaged],
+    bases: BTreeMap<u64, Option<u64>>,
 }
 
 impl Named<'_> {
-    /// `module` under its package's debug file, where the minidump names it otherwise.
+    fn base(&self, module: &(dyn Module + Sync)) -> Option<u64> {
+        let start = module.base_address();
+        self.bases.get(&start).copied().unwrap_or(Some(start))
+    }
+
+    /// Use the package's debug file and the image base the .sym writer used.
     fn renamed(&self, module: &(dyn Module + Sync)) -> Option<SimpleModule> {
         let id = module.debug_identifier()?;
         let packaged = self.packaged.iter().find(|packaged| packaged.is(&id.breakpad().to_string()))?;
         let debug_file = &packaged.module.debug_file;
-        if module.debug_file().is_some_and(|name| leaf(&name) == debug_file) {
+        let base = self.base(module)?;
+        if base == module.base_address() && module.debug_file().is_some_and(|name| leaf(&name) == debug_file)
+        {
             return None;
         }
         Some(SimpleModule {
-            base_address: Some(module.base_address()),
-            size: Some(module.size()),
+            base_address: Some(base),
+            size: Some(module.size().saturating_add(module.base_address() - base)),
             code_file: Some(module.code_file().into_owned()),
             code_identifier: module.code_identifier(),
             debug_file: Some(debug_file.clone()),
@@ -145,6 +168,7 @@ impl SymbolProvider for Named<'_> {
         module: &(dyn Module + Sync),
         frame: &mut (dyn FrameSymbolizer + Send),
     ) -> Result<(), FillSymbolError> {
+        self.base(module).ok_or(FillSymbolError {})?;
         match self.renamed(module) {
             Some(renamed) => self.symbolizer.fill_symbol(&renamed, frame).await,
             None => self.symbolizer.fill_symbol(module, frame).await,
@@ -156,6 +180,7 @@ impl SymbolProvider for Named<'_> {
         module: &(dyn Module + Sync),
         walker: &mut (dyn FrameWalker + Send),
     ) -> Option<()> {
+        self.base(module)?;
         match self.renamed(module) {
             Some(renamed) => self.symbolizer.walk_frame(&renamed, walker).await,
             None => self.symbolizer.walk_frame(module, walker).await,
@@ -167,6 +192,7 @@ impl SymbolProvider for Named<'_> {
         module: &(dyn Module + Sync),
         kind: FileKind,
     ) -> Result<PathBuf, FileError> {
+        self.base(module).ok_or(FileError::NotFound)?;
         match self.renamed(module) {
             Some(renamed) => self.symbolizer.get_file_path(&renamed, kind).await,
             None => self.symbolizer.get_file_path(module, kind).await,
@@ -240,7 +266,8 @@ mod tests {
             }
             let reader = Reader::new(std::slice::from_ref(&newer), &store);
             reader.module("game", &module.debug_id.to_string()).unwrap();
-            let provider = Named { symbolizer: &reader.symbolizer, packaged: reader.packaged };
+            let provider =
+                Named { symbolizer: &reader.symbolizer, packaged: reader.packaged, bases: BTreeMap::new() };
             let context = minidump::format::CONTEXT_AMD64 { rip: 0x1010, ..Default::default() };
             let mut stack = CallStack::with_context(MinidumpContext {
                 raw: MinidumpRawContext::Amd64(context),
@@ -263,6 +290,23 @@ mod tests {
                 module.debug_id
             );
             let reported = &super::super::panic::read(&report, &reader).unwrap().threads[0].frames[0];
+            // The same PC in a split mapping starting ten bytes later. The provider and
+            // the offset shown to the developer must both use the verified image base.
+            let mut split = modules.iter().next().unwrap().clone();
+            split.raw.base_of_image += 10;
+            let mut adjusted = Named {
+                symbolizer: &reader.symbolizer,
+                packaged: reader.packaged,
+                bases: BTreeMap::from([(split.base_address(), Some(0x1000))]),
+            };
+            let mut found = super::super::Found { instruction: 0x1010, ..Default::default() };
+            block_on(adjusted.fill_symbol(&split, &mut found)).unwrap();
+            assert_eq!(found.location, reported.location);
+            stack.frames[0].module = Some(split.clone());
+            assert_eq!(thread(&stack, &adjusted, &reader).frames[0].module, Some(("game".into(), 0x10)));
+            adjusted.bases.insert(split.base_address(), None);
+            assert!(block_on(adjusted.fill_symbol(&split, &mut found)).is_err());
+            assert!(thread(&stack, &adjusted, &reader).frames[0].module.is_none());
             let names: Vec<_> = dumped.inlined.iter().map(|f| f.function.as_deref()).collect();
             assert_eq!(names, [Some("inner"), Some("middle")]);
             assert_eq!(dumped.inlined, reported.inlined);

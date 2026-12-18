@@ -1060,6 +1060,36 @@ mod tests {
         assert_eq!(ids(pack::AUDIO), BTreeSet::from([source, shared, both, ja_only, bell]));
         assert_eq!(ids("vo_en"), BTreeSet::from([en_lines, en, en_only]));
         assert_eq!(ids("vo_ja"), BTreeSet::from([ja_lines, ja]));
+
+        // A zone names one line's cue and a plain cue of the other line's sound. Both must
+        // load without either voice pack. The other line's cue remains language-specific.
+        let scatterer = |name: &str, cue: AssetId| {
+            format!(
+                r#"(name:"{name}",position:(1.0,2.0,3.0),shape:Sphere(radius:3.0),every:6.0,cue:"{cue}")"#
+            )
+        };
+        let zone = format!(
+            r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),sounds:Some((scatterers:[{},{}]))))"#,
+            scatterer("call", en),
+            scatterer("bell", bell)
+        );
+        fs::write(tree.content().join("yard.zone.ron"), zone).unwrap();
+        let mut report = tree.cook().unwrap();
+        let cache = tree.dir.path().join("cache");
+        for _ in 0..2 {
+            pack_cooked(&report, &packs, Some(&cache)).unwrap();
+            assert_eq!(ids("vo_en"), BTreeSet::from([en_lines]));
+            assert_eq!(ids("vo_ja"), BTreeSet::from([ja_lines, ja]));
+            let source = Arc::new(MemoryPackSource::new());
+            source.insert(pack::AUDIO, fs::read(packs.join("audio.spack")).unwrap());
+            let mut server = AssetServer::new(source, AssetBudgets::DESKTOP);
+            server.mount_now(pack::AUDIO).unwrap();
+            for id in [en, bell] {
+                let cue: Handle<Cue> = server.load(id).unwrap();
+                server.finish(&cue, |upload| panic!("unexpected {}", upload.kind())).unwrap();
+            }
+            report.assets.reverse();
+        }
     }
 
     #[test]

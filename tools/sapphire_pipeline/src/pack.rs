@@ -39,7 +39,8 @@
 //! Sounds and cues go in [`AUDIO`] ([`group`], M2 E1), and scores and voice lines with them (M3 A1), but
 //! for each language's voice: its lines are a root of `vo_<locale>` (M6 U11, [`voice::pack_name`]), which
 //! holds them, their cues and their sounds, so an app mounts the language it speaks and a patch to one
-//! language's voice moves no other pack. What two languages' lines share stays in [`AUDIO`].
+//! language's voice moves no other pack. What two languages' lines share, scores use or zones name
+//! directly stays in [`AUDIO`].
 //! The content tree holds about 280 sounds, about 3 MB against the shared pack's 23 MB, and nothing
 //! yet says which a game needs. A pack of their own
 //! leaves the shared pack byte for byte as it was, so a capture or a bench mounts and reads none of
@@ -160,7 +161,7 @@ use crate::zone;
 /// The packer as cache keys know it. Its name carries the encoders' versions, which a test keeps
 /// in step with `Cargo.lock`: a new zstd or lz4_flex may compress differently, so it re-encodes
 /// everything. Bump the version when the codec policy, block encoding or pack layout changes.
-pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 8 };
+pub const PACKER: Stage = Stage { name: "spack (zstd 1.5.7, lz4_flex 0.14.0)", version: 9 };
 
 /// The most bytes a pack's file holds: a pack larger is cut into parts (see "Parts" in the [module docs](self)).
 pub const PART_CAP: u64 = 128 << 20;
@@ -784,6 +785,20 @@ fn voice_packs(report: &CookReport, cache: Option<&Cache>) -> Result<HashMap<Ass
                 .or_insert_with(|| Some(pack.clone()));
         }
     }
+    if packs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    // Zones name cues directly, outside their load dependencies so a game can omit audio.
+    // Their IDs must resolve in any language, just like a score's stingers.
+    const ZONE_CUES: Stage = Stage { name: "zone cues", version: 1 };
+    for asset in report.assets.iter().filter(|asset| kind(&asset.output) == Some(AssetKind::Zone)) {
+        let cues = cached_ids(asset, ZONE_CUES, cache, |bytes| {
+            Ok(sapphire_zone::Zone::read(bytes)?.presentation.sounds.to_native().cues())
+        })?;
+        for cue in cues {
+            packs.insert(cue, None);
+        }
+    }
     // Scores require their stems and stinger cues. Only after every score has claimed its
     // cues do we know which cues' sounds must also stay in audio, regardless of source order.
     for of in [AssetKind::Score, AssetKind::Cue] {
@@ -801,7 +816,17 @@ fn voice_packs(report: &CookReport, cache: Option<&Cache>) -> Result<HashMap<Ass
 
 /// What cooked `asset`, of kind `of`, reaches, from the cache if its bytes have been asked before.
 fn reach_of(asset: &CookedAsset, of: AssetKind, cache: Option<&Cache>) -> Result<Vec<AssetId>, PackError> {
-    let key = CacheKey::reach(&asset.output_hash, REACH);
+    cached_ids(asset, REACH, cache, |bytes| of.reach(bytes))
+}
+
+/// The IDs a particular reader extracts from a cooked asset, keyed separately by reader.
+fn cached_ids(
+    asset: &CookedAsset,
+    reader: Stage,
+    cache: Option<&Cache>,
+    read: impl FnOnce(&[u8]) -> Result<Vec<AssetId>, AssetError>,
+) -> Result<Vec<AssetId>, PackError> {
+    let key = CacheKey::reach(&asset.output_hash, reader);
     if let Some(cache) = cache
         && let Some(cached) = cache.get(&key)?
         && let Ok(reach) = postcard::from_bytes(&cached)
@@ -810,7 +835,7 @@ fn reach_of(asset: &CookedAsset, of: AssetKind, cache: Option<&Cache>) -> Result
     }
     let path = &asset.output;
     let bytes = cooked_bytes(asset)?;
-    let reach = of.reach(&bytes).map_err(|source| PackError::Invalid { path: path.clone(), source })?;
+    let reach = read(&bytes).map_err(|source| PackError::Invalid { path: path.clone(), source })?;
     if let Some(cache) = cache {
         cache.put(&key, &postcard::to_allocvec(&reach).expect("asset IDs always encode"))?;
     }

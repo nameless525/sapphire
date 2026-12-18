@@ -7,7 +7,7 @@ use parry3d::bounding_volume::{Aabb, BoundingVolume};
 use parry3d::math::Pose as ParryPose;
 use parry3d::partitioning::{BvhLeafCost, BvhNode};
 use parry3d::query::{self, Ray, RayCast, RayIntersection};
-use parry3d::shape::{FeatureId, Shape as ParryShape, TriMesh};
+use parry3d::shape::{FeatureId, Shape as ParryShape, TriMesh, Triangle};
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};
 
 use crate::narrow::{self, Contact, Core, Sweep};
@@ -437,7 +437,13 @@ impl PhysicsWorld {
                         (hit, flush)
                     }
                     StaticGeometry::Mesh(mesh) => {
-                        (mesh.cast_ray_and_get_normal(&entry.pose, ray, best, true)?, None)
+                        let local = ray.inverse_transform_by(&entry.pose);
+                        let (_, hit) = mesh.bvh().find_best(
+                            best,
+                            |node: &BvhNode, bound| node.cast_ray(&local, bound),
+                            |index, bound| ray_triangle(&local, &mesh.triangle(index), bound),
+                        )?;
+                        (hit.transform_by(&entry.pose), None)
                     }
                     StaticGeometry::Field(field) => (field.cast_ray(&entry.pose, ray, best)?, None),
                 };
@@ -748,6 +754,43 @@ impl StaticEntry {
             }
         }
     }
+}
+
+/// A local ray against one triangle. Project along the ray onto the plane perpendicular to
+/// its largest component. A shared edge uses the same two products in either triangle,
+/// subtracted in reverse order. Independent barycentric sums can round both sides out.
+/// Keep the usual single-precision plane distance and facing for the replay and ground tests.
+pub(crate) fn ray_triangle(ray: &Ray, triangle: &Triangle, bound: f32) -> Option<RayIntersection> {
+    let Triangle { a, b, c } = *triangle;
+    let normal = (b - a).cross(c - a);
+    let facing = normal.dot(ray.dir);
+    if facing == 0.0 {
+        return None;
+    }
+    let offset = (a - ray.origin).dot(normal);
+    let distance = offset * facing.recip();
+    if !(distance >= 0.0 && distance < bound) {
+        return None;
+    }
+
+    // The common scale dir[k] avoids division. Widen before the translation so a
+    // grazing ray can still distinguish either side without expanding the perimeter.
+    let k = ray.dir.abs().max_position();
+    let (i, j) = ((k + 1) % 3, (k + 2) % 3);
+    let dir = ray.dir.as_dvec3();
+    let project = |vertex: Vec3| {
+        let v = vertex.as_dvec3() - ray.origin.as_dvec3();
+        [v[i] * dir[k] - v[k] * dir[i], v[j] * dir[k] - v[k] * dir[j]]
+    };
+    let [a, b, c] = [a, b, c].map(project);
+    let edge = |p: [f64; 2], q: [f64; 2]| p[0] * q[1] - q[0] * p[1];
+    let sides = [edge(a, b), edge(b, c), edge(c, a)];
+    if sides.iter().any(|&s| s < 0.0) && sides.iter().any(|&s| s > 0.0) {
+        return None;
+    }
+    let back = facing > 0.0;
+    let normal = if back { -normal } else { normal }.normalize();
+    Some(RayIntersection::new(distance, normal, FeatureId::Face(u32::from(back))))
 }
 
 /// A sweep over a mesh's triangles, best first. Everything's in the mesh's space until the end.

@@ -1474,8 +1474,8 @@ pub struct Quality {
     timestamps: bool,
     dynamic: DynamicResolution,
     ladder: Ladder,
-    /// The ladder of the tier a change replaced, for [`Self::restore`].
-    previous_ladder: Option<Ladder>,
+    /// Both controllers of the tier a change replaced, for [`Self::restore`].
+    previous: Option<(Ladder, DynamicResolution)>,
     /// What the last [`Self::render_scale`] chose.
     base_scale: f32,
     render_scale: f32,
@@ -1561,7 +1561,7 @@ impl Quality {
             timestamps: device.timestamps,
             dynamic,
             ladder,
-            previous_ladder: None,
+            previous: None,
             base_scale: 1.0,
             render_scale: 1.0,
             running: Running::default(),
@@ -1675,9 +1675,8 @@ impl Quality {
         let lowered_from =
             (id < previous.id && id.class() == automatic.class() && id < automatic).then_some(automatic);
         let ladder = Ladder::entered(self.table.get(id), &self.ladder, lowered_from, now);
-        self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
         self.active = ActiveTier { id, source: TierSource::Ladder };
-        self.reset_dynamic();
+        self.install_ladder(ladder);
         tracing::info!(
             target: LOG_TARGET,
             tier = id.name(),
@@ -1750,9 +1749,8 @@ impl Quality {
         let previous = self.active;
         let source = chosen.map_or(TierSource::Device, |chosen| chosen.source);
         let ladder = Ladder::new(self.table.get(id));
-        self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
         self.active = ActiveTier { id, source };
-        self.reset_dynamic();
+        self.install_ladder(ladder);
         tracing::info!(
             target: LOG_TARGET,
             tier = id.name(),
@@ -1769,10 +1767,16 @@ impl Quality {
         self.frame_rate().map_or(self.tier().frame_rate, NonZeroU32::get)
     }
 
-    /// A new dynamic resolution for the active tier at the ladder's frame rate.
-    fn reset_dynamic(&mut self) {
+    /// Start both controllers for the new tier, retaining the current pair until adoption.
+    fn install_ladder(&mut self, ladder: Ladder) {
+        let previous = std::mem::replace(&mut self.ladder, ladder);
+        let dynamic = self.fresh_dynamic();
+        self.previous = Some((previous, std::mem::replace(&mut self.dynamic, dynamic)));
+    }
+
+    fn fresh_dynamic(&self) -> DynamicResolution {
         let budget = self.tier().resolution_budget_at(self.capped_rate());
-        self.dynamic = DynamicResolution::new(budget, self.timestamps);
+        DynamicResolution::new(budget, self.timestamps)
     }
 
     pub fn active(&self) -> ActiveTier {
@@ -1861,8 +1865,7 @@ impl Quality {
             return None;
         }
         let ladder = Ladder::new(self.tier());
-        self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
-        self.reset_dynamic();
+        self.install_ladder(ladder);
         tracing::info!(
             target: LOG_TARGET,
             tier = next.id.name(),
@@ -1896,7 +1899,7 @@ impl Quality {
             return None;
         }
         self.refixed_for = Some(dynamic);
-        self.previous_ladder = None;
+        self.previous = None;
         Some(self.active)
     }
 
@@ -1910,8 +1913,8 @@ impl Quality {
         self.settings.ceiling = Some(to);
         self.active.id = to;
         self.ladder = Ladder::new(self.table.get(to));
-        self.previous_ladder = None;
-        self.reset_dynamic();
+        self.previous = None;
+        self.dynamic = self.fresh_dynamic();
         tracing::warn!(
             target: LOG_TARGET,
             tier = to.name(),
@@ -1922,13 +1925,13 @@ impl Quality {
     }
 
     /// Makes `previous` (from [`Self::update_tier`] or [`Self::take_tier_request`]) active again,
-    /// with its ladder as it was.
+    /// with its ladder, scale and timing history as they were. A same-tier scaler change keeps both.
     pub fn restore(&mut self, previous: ActiveTier) {
         self.active = previous;
-        if let Some(ladder) = self.previous_ladder.take() {
+        if let Some((ladder, dynamic)) = self.previous.take() {
             self.ladder = ladder;
+            self.dynamic = dynamic;
         }
-        self.reset_dynamic();
     }
 
     /// Whether dynamic resolution is on, so the frame graph should time passes on the GPU
@@ -3207,6 +3210,14 @@ mod tests {
         }
         let settled = quality.stats();
         assert!(settled.render_scale < 1.0 && settled.ladder.state.depth > 0, "{settled:?}");
+        // Refusing a renderer keeps even the current estimate and the previous frame's timing history.
+        let settings = quality.settings();
+        quality.set_settings(QualitySettings { tier: Some(TierId::DesktopLow), ..settings });
+        let previous = quality.change_tier(Duration::from_secs(4)).unwrap();
+        assert_eq!(quality.stats().dynamic.estimate, None, "a fresh budget on the new tier");
+        quality.restore(previous);
+        quality.set_settings(settings);
+        assert_eq!(quality.stats(), settled);
         for frame in 241..=4_200 {
             assert_eq!(draw(&mut quality, frame, false, &calm), settled.render_scale, "frame {frame}");
         }

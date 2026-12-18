@@ -692,7 +692,7 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         let [general, red] = analyser.trace();
         for (frame, (general, red)) in general.iter().zip(red).enumerate() {
             if general.transition || red.transition {
-                let direction = |ways, up: &'static str, down: &'static str| match ways {
+                let direction = |ways: [bool; 2], up: &'static str, down: &'static str| match ways {
                     [true, true] => "both",
                     [true, false] => up,
                     [false, true] => down,

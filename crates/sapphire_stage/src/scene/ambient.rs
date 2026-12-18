@@ -1181,6 +1181,7 @@ pub(super) fn sum(a: AnimStats, b: AnimStats) -> AnimStats {
         ragdolls_lost: a.ragdolls_lost + b.ragdolls_lost,
         ragdolls_meeting: a.ragdolls_meeting + b.ragdolls_meeting,
         ragdolls_rested: a.ragdolls_rested + b.ragdolls_rested,
+        burst_starts: a.burst_starts + b.burst_starts,
         ragdolls_powered: a.ragdolls_powered + b.ragdolls_powered,
         ragdolls_powered_started: a.ragdolls_powered_started + b.ragdolls_powered_started,
         ragdolls_powered_refused: a.ragdolls_powered_refused + b.ragdolls_powered_refused,

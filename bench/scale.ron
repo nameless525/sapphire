@@ -231,10 +231,25 @@
                 beside: Some("tour-night"),
                 serves: [1, 5, 7],
                 exercised: ["cpu frame", "gpu frame", "main draws", "lights", "skinned instances"],
-                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds. Exit test 12: the
-                // falls stay inside the Physical animation row.
+                // Exit test 2: 5% under the spec's 12 ms on Desktop-High, on each of two valid rounds.
                 lines: [
                     (test: 2, row: "gpu frame", ms: {"desktop-high": 11.4, "desktop-low": 14, "mobile-high": 13, "mobile-low": 26}),
+                ],
+            ),
+            // Exit 12 uses the same fight with two bursts of death falls per lap. Keep the comparison above intact.
+            (
+                name: "district-bursts",
+                about: "the district fight with defeats at ticks 420 and 900 of every replay lap",
+                args: [
+                    "--arena", "--replay", "{replays}/district-encounter.sreplay", "--party", "--time-of-day", "23",
+                    "--mount", "zone_proving_hub", "--ambient", "on", "--hud", "live", "--no-hot-reload", "--live-link", "off",
+                    "--no-probe-grid", "--no-reflection-probes", "--defeat-burst", "420,900",
+                ],
+                frames: Count(1600),
+                read: [Cpu, Gpu, Counts, Cast, Pipelines],
+                trace: true,
+                exercised: ["cpu frame", "gpu frame", "main draws", "lights", "skinned instances", "physical animation", "ragdolls held", "ragdolls refused"],
+                lines: [
                     (test: 12, row: "physical animation", ms: {"desktop-high": 0.3, "desktop-low": 0.2, "mobile-high": 0.2, "mobile-low": 0.4}),
                 ],
             ),

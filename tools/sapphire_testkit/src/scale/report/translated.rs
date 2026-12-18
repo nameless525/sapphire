@@ -549,7 +549,14 @@ fn each_round(rounds: &Rounds, phase: &str, row: &str, at: Percentile, quiet: bo
             _ => None,
         }
     };
-    rounds.rounds.iter().filter_map(|round| Some((round.round, figure(round)? / 1000.0))).collect()
+    rounds
+        .rounds
+        .iter()
+        .filter_map(|round| {
+            let us = figure(round)?;
+            (us.is_finite() && us >= 0.0).then_some((round.round, us / 1000.0))
+        })
+        .collect()
 }
 
 /// "0.312, its own at 4cf2a9c84"; "not measured, the `gpu frame`'s (MacBook 11.360 at 4cf2a9c84)".
@@ -1373,6 +1380,38 @@ mod tests {
         // Without a reference, no such section.
         let (without, _) = report(&Inputs { reference: None, ..inputs });
         assert!(!without.contains("## Judged on the Mac Studio"));
+    }
+
+    #[test]
+    fn two_burst_timings_use_the_district_fights_cpu_frame() {
+        let batch = ScaleBench::parse(include_str!("../../../../../bench/scale.ron")).unwrap();
+        let reference = Reference::parse(include_str!("../../../../../bench/reference.ron")).unwrap();
+        let run = batch.run("district-bursts").unwrap();
+        for (tier, ms, ratio) in [
+            ("desktop-high", 0.3, 2.8022 / 2.9827),
+            ("desktop-low", 0.2, 2.0659 / 2.1563),
+            ("mobile-high", 0.2, 1.2891 / 1.3045),
+            ("mobile-low", 0.4, 1.4694 / 1.4912),
+        ] {
+            let us = 1000.0 * ms * ratio;
+            let measured = |us| row("cpu", "physical animation", [us; 3], 0);
+            let low = measured(us - 1.0);
+            let high = measured(us + 1.0);
+            let line = |logs: &[&str]| {
+                let rounds = super::super::tests::rounds(logs);
+                judge(&rounds, &reference, run, None, tier)
+                    .into_iter()
+                    .find(|l| l.row == "physical animation")
+                    .unwrap()
+            };
+            let pass = line(&[&low, &low]);
+            assert_eq!(pass.verdict, Verdict::Pass);
+            assert!(pass.factor.contains("borrowed from `district-fight` (the `cpu frame`'s)"), "{pass:?}");
+            assert_eq!(line(&[&low]).verdict, Verdict::Unproven(1));
+            assert_eq!(line(&[&low, &measured(f64::NAN)]).verdict, Verdict::Unproven(1));
+            assert!(matches!(line(&[&low, &high]).verdict, Verdict::Over(_)));
+            assert!(matches!(line(&[&high, &low]).verdict, Verdict::Over(_)));
+        }
     }
 
     #[test]

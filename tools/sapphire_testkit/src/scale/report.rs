@@ -33,6 +33,7 @@
 //! - **On the Mac Studio** (the `translated` module, M6 B10): with a reference, every budgeted row judged at its
 //!   line times its factor (`scale::reference`), and the report fails on any over it.
 
+mod bursts;
 mod recurrence;
 pub mod studio;
 mod translated;
@@ -850,6 +851,7 @@ fn section(
         rounds_table(out, rounds);
     }
     let beside_name = run.beside.as_deref().unwrap_or("baseline");
+    bursts::diagnostics(out, rounds);
     let blind = not_seen(run, tier, &[("", rounds)], None);
     seen_floors_note(out, run, tier, &[("", rounds)], None);
     if !blind.is_empty() {
@@ -1170,6 +1172,11 @@ fn not_seen(
     let mut short = Vec::new();
     if arms.iter().all(|(_, rounds)| rounds.rounds.is_empty()) {
         return short;
+    }
+    for (_, rounds) in arms {
+        for round in &rounds.rounds {
+            short.extend(round.log.burst_errors.iter().map(|problem| format!("r{} {problem}", round.round)));
+        }
     }
     for seen in run.seen.iter().filter(|seen| seen.judges(&tier.name)) {
         for (who, rounds) in seen_by(seen, arms, companion) {
@@ -2497,7 +2504,14 @@ fn gather(
         let busy = [started, ended].into_iter().flatten().reduce(f64::max).filter(|_| timed);
         let end_load =
             status.load_end.filter(|&load| timed && end.is_none() && load > f64::from(manifest.load_bound));
-        rounds.push(Round { round: unit.round, log: Log::parse(&text), busy, end_load, trace });
+        let mut log = Log::parse(&text);
+        let run = &manifest.runs[run];
+        if run.lines.iter().any(|line| line.test == 12 && line.row == "physical animation") {
+            let tier = &manifest.tiers[tier];
+            let frames = manifest.frames(run, tier, inputs.smoke.then_some(super::manifest::SMOKE));
+            bursts::check(&mut log, run, tier, frames);
+        }
+        rounds.push(Round { round: unit.round, log, busy, end_load, trace });
     }
     rounds.sort_by_key(|round| round.round);
     Rounds { rounds }

@@ -418,6 +418,7 @@
             (run: "phone-effects-heavy", from: "fight-ships", why: "the fight that ships on the phones, playing N11's library against no effects"),
             (run: "precipitation", from: "nature-walk", why: "the nature zone's walk, its rain drawn against none"),
             (run: "night-lamps", from: "nature-walk", why: "the nature zone's walk at 22:00, its beams drawn against none"),
+            (run: "district-bursts", from: "district-fight", why: "the same district fight with defeat bursts"),
             (run: "dialogue-closeup", from: "district-fight", why: "the nearest district unit"),
             (run: "hold-under-menus", from: "district-fight", why: "the nearest district unit"),
             (run: "e4-probe-show", from: "district-fight", why: "the nearest district unit"),

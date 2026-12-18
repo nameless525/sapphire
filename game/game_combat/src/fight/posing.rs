@@ -165,7 +165,8 @@ impl FightShow {
         // back, then each enemy whose defeat landed asks for one, thrown by the blow that felled it.
         let burst = falls.take_burst(arena.followed_tick());
         let fixed = fixed_fighters.each_ref().map(Option::is_some);
-        falls.ask_all(arena, fixed, (burst, alpha, held_ticks), scene.ragdoll_slots_mut());
+        stats.burst_starts =
+            falls.ask_all(arena, fixed, (burst, alpha, held_ticks), scene.ragdoll_slots_mut());
 
         let world = scene.world_mut();
 

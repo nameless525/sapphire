@@ -58,6 +58,24 @@ pub struct Trip {
     pub frame_p99_us: Option<f64>,
 }
 
+/// One defeat burst at its first crossed frame, with the work until the next burst or lap end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Burst {
+    pub phase: String,
+    pub lap: u64,
+    pub end: u64,
+    pub trigger: u64,
+    pub tick: u64,
+    pub starts: u64,
+    pub held: u64,
+    pub refused: u64,
+    pub rested: u64,
+    pub lost: u64,
+    pub dropped: u64,
+    pub peak: u64,
+    pub active_p95_us: f64,
+}
+
 /// A phase's pipeline line: what was built after the load, and the hour its first frame drew at.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pipelines {
@@ -257,6 +275,8 @@ pub struct Log {
     pub trips: BTreeMap<String, Vec<Trip>>,
     pub pipelines: BTreeMap<String, Pipelines>,
     pub pipeline_errors: Vec<String>,
+    pub bursts: Vec<Burst>,
+    pub burst_errors: Vec<String>,
     pub over_budget_frames: Option<u64>,
     /// Each phase's `texture waits` line, while streaming.
     pub waits: BTreeMap<String, Waits>,
@@ -343,7 +363,30 @@ impl Log {
             let float = |name: &str| field(name).and_then(|value| value.parse::<f64>().ok());
             let int = |name: &str| field(name).and_then(|value| value.parse::<u64>().ok());
             let key = || Some((field("phase")?.to_owned(), field("row")?.to_owned()));
-            if has(line, "fight row no upload") {
+            if message(line, "defeat burst") {
+                let burst = || {
+                    Some(Burst {
+                        phase: field("phase")?.to_owned(),
+                        lap: int("lap")?,
+                        end: int("end")?,
+                        trigger: int("trigger")?,
+                        tick: int("tick")?,
+                        starts: int("starts")?,
+                        held: int("held")?,
+                        refused: int("refused")?,
+                        rested: int("rested")?,
+                        lost: int("lost")?,
+                        dropped: int("dropped")?,
+                        peak: int("peak")?,
+                        active_p95_us: float("active_p95_us")?,
+                    })
+                };
+                if let Some(burst) = burst() {
+                    log.bursts.push(burst);
+                } else {
+                    log.burst_errors.push(format!("line {}: incomplete defeat burst", index + 1));
+                }
+            } else if has(line, "fight row no upload") {
                 let (Some(key), Some(samples), Some(p50), Some(p95), Some(p99)) =
                     (key(), int("samples"), float("p50_us"), float("p95_us"), float("p99_us"))
                 else {

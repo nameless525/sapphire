@@ -302,6 +302,9 @@ struct Traced {
     animation: Duration,
     springs: Duration,
     ragdolls: Duration,
+    /// The burst's death falls before sparse drawing carries events to another frame.
+    burst_starts: u32,
+    burst_refused: u32,
     /// Solves and joints it did.
     poses: u32,
     joints: u32,
@@ -979,6 +982,7 @@ pub(crate) fn run(
     }
     if let Some(every) = run.draw_every {
         run.phase(Phase::First, frames)?;
+        report_bursts(&run.trace, &options.defeat_burst);
         zone::report(run.stage, &run.trace, Phase::First);
         counts::report_drawn(&run.trace, Phase::First, every.get(), &counts::RunBudgets::of(run.stage));
         if let Some(path) = &options.bench_trace {
@@ -997,6 +1001,7 @@ pub(crate) fn run(
         }
         measured[index] = run.phase(phase, frames)?;
     }
+    report_bursts(&run.trace, &options.defeat_burst);
     report(&run, options, (width, height), rate, startup);
     let trace = std::mem::take(&mut run.trace);
     if let Some(audio) = &run.audio {
@@ -1266,6 +1271,8 @@ impl Run<'_> {
             animation: anim.time,
             springs: anim.spring_time,
             ragdolls: anim.ragdoll_time,
+            burst_starts: anim.burst_starts,
+            burst_refused: anim.ragdolls_refused.saturating_sub(anim.ragdolls_powered_refused),
             poses: anim.evaluated,
             joints: anim.joints,
             camera: stage.show.fight.show.camera_time(),
@@ -1326,6 +1333,49 @@ impl Run<'_> {
             if let Some(frame) = self.trace.get_mut(at) {
                 frame.gpu = GpuTimes::of(timings, frame.bloom_levels, frame.bloom_chain);
             }
+        }
+    }
+}
+
+/// Price active frames separately for diagnosis. The gate still reads the full phase.
+/// A replay restart can draw the previous fight's final tick while waiting for the
+/// next one to stand. Only frames that stepped belong to the new lap.
+fn report_bursts(trace: &[Traced], ticks: &[u64]) {
+    if ticks.is_empty() {
+        return;
+    }
+    let mut ticks = ticks.to_vec();
+    ticks.sort_unstable();
+    for frames in trace.chunk_by(|a, b| a.phase == b.phase && a.fight == b.fight) {
+        let Some(last) = frames.last() else { continue };
+        let lap = &frames[frames.partition_point(|frame| frame.steps == 0)..];
+        for (index, &tick) in ticks.iter().enumerate() {
+            let next = ticks.get(index + 1).copied().unwrap_or(u64::MAX);
+            let start = lap.partition_point(|frame| frame.tick < tick);
+            let end = lap.partition_point(|frame| frame.tick < next);
+            let window = &lap[start..end];
+            let Some(first) = window.first() else { continue };
+            let held = |frame: &Traced| frame.counted.ragdolls.saturating_sub(frame.counted.ragdolls_powered);
+            let active = spread(
+                window.iter().filter(|frame| held(frame) > 0).map(|frame| (frame.ragdolls, frame.tick)),
+            );
+            tracing::info!(
+                target: LOG_TARGET,
+                phase = last.phase.name(),
+                lap = last.fight + 1,
+                end = last.tick,
+                trigger = tick,
+                tick = first.tick,
+                starts = first.burst_starts,
+                held = held(first),
+                refused = first.burst_refused,
+                rested = window.iter().map(|f| f.counted.ragdolls_rested).sum::<u32>(),
+                lost = window.iter().map(|f| f.counted.ragdolls_lost).sum::<u32>(),
+                dropped = window.iter().map(|f| f.counted.ragdoll_dropped).sum::<u32>(),
+                peak = window.iter().map(|f| f.counted.ragdolls).max().unwrap_or(0),
+                active_p95_us = active.map_or(0.0, |s| s.p95.as_secs_f64() * 1e6),
+                "defeat burst",
+            );
         }
     }
 }
@@ -1800,6 +1850,8 @@ mod tests {
             animation: Duration::ZERO,
             springs: Duration::ZERO,
             ragdolls: Duration::ZERO,
+            burst_starts: 0,
+            burst_refused: 0,
             poses: 0,
             joints: 0,
             camera: Duration::ZERO,
@@ -1921,6 +1973,7 @@ mod tests {
                                 || arg.starts_with("--draw-list")
                                 || arg.starts_with("--effect-terms")
                                 || arg.starts_with("--fog-volumes")
+                                || arg == "--defeat-burst"
                                 || arg == "--late-fog-volumes"
                                 || arg == "--fog-volume-skip"
                                 || arg.starts_with("--temporal-upscaler")

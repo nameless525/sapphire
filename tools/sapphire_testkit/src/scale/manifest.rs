@@ -1273,7 +1273,7 @@ mod tests {
             }
         }
         assert_eq!(
-            held(&batch, "district-fight", 12, "mobile-low"),
+            held(&batch, "district-bursts", 12, "mobile-low"),
             [("physical animation".to_owned(), 0.4)]
         );
         assert_eq!(held(&batch, "fight-effects-heavy", 14, "desktop-low").len(), 2);
@@ -1623,7 +1623,7 @@ mod tests {
             );
             district += 1;
         }
-        assert_eq!(district, 20, "M5's and B7's runs in the district");
+        assert_eq!(district, 21, "M5, B7 and the defeat bursts in the district");
     }
 
     /// A phone draws its tier's capped scene onto a native panel and upscales it (spec §3.1's "~1600×740 →
@@ -1786,6 +1786,11 @@ mod tests {
         };
         let owned = |args: &[&str]| -> Vec<String> { args.iter().map(|arg| (*arg).to_owned()).collect() };
         assert!(manifest.run("fight-pool").is_none(), "moved to the probes");
+        let bursts = manifest.run("district-bursts").unwrap();
+        let mut expected = fight.args.clone();
+        expected.extend(owned(&["--defeat-burst", "420,900"]));
+        assert_eq!((&bursts.args, bursts.frames), (&expected, fight.frames));
+        assert!(fight.lines.iter().all(|line| line.test != 12));
         let pool = probes.run("fight-pool").unwrap();
         assert_eq!((&pool.args, pool.frames, pool.trace), (&fight.args, fight.frames, true));
         assert_eq!(pool.tiers, ["mobile-high", "mobile-low"]);

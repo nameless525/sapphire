@@ -124,7 +124,7 @@ Each figure is wall time on the critical path.
 | Physics, per step (inside the sim) | 0.7 | 1.2 × 2 steps |
 | Animation + IK (parallel) | 1.5 | 3.0 |
 | Secondary motion (hair, skirts) | 0.5 | 1.0 |
-| Physical animation: ragdolls, at most 2 and 1 active (a proposal, M6 A0; not in the total; Desktop-High 0.3 with 4, Mobile-High 0.2 with 2; its counter exists since M6 A10: `AnimStats::ragdoll_time` and `AnimStats::ragdolls`, the fight bench's "physical animation" row and the "ragdolls held" count row, held to the tier's cap, powered heavy-hit reactions among them since M6 A12 (with their own rows, and `--powered-reactions on|off` in dev builds); its figures are owed, on B5's `district-fight`, where A11's `--defeat-burst` drops enemies at each tier's cap) | 0.2 | 0.4 |
+| Physical animation: ragdolls, at most 2 and 1 active (a proposal, M6 A0; not in the total; Desktop-High 0.3 with 4, Mobile-High 0.2 with 2; its counter exists since M6 A10: `AnimStats::ragdoll_time` and `AnimStats::ragdolls`, the fight bench's "physical animation" row and the "ragdolls held" count row, held to the tier's cap, powered heavy-hit reactions among them since M6 A12 (with their own rows, and `--powered-reactions on|off` in dev builds); its figures are owed, on `district-bursts`, B5's `district-fight` with A11's `--defeat-burst 420,900` dropping enemies at each tier's cap) | 0.2 | 0.4 |
 | VFX simulation (CPU side) | 0.3 | 0.6 |
 | Script events + Luau GC step | 0.3 | 0.5 |
 | Streaming activation | 0.5 | 1.0 |

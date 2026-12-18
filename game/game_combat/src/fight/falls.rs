@@ -293,13 +293,15 @@ impl Falls {
     /// blow that felled it as it is drawn at `alpha`, `held` ticks on its graph's clock past the simulation's
     /// (a timeline's hold). Neither of the simulation's own pair (`fixed`) falls: they show the body the
     /// fixed step solved. Allocates nothing.
+    /// Returns the number of death falls the burst actually started.
     pub(crate) fn ask_all(
         &mut self,
         arena: &mut ArenaActors,
         fixed: [bool; 2],
         (burst, alpha, held): (bool, f32, f64),
         slots: &mut RagdollSlots,
-    ) {
+    ) -> u32 {
+        let mut started = 0;
         self.frames += 1;
         // A powered reaction is kept while its fighter stays: its driver hands back as its move ends.
         self.release_unless(slots, |entity, powered| {
@@ -323,11 +325,12 @@ impl Falls {
                     // Defeated as it reels: it falls from where its body is, its slot kept.
                     fall.driver.ask(throw);
                     fall.powered = None;
+                    started += 1;
                     continue;
                 }
                 let Some(ticks) = arena.ticks_at(index, 0.0) else { continue };
                 let stood = (ticks + held, arena.drawn(index, 0.0));
-                self.ask(kind, entity, (throw, stood), slots);
+                started += u32::from(self.ask(kind, entity, (throw, stood), slots));
                 continue;
             }
             if self.powered_off {
@@ -347,6 +350,7 @@ impl Falls {
             let stood = (ticks + held, arena.drawn(index, 0.0));
             self.ask_powered(kind, entity, (reaction, stood), slots);
         }
+        if burst { started } else { 0 }
     }
 
     /// Asks a free fall of `kind` to hold `fighter`'s powered reaction (M6 A12), or strikes the one it holds

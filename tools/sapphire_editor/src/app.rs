@@ -287,6 +287,8 @@ pub struct Editor {
     cooker: Option<Cooker>,
     /// Why a save couldn't ask for a cook, if one couldn't.
     no_cooker: Option<String>,
+    /// The previous window exhausted its wait with saves left to cook.
+    cook_interrupted: bool,
     /// The open document the last cook refused, found once when it ended.
     refused: Option<AssetId>,
     /// The dev sandbox a game plays in, if one was named.
@@ -503,6 +505,7 @@ impl Editor {
             pipeline: options.pipeline,
             cooker: None,
             no_cooker: None,
+            cook_interrupted: false,
             refused: None,
             game_binary: options.game,
             launcher: None,
@@ -589,7 +592,13 @@ impl Editor {
         if let Err(error) = editor.documents.rescan() {
             tracing::warn!(%error, "couldn't look at what's under the roots");
         }
+        editor.check_interrupted_cook();
         editor
+    }
+
+    fn check_interrupted_cook(&mut self) {
+        self.cook_interrupted =
+            self.content.as_deref().is_some_and(|dir| crate::cook::interrupted_marker(dir).exists());
     }
 
     /// Keeps the layout in a file from now on, starting from what's there. One that doesn't read is left there
@@ -724,6 +733,7 @@ impl Editor {
         ) && self.content.is_none()
         {
             self.content = find_cook(path);
+            self.check_interrupted_cook();
         }
         match kind {
             Kind::Zone => {
@@ -943,6 +953,7 @@ impl Editor {
         self.moves = Some(id);
         if self.content.is_none() {
             self.content = find_cook(path);
+            self.check_interrupted_cook();
         }
         self.reset_timeline();
         self.load_cook();
@@ -2209,6 +2220,7 @@ impl Editor {
         }
         if self.content.is_none() {
             self.content = self.moves.and_then(|id| self.documents.path(id)).and_then(find_cook);
+            self.check_interrupted_cook();
         }
         let current = self.content.as_deref().map(cooked::pack_stamp);
         current.is_some() && current != self.cook.tried

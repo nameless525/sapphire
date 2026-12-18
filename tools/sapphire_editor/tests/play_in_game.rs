@@ -252,6 +252,26 @@ impl Launcher for Publish {
 }
 
 #[test]
+fn quitting_with_a_save_drains_the_cook_before_the_editor_goes() {
+    for save_first in [false, true] {
+        let dir = TestDir::new("quit");
+        let mut editor = editor_with_an_edit(&dir.0);
+        let publish = Publish { landed: Arc::default(), ready: false, refuse: false };
+        editor.cook_with(Box::new(publish.clone()));
+        if save_first {
+            editor.run(Command::Save).expect("save");
+        }
+        editor.run(Command::Quit).expect("quit");
+        if !save_first {
+            editor.run(Command::SaveAndQuit).expect("save and quit");
+        }
+        assert!(editor.may_quit());
+        drop(editor);
+        assert_eq!(publish.landed.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
 fn scripted_play_waits_for_the_saves_cook_and_propagates_its_failure() {
     for refuse in [false, true] {
         let dir = TestDir::new("publish");

@@ -5,6 +5,16 @@
 use super::*;
 use crate::cook::{CookPlan, CookRefusal, CookResult, CookStats, Pipeline, Runner};
 
+impl Drop for Editor {
+    fn drop(&mut self) {
+        if self.may_quit()
+            && let Some(cooker) = &mut self.cooker
+        {
+            cooker.close(crate::cook::CLOSE_WAIT);
+        }
+    }
+}
+
 impl Editor {
     /// Cooks with `runner` from now on, rather than the pipeline the cook's folder names: a test's stand-in, or a
     /// pipeline cooking another tree.
@@ -56,6 +66,7 @@ impl Editor {
     /// Finds the document the cook refused among those open, once, so Properties compares IDs as it draws.
     fn cook_ended(&mut self, ended: &CookResult) {
         if let Ok(cooked) = ended {
+            self.cook_interrupted = false;
             self.push_packs_to_game(cooked);
         }
         let source = ended.as_ref().err().and_then(|refusal| refusal.source.as_deref()?.canonicalize().ok());
@@ -97,6 +108,12 @@ impl Editor {
         if let Some(why) = &self.no_cooker {
             ui.label(RichText::new("no cook").color(Color32::from_gray(140))).on_hover_text(why);
             return;
+        }
+        if self.cook_interrupted {
+            ui.colored_label(
+                Color32::from_rgb(255, 190, 110),
+                "Last cook interrupted. Save again to refresh the packs.",
+            );
         }
         let Some(cooker) = &self.cooker else { return };
         if cooker.is_busy() {

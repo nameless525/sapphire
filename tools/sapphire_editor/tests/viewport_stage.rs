@@ -2617,9 +2617,8 @@ fn a_camera_key_from_the_pilots_view_frames_what_the_pilot_saw() {
     settle(&mut harness, &mut view, &gpu, &painter);
     assert!(view.stage().expect("stood").show.outside.is_none(), "the timeline's camera is the view");
     let played = pilot_frame_camera(&mut view, pixels);
-    let mut summed = 0.0_f32;
-    (0..200).for_each(|_| summed += 1.0 / sapphire_editor::app::RATE);
-    println!("the pane's frames sum to {summed} s at frame 200, the key's at {} s", key.at);
+    let player = view.stage().expect("stood").show.fight.show.timeline_player().expect("the timeline");
+    assert_eq!(player.playhead(), key.at, "pilot hands back at the key's time");
     println!("pilot {:?} {:?}\nplayed {:?} {:?}", seen.position, seen.view, played.position, played.view);
     assert!(
         played.position.abs_diff_eq(seen.position, 1e-4),
@@ -2658,7 +2657,7 @@ fn a_camera_keys_targets_drag_one_field_each_as_one_undo() {
     let mut harness = timeline_harness_on(&painter, &path);
     let mut view = StageView::default();
     // The warden's shot at frame 200, a camera key added there focused 3 m out, selected; the pilot's view turned off
-    // to its side. (At frame 150, the key at 2.5 s, the pane's frames sum to just short of it and frame the shot before.)
+    // to its side.
     let script = Script::parse(
         r#"(version: 1, commands: [
             Scrub(200), AddKey(lane: Focus, name: None, at: 200),
@@ -2783,8 +2782,8 @@ fn a_camera_keys_targets_drag_one_field_each_as_one_undo() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// At a cut key's own frame (M6 T16b): the court gate cuts to the warden at 2.5 s, frame 150, where the pane's
-/// frames sum to just short of it (2.4999983 s) and show the shot before. Pilot turned on there with no input starts
+/// At a cut key's own frame (M6 T16b): the court gate cuts to the warden at 2.5 s, frame 150. The pane
+/// shows the previous shot through frame 149. Pilot turned on at the cut with no input starts
 /// from the key the camera lane holds at the frame, the cut: its eye, look-at, field of view and roll, which the
 /// frame shows. Camera key from view then writes that key, at its time, with nothing changed of it past 1e-4 (its
 /// field of view to the bit), and played back with piloting off the frame's camera is the pilot's to 1e-4.
@@ -2796,7 +2795,7 @@ fn at_a_cut_keys_own_frame_the_pilot_starts_from_its_shot() {
     let (dir, path) = court_gate_copy("pilot_cut");
     let mut harness = timeline_harness_on(&painter, &path);
     let mut view = StageView::default();
-    harness.state_mut().scrub_to(150);
+    harness.state_mut().scrub_to(149);
     settle(&mut harness, &mut view, &gpu, &painter);
     let rect = harness.state_mut().viewport().rect().expect("shown");
     let (_, pixels) = on_pixels(rect, 1.0);
@@ -2812,8 +2811,12 @@ fn at_a_cut_keys_own_frame_the_pilot_starts_from_its_shot() {
     let before = pilot_frame_camera(&mut view, pixels);
     assert!(
         before.position.distance(sapphire_math::Vec3::from(held.eye)) > 1.0,
-        "the pane shows the shot before"
+        "frame 149 still shows the shot before the cut"
     );
+    harness.state_mut().scrub_to(150);
+    settle(&mut harness, &mut view, &gpu, &painter);
+    let at_cut = pilot_frame_camera(&mut view, pixels);
+    assert!(at_cut.position.distance(sapphire_math::Vec3::from(held.eye)) < 1e-4, "frame 150 lands the cut");
 
     harness.state_mut().run(Command::PilotCamera(true)).expect("piloting");
     settle(&mut harness, &mut view, &gpu, &painter);

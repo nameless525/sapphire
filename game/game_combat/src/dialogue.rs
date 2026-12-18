@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use sapphire_audio::{CueTarget, LineKey, SpeechRequest};
 use sapphire_dialogue::{ConditionId, Dialogue, DialogueView, DialogueWalk, DialogueWorld, EffectId};
+use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_gameplay::replay::Recording;
 use sapphire_gameplay::zone::ZoneId;
 use sapphire_gameplay::{DialogueEffect, DialogueId, Simulation};
@@ -127,7 +128,7 @@ struct Open {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Watched {
     zone: Option<ZoneId>,
-    run: Option<(sapphire_ecs::bevy_ecs::world::WorldId, u64)>,
+    run: Option<(WorldId, u64)>,
     last_fire: Option<u64>,
 }
 

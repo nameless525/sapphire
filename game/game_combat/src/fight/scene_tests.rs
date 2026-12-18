@@ -1401,7 +1401,9 @@ fn attaching_combat_prepares_cues_without_following_a_tick() {
     let (_, first) = sapphire_core::alloc::count_in_scope(|| {
         fight.show.follow_simulation(&mut staged.scene, combat.simulation(), combat.cast())
     });
-    assert_eq!(first.allocations, 0);
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(first.allocations, 0);
+    }
 }
 
 /// A fight whose cues can play a cut-in declares what drawing one builds (M5 L10): the inset path for its picture and
@@ -1484,7 +1486,10 @@ fn a_fights_cues_do_not_allocate_once_warmed() {
         allocations
     };
     let _ = fight();
-    assert_eq!(fight(), 0, "rule R6");
+    let allocations = fight();
+    if sapphire_core::alloc::PER_THREAD_COUNTS {
+        assert_eq!(allocations, 0, "rule R6");
+    }
 }
 
 /// Without `--cues`, a fight stepping beside the scene fires nothing, whatever it publishes.

@@ -821,7 +821,9 @@ impl ViewCull {
                 }
                 _ => {
                     cull.kept = true;
-                    self.named.extend(sphere);
+                    if !characters.in_inset(slot) {
+                        self.named.extend(sphere);
+                    }
                 }
             }
         }

@@ -405,3 +405,66 @@ fn the_drives_damping_is_the_same_each_second_however_the_frame_is_cut() {
         }
     }
 }
+
+#[test]
+fn unusably_short_intervals_start_still_and_hold_the_pose() {
+    let pose = chain_pose();
+    let mut doll = Ragdoll::new(&chain_profile(), &pose).expect("chain");
+    let ground = Bed::Floor.ground();
+    let quality = RagdollQuality::DESKTOP_HIGH;
+    let tiny = f32::from_bits(1);
+    for at in [Mat4::IDENTITY, Mat4::from_translation(Vec3::X)] {
+        doll.start_moving(pose.rest(), pose.rest(), tiny, &at, &Mat4::IDENTITY);
+        for body in &doll.bodies {
+            assert_eq!((body.velocity, body.spin), (Vec3::ZERO, Vec3::ZERO));
+        }
+        let before = doll.clone();
+        assert!(!doll.update(tiny, &ground, quality).stepped);
+        assert_eq!(doll, before);
+        assert!(doll.update(1.0 / 60.0, &ground, quality).stepped);
+        for body in &doll.bodies {
+            assert!(body.position.is_finite() && body.rotation.is_finite());
+            assert!(body.velocity.is_finite() && body.spin.is_finite());
+        }
+    }
+}
+
+#[test]
+fn only_unit_box_rotations_preserve_ground_distances() {
+    let mut ground = RagdollGround::new();
+    let turn = quat_from_axis_angle(Vec3::Z, FRAC_PI_2);
+    let shape =
+        |rotation| RagdollShape::Box { center: Vec3::ZERO, rotation, half_extents: Vec3::new(2.0, 1.0, 1.0) };
+    assert!(ground.push(shape(turn)));
+    for invalid in [shape(turn * 2.0), shape(turn * 0.0)] {
+        assert!(!ground.push(invalid));
+        assert!(!ground.replace(0, invalid));
+    }
+    assert_eq!(ground.shapes(), &[shape(turn)]);
+    let at = Vec3::Y * 3.0;
+    let (distance, normal) = ground.shapes()[0].distance(at, at, at, 0.0);
+    assert!((distance - 1.0).abs() < 1e-5);
+    assert!((normal - Vec3::Y).length() < 1e-5);
+}
+
+#[test]
+fn a_capsule_on_a_plane_has_one_contact_per_distinct_end() {
+    let pose = chain_pose();
+    let mut profile = chain_profile();
+    profile.bodies.truncate(1);
+    profile.joints.clear();
+    let ground = Bed::Floor.ground();
+    for (half_height, count) in [(0.0, 1), (0.1, 2)] {
+        profile.bodies[0].shape = BodyShape::Capsule { half_height, radius: 0.05 };
+        let mut doll = Ragdoll::new(&profile, &pose).expect("capsule");
+        doll.start(pose.rest(), pose.rest(), 0.0, &Mat4::from_translation(Vec3::Y * 0.04));
+        let mut work = RagdollWork::default();
+        doll.find_pairs(&ground, 1.0 / 60.0, &mut work);
+        doll.find_contacts(&ground, REACH, &mut work);
+        doll.find_contacts(&ground, 0.0, &mut work);
+        assert_eq!(work.contacts, count);
+        if count == 2 {
+            assert_ne!(doll.contacts[0].point, doll.contacts[1].point);
+        }
+    }
+}

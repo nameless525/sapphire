@@ -59,7 +59,8 @@
 //! # Time and sleep
 //!
 //! The clock is the owner's, as the springs' is: a frame of 0 seconds (a frozen clock, hitstop) steps
-//! nothing and the pose holds to the bit; slow motion takes the same path slowly. A frame longer than
+//! nothing and the pose holds to the bit. Intervals below `f32::EPSILON` seconds also count as zero,
+//! including at the start, so even the smallest sub-step has a usable reciprocal. A frame longer than
 //! [`MAX_FRAME_SECONDS`] is stepped as that long, so a hitch slows the fall rather than blowing it up.
 //! Once it has lain on the ground for [`SETTLE_AFTER`] seconds its bodies are damped harder and harder
 //! over [`SETTLE_RAMP`] more, so that a pose two constraints fight over (a head the floor and the neck's
@@ -156,6 +157,7 @@ pub const GRAVITY: f32 = 9.81;
 pub const POWERED_ITERATIONS: u32 = 2;
 /// The longest frame a ragdoll steps: a longer one steps this long.
 pub const MAX_FRAME_SECONDS: f32 = 1.0 / 15.0;
+const MIN_FRAME_SECONDS: f32 = f32::EPSILON;
 /// How far every body may go, in metres, and turn, in radians, over how long in the owner clock's seconds,
 /// for a ragdoll to sleep.
 pub const SLEEP_DRIFT: f32 = 0.01;
@@ -586,7 +588,7 @@ impl Ragdoll {
                 }
                 BodyShape::Box { half_extents } => BodyShape::Box { half_extents: half_extents * scale },
             };
-            let moving = seconds > 0.0 && seconds.is_finite();
+            let moving = seconds >= MIN_FRAME_SECONDS && seconds.is_finite();
             *body = Body {
                 position: frame.position,
                 rotation: frame.rotation,
@@ -781,7 +783,7 @@ impl Ragdoll {
     /// Nothing moves before a start, while it sleeps or when no time passes. Allocates nothing.
     pub fn update(&mut self, seconds: f32, ground: &RagdollGround, quality: RagdollQuality) -> RagdollWork {
         let mut work = RagdollWork { bodies: self.bodies.len() as u32, ..RagdollWork::default() };
-        if !self.started || self.asleep || seconds.is_nan() || seconds <= 0.0 {
+        if !self.started || self.asleep || seconds.is_nan() || seconds < MIN_FRAME_SECONDS {
             return work;
         }
         let mut quality = quality.held();
@@ -993,6 +995,9 @@ impl Ragdoll {
                 BodyShape::Capsule { half_height, radius } => {
                     let (top, bottom) = (Vec3::Y * half_height, Vec3::Y * -half_height);
                     probe(top, radius);
+                    if half_height == 0.0 {
+                        continue; // Both ends and the shaft are the same contact.
+                    }
                     probe(bottom, radius);
                     if !matches!(shape, RagdollShape::Plane { .. }) {
                         // The point of the segment nearest the shape, by projecting back and forth.
@@ -1418,6 +1423,9 @@ fn hold_angle(parent: &mut Body, child: &mut Body, axis: Vec3, from: Vec3, to: V
 
 /// `v`, no longer than `most`.
 fn held(v: Vec3, most: f32) -> Vec3 {
+    if !v.is_finite() {
+        return Vec3::ZERO;
+    }
     let square = v.length_squared();
     if square > most * most { v * (most / square.sqrt()) } else { v }
 }

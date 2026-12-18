@@ -78,6 +78,7 @@ impl RagdollShape {
             Self::Box { center, rotation, half_extents } => {
                 finite(center)
                     && rotation.is_finite()
+                    && (rotation.length_squared() - 1.0).abs() < 1e-3
                     && finite(half_extents)
                     && half_extents.min_element() > 0.0
             }

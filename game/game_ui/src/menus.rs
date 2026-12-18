@@ -342,23 +342,28 @@ impl MenuModel {
         self.voice_pack_percent = i32::try_from(percent).unwrap_or(100);
     }
 
+    fn show_levels(&mut self, settings: &PlayerSettings) {
+        let percent = |value| i32::from(PlayerSettings::percent(value));
+        self.sound = percent(settings.sound);
+        self.music = percent(settings.music);
+        self.effects = percent(settings.effects);
+        self.voice = percent(settings.voice);
+        self.camera_motion = percent(settings.camera_motion);
+        self.shake = percent(settings.shake);
+        self.audio_delay = i32::from(settings.audio_delay.min(settings::MAX_AUDIO_DELAY_MS));
+    }
+
     fn show_settings(&mut self, settings: &PlayerSettings) {
+        self.show_levels(settings);
         let switch = |on: bool| format!("settings-switch-{}", if on { "on" } else { "off" });
         let held = |action| format!("controls-held-{}", settings.holds.mode(action).name());
         self.language = format!("settings-language-{}", settings.known_language());
         self.voice_language = format!("settings-language-{}", settings.known_voice_language());
-        self.size = format!("display-size-{}", settings.size);
+        self.size = format!("display-size-{}", settings.resolved_size().0);
         self.text_size = format!("display-text-{}", settings.text_size.name());
-        self.shake = i32::from(settings.shake);
         self.flashes = format!("display-flashes-{}", settings.flashes.name());
-        self.camera_motion = i32::from(settings.camera_motion);
-        self.sound = i32::from(settings.sound);
-        self.music = i32::from(settings.music);
-        self.effects = i32::from(settings.effects);
-        self.voice = i32::from(settings.voice);
         self.mono = switch(settings.mono);
         self.dynamic_range = format!("sound-range-{}", settings.dynamic_range.name());
-        self.audio_delay = i32::from(settings.audio_delay);
         self.rumble = switch(settings.rumble);
         self.subtitles = switch(settings.subtitles.shown);
         self.subtitle_size = format!("subtitles-size-{}", settings.subtitles.size.name());
@@ -1462,22 +1467,36 @@ impl GameMenus {
     fn step(&mut self, setting: Setting) {
         let settings = &mut self.settings;
         settings.step_on(setting, FormFactor::CURRENT);
-        let language = settings.known_language().to_owned();
-        let scale = settings.scale();
-        if let Err(error) = self.stack.set_locale(&language) {
-            tracing::error!(target: crate::LOG_TARGET, %error, "the language can't change");
+        match setting {
+            Setting::Language => {
+                if let Err(error) = self.stack.set_locale(settings.known_language()) {
+                    tracing::error!(target: crate::LOG_TARGET, %error, "the language can't change");
+                }
+            }
+            Setting::Size => {
+                self.stack.set_scale(settings.scale());
+                self.controls.set_player_scale(settings.scale());
+            }
+            Setting::TextSize => self.stack.set_text_scale(settings.text_size.scale()),
+            _ => {}
         }
-        self.stack.set_scale(scale);
-        self.stack.set_text_scale(settings.text_size.scale());
-        self.controls.set_player_scale(scale);
-        let settings = self.settings.clone();
         // Another voice language takes back a delete's first press.
         self.voice_delete_armed = false;
-        let pack = self.voice_pack;
-        self.visit_models(|model: &mut MenuModel| {
-            model.show_settings(&settings);
-            model.show_voice_pack(pack, false);
-        });
+        for index in 0..self.shown.len() {
+            if let Some(model) = self.stack.model_mut::<MenuModel>(index) {
+                match setting {
+                    Setting::Sound
+                    | Setting::Music
+                    | Setting::Effects
+                    | Setting::Voice
+                    | Setting::Shake
+                    | Setting::CameraMotion
+                    | Setting::AudioDelay => model.show_levels(settings),
+                    _ => model.show_settings(settings),
+                }
+                model.show_voice_pack(self.voice_pack, false);
+            }
+        }
         self.commands.push(MenuCommand::SettingsChanged);
     }
 

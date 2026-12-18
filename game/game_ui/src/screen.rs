@@ -225,6 +225,9 @@ impl ScreenStack {
 
     /// Shows every screen in `locale`, from the next frame.
     pub fn set_locale(&mut self, locale: &str) -> Result<(), String> {
+        if self.loc.text_locale() == locale {
+            return Ok(());
+        }
         self.loc.set_text_locale(locale).map_err(|error| format!("the language `{locale}`: {error}"))
     }
 
@@ -448,6 +451,22 @@ mod tests {
         let mut list = UiDrawList::default();
         stack.draw((320, 180), &mut list);
         list.quads.len()
+    }
+
+    #[test]
+    fn reapplying_the_same_menu_language_keeps_resolved_text() {
+        let tables =
+            ["en", "ja"].map(|locale| StringTable { locale: locale.to_owned(), ..StringTable::default() });
+        let setup = StackSetup { locale: "en".to_owned(), pseudo: false, scale: 1.0 };
+        let mut stack = ScreenStack::new(Vec::from(tables), Vec::new(), Atlas::paint(), setup).unwrap();
+        let generation = stack.loc.generation();
+        let switches = stack.loc.stats().switches;
+        for _ in 0..5 {
+            stack.set_locale("en").unwrap();
+        }
+        assert_eq!((stack.loc.generation(), stack.loc.stats().switches), (generation, switches));
+        stack.set_locale("ja").unwrap();
+        assert_eq!((stack.loc.generation(), stack.loc.stats().switches), (generation + 1, switches + 1));
     }
 
     /// Screens under one whose backdrop covers the frame aren't drawn (M6 F7); under a translucent one they are.

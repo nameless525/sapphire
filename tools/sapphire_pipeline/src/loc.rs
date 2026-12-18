@@ -112,6 +112,12 @@ impl Versioned for LocaleDocument {
 /// A locale that can't cook. Each names what it's about: the file, and in it the line or the key.
 #[derive(Debug, thiserror::Error)]
 pub enum LocCookError {
+    #[error("reading {}: {source}", path.display())]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{} isn't UTF-8", path.display())]
     Encoding { path: PathBuf },
     #[error("the locale document can't be read")]
@@ -184,7 +190,9 @@ pub fn cook(
     let tag = locale_of_document(path);
     let mut sources = Vec::with_capacity(fluent.len());
     for file in fluent {
-        let bytes = files.bytes(&file.path).map_err(|_| encoding(&file.path))?;
+        let bytes = files
+            .bytes(&file.path)
+            .map_err(|source| LocCookError::Read { path: file.path.clone(), source })?;
         let text = String::from_utf8(bytes).map_err(|_| encoding(&file.path))?;
         sources.push((file.path.clone(), text));
     }

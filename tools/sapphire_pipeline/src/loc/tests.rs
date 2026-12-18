@@ -234,6 +234,20 @@ fn a_locale_with_a_bad_file_name_fails_by_name() {
 }
 
 #[test]
+fn unreadable_fluent_is_distinct_from_invalid_utf8() {
+    let dir = TempDir::new("fluent_read");
+    let path = dir.path().join("a.ftl");
+    let fluent = [FluentFile { path: path.clone(), name: "a.ftl".into() }];
+    let load = || cook(Path::new("en.locale.ron"), EN.as_bytes(), &fluent, &Sources::default());
+    assert!(matches!(load(), Err(LocCookError::Read { path: file, source })
+        if file == path && source.kind() == std::io::ErrorKind::NotFound));
+    fs::write(&path, [0xff]).unwrap();
+    assert!(matches!(load(), Err(LocCookError::Encoding { path: file }) if file == path));
+    fs::write(&path, "key = OK\n").unwrap();
+    load().unwrap();
+}
+
+#[test]
 fn the_document_is_read_strictly() {
     let tree = Tree::new("document", "title = Menu\n", "title = メニュー\n");
     tree.write(

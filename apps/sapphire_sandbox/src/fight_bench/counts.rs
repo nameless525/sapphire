@@ -597,6 +597,12 @@ pub(crate) struct Counted {
 }
 
 impl Counted {
+    /// Charge loads up to now once, including work on skipped frames.
+    fn collect_loads(&mut self, previous: &mut u64) {
+        let loads = sapphire_core::frame_loads::loads().total();
+        self.frame_thread_loads += loads - std::mem::replace(previous, loads);
+    }
+
     /// These counts with the stage's own in its last frame: what animation did (`Scene::anim_stats`) and
     /// which of a zone's ambient characters stood (`Scene::ambient_stats`), and the pipelines its renderer's
     /// mesh passes set, by pass.
@@ -2057,11 +2063,9 @@ impl DrawnCounts {
         let assets = stage.content.stats();
         if drawn {
             let streaming = stage.content.texture_streaming_stats();
-            let loads = sapphire_core::frame_loads::loads().total();
-            let counted = Counted {
-                frame_thread_loads: loads - std::mem::replace(&mut self.loads, loads),
-                ..Counted::of(&stage.renderer.stats(), &assets, &self.assets, &streaming).with_stage(stage)
-            };
+            let mut counted =
+                Counted::of(&stage.renderer.stats(), &assets, &self.assets, &streaming).with_stage(stage);
+            counted.collect_loads(&mut self.loads);
             for (total, pass) in self.pipelines.iter_mut().zip(counted.pipelines_by_pass) {
                 *total += u64::from(pass);
             }
@@ -2079,7 +2083,11 @@ impl DrawnCounts {
     }
 
     /// Logs each count row over the frames drawn, as a phase of its own, `drawn`.
-    pub(crate) fn log(&self, stage: &Stage) {
+    pub(crate) fn log(&mut self, stage: &Stage) {
+        // With sparse drawing there may be no next draw to collect the tail.
+        if let Some((last, _, _)) = self.frames.last_mut() {
+            last.collect_loads(&mut self.loads);
+        }
         let budgets = RunBudgets::of(stage);
         rows(
             || self.frames.iter().map(|(counted, tick, walked)| (counted, *tick, *walked)),
@@ -2240,6 +2248,32 @@ fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, timed:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_walks_charge_skipped_and_final_loads_once() {
+        use sapphire_core::frame_loads::{InPlay, LoadWork, count, loads};
+        let _in_play = InPlay::begin();
+        for every in [1, 3] {
+            for read in 0..5 {
+                let start = loads().total();
+                let mut previous = start;
+                let mut draws = Vec::new();
+                for frame in 0_u32..5 {
+                    if frame == read {
+                        count(LoadWork::Read);
+                    }
+                    if frame.is_multiple_of(every) {
+                        let mut draw = Counted::default();
+                        draw.collect_loads(&mut previous);
+                        draws.push(draw);
+                    }
+                }
+                draws.last_mut().unwrap().collect_loads(&mut previous);
+                assert_eq!(loads().total() - start, 1);
+                assert_eq!(draws.iter().map(|draw| draw.frame_thread_loads).sum::<u64>(), 1);
+            }
+        }
+    }
 
     /// A frame stood still where its walk went no further than the frame before: past the rail's end (M6 Z3).
     #[test]

@@ -680,7 +680,7 @@ pub(crate) fn run(
     stage.lose_frames = false;
     log_warm_up(&warm_up);
     zone_walk.log(&stage, options);
-    if let Some(drawn) = &drawn {
+    if let Some(drawn) = &mut drawn {
         drawn.log(&stage);
         if let Some(path) = options.bench_trace.as_ref().filter(|_| draw_every.is_some()) {
             drawn

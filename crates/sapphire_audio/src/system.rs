@@ -1032,6 +1032,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.mouths.insert(sound, mouth);
     }
 
+    /// Drops a previous mouth curve when a replacement sound no longer carries one.
+    pub fn remove_mouth(&mut self, sound: AssetId) {
+        self.mouths.remove(&sound);
+    }
+
     /// The mouth curve given for `sound`, if any: what a face reads at [`Speaking::seconds`].
     #[must_use]
     pub fn mouth(&self, sound: AssetId) -> Option<&MouthCurve> {

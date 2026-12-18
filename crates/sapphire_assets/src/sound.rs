@@ -133,6 +133,12 @@ impl Sound {
         Ok(Self { mouth: Some(mouth), ..self })
     }
 
+    /// Checks every packet and the cooked metadata without retaining PCM, before replacing a live stream.
+    pub fn check_stream(&self) -> Result<(), SoundError> {
+        let format = walk_vorbis(&self.vorbis, |_| {})?;
+        check_decoded(format, self.sample_rate, self.channels, self.frames)
+    }
+
     /// Decodes the stream as [`ArchivedSound::decode`] does, for a sound copied out of its pack
     /// ([`ArchivedSound::to_sound`]): what a worker decodes while the pack's bytes stay where they are.
     pub fn decode(&self) -> Result<DecodedSound, SoundError> {
@@ -194,16 +200,31 @@ fn checked(
     channels: u32,
     frames: u32,
 ) -> Result<DecodedSound, SoundError> {
+    let format = DecodedFormat {
+        sample_rate: decoded.sample_rate,
+        channels: decoded.channels,
+        frames: decoded.frames() as u32,
+    };
+    check_decoded(format, sample_rate, channels, frames)?;
+    Ok(decoded)
+}
+
+fn check_decoded(
+    decoded: DecodedFormat,
+    sample_rate: u32,
+    channels: u32,
+    frames: u32,
+) -> Result<(), SoundError> {
     if decoded.sample_rate != sample_rate {
         return Err(SoundError::SampleRateMismatch { expected: sample_rate, found: decoded.sample_rate });
     }
     if decoded.channels != channels {
         return Err(SoundError::ChannelsMismatch { expected: channels, found: decoded.channels });
     }
-    if decoded.frames() as u64 != u64::from(frames) {
-        return Err(SoundError::Length { expected: frames, found: decoded.frames() as u64 });
+    if decoded.frames != frames {
+        return Err(SoundError::Length { expected: frames, found: u64::from(decoded.frames) });
     }
-    Ok(decoded)
+    Ok(())
 }
 
 /// Decodes a whole Ogg Vorbis file.

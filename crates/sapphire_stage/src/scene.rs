@@ -2639,11 +2639,10 @@ impl Scene {
     pub fn animate(&mut self, content: &Content, alpha: f32, show: &mut impl SceneShow) {
         self.spring_turn = self.spring_turn.wrapping_add(1);
         self.take_spring_air(alpha);
-        if self.animating {
-            self.animate_clip(content.clip(), alpha);
-        }
-        if self.graph_show.is_some() {
-            self.animate_graph(&content.character_clips(), alpha);
+        if self.animating || self.graph_show.is_some() {
+            let clip = if self.animating { content.clip() } else { None };
+            let graphs = self.graph_show.is_some().then(|| content.character_clips());
+            self.animate_players(clip, graphs.as_ref(), alpha);
         }
         show.animate(self, content, alpha);
         self.animate_ambient(content, alpha);
@@ -2660,13 +2659,36 @@ impl Scene {
         };
     }
 
+    // A secondary character may still play a clip while the main one plays a graph.
+    // Sample shared slot occupancy and drain events once, after both passes.
+    fn animate_players(
+        &mut self,
+        clip: Option<(&ArchivedClip, u32)>,
+        graphs: Option<&ClipTable<'_>>,
+        alpha: f32,
+    ) {
+        let mut stats = self.evaluate_clips(clip, alpha);
+        if let Some(graphs) = graphs {
+            stats = ambient::sum(stats, self.evaluate_graph(graphs, alpha));
+        }
+        stats.ragdolls = self.ragdoll_slots.held();
+        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
+        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
+        self.anim_stats = stats;
+    }
+
+    #[cfg(test)]
+    fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
+        self.animate_players(None, Some(clips), alpha);
+    }
+
     /// Plays the show's frame on the character. Allocates nothing: the show has one character, so
     /// this frame has no list of jobs to make.
-    fn animate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) {
+    fn evaluate_graph(&mut self, clips: &ClipTable<'_>, alpha: f32) -> AnimStats {
         profiling::scope!("animate graph");
         let started = Stopwatch::start();
         let mut stats = AnimStats::default();
-        let Some(show) = &mut self.graph_show else { return };
+        let Some(show) = &mut self.graph_show else { return stats };
         let input = show.frame(alpha);
         let hits = show.hits();
         let powered = show.powered();
@@ -2760,11 +2782,8 @@ impl Scene {
             stats.ragdolls_powered_late = u32::from(events.late);
             stats.ragdolls_powered_forced = u32::from(events.forced);
         }
-        stats.ragdolls = self.ragdoll_slots.held();
-        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
-        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
         stats.time = started.elapsed();
-        self.anim_stats = stats;
+        stats
     }
 
     /// [`Self::animate`], given the clip.
@@ -2778,10 +2797,14 @@ impl Scene {
     /// [`Self::animate`], with its clip and the clip's version. Only the character plays one
     /// ([`Self::play_clip`]), on this thread, so this frame has no list of jobs to make.
     pub fn animate_clip(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) {
-        profiling::scope!("animate");
-        let started = Stopwatch::start();
+        self.animate_players(clip, None, alpha);
+    }
+
+    fn evaluate_clips(&mut self, clip: Option<(&ArchivedClip, u32)>, alpha: f32) -> AnimStats {
         let mut stats = AnimStats::default();
         if let Some((clip, version)) = clip {
+            profiling::scope!("animate");
+            let started = Stopwatch::start();
             let world = self.ecs.world_mut();
             let camera = world.resource::<OrbitCamera>().camera_data(self.aspect);
             let mut view = SpringView::new(
@@ -2841,12 +2864,9 @@ impl Scene {
                 stats.count_springs(job.spring_work, job.spring_time);
                 stats.count_ragdoll(job.ragdoll_work, job.ragdoll_time);
             }
+            stats.time = started.elapsed();
         }
-        stats.ragdolls = self.ragdoll_slots.held();
-        stats.ragdolls_refused = self.ragdoll_slots.take_refused();
-        stats.ragdolls_lost = self.ragdoll_slots.take_lost();
-        stats.time = started.elapsed();
-        self.anim_stats = stats;
+        stats
     }
 
     /// The character's graph player, for hot reload's tests.
@@ -6829,6 +6849,31 @@ mod tests {
             scene.pose_character_by_graph(driver(&table));
             let pose = scene.world().get::<RenderPose>(entity).unwrap();
             assert!(driver(&table).fits(pose));
+        }
+
+        #[test]
+        fn clip_and_graph_work_share_one_set_of_ragdoll_events() {
+            let bytes = clip().to_cooked().unwrap();
+            let cooked = Clip::read(&bytes).unwrap();
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+            let mut scene = stage();
+            let clock = scene.ecs.world_mut().resource_mut::<WorldClock>().new_entity_clock();
+            let rig = CharacterLightRig { rig: LightRigId::DEFAULT, head: Vec3::Y };
+            let other = scene
+                .ecs
+                .world_mut()
+                .spawn((RenderMesh(MeshHandle::from_raw(0)), RenderTransform::default(), rig, clock))
+                .id();
+            scene.start_clip(other, player());
+            scene.play_graph(driver(&table), GraphShow::new(GraphScript::Cancel));
+            assert!(scene.animating);
+            scene.ragdoll_slots.note_lost();
+            for lost in [1, 0] {
+                scene.step();
+                scene.animate_players(Some((cooked, 0)), Some(&table), 1.0);
+                let stats = scene.anim_stats();
+                assert_eq!((stats.characters, stats.evaluated, stats.ragdolls_lost), (2, 2, lost));
+            }
         }
 
         /// The graph writes what a clip does, and its actor places the character: the first frame

@@ -50,7 +50,7 @@ pub struct FrameLaps {
     pub physics: Duration,
     /// The arena following the steps, and their cues fired: effects spawned and moved.
     pub cues: Duration,
-    /// The before-loading hook, `Content::update` and `Scene::follow_content`.
+    /// Loading, following content, graph setup and the hooks through `FrameHooks::after_steps`.
     pub content: Duration,
     /// `Scene::animate`.
     pub(crate) animation: Duration,
@@ -943,7 +943,6 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         self.follow_whole_textures();
         self.content.update(&mut self.renderer, &self.gpu);
         self.scene.follow_content(&mut self.content, &mut *self.show);
-        self.laps.content += laps.lap();
         // Reload/live link can change debug CVars, so inspect them after applying it.
         let discard_output = discard_output
             && self.history_only_capture
@@ -973,7 +972,7 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         // measures its own way, and fixed steps are run outside this).
         let mut stopwatch = (H::TOOLS && self.hooks.overlay_visible()).then(Stopwatch::start);
         self.hooks.after_steps(&*self.show, &self.scene);
-        laps.lap();
+        self.laps.content += laps.lap();
         let mut scope = AllocScope::begin();
         self.scene.animate(&self.content, alpha, &mut *self.show);
         self.laps.animation += laps.lap();

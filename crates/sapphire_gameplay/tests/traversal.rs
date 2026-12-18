@@ -350,11 +350,12 @@ fn a_mantle_reaches_the_same_place_at_half_and_twice_the_speed() {
                 sim.step(&TickActions::NEUTRAL);
             }
             assert_eq!(sim.stats().mantles_started, 1, "{height} m at {per_mille}‰");
-            feet(&sim, actor)
+            (per_mille, feet(&sim, actor))
         });
-        for (end, per_mille) in ends.iter().zip([500, 2000]) {
-            let apart = (*end - ends[1]).length();
-            assert!(apart < 1e-3, "{height} m at {per_mille}‰: {end} against {} at 1000‰", ends[1]);
+        let [half, (_, normal), double] = ends;
+        for (per_mille, end) in [half, double] {
+            let apart = (end - normal).length();
+            assert!(apart < 1e-3, "{height} m at {per_mille}‰: {end} against {normal} at 1000‰");
         }
     }
 }

@@ -26,12 +26,12 @@
 use std::time::Duration;
 
 use sapphire_anim::GraphPlayer;
-use sapphire_audio::{Emitter, HeardLine, LineKey};
+use sapphire_audio::{Emitter, EmitterId, HeardLine, LineKey};
 use sapphire_camera::{CameraDirector, CameraTuning, ShakeId, ShakeStack};
 use sapphire_core::Name;
 use sapphire_cues::{
     CueDispatcher, CueMarks, CueStats, CueStep, CueTable, CueTableError, RumbleSink, ShakeSink, Stand,
-    Underfoot, actor_emitter, contacts_of, owner_of,
+    Underfoot, actor_emitter, contacts_of, emitter_of, owner_of,
 };
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::WorldClock;
@@ -350,6 +350,7 @@ pub struct CueShow {
     trails: BladeTrails,
     shakes: OrbitShakes,
     emitters: Vec<Emitter>,
+    controlled: Option<EmitterId>,
     world_time_scale: f32,
     /// The world, retained-storage run and tick last presented: one boundary is read once.
     tick: Option<(WorldId, u64, u64)>,
@@ -437,6 +438,7 @@ impl CueShow {
             world: VfxWorld::new(effects, budget, SEED),
             shakes: OrbitShakes { stack: ShakeStack::new(SEED), tuning },
             emitters: Vec::new(),
+            controlled: None,
             world_time_scale: 1.0,
             tick: None,
             stepping: Duration::ZERO,
@@ -592,6 +594,11 @@ impl CueShow {
         #[cfg(any(test, feature = "dev"))]
         self.lay_hazy(sim);
         self.emitters.clear();
+        self.controlled = if stand.is_some() {
+            CueSounds::NONE.controlled
+        } else {
+            sim.party().active().or(player).map(emitter_of)
+        };
         self.emitters.extend(sim.actors().map(|actor| {
             let emitter = actor_emitter(&actor);
             Emitter { position: stand.unwrap_or(emitter.position), ..emitter }
@@ -950,6 +957,7 @@ impl CueShow {
             lines: self.dispatcher.lines(),
             speech: None,
             emitters: &self.emitters,
+            controlled: self.controlled,
             world_time_scale: self.world_time_scale,
             started_over: self.started_over,
             music_phase: self.music_phase,
@@ -1052,6 +1060,7 @@ impl CueShow {
         self.dispatcher.start_over();
         self.marks.start_over();
         self.emitters.clear();
+        self.controlled = None;
         self.world_time_scale = 1.0;
         self.tick = None;
         self.started_over = true;
@@ -1866,6 +1875,35 @@ mod tests {
             hit: None,
         };
         assert_eq!(on_stage(event, &sim, Vec3::ONE), event);
+    }
+
+    #[test]
+    fn the_controlled_emitter_follows_party_swaps() {
+        use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+
+        let presets = ScreenLibrary::default_effects();
+        let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+        let mut show = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        let bytes = include_bytes!("../../../tests/replays/party-swap.sreplay");
+        let mut player = Player::new(Replay::decode(bytes).unwrap(), &SCENARIOS).unwrap();
+        let mut first = None;
+        while player.step() {
+            let sim = player.simulation();
+            let stage = CueStage::Actors {
+                director: None,
+                fighters: &[],
+                player_blade: false,
+                elements: Elements::default(),
+            };
+            show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
+            let own = emitter_of(sim.party().active().expect("an active party member"));
+            assert_eq!(show.sounds().controlled, Some(own));
+            if *first.get_or_insert(own) != own {
+                return;
+            }
+            let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+        }
+        panic!("the replay did not change the controlled fighter");
     }
 
     /// In the arena a cue lands where the simulation has its actor, no shake goes near the orbit camera's

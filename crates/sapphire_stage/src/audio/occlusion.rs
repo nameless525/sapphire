@@ -621,6 +621,28 @@ mod tests {
         assert_eq!((stats.rays, stats.closed_by_room), (1, 1), "the character's took a ray");
     }
 
+    #[test]
+    fn a_fights_doorway_exemption_follows_its_controlled_emitter() {
+        let open = world(false);
+        let system = mixer();
+        let mut scene = scene(TierId::DesktopHigh);
+        let doorway = BEHIND + Vec3::new(0.0, 0.0, 2.5);
+        scene.listener.position = doorway + Vec3::new(0.0, 1.6, 3.0);
+        scene.rooms = Some(shelter().into());
+        let mut occlusion = Occlusion::new();
+        let ids = [CHARACTER, EmitterId(1), ENEMY];
+        let mut emitters = ids.map(|id| Emitter::new(id, doorway, false));
+        let cues = ids.map(|id| CueRequest::new(HIT, CueTarget::On(id)));
+        for own in ids {
+            let fight = CueSounds { controlled: Some(own), scenery: Some(&open), ..CueSounds::NONE };
+            occlude(&mut occlusion, &system, &scene, &fight, &cues, &mut emitters);
+            for emitter in emitters {
+                assert_eq!(emitter.occlusion, if emitter.id == own { 0.0 } else { 1.0 });
+            }
+            assert_eq!(occlusion.stats().rays_last_frame, 1);
+        }
+    }
+
     /// A loop that went virtual behind a wall comes back real once the wall is gone: its emitter is still measured
     /// while its voice is virtual, so the occlusion its rank is heard through opens.
     #[test]

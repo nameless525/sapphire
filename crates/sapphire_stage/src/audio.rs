@@ -152,6 +152,8 @@ pub struct CueSounds<'a> {
     /// The line a conversation says now, if it has a voice (M5 C6).
     pub speech: Option<SpeechRequest>,
     pub emitters: &'a [Emitter],
+    /// The controlled actor, whose own sounds still take a ray across an open doorway.
+    pub controlled: Option<EmitterId>,
     /// The world clock's speed where they fire, which a slow motion turns down.
     pub world_time_scale: f32,
     /// A new fight began this frame, so what the last one left playing ends before these start.
@@ -179,6 +181,7 @@ impl CueSounds<'_> {
         lines: &[],
         speech: None,
         emitters: &[],
+        controlled: Some(CHARACTER),
         world_time_scale: 1.0,
         started_over: false,
         music_phase: None,
@@ -901,7 +904,7 @@ fn occlude<B: AudioBackend>(
         listener: scene.listener.position,
         rooms: scene.rooms(),
         budget: occlusion_rays(scene.tier),
-        own: Some(CHARACTER),
+        own: fight.controlled,
     };
     occlusion.measure(&at, emitters, |id| heard_or_asked(system, id, cues, fight.lines, fight.speech));
 }

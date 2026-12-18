@@ -3801,6 +3801,9 @@ fn part_dependencies(
     if let Part::ProxyMap(map) = part {
         dependencies.push(marker(format!("#proxy palette {}", map.name())));
     }
+    if matches!(settings, ImportSettings::EffectSheet(_)) {
+        dependencies.push(sheet_stages([image::IMPORTER, texture::COOKER]));
+    }
     // A locale's exact tag is part of its table even when there are no Fluent files.
     if matches!(settings, ImportSettings::Locale(_)) {
         dependencies.push(marker(format!("#locale {}", loc::locale_of_document(path))));
@@ -6192,6 +6195,14 @@ fn tiles_written(kind: &str, cooker: Stage, cells: impl Iterator<Item = CellCoor
     let cells: Vec<[i32; 2]> = cells.map(|cell| [cell.x, cell.z]).collect();
     let tiles = format!("{cooker:?} {cells:?}");
     Dependency::File { path: format!("#{kind} tiles"), hash: blake3::hash(tiles.as_bytes()) }
+}
+
+/// The image decoder and texture encoder a sheet uses in addition to its own stages.
+fn sheet_stages(stages: [Stage; 2]) -> Dependency {
+    Dependency::File {
+        path: "#sheet stages".to_owned(),
+        hash: blake3::hash(format!("{stages:?}").as_bytes()),
+    }
 }
 
 /// What reads a palette's maps for the means it's made of: the procedural generator, the image decoder, and the

@@ -48,8 +48,8 @@ use crate::texture::{self, MaskChannels, MaskSettings, TextureClass, TextureErro
 pub const IMPORTER: Stage = Stage { name: "effect sheet document", version: 1 };
 
 /// Cuts the painting into layers and encodes them. Bump the version whenever that changes output for the same
-/// document and painting; the texture cooker's version is in its name, since its encoders write the layers.
-pub const COOKER: Stage = Stage { name: "ssheet (on the ktx2 cooker's encoders, version 6)", version: 1 };
+/// document and painting. The image and texture stages are separate dependencies of each sheet.
+pub const COOKER: Stage = Stage { name: "ssheet", version: 2 };
 
 /// What a sheet's document's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".sheet.ron";
@@ -196,11 +196,11 @@ fn frame_settings() -> TextureSettings {
 /// About what cooking a sheet holds at its peak: its painting at a texture cook's rate, which covers the
 /// frames in flight.
 pub fn cook_memory(document: &EffectSheetDocument) -> u64 {
-    let texels = u64::from(document.columns * LAYER_SIZE) * u64::from(document.rows * LAYER_SIZE);
-    texels.saturating_mul(texture::COOK_BYTES_PER_TEXEL)
+    let cells = u64::from(document.columns) * u64::from(document.rows);
+    cells.saturating_mul(u64::from(LAYER_SIZE).pow(2)).saturating_mul(texture::COOK_BYTES_PER_TEXEL)
 }
 
-/// Cooks a checked document and its painting's bytes for `cook`, its frames on as many threads as the machine
+/// Checks and cooks a document and its painting's bytes for `cook`, its frames on as many threads as the machine
 /// has.
 pub fn cook(document: &EffectSheetDocument, image: &[u8], cook: Cook) -> Result<Vec<u8>, SheetCookError> {
     cook_on(document, image, cook, thread::available_parallelism().map_or(1, usize::from))
@@ -213,6 +213,7 @@ pub fn cook_on(
     cook: Cook,
     threads: usize,
 ) -> Result<Vec<u8>, SheetCookError> {
+    document.problem().map_err(|(field, problem)| SheetCookError::Invalid { field, problem })?;
     let settings = frame_settings();
     let painting = texture::import(Path::new(&document.image), image, &settings)?;
     if painting.layout != ChannelLayout::GrayAlpha {

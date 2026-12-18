@@ -522,6 +522,19 @@ fn bumped(stage: Stage) -> Stage {
     Stage { version: stage.version + 1, ..stage }
 }
 
+#[test]
+fn a_sheet_key_includes_its_shared_decoder_and_encoder() {
+    let stages = [image::IMPORTER, texture::COOKER];
+    let settings = ImportSettings::EffectSheet(effect_sheet::EffectSheetSettings::default());
+    let held = part_dependencies(Path::new("puff.sheet.ron"), &Part::Own, None, &settings);
+    assert!(held.contains(&sheet_stages(stages)));
+    for index in 0..stages.len() {
+        let mut moved = stages;
+        moved[index] = bumped(moved[index]);
+        assert!(!held.contains(&sheet_stages(moved)), "{}", stages[index].name);
+    }
+}
+
 /// A palette's key holds each stage that reads its maps, and a bump to any of them moves it.
 #[test]
 fn a_bump_to_a_stage_that_reads_a_palettes_maps_moves_its_key() {

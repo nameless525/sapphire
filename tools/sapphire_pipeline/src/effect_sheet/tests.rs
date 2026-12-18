@@ -40,6 +40,17 @@ fn field_of(edit: impl FnOnce(&mut EffectSheetDocument)) -> &'static str {
 }
 
 #[test]
+fn direct_cooks_check_the_document_before_scheduling_frames() {
+    let (mut document, painting) = placeholder("smoke_puff");
+    document.frames = 0;
+    let error = cook(&document, &painting, Cook::Desktop).unwrap_err();
+    assert!(matches!(error, SheetCookError::Invalid { field: "frames", .. }));
+    document.rows = u32::MAX;
+    document.columns = u32::MAX;
+    assert_eq!(cook_memory(&document), u64::MAX);
+}
+
+#[test]
 fn every_bad_field_is_named() {
     assert_eq!(document().problem(), Ok(()));
     assert_eq!(

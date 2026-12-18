@@ -1177,7 +1177,9 @@ impl Editor {
         closes.extend(tiles);
         let mut rollback = None;
         for step in self.documents.set_steps().iter().rev().filter(|step| step.bound) {
-            if !step.parts.iter().any(|(member, _)| closes.contains(member)) {
+            if step.discards_incomplete_move(&closes)
+                || !step.parts.iter().any(|(member, _)| closes.contains(member))
+            {
                 continue;
             }
             let pending = |&(member, part): &(AssetId, sapphire_document::StepId)| {

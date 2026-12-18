@@ -100,6 +100,17 @@ pub struct JournalEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_hash: Option<String>,
     pub unsaved: Unsaved,
+    /// A layer move can have a different undo position in each file. Older entries have no links.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) moves: Vec<LayerMove>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LayerMove {
+    pub key: AssetId,
+    pub members: Vec<AssetId>,
+    pub at: Option<usize>,
 }
 
 /// What a journal knows of the edits between the file's bytes and an entry's text.
@@ -131,7 +142,16 @@ impl JournalEntry {
             None => Unsaved::Over(String::from_utf8_lossy(disk).into_owned()),
         };
         let text_hash = Some(hash_of(text.as_bytes()));
-        Self { version: TEXT_JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+        Self {
+            version: TEXT_JOURNAL_VERSION,
+            id,
+            path,
+            disk: hash_of(disk),
+            text,
+            text_hash,
+            unsaved,
+            moves: Vec::new(),
+        }
     }
 
     /// The entry for a binary document's `bytes`, over `disk`, the bytes its file held when its edits began: the
@@ -141,7 +161,16 @@ impl JournalEntry {
         let text = String::new();
         let text_hash = Some(hash_of(text.as_bytes()));
         let unsaved = Unsaved::Bytes(hash_of(bytes));
-        Self { version: BINARY_JOURNAL_VERSION, id, path, disk: hash_of(disk), text, text_hash, unsaved }
+        Self {
+            version: BINARY_JOURNAL_VERSION,
+            id,
+            path,
+            disk: hash_of(disk),
+            text,
+            text_hash,
+            unsaved,
+            moves: Vec::new(),
+        }
     }
 
     /// The name of the file beside it that holds a binary document's bytes, by their hash: `None` for a text's.
@@ -233,6 +262,7 @@ impl JournalEntry {
             text,
             text_hash,
             unsaved: Unsaved::Steps(steps),
+            moves: self.moves.clone(),
         })
     }
 
@@ -480,6 +510,7 @@ impl JournalStats {
 struct Written {
     path: PathBuf,
     revision: u64,
+    moves: Vec<LayerMove>,
     /// A binary document's bytes, beside its entry.
     bytes: Option<PathBuf>,
     /// A text's entry written whole while a gesture was under way, which takes changes.
@@ -743,11 +774,15 @@ impl Journal {
             if let Some(mut stamp) = written.remove(&id) {
                 // A gesture that ended after changes were appended is written whole, though its end changed no text.
                 let ended = !in_gesture && stamp.appending.is_some_and(|appending| appending.changes > 0);
-                if stamp.path == path && stamp.revision == revision && !ended {
+                // A layer move can gain a participant during a gesture, or lose one already saved,
+                // without this document's bytes changing. Appended frames carry no move metadata.
+                let same_moves = (stamp.moves.is_empty() && !documents.moving_layers())
+                    || stamp.moves == documents.layer_moves(id);
+                if stamp.path == path && stamp.revision == revision && !ended && same_moves {
                     kept.insert(id, stamp);
                     continue;
                 }
-                let text = document.as_text().filter(|_| stamp.path == path && in_gesture);
+                let text = document.as_text().filter(|_| stamp.path == path && in_gesture && same_moves);
                 if let (Some(text), Some(appending)) = (text, &mut stamp.appending)
                     && appending.takes(text.unsaved_mark())
                 {
@@ -794,7 +829,10 @@ impl Journal {
                         self.unused_bytes.remove(current);
                     }
                     let appending = mark.map(|mark| Appending { mark, changes: 0, appended: 0, whole });
-                    kept.insert(id, Written { path: path.to_owned(), revision, bytes, appending });
+                    kept.insert(
+                        id,
+                        Written { path: path.to_owned(), revision, moves: entry.moves, bytes, appending },
+                    );
                 }
                 Err(error) => {
                     // What it last wrote of this one stays, which is older but still the document's.

@@ -153,6 +153,10 @@ pub trait AnyDocument: FileDocument {
     fn remove_entry(&mut self, label: &str, path: &PropertyPath) -> Result<Outcome, Refused>;
     /// [`Document::unsaved`].
     fn unsaved(&self) -> Option<Vec<HistoryStep>>;
+    #[doc(hidden)]
+    fn unsaved_ids(&self) -> Vec<StepId> {
+        Vec::new()
+    }
     /// Whether undoing or redoing to the saved text crosses this step. Unknown if history can't say.
     fn crosses_save(&self, id: StepId) -> Option<bool>;
     /// [`Document::unsaved_mark`].
@@ -372,6 +376,10 @@ where
         Self::unsaved(self)
     }
 
+    fn unsaved_ids(&self) -> Vec<StepId> {
+        Self::unsaved_ids(self)
+    }
+
     fn crosses_save(&self, id: StepId) -> Option<bool> {
         Self::crosses_save(self, id)
     }
@@ -550,6 +558,8 @@ pub enum SetError {
     /// A journal's entry is of a document open here with edits of its own, which taking it would lose.
     #[error("{} is open with edits of its own: save or undo them first", path.display())]
     OpenWithEdits { path: PathBuf },
+    #[error("Recover the matching layer move in {} before saving, or close without saving to discard the recovered part", path.display())]
+    IncompleteMove { path: PathBuf },
 }
 
 /// What a look at the files found.
@@ -1148,6 +1158,7 @@ impl DocumentSet {
     /// on disk is settled, so a change under edits is the conflict a save would have recorded, for the author to
     /// settle, and one under no edits is taken. A document with no edits saves as it is.
     pub fn can_save(&mut self, id: AssetId) -> Result<(), SetError> {
+        self.check_layer_moves(id)?;
         if self.gesture.is_some() {
             self.end_gesture();
         }
@@ -1263,6 +1274,7 @@ impl DocumentSet {
     /// what's replaced. A sidecar that's gone comes back with the ID it held, since the next cook would
     /// otherwise make a new one. A binary document whose bytes its layout no longer passes isn't written at all.
     pub fn save(&mut self, id: AssetId) -> Result<(), SetError> {
+        self.check_layer_moves(id)?;
         // A save ends a gesture, the set's too: what follows is a step of its own.
         if self.gesture.is_some() {
             self.end_gesture();
@@ -1455,6 +1467,7 @@ impl DocumentSet {
         let known = base.is_some();
         let document =
             Document::recovered(entry.text.clone(), schema, registry, base.unwrap_or_default(), steps);
+        self.restore_layer_moves(entry, &document.unsaved_ids()).map_err(refuse)?;
         self.insert_file(id, &path, schema.importer, Box::new(document));
         Ok(self.settle_recovered(id, noticed, known))
     }
@@ -1562,6 +1575,7 @@ impl DocumentSet {
         if file.base_unknown {
             entry.disk = String::new();
         }
+        entry.moves = self.layer_moves(id);
         Some(entry)
     }
 

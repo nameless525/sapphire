@@ -206,7 +206,7 @@ pub fn move_to_layer(
             insert_into(set, to, label, list, at, moved.as_partial_reflect())?;
         }
         // An entry is in one document or the other, never both or neither.
-        set.bind_gesture();
+        set.bind_layer_move().map_err(|why| ZoneEditError::Entropy(why.to_string()))?;
         Ok(())
     })
 }

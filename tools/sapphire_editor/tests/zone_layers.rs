@@ -961,6 +961,77 @@ fn a_changed_collider_sidecar_refuses_the_whole_save() {
     assert_eq!(files.colliders().colliders[0].position[0], 2.0);
 }
 
+fn interrupt_layer_move(files: &Files) {
+    let mut editor = files.editor();
+    editor.keep_journal_at(&files.dir.0.join("journal"));
+    files.run(&mut editor, r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#);
+}
+
+#[test]
+fn recovering_a_move_in_either_order_restores_its_bound_undo_and_close() {
+    for zone_first in [true, false] {
+        let files = Files::new("recover_close");
+        interrupt_layer_move(&files);
+        let journal = files.dir.0.join("journal");
+        let (first, second) =
+            if zone_first { (&files.zone, &files.dressing) } else { (&files.dressing, &files.zone) };
+        let mut editor = files.editor();
+        editor.keep_journal_at(&journal);
+        editor.run(Command::Recover(first.clone())).expect("first");
+        let before = files.disk();
+        for command in [Command::Save, Command::SaveAll, Command::Undo] {
+            editor.run(command).expect_err("the move is incomplete");
+            assert_eq!(files.disk(), before);
+        }
+        assert_eq!(editor.journal().expect("journal").offers().len(), 1);
+        drop(editor);
+        let mut editor = files.editor();
+        editor.keep_journal_at(&journal);
+        for path in [first, second] {
+            editor.run(Command::Recover(path.clone())).expect("recover across sessions");
+        }
+        files.run(
+            &mut editor,
+            r#"Open("z/dressing.zonelayer.ron"), Close, CloseWithoutSaving, Open("z/square.zone.ron"), Save"#,
+        );
+        assert_eq!(files.disk(), before);
+        assert!(editor.documents().dirty().is_empty());
+    }
+}
+
+#[test]
+fn recovered_moves_keep_their_position_beneath_later_edits() {
+    let files = Files::new("recover_later");
+    let journal = files.dir.0.join("journal");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(
+        &mut editor,
+        r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron")),
+        SetProperty(path:"lights[0].intensity",value:"9.0")"#,
+    );
+    drop(editor);
+    let mut editor = files.editor();
+    editor.keep_journal_at(&journal);
+    files.run(&mut editor, r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), Open("z/dressing.zonelayer.ron"), Close"#);
+    let why = editor.run(Command::CloseWithoutSaving).expect_err("later edit");
+    assert!(why.contains("intensity"), "{why}");
+    files.run(&mut editor, "SaveAndClose");
+    assert!(files.zone().placements.is_empty());
+    assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+}
+
+#[test]
+fn an_unmatched_move_can_be_discarded_without_taking_other_offers() {
+    let files = Files::new("recover_partial");
+    interrupt_layer_move(&files);
+    let mut editor = files.editor();
+    editor.keep_journal_at(&files.dir.0.join("journal"));
+    files.run(&mut editor, r#"Recover("z/dressing.zonelayer.ron"), Close, CloseWithoutSaving"#);
+    assert!(editor.journal().expect("journal").offer(&files.zone).is_some());
+    assert_eq!(files.disk(), [ZONE, DRESSING, NIGHT, COLLIDERS]);
+}
+
 #[test]
 fn a_hidden_layer_cannot_hide_a_zone_entry_with_the_same_id() {
     let files = Files::new("hidden_duplicate");

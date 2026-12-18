@@ -1274,6 +1274,11 @@ where
         Some(steps)
     }
 
+    pub(crate) fn unsaved_ids(&self) -> Vec<StepId> {
+        let Some(saved) = self.saved_at.filter(|saved| *saved <= self.undo.len()) else { return Vec::new() };
+        self.undo[saved..].iter().map(|held| held.id).collect()
+    }
+
     /// Where [`Self::unsaved`] stands short of a gesture under way: `None` where it can't say.
     #[must_use]
     pub fn unsaved_mark(&self) -> Option<UnsavedMark> {

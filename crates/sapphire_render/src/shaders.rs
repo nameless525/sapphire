@@ -2716,6 +2716,16 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         }
     }
 
+    #[test]
+    fn storm_cell_ceiling_includes_the_highest_billow() {
+        let sky = validate(Program::Sky);
+        let height = crate::sky::storm::MAX_CELL_HEIGHT;
+        assert_eq!(wgsl_f32(&sky, "CELL_MAX_HEIGHT"), height);
+        let top = height * (1.0 + 0.5 * wgsl_f32(&sky, "CELL_LIFT"));
+        assert!(top > height);
+        assert_eq!(wgsl_f32(&sky, "CELL_CEILING"), top);
+    }
+
     /// The sky's optics (M6 V11) stand at the CPU model's angles: `sky.wgsl` keeps them in radians.
     #[test]
     fn wgsl_sky_optics_angles_match_rust() {

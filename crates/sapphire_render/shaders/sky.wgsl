@@ -231,8 +231,12 @@ const CELL_BILLOW_SCALE: f32 = 6.0;
 const CELL_HAZE: f32 = 0.4;
 const CELL_CORE_STEPS: vec2<f32> = vec2<f32>(0.25, 0.55);
 const CELL_GLOW_COLOR: vec3<f32> = vec3<f32>(0.95, 0.85, 1.25);
-// The cells stand no higher than this, anvils included: pixels above it skip them.
-const CELL_CEILING: f32 = 0.2;
+// The noise lies in [-0.5, 0.5] after centering. The highest crown is at
+// the tower's center. Both rejection tests also allow half a pixel for filtering.
+const CELL_MAX_HEIGHT: f32 = 0.2;
+const CELL_LIFT: f32 = 0.3 * CELL_BILLOW;
+const CELL_MAX_TOP: f32 = 1.0 + 0.5 * CELL_LIFT;
+const CELL_CEILING: f32 = CELL_MAX_HEIGHT * CELL_MAX_TOP;
 
 // The rainbow (M6 V11): its bows' radii about the antisolar point, in radians (42° and 51°, the
 // primary's red outer edge and the secondary's red inner one), each band's width, painted in six hues
@@ -389,7 +393,7 @@ fn fs_sky(in: SkyVaryings) -> @location(0) vec4<f32> {
             color = rainbow_layer(color, dir, footprint, above);
         }
         // The storm's cells on the horizon, under its deck.
-        if SKY_STORM && sky.storm.x > 0.0 && dir.y < CELL_CEILING {
+        if SKY_STORM && sky.storm.x > 0.0 && dir.y < CELL_CEILING + 0.5 * footprint {
             color = storm_cells(color, dir, footprint, above);
         }
     }
@@ -821,14 +825,16 @@ fn storm_cells(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -> 
         let apart = (fract((azimuth - cell.x) / SKY_TAU + 0.5) - 0.5) * SKY_TAU;
         let across = apart / max(cell.y, 1e-4);
         let up = dir.y / max(cell.z, 1e-4);
-        if cell.z > 0.0 && abs(across) < CELL_SPREAD + CELL_BILLOW && up < 1.0 + CELL_BILLOW {
+        let half_pixel = 0.5 * footprint;
+        let extent = (CELL_SPREAD + 0.5 * CELL_BILLOW) * cell.y;
+        if cell.z > 0.0 && abs(apart) < extent + half_pixel && dir.y < CELL_MAX_TOP * cell.z + half_pixel {
             let place = vec2<f32>(apart, dir.y) * CELL_BILLOW_SCALE + vec2<f32>(cell.x, 0.37 * cell.x);
             let billow = textureSampleLevel(storm_noise, storm_sampler, place, 0.0).b - 0.5;
             let width = mix(CELL_TRUNK, CELL_SPREAD, smoothstep(CELL_ANVIL.x, CELL_ANVIL.y, up)) + CELL_BILLOW * billow;
-            let top = 1.0 + 0.3 * CELL_BILLOW * billow - 0.15 * across * across;
+            let top = 1.0 + CELL_LIFT * billow - 0.15 * across * across;
             // Edges a pixel wide, in each axis's own units.
-            let side = saturate((width - abs(across)) * cell.y / footprint + 0.5);
-            let crown = saturate((top - up) * cell.z / footprint + 0.5);
+            let side = saturate((width * cell.y - abs(apart)) / footprint + 0.5);
+            let crown = saturate((top * cell.z - dir.y) / footprint + 0.5);
             let inside = side * crown * above;
             if inside > 0.0 {
                 // Its core in the tower's middle, in two steps each a pixel wide.
@@ -968,7 +974,8 @@ fn rainbow_layer(color: vec3<f32>, dir: vec3<f32>, footprint: f32, above: f32) -
             * saturate((BOW_SECONDARY - angle) / BOW_DARK_EDGE + 0.5);
         result *= 1.0 - BOW_DARK * strength * between;
         let inner_edge = BOW_PRIMARY - BOW_WIDTH.x;
-        let inside = saturate(1.0 - (inner_edge - angle) / BOW_INNER_REACH) * select(0.0, 1.0, angle < inner_edge);
+        let inward = inner_edge - angle;
+        let inside = saturate(1.0 - inward / BOW_INNER_REACH) * saturate(inward / footprint + 0.5);
         result += vec3<f32>(light * BOW_INNER * strength * inside);
         let primary = bow_band((BOW_PRIMARY - angle) / BOW_WIDTH.x, footprint / BOW_WIDTH.x);
         let secondary = bow_band((angle - BOW_SECONDARY) / BOW_WIDTH.y, footprint / BOW_WIDTH.y);

@@ -21,6 +21,8 @@ use wgpu::util::DeviceExt;
 use super::SkyUniforms;
 use crate::StormSky;
 
+/// Maximum base height of a storm tower before the shader lifts its billowed crown.
+pub(crate) const MAX_CELL_HEIGHT: f32 = 0.2;
 /// Texels along each edge of the noise's largest level.
 pub(crate) const NOISE_SIZE: u32 = 128;
 /// Noise tiles a metre of the deck's plane: one tile is 2.4 km of deck, its body's coarsest shapes 600 m.
@@ -276,7 +278,7 @@ pub(crate) fn uniforms(storm: &StormSky) -> SkyUniforms {
             *slot = [
                 cell.azimuth.rem_euclid(std::f32::consts::TAU),
                 cell.half_width.min(0.5),
-                cell.height.min(0.2),
+                cell.height.min(MAX_CELL_HEIGHT),
                 cell.glow.clamp(0.0, 4.0),
             ];
         }

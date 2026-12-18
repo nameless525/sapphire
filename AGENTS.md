@@ -29,7 +29,7 @@ A Rust engine for 3D **anime-aesthetic** action games, the look of Wuthering Wav
 | `crates/` | Engine crates (runtime, plus the dev-only ones), one directory each |
 | `game/` | The game: `game_app` (the binary), `game_flow`, `game_combat`, `game_ui` |
 | `apps/sapphire_sandbox/` | The engine test bed: every golden image, bench and offscreen capture runs through it |
-| `tools/` | Never-shipped crates (pipeline, editor, replay runner, testkit, symbols, soundgen, `sapphire_document`, `sapphire_editor_script`) and plain scripts: `blender/`, `motion/` (Python posing), `figures/`, `sounds/` (placeholder sound specs) |
+| `tools/` | Never-shipped crates (pipeline, editor, live link CLI, replay runner, testkit, symbols, soundgen, `sapphire_document`, `sapphire_editor_script`) and plain scripts: `blender/`, `motion/` (Python posing), `figures/`, `sounds/` (placeholder sound specs) |
 | `xtask/` | `cargo xtask`: layer checks, cooking, bundling, goldens, replays, packaging. `xtask/layers.toml` is the crate layering |
 | `content/` | Source assets and documents (RON), each with a `.meta` sidecar; `third_party/` holds downloaded content with its provenance |
 | `bench/` | The benchmark's documents only (a district, prefabs, procedural texture specs, figure specs): `cargo xtask bench-content` generates and cooks them under `target/bench/`, never committed or shipped ([bench/README.md](bench/README.md)) |
@@ -104,13 +104,14 @@ From [xtask/layers.toml](xtask/layers.toml), which `cargo xtask check-layers` en
 | app | `sapphire_sandbox` | The engine test bed (features `dev`, `tracy`) |
 | dev-only | `sapphire_debug` | The egui development overlay |
 | dev-only | `sapphire_hot_reload`, `sapphire_watch` | Desktop hot reload and the file watcher under it |
-| dev-only | `sapphire_livelink` | Live link: the device half and the desktop tool |
+| dev-only | `sapphire_livelink` | Live link protocol, device service and desktop client |
 | dev-only | `sapphire_document` (in `tools/`) | What the editor edits: typed documents with change records |
 | dev-only | `sapphire_editor_script` (in `tools/`) | The editor's Luau VM: `.edit.luau` scripts for bulk edits and checks, apart from the simulation's |
 | dev-only | `sapphire_synthetic_zone` | An art-free zone for streaming's tests and benches; the benchmark district's, nature zone's and traversal course's simulation halves |
 | dev-only | `sapphire_playtest` | A playtest build's sessions on disk |
 | tool | `sapphire_pipeline` | Importers, bakers, cookers, packer, content cache |
 | tool | `sapphire_editor` | The combat timeline editor (desktop) |
+| tool | `sapphire_livelink_cli` | The desktop `sapphire_livelink` command |
 | tool | `sapphire_replay` | The headless replay runner |
 | tool | `sapphire_testkit` | Golden scenes and FLIP comparison, the flash analyser |
 | tool | `sapphire_symbols` | Checks stripped binaries against symbols; Breakpad `.sym`; crash reading |

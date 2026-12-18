@@ -1,4 +1,4 @@
-//! The desktop half of live link (see the crate docs): pushes to a development build and reads its
+//! The desktop half of live link (see `sapphire_livelink`): pushes to a development build and reads its
 //! state. `cargo xtask link <command>` builds and runs it, passing `--content target/content`.
 
 use std::collections::VecDeque;

@@ -367,7 +367,7 @@ fn a_capture_answers_with_the_frame_drawn_after_what_came_before_it() {
     let base = MemoryPackSource::new();
     base.insert("shared", shared([1.0; 4]));
     let mut app = App::new(base);
-    let day = include_str!("../../sapphire_world/default_day.ron");
+    let day = include_str!("../../../crates/sapphire_world/default_day.ron");
     let (applied_by, capture) = app.serve(on_client(app.address(), |client| {
         client.push_document("default_day.ron", day.to_owned()).unwrap();
         let applied_by = client.status().unwrap().frame;
@@ -580,7 +580,7 @@ fn a_broken_document_is_refused_and_the_old_one_kept() {
         base.insert("shared", shared([1.0; 4]));
         base
     });
-    let day = include_str!("../../sapphire_world/default_day.ron");
+    let day = include_str!("../../../crates/sapphire_world/default_day.ron");
     assert_eq!(app.timeline, default_day());
 
     // Data that doesn't fit the type: the envelope reads, the timeline doesn't.
@@ -724,7 +724,7 @@ fn a_pushed_day_keys_the_worlds_emission() {
         base.insert("shared", shared([1.0; 4]));
         base
     });
-    let day = include_str!("../../sapphire_world/default_day.ron");
+    let day = include_str!("../../../crates/sapphire_world/default_day.ron");
     assert_eq!(app.timeline.evaluate(10.0).emission, 1.0, "the default day: as authored");
     // Lanterns a tenth as bright from sunrise to sunset, full from dusk to dawn.
     let mut keyed = day.to_owned();
@@ -1101,7 +1101,7 @@ fn overlong_names_are_refused_briefly_and_the_connection_goes_on() {
         base
     });
     let address = app.address();
-    let day = include_str!("../../sapphire_world/default_day.ron");
+    let day = include_str!("../../../crates/sapphire_world/default_day.ron");
     let replies = app.serve(std::thread::spawn(move || {
         let mut tool = RawTool::connect(address);
         // Nearly a frame's worth of name, in one well-framed request: refused unread.

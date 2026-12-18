@@ -1001,16 +1001,20 @@ mod tests {
         ]))
         .expect("workspace declarations are available without fetching optional dependencies");
         let metadata: Metadata = serde_json::from_str(&json).expect("Cargo metadata");
-        for name in ["sapphire_livelink", "sapphire_watch"] {
-            let path = declared_renderer_path(&metadata, name);
+        for name in ["sapphire_livelink_cli", "sapphire_livelink", "sapphire_watch"] {
+            let path = declared_path(&metadata, name, &["sapphire_render", "sapphire_rhi", "wgpu"]);
             assert!(path.is_none(), "{name} must stay renderer-independent: {path:?}");
         }
+        // The editor and development stage need the library alone.
+        let path = declared_path(&metadata, "sapphire_livelink", &["sapphire_watch", "notify"]);
+        assert!(path.is_none(), "only the live-link command should bring the watcher: {path:?}");
+        assert!(declared_path(&metadata, "sapphire_livelink_cli", &["sapphire_watch"]).is_some());
     }
 
     /// Follow workspace declarations, including inactive optional and target-specific edges.
     /// Registry dependency internals are outside this check; the layer checker separately
     /// resolves the full all-features graph. External forbidden names are checked at each edge.
-    fn declared_renderer_path(metadata: &Metadata, root: &str) -> Option<Vec<String>> {
+    fn declared_path(metadata: &Metadata, root: &str, targets: &[&str]) -> Option<Vec<String>> {
         let packages: HashMap<_, _> = metadata.packages.iter().map(|p| (p.name.as_str(), p)).collect();
         assert!(packages.contains_key(root), "missing workspace crate {root}");
         let mut seen = BTreeSet::new();
@@ -1026,7 +1030,7 @@ mod tests {
             for dep in package.dependencies.iter().filter(|dep| dep.kind.is_none()) {
                 let mut next = path.clone();
                 next.push(dep.name.clone());
-                if ["sapphire_render", "sapphire_rhi", "wgpu"].contains(&dep.name.as_str()) {
+                if targets.contains(&dep.name.as_str()) {
                     return Some(next);
                 }
                 queue.push_back(next);
@@ -1056,7 +1060,7 @@ mod tests {
                 let expected = kind
                     .is_null()
                     .then(|| ["sapphire_livelink", "sapphire_watch", forbidden].map(str::to_owned).to_vec());
-                assert_eq!(declared_renderer_path(&metadata, "sapphire_livelink"), expected);
+                assert_eq!(declared_path(&metadata, "sapphire_livelink", &[forbidden]), expected);
             }
         }
     }

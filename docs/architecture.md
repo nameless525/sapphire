@@ -13,6 +13,7 @@ flowchart TB
         replay[sapphire_replay]
         testkit[sapphire_testkit]
         editor[sapphire_editor]
+        link_cli[sapphire_livelink_cli]
         xtask[xtask]
     end
     subgraph APPS["Apps"]
@@ -79,6 +80,8 @@ flowchart TB
     pipeline --> assets
     pipeline --> look
     replay --> gameplay
+    link_cli --> livelink
+    editor --> livelink
     sandbox -. "dev feature" .-> debug
 ```
 

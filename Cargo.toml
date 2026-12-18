@@ -74,6 +74,7 @@ members = [
     "tools/sapphire_document",
     "tools/sapphire_editor",
     "tools/sapphire_editor_script",
+    "tools/sapphire_livelink_cli",
     "tools/sapphire_pipeline",
     "tools/sapphire_replay",
     "tools/sapphire_soundgen",

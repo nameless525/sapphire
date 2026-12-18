@@ -3,7 +3,7 @@
 //! `watch` find the packs of the cook the device reads. Everything after `link` goes to the tool
 //! as it is: `cargo xtask link status`, `cargo xtask link watch --addr 127.0.0.1:7811`.
 //!
-//! The tool is `sapphire_livelink`'s binary, run as a process as the pipeline is: xtask stays
+//! The tool is `sapphire_livelink_cli`'s binary, run as a process as the pipeline is: xtask stays
 //! small, and the tool links the engine's packs and A8's file watcher.
 //!
 //! It takes no `--app`. Nothing here differs per app: the tool reaches whichever app is at `--addr`
@@ -17,13 +17,14 @@ use anyhow::ensure;
 use crate::platforms;
 use crate::workspace::{self, BuildProfile, CargoBuild};
 
+const PACKAGE: &str = "sapphire_livelink_cli";
 const TOOL: &str = "sapphire_livelink";
 
 pub fn run(args: Vec<String>) -> anyhow::Result<()> {
     check_args(&args)?;
     let env = platforms::host_build_env()?;
     let tool = workspace::build_binary(
-        &CargoBuild { package: TOOL, target: None, profile: BuildProfile::Dev, features: &[], env: &env },
+        &CargoBuild { package: PACKAGE, target: None, profile: BuildProfile::Dev, features: &[], env: &env },
         TOOL,
     )?;
     let mut command = Command::new(tool);

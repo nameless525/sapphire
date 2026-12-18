@@ -207,11 +207,11 @@ tradeoff, not an increase in CI caches where incremental compilation is disabled
 Build the development sandbox and live-link CLI in one graph when both are needed:
 
 ```sh
-cargo build -p sapphire_sandbox -p sapphire_livelink --features sapphire_sandbox/dev --locked
+cargo build -p sapphire_sandbox -p sapphire_livelink_cli --features sapphire_sandbox/dev --locked
 ```
 
-This unifies their requested dependency features before compilation. Separate commands can build
-and link different renderer variants in succession.
+The sandbox and CLI share the desktop file watcher. The CLI package builds the `sapphire_livelink` binary.
+The editor and stage use the library alone, so building either separately skips the watcher.
 
 ## Golden comparisons
 

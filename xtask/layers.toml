@@ -158,8 +158,7 @@ sapphire_debug = { kind = "dev_only" }
 sapphire_hot_reload = { kind = "dev_only", features = ["default", "notify"] }
 # Renderer-independent watcher shared by hot reload and the standalone live-link tool.
 sapphire_watch = { kind = "dev_only", features = ["default", "notify"] }
-# Live link (M1 A9): the device half apps link through `dev`, and the desktop tool, a binary of
-# the same crate that `cargo xtask link` runs.
+# Live link (M1 A9): the device service apps link through `dev` and the client desktop tools use.
 sapphire_livelink = { kind = "dev_only" }
 # What an editor edits (M3 E1): typed documents and change records over RON text. Links the documents'
 # crates and no renderer, GPU or egui. Not a tool, because the editor depends on it and nothing may
@@ -184,6 +183,8 @@ sapphire_sandbox = { kind = "app", features = ["tracy", "dev"] }
 # renderer and the world, and the game's fight, for its viewport. Nothing here opens a GPU until a viewport
 # is on the screen: its tests of everything else, and `--capture`, draw on the CPU.
 sapphire_editor = { kind = "tool" }
+# The desktop command and its file watcher, run by `cargo xtask link`.
+sapphire_livelink_cli = { kind = "tool" }
 sapphire_pipeline = { kind = "tool" }
 # The headless replay runner (M2 D2): what `cargo xtask replay` and CI's Replays job build.
 sapphire_replay = { kind = "tool", features = ["ci-shuffle"] }

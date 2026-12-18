@@ -715,14 +715,14 @@ const RING_REACH_SLACK: f32 = 1e-3;
 /// how many, then each.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-struct GpuRingEvents {
+pub(crate) struct GpuRingEvents {
     /// The events' count; then the characters' mirror's plane height and gate width (M6 W11, f32 bits,
     /// [`Water::set_mirror`]; width 0 reads none); the fourth word is free.
-    count: [u32; 4],
+    pub(crate) count: [u32; 4],
     /// The disc that holds every event's ring (M6 H6c, [`ring_events_reach`]): its centre's X and Z and its radius,
     /// metres; w 0. A pixel outside it reads no event.
-    reach: [f32; 4],
-    events: [[f32; 8]; MAX_RING_EVENTS],
+    pub(crate) reach: [f32; 4],
+    pub(crate) events: [[f32; 8]; MAX_RING_EVENTS],
 }
 
 /// A body's surface as the renderer takes it: a cooked `.swater`'s mesh and info texture

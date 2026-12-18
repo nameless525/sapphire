@@ -2591,6 +2591,93 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         };
     }
 
+    /// Check the records reached from the actual bindings, including the header and array stride.
+    #[test]
+    fn uploaded_arrays_match_wgsl_field_by_field() {
+        use crate::beams::{DRAWN_ROOM, GpuBeam};
+        use crate::foliage_field::FieldInstance;
+        use crate::vfx::distortion::GpuVfxSpriteBend;
+        use crate::water::{GpuRingEvents, MAX_RING_EVENTS};
+        use naga::{ArraySize, Type, TypeInner};
+
+        fn binding<'a>(module: &'a naga::Module, name: &str) -> &'a Type {
+            let (_, global) = module
+                .global_variables
+                .iter()
+                .find(|(_, g)| g.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no WGSL binding {name}"));
+            &module.types[global.ty]
+        }
+
+        fn record<'a, T>(ty: &'a Type, name: &str, fields: &[(&str, usize)]) -> &'a [naga::StructMember] {
+            assert_eq!(ty.name.as_deref(), Some(name));
+            let TypeInner::Struct { members, span } = &ty.inner else { panic!("{name} is a struct") };
+            assert_eq!(*span as usize, size_of::<T>(), "{name} size");
+            let wgsl: Vec<_> = members
+                .iter()
+                .map(|member| (member.name.as_deref().unwrap_or_default(), member.offset as usize))
+                .collect();
+            assert_eq!(wgsl, fields, "{name} offsets");
+            members
+        }
+
+        fn element<'a, T>(module: &'a naga::Module, ty: &Type, count: Option<usize>) -> &'a Type {
+            let TypeInner::Array { base, stride, size } = ty.inner else { panic!("expected an array") };
+            assert_eq!(stride as usize, size_of::<T>());
+            if let Some(n) = count {
+                assert!(matches!(size, ArraySize::Constant(len) if len.get() as usize == n));
+            } else {
+                assert_eq!(size, ArraySize::Dynamic);
+            }
+            &module.types[base]
+        }
+
+        let bends = validate(Program::VfxDistortion);
+        record::<GpuVfxSpriteBend>(
+            element::<GpuVfxSpriteBend>(&bends, binding(&bends, "vfx_sprite_bends"), None),
+            "VfxSpriteBend",
+            &offsets!(GpuVfxSpriteBend {
+                position,
+                half_width,
+                scroll,
+                rotation,
+                alpha,
+                soft,
+                strength,
+                flags,
+                padding
+            }),
+        );
+
+        let foliage = validate(Program::Foliage);
+        record::<FieldInstance>(
+            element::<FieldInstance>(&foliage, binding(&foliage, "field_plants"), None),
+            "FieldPlant",
+            &offsets!(FieldInstance { position, packed }),
+        );
+
+        let beams = validate(Program::Beams);
+        let list = record::<[GpuBeam; DRAWN_ROOM]>(binding(&beams, "beam_list"), "BeamList", &[("beams", 0)]);
+        record::<GpuBeam>(
+            element::<GpuBeam>(&beams, &beams.types[list[0].ty], Some(DRAWN_ROOM)),
+            "GpuBeam",
+            &offsets!(GpuBeam { apex, axis, cone, color }),
+        );
+
+        let water = validate(Program::Water);
+        let rings = record::<GpuRingEvents>(
+            binding(&water, "water_ring_events"),
+            "WaterRingEvents",
+            &offsets!(GpuRingEvents { count, reach, events }),
+        );
+        // RingEvent::gpu packs two vec4s into eight consecutive floats.
+        record::<[f32; 8]>(
+            element::<[f32; 8]>(&water, &water.types[rings[2].ty], Some(MAX_RING_EVENTS)),
+            "WaterRingEvent",
+            &[("place", 0), ("motion", size_of::<[f32; 4]>())],
+        );
+    }
+
     /// Material blocks are copied into their buffers byte for byte, so beyond their sizes, every
     /// field must sit where the WGSL struct reads it.
     #[test]

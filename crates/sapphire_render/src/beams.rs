@@ -224,10 +224,10 @@ pub struct BeamStats {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub(crate) struct GpuBeam {
-    apex: [f32; 4],
-    axis: [f32; 4],
-    cone: [f32; 4],
-    color: [f32; 4],
+    pub(crate) apex: [f32; 4],
+    pub(crate) axis: [f32; 4],
+    pub(crate) cone: [f32; 4],
+    pub(crate) color: [f32; 4],
 }
 
 impl GpuBeam {

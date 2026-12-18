@@ -574,9 +574,10 @@ fn an_inset_takes_no_storm_decks_shadow() {
 #[test]
 #[ignore = "needs a GPU"]
 fn a_declared_inset_keeps_its_soft_backdrop_ready_across_tier_changes() {
+    use sapphire_render::PipelineInventory;
     use sapphire_render::quality::{TierId, TierTable};
-    use sapphire_render::{FramePacket, PipelineInventory};
 
+    let mut packets = FramePacketRing::new();
     let table = TierTable::shipped();
     let low = table.get(TierId::MobileLow).render_settings();
     let high = table.get(TierId::MobileHigh).render_settings();
@@ -588,11 +589,11 @@ fn a_declared_inset_keeps_its_soft_backdrop_ready_across_tier_changes() {
         harness.renderer.count_hitches_from_now();
         let before = harness.renderer.stats().pipelines;
         for soft_backdrop in softness {
-            let mut packet = FramePacket::default();
+            let packet = packets.begin();
             packet.views.push(ViewData::new(camera));
             let inset = InsetView { soft_backdrop, ..InsetView::new(1, camera, SIZE, packet.ambient) };
             packet.push_inset(inset, []);
-            harness.renderer.prepare(&harness.gpu, &packet);
+            harness.renderer.prepare(&harness.gpu, packets.current());
             let stats = harness.renderer.stats();
             assert_eq!(stats.pipelines.frame_thread_builds, before.frame_thread_builds);
             assert_eq!(stats.pipelines.first_use_builds, before.first_use_builds);

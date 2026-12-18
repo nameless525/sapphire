@@ -898,10 +898,8 @@ pub(crate) fn tier_changed(
     options: &Options,
 ) {
     use sapphire_stage::SceneShow;
-    let stream = options
-        .stream
-        .settings(tier, render)
-        .unwrap_or_else(|| sapphire_stage::scene::stream_settings(tier, render));
+    let stream =
+        options.stream.settings(tier, render).unwrap_or_else(|| scene::stream_settings(tier, render));
     show.tier_changed(scene, tier, stream);
     if let Some(quality) = motion_quality(tier, options) {
         scene.set_spring_quality(quality);

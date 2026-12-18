@@ -14,6 +14,7 @@ use std::time::Duration;
 use crate::LOG_TARGET;
 use crate::content::{self, Content, LaidWeather, UploadWatcher};
 use crate::material_overrides::MaterialOverrides;
+use crate::readback::Readback;
 use crate::scene::Scene;
 use crate::show::SceneShow;
 use sapphire_assets::AssetId;
@@ -829,7 +830,8 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
 
     /// Renders the scene as it stands into `view` and submits it. `after` adds passes that
     /// run after the renderer's, given the target (a readback, say). `alpha` interpolates
-    /// between the last two fixed steps, as in the windowed app.
+    /// between the last two fixed steps, as in the windowed app. Call [`Scene::end_frame`] after
+    /// the window's frame, or use [`Self::render_capture_frame`] for a standalone capture.
     pub fn render<'f>(
         &'f mut self,
         view: &'f wgpu::TextureView,
@@ -837,6 +839,30 @@ impl<S: SceneShow, H: FrameHooks<S>> Stage<S, H> {
         after: impl FnOnce(&mut FrameGraph<'f>, TextureId),
     ) -> Result<(), AppInitError> {
         self.render_frame(view, false, alpha, after).map(|_| ())
+    }
+
+    /// Render one complete offscreen frame, optionally copying its pixels for readback. This also
+    /// ends the scene frame on a failed copy or submission. Window subframes use [`Self::render`].
+    pub fn render_capture_frame(
+        &mut self,
+        view: &wgpu::TextureView,
+        alpha: f32,
+        readback: Option<&Readback>,
+    ) -> Result<(), AppInitError> {
+        let mut copy = Ok(());
+        let rendered = self.render(view, alpha, |graph, target| {
+            if let Some(readback) = readback {
+                copy = readback.try_record(graph, target).map_err(AppInitError::msg);
+            }
+        });
+        self.scene.end_frame();
+        rendered.and(copy)
+    }
+
+    /// Prepare one complete offscreen frame without drawing, including scene cleanup.
+    pub fn skip_capture_frame(&mut self, alpha: f32) {
+        self.skip_frame(alpha);
+        self.scene.end_frame();
     }
 
     /// Tells the content which meshes' textures are held whole this frame (the character's and those the

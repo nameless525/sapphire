@@ -204,17 +204,18 @@ pub fn capture<S: SceneShow, H: FrameHooks<S>>(
     (width, height): (u32, u32),
     frames: u32,
 ) -> Result<Vec<u8>, AppInitError> {
+    let readback = Readback::try_new(&stage.gpu, width, height).map_err(AppInitError::msg)?;
     let settling = stage.target(width, height, wgpu::TextureUsages::empty());
     let view = settling.create_view(&wgpu::TextureViewDescriptor::default());
     for _ in 1..frames {
-        stage.render_capture_warmup(&view, true)?;
+        let rendered = stage.render_capture_warmup(&view, true);
         stage.scene.end_frame();
+        rendered?;
         stage.gpu.device().poll(wgpu::PollType::wait_indefinitely()).map_err(AppInitError::msg)?;
     }
     let target = stage.target(width, height, wgpu::TextureUsages::COPY_SRC);
-    let readback = Readback::new(&stage.gpu, width, height);
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+    stage.render_capture_frame(&view, 1.0, Some(&readback))?;
     let pixels = readback.read(&stage.gpu).map_err(AppInitError::msg)?;
     gpu_failure(&stage.gpu).map_err(AppInitError::msg)?;
     Ok(pixels)

@@ -1125,6 +1125,31 @@ fn a_version_1_document_converts_and_compiles() {
 }
 
 #[test]
+fn a_v1_state_named_star_is_never_a_wildcard() {
+    let text = version_1().replace(r#""ground""#, r#""*""#).replace(r#""air""#, r#""star""#);
+    let mut graph = AnimGraph::from_document(&text).expect("converts");
+    let machine = &graph.machines[0];
+    assert_eq!(machine.start, "star_2");
+    assert_eq!(machine.states[0].name, machine.start);
+    assert_eq!(machine.transitions[0].from, machine.start);
+    assert_eq!(machine.transitions[4].to, machine.start);
+    graph.resolve(crate::graph::clip_id);
+    let program = graph.compile().expect("compiles");
+    assert_eq!(program.transitions(0)[0].from, Some(0));
+}
+
+#[test]
+fn migration_names_both_v1_takeoffs_before_rewriting_the_graph() {
+    let text = version_1().replace("LandingBlend", "TakeoffAnticipating");
+    crate::graph::v1::AnimGraph::from_document(&text).expect("valid version 1");
+    let Err(GraphError::Invalid { issues }) = AnimGraph::from_document(&text) else {
+        panic!("expected a migration error");
+    };
+    assert_eq!(issues[0].path, r#"locomotion.states["land"]"#);
+    assert!(issues[0].message.contains("`air`"), "{issues:?}");
+}
+
+#[test]
 fn a_v1_landed_without_a_landing_reads_landed_alone() {
     let text = version_1()
         .replace(r#"(name: "land", plays: LandingBlend((standing: "land", moving: [(clip: "jab", fade: (0.6, 3.8))]))),"#, r#"(name: "land", plays: Clip(clip: "land")),"#)

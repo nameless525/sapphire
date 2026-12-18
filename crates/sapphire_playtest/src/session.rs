@@ -725,6 +725,7 @@ mod tests {
         session.mark(Some("late"));
         session.settings(&Settings { volume: 40 });
         session.keep(Some(so_far(&recording)));
+        assert_eq!(session.stats().committed_ms, None);
         disk.hold(false);
 
         // Zero time passes on the session clock. Only ordinary frames can hear and send the keeps.
@@ -737,6 +738,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(session.stats().batches, 2);
+        assert_eq!(session.stats().committed_ms, Some(400));
         let kept = Kept::read(session.dir()).unwrap();
         assert_eq!(kept.document.marks[0].tick, 4);
         assert!(session.dir().join(&kept.document.settings[0].file).exists());

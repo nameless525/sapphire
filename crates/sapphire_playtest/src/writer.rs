@@ -89,6 +89,9 @@ pub struct WriterStats {
     /// Batches written, and the most bytes one took.
     pub batches: u32,
     pub largest_batch: u64,
+    /// Session time of the most recent document acknowledged by the disk, independent of
+    /// later requested or in-flight keeps. None until the first successful document write.
+    pub committed_ms: Option<u64>,
 }
 
 /// How one file of a batch went.
@@ -98,8 +101,8 @@ struct Outcome {
     result: Result<u64, String>,
     /// Where it has grown to, for a growing file written.
     grown: Option<Grown>,
-    /// What it was to hold, for one that failed, to go again.
-    content: Option<Arc<Content>>,
+    /// The snapshot acknowledged, or to retry on failure.
+    content: Arc<Content>,
 }
 
 /// Keep the batch until the worker acknowledges it. A disconnected job must not leave a
@@ -245,6 +248,9 @@ impl Writer {
                 Ok(bytes) => {
                     self.stats.written += 1;
                     batch += bytes;
+                    if let Content::Document(document) = &*content {
+                        self.stats.committed_ms = Some((document.seconds * 1e3).round() as u64);
+                    }
                     if let Some(grown) = grown {
                         self.grown.insert(path, grown);
                     }
@@ -253,9 +259,7 @@ impl Writer {
                     self.stats.failed += 1;
                     tracing::warn!(target: LOG_TARGET, path = %path.display(), %error, "a session's file wasn't written");
                     // It goes again with the next batch, unless something newer waits for it.
-                    if let Some(content) = content {
-                        self.waiting.entry(path).or_insert(content);
-                    }
+                    self.waiting.entry(path).or_insert(content);
                 }
             }
         }
@@ -281,7 +285,7 @@ fn write_batch(disk: &dyn Disk, batch: Vec<(PathBuf, Grown, Arc<Content>)>) -> V
                 path,
                 result: Err("not written, since a file it names wasn't".to_owned()),
                 grown: None,
-                content: Some(content),
+                content,
             }
         });
     }
@@ -328,7 +332,7 @@ fn write_one(disk: &dyn Disk, path: PathBuf, grown: Grown, content: Arc<Content>
         }
     })();
     match written {
-        Ok((bytes, grown)) => Outcome { path, result: Ok(bytes), grown, content: None },
-        Err(error) => Outcome { path, result: Err(error), grown: None, content: Some(content) },
+        Ok((bytes, grown)) => Outcome { path, result: Ok(bytes), grown, content },
+        Err(error) => Outcome { path, result: Err(error), grown: None, content },
     }
 }

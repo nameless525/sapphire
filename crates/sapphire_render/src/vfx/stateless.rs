@@ -355,7 +355,7 @@ pub(crate) struct StatelessGpu {
     /// Group 2, made again when a buffer grows.
     buffers_group: wgpu::BindGroup,
     textures_layout: wgpu::BindGroupLayout,
-    /// The shapes' map, its own copy: the sprites' part may not exist.
+    /// The shapes' map, shared with sprites if present.
     map: wgpu::TextureView,
     /// Group 3 with a 1×1 depth stand-in nothing reads: the main pass's draw.
     stand_in: wgpu::TextureView,
@@ -371,12 +371,13 @@ pub(crate) struct StatelessGpu {
 
 impl StatelessGpu {
     fn new(
-        device: &wgpu::Device,
+        maker: &VfxMaker,
         queue: &wgpu::Queue,
         builder: StatelessBuilder,
         pipelines: StatelessPipelines,
         layouts: StatelessLayouts,
     ) -> Self {
+        let device = &maker.device;
         let limit = device.limits().max_storage_buffer_binding_size;
         let storage = |label, items: u64, size: usize| {
             GrowableBuffer::new(device, label, wgpu::BufferUsages::STORAGE, items * size as u64, limit)
@@ -403,7 +404,7 @@ impl StatelessGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let map = super::upload_map(device, queue);
+        let map = maker.map(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx stateless depth stand-in"),
@@ -500,7 +501,7 @@ impl VfxStateless {
             let (builder, layouts) = builder(maker);
             let module = shaders::module(&maker.device, Program::VfxStateless, sources);
             let pipelines = StatelessPipelines::new(module);
-            self.gpu = Some(Box::new(StatelessGpu::new(&maker.device, queue, builder, pipelines, layouts)));
+            self.gpu = Some(Box::new(StatelessGpu::new(maker, queue, builder, pipelines, layouts)));
         }
         let gpu = self.gpu.as_mut().expect("made above");
         gpu.pipelines.build_missing(&gpu.builder, (true, sheets), on);
@@ -556,13 +557,7 @@ impl VfxStateless {
             let module = shaders::module(&maker.device, Program::VfxStateless, sources);
             let mut pipelines = StatelessPipelines::new(module);
             pipelines.build_missing(&builder, (true, sheets), on);
-            WarmedStateless::Made(Box::new(StatelessGpu::new(
-                &maker.device,
-                &queue,
-                builder,
-                pipelines,
-                layouts,
-            )))
+            WarmedStateless::Made(Box::new(StatelessGpu::new(&maker, &queue, builder, pipelines, layouts)))
         }))
     }
 

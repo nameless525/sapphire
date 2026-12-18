@@ -156,6 +156,7 @@
 //! The views replay the main pass's meshes, and effects aren't meshes, so they don't show there.
 
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 pub(crate) mod atlas;
 pub(crate) mod decal;
@@ -1129,8 +1130,16 @@ impl SpritePipelines {
     }
 }
 
+/// Shared by the render thread and its warm-up jobs. Either family can be the first or only user.
+#[derive(Debug, Default)]
+struct VfxResources {
+    map: OnceLock<wgpu::TextureView>,
+    meshes: OnceLock<(mesh::Shapes, wgpu::TextureView)>,
+}
+
 /// What makes effects' builder and layouts, on any thread ([`Vfx::build`], [`Vfx::warm`]).
 struct VfxMaker {
+    resources: Arc<VfxResources>,
     device: wgpu::Device,
     frame_layout: wgpu::BindGroupLayout,
     view_layout: wgpu::BindGroupLayout,
@@ -1144,6 +1153,17 @@ struct VfxMaker {
 }
 
 impl VfxMaker {
+    fn map(&self, queue: &wgpu::Queue) -> wgpu::TextureView {
+        self.resources.map.get_or_init(|| upload_map(&self.device, queue)).clone()
+    }
+
+    fn meshes(&self, queue: &wgpu::Queue) -> (mesh::Shapes, wgpu::TextureView) {
+        self.resources
+            .meshes
+            .get_or_init(|| (mesh::Shapes::new(&self.device), mesh::upload_patterns(&self.device, queue)))
+            .clone()
+    }
+
     fn builder(&self) -> (Builder, Layouts) {
         let device = &self.device;
         let layouts = Layouts::new(device);
@@ -1451,12 +1471,13 @@ fn upload_map(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
 
 impl VfxGpu {
     fn new(
-        device: &wgpu::Device,
+        maker: &VfxMaker,
         queue: &wgpu::Queue,
         builder: Builder,
         pipelines: SpritePipelines,
         layouts: Layouts,
     ) -> Self {
+        let device = &maker.device;
         let limit = device.limits().max_storage_buffer_binding_size;
         let storage = |label, item: usize| {
             let capacity = INITIAL_ITEMS * item as u64;
@@ -1479,7 +1500,7 @@ impl VfxGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let map = upload_map(device, queue);
+        let map = maker.map(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx depth stand-in"),
@@ -1568,6 +1589,7 @@ fn lookups_group(
 /// The frame's effects' share of the renderer.
 #[derive(Debug)]
 pub(crate) struct Vfx {
+    resources: Arc<VfxResources>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     frame_layout: wgpu::BindGroupLayout,
@@ -1655,6 +1677,7 @@ impl Vfx {
         builds: &PipelineBuilds,
     ) -> Self {
         Self {
+            resources: Arc::default(),
             device: gpu.device().clone(),
             queue: gpu.queue().clone(),
             frame_layout: frame_layout.clone(),
@@ -1703,11 +1726,11 @@ impl Vfx {
     pub(crate) fn build(&mut self, sources: &ShaderSources, parts: VfxParts, on: BuildOn) {
         if parts.sprites {
             if self.gpu.is_none() {
-                let (builder, layouts) = self.maker().builder();
+                let maker = self.maker();
+                let (builder, layouts) = maker.builder();
                 let module = shaders::module(&self.device, Program::Vfx, sources);
                 let pipelines = SpritePipelines::new(module);
-                self.gpu =
-                    Some(Box::new(VfxGpu::new(&self.device, &self.queue, builder, pipelines, layouts)));
+                self.gpu = Some(Box::new(VfxGpu::new(&maker, &self.queue, builder, pipelines, layouts)));
             }
             let gpu = self.gpu.as_mut().expect("made above");
             gpu.pipelines.build_missing(&gpu.builder, parts.sprite_parts().wanted(), on);
@@ -1963,7 +1986,7 @@ impl Vfx {
             let module = shaders::module(&maker.device, Program::Vfx, sources);
             let mut pipelines = SpritePipelines::new(module);
             pipelines.build_missing(&builder, parts.wanted(), on);
-            WarmedSprites::Made(Box::new(VfxGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
+            WarmedSprites::Made(Box::new(VfxGpu::new(&maker, &queue, builder, pipelines, layouts)))
         }))
     }
 
@@ -2008,6 +2031,7 @@ impl Vfx {
 
     fn maker(&self) -> VfxMaker {
         VfxMaker {
+            resources: self.resources.clone(),
             device: self.device.clone(),
             frame_layout: self.frame_layout.clone(),
             view_layout: self.view_layout.clone(),

@@ -21,7 +21,7 @@
 //! - **Costs nothing while off:** Mobile-Low has none ([`DistortionResolution::Off`]): no pipeline, no target, no
 //!   pass, whatever the effects ask. A tier with it builds its pipeline only for a frame with a bend or a load that
 //!   declares them ([`PipelineInventory::distortion`](crate::PipelineInventory)), and a frame without a bend adds
-//!   no pass and no texture. Shapes and patterns are its own, made with the pipeline, so a library whose meshes
+//!   no pass and no texture. It shares shapes and patterns with effect meshes, yet a library whose meshes
 //!   only bend makes none of the effect meshes' part. A tier change (M4 T3) builds what the tier left had asked
 //!   for, not only what it built: Mobile-Low keeps a load's declaration, so the tier a player changes back to
 //!   from it has the bends' pipelines, with post's distorted composites, before its first bend.
@@ -513,7 +513,7 @@ impl DistortionGpu {
             label: Some("vfx distortion depth"),
             ..Default::default()
         });
-        let patterns = mesh::upload_patterns(device, queue);
+        let (shapes, patterns) = maker.meshes(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx distortion depth stand-in"),
@@ -539,7 +539,7 @@ impl DistortionGpu {
         Self {
             builder,
             pipeline,
-            shapes: Shapes::new(device),
+            shapes,
             bends,
             sprite_bends,
             uniforms,

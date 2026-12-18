@@ -282,7 +282,7 @@ pub(super) struct ShapeRange {
 }
 
 /// Every shape's triangles in one vertex buffer and one index buffer.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Shapes {
     pub(super) vertices: wgpu::Buffer,
     pub(super) indices: wgpu::Buffer,
@@ -664,12 +664,13 @@ fn buffers_group(
 
 impl MeshGpu {
     fn new(
-        device: &wgpu::Device,
+        maker: &VfxMaker,
         queue: &wgpu::Queue,
         builder: MeshBuilder,
         pipelines: MeshPipelines,
         layouts: MeshLayouts,
     ) -> Self {
+        let device = &maker.device;
         let limit = device.limits().max_storage_buffer_binding_size;
         let capacity = INITIAL_MESHES * size_of::<GpuVfxMesh>() as u64;
         let meshes = GrowableBuffer::new(device, "vfx meshes", wgpu::BufferUsages::STORAGE, capacity, limit);
@@ -688,7 +689,7 @@ impl MeshGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let patterns = upload_patterns(device, queue);
+        let (shapes, patterns) = maker.meshes(queue);
         let stand_in = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("vfx mesh depth stand-in"),
@@ -713,7 +714,7 @@ impl MeshGpu {
         Self {
             builder,
             pipelines,
-            shapes: Shapes::new(device),
+            shapes,
             meshes,
             uniforms,
             sampler,
@@ -763,7 +764,7 @@ impl VfxMeshes {
             let (builder, layouts) = builder(maker);
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
             let pipelines = MeshPipelines::new(module);
-            self.gpu = Some(Box::new(MeshGpu::new(&maker.device, queue, builder, pipelines, layouts)));
+            self.gpu = Some(Box::new(MeshGpu::new(maker, queue, builder, pipelines, layouts)));
         }
         let gpu = self.gpu.as_mut().expect("made above");
         gpu.pipelines.build_missing(&gpu.builder, &MeshPipelines::wanted((mask, banded)), on);
@@ -824,7 +825,7 @@ impl VfxMeshes {
             let module = shaders::module(&maker.device, Program::VfxMesh, sources);
             let mut pipelines = MeshPipelines::new(module);
             pipelines.build_missing(&builder, &MeshPipelines::wanted(parts), on);
-            WarmedMeshes::Made(Box::new(MeshGpu::new(&maker.device, &queue, builder, pipelines, layouts)))
+            WarmedMeshes::Made(Box::new(MeshGpu::new(&maker, &queue, builder, pipelines, layouts)))
         }))
     }
 

@@ -49,8 +49,7 @@ pub struct Options<'a> {
 pub struct Checked {
     /// Every problem of the tree.
     pub problems: Vec<Problem>,
-    /// What's no problem and an author should hear: a foliage document's strokes that do nothing, since grass places
-    /// their kind ([`check::Rule::IdleStrokes`], M6 G8). None fails the check.
+    /// Nonblocking notes about idle foliage strokes and orphaned sidecars.
     pub notes: Vec<Problem>,
     /// How many documents of a kind the editor opens it read.
     pub documents: usize,
@@ -111,7 +110,9 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
                 found_here.message = format!("{} [{}{cook}]", finding.message, finding.rule);
                 found.push(found_here);
             }
-            for note in report.findings.iter().filter(|finding| finding.rule == check::Rule::IdleStrokes) {
+            for note in report.findings.iter().filter(|finding| {
+                matches!(finding.rule, check::Rule::IdleStrokes | check::Rule::OrphanedSidecar)
+            }) {
                 notes.push(Problem::check(&options.source.join(&note.source), &note.message));
             }
         }

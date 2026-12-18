@@ -212,6 +212,15 @@ fn a_changed_move_hash_refuses_until_update_stamps_it() {
     assert_fails_saying(&suite.check(&[]), &["duel", "collision world changed", "re-record", "--update"]);
     assert_ne!(fs::read(&path).expect("there"), good, "a check leaves the file as it was");
 
+    let checksums = suite.this_architecture();
+    let before = fs::read(&checksums).unwrap();
+    let broken = suite.file("unreadable.sreplay");
+    fs::write(&broken, []).unwrap();
+    assert_fails_saying(&suite.check(&["--update"]), &["unreadable"]);
+    assert_eq!(fs::read(&path).unwrap(), replay.encode());
+    assert_eq!(fs::read(&checksums).unwrap(), before);
+    fs::remove_file(broken).unwrap();
+
     let output = suite.check(&["--update"]);
     assert_passes(&output);
     assert!(log(&output).contains("stamped the new move data's hash"), "{}", log(&output));
@@ -338,6 +347,30 @@ fn recording_into_a_checksum_file_that_doesnt_read_is_refused() {
     assert_fails_saying(&suite.run("record", &args), &["line 1"]);
     assert_eq!(fs::read_to_string(suite.this_architecture()).expect("there"), "not checksums\n");
     assert!(!suite.file("new.sreplay").exists());
+}
+
+#[test]
+fn command_and_name_errors_precede_shared_options() {
+    let suite = Suite::new("commands");
+    let output = Command::new(env!("CARGO_BIN_EXE_sapphire_replay")).arg("unknown").output().unwrap();
+    assert_fails_saying(&output, &["unknown command"]);
+    assert_fails_saying(&suite.run("record", &[]), &["record needs a name"]);
+    assert_fails_saying(
+        &suite.run("record", &["name", "--script", "--scenario", "melee"]),
+        &["--script needs a value"],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unrepresentable_name_does_not_hide_valid_replays() {
+    use std::os::unix::ffi::OsStrExt;
+    let suite = Suite::new("raw_names");
+    let file = suite.dir().join(std::ffi::OsStr::from_bytes(b"bad\xff.sreplay"));
+    fs::write(file, []).unwrap();
+    suite.record("duel", "melee-play", 90);
+    assert_fails_saying(&suite.check(&[]), &["UTF-8", "ok duel"]);
+    assert_fails_saying(&suite.run("list", &[]), &["UTF-8", "duel:"]);
 }
 
 #[test]
@@ -483,6 +516,23 @@ fn pull_checks_only_the_document_even_with_partial_or_missing_journals() {
     assert_passes(&settle());
     fs::write(&document, both).unwrap();
     assert_passes(&settle());
+    assert_passes(&settle());
+    let report = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_sapphire_replay"))
+            .args(["report", "--session"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert_passes(&output);
+        let saved = fs::read_to_string(path.join(sapphire_playtest::REPORT_FILE)).unwrap();
+        let report = sapphire_playtest::Report::from_ron(&saved).unwrap();
+        assert_eq!(report.to_text().as_bytes(), output.stdout);
+        report
+    };
+    assert!(report().runs.iter().all(|run| run.check == sapphire_playtest::Check::Same));
     fs::rename(path.join("runs/1"), path.join("withheld")).unwrap();
     assert_fails_saying(&settle(), &["run 1 doesn't read", "ok ", "1 of 2 committed runs failed"]);
+    let damaged = report();
+    assert!(matches!(damaged.runs[0].check, sapphire_playtest::Check::Unread { .. }));
+    assert_eq!(damaged.runs[1].check, sapphire_playtest::Check::Same);
 }

@@ -75,7 +75,7 @@ use std::time::Duration;
 pub use document::{Build, Device, Dropped, Ending, KeptRun, Mark, SessionDocument, SettingsKept};
 pub use frames::{FRAMES_HEADER, FrameRow, FramesError};
 pub use journal::JournalError;
-pub use kept::{Kept, ReadError, RunFiles};
+pub use kept::{Kept, ReadError, RunFiles, write_artifact};
 pub use report::{
     Check, Counts, Frames, IDLE_AFTER, MarkReport, Met, MetEnd, Part, REPORT_FILE, Report, ReportError,
     RunReport,

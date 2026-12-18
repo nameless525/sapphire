@@ -118,7 +118,19 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
             Err(error) => found.push(Problem::check(path, &format!("it doesn't read: {error}"))),
         }
     }
-    match check::check(options.source) {
+    // An unlocked cook can create missing sidecars. Preserve the standalone check's
+    // view of those files. A locked cook can supply its own snapshot and mesh facts.
+    let before = (!options.locked).then(|| check::check(options.source));
+    let cooked = cook::cook_dir(
+        options.source,
+        options.out,
+        &CookOptions { cook: options.cook, cache: options.cache, locked: options.locked, editor: false },
+    );
+    let checked = before.unwrap_or_else(|| match &cooked {
+        Ok(report) => check::after_cook(options.source, options.cook, report).map(|(report, _)| report),
+        Err(_) => check::check(options.source),
+    });
+    match checked {
         Ok(report) => {
             for finding in report.findings.iter().filter(|finding| finding.fails()) {
                 debug_assert_eq!(finding.severity, Severity::Error);
@@ -140,11 +152,6 @@ pub fn content_check(options: &Options<'_>, touched: &[PathBuf]) -> Result<Check
         }
         Err(error) => found.push(could_not_check(&error, options.source)),
     }
-    let cooked = cook::cook_dir(
-        options.source,
-        options.out,
-        &CookOptions { cook: options.cook, cache: options.cache, locked: options.locked, editor: false },
-    );
     match cooked {
         Err(error) if scratch_failure(&error, options.out) => {
             return Err(ContentCheckError::Cook(Box::new(error)));

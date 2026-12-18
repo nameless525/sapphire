@@ -205,6 +205,32 @@ fn malformed_materials_do_not_hide_independent_budget_findings() {
 }
 
 #[test]
+fn scratch_mesh_facts_replace_only_the_matching_target_import() {
+    let tree = Tree::new("reuse_cooked_role");
+    let id = tree.source(
+        "a.glb",
+        &figure(4, 1, 70),
+        ImportSettings::Gltf(MeshSettings::default()),
+        role(Role::Ambient),
+    );
+    let expected = tree.check();
+    assert_eq!(expected.of("a.glb", Rule::Joints).count(), 2);
+    let out = TempDir::new("role_check_out");
+    for cook in Cook::ALL {
+        let options = CookOptions { cook, cache: None, locked: true, editor: false };
+        let cooked = cook_dir(tree.root(), &out.path().join(cook.name()), &options).unwrap();
+        let (report, work) = after_cook(tree.root(), cook, &cooked).unwrap();
+        assert_eq!(report, expected);
+        assert_eq!(work.meshes.anew, 1);
+        let mesh = cooked.assets.iter().find(|asset| asset.id == id).unwrap();
+        fs::write(&mesh.output, b"changed").unwrap();
+        let (report, work) = after_cook(tree.root(), cook, &cooked).unwrap();
+        assert_eq!(report, expected);
+        assert_eq!(work.meshes.anew, 2);
+    }
+}
+
+#[test]
 fn a_figure_over_its_role_s_row_fails_each_row_by_name_on_each_cook() {
     let tree = Tree::new("rows");
     // 2 × 46² = 4,232 triangles, over the ambient row's 4,000 on desktop; 71 joints (the chain's 70 and

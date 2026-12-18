@@ -627,10 +627,15 @@ pub fn check(root: &Path) -> Result<Report, CheckError> {
     let resolved = cook::resolve_tree(root, &files)
         .map_err(|source| CheckError::Cook { path: root.to_owned(), source: Box::new(source) })?;
     let (mut report, _) = check_resolved(root, &resolved.assets, &files, None)?;
-    // A cook reports missing sources separately. Their sidecars have no asset to index or waive a rule on.
-    if !resolved.orphaned.is_empty() {
+    note_orphans(root, &resolved.orphaned, &mut report);
+    Ok(report)
+}
+
+// A cook reports missing sources separately. Their sidecars have no asset to index or waive a rule on.
+fn note_orphans(root: &Path, orphaned: &[PathBuf], report: &mut Report) {
+    if !orphaned.is_empty() {
         let rule = Rule::OrphanedSidecar;
-        report.findings.extend(resolved.orphaned.iter().map(|path| Finding {
+        report.findings.extend(orphaned.iter().map(|path| Finding {
             source: audit::relative(path, root),
             rule,
             severity: rule.severity(),
@@ -642,7 +647,38 @@ pub fn check(root: &Path) -> Result<Report, CheckError> {
         // Stable so a source's findings keep their rule and cook order.
         report.findings.sort_by(|a, b| a.source.cmp(&b.source));
     }
-    Ok(report)
+}
+
+/// A successful scratch cook already made this target's role meshes. Reuse only outputs
+/// that still match that cook. A missing or changed output falls back to the source.
+pub(crate) fn after_cook(
+    root: &Path,
+    cook: Cook,
+    cooked: &cook::CookReport,
+) -> Result<(Report, Work), CheckError> {
+    let wanted: HashSet<_> = cooked
+        .resolved
+        .iter()
+        .filter(|asset| {
+            asset.meta.cook
+                && asset.meta.importer.mesh().is_some()
+                && (asset.meta.budget.as_ref().and_then(|budget| budget.role).is_some()
+                    || (cook == Cook::Desktop && matches!(asset.meta.importer, ImportSettings::Vrm(_))))
+        })
+        .map(|asset| asset.meta.id)
+        .collect();
+    let mut facts = HashMap::new();
+    for asset in cooked.assets.iter().filter(|asset| wanted.contains(&asset.id)) {
+        if let Ok(bytes) = cook::read_cooked(asset)
+            && blake3::hash(&bytes) == asset.output_hash
+            && let Ok(mesh) = Mesh::from_cooked(&bytes)
+        {
+            facts.insert((asset.id, cook as u8), MeshFacts::of(&mesh));
+        }
+    }
+    let (mut report, work) = check_with_facts(root, &cooked.resolved, &cooked.sources, None, facts)?;
+    note_orphans(root, &cooked.orphaned_sidecars, &mut report);
+    Ok((report, work))
 }
 
 /// [`check()`], of the tree under `root` as `resolved` already says it resolves, read through `files`: what a cook's
@@ -654,6 +690,16 @@ pub fn check_resolved(
     files: &Sources,
     kept: Option<Kept<'_>>,
 ) -> Result<(Report, Work), CheckError> {
+    check_with_facts(root, resolved, files, kept, HashMap::new())
+}
+
+fn check_with_facts(
+    root: &Path,
+    resolved: &[SourceAsset],
+    files: &Sources,
+    kept: Option<Kept<'_>>,
+    facts: HashMap<(AssetId, u8), MeshFacts>,
+) -> Result<(Report, Work), CheckError> {
     let assets: Vec<&SourceAsset> = resolved.iter().filter(|asset| asset.meta.cook).collect();
     let by_id: HashMap<AssetId, &SourceAsset> = assets.iter().map(|asset| (asset.meta.id, *asset)).collect();
     let mut check = Checker {
@@ -663,7 +709,7 @@ pub fn check_resolved(
         kept,
         materials: HashMap::new(),
         maps: HashMap::new(),
-        facts: HashMap::new(),
+        facts,
         findings: Vec::new(),
         work: Work::default(),
     };

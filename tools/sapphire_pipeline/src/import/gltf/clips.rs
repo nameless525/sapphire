@@ -34,7 +34,7 @@ use ::gltf::animation::util::ReadOutputs;
 use ::gltf::animation::{Channel, Interpolation, Property};
 use ::gltf::{Accessor, Document, Gltf};
 use glam::{Quat, Vec3};
-use sapphire_assets::clip::MAX_TICKS;
+use sapphire_assets::clip::{MAX_RATE, MAX_TICKS};
 use sapphire_assets::skeleton::{Joint, Skeleton};
 use sapphire_math::det;
 
@@ -92,6 +92,8 @@ impl fmt::Display for ChannelRef {
 /// Why an animation can't be sampled.
 #[derive(Debug, thiserror::Error)]
 pub enum ClipImportError {
+    #[error("a clip's sample rate must be 1 to {MAX_RATE} Hz, got {0}")]
+    Rate(u16),
     #[error("not a valid glTF 2.0 file")]
     Parse(#[source] ::gltf::Error),
     #[error(transparent)]
@@ -358,6 +360,10 @@ enum Driven {
     },
 }
 
+pub(crate) fn check_rate(rate: u16) -> Result<(), ClipImportError> {
+    if (1..=MAX_RATE).contains(&rate) { Ok(()) } else { Err(ClipImportError::Rate(rate)) }
+}
+
 /// Samples animation `index` of a document with its `scene`, under `settings`. The result is ready
 /// for [`clip::cook`], its root motion lifted.
 pub(crate) fn sample(
@@ -379,6 +385,7 @@ fn sample_within(
     settings: &ClipSettings,
     budget: ClipBudget,
 ) -> Result<SampledClip, ClipImportError> {
+    check_rate(settings.rate)?;
     let name = names_of(document).swap_remove(index);
     let animation = document.animations().nth(index).expect("names and animations are one list");
     if animation.channels().next().is_none() {

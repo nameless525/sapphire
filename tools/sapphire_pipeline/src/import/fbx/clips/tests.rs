@@ -80,6 +80,8 @@ fn an_fbx_samples_to_what_its_gltf_twin_does() {
     }
 
     assert_eq!(names_of(&clips.scene).len(), gltf_clips.len());
+    let zero = ClipSettings { rate: 0, ..ClipSettings::default() };
+    assert!(matches!(clips.sample(0, &zero), Err(ClipImportError::Rate(0))));
     // The turn between a joint's two sets of axes, which is all a rotation may differ by.
     let mut axes: Vec<Option<Quat>> = vec![None; clips.joints().len()];
     for (index, name) in names_of(&clips.scene).iter().enumerate() {

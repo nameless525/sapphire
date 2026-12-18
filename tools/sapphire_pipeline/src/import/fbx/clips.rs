@@ -186,6 +186,7 @@ impl FbxClips {
         settings: &ClipSettings,
         budget: ClipBudget,
     ) -> Result<SampledClip, ClipImportError> {
+        crate::import::gltf::clips::check_rate(settings.rate)?;
         let name = names_of(&self.scene).swap_remove(index);
         let stack = &self.scene.anim_stacks[index];
         let (begin, end) = time_range(stack);

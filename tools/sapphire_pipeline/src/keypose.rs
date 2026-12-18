@@ -97,7 +97,8 @@ use crate::clip::{self, EventSettings, ReductionError, SampledClip, SampledRoot}
 /// 2: bone turns and hips offsets sample in scalars, for one set of bytes on every architecture (M2
 /// N1).
 /// 3: resolve bones sharing a joint to one track before sampling it.
-pub const IMPORTER: Stage = Stage { name: "keypose", version: 3 };
+/// 4: allow named morph keys between bone poses.
+pub const IMPORTER: Stage = Stage { name: "keypose", version: 4 };
 
 const SOURCE_SUFFIX: &str = ".keypose.ron";
 

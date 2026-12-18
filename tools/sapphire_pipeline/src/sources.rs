@@ -413,7 +413,7 @@ mod tests {
         ("content_check.rs", 2, "content-check's own look, before it cooks"),
         ("cook.rs", 13, "cooked files, the cook's own record, and one mesh measured for a command"),
         ("documents.rs", 3, "documents shipped as they are, under no key"),
-        ("extract.rs", 4, "extract, a command's own, outside a cook"),
+        ("extract.rs", 5, "extract and new-character, including sidecar splices outside a cook"),
         ("figure.rs", 1, "a figure's spec, for its generator"),
         ("import/fbx.rs", 1, "`import`, for what reads one file"),
         ("icon.rs", 1, "the app's icon"),

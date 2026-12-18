@@ -1276,6 +1276,7 @@ struct HeldGraph {
     graph: Handle<GraphProgram>,
     clips: Vec<(AssetId, Handle<Clip>)>,
     source_revision: RefCell<SourceRevision>,
+    acknowledged: u64,
     /// What it binds against, for anyone but a playable kind, which has a rig and a mesh besides
     /// ([`GraphKey::playable`]).
     #[cfg_attr(not(feature = "dev"), allow(dead_code))]
@@ -1517,7 +1518,6 @@ pub struct Content {
     /// The graphs loaded, by whose they are: the character's once asked for (`--graph`, `--arena`), and
     /// whatever a game named. And the versions the scene last knew of ([`Self::take_graph_changed`]).
     graphs: Vec<(GraphKey, HeldGraph)>,
-    graph_version: u64,
     /// Shared issuer for every held owner, including replacements under the same GraphKey.
     source_revision_clock: Cell<u64>,
     /// The sky material the scene draws: [`SKY`] unless the scene wants another.
@@ -2195,7 +2195,6 @@ impl Content {
             clip: None,
             clip_version: 0,
             graphs: Vec::new(),
-            graph_version: 0,
             source_revision_clock: Cell::new(0),
             sky_id,
             sky: None,
@@ -5080,11 +5079,11 @@ impl Content {
     ) -> Result<(), AppInitError> {
         let mut held = self.load_held_graph(id, renderer, gpu)?;
         held.skeleton = skeleton;
+        held.acknowledged = held.version(&self.server, &self.source_revision_clock);
         match self.graphs.iter_mut().find(|(owner, _)| *owner == key) {
             Some((_, graph)) => *graph = held,
             None => self.graphs.push((key, held)),
         }
-        self.graph_version = self.graph_versions();
         Ok(())
     }
 
@@ -5108,6 +5107,7 @@ impl Content {
             graph,
             clips: Vec::new(),
             source_revision: RefCell::new(SourceRevision::new()),
+            acknowledged: 0,
             skeleton: None,
             #[cfg(feature = "dev")]
             live: None,
@@ -5185,8 +5185,8 @@ impl Content {
         let held = keeping_held(held, &current, in_use);
         if let Some((_, current)) = self.graphs.iter_mut().find(|(key, _)| *key == owner) {
             current.clips = held;
+            current.acknowledged = current.version(&self.server, &self.source_revision_clock);
         }
-        self.graph_version = self.graph_versions();
         Ok(())
     }
 
@@ -5331,12 +5331,17 @@ impl Content {
     /// graph. A cook that has landed reads its graph's file, if it has one (`newest_saved`), and otherwise
     /// it allocates nothing.
     pub fn take_graph_changed(&mut self) -> bool {
-        let version = self.graph_versions();
-        #[cfg(feature = "dev")]
-        {
-            for (owner, held) in &mut self.graphs {
+        let mut changed = false;
+        for (owner, held) in &mut self.graphs {
+            #[cfg(not(feature = "dev"))]
+            let _ = owner;
+            let version = held.version(&self.server, &self.source_revision_clock);
+            changed |= std::mem::replace(&mut held.acknowledged, version) != version;
+            #[cfg(feature = "dev")]
+            {
                 let cooked = self.server.generation(&held.graph);
                 if std::mem::replace(&mut held.cooked, cooked) != cooked {
+                    changed = true;
                     held.live = newest_saved(&self.graph_files, *owner, &self.server);
                     if held.live.is_some() {
                         tracing::info!(target: LOG_TARGET, ?owner, "a cook landed: the graph is what its file says");
@@ -5344,7 +5349,7 @@ impl Content {
                 }
             }
         }
-        std::mem::replace(&mut self.graph_version, version) != version
+        changed
     }
 
     /// The rig of the playable kind `kind`, which [`Self::load_playable`] loaded.
@@ -6654,6 +6659,28 @@ mod tests {
         let loads = frame_loads::loads();
         assert_eq!((loads.decodes, loads.builds), (start.decodes, start.builds), "{start:?} to {loads:?}");
         assert_eq!(stage.content.character_mesh(), Some(&before), "the same copy");
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn loading_a_second_graph_keeps_the_first_graphs_edit_pending() {
+        let mut stage = Stage::new();
+        stage.play_graph();
+        let Stage { source, content, renderer, gpu, .. } = &mut stage;
+        let before = content.graph_versions();
+        source.insert(PACK, pack_with_decay(0.0, 0, 9));
+        content.remount(PACK).unwrap();
+        for _ in 0..1000 {
+            content.update(renderer, gpu);
+            if content.graph_versions() != before {
+                break;
+            }
+            content.server.wait(std::time::Duration::from_millis(1));
+        }
+        assert_ne!(content.graph_versions(), before);
+        content.load_graph_of(GraphKey::new("second"), None, GRAPH, renderer, gpu).unwrap();
+        assert!(content.take_graph_changed());
+        assert!(!content.take_graph_changed());
     }
 
     /// Two kinds held at once, as a party of two kinds holds them (M5 C8), each answer only to their own kind:
@@ -8801,11 +8828,12 @@ mod tests {
                         clips: held,
                         skeleton: None,
                         source_revision: RefCell::new(SourceRevision::new()),
+                        acknowledged: 0,
                         live: None,
                         cooked: 0,
                     },
                 ));
-                content.graph_version = content.graph_versions();
+                content.graphs[0].1.acknowledged = content.graph_versions();
                 Self { content, source }
             }
 

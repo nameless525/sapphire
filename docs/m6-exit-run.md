@@ -207,6 +207,19 @@ The test (§1): "Every golden is byte-identical except where a package's row say
 
 Nothing here is timed. Metal runs here; lavapipe and WARP are CI's golden jobs at the same commit.
 
+On a physical Windows GPU, also check the wet bank that WARP's flat surface omits.
+From a fresh PowerShell run the following and require **1 passed**. The test rejects
+a fallback adapter and checks the marked coast against the full shader's reference
+(one red layer and green film on the bank). WARP's reference has no film.
+Keep the adapter and result with the run. This check does not update any scene.
+
+```powershell
+$env:SAPPHIRE_GPU_BACKEND = "dx12"
+$env:SAPPHIRE_REQUIRE_HARDWARE_DX12 = "1"
+cargo test --locked -p sapphire_render --test gpu -- --ignored --exact water::every_water_pixel_on_a_shore_is_drawn_once
+```
+
+
 | Clause | What proves it | Command | Line to read | Rule | Owed, and to whom |
 |---|---|---|---|---|---|
 | Every golden byte-identical but where a row re-baselines | The full Metal golden run at the final commit; CI's lavapipe and WARP golden jobs there. Since M6 C18 the eight `cook-*` scenes draw a phone tier from the mobile cook (`cook: mobile` in `tests/golden/scenes.ron`), which the run cooks itself when its scenes hold one (`golden-needs`, `--mobile-content`); every other phone-tier scene draws the desktop cook at the tier's settings | `cargo xtask golden` (a warm Metal run is minutes; a warm mobile cook adds 12 to 18 s) | its exit code; `target/golden/<scene>.log` for a failure | Exit 0 | Nothing |

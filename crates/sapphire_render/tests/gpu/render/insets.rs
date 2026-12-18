@@ -357,6 +357,11 @@ fn backdrop_picture(
     read_back(gpu, &texture)
 }
 
+// Both probes replace this load with a synthetic signal. Require a unique match so a
+// shader edit cannot silently turn either probe back into a flat backdrop.
+const INSET_TEXEL: &str = "return inset_hdr(textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0));";
+const INSET_GRADE: &str = "var display = graded(light * post.composite.x);";
+
 /// The resolve at 1.5× (M6 E2) is an exact box. A flat scene resolves to exactly the picture a whole multiple
 /// draws of it, a showcase's and a cut-in's, at an even size and an odd one. A checker of the scene's texels,
 /// drawn through a resolve that reads it in place of the scene and skips the grade, is each pixel's area-weighted
@@ -386,21 +391,21 @@ fn the_resolve_at_one_and_a_half_times_is_the_footprints_box() {
     // The checker: texels whose coordinates sum odd read 0.8, even 0.2, linear and ungraded.
     let sources = ShaderSources::compiled_in();
     let text = sources.get(ShaderFile::Post);
-    let texel = "return textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0);";
     let checker = "return vec4<f32>(vec3<f32>(select(0.2, 0.8, ((texel.x + texel.y) & 1) == 1)), 1.0);";
-    let grade = "var display = graded(light * post.composite.x);";
     // An even side's one bilinear tap, taken by hand from the same texels so it reads the checker too.
-    let tap = "return textureSampleLevel(texture0, linear_clamp, center / size, 0.0);";
+    let tap = "return inset_hdr(textureSampleLevel(texture0, linear_clamp, center / size, 0.0));";
     let by_hand = "let corner = vec2<i32>(floor(center - 0.5));
         let part = fract(center - 0.5);
         let end = vec2<i32>(size) - 1;
         let top = mix(inset_texel(corner, end), inset_texel(corner + vec2<i32>(1, 0), end), part.x);
         let bottom = mix(inset_texel(corner + vec2<i32>(0, 1), end), inset_texel(corner + vec2<i32>(1, 1), end), part.x);
         return mix(top, bottom, part.y);";
-    let counts = (text.matches(texel).count(), text.matches(grade).count(), text.matches(tap).count());
+    let counts =
+        (text.matches(INSET_TEXEL).count(), text.matches(INSET_GRADE).count(), text.matches(tap).count());
     assert_eq!(counts, (1, 1, 1), "fs_inset's footprint");
     let mut edited = sources.clone();
-    let text = text.replace(texel, checker).replace(grade, "var display = light;").replace(tap, by_hand);
+    let text =
+        text.replace(INSET_TEXEL, checker).replace(INSET_GRADE, "var display = light;").replace(tap, by_hand);
     edited.set(ShaderFile::Post, text);
     // Only the cut-in's own field is 1.5×, so the cut-in alone resolves by its footprint.
     let cutin_half = InsetSettings { cutin_supersample: Supersample::OneAndHalf, ..InsetSettings::default() };
@@ -482,7 +487,8 @@ fn filtered_stair(
     let flat = Vec3::new(0.05, 0.2, 0.6);
     let sources = ShaderSources::compiled_in();
     let text = sources.get(ShaderFile::Post);
-    let texel = "return textureLoad(texture0, clamp(texel, vec2<i32>(0), last), 0);";
+    assert_eq!(text.matches(INSET_TEXEL).count(), 1, "the stair's texel load");
+    assert_eq!(text.matches(INSET_GRADE).count(), 1, "the stair's grade");
     let stair = format!(
         "let at = clamp(texel, vec2<i32>(0), last); \
          return vec4<f32>(vec3<f32>(select({dark:.4}, {bright:.4}, at.y * 3 > at.x + 30)), 1.0);"
@@ -493,11 +499,10 @@ fn filtered_stair(
          let middle = 0.5 * ({dark:.4} * e / (1.0 + {dark:.4} * e) + {bright:.4} * e / (1.0 + {bright:.4} * e)); \
          return vec4<f32>(vec3<f32>(middle / (1.0 - middle) / e), 1.0);"
     );
-    let grade = "var display = graded(light * post.composite.x);";
     let edit = |texel_now: &str| {
-        let mut text = text.replace(texel, texel_now);
+        let mut text = text.replace(INSET_TEXEL, texel_now);
         if !graded {
-            text = text.replace(grade, "var display = light;");
+            text = text.replace(INSET_GRADE, "var display = light;");
         }
         let mut edited = sources.clone();
         edited.set(ShaderFile::Post, text);

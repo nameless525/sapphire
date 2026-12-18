@@ -47,15 +47,15 @@ The report gives, for each run, split by the ward's encounters (the market, the 
 | Damage dealt, in how many hits landed | The hits' cues the player's side's attacks made on anyone else, each with its attack's damage (M4 F3) |
 | Dodges, perfect dodges and counters | Starts of moves with a perfect-dodge window, `perfect_dodge` cues, and moves a counter window started |
 | Presses a second, and idle seconds | The run file's own input: buttons going down, and stretches of a second or more with nothing held and the stick at rest |
-| Frame times and heat | `frames.csv`'s rows in the part: the mean and worst frame, frames late past one and a half intervals, the OS's hottest thermal state, the least headroom, and Low Power Mode |
+| Frame times and heat | `frames.csv`'s rows in the part: the mean and worst frame, frames late past one and a half intervals, the OS's hottest thermal state, peak forecast thermal usage (1.0 is severe on Android), and Low Power Mode |
 | Each mark: its run, tick and the encounter it fell in | `session.ron`, with the command that draws that tick |
 
 A run on one machine that doesn't reach the device's checksum says so on its line: its counts are then this machine's run, not the player's. A session from a device of another architecture (an x86-64 emulator, read here on arm64) isn't held to its checksums, since those are that architecture's.
 
-**A mark's moment.** Each mark comes with a command like this one:
+**A mark's moment.** A mark within a readable replay comes with a POSIX shell command like the one below. Other marks say why they cannot be viewed.
 
 ```bash
-cargo xtask playtest --platform desktop -- --replay <session>/runs/2/ward-run-2.sreplay --at-tick 4182 --capture mark-1.png
+cargo xtask playtest --platform desktop -- --replay '<session>/runs/2/ward-run-2.sreplay' --at-tick 4182 --capture mark-1.png
 ```
 
 It plays the run's file through the game, with no window, to that tick, and writes the frame. Without `--at-tick` and `--capture`, `--replay` plays the run in a window from its start, past the title.
@@ -126,7 +126,7 @@ The session keeps the settings at the start and after each change, as `settings-
 
 | Question | The report | If it's wrong |
 |---|---|---|
-| Did it stutter where they fought? Did the phone get hot? | Each encounter's worst frame, frames late, the hottest thermal state and the least headroom; Low Power Mode | The tier's numbers in [tiers.ron](../crates/sapphire_render/tiers.ron); a late frame inside an encounter is a fight's cost, outside one the ward's streaming. Mark the moment and capture it to see what was on screen |
+| Did it stutter where they fought? Did the phone get hot? | Each encounter's worst frame, frames late, the hottest thermal state and peak forecast thermal usage (1.0 is severe on Android); Low Power Mode | The tier's numbers in [tiers.ron](../crates/sapphire_render/tiers.ron); a late frame inside an encounter is a fight's cost, outside one the ward's streaming. Mark the moment and capture it to see what was on screen |
 
 ## What to keep
 

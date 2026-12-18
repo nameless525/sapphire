@@ -69,7 +69,12 @@ fn session_of(scratch: &Scratch, name: &str, marks: &[u64]) -> PathBuf {
     while player.step() {
         let tick = player.simulation().tick();
         let state = if tick >= 600 { ThermalState::Severe } else { ThermalState::Nominal };
-        let headroom = Some(if tick >= 600 { 0.25 } else { 0.75 });
+        let headroom = match tick {
+            0..=200 => None,
+            201..=400 => Some(0.20),
+            401..=600 => Some(0.95),
+            _ => Some(1.05),
+        };
         let frame = if tick.is_multiple_of(10) { FRAME * 2 } else { FRAME };
         session.frame(frame, FRAME, ThermalReading { state, headroom, ..ThermalReading::default() }, tick);
         if marks.contains(&tick) {
@@ -117,7 +122,10 @@ fn a_scripted_fight_reports_what_its_script_does() {
     assert_eq!(frames.seconds, 18);
     assert!(frames.frames.abs_diff(frames.late * 10) < 10, "one late in ten: {frames:?}");
     assert!((frames.worst_ms - 33.33).abs() < 0.01, "{frames:?}");
-    assert_eq!((frames.hottest.as_str(), frames.least_headroom), ("Severe", Some(0.25)));
+    assert_eq!((frames.hottest.as_str(), frames.least_headroom), ("Severe", Some(0.20)));
+    assert_eq!(frames.peak_forecast_usage, Some(1.05));
+    assert_eq!(report.frames.as_ref().unwrap().peak_forecast_usage, Some(1.05));
+    assert!(report.to_text().contains("peak forecast usage 1.05"));
 
     assert_eq!(report.marks.len(), 1);
     let mark = &report.marks[0];
@@ -173,6 +181,45 @@ fn a_run_that_differs_from_the_device_says_so() {
     assert!(matches!(Report::read(&dir, &ALL).unwrap().runs[0].check, Check::Unread { .. }));
 }
 
+#[test]
+fn marks_offer_a_quoted_command_only_for_a_readable_run_and_tick() {
+    let scratch = Scratch::new("mark");
+    let dir = session_of(&scratch, "dodge-counter", &[256]);
+    let mut kept = sapphire_playtest::Kept::read(&dir).unwrap();
+    let display = Path::new("QA Session's");
+    let mark = |kept| Report::of(display, kept, &ALL).marks.remove(0);
+    let command = mark(kept.clone()).command.unwrap();
+    let path = Path::new(r"QA Session'\''s").join("runs/1/duel-1.sreplay");
+    assert!(command.contains(&format!("--replay '{}' --at-tick 256 ", path.display())), "{command}");
+    for tick in [0, 1001] {
+        kept.document.marks[0].tick = tick;
+        assert!(mark(kept.clone()).command.is_none());
+    }
+    fs::remove_file(dir.join(kept.document.runs[0].journal.as_ref().unwrap())).unwrap();
+    let report = Report::read(&dir, &ALL).unwrap();
+    assert!(report.marks[0].command.is_none());
+    assert!(report.to_text().contains("cannot view this run"));
+    assert!(!report.to_text().contains("--at-tick"));
+}
+
+#[test]
+fn old_reports_retain_the_minimum_without_inventing_a_peak() {
+    let scratch = Scratch::new("old-forecast");
+    let dir = session_of(&scratch, "dodge-counter", &[256]);
+    let report = Report::read(&dir, &ALL).unwrap();
+    let old: String = report
+        .to_ron()
+        .unwrap()
+        .replace("version: 3,", "version: 2,")
+        .lines()
+        .filter(|line| !line.contains("peak_forecast_usage:") && !line.contains("unavailable:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let old = Report::from_ron(&old).unwrap();
+    assert_eq!(old.frames.as_ref().unwrap().peak_forecast_usage, None);
+    assert!(old.to_text().contains("minimum forecast usage 0.20 (peak unknown)"));
+}
+
 /// A report written before M4 F3 (version 1) reads, counting no hits landed: it didn't count them.
 #[test]
 fn a_version_1_report_upgrades() {
@@ -180,9 +227,9 @@ fn a_version_1_report_upgrades() {
     let dir = session_of(&scratch, "dodge-counter", &[256]);
     let report = Report::read(&dir, &ALL).unwrap();
     let text = report.to_ron().unwrap();
-    assert!(text.contains("version: 2,"), "{text}");
+    assert!(text.contains("version: 3,"), "{text}");
     let old: String = text
-        .replace("version: 2,", "version: 1,")
+        .replace("version: 3,", "version: 1,")
         .lines()
         .filter(|line| !line.contains("damage_dealt:") && !line.contains("hits_landed:"))
         .map(|line| format!("{line}\n"))

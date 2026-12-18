@@ -468,3 +468,30 @@ fn a_capsule_on_a_plane_has_one_contact_per_distinct_end() {
         }
     }
 }
+
+#[test]
+fn a_drive_turns_centered_boxes_at_the_same_rate_across_sizes() {
+    let pose = chain_pose();
+    let solve = |half: f32, offset: f32| {
+        let mut profile = chain_profile();
+        profile.bodies.truncate(2);
+        profile.joints.truncate(1);
+        profile.bodies[1].offset = Vec3::X * offset;
+        profile.bodies[1].shape = BodyShape::Box { half_extents: Vec3::splat(half) };
+        profile.joints[0].anchor_in_child = Vec3::Y * -offset;
+        let mut ragdoll = Ragdoll::new(&profile, &pose).unwrap();
+        let drives = [RagdollDrive { frequency: 6.0, damping: 1.0 }; 3];
+        ragdoll.start_powered((pose.rest(), pose.rest(), 0.0), &Mat4::IDENTITY, &Mat4::IDENTITY, drives);
+        let inertia = ragdoll.drive_inertia[0];
+        let expected = profile.bodies[1].mass * (offset * offset + 2.0 * half * half / 3.0);
+        assert!((inertia - expected).abs() < 1e-6);
+        let target = ragdoll.targets[1].1;
+        ragdoll.bodies[1].rotation = turned(target, Vec3::Z * 0.4);
+        ragdoll.solve_drive(0, &drives, 1.0 / 60.0, 1.0);
+        spin(ragdoll.bodies[1].rotation, target, 1.0).length()
+    };
+    let small = solve(0.08, 0.0);
+    assert!(small < 0.35);
+    assert!((solve(0.4, 0.0) - small).abs() < 1e-5);
+    assert!((solve(0.08, 0.001) - small).abs() < 1e-4);
+}

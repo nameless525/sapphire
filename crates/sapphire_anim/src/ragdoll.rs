@@ -658,7 +658,11 @@ impl Ragdoll {
             let position = body.position - origin;
             mass[index] = profile.mass;
             moment[index] = position * profile.mass;
-            square[index] = position.length_squared() * profile.mass;
+            // A scalar drive represents all axes. Add the mean principal moment
+            // to the point-mass term so a body centred on its anchor still turns.
+            let moments = principal_moments(body.shape, profile.mass);
+            let centered = (moments.x + moments.y + moments.z) / 3.0;
+            square[index] = position.length_squared() * profile.mass + centered;
         }
         for joint in self.joints.iter().rev() {
             let (parent, child) = (joint.parent, joint.child);
@@ -1430,10 +1434,9 @@ fn held(v: Vec3, most: f32) -> Vec3 {
     if square > most * most { v * (most / square.sqrt()) } else { v }
 }
 
-/// The inverse of a body's inertia about its axes, its least moment held to [`LEAST_INERTIA`] of its
-/// greatest.
-fn inverse_inertia(shape: BodyShape, mass: f32) -> Vec3 {
-    let moments = match shape {
+/// Principal moments about the centre of mass, in body space.
+fn principal_moments(shape: BodyShape, mass: f32) -> Vec3 {
+    match shape {
         BodyShape::Capsule { half_height, radius } => {
             // A cylinder as long as the capsule's segment and one radius more.
             let length = 2.0 * half_height + radius;
@@ -1444,7 +1447,13 @@ fn inverse_inertia(shape: BodyShape, mass: f32) -> Vec3 {
             let square = h * h;
             Vec3::new(square.y + square.z, square.x + square.z, square.x + square.y) * (mass / 3.0)
         }
-    };
+    }
+}
+
+/// The inverse of a body's inertia about its axes, its least moment held to [`LEAST_INERTIA`] of its
+/// greatest.
+fn inverse_inertia(shape: BodyShape, mass: f32) -> Vec3 {
+    let moments = principal_moments(shape, mass);
     let least = moments.max_element() * LEAST_INERTIA;
     Vec3::new(1.0 / max(moments.x, least), 1.0 / max(moments.y, least), 1.0 / max(moments.z, least))
 }

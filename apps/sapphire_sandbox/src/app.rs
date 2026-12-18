@@ -841,7 +841,7 @@ impl App for SandboxApp {
             self.recovery.reset();
             self.losses.presented();
             // Rendering works with this pipeline cache, so the next boot may trust it.
-            self.gpu.confirm_pipeline_cache();
+            self.renderer.confirm_pipeline_cache(&self.gpu);
         } else {
             // Nothing blocked on vsync this frame (occluded, minimized, no surface), so pace
             // the loop here instead of spinning a core.

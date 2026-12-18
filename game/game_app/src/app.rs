@@ -383,7 +383,7 @@ impl App for GameApp {
         // A lost device's frame presents nothing it drew, and proves nothing.
         if presented && !stage.gpu.is_lost() {
             // Rendering works with this pipeline cache, so the next boot may trust it.
-            stage.gpu.confirm_pipeline_cache();
+            stage.renderer.confirm_pipeline_cache(&stage.gpu);
             self.losses.presented();
             // And with this release, so what earlier ones left can go.
             if !self.launched {

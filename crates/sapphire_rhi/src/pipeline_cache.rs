@@ -16,7 +16,7 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use wgpu::{AdapterInfo, Device, PipelineCache, PipelineCacheDescriptor};
 use xxhash_rust::xxh3::xxh3_64;
@@ -48,6 +48,7 @@ pub(crate) struct PersistentPipelineCache {
     sentinel: PathBuf,
     identity: u64,
     confirmed: AtomicBool,
+    warm: WarmSave,
 }
 
 impl PersistentPipelineCache {
@@ -99,6 +100,7 @@ impl PersistentPipelineCache {
             sentinel,
             identity,
             confirmed: AtomicBool::new(false),
+            warm: WarmSave::default(),
         })
     }
 
@@ -117,6 +119,20 @@ impl PersistentPipelineCache {
             Err(err) => {
                 tracing::warn!(target: LOG_TARGET, path = %self.sentinel.display(), %err, "can't remove pipeline cache sentinel");
             }
+        }
+    }
+
+    /// A successful presentation after a completed load. Repeated frames need no more work.
+    pub(crate) fn request_save(&self, prewarmed: u32) -> bool {
+        self.confirmed.load(Ordering::Acquire) && self.warm.request(prewarmed)
+    }
+
+    /// Skip an obsolete queued job if a newer load already requested another one.
+    pub(crate) fn save_warmed(&self, prewarmed: u32) {
+        if self.warm.current(prewarmed)
+            && let Err(error) = self.save()
+        {
+            tracing::warn!(target: LOG_TARGET, %error, "could not save warmed pipeline cache");
         }
     }
 
@@ -139,6 +155,21 @@ impl PersistentPipelineCache {
         std::fs::rename(&tmp, &self.path).map_err(io_err(&self.path))?;
         tracing::info!(target: LOG_TARGET, path = %self.path.display(), bytes = data.len(), "pipeline cache saved");
         Ok(())
+    }
+}
+
+/// The last prewarm count scheduled on this device. Failed writes leave the normal background
+/// and shutdown saves in place rather than retrying on every visible frame.
+#[derive(Debug, Default)]
+struct WarmSave(AtomicU32);
+
+impl WarmSave {
+    fn request(&self, prewarmed: u32) -> bool {
+        !self.current(prewarmed) && self.0.swap(prewarmed, Ordering::AcqRel) != prewarmed
+    }
+
+    fn current(&self, prewarmed: u32) -> bool {
+        self.0.load(Ordering::Acquire) == prewarmed
     }
 }
 
@@ -266,6 +297,18 @@ mod tests {
         assert_ne!(base, identity(&adapter, "1.1"));
         adapter.driver_info = "v1.r40".into();
         assert_ne!(base, identity(&adapter, "1.0"));
+    }
+
+    #[test]
+    fn a_load_schedules_one_save_per_device_and_supersedes_older_requests() {
+        let saves = WarmSave::default();
+        assert!(!saves.request(0));
+        assert!(saves.request(7));
+        assert!(!saves.request(7));
+        assert!(saves.request(9));
+        assert!(!saves.current(7));
+        assert!(saves.current(9));
+        assert!(WarmSave::default().request(9));
     }
 
     #[test]

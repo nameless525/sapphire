@@ -3628,6 +3628,20 @@ impl Renderer {
         self.warm_ups.stats().warming
     }
 
+    /// After a successful presentation, confirm this device's cache and persist newly completed
+    /// warm-ups on the same pool that builds them. A later load may add pipelines to the cache.
+    pub fn confirm_pipeline_cache(&self, gpu: &GpuContext) {
+        if gpu.pipeline_cache().is_none() || gpu.is_lost() {
+            return;
+        }
+        gpu.confirm_pipeline_cache();
+        if !self.is_warming()
+            && let Some(save) = gpu.save_warm_up(self.pipeline_builds.stats().prewarmed)
+        {
+            sapphire_jobs::spawn_warm_up(save);
+        }
+    }
+
     /// How far the warm-up has got: what a screen that keeps drawing while it builds shows.
     pub fn warm_up(&self) -> WarmUpProgress {
         self.warm_ups.progress(self.pipeline_builds.stats().warmed_off_frame)

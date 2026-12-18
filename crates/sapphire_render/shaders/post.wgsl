@@ -1158,7 +1158,9 @@ fn composited(scene: vec3<f32>, in: FullscreenVaryings, size: vec2<f32>) -> vec3
 
 // The exposed scene at the pixel without the lens effects: sharpened, or as it is.
 fn plain_scene(position: vec2<f32>, uv: vec2<f32>) -> vec3<f32> {
-    if POST_SHARPEN {
+    // Lens variants replace sharpening for the effect alone. Their held-swing reference
+    // (also through an unbent part of a distorted frame) keeps the player's setting.
+    if POST_SHARPEN || (POST_LENS_EFFECTS && post.frame.w > 0.0) {
         return sharpened(position, uv);
     }
     return scene_at(position, uv) * post.composite.x;

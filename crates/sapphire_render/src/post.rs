@@ -155,7 +155,9 @@
 //!   without them, mixed back toward that in linear light past it. So no effect, nor all of them
 //!   together, makes a flash by WCAG 2.3.1 at any rate. The frame without effects is composited a
 //!   second time in the same pass, under a branch every pixel takes alike, so a held frame costs
-//!   about a plain composite more, and only while an effect plays.
+//!   about a plain composite more, and only while an effect plays. Throughout reduced mode,
+//!   including frames with no effect, smaller scenes use the fused pass's bilinear read into the
+//!   output. Adaptive upscale and sharpen after the limit could amplify the difference again.
 //!
 //! **The effects pack (M5 L9)** is all in the color effects' variant, so it built no pipeline:
 //!
@@ -1842,7 +1844,11 @@ impl PostProcess {
         let built =
             self.upscaler.passes().iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
         let metal_fx = self.metal_fx.as_ref().is_none_or(|metal_fx| metal_fx.drawable(input, output));
-        self.upscale.is_some() && input != output && built && metal_fx
+        self.uniforms.effects.chromatic[2] >= 1.0
+            && self.upscale.is_some()
+            && input != output
+            && built
+            && metal_fx
     }
 
     /// [`Self::upscales`], having made what MetalFX's arm needs for the sizes first (M6 W17b): the renderer calls
@@ -1851,6 +1857,7 @@ impl PostProcess {
         let built =
             self.upscaler.passes().iter().all(|&pass| self.pipelines.get(Slot::Upscale(pass)).is_some());
         if let Some(metal_fx) = self.metal_fx.as_deref_mut()
+            && self.uniforms.effects.chromatic[2] >= 1.0
             && self.upscale.is_some()
             && input != output
             && built

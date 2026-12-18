@@ -2315,6 +2315,12 @@ impl Editor {
         }
         if self.cook_changed() {
             self.load_cook();
+            if self.cook.cook.is_some() {
+                self.thumbnails.forget_cook();
+                if let Some(id) = self.where_used().map(|shown| shown.id) {
+                    self.show_where_used(id);
+                }
+            }
         }
         self.refresh();
         self.check_selection();

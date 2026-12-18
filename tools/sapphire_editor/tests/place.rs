@@ -420,6 +420,33 @@ fn a_recorded_placement_replays_to_the_same_bytes() {
     assert_eq!(fs::read_to_string(&zone.zone).expect("saved"), saved, "the same placement, ID and all");
 }
 
+#[test]
+fn where_used_rechecks_an_externally_published_index() {
+    let dir = TestDir::new("external_index");
+    let path = dir.write("user.colliders.ron", COLLIDERS);
+    let mut editor = editor_on(&dir.0, &path);
+    let by = editor.current().expect("open").id();
+    let requested = PREFAB.parse().expect("an ID");
+    let query = Command::WhereUsed(requested);
+    editor.run(query.clone()).expect("no index yet");
+    assert!(editor.where_used().expect("listed").missing_index.is_some());
+    let published = r#"{"version":1,"assets":{"REQUEST":{"kind":"texture","pack":"a","source":"a","output":"a","used_by":["BY"]}}}"#
+        .replace("REQUEST", PREFAB).replace("BY", &by.to_string());
+    let index = dir.write("loose/no cook here/index.json", &published);
+    editor.run(query.clone()).expect("published");
+    let listed = editor.where_used().expect("listed");
+    assert!(listed.missing_index.is_none());
+    assert_eq!(listed.users.len(), 1);
+    assert_eq!(listed.users[0].path, path);
+    fs::write(&index, r#"{"version":1,"assets":{}}"#).expect("removed use");
+    editor.run(query.clone()).expect("new index");
+    assert!(editor.where_used().expect("listed").users.is_empty());
+    fs::write(&index, "{").expect("incomplete");
+    editor.run(query).expect("sources only");
+    assert!(editor.where_used().expect("listed").missing_index.is_some());
+    assert!(editor.thumbnails().index().is_none());
+}
+
 /// "Where used" over the shipped content lists every zone that names each prefab a zone places, whatever else it
 /// lists, and never the prefab's own file.
 #[test]

@@ -65,6 +65,8 @@ pub(super) struct Carried {
 pub struct WhereUsed {
     pub id: AssetId,
     pub users: Vec<User>,
+    /// Why only source references could be listed, if the cook's index wasn't readable.
+    pub missing_index: Option<String>,
 }
 
 impl Editor {
@@ -205,10 +207,11 @@ impl Editor {
     /// Lists every document that uses `id` under the browser: what [`Command::WhereUsed`] does.
     pub(super) fn show_where_used(&mut self, id: AssetId) {
         // The cook's index as it is now, whether or not the browser has drawn: a script's answer is a window's.
-        self.thumbnails.follow(self.content.as_deref(), self.cooks_landed(), &self.documents);
+        self.thumbnails.refresh(self.content.as_deref(), self.cooks_landed(), &self.documents);
         let index = self.thumbnails.index();
         let users = browse::where_used(id, &self.documents, index);
-        self.browser.where_used = Some(WhereUsed { id, users });
+        let missing_index = self.thumbnails.why_none().map(str::to_owned);
+        self.browser.where_used = Some(WhereUsed { id, users, missing_index });
     }
 
     /// What the browser lists of an asset's users, if it's been asked.
@@ -229,12 +232,22 @@ impl Editor {
         let mut close = false;
         ui.separator();
         ui.horizontal(|ui| {
-            let heading = format!("Where {} is used", name.as_deref().unwrap_or("it"));
+            let name = name.as_deref().unwrap_or("it");
             close = ui.small_button("Close list").clicked();
-            ui.add(egui::Label::new(RichText::new(heading).small().strong()).truncate());
+            let heading = if shown.missing_index.is_some() {
+                format!("Sources only for {name}")
+            } else {
+                format!("Where {name} is used")
+            };
+            let response = ui.add(egui::Label::new(RichText::new(heading).small().strong()).truncate());
+            if let Some(why) = &shown.missing_index {
+                response.on_hover_text(why);
+            }
         });
         if shown.users.is_empty() {
-            ui.label(RichText::new("Nothing uses it").small().color(Color32::from_gray(150)));
+            let empty =
+                if shown.missing_index.is_some() { "No source references found" } else { "Nothing uses it" };
+            ui.label(RichText::new(empty).small().color(Color32::from_gray(150)));
         }
         let height = ui.spacing().interact_size.y;
         egui::ScrollArea::vertical()

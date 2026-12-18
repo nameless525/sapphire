@@ -156,11 +156,29 @@ impl Thumbnails {
         if same {
             return;
         }
+        self.refresh(packs, cooked, documents);
+    }
+
+    /// Recheck the published index on an explicit query, including after an earlier failed read.
+    /// An external publisher needn't move the pack stamp or the editor's own cook count.
+    pub(crate) fn refresh(&mut self, packs: Option<&Path>, cooked: u64, documents: &DocumentSet) {
         let made =
             packs.map_or_else(|| Err("no cook".to_owned()), |packs| Thumbnailing::of(packs, documents));
+        if self
+            .source
+            .as_ref()
+            .is_some_and(|(was, count, old)| was.as_deref() == packs && *count == cooked && *old == made)
+        {
+            return;
+        }
         self.source = Some((packs.map(Path::to_owned), cooked, made));
-        self.generation += 1;
-        self.states.clear();
+        self.forget_gpu();
+    }
+
+    /// A fresh set of packs invalidates both the lookup table and images drawn from it.
+    pub(crate) fn forget_cook(&mut self) {
+        self.source = None;
+        self.forget_gpu();
     }
 
     /// Starts every thumbnail over: the device went, and the textures on it.

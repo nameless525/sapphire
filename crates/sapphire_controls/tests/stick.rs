@@ -213,3 +213,22 @@ fn look_and_zoom_are_the_apps_and_not_the_ticks() {
     assert!((rig.controls.look().x - -0.08).abs() < 1e-5, "0.008 rad per point");
     assert_eq!(rig.next(), sapphire_gameplay::ActorActions::NEUTRAL);
 }
+
+#[test]
+fn omitting_a_touch_frame_expires_the_drag_and_keeps_the_stick() {
+    use sapphire_ui::{StickState, TouchActions};
+    let mut rig = Rig::new();
+    let touch = TouchActions {
+        camera_delta: Vec2::X * 10.,
+        stick: StickState { active: true, value: Vec2::X, ..Default::default() },
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        rig.controls.read_touch(&touch, support::ms(rig.now + 1));
+        rig.finish_frame();
+        assert_ne!(rig.controls.look(), Vec2::ZERO);
+    }
+    rig.finish_frame();
+    assert_eq!(rig.controls.look(), Vec2::ZERO);
+    assert_eq!(rig.controls.raw_stick(), Vec2::X);
+}

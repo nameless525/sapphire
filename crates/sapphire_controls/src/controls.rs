@@ -198,6 +198,7 @@ pub struct CombatControls {
     /// A stick no step has read yet, which came and went or is still there: the next step reads it if
     /// it reads no other.
     stick_tap: Option<Vec2>,
+    touch_drag: bool,
     paused: bool,
     modal: bool,
     /// Resuming, once the combat context is back. It takes effect at the next update, and steps
@@ -229,6 +230,7 @@ impl CombatControls {
             latch: PressLatch::default(),
             stick: Vec2::ZERO,
             stick_tap: None,
+            touch_drag: false,
             paused: false,
             modal: false,
             resuming: false,
@@ -307,6 +309,7 @@ impl CombatControls {
             input.inject(control, touch.stick.value, now);
         }
         if let Some(control) = input.map().virtual_control(LOOK_ACTION) {
+            self.touch_drag = touch.camera_delta != Vec2::ZERO;
             input.inject(control, touch.camera_delta, now);
         }
     }
@@ -316,6 +319,13 @@ impl CombatControls {
     pub fn update(&mut self, now: Timestamp) {
         profiling::scope!("controls::update");
         self.input.update(now);
+        // A drag is displacement for one frame. Queue its release before any new finger
+        // samples even if the touch HUD disappears. Buttons and the stick are levels.
+        if std::mem::take(&mut self.touch_drag)
+            && let Some(control) = self.input.map().virtual_control(LOOK_ACTION)
+        {
+            self.input.inject(control, Vec2::ZERO, now);
+        }
         if self.resuming {
             self.resuming = false;
             self.paused = false;

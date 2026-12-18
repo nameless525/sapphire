@@ -219,7 +219,8 @@ fn the_atlas_is_the_same_bytes_twice_and_pinned() {
         }
     }
     // Pinned on Apple silicon; CI's x86 runners hold it on a second architecture.
-    let pinned = "6cefa1de21e1237908d23c4982dcde4b5014c58bc692e2324210d717a19f2312";
+    // Atlas v6 changed only the normal pairs of 2,841 uncovered texels in this tree.
+    let pinned = "ba873f3f42293b24e3cc9960a96fe4e2e2c5f1e2291afdfe312a8af11480e5f8";
     assert_eq!(hasher.finalize().to_hex().as_str(), pinned);
 }
 

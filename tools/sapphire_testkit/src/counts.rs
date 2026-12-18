@@ -421,11 +421,6 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     inputs.extend(paths.mobile_content.as_deref());
     inputs.extend(paths.differences.as_deref());
     crate::output_paths::disjoint(&paths.out, &inputs)?;
-    if paths.out.exists() {
-        fs::remove_dir_all(&paths.out)
-            .map_err(|e| format!("failed to empty {}: {e}", paths.out.display()))?;
-    }
-    fs::create_dir_all(&paths.out).map_err(|e| format!("failed to create {}: {e}", paths.out.display()))?;
     let text = fs::read_to_string(&paths.table).or_else(|error| match (mode, error.kind()) {
         (Mode::Update, std::io::ErrorKind::NotFound) => Ok(String::new()),
         _ => Err(format!("failed to read {}: {error}", paths.table.display())),
@@ -441,6 +436,14 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
     let digest = paths.sources.as_deref().map(sources_digest).transpose()?;
     let mobile_digest = paths.mobile_sources.as_deref().map(sources_digest).transpose()?;
 
+    if mode == Mode::Update {
+        check_refresh(&table, &selected, digest.as_deref(), mobile_digest.as_deref())?;
+    }
+    if paths.out.exists() {
+        fs::remove_dir_all(&paths.out)
+            .map_err(|e| format!("failed to empty {}: {e}", paths.out.display()))?;
+    }
+    fs::create_dir_all(&paths.out).map_err(|e| format!("failed to create {}: {e}", paths.out.display()))?;
     let mut failures = Vec::new();
     for (what, digest, key) in
         [("district's", &digest, SOURCES), ("phones' district's", &mobile_digest, MOBILE_SOURCES)]
@@ -579,6 +582,33 @@ pub fn run(paths: &Paths, mode: Mode, walks: &[String], timeout: Duration) -> Re
 fn read_differences(path: &Path, table: &Table) -> Result<Differences, String> {
     let text = fs::read_to_string(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
     Differences::parse(&text, table).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// A cook's single header digest vouches for every retained walk that used it.
+/// Check before launching a walk or emptying the previous run's output.
+fn check_refresh(
+    table: &Table,
+    selected: &[Walk],
+    desktop: Option<&str>,
+    mobile: Option<&str>,
+) -> Result<(), String> {
+    for (key, digest, phone) in [(SOURCES, desktop, false), (MOBILE_SOURCES, mobile, true)] {
+        if digest.is_none() || header_digest(&table.header, key) == digest {
+            continue;
+        }
+        for (name, _) in table.rows.keys() {
+            let walk = WALKS
+                .iter()
+                .find(|walk| walk.name == name)
+                .ok_or_else(|| format!("cannot change {key}unknown walk {name} in the table"))?;
+            if walk.is_phone() == phone && !selected.contains(walk) {
+                return Err(format!(
+                    "cannot change {key}{name} would keep old counts. Refresh all walks for this cook together"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn measured_zeros(table: &mut Table) {
@@ -1085,6 +1115,30 @@ mod tests {
 
     /// The header names both trees the walks read (M5 Z2): the desktop's sources and the phones' (M5 B6), each
     /// read back by its own line, so a change to either generator is caught.
+    #[test]
+    fn a_digest_can_change_only_with_every_retained_walk_of_its_cook() {
+        let mut table = Table { header: header(Some("old"), Some("old")), ..Table::default() };
+        for walk in WALKS {
+            table.rows.insert(
+                (walk.name.into(), "triangles".into()),
+                table::Expected::Exact(Reading::NotExercised),
+            );
+        }
+        for phone in [true, false] {
+            let same: Vec<_> = WALKS.iter().copied().filter(|walk| walk.is_phone() == phone).collect();
+            let refresh = |selected: &[Walk], desktop, mobile| {
+                check_refresh(&table, selected, Some(desktop), Some(mobile))
+            };
+            assert!(refresh(&same[..1], "old", "old").is_ok());
+            assert!(refresh(&same[..1], "old", "new").is_err());
+            assert!(refresh(&same[..1], "new", "old").is_err());
+            assert!(refresh(&same, "new", "new").is_err());
+            assert_eq!(refresh(&same, "old", "new").is_ok(), phone);
+            assert_eq!(refresh(&same, "new", "old").is_ok(), !phone);
+            assert!(refresh(&WALKS, "new", "new").is_ok());
+        }
+    }
+
     #[test]
     fn the_header_names_the_phones_sources_beside_the_desktops() {
         let header = header(Some("00000000000000aa"), Some("00000000000000bb"));

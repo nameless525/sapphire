@@ -930,7 +930,7 @@ impl ZoneDocument {
                     return Err(ZoneError::invalid(field, problem));
                 }
                 placed.check().map_err(|(_, problem)| {
-                    ZoneError::invalid(field, format!("the probe the cook would place for it: {problem}"))
+                    ZoneError::invalid(field, format!("the probe the cook would place for it: {problem}. Name an explicit reflection probe"))
                 })?;
             }
             if body.shape.kind() == WaterKind::Ocean {

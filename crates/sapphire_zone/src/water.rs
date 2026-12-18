@@ -362,7 +362,8 @@ impl WaterBody {
     /// the middle of its outline's bounds (or, where that's land, of the widest span of water through it) and a
     /// river's over the point halfway along it; its box its drawn
     /// surface's bounds (its shape's grown by its `shore_margin`) grown by [`PROBE_REACH`], from
-    /// [`PROBE_DEPTH`] under its lowest surface to [`PROBE_HEIGHT`] over its highest. Halvings, sums and a
+    /// [`PROBE_DEPTH`] under its lowest surface to [`PROBE_HEIGHT`] over its highest, clipped to the
+    /// zone's coordinate limits. Halvings, sums and a
     /// river's stretches' square roots, each correctly rounded, so it's the same on every machine. The sea
     /// reflects the sky until it has a grid of its own (H1b).
     #[must_use]
@@ -382,8 +383,8 @@ impl WaterBody {
             name: self.name.clone(),
             position: [x, y + PROBE_LIFT, z],
             parallax: ParallaxBox {
-                min: [min[0] - reach, low - PROBE_DEPTH, min[1] - reach],
-                max: [max[0] + reach, high + PROBE_HEIGHT, max[1] + reach],
+                min: [min[0] - reach, low - PROBE_DEPTH, min[1] - reach].map(|v| v.max(-MAX_COORDINATE)),
+                max: [max[0] + reach, high + PROBE_HEIGHT, max[1] + reach].map(|v| v.min(MAX_COORDINATE)),
             },
         })
     }
@@ -469,13 +470,18 @@ fn check_outline(count: usize, most: usize, point: impl Fn(usize) -> [f32; 2]) -
         check_position([x, 0.0, z]).map_err(|problem| format!("point {index}: {problem}"))?;
     }
     let edge = |index: usize| (point(index), point((index + 1) % count));
-    let mut twice_area = 0.0f32;
+    // Sum triangles relative to the first corner. Products of absolute world
+    // coordinates can lose the whole area of a small lake near the zone limits.
+    let [x, z] = point(0).map(f64::from);
+    let mut twice_area = 0.0f64;
     for first in 0..count {
         let (a, b) = edge(first);
         if a == b {
             return Err(format!("points {first} and {} are one point", (first + 1) % count));
         }
-        twice_area += a[0] * b[1] - b[0] * a[1];
+        let [ax, az] = a.map(f64::from);
+        let [bx, bz] = b.map(f64::from);
+        twice_area += (ax - x) * (bz - z) - (bx - x) * (az - z);
         // Every later edge but the two that share a corner with this one.
         for second in first + 2..count {
             if first == 0 && second == count - 1 {
@@ -488,7 +494,7 @@ fn check_outline(count: usize, most: usize, point: impl Fn(usize) -> [f32; 2]) -
         }
     }
     // Every point is finite and within the zone's reach, so the area is a number.
-    if twice_area.abs() * 0.5 < MIN_LAKE_AREA {
+    if twice_area.abs() * 0.5 < f64::from(MIN_LAKE_AREA) {
         return Err(format!("it encloses less than {MIN_LAKE_AREA} m²"));
     }
     Ok(())
@@ -979,16 +985,17 @@ pub fn river_mouth(volumes: &[ArchivedCookedWaterVolume], id: u64) -> Option<[f3
     let corner = |index: usize| outline[index].each_ref().map(|value| value.to_native());
     for index in (1..points.len()).rev() {
         let (from, to) = (point(index - 1).at, point(index).at);
-        // The last stretch's crossing may round just past its end where its last point lies on the shore.
-        let reach = if index == points.len() - 1 { 1.0 + 1e-4 } else { 1.0 };
+        // A crossing beyond the end must not hide an earlier entry. If rounding
+        // puts the only crossing past the end, the fallback below uses the end.
         let crossing = (0..outline.len())
             .filter_map(|edge| {
                 let (a, b) = (corner(edge), corner((edge + 1) % outline.len()));
-                crossing([from[0], from[2]], [to[0], to[2]], a, b).filter(|t| *t <= reach)
+                crossing([from[0], from[2]], [to[0], to[2]], a, b).filter(|t| *t <= 1.0)
             })
             .reduce(f32::max);
         if let Some(t) = crossing {
-            return Some([along[index - 1] + t * (along[index] - along[index - 1]), end]);
+            let entry = along[index - 1] + t * (along[index] - along[index - 1]);
+            return Some([entry.min(end), end]);
         }
     }
     // No crossing found (a line wholly inside the lake, or a last point on its edge that rounding put inside): it
@@ -1009,7 +1016,7 @@ fn off_edge(a: [f32; 2], b: [f32; 2], x: f32, z: f32) -> f32 {
     (ox * ox + oz * oz).sqrt()
 }
 
-/// Where the segment `p` to `q`, run on a little past `q`, crosses the edge `a` to `b`, as its share of the way from
+/// Where the line from `p` to `q` crosses the edge `a` to `b`, as its share of the way from
 /// `p`, if it does: the caller bounds the share.
 fn crossing(p: [f32; 2], q: [f32; 2], a: [f32; 2], b: [f32; 2]) -> Option<f32> {
     let (rx, rz) = (q[0] - p[0], q[1] - p[1]);

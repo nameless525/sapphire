@@ -39,7 +39,7 @@ WELD = 1e-4
 
 # The hull preview: its modifier, node group, material and the per-face width it reads.
 HULL_MODIFIER = "Sapphire hull"
-HULL_GROUP = "Sapphire hull preview"
+HULL_GROUP = "Sapphire hull preview (world width)"
 HULL_MATERIAL = "Sapphire hull"
 HULL_WIDTH = "sapphire_hull_width"
 # A generated material's outline width in pixels when its extras set none (`Outline::default`).
@@ -290,9 +290,25 @@ def _hull_group():
     links.new(outline.outputs["Exists"], direction.inputs["Switch"])
     links.new(shading.outputs["Normal"], direction.inputs["False"])
     links.new(outline.outputs["Attribute"], direction.inputs["True"])
+    # Transform the normal by the inverse transpose, normalize in world space and take
+    # that unit displacement back into object space. This follows animated scale and shear.
+    owner = nodes.new("GeometryNodeSelfObject")
+    info = nodes.new("GeometryNodeObjectInfo")
+    info.transform_space = "ORIGINAL"
+    links.new(owner.outputs[0], info.inputs["Object"])
+    inverse = nodes.new("FunctionNodeInvertMatrix")
+    links.new(info.outputs["Transform"], inverse.inputs[0])
+    transpose = nodes.new("FunctionNodeTransposeMatrix")
+    links.new(inverse.outputs[0], transpose.inputs[0])
+    world = nodes.new("FunctionNodeTransformDirection")
+    links.new(direction.outputs["Output"], world.inputs[0])
+    links.new(transpose.outputs[0], world.inputs[1])
     unit = nodes.new("ShaderNodeVectorMath")
     unit.operation = "NORMALIZE"
-    links.new(direction.outputs["Output"], unit.inputs[0])
+    links.new(world.outputs[0], unit.inputs[0])
+    local = nodes.new("FunctionNodeTransformDirection")
+    links.new(unit.outputs["Vector"], local.inputs[0])
+    links.new(inverse.outputs[0], local.inputs[1])
 
     color = nodes.new("GeometryNodeInputNamedAttribute")
     color.data_type = "FLOAT_COLOR"
@@ -318,7 +334,7 @@ def _hull_group():
     links.new(inputs.outputs["Pixel"], meters.inputs[1])
     offset = nodes.new("ShaderNodeVectorMath")
     offset.operation = "SCALE"
-    links.new(unit.outputs["Vector"], offset.inputs[0])
+    links.new(local.outputs[0], offset.inputs[0])
     links.new(meters.outputs[0], offset.inputs["Scale"])
 
     moved = nodes.new("GeometryNodeSetPosition")
@@ -353,7 +369,7 @@ def show_hull(obj, pixel):
     modifier = hull_modifier(obj)
     if modifier is None:
         modifier = obj.modifiers.new(HULL_MODIFIER, "NODES")
-        modifier.node_group = _hull_group()
+    modifier.node_group = _hull_group()
     pixel_input = modifier.node_group.interface.items_tree["Pixel"].identifier
     getattr(modifier.properties.inputs, pixel_input).value = pixel
     mesh.update()

@@ -110,6 +110,24 @@ class ExportTest(AddonTest):
 
 
 class PanelTest(AddonTest):
+    def test_hull_follows_world_normal_at_constant_world_width(self):
+        mesh_data.set_outline_normals(self.obj)
+        mesh_data.show_hull(self.obj, 0.002)
+        normals = self.obj.data.attributes[mesh_data.OUTLINE_NORMAL].data
+        self.obj.rotation_euler.z = 0.4
+        for scale in ((1, 1, 1), (0.01, 0.01, 0.01), (0.5, 2.0, 0.8)):
+            self.obj.scale = scale
+            evaluated = self.obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+            linear = evaluated.matrix_world.to_3x3()
+            world = linear.inverted().transposed()
+            vertices = evaluated.data.vertices
+            for index, normal in enumerate(normals):
+                direction = (world @ normal.vector).normalized()
+                delta = linear @ (vertices[index + len(normals)].co - vertices[index].co)
+                self.assertLess((delta - direction * 0.011).length, 1e-6, (scale, delta))
+        test_character.build(sapphire)
+        test_character.confirm_hull(sapphire)
+
     def test_select_then_assign_repaints_only_the_matching_faces(self):
         mesh = self.obj.data
         mesh_data.assign_material_id(mesh, 3, [2])

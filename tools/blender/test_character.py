@@ -497,18 +497,15 @@ def confirm_hull(sapphire):
     count, body_count = len(evaluated.data.vertices), len(obj.data.vertices)
     if count != 2 * body_count:
         raise SystemExit(f"the hull preview drew {count} vertices for a body of {body_count}")
-    # The body comes first, then the hull. Its widest push is the cloth's width (5.5 px, the default) at
-    # a data color G of 1, along a unit outline normal, in the object's own units: the preview doesn't undo the
-    # object's scale, so under this rig's 0.01 it is a hundredth as wide in the world.
+    # The widest push is the cloth's width at a data color G of 1, in world meters.
     pixel = bpy.context.scene.sapphire.hull_pixel
-    pushed = max((evaluated.data.vertices[body_count + i].co - obj.data.vertices[i].co).length for i in range(body_count))
+    linear = evaluated.matrix_world.to_3x3()
+    vertices = evaluated.data.vertices
+    pushed = max((linear @ (vertices[body_count + i].co - vertices[i].co)).length for i in range(body_count))
     expected = sapphire.mesh_data.DEFAULT_OUTLINE_WIDTH * pixel
     if abs(pushed - expected) > 1e-5:
-        raise SystemExit(f"the hull preview pushed {pushed} object units at most, not {expected}")
-    print(
-        f"hull preview: {count} vertices, the body's {body_count} twice, pushed {pushed:.5f} of the object's units "
-        "at most (its width isn't scaled to the world)"
-    )
+        raise SystemExit(f"the hull preview pushed {pushed} meters at most, expected {expected}")
+    print(f"hull preview: {count} vertices, the body's {body_count} twice, pushed {pushed:.5f} m at most")
 
 
 def confirm_refusals(sapphire):

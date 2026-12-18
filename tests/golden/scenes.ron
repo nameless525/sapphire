@@ -1296,8 +1296,7 @@
                        "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 30.7, warp: 77.2),
             ),
-            // The enemy's overhead, 38 ticks into its 48 of wind-up with its arm up and its blade over it,
-            // from `arena-fight-still`, whose player only stands there: what a dodge has to read.
+            // Late in the overhead's wind-up in `arena-fight-still`, the enemy's raised blade warns the player to dodge.
             (
                 name: "arena-fight-telegraph",
                 ticks: 112,
@@ -1318,8 +1317,7 @@
                        "--color-vision", "deuteranopia"],
                 ci_seconds: (lavapipe: 42.5, warp: 119.2),
             ),
-            // That overhead landed, three ticks on from its first contact: both clocks frozen, with the
-            // blade across the player, who has started to fall.
+            // The overhead lands at tick 122. During hitstop the HUD shows 60 damage over the player.
             (
                 name: "arena-fight-hit",
                 ticks: 128,
@@ -4669,9 +4667,8 @@
                        "--render-scale", "0.667", "--focus", "3,0.35,0.6,4,0.012", "--capture-frames", "32"],
                 ci_seconds: (lavapipe: 16.0, warp: 54.7),
             ),
-            // Ground decals (M5 L7). `arena-fight-telegraph`'s moment as the cue table plays it now: 38 ticks into
-            // the overhead's 48 of wind-up, the telegraph's ember sector on the paving in front of the enemy has
-            // filled most of the way out from its feet toward the player standing half on it, whose feet cover it.
+            // Ground decals (M5 L7). At the same moment as `arena-fight-telegraph`, the ember sector
+            // covers most of the paving between the fighters. The player's feet hide part of it.
             (
                 name: "decal-telegraph",
                 ticks: 112,

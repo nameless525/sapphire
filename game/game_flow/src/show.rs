@@ -60,7 +60,7 @@ use crate::LOG_TARGET;
 use crate::flow::{After, FlowAction, FlowCommand, FlowState, WipeAsk};
 use crate::game::{FlowContent, Game, GameSetup};
 use crate::menus::{flow_command, show_hud, show_save, show_title};
-use crate::photo::PhotoMode;
+use crate::photo::{PhotoMode, Pictures, Saved};
 
 /// `bindings`, a game's document, with the player's remaps and toggles over it, compiled; or the document as it
 /// is, with a log line, if those don't compile, so a player's file can't stop the game.
@@ -96,6 +96,7 @@ pub struct Reload {
     notice: bool,
     /// A choice that had to wait for warm-up on the previous device.
     pending: Option<FlowCommand>,
+    picture: Saved,
 }
 
 /// See this module.
@@ -159,6 +160,7 @@ pub struct GameShow {
     held: Option<HeldPlay>,
     /// Photo mode, while its screen is up (M6 W18): `crate::photo::follow_photo` opens and closes it.
     pub(crate) photo: Option<Box<PhotoMode>>,
+    pub(crate) pictures: Pictures,
     /// What photo mode's rows asked since `follow_photo` last acted on them.
     pub(crate) photo_asked: Vec<PhotoAsk>,
     /// Whether the frame drawing is photo mode's picture, which shows no interface.
@@ -243,6 +245,7 @@ impl GameShow {
             play_warm: None,
             held: None,
             photo: None,
+            pictures: Pictures::default(),
             photo_asked: Vec::with_capacity(4),
             taking_picture: false,
             settling_after_photo: 0,
@@ -386,6 +389,7 @@ impl GameShow {
         if let Some(game) = &mut self.game {
             game.finish();
         }
+        self.pictures.poll(true);
         keep_ended_run(&mut self.ended_runs, self.shown.fight.combat.as_ref());
         self.shown.fight.finish()?;
         if self.game().is_some_and(|game| game.save_status() == crate::game::SaveStatus::Failed) {
@@ -475,6 +479,7 @@ impl GameShow {
         if let Some(game) = &mut self.game {
             game.finish();
         }
+        self.pictures.poll(true);
     }
 
     /// Ends the show for another stood in its place, as on a new device after a lost one (M4 S6): the run's
@@ -484,13 +489,14 @@ impl GameShow {
         let settings = self.settings().clone();
         // A second loss during warm-up still belongs to the first run. A newer title choice
         // replaces the held reload just as it would in play_ready.
-        let reload = match self.held.take() {
+        let mut reload = match self.held.take() {
             Some(HeldPlay::Reload(held)) => Reload { settings, ..*held },
             held => Reload {
                 settings,
                 run: self.fight_open,
                 played: self.is_played(),
                 notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
+                picture: Saved::None,
                 pending: match held {
                     Some(HeldPlay::Command(command)) => Some(command),
                     Some(HeldPlay::OpenFight) => Some(FlowCommand::Continue),
@@ -501,6 +507,7 @@ impl GameShow {
         if let Err(error) = self.finish() {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
+        reload.picture = self.pictures.saved;
         reload
     }
 
@@ -508,6 +515,7 @@ impl GameShow {
     /// run was open, past the title as its continue goes, to the save, or to the fight's start where the
     /// content names no flow. Playback starts again from its file. A player returns to the pause.
     pub fn reload_from(&mut self, reload: &Reload) {
+        self.pictures.saved = reload.picture;
         if let Some(command) = reload.pending {
             self.choose(command);
             return;
@@ -1678,6 +1686,7 @@ mod tests {
             played: true,
             notice: false,
             pending: None,
+            picture: Saved::None,
         };
         let mut show = undrawn();
         show.play_waits = true;
@@ -2120,6 +2129,7 @@ mod tests {
             played: false,
             notice: false,
             pending: None,
+            picture: Saved::None,
         });
         show.play_ready();
         assert_eq!(show.game().unwrap().flow().state(), FlowState::Playing);
@@ -2172,6 +2182,7 @@ mod tests {
             played: false,
             notice: false,
             pending: None,
+            picture: Saved::None,
         };
         show.reload_from(&reload);
         assert_eq!(show.held, Some(HeldPlay::Reload(Box::new(reload))));

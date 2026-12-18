@@ -312,9 +312,15 @@ pub(crate) fn extract<E: From<ExtractError>>(
         }
     };
     let (slots, mesh, import) = match &asset.importer {
-        ImportSettings::Gltf(_) => {
-            let mesh = gltf::import_slice(&bytes, gltf::Beside::of(source, &Sources::default()))
-                .map_err(|error| ExtractError::Gltf { path: source.to_owned(), source: error })?;
+        ImportSettings::Gltf(settings) => {
+            let files = Sources::default();
+            let beside = gltf::Beside::of(source, &files);
+            let mesh = if settings.lods.is_authored() {
+                gltf::import_level(&bytes, beside, 0)
+            } else {
+                gltf::import_slice(&bytes, beside)
+            }
+            .map_err(|error| ExtractError::Gltf { path: source.to_owned(), source: error })?;
             let slots = mesh
                 .materials
                 .iter()
@@ -327,8 +333,13 @@ pub(crate) fn extract<E: From<ExtractError>>(
                 .collect();
             (slots, Some(mesh), None)
         }
-        ImportSettings::Fbx(_) => {
-            let import = fbx::import_with_textures(&bytes)
+        ImportSettings::Fbx(settings) => {
+            let levels = if settings.lods.is_authored() {
+                crate::import::Levels::Only(0)
+            } else {
+                crate::import::Levels::All
+            };
+            let import = fbx::import_with_textures(&bytes, levels)
                 .map_err(|error| ExtractError::Fbx { path: source.to_owned(), source: Box::new(error) })?;
             let slots = import
                 .mesh

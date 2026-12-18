@@ -234,6 +234,8 @@ pub struct NewCharacter {
     pub role: Option<Role>,
     /// A preset document for its new sidecar, in place of the built-in one of its kind.
     pub preset: Option<PathBuf>,
+    /// Use the model's authored levels on a new GLB, glTF or FBX sidecar.
+    pub authored_lods: bool,
     /// Parts by slot name, in place of the ones the slots' names say.
     pub parts: BTreeMap<String, Part>,
 }
@@ -254,6 +256,8 @@ pub struct Scaffold {
     pub unbound_ilm: Vec<String>,
     /// FBX maps left unbound because the image keeps a different texture class.
     pub conflicts: Vec<extract::RoleConflict>,
+    /// The source names multiple levels but the sidecar imports them all as one mesh.
+    pub unselected_levels: bool,
 }
 
 /// Errors from [`new_character`].
@@ -261,6 +265,12 @@ pub struct Scaffold {
 pub enum ScaffoldError {
     #[error("{} isn't a model (.vrm, .glb, .gltf or .fbx)", .0.display())]
     NotAModel(PathBuf),
+    #[error("--authored-lods requires a GLB, glTF or FBX mesh without clips or foliage")]
+    UnsupportedLevels,
+    #[error("{} already selects generated levels. Set `lods: (authored: true)` there before scaffolding", .0.display())]
+    ExistingLevels(PathBuf),
+    #[error(transparent)]
+    Levels(#[from] crate::authored_levels::LevelError),
     #[error("failed to read {}", path.display())]
     Read {
         path: PathBuf,
@@ -437,8 +447,36 @@ pub fn new_character(request: &NewCharacter, ids: &mut IdSource) -> Result<Scaff
         if let Some(role) = request.role {
             meta.budget.get_or_insert_with(Budget::default).role = Some(role);
         }
+        if request.authored_lods {
+            let settings = meta.importer.mesh_mut().ok_or(ScaffoldError::UnsupportedLevels)?;
+            settings.lods = crate::optimize::LodSettings::authored(settings.lods.mobile_skip());
+        }
         meta
     };
+    let authored = planned.importer.mesh().is_some_and(|mesh| mesh.lods.is_authored());
+    if request.authored_lods && !authored {
+        return Err(ScaffoldError::ExistingLevels(sidecar));
+    }
+    let levels = match &planned.importer {
+        ImportSettings::Gltf(_) => crate::import::gltf::mesh_levels(&bytes)
+            .map_err(|source| ExtractError::Gltf { path: model.clone(), source }),
+        ImportSettings::Fbx(_) => crate::import::fbx::mesh_levels(&bytes)
+            .map_err(|source| ExtractError::Fbx { path: model.clone(), source: Box::new(source) }),
+        _ if authored => return Err(ScaffoldError::UnsupportedLevels),
+        _ => Ok(Vec::new()),
+    };
+    if authored {
+        if planned
+            .importer
+            .mesh()
+            .is_some_and(|settings| settings.clips.is_some() || settings.foliage.is_some())
+        {
+            return Err(ScaffoldError::UnsupportedLevels);
+        }
+        crate::authored_levels::level_count(&levels?)?;
+    } else {
+        scaffold.unselected_levels = levels.is_ok_and(|levels| levels.len() > 1);
+    }
     // Every texture and map starts capped at its role's row, so the maps meet `check` as made.
     let role = planned.budget.as_ref().and_then(|budget| budget.role);
     // A character's maps stay within `uncapped-map`'s 1K on mobile whatever its row says, and with no row.
@@ -533,7 +571,10 @@ fn external_files(model: &Path, bytes: &[u8]) -> Vec<String> {
                 .collect()
         }
         Some("fbx") => {
-            let Ok(import) = crate::import::fbx::import_with_textures(bytes) else { return Vec::new() };
+            let Ok(import) = crate::import::fbx::import_with_textures(bytes, crate::import::Levels::All)
+            else {
+                return Vec::new();
+            };
             let mut files: Vec<String> = import
                 .slots
                 .iter()

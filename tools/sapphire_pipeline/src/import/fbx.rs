@@ -391,9 +391,9 @@ pub fn warnings(bytes: &[u8]) -> Result<FbxWarnings, FbxImportError> {
 }
 
 /// Imports FBX bytes with the textures their materials reference, embedded images included.
-pub(crate) fn import_with_textures(bytes: &[u8]) -> Result<FbxImport, FbxImportError> {
+pub(crate) fn import_with_textures(bytes: &[u8], levels: Levels) -> Result<FbxImport, FbxImportError> {
     let scene = load(bytes, true, false)?;
-    import_scene(&scene)
+    import_scene_selecting(&scene, &[], levels)
 }
 
 /// Loads and converts a scene (see the [module docs](self)); embedded images and animation only

@@ -261,6 +261,73 @@ fn external_fbx(dir: &Path, fixture: &str) -> NewCharacter {
 }
 
 #[test]
+fn authored_face_masks_use_lod_zero_in_both_node_orders() {
+    use crate::gltf_writer::{Geometry, GltfWriter};
+    use crate::optimize::LodSettings;
+    use serde_json::json;
+
+    let export = |order: &[u32]| {
+        let mut writer = GltfWriter::default();
+        let face = writer.add_material(json!({"name": "Face"}));
+        for &level in order {
+            let z = level as f32 * 0.002;
+            let normal = if level == 0 { Vec3::Z } else { Vec3::NEG_Z };
+            let triangle = Geometry {
+                positions: vec![[0.0, 0.0, z], [1.0, 0.0, z], [0.0, 1.0, z]],
+                normals: vec![normal.to_array(); 3],
+                uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+                indices: vec![0, 1, 2],
+                ..Geometry::default()
+            };
+            let mesh = writer.add_mesh("Face", &[(&triangle, Some(face))]);
+            let node = writer.add_node(json!({"name": format!("Face_LOD{level}"), "mesh": mesh}));
+            writer.add_root(node);
+        }
+        writer.to_glb()
+    };
+    let masks = |order: &[u32], existing: bool| {
+        let dir = TempDir::new("scaffold_face_lods");
+        let model = dir.path().join("head.glb");
+        fs::write(&model, export(order)).unwrap();
+        let mut ids = IdSource::seeded(12);
+        if existing {
+            let mut meta = AssetMeta::new(ids.next_id().unwrap(), ImportSettings::Gltf(Default::default()));
+            meta.importer.mesh_mut().unwrap().lods = LodSettings::authored(1);
+            meta::create(&meta::sidecar_path(&model), &meta).unwrap();
+        }
+        let multiple = order.len() > 1;
+        let request = NewCharacter { model, authored_lods: multiple && !existing, ..Default::default() };
+        let scaffold = new_character(&request, &mut ids).unwrap();
+        assert!(!scaffold.unselected_levels);
+        let meta = meta::read(&meta::sidecar_path(&request.model)).unwrap();
+        assert_eq!(meta.importer.mesh().unwrap().lods.is_authored(), multiple);
+        let path = |angle| dir.path().join(format!("head/shading/Face{}", face::mask_suffix(angle)));
+        let masks = face::ANGLES.map(|angle| fs::read(path(angle)).unwrap());
+        fs::write(path(0.0), b"paint").unwrap();
+        assert!(new_character(&request, &mut ids).unwrap().written.is_empty());
+        assert_eq!(fs::read(path(0.0)).unwrap(), b"paint");
+        masks
+    };
+    let reference = masks(&[0], false);
+    assert!(masks(&[0, 1], false) == reference);
+    assert!(masks(&[1, 0], true) == reference);
+}
+
+#[test]
+fn an_fbx_level_group_is_reported_unless_authored_levels_are_selected() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/levels/levelled_limb.fbx");
+    for authored_lods in [false, true] {
+        let dir = TempDir::new("scaffold_fbx_lods");
+        let model = dir.path().join("limb.fbx");
+        fs::copy(&fixture, &model).unwrap();
+        let request = NewCharacter { model, authored_lods, ..Default::default() };
+        let scaffold = new_character(&request, &mut IdSource::seeded(2)).unwrap();
+        assert_eq!(scaffold.unselected_levels, !authored_lods);
+        assert_eq!(scaffold.parts.len(), 2);
+    }
+}
+
+#[test]
 fn a_scaffold_reports_the_fbx_texture_use_left_unbound() {
     let dir = TempDir::new("scaffold_fbx_sharing");
     let request = external_fbx(dir.path(), "textured_shared.fbx");

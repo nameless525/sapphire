@@ -2795,6 +2795,8 @@ struct PipelineTarget {
     /// ([`FrameGroup::of`]), scene group and group 3: the passes that shade with it (its
     /// surfaces, and the anime character family's outlines).
     family_layouts: [wgpu::PipelineLayout; MESH_FAMILIES.len()],
+    /// Use the triangle-local derivatives entry on single-sample Metal mesh surfaces.
+    isolate_triangles: bool,
     color_format: wgpu::TextureFormat,
     sample_count: u32,
     /// The environment shader's tier settings: its specular model.
@@ -2901,6 +2903,7 @@ impl PipelineTarget {
     fn replayed(&self, replay: &ReplayTarget) -> Self {
         Self {
             sample_count: 1,
+            isolate_triangles: false,
             color_format: replay.replay.color_format(),
             replay: Some(replay.clone()),
             ..self.clone()
@@ -3613,6 +3616,8 @@ impl Pipelines {
             character_depth_layout,
             shares_characters,
             family_layouts,
+            isolate_triangles: sample_count == 1
+                && device.features().contains(wgpu::Features::SHADER_BARYCENTRICS),
             color_format,
             sample_count,
             environment,
@@ -4783,7 +4788,8 @@ fn build_surface(
     }
     // Every family's surfaces end in the fog (M6 V2).
     constants.extend(target.fog_volumes.iter().copied());
-    let (mut fragment, mut cull) = (None, Some(wgpu::Face::Back));
+    let mut fragment = target.opaque_entry(variant.coverage);
+    let mut cull = Some(wgpu::Face::Back);
     let name = match variant.shading {
         Shading::Character(_) => {
             // Under MSAA a fading character covers a share of each pixel's samples (M1 C7).
@@ -4887,7 +4893,8 @@ fn foliage_surface(
     let covers = coverage == Coverage::AlphaTest && target.foliage.covers(target.sample_count);
     // Cards and blades show both sides, lit alike by their volume normals; opaque foliage (wood,
     // solid canopies) is closed, so its back faces are culled.
-    (covers.then_some("fs_foliage_coverage"), foliage::cull(coverage))
+    let fragment = if covers { Some("fs_foliage_coverage") } else { target.opaque_entry(coverage) };
+    (fragment, foliage::cull(coverage))
 }
 
 /// The foliage field's pipelines (M6 G2a, the `foliage_field` module), each of a coverage: foliage's
@@ -5624,6 +5631,10 @@ impl PipelineTarget {
         characters: Option<wgpu::ColorWrites>,
     ) -> Vec<Option<wgpu::ColorTargetState>> {
         scene_prepass_targets(self.velocity, self.shares_characters, characters, self.screen_reflections)
+    }
+
+    fn opaque_entry(&self, coverage: Coverage) -> Option<&'static str> {
+        (self.isolate_triangles && coverage == Coverage::Opaque).then_some("fs_opaque")
     }
 
     /// The proximity fade's sample count constant for anime character pipelines of `coverage`

@@ -808,6 +808,10 @@ fn wet_albedo(albedo: vec3<f32>, soak: f32) -> vec3<f32> {
 
 @fragment
 fn fs_environment(in: EnvironmentVaryings) -> @location(0) vec4<f32> {
+    return shade_environment(in);
+}
+
+fn shade_environment(in: EnvironmentVaryings) -> vec4<f32> {
     let material = in.material;
     let modes = environment_materials[material].modes;
     let swizzles = environment_materials[material].swizzles;

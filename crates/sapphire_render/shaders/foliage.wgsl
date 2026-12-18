@@ -547,7 +547,7 @@ fn foliage_uv(in: FoliageVaryings) -> MaterialUv {
 // only for 2 × 2 quads with a pixel they keep (M6 W28f), so its derivatives stay well defined; `shown` says whether
 // this pixel's colour is written, and `patched` is `foliage_patched`'s on its volume normal, asked at the caller's top
 // level (`foliage_weather`).
-fn shade_foliage(in: FoliageVaryings, uv: MaterialUv, base: vec4<f32>, shown: bool, patched: bool) -> vec3<f32> {
+fn shade_foliage_at(in: FoliageVaryings, uv: MaterialUv, base: vec4<f32>, shown: bool, patched: bool) -> vec3<f32> {
     let material = in.material;
     let modes = foliage_materials[material].modes;
     let swizzles = foliage_materials[material].swizzles;
@@ -645,6 +645,26 @@ fn field_fade_covers(crossfade: u32, pixel: vec2<u32>) -> bool {
     return !FOLIAGE_FIELD || crossfade == 0u || ((field_fade_rank(pixel) < (crossfade & 0xffu)) != outgoing);
 }
 
+// Opaque Metal draws use the same shading with a live barycentric input (foliage_opaque.wgsl).
+fn shade_foliage(in: FoliageVaryings) -> vec3<f32> {
+    let uv = foliage_uv(in);
+    let base = foliage_base(in.material, uv);
+    let patched = foliage_patched(safe_normalize(in.world_normal));
+    return shade_foliage_at(in, uv, base, true, patched);
+}
+
+fn foliage_color(shaded: vec3<f32>) -> vec4<f32> {
+    // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
+    var color = vec4<f32>(shaded, 1.0);
+    if MEASURE_PROBE_PATHS {
+        color.a = 1.0 + f32(probe_lookup_path);
+    } else if MEASURE_SHADOW_PATHS {
+        // Or their cascade lookups' path, 8 and up (M6 S3, `measure.wgsl`).
+        color.a = 8.0 + f32(shadow_lookup_path);
+    }
+    return color;
+}
+
 // Opaque foliage, and alpha-tested foliage without MSAA: cuts below the cutoff, and where a field draw's
 // crossfade leaves the pixel to its other level. Scene color's alpha is 1, the world's.
 //
@@ -668,14 +688,7 @@ fn fs_foliage(in: FoliageVaryings) -> @location(0) vec4<f32> {
     }
     // The snow's patch gate, at the top level (`foliage_patched`).
     let patched = foliage_patched(safe_normalize(in.world_normal));
-    // A counted run's pixels carry their grid lookup's path in alpha (M6 E3, `measure.wgsl`).
-    var color = vec4<f32>(shade_foliage(in, uv, base, kept || !PERMUTATION_ALPHA_TEST, patched), 1.0);
-    if MEASURE_PROBE_PATHS {
-        color.a = 1.0 + f32(probe_lookup_path);
-    } else if MEASURE_SHADOW_PATHS {
-        // Or their cascade lookups' path, 8 and up (M6 S3, `measure.wgsl`).
-        color.a = 8.0 + f32(shadow_lookup_path);
-    }
+    let color = foliage_color(shade_foliage_at(in, uv, base, kept || !PERMUTATION_ALPHA_TEST, patched));
     if PERMUTATION_ALPHA_TEST && !kept {
         discard;
     }
@@ -741,7 +754,7 @@ fn fs_foliage_coverage(in: FoliageVaryings) -> FoliageCoverage {
     if !PERMUTATION_ALPHA_TEST || shades {
         // A pixel of an alpha-tested quad that covers no sample, or that a crossfade cuts, writes nothing.
         let shown = !PERMUTATION_ALPHA_TEST || (out.mask != 0u && kept);
-        out.color = vec4<f32>(shade_foliage(in, uv, base, shown, patched), 1.0);
+        out.color = vec4<f32>(shade_foliage_at(in, uv, base, shown, patched), 1.0);
     }
     // Only a field draw's crossfade cuts here, so the entities' variants keep no discard.
     if PERMUTATION_ALPHA_TEST && FOLIAGE_FIELD && !kept {

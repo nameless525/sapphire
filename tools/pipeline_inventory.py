@@ -33,7 +33,7 @@ def wet_additions(tier, dry):
         if key.startswith("sky: sky SKY_DISCS=1 "):
             suffix = "SKY_AURORA_BANDS=" if tier == "mobile-low" else "SKY_CIRRUS="
             sky.add(key.replace(suffix, "SKY_OPTICS=1 " + suffix, 1))
-        elif key.startswith("mesh: environment ") and "(vs_environment fs_environment " in key:
+        elif key.startswith("mesh: environment ") and re.search(r"\(vs_environment fs_(?:environment|opaque) ", key):
             wet = "WET_SURFACES=1 RAIN_RINGS=1 "
             if tier.startswith("desktop"):
                 wet += "SCREEN_REFLECTIONS=1 "

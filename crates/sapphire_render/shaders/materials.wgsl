@@ -409,6 +409,15 @@ fn material_swizzle(sampled: vec4<f32>, swizzles: vec4<u32>, slot: u32) -> vec4<
     return logical;
 }
 
+// On Apple M5, Metal can merge adjacent opaque triangles into one derivative quad.
+// Which triangle supplies a neighbouring lane can vary across identical draws, changing
+// the mip at the shared edge. A live barycentric input keeps the quad on one triangle
+// without exporting coverage. Even extrapolated weights sum to one, so at least one
+// is positive. Keep the test in the color path: an unused input gets optimized away.
+fn triangle_color(color: vec4<f32>, weights: vec3<f32>) -> vec4<f32> {
+    return select(color, vec4<f32>(0.0), all(weights < vec3<f32>(0.0)));
+}
+
 // A UV-mapped sample's coordinates and their screen derivatives. The derivatives are taken once,
 // in uniform control flow, so slots can be sampled inside branches on the block: WGSL counts
 // those as non-uniform (the block is indexed by a varying), so implicit-derivative sampling and

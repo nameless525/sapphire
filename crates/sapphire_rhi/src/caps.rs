@@ -137,6 +137,10 @@ impl GpuCaps {
         adapter_limits: Limits,
     ) -> Self {
         let mut features = adapter_features & optional_features();
+        // Opaque Metal draws use fragment barycentrics to keep derivatives triangle-local.
+        if adapter.backend == Backend::Metal {
+            features |= adapter_features & Features::SHADER_BARYCENTRICS;
+        }
         if adapter_features.contains(binding_array_features()) {
             features |= binding_array_features();
         }
@@ -436,6 +440,23 @@ mod tests {
         ] {
             assert!(!named(name, device_type, backend), "{name} on {backend:?}");
         }
+    }
+
+    #[test]
+    fn fragment_barycentrics_are_optional_and_metal_only() {
+        let enabled = |backend, features| {
+            GpuCaps::from_parts(
+                AdapterInfo::new(wgpu::DeviceType::IntegratedGpu, backend),
+                features,
+                DownlevelFlags::all(),
+                Limits::defaults(),
+            )
+            .features
+            .contains(Features::SHADER_BARYCENTRICS)
+        };
+        assert!(enabled(Backend::Metal, Features::SHADER_BARYCENTRICS));
+        assert!(!enabled(Backend::Metal, Features::empty()));
+        assert!(!enabled(Backend::Vulkan, Features::SHADER_BARYCENTRICS));
     }
 
     /// What wgpu-hal 30's Metal backend reports for the iOS Simulator, whose device only has

@@ -64,7 +64,7 @@
 //!   surfaces are. **Decision: line lists of the real vertex stages, on every device.** The
 //!   line fill mode (`POLYGON_MODE_LINE`) is missing on Vulkan devices without
 //!   `fillModeNonSolid` (many Android GPUs), and barycentric edges need `SHADER_BARYCENTRICS`
-//!   (Vulkan alone) or vertex pulling (the mesh pool's streams decoded a second way, the wind
+//!   (absent on some devices) or vertex pulling (the mesh pool's streams decoded a second way, the wind
 //!   and the eyes' drift written again). So a compute pass (`cs_debug_lines`) turns a copy of
 //!   the mesh pool's indices into each triangle's three edges, two indices each at twice the
 //!   triangle's position, and the replay draws every draw's range of them through copies of its

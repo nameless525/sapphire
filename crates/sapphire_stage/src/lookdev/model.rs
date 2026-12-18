@@ -17,7 +17,7 @@ use sapphire_anim::{
     CharacterPose, Clip, FaceLayer, FaceOrder, Skeleton, SpringBones, SpringFrame, root_motion,
 };
 use sapphire_assets::mesh::Mesh;
-use sapphire_assets::rig::{CharacterRig, ExpressionPreset};
+use sapphire_assets::rig::{CharacterRig, ExpressionBinds, ExpressionPreset};
 use sapphire_assets::{AssetId, Handle};
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Affine3A, Mat4, Quat, Vec3};
@@ -117,7 +117,9 @@ pub fn hold(
     let failed = |error: String| AppInitError::msg(format!("the model {} didn't load: {error}", model.mesh));
     content.keep_mesh_copy(model.mesh);
     let mesh: Handle<Mesh> = content.hold(model.mesh, renderer, gpu)?;
-    let skeleton_id = content.mesh_copy(model.mesh).and_then(|mesh| mesh.skin.as_ref()?.skeleton);
+    let copy =
+        content.mesh_copy(model.mesh).ok_or_else(|| failed("its mesh copy isn't available".to_owned()))?;
+    let skeleton_id = copy.skin.as_ref().and_then(|skin| skin.skeleton);
     let skeleton_id = skeleton_id.ok_or_else(|| failed("its mesh has no skin with a skeleton".to_owned()))?;
     let skeleton: Handle<Skeleton> = content.hold(skeleton_id, renderer, gpu)?;
     let clip: Option<Handle<Clip>> = model.clip.map(|id| content.hold(id, renderer, gpu)).transpose()?;
@@ -129,21 +131,34 @@ pub fn hold(
     let skeleton_view =
         content.read(&skeleton).ok_or_else(|| failed("its skeleton isn't resident".to_owned()))?;
     let head = skeleton_view.find(HEAD).ok_or_else(|| failed(format!("its skeleton has no {HEAD:?}")))?;
-    let mut pose = CharacterPose::try_new(skeleton_view, &skin.binds, &[], Vec::new())
+    if skin.joint_count as usize != skeleton_view.len() {
+        return Err(failed("its skin and skeleton disagree on the number of joints".to_owned()));
+    }
+    let weights = copy.morph_targets.iter().map(|target| target.default_weight).collect();
+    let mut pose = CharacterPose::try_new(skeleton_view, &skin.binds, &[], weights)
         .map_err(|error| failed(error.to_string()))?;
     let mut root = Mat4::IDENTITY;
     if let Some(clip) = &clip {
         let clip = content.read(clip).ok_or_else(|| failed("its clip isn't resident".to_owned()))?;
         clip.check_skeleton(skeleton_view).map_err(|error| failed(error.to_string()))?;
+        let targets = clip.morph_target_count.to_native() as usize;
+        if !clip.weights.is_empty() && targets != copy.morph_targets.len() {
+            return Err(failed(format!(
+                "its clip expects {targets} morph targets, its mesh has {}",
+                copy.morph_targets.len()
+            )));
+        }
         let position = model.tick as f32;
         pose.sample(clip, position);
         root = root_motion(clip, position).map_or(Mat4::IDENTITY, |root| root.to_mat4());
     }
     pose.finish();
     let place = Mat4::from_rotation_translation(Quat::from_rotation_y(FACES_DEGREES.to_radians()), STANDS_AT);
-    let morph_weights = match (model.face, &rig) {
+    let mut morph_weights = pose.weights().to_vec();
+    let binds = match (model.face, &rig) {
         (Some(preset), Some(rig)) => {
             let rig_view = content.read(rig).ok_or_else(|| failed("its rig isn't resident".to_owned()))?;
+            super::check_counts(rig_view, skeleton_view, copy).map_err(failed)?;
             if let Some(mut springs) = SpringBones::new(rig_view, &pose) {
                 let world_from_model = Affine3A::from_mat4(place * root);
                 for tick in 0..=SETTLE_TICKS {
@@ -159,25 +174,25 @@ pub fn hold(
                     springs.update(&mut pose, &frame);
                 }
             }
-            let mut weights = vec![0.0; copy.morph_targets.len()];
-            let mut face = FaceLayer::new(rig_view, weights.len(), None)
+            let mut face = FaceLayer::new(rig_view, morph_weights.len(), None)
                 .ok_or_else(|| failed("its rig has no expression presets".to_owned()))?;
             let expression = sapphire_core::Name::new(preset.name());
             face.show(FaceOrder { key: 1, expression, weight: 1.0, blend: 0.0, since: 0.0 });
-            face.apply(&mut weights);
-            weights
+            face.apply(&mut morph_weights);
+            face.binds()
         }
-        _ => Vec::new(),
+        _ => ExpressionBinds::NONE,
     };
     let height = copy.streams.bounds.max[1].max(0.1);
+    let rest_head = pose.rest_rotation(head);
     let (_, head_rotation, head) = pose.model()[head].to_scale_rotation_translation();
     let figure = Figure {
         head: head + head_rotation * Vec3::new(0.0, HEAD_CENTER_SHARE * height, 0.0),
         feet: Vec3::new(head.x, 0.0, head.z),
         body_radius: BODY_RADIUS_SHARE * height,
-        face: Quat::IDENTITY,
+        face: (head_rotation * rest_head.inverse()).normalize(),
         expression: FaceExpression { blush: 0.0, gloom: 0.0 },
-        binds: sapphire_assets::rig::ExpressionBinds::NONE,
+        binds,
     };
     let mut palette = vec![Affine3A::IDENTITY; pose.palette_len()];
     pose.write_palette(&mut palette);

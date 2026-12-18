@@ -4307,6 +4307,9 @@ impl Content {
     /// Keeps a copy of the mesh `id` from its next upload on, for what's derived from it, as
     /// [`Self::keep_character_mesh`] does for the character's. Call before loading it.
     pub fn keep_mesh_copy(&mut self, id: AssetId) {
+        if id == self.gpu.character && self.gpu.keep_character {
+            return;
+        }
         if !self.gpu.kept_meshes.iter().any(|(kept, _)| *kept == id) {
             self.gpu.kept_meshes.push((id, None));
         }
@@ -4316,6 +4319,11 @@ impl Content {
 
     /// The copy [`Self::keep_mesh_copy`] kept of the mesh `id`, as last uploaded.
     pub fn mesh_copy(&self, id: AssetId) -> Option<&Mesh> {
+        if id == self.gpu.character
+            && let Some(mesh) = self.character_mesh()
+        {
+            return Some(mesh);
+        }
         self.gpu.kept_meshes.iter().find(|(kept, _)| *kept == id)?.1.as_ref()
     }
 
@@ -6605,6 +6613,86 @@ mod tests {
             }
             panic!("still at {:?}", self.versions());
         }
+    }
+
+    /// A preview over the stage's own mesh: the clip and a preset each drive a different target.
+    fn model_pack(weight: f32) -> Vec<u8> {
+        use sapphire_assets::clip::{PackedRotation, RotationTrack};
+        use sapphire_assets::rig::{
+            Expression, ExpressionOverride, ExpressionPreset, MaterialColor, MaterialColorBind,
+            MorphTargetWeight,
+        };
+
+        let mut assets = pack_assets_with_morphs(0.0, 0, swing_graph(5), SWING, 0, 2);
+        assets.retain(|asset| asset.id != SKELETON && asset.id != SWING);
+        let count = HumanBone::REQUIRED.len();
+        let mut joints: Vec<_> = (0..count)
+            .map(|i| Joint {
+                name: format!("joint {i}"),
+                parent: (i > 0).then_some(0),
+                rest: JointTransform::IDENTITY,
+            })
+            .collect();
+        joints[1].name = "head".into();
+        joints[1].rest.rotation = Quat::from_rotation_y(0.2).to_array();
+        assets.push(packed(SKELETON, AssetKind::Skeleton, &Skeleton::new(&joints).to_cooked().unwrap()));
+        let range = sapphire_assets::clip::WeightRange::enclosing([0.0, 1.0]);
+        let clip = Clip {
+            morph_target_count: 2,
+            weights: vec![sapphire_assets::clip::WeightTrack { target: 0, count: 2, first: 0, range }],
+            weight_ticks: vec![0, SWING_TICKS],
+            weight_keys: vec![range.encode(0.0), range.encode(1.0)],
+            rotations: vec![RotationTrack { joint: 1, count: 1, first: 0 }],
+            rotation_ticks: vec![0],
+            rotation_keys: vec![PackedRotation::encode(Quat::from_rotation_y(0.5).to_array())],
+            ..swing(count)
+        };
+        assets.push(packed_with(SWING, AssetKind::Clip, &clip.to_cooked().unwrap(), vec![SKELETON]));
+        let rig = CharacterRig {
+            joint_count: count as u32,
+            morph_target_count: 2,
+            material_slot_count: 1,
+            expressions: vec![Expression {
+                name: "happy".into(),
+                preset: Some(ExpressionPreset::Happy),
+                binary: false,
+                override_blink: ExpressionOverride::None,
+                override_look_at: ExpressionOverride::None,
+                override_mouth: ExpressionOverride::None,
+                morph_targets: vec![MorphTargetWeight { target: 1, weight }],
+                material_colors: vec![MaterialColorBind {
+                    slot: 0,
+                    color: MaterialColor::Base,
+                    value: [1.0, 0.2, 0.3, 1.0],
+                }],
+                texture_transforms: Vec::new(),
+            }],
+            ..CharacterRig::default()
+        };
+        assets.push(packed(MESH.sub_asset("rig"), AssetKind::Rig, &rig.to_cooked().unwrap()));
+        write_pack(assets).unwrap()
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_model_shares_the_mesh_but_samples_its_own_clip_and_expression() {
+        use crate::lookdev::model::{self, Model};
+        use sapphire_assets::rig::ExpressionPreset;
+
+        let mut stage = Stage::over_pack_with(model_pack(1.0), |_, _, _, mesh, bounds| {
+            Scene::with_character(mesh, bounds, false)
+        });
+        let request = Model { mesh: MESH, clip: Some(SWING), tick: 9, face: None };
+        let clip = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
+        assert_eq!(Some(clip.mesh), stage.content.mesh_on_renderer(MESH));
+        assert!((clip.pose.morph_weights[0] - 0.3).abs() < 1e-4);
+        assert_eq!(clip.pose.morph_weights[1], 0.0);
+        assert!(clip.figure.face.angle_between(Quat::from_rotation_y(0.3)) < 0.001);
+        let request = Model { face: Some(ExpressionPreset::Happy), ..request };
+        let happy = model::hold(&mut stage.content, &mut stage.renderer, &stage.gpu, request).unwrap();
+        assert_eq!(happy.pose.morph_weights, [clip.pose.morph_weights[0], 1.0]);
+        assert_eq!(happy.figure.binds.slots().len(), 1);
+        assert_eq!(happy.pose.palette, clip.pose.palette);
     }
 
     #[test]

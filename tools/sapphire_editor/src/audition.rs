@@ -228,6 +228,8 @@ pub struct Audition<O: Output> {
     music: Option<Music>,
     /// The score as last given the mixer.
     score: Option<(AssetId, Score)>,
+    /// Why a recooked score could not replace the one playing.
+    score_problem: Option<String>,
     /// What the last read of the score playing did, and whether it restarted for a stem's sound recooked.
     score_added: Option<ScoreAdded>,
     stem_recooked: bool,
@@ -319,6 +321,7 @@ impl<O: Output> Audition<O> {
             recooked: HashSet::new(),
             music: None,
             score: None,
+            score_problem: None,
             score_added: None,
             stem_recooked: false,
             scores: Vec::new(),
@@ -510,10 +513,11 @@ impl<O: Output> Audition<O> {
                 self.problem = Some(problem);
             }
         }
-        if let Some(music) = self.music.clone()
-            && let Err(problem) = self.read_score(music.id)
-        {
-            self.problem = Some(problem);
+        if let Some(music) = self.music.clone() {
+            self.score_problem = self
+                .score_for(music.id, &music.phase)
+                .and_then(|score| self.install_score(music.id, score))
+                .err();
         }
     }
 
@@ -678,12 +682,20 @@ impl<O: Output> Audition<O> {
         Ok(())
     }
 
-    /// Reads score `id` and its stems from the cook, and gives the mixer what changed: a score playing is swapped in
-    /// place or restarted, as [`AudioSystem::add_score`] says.
-    fn read_score(&mut self, id: AssetId) -> Result<(), String> {
+    /// Validate the phase against this cook before replacing the playing score or its request.
+    fn score_for(&self, id: AssetId, phase: &str) -> Result<Score, String> {
         let bytes = self.read_asset(id, "the score")?;
         let score: Score =
             Score::read(&bytes).map_err(|error| format!("the score {id}: {error}"))?.to_owned_score();
+        if score.phase(phase).is_none() {
+            let names: Vec<_> = score.phases.iter().map(|phase| phase.name.as_str()).collect();
+            return Err(format!("the score {id} has no phase `{phase}`: choose from {}", names.join(", ")));
+        }
+        Ok(score)
+    }
+
+    /// Reads the stems and gives the mixer what changed, swapping or restarting a playing score.
+    fn install_score(&mut self, id: AssetId, score: Score) -> Result<(), String> {
         let uses = self.sound_uses(None, Some(&score));
         for stem in score.sounds() {
             self.read_sound(stem, uses.of_sound(stem), false)?;
@@ -790,6 +802,7 @@ impl<O: Output> Audition<O> {
             }
             Command::AuditionStop => {
                 self.music = None;
+                self.score_problem = None;
                 (self.score_added, self.stem_recooked) = (None, false);
                 self.parameters.clear();
                 self.reloaded.clear();
@@ -837,11 +850,14 @@ impl<O: Output> Audition<O> {
                 };
                 let id =
                     sidecar_id(&absolute).ok_or_else(|| format!("{} has no sidecar", score.display()))?;
+                let score = self.score_for(id, phase)?;
                 self.read_mix(cx);
-                let same = self.music.as_ref().is_some_and(|music| music.id == id);
+                let same = self.music.as_ref().is_some_and(|music| music.id == id)
+                    && self.score.as_ref().is_some_and(|(_, playing)| *playing == score);
                 if !same {
-                    self.read_score(id)?;
+                    self.install_score(id, score)?;
                 }
+                self.score_problem = None;
                 self.music = Some(Music { id, phase: phase.clone() });
                 (self.score_added, self.stem_recooked) = (None, false);
                 self.update(0.0, &[], None);
@@ -894,6 +910,9 @@ impl<O: Output> Audition<O> {
             ui.colored_label(warn, format!("No audition: the output didn't open ({error})"));
         }
         if let Some(problem) = &self.problem {
+            ui.colored_label(warn, problem);
+        }
+        if let Some(problem) = &self.score_problem {
             ui.colored_label(warn, problem);
         }
         if let Some(problem) = &self.mix_problem {

@@ -272,6 +272,37 @@ fn a_reloaded_cue_follows_or_holds_and_a_broken_mix_keeps_the_last() {
     );
 }
 
+#[test]
+fn an_unknown_phase_never_replaces_the_audition_request() {
+    let dir = TestDir::new("score_phase");
+    let content = Content::new(&dir.0);
+    let mut drone = score(-12.0, 120.0);
+    content.cook(&mix(false), &drone, false);
+    let mut harness = on_audition(&content);
+    let ask = |phase: &str| Command::AuditionMusic { score: content.score.clone(), phase: phase.into() };
+    let why = harness.state_mut().run(ask("runing")).expect_err("misspelling");
+    assert!(why.contains("runing") && why.contains("running"), "{why}");
+    assert!(audition(&mut harness).sound(STEM).is_none());
+
+    run(&mut harness, ask("running"));
+    harness.run_steps(2);
+    assert!(harness.state_mut().run(ask("gone")).is_err());
+    drone.phases[0].name = "walking".into();
+    content.cook(&mix(false), &drone, false);
+    harness.run_steps(3);
+    let why = harness.state_mut().run(ask("running")).expect_err("removed phase");
+    assert!(why.contains("running") && why.contains("walking"), "{why}");
+    let mixer = audition(&mut harness).mixer().expect("offline");
+    assert!(mixer.music_holds(STEM));
+    assert_eq!(mixer.stats().music_unknown_phases, 0);
+
+    run(&mut harness, ask("walking"));
+    harness.run_steps(2);
+    let mixer = audition(&mut harness).mixer().expect("offline");
+    assert!(mixer.music_holds(STEM));
+    assert_eq!(mixer.stats().music_unknown_phases, 0);
+}
+
 /// A score saved as it plays (M6 U9's swap): its volume changed plays on in place, and the pane says so; its tempo
 /// changed restarts it.
 #[test]

@@ -134,7 +134,7 @@ const CUT_LOOKAHEAD: f32 = 1.5;
 /// H4).
 pub struct StandPlan {
     place: FightPlace,
-    playable: AssetId,
+    playable: playable::PartyMember,
     /// The kind each of its party's members draws as, if it has a party (M5 C8).
     party: Option<PartyKinds>,
     kinds: Vec<KindOfEnemy>,
@@ -149,7 +149,7 @@ impl StandPlan {
     pub fn of(scenario: &str, party: bool) -> Result<Self, String> {
         crate::arena::check_scenario_named(scenario, party)?;
         let place = FightPlace::of(scenario).map_err(|error| error.to_string())?;
-        let playable = playable::of_scenario(scenario)?;
+        let playable = playable::player_of_scenario(scenario)?;
         let party = playable::party_of_scenario(scenario)?;
         let kinds = crate::combat::kinds_of_enemy_in(scenario)?;
         Ok(Self { place, playable, party, kinds })
@@ -581,6 +581,8 @@ pub struct FightShow {
     party_looks: Option<Drawn>,
     /// The kind each of the party's members draws as, once [`Self::load_party`] has loaded them (M5 C8).
     party_kinds: Option<PartyKinds>,
+    /// Key of the first cast member's name, for their element in a fight without a party.
+    player_name: Option<String>,
     /// A fight's cues, fired (`--cues`, M2 E3).
     cues: Option<CueShow>,
     /// The timeline playing (M3 Q1), in place rather than boxed: a run the simulation starts starts this in a
@@ -1753,8 +1755,13 @@ impl FightShow {
         let stage = match &mut self.arena {
             Some(arena) => {
                 let (director, fighters, kinds) = arena.cue_stage();
+                let player = fighters.first().and_then(Option::as_ref).map(|actor| actor.id);
+                let elements = Elements {
+                    kinds,
+                    party: self.party_kinds.as_ref(),
+                    player: player.zip(self.player_name.as_deref()),
+                };
                 let fighters = if posed { fighters } else { &[] };
-                let elements = Elements { kinds, party: self.party_kinds.as_ref() };
                 CueStage::Actors { director, fighters, player_blade, elements }
             }
             None => CueStage::OneCharacter { stand },
@@ -3207,7 +3214,7 @@ impl Fight {
                 content.set_body_tuning(self.documents.body);
                 let show = &mut self.show;
                 let place = &stand.plan.place;
-                let kind = stand.plan.playable;
+                let kind = stand.plan.playable.kind;
                 let look = playable::look(content, kind).map_err(AppInitError::msg)?;
                 let (pose, figure) = lookdev::hold(content, &look, renderer, gpu)?;
                 if stand.off_frame {
@@ -3296,7 +3303,8 @@ impl Fight {
                 self.dialogue.bind(combat);
                 let show = &mut self.show;
                 show.set_zone_streaming(stream_settings(tier, renderer.settings()));
-                content.load_graph(stand.plan.playable, renderer, gpu)?;
+                content.load_graph(stand.plan.playable.kind, renderer, gpu)?;
+                show.player_name = stand.plan.playable.name.take();
                 show.load_party(stand.plan.party.as_ref(), content, renderer, gpu)?;
                 show.load_enemy_graph(content, renderer, gpu)?;
                 stand.part = StandPart::Fighters;
@@ -3311,7 +3319,7 @@ impl Fight {
                 let combat = stand.combat.take().expect("a stand has its combat until it's attached");
                 let world = stand.world.take().expect("the ground stood in the first part");
                 let show = &mut self.show;
-                let kind = stand.plan.playable;
+                let kind = stand.plan.playable.kind;
                 let player = lookdev::graph_driver_fitted(content, kind, stand.fit.take())
                     .map_err(AppInitError::msg)?;
                 let solver = scene

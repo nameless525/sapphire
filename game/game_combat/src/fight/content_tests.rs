@@ -1402,7 +1402,7 @@ fn a_failed_stand_does_not_reenter_its_partial_scene() {
     let mut stage = Stage::new();
     let combat = Combat::new(&CombatOption::Fight { script: None, party: true }).unwrap();
     let mut plan = StandPlan::of_combat(&combat).unwrap();
-    plan.playable = AssetId::from_bytes([0xee; 16]);
+    plan.playable.kind = AssetId::from_bytes([0xee; 16]);
     let mut stand = FightStand::over_frames(combat, plan, TierId::MobileLow);
     let mut fight = Fight::default();
     for expected in ["place", "failed", "failed"] {

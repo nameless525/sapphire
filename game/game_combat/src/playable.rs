@@ -91,7 +91,12 @@ fn cast_kinds(scenario: &str) -> Result<Vec<PartyMember>, String> {
 ///
 /// If its cast names a kind this build doesn't hold, or one that doesn't play its member's set.
 pub fn of_scenario(scenario: &str) -> Result<AssetId, String> {
-    Ok(cast_kinds(scenario)?.first().map_or(KIND, |member| member.kind))
+    Ok(player_of_scenario(scenario)?.kind)
+}
+
+/// The player and the key of the kind's name, even outside a party.
+pub(crate) fn player_of_scenario(scenario: &str) -> Result<PartyMember, String> {
+    Ok(cast_kinds(scenario)?.into_iter().next().unwrap_or(PartyMember { kind: KIND, name: None }))
 }
 
 /// The kind each of the scenario named `scenario`'s party draws as, by its slots, if it has a party.

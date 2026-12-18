@@ -1967,7 +1967,7 @@ mod tests {
             })
             .collect();
         assert!(kinds.len() > 1, "{kinds:?}");
-        let elements = Elements { kinds: &kinds, party: None };
+        let elements = Elements { kinds: &kinds, ..Elements::default() };
         let mut player = Player::new(replay, &SCENARIOS).expect("recorded on these");
         let mut seen = Vec::new();
         while player.step() {

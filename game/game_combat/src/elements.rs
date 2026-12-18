@@ -44,6 +44,7 @@ const WARRIOR: &str = "enemy-warrior";
 pub(crate) struct Elements<'a> {
     pub(crate) kinds: &'a [StagedKind],
     pub(crate) party: Option<&'a PartyKinds>,
+    pub(crate) player: Option<(ActorId, &'a str)>,
 }
 
 impl Elements<'_> {
@@ -57,7 +58,8 @@ impl Elements<'_> {
         }
         let Some(view) = sim.actor(actor) else { return Vec3::ONE };
         if is_ours(view.fighter.faction()) {
-            return of_kind(None, false, HEROINE);
+            let name = self.player.filter(|(player, _)| *player == actor).map(|(_, name)| name);
+            return of_kind(name, false, HEROINE);
         }
         let kind = self.kinds.iter().find(|kind| Some(kind.set) == view.moves.set);
         of_kind(kind.map(|kind| kind.name.as_str()), kind.is_some_and(|kind| kind.boss), WARRIOR)
@@ -102,6 +104,28 @@ mod tests {
     use sapphire_ui::hud::HudDesign;
 
     use super::*;
+
+    #[test]
+    fn a_solo_player_keeps_their_party_element_without_recolouring_allies() {
+        use sapphire_gameplay::ActorSpawn;
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+
+        let scenario = find_scenario(&SCENARIOS, "party-three-kinds").unwrap();
+        let (sim, _) = scenario.start(scenario.config).unwrap();
+        let party = crate::playable::party_of_scenario(scenario.name).unwrap().unwrap();
+        let wren = sim.party().slots().nth(2).unwrap().actor;
+        let expected = Elements { party: Some(&party), ..Elements::default() }.tint(&sim, wren);
+        assert_eq!(expected, linear([140, 245, 160]));
+
+        let mut solo = Simulation::new(scenario.config);
+        let spawn = || ActorSpawn { faction: PLAYERS, ..ActorSpawn::default() };
+        let player = solo.spawn(spawn()).unwrap();
+        let ally = solo.spawn(spawn()).unwrap();
+        let elements = Elements { player: Some((player, "character-name-wren")), ..Elements::default() };
+        assert_eq!(elements.tint(&solo, player), expected);
+        assert_eq!(elements.tint(&solo, ally), of_kind(None, false, HEROINE));
+        assert_eq!(Elements::default().tint(&solo, player), of_kind(None, false, HEROINE));
+    }
 
     /// The heroine's element is the one her HUD shows, and the table names each kind once, in colours a blow can
     /// glow in.

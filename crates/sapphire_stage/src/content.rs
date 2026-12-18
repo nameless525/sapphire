@@ -222,9 +222,8 @@ pub const CHARACTER: AssetId = AssetId::from_text("8659a15c-d588-4cb6-b757-deb86
 /// The sandbox's sky: the sky material `samples/sky.material.ron`, by its sidecar's ID.
 pub const SKY: AssetId = AssetId::from_text("22d0ccf1-d03c-4387-a00f-42891c86866f");
 
-/// How long [`Content::load_screens_alone`], [`Content::zone_pipelines`] and [`Content::find_zone`] wait for what
-/// they read, all told.
-const SCREENS_ALONE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// Shared wait budget for each batch of screen assets, sheets, layout cells or CPU-only zone data.
+const BATCH_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 /// The longest a counting walk's update waits for one read or decode in flight ([`Content::set_stream_pace`]).
 const LANDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -3063,7 +3062,7 @@ impl Content {
         let id = self.zone_id(stem)?;
         let zone = self.server.load_with(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
         let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         self.server
             .finish_without_uploads(&zone, &remaining)
             .map_err(|error| AppInitError::msg(format!("zone {stem} didn't load: {error}")))?;
@@ -3101,7 +3100,7 @@ impl Content {
         let id = self.zone_id(stem)?;
         let zone = self.server.load_with::<Zone>(id, LoadPriority::Critical).map_err(AppInitError::msg)?;
         let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         let read = self.server.finish_cpu(&zone, &remaining);
         let read = read.map_err(|error| AppInitError::msg(format!("zone {stem} didn't load: {error}")))?;
         let pack = sapphire_zone::pack_name(stem);
@@ -3814,6 +3813,8 @@ impl Content {
         let water = ComingWater::ask(&mut self.server, (&bodies, sea), twin, LoadPriority::Critical)
             .map_err(AppInitError::msg)?;
         // Every cell's plants, held until the next layout's are, so a set in both needn't load again.
+        let stopwatch = Stopwatch::start();
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         let sets = cells
             .iter()
             .map(|(_, id)| self.server.load_with::<ScatterSet>(*id, LoadPriority::Critical))
@@ -3822,7 +3823,7 @@ impl Content {
         for set in &sets {
             let assets = &mut self.gpu;
             self.server
-                .finish(set, |upload| assets.upload(upload, renderer, gpu))
+                .finish_with_budget(set, &remaining, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| AppInitError::msg(format!("zone {id}'s plants didn't load: {error}")))?;
         }
         self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
@@ -4812,7 +4813,7 @@ impl Content {
         let handle =
             self.server.load_with::<Effects>(id, LoadPriority::Critical).map_err(|error| failed(&error))?;
         let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
         self.server.finish_without_uploads(&handle, &remaining).map_err(|error| failed(&error))?;
         let effects = self.server.get(&handle).ok_or_else(|| failed(&"not loaded"))?;
         EffectLibrary::from_ron(effects.library()).map_err(|error| failed(&error))
@@ -4837,16 +4838,13 @@ impl Content {
         let failed = |id: AssetId, error: &dyn std::fmt::Display| {
             AppInitError::msg(format!("the effect sheet {id}: {error}"))
         };
-        let mut handles = Vec::with_capacity(ids.len());
-        for &id in &ids {
-            let handle = self
-                .server
-                .load_with::<EffectSheet>(id, LoadPriority::Critical)
-                .map_err(|error| failed(id, &error))?;
-            let stopwatch = Stopwatch::start();
-            let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
-            self.server.finish_without_uploads(&handle, &remaining).map_err(|error| failed(id, &error))?;
-            handles.push(handle);
+        let stopwatch = Stopwatch::start();
+        let remaining = || BATCH_WAIT.saturating_sub(stopwatch.elapsed());
+        let handles = ask_batch::<EffectSheet>(&mut self.server, &ids).map_err(AppInitError::msg)?;
+        for handle in &handles {
+            self.server
+                .finish_without_uploads(handle, &remaining)
+                .map_err(|error| failed(handle.id(), &error))?;
         }
         let sheets = ids
             .iter()
@@ -4904,6 +4902,20 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<ScreenAssets, AppInitError> {
+        self.read_screens(screens, Some((renderer, gpu)))
+    }
+
+    /// As [`Self::load_screens`], before there's a renderer: a boot screen's (M4 H2). Decode without
+    /// uploading so unrelated work, including the character's meshes, waits for the renderer.
+    pub fn load_screens_alone(&mut self, screens: &[AssetId]) -> Result<ScreenAssets, AppInitError> {
+        self.read_screens(screens, None)
+    }
+
+    fn read_screens(
+        &mut self,
+        screens: &[AssetId],
+        renderer: Option<(&mut Renderer, &GpuContext)>,
+    ) -> Result<ScreenAssets, AppInitError> {
         let failed = |error: &dyn std::fmt::Display| AppInitError::msg(format!("a screen: {error}"));
         for pack in [FONTS_PACK, UI_PACK, LOC_PACK] {
             if !self.server.is_mounted(pack) {
@@ -4912,104 +4924,33 @@ impl Content {
                     .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
             }
         }
-        let assets = &mut self.gpu;
         let server = &mut self.server;
-        let mut documents = Vec::with_capacity(screens.len());
-        for &screen in screens {
-            let document = server
-                .load_with::<UiDocument>(screen, LoadPriority::Critical)
-                .map_err(|error| failed(&error))?;
-            server
-                .finish(&document, |upload| assets.upload(upload, renderer, gpu))
-                .map_err(|error| failed(&error))?;
-            let document = server
-                .get(&document)
-                .ok_or_else(|| failed(&"its document isn't loaded"))?
-                .to_owned_document()
-                .map_err(|error| failed(&error))?;
-            documents.push(document);
-        }
-        let mut tables = Vec::with_capacity(LOCALES.len());
-        for id in LOCALES {
-            let table = server
-                .load_with::<StringTable>(id, LoadPriority::Critical)
-                .map_err(|error| failed(&error))?;
-            server
-                .finish(&table, |upload| assets.upload(upload, renderer, gpu))
-                .map_err(|error| failed(&error))?;
-            let bytes = server.get(&table).ok_or_else(|| failed(&"a table isn't loaded"))?;
-            tables.push(StringTable::read(bytes).map_err(|error| failed(&error))?);
-        }
+        let stopwatch = Stopwatch::start();
+        let docs = ask_batch::<UiDocument>(server, screens).map_err(|error| failed(&error))?;
+        let locales = ask_batch::<StringTable>(server, &LOCALES).map_err(|error| failed(&error))?;
         let chains = server
             .load_with::<FontChains>(FONT_CHAINS, LoadPriority::Critical)
             .map_err(|error| failed(&error))?;
-        server
-            .finish(&chains, |upload| assets.upload(upload, renderer, gpu))
-            .map_err(|error| failed(&error))?;
-        let mut ids: Vec<AssetId> =
-            server.get(&chains).ok_or_else(|| failed(&"the chains aren't loaded"))?.font_ids().collect();
-        ids.sort_unstable();
-        ids.dedup();
-        let mut fonts = Vec::with_capacity(ids.len());
-        for id in ids {
-            let font =
-                server.load_with::<Font>(id, LoadPriority::Critical).map_err(|error| failed(&error))?;
-            server
-                .finish(&font, |upload| assets.upload(upload, renderer, gpu))
-                .map_err(|error| failed(&error))?;
-            let font = server.get(&font).ok_or_else(|| failed(&"a font isn't loaded"))?;
-            fonts.push(font.to_owned_font());
-        }
-        Ok(ScreenAssets { documents, tables, fonts })
-    }
+        let mut batch = ScreenBatch {
+            server,
+            stopwatch,
+            renderer: renderer.map(|(renderer, gpu)| (&mut self.gpu, renderer, gpu)),
+        };
 
-    /// As [`Self::load_screens`], before there's a renderer: a boot screen's (M4 H2). Each asset is read and
-    /// decoded but not uploaded (`AssetServer::finish_cpu`), so nothing else loading meanwhile, the character's
-    /// meshes say, is handed to an uploader that can't take it; the boot's later [`Self::load_screens`] finishes
-    /// them. Call it before anything else reads the screens' packs, whose fonts keep no bytes once uploaded.
-    pub fn load_screens_alone(&mut self, screens: &[AssetId]) -> Result<ScreenAssets, AppInitError> {
-        let failed = |error: &dyn std::fmt::Display| AppInitError::msg(format!("a screen: {error}"));
-        for pack in [FONTS_PACK, UI_PACK, LOC_PACK] {
-            if !self.server.is_mounted(pack) {
-                self.server
-                    .mount_now(pack)
-                    .map_err(|error| failed(&format!("the pack `{pack}`: {error}")))?;
-            }
+        let mut documents = Vec::with_capacity(docs.len());
+        for doc in docs {
+            documents.push(batch.read(&doc)?.view().to_owned_document().map_err(|error| failed(&error))?);
         }
-        let stopwatch = Stopwatch::start();
-        let remaining = || SCREENS_ALONE_WAIT.saturating_sub(stopwatch.elapsed());
-        let server = &mut self.server;
-        let mut documents = Vec::with_capacity(screens.len());
-        for &screen in screens {
-            let document = server.load_with::<UiDocument>(screen, LoadPriority::Critical);
-            let document = server.finish_cpu(&document.map_err(|error| failed(&error))?, &remaining);
-            documents.push(
-                document
-                    .map_err(|error| failed(&error))?
-                    .view()
-                    .to_owned_document()
-                    .map_err(|error| failed(&error))?,
-            );
+        let mut tables = Vec::with_capacity(locales.len());
+        for table in locales {
+            tables.push(StringTable::read(batch.read(&table)?.view()).map_err(|error| failed(&error))?);
         }
-        let mut tables = Vec::with_capacity(LOCALES.len());
-        for id in LOCALES {
-            let table = server.load_with::<StringTable>(id, LoadPriority::Critical);
-            let table = server.finish_cpu(&table.map_err(|error| failed(&error))?, &remaining);
-            tables.push(
-                StringTable::read(table.map_err(|error| failed(&error))?.view())
-                    .map_err(|error| failed(&error))?,
-            );
-        }
-        let chains = server.load_with::<FontChains>(FONT_CHAINS, LoadPriority::Critical);
-        let chains = server.finish_cpu(&chains.map_err(|error| failed(&error))?, &remaining);
-        let mut ids: Vec<AssetId> = chains.map_err(|error| failed(&error))?.view().font_ids().collect();
+        let mut ids: Vec<AssetId> = batch.read(&chains)?.view().font_ids().collect();
         ids.sort_unstable();
         ids.dedup();
         let mut fonts = Vec::with_capacity(ids.len());
-        for id in ids {
-            let font = server.load_with::<Font>(id, LoadPriority::Critical);
-            let font = server.finish_cpu(&font.map_err(|error| failed(&error))?, &remaining);
-            fonts.push(font.map_err(|error| failed(&error))?.view().to_owned_font());
+        for font in ask_batch::<Font>(batch.server, &ids).map_err(|error| failed(&error))? {
+            fonts.push(batch.read(&font)?.view().to_owned_font());
         }
         Ok(ScreenAssets { documents, tables, fonts })
     }
@@ -5704,6 +5645,30 @@ mod voice_mount_tests {
     }
 }
 
+/// Queue independent reads before waiting, preserving caller order and the server's admission policy.
+fn ask_batch<T: Asset>(server: &mut AssetServer, ids: &[AssetId]) -> Result<Vec<Handle<T>>, LoadError> {
+    ids.iter().map(|&id| server.load_with(id, LoadPriority::Critical)).collect()
+}
+
+struct ScreenBatch<'a> {
+    server: &'a mut AssetServer,
+    stopwatch: Stopwatch,
+    renderer: Option<(&'a mut GpuAssets, &'a mut Renderer, &'a GpuContext)>,
+}
+
+impl ScreenBatch<'_> {
+    fn read<T: Asset>(&mut self, handle: &Handle<T>) -> Result<CpuResident<T>, AppInitError> {
+        let remaining = || BATCH_WAIT.saturating_sub(self.stopwatch.elapsed());
+        let failed = |error: LoadError| AppInitError::msg(format!("a screen: {error}"));
+        if let Some((assets, renderer, gpu)) = &mut self.renderer {
+            self.server
+                .finish_with_budget(handle, &remaining, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed)?;
+        }
+        self.server.finish_cpu(handle, &remaining).map_err(failed)
+    }
+}
+
 /// [`AssetServer::finish`] for a handle not ready yet. One ready already (a voice residency's, M6 U13b) is taken as
 /// it is: no update runs, so nothing is collected or evicted between a residency and its read, nothing is waited
 /// on, and no upload budget is spent.
@@ -5822,6 +5787,56 @@ pub(crate) mod new_renderer_tests {
             #[cfg(feature = "dev")]
             live_packs,
         )
+    }
+
+    #[test]
+    fn a_sheet_batch_submits_every_read_before_waiting_and_obeys_one_budget() {
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct Delayed {
+            source: MemoryPackSource,
+            pending: Mutex<Option<Vec<ReadDone>>>,
+        }
+
+        impl PackSource for Delayed {
+            fn open(&self, name: &str) -> io::Result<(PackFile, u64)> {
+                self.source.open(name)
+            }
+
+            fn read(&self, file: PackFile, offset: u64, len: usize, priority: LoadPriority, done: ReadDone) {
+                if let Some(pending) = self.pending.lock().unwrap().as_mut() {
+                    pending.push(done);
+                } else {
+                    self.source.read(file, offset, len, priority, done);
+                }
+            }
+        }
+
+        let source = Arc::new(Delayed::default());
+        let ids = [3, 1, 2].map(|n| AssetId::from_bytes([n; 16]));
+        let sheets = ids.map(|id| {
+            PackAsset::encode(id, AssetKind::EffectSheet, Codec::Lz4, &[0; 32], vec![], 3).unwrap()
+        });
+        source.source.insert("sheets", write_pack(Vec::from(sheets)).unwrap());
+        let mut server = AssetServer::new(source.clone(), AssetBudgets::UNLIMITED);
+        server.mount_now("sheets").unwrap();
+        *source.pending.lock().unwrap() = Some(Vec::new());
+        let handles = ask_batch::<EffectSheet>(&mut server, &ids).unwrap();
+        let pending = source.pending.lock().unwrap().take().unwrap();
+        assert_eq!(pending.len(), ids.len());
+        let expired = || std::time::Duration::ZERO;
+        for (handle, id) in handles.iter().zip(ids) {
+            assert_eq!(handle.id(), id);
+            assert_eq!(server.finish_without_uploads(handle, &expired), Err(LoadError::Stalled { id }));
+            assert_eq!(
+                server.finish_with_budget(handle, &expired, |_| Ok(())),
+                Err(LoadError::Stalled { id })
+            );
+        }
+        for done in pending {
+            done(Err(io::Error::other("test ended")));
+        }
     }
 
     #[cfg(feature = "tools")]

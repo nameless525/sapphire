@@ -1498,6 +1498,16 @@ impl AssetServer {
     pub fn finish<T: Asset>(
         &mut self,
         handle: &Handle<T>,
+        upload: impl FnMut(Upload<'_>) -> Result<(), UploadError>,
+    ) -> Result<(), LoadError> {
+        self.finish_with_budget(handle, &|| Duration::MAX, upload)
+    }
+
+    /// As [`Self::finish`], checking a shared loading budget before each wait in a batch.
+    pub fn finish_with_budget<T: Asset>(
+        &mut self,
+        handle: &Handle<T>,
+        remaining: &impl Fn() -> Duration,
         mut upload: impl FnMut(Upload<'_>) -> Result<(), UploadError>,
     ) -> Result<(), LoadError> {
         loop {
@@ -1508,7 +1518,8 @@ impl AssetServer {
                 LoadState::Failed(error) => return Err(error),
                 LoadState::Loading => {}
             }
-            if report.assets == 0 && !self.wait(Duration::from_millis(100)) && self.reads_in_flight == 0 {
+            let timeout = remaining().min(Duration::from_millis(100));
+            if timeout.is_zero() || (report.assets == 0 && !self.wait(timeout) && self.reads_in_flight == 0) {
                 return Err(LoadError::Stalled { id: handle.id() });
             }
         }

@@ -1579,3 +1579,20 @@ fn forgotten_lightning_sounds_no_thunder_on_its_way() {
     assert_eq!(heard(false), 1, "its thunder, seconds after");
     assert_eq!(heard(true), 0, "forgotten");
 }
+
+#[test]
+fn a_scrub_on_adjacent_slots_keeps_the_immediately_outgoing_state() {
+    let document = default_weather();
+    let clear = index(&document, "clear");
+    let rain = index(&document, "rain");
+    let mist = index(&document, "mist");
+    let slots = vec![(0.0, vec![(clear, 1)]), (18.3, vec![(rain, 1)]), (18.31, vec![(mist, 1)])];
+    let plan = WeatherPlan::new(WeatherSchedule::new(1, slots, 10).unwrap(), vec![]);
+    for (hours, from, to) in [(18.3, clear, rain), (18.31, rain, mist), (0.0, mist, clear)] {
+        let time = WeatherClock { hours, seconds: 0.0, day: 1, day_length: Some(86400.0) };
+        assert_eq!(
+            plan.played(&document, time, Vec3::ZERO),
+            WeatherBlend { from: Some(from), to, weight: 0.0 }
+        );
+    }
+}

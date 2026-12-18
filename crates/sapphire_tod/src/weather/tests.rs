@@ -605,3 +605,27 @@ fn a_share_of_nothing_is_refused() {
     dim.key_light = vec![KeyLightKey { time: 12.0, scale: 0.01 }];
     assert!(WeatherDocument::new(vec![dim], Transitions::default()).is_ok(), "a little light is enough");
 }
+
+#[test]
+fn each_hundredth_of_an_hour_is_an_exact_slot_boundary() {
+    for tick in 1..2400 {
+        let start = tick as f32 / 100.0;
+        let schedule = WeatherSchedule::new(1, vec![(0.0, vec![(0, 1)]), (start, vec![(1, 1)])], 2).unwrap();
+        assert_eq!(schedule.slot_at(3, start.next_down()), (3, 0));
+        assert_eq!(schedule.slot_at(3, start), (3, 1));
+        assert_eq!(schedule.slot_at(3, start.next_up()), (3, 1));
+    }
+}
+
+#[test]
+fn large_weather_weights_keep_every_choice_reachable() {
+    for weight in [1, 3_000_000_000] {
+        let choices = (0..3).map(|state| (state, weight)).collect();
+        let schedule = WeatherSchedule::new(1, vec![(0.0, choices)], 3).unwrap();
+        let mut counts = [0; 3];
+        for day in 0..10_000 {
+            counts[schedule.pick(day, 0)] += 1;
+        }
+        assert!(counts.iter().all(|count| (3000..3700).contains(count)), "{counts:?}");
+    }
+}

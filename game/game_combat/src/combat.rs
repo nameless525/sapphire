@@ -1185,7 +1185,7 @@ impl Combat {
         let replay = recording.so_far();
         let bytes = replay.encode();
         let size = bytes.len();
-        match files.write(&self.path, bytes) {
+        match files.write(&self.path, &bytes) {
             Ok(()) => tracing::info!(
                 target: LOG_TARGET,
                 path = %self.path.display(),
@@ -1207,18 +1207,21 @@ impl Combat {
     pub fn finish(mut self) -> Result<(), String> {
         self.check()?;
         let written = self.write_recording();
-        self.report_end(written.is_ok());
-        written.map_err(Unwritten::into_message)
+        self.report_end(written.as_ref().ok().copied());
+        written.map(|_| ()).map_err(Unwritten::into_message)
     }
 
     /// Writes a recording as it stands, with the run going on, so that a session that reaches no file at
     /// all can stay in memory and be tried again. Nothing else has a file to write.
-    fn write_recording(&mut self) -> Result<(), Unwritten> {
-        let Mode::Recording { recording, files, kind, .. } = &mut self.mode else { return Ok(()) };
+    fn write_recording(&mut self) -> Result<usize, Unwritten> {
+        let Mode::Recording { recording, files, kind, .. } = &mut self.mode else { return Ok(0) };
         if !kind.has_file() {
-            return Ok(());
+            return Ok(0);
         }
-        files.write(&self.path, recording.so_far().encode())
+        let bytes = recording.so_far().encode();
+        let size = bytes.len();
+        files.write(&self.path, &bytes)?;
+        Ok(size)
     }
 
     /// Removes what a recording thrown away wrote on the way.
@@ -1231,7 +1234,7 @@ impl Combat {
 
     /// Logs where the run got to. A recording says so only if its file was `written`: what became of it
     /// otherwise is the error's to say.
-    fn report_end(self, written: bool) {
+    fn report_end(self, written: Option<usize>) {
         let Self { path, mode, steps_past_end, .. } = self;
         match mode {
             Mode::Replaying { player, name, recorded } => {
@@ -1308,12 +1311,12 @@ impl Combat {
                 }
                 let (replay, played) = recording.finish();
                 log_gate(&played);
-                if written {
+                if let Some(bytes) = written {
                     tracing::info!(
                         target: LOG_TARGET,
                         path = %path.display(),
                         ticks = replay.ticks(),
-                        bytes = replay.encode().len(),
+                        bytes,
                         checksum = %format_args!("{:016x}", played.trail.end()),
                         allocations = played.stats.allocations,
                         "recorded a replay",
@@ -1332,9 +1335,9 @@ struct SessionFiles {
     /// Where the session goes if its own file won't take it.
     rescue_dir: PathBuf,
     /// What this session last put at its own name.
-    kept: Option<Vec<u8>>,
+    kept: Option<blake3::Hash>,
     /// Where it last went instead, and what it put there: always later than `kept`.
-    rescued: Option<(PathBuf, Vec<u8>)>,
+    rescued: Option<(PathBuf, blake3::Hash)>,
 }
 
 impl SessionFiles {
@@ -1345,28 +1348,28 @@ impl SessionFiles {
     /// Writes the session as `bytes` to `path`, or if it can't, to its one file in `rescue_dir`, however
     /// many trips to the background that takes. Reaching `path` again removes that file, which is only an
     /// older part of this now.
-    fn write(&mut self, path: &Path, bytes: Vec<u8>) -> Result<(), Unwritten> {
-        let error = match write_file(path, &bytes, self.kept.as_deref()) {
+    fn write(&mut self, path: &Path, bytes: &[u8]) -> Result<(), Unwritten> {
+        let error = match write_file(path, bytes, self.kept.as_ref()) {
             Ok(()) => {
                 if let Some((rescue, held)) = self.rescued.take()
                     && holds(&rescue, &held)
                 {
                     let _ = fs::remove_file(rescue);
                 }
-                self.kept = Some(bytes);
+                self.kept = Some(blake3::hash(bytes));
                 return Ok(());
             }
             Err(error) => error,
         };
         let failed = format!("--record {}: {error}", path.display());
         let (rescue, ours) = match &self.rescued {
-            Some((rescue, held)) if holds(rescue, held) => (rescue.clone(), Some(held.as_slice())),
+            Some((rescue, held)) if holds(rescue, held) => (rescue.clone(), Some(held)),
             _ => (self.free_rescue(path), None),
         };
-        match write_file(&rescue, &bytes, ours) {
+        match write_file(&rescue, bytes, ours) {
             Ok(()) => {
                 let message = format!("{failed}. The session is in {} instead", rescue.display());
-                self.rescued = Some((rescue, bytes));
+                self.rescued = Some((rescue, blake3::hash(bytes)));
                 Err(Unwritten::Rescued(message))
             }
             Err(second) => {
@@ -1449,7 +1452,7 @@ impl Unwritten {
 /// claim and the rename leaves an empty file at the name, with the session whole beside it, so what lies
 /// beside a file may be all there is of a session: this goes through a part of its own ([`new_partial`]),
 /// and removes that and nothing else.
-fn write_file(path: &Path, bytes: &[u8], ours: Option<&[u8]>) -> std::io::Result<()> {
+fn write_file(path: &Path, bytes: &[u8], ours: Option<&blake3::Hash>) -> std::io::Result<()> {
     let (partial, file) = new_partial(path)?;
     fill(file, &partial, bytes)?;
     let replacing = ours.is_some_and(|ours| holds(path, ours));
@@ -1510,9 +1513,10 @@ fn fill(mut file: impl Write, path: &Path, bytes: &[u8]) -> std::io::Result<()> 
     })
 }
 
-/// Whether the file at `path` holds exactly `bytes`.
-fn holds(path: &Path, bytes: &[u8]) -> bool {
-    fs::read(path).is_ok_and(|now| now == bytes)
+/// Compare a previous write in bounded chunks. A read error never authorizes replacement.
+fn holds(path: &Path, expected: &blake3::Hash) -> bool {
+    let Ok(file) = fs::File::open(path) else { return false };
+    blake3::Hasher::new().update_reader(file).is_ok_and(|hasher| hasher.finalize() == *expected)
 }
 
 /// What a [`Combat`] is running, as the overlay shows it.
@@ -1635,10 +1639,10 @@ impl SessionRecorder {
             *combat = Some(recording);
             return;
         }
-        recording.report_end(written.is_ok());
+        recording.report_end(written.as_ref().ok().copied());
         self.note = Some(match (written, edited_at) {
-            (Ok(()), None) => format!("Saved {ticks} ticks to {}", path.display()),
-            (Ok(()), Some(_)) => {
+            (Ok(_), None) => format!("Saved {ticks} ticks to {}", path.display()),
+            (Ok(_), Some(_)) => {
                 format!("Saved {ticks} ticks to {}: a live edit ended the file there", path.display())
             }
             (Err(error), _) => error.into_message(),
@@ -2642,6 +2646,34 @@ mod tests {
         play(&mut combat, 2);
         combat.finish().expect("the name's free");
         assert_eq!(ticks_in(&path), 4);
+    }
+
+    #[test]
+    fn a_large_session_compares_the_whole_file_before_replacing_it() {
+        let scratch = ScratchDir::new("long-recording");
+        fs::create_dir_all(&scratch.0).unwrap();
+        let path = scratch.0.join("session.sreplay");
+        let mut files = SessionFiles::new(scratch.0.clone());
+        let mut bytes = vec![7; 1 << 20];
+        files.write(&path, &bytes).map_err(Unwritten::into_message).unwrap();
+        bytes[0] = 1;
+        files.write(&path, &bytes).map_err(Unwritten::into_message).unwrap();
+        *bytes.last_mut().unwrap() = 2;
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(files.write(&path, b"latest"), Err(Unwritten::Rescued(_))));
+        files.remove(&path);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert_eq!(listing(&scratch.0), ["session.sreplay"]);
+    }
+
+    #[test]
+    fn completion_reports_the_bytes_written() {
+        let scratch = ScratchDir::new("completed-size");
+        let (mut combat, path) = played_in(&scratch);
+        play(&mut combat, 5);
+        let size = combat.write_recording().map_err(Unwritten::into_message).unwrap();
+        assert_eq!(size as u64, fs::metadata(&path).unwrap().len());
+        combat.report_end(Some(size));
     }
 
     /// One session, one file: reaching its own name again takes the rescue back, unless someone has

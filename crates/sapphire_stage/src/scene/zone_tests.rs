@@ -2097,6 +2097,24 @@ fn a_whole_layout_places_what_a_zones_load_places() {
     );
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_layout_releases_its_mesh_with_the_last_placement() {
+    let mut walk = Walk::rooms(SMALL, 2, no_limits(), vec![]);
+    let Walk { scene, content, renderer, gpu, .. } = &mut walk;
+    let item = LaidOut { mesh: SyntheticZone::room_instance_mesh(0), transform: Mat4::IDENTITY };
+    let pack = room_pack(0);
+    let layout = scene.lay_out_zone(content, &pack, &[item; 2], renderer, gpu).unwrap();
+    assert!(layout.missing.is_empty());
+    scene.lay_out_zone(content, &pack, &[item], renderer, gpu).unwrap();
+    assert!(!content.streaming_parts().0.unload(item.mesh));
+    assert!(scene.lay_out_zone(content, "absent", &[], renderer, gpu).is_err());
+    let layout = scene.lay_out_zone(content, &pack, &[item], renderer, gpu).unwrap();
+    assert_eq!(layout.spawned, 0, "the failed mount left the placement in place");
+    scene.lay_out_zone(content, &pack, &[], renderer, gpu).unwrap();
+    assert!(content.streaming_parts().0.unload(item.mesh));
+}
+
 /// A layout with its zone's water that fails partway (M6 H7's review), its pond's water material in no pack, leaves
 /// none of its water once the next layout, a pack with no zone, is laid out: no body for the twin, none on the
 /// renderer and none drawn.

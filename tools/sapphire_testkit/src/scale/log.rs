@@ -256,6 +256,8 @@ pub struct Log {
     pub memory: BTreeMap<String, Memory>,
     pub trips: BTreeMap<String, Vec<Trip>>,
     pub pipelines: BTreeMap<String, Pipelines>,
+    pub pipeline_errors: Vec<String>,
+    pub over_budget_frames: Option<u64>,
     /// Each phase's `texture waits` line, while streaming.
     pub waits: BTreeMap<String, Waits>,
     /// Each phase's `texture wait reasons` line, while streaming.
@@ -311,10 +313,31 @@ impl Log {
         self.counted.iter().find(|((p, r), _)| p == phase && r == row).map(|(_, entry)| *entry)
     }
 
+    /// Counts missing from an older log are unknown. Require the current contract
+    /// before judging the load on any of its phases.
+    pub(crate) fn pipeline_failures(&self, expected: &[&str]) -> Vec<String> {
+        let mut failures = self.pipeline_errors.clone();
+        for &phase in expected {
+            if !self.pipelines.contains_key(phase) {
+                failures.push(format!("{phase}: missing complete pipelines line"));
+            }
+        }
+        for (phase, built) in &self.pipelines {
+            if !expected.contains(&phase.as_str()) {
+                failures.push(format!("{phase}: unexpected pipeline phase"));
+            }
+            if [built.first_use, built.frame_thread, built.frame_waits, built.rebuilt].iter().any(|&n| n != 0)
+            {
+                failures.push(format!("{phase}: {built}"));
+            }
+        }
+        failures
+    }
+
     /// Reads a log's lines; lines it doesn't know are passed over.
     pub fn parse(text: &str) -> Self {
         let mut log = Self::default();
-        for line in text.lines() {
+        for (index, line) in text.lines().enumerate() {
             let fields = fields(line);
             let field = |name: &str| fields.iter().find(|(key, _)| *key == name).map(|(_, value)| *value);
             let float = |name: &str| field(name).and_then(|value| value.parse::<f64>().ok());
@@ -481,19 +504,44 @@ impl Log {
                     capacity: int("capacity").unwrap_or(0),
                     floor: int("floor").unwrap_or(0),
                 });
-            } else if has(line, "zone walk") {
-                // A plain bench's walk (a counting walk's): its pipelines over the whole run, under the phase its
-                // count rows took, as a fight's bench logs each phase's.
-                log.pipelines.insert(
-                    "drawn".to_owned(),
-                    Pipelines {
-                        first_use: int("first_use").unwrap_or(0),
-                        frame_thread: int("frame_thread").unwrap_or(0),
-                        frame_waits: int("frame_waits").unwrap_or(0),
-                        rebuilt: int("rebuilt").unwrap_or(0),
-                        first_hour: None,
-                    },
-                );
+            } else if message(line, "zone walk") || message(line, "fight pipelines") {
+                let walk = message(line, "zone walk");
+                let phase = if walk { Some("drawn") } else { field("phase") };
+                let Some(phase) = phase else {
+                    log.pipeline_errors.push(format!("line {}: fight pipelines missing phase", index + 1));
+                    continue;
+                };
+                if walk {
+                    log.over_budget_frames = int("over_budget_frames");
+                }
+                let mut count = |key| {
+                    let mut values = fields.iter().filter(|(name, _)| *name == key);
+                    let value = values.next().and_then(|(_, value)| value.parse::<u64>().ok());
+                    if value.is_none() || values.next().is_some() {
+                        log.pipeline_errors.push(format!(
+                            "line {} {phase}: missing, malformed or repeated pipeline counter {key}",
+                            index + 1
+                        ));
+                        None
+                    } else {
+                        value
+                    }
+                };
+                let [Some(first_use), Some(frame_thread), Some(frame_waits), Some(rebuilt)] =
+                    ["first_use", "frame_thread", "frame_waits", "rebuilt"].map(&mut count)
+                else {
+                    continue;
+                };
+                let built = Pipelines {
+                    first_use,
+                    frame_thread,
+                    frame_waits,
+                    rebuilt,
+                    first_hour: float("first_hour"),
+                };
+                if log.pipelines.insert(phase.to_owned(), built).is_some() {
+                    log.pipeline_errors.push(format!("line {}: repeated pipeline phase {phase}", index + 1));
+                }
             } else if has(line, "texture waits") {
                 let bin = |name: &str| field(name).and_then(WaitFrames::parse);
                 let count = |name: &str| field(name).and_then(|value| value.parse::<u32>().ok());
@@ -529,18 +577,6 @@ impl Log {
                         open,
                         longest_open,
                         pool_longest_open: count("pool_longest_open_frames").unwrap_or(0),
-                    },
-                );
-            } else if has(line, "fight pipelines") {
-                let Some(phase) = field("phase") else { continue };
-                log.pipelines.insert(
-                    phase.to_owned(),
-                    Pipelines {
-                        first_use: int("first_use").unwrap_or(0),
-                        frame_thread: int("frame_thread").unwrap_or(0),
-                        frame_waits: int("frame_waits").unwrap_or(0),
-                        rebuilt: int("rebuilt").unwrap_or(0),
-                        first_hour: float("first_hour"),
                     },
                 );
             } else if has(line, "bench overlap") {
@@ -595,6 +631,23 @@ impl Log {
         }
         log
     }
+}
+
+impl std::fmt::Display for Pipelines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "first use {}, frame thread {}, frames waiting {}, rebuilt {}",
+            self.first_use, self.frame_thread, self.frame_waits, self.rebuilt
+        )
+    }
+}
+
+/// Match only the message itself, never words inside a quoted field.
+pub(crate) fn message(line: &str, message: &str) -> bool {
+    let before_fields = line.split_once('=').map_or(line, |(before, _)| before);
+    let words = before_fields.rsplit_once(' ').map_or("", |(words, _)| words);
+    words.ends_with(&format!(" {message}")) || words == message
 }
 
 /// Whether `line`'s message is `message`: the text between the log's target and its first field.

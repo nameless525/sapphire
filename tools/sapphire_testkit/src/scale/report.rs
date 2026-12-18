@@ -44,7 +44,7 @@ use std::path::Path;
 
 use super::limits::{self, LoadLimits};
 use super::log::{Counted, Entry, Log, MAIN_DEPTH_PREPASS, NoUpload, Timed, percentile, trace_column};
-use super::manifest::{Device, Read, Run, ScaleBench, Seen, SeenAt, Tier, Unit};
+use super::manifest::{Device, Kind, Read, Run, ScaleBench, Seen, SeenAt, Tier, Unit};
 use super::reference::Reference;
 use super::status::Status;
 
@@ -565,12 +565,32 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
     }
     // Units with no status yet, by run (a batch part-way has hundreds); a unit that ran and failed by name.
     let mut not_run: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+    let exit_seven = manifest.runs.iter().any(|run| run.serves.contains(&7));
     for unit in &units {
-        let entry = not_run.entry(manifest.runs[unit.run].name.as_str()).or_default();
+        let run = &manifest.runs[unit.run];
+        let entry = not_run.entry(run.name.as_str()).or_default();
+        let status = &statuses[unit.name.as_str()];
+        if status.as_ref().is_some_and(Status::complete) {
+            let path = inputs.logs.join(format!("{}.log", unit.name));
+            if let Err(error) = std::fs::read_to_string(&path) {
+                failures.push(format!("{}: cannot read completed log: {error}", unit.name));
+            }
+        } else if status.is_none()
+            && !inputs.smoke
+            && unit.device.is_none()
+            && !run.timed
+            && run.read.contains(&Read::Pipelines)
+            && exit_seven
+        {
+            failures.push(format!("{}: missing exit test 7 counting unit", unit.name));
+        }
         entry.1 += 1;
-        if statuses[unit.name.as_str()].is_none() {
+        if status.is_none() {
             entry.0 += 1;
         }
+    }
+    for problem in &failures {
+        let _ = writeln!(out, "- **Fail:** {problem}");
     }
     let not_run: Vec<String> = not_run
         .into_iter()
@@ -693,6 +713,9 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 stood_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
+                if run.read.contains(&Read::Pipelines) && !rounds.rounds.is_empty() {
+                    pipelines(&mut notes, &mut failures, run, tier, rounds, &variant.name);
+                }
             }
         }
         let _ = writeln!(out);
@@ -879,7 +902,7 @@ fn section(
             }
             Read::Memory => memory_table(out, tier, rounds, beside, beside_name),
             Read::Trips => trips(out, rounds),
-            Read::Pipelines => pipelines(out, failures, run, tier, rounds),
+            Read::Pipelines => pipelines(out, failures, run, tier, rounds, ""),
         }
     }
     if run.runs_the_day() {
@@ -2279,32 +2302,37 @@ fn trips(out: &mut String, rounds: &Rounds) {
     let _ = writeln!(out);
 }
 
-fn pipelines(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, rounds: &Rounds) {
-    let mut lines = Vec::new();
+fn pipeline_phases(run: &Run) -> &'static [&'static str] {
+    if !run.args.iter().any(|arg| arg == "--draw-every") {
+        &["first", "cpu", "gpu"]
+    } else if run.kind() == Kind::Fights {
+        &["first"]
+    } else {
+        &["drawn"]
+    }
+}
+
+fn pipelines(
+    out: &mut String,
+    failures: &mut Vec<String>,
+    run: &Run,
+    tier: &Tier,
+    rounds: &Rounds,
+    arm: &str,
+) {
+    let arm = if arm.is_empty() { String::new() } else { format!(" {arm}") };
+    let unit = format!("{}{arm} on {}", run.name, tier.name);
+    let _ = writeln!(out, "Pipelines built after the load ({unit}, exit test 7, by counts):\n");
     for round in &rounds.rounds {
         for (phase, built) in &round.log.pipelines {
-            lines.push(format!(
-                "r{} {phase}: first use {}, on the frame's thread {}, frames waiting {}",
-                round.round, built.first_use, built.frame_thread, built.frame_waits
-            ));
-            if built.first_use + built.frame_thread + built.frame_waits > 0 {
-                failures.push(format!(
-                    "{} on {}: r{} {phase} built a pipeline after its load",
-                    run.name, tier.name, round.round
-                ));
-            }
+            let _ = writeln!(out, "- r{} {phase}: {built}", round.round);
+        }
+        for problem in round.log.pipeline_failures(pipeline_phases(run)) {
+            let _ = writeln!(out, "- **Fail** r{} {problem}", round.round);
+            failures.push(format!("{unit}: r{} {problem}", round.round));
         }
     }
-    let _ = writeln!(out, "Pipelines built after the load (exit test 7, by counts):\n");
-    if lines.is_empty() {
-        // A fight's bench logs a phase line and a counting walk its `zone walk` line; neither is missing.
-        let _ = writeln!(out, "- missing: no round logged its pipelines\n");
-    } else {
-        for line in lines {
-            let _ = writeln!(out, "- {line}");
-        }
-        let _ = writeln!(out);
-    }
+    let _ = writeln!(out);
 }
 
 fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, rounds: &Rounds) {
@@ -2443,9 +2471,8 @@ fn gather(
         if !status.complete() {
             continue;
         }
-        let Ok(text) = std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))) else {
-            continue;
-        };
+        let text =
+            std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))).unwrap_or_default();
         let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
         // A round of counts alone reads no time, so no load voids it. A sitting's first unit's start is held to the
         // manifest's bound; a later one's, and every end, to its kind's limit, which the window's calibrating
@@ -3974,6 +4001,42 @@ mod tests {
                 not_seen(sun, tier, &[("on", &rounds(&[&wet, &untimed]))], None).len(),
                 if tier.name.starts_with("desktop") { 3 } else { 0 }
             );
+        }
+    }
+
+    #[test]
+    fn pipeline_tables_hold_each_phase_and_counter_in_each_round() {
+        let batch = ScaleBench::parse(include_str!("../../../../bench/scale.ron")).unwrap();
+        for name in ["counted-day", "counted-ships", "counted-nature", "district-fight"] {
+            let run = batch.run(name).unwrap();
+            let phases = match name {
+                "counted-ships" => vec!["first"],
+                "district-fight" => vec!["first", "cpu", "gpu"],
+                _ => vec!["drawn"],
+            };
+            let rows = phases.iter().map(|&phase| {
+                let message = if phase == "drawn" { "zone walk".into() } else { format!("fight pipelines phase={phase}") };
+                format!("x INFO sapphire::sandbox: {message} first_use=0 frame_thread=0 frame_waits=0 rebuilt=0\n")
+            }).collect::<Vec<_>>();
+            let good = rows.concat();
+            let read = |second: &str| {
+                let mut failures = Vec::new();
+                let mut out = String::new();
+                pipelines(&mut out, &mut failures, run, &batch.tiers[0], &rounds(&[&good, second]), "");
+                assert!(out.contains("rebuilt 0"));
+                for failure in &failures {
+                    assert!(failure.contains(name) && failure.contains("r2"), "{failure}");
+                }
+                failures
+            };
+            assert!(read(&good).is_empty());
+            for row in &rows {
+                assert!(!read(&good.replace(row, "")).is_empty());
+            }
+            for field in ["first_use", "frame_thread", "frame_waits", "rebuilt"] {
+                let bad = good.replace(&format!("{field}=0"), &format!("{field}=1"));
+                assert_eq!(read(&bad).len(), phases.len());
+            }
         }
     }
 }

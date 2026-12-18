@@ -4717,6 +4717,65 @@ impl Content {
         }
     }
 
+    /// Waits across updates for the audio pack, cues and their sounds. Failed cues are skipped
+    /// before the read so a missing asset never starts a synchronous retry on the frame.
+    pub(crate) fn poll_zone_cues(
+        &mut self,
+        load: &mut ZoneResidency,
+    ) -> Option<Result<Vec<AssetId>, String>> {
+        if load.cues.is_none() {
+            match poll_pack(&mut self.server, AUDIO_PACK, &mut load.asked) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => return Some(Err(error)),
+            }
+            load.cues = Some(
+                load.ids
+                    .iter()
+                    .filter_map(|&id| self.server.load_with::<Cue>(id, LoadPriority::Prefetch).ok())
+                    .collect(),
+            );
+        }
+        let cues = load.cues.as_ref()?;
+        if !all_settled(&self.server, cues) {
+            return None;
+        }
+        if load.sounds.is_none() {
+            let mut ids = Vec::new();
+            for cue in cues {
+                if let Some(cue) = self.server.get(cue) {
+                    ids.extend(cue.to_owned_cue().sounds());
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            load.sounds = Some(
+                ids.into_iter()
+                    .filter_map(|id| self.server.load_with::<Sound>(id, LoadPriority::Prefetch).ok())
+                    .collect(),
+            );
+        }
+        let sounds = load.sounds.as_ref()?;
+        if !all_settled(&self.server, sounds) {
+            return None;
+        }
+        let ready_sound = |id: &AssetId| {
+            sounds.iter().any(|sound| sound.id() == *id && self.server.state(sound) == LoadState::Ready)
+        };
+        load.ids.retain(|id| {
+            let ready = cues
+                .iter()
+                .find(|cue| cue.id() == *id)
+                .and_then(|cue| self.server.get(cue))
+                .is_some_and(|cue| cue.to_owned_cue().sounds().iter().all(ready_sound));
+            if !ready {
+                tracing::warn!(target: LOG_TARGET, cue = %id, "a zone's ambience cue didn't load");
+            }
+            ready
+        });
+        Some(Ok(std::mem::take(&mut load.ids)))
+    }
+
     /// Whether asset `id` is resident in the asset server: loaded and ready.
     #[must_use]
     pub fn is_resident(&self, id: AssetId) -> bool {
@@ -5573,6 +5632,21 @@ pub fn newest_text<'a>(files: impl Iterator<Item = &'a PathBuf>) -> Option<Strin
     std::fs::read_to_string(files.max_by_key(modified)?).ok()
 }
 
+/// Holds a zone's ambient cues and their sounds until they're copied into a decode job.
+#[derive(Default)]
+pub(crate) struct ZoneResidency {
+    ids: Vec<AssetId>,
+    asked: bool,
+    cues: Option<Vec<Handle<Cue>>>,
+    sounds: Option<Vec<Handle<Sound>>>,
+}
+
+impl ZoneResidency {
+    pub(crate) fn new(ids: Vec<AssetId>) -> Self {
+        Self { ids, ..Self::default() }
+    }
+}
+
 /// A voice language's lines on their way to residency ([`Content::request_voice_language`], M6 U13b), the handles
 /// holding what's loaded so far.
 pub struct VoiceResidency {
@@ -5663,6 +5737,40 @@ mod voice_mount_tests {
             }
         });
         assert_eq!(counts.allocations, 0);
+    }
+
+    #[test]
+    fn zone_prefetch_waits_for_updates_and_leaves_only_the_missing_cue_out() {
+        use sapphire_assets::MemoryPackSource;
+        use sapphire_assets::cue::CueNode;
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        let [good, take, missing] = [12, 13, 14].map(|n| AssetId::from_bytes([n; 16]));
+        let source = MemoryPackSource::new();
+        let cue = Cue { play: CueNode::one_of(vec![take]), ..Cue::default() };
+        let sound =
+            Sound::from_vorbis(include_bytes!("../../../content/vo/en/perfect-dodge.ogg").to_vec()).unwrap();
+        let pack = vec![
+            PackAsset::encode(good, AssetKind::Cue, Codec::Lz4, &cue.to_cooked().unwrap(), vec![take], 3)
+                .unwrap(),
+            PackAsset::encode(take, AssetKind::Sound, Codec::Lz4, &sound.to_cooked().unwrap(), vec![], 3)
+                .unwrap(),
+        ];
+        source.insert(AUDIO_PACK, write_pack(pack).unwrap());
+        let mut content = new_renderer_tests::content_over(source);
+        let mut load = ZoneResidency::new(vec![missing, good]);
+        for _ in 0..8 {
+            assert!(content.poll_zone_cues(&mut load).is_none());
+        }
+        for _ in 0..2_000 {
+            content.server.update();
+            if let Some(result) = content.poll_zone_cues(&mut load) {
+                assert_eq!(result.unwrap(), [good]);
+                assert!(content.is_resident(take));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        panic!("audio pack did not settle");
     }
 
     /// A residency asks for a pack never asked for, waits on one mounting, and asks again for one that failed

@@ -102,7 +102,7 @@ use sapphire_world::weather::lightning::{MAX_THUNDERS, Thunder};
 use sapphire_zone::CookedZoneSounds;
 
 use crate::LOG_TARGET;
-use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency};
+use crate::content::{BASE_VOICE_LANGUAGE, Content, VoiceResidency, ZoneResidency};
 use crate::scene::Scene;
 
 pub mod ambience;
@@ -532,7 +532,7 @@ impl DeviceAudio {
 
     /// Follows the zone on stage (M6 U7, after its review): on the frame a zone arrives (a reload, or the first after
     /// the device opened) or a zone coming is read (a trip's, M6 line 51: `Scene::coming_sounds`) whose ambience
-    /// names cues the mixer hasn't, reads them and starts their decode on the warm-up pool; on the frame that takes
+    /// names cues the mixer hasn't, requests them. Once resident they decode on the warm-up pool. On the frame that takes
     /// them, adds them. Until then those cues play nothing and take no place, so a trip's zone plays its ambience
     /// from its arrival. A cue that doesn't read or decode is logged, the rest play, and it's asked for again after a
     /// wait. A zone's cues stay loaded while it's on stage or coming, and the thunder while the weather may strike;
@@ -547,15 +547,14 @@ impl DeviceAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
-        let sounds = scene.sound().ambience;
-        follow_zone(
+        follow_resident(
             &mut self.system,
             &mut self.ambience_streams,
             &mut self.zone_cues,
-            sounds.as_ref(),
-            scene.coming_sounds(),
-            scene.may_thunder(),
-            |missing| begin_zone_cues(&missing, content, renderer, gpu),
+            scene,
+            content,
+            renderer,
+            gpu,
         )
     }
 
@@ -1186,7 +1185,7 @@ fn read(
         cues,
         score,
         voices,
-        line_cues,
+        optional: line_cues,
         lines_unloaded,
         mix,
         kept,
@@ -1287,8 +1286,8 @@ struct Read {
     cues: Vec<ReadCue>,
     score: Option<ReadScore>,
     voices: Vec<VoiceLines>,
-    /// The cues of `cues` only a voice line uses, sorted: one whose sound won't decode leaves its lines out (M6 Z3).
-    line_cues: Vec<AssetId>,
+    /// Cues to skip on a decode failure, sorted: a line's alone, or background ambience arriving mid-trip.
+    optional: Vec<AssetId>,
     /// The lines left out of `voices` because their cue didn't load (M6 Z3).
     lines_unloaded: u64,
     mix: Option<Mix>,
@@ -1355,7 +1354,7 @@ impl Read {
                 score.as_mut(),
                 &mut voices,
                 &mut mouths,
-                &self.line_cues,
+                &self.optional,
                 &failed,
             )?;
         let loaded = Loaded {
@@ -1395,7 +1394,7 @@ impl Read {
     }
 }
 
-/// Takes the cues of `line_cues` that play a sound of `failed` (sounds that didn't decode) out of `cues`, and their
+/// Takes the cues of `optional` that play a sound of `failed` (sounds that didn't decode) out of `cues`, and their
 /// lines out of `voices` (M6 Z3): how many lines went. Each sound a cue taken out brought that a cue kept plays goes
 /// to that cue, or to the score's stems if it's a stem (read with the cue, which is read first); the rest, and the
 /// failed sounds' mouths, go. An error, the sound's, if the score or any other cue plays one: a broken effect or score
@@ -1405,7 +1404,7 @@ fn leave_out_undecoded(
     mut score: Option<&mut LoadedScore>,
     voices: &mut [VoiceLines],
     mouths: &mut HashMap<AssetId, MouthCurve>,
-    line_cues: &[AssetId],
+    optional: &[AssetId],
     failed: &[(AssetId, String)],
 ) -> Result<u64, String> {
     if failed.is_empty() {
@@ -1420,14 +1419,14 @@ fn leave_out_undecoded(
     let mut left_out = Vec::new();
     for (id, cue, _) in cues.iter() {
         if let Some((_, error)) = plays_failed(&cue.sounds()) {
-            if line_cues.binary_search(id).is_err() {
+            if optional.binary_search(id).is_err() {
                 return Err(error.clone());
             }
             tracing::warn!(
                 target: LOG_TARGET,
                 cue = %id,
                 %error,
-                "a voice line's sound didn't decode: its lines fall back to the base language or their captions"
+                "an optional cue's sound didn't decode: leaving the cue out"
             );
             left_out.push(*id);
         }
@@ -1670,6 +1669,7 @@ struct ZoneCues {
     /// Those of them no zone followed names any more (M6 line 51), each let go of once no voice plays it, so a bed
     /// fading out fades to its end.
     leaving: Vec<AssetId>,
+    residing: Option<(ZoneResidency, mpsc::Sender<Result<Loaded, String>>)>,
     decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
     wait: u32,
     backoff: u32,
@@ -1684,6 +1684,7 @@ impl ZoneCues {
             strikes: false,
             held,
             leaving: Vec::new(),
+            residing: None,
             decoding: None,
             wait: 0,
             backoff: ZONE_CUES_RETRY,
@@ -1721,71 +1722,60 @@ pub(crate) fn ambience_cues<'a>(
     cues
 }
 
-/// Reads `missing`'s cues on this frame, as [`SoundsLoad::begin`] reads a show's (a few milliseconds, the frame a
-/// zone arrives; the time is logged), and decodes them on the warm-up pool. They're read together, so a sound two of
-/// them share is read once and held by one rule ([`sound_uses`]); if that read fails, each is read and decoded
-/// alone, so one that can't be keeps none of the others from playing: each failure is logged, and the load is an
-/// error only if none could be read, or none decoded.
-fn begin_zone_cues(
-    missing: &ShowSounds,
+/// Keep the same receiver from the first request until decode finishes. On a failed read, the
+/// receiver delivers the error through the same retry path as a failed decode.
+fn follow_resident<B: AudioBackend>(
+    system: &mut AudioSystem<B>,
+    streams: &mut Vec<AssetId>,
+    follow: &mut ZoneCues,
+    scene: &Scene,
     content: &mut Content,
     renderer: &mut Renderer,
     gpu: &GpuContext,
-) -> Result<mpsc::Receiver<Result<Loaded, String>>, AppInitError> {
-    let reads = match read(missing, content, None, None, renderer, gpu) {
-        Ok(read) => vec![read],
-        Err(error) => {
-            tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't read together: reading each cue alone");
-            let mut reads = Vec::with_capacity(missing.ambience.len());
-            for &cue in &missing.ambience {
-                let one = ShowSounds { ambience: vec![cue], ..ShowSounds::default() };
-                match read(&one, content, None, None, renderer, gpu) {
-                    Ok(read) => reads.push(read),
-                    Err(error) => {
-                        tracing::warn!(target: LOG_TARGET, %cue, %error, "a zone's ambience cue didn't read")
-                    }
-                }
+) -> Result<(), AppInitError> {
+    if let Some((mut held, sender)) = follow.residing.take() {
+        let Some(ready) = content.poll_zone_cues(&mut held) else {
+            follow.residing = Some((held, sender));
+            return Ok(());
+        };
+        // No server update between checking residency and copying the assets. Releasing these handles
+        // first lets read unload the cooked copies of streamed sounds once it has copied them.
+        drop(held);
+        let read = ready.and_then(|ambience| {
+            if ambience.is_empty() {
+                return Err("none of a zone's ambience cues could be read".to_owned());
             }
-            reads
-        }
-    };
-    let took: Duration = reads.iter().map(|read| read.took).sum();
-    tracing::info!(
-        target: LOG_TARGET,
-        cues = missing.ambience.len(),
-        read = reads.len(),
-        ?took,
-        "a zone's ambience read on the frame"
-    );
-    if reads.is_empty() {
-        return Err(AppInitError::msg("none of a zone's ambience cues could be read"));
-    }
-    let (sender, decoding) = mpsc::channel();
-    sapphire_jobs::spawn_warm_up(move || {
-        let _ = sender.send(decode_each(reads));
-    });
-    Ok(decoding)
-}
-
-/// Each of `reads` decoded, and what decoded joined in one: the failures logged, and an error only if none decoded.
-fn decode_each(reads: Vec<Read>) -> Result<Loaded, String> {
-    let mut joined: Option<Loaded> = None;
-    let mut failed = None;
-    for read in reads {
-        match read.decode() {
-            Ok(loaded) => {
-                joined = Some(match joined.take() {
-                    Some(joined) => joined.join(loaded),
-                    None => loaded,
+            let sounds = ShowSounds { ambience, ..ShowSounds::default() };
+            read(&sounds, content, None, None, renderer, gpu).map_err(|error| error.to_string())
+        });
+        match read {
+            Ok(mut read) => {
+                read.optional.clone_from(&read.ambience);
+                sapphire_jobs::spawn_warm_up(move || {
+                    let _ = sender.send(read.decode());
                 });
             }
             Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience cue didn't decode");
-                failed = Some(error);
+                let _ = sender.send(Err(error));
             }
         }
     }
-    joined.ok_or_else(|| failed.unwrap_or_else(|| "a zone's ambience had no cues to decode".to_owned()))
+    let mut requested = None;
+    follow_zone(
+        system,
+        streams,
+        follow,
+        scene.sound().ambience.as_ref(),
+        scene.coming_sounds(),
+        scene.may_thunder(),
+        |missing| {
+            let (sender, receiver) = mpsc::channel();
+            requested = Some((ZoneResidency::new(missing.ambience), sender));
+            Ok(receiver)
+        },
+    )?;
+    follow.residing = requested;
+    Ok(())
 }
 
 /// [`DeviceAudio::follow_zone`] for `system`, whose ambience's streamed cues are `streams`: the decode in flight
@@ -1940,19 +1930,6 @@ struct Loaded {
 }
 
 impl Loaded {
-    /// `other`'s cues, mouths and ambience cues joined to these: a zone's ambience, read and decoded a
-    /// cue at a time ([`decode_each`]), which brings no score, voice lines or mix.
-    fn join(mut self, other: Self) -> Self {
-        self.cues.extend(other.cues);
-        self.lines_unloaded += other.lines_unloaded;
-        self.mouths.extend(other.mouths);
-        self.kept += other.kept;
-        self.ambience.extend(other.ambience);
-        self.ambience.sort_unstable();
-        self.ambience.dedup();
-        self
-    }
-
     /// Every sound, the cues' and then the stems'.
     fn sounds(&self) -> impl Iterator<Item = &Held> {
         let cues = self.cues.iter().flat_map(|(_, _, sounds)| sounds);
@@ -2114,10 +2091,19 @@ impl OfflineAudio {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
-        self.follow_with(scene, |missing| begin_zone_cues(&missing, content, renderer, gpu))
+        follow_resident(
+            &mut self.system,
+            &mut self.ambience_streams,
+            &mut self.zone_cues,
+            scene,
+            content,
+            renderer,
+            gpu,
+        )
     }
 
     /// [`Self::follow_zone`] with `begin` reading the cues missing, as a test lands them.
+    #[cfg(test)]
     fn follow_with(
         &mut self,
         scene: &Scene,
@@ -2637,7 +2623,7 @@ mod tests {
                 cues: cues.to_vec(),
                 score: None,
                 voices: tables.to_vec(),
-                line_cues,
+                optional: line_cues,
                 lines_unloaded: 0,
                 mix: None,
                 kept: 0,

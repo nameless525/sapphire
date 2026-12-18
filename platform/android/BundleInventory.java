@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 class BundleInventory {
@@ -68,6 +69,11 @@ class BundleInventory {
                 String name = entry.getName().substring(prefix.length());
                 if (!name.equals("NOTICES.txt") && !name.startsWith("content/")) continue;
                 if (!expected.remove(name)) throw new IOException(archive + ": unexpected " + name);
+                // Installed pack reads seek to compressed blocks inside the pack.
+                if (prefix.equals("assets/") && name.endsWith(".spack")
+                        && entry.getMethod() != ZipEntry.STORED) {
+                    throw new IOException(archive + ": compressed pack " + name);
+                }
                 try (var source = Files.newInputStream(assets.resolve(name));
                      var actual = zip.getInputStream(entry)) {
                     int count;

@@ -141,6 +141,7 @@ pub(super) fn section(
     inputs: &super::Inputs<'_>,
     units: &[Unit],
     statuses: &std::collections::BTreeMap<&str, Option<Status>>,
+    devices: &super::DeviceRounds,
 ) {
     let manifest = inputs.manifest;
     let _ = writeln!(out, "## Verdicts\n");
@@ -157,6 +158,8 @@ pub(super) fn section(
     let _ = writeln!(out, "| Exit test | Tier | Verdict | Judged here | Why |");
     let _ = writeln!(out, "|---|---|---|---|---|");
     let mut beside = Vec::new();
+    let device_table: Vec<_> =
+        (0..manifest.devices.len()).flat_map(|device| device_rows(manifest, devices, device)).collect();
     for (test, judged_here, elsewhere) in TESTS {
         for (tier_index, tier) in manifest.tiers.iter().enumerate() {
             let mut findings = Findings::default();
@@ -189,7 +192,7 @@ pub(super) fn section(
                             ));
                             continue;
                         }
-                        let rounds = gather(inputs, units, statuses, run_index, tier_index, variant, None);
+                        let rounds = gather(inputs, units, statuses, run_index, tier_index, variant);
                         findings.absorb(judge(test, run, &name, tier, &rounds));
                     }
                 }
@@ -225,22 +228,18 @@ pub(super) fn section(
                 if why.is_empty() { String::new() } else { short(&why) }
             );
         }
-        for device in 0..manifest.devices.len() {
-            for row in device_rows(inputs, units, statuses, device).into_iter().filter(|row| row.test == test)
-            {
-                if row.failed {
-                    failures.extend(
-                        row.why.iter().map(|what| format!("exit test {test} on {}: {what}", row.tier)),
-                    );
-                }
-                let _ = writeln!(
-                    out,
-                    "| {test} | {} | {} | {judged_here} | {} |",
-                    row.tier,
-                    if row.failed { "**fail**" } else { row.verdict },
-                    short(&row.why)
-                );
+        for row in device_table.iter().filter(|row| row.test == test) {
+            if row.failed {
+                failures
+                    .extend(row.why.iter().map(|what| format!("exit test {test} on {}: {what}", row.tier)));
             }
+            let _ = writeln!(
+                out,
+                "| {test} | {} | {} | {judged_here} | {} |",
+                row.tier,
+                if row.failed { "**fail**" } else { row.verdict },
+                short(&row.why)
+            );
         }
     }
     let _ = writeln!(out);
@@ -275,12 +274,10 @@ impl DeviceRow {
 /// Device `device`'s verdicts (by its index): one for each exit test a run on it serves and each tier it walks,
 /// by the same rules as this Mac's, from its own units. A tier with no unit complete is "not run".
 pub(super) fn device_rows(
-    inputs: &super::Inputs<'_>,
-    units: &[Unit],
-    statuses: &std::collections::BTreeMap<&str, Option<Status>>,
+    manifest: &crate::scale::manifest::ScaleBench,
+    devices: &super::DeviceRounds,
     device: usize,
 ) -> Vec<DeviceRow> {
-    let manifest = inputs.manifest;
     let about = &manifest.devices[device].about;
     let mut rows = Vec::new();
     for (test, judged_here, _) in TESTS {
@@ -304,9 +301,9 @@ pub(super) fn device_rows(
             let mut findings = Findings::default();
             let mut ran = false;
             for (run_index, run) in walks {
-                let rounds = gather(inputs, units, statuses, run_index, tier_index, None, Some(device));
+                let rounds = &devices[&(device, run_index, tier_index)];
                 ran |= !rounds.rounds.is_empty();
-                findings.absorb(judge(test, run, &run.name, tier, &rounds));
+                findings.absorb(judge(test, run, &run.name, tier, rounds));
             }
             let verdict = Verdict::of(&findings);
             let (text, why) = match (ran, &verdict) {
@@ -1586,9 +1583,8 @@ mod tests {
         let units = manifest.every_unit(None);
         let verdicts = |log: String| {
             std::fs::write(out.join(format!("{unit}.log")), log).unwrap();
-            let statuses: std::collections::BTreeMap<&str, Option<Status>> =
-                units.iter().map(|unit| (unit.name.as_str(), Status::read(&out, &unit.name))).collect();
-            device_rows(&inputs, &units, &statuses, device)
+            let (_, devices) = super::super::checked_units(&out, &units, &mut Vec::new());
+            device_rows(&manifest, &devices, device)
                 .into_iter()
                 .map(|row| (row.test, row.tier, row.verdict))
                 .collect::<Vec<_>>()
@@ -1607,9 +1603,9 @@ mod tests {
         // This Mac's exit test 2 on Mobile-High reads its own runs, none of them made here.
         let mut text = String::new();
         let mut failures = Vec::new();
-        let statuses =
-            units.iter().map(|unit| (unit.name.as_str(), Status::read(&out, &unit.name))).collect();
-        section(&mut text, &mut failures, &inputs, &units, &statuses);
+        let (statuses, devices) = super::super::checked_units(&out, &units, &mut failures);
+        std::fs::remove_file(out.join(format!("{unit}.log"))).unwrap();
+        section(&mut text, &mut failures, &inputs, &units, &statuses, &devices);
         let mac = text.lines().find(|line| line.starts_with("| 2 | Mobile-High | ")).expect(&text);
         assert!(mac.contains("not judged here") && !mac.contains("device-streaming"), "{mac}");
         assert!(text.contains(&format!("| 2 | {} | **fail** |", android("Mobile-High"))), "{text}");

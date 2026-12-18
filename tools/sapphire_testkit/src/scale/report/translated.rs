@@ -167,7 +167,7 @@ pub(super) fn section(
             if !run.on(&tier.name) || !run.devices.is_empty() || !run.timed {
                 continue;
             }
-            let read = |variant| gather(inputs, units, statuses, run_index, tier_index, variant, None);
+            let read = |variant| gather(inputs, units, statuses, run_index, tier_index, variant);
             let mut judged: Vec<(Option<&str>, Vec<Line>)> = Vec::new();
             // A probe whose subject didn't draw fails on its lines too (its note says why, and fails the report).
             let counted = super::companion(inputs, units, statuses, run, tier);

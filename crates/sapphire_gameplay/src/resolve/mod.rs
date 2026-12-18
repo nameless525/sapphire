@@ -149,7 +149,7 @@ use sapphire_core::Name;
 use sapphire_ecs::prelude::*;
 use sapphire_math::{Vec3, det};
 use sapphire_moves::{Attack, MoveSet, Reactions, Weight};
-use sapphire_time::SimTime;
+use sapphire_time::{SimDuration, SimTime};
 
 pub(crate) use self::dodge::fire_perfect_dodges;
 pub(crate) use self::fighter::Slide;
@@ -387,7 +387,7 @@ pub(crate) fn publish_hit_cues(
     world_clock: Res<'_, WorldClock>,
     table: Res<'_, ActorTable>,
     library: Res<'_, MoveLibrary>,
-    runners: Query<'_, '_, &MoveRunner>,
+    runners: Query<'_, '_, (&MoveRunner, &EntityClock)>,
     mut cues: ResMut<'_, CueQueue>,
 ) {
     let tick = world_clock.0.ticks();
@@ -417,11 +417,21 @@ pub(crate) fn publish_hit_cues(
         }
         // Each named phase it crossed, as the target's own cue: what a boss's music and screen hang on.
         let (from, to) = hit.phases;
-        let target_set = table.entity(event.target).and_then(|entity| runners.get(entity).ok()?.set());
-        let mind = target_set.and_then(|set| library.mind(set));
+        if from == to {
+            continue;
+        }
+        let Some((runner, clock)) = table.entity(event.target).and_then(|entity| runners.get(entity).ok())
+        else {
+            continue;
+        };
+        let mind = runner.set().and_then(|set| library.mind(set));
         let crossed = mind.and_then(|mind| mind.phases().get(usize::from(from)..usize::from(to)));
+        // The phase changes at resolution, on the target's clock at the end of this step.
+        let local_time = clock.0.now();
+        let move_time =
+            runner.running.map_or(SimDuration::ZERO, |running| local_time.since(running.started_at));
         for name in crossed.unwrap_or_default().iter().filter_map(|phase| phase.name()) {
-            cues.push(CueEvent { actor: event.target, hit: None, ..cue(name) });
+            cues.push(CueEvent { actor: event.target, cue: name, tick, local_time, move_time, hit: None });
         }
     }
 }

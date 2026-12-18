@@ -457,6 +457,24 @@ fn nobody_attacks_in_the_water() {
     assert_eq!(mode(&sim, actor), TraversalMode::Swimming);
 }
 
+#[test]
+fn a_held_attack_cannot_fire_between_presses_in_the_water() {
+    let moves = heroine_moves(&[(
+        r#"(intent: "light", move: "light_1")"#,
+        r#"(intent: "light", move: "light_1", when: Held)"#,
+    )]);
+    let (mut sim, actors) = swimmers(moves, Vec3::new(0.0, 0.5, 0.0), 0.0, 1);
+    idle(&mut sim, 120);
+    let actor = actors[0];
+    for _ in 0..30 {
+        step(&mut sim, actor, Buttons::LIGHT, Stick::CENTER);
+        assert_eq!(mode(&sim, actor), TraversalMode::Swimming);
+        let view = sim.actor(actor).unwrap();
+        assert_eq!(view.moves.started, 0);
+        assert!(view.moves.volumes.iter().next().is_none());
+    }
+}
+
 /// Nor does a swing she comes in on play on, or land (M6 A19): run off the deck and jumped, with light pressed
 /// 34 ticks after the jump, as she falls, the swing's drive takes gravity, so she enters the water swinging, 41
 /// ticks after the jump, on the swing's first instant with its blade out (its 7th tick). The swing ends as she

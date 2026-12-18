@@ -63,7 +63,7 @@ pub struct HitCue {
 /// A presentation event, with exactly when it happened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CueEvent {
-    /// Whose it is: the mover's, a hit's attacker or a perfect dodge's dodger.
+    /// The mover, attacker, dodger, or target whose phase changed at the end of this step.
     pub actor: ActorId,
     /// What it is: E3's table says what that means.
     pub cue: Name,

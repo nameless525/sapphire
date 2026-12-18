@@ -121,6 +121,20 @@ fn the_hit_that_crosses_a_phase_changes_the_brain_it_names_and_says_its_name() {
 }
 
 #[test]
+fn a_phase_cue_uses_the_idle_targets_clock_at_resolution() {
+    let mut floor = Floor::new();
+    let boss = floor.spawn(floor.boss, 0.0, SIDE_A);
+    for _ in 0..120 {
+        floor.sim.step(&TickActions::NEUTRAL);
+    }
+    floor.hit(boss);
+    let cue = floor.sim.cues().find(|cue| cue.cue == Name::new("enraged")).unwrap();
+    assert_eq!(cue.actor, boss);
+    assert_eq!(cue.local_time, floor.sim.actor(boss).unwrap().clock_now);
+    assert_eq!(cue.move_time, sapphire_time::SimDuration::ZERO);
+}
+
+#[test]
 fn a_fighter_given_a_brain_past_a_phase_gets_the_brain_it_names() {
     let mut floor = Floor::new();
     let boss = floor.spawn(floor.boss, 0.0, SIDE_A);

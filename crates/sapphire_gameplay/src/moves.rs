@@ -854,7 +854,16 @@ pub(crate) fn settle_cancels(
             dodge_widen: widths.widths_for(*assist, brains.get(entity).ok()).dodge,
         };
         let frozen = clock.0.last_delta() == SimDuration::ZERO;
-        settle(stage, set, &mut runner, &mut ring, &mut fighter, clock.0.now(), frozen);
+        // Holds are sampled even on steps with no buffered presses. Preserve that reading for
+        // replay, but expose neither holds nor presses to ordinary starts in the water.
+        let mut empty;
+        let intents = if swimming {
+            empty = IntentRing::default();
+            &mut empty
+        } else {
+            &mut *ring
+        };
+        settle(stage, set, &mut runner, intents, &mut fighter, clock.0.now(), frozen);
         if runner.counter.is_some_and(|counter| counter.closes <= clock.0.now()) {
             runner.counter = None;
         }

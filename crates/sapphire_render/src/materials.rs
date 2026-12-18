@@ -771,7 +771,7 @@ impl Materials {
         self.families.iter().map(|family| family.mirror.len() as u64 - free(family)).sum()
     }
 
-    pub(crate) fn growths(&self) -> crate::buffer::GrowthStats {
+    pub(crate) fn growths(&self) -> buffer::GrowthStats {
         self.families.iter().map(|family| family.buffer.growths()).sum()
     }
 

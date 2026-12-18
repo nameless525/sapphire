@@ -675,6 +675,9 @@ impl App for SandboxApp {
     }
 
     fn iterate(&mut self, platform: &mut Platform) -> AppControl {
+        if self.frame_limit == Some(0) {
+            return AppControl::Exit;
+        }
         let measured = self.real.update();
         // Where vsyncs start frames (iOS's display link, Android's frame limiter), the frame's time
         // is its interval in whole vsyncs, so steady frames run whole fixed steps whatever the

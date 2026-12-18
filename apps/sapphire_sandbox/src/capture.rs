@@ -92,8 +92,12 @@ impl Sequence<'_> {
     /// so the last always is, and the frames are evenly apart. A frame before the first that plays (the overlay's
     /// warm-up) isn't.
     fn kept(&self, before: u32) -> Option<PathBuf> {
-        let back = before * self.step;
-        (before < self.count && back.is_multiple_of(self.every.get())).then(|| self.frame(self.ticks - back))
+        if before >= self.count {
+            return None;
+        }
+        let back = before.checked_mul(self.step)?;
+        let tick = self.ticks.checked_sub(back)?;
+        back.is_multiple_of(self.every.get()).then(|| self.frame(tick))
     }
 
     /// A frame beside the capture, numbered as this sequence's are, that it won't write over: another run's, which a
@@ -835,6 +839,8 @@ mod tests {
         assert_eq!(kept(7, 90, (2, 6), 6), named(&[78, 84, 90]), "by tick, not by frame");
         assert_eq!(kept(4, 90, (1, 1), 3), named(&[87, 88, 89, 90]), "every frame");
         assert_eq!(kept(4, 90, (1, 2), 8), named(&[88, 90]), "none of the overlay's warm-up");
+        let step = 1 << 29;
+        assert_eq!(kept(2, step, (step, step), OVERLAY_WARMUP_FRAMES), named(&[0, step]));
     }
 
     /// A folder that holds frames of this name that a sequence wouldn't write over stops it, naming the first (M6

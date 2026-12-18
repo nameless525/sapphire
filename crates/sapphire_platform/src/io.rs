@@ -149,7 +149,7 @@ impl ContentFs {
         if cfg!(target_os = "android") {
             return ContentReader::stream(self.open(path)?).map_err(read_error);
         }
-        ContentReader::file(opened(File::open(format!("{}{path}", self.root())))?).map_err(read_error)
+        ContentReader::file(opened(File::open(self.root_path().join(path)))?).map_err(read_error)
     }
 
     /// Where the content file `path` is a plain file on the device's filesystem, if it is: the file a patch placed
@@ -160,7 +160,7 @@ impl ContentFs {
         if let Some(file) = self.file_over(path) {
             return Some(file.to_owned());
         }
-        (!cfg!(target_os = "android")).then(|| std::path::PathBuf::from(format!("{}{path}", self.root())))
+        (!cfg!(target_os = "android")).then(|| self.root_path().join(path))
     }
 }
 
@@ -437,7 +437,7 @@ mod tests {
                 std::env::temp_dir().join(format!("sapphire_platform_io_{name}_{}", std::process::id()));
             std::fs::create_dir_all(&dir).expect("create temp content dir");
             std::fs::write(dir.join("data.bin"), Self::bytes()).expect("write temp content file");
-            let fs = ContentFs::new(dir.to_string_lossy().into_owned());
+            let fs = ContentFs::new(&dir);
             Self { dir, fs }
         }
 

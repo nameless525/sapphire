@@ -1,7 +1,7 @@
 //! Read-only access to packaged content, and to the files a patch placed over it.
 
 use std::collections::BTreeMap;
-use std::ffi::c_void;
+use std::ffi::{CString, c_void};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
@@ -60,18 +60,24 @@ pub enum ContentError {
 /// Opening files is safe from any thread, so the IO thread can share a clone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentFs {
-    /// SDL path prefix, always ending in a separator.
+    /// Keep the filesystem path distinct from the printable prefix used by diagnostics.
+    root_path: PathBuf,
     root: String,
     /// Files placed over the root's, by content path: absolute paths.
     over: Arc<BTreeMap<String, PathBuf>>,
 }
 
 impl ContentFs {
-    pub(crate) fn new(mut root: String) -> Self {
-        if !root.ends_with(std::path::is_separator) {
-            root.push('/');
+    pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
+        let mut root = root.into();
+        if root.as_os_str().is_empty() {
+            root.push(".");
         }
-        Self { root, over: Arc::default() }
+        let mut display = root.to_str().map_or_else(|| format!("{root:?}"), str::to_owned);
+        if !display.ends_with(std::path::is_separator) {
+            display.push('/');
+        }
+        Self { root_path: root, root: display, over: Arc::default() }
     }
 
     /// The same content with `files` placed over it: each content path (`shared.spack`, `release.smanifest`,
@@ -95,7 +101,7 @@ impl ContentFs {
             }
             over.insert(path, file);
         }
-        Ok(Self { root: self.root.clone(), over: Arc::new(over) })
+        Ok(Self { over: Arc::new(over), ..self.clone() })
     }
 
     /// The file placed over `path`, if one is.
@@ -110,20 +116,36 @@ impl ContentFs {
         !self.over.is_empty()
     }
 
-    /// The root SDL resolves content paths against: a directory on desktop and iOS, an
-    /// APK-asset-relative prefix on Android.
+    /// The content root for diagnostics, with a trailing separator. Native paths that
+    /// cannot be represented as UTF-8 appear escaped here. Reads use [`Self::root_path`].
     pub fn root(&self) -> &str {
         &self.root
+    }
+
+    /// The native directory on desktop and iOS, or the APK asset prefix on Android.
+    pub fn root_path(&self) -> &Path {
+        &self.root_path
     }
 
     /// Opens a content file for streaming reads.
     pub fn open(&self, path: &str) -> Result<ContentFile, ContentError> {
         validate_path(path)?;
-        let full = match self.file_over(path) {
-            // An absolute path, which SDL opens as a plain file everywhere, Android included.
-            Some(file) => sdl::c_string_lossy(&file.to_string_lossy()),
-            None => sdl::c_string_lossy(&format!("{}{path}", self.root)),
-        };
+        let full = self.file_over(path).map_or_else(|| self.root_path.join(path), Path::to_owned);
+        // SDL_IOFromFile passes Unix paths to fopen unchanged. Windows converts from UTF-8.
+        #[cfg(unix)]
+        let bytes = std::os::unix::ffi::OsStrExt::as_bytes(full.as_os_str());
+        #[cfg(not(unix))]
+        let bytes = full
+            .to_str()
+            .ok_or_else(|| ContentError::InvalidPath {
+                path: path.to_owned(),
+                reason: "SDL needs a Unicode file path",
+            })?
+            .as_bytes();
+        let full = CString::new(bytes).map_err(|_| ContentError::InvalidPath {
+            path: path.to_owned(),
+            reason: "file path contains a NUL",
+        })?;
         // SAFETY: both arguments are valid C strings; SDL_IOFromFile is safe to call
         // from any thread.
         let stream = unsafe { SDL_IOFromFile(full.as_ptr(), c"rb".as_ptr()) };
@@ -274,19 +296,19 @@ pub(crate) fn warm_up() {
 }
 
 /// The default content root for this platform (see [`ContentFs`]).
-pub(crate) fn default_root(base_path: Option<String>) -> String {
+pub(crate) fn default_root(base_path: Option<PathBuf>) -> PathBuf {
     if cfg!(target_os = "android") {
-        return String::from("content/");
+        return PathBuf::from("content/");
     }
     // An empty override is ignored rather than turned into the filesystem root.
     if !cfg!(target_os = "ios")
         && let Some(dir) = std::env::var_os(CONTENT_DIR_ENV).filter(|dir| !dir.is_empty())
     {
-        return dir.to_string_lossy().into_owned();
+        return PathBuf::from(dir);
     }
     // An unknown base path leaves a relative root, which SDL resolves against the
     // working directory.
-    format!("{}content/", base_path.unwrap_or_default())
+    base_path.unwrap_or_default().join("content/")
 }
 
 #[cfg(test)]
@@ -381,7 +403,7 @@ mod tests {
         std::fs::create_dir_all(&root).expect("content directory");
         std::fs::write(root.join("data.bin"), b"child").expect("child");
         std::fs::write(dir.join(r"content\data.bin"), b"sibling").expect("sibling");
-        let fs = ContentFs::new(root.to_string_lossy().into_owned());
+        let fs = ContentFs::new(&root);
         assert_eq!(fs.read("data.bin").expect("stream"), b"child");
         let mut bytes = [0; 5];
         fs.open_reader("data.bin").expect("reader").read_exact_at(0, &mut bytes).expect("positioned");
@@ -395,7 +417,7 @@ mod tests {
         std::fs::create_dir_all(dir.join("sub")).expect("create temp content dir");
         std::fs::write(dir.join("sub/data.bin"), b"0123456789").expect("write temp content file");
 
-        let fs = ContentFs::new(dir.to_string_lossy().into_owned());
+        let fs = ContentFs::new(&dir);
         assert_eq!(fs.read("sub/data.bin").expect("read"), b"0123456789");
 
         let mut file = fs.open("sub/data.bin").expect("open");
@@ -422,7 +444,7 @@ mod tests {
         std::fs::write(dir.join("root/documents/menus.ron"), b"shipped menus").expect("write");
         std::fs::write(dir.join("patch/0a1b"), b"patched pack").expect("write");
 
-        let shipped = ContentFs::new(dir.join("root").to_string_lossy().into_owned());
+        let shipped = ContentFs::new(dir.join("root"));
         let patched = shipped
             .with_files_over([("shared.spack".to_owned(), dir.join("patch/0a1b"))])
             .expect("a pack placed over");

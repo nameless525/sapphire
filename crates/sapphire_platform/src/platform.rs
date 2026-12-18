@@ -129,7 +129,20 @@ impl Platform {
         let user_dir = dirs::user_dir(metadata)?;
         let cache_dir = dirs::cache_dir(metadata)?;
         // SAFETY: SDL_GetBasePath returns null or a string SDL caches for the process.
-        let base_path = unsafe { sdl::borrowed_string(SDL_GetBasePath()) };
+        let base = unsafe { SDL_GetBasePath() };
+        let base_path = if base.is_null() {
+            None
+        } else {
+            // SAFETY: the non-null base path is NUL-terminated and valid for the process.
+            let path = unsafe { std::ffi::CStr::from_ptr(base) };
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                Some(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
+            }
+            #[cfg(not(unix))]
+            path.to_str().ok().map(PathBuf::from)
+        };
         let content = ContentFs::new(content::default_root(base_path));
         content::warm_up();
         let system_info = SystemInfo::query();

@@ -1308,6 +1308,26 @@ fn a_grip_moving_under_a_frozen_clock_has_its_own_key() {
 // Everything together.
 
 #[test]
+fn disconnected_bones_do_not_participate_in_ik() {
+    let pose = pose();
+    let bound = |bone, joint| {
+        let mut bones = bones();
+        bones.iter_mut().find(|(name, _)| *name == bone).unwrap().1 = joint;
+        IkRig::new(&pose, &bones, Vec3::ZERO, None, 0.0)
+    };
+    assert!(bound(HumanBone::LeftLowerArm, RIGHT_LOWER_ARM).arms.is_none());
+    assert!(bound(HumanBone::LeftLowerLeg, LEFT_FOOT).legs.is_none());
+    // Helper joints on the way to the ankle are allowed.
+    assert!(bound(HumanBone::LeftUpperLeg, HIPS).legs.is_some());
+    let legs = bound(HumanBone::LeftToes, RIGHT_TOES).legs.unwrap();
+    assert_eq!(legs[0].toes, None);
+    let look = bound(HumanBone::Neck, RIGHT_LOWER_ARM).look.unwrap();
+    assert_eq!(look.neck, None);
+    assert_eq!(look.chain.len(), 2);
+    assert!((look.chain.iter().map(|entry| entry.1).sum::<f32>() - 1.0).abs() < 1e-6);
+}
+
+#[test]
 fn a_rig_without_some_bones_does_what_it_can() {
     let mut pose = pose();
     let few = [(HumanBone::Head, HEAD), (HumanBone::Hips, HIPS)];

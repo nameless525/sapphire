@@ -473,8 +473,6 @@ pub fn follow_photo<H: FrameHooks<GameShow>>(
         }
     } else if picture && let Some((pictures, size)) = pictures {
         let scale = picture_scale(Os::CURRENT);
-        // The picture is a frame of its own, so it settles as the window's frames do.
-        stage.renderer.settle_eye();
         let taken = take_picture(stage, alpha, size, scale);
         let Some(photo) = stage.show.photo.as_deref_mut() else { return };
         match taken {
@@ -614,13 +612,22 @@ pub fn take_picture<H: FrameHooks<GameShow>>(
     if pinned < 1.0 {
         tracing::info!(target: LOG_TARGET, width, height, scale = pinned, "the picture is drawn smaller and upscaled");
     }
+    let settle = stage.show.shows_photo_mode();
     stage.show.taking_picture = true;
     let drawn = stage.draw_aside(pinned, |stage| {
-        for _ in 0..PICTURE_FRAMES {
-            stage.render(&view, alpha, |_, _| {})?;
-        }
         let readback = Readback::new(&stage.gpu, width, height);
-        stage.render(&view, alpha, |graph, target| readback.record(graph, target))?;
+        for sample in 0..=PICTURE_FRAMES {
+            // Each render consumes the request. With the clock stopped, the eye and flares must
+            // still follow the resolving picture, including the frame we actually read.
+            if settle {
+                stage.renderer.settle_eye();
+            }
+            stage.render(&view, alpha, |graph, target| {
+                if sample == PICTURE_FRAMES {
+                    readback.record(graph, target);
+                }
+            })?;
+        }
         stage.check_gpu()?;
         readback.read(&stage.gpu).map_err(AppInitError::msg)
     });

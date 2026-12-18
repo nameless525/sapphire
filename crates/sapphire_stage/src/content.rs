@@ -1387,13 +1387,10 @@ impl LaidWeather {
 }
 
 /// A zone's look asked for a part before it's lit ([`Content::ask_for_zone_look`]): its handles, which keep it
-/// loading. Never read: [`Content::begin_zone`] asks for the same and takes on what has come.
+/// loading. [`Content::begin_zone`] asks for the same and takes on what has come.
 struct AskedLook {
-    #[expect(dead_code, reason = "held so that what it was asked for keeps loading")]
     probes: Option<Handle<ProbeGrid>>,
-    #[expect(dead_code, reason = "held so that what it was asked for keeps loading")]
     sky: Option<Handle<Material>>,
-    #[expect(dead_code, reason = "held so that what it was asked for keeps loading")]
     reflections: Option<Handle<ReflectionProbes>>,
 }
 
@@ -3212,6 +3209,11 @@ impl Content {
     /// thread for them). What's asked is held loading until `begin_zone` takes it on, and let go if another zone
     /// is asked for. Nothing else changes: `begin_zone` asks for the same, and waits for what hasn't come.
     pub fn ask_for_zone_look(&mut self, zone: &Handle<Zone>) -> Result<(), AppInitError> {
+        self.asked_look = Some(self.ask_look(zone)?);
+        Ok(())
+    }
+
+    fn ask_look(&mut self, zone: &Handle<Zone>) -> Result<AskedLook, AppInitError> {
         let Some(read) = self.server.get(zone) else {
             return Err(AppInitError::msg(format!("zone {} isn't found yet", zone.id())));
         };
@@ -3221,23 +3223,21 @@ impl Content {
         let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
         let server = &mut self.server;
         let critical = LoadPriority::Critical;
-        let asked = AskedLook {
+        Ok(AskedLook {
             probes: probes.map(|id| server.load_with(id, critical)).transpose().map_err(AppInitError::msg)?,
             sky: sky.map(|id| server.load_with(id, critical)).transpose().map_err(AppInitError::msg)?,
             reflections: reflections
                 .map(|id| server.load_with(id, critical))
                 .transpose()
                 .map_err(AppInitError::msg)?,
-        };
-        self.asked_look = Some(asked);
-        Ok(())
+        })
     }
 
     /// [`Self::open_zone`]'s first half, which a boot stands on a frame of its own (M4 H4): the pack mounted and
     /// what its meshes draw through built, and the zone and its probe grid loaded and on `renderer`. What
     /// [`Self::ask_for_zone_look`] asked for it first is taken on as it is, waited for only if it hasn't come. A whole
-    /// layout's world on the stage ([`Self::mount_zone_layout`]) is let go of first, so a later layout's leaving
-    /// never takes the zone's terrain, water or field with it (M6 W14c's review).
+    /// layout's world ([`Self::mount_zone_layout`]) is replaced only on success. Leaving that layout later never
+    /// takes the new zone's terrain, water or field with it (M6 W14c's review).
     pub fn begin_zone(
         &mut self,
         id: AssetId,
@@ -3245,7 +3245,6 @@ impl Content {
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<Handle<Zone>, AppInitError> {
-        self.leave_zone_layout();
         if !self.server.is_mounted(pack) {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
@@ -3259,9 +3258,6 @@ impl Content {
             return Err(AppInitError::msg(format!("zone {id} isn't resident")));
         };
         let presentation = &read.presentation;
-        let probes = presentation.probes.as_ref().copied().filter(|_| self.probe_grids);
-        let sky = presentation.sky.as_ref().copied();
-        let reflections = presentation.reflections.as_ref().copied().filter(|_| self.reflection_probes);
         let foliage = presentation.foliage.as_ref().map(|foliage| foliage.foliage);
         // Each water body's drawn surface, and how it draws (M6 W3b); its sea (M6 H1b), which the next update puts
         // on the renderer; and its water's shape, for the twin (M6 H1a).
@@ -3269,49 +3265,42 @@ impl Content {
         let sea = self.sea_to_draw(read);
         let twin = twin_water(read);
         let draws = self.zone_draws(pack, read, self.zone_air(presentation));
-        self.zone_twin = twin;
-        self.zone_drawn = Some(self.mount_zone_pack(pack, draws, renderer)?);
-        // A zone with no grid leaves the renderer the one it had, as a load screen always has.
-        if probes.is_some() {
-            self.gpu.wanted_grid = probes;
-        }
+        let drawn = self.mount_zone_pack(pack, draws, renderer)?;
+        let AskedLook { probes, sky, reflections } = self.ask_look(&zone)?;
+        let water = ComingWater::ask(&mut self.server, (&water, sea), twin, LoadPriority::Critical)
+            .map_err(AppInitError::msg)?;
         let failed = |what: &'static str| {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
         };
         let assets = &mut self.gpu;
-        self.zone_probes = probes
-            .map(|grid| {
-                let grid = self.server.load_with(grid, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&grid, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("probe grid"))?;
-                Ok::<_, AppInitError>(grid)
-            })
-            .transpose()?;
-        self.zone_sky = sky
-            .map(|sky| {
-                let sky = self.server.load_with(sky, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&sky, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("sky material"))?;
-                Ok::<_, AppInitError>(sky)
-            })
-            .transpose()?;
-        self.zone_reflections = reflections
-            .map(|probes| {
-                let probes =
-                    self.server.load_with(probes, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&probes, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("reflection probes"))?;
-                Ok::<_, AppInitError>(probes)
-            })
-            .transpose()?;
-        self.take_zone_water(id, &water, sea, renderer, gpu)?;
-        self.take_zone_terrain(&zone, renderer, gpu)?;
-        self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        if let Some(grid) = &probes {
+            self.server
+                .finish(grid, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("probe grid"))?;
+        }
+        if let Some(sky) = &sky {
+            self.server
+                .finish(sky, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("sky material"))?;
+        }
+        if let Some(probes) = &reflections {
+            self.server
+                .finish(probes, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("reflection probes"))?;
+        }
+        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.layout_zone = false;
+        self.layout_sets.clear();
+        self.zone_drawn = Some(drawn);
+        // A zone with no grid leaves the renderer the one it had, as a load screen always has.
+        if let Some(grid) = &probes {
+            self.gpu.wanted_grid = Some(grid.id());
+        }
         // A zone without reflection probes reflects its sky alone, whatever the last one had.
-        self.gpu.wanted_reflections = reflections;
+        self.gpu.wanted_reflections = reflections.as_ref().map(Handle::id);
+        self.zone_probes = probes;
+        self.zone_sky = sky;
+        self.zone_reflections = reflections;
         self.gpu.follow_wanted_grid(&self.server, self.zone_probes.as_ref(), renderer);
         self.gpu.follow_wanted_reflections(renderer);
         self.gpu.follow_water_looks(renderer);
@@ -3320,12 +3309,13 @@ impl Content {
         Ok(zone)
     }
 
-    /// Zone `zone`'s terrain (M6 W13a), with every tile in and on `renderer` before the zone draws, as its grid is,
-    /// in place of the stage's: a zone's load and a layout of its pack's ([`Self::mount_zone_layout`], M6 W14c) both
-    /// stand it. None for a zone without terrain, or under [`ZoneGround::Meshes`].
-    fn take_zone_terrain(
+    /// Hold the current world while the replacement's water, terrain and foliage load. Both a zone's load
+    /// and a whole layout use this path. Only the last step, after all required uploads, replaces the field.
+    fn take_zone_ground(
         &mut self,
         zone: &Handle<Zone>,
+        water: ComingWater,
+        foliage: Option<AssetId>,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
@@ -3338,9 +3328,23 @@ impl Content {
             .transpose()
             .map_err(|error| AppInitError::msg(format!("zone {id}: {error}")))?
             .flatten();
+        let foliage = foliage
+            .map(|id| self.server.load_with::<Foliage>(id, LoadPriority::Critical))
+            .transpose()
+            .map_err(AppInitError::msg)?;
+        let assets = &mut self.gpu;
+        for material in &water.materials {
+            self.server
+                .finish(material, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("water material"))?;
+        }
+        for mesh in &water.meshes {
+            self.server
+                .finish(mesh, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("water surface"))?;
+        }
         if let Some(terrain) = &terrain {
             let (layers, tiles) = terrain.handles();
-            let assets = &mut self.gpu;
             self.server
                 .finish(layers, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(failed("terrain's layers"))?;
@@ -3350,6 +3354,8 @@ impl Content {
                     .map_err(failed("terrain"))?;
             }
         }
+        self.take_zone_foliage(id, foliage, renderer, gpu)?;
+        self.install_water(water);
         self.zone_terrain = terrain;
         if let Some(terrain) = &mut self.zone_terrain {
             // Read before any cell is placed: no cell needs placing again for them.
@@ -3367,31 +3373,32 @@ impl Content {
     fn take_zone_foliage(
         &mut self,
         id: AssetId,
-        foliage: Option<AssetId>,
+        foliage: Option<Handle<Foliage>>,
         renderer: &mut Renderer,
         gpu: &GpuContext,
     ) -> Result<(), AppInitError> {
         let failed = |what: &'static str| {
             move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
         };
-        let foliage = foliage
-            .map(|foliage| {
-                let assets = &mut self.gpu;
-                let foliage: Handle<Foliage> =
-                    self.server.load_with(foliage, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                self.server
-                    .finish(&foliage, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("foliage"))?;
-                Ok::<_, AppInitError>(foliage)
-            })
-            .transpose()?;
-        self.zone_field.take(foliage, Vec::new(), None, None);
-        self.zone_field.zone_on_stage = true;
+        if let Some(foliage) = &foliage {
+            let assets = &mut self.gpu;
+            self.server
+                .finish(foliage, |upload| assets.upload(upload, renderer, gpu))
+                .map_err(failed("foliage"))?;
+        }
         // Its kinds' meshes, which the foliage names but doesn't depend on, on the renderer before it draws.
-        let meshes = self
-            .zone_field
-            .ask_meshes(&mut self.server, LoadPriority::Critical)
-            .map_err(AppInitError::msg)?;
+        let kind_meshes = foliage
+            .as_ref()
+            .and_then(|foliage| {
+                crate::zone_field::ask_kind_meshes(&mut self.server, foliage, LoadPriority::Critical)
+            })
+            .transpose()
+            .map_err(AppInitError::msg)?
+            .unwrap_or_default();
+        let atlases = foliage.as_ref().and_then(|foliage| {
+            crate::zone_field::ask_atlases(&mut self.server, foliage, LoadPriority::Critical)
+        });
+        let meshes = kind_meshes.as_slice();
         let assets = &mut self.gpu;
         for mesh in meshes {
             self.server
@@ -3401,14 +3408,14 @@ impl Content {
         // Its trees' impostor atlases (M6 W16), on the renderer before the field draws. One that won't load is
         // warned of and leaves its kind drawing its coarsest level, as at the field's update: never the zone's
         // failure.
-        let atlases = self.zone_field.ask_atlases(&mut self.server, LoadPriority::Critical);
-        let assets = &mut self.gpu;
-        for atlas in atlases {
+        for atlas in atlases.iter().flatten() {
             if let Err(error) = self.server.finish(atlas, |upload| assets.upload(upload, renderer, gpu)) {
                 let error = error.to_string();
                 tracing::warn!(target: LOG_TARGET, error, "an impostor atlas didn't load: its kind draws its coarsest level");
             }
         }
+        self.zone_field.take(foliage, kind_meshes, atlases, None);
+        self.zone_field.zone_on_stage = true;
         Ok(())
     }
 
@@ -3465,13 +3472,7 @@ impl Content {
         }
         // Its water bodies, uploaded unshown as they came, are shown at the next update with its looks; the last
         // zone's go with their handles, and the renderer frees them as the server lets them go (M6 W3b).
-        let ComingWater { meshes, materials, looks, twin, sea } = water;
-        self.zone_water = meshes;
-        self.zone_twin = twin;
-        self.zone_water_materials = materials;
-        self.gpu.water_looks = looks;
-        self.gpu.zone_sea = sea;
-        self.gpu.water_changed = true;
+        self.install_water(water);
         self.gpu.give_back = GiveBack::Arrived;
     }
 
@@ -3719,53 +3720,15 @@ impl Content {
         self.server.cooked_bytes(id)
     }
 
-    /// Zone `id`'s water on `renderer` at once (M6 W3b, H1b), `water` its bodies and `sea` its sea as
-    /// [`drawn_water`] and [`Self::sea_to_draw`] read them: the materials first, so each body draws with its own
-    /// from its first frame, then each body's surface, in place of what the stage had. A zone's load and a layout of
-    /// its pack's ([`Self::mount_zone_layout`]) both stand it.
-    fn take_zone_water(
-        &mut self,
-        id: AssetId,
-        water: &[DrawnWater],
-        sea: Option<(ZoneSea, SeaDraw)>,
-        renderer: &mut Renderer,
-        gpu: &GpuContext,
-    ) -> Result<(), AppInitError> {
-        let failed = |what: &'static str| {
-            move |error: LoadError| AppInitError::msg(format!("zone {id}'s {what} didn't load: {error}"))
-        };
-        self.gpu.water_looks = water_looks(water);
+    /// Publish a direct load's or a trip's water only once all required assets have arrived.
+    fn install_water(&mut self, water: ComingWater) {
+        let ComingWater { meshes, materials, looks, twin, sea } = water;
+        self.zone_water = meshes;
+        self.zone_twin = twin;
+        self.zone_water_materials = materials;
+        self.gpu.water_looks = looks;
         self.gpu.zone_sea = sea;
-        self.zone_water_materials = water
-            .iter()
-            .filter_map(|body| body.look.material)
-            .chain(sea.and_then(|(sea, _)| sea.material))
-            .map(|material| {
-                let material =
-                    self.server.load_with(material, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server
-                    .finish(&material, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("water material"))?;
-                Ok::<_, AppInitError>(material)
-            })
-            .collect::<Result<_, _>>()?;
-        // And its sea's coast (M6 H2), in before the sea draws.
-        self.zone_water = water
-            .iter()
-            .map(|body| body.mesh)
-            .chain(sea.and_then(|(sea, _)| sea.coast))
-            .map(|mesh| {
-                let mesh = self.server.load_with(mesh, LoadPriority::Critical).map_err(AppInitError::msg)?;
-                let assets = &mut self.gpu;
-                self.server
-                    .finish(&mesh, |upload| assets.upload(upload, renderer, gpu))
-                    .map_err(failed("water surface"))?;
-                Ok::<_, AppInitError>(mesh)
-            })
-            .collect::<Result<_, _>>()?;
         self.gpu.water_changed = true;
-        Ok(())
     }
 
     /// Lets go of what a layout put on the stage ([`Self::mount_zone_layout`], M6 H7, W14c): its water's bodies, their
@@ -3776,6 +3739,7 @@ impl Content {
         if !std::mem::take(&mut self.layout_zone) {
             return;
         }
+        self.layout_sets.clear();
         self.zone_water = Vec::new();
         self.zone_water_materials = Vec::new();
         self.zone_twin = Vec::new();
@@ -3803,7 +3767,6 @@ impl Content {
             self.server.mount_now(pack).map_err(AppInitError::msg)?;
         }
         let Some(id) = self.server.assets_of_kind(pack, AssetKind::Zone).first().copied() else {
-            self.layout_sets = Vec::new();
             self.mount_zone_pack(pack, PipelineInventory::default(), renderer)?;
             return Ok(None);
         };
@@ -3828,11 +3791,7 @@ impl Content {
                     .map(|cell| (cell.coord.map(|value| value.to_native()), cell.scatter));
                 (Some(foliage.foliage), cells.collect())
             });
-        // What's on stage is the layout's from its first change on, so the next layout lets go of whatever a mount
-        // that fails partway (a water material, a surface or a tile that doesn't load) left: its twin, looks and sea,
-        // its terrain and its foliage.
-        self.layout_zone = true;
-        self.zone_twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
+        let twin = self.server.get(&zone).map_or_else(Vec::new, twin_water);
         let (water, ocean, ice) = water_pipelines(&bodies, sea);
         let draws = PipelineInventory {
             water,
@@ -3846,25 +3805,28 @@ impl Content {
             ..PipelineInventory::default()
         };
         self.mount_zone_pack(pack, draws, renderer)?;
-        self.take_zone_water(id, &bodies, sea, renderer, gpu)?;
-        self.take_zone_terrain(&zone, renderer, gpu)?;
-        self.take_zone_foliage(id, foliage, renderer, gpu)?;
-        // A still view's grass is placed whole at once, as a capture's settles.
-        self.zone_field.grass_chunks = u32::MAX;
-        // Every cell's plants, which the field takes with its kinds; each set held until the next layout's are, so a
-        // set the last layout held is taken as loaded.
-        let mut sets = Vec::with_capacity(cells.len());
-        for (coord, scatter) in cells {
-            let set: Handle<ScatterSet> =
-                self.server.load_with(scatter, LoadPriority::Critical).map_err(AppInitError::msg)?;
+        let water = ComingWater::ask(&mut self.server, (&bodies, sea), twin, LoadPriority::Critical)
+            .map_err(AppInitError::msg)?;
+        // Every cell's plants, held until the next layout's are, so a set in both needn't load again.
+        let sets = cells
+            .iter()
+            .map(|(_, id)| self.server.load_with::<ScatterSet>(*id, LoadPriority::Critical))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppInitError::msg)?;
+        for set in &sets {
             let assets = &mut self.gpu;
             self.server
-                .finish(&set, |upload| assets.upload(upload, renderer, gpu))
+                .finish(set, |upload| assets.upload(upload, renderer, gpu))
                 .map_err(|error| AppInitError::msg(format!("zone {id}'s plants didn't load: {error}")))?;
-            if let Some(placed) = self.server.get(&set) {
+        }
+        self.take_zone_ground(&zone, water, foliage, renderer, gpu)?;
+        self.layout_zone = true;
+        // A still view's grass is placed whole at once, as a capture's settles.
+        self.zone_field.grass_chunks = u32::MAX;
+        for ((coord, _), set) in cells.into_iter().zip(&sets) {
+            if let Some(placed) = self.server.get(set) {
                 self.zone_field.cells.place(coord, placed, [0.0; 3]);
             }
-            sets.push(set);
         }
         self.layout_sets = sets;
         Ok(Some(zone))
@@ -9949,7 +9911,8 @@ impl ComingWater {
             .filter_map(|body| body.look.material)
             .chain(sea.and_then(|(sea, _)| sea.material))
             .map(|material| server.load_with(material, priority))
-            .collect::<Result<_, _>>();
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?;
         // And the sea's coast (M6 H2), uploaded as it comes.
         let meshes = (water.iter().map(|body| body.mesh))
             .chain(sea.and_then(|(sea, _)| sea.coast))
@@ -9957,7 +9920,7 @@ impl ComingWater {
             .collect::<Result<_, _>>();
         Ok(Self {
             meshes: meshes.map_err(|error| error.to_string())?,
-            materials: materials.map_err(|error| error.to_string())?,
+            materials,
             looks: water_looks(water),
             twin,
             sea,

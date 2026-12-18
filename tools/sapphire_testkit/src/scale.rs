@@ -582,6 +582,17 @@ mod tests {
         }
         fs::write(&paths.sandbox, "changed binary").unwrap();
         assert!(preparation::bind(&ci, &paths, None).is_err());
+
+        paths.out = root.join("direct");
+        fs::create_dir(&paths.out).unwrap();
+        let content = root.join("budget/with-content");
+        paths.desktop = content.join("desktop");
+        paths.mobile = content.join("mobile");
+        fs::create_dir_all(&paths.desktop).unwrap();
+        fs::create_dir_all(&paths.mobile).unwrap();
+        assert!(preparation::bind(&ci, &paths, None).is_err());
+        preparation::bind(&budget, &paths, None).unwrap();
+        assert_eq!(preparation::verify(&budget, &paths.out, None).unwrap().as_deref(), Some("budget"));
         fs::remove_dir_all(root).unwrap();
     }
 }

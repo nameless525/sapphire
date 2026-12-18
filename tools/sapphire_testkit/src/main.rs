@@ -76,7 +76,8 @@ Usage:
       manifest's sittings and their minutes by tier, and with --out what is done. `run` runs one
       sitting, the next with a unit left unless --sitting names one, skipping complete units, or
       with --counts every run of counts alone; it takes no gate slot. --desktop and --mobile are
-      each cook's packs with the district's beside them. Each unit writes <out>/<unit>.log and
+      sibling packs under <preset>/ or <preset>/with-content/, named desktop and mobile.
+      Include the sibling cooks any variant names. Each unit writes <out>/<unit>.log and
       .status (and .csv where its run traces). --smoke requests up to 200 frames at 320x180.
       Replays finish whole laps. Smoke reports check the logs without judging budgets or references.
       With --device, `run` runs the units that walk on that device (on the tiers --tier names, or

@@ -7,7 +7,7 @@
 // and each package's go or kill from them; a run with no valid round runs again.
 //
 // The fields are `bench/scale.ron`'s, and its header says what each means; `settles` is this manifest's. The probes
-// serve no exit test, so none says `serves`, and the report gives no verdicts, only what each run settles.
+// have no batch verdicts (`serves`). With a reference, the report judges their explicit exit lines too.
 //
 // What proves a probe's subject drew (M6 Z3) is its `seen`: a count row each, and the least it must read in every
 // round (or half the same arm's most, where that is more), below which the report prints "not seen" in place of

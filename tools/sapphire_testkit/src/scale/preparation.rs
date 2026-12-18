@@ -60,7 +60,14 @@ fn digest(path: &Path) -> std::io::Result<blake3::Hash> {
 impl Preparation {
     fn measure(manifest: &ScaleBench, paths: &Paths, smoke: Option<Smoke>) -> Result<Self, String> {
         let content = paths.desktop.parent().ok_or("no preset in the desktop cook's path")?;
-        let preset = content.file_name().and_then(|s| s.to_str()).ok_or("no preset in the cook's path")?;
+        // xtask's prepared layout is <preset>/<cook>. A standalone
+        // bench-content cook instead uses <preset>/with-content/<cook>.
+        let preset_dir = if content.ends_with("with-content") {
+            content.parent().ok_or("no preset above with-content")?
+        } else {
+            content
+        };
+        let preset = preset_dir.file_name().and_then(|s| s.to_str()).ok_or("no preset in the cook's path")?;
         if paths.desktop != content.join("desktop") || paths.mobile != content.join("mobile") {
             return Err("both cooks must come from the same prepared preset".into());
         }

@@ -374,20 +374,23 @@ again at the preset's rows under their shipped IDs, about 20 s a cook beside a w
 makes the same root by itself, in `target/bench/budget/with-content/<cook>/`, for a run outside the batch.
 Each sitting plans at most ten minutes by its units' stated
 lengths, so one quiet stretch of the machine covers it; a pair's two sides run in the same sitting, their order turned
-each round, and the rounds are sittings apart. `run` is resumable: it skips every unit whose status file says
-it finished, and prints the sittings left; `--sitting <n>` runs one again. A timed reading records the load at
-its start and end, and the report marks one above the manifest's bound (8) rather than dropping it.
+each round, and the rounds are sittings apart. The first host run writes `preparation.ron` beside its logs.
+A run, plan or report over those logs verifies the preset, manifest, smoke settings, binaries, replays and
+mounted cooks. Keep incompatible batches in separate directories. `run` skips a completed unit only if its
+log still matches its status. To repeat a valid unit, move its files aside before `--sitting <n>`.
+A timed reading records the load at its start and end, and the report marks one above the manifest's bound (8) rather than dropping it.
 
 `--smoke` requests up to 200 frames at 320x180 per phase. A replay finishes a whole lap even
-when that takes longer. Use `prepare --preset ci` and an ordinary slot. The report in `smoke/`
-checks launch results and the log format. It skips performance thresholds and reference judging.
+when that takes longer. The planner and deadlines use `replay_ticks` and the tier's steps per frame.
+Read the actual requested frames, laps, simulation steps and measured draws by phase in the log.
+Use `prepare --preset ci` and an ordinary slot. The report in `smoke/` checks launch results and the log format. It skips performance thresholds and reference judging.
 
 **M6's probes (M6 B9)** are [`bench/probes.ron`](../bench/probes.ron): the same fields, plus `settles` on
 each run (the packages of [m6-plan.md](m6-plan.md) its reading decides), on the batch's tiers and preset.
 `--probes` on `plan`, `run` and `report` takes them in place of the batch, from the same `prepare`, into
-`probes/` (`probes-smoke/` with `--smoke`), so no sitting mixes the two; the report lists what each run
-settles and gives no verdicts, since no exit test reads a probe. A new probe is one more run at the end of
-the manifest, so no earlier sitting moves; spec §3.9 takes its reading.
+`probes/` (`probes-smoke/` with `--smoke`), so no sitting mixes the two. The report lists what each run
+settles. Use `--reference bench/reference.ron` for the probe lines of exit tests 11, 14 and 15. Regenerate
+the plan after changing either manifest, since earlier sitting numbers can move.
 
 **Judged on the Mac Studio (M6 B10).** `report --reference bench/reference.ron` (with or without
 `--probes`) adds a section judging every budgeted row at its line times its factor, the Mac Studio's

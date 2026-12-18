@@ -273,8 +273,14 @@ impl ScriptHost {
         frame: &mut HookFrame,
     ) -> bool {
         self.stats.conditions_asked += 1;
-        let Some((vm, function)) = self.conditions_vm.get().zip(conditions.functions.get(usize::from(id.0)))
-        else {
+        let Some(function) = conditions.functions.get(usize::from(id.0)) else {
+            self.stats.conditions_faulted += 1;
+            return false;
+        };
+        // A function presented before this host bound any conditions necessarily
+        // belongs to a different VM. Report the same failure as ScriptVm::ask.
+        let Some(vm) = self.conditions_vm.get() else {
+            self.error = Some("the condition belongs to another VM".to_owned());
             self.stats.conditions_faulted += 1;
             return false;
         };

@@ -349,6 +349,21 @@ fn the_grass_levels_draw_each_plant_at_its_own_level_and_thin_the_rings_edge() {
 }
 
 #[test]
+fn distant_grass_uses_a_mesh_draw_when_reserving_room_for_impostors() {
+    let mut lists = lists(&[false, true], vec![kind(1), tree(4)]);
+    lists.kinds[0].ring_grass = true;
+    let grass = chunk_plants(0.0, -45.0, 1);
+    let trees = chunk_plants(0.0, -200.0, 2);
+    lists.place([0, 0], &[chunk(0, &grass), chunk(1, &trees)]).unwrap();
+    let on = FieldSettings { grass_ring: 60, grass_levels: true, max_draws: 2, ..FieldSettings::default() };
+    cull(&mut lists, &frame(&camera(), on));
+    assert_eq!((lists.stats.impostors, lists.stats.plants_by_level), (2, [0, 0, 1, 0]));
+    cull(&mut lists, &frame(&camera(), FieldSettings { max_draws: 1, ..on }));
+    assert_eq!((lists.stats.impostors, lists.stats.plants_by_level), (2, [0; 4]));
+    assert_eq!((lists.stats.impostor_draws, lists.stats.draws_over_cap), (1, 1));
+}
+
+#[test]
 fn the_grass_levels_leave_out_a_kind_with_impostors_and_a_fade_held_from_before_them() {
     // M6 G11c's review: either listed a plant past the levels' table. One plant straight ahead, the camera `d` off.
     let at = |d: f32| {
@@ -546,6 +561,7 @@ fn draws_past_the_cap_are_left_out_coarsest_first() {
     cull(&mut lists, &frame(&camera(), settings));
     let levels: Vec<u8> = lists.draws[lists.main.clone()].iter().map(|draw| draw.level).collect();
     assert_eq!(levels, [0, 0]);
+    assert_eq!(lists.stats.plants_by_level, [6, 0, 0, 0]);
     assert_eq!((lists.stats.draws, lists.stats.draws_over_cap), (2, 1));
 }
 
@@ -1315,6 +1331,7 @@ fn the_cap_cuts_where_the_levels_before_it_and_the_impostors_fit() {
     assert_eq!(main, [(None, 0), (None, 0), (None, 0), (Some(2), 3), (Some(3), 3)]);
     let stats = lists.stats;
     assert_eq!((stats.draws_over_cap, stats.impostors, stats.cap_impostors), (1, 2, 2));
+    assert_eq!(stats.plants_by_level, [2, 0, 0, 0], "one cover plant and one two-draw tree");
 }
 
 /// A frame over the cap with a kind that draws impostors and a crossfade (the desktops, M6 G2f) ends its fades and

@@ -2187,11 +2187,6 @@ impl FieldLists {
                 } else {
                     spans.push((0, [chunk.first, chunk.count]));
                 }
-                if to != IMPOSTOR_LEVEL {
-                    for &(past, [_, count]) in spans.iter() {
-                        self.stats.plants_by_level[usize::from(to + past)] += count;
-                    }
-                }
                 // A ring grass chunk's ground (M6 G4d), taken once a terrain's turn where the tier draws the edge,
                 // and only for a chunk reaching the ring's last band: one whose farthest root falls short of it (with
                 // a quarter metre's room for rounding) stands whole at every blade, where `field_edge` reads no
@@ -2607,6 +2602,7 @@ impl FieldLists {
             self.stats.impostors = 0;
             self.stats.impostor_draws = 0;
             self.stats.cap_impostors = 0;
+            self.stats.plants_by_level = [0; LEVELS];
             self.stats.vines_drawn = 0;
             self.cards_joined = 0;
         }
@@ -2801,15 +2797,14 @@ impl FieldLists {
                     crossfade,
                 });
             }
-            // The main view's vines drawn (M6 G10): a group the cap kept a draw of, a fading chunk's at its
+            // Count a mesh group once if the cap kept a draw of it, a fading chunk's at its
             // incoming level alone, so a crossfade (M6 G2c) counts its plants once.
             let incoming = crossfade & FADE_OUT == 0;
-            if matches!(view, ListView::Main { .. })
-                && incoming
-                && made > made_before
-                && self.kinds[kind as usize].vine
-            {
-                self.stats.vines_drawn += before;
+            if matches!(view, ListView::Main { .. }) && incoming && made > made_before {
+                self.stats.plants_by_level[usize::from(level)] += before;
+                if self.kinds[kind as usize].vine {
+                    self.stats.vines_drawn += before;
+                }
             }
         }
         over
@@ -2861,11 +2856,14 @@ impl FieldLists {
     /// group's one (none where its kind's impostor can't draw), a level's a submesh each.
     fn group_draws(&self, index: usize, proxies: bool) -> u32 {
         let (level, _, ref range) = self.groups[index];
-        let resolved = &self.resolved[self.listed[range.start].kind as usize];
+        let kind = self.listed[range.start].kind;
+        let resolved = &self.resolved[kind as usize];
         if level == IMPOSTOR_LEVEL {
             return u32::from(resolved.impostor.is_some());
         }
-        let submeshes = resolved.levels.get(usize::from(level)).map_or(&[][..], Vec::as_slice);
+        let grass = Self::grass_levelled_in(self.grass_levels, &self.kinds, &self.resolved, kind);
+        let mesh_level = if grass { 0 } else { usize::from(level) };
+        let submeshes = resolved.levels.get(mesh_level).map_or(&[][..], Vec::as_slice);
         let proxy = resolved.proxy.filter(|_| proxies);
         let kept = submeshes.iter().filter(|submesh| proxy.is_none() || submesh.coverage == Coverage::Opaque);
         kept.count() as u32 + u32::from(proxy.is_some())
@@ -3222,25 +3220,35 @@ impl FoliageField {
         casters
     }
 
-    /// The position formats the kinds' meshes draw in, each once.
-    pub(crate) fn kind_formats(&self, meshes: &MeshPool) -> Vec<PositionFormat> {
-        let mut formats = Vec::new();
+    /// The position formats the kinds' meshes draw in, each once in encounter order.
+    /// Use the caller's stack storage so an unchanged frame never allocates here.
+    fn kind_formats<'a>(
+        &self,
+        meshes: &MeshPool,
+        formats: &'a mut [PositionFormat; PositionFormat::ALL.len()],
+    ) -> &'a [PositionFormat] {
+        let mut count = 0;
         for kind in &self.lists.kinds {
             let format = meshes.records().get(kind.mesh.index()).and_then(|record| match record.streams {
                 MeshStreams::Slab { format, .. } => Some(format),
                 MeshStreams::Deformable(_) => None,
             });
-            if let Some(format) = format.filter(|format| !formats.contains(format)) {
-                formats.push(format);
+            if let Some(format) = format.filter(|format| !formats[..count].contains(format)) {
+                formats[count] = format;
+                count += 1;
+                if count == formats.len() {
+                    break;
+                }
             }
         }
-        formats
+        &formats[..count]
     }
 
     /// The position formats it holds pipelines for, built for `pipelines`' generation (a load's warm-up's, before
     /// its kinds are set), and its kinds' (M6 G4): what a later inventory's weathers warm for it.
     pub(crate) fn held_formats(&self, pipelines: &Pipelines, meshes: &MeshPool) -> Vec<PositionFormat> {
-        let mut formats = self.kind_formats(meshes);
+        let mut storage = PositionFormat::ALL;
+        let mut formats = self.kind_formats(meshes, &mut storage).to_vec();
         if pipelines.field_generation() == self.gpu.generation {
             for ((format, _), _) in &self.gpu.pipelines {
                 if !formats.contains(format) {
@@ -3259,8 +3267,9 @@ impl FoliageField {
         pipelines: &Pipelines,
         meshes: &MeshPool,
     ) -> u32 {
-        let formats = self.kind_formats(meshes);
-        let built = self.build_formats(device, pipelines, &formats);
+        let mut storage = PositionFormat::ALL;
+        let formats = self.kind_formats(meshes, &mut storage);
+        let built = self.build_formats(device, pipelines, formats);
         built + u32::from(self.has_impostors() && self.build_impostor(device, pipelines))
     }
 

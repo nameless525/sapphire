@@ -52,11 +52,11 @@ pub struct WipeModel {
 
 /// Loads the wipe and covers `shown`'s zone trips with it, if its fight goes between zones
 /// ([`Fight::travels`](game_combat::fight::Fight::travels)), streaming zones as `tier` does: once the fight's
-/// set, before its first frame. It draws from `atlas`, the one the HUD's and any screen's frame has. What it
+/// set, before its first frame. It draws from `atlas`, or the existing HUD or screen atlas when omitted. What it
 /// draws through is built here, so its first frame builds nothing. Whether it did.
 pub fn cover_trips(
     shown: &mut ShownFight,
-    atlas: Atlas,
+    atlas: Option<Atlas>,
     content: &mut Content,
     renderer: &mut Renderer,
     gpu: &GpuContext,
@@ -66,6 +66,10 @@ pub fn cover_trips(
     if !shown.fight.travels() {
         return Ok(false);
     }
+    let atlas = atlas
+        .or_else(|| shown.hud.as_ref().map(|hud| hud.atlas().clone()))
+        .or_else(|| shown.screen.as_ref().map(|screen| screen.atlas().clone()))
+        .unwrap_or_else(Atlas::paint);
     shown.wipe_trips(ZoneWipe::load(atlas, content, renderer, gpu)?);
     Ok(true)
 }
@@ -193,12 +197,12 @@ impl ZoneWipe {
         list: &mut UiDrawList,
         owner: Option<&mut ScreenStack>,
     ) {
-        if !self.showing {
+        if !self.showing || size.0 == 0 || size.1 == 0 {
             return;
         }
         let now = Timestamp::from_nanos((self.now * 1e9) as u64);
         self.layer.set_now(now);
-        self.layer.set_scale((size.1 as f32 / POINTS_HIGH).max(f32::MIN_POSITIVE));
+        self.layer.set_scale(size.1 as f32 / POINTS_HIGH);
         let viewport = list.viewport;
         let first = list.quads.len();
         self.layer.draw_layer(0, size, list, owner);
@@ -298,6 +302,17 @@ mod tests {
         wipe.follow(None, 1.0 / 60.0);
         wipe.draw((320, 180), &mut list);
         assert!(list.quads.is_empty(), "nothing once it's clear again");
+    }
+
+    #[test]
+    fn an_empty_frame_keeps_a_pending_cover() {
+        let mut wipe = wipe();
+        wipe.follow(Some(WipeAsk::Cover), 1. / 60.);
+        let mut list = UiDrawList::default();
+        wipe.draw((1280, 0), &mut list);
+        wipe.draw((0, 720), &mut list);
+        assert!(list.quads.is_empty() && wipe.told.is_some());
+        frames(&mut wipe, Some(TripPhase::Covering), ZoneWipe::covered);
     }
 
     #[test]

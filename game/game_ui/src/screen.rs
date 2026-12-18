@@ -215,6 +215,15 @@ impl ScreenStack {
         self.now = now;
     }
 
+    pub(crate) fn atlas(&self) -> &Atlas {
+        &self.atlas
+    }
+
+    fn metrics_for(&self, size: (u32, u32)) -> UiMetrics {
+        self.metrics
+            .unwrap_or_else(|| UiMetrics::of_pixels(size, self.display_scale * self.scale, Insets::default()))
+    }
+
     /// A window's metrics, for the next [`Self::draw`].
     pub fn set_metrics(&mut self, metrics: UiMetrics) {
         self.metrics = Some(metrics);
@@ -380,20 +389,22 @@ impl ScreenStack {
         list: &mut UiDrawList,
         owner: Option<&mut Self>,
     ) {
-        let metrics = self.metrics.unwrap_or_else(|| {
-            UiMetrics::of_pixels(size, self.display_scale * self.scale, Insets::default())
-        });
+        if size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        let metrics = self.metrics_for(size);
+        let text_owner = owner.as_deref().unwrap_or(self);
+        let text_scale = if text_owner.metrics_for(size).size.y < PHONE_HEIGHT {
+            text_owner.text_scale.min(PHONE_TEXT_SCALE)
+        } else {
+            text_owner.text_scale
+        };
         let (fonts, loc) = match owner {
             Some(stack) => (&mut stack.fonts, &stack.loc),
             None => {
                 self.fonts.begin_frame(self.pages, &self.loc);
                 (&mut self.fonts, &self.loc)
             }
-        };
-        let text_scale = if metrics.size.y < PHONE_HEIGHT {
-            self.text_scale.min(PHONE_TEXT_SCALE)
-        } else {
-            self.text_scale
         };
         for screen in &mut self.screens {
             screen.tree.set_text_scale(text_scale);

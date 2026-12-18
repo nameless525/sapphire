@@ -400,3 +400,30 @@ fn short_phones_keep_the_heading_and_reachable_actions_at_both_largest_sizes() {
         }
     }
 }
+
+#[test]
+fn slow_loading_text_follows_the_menu_scale_without_resizing_the_wipe() {
+    use game_ui::wipe::{WipeAsk, ZoneWipe};
+    let mut layer = assets().assets;
+    layer.documents = vec![support::document_in("zone_wipe", &[support::content().join("ui")])];
+    let mut wipe = ZoneWipe::new(layer, Atlas::paint()).unwrap();
+    let mut menus = menus_with(largest("en"));
+    menus.open(MenuScreen::HUD);
+    let mut list = UiDrawList::default();
+    let mut now = 0;
+    for (size, scale) in
+        [((1280, 720), TextSize::Larger.scale()), ((844, 390), game_ui::screen::PHONE_TEXT_SCALE)]
+    {
+        for _ in 0..110 {
+            now += 16_666_667;
+            menus.update(Timestamp::from_nanos(now));
+            wipe.follow(Some(WipeAsk::Cover), 1. / 60.);
+            wipe.follow_warm_up(Default::default());
+            list.reset();
+            menus.draw_with_wipe(size, &mut list, &mut wipe);
+        }
+        let pixels = wipe.tree().text_pixels().find(|(node, _)| *node == "loading-text").unwrap().1;
+        assert!((pixels - 16. * scale * size.1 as f32 / 720.).abs() < 0.01, "{pixels}");
+        assert_eq!(list.viewport, [size.0 as f32, size.1 as f32]);
+    }
+}

@@ -774,8 +774,14 @@ impl GameShow {
         self.menus = Some(Box::new(menus));
         self.follow_presentation();
         // A fight that goes between zones covers each trip's load (M3 W4), from the one atlas.
-        let trips =
-            game_ui::wipe::cover_trips(&mut self.shown, self.atlas.clone(), content, renderer, gpu, tier)?;
+        let trips = game_ui::wipe::cover_trips(
+            &mut self.shown,
+            Some(self.atlas.clone()),
+            content,
+            renderer,
+            gpu,
+            tier,
+        )?;
         // A game's restarts cover theirs with the same wipe (M3 G1).
         if self.game.is_some() && !trips {
             self.shown.wipe_trips(ZoneWipe::load(self.atlas.clone(), content, renderer, gpu)?);

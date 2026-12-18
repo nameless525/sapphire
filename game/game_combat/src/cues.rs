@@ -2100,6 +2100,51 @@ mod tests {
         assert_eq!(show.captions().count(), 0);
     }
 
+    #[test]
+    fn a_phase_and_its_derived_mark_are_captioned_once_in_speech_order() {
+        use sapphire_gameplay::replay::{Player, Replay, SCENARIOS};
+
+        let table = CueTable::from_ron(
+            r#"(type: "sapphire::cues::CueTable", version: 1, data: (rows: [
+                (cue: "enraged", line: Some("perfect-dodge")),
+                (cue: "named_phase", line: Some("swap-in")),
+            ]))"#,
+        )
+        .unwrap();
+        let presets = ScreenLibrary::default_effects();
+        let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+        let mut show =
+            CueShow::with_table(table, VfxLibrary::default_effects(), VfxBudget::DESKTOP_LOW, &presets)
+                .unwrap();
+        let bytes = include_bytes!("../../../tests/replays/arena-boss.sreplay");
+        let mut player = Player::new(Replay::decode(bytes).unwrap(), &SCENARIOS).unwrap();
+        show.prepare(player.simulation());
+        let mut crossed = false;
+        while player.step() {
+            let sim = player.simulation();
+            let stage = CueStage::Actors {
+                director: None,
+                fighters: &[],
+                player_blade: false,
+                elements: Elements::default(),
+            };
+            show.step(sim, &mut screen, &presets, Mat4::IDENTITY, stage);
+            if crossed || sim.cues().any(|cue| cue.cue == Name::new("enraged")) {
+                let captions: Vec<_> = show.captions().map(|caption| caption.key).collect();
+                assert_eq!(captions, ["subtitle-perfect-dodge", "subtitle-swap-in"]);
+                if crossed {
+                    assert_eq!(show.dispatcher.said().len(), 0);
+                    return;
+                }
+                let lines: Vec<_> = show.dispatcher.said().map(|line| line.key).collect();
+                assert_eq!(lines, ["perfect-dodge", "swap-in"]);
+                crossed = true;
+            }
+            let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+        }
+        panic!("the boss must cross its phase before the final step");
+    }
+
     /// M4 A8: two lines said in one step are both captioned, the earlier above, each for its own time; the same
     /// line again starts its time over at the bottom, and a third takes the oldest's place. Before A8 only the
     /// step's last showed.

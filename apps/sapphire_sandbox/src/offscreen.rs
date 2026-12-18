@@ -100,7 +100,10 @@ impl App for OffscreenApp {
                 // A sequence's frames are as far apart as the tier's own (M6 W25).
                 let frames = match every {
                     Some(every) => {
-                        every.frames(frames.count, stage.quality.frame_rate()).map_err(AppInitError::msg)?
+                        let rate = options.initial_frame_rate(stage.quality.tier());
+                        every
+                            .frames(frames.count, std::num::NonZeroU32::new(rate))
+                            .map_err(AppInitError::msg)?
                     }
                     None => *frames,
                 };

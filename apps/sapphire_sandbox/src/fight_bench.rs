@@ -934,7 +934,7 @@ pub(crate) fn run(
 ) -> Result<(), AppInitError> {
     let target = stage.target(width, height, wgpu::TextureUsages::empty());
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let rate = stage.quality.frame_rate().map_or(TICK_HZ, std::num::NonZero::get);
+    let rate = options.initial_frame_rate(stage.quality.tier());
     let steps = steps_a_frame(rate);
     let settings = stage.quality.fixed_size(options.render_settings(stage.quality.tier_settings()));
     let audio = match stage.show.fight.show.cue_show().map(game_combat::cues::CueShow::sounds_to_load) {

@@ -9,7 +9,7 @@ use sapphire_core::Name;
 use sapphire_math::Vec3;
 use sapphire_render::AfterResolvePasses;
 use sapphire_render::quality::{
-    OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, Switch, TierId,
+    LadderState, OcclusionSetting, OptionalPass, OptionalPasses, QualitySettings, QualityTier, Switch, TierId,
 };
 use sapphire_render::{
     BeamFogVolumes, CascadeCache, CascadeRefit, CasterCulling, CharacterCleanups, CharacterSwitches,
@@ -2214,6 +2214,13 @@ impl Options {
         self.offscreen.as_ref().is_some_and(|offscreen| {
             matches!(offscreen.mode, OffscreenMode::Capture { .. } | OffscreenMode::ContactSheet { .. })
         })
+    }
+
+    /// Sequences and fight benches choose their step before the first render applies the forced rung.
+    pub fn initial_frame_rate(&self, tier: &QualityTier) -> u32 {
+        let depth = self.rung.unwrap_or(0).min(tier.ladder.len());
+        let state = LadderState::of(&tier.ladder[..depth]);
+        state.frame_rate.map_or(tier.frame_rate, |cap| cap.min(tier.frame_rate))
     }
 
     /// The player's quality settings: the command line's, until a settings screen (M3).
@@ -8229,6 +8236,20 @@ mod tests {
         );
         assert!(parse(&["--bench", "10", "--capture-frames", "4"]).is_err(), "needs --capture");
         assert!(parse(&["--capture-step", "1"]).is_err(), "needs --capture");
+    }
+
+    #[test]
+    fn a_forced_frame_cap_applies_before_the_first_offscreen_frame() {
+        let tiers = sapphire_render::quality::TierTable::shipped();
+        let rate = |tier, rung: &str| parse(&["--rung", rung]).unwrap().0.initial_frame_rate(tiers.get(tier));
+        assert_eq!(rate(TierId::DesktopLow, "4"), 60);
+        assert_eq!(rate(TierId::DesktopLow, "5"), 30);
+        assert_eq!(rate(TierId::MobileLow, "0"), 30);
+        let every = KeepEvery { ticks: NonZeroU32::new(1).unwrap(), step: None };
+        let cap = NonZeroU32::new(rate(TierId::DesktopLow, "5"));
+        assert!(every.frames(5, cap).is_err());
+        let explicit = KeepEvery { step: NonZeroU32::new(1), ..every };
+        assert_eq!(explicit.frames(5, cap).unwrap().step, 1);
     }
 
     /// `--capture-every` (M6 W25) plays at the tier's frame rate unless `--capture-step` says, and refuses in words

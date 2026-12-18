@@ -1420,6 +1420,33 @@ impl AssetServer {
         self.mesh_copies.insert(id);
     }
 
+    /// Rereads a mesh whose upload released its bytes before a CPU copy was requested. Only the
+    /// uploaded version may supply the copy, even across a remount. The caller owns this one-off
+    /// read outside the upload queue and must discard its result if the upload has since changed.
+    pub fn read_uploaded_mesh(
+        &self,
+        id: AssetId,
+        uploaded: AssetSlot,
+        generation: u32,
+    ) -> Result<Receiver<Result<Mesh, LoadError>>, LoadError> {
+        let slot = self.slots.get(uploaded.0).ok_or(LoadError::Removed(id))?;
+        if slot.handle.id() != id || slot.generation != generation || slot.state != SlotState::Ready {
+            return Err(LoadError::Removed(id));
+        }
+        if slot.handle.kind() != AssetKind::Mesh {
+            return Err(LoadError::WrongKind { id, expected: AssetKind::Mesh, found: slot.handle.kind() });
+        }
+        let entry = slot.entry.ok_or(LoadError::Removed(id))?;
+        if self.mounts[slot.mount].parts.entry(entry).hash != slot.hash {
+            return Err(LoadError::Removed(id));
+        }
+        let (send, result) = mpsc::sync_channel(1);
+        self.read_entry(uploaded.0, true, move |decoded| {
+            let _ = send.send(decoded.map(|asset| asset.copy.expect("a mesh decoded with a copy")));
+        });
+        Ok(result)
+    }
+
     /// Hands queued assets to `upload`, oldest first, until the frame's upload budget is spent
     /// (see [the load pipeline](AssetServer#the-load-pipeline)). An asset `upload` accepts is
     /// ready, and may let assets that depend on it join the queue, in this call too; one it
@@ -1713,15 +1740,29 @@ impl AssetServer {
     /// request, and decodes it on a job.
     fn issue(&mut self, key: SlotKey) {
         let slot = &self.slots[key];
-        let (request, priority) = (slot.request, slot.priority);
+        let request = slot.request;
+        let copy = slot.handle.kind() == AssetKind::Mesh && self.mesh_copies.contains(&slot.handle.id());
+        let sender = self.sender.clone();
+        self.reads_in_flight += 1;
+        self.read_entry(key, copy, move |result| {
+            // A closed channel means the server is gone, and the result with it.
+            let _ = sender.send(Completion::Asset { key, request, result });
+        });
+    }
+
+    fn read_entry(
+        &self,
+        key: SlotKey,
+        copy: bool,
+        finish: impl FnOnce(Result<Decoded, LoadError>) + Send + 'static,
+    ) {
+        let slot = &self.slots[key];
+        let priority = slot.priority;
         let mount = &self.mounts[slot.mount];
         let (part, entry) = mount.parts.locate(slot.entry.expect("only assets their pack holds are read"));
         let (file, toc) = (mount.files[part].file(), mount.parts.tocs()[part].clone());
         let (id, index) = (entry.id, toc.entry_index(entry).expect("the mounted entry"));
         let range = toc.stored_range(entry);
-        let copy = entry.kind == AssetKind::Mesh && self.mesh_copies.contains(&entry.id);
-        let sender = self.sender.clone();
-        self.reads_in_flight += 1;
         let done: ReadDone = Box::new(move |result| {
             // On the thread that read it: the source's IO thread, or the caller's for a source that reads
             // in place.
@@ -1732,13 +1773,9 @@ impl AssetServer {
                         decode(&toc, &toc.entries()[index], &stored, copy)
                     }))
                     .unwrap_or(Err(LoadError::Panicked { id }));
-                    // A closed channel means the server is gone, and the result with it.
-                    let _ = sender.send(Completion::Asset { key, request, result });
+                    finish(result);
                 }),
-                Err(error) => {
-                    let result = Err(LoadError::Io { id, message: error.to_string() });
-                    let _ = sender.send(Completion::Asset { key, request, result });
-                }
+                Err(error) => finish(Err(LoadError::Io { id, message: error.to_string() })),
             }
         });
         match usize::try_from(range.end - range.start) {

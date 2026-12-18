@@ -783,6 +783,9 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
                 exercised_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 stood_note(&mut notes, &mut failures, run, tier, rounds, &variant.name);
                 locks_note(&mut notes, rounds, &what);
+                if !rounds.rounds.is_empty() && run.day_on(&tier.name, Some(variant)) {
+                    day_check(&mut notes, &mut failures, run, tier, rounds, &format!("{what}: "));
+                }
                 rounds.check_counts(&mut notes, &mut failures, run, tier, &variant.name);
                 if run.read.contains(&Read::Pipelines) && !rounds.rounds.is_empty() {
                     pipelines(&mut notes, &mut failures, run, tier, rounds, &variant.name);
@@ -978,8 +981,8 @@ fn section(
             Read::Pipelines => pipelines(out, failures, run, tier, rounds, ""),
         }
     }
-    if run.runs_the_day() {
-        day_check(out, failures, run, tier, rounds);
+    if run.day_on(&tier.name, None) {
+        day_check(out, failures, run, tier, rounds, "");
     }
 }
 
@@ -2407,8 +2410,15 @@ fn pipelines(
     let _ = writeln!(out);
 }
 
-fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tier, rounds: &Rounds) {
-    let _ = writeln!(out, "The running day (each phase must start the tour at one hour):\n");
+fn day_check(
+    out: &mut String,
+    failures: &mut Vec<String>,
+    run: &Run,
+    tier: &Tier,
+    rounds: &Rounds,
+    label: &str,
+) {
+    let _ = writeln!(out, "{label}The running day (each phase must start the tour at one hour):\n");
     for round in &rounds.rounds {
         let hours: Vec<(String, f64)> = round
             .log
@@ -2427,7 +2437,7 @@ fn day_check(out: &mut String, failures: &mut Vec<String>, run: &Run, tier: &Tie
         );
         if !same || hours.is_empty() {
             failures.push(format!(
-                "{} on {}: r{} the day's phases started at different hours ({})",
+                "{label}{} on {}: r{} the day's phases started at different hours ({})",
                 run.name,
                 tier.name,
                 round.round,

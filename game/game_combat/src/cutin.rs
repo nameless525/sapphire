@@ -74,11 +74,7 @@ pub struct CutIns {
 impl CutIns {
     /// `library`'s cut-ins, for a cue table whose rows ask for `names`: an error names one it hasn't.
     pub fn new(library: CutInLibrary, names: &[Box<str>]) -> Result<Self, String> {
-        if let Some(missing) = names.iter().find(|name| !library.names(name)) {
-            return Err(format!(
-                "the cue table asks for the cut-in `{missing}`, which the cut-in library hasn't"
-            ));
-        }
+        Self::check_names(&library, names.iter().map(AsRef::as_ref))?;
         Ok(Self {
             library,
             names: names.to_vec(),
@@ -89,6 +85,35 @@ impl CutIns {
             still: false,
             stats: CutInStats::default(),
         })
+    }
+
+    fn check_names<'a>(
+        library: &CutInLibrary,
+        mut names: impl Iterator<Item = &'a str>,
+    ) -> Result<(), String> {
+        if let Some(missing) = names.find(|name| !library.names(name)) {
+            return Err(format!(
+                "the cue table asks for the cut-in `{missing}`, which the cut-in library hasn't"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Check before the dispatcher commits its new row indices.
+    #[cfg(feature = "dev")]
+    pub(crate) fn check_table(&self, table: &sapphire_cues::CueTable) -> Result<(), String> {
+        Self::check_names(&self.library, table.rows().iter().filter_map(|row| row.cutin.as_deref()))
+    }
+
+    /// Rebind a pending request by name. A playing panel keeps its entry in the unchanged library.
+    #[cfg(any(test, feature = "dev"))]
+    pub(crate) fn take_names(&mut self, names: &[Box<str>]) {
+        self.asked = self.asked.and_then(|(index, seconds)| {
+            let name = self.names.get(usize::from(index))?;
+            let place = names.iter().position(|candidate| candidate == name)?;
+            Some((place as u16, seconds))
+        });
+        self.names = names.to_vec();
     }
 
     /// Whether its table can play a cut-in: what declares the inset path and the interface to the inventory.
@@ -119,9 +144,9 @@ impl CutIns {
             self.stats.unplayable += 1;
             return None;
         }
+        let requested = self.names.get(usize::from(name))?;
         self.asked = Some((name, 0.0));
-        let name = self.names.get(usize::from(name))?;
-        let named = self.library.cutins().iter().filter(|cutin| cutin.name == **name);
+        let named = self.library.cutins().iter().filter(|cutin| cutin.name == **requested);
         named.map(|cutin| cutin.panel.seconds()).reduce(f32::max)
     }
 
@@ -277,6 +302,27 @@ mod tests {
         assert!(error.contains("`nowhere`"), "{error}");
         assert!(cutins().can_play());
         assert!(!CutIns::new(CutInLibrary::default_cutins(), &[]).expect("none asked").can_play());
+    }
+
+    #[test]
+    fn reordered_rows_keep_the_pending_panel_and_its_clock() {
+        let mut entries = CutInLibrary::default_cutins().cutins().to_vec();
+        let mut second = entries[0].clone();
+        second.name = "second".into();
+        second.panel.hold += 0.2;
+        let length = second.panel.seconds();
+        entries.push(second);
+        let library = CutInLibrary::new(entries).expect("two panels");
+        let mut player = CutIns::new(library, &["ultimate".into(), "second".into()]).expect("known");
+        player.playing = Some(Playing { entry: 0, seconds: 0.3 });
+        assert_eq!(player.ask(1, None, None), Some(length));
+        player.advance(0.1);
+        player.take_names(&["second".into(), "ultimate".into()]);
+        assert_eq!(player.asked, Some((0, 0.1)));
+        assert_eq!(player.ask(0, None, None), Some(length));
+        player.take_names(&["ultimate".into()]);
+        assert_eq!(player.asked, None);
+        assert_eq!(player.playing.expect("still playing").entry, 0);
     }
 
     #[test]

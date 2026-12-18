@@ -2253,8 +2253,11 @@ impl FightShow {
                 "the cue table changed effect_library: restart the fight with the recooked library".into()
             );
         }
+        let cutins = self.cutins.as_mut().expect("playing cues installs their cut-in player");
+        cutins.check_table(&table)?;
         let variants = scene.with_screen_effects(|_, presets| {
             cues.take_table(table, presets).map_err(|error| error.to_string())?;
+            cutins.take_names(cues.cutin_names());
             Ok::<_, String>(cues.post_variants(presets))
         })?;
         scene.will_push_effects(variants);

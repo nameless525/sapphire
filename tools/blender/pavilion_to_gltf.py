@@ -106,11 +106,27 @@ def source_material(name):
     return name.split(".")[0]
 
 
+def validate_parts(meshes, source):
+    """Refuse incomplete imports before remapping geometry or dereferencing material slots."""
+    if not meshes:
+        raise SystemExit(f"{source}: no meshes in the pavilion")
+    for ob in meshes:
+        if not ob.material_slots:
+            raise SystemExit(f"{source}: {ob.name} has no material slots")
+        for index, slot in enumerate(ob.material_slots):
+            if slot.material is None:
+                raise SystemExit(f"{source}: {ob.name} has no material in slot {index}")
+        for polygon in ob.data.polygons:
+            if polygon.material_index >= len(ob.material_slots):
+                raise SystemExit(f"{source}: {ob.name} face {polygon.index} has missing slot {polygon.material_index}")
+
+
 def convert(arguments):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.fbx(filepath=arguments.fbx)
     scene = bpy.context.scene
     meshes = [ob for ob in scene.objects if ob.type == "MESH"]
+    validate_parts(meshes, arguments.fbx)
     for ob in [ob for ob in scene.objects if ob.type != "MESH"]:
         bpy.data.objects.remove(ob)
 
@@ -261,15 +277,18 @@ def recess(parts, fights):
             left.append(fight)
     for name, polygons in moved.items():
         mesh = parts[name].data
-        offsets = {}
-        for index in polygons:
+        planes = {}
+        for index in sorted(polygons):
             polygon = mesh.polygons[index]
+            normal = polygon.normal.copy()
             for vertex in polygon.vertices:
-                offsets.setdefault(vertex, mathutils.Vector())
-                offsets[vertex] -= RECESS_DEPTH * polygon.normal
-        for vertex, offset in offsets.items():
-            # A corner shared by two moved faces moves back from each once.
-            mesh.vertices[vertex].co += offset
+                # Coplanar triangles sharing this vertex contribute one recess, even at a fan's centre.
+                normals = planes.setdefault(vertex, [])
+                if not any(normal.angle(other, 0.0) < FIGHT_ANGLE for other in normals):
+                    normals.append(normal)
+        for vertex, normals in planes.items():
+            for normal in normals:
+                mesh.vertices[vertex].co -= RECESS_DEPTH * normal
         mesh.update()
     return left
 

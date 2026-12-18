@@ -18,6 +18,7 @@ import bpy
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fbx_fixtures
+import pavilion_to_gltf as pavilion
 import sapphire
 import test_character
 from sapphire import bake, check, export, foliage, mesh_data, pipeline
@@ -112,6 +113,32 @@ class ExportTest(AddonTest):
 
 
 class FixtureTest(AddonTest):
+    def test_pavilion_requires_assigned_materials(self):
+        with self.assertRaisesRegex(SystemExit, "no meshes"):
+            pavilion.validate_parts([], "input.fbx")
+        with self.assertRaisesRegex(SystemExit, "Cube has no material slots"):
+            pavilion.validate_parts([self.obj], "input.fbx")
+        self.obj.data.materials.append(None)
+        with self.assertRaisesRegex(SystemExit, "no material in slot 0"):
+            pavilion.validate_parts([self.obj], "input.fbx")
+        self.obj.data.materials[0] = bpy.data.materials.new("Boards")
+        pavilion.validate_parts([self.obj], "input.fbx")
+
+    def test_pavilion_recess_is_once_per_incident_plane(self):
+        mesh = bpy.data.meshes.new("Corner")
+        mesh.from_pydata(
+            [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0.5, 0.5, 0), (0, 0, 1)],
+            [], [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4), (0, 1, 5)],
+        )
+        mesh.update()
+        name = pavilion.RECESS[0]
+        part = bpy.data.objects.new(name, mesh)
+        pavilion.recess({name: part}, [(name, index, "other", 0) for index in range(5)])
+        for index in range(5):
+            self.assertAlmostEqual(mesh.vertices[index].co.z, -0.004)
+        for index in (0, 1, 5):
+            self.assertAlmostEqual(mesh.vertices[index].co.y, 0.004)
+
     def test_color_patch_handles_both_exporter_layouts(self):
         from io_scene_gltf2.blender.exp.primitive_extract import PrimitiveCreator
 

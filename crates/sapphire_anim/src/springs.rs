@@ -862,7 +862,8 @@ impl Rate {
             // What a sub-step's correction does to the motion it moves with, in the share the stride's
             // last sub-step keeps of the motion it went with: a correction taking out all the motion it
             // went with, as the bone's length does of the radial, leaves none.
-            carry: one.carry * (length * last / sum),
+            // At full drag no correction carries across a multi-step stride.
+            carry: if sum == 0.0 { 0.0 } else { one.carry * (length * last / sum) },
             keep_end: last,
             force_end: one.force * settles * length,
         }
@@ -1740,6 +1741,10 @@ impl SpringBones {
             self.targets_stale |= frame.pose_moved;
             return SpringWork::default();
         }
+        if !frame.world_from_model.is_finite() {
+            self.targets_stale |= frame.pose_moved;
+            return SpringWork::default();
+        }
         let read = frame.pose_moved || self.targets_stale;
         if read {
             self.read_pose(pose);
@@ -2074,6 +2079,10 @@ impl SpringBones {
                 let posed = parent_posed * self.targets[at];
                 self.posed[index] = posed;
                 let length = swing.length * scale;
+                if !tail.now.is_finite() || !tail.before.is_finite() {
+                    let posed = position + toward_pose * length;
+                    tail = Tail { now: posed, before: posed };
+                }
                 let velocity = tail.now - tail.before;
                 let mut push = toward_pose * swing.stiffness + swing.gravity;
                 // The air, only where it blows on a chain that leans into it: a calm sub-step adds

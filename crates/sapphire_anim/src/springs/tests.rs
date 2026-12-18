@@ -1273,6 +1273,20 @@ fn a_new_substep_count_keeps_the_motion() {
     assert!(character.world_of(TIP).distance(before) < 0.2);
 }
 
+#[test]
+fn full_drag_keeps_both_samples_finite_over_long_strides() {
+    for steps in [Substeps::One, Substeps::Two, Substeps::Four] {
+        assert_eq!(Rate::over(1.0, steps, 1), Rate::new(1.0, steps));
+        assert_eq!(Rate::over(1.0, steps, 2).carry, 0.0);
+        let mut character = Character::new(&rig(vec![strand(0.5, 1.0, 0.1)]), steps);
+        character.springs.set_pace(SpringPace::Step);
+        for ticks in [0.0, 4.0, 6.0, 9.0] {
+            character.frame(sway, ticks);
+            assert!(character.springs.tails.iter().all(|t| t.now.is_finite() && t.before.is_finite()));
+        }
+    }
+}
+
 /// One non-finite frame doesn't stay in the state: the frames after it are finite again.
 #[test]
 fn a_bad_frame_heals() {
@@ -1284,11 +1298,15 @@ fn a_bad_frame_heals() {
     character.world = Affine3A::from_translation(Vec3::splat(f32::NAN));
     let frame = character.frame_at(10.0, true, true);
     character.springs.update(&mut character.pose, &frame);
+    assert!(character.springs.tails.iter().all(|t| t.now.is_finite() && t.before.is_finite()));
+    // Also recover a bad velocity already retained from an earlier sample.
+    character.springs.tails[0].before = Vec3::splat(f32::NAN);
     for tick in 11..16 {
         character.frame(strike, f64::from(tick));
     }
     assert!(character.world_of(TIP).is_finite());
     assert!(character.world_of(TIP).distance(character.posed_tip()) < 0.1);
+    assert!(character.springs.tails.iter().all(|t| t.now.is_finite() && t.before.is_finite()));
 }
 
 /// A rig with no springs makes nothing, so it costs nothing; nor does one for another skeleton.

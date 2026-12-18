@@ -362,8 +362,8 @@ fn points_dragged_off_the_navmesh_are_marked_after_one_cook_until_dragged_back()
 }
 
 /// Each shipped zone's navmesh (M6 T11), from this tree's editor cook, draws every polygon of its `.snav` in the
-/// room debug draw leaves a thread after the zone's own marks: none dropped. Skipped, saying so, without the cook
-/// or with one older than this tree.
+/// room debug draw leaves a thread after the zone's own marks: none dropped. Opting into this test requires
+/// a readable cook of every zone.
 #[test]
 #[ignore = "needs this tree's editor cook: cargo xtask content --cook editor"]
 #[allow(clippy::print_stdout, reason = "the counts are for a person reading --nocapture")]
@@ -372,15 +372,8 @@ fn every_shipped_zones_navmesh_draws_whole() {
     for zone in ["lantern_ward/lantern_ward", "proving_ground/proving_ground", "proving_hub/proving_hub"] {
         let path = root().join(format!("content/zones/{zone}.zone.ron"));
         let id = sapphire_editor::cooked::sidecar_id(&path).expect("a shipped zone has its sidecar");
-        let polygons = match cooked_polygons(&packs, id) {
-            Ok(polygons) => polygons,
-            Err(why) => {
-                println!(
-                    "skipped: no editor cook of {zone} that reads ({why}); `cargo xtask content --cook editor`"
-                );
-                return;
-            }
-        };
+        let polygons = cooked_polygons(&packs, id)
+            .unwrap_or_else(|why| panic!("{zone}: cannot read the editor cook ({why})"));
         let mut editor = Editor::new(Options {
             file: Some(path),
             content: Some(packs.clone()),

@@ -994,12 +994,20 @@ fn a_reflected_root_keeps_its_authored_axes() {
             root: None,
         };
         lift_root(&mut sampled, &skeleton, 0, RootTranslation::Ground, RootRotation::Yaw).unwrap();
-        let bytes = read(&cooked(&sampled, &skeleton, &ReductionError::default()));
+        let lifted = &sampled.root.as_ref().unwrap().rotation;
+        for &rotation in lifted.iter().chain(&sampled.rotations[0].1) {
+            assert!(angle_between(rotation, Quat::IDENTITY) < 1e-5);
+        }
+        let reduced = cooked(&sampled, &skeleton, &ReductionError::default());
+        assert!(reduced.rotations.is_empty());
+        let bytes = read(&reduced);
         let clip = Clip::read(&bytes).unwrap();
+        // A held identity still goes through the root track's rotation quantizer.
+        let packed = Quat::from_array(PackedRotation::encode(Quat::IDENTITY.to_array()).decode());
         for tick in [0.0, 1.0, 2.0] {
             let model = root_of(clip, tick) * model_of(&sample_pose(clip, rig, tick), rig)[0];
             for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-                assert!(model.transform_vector3(axis).distance(axis * scale) < 1e-5);
+                assert!(model.transform_vector3(axis).distance(packed * (axis * scale)) < 1e-5);
             }
         }
     }

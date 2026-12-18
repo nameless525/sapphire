@@ -263,6 +263,19 @@ impl DynamicResolution {
         if self.enabled { self.pressure } else { Pressure::Unknown }
     }
 
+    /// The load when releasing a ladder rung. A ceiling below the tier floor holds the factor
+    /// down only until the rung goes. Allow for any immediate jump in pixels before testing room.
+    pub(super) fn recovery_pressure(&self, ceiling: f32) -> Pressure {
+        match self.pressure() {
+            Pressure::Within(share) => {
+                let floor = self.budget.floor.min(ceiling).max(self.limit);
+                let increase = (floor / self.factor()).max(1.0);
+                Pressure::Within(share * increase * increase)
+            }
+            other => other,
+        }
+    }
+
     /// Fits the levels to the limit, the floor and the ceiling.
     fn bound(&mut self) {
         self.top = self.ceiling.max(self.limit);

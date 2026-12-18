@@ -1623,7 +1623,8 @@ impl Quality {
         let forced = usize::try_from(RUNG.get()).ok();
         let asked = self.ladder.tier_request();
         let step = if self.draws_world || !self.dynamic.is_enabled() {
-            self.ladder.update(now, reading, self.dynamic.pressure(), forced)
+            let pressure = self.dynamic.recovery_pressure(self.ladder.above().scale);
+            self.ladder.update(now, reading, pressure, forced)
         } else {
             self.ladder.hold(now, reading, forced)
         };
@@ -3182,6 +3183,7 @@ mod tests {
         // Here rather than a test of its own: both read `r.tier`, which this one sets.
         tier_changes_wait_for_the_game();
         cooling_respects_the_automatic_tier_after_an_override();
+        mobile_low_releases_its_last_scale_only_when_the_floor_fits();
         a_tier_that_cant_be_built_falls_back_for_good();
         a_pinned_scale_holds_over_the_tiers_cap_and_dynamic_resolution();
         a_frame_that_draws_no_world_moves_neither_the_scale_nor_the_ladder_but_for_heat();
@@ -3301,6 +3303,35 @@ mod tests {
         let quality = Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, told);
         assert_eq!(quality.active(), ActiveTier { id: TierId::MobileLow, source: TierSource::Setting });
         assert_eq!(quality.wanted_tier(), None);
+    }
+
+    fn mobile_low_releases_its_last_scale_only_when_the_floor_fits() {
+        let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Metal, 4);
+        let settings = QualitySettings { dynamic_resolution: true, ..QualitySettings::default() };
+        let table = TierTable::shipped();
+        let gpus = GpuTable::shipped();
+        for delay in 1..=3 {
+            for full_ms in [34.0, 38.0, 41.0] {
+                let mut quality = Quality::new(table.clone(), &gpus, &phone, settings);
+                let mut samples = vec![Duration::ZERO];
+                for frame in 1_u64..=10_800 {
+                    let gpu =
+                        frame.checked_sub(delay).filter(|&at| at > 0).map(|at| (at, samples[at as usize]));
+                    let timing = FrameTiming { frame, gpu, frame_time: Duration::ZERO };
+                    let now = Duration::from_secs_f64(frame as f64 / 30.0);
+                    quality.follow_heat(now, &ThermalReading::default());
+                    quality.render_scale((1280, 590), &timing);
+                    let factor = quality.stats().dynamic.factor;
+                    let ms = if frame <= 9000 { full_ms } else { 20.0 };
+                    samples.push(Duration::from_secs_f32(ms * factor.powi(2) / 1000.0));
+                    if (600..=9000).contains(&frame) {
+                        let expected = if full_ms == 34.0 { 0.85 } else { 0.75 };
+                        assert_eq!(factor, expected, "{full_ms} ms, delay {delay}, frame {frame}");
+                    }
+                }
+                assert_eq!(quality.stats().dynamic.factor, 1.0, "recovered under lighter load");
+            }
+        }
     }
 
     fn cooling_respects_the_automatic_tier_after_an_override() {

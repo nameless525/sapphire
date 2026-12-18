@@ -537,6 +537,14 @@ impl Ladder {
         Some(self.go(depth, now, cause))
     }
 
+    /// The state whose rate and minimum scale must fit before releasing this rung.
+    pub(super) fn above(&self) -> LadderState {
+        match self.depth {
+            0 => self.state,
+            depth => self.state_at(depth - 1),
+        }
+    }
+
     /// Whether the GPU has room for the rung above: the frame under the low-water mark at the budget it
     /// would have there, or nothing measured.
     fn room(&self, pressure: Pressure) -> bool {
@@ -545,11 +553,7 @@ impl Ladder {
             Pressure::Unknown => true,
             Pressure::Within(share) => {
                 let rate = |state: LadderState| state.frame_rate.unwrap_or(self.frame_rate) as f32;
-                let above = match self.depth {
-                    0 => self.state,
-                    depth => self.state_at(depth - 1),
-                };
-                share * rate(above) / rate(self.state) <= LOW_WATER
+                share * rate(self.above()) / rate(self.state) <= LOW_WATER
             }
         }
     }

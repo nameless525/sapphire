@@ -725,6 +725,20 @@ impl Editor {
                 self.after_take();
             }
             _ => {
+                // Ending the gesture may put an older step past the history limit.
+                self.end_gestures();
+                if let Some(preview) = self.documents.preview_recovery_rebase(id) {
+                    if preview.beneath {
+                        return self
+                            .refuse("history can't replay all recovered edits, so the conflict remains");
+                    }
+                    if let Some(first) = preview.refused.first() {
+                        return self.refuse(format!(
+                            "couldn't replay recovered edit `{}`: {}",
+                            first.label, first.why
+                        ));
+                    }
+                }
                 self.typed = None;
                 if let Some(rebased) = self.documents.rebase(id) {
                     let notice = super::top_bar::rebase_notice(&rebased);

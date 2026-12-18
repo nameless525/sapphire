@@ -161,6 +161,10 @@ pub trait AnyDocument: FileDocument {
     fn gesture_step(&self) -> Option<HistoryStep>;
     #[doc(hidden)]
     fn rebase_on_disk(&mut self, disk: String) -> Rebased;
+    #[doc(hidden)]
+    fn preview_rebase(&self, _disk: &str) -> Rebased {
+        Rebased { beneath: self.is_dirty(), ..Rebased::default() }
+    }
 }
 
 impl<T> FileDocument for Document<T>
@@ -382,6 +386,10 @@ where
 
     fn rebase_on_disk(&mut self, disk: String) -> Rebased {
         Self::rebase_on_disk(self, disk)
+    }
+
+    fn preview_rebase(&self, disk: &str) -> Rebased {
+        Self::preview_rebase(self, disk)
     }
 }
 
@@ -1361,6 +1369,18 @@ impl DocumentSet {
         file.document.keep_mine(on_disk);
         file.base_unknown = false;
         true
+    }
+
+    /// Before a partial rebase could replace the only journal copy of recovered edits, try them on
+    /// the incoming text. Ordinary edits retain the partial replay of [`Self::rebase`].
+    #[must_use]
+    pub fn preview_recovery_rebase(&self, id: AssetId) -> Option<Rebased> {
+        let file = self.files.get(&id)?;
+        if !file.pending_recovery() {
+            return None;
+        }
+        let disk = std::str::from_utf8(file.conflict.as_deref()?).ok()?;
+        Some(file.document.as_text()?.preview_rebase(disk))
     }
 
     /// Settles a conflict by taking the file's text and laying the unsaved edits on top of it again, by path.

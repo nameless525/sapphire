@@ -725,6 +725,13 @@ fn scripts_leave_just_the_unsettled_recoveries_on_either_outcome() {
     run("test.commands.ron", r#"(version:1, commands:[Recover("../wall.material.ron"), Save])"#)
         .expect_err("conflict");
     check(true);
+    let error = run(
+        "test.commands.ron",
+        r#"(version:1, commands:[Recover("../wall.material.ron"), MineOnTop, Save])"#,
+    )
+    .expect_err("the file changed the recovered field");
+    assert!(error.contains("roughness"), "{error}");
+    check(true);
     run(
         "test.edit.luau",
         r#"editor.run('Recover("../wall.material.ron")')
@@ -807,5 +814,44 @@ fn undoing_take_file_restores_script_recovery_until_redone_or_saved() {
         let journal = Journal::open(&root).expect("reopen");
         assert_eq!(journal.offers().len(), usize::from(pending), "{after}");
         assert_eq!(journal.offer(&wall).map(|offer| &offer.entry.text), pending.then_some(&ours), "{after}");
+    }
+}
+
+#[test]
+fn a_partial_rebase_is_only_available_for_ordinary_edits() {
+    for (recover, capped) in [(false, false), (true, false), (true, true)] {
+        let dir = TestDir::new("partial_rebase");
+        let path = dir.0.join("wall.material.ron");
+        fs::write(&path, WALL).expect("material");
+        let mut app = editor(&dir.0, Some(path.clone()));
+        for (field, value) in [("metallic", "0.2"), ("roughness", "0.3")] {
+            app.run(Command::SetProperty { path: field.into(), value: value.into() }).expect("set");
+        }
+        let ours = app.current().expect("open").text().to_owned();
+        let theirs = format!("// on disk\n{}", WALL.replace("roughness: 0.9,", "roughness: 0.7,"));
+        fs::write(&path, &theirs).expect("conflict");
+        if recover {
+            drop(app);
+            app = editor(&dir.0, None);
+            app.run(Command::Recover(path.clone())).expect("recover");
+            if capped {
+                let id = app.current().expect("recovered").id();
+                app.documents_mut().any_mut(id).expect("open").set_history_limit(1);
+            }
+            let error = app.run(Command::MineOnTop).expect_err("no partial recovery");
+            assert!(error.contains(if capped { "history" } else { "roughness" }), "{error}");
+            assert_eq!(app.current().expect("open").text(), ours);
+            app.run(Command::KeepMine).expect("the conflict remains");
+            app.run(Command::Save).expect("save both edits");
+            assert_eq!(fs::read_to_string(path).expect("saved"), ours);
+        } else {
+            app.poll(100.0);
+            app.run(Command::MineOnTop).expect("partial rebase");
+            assert_eq!(
+                app.current().expect("open").text(),
+                theirs.replace("metallic: 0.0,", "metallic: 0.2,")
+            );
+            assert!(app.notice().expect("reported").trouble);
+        }
     }
 }

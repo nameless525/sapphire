@@ -167,7 +167,7 @@ impl Editor {
                 if can_take
                     && ui
                         .button("Mine on top of the file's")
-                        .on_hover_text("Each edit that still fits goes back")
+                        .on_hover_text("Each edit that still fits goes back. Recovered edits must all fit.")
                         .clicked()
                 {
                     self.act(Command::MineOnTop);

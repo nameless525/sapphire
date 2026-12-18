@@ -101,6 +101,7 @@ pub enum Command {
     /// The file changed on disk under edits: takes the file's text.
     TakeFile,
     /// The file changed on disk under edits: takes the file's text and puts each edit that fits back on top.
+    /// A recovered document keeps its conflict unless all edits fit.
     MineOnTop,
     /// The file changed on disk under edits: keeps these, to replace it at the next save.
     KeepMine,
@@ -772,7 +773,7 @@ const COMMANDS: &[Registered] = registry! {
     "TakeTile", r#"TakeTile("bd4875b9-430b-47f7-83b3-72e646d71883")"#, None, "Takes the tile's bytes from disk";
     "KeepTile", r#"KeepTile("bd4875b9-430b-47f7-83b3-72e646d71883")"#, None, "Keeps local tile bytes for the next save";
     "TakeFile", "TakeFile", None, "Takes the text of a file that changed on disk";
-    "MineOnTop", "MineOnTop", None, "Takes the file's text and puts the edits that fit back on top";
+    "MineOnTop", "MineOnTop", None, "Replays edits that fit on the file's text. Recovered edits must all fit";
     "KeepMine", "KeepMine", None, "Keeps the edits, to replace the file at the next save";
     "Recover", r#"Recover("content/")"#, None, "Takes back what an editor that stopped hadn't saved of a document";
     "DropRecovered", r#"DropRecovered("content/")"#, None,

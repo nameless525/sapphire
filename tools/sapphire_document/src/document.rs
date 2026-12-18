@@ -1430,7 +1430,21 @@ where
         self.set_raw_text(disk.clone());
         self.disk = disk.into_bytes();
         self.saved_at = Some(self.undo.len());
-        let mut rebased = Rebased { beneath: was_dirty && unsaved.is_empty(), ..Rebased::default() };
+        let beneath = was_dirty && unsaved.is_empty();
+        self.replay_steps(unsaved, beneath)
+    }
+
+    /// Try the records on a fresh copy of the incoming text, leaving undo and the original text intact.
+    pub(crate) fn preview_rebase(&self, disk: &str) -> Rebased {
+        let steps = self.unsaved().unwrap_or_default();
+        if steps.is_empty() || steps.iter().any(|step| step.records.is_empty()) {
+            return Rebased { beneath: self.is_dirty(), ..Rebased::default() };
+        }
+        Self::open(disk.to_owned(), self.schema, Arc::clone(&self.registry)).replay_steps(steps, false)
+    }
+
+    fn replay_steps(&mut self, unsaved: Vec<HistoryStep>, beneath: bool) -> Rebased {
+        let mut rebased = Rebased { beneath, ..Rebased::default() };
         for step in unsaved {
             let HistoryStep { label, records, .. } = step;
             // A step goes back as one step.

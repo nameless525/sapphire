@@ -213,6 +213,8 @@ struct BindingState {
     /// A captured analog source remains physical state, but cannot dispatch until it's at rest: its
     /// value zero once its modifiers have had it, so at or under its dead zone, whatever its threshold.
     captured: bool,
+    /// Whether this binding was actually actuated when focus went away.
+    held_through_loss: bool,
     /// Scratch for rebuilding the active set.
     include: bool,
     /// The chords that block it, a range of `InputSystem::blockers`.
@@ -786,17 +788,19 @@ impl InputSystem {
                 let held = self.devices.take_held_through_loss(pad, axis);
                 let edge =
                     self.devices.capture_edge(pad, axis, value, CAPTURE_AXIS, CAPTURE_AXIS * LET_GO_SHARE);
-                let captured = !held && edge && self.capture(CaptureFrom::Gamepad, || Source::PadAxis(axis));
+                let captured = edge && self.capture(CaptureFrom::Gamepad, || Source::PadAxis(axis));
                 let changed = self.devices.set_pad_axis(pad, axis, value);
+                if held {
+                    // A zero report clears the pre-loss hold even when the level is already zero.
+                    self.enter_held_axis(axis);
+                }
                 if changed || captured {
                     if captured {
+                        self.devices.mark_captured(pad, axis);
                         for &index in &self.active {
                             let reads = self.map.bindings()[index].source.reads_axis(axis);
                             self.bindings[index].captured |= reads;
                         }
-                    }
-                    if held {
-                        self.enter_held_axis(axis);
                     }
                     self.evaluate(now, MotionPass::Keep, Abort::No);
                 }
@@ -878,6 +882,10 @@ impl InputSystem {
                     }
                 }
                 self.fingers_down = 0;
+                for &index in &self.active {
+                    let state = &mut self.bindings[index];
+                    state.held_through_loss |= state.memory.actuated();
+                }
                 self.devices.release_all();
                 self.gestures.reset();
                 // Motion bindings are judged too, on what they took so far, so the loss ends
@@ -898,7 +906,10 @@ impl InputSystem {
         for &index in &self.active {
             let binding = &self.map.bindings()[index];
             let reads = binding.source.reads_axis(axis);
-            if reads && !self.bindings[index].memory.actuated() {
+            if reads
+                && std::mem::take(&mut self.bindings[index].held_through_loss)
+                && !self.bindings[index].memory.actuated()
+            {
                 self.bindings[index].memory = entering(&self.map, &self.devices, index, self.frame, self.dt);
             }
         }
@@ -982,9 +993,10 @@ impl InputSystem {
                 };
                 let value = modifier::apply_all(map.modifiers(binding), raw, self.dt);
                 let actuated = is_actuated(value, binding.threshold, state.memory.actuated());
-                if state.captured {
-                    // Not let go under its own threshold: a pull still on its way up would carry on past it.
-                    state.captured = value != Vec2::ZERO;
+                // A blocked press cannot arm a hold or count toward a later double tap.
+                // Motion already met its gate as it arrived, so keep its accepted share.
+                if state.captured || (gated && channel.is_none()) {
+                    state.captured &= value != Vec2::ZERO;
                     state.memory = Memory::entering(actuated);
                     state.output = Output::default();
                     combined.add(state.output);
@@ -995,13 +1007,8 @@ impl InputSystem {
                 let abort =
                     if pass == MotionPass::TouchCanceled && channel.is_some() { Abort::All } else { abort };
                 let fire = trigger::evaluate(binding.trigger, &mut state.memory, actuated, now, abort);
-                // Motion met its gate as it arrived: what got through counts after the gate closes.
-                state.output = if gated && channel.is_none() {
-                    Output::default()
-                } else {
-                    combined.flips += u32::from(fire.flip);
-                    Output { state: fire.state, pulse: fire.pulse, value }
-                };
+                combined.flips += u32::from(fire.flip);
+                state.output = Output { state: fire.state, pulse: fire.pulse, value };
                 combined.add(state.output);
             }
             let kind = map.actions()[action.index()].kind;
@@ -1083,6 +1090,7 @@ impl InputSystem {
             match (state.active, state.include) {
                 (false, true) => {
                     state.memory = entering(map, &self.devices, index, self.frame, self.dt);
+                    state.captured = self.devices.was_captured(map.bindings()[index].source);
                     state.output = Output::default();
                     // Closed until the evaluation after this rebuild opens it.
                     state.accepted = Accepted::default();

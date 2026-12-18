@@ -74,6 +74,8 @@ struct Pad {
     held_through_loss: [bool; 6],
     /// Capture tracks physical travel across focus loss, independently of the restored game level.
     capture_down: [bool; 6],
+    /// A captured pull, remembered across map and context changes.
+    captured: [bool; 6],
 }
 
 /// Motion summed between updates. `frame` is the update it belongs to: the sum restarts with
@@ -185,7 +187,28 @@ impl Devices {
         let down = &mut slot.capture_down[axis.index()];
         let was = *down;
         *down = value.abs() >= if was { off } else { on };
-        *down && !was
+        let edge = *down && !was;
+        if edge || value == 0. {
+            slot.captured[axis.index()] = false;
+        }
+        edge
+    }
+
+    pub fn mark_captured(&mut self, pad: usize, axis: PadAxis) {
+        self.pads[pad].captured[axis.index()] = true;
+    }
+
+    /// A new reader starts suppressed if a captured axis has not returned to rest.
+    pub fn was_captured(&self, source: SourceId) -> bool {
+        let captured = |axis: PadAxis| self.pads.iter().any(|slot| slot.captured[axis.index()]);
+        match source {
+            SourceId::PadAxis(axis) => captured(axis),
+            SourceId::PadStick(stick) => {
+                let (x, y) = stick.axes();
+                captured(x) || captured(y)
+            }
+            _ => false,
+        }
     }
 
     pub fn set_pad_axis(&mut self, pad: usize, axis: PadAxis, value: f32) -> bool {

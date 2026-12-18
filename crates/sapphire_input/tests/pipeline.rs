@@ -2208,3 +2208,89 @@ fn a_reused_contact_cancels_the_old_hold_before_starting_its_tap() {
     );
     assert_eq!(rig.input.pointers().iter().map(|p| p.phase).collect::<Vec<_>>(), [Down, Cancel, Down, Up]);
 }
+
+#[test]
+fn a_plain_tap_cannot_prime_a_chorded_double_tap() {
+    let mut rig = Rig::new(
+        map(
+            r#"(name:"save",kind:Button), (name:"ctrl",kind:Button)"#,
+            r#"(name:"main",bindings:[
+            (action:"ctrl",source:Key(LeftCtrl)),
+            (action:"save",source:Key(S),trigger:DoubleTap(seconds:0.3),chord:"ctrl"),
+        ])"#,
+        ),
+        &["main"],
+    );
+    rig.key(10, Scancode::S, true);
+    rig.key(20, Scancode::S, false);
+    rig.update(30);
+    rig.key(50, Scancode::LEFT_CTRL, true);
+    rig.key(100, Scancode::S, true);
+    rig.key(110, Scancode::S, false);
+    assert!(!rig.update(120).iter().any(|(name, kind, _)| name == "save" && *kind == Triggered));
+    rig.key(150, Scancode::S, true);
+    rig.key(160, Scancode::S, false);
+    assert!(rig.update(170).iter().any(|(name, kind, _)| name == "save" && *kind == Triggered));
+}
+
+#[test]
+fn a_new_trigger_reader_waits_for_the_captured_pull_but_ignores_resting_drift() {
+    for rebind in [false, true] {
+        let mut rig = Rig::new(
+            map(
+                r#"(name:"fire",kind:Button)"#,
+                r#"(name:"main",bindings:[(name:"trigger",action:"fire",source:PadAxis(RightTrigger),trigger:Pressed,
+                actuation:Some(0.8),modifiers:[DeadZone(lower:0.15,upper:0.95)])])"#,
+            ),
+            if rebind { &["main"] } else { &[] },
+        );
+        let axis = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::RightTrigger, value };
+        rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+        rig.update(1);
+        if rebind {
+            rig.input.rebind("trigger", Source::PadAxis(PadAxis::LeftTrigger)).unwrap();
+        }
+        rig.input.capture_next(CaptureFrom::Gamepad);
+        rig.push(2, axis(0.55));
+        rig.update(3);
+        let source = rig.input.take_captured().unwrap();
+        if rebind {
+            rig.input.rebind("trigger", source).unwrap();
+        } else {
+            rig.input.enable_context(rig.input.map().context("main").unwrap(), 0);
+        }
+        rig.push(4, axis(0.95));
+        assert_eq!(rig.update_for(5, "fire"), []);
+        rig.push(6, axis(0.02));
+        rig.push(7, axis(0.95));
+        assert!(rig.update(8).contains(&ev("fire", Triggered, 7)));
+        rig.push(9, axis(0.02));
+        rig.focus_lost(10);
+        rig.update(11);
+        rig.push(12, axis(0.95));
+        assert!(rig.update(13).contains(&ev("fire", Triggered, 12)));
+        rig.push(14, axis(0.02));
+        rig.focus_lost(15);
+        rig.update(16);
+        rig.input.capture_next(CaptureFrom::Gamepad);
+        rig.push(17, axis(0.95));
+        rig.update(18);
+        assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::RightTrigger)));
+    }
+}
+
+#[test]
+fn a_rejected_stick_still_tilted_leaves_the_next_capture_for_a_button() {
+    let mut rig = Rig::new(map(r#"(name:"fire",kind:Button)"#, r#"(name:"main",bindings:[])"#), &["main"]);
+    let tilt = |value| RawInput::PadAxis { pad: 0, axis: PadAxis::LeftX, value };
+    rig.push(1, RawInput::GamepadAdded { pad: 0, kind: GamepadType::XboxOne });
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(2, tilt(0.6));
+    rig.update(3);
+    assert_eq!(rig.input.take_captured(), Some(Source::PadAxis(PadAxis::LeftX)));
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    rig.push(4, tilt(0.62));
+    rig.push(5, RawInput::PadButton { pad: 0, button: PadButton::North, down: true });
+    rig.update(6);
+    assert_eq!(rig.input.take_captured(), Some(Source::Pad(PadButton::North)));
+}

@@ -783,6 +783,19 @@ fn add_sphere(
     mesh.lods[0].vertex_count = mesh.vertices.len() as u32;
 }
 
+#[test]
+fn a_far_pin_locks_coincident_vertices_across_the_sign_of_zero() {
+    let mut mesh = two_material_sphere(4, 4);
+    mesh.vertices[0].position = [0.0, 2.0, -0.0];
+    mesh.vertices[1].position = [-0.0, 2.0, 0.0];
+    mesh.vertices[2].position = [f32::EPSILON, 2.0, 0.0];
+    let mut pins = vec![false; mesh.vertices.len()];
+    pins[1] = true;
+    let (welded, locks) = far_locks(&mesh, &pins);
+    assert_eq!(&welded[..3], &[0, 0, 2]);
+    assert!(locks[0] && !locks[2]);
+}
+
 /// A far chain (M6 J7b) keeps each material's own triangles after a level drops a material whole: here the
 /// middle of three, a 2 cm ball between two 1 m spheres, so the third still simplifies, from its own, and no
 /// material draws twice.

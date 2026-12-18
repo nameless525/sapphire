@@ -2137,8 +2137,8 @@ impl Merged {
         let remap: Vec<u32> = (self.vertices.iter())
             .map(|vertex| {
                 let key = (
-                    vertex.position.map(f32::to_bits),
-                    vertex.normal.map(f32::to_bits),
+                    optimize::weld_key(vertex.position),
+                    optimize::weld_key(vertex.normal),
                     vertex.color,
                     vertex.flags,
                 );
@@ -3048,6 +3048,24 @@ pub fn cook(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_welding_ignores_zero_signs_but_keeps_distinct_normals() {
+        let a = Vertex {
+            position: [0.0, 2.0, 0.0],
+            normal: [0.0, 1.0, 0.0],
+            outline_normal: [0.0, 1.0, 0.0],
+            uv: [1.0, 1.0],
+            color: [255; 3],
+            flags: VertexFlags::NONE,
+        };
+        let b = Vertex { position: [-0.0, 2.0, 0.0], normal: [0.0, 1.0, -0.0], uv: [0.0; 2], ..a };
+        let c = Vertex { normal: [0.0, -1.0, 0.0], ..b };
+        let mut merged = Merged { vertices: vec![a, b, c], indices: vec![0, 1, 2] };
+        merged.weld_at([0.5; 2]);
+        assert_eq!(merged.indices, [0, 0, 1]);
+        assert!(merged.vertices.iter().all(|vertex| vertex.uv == [0.5; 2]));
+    }
 
     /// A layer named in another case than its file's is refused, wherever the file system would read it (M6 T8b):
     /// on one that ignores case it reads and is refused by its name, and on one that doesn't it isn't there.

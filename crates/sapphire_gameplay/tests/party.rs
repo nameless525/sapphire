@@ -1419,3 +1419,40 @@ fn the_three_kinds_wave_is_in_no_zone() {
         assert!(!lists || other.name == scenario.name || built, "{} fields {stem} too", other.name);
     }
 }
+
+#[test]
+fn a_buffered_swap_cannot_cancel_a_paid_ultimate() {
+    let scenario = find_scenario(&SCENARIOS, "party").expect("listed");
+    for buttons in [Buttons::NONE, Buttons::SWAP] {
+        let (mut sim, cast) = scenario.start(scenario.config).expect("party");
+        let press = |sim: &mut Simulation, buttons| {
+            let mut actions = TickActions::NEUTRAL;
+            actions.set(cast[0], ActorActions { buttons, stick: Stick::CENTER }).expect("fits");
+            sim.step(&actions);
+        };
+        press(&mut sim, Buttons::SWAP);
+        let caster = sim.party().active().expect("swapped");
+        let slot = sim.party().slots().nth(1).expect("second member");
+        for _ in 0..80 {
+            if sim.party_ready_in(slot) == Some(SimDuration::from_ticks(4)) {
+                break;
+            }
+            sim.step(&TickActions::NEUTRAL);
+        }
+        assert_eq!(sim.party_ready_in(slot), Some(SimDuration::from_ticks(4)));
+        press(&mut sim, buttons);
+        press(&mut sim, Buttons::ULTIMATE);
+        assert_eq!(sim.timeline().expect("cinematic").owner, Some(caster));
+        assert_eq!(sim.actor(caster).expect("caster").fighter.energy(), 0);
+        let before = sim.actor(cast[1]).expect("opponent").fighter.health();
+        for _ in 0..sim.timeline_steps_held() {
+            sim.step(&TickActions::NEUTRAL);
+            assert_eq!(sim.party().active(), Some(caster));
+        }
+        assert_eq!(before - sim.actor(cast[1]).expect("opponent").fighter.health(), 60);
+        // Hitstop left the move running after the camera returned.
+        assert!(sim.actor(caster).expect("caster").moves.current.is_some());
+        press(&mut sim, Buttons::SWAP);
+        assert_eq!(sim.party().active(), Some(caster));
+    }
+}

@@ -14,13 +14,15 @@
 //! A member's set has an intent named [`SWAP_INTENT`], and a move named [`SWAP_IN_MOVE`]. The button reaches
 //! the ring as any other press does. What's different is who reads it: [`crate::CombatSet::Party`], between
 //! [`crate::CombatSet::Intents`] and [`crate::CombatSet::Cancels`], and not a cancel window. So it can fire
-//! out of anything, a move's recovery or a hit's reaction, which is the point of it, and the press has
+//! out of an ordinary move's recovery or a hit's reaction, and the press has
 //! gone through everything an intent does:
 //!
 //! - **On a frozen clock it waits.** Time here is the owner's, so hitstop can't eat a press, and it goes on
 //!   the first step that moves, as a cancel's would.
 //! - **While the ability can't fire it waits too,** to its buffer's end and no further: on cooldown, or with
 //!   nobody ready to come in. A press a few ticks early still swaps, and one too early is gone.
+//! - **A cinematic keeps its caster on the field** until both the shot and its move finish. Hitstop can
+//!   stretch the move past the shot. A defeat still forces a swap.
 //! - **Off its feet it waits as well** (M6 A16a): while the one on the field is in a traversal mode other than
 //!   [`crate::TraversalMode::None`], climbing a face, or while a traversal move runs (a mantle, a vault, a
 //!   top-out's mantle, which would be cut off), it's refused, and fires once it lets go or the move ends, if
@@ -106,6 +108,7 @@ use crate::movement::ActorTransform;
 use crate::moves::{MoveLibrary, MoveRunner, WarpTarget};
 use crate::resolve::{Fighter, counter_scale};
 use crate::targeting::SoftLock;
+use crate::timeline::TimelineRun;
 
 /// How many members a party can have.
 pub const PARTY_SLOTS: usize = 3;
@@ -343,7 +346,13 @@ enum Due {
 }
 
 /// What's due this step, by the [module docs](self).
-fn due(formed: &Formed, table: &ActorTable, actors: &Query<'_, '_, Member<'_>>) -> Due {
+fn due(
+    formed: &Formed,
+    table: &ActorTable,
+    actors: &Query<'_, '_, Member<'_>>,
+    library: &MoveLibrary,
+    timeline: &TimelineRun,
+) -> Due {
     let leaving = formed.active_slot();
     let member = table.entity(leaving.actor).and_then(|entity| actors.get(entity).ok());
     let forced = match member {
@@ -364,7 +373,13 @@ fn due(formed: &Formed, table: &ActorTable, actors: &Query<'_, '_, Member<'_>>) 
             let can_leave = clock.0.last_delta() != SimDuration::ZERO
                 && leaving.ready_at <= now
                 && controller.state.traversal == TraversalMode::None
-                && !traversing;
+                && !traversing
+                && timeline.owner() != Some(leaving.actor)
+                && runner
+                    .running
+                    .and_then(|running| library.get(running.at))
+                    .and_then(sapphire_moves::Move::cinematic)
+                    .is_none();
             // The ring lets go of what's expired later in the step, so a press can still be here on the
             // first tick it can't fire.
             if !can_leave || !ring.iter().any(|press| press.name == SWAP_INTENT && press.expires_at > now) {
@@ -455,6 +470,7 @@ pub(crate) fn settle_swaps(
     world_clock: Res<'_, WorldClock>,
     mut cues: ResMut<'_, CueQueue>,
     library: Res<'_, MoveLibrary>,
+    timeline: Res<'_, TimelineRun>,
     mut characters: ResMut<'_, CharacterWorld>,
     mut actors: Query<'_, '_, Member<'_>>,
     mut brains: Query<'_, '_, &mut Brain>,
@@ -463,7 +479,7 @@ pub(crate) fn settle_swaps(
     let Some(formed) = party.formed.filter(|formed| !formed.down) else { return };
     let tick = world_clock.0.ticks();
     let leaving = formed.active_slot().actor;
-    let (to, forced) = match due(&formed, &table, &actors) {
+    let (to, forced) = match due(&formed, &table, &actors, &library, &timeline) {
         Due::Nothing => return,
         Due::PartyDown => {
             if let Some(formed) = &mut party.formed {

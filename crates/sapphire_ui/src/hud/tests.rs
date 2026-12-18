@@ -798,6 +798,9 @@ fn an_ultimate_draws_its_meter_and_button_only_when_there_is_one() {
 
     let charging = draw(&layout, &with(Some(UltimateValues { energy: 0.4, ready: false }))).quads;
     assert_eq!(violet(&charging), 1, "the meter's fill");
+    let fill = charging.iter().find(|quad| fills(quad, VIOLET)).unwrap();
+    let end = fill.origin[0] + fill.axis_x[0] * fill.clip[1];
+    assert!((end - layout.energy.min.x - 0.4 * layout.energy.width()).abs() < 1e-3);
     // The skill's cooldown is the other wedge.
     assert_eq!(swept(&charging), [0.5, 0.4], "the ring, as far as it's full");
     assert_eq!(outlined(&charging, VIOLET), 1, "the ring");
@@ -811,11 +814,15 @@ fn an_ultimate_draws_its_meter_and_button_only_when_there_is_one() {
     assert_eq!(violet(&empty), 0, "no fill for an empty meter");
     assert_eq!(swept(&empty), [0.5], "no arc either");
 
-    let ready = draw(&layout, &with(Some(UltimateValues { energy: 1.0, ready: true }))).quads;
-    assert_eq!(swept(&ready), [0.5], "the ring is closed");
-    assert!(ready.iter().any(|quad| quad.color == LIT), "the meter's full and lit");
+    let list = draw(&layout, &with(Some(UltimateValues { energy: 1.0, ready: true })));
+    let ready = &list.quads;
+    assert_eq!(swept(ready), [0.5], "the ring is closed");
+    let meter = ready.iter().find(|quad| quad.color == LIT).expect("the meter's full and lit");
+    let points = bar_field_points(meter, &list);
+    assert!((meter.outline * points - 1.2).abs() < 1e-3);
+    assert!((meter.softness * points - 0.6).abs() < 1e-3);
     assert!(ready.iter().any(|quad| quad.color == VIOLET_INK), "the button's ink is violet");
-    assert!(outlined(&ready, LIT) >= 2, "the ring and the button's edge");
+    assert!(outlined(ready, LIT) >= 2, "the ring and the button's edge");
 
     // A pad in use: the meter stays, the button goes.
     let mut hud = CombatHud::new();

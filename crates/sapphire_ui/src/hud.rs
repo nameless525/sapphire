@@ -1298,7 +1298,7 @@ impl CombatHud {
             let half = 0.5 * TRAIL_EDGE * scale / bars.hp.width().max(1.0);
             painter.bar(bars.hp, 0.0, (values.hp - half, values.hp + half), Paint::fill(INK));
         }
-        draw_thin_track(painter, bars.poise, look.track(scale));
+        draw_thin_bar(painter, bars.poise, look.track(scale));
         painter.bar(bars.poise, 0.0, (0.0, values.poise), look.bar(look.poise));
         if let Some(points) = values.hp_points {
             let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);
@@ -1327,7 +1327,7 @@ impl CombatHud {
                 Vec2::new(left + gap * 0.5, row.min.y),
                 Vec2::new(left + pitch - gap * 0.5, row.max.y),
             );
-            draw_thin_track(painter, bar, track);
+            draw_thin_bar(painter, bar, track);
             painter.bar(bar, 0.0, (0.0, *hp), look.bar(look.enemy));
         }
     }
@@ -1374,13 +1374,18 @@ impl CombatHud {
         look: &HudLook,
         scale: f32,
     ) {
-        draw_thin_track(painter, rect, look.track(scale));
+        draw_thin_bar(painter, rect, look.track(scale));
         let fill = if ultimate.ready {
             Paint::outlined(look.lit, faded(look.meter, self.breath()), 1.2 * scale).soft(0.6 * scale)
         } else {
             look.bar(look.meter)
         };
-        painter.bar(rect, 0.0, (0.0, ultimate.energy), fill);
+        if ultimate.ready && ultimate.energy >= 1.0 {
+            draw_thin_bar(painter, rect, fill);
+        } else {
+            // A partial fill clips against the original meter length.
+            painter.bar(rect, 0.0, (0.0, ultimate.energy), fill);
+        }
     }
 
     /// The ultimate's button: a disc with an eight-point burst, its energy a ring around it filling clockwise
@@ -1641,13 +1646,13 @@ fn draw_swap(
     }
 }
 
-/// A thin bar's field has too little margin for the rim and its antialiasing.
-/// Give the rim room inside the shape, insetting the track back to the fill's bounds.
-fn draw_thin_track(painter: &mut Painter<'_>, rect: Rect, track: Paint) {
-    let inset = track.outline.min(rect.height().min(rect.width()) * 0.5);
+/// A thin bar's field has too little margin for a rim or glow and its antialiasing.
+/// Give the outline room inside the shape, insetting the fill back to its original bounds.
+fn draw_thin_bar(painter: &mut Painter<'_>, rect: Rect, paint: Paint) {
+    let inset = paint.outline.min(rect.height().min(rect.width()) * 0.5);
     let pad = Vec2::splat(inset);
     let outer = Rect::new(rect.min - pad, rect.max + pad);
-    painter.bar(outer, 0.0, (0.0, 1.0), track.grown(-inset));
+    painter.bar(outer, 0.0, (0.0, 1.0), paint.grown(-inset));
 }
 
 /// The party's slots: for each member, a round chip with its place in the party, its health beside it, and
@@ -1691,7 +1696,7 @@ fn draw_party(
             let strike = Paint::outlined(look.enemy, OUTLINE, scale);
             painter.bar_along(chip, along, size.x * 1.2, 2.5 * scale, strike);
         }
-        draw_thin_track(painter, row.hp, look.track(scale));
+        draw_thin_bar(painter, row.hp, look.track(scale));
         painter.bar(row.hp, 0.0, (0.0, member.hp), look.bar(look.player));
         if let (Some(seconds), false) = (member.seconds, member.on_field || member.down) {
             let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);

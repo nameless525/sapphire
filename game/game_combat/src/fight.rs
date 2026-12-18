@@ -2248,6 +2248,11 @@ impl FightShow {
         let Some(cues) = &mut self.cues else {
             return Err("nothing fires a fight's cues here: `--cues` does".to_owned());
         };
+        if table.effect_library() != cues.table().effect_library() {
+            return Err(
+                "the cue table changed effect_library: restart the fight with the recooked library".into()
+            );
+        }
         let variants = scene.with_screen_effects(|_, presets| {
             cues.take_table(table, presets).map_err(|error| error.to_string())?;
             Ok::<_, String>(cues.post_variants(presets))
@@ -3272,8 +3277,8 @@ impl Fight {
                 }
                 scene.set_day(DEFAULT_TIME_OF_DAY, None);
                 // The library the cue table names, cooked (M6 N1), or the compiled-in one where it names none.
-                let effects = CueShow::effect_library().map(|id| content.load_effects(id)).transpose()?;
-                show.play_cues_with(scene, vfx::budget(tier), effects).map_err(AppInitError::msg)?;
+                let effects = CueShow::load_effects(content)?;
+                show.play_cues_with(scene, vfx::budget(tier), Some(effects)).map_err(AppInitError::msg)?;
                 let followed = show.follow_simulation(scene, combat.simulation(), combat.cast());
                 self.attach_prepared_combat(combat, scene, content)?;
                 scene.warm_fixed_step();

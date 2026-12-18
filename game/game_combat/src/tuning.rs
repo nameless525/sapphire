@@ -483,7 +483,9 @@ impl LiveTuning {
         }
         if run.cues {
             add(CUES_PATH, Document::Cues);
-            add(EFFECTS_PATH, Document::Effects);
+            if sapphire_cues::default_table().effect_library().is_none() {
+                add(EFFECTS_PATH, Document::Effects);
+            }
         }
         if run.graph_show {
             add(SHOW_MOVES_PATH, Document::Moves);
@@ -538,7 +540,7 @@ impl LiveTuning {
                     target: LOG_TARGET,
                     path = %path.display(),
                     "--watch-document takes `.moves.ron`, `.animgraph.ron`, `default_camera.ron`, \
-                     `default_cues.ron`, `default_effects.ron`, `combat_bindings.ron`, \
+                     `default_cues.ron`, `default_effects.ron`, `.effects.ron`, `combat_bindings.ron`, \
                      `default_targeting.ron`, `default_body.ron`, `default_character_motion.ron`, `default_hud.ron` or a \
                      `.luau` script"
                 );

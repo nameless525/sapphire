@@ -375,10 +375,22 @@ impl CueShow {
         Self::with_table(sapphire_cues::default_table(), VfxLibrary::default_effects(), budget, presets)
     }
 
-    /// The cooked effects library the shipped table names (M6 N1), which a fight loads before its cues play:
-    /// none, and they play `sapphire_vfx`'s compiled-in library.
-    pub(crate) fn effect_library() -> Option<sapphire_assets::AssetId> {
-        sapphire_cues::default_table().effect_library()
+    /// Loads the cooked effects named by the shipped cue table before resolving its rows. Both the
+    /// game and the sandbox use the compiled-in library only when the table names none.
+    pub fn load_effects(
+        content: &mut sapphire_stage::Content,
+    ) -> Result<VfxLibrary, sapphire_platform::AppInitError> {
+        Self::effects_for(&sapphire_cues::default_table(), |id| content.load_effects(id))
+    }
+
+    fn effects_for<E>(
+        table: &CueTable,
+        load: impl FnOnce(sapphire_assets::AssetId) -> Result<VfxLibrary, E>,
+    ) -> Result<VfxLibrary, E> {
+        match table.effect_library() {
+            Some(id) => load(id),
+            None => Ok(VfxLibrary::default_effects()),
+        }
     }
 
     /// The shipped table, firing `effects` within `budget`. An error names a row they don't have.
@@ -1754,6 +1766,33 @@ mod tests {
         show.take_effects(VfxLibrary::default_effects(), &presets).expect("the same names");
         let ((), counts) = sapphire_core::alloc::count_in_scope(|| show.prepare(&large));
         assert_eq!(counts.allocations, 0);
+    }
+
+    #[test]
+    fn a_fight_loads_the_named_library_before_resolving_its_rows() {
+        let id = sapphire_assets::AssetId::from_bytes([7; 16]);
+        let table = CueTable::from_ron(
+            r#"(type: "sapphire::cues::CueTable", version: 1, data: (
+            rows: [(cue: "hit_landed", effects: [(effect: "ember_hit")])]))"#,
+        )
+        .expect("a table");
+        let fallback = CueShow::effects_for::<()>(&table, |_| panic!("no ID")).expect("built in");
+        assert_eq!(fallback, VfxLibrary::default_effects());
+        let table = table.with_effect_library(Some(id));
+        assert_eq!(CueShow::effects_for(&table, Err).expect_err("missing asset"), id);
+        let effects = CueShow::effects_for::<()>(&table, |asked| {
+            assert_eq!(asked, id);
+            let mut effects = fallback.effects().to_vec();
+            let mut ember =
+                effects.iter().find(|effect| effect.name == "cut_spark").expect("shipped").clone();
+            ember.name = "ember_hit".into();
+            effects.push(ember);
+            Ok(VfxLibrary::new(effects).expect("custom"))
+        })
+        .expect("loads");
+        let presets = ScreenLibrary::default_effects();
+        let show = CueShow::with_table(table, effects, VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        assert!(show.playable().expect("a row").find("ember_hit").is_some());
     }
 
     /// New effects reach what plays a fight's, as long as the table still finds its names.

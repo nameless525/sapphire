@@ -489,56 +489,15 @@ impl App for SandboxApp {
             }
         }
         if options.cues {
-            show.fight.show.set_cutins(!options.cutins_off);
-            show.fight.show.set_cutins_full_frame(options.cutins_full);
-            show.fight.show.set_cutin_library(crate::offscreen::cutin_library(&options)?);
-            let budget = sapphire_stage::vfx::budget(quality.active().id);
-            if options.effect_sheets {
-                // The placeholder map over the shipped library (M6 N4b), as offscreen.rs lays it.
-                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
-                sapphire_stage::vfx::lay_placeholder_sheets(&mut effects);
-                if options.effect_terms {
-                    sapphire_stage::vfx::lay_placeholder_terms(&mut effects);
-                }
-                if options.strip_bands {
-                    sapphire_stage::vfx::lay_banded_strips(&mut effects);
-                }
-                let top = sapphire_stage::vfx::atlas_top(quality.active().id);
-                let loaded = content.load_effect_atlas(&effects, top, &mut renderer.renderer, &device.gpu)?;
-                show.fight
-                    .show
-                    .play_cues_with(&mut scene, budget, Some(effects))
-                    .map_err(AppInitError::msg)?;
-                if let Some(loaded) = loaded {
-                    show.fight.show.set_effect_sheets(&loaded.sheets);
-                }
-            } else if options.strip_bands {
-                // The shipped library with its strips in banded light (M6 N6b), as offscreen.rs lays it.
-                let mut effects = sapphire_vfx::EffectLibrary::default_effects();
-                sapphire_stage::vfx::lay_banded_strips(&mut effects);
-                show.fight
-                    .show
-                    .play_cues_with(&mut scene, budget, Some(effects))
-                    .map_err(AppInitError::msg)?;
-            } else {
-                show.fight.show.play_cues(&mut scene, budget).map_err(AppInitError::msg)?;
-            }
-            show.fight.show.set_decals(options.decals != Some(false));
-            show.fight.show.set_distortion(options.distortion != Some(false));
-            #[cfg(feature = "dev")]
-            show.fight.show.set_heavy_effects(options.effects_heavy);
-            #[cfg(feature = "dev")]
-            show.fight.show.set_ribbon_effects(options.vfx_ribbons);
-            #[cfg(feature = "dev")]
-            show.fight.show.set_mesh_particle_effects(options.vfx_mesh_particles);
-            #[cfg(feature = "dev")]
-            if let Some(lights) = options.vfx_lights {
-                show.fight.show.set_lit_effects(lights);
-            }
-            #[cfg(feature = "dev")]
-            if let Some(bends) = options.vfx_bends {
-                show.fight.show.set_bending_effects(bends);
-            }
+            crate::offscreen::play_cues(
+                &options,
+                &mut show.fight.show,
+                &mut scene,
+                &mut content,
+                &mut renderer.renderer,
+                &device.gpu,
+                quality.active().id,
+            )?;
         }
         if let Some(combat) = combat {
             show.fight.attach_prepared_combat(combat, &mut scene, &content)?;

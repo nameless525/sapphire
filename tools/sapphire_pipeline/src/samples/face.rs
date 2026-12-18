@@ -779,6 +779,7 @@ fn hair_mask_png() -> io::Result<Vec<u8>> {
 
 /// Rings and segments of the head's sphere.
 const RINGS: u32 = 32;
+const CAP_RINGS: u32 = 16;
 const SEGMENTS: u32 = 48;
 
 /// The head as a binary glTF: the face (slot [`FACE_SLOT`]), the hair cap ([`HAIR_SLOT`]), the
@@ -843,12 +844,28 @@ pub fn head_glb() -> Vec<u8> {
     gltf.to_glb()
 }
 
+/// Triangles over a row-major grid, wound counter-clockwise from outside. At the sphere poles
+/// and pointed eye corners, keep the UVs per segment but omit the collapsed half of each quad.
+fn index_grid(geometry: &mut Geometry, first: u32, columns: u32, rows: u32) {
+    for row in 0..rows - 1 {
+        for column in 0..columns - 1 {
+            let a = first + row * columns + column;
+            let (b, c, d) = (a + columns, a + 1, a + columns + 1);
+            for triangle in [[a, b, c], [c, b, d]] {
+                let [p, q, r] = triangle.map(|i| geometry.positions[i as usize]);
+                if p != q && q != r && p != r {
+                    geometry.indices.extend(triangle);
+                }
+            }
+        }
+    }
+}
+
 /// The head's surface: a UV sphere moved onto the head ([`head_point`]), with normals from the
 /// moved surface and the front projection's UVs. Vertex color G thins its outline, as the
 /// mannequin's head.
 fn head() -> Geometry {
     let mut geometry = Geometry::default();
-    let stride = SEGMENTS + 1;
     for ring in 0..=RINGS {
         let theta = PI * ring as f32 / RINGS as f32;
         for segment in 0..=SEGMENTS {
@@ -857,7 +874,8 @@ fn head() -> Geometry {
                 let s = [det::sin(theta) * det::sin(phi), det::cos(theta), det::sin(theta) * det::cos(phi)];
                 head_point(s.map(|c| c * RADIUS))
             };
-            let position = at(theta, phi);
+            // Keep the chin at a single point even when sin(PI) rounds away from zero.
+            let position = if ring == RINGS { head_point([0.0, -RADIUS, 0.0]) } else { at(theta, phi) };
             // The moved surface's normal from its tangents (at the poles, along the axis).
             let e = 1e-3;
             let d_theta = sub(at(theta + e, phi), at(theta - e, phi));
@@ -872,27 +890,18 @@ fn head() -> Geometry {
             geometry.colors.push([255, 150, 255, 255]);
         }
     }
-    for ring in 0..RINGS {
-        for segment in 0..SEGMENTS {
-            let a = ring * stride + segment;
-            let (b, c, d) = (a + stride, a + 1, a + stride + 1);
-            // Counter-clockwise seen from outside.
-            geometry.indices.extend([a, b, c, c, b, d]);
-        }
-    }
+    index_grid(&mut geometry, 0, SEGMENTS + 1, RINGS + 1);
     geometry
 }
 
 /// The hair cap: the top of a slightly larger sphere, tipped back so the forehead shows from the
 /// brows up, and down over the temples at the sides.
 fn hair_cap() -> Geometry {
-    const CAP_RINGS: u32 = 16;
     let radius = RADIUS * 1.08;
     let max_polar = 100f32.to_radians();
     let tip = -34f32.to_radians();
     let (sin, cos) = det::sin_cos(tip);
     let mut geometry = Geometry::default();
-    let stride = SEGMENTS + 1;
     for ring in 0..=CAP_RINGS {
         let theta = max_polar * ring as f32 / CAP_RINGS as f32;
         for segment in 0..=SEGMENTS {
@@ -905,13 +914,7 @@ fn hair_cap() -> Geometry {
             geometry.uvs.push([segment as f32 / SEGMENTS as f32, ring as f32 / CAP_RINGS as f32]);
         }
     }
-    for ring in 0..CAP_RINGS {
-        for segment in 0..SEGMENTS {
-            let a = ring * stride + segment;
-            let (b, c, d) = (a + stride, a + 1, a + stride + 1);
-            geometry.indices.extend([a, b, c, c, b, d]);
-        }
-    }
+    index_grid(&mut geometry, 0, SEGMENTS + 1, CAP_RINGS + 1);
     geometry
 }
 
@@ -1197,18 +1200,6 @@ impl EyeLayerBuilder {
         index
     }
 
-    /// Triangles over a grid of `columns` × `rows` vertices from `first`, row by row, columns
-    /// toward +X and rows downward: counter-clockwise seen from the front.
-    fn grid(&mut self, first: u32, columns: u32, rows: u32) {
-        for row in 0..rows - 1 {
-            for column in 0..columns - 1 {
-                let a = first + row * columns + column;
-                let (b, c, d) = (a + columns, a + 1, a + columns + 1);
-                self.geometry.indices.extend([a, b, c, c, b, d]);
-            }
-        }
-    }
-
     /// Appends `other`'s geometry, drawn with the same material.
     fn append(&mut self, other: Geometry) {
         let base = self.geometry.positions.len() as u32;
@@ -1337,8 +1328,8 @@ fn eyes() -> [Geometry; 6] {
                 shadow.vertex(at, [t, r], Motion::Lids { s, follow: 1.0 });
             }
         }
-        white.grid(first.0, EYE_COLUMNS, EYE_ROWS);
-        shadow.grid(first.1, EYE_COLUMNS, EYE_ROWS);
+        index_grid(&mut white.geometry, first.0, EYE_COLUMNS, EYE_ROWS);
+        index_grid(&mut shadow.geometry, first.1, EYE_COLUMNS, EYE_ROWS);
     }
 
     // The irises: their ellipse's bounding box, the texture filling it, moving with the gaze.
@@ -1354,7 +1345,7 @@ fn eyes() -> [Geometry; 6] {
                 iris.vertex(at, [u, v], Motion::Gaze);
             }
         }
-        iris.grid(first, IRIS_STEPS, IRIS_STEPS);
+        index_grid(&mut iris.geometry, first, IRIS_STEPS, IRIS_STEPS);
     }
 
     // The highlights: discs over each iris, moving with it.
@@ -1402,7 +1393,7 @@ fn eyes() -> [Geometry; 6] {
                     lashes.vertex(head(at), uv, Motion::Lids { s: column.s, follow: 1.0 });
                 }
             }
-            lashes.grid(first, count, 2);
+            index_grid(&mut lashes.geometry, first, count, 2);
         }
 
         let below = ordered(lower_lash());
@@ -1414,7 +1405,7 @@ fn eyes() -> [Geometry; 6] {
                 lower.vertex(head(at), [step(c as u32, count), row as f32], Motion::Still);
             }
         }
-        lower.grid(first, count, 2);
+        index_grid(&mut lower.geometry, first, count, 2);
     }
     // One lash material draws both lines.
     lashes.append(lower.geometry);
@@ -1433,7 +1424,7 @@ fn eyes() -> [Geometry; 6] {
                 lids.vertex(at, uv(at.0, at.1), Motion::Lids { s, follow });
             }
         }
-        lids.grid(first, EYE_COLUMNS, LID_ROWS);
+        index_grid(&mut lids.geometry, first, EYE_COLUMNS, LID_ROWS);
     }
 
     [white.geometry, shadow.geometry, iris.geometry, highlights.geometry, lashes.geometry, lids.geometry]
@@ -1638,6 +1629,19 @@ mod tests {
     }
 
     #[test]
+    fn the_head_and_hair_have_a_single_fan_at_each_pole() {
+        for (geometry, rings, poles) in [(head(), RINGS, 2), (hair_cap(), CAP_RINGS, 1)] {
+            let triangles = geometry.indices.as_chunks::<3>().0;
+            assert_eq!(triangles.len(), ((2 * rings - poles) * SEGMENTS) as usize);
+            for triangle in triangles {
+                let [a, b, c] = triangle.map(|i| geometry.positions[i as usize]);
+                let normal = cross(sub(b, a), sub(c, a));
+                assert!(normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2] > 0.0, "{triangle:?}");
+            }
+        }
+    }
+
+    #[test]
     fn the_head_cooks_with_its_face_slot_bound_to_the_face_material() {
         use crate::cook::{Cook, cook_mesh};
         use crate::meta::MeshSettings;
@@ -1654,14 +1658,13 @@ mod tests {
         assert_eq!(targets, MORPH_TARGETS, "the sandbox poses them by index");
         let bytes = mesh.to_cooked().unwrap();
         let read = sapphire_assets::mesh::Mesh::read(&bytes).expect("a valid mesh");
-        // The face's sphere, the hair cap, the bangs' strands, the brows and the eyes' layers, as
-        // generated.
-        let face = (RINGS + 1) * (SEGMENTS + 1);
-        let cap = 17 * (SEGMENTS + 1);
-        let bangs = STRANDS.len() as u32 * (STRAND_ROWS + 1) * 3;
-        let brows = 2 * (BROW_STEPS + 1) * 2;
-        let eyes: u32 = eyes().iter().map(|layer| layer.positions.len() as u32).sum();
-        assert_eq!(read.streams.len() as u32, face + cap + bangs + brows + eyes);
+        // The optimizer discards the unused corners of the collapsed quads.
+        let referenced: usize = [head(), hair_cap(), bangs(), brows()]
+            .into_iter()
+            .chain(eyes())
+            .map(|g| g.indices.into_iter().collect::<std::collections::BTreeSet<_>>().len())
+            .sum();
+        assert_eq!(read.streams.len(), referenced);
     }
 
     #[test]
@@ -1717,10 +1720,14 @@ mod tests {
         for (geometry, &(slot, _)) in layers.iter().zip(&EYE_SLOTS) {
             assert_eq!(geometry.targets.len(), MORPH_TARGETS.len(), "{slot}");
             assert!(geometry.targets.iter().all(|t| t.positions.len() == geometry.positions.len()), "{slot}");
+            if matches!(slot, "EyeWhite" | "EyeShadow") {
+                // One triangle per row at each corner, two per interior quad, over both eyes.
+                let expected = 2 * (EYE_ROWS - 1) * (2 * (EYE_COLUMNS - 1) - 2);
+                assert_eq!(geometry.indices.len(), 3 * expected as usize);
+            }
             for &[a, b, c] in geometry.indices.as_chunks::<3>().0 {
                 let [a, b, c] = [a, b, c].map(|i| geometry.positions[i as usize]);
-                // Degenerate at the eyes' pointed corners, where the outline's columns close.
-                assert!(cross(sub(b, a), sub(c, a))[2] >= 0.0, "{slot}: wound toward the front");
+                assert!(cross(sub(b, a), sub(c, a))[2] > 0.0, "{slot}: wound toward the front");
             }
             // Mirror images about x = 0 (the highlights excepted, which one light places alike).
             if slot != "EyeHighlight" {

@@ -294,6 +294,10 @@ impl Range {
 fn push_quad(geometry: &mut Geometry, [a, b, c, d]: [u32; 4]) {
     for triangle in [[a, b, d], [a, d, c]] {
         let [p, q, r] = triangle.map(|index| Vec3::from(geometry.positions[index as usize]));
+        // At an island's centre, the first two corners coincide.
+        if p == q {
+            continue;
+        }
         let turn = (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
         let [i, j, k] = triangle;
         geometry.indices.extend(if turn < 0.0 { [i, j, k] } else { [i, k, j] });
@@ -407,6 +411,19 @@ pub(crate) fn glb(geometry: &Geometry) -> (Vec<u8>, [f32; 3]) {
 mod tests {
     use super::*;
     use crate::lookdev::mountains::{CASTER_REACH, Cascades, FAR_CASCADE, NEAR_CASCADES};
+
+    #[test]
+    fn each_island_has_a_single_fan_at_its_centre() {
+        for island in &ISLES {
+            let geometry = isle(island);
+            let triangles = geometry.indices.as_chunks::<3>().0;
+            assert_eq!(triangles.len(), ((2 * ISLE_RINGS - 1) * ISLE_AROUND) as usize);
+            for triangle in triangles {
+                let [a, b, c] = triangle.map(|i| Vec3::from(geometry.positions[i as usize]));
+                assert!((b - a).cross(c - a).y > 0.0, "{triangle:?}");
+            }
+        }
+    }
 
     /// A piece's bounding sphere, as the renderer's caster culling sees it.
     fn sphere(geometry: &Geometry) -> (Vec3, f32) {

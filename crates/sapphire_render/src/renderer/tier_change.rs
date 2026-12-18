@@ -232,6 +232,12 @@ impl Renderer {
     fn swap_owners(&mut self, next: &mut Self) {
         use std::mem::swap;
         swap(&mut self.settings, &mut next.settings);
+        // The depth counter's pipeline matches the new format and sample count. Readbacks
+        // from the previous tier describe neither the new targets nor their measurements.
+        swap(&mut self.unseen, &mut next.unseen);
+        swap(&mut self.measure, &mut next.measure);
+        self.stats.unseen = Default::default();
+        self.stats.measured = Default::default();
         swap(&mut self.pipelines, &mut next.pipelines);
         swap(&mut self.frame_uniforms, &mut next.frame_uniforms);
         swap(&mut self.view_uniforms, &mut next.view_uniforms);

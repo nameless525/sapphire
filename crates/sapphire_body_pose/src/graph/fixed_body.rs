@@ -486,10 +486,6 @@ impl<C: ClipSource> FixedBody<C> {
             }
         }
         let locomotion = prepared.input.locomotion;
-        if prepared.input.cut || locomotion.grounded {
-            self.prepared_takeoff = !prepared.input.cut
-                && (locomotion.preparing_jump || locomotion.moving_jump_preparation.is_some());
-        }
         let teleports = self.graph.player.teleports();
         let world = step.root.affine();
         let place = Mat4::from(world);
@@ -500,7 +496,10 @@ impl<C: ClipSource> FixedBody<C> {
         });
         let support = self.ik.feet().and_then(|feet| feet.ground_support());
         let evaluated = self.graph.advance_prepared(prepared, receiving, support, step.movement_released);
-        if self.graph.player.teleports() != teleports {
+        // A cut discards old support, but this grounded sample can itself prepare the release.
+        if locomotion.grounded {
+            self.prepared_takeoff = locomotion.preparing_jump || locomotion.moving_jump_preparation.is_some();
+        } else if prepared.input.cut || self.graph.player.teleports() != teleports {
             self.prepared_takeoff = false;
         }
         std::mem::swap(&mut self.current, &mut self.previous);

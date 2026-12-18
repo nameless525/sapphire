@@ -532,6 +532,15 @@ fn a_foot_that_cannot_reach_brings_the_hips_down_and_no_bone_stretches() {
 
 /// In the air, or in a move that says so: it fades off smoothly, and on again.
 #[test]
+fn a_public_reset_discards_the_takeoff_release_policy() {
+    let (_, mut ik) = character();
+    ik.set_prepared_release(true);
+    assert!(ik.feet().unwrap().prepared_release());
+    ik.reset();
+    assert!(!ik.feet().unwrap().prepared_release());
+}
+
+#[test]
 fn the_weight_fades_feet_off_and_on_with_no_jump() {
     let (mut pose, mut ik) = character();
     let world = Affine3A::IDENTITY;

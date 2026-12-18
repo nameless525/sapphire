@@ -208,7 +208,9 @@ impl GroundTurn {
             let delta = math.atan2(math.sin(delta), math.cos(delta));
             let steering = eligible && speed >= 0.4 && delta.abs() >= 0.12 * dt as f32;
             let brakes_into_turn = old_speed >= 1.6 && old_speed - speed >= 0.35 * dt as f32;
-            let starts_sideways = old_speed <= 0.4 && input.locomotion.direction.abs() >= 0.6;
+            let direction = input.locomotion.direction;
+            let starts_sideways =
+                old_speed <= 0.4 && math.atan2(math.sin(direction), math.cos(direction)).abs() >= 0.6;
             if steering && !self.steering && self.started.is_none() && (brakes_into_turn || starts_sideways) {
                 self.started = Some(then);
                 self.from_gait = brakes_into_turn;
@@ -280,6 +282,20 @@ mod tests {
         close(look.weight(48.0, None, true), 1.0);
         close(look.weight(30.0, Some((3, 16.0)), false), 0.18);
         close(look.weight(29.0, None, false), 1.0);
+    }
+
+    #[test]
+    fn a_forward_start_across_the_yaw_seam_is_still_forward() {
+        for math in [PoseMath::Legacy, PoseMath::Pinned] {
+            let mut turn = GroundTurn::default();
+            let mut input = GraphInput::default();
+            turn.update(&input, 3.0, true, math);
+            input.ticks = 1.0;
+            input.locomotion.speed = 1.0;
+            input.locomotion.direction = -std::f32::consts::TAU;
+            assert_eq!(turn.update(&input, -3.0, true, math), (None, false));
+            assert_eq!(turn.twist, 0.0);
+        }
     }
 
     #[test]

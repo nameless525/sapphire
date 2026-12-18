@@ -190,7 +190,6 @@ impl FootPlacement {
         self.fade = 0.0;
         self.fade_goal = 0.0;
         self.contact = FootContact::Terrain;
-        self.prepared_release = false;
         for foot in &mut self.feet {
             foot.plane = FLAT;
             foot.presence = 0.0;
@@ -613,6 +612,7 @@ impl FootPlacement {
 
     /// Forgets the ground, for a cut or a teleport: what's under the feet next is taken at once.
     pub fn reset(&mut self) {
+        self.prepared_release = false;
         self.started = false;
         self.clear_contacts();
     }

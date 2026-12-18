@@ -2582,6 +2582,22 @@ fn fixed_body_bytes<C: ClipSource>(body: &FixedBody<C>) -> Vec<u8> {
 }
 
 #[test]
+fn a_grounded_cut_can_be_the_last_tick_of_jump_preparation() {
+    let (fixture, legs) = body_fixture();
+    let source = fixture.source();
+    let mut body = test_body(&fixture, source.as_slice(), &legs);
+    let mut input = moving(0.0, 0.0);
+    body.advance(fixed_body_step(0, 0, 1, input, Vec3::ZERO), floor_under).unwrap();
+    input.locomotion.preparing_jump = true;
+    body.advance_after_cut(fixed_body_step(1, 1000, 2, input, Vec3::ZERO), floor_under).unwrap();
+    assert_eq!(body.prepared_support(), (true, false));
+    input.locomotion.preparing_jump = false;
+    input.locomotion.grounded = false;
+    body.advance(fixed_body_step(2, 2000, 2, input, Vec3::Y * 0.1), floor_under).unwrap();
+    assert_eq!(body.prepared_support(), (true, true));
+}
+
+#[test]
 fn fixed_body_owns_prepared_support_through_freeze_cancel_landing_and_cut() {
     let (fixture, legs) = body_fixture();
     let source = fixture.source();

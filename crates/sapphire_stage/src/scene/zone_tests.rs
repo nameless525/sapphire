@@ -2032,7 +2032,7 @@ fn water_draw_slots_are_per_zone_during_a_trip() {
             ponds.push((volume, id));
         }
         ponds.sort_by_key(|(volume, _)| volume.id);
-        let exits = [room ^ 1, room ^ 2].map(|next| CookedExit {
+        let mut exits = [room ^ 1, room ^ 2].map(|next| CookedExit {
             id: exit_to(next),
             name: format!("to_room_{next}"),
             to: SyntheticZone::room_id(next),
@@ -2040,6 +2040,7 @@ fn water_draw_slots_are_per_zone_during_a_trip() {
             arrive: 0,
             prefetch: true,
         });
+        exits.sort_unstable_by_key(|exit| exit.id);
         let bytes = SMALL
             .dressed_zone_pack(room, exits.to_vec(), assets, |zone| {
                 for (volume, id) in ponds {

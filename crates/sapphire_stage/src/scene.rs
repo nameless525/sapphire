@@ -4088,7 +4088,10 @@ impl Scene {
     /// nature zone's valley and its mist. Set before the walk starts. The beams' pipeline is the zone's to declare.
     #[doc(hidden)]
     pub fn set_walk_camps(&mut self, on: bool) {
-        self.walk_camps = on.then(zone::WalkCamps::default);
+        if self.walk_camps.is_some() != on {
+            self.clear_walk_camps();
+            self.walk_camps = on.then(zone::WalkCamps::default);
+        }
     }
 
     /// Draws the weather's storm sky, or none (`--storm-sky off`, M6 Y4): off, the frame carries no deck and

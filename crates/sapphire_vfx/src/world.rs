@@ -978,6 +978,7 @@ impl VfxWorld {
     pub fn keep_in_sight(&mut self, handle: EffectHandle) {
         if let Some(slot) = self.slot_mut(handle) {
             slot.in_sight = true;
+            slot.level = slot.level.min(VfxLevel::Thinned);
         }
     }
 
@@ -1010,6 +1011,16 @@ impl VfxWorld {
     /// [`MAX_PARTY`] are kept; an empty list keeps none.
     pub fn set_party(&mut self, party: &[OwnerId]) {
         let kept = party.len().min(MAX_PARTY);
+        if self.party[..self.party_len] == party[..kept] {
+            return;
+        }
+        // An override may arrive between spawn and the first step, before the next distance pass.
+        for &index in &self.by_age {
+            let slot = &mut self.slots[usize::from(index)];
+            if party[..kept].contains(&slot.owner) {
+                slot.level = VfxLevel::Whole;
+            }
+        }
         self.party[..kept].copy_from_slice(&party[..kept]);
         self.party_len = kept;
     }
@@ -1981,18 +1992,14 @@ impl VfxWorld {
                 let count = sum.count as f32;
                 let intensity = light.intensity * light.over_life.sample((sum.life / count).clamp(0.0, 1.0));
                 let position = sum.position / count;
-                if !(intensity > 0.0 && position.is_finite()) {
+                let color = Vec3::from(light.color);
+                if !(intensity > 0.0 && position.is_finite() && (color * intensity).is_finite()) {
                     continue;
                 }
                 let weight = eye.map_or(intensity, |eye| intensity / position.distance_squared(eye).max(1.0));
                 let kept = slot.lights_kept >> place & 1 == 1;
                 let weight = if kept { weight * KEPT_LIGHT_MARGIN } else { weight };
-                let light = VfxPointLight {
-                    position,
-                    color: Vec3::from(light.color),
-                    intensity,
-                    range: light.radius,
-                };
+                let light = VfxPointLight { position, color, intensity, range: light.radius };
                 let order = light_candidates.len() as u32;
                 let (slot, place) = (index, place as u8);
                 light_candidates.push(LightCandidate { light, weight, order, slot, place });

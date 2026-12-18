@@ -288,3 +288,16 @@ fn an_admitted_effects_room_is_held_while_it_lives_and_given_back_when_it_ends()
 fn the_bounds_step_is_the_fixed_tick() {
     assert!((crate::document::BOUND_STEP - f64::from(sapphire_time::TICK_SECONDS)).abs() < 1e-8);
 }
+
+#[test]
+fn immediate_end_frees_mesh_admission_before_the_next_tick() {
+    let budget = VfxBudget { max_effects: 2, max_mesh_particles: 1, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(vec![effect("chip", vec![shards(1, MeshAlign::Tumble)])], budget);
+    let play = |world: &mut VfxWorld| world.spawn(EffectId(0), OwnerId(1), Placement::default()).unwrap();
+    let first = play(&mut world);
+    assert_eq!(after(&mut world, 1).mesh_particles.len(), 1);
+    world.end(first);
+    play(&mut world);
+    assert!(frame_of(&mut world).mesh_particles.is_empty());
+    assert_eq!(after(&mut world, 1).mesh_particles.len(), 1);
+}

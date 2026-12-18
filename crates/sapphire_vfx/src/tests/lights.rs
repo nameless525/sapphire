@@ -296,3 +296,18 @@ fn a_world_whose_last_lit_effect_ended_counts_no_lights() {
     let stats = second.append_frame(&mut frame, 1.0);
     assert_eq!((stats.effects, stats.lights, stats.refused_lights), (0, 0, 0));
 }
+
+#[test]
+fn an_overflowing_light_takes_no_place_from_a_visible_one() {
+    let mut extreme = lit("extreme", 1, 2.0);
+    extreme.emitters[0].point_light.as_mut().unwrap().over_life = Curve(vec![(0.0, f32::MAX)]);
+    let budget = VfxBudget { max_lights: 1, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(vec![extreme, lit("regular", 1, 1.0)], budget);
+    for id in [0, 1] {
+        world.spawn(EffectId(id), OwnerId::WORLD, Placement::default()).unwrap();
+    }
+    world.advance(&ALL_RUN);
+    let frame = frame_of(&mut world);
+    assert_eq!(frame.lights.len(), 1);
+    assert!(frame.lights[0].intensity.is_finite());
+}

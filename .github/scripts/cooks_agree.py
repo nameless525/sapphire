@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hold two desktop cooks of one commit to the same bytes (M4 C3, C6).
+"""Hold two cooks of one commit to the same bytes (M4 C3, C6).
 
 CI cooks the same commit on Linux and on Windows, each through its own C library and on whatever CPU
 the runner has. Cooks are deterministic by construction, so every content file must match. When one
@@ -85,6 +85,8 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
             return {name: digest for name, digest in files.items() if name.endswith(".spack")}
 
         a, b = packs(a), packs(b)
+        if not a or not b:
+            raise ValueError("Each cook must contain at least one pack")
     differing = sorted(name for name in a.keys() | b.keys() if a.get(name) != b.get(name))
     print(f"{len(a)} content files from {first.family}, {len(b)} from {second.family}"
           + (f", commit {first.commit}" if first.commit else ""))
@@ -127,7 +129,7 @@ def compare(first: Cook, second: Cook, across_architectures: bool) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("first", type=Path, help="a golden-bundle.tar.gz")
+    parser.add_argument("first", type=Path, help="a golden-bundle.tar.gz or a directory of packs")
     parser.add_argument("second", type=Path, help="another from the same commit, or a directory of its packs")
     parser.add_argument("--across-architectures", action="store_true",
                         help="the second cook is another architecture's: only textures, their levels, effect "

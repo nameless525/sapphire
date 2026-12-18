@@ -560,3 +560,60 @@ fn the_squares_spawners_are_the_arenas_spawn_points() {
         assert!((at(name).yaw_degrees.to_radians() - point.yaw()).abs() < 1e-5, "{name}");
     }
 }
+
+/// Two enemies with the same patience, each needing a full meter to start any attack.
+fn costly_wave(fallback: Option<usize>) -> Simulation {
+    use sapphire_gameplay::{ActorSpawn, ControllerProfile};
+    use sapphire_moves::{EnemyDocument, EnergyDocument, MoveSetDocument, TickRange};
+
+    let (zone, encounter) =
+        Small { tokens: 1, waves: r#"(when: Start, spawners: ["a", "b"])"#, ..Small::default() }.cooked();
+    let mut sim = Simulation::new(SimConfig { max_actors: 8, ..SimConfig::default() });
+    let colliders = sapphire_gameplay::arena::cooked_colliders().unwrap();
+    let set = sapphire_colliders::ColliderSet::read(&colliders).unwrap();
+    let physics = sapphire_physics::PhysicsWorld::from_cooked(set, sim.body_capacity()).unwrap();
+    sim.set_physics_world(physics).unwrap();
+    let profiles = [6.0, 8.0].map(|run_speed| {
+        sim.add_controller_profile(&ControllerProfile { run_speed, ..ControllerProfile::default() }).unwrap()
+    });
+    let mut moves = MoveSetDocument::parse(replay::WARRIOR_MOVES).unwrap();
+    let fighter = moves.fighter.as_mut().unwrap();
+    fighter.movement = None;
+    fighter.energy = Some(EnergyDocument { max: 10, landed: 0, taken: 0 });
+    for action in &mut moves.moves {
+        if matches!(action.name.as_str(), "swipe" | "overhead" | "lunge") {
+            action.cost = 10;
+        }
+    }
+    let mut enemy = EnemyDocument::parse(replay::WARRIOR_ENEMY).unwrap();
+    for brain in enemy.brains.values_mut() {
+        brain.patience = TickRange { min: 4, max: 4 };
+    }
+    let warrior = sim.add_move_set(moves.compile().unwrap());
+    sim.add_enemy(warrior, enemy.compile(&moves).unwrap().mind).unwrap();
+    let player = sim.add_move_set(replay::player_moves().unwrap());
+    let cast = ZoneCast {
+        moves: &[("player", player), ("warrior", warrior)],
+        controller: fallback.map(|i| profiles[i]),
+    };
+    sim.set_zone(Zone::read(&zone).unwrap(), cast, |id| (id == ENCOUNTER).then_some(encounter.as_slice()))
+        .unwrap();
+    let hero = sim
+        .spawn(ActorSpawn {
+            moves: Some(player),
+            controller: Some(profiles[0]),
+            faction: Faction::new(1).unwrap(),
+            ..ActorSpawn::default()
+        })
+        .unwrap();
+    sim.give_soft_lock(hero);
+    sim
+}
+
+#[test]
+fn wave_controller_choice_is_in_the_tables_before_the_trigger_fires() {
+    let [none, first, second] = [None, Some(0), Some(1)].map(|choice| costly_wave(choice).tables_hash());
+    assert_ne!(first, second);
+    assert_ne!(none, first);
+    assert_ne!(none, second);
+}

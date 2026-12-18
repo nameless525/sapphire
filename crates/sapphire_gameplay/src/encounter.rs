@@ -469,6 +469,16 @@ impl SimZone {
             hasher.bytes(name.as_bytes());
             hasher.u32(id.0);
         }
+        // The existing scenario format assigns profile zero to waves. Encode every
+        // deviation, including no fallback, without moving those recorded table hashes.
+        let controller = cast.controller.map(ProfileId::raw);
+        if !encounters.is_empty() && controller != Some(0) {
+            hasher.bytes(b"sapphire.wave-controller.v1");
+            hasher.u8(u8::from(controller.is_some()));
+            if let Some(id) = controller {
+                hasher.u32(id);
+            }
+        }
         Ok(Self {
             tables: hasher.finish(),
             triggers,

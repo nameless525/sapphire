@@ -630,3 +630,27 @@ fn a_cooked_profile_reads_back_as_it_was_and_an_override_changes_what_it_names()
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_refused_override_leaves_the_entire_profile_unchanged() {
+    use sapphire_anim::ragdoll::RagdollOverride;
+    use sapphire_assets::ragdoll::BodyOverride;
+    use sapphire_assets::rig::HumanBone;
+
+    let (skeleton, bones) = humanoid::humanoid(0);
+    let bytes = skeleton.to_cooked().expect("cooked");
+    let cooked = Skeleton::read(&bytes).expect("a valid skeleton");
+    let mut profile = RagdollProfile::humanoid(cooked, &bones).expect("humanoid");
+    let before = profile.clone();
+    let mut document = RagdollOverride::default();
+    let foot = |mass, radius| BodyOverride { mass: Some(mass), radius, half_extents: None };
+    // The foot is a box. Fail first on its shape, then in the final consistency check.
+    for change in [foot(3.0, Some(0.1)), foot(-1.0, None)] {
+        document.bodies.insert(HumanBone::LeftFoot, change);
+        assert!(profile.apply(&document, &bones, cooked.len()).is_err());
+        assert_eq!(profile, before);
+    }
+    document.bodies.insert(HumanBone::LeftFoot, foot(3.0, None));
+    profile.apply(&document, &bones, cooked.len()).expect("mass alone");
+    assert_ne!(profile, before);
+}

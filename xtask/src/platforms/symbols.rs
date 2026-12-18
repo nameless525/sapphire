@@ -121,6 +121,10 @@ pub fn link_env(target: Target, remaps: &[Remap]) -> anyhow::Result<Vec<(String,
     }
     for remap in remaps {
         let local = remap.local.to_str().with_context(|| format!("{} isn't UTF-8", remap.local.display()))?;
+        ensure!(
+            !remaps.iter().any(|other| Path::new(other.shipped) == remap.local),
+            "{local} is also a shipped source prefix. Use a different build directory so local paths can be checked"
+        );
         // Cargo and cc-rs split these variables at whitespace.
         ensure!(
             !local.chars().any(char::is_whitespace),
@@ -398,6 +402,13 @@ mod tests {
         assert!(env.iter().all(|(name, _)| !name.starts_with("CMAKE_")), "only Windows'");
         assert!(!get("CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS").unwrap().contains("crt-static"));
 
+        let ambiguous = [Remap { local: PathBuf::from("/cargo"), shipped: CARGO_HOME_PREFIX }];
+        assert!(
+            link_env(Target::Linux, &ambiguous)
+                .unwrap_err()
+                .to_string()
+                .contains("different build directory")
+        );
         let spaced = [Remap { local: PathBuf::from("/my work"), shipped: WORKSPACE_PREFIX }];
         assert!(link_env(Target::MacOs, &spaced).is_err());
         let here = super::remaps().unwrap();

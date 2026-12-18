@@ -27,8 +27,9 @@ const MOST_PER_FILE: usize = 3;
 /// written and with its slashes turned the other way.
 pub fn scan(paths: &[PathBuf], forbidden: &[String]) -> anyhow::Result<Vec<Found>> {
     let mut needles: Vec<String> = Vec::new();
-    for path in forbidden.iter().filter(|path| path.len() > 1) {
-        for variant in [path.clone(), path.replace('/', "\\"), path.replace('\\', "/")] {
+    for path in forbidden.iter().map(|path| path.trim_end_matches(['/', '\\'])).filter(|path| path.len() > 1)
+    {
+        for variant in [path.to_owned(), path.replace('/', "\\"), path.replace('\\', "/")] {
             if !needles.contains(&variant) {
                 needles.push(variant);
             }
@@ -64,14 +65,36 @@ fn collect_files(path: &Path, files: &mut Vec<PathBuf>) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Reads `file` in chunks that overlap by the longest needle, so nothing is missed at a seam.
+/// Local roots are directories. A filename such as `targeting.rs` does not start with a
+/// `target` directory. A component like `src` inside a known source path is not an absolute
+/// root either. Keep ambiguous binary prefixes (even printable bytes) suspect.
+fn directory_match(before: &[u8], needle: &str, after: Option<u8>) -> bool {
+    let in_name = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    if after.is_some_and(in_name) {
+        return false;
+    }
+    // Only a single component like /src can be confused with a source directory this way.
+    if needle.trim_start_matches(['/', '\\']).contains(['/', '\\']) {
+        return true;
+    }
+    let prefix = before.rsplit(|&b| !in_name(b) && !matches!(b, b'/' | b'\\')).next().unwrap_or_default();
+    let mut parts = prefix.split(|b| matches!(b, b'/' | b'\\'));
+    match parts.next() {
+        Some(b"game" | b"crates" | b"apps" | b"tools" | b"xtask") => false,
+        Some(b"") => !matches!(parts.next(), Some(b"sapphire" | b"cargo" | b"rustc" | b"ndk" | b"target")),
+        _ => true,
+    }
+}
+
+/// Keep enough context across reads to recognize nested source paths and inspect the byte
+/// after a match even when the last byte of a forbidden root lands exactly on a chunk seam.
 fn scan_file(
     file: &Path,
     needles: &[String],
     finders: &[Finder<'_>],
     found: &mut Vec<Found>,
 ) -> anyhow::Result<()> {
-    let overlap = needles.iter().map(String::len).max().unwrap_or(0);
+    let overlap = needles.iter().map(String::len).max().unwrap_or(0) + 256;
     let mut reader = File::open(file).with_context(|| format!("can't open {}", file.display()))?;
     let mut buffer = vec![0; CHUNK + overlap];
     let (mut kept, mut base, mut reported) = (0, 0u64, 0);
@@ -82,8 +105,12 @@ fn scan_file(
         let window = &buffer[..filled];
         for (needle, finder) in needles.iter().zip(finders) {
             for at in finder.find_iter(window) {
-                // A match wholly inside the overlap was found in the last chunk.
-                if at + needle.len() <= kept || reported >= MOST_PER_FILE {
+                let end = at + needle.len();
+                if end < kept
+                    || (end == filled && read != 0)
+                    || reported >= MOST_PER_FILE
+                    || !directory_match(&window[..at], needle, window.get(end).copied())
+                {
                     continue;
                 }
                 reported += 1;
@@ -110,6 +137,31 @@ fn scan_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_roots_are_directories_not_source_fragments() {
+        let file = std::env::temp_dir().join(format!("sapphire-symbols-short-{}", std::process::id()));
+        let roots = ["/src", "/app", "/target", "/build"].map(str::to_owned);
+        let mut bytes = vec![0; CHUNK - "game/game_app/src".len()];
+        bytes.extend_from_slice(b"game/game_app/src/app.rs:156 crates/sapphire_gameplay/src/targeting.rs ");
+        bytes.extend_from_slice(
+            br"/cargo/registry/src/lib.rs /sapphire/game/game_app/src/lib.rs tools\some\src\app.rs",
+        );
+        fs::write(&file, bytes).unwrap();
+        assert!(scan(std::slice::from_ref(&file), &roots).unwrap().is_empty());
+        for root in &roots {
+            for path in [root.clone(), root.replace('/', "\\")] {
+                for suffix in ["", "/real.rs", "\\real.rs"] {
+                    let mut data = vec![0; CHUNK - root.len()];
+                    data.extend_from_slice(format!("{path}{suffix}").as_bytes());
+                    fs::write(&file, data).unwrap();
+                    let hits = scan(std::slice::from_ref(&file), &roots).unwrap();
+                    assert_eq!(hits.len(), 1, "{path}{suffix}");
+                }
+            }
+        }
+        fs::remove_file(file).unwrap();
+    }
 
     #[test]
     fn finds_paths_with_either_slash_across_chunk_seams() {

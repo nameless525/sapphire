@@ -9,6 +9,8 @@ license.workspace = true
 
 [[bin]]
 name = "sapphire_livelink"
+# The library publishes the API documentation under this name.
+doc = false
 path = "src/main.rs"
 
 [dependencies]

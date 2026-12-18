@@ -239,16 +239,18 @@ pub(crate) fn place(scale: f32) -> Mat4 {
     )
 }
 
-/// The warrior's held pose and what it makes, from its cooked skin and skeleton, as `look` holds its blade.
+/// The enemy's held pose and what it makes, from its cooked skin and skeleton, as `look` holds its blade.
 /// Fails if the rig lacks a joint the pose needs.
 pub(crate) fn held(skin: &Skin, skeleton: &ArchivedSkeleton, look: &Look) -> Result<Held, String> {
-    check_counts(skin, skeleton)?;
+    let failed = |error| format!("enemy mesh {}: {error}", look.mesh);
+    check_counts(skin, skeleton).map_err(failed)?;
     let hand = look.held.as_ref().map(|held| held.joint.as_str());
     let hand_slot = hand
-        .map(|hand| skeleton.find(hand).ok_or_else(|| format!("the warrior's rig has no {hand:?}")))
-        .transpose()?;
-    let joints = rig_joints(skeleton)?;
-    let head_joint = joints.joint(HumanBone::Head).ok_or("the warrior's rig has no head")?;
+        .map(|hand| skeleton.find(hand).ok_or_else(|| format!("the rig has no {hand:?}")))
+        .transpose()
+        .map_err(failed)?;
+    let joints = rig_joints(skeleton).map_err(failed)?;
+    let head_joint = joints.joint(HumanBone::Head).ok_or_else(|| failed("the rig has no head".to_owned()))?;
     let mut pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
     pose::hold(&mut pose, &joints, &turns());
     let (_, head_rotation, head) = pose.model()[head_joint].to_scale_rotation_translation();
@@ -279,7 +281,7 @@ pub(crate) fn driver(
 ) -> Result<GraphDriver, String> {
     check_counts(skin, skeleton)?;
     let joints = rig_joints(skeleton)?;
-    let head = joints.joint(HumanBone::Head).ok_or("the warrior's rig has no head")?;
+    let head = joints.joint(HumanBone::Head).ok_or("the rig has no head")?;
     let pose = CharacterPose::new(skeleton, &skin.binds, joints.constraints(), Vec::new());
     let figure = FigureJoints::new(&pose, &joints, head, 0.0, SHAPE);
     let ik = IkDriver::new(ik_rig(skeleton, &pose)?, ground, IkControls::of(motion), motion, body);
@@ -314,7 +316,7 @@ fn check_counts(skin: &Skin, skeleton: &ArchivedSkeleton) -> Result<(), String> 
     if binds == joints {
         return Ok(());
     }
-    Err(format!("the warrior's mesh is for {binds} joints, and its skeleton has {joints}"))
+    Err(format!("the mesh is for {binds} joints, and its skeleton has {joints}"))
 }
 
 /// What IK reads of `skeleton`, over `pose`, in the model's space with its soles at 0. No eyes and no
@@ -338,7 +340,7 @@ pub(crate) fn humanoid_rig(skeleton: &ArchivedSkeleton) -> Result<CpuResident<Ch
 }
 
 fn ik_bones(skeleton: &ArchivedSkeleton) -> Result<Vec<(HumanBone, usize)>, String> {
-    let find = |name: &str| skeleton.find(name).ok_or_else(|| format!("the warrior's rig has no {name:?}"));
+    let find = |name: &str| skeleton.find(name).ok_or_else(|| format!("the rig has no {name:?}"));
     BONES.iter().chain(&LEG_BONES).map(|&(name, bone)| Ok((bone, find(name)?))).collect()
 }
 
@@ -349,7 +351,8 @@ pub(crate) fn simulation_profile(
     look_height: f32,
     tuning: BodyTuning,
 ) -> Result<BodyProfile, String> {
-    let bones = ik_bones(assets.skeleton.view())?;
+    let bones =
+        ik_bones(assets.skeleton.view()).map_err(|error| format!("enemy mesh {}: {error}", look.mesh))?;
     // The joint holding its own mesh, if it holds one, is where it touches what it hits.
     let hand = look.held.as_ref().map(|held| held.joint.as_str());
     BodyProfile::bind_named(
@@ -375,7 +378,7 @@ pub(crate) fn simulation_profile(
 
 /// The rig's bones, found by name.
 fn rig_joints(skeleton: &ArchivedSkeleton) -> Result<RigJoints, String> {
-    let find = |name: &str| skeleton.find(name).ok_or_else(|| format!("the warrior's rig has no {name:?}"));
+    let find = |name: &str| skeleton.find(name).ok_or_else(|| format!("the rig has no {name:?}"));
     let bones =
         BONES.iter().map(|&(name, bone)| Ok((bone, find(name)?))).collect::<Result<Vec<_>, String>>()?;
     Ok(RigJoints::of_bones(bones))
@@ -452,6 +455,18 @@ mod tests {
         assert_eq!(held.grip, None);
         assert_eq!(blade_figure(&held), None);
         assert!(held.figure.head.y > 0.0);
+    }
+
+    #[test]
+    fn an_unarmed_enemy_names_its_own_mesh_and_the_missing_bone() {
+        let look = Look { mesh: AssetId::from_bytes([0x12; 16]), held: None, ..Look::warrior() };
+        let mut joints = rig();
+        joints.iter_mut().find(|joint| joint.name == "chest").unwrap().name = "other".to_owned();
+        let bytes = sapphire_anim::Skeleton::new(&joints).to_cooked().unwrap();
+        let skeleton = sapphire_anim::Skeleton::read(&bytes).unwrap();
+        let error = held(&skin_over(skeleton.len()), skeleton, &look).unwrap_err();
+        assert!(error.contains(&look.mesh.to_string()) && error.contains("chest"), "{error}");
+        assert!(!error.contains("warrior"), "{error}");
     }
 
     #[test]

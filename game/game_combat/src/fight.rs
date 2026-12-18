@@ -752,6 +752,7 @@ impl FightShow {
         let cooked = kind.ragdoll.as_ref().ok_or("its skeleton cooked no ragdoll profile")?;
         let cooked = content.read(cooked).ok_or("its ragdoll profile isn't loaded")?;
         enemy::falls(skin, skeleton, cooked, &ground, falls::PER_KIND)
+            .map_err(|error| format!("enemy {}: {error}", kind.id))
     }
 
     /// Whether the ragdoll profile of the kind at `place` has a new version since its falls were last made
@@ -891,7 +892,8 @@ impl FightShow {
             return Err(AppInitError::msg("the enemy isn't loaded"));
         };
         let (motion, body) = (content.character_motion(), content.body_tuning());
-        enemy::driver(skin, skeleton, Arc::new(binding), ground, motion, body).map_err(AppInitError::msg)
+        enemy::driver(skin, skeleton, Arc::new(binding), ground, motion, body)
+            .map_err(|error| AppInitError::msg(format!("enemy {}: {error}", kind.id)))
     }
 
     /// The graph of the kind at `place` as it stands, bound to that kind: the one live tuning took, or the

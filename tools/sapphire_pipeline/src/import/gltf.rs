@@ -252,6 +252,10 @@ pub enum GltfImportError {
     UnsupportedMode { at: PrimitiveRef, mode: Mode },
     #[error("{at}: has no POSITION attribute")]
     MissingPositions { at: PrimitiveRef },
+    #[error("{at}: node {node}'s transform has no finite inverse for normals")]
+    DegenerateTransform { at: PrimitiveRef, node: usize },
+    #[error("{at}: vertex {vertex}'s NORMAL is not finite")]
+    NonFiniteNormal { at: PrimitiveRef, vertex: usize },
     #[error("{at}: the {semantic} accessor has no readable data")]
     UnreadableAccessor { at: PrimitiveRef, semantic: String },
     #[error("{at}: {semantic} has {found} elements but POSITION has {expected}")]
@@ -1146,7 +1150,14 @@ impl Builder<'_> {
         let skin = node.skin().filter(|_| self.skeleton.is_some());
         // Skinned vertices stay in bind space (glTF ignores the skinned node's transform).
         let transform = if skin.is_some() { Mat4::IDENTITY } else { nodes[visit].world };
-        let normal_matrix = Mat3::from_mat4(transform).inverse().transpose();
+        let linear = Mat3::from_mat4(transform);
+        if linear.determinant() == 0.0 {
+            return Err(GltfImportError::DegenerateTransform { at, node: node.index() });
+        }
+        let normal_matrix = linear.inverse().transpose();
+        if !normal_matrix.is_finite() {
+            return Err(GltfImportError::DegenerateTransform { at, node: node.index() });
+        }
 
         let Some(position_accessor) = primitive.get(&Semantic::Positions) else {
             return Err(GltfImportError::MissingPositions { at });
@@ -1168,10 +1179,21 @@ impl Builder<'_> {
             attributes.read("NORMAL", primitive.get(&Semantic::Normals), &accessors::FLOAT_VEC3, |_| {
                 reader.read_normals().map(|iter| iter.map(Vec3::from).collect::<Vec<_>>())
             })?;
+        let normals = if let Some(source) = &source_normals {
+            let mut normals = Vec::with_capacity(source.len());
+            for (vertex, &normal) in source.iter().enumerate() {
+                let transformed = normal_matrix * normal;
+                if !normal.is_finite() || !transformed.is_finite() {
+                    return Err(GltfImportError::NonFiniteNormal { at, vertex });
+                }
+                normals.push(transformed.normalize_or(Vec3::Y));
+            }
+            Some(normals)
+        } else {
+            None
+        };
         let data = PrimitiveData {
-            normals: source_normals
-                .as_ref()
-                .map(|normals| normals.iter().copied().map(transform_normal).collect()),
+            normals,
             source_normals,
             uvs: attributes.read(
                 "TEXCOORD_0",

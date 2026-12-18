@@ -815,7 +815,13 @@ impl Builder {
         }
         let world = dmat4(&geometry_to_world(node));
         let linear = DMat3::from_mat4(world);
+        if linear.determinant() == 0.0 {
+            return Err(FbxImportError::DegenerateTransform { node: name_of(&node.element) });
+        }
         let normal_matrix = linear.inverse().transpose();
+        if !normal_matrix.is_finite() {
+            return Err(FbxImportError::DegenerateTransform { node: name_of(&node.element) });
+        }
         // A negative determinant mirrors the geometry, which turns counter-clockwise front
         // faces clockwise; swap two corners to restore the winding.
         let mirrored = world.determinant() < 0.0;

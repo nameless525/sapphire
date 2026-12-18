@@ -657,3 +657,23 @@ fn reversed_take_bounds_and_spherical_rotation_are_diagnosed() {
         matches!(sample(6, (0.0, 1.0)), Err(ClipImportError::SphericalRotation { joint, .. }) if joint.contains("Arm"))
     );
 }
+
+#[test]
+fn a_collapsed_fbx_transform_is_diagnosed_before_shape_deltas() {
+    let raw = String::from_utf8(morphing_mesh(&[(0.0, 0.0), (1.0, 50.0)])).unwrap();
+    let flat = raw.replace(
+        "\t\tVersion: 232",
+        r#"        Version: 232
+        Properties70: {
+            P: "Lcl Scaling", "Lcl Scaling", "", "A",0,1,1
+        }"#,
+    );
+    for source in
+        [flat.clone(), flat.replace("Indexes: *1", "Normals: *3 { a:0.1,0,0 }\n        Indexes: *1")]
+    {
+        assert!(matches!(
+            crate::import::fbx::import_slice(source.as_bytes()),
+            Err(FbxImportError::DegenerateTransform { .. })
+        ));
+    }
+}

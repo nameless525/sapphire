@@ -802,3 +802,22 @@ fn the_bad_addon_list_moves_the_importer() {
         "a version was added to BAD_ADDON_VERSIONS without bumping IMPORTER"
     );
 }
+
+#[test]
+fn base_normal_errors_do_not_depend_on_morphs() {
+    let mut triangle = slanted_triangle(true);
+    for _ in 0..2 {
+        triangle.normals[0] = [0.0; 3];
+        let good = import_slice(&single_mesh_glb(json!({}), &triangle), None).unwrap();
+        assert_eq!(good.vertices[0].normal, [0.0, 1.0, 0.0]);
+        let flat = single_mesh_glb(json!({"scale":[0.0,1.0,1.0]}), &triangle);
+        assert!(matches!(
+            import_slice(&flat, None),
+            Err(GltfImportError::DegenerateTransform { node: 0, .. })
+        ));
+        triangle.normals[0][0] = f32::NAN;
+        let bad = single_mesh_glb(json!({}), &triangle);
+        assert!(matches!(import_slice(&bad, None), Err(GltfImportError::NonFiniteNormal { vertex: 0, .. })));
+        triangle.targets.push(MorphGeometry { positions: vec![[0.1; 3]; 3], normals: vec![[0.1; 3]; 3] });
+    }
+}

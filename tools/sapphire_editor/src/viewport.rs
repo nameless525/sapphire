@@ -2596,7 +2596,7 @@ mod tests {
             let at = egui::pos2(300.0, 250.0);
             for frame in 0..3 {
                 let input = crate::capture::raw_input(600, 500, f64::from(frame));
-                let _ = ctx.run_ui(input, |ui| {
+                let mut output = ctx.run_ui(input, |ui| {
                     pane.begin_pass();
                     pane.ui(ui, |_, _, _| false);
                     if covered {
@@ -2605,6 +2605,7 @@ mod tests {
                             .show(ui.ctx(), |ui| ui.set_min_size(egui::vec2(200.0, 200.0)));
                     }
                 });
+                output.textures_delta.clear();
             }
             assert!(pane.rect().expect("shown").contains(at));
             assert_eq!(pane.drop_target(&ctx, at).is_none(), covered);

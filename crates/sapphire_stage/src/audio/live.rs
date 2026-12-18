@@ -27,7 +27,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use sapphire_assets::AssetId;
-use sapphire_assets::cue::Cue;
 use sapphire_assets::score::Score;
 use sapphire_audio::{AudioBackend, AudioStats, AudioSystem, Holding, PlayingVoice};
 use sapphire_livelink::protocol::{AudioCounters, AudioReport, BusReport, MAX_REPORTED_VOICES, VoiceReport};
@@ -322,11 +321,7 @@ fn reload<B: AudioBackend>(
     content.let_go_audio(lets_go, &streamed);
     // The ambience's cues that stream, as the mixer holds them now: a bed pushed long enough to stream counts toward
     // the ambience's rings, and one pushed short enough to be held whole no longer does.
-    let streams_any = |cue: &Cue| cue.sounds().into_iter().any(|id| system.streams_sound(id) == Some(true));
-    *ambience.streams = (ambience.held.iter().chain(ambience.leaving).copied())
-        .filter(|&id| system.held_cues().any(|(held, cue)| held == id && streams_any(cue)))
-        .collect();
-    ambience.streams.sort_unstable();
+    *ambience.streams = super::streaming_ambience(system, ambience.held, ambience.leaving);
     note(system, score, content, desk, true);
     for (id, kind, hash) in stale {
         desk.noted.insert(id, (kind, hash));

@@ -695,7 +695,6 @@ mod tests {
                 mouths: std::collections::HashMap::new(),
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
             };
             let mut offline = OfflineAudio::with_loaded(loaded, None).unwrap();
             let fight = CueSounds { requests: &hit, emitters: &emitters, scenery, ..CueSounds::NONE };

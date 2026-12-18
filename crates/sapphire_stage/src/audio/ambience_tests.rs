@@ -60,7 +60,6 @@ fn loaded() -> Loaded {
         mouths: HashMap::new(),
         kept: 0,
         ambience: Vec::new(),
-        ambience_streams: Vec::new(),
     }
 }
 
@@ -186,14 +185,25 @@ impl Mixer {
     fn land(&mut self) {
         let cues = (self.asked.iter())
             .map(|&id| match id {
+                MEADOW => {
+                    let (_, cue, _) = cue(id, true, None);
+                    let sound = Sound {
+                        channels: 1,
+                        sample_rate: 48_000,
+                        frames: 48_000,
+                        vorbis: Vec::new(),
+                        mouth: None,
+                    };
+                    (id, cue, vec![(sound_of(id), Held::Streamed(Arc::new(sound)))])
+                }
                 CHIRP => cue(id, false, Some(30.0)),
                 BROOK => cue(id, true, Some(8.0)),
                 _ => cue(id, true, None),
             })
             .collect();
-        let ambience_streams = if self.asked.contains(&MEADOW) { vec![MEADOW] } else { Vec::new() };
+
         let sender = self.landing.take().expect("a load in flight");
-        sender.send(Ok(Loaded { cues, ambience_streams, ..loaded() })).expect("sent");
+        sender.send(Ok(Loaded { cues, ..loaded() })).expect("sent");
     }
 
     /// One frame of `scene`'s sound: the parameters it set.

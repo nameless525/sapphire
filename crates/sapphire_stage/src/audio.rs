@@ -496,7 +496,6 @@ impl DeviceAudio {
     /// mixer made and the sounds handed to it, which a [`DeviceOpening`] does on the warm-up pool.
     pub fn open_prepared(ready: ReadySounds, _: AudioPrepared) -> Result<Self, AppInitError> {
         let ReadySounds { loaded, score } = ready;
-        let ambience_streams = loaded.ambience_streams.clone();
         let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let Ok(mut backend) = KiraBackend::<CpalOutput>::new(());
         backend.set_stream_start(start_stream_worker);
@@ -505,6 +504,7 @@ impl DeviceAudio {
         system.set_dynamic_range(DynamicRange::default());
         let desk = Desk::of(loaded.mix.as_ref());
         add_loaded(&mut system, loaded)?;
+        let ambience_streams = streaming_ambience(&system, &zone_cues.held, &[]);
         Ok(Self {
             system,
             random: CueRng::new(CUE_SEED),
@@ -1161,13 +1161,6 @@ fn read(
         .filter(|id| cue_role(sounds, &stingers, id) == CueRole::Ambience)
         .collect();
     ambience.sort_unstable();
-    let mut ambience_streams: Vec<AssetId> = (cues.iter())
-        .filter(|(id, cue, _)| {
-            ambience.binary_search(id).is_ok() && cue.sounds().iter().any(|sound| streamed.contains(sound))
-        })
-        .map(|(id, _, _)| *id)
-        .collect();
-    ambience_streams.sort_unstable();
     // The mixer streams from its own copies: the asset server lets its go, and first the voice lines, the line cues
     // and the score that hold them as dependencies, all copied out by now (a later read loads them again).
     let parents = voice_ids
@@ -1194,7 +1187,6 @@ fn read(
         mix,
         kept,
         ambience,
-        ambience_streams,
         took: stopwatch.elapsed(),
     })
 }
@@ -1301,8 +1293,6 @@ struct Read {
     kept: usize,
     /// The zone ambience's cues among them (M6 U7), sorted.
     ambience: Vec<AssetId>,
-    /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
-    ambience_streams: Vec<AssetId>,
     /// How long reading them took.
     took: Duration,
 }
@@ -1373,7 +1363,6 @@ impl Read {
             mouths,
             kept: self.kept,
             ambience: self.ambience,
-            ambience_streams: self.ambience_streams,
         };
         let (mut decoded, mut frames, mut streamed, mut streamed_frames) = (0, 0, 0, 0);
         for held in loaded.sounds() {
@@ -1480,6 +1469,24 @@ fn add_loaded<B: AudioBackend>(system: &mut AudioSystem<B>, mut loaded: Loaded) 
     Ok(())
 }
 
+/// Count the rings the mixer actually needs after combining uses across batches.
+fn streaming_ambience<B: AudioBackend>(
+    system: &AudioSystem<B>,
+    held: &[AssetId],
+    leaving: &[AssetId],
+) -> Vec<AssetId> {
+    let mut streams = Vec::new();
+    for (id, cue) in system.held_cues() {
+        if (held.binary_search(&id).is_ok() || leaving.contains(&id))
+            && cue.sounds().into_iter().any(|sound| system.streams_sound(sound) == Some(true))
+        {
+            streams.push(id);
+        }
+    }
+    streams.sort_unstable();
+    streams
+}
+
 /// [`add_loaded`]'s cues, score, voice lines and mouths, without the mix or the languages: what adding one voice
 /// language's lines to a mixer adds too (M6 U13b).
 fn add_sounds<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: &mut Loaded) -> Result<(), AppInitError> {
@@ -1487,7 +1494,13 @@ fn add_sounds<B: AudioBackend>(system: &mut AudioSystem<B>, loaded: &mut Loaded)
         for (id, held) in sounds {
             match held {
                 Held::Whole(sound) => system.add_sound(id, &sound),
-                Held::Streamed(sound) => system.add_streamed_sound(id, sound),
+                // For a fixed file, lines and full loops have the same streaming threshold. An effect
+                // in either batch requires the whole copy, just as when read together. A pushed change
+                // of file or role goes through live::reload instead.
+                Held::Streamed(sound) if system.streams_sound(id).is_none() => {
+                    system.add_streamed_sound(id, sound)
+                }
+                Held::Streamed(_) => {}
             }
         }
     };
@@ -1809,14 +1822,12 @@ fn follow_zone<'a, B: AudioBackend>(
         follow.decoding = None;
         match loaded {
             Ok(mut loaded) => {
-                streams.extend(loaded.ambience_streams.iter().copied());
-                streams.sort_unstable();
-                streams.dedup();
                 follow.held.extend(loaded.cues.iter().map(|(id, _, _)| *id));
                 follow.held.sort_unstable();
                 follow.held.dedup();
                 let cues = loaded.cues.len();
                 add_sounds(system, &mut loaded)?;
+                *streams = streaming_ambience(system, &follow.held, &follow.leaving);
                 tracing::info!(target: LOG_TARGET, cues, "a zone's ambience joined the mixer");
             }
             Err(error) => tracing::warn!(target: LOG_TARGET, %error, "a zone's ambience didn't load"),
@@ -1915,6 +1926,7 @@ fn let_go_of_silent<B: AudioBackend>(
 }
 
 /// What [`load`] loaded.
+#[derive(Default)]
 struct Loaded {
     cues: Vec<LoadedCue>,
     score: Option<LoadedScore>,
@@ -1928,12 +1940,10 @@ struct Loaded {
     kept: usize,
     /// The zone ambience's cues among `cues` (M6 U7), sorted: what a pushed pack's reload holds as a zone's.
     ambience: Vec<AssetId>,
-    /// The zone ambience's cues whose sounds stream (M6 U7), sorted.
-    ambience_streams: Vec<AssetId>,
 }
 
 impl Loaded {
-    /// `other`'s cues, mouths and streamed ambience cues joined to these: a zone's ambience, read and decoded a
+    /// `other`'s cues, mouths and ambience cues joined to these: a zone's ambience, read and decoded a
     /// cue at a time ([`decode_each`]), which brings no score, voice lines or mix.
     fn join(mut self, other: Self) -> Self {
         self.cues.extend(other.cues);
@@ -1943,9 +1953,6 @@ impl Loaded {
         self.ambience.extend(other.ambience);
         self.ambience.sort_unstable();
         self.ambience.dedup();
-        self.ambience_streams.extend(other.ambience_streams);
-        self.ambience_streams.sort_unstable();
-        self.ambience_streams.dedup();
         self
     }
 
@@ -2029,13 +2036,13 @@ impl OfflineAudio {
     }
 
     fn with_loaded(loaded: Loaded, score: Option<AssetId>) -> Result<Self, AppInitError> {
-        let ambience_streams = loaded.ambience_streams.clone();
         let zone_cues = ZoneCues::holding(loaded.ambience.clone());
         let Ok(mut backend) = KiraBackend::<OfflineOutput>::new(OFFLINE_RATE);
         backend.set_stream_start(start_stream_worker);
         let mut system = AudioSystem::new(backend);
         let desk = Desk::of(loaded.mix.as_ref());
         add_loaded(&mut system, loaded)?;
+        let ambience_streams = streaming_ambience(&system, &zone_cues.held, &[]);
         Ok(Self {
             system,
             random: CueRng::new(CUE_SEED),
@@ -2262,6 +2269,44 @@ mod tests {
         assert_eq!(cue_role(&sounds, &stingers, &sting), CueRole::Effect);
         assert_eq!(cue_role(&sounds, &stingers, &zone), CueRole::Ambience);
         assert_eq!(cue_role(&sounds, &stingers, &line), CueRole::Line);
+    }
+
+    #[test]
+    fn an_effect_keeps_the_whole_sound_across_language_and_zone_loads() {
+        use sapphire_assets::cue::CueNode;
+        use sapphire_audio::MockBackend;
+        let [sample, effect, other] = [1, 2, 3].map(|n| AssetId::from_bytes([n; 16]));
+        let sound = Sound::from_vorbis(
+            include_bytes!("../../../content/audio/generated/music/lantern_pad.ogg").to_vec(),
+        )
+        .unwrap();
+        let decoded = sound.decode().unwrap();
+        for role in [CueRole::Line, CueRole::Ambience] {
+            let cue = |looped| Cue { play: CueNode::one_of(vec![sample]), looped, ..Cue::default() };
+            let effect_cue = cue(false);
+            let other_cue = cue(role == CueRole::Ambience);
+            let combined = sound_uses_of([(CueRole::Effect, &effect_cue), (role, &other_cue)], None);
+            let alone = sound_uses_of([(role, &other_cue)], None);
+            assert!(Holding::of(&sound, alone.of_sound(sample)).streams());
+            let together = Holding::of(&sound, combined.of_sound(sample)).streams();
+            assert!(!together);
+            for first in [true, false] {
+                let mut system = AudioSystem::new(MockBackend::new());
+                for is_effect in [first, !first] {
+                    let (id, cue, held) = if is_effect {
+                        (effect, effect_cue.clone(), Held::Whole(decoded.clone()))
+                    } else {
+                        (other, other_cue.clone(), Held::Streamed(Arc::new(sound.clone())))
+                    };
+                    let mut batch =
+                        Loaded { cues: vec![(id, cue, vec![(sample, held)])], ..Loaded::default() };
+                    add_sounds(&mut system, &mut batch).unwrap();
+                    let streams = !is_effect && !first;
+                    assert_eq!(system.streams_sound(sample), Some(streams || together));
+                    assert_eq!(streaming_ambience(&system, &[other], &[]).contains(&other), streams);
+                }
+            }
+        }
     }
 
     /// The one rule's table (line 29's review of M6 U12b): an effect wins over a zone's loop that shares its sound;
@@ -2550,7 +2595,6 @@ mod tests {
                 mix: None,
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
                 took: Duration::ZERO,
             }
         };
@@ -2749,7 +2793,6 @@ mod tests {
             mouths: HashMap::new(),
             kept: 0,
             ambience: Vec::new(),
-            ambience_streams: Vec::new(),
         };
         add_loaded(&mut system, fight).unwrap();
         assert_eq!(system.voice_route().language(), Some("en"), "the default until the player's is read");
@@ -2836,7 +2879,6 @@ mod tests {
                 mouths: HashMap::from([(sound_id, curve.clone())]),
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, None).unwrap();
             audio.set_output_delay(delay);
@@ -3041,7 +3083,6 @@ mod tests {
                 mouths: HashMap::new(),
                 kept: 0,
                 ambience: Vec::new(),
-                ambience_streams: Vec::new(),
             };
             let mut audio = OfflineAudio::with_loaded(loaded, Some(score_id)).unwrap();
             let parameters =

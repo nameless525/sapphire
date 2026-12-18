@@ -830,6 +830,27 @@ fn live_link_reaches_the_fighters_playing_a_graph_and_refuses_one_the_fixed_step
     assert_eq!(held, 0, "it keeps none");
 }
 
+#[test]
+fn a_party_can_start_unarmed_and_reuse_one_attachment_for_different_weapons() {
+    let mut stage = stage();
+    let Staged { scene, show } = &mut stage;
+    let first = MeshHandle::from_raw(9);
+    show.reserve_blade(scene, first);
+    let entity = show.blade.expect("shared attachment").entity;
+    for mesh in [first, MeshHandle::from_raw(10), first] {
+        assert!(!show.blade.expect("kept").shown);
+        assert!(scene.world().get::<RenderMesh>(entity).is_none());
+        let hand = Mat4::from_translation(Vec3::Y);
+        show.equip_blade(scene, Some((mesh, hand, socket())));
+        show.follow_hand(scene);
+        assert!(show.blade.expect("equipped").shown);
+        assert_eq!(scene.world().get::<RenderMesh>(entity).expect("visible").0, mesh);
+        let place = scene.world().get::<RenderTransform>(entity).expect("placed").0;
+        assert!(place.abs_diff_eq(hand * socket(), 1e-5));
+        show.equip_blade(scene, None);
+    }
+}
+
 /// The blade is where the hand is, held or playing, and goes with the character when root
 /// motion moves it. It draws as a character with no body, lit like the one holding it, and
 /// keeps its place through a device loss's new mesh.

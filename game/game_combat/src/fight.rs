@@ -1391,22 +1391,32 @@ impl FightShow {
     /// Puts the weapon the playable kind `kind` holds in the character's hand, where its socket has it, or
     /// takes the blade out of what's drawn while it holds none (M5 C8).
     fn hold_blade_of(&mut self, scene: &mut Scene, content: &Content, kind: AssetId) {
+        if self.blade.is_none() {
+            return;
+        }
+        let weapon = content.playable(kind).and_then(|look| look.held.as_ref()).and_then(|weapon| {
+            let mesh = content.mesh_on_renderer(weapon.mesh)?;
+            let hand = lookdev::held_hand(content, kind).ok()?;
+            Some((mesh, hand, weapon.socket))
+        });
+        self.equip_blade(scene, weapon);
+    }
+
+    fn reserve_blade(&mut self, scene: &mut Scene, mesh: MeshHandle) {
+        self.hold_blade(scene, mesh, Mat4::IDENTITY, Mat4::IDENTITY);
+        self.equip_blade(scene, None);
+    }
+
+    fn equip_blade(&mut self, scene: &mut Scene, weapon: Option<(MeshHandle, Mat4, Mat4)>) {
         let Some(held) = &mut self.blade else { return };
-        let weapon = content.playable(kind).and_then(|look| look.held.clone());
-        let mesh = weapon.as_ref().and_then(|weapon| content.mesh_on_renderer(weapon.mesh));
-        let hand = lookdev::held_hand(content, kind);
         let mut blade = scene.world_mut().entity_mut(held.entity);
-        match (weapon, mesh, hand) {
-            (Some(weapon), Some(mesh), Ok(hand)) => {
-                held.socket = weapon.socket;
-                held.held_hand = hand;
-                held.shown = true;
-                blade.insert(RenderMesh(mesh));
-            }
-            _ => {
-                held.shown = false;
-                blade.remove::<RenderMesh>();
-            }
+        held.shown = weapon.is_some();
+        if let Some((mesh, hand, socket)) = weapon {
+            held.socket = socket;
+            held.held_hand = hand;
+            blade.insert(RenderMesh(mesh));
+        } else {
+            blade.remove::<RenderMesh>();
         }
     }
 
@@ -1739,7 +1749,7 @@ impl FightShow {
         let view_projection = camera.proj * camera.view;
         let place = scene.world().get::<RenderTransform>(scene.character());
         let stand = place.map_or(Vec3::ZERO, |place| place.0.w_axis.truncate());
-        let (posed, player_blade) = (self.fighters_posed, self.blade.is_some());
+        let (posed, player_blade) = (self.fighters_posed, self.blade.is_some_and(|blade| blade.shown));
         let stage = match &mut self.arena {
             Some(arena) => {
                 let (director, fighters, kinds) = arena.cue_stage();
@@ -3287,6 +3297,18 @@ impl Fight {
                 if look.held.is_some() {
                     let blade = show.load_sword(&look, content, renderer, gpu)?;
                     show.spawn_blade(scene, blade, content).map_err(AppInitError::msg)?;
+                } else if let Some(party) = &show.party_kinds
+                    && let Some(weapon) = party
+                        .slots()
+                        .iter()
+                        .flatten()
+                        .find_map(|member| content.playable(member.kind)?.held.as_ref())
+                {
+                    // The party shares one attachment, even when its first member carries nothing.
+                    let mesh = content
+                        .mesh_on_renderer(weapon.mesh)
+                        .ok_or_else(|| AppInitError::msg("the party's weapon wasn't uploaded"))?;
+                    show.reserve_blade(scene, mesh);
                 }
                 // A party of several kinds draws each member with its own mesh (M5 C8).
                 let character = scene.world().get::<RenderMesh>(scene.character()).map(|mesh| mesh.0);

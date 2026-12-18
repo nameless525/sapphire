@@ -292,6 +292,7 @@ forbidden = [
     "sapphire_platform",
     "sapphire_render",
     "sapphire_rhi",
+    "sapphire_vfx",
     "sapphire_world",
     "sdl3-src",
     "sdl3-sys",

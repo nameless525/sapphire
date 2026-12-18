@@ -1691,6 +1691,21 @@ fn a_live_edit_gives_a_fighter_its_numbers_and_keeps_what_it_lost() {
     assert!(!fighter(&sim, attacker).is_fighter());
     idle(&mut sim, 1);
     assert_eq!(sim.physics().body_count(), 0);
+    assert!(fighter(&sim, target).is_defeated());
+    sim.replace_move_set(set, moves()).unwrap();
+    assert_eq!(fighter(&sim, attacker).health(), 100);
+    assert_eq!(fighter(&sim, target).health(), 0);
+    assert!(fighter(&sim, target).is_defeated());
+}
+
+#[test]
+fn disabling_poise_refill_cancels_an_existing_deadline() {
+    let (mut sim, attacker, target) = duel();
+    let set = sim.actor(target).unwrap().moves.set.unwrap();
+    land(&mut sim, attacker, Buttons::LIGHT);
+    sim.tune_move_set(set, moves_with("poise_refill: 60,", "poise_refill: 0,")).unwrap();
+    idle(&mut sim, 70);
+    assert_eq!(fighter(&sim, target).poise(), 25);
 }
 
 // The world around a fight.

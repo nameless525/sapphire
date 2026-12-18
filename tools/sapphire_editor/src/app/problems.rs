@@ -171,7 +171,7 @@ impl Editor {
             }
         });
         if let Some(command) = asked {
-            self.act(command);
+            self.ask(command);
         }
     }
 }

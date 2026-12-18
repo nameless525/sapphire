@@ -140,7 +140,7 @@ impl Editor {
             slot.slot_ui(ui, &mut cx);
         });
         if let Some(pick) = pick {
-            self.act(Command::SelectAudio(pick));
+            self.ask(Command::SelectAudio(pick));
         }
     }
 

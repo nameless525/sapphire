@@ -139,6 +139,54 @@ fn undo_button_takes_back_a_new_blank_and_its_sidecar() {
 }
 
 #[test]
+fn the_browser_reopens_a_closed_pane_and_scrolls_to_the_last_user() {
+    let dir = TestDir::new("browser_navigation");
+    let path = dir.write("empty.colliders.ron", YARD_COLLIDERS);
+    for at in 0..46 {
+        dir.write(&format!("place{at:02}.zone.ron"), YARD);
+    }
+    let mut h = harness(&path);
+    h.state_mut().run(Command::ClosePane(Pane::Zone)).expect("closed");
+    h.state_mut().record_to(dir.0.join("browser.commands.ron"));
+    h.run_steps(3);
+    h.get_by_label("place00.zone.ron").click();
+    h.run_steps(3);
+    assert!(h.state().shell().is_open(Pane::Zone));
+    assert_eq!(h.state().current().expect("zone").file_name(), "place00.zone.ron");
+    assert_eq!(
+        h.state()
+            .recorded()
+            .expect("click")
+            .commands
+            .iter()
+            .filter(|command| matches!(command, Command::Open(_)))
+            .count(),
+        2
+    );
+    h.state_mut().run(Command::ClosePane(Pane::Zone)).expect("closed again");
+    h.state_mut()
+        .run(Command::WhereUsed("1ff3290e-5fa9-4f61-b891-2ca6d76b285f".parse().expect("id")))
+        .expect("users");
+    h.run_steps(4);
+    assert!(h.query_by_label("place45.zone.ron (names it)").is_none());
+    let first = h.get_by_label("place00.zone.ron (names it)").rect().center();
+    h.hover_at(first);
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(10);
+    h.get_by_label("place45.zone.ron (names it)").click();
+    h.run_steps(3);
+    assert_eq!(h.state().current().expect("last zone").file_name(), "place45.zone.ron");
+    assert!(h.state().shell().is_open(Pane::Zone));
+}
+
+#[test]
 fn opening_another_file_keeps_new_conflict_notices_for_the_previous_document() {
     let dir = TestDir::new("open_conflict");
     let path = dir.write("slice.moves.ron", SLICE);

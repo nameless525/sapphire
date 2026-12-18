@@ -230,39 +230,53 @@ impl Editor {
         ui.separator();
         ui.horizontal(|ui| {
             let heading = format!("Where {} is used", name.as_deref().unwrap_or("it"));
-            ui.label(RichText::new(heading).small().strong());
             close = ui.small_button("Close list").clicked();
+            ui.add(egui::Label::new(RichText::new(heading).small().strong()).truncate());
         });
         if shown.users.is_empty() {
             ui.label(RichText::new("Nothing uses it").small().color(Color32::from_gray(150)));
         }
-        for user in &shown.users {
-            let name = user
-                .path
-                .file_name()
-                .map_or_else(|| user.path.display().to_string(), |name| name.to_string_lossy().into_owned());
-            let how = match (user.names, user.cooked) {
-                (true, true) => "names it, and its cook uses it",
-                (true, false) => "names it",
-                (false, _) => "its cook uses it",
-            };
-            // A user that's no document (a mesh's source a material binds) is listed, not opened.
-            let document = Kind::of(&user.path).is_some();
-            let text = format!("{name} ({how})");
-            if document {
-                if ui.selectable_label(false, text).on_hover_text(user.path.display().to_string()).clicked() {
-                    open = Some(user.path.clone());
+        let height = ui.spacing().interact_size.y;
+        egui::ScrollArea::vertical()
+            .id_salt(("where used", shown.id))
+            .min_scrolled_height(height)
+            .max_height(ui.available_height().max(height))
+            .show_rows(ui, height, shown.users.len(), |ui, rows| {
+                for user in &shown.users[rows] {
+                    let name = user.path.file_name().map_or_else(
+                        || user.path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    let how = match (user.names, user.cooked) {
+                        (true, true) => "names it, and its cook uses it",
+                        (true, false) => "names it",
+                        (false, _) => "its cook uses it",
+                    };
+                    // A user that's no document (a mesh's source a material binds) is listed, not opened.
+                    let document = Kind::of(&user.path).is_some();
+                    let text = format!("{name} ({how})");
+                    if document {
+                        if ui
+                            .add(egui::Button::selectable(false, text).truncate())
+                            .on_hover_text(user.path.display().to_string())
+                            .clicked()
+                        {
+                            open = Some(user.path.clone());
+                        }
+                    } else {
+                        ui.add_sized(
+                            [ui.available_width(), height],
+                            egui::Label::new(RichText::new(text).color(Color32::from_gray(170))).truncate(),
+                        )
+                        .on_hover_text(format!("{}: no document the editor opens", user.path.display()));
+                    }
                 }
-            } else {
-                ui.label(RichText::new(text).color(Color32::from_gray(170)))
-                    .on_hover_text(format!("{}: no document the editor opens", user.path.display()));
-            }
-        }
+            });
         if close {
             self.browser.where_used = None;
         }
         if let Some(path) = open {
-            self.act(Command::Open(path));
+            self.ask(Command::Open(path));
         }
     }
 

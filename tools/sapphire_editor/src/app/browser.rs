@@ -165,13 +165,20 @@ impl Editor {
         let mut carried = None;
         let mut others_open = self.browser.others_open;
         let bottom = ui.spacing().interact_size.y * 2.5;
-        let list_height = if self.browser.where_used.is_some() { 0.6 } else { 1.0 };
+        let available = ui.available_height() - bottom;
+        let list_height = if self.browser.where_used.is_some() {
+            // Leave room for the fixed results heading even in a short dock.
+            (available - 1.5 * ui.spacing().interact_size.y) * 0.55
+        } else {
+            available
+        };
         // Every row one height, a thumbnail's, so the list scrolls by rows and builds only those that show.
         let height = THUMB.max(ui.spacing().interact_size.y);
         egui::ScrollArea::vertical()
             .id_salt("browser")
             .auto_shrink([false, false])
-            .max_height(((ui.available_height() - bottom) * list_height).max(40.0))
+            .min_scrolled_height(20.0)
+            .max_height(list_height.max(20.0))
             .show_rows(ui, height, listing.rows.len(), |ui, shown| {
                 self.browser.built += shown.len() as u64;
                 // A row's height whatever it holds, so the rows below stand where the scroll counts them.
@@ -268,7 +275,7 @@ impl Editor {
             self.act(Command::WhereUsed(id));
         }
         if let Some(path) = open {
-            self.act(Command::Open(path));
+            self.ask(Command::Open(path));
         }
     }
 

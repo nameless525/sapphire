@@ -10,6 +10,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import app_tests_bundle
 
@@ -381,6 +382,14 @@ class AppTestsBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fresh"):
             app_tests_bundle.unpack(self.consumer, self.archive, self.commit)
         self.assertEqual((self.consumer / "target/keep").read_text(), "keep")
+
+    def test_first_write_failure_survives_cleanup(self):
+        self.fixture()
+        for operation in ("pathlib.Path.mkdir", "shutil.copyfileobj"):
+            with self.subTest(operation=operation), patch(operation, side_effect=PermissionError("write")):
+                with self.assertRaisesRegex(PermissionError, "write"):
+                    app_tests_bundle.unpack(self.consumer, self.archive, self.commit)
+            self.assertFalse((self.consumer / "target").exists())
 
     def test_same_size_corruption_fails_checksum(self):
         self.fixture()

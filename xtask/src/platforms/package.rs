@@ -151,34 +151,24 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         );
     }
 
-    let claim = BundleClaim::take_in(out)?;
+    let claim = BundleClaim::take_in(out.clone())?;
     let stage = claim.staging(target.name())?;
     workspace::remove_dir_if_exists(&stage)?;
     fs::create_dir_all(&stage).with_context(|| format!("failed to create {}", stage.display()))?;
     let icons = stage.with_extension("icons");
     super::make_icons(&icons)?;
-    let cooked = content::cook(target.cook())?;
-    let signed = stage.with_extension("content");
-    let content = match release {
-        Some(release) => {
-            let manifest = release::publish(&cooked, &stage.join(RELEASE_DIR), release)?;
-            let signed_manifest =
-                fs::read(&manifest).with_context(|| format!("failed to read {}", manifest.display()))?;
-            crate::patch::refuse_test_key("the release's manifest", &signed_manifest)?;
-            with_manifest(&cooked.dir, &manifest, &signed)?;
-            signed.clone()
-        }
-        None => {
-            if !dev {
-                eprintln!(
-                    "warning: the content's release isn't signed, so no patch can follow this package: give \
-                     --release-version, --expires and --min-build, with {} set",
-                    release::KEY_VAR
-                );
-            }
-            cooked.dir.clone()
-        }
-    };
+    let content = stage.with_extension("content");
+    content::cook(target.cook())?.snapshot(&content)?;
+    if let Some(release) = release {
+        let manifest = release::publish(&content, &stage.join(RELEASE_DIR), release)?;
+        replace_manifest(&content, &manifest)?;
+    } else if !dev {
+        eprintln!(
+            "warning: the content's release isn't signed, so no patch can follow this package: give \
+             --release-version, --expires and --min-build, with {} set",
+            release::KEY_VAR
+        );
+    }
     let mut env: Vec<(&str, OsString)> =
         build.env(&app.version).into_iter().map(|(name, value)| (name, value.into())).collect();
     env.extend(steam::build_env(target, &icons));
@@ -235,9 +225,8 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     if steam::ships_on_steam(target) {
         made.checks = steam::finish(target, &app, &build, &stage)?;
     }
-    drop(cooked);
     workspace::remove_dir_if_exists(&icons)?;
-    workspace::remove_dir_if_exists(&signed)?;
+    workspace::remove_dir_if_exists(&content)?;
 
     // What ships and its symbols; not `checks/`, which is for testing here and names local files. An iOS
     // package's dSYM is in its archive, and `symbols/` is gone.
@@ -262,6 +251,13 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
     symbols::scan(&shipped, &remaps)?;
     workspace::remove_dir_if_exists(&unpacked)?;
     eprintln!("neither the app nor its symbols hold this machine's paths");
+    // Never publish a release assembled while the checkout changed. Dev builds can
+    // include local edits but still belong to the revision counted above.
+    let current = crate::version::Checkout::while_staging(&workspace::root(), Some(&out))?;
+    ensure!(current.commit == build.commit, "HEAD changed during packaging, please rebuild");
+    if build.kind == Kind::Release {
+        Build::of(&current, false).context("the release checkout changed during packaging")?;
+    }
     let packaged = claim.publish(&stage)?;
     Ok(packaged.path.clone())
 }
@@ -289,12 +285,11 @@ struct Made {
     checks: serde_json::Value,
 }
 
-/// The content an app carries when its release is signed: a copy of the cook in `cooked` at `out`, with the
-/// signed `manifest` in place of the cook's unsigned one. A copy, because other runs read the cook.
-fn with_manifest(cooked: &Path, manifest: &Path, out: &Path) -> anyhow::Result<()> {
-    workspace::remove_dir_if_exists(out)?;
-    workspace::copy_dir(cooked, out)?;
-    copy(manifest, &out.join(release::MANIFEST))
+/// Replace only the private snapshot's unsigned manifest.
+fn replace_manifest(snapshot: &Path, manifest: &Path) -> anyhow::Result<()> {
+    let signed = fs::read(manifest).with_context(|| format!("failed to read {}", manifest.display()))?;
+    crate::patch::refuse_test_key("the release's manifest", &signed)?;
+    copy(manifest, &snapshot.join(release::MANIFEST))
 }
 
 /// `package.json`: what a package is, for what reads it next (S2–S4, C1, and the patch manifest, which
@@ -658,13 +653,12 @@ mod tests {
         fs::write(cooked.join("documents/flags.ron"), "flags").unwrap();
         fs::write(cooked.join(release::MANIFEST), "unsigned").unwrap();
         fs::write(dir.join("signed.smanifest"), "signed").unwrap();
-        fs::create_dir_all(out.join("stale")).unwrap();
 
-        with_manifest(&cooked, &dir.join("signed.smanifest"), &out).unwrap();
+        workspace::copy_dir(&cooked, &out).unwrap();
+        replace_manifest(&out, &dir.join("signed.smanifest")).unwrap();
         assert_eq!(fs::read_to_string(out.join(release::MANIFEST)).unwrap(), "signed");
         assert_eq!(fs::read_to_string(out.join("shared.spack")).unwrap(), "a pack");
         assert_eq!(fs::read_to_string(out.join("documents/flags.ron")).unwrap(), "flags");
-        assert!(!out.join("stale").exists(), "made afresh");
         assert_eq!(fs::read_to_string(cooked.join(release::MANIFEST)).unwrap(), "unsigned");
         fs::remove_dir_all(&dir).unwrap();
     }

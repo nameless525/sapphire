@@ -24,7 +24,6 @@ const MINIMUM_IOS: (u32, u32) = (17, 0);
 pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     super::require_macos_host(Platform::IosSim)?;
     let claim = BundleClaim::take(Platform::IosSim)?;
-    let content = PhoneContent::of(options)?;
     // No extra environment: the deployment target comes from .cargo/config.toml, and
     // cargo and CMake pick the simulator SDK for the target, so SDKROOT stays unset.
     let executable = super::executable(app, Some(TARGET), &[], options)?;
@@ -35,7 +34,9 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
+    let content = PhoneContent::of(options)?;
     apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
+    drop(content);
     apple::codesign_ad_hoc(&layout.root)?;
     claim.publish(&layout.root)
 }

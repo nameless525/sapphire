@@ -38,7 +38,6 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     super::require_macos_host(Platform::Ios)?;
     let sign_with = signing(options)?;
     let claim = BundleClaim::take(Platform::Ios)?;
-    let content = PhoneContent::of(options)?;
     // As for the simulator: cargo and CMake pick the device SDK for the target.
     let executable = super::executable(app, Some(TARGET), &[], options)?;
     let (template_path, template) = super::info_plist_template("ios")?;
@@ -48,7 +47,9 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
 
     let layout = BundleLayout::ios(claim.staging(&format!("{}.app", app.bundle_name))?);
+    let content = PhoneContent::of(options)?;
     apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
+    drop(content);
     match sign_with {
         Some((identity, profile)) => sign(&layout.root, app, identity, profile)?,
         None => {

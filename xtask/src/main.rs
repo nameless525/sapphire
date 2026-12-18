@@ -446,7 +446,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
                 bail!("the editor's cook ships nowhere, so it has no release");
             }
             let cooked = content::cook(cook)?;
-            let manifest = release::publish(&cooked, &out, &release)?;
+            let manifest = release::publish(&cooked.dir, &out, &release)?;
             eprintln!("released {cook} content as {}", manifest.display());
             Ok(())
         }

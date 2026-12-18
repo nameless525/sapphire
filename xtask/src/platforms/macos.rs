@@ -14,7 +14,6 @@ use crate::{version, workspace};
 pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     super::require_macos_host(Platform::MacOs)?;
     let claim = BundleClaim::take(Platform::MacOs)?;
-    let content = content::cook(Cook::Desktop)?;
     let executable = HostExecutable::for_app(app, options)?;
     let executable = executable.path();
     let (template_path, template) = super::info_plist_template("macos")?;
@@ -24,7 +23,9 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let notices = notices::for_build(app, None, &options.features)?;
 
     let layout = BundleLayout::macos(claim.staging(&format!("{}.app", app.bundle_name))?);
+    let content = content::cook(Cook::Desktop)?;
     apple::assemble(&layout, app, &info_plist, executable, &content.dir, &notices)?;
+    drop(content);
     apple::codesign_ad_hoc(&layout.root)?;
     claim.publish(&layout.root)
 }

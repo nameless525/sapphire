@@ -89,9 +89,8 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let task = if options.release { GradleTask::AssembleProfile } else { GradleTask::AssembleDebug };
     let build_dir = build_dir(&super::bundle_dir(Platform::Android), app, &options.features);
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: &build_dir };
-    let assets = Assets { content: content.dir(), notices: &notices };
-    let built = gradle.build(app, version::development_number(), &library, &assets, task)?;
-    drop(content);
+    let assets = Assets { content, notices: &notices };
+    let built = gradle.build(app, version::development_number(), &library, assets, task)?;
     let apk = claim.staging(&format!("{}.apk", app.bundle_name))?;
     fs::copy(&built, &apk).with_context(|| format!("failed to copy {}", built.display()))?;
     claim.publish(&apk)
@@ -143,8 +142,8 @@ pub fn package(
     let library = build_library(app, &ndk, BuildProfile::Shipping, &[], env)?;
     let notices = notices::for_build(app, Some(TARGET), &[])?;
     let gradle = Gradle { sdk: &sdk, ndk: &ndk, build_dir: work_dir };
-    let assets = Assets { content, notices: &notices };
-    let aab = gradle.build(app, build, &library, &assets, GradleTask::BundleRelease)?;
+    let assets = Assets { content: PhoneContent::Given(content.to_owned()), notices: &notices };
+    let aab = gradle.build(app, build, &library, assets, GradleTask::BundleRelease)?;
     let tools = aab::Tools::locate(&sdk, &gradle.dir().join(BUNDLETOOL_CLASSPATH))?;
     let expected = aab::Expected {
         package: &app.bundle_id,
@@ -240,7 +239,7 @@ impl Gradle<'_> {
         app: &App,
         build: u32,
         library: &Path,
-        assets: &Assets<'_>,
+        assets: Assets<'_>,
         task: GradleTask,
     ) -> anyhow::Result<PathBuf> {
         let gen_dir = self.build_dir.join("gen").join(task.variant());
@@ -278,13 +277,13 @@ impl Gradle<'_> {
 /// What an app's `assets/` holds: the cooked content in `content/`, and the notices of what its library
 /// links beside it (M6 X6), the cook's own (the fonts') staying in `content/`.
 struct Assets<'a> {
-    content: &'a Path,
+    content: PhoneContent,
     notices: &'a Notices,
 }
 
 impl Assets<'_> {
-    fn write_into(&self, assets: &Path) -> anyhow::Result<()> {
-        workspace::copy_dir(self.content, &assets.join("content"))?;
+    fn write_into(self, assets: &Path) -> anyhow::Result<()> {
+        workspace::copy_dir(self.content.dir(), &assets.join("content"))?;
         self.notices.write_into(assets)
     }
 }
@@ -1562,7 +1561,7 @@ mod tests {
         let notices = Notices { text: "the crates' licences".into(), crates: 0, groups: 0 };
 
         let assets = scratch.join("gen/debug/assets");
-        Assets { content: &cooked, notices: &notices }.write_into(&assets).unwrap();
+        Assets { content: PhoneContent::Given(cooked), notices: &notices }.write_into(&assets).unwrap();
         assert_eq!(fs::read_to_string(assets.join("NOTICES.txt")).unwrap(), "the crates' licences");
         assert_eq!(fs::read_to_string(assets.join("content/NOTICES.txt")).unwrap(), "the fonts' licences");
         assert_eq!(fs::read_to_string(assets.join("content/shared.spack")).unwrap(), "pack");

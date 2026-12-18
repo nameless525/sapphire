@@ -119,6 +119,15 @@ pub struct Cooked {
     _lock: File,
 }
 
+impl Cooked {
+    /// Pin a complete cook in the package's private staging area. Consume the guard so
+    /// another cook can proceed as soon as the last file is copied, including on error.
+    pub fn snapshot(self, out: &Path) -> anyhow::Result<()> {
+        workspace::remove_dir_if_exists(out)?;
+        workspace::copy_dir(&self.dir, out)
+    }
+}
+
 /// Generates whatever sources are missing, then cooks all of `content/` for `cook`. Keep the
 /// result alive while copying from or running against its directory.
 pub fn cook(cook: Cook) -> anyhow::Result<Cooked> {
@@ -363,6 +372,34 @@ fn generate_lock() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_snapshot_releases_the_live_cook_before_compilation() {
+        let root = std::env::temp_dir().join(format!("xtask-snapshot-{}", std::process::id()));
+        workspace::remove_dir_if_exists(&root).unwrap();
+        for cook in [Cook::Desktop, Cook::Mobile] {
+            let dir = root.join(cook.to_string());
+            let out = root.join("snapshot");
+            fs::create_dir_all(dir.join("documents")).unwrap();
+            fs::create_dir_all(out.join("stale")).unwrap();
+            fs::write(dir.join("shared.spack"), "old").unwrap();
+            fs::write(dir.join("documents/flags.ron"), "flags").unwrap();
+            fs::write(dir.join("release.smanifest"), "original").unwrap();
+            let lock = workspace::lock_file(&dir.with_extension("lock")).unwrap();
+            let writer = workspace::lock_file(&dir.with_extension("lock")).unwrap();
+            lock.lock_shared().unwrap();
+            assert!(writer.try_lock().is_err());
+            Cooked { dir: dir.clone(), _lock: lock }.snapshot(&out).unwrap();
+            writer.try_lock().unwrap();
+            fs::write(dir.join("shared.spack"), "new").unwrap();
+            fs::write(dir.join("release.smanifest"), "updated").unwrap();
+            assert_eq!(fs::read_to_string(out.join("release.smanifest")).unwrap(), "original");
+            assert_eq!(fs::read_to_string(out.join("shared.spack")).unwrap(), "old");
+            assert_eq!(fs::read_to_string(out.join("documents/flags.ron")).unwrap(), "flags");
+            assert!(!out.join("stale").exists());
+        }
+        workspace::remove_dir_if_exists(&root).unwrap();
+    }
 
     #[test]
     fn a_content_check_cooks_beside_the_content_and_never_in_it() {

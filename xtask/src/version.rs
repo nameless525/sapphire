@@ -72,6 +72,12 @@ pub struct Checkout {
 impl Checkout {
     /// Reads `repo`'s checkout through git.
     pub fn read(repo: &Path) -> anyhow::Result<Self> {
+        Self::while_staging(repo, None)
+    }
+
+    /// Recheck the release before publication. A custom output inside the checkout may
+    /// introduce the package's own lock and staging tree between the two status checks.
+    pub fn while_staging(repo: &Path, output: Option<&Path>) -> anyhow::Result<Self> {
         let git = |args: &[&str]| -> anyhow::Result<String> {
             let output = Command::new("git")
                 .arg("-C")
@@ -94,7 +100,20 @@ impl Checkout {
             }
             _ => None,
         };
-        let changes = git(&["status", "--porcelain", "--untracked-files=normal"])?;
+        let mut status = vec!["status", "--porcelain", "--untracked-files=normal"];
+        let exclusions;
+        if let Some(relative) = output.and_then(|out| out.strip_prefix(repo).ok()) {
+            exclusions = ["partial", "bundle.lock"].map(|file| {
+                let path = relative.join(file);
+                format!(
+                    ":(exclude,literal){}",
+                    path.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/")
+                )
+            });
+            status.push("--");
+            status.extend(exclusions.iter().map(String::as_str));
+        }
+        let changes = git(&status)?;
         Ok(Self { commit, count, shallow, on_main: on_main.map(str::to_owned), changes })
     }
 }
@@ -358,6 +377,21 @@ mod tests {
         assert!(matches!(dev.kind, Kind::Dev(_)));
         repo.git(&["checkout", "-q", "--detach", &tip]);
         assert_eq!(repo.build(false).unwrap().number, 4);
+    }
+
+    #[test]
+    fn a_release_recheck_ignores_only_its_own_staging_paths() {
+        let repo = Repo::new();
+        repo.commit("source");
+        let out = repo.0.join("packages");
+        let changes = || Checkout::while_staging(&repo.0, Some(&out)).unwrap().changes;
+        fs::create_dir_all(out.join("partial")).unwrap();
+        fs::write(out.join("bundle.lock"), "").unwrap();
+        fs::write(out.join("partial/manifest"), "data").unwrap();
+        assert!(changes().is_empty(), "{}", changes());
+        fs::write(repo.0.join("source"), "changed").unwrap();
+        fs::write(out.join("other"), "").unwrap();
+        assert!(changes().contains("source") && changes().contains("packages"));
     }
 
     #[test]

@@ -830,9 +830,7 @@ fn only_rivers_can_receive_river_data() {
     let zone = document(WATER);
     for name in ["pond", "absent"] {
         let mut geometry = ZoneGeometry { reflections: Some(REFLECTIONS), ..ZoneGeometry::default() };
-        geometry
-            .rivers
-            .insert(name.into(), river::CookedRiver { stretches: vec![], falls: vec![], sites: vec![] });
+        geometry.rivers.insert(name.into(), CookedRiver { stretches: vec![], falls: vec![], sites: vec![] });
         assert!(zone.cook(geometry).unwrap_err().to_string().contains(name));
     }
 }

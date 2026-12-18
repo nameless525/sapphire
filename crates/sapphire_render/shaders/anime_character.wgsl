@@ -1416,9 +1416,14 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
     // (prepass.wgsl) and its layers' eye depth mask is the eye drawn.
     let alpha_tested = (modes.x & CHARACTER_FLAG_ALPHA_TEST) != 0u;
     var coverage = base.a;
-    if material_has_texture(modes, CHARACTER_BASE_COLOR) {
-        var sampled = sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, base_uv);
-        if atlas && uv_weight > 0.0 {
+    let has_base = material_has_texture(modes, CHARACTER_BASE_COLOR);
+    let swap_eye = atlas && uv_weight > 0.0;
+    if has_base || swap_eye {
+        var sampled = vec4<f32>(1.0);
+        if has_base {
+            sampled = sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, base_uv);
+        }
+        if swap_eye {
             // An eye's swapped shape (M6 A21): its expression atlas at the bind's whole transform
             // (the drive's is moved its weight of the way, as VRM's binds move a map), over its own
             // by the bind's weight, the parallax's shift kept: a shape fades in where it stands.
@@ -1430,7 +1435,8 @@ fn shade_character(in: CharacterVaryings) -> ShadedCharacter {
         }
         base *= sampled;
         coverage = base.a;
-        if PERMUTATION_EYE && PERMUTATION_ALPHA_TEST && alpha_tested && materials[material].surface.x > 0.0 {
+        if has_base && PERMUTATION_EYE && PERMUTATION_ALPHA_TEST && alpha_tested
+            && materials[material].surface.x > 0.0 {
             let surface_alpha = sample_material(base_color_map, swizzles, CHARACTER_BASE_COLOR, own_uv).a;
             coverage = materials[material].base_color.a * surface_alpha;
         }

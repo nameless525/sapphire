@@ -474,6 +474,39 @@ fn layered_eye(harness: &mut Harness, extra: &[(Part, MaterialHandle)]) -> MeshH
 }
 
 #[test]
+#[ignore = "needs a GPU"]
+fn an_eyes_atlas_swaps_over_a_base_colour_with_or_without_a_map() {
+    use sapphire_assets::rig::{ExpressionBinds, TextureTransformBind};
+
+    let bind = [TextureTransformBind { slot: 0, scale: [0.5; 2], offset: [0.5, 0.0] }];
+    for mapped in [false, true] {
+        let mut harness = Harness::new();
+        // Bind a red expression atlas in the fixture's linear texture slot.
+        let red = [[f16::ONE.to_bits(), 0, 0, f16::ONE.to_bits()]; 16];
+        let texture = Texture { desc: harness.sdf.desc(), levels: vec![bytemuck::cast_slice(&red)] };
+        harness.sdf = GpuTexture::upload(&harness.gpu, &texture, "atlas").unwrap();
+        let eye = EyeShading { atlas: Some(id(SDF)), ..EyeShading::default() };
+        let mut document = layer_material(eye, WHITE, 1.0);
+        if mapped {
+            harness.upload_eye_map(4, |_, _| [255; 4]);
+            document.base_color_map = Some(id(EYE_MAP));
+        }
+        let material = harness.material(&document);
+        let mesh = harness.mesh(&[rect((-0.5, -0.5), (0.5, 0.5), 0.0)], &[material]);
+        harness.character(mesh);
+        for weight in [0.0, 0.5, 1.0] {
+            harness.characters[0].drive.binds = ExpressionBinds::resolve([(&[][..], &bind[..], weight)]);
+            let expected = mix(WHITE, [WHITE[0], 0.0, 0.0], weight);
+            assert_near(
+                harness.render().at(Vec3::ZERO),
+                expected,
+                format_args!("map {mapped} weight {weight}"),
+            );
+        }
+    }
+}
+
+#[test]
 #[ignore = "needs a GPU adapter"]
 fn eye_layers_blend_in_order_within_the_eye_and_nowhere_else() {
     let mut harness = Harness::new();

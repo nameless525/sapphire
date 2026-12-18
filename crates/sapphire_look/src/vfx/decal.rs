@@ -85,11 +85,26 @@ pub fn edge_noise(point: Vec2) -> f32 {
 }
 
 impl VfxDecalShape {
+    /// A complete turn has no radial sides, including for the outline and its antialiasing.
+    #[must_use]
+    pub fn canonical(self) -> Self {
+        match self {
+            Self::Sector { radius, angle, inner } if angle >= 360.0 || !angle.is_finite() => {
+                if inner.is_finite() && inner > 0.0 {
+                    Self::Ring { inner, outer: radius }
+                } else {
+                    Self::Disc { radius }
+                }
+            }
+            _ => self,
+        }
+    }
+
     /// How far `point` is from the shape's edge, in metres: negative inside.
     #[must_use]
     pub fn distance(self, point: Vec2) -> f32 {
         let r = point.length();
-        match self {
+        match self.canonical() {
             Self::Disc { radius } => r - radius,
             Self::Ring { inner, outer } => (r - outer).max(inner - r),
             Self::Sector { radius, angle, inner } => {

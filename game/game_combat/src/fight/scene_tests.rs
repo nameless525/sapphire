@@ -2495,7 +2495,7 @@ fn grass() -> sapphire_zone::Ground {
         lifetime: 90.0,
         refill: sapphire_zone::Refill::Snow,
     };
-    sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(print) }
+    sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("grass"), print: Some(print) }
 }
 
 /// A contact at `at`: a foot's where `foot`, else a clip's own event, on `ground`.
@@ -2517,7 +2517,8 @@ fn contact(at: Vec3, foot: bool, ground: Option<sapphire_zone::Ground>) -> sapph
 /// (`Scene::may_print`), and the stage's own tests draw them on a zone whose ground does.
 #[test]
 fn a_foots_contact_on_ground_that_takes_a_print_lays_one() {
-    let stone = sapphire_zone::Ground { name: sapphire_core::Name::new("stone"), print: None };
+    let stone =
+        sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
     let printed = Vec3::new(0.5, 0.0, -1.0);
     let contacts = [
         contact(printed, true, Some(grass())),

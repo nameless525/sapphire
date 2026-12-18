@@ -443,6 +443,8 @@ fn print_of(print: &ArchivedPrint) -> Print {
 /// A kind of ground as a footstep reads it: its name, what the step cue's `surface` is, and its print.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ground {
+    /// Whether the contact is on terrain, which feathers snow more broadly than mesh ground.
+    pub terrain: bool,
     pub name: Name,
     pub print: Option<Print>,
 }
@@ -475,6 +477,7 @@ impl SurfaceMap {
             .kinds
             .iter()
             .map(|kind| Ground {
+                terrain: false,
                 name: Name::intern(kind.name.as_str()),
                 print: kind.print.as_ref().map(print_of),
             })
@@ -535,7 +538,8 @@ impl SurfaceMap {
             }
             None => self.terrain,
         }?;
-        self.kinds.get(usize::from(place)).copied()
+        let kind = *self.kinds.get(usize::from(place))?;
+        Some(Ground { terrain: id as usize >= self.by_collider.len(), ..kind })
     }
 
     /// Whether it names a kind for any terrain layer (M6 W13b): only then does a footstep read the layers.
@@ -712,6 +716,8 @@ mod tests {
         assert!(map.names_layers());
         let on = |id, layer: Option<u8>| map.ground_on(id, || layer).map(|ground| ground.name);
         assert_eq!(on(1, Some(2)), Some(Name::new("stone")), "rock");
+        assert!(map.ground_on(1, || Some(2)).unwrap().terrain);
+        assert!(!map.ground(0).unwrap().terrain, "same kind on a mesh");
         assert_eq!(on(1, Some(1)), Some(Name::new("dirt")), "the path");
         assert_eq!(on(1, Some(0)), Some(Name::new("grass")), "the meadow, no row's: the terrain's");
         assert_eq!(on(1, None), Some(Name::new("grass")), "off the tiles: the terrain's");

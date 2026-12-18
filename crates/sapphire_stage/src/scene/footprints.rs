@@ -48,6 +48,8 @@ pub struct Footfall {
     pub yaw: f32,
     /// The ground's normal at [`Self::at`], out of it.
     pub normal: Vec3,
+    /// Terrain and mesh ground take different snow cover at the same slope.
+    pub terrain: bool,
     pub print: Print,
 }
 
@@ -56,8 +58,8 @@ impl Footfall {
     /// names, or on a kind with no print.
     #[must_use]
     pub fn on(ground: Option<&Ground>, at: Vec3, yaw: f32, normal: Vec3) -> Option<Self> {
-        let print = ground?.print?;
-        Some(Self { at, yaw, normal, print })
+        let ground = ground?;
+        Some(Self { at, yaw, normal, terrain: ground.terrain, print: ground.print? })
     }
 }
 
@@ -262,6 +264,7 @@ fn stamp(footfall: &Footfall, depth: f32) -> VfxStamp {
     let tilt = Quat::from_rotation_arc(Vec3::Y, if normal.y > 0.0 { normal } else { Vec3::Y });
     VfxStamp {
         position: footfall.at,
+        terrain: footfall.terrain,
         rotation: (tilt * facing).normalize(),
         size: shape.size(),
         shape: shape.layer(),
@@ -297,9 +300,10 @@ pub fn walk_footfalls(
         while next <= walked + length {
             let on_line = from + direction * (next - walked);
             let foot = on_line + side * if left { STANCE } else { -STANCE };
-            let (at, normal) = on_terrain(foot, &height_at).unwrap_or((foot, Vec3::Y));
+            let terrain = on_terrain(foot, &height_at);
+            let (at, normal) = terrain.unwrap_or((foot, Vec3::Y));
             if let Some(print) = print_at(at) {
-                footfalls.push((next, Footfall { at, yaw, normal, print }));
+                footfalls.push((next, Footfall { at, yaw, normal, terrain: terrain.is_some(), print }));
             }
             next += STRIDE;
             left = !left;
@@ -327,7 +331,7 @@ mod tests {
     const SNOW: Print = Print { shape: 0, shade: [0.7, 0.75, 0.85], lifetime: 120.0, refill: Refill::Snow };
 
     fn footfall(x: f32) -> Footfall {
-        Footfall { at: Vec3::new(x, 0.0, 0.0), yaw: 0.0, normal: Vec3::Y, print: SNOW }
+        Footfall { at: Vec3::new(x, 0.0, 0.0), yaw: 0.0, normal: Vec3::Y, terrain: false, print: SNOW }
     }
 
     fn snowing(density: f32) -> Fills {
@@ -419,11 +423,19 @@ mod tests {
 
     #[test]
     fn only_ground_with_a_print_and_feet_within_reach_lay_one() {
-        let grass = Ground { name: Name::new("grass"), print: None };
-        let snow = Ground { name: Name::new("snow"), print: Some(SNOW) };
+        let grass = Ground { terrain: false, name: Name::new("grass"), print: None };
+        let snow = Ground { terrain: false, name: Name::new("snow"), print: Some(SNOW) };
         assert_eq!(Footfall::on(Some(&grass), Vec3::ZERO, 0.0, Vec3::Y), None, "a kind with no print");
         assert_eq!(Footfall::on(None, Vec3::ZERO, 0.0, Vec3::Y), None, "ground no row names");
         assert_eq!(Footfall::on(Some(&snow), Vec3::ZERO, 0.0, Vec3::Y), Some(footfall(0.0)));
+        let field = Ground { terrain: true, ..snow };
+        let on_field = Footfall::on(Some(&field), Vec3::ZERO, 0.0, Vec3::Y).unwrap();
+        assert!(stamp(&on_field, 1.0).terrain);
+        assert!(!stamp(&footfall(0.0), 1.0).terrain);
+        for height in [None, Some(0.0)] {
+            let steps = walk_footfalls(&[Vec3::ZERO, Vec3::Z], |_, _| height, |_| Some(SNOW));
+            assert_eq!(steps[0].1.terrain, height.is_some());
+        }
         let mut pool = Footprints::default();
         pool.offer(footfall(REACH + 1.0));
         assert!(frame(&mut pool, 0.0, Fills::default()).is_empty(), "past the reach");

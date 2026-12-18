@@ -1262,7 +1262,11 @@ fn closing_a_zone_clears_its_prints() {
     let mut content = content_over_room(&RoomLook::default());
     let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
     scene.zone_air.prints = true;
-    let grass = sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(GRASS_PRINT) };
+    let grass = sapphire_zone::Ground {
+        terrain: false,
+        name: sapphire_core::Name::new("grass"),
+        print: Some(GRASS_PRINT),
+    };
     let footfall = Footfall::on(Some(&grass), Vec3::new(0.5, 0.0, -1.0), 0.0, Vec3::Y).expect("a print");
     scene.offer_footfall(footfall);
     assert_eq!(scene.frame_packet(1.0, Some((1, 1)), &mut ()).stamps.len(), 1);

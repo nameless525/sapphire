@@ -85,6 +85,8 @@ impl StampShape {
 /// A print the renderer draws (rule R4), as the footprints' pool left it for the frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VfxStamp {
+    /// Whether to read snow as terrain does, with wider patch edges and a softer slope cutoff.
+    pub terrain: bool,
     /// Its centre, on the ground.
     pub position: Vec3,
     /// Its local +Y to the ground's normal, its +Z the way the foot pointed.

@@ -315,6 +315,18 @@ mod tests {
                  return vec3<f32>(c.snow, c.sand, c.frost);
              }"
         );
+        let stamps = crate::shaders::evaluate_on_gpu(
+            &wgsl,
+            None,
+            "vec4<f32>(stamp_snow(0.0, 1.0, input.x, 0.5, 0.0, 1.0),
+                       stamp_snow(1.0, 1.0, input.x, 0.5, 0.0, 1.0),
+                       stamp_snow(2.0, 1.0, input.x, 0.5, 0.0, 1.0),
+                       stamp_snow(2.0, 1.0, input.x, 0.5, 0.0, 0.0))",
+            &[[0.48, 0.0, 0.0, 0.0], [0.8, 0.0, 0.0, 0.0]],
+        );
+        assert_eq!(stamps[0][..2], [0.0; 2]);
+        assert!((stamps[0][2] - 0.54993).abs() < 1e-4);
+        assert_eq!(stamps[1], [0.0, 1.0, 1.0, 0.0]);
         let results = crate::shaders::evaluate_on_gpu(
             &wgsl,
             None,
@@ -435,17 +447,11 @@ mod tests {
         // under `cover_patch_floor`, at levels and widths across the mask: snow and sand 0 to the bit, so skipping the
         // level there changes nothing (M6 V5c). Just past the facing where a patch starts (the floor plus its margin
         // and 0.005), a full patch lies: a floor that much higher would skip covered pixels, and this would fail.
-        let terrain = crate::shaders::ShaderFile::TerrainDraw.compiled_in();
-        let from = terrain.find("fn terrain_cover_facing").expect("terrain's facing");
-        let to = terrain.find("@fragment\nfn fs_terrain(").expect("terrain's entry point");
         let wgsl = format!(
             "fn shelter_open(map: texture_2d<u32>, shelter: vec4<f32>, probe: vec3<f32>) -> f32 {{ return 1.0; }}\n\
              fn cover_window_level(ground: vec2<f32>) -> f32 {{ return cover_level(ground); }}\n\
-             const TERRAIN_COVER_EDGE: f32 = {};\nconst TERRAIN_COVER_SOFT: f32 = {};\n{}\n{}\n{}",
-            constant(crate::shaders::ShaderFile::TerrainDraw, "TERRAIN_COVER_EDGE"),
-            constant(crate::shaders::ShaderFile::TerrainDraw, "TERRAIN_COVER_SOFT"),
+             {}\n{}",
             crate::shaders::ShaderFile::Cover.compiled_in(),
-            &terrain[from..to],
             "fn patches(shares: vec3<f32>, ground: bool, up: f32, level: f32, width: f32) -> f32 {
                  var c = open_cover(shares, up, level, width);
                  if ground {

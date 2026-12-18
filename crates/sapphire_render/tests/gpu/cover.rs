@@ -91,6 +91,7 @@ fn a_declared_cover_builds_nothing_as_it_comes_and_an_undeclared_one_as_first_us
 #[ignore = "needs a GPU"]
 fn a_print_under_snow_takes_the_covers_shade_and_with_the_cover_off_its_own() {
     let print = VfxStamp {
+        terrain: false,
         position: Vec3::ZERO,
         rotation: glam::Quat::IDENTITY,
         size: glam::Vec2::splat(1.6),
@@ -391,6 +392,7 @@ fn a_walk_leaves_a_trench_in_the_snow_and_nothing_beside_it() {
 #[ignore = "needs a GPU"]
 fn a_print_in_a_trench_is_not_shaded_twice() {
     let print = VfxStamp {
+        terrain: false,
         position: Vec3::ZERO,
         rotation: glam::Quat::IDENTITY,
         size: glam::Vec2::splat(0.5),

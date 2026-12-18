@@ -9069,7 +9069,11 @@ mod tests {
             lifetime: 90.0,
             refill: sapphire_zone::Refill::Snow,
         };
-        let ground = sapphire_zone::Ground { name: sapphire_core::Name::new("grass"), print: Some(print) };
+        let ground = sapphire_zone::Ground {
+            terrain: false,
+            name: sapphire_core::Name::new("grass"),
+            print: Some(print),
+        };
         Footfall::on(Some(&ground), at, 0.5, Vec3::Y).expect("grass takes a print")
     }
 
@@ -9097,7 +9101,8 @@ mod tests {
             "none drawn while none may print"
         );
 
-        let bare = sapphire_zone::Ground { name: sapphire_core::Name::new("stone"), print: None };
+        let bare =
+            sapphire_zone::Ground { terrain: false, name: sapphire_core::Name::new("stone"), print: None };
         assert!(Footfall::on(Some(&bare), at, 0.0, Vec3::Y).is_none(), "stone takes none");
         assert!(Footfall::on(None, at, 0.0, Vec3::Y).is_none(), "nor ground no row names");
     }

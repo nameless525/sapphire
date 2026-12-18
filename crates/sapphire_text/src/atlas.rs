@@ -173,7 +173,13 @@ impl GlyphAtlas {
         self.full = false;
         self.sending = false;
         self.stats = UiGlyphStats::default();
-        if pages.store != self.store || pages.batch < self.sent {
+        // A renderer may outlive the stack that filled it. Continue beyond its last acknowledgement
+        // so a lost first upload cannot appear to have arrived. A different owner's newer batch also
+        // invalidates our cached rectangles. NO_RENDERER has no acknowledgement to compare.
+        if pages.store != self.store || (pages.store != 0 && pages.batch != self.sent) {
+            if pages.store != 0 {
+                self.sent = self.sent.max(pages.batch);
+            }
             self.stats.forgot = !self.glyphs.is_empty();
             self.pages.clear();
             self.glyphs.clear();
@@ -377,7 +383,7 @@ impl GlyphAtlas {
         };
         if !self.sending {
             self.sending = true;
-            self.sent += 1;
+            self.sent = self.sent.wrapping_add(1);
         }
         let offset = list.upload_texels.len() as u32;
         write_padded(&mut list.upload_texels, &self.image.data, placement.width, placement.height);

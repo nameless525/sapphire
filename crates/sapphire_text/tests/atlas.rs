@@ -116,6 +116,25 @@ fn a_new_renderer_gets_everything_again() {
 }
 
 #[test]
+fn a_replacement_cannot_mistake_the_previous_atlas_batch_for_its_own() {
+    let mut text = text_system();
+    let mut list = UiDrawList::default();
+    for batch in [1, 45] {
+        let previous = UiPageState { store: 1, batch };
+        let mut atlas = GlyphAtlas::new(AtlasConfig::default());
+        frame_on(previous, &mut text, &mut atlas, "B", &mut list);
+        assert!(list.page_state.batch > batch);
+        let bytes = list.upload_texels.clone();
+        assert!(!bytes.is_empty());
+        let retry = frame_on(previous, &mut text, &mut atlas, "B", &mut list);
+        assert!(retry.forgot);
+        assert_eq!(list.upload_texels, bytes);
+        frame_on(list.page_state, &mut text, &mut atlas, "B", &mut list);
+        assert!(list.page_uploads.is_empty());
+    }
+}
+
+#[test]
 fn a_batch_that_never_arrived_is_sent_again() {
     let mut text = text_system();
     let mut atlas = GlyphAtlas::new(AtlasConfig { page_size: 512, ..AtlasConfig::default() });

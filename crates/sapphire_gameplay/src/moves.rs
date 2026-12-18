@@ -631,6 +631,9 @@ pub struct LiveWindows {
 /// step, and in the checksum, since a later step's hits read it the same tick.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct MoveOutput {
+    /// Only read within this step by hook collection, so not persistent checksum state. A
+    /// forced start can precede at most one start per transition, in serial order.
+    pub(crate) starts: Published<Name, { MAX_TRANSITIONS as usize + 1 }>,
     /// What moves want of the root this step: table motion and warp, in world space.
     pub root_delta: RootDelta,
     /// Where the root was before this step's motion. With [`ActorTransform`], what a hit sweep runs
@@ -1138,6 +1141,8 @@ fn end_running(stage: &mut Stage<'_>, runner: &mut MoveRunner, at: SimTime) {
 
 /// Begins a move at `at` on the actor's clock, in the frame the root has reached by then.
 fn start_move(stage: &mut Stage<'_>, runner: &mut MoveRunner, target: MoveRef, at: SimTime) {
+    let name = stage.library.get(target).expect("starting a resolved move").name();
+    assert!(stage.output.starts.push(name), "one forced start plus one per transition");
     runner.started = runner.started.wrapping_add(1);
     runner.cursor = at;
     runner.counter = None;

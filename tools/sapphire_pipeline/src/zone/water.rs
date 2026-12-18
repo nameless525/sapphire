@@ -264,8 +264,15 @@ impl<'a> WaterGround<'a> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static SIZINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Each body's sizes on `cook`, in the document's order: none for the sea (see the [module docs](self#sizes)).
 pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Result<Vec<Option<Sizes>>, ZoneCookError> {
+    #[cfg(test)]
+    SIZINGS.with(|count| count.set(count.get() + 1));
     // A fall always has fine sections, however coarse the rest of the mesh becomes. At the
     // largest finite spacing every ordinary span is already down to its fewest squares.
     let mut minimum = Vec::with_capacity(bodies.len());
@@ -345,10 +352,23 @@ pub fn sizes(bodies: &[WaterBody], cook: Cook) -> Result<Vec<Option<Sizes>>, Zon
 
 /// What the zone's lakes and rivers leave of [`info_budget`] on `cook` for the sea's coast (M6 H2), in bytes.
 pub fn sea_room(bodies: &[WaterBody], cook: Cook) -> Result<u64, ZoneCookError> {
-    let used: u64 = (sizes(bodies, cook)?.iter().zip(bodies))
-        .map(|(sizes, body)| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels() * TEXEL_BYTES))
-        .sum();
-    Ok(info_budget(cook).saturating_sub(used))
+    Ok(Sizing::new(bodies, cook)?.room)
+}
+
+/// One zone-wide allocation per cook target, shared by recipe keys and mesh cooks.
+pub(super) struct Sizing {
+    pub sizes: Vec<Option<Sizes>>,
+    pub room: u64,
+}
+
+impl Sizing {
+    pub fn new(bodies: &[WaterBody], cook: Cook) -> Result<Self, ZoneCookError> {
+        let sizes = sizes(bodies, cook)?;
+        let used: u64 = (sizes.iter().zip(bodies))
+            .map(|(sizes, body)| sizes.map_or(0, |sizes| rect(body, sizes.texel).texels() * TEXEL_BYTES))
+            .sum();
+        Ok(Self { sizes, room: info_budget(cook).saturating_sub(used) })
+    }
 }
 
 /// What keys the sea's coast (M6 H2) in place of the zone's document: its ID, shape and margin, its cook's

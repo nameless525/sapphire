@@ -10,10 +10,13 @@
 //! lines are written past the harness's capture for that reason.
 
 use std::io::Write as _;
+use std::path::Path;
 
 use sapphire_colliders::{ColliderDocument, ColliderEntry, ColliderShape, Group, Rotation};
 use sapphire_navmesh::NavMesh;
 use sapphire_pipeline::nav::{BakeSettings, bake, colliders_to_triangles};
+use sapphire_pipeline::{cache::Cache, sources::Sources, zone};
+use sapphire_serialize::AssetId;
 
 struct Lcg(u64);
 
@@ -68,8 +71,8 @@ fn scene(seed: u64) -> ColliderDocument {
     ColliderDocument { colliders }
 }
 
-/// Each polygon with a corner that turns the wrong way: its corners, and how far each turns.
-fn reflex_polygons(mesh: &NavMesh) -> Vec<(usize, Vec<[i32; 3]>, Vec<i64>)> {
+/// Each polygon with bad winding: its corners, and how far each turns.
+fn invalid_polygons(mesh: &NavMesh) -> Vec<(usize, Vec<[i32; 3]>, Vec<i64>)> {
     let mut bad = Vec::new();
     for polygon in 0..mesh.polygon_count() {
         let (start, end) = (mesh.polygon_starts[polygon] as usize, mesh.polygon_starts[polygon + 1] as usize);
@@ -83,24 +86,65 @@ fn reflex_polygons(mesh: &NavMesh) -> Vec<(usize, Vec<[i32; 3]>, Vec<i64>)> {
                     - i64::from(b[0] - a[0]) * i64::from(c[2] - a[2])
             })
             .collect();
-        if turns.iter().any(|&t| t < 0) {
+        if !sapphire_navmesh::winds_right(n, |i| corners[i]) {
             bad.push((polygon, corners, turns));
         }
     }
     bad
 }
 
-/// Two scenes the attack found, kept: one whose tile `rerecast` refused, one it wound a polygon backward
-/// in. Both have an edge between regions crossing its own contour.
+/// A refused tile, a backward polygon and two collapsed ones all need an exact retry.
 #[test]
 fn a_crossed_contour_follows_its_cells_and_the_mesh_reads() {
-    for seed in [16, 54] {
+    for seed in [16, 54, 1387, 1984] {
         let set = scene(seed).cook().expect("it cooks");
         let triangles = colliders_to_triangles(&set, Group::World.mask());
         let baked = bake(&triangles, ([-3, -3], [2, 2]), &BakeSettings::CHARACTER).expect("it bakes");
         assert_eq!(baked.stats.tiles_cell_exact, 1, "scene {seed}");
         let bytes = baked.mesh.to_cooked().expect("it writes");
         NavMesh::read(&bytes).unwrap_or_else(|error| panic!("scene {seed}: {error}"));
+    }
+}
+
+/// In each case two boxes suffice to fold a simplified contour back onto itself.
+#[test]
+fn a_collapsed_outline_recooks_from_cells_before_the_zone_prunes_islands() {
+    let ron = br#"(type: "sapphire::zone::ZoneDocument", version: 2, data: (
+        grid: (cell_size: 16.0),
+        colliders: Some("8b8fbc1e-1fee-4dfe-9240-ffd2fef51db3"),
+        navigation: Some((min: (-34.0, -34.0), max: (34.0, 34.0), seeds: [(0.0, 0.0, 0.0)])),
+    ))"#;
+    let whole = zone::read_whole(Path::new("boxes.zone.ron"), ron, Path::new("."), None).expect("zone");
+    let plan = zone::ZonePlan::new(
+        AssetId::from_bytes([3; 16]),
+        whole,
+        &Default::default(),
+        &Default::default(),
+        &Sources::default(),
+    )
+    .expect("plan");
+    for (seed, boxes) in [(1387, ["box021", "box044"]), (1984, ["box031", "box035"])] {
+        let mut document = scene(seed);
+        document.colliders.retain(|c| c.name == "floor" || boxes.contains(&c.name.as_str()));
+        assert_eq!(document.colliders.len(), 3);
+        let set = document.cook().expect("colliders");
+        let triangles = colliders_to_triangles(&set, Group::World.mask());
+        let baked = bake(&triangles, ([-3, -3], [2, 2]), &BakeSettings::CHARACTER).expect("bake");
+        assert_eq!(baked.stats.tiles_cell_exact, 1);
+        NavMesh::read(&baked.mesh.to_cooked().expect("write")).expect("before pruning");
+
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("nav-attack-{seed}"));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache = Cache::new(&root);
+        let bytes = set.to_cooked().expect("write");
+        let cook = || zone::cook_navigation(&plan, Some(&bytes), Some(&cache)).expect("zone navigation");
+        let cold = cook();
+        let warm = cook();
+        assert!(cold == warm);
+        let mut aligned = sapphire_serialize::cooked::AlignedVec::<16>::new();
+        aligned.extend_from_slice(&warm);
+        NavMesh::read(&aligned).expect("after pruning");
+        std::fs::remove_dir_all(root).expect("remove cache");
     }
 }
 
@@ -126,8 +170,8 @@ fn no_scene_stops_the_bake() {
                 match NavMesh::read(&bytes) {
                     Ok(_) => polygons += baked.mesh.polygon_count(),
                     Err(error) => {
-                        let bad = reflex_polygons(&baked.mesh);
-                        failed.push((seed, format!("unreadable: {error}; reflex {bad:?}")));
+                        let bad = invalid_polygons(&baked.mesh);
+                        failed.push((seed, format!("unreadable: {error}; winding {bad:?}")));
                     }
                 }
             }

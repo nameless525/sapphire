@@ -956,7 +956,6 @@ impl CharacterList {
             // takes its last entry, and counts once.
             if self.next[slot as usize] == 0 {
                 self.lit += 1;
-                self.weathered += u32::from(self.entries[entry as usize].drive.weathered());
                 self.listing.push(slot);
             }
             self.next[slot as usize] = entry;
@@ -981,8 +980,11 @@ impl CharacterList {
                 gpu.ambient = gpu.ambient.occluded(visibility);
             }
         }
-        for &slot in self.listed.iter().chain(&self.listing) {
-            slots.set_character(slot, self.next[slot as usize]);
+        let removed = self.listed.iter().filter(|&&slot| self.next[slot as usize] == 0);
+        for &slot in removed.chain(&self.listing) {
+            let entry = self.next[slot as usize];
+            self.weathered += u32::from(entry != 0 && self.entries[entry as usize].drive.weathered());
+            slots.set_character(slot, entry);
             let (fade, dissolve) = (self.fades[slot as usize], self.dissolves[slot as usize]);
             if slots.set_cut(slot, fade, dissolve) {
                 self.cut_changed.push(slot);
@@ -1755,6 +1757,12 @@ mod tests {
         let wet = &list.entries[entry_of(&slots, 1) as usize];
         assert_eq!(wet.drive.weather, [0.5, 0.0, 0.0, 0.0]);
         assert_eq!(list.entries[entry_of(&slots, 0) as usize].drive.weather, [0.0; 4]);
+        frame.characters[1].id = InstanceId(0);
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
+        assert_eq!((list.lit, list.weathered), (1, 1), "the last listing is wet");
+        frame.characters.reverse();
+        list.update(&frame, (&mut slots, &[], &anime_family), false, None);
+        assert_eq!((list.lit, list.weathered), (1, 0), "the last listing is dry");
     }
 
     #[test]

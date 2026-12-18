@@ -574,7 +574,7 @@ fn resolve_pixel(output: vec2<u32>, tile_origin: vec2<i32>) -> vec4<f32> {
         velocity = camera_motion(uv, 0.0);
     }
     // A line's pixels, and those beside one that its antialiased edges reach, follow the line.
-    if responsive > taa.outlines.y {
+    if taa.history.y == 0.0 && responsive > taa.outlines.y {
         velocity = line_motion(uv, velocity, source_depth, neighborhood.filtered / weight);
     }
     let previous_uv = uv - velocity;

@@ -4992,6 +4992,7 @@ impl Renderer {
             self.fog_cards.sort(&view.camera, list, slots, meshes, materials, fog)
         } else {
             self.fog_cards.no_view();
+            self.outlines.no_view();
             // As the cards' groups: a stretch with no view records nothing, while the pool still evicts.
             self.character_values_group = Default::default();
             self.water_dive_group = Default::default();

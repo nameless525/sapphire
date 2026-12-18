@@ -307,9 +307,49 @@ fn capture_stage(gpu: &Arc<GpuContext>, harness: &mut Harness<'_, Editor>) -> St
     stage
 }
 
+/// Ordinary renderer regressions and the two release checks have different gates. Always
+/// report all three on the original RGB samples, so a passing portable run can't certify an exit.
+fn verdicts(most: u8, count: usize, portable: (u8, usize)) -> [bool; 3] {
+    [most <= portable.0 && count <= portable.1, most <= 1 && count <= 3, count == 0]
+}
+
+fn agrees(most: u8, count: usize, name: &str, bound: (u8, usize)) -> bool {
+    let [portable, exit9, exact] = verdicts(most, count, bound);
+    println!("{name}: pixels={count} max_rgb={most} portable={portable} exit9={exit9} exact={exact}");
+    match std::env::var("SAPPHIRE_VIEWPORT_EXIT") {
+        Err(std::env::VarError::NotPresent) => portable,
+        Ok(exit) if exit == "9" => exit9,
+        Ok(exit) if exit == "14" => exact,
+        _ => panic!("SAPPHIRE_VIEWPORT_EXIT must be 9 or 14"),
+    }
+}
+
+#[test]
+fn the_portable_and_milestone_rgb_limits_are_distinct() {
+    let plain = Image { width: 10, pixels: vec![0; 400] };
+    for (changed, delta, expected) in [
+        (0, 0, [true, true, true]),
+        (1, 1, [true, true, false]),
+        (3, 1, [true, true, false]),
+        (4, 1, [true, false, false]),
+        (1, 2, [true, false, false]),
+        (24, 4, [true, false, false]),
+        (25, 4, [false, false, false]),
+        (24, 5, [false, false, false]),
+    ] {
+        let mut edited = Image { width: 10, pixels: vec![0; 400] };
+        for pixel in edited.pixels.chunks_exact_mut(4).take(changed) {
+            pixel[2] = delta;
+        }
+        let (most, count, all) = differences(&plain, &edited, egui::Rect::ZERO, 1.0, 0);
+        assert_eq!((most, count, all), (delta, changed, 100));
+        assert_eq!(verdicts(most, count, (4, 24)), expected);
+    }
+}
+
 /// Two runs of the renderer on one scene agree to within what [`how_far_two_captures_agree`] sees of them.
 fn assert_runs_agree(most: u8, count: usize, name: &str) {
-    assert!(most <= 1 && count <= 4, "{name}: {count} pixels differ, by up to {most}");
+    assert!(agrees(most, count, name, (1, 4)), "{name}: {count} pixels differ, by up to {most}");
 }
 
 /// Keeps a frame to look at, and holds it to being a picture rather than two blank frames that agree.
@@ -2390,7 +2430,7 @@ fn assert_zone_frames_agree(frame: &Image, shell: &Image, rect: egui::Rect, name
         let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
         keep(&shell.cropped(rect), &format!("zone_pane_{slug}"));
     }
-    assert!(count == 0 || (most <= 4 && count <= 24), "{name}: {count} pixels differ, by up to {most}");
+    assert_look_runs_agree(most, count, name);
 }
 
 /// The court gate plays in the Lantern Ward, in `ward-court`'s fight, the hero and the warden standing there: the
@@ -3330,12 +3370,12 @@ fn look_capture(
 /// during a capture's frames. The look pane's comparisons are held to it: twice the most codes and twice the most
 /// pixels seen on either path (a run under load has since shown 3 codes in 9 pixels).
 fn assert_look_runs_agree(most: u8, count: usize, name: &str) {
-    assert!(look_runs_agree(most, count), "{name}: {count} pixels differ, by up to {most}");
+    assert!(look_runs_agree(most, count, name), "{name}: {count} pixels differ, by up to {most}");
 }
 
 /// Whether two look-dev captures that differ by `most` codes in `count` pixels agree ([`assert_look_runs_agree`]).
-fn look_runs_agree(most: u8, count: usize) -> bool {
-    most <= 4 && count <= 24
+fn look_runs_agree(most: u8, count: usize, name: &str) -> bool {
+    agrees(most, count, name, (4, 24))
 }
 
 /// The look pane, settled, against a plain look-dev capture of `look` at its tier and hour and its size: the
@@ -3494,7 +3534,7 @@ fn how_far_two_look_dev_captures_agree() {
                 let one = plain_capture(&gpu, look, tier, frames);
                 let two = plain_capture(&gpu, look, tier, frames);
                 let (by, pixels, _) = differences(&one, &two, egui::Rect::ZERO, 1.0, 0);
-                if !look_runs_agree(by, pixels) {
+                if !look_runs_agree(by, pixels, tier.key()) {
                     over.push((way, tier.key(), by, pixels, differing_box(&one, &two)));
                 }
                 differing += usize::from(pixels > 0);
@@ -4076,9 +4116,15 @@ fn effect_against(
         "{name} ({status:?}): {count} of {all} pixels differ from an effect's capture, by at most {most}; the \
          effect moves {shows}"
     );
-    assert_look_runs_agree(most, count, name);
     assert!(shows > 24, "{name}: the effect moves {shows} pixels of a capture with none");
     (most, count)
+}
+
+/// Report every edit and tier, including those after the first mismatch.
+fn check_effects(apart: &[(String, (u8, usize))]) {
+    let failed: Vec<_> =
+        apart.iter().filter(|(name, (most, count))| !agrees(*most, *count, name, (4, 24))).collect();
+    assert!(failed.is_empty(), "effects comparisons failed: {failed:?}");
 }
 
 /// The effects pane on a library (M6 T14): stood on an effect at a time, then a curve key moved by a script and
@@ -4160,6 +4206,7 @@ fn the_effects_pane_draws_a_capture_of_the_saved_library_at_every_tier() {
         println!("the scorch's decal alone on {}: it moves {shows} pixels", tier.name());
         assert!(shows > 24, "{}: the decal moves {shows}", tier.name());
     }
+    check_effects(&apart);
 }
 
 /// The effects pane after a scripted edit of each of schema 5's kinds (M6 N12, exit test 14's pane clause): the
@@ -4337,7 +4384,7 @@ fn the_effects_pane_draws_a_capture_after_each_v5_edit_at_every_tier() {
             assert!(shows > 24, "{}: {shows}", tier.name());
         }
     }
-    println!("{apart:?}");
+    check_effects(&apart);
 }
 
 /// A library that draws no mesh, decal or bend, then someone else's save that does, taken (M6 T14): the pane
@@ -4372,7 +4419,8 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     let mut harness = look_harness(&painter, &path);
     let mut view = StageView::default();
     harness.state_mut().run(Command::EffectTime(4)).expect("a time");
-    effect_against((&mut harness, &mut view, &gpu, &painter), &plain, "plain");
+    let (most, count) = effect_against((&mut harness, &mut view, &gpu, &painter), &plain, "plain");
+    assert_look_runs_agree(most, count, "plain");
     std::fs::write(&path, EFFECTS).expect("someone else's save");
     let waited = Stopwatch::start();
     while harness.state().current().expect("the library").text() != EFFECTS {
@@ -4382,7 +4430,8 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     }
     harness.state_mut().run(Command::PickEffect("scorch_mark".to_owned())).expect("an effect");
     harness.state_mut().run(Command::EffectTime(15)).expect("a time");
-    effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "meshes");
+    let (most, count) = effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "meshes");
+    assert_look_runs_agree(most, count, "meshes");
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
     // The scorch's two meshes only bend what's behind them, with no colour, so they count as distortions.
     assert!(drawn.decals > 0 && drawn.distortions == 2, "{drawn:?}");
@@ -4390,7 +4439,8 @@ fn a_library_that_comes_to_draw_meshes_builds_them_off_the_frame() {
     // scorch's.
     harness.state_mut().run(Command::PickEffect("ice_shards".to_owned())).expect("an effect");
     harness.state_mut().run(Command::EffectTime(15)).expect("a time");
-    effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "mesh_particles");
+    let (most, count) = effect_against((&mut harness, &mut view, &gpu, &painter), EFFECTS, "mesh_particles");
+    assert_look_runs_agree(most, count, "mesh_particles");
     let drawn = harness.state_mut().viewport().effect_counts().expect("counted");
     assert!(drawn.mesh_particles > 0 && drawn.mesh_runs > 0, "{drawn:?}");
     assert_eq!(view.stands(), 1);

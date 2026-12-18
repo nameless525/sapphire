@@ -192,6 +192,40 @@ fn both_versions_read_alike_and_each_texture_names_its_oldest() {
     let text = sapphire_serialize::to_ron(&rock()).unwrap();
     assert!(text.contains("version: 2,") && text.contains("Rock("), "{text}");
     assert_eq!(ProceduralTexture::read(text.as_bytes()).unwrap(), rock());
+    let old = text.replace("version: 2,", "version: 1,");
+    let error = sapphire_serialize::from_ron::<ProceduralTexture>(&old).unwrap_err().to_string();
+    assert!(error.contains("Rock") && error.contains("version 2"), "{error}");
+}
+
+#[test]
+fn decimal_staggers_must_represent_a_whole_shift_per_repeat() {
+    for (rows, stagger, valid) in [(50, 0.3, true), (100, 0.53, true), (50, 0.301, false), (50, -0.02, false)]
+    {
+        let mut surface = brick();
+        surface.size = 128;
+        let Pattern::Blocks(blocks) = &mut surface.pattern else { unreachable!() };
+        blocks.rows = rows;
+        blocks.stagger = stagger;
+        assert_eq!(surface.check().is_ok(), valid, "{stagger} × {rows}");
+    }
+}
+
+#[test]
+fn only_visible_joints_need_a_colour() {
+    for mut surface in [brick(), stones(), rock()] {
+        let joint = surface.joint_color.take();
+        assert!(matches!(surface.check(), Err(ProceduralError::Invalid { field: "joint_color", .. })));
+        match &mut surface.pattern {
+            Pattern::Blocks(blocks) => blocks.joint = 0.0,
+            Pattern::Stones(stones) => stones.joint = 0.0,
+            Pattern::Rock(rock) => rock.crack = 0.0,
+            Pattern::Plain => unreachable!(),
+        }
+        surface.check().unwrap();
+        let image = surface.rasterize(SurfaceMap::Color);
+        surface.joint_color = joint;
+        assert_eq!(surface.rasterize(SurfaceMap::Color), image);
+    }
 }
 
 #[test]
@@ -409,7 +443,9 @@ fn an_environment_material_reads_a_procedural_set() {
             assert_eq!(planned_levels(large.as_bytes(), &settings, cook), 2, "{map} on {cook:?}");
             let tail_file = fs::read(out.join(format!("brick.{map}.ktx2"))).unwrap();
             let tail = TextureTail::from_ktx2(&tail_file).unwrap();
+            DOCUMENT_READS.set(0);
             let whole = cook_chain(large.as_bytes(), &settings, cook).unwrap();
+            assert_eq!(DOCUMENT_READS.get(), 1);
             assert_eq!((tail.above, tail.whole()), (2, whole.desc), "{map} on {cook:?}");
             for level in 0..2 {
                 let bytes = fs::read(out.join(format!("brick.{map}.mip{level}.smip"))).unwrap();

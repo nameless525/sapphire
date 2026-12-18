@@ -77,7 +77,9 @@ use crate::texture::{
 };
 
 /// The rasterizer, as cache keys know it. Bump the version whenever it changes the texels of a document.
-pub const IMPORTER: Stage = Stage { name: "procedural texture", version: 1 };
+/// 2: enforce the source image budget before rasterization.
+/// 3: enforce the document version required by each pattern.
+pub const IMPORTER: Stage = Stage { name: "procedural texture", version: 3 };
 
 /// The end of a procedural texture's file name, lowercase.
 pub const SOURCE_SUFFIX: &str = ".ptex.ron";
@@ -129,13 +131,28 @@ pub struct ProceduralTexture {
     pub specular: f32,
 }
 
+#[derive(Deserialize)]
+#[serde(try_from = "ProceduralTexture")]
+struct VersionOne(ProceduralTexture);
+
+impl TryFrom<ProceduralTexture> for VersionOne {
+    type Error = &'static str;
+
+    fn try_from(document: ProceduralTexture) -> Result<Self, Self::Error> {
+        if document.oldest_version() > 1 {
+            return Err("the Rock pattern requires procedural texture version 2");
+        }
+        Ok(Self(document))
+    }
+}
+
 impl Versioned for ProceduralTexture {
     /// 1: M5 B1. 2: the `Rock` pattern (M6 W21); a version 1 document reads as it was written.
     const VERSION: u32 = 2;
 
     fn upgrade<D: Decoder>(version: u32, data: D) -> Result<Self, VersionError<D::Error>> {
         match version {
-            1 => data.decode().map_err(VersionError::Decode),
+            1 => data.decode::<VersionOne>().map(|old| old.0).map_err(VersionError::Decode),
             _ => Err(VersionError::TooOld { found: version, oldest: 1 }),
         }
     }
@@ -285,6 +302,11 @@ pub enum ProceduralError {
     Texture(#[source] Box<TextureError>),
 }
 
+#[cfg(test)]
+thread_local! {
+    static DOCUMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl ProceduralTexture {
     /// The oldest document version that holds this texture: 1, but for a [`Pattern::Rock`] (M6 W21), 2. A generator
     /// writes a document at it, so a texture that uses nothing newer keeps its bytes when the version moves.
@@ -297,6 +319,8 @@ impl ProceduralTexture {
 
     /// Reads a document.
     pub fn read(bytes: &[u8]) -> Result<Self, ProceduralError> {
+        #[cfg(test)]
+        DOCUMENT_READS.set(DOCUMENT_READS.get() + 1);
         let text = std::str::from_utf8(bytes).map_err(|_| ProceduralError::NotUtf8)?;
         let document: Self =
             sapphire_serialize::from_ron(text).map_err(|error| ProceduralError::Document(Box::new(error)))?;
@@ -321,7 +345,10 @@ impl ProceduralTexture {
                 if !joint(blocks.joint) || !joint(blocks.bevel) {
                     return invalid("pattern", "a joint and a bevel are from 0 to under 0.5 of the side");
                 }
-                if !unit(blocks.stagger) || (blocks.stagger * blocks.rows as f32).fract() > 0.0 {
+                // Compare with the representable fraction of a whole block shift. The product
+                // can round either side of the integer, e.g. 0.3 * 50 rounds above 15.
+                let rows = blocks.rows as f32;
+                if !unit(blocks.stagger) || blocks.stagger != (blocks.stagger * rows).round() / rows {
                     return invalid(
                         "pattern",
                         "a stagger is from 0 to 1, and times the rows must be whole to tile",
@@ -352,7 +379,12 @@ impl ProceduralTexture {
                 }
             }
         }
-        let joints = !matches!(self.pattern, Pattern::Plain | Pattern::Rock(Rock { cracks: 0, .. }));
+        let joints = match self.pattern {
+            Pattern::Plain => false,
+            Pattern::Blocks(blocks) => blocks.joint > 0.0,
+            Pattern::Stones(stones) => stones.joint > 0.0,
+            Pattern::Rock(rock) => rock.cracks > 0 && rock.crack > 0.0,
+        };
         if joints && self.joint_color.is_none() {
             return invalid("joint_color", "a pattern with joints needs their colour");
         }
@@ -379,6 +411,10 @@ impl ProceduralTexture {
             return invalid("specular", "is from 0 to 1");
         }
         Ok(())
+    }
+
+    fn levels_above(&self, settings: &TextureSettings, cook: Cook) -> u32 {
+        texture::levels_above(settings, cook, self.size, self.size)
     }
 
     /// The map `map` of this surface, before cooking: linear values in its class's logical channels.
@@ -710,7 +746,8 @@ pub fn cook_chain(
     let cooked =
         texture::cook(&image, &texture, cook).map_err(|error| ProceduralError::Texture(Box::new(error)))?;
     // The plan split it by the document's size, before anything cooked.
-    let (planned, found) = (planned_levels(bytes, settings, cook), cooked.levels_above(&texture));
+    let planned = document.levels_above(&texture, cook);
+    let found = cooked.levels_above(&texture);
     if planned != found {
         return Err(ProceduralError::Texture(Box::new(TextureError::PlannedLevels { planned, found })));
     }
@@ -721,8 +758,7 @@ pub fn cook_chain(
 /// texture of its map's class of that size does ([`texture::levels_above`]): 0 if it doesn't read,
 /// since it won't cook.
 pub fn planned_levels(bytes: &[u8], settings: &ProceduralSettings, cook: Cook) -> u32 {
-    ProceduralTexture::read(bytes)
-        .map_or(0, |document| texture::levels_above(&settings.texture(), cook, document.size, document.size))
+    ProceduralTexture::read(bytes).map_or(0, |document| document.levels_above(&settings.texture(), cook))
 }
 
 /// The size the document `bytes` stores for `cook`, by its size alone, as a texture of its map's class

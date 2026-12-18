@@ -807,6 +807,7 @@ fn count(replay: Replay, scenarios: &[Scenario]) -> Result<(Vec<Part>, u64, u32)
         }
     }
     parts.extend(open.close(last, MetEnd::RunEnded));
+    player.check_commands()?;
     let played = player.finish();
     Ok((parts, played.trail.end(), played.trail.ticks()))
 }

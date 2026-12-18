@@ -223,7 +223,8 @@ impl FightStand {
             StandPart::Placed => "placed",
             StandPart::Timelines => "timelines",
             StandPart::Fighters => "fighters",
-            StandPart::Taken => "taken",
+            StandPart::Failed => "failed",
+            StandPart::Complete => "complete",
         }
     }
 }
@@ -335,8 +336,8 @@ enum StandPart {
     Placed,
     Timelines,
     Fighters,
-    /// While a part's taken on.
-    Taken,
+    Failed,
+    Complete,
 }
 
 /// What [`FightShow::spawn_zone_arena`] stands in a zone: the arena's, but the town.
@@ -3189,6 +3190,7 @@ impl Fight {
 
     /// Takes `stand` its next part on: [`Self::stand_prepared`] over frames (M4 H4). Returns what the show
     /// follows once it's stood, and `None` until then, when it may be waiting for its fit off the frame.
+    /// An error or a completed stand is terminal. Start over with a fresh stand and scene.
     pub fn stand_part(
         &mut self,
         stand: &mut FightStand,
@@ -3198,7 +3200,8 @@ impl Fight {
         gpu: &GpuContext,
     ) -> Result<Option<Followed>, AppInitError> {
         let tier = stand.tier;
-        match std::mem::replace(&mut stand.part, StandPart::Taken) {
+        // Leave every early error terminal, including errors after partial scene setup.
+        match std::mem::replace(&mut stand.part, StandPart::Failed) {
             StandPart::Place => {
                 content.set_character_motion(self.documents.motion.clone());
                 content.set_body_tuning(self.documents.body);
@@ -3336,9 +3339,14 @@ impl Fight {
                 let followed = show.follow_simulation(scene, combat.simulation(), combat.cast());
                 self.attach_prepared_combat(combat, scene, content)?;
                 scene.warm_fixed_step();
+                stand.part = StandPart::Complete;
                 Ok(Some(followed))
             }
-            StandPart::Taken => unreachable!("a stand that's stood isn't taken on"),
+            StandPart::Failed => Err(AppInitError::msg("this fight stand has already failed")),
+            StandPart::Complete => {
+                stand.part = StandPart::Complete;
+                Err(AppInitError::msg("this fight stand is already complete"))
+            }
         }
     }
 

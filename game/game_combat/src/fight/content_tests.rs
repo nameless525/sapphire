@@ -1395,3 +1395,25 @@ fn the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept() {
     assert_eq!(combat.simulation().checksum(), again.simulation().checksum());
     assert_eq!(combat.cast(), again.cast());
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_failed_stand_does_not_reenter_its_partial_scene() {
+    let mut stage = Stage::new();
+    let combat = Combat::new(&CombatOption::Fight { script: None, party: true }).unwrap();
+    let mut plan = StandPlan::of_combat(&combat).unwrap();
+    plan.playable = AssetId::from_bytes([0xee; 16]);
+    let mut stand = FightStand::over_frames(combat, plan, TierId::MobileLow);
+    let mut fight = Fight::default();
+    for expected in ["place", "failed", "failed"] {
+        assert_eq!(stand.next_part(), expected);
+        let error = fight
+            .stand_part(&mut stand, &mut stage.scene, &mut stage.content, &mut stage.renderer, &stage.gpu)
+            .err()
+            .expect("cannot stand a missing playable kind");
+        if expected == "failed" {
+            assert!(error.to_string().contains("already failed"));
+        }
+        assert!(fight.combat.is_none());
+    }
+}

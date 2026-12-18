@@ -1247,7 +1247,8 @@ fn not_seen(
             let phase = phase_of_counts(rounds);
             for round in &rounds.rounds {
                 if let Some(row) = &seen.timing
-                    && round.pair_figure(row).is_none_or(|(_, p95)| !p95.is_finite() || p95 <= 0.0)
+                    && !(round.valid("gpu")
+                        && matches!(round.log.timed("gpu", row), Some(Entry::Read(t)) if t.p95.is_finite() && t.p95 > 0.0))
                 {
                     short.push(format!("{who} r{} lacks a valid `{row}` timing", round.round));
                 }
@@ -4110,6 +4111,13 @@ mod tests {
             assert!(
                 not_seen(sun, tier, &[("off", &rounds(&[&wet])), ("on", &rounds(&[&full]))], None).is_empty()
             );
+            if tier.name.starts_with("desktop") {
+                for bad in
+                    [full.replace("phase=\"gpu\"", "phase=\"cpu\""), full.replace("samples=10", "samples=0")]
+                {
+                    assert_eq!(not_seen(sun, tier, &[("on", &rounds(&[&bad]))], None).len(), 1);
+                }
+            }
             assert_eq!(
                 not_seen(sun, tier, &[("on", &rounds(&[&wet, &untimed]))], None).len(),
                 if tier.name.starts_with("desktop") { 3 } else { 0 }

@@ -508,6 +508,9 @@ impl Log {
                     log.counted.push((key, Entry::NotExercised));
                 }
             } else if has(line, "fight row") {
+                if field("samples").is_some() && int("samples").is_none_or(|samples| samples == 0) {
+                    continue;
+                }
                 let (Some(key), Some(p50), Some(p95), Some(p99), Some(worst)) =
                     (key(), float("p50_us"), float("p95_us"), float("p99_us"), float("worst_us"))
                 else {

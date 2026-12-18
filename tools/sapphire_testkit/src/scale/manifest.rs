@@ -302,7 +302,7 @@ pub struct Run {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Seen {
-    /// Where the count proves a timed pass ran, require its timing in the same round.
+    /// Where the count proves a GPU pass ran, require its timing in the same round.
     #[serde(default)]
     pub timing: Option<String>,
     /// A count row of the bench's (`count row`), by name.

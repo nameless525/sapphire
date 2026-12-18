@@ -465,8 +465,7 @@ impl Music {
         true
     }
 
-    /// Counts `dt` real seconds of the output's toward the stems ended that still sound (M6 U9, after its review).
-    /// Called each frame the output runs, before [`Self::starting`] and [`Self::update`], so both read the same.
+    /// Advances fading stems by the audible time since the last frame. Call before [`Self::update`].
     pub fn heard(&mut self, dt: f32) {
         if self.retry > 0 {
             self.retry -= 1;

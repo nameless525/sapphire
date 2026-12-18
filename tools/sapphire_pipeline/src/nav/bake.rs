@@ -76,7 +76,45 @@ impl BakeSettings {
     /// How far past a tile's edge it reads, in cells: enough for erosion to see what's beyond, as
     /// Recast's own tile samples do.
     fn border(&self) -> u16 {
-        self.walkable_radius() + 3
+        self.walkable_radius().saturating_add(3)
+    }
+
+    /// Check absolute cell coordinates before binning triangles or expanding a tile's border.
+    pub(super) fn check_bounds(&self, (low, high): TileBounds) -> Result<(), NavBakeError> {
+        if self.tile_cells > MAX_TILE_CELLS {
+            return Err(NavBakeError::TileTooLarge { cells: self.tile_cells, limit: MAX_TILE_CELLS });
+        }
+        if self.tile_cells <= 0
+            || !self.tile_size().is_finite()
+            || self.cell_size <= 0.0
+            || !self.cell_height.is_finite()
+            || self.cell_height <= 0.0
+            || !self.agent_radius.is_finite()
+            || self.agent_radius < 0.0
+            || self.walkable_radius() > u16::MAX / MAX_EDGE_CELLS_PER_RADIUS
+            || low[0] > high[0]
+            || low[1] > high[1]
+        {
+            return Err(NavBakeError::InvalidBounds);
+        }
+        let side = |axis: usize| u64::from(high[axis].abs_diff(low[axis])) + 1;
+        let tiles = side(0).saturating_mul(side(1));
+        if tiles > super::MAX_TILES {
+            return Err(NavBakeError::TooManyTiles { tiles, limit: super::MAX_TILES });
+        }
+        let cells = i64::from(self.tile_cells);
+        let reach = i64::from(self.border());
+        for coord in [low, high] {
+            for axis in coord {
+                let start = i64::from(axis) * cells;
+                for corner in [start - reach, start + cells + reach] {
+                    if i32::try_from(corner).is_err() || !(corner as f32 * self.cell_size).is_finite() {
+                        return Err(NavBakeError::OutOfCells { coord });
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -223,9 +261,7 @@ pub fn bake_tile(
     coord: [i32; 2],
     settings: &BakeSettings,
 ) -> Result<Option<Tile>, NavBakeError> {
-    if settings.tile_cells > MAX_TILE_CELLS {
-        return Err(NavBakeError::TileTooLarge { cells: settings.tile_cells, limit: MAX_TILE_CELLS });
-    }
+    settings.check_bounds((coord, coord))?;
     if (ROWS.1 - ROWS.0) / settings.cell_height > MAX_ROWS {
         return Err(NavBakeError::RowsTooFine { cell_height: settings.cell_height });
     }
@@ -444,6 +480,7 @@ pub fn bake_cached(
     settings: &BakeSettings,
     cache: Option<&Cache>,
 ) -> Result<Baked, NavBakeError> {
+    settings.check_bounds(bounds)?;
     // By (z, x), and each tile's triangles in the input's order, so nothing depends on a hash.
     let mut by_tile: BTreeMap<(i32, i32), Ground> = BTreeMap::new();
     type List = fn(&mut Ground) -> &mut Vec<Triangle>;
@@ -527,6 +564,24 @@ mod tests {
         let settings = BakeSettings { tile_cells: MAX_TILE_CELLS + 1, ..BakeSettings::CHARACTER };
         let refused = bake_tile(&Ground::default(), [0, 0], &settings);
         assert!(matches!(refused, Err(NavBakeError::TileTooLarge { .. })), "{refused:?}");
+    }
+
+    #[test]
+    fn tile_bounds_include_the_border_and_reject_bad_cell_sizes() {
+        use crate::nav::tiles_over;
+        let settings = BakeSettings::CHARACTER;
+        let far = [268_435_456.0, 0.0];
+        assert!(matches!(tiles_over(far, far, &settings), Err(NavBakeError::OutOfCells { .. })));
+        assert!(matches!(
+            bake_tile(&Ground::default(), [16_777_215, 0], &settings),
+            Err(NavBakeError::OutOfCells { .. })
+        ));
+        assert!(tiles_over([1.0; 2], [0.0; 2], &settings).is_err());
+        assert!(tiles_over([f32::NAN; 2], [0.0; 2], &settings).is_err());
+        for cell_size in [0.0, -1.0, f32::INFINITY, f32::NAN] {
+            assert!(tiles_over([0.0; 2], [0.0; 2], &BakeSettings { cell_size, ..settings }).is_err());
+        }
+        assert_eq!(tiles_over([-1.0, 0.0], [-1.0, 0.0], &settings).unwrap(), ([-1, 0], [-1, 0]));
     }
 
     #[test]

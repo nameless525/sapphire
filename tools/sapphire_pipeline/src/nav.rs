@@ -76,14 +76,13 @@ pub const MAX_TILES: u64 = 16_384;
 
 /// The tiles over an area on the XZ plane, in metres, as a zone says it.
 pub fn tiles_over(min: [f32; 2], max: [f32; 2], settings: &BakeSettings) -> Result<TileBounds, NavBakeError> {
+    if (0..2).any(|i| !min[i].is_finite() || !max[i].is_finite() || min[i] > max[i]) {
+        return Err(NavBakeError::InvalidBounds);
+    }
     let size = settings.tile_cells as f32 * settings.cell_size;
     let low = min.map(|value| (value / size).floor() as i32);
     let high = max.map(|value| (value / size).floor() as i32);
-    let side = |axis: usize| u64::from(high[axis].abs_diff(low[axis])) + 1;
-    let tiles = side(0).saturating_mul(side(1));
-    if tiles > MAX_TILES {
-        return Err(NavBakeError::TooManyTiles { tiles, limit: MAX_TILES });
-    }
+    settings.check_bounds((low, high))?;
     Ok((low, high))
 }
 
@@ -146,6 +145,10 @@ pub enum NavBakeError {
     TileTooLarge { cells: i32, limit: i32 },
     #[error("tile {coord:?}'s contours cross or wind backward, even following the cells")]
     Tangled { coord: [i32; 2] },
+    #[error("navigation needs finite, ordered bounds and positive cell sizes that fit the bake grid")]
+    InvalidBounds,
+    #[error("tile {coord:?}, including its border, falls outside the navigation cell range")]
+    OutOfCells { coord: [i32; 2] },
     #[error("the area covers {tiles} tiles, more than the {limit} a zone may have")]
     TooManyTiles { tiles: u64, limit: u64 },
     #[error("`{field}` at {position:?} isn't on the navmesh: nothing a character could stand on lies there")]

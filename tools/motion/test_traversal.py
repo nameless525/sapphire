@@ -148,7 +148,9 @@ class TraversalClips(unittest.TestCase):
         roots = traversal.move_root(move.name)
         for tick in (4, 9, 14):
             key = next(k for k in move.keys if k['tick'] == tick)
-            pose, _, _ = move.sample(tick)  # includes the document's rounding
+            pose, _, _ = move.sample(tick)  # rounds turns to tenths of a degree
+            pose.hips = tuple(round(v, 3) for v in pose.hips)  # as Move.ron writes them
+            pose.fk()
             root = traversal.table_root(roots, tick)
             for side, x in (('Left', 0.22), ('Right', -0.22)):
                 with self.subTest(tick=tick, side=side):

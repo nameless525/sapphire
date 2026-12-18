@@ -216,8 +216,10 @@ impl TimelinePlayer {
         if self.state == Playing::Yes {
             let length = self.length();
             let at = match self.presentation_clock() {
-                // Past a frame's worth of nothing: a NaN or negative step moves nothing.
-                TimelineClock::Real => self.playhead + if real_dt > 0.0 { real_dt } else { 0.0 },
+                // Past a frame's worth of nothing: a nonfinite or negative step moves nothing.
+                TimelineClock::Real => {
+                    self.playhead + if real_dt.is_finite() && real_dt > 0.0 { real_dt } else { 0.0 }
+                }
                 // What's drawn is between the last two steps, as poses are.
                 TimelineClock::Steps => match steps {
                     Some(steps) => {
@@ -321,6 +323,8 @@ impl TimelinePlayer {
         let starting = self.playhead <= 0.0;
         let from = if starting { 0 } else { keys.partition_point(|key| key.at <= self.playhead) };
         let to = keys.partition_point(|key| key.at <= self.playhead + within.max(0.0));
+        // The opening key holds even before its authored time.
+        let to = if starting && !keys.is_empty() { to.max(1) } else { to };
         keys[from..to.max(from)]
             .iter()
             .enumerate()
@@ -583,6 +587,17 @@ mod tests {
 
     fn close(a: Vec3, b: Vec3) -> bool {
         a.distance(b) < 1e-4
+    }
+
+    #[test]
+    fn the_first_eye_is_preloaded_even_before_its_key_enters_the_horizon() {
+        let delayed = CUTSCENE.replacen("at: 0.0, eye:", "at: 2.0, eye:", 1);
+        let player = TimelinePlayer::new(timeline(&delayed), Origin::default());
+        let opening = player.shot().unwrap().eye;
+        for horizon in [0.0, 0.5, 2.0, 2.99] {
+            assert_eq!(player.cuts_ahead(horizon).collect::<Vec<_>>(), [opening]);
+        }
+        assert_eq!(player.cuts_ahead(3.0).count(), 2);
     }
 
     /// M3 Q3: what streaming is asked for ahead, on the Lantern Ward's gate: the first shot as it starts,
@@ -871,7 +886,7 @@ mod tests {
 
         // Nonsense for a step doesn't move it, nor can a step go back.
         let mut player = at(1.0);
-        for bad in [f32::NAN, -1.0, 0.0] {
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
             player.advance(bad, None);
             assert_eq!(player.playhead(), 1.0);
         }

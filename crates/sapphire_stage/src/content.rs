@@ -947,9 +947,15 @@ impl GpuAssets {
                     flow_scale: info.flow_scale.to_native(),
                 },
             };
-            let handle = renderer.upload_water(surface, self.water_look(id))?;
+            // Stage it hidden even for a visible replacement. At the draw limit the old mesh must
+            // keep its place until the new upload succeeds.
+            let look = self.water_look(id);
+            let handle = renderer.upload_water(surface, WaterLook { shown: false, ..look })?;
             if let Some(previous) = self.water.insert(id, Held { slot, generation, object: handle }) {
                 renderer.free_water(previous.object);
+            }
+            if look.shown {
+                renderer.set_water_look(handle, look);
             }
         } else if let Some(probes) = upload.get::<ReflectionProbes>() {
             // Every set goes on the renderer as it comes, which keeps their texels; the one wanted is shown by

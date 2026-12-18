@@ -1956,6 +1956,77 @@ fn a_trip_brings_the_water_of_the_zone_it_arrives_in() {
     }
 }
 
+/// Two full wet zones and a second exit may overlap. Only the current zone draws, including after
+/// a return trip that finds the outgoing room already resident.
+#[test]
+#[ignore = "needs a GPU"]
+fn water_draw_slots_are_per_zone_during_a_trip() {
+    let source = Arc::new(MemoryPackSource::new());
+    let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &[], no_limits());
+    for (room, count) in [(0, 16), (1, 16), (2, 9), (3, 8)] {
+        let mut assets = Vec::new();
+        let mut ponds = Vec::new();
+        for index in 0..count {
+            let (mut volume, mut mesh) = pond(index % 2 == 0);
+            volume.name = format!("pond_{index}");
+            volume.id = sapphire_core::Name::new(&volume.name).as_u64();
+            mesh.body = volume.id;
+            let id = SyntheticZone::room_id(room).sub_asset(&volume.name);
+            let bytes = mesh.to_cooked().expect("a water mesh");
+            assets.push(
+                PackAsset::encode(id, AssetKind::WaterMesh, Codec::Lz4, &bytes, Vec::new(), 3).unwrap(),
+            );
+            ponds.push((volume, id));
+        }
+        ponds.sort_by_key(|(volume, _)| volume.id);
+        let exits = [room ^ 1, room ^ 2].map(|next| CookedExit {
+            id: exit_to(next),
+            name: format!("to_room_{next}"),
+            to: SyntheticZone::room_id(next),
+            pack: room_pack(next),
+            arrive: 0,
+            prefetch: true,
+        });
+        let bytes = SMALL
+            .dressed_zone_pack(room, exits.to_vec(), assets, |zone| {
+                for (volume, id) in ponds {
+                    zone.presentation.water.push(sapphire_zone::CookedWaterSurface {
+                        id: volume.id,
+                        material: None,
+                        probe: None,
+                        shore_margin: 0.5,
+                        mesh: Some(id),
+                        river: None,
+                    });
+                    zone.simulation.water.push(volume);
+                }
+            })
+            .expect("a pack");
+        source.insert(&room_pack(room), bytes);
+    }
+    walk.look_from(Vec3::new(8.0, 0.5, 8.0));
+    let settings = small_settings();
+    for (to, shown) in [(0, 16), (1, 16), (0, 16), (2, 9), (3, 8)] {
+        walk.trip(to, settings);
+        walk.scene.prefetch_exits(&mut walk.content, settings);
+        for next in [to ^ 1, to ^ 2] {
+            for _ in 0..10_000 {
+                if walk.scene.zone_load(room(next).zone) != ZoneLoad::Waiting {
+                    break;
+                }
+                walk.frame();
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            assert_eq!(walk.scene.zone_load(room(next).zone), ZoneLoad::Ready);
+        }
+        walk.frame();
+        let stats = walk.renderer.stats().water;
+        assert_eq!(stats.shown, shown);
+        assert!(stats.bodies > 16);
+        assert_eq!(walk.scene.water_twin().bodies().len(), shown as usize);
+    }
+}
+
 /// A frozen pond draws as ice (M6 V6): each room's inventory declares ice where its pond is frozen and water where
 /// it's liquid, and neither without one; in a room whose pond is frozen the renderer draws it through the ice
 /// pipeline and never as water, and a room with a liquid pond draws no ice. The first trip, into the frozen room

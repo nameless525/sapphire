@@ -177,7 +177,7 @@ use crate::shaders::{self, BuildOn, Program, ShaderSources};
 use crate::{RenderError, buffer};
 use grid::{GridIndices, MAX_RINGS, RING_BYTES, Rings};
 
-/// The most bodies the renderer holds at once: a zone's most (`sapphire_zone::water::MAX_BODIES`).
+/// The most bodies the renderer draws at once: a zone's most (`sapphire_zone::water::MAX_BODIES`).
 pub const MAX_BODIES: usize = 16;
 
 /// A body's probe when it has none shown (`water.wgsl`'s `NO_WATER_PROBE`).
@@ -2051,17 +2051,18 @@ impl Water {
         Ok(())
     }
 
-    /// A free slot, or why there's none.
-    fn free_slot(&mut self) -> Result<usize, RenderError> {
-        match self.bodies.iter().position(Option::is_none) {
-            Some(slot) => Ok(slot),
-            None if self.bodies.len() < MAX_BODIES => {
-                self.bodies.push(None);
-                self.generations.push(0);
-                Ok(self.bodies.len() - 1)
-            }
-            None => Err(RenderError::WaterBodies(MAX_BODIES)),
+    /// Resident handles include the hidden surfaces of every prefetched exit. Only shown bodies
+    /// compete for this frame's draws. Freed slots retain their generations for stale-handle checks.
+    fn free_slot(&mut self, shown: bool) -> Result<usize, RenderError> {
+        if shown && self.bodies.iter().flatten().filter(|body| body.look.shown).count() >= MAX_BODIES {
+            return Err(RenderError::WaterBodies(MAX_BODIES));
         }
+        if let Some(slot) = self.bodies.iter().position(Option::is_none) {
+            return Ok(slot);
+        }
+        self.bodies.push(None);
+        self.generations.push(0);
+        Ok(self.bodies.len() - 1)
     }
 
     /// Puts a body in `slot` drawing `surface` with `look`: its info texture's view, placement and bytes and its
@@ -2153,7 +2154,7 @@ impl Water {
         gpu: (&wgpu::Queue, &mut Materials, &[wgpu::BindGroupLayout]),
         sources: &ShaderSources,
     ) -> Result<WaterHandle, RenderError> {
-        let slot = self.free_slot()?;
+        let slot = self.free_slot(look.shown)?;
         let queue = gpu.0;
         self.default_material(gpu)?;
         if look.shown && !look.frozen {
@@ -2219,7 +2220,7 @@ impl Water {
         {
             return Err(RenderError::InvalidWater("its coast's info texture's texels don't add up"));
         }
-        let slot = self.free_slot()?;
+        let slot = self.free_slot(look.shown)?;
         let queue = gpu.0;
         self.default_material(gpu)?;
         self.build(sources, BuildOn::ThisThread, WaterParts { bodies: false, sea: true });
@@ -2410,12 +2411,19 @@ impl Water {
         self.stats.rain_rings = 0;
         self.stats.ring_events = 0;
         self.stats.ring_events_dropped = 0;
-        self.stats.shown = self.bodies.iter().flatten().filter(|body| body.look.shown).count() as u32;
+        // A caller can change visibility after upload. Bound the combined list before splitting it
+        // into water, reflection and ice draws, all of which use fixed arrays.
+        let shown = self
+            .bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, body)| body.as_ref().filter(|body| body.look.shown).map(|body| (slot, body)))
+            .take(MAX_BODIES);
+        self.stats.shown = shown.clone().count() as u32;
         self.ice_stats = IceSurfaceStats::default();
         let Some((eye, clip_from_world, size)) = camera else { return };
         let mut sea_drawn = false;
-        for (slot, body) in self.bodies.iter().enumerate() {
-            let Some(body) = body.as_ref().filter(|body| body.look.shown) else { continue };
+        for (slot, body) in shown {
             // A frozen body draws as ice (M6 V6), from either side through the ice's main pipeline (or its twin),
             // where the frame draws ice and its material is made; flat, so its bounds are its mesh's. A sea never
             // freezes: it draws as water whatever its look says.

@@ -869,8 +869,8 @@ pub enum RenderError {
     /// A water surface given to [`Renderer::upload_water`] whose parts don't agree.
     #[error("invalid water surface: {0}")]
     InvalidWater(&'static str),
-    /// A renderer holds at most [`water::MAX_BODIES`](crate::water::MAX_BODIES) water bodies at once.
-    #[error("the renderer holds at most {0} water bodies")]
+    /// A renderer draws at most [`water::MAX_BODIES`](crate::water::MAX_BODIES) water bodies at once.
+    #[error("the renderer draws at most {0} water bodies")]
     WaterBodies(usize),
     /// The GPU device was lost before or while the renderer was made
     /// ([`GpuContext::is_lost`]): what it built is dead. Recover as `GpuContext`'s docs say.
@@ -7646,7 +7646,7 @@ impl Renderer {
     /// Uploads a water body's surface (M6 W3b, the [`water`](crate::water) module), drawn with `look` from the next
     /// frame, if it's shown. The first body builds the water's two pipelines, unless a load declared water
     /// ([`PipelineInventory::water`](crate::PipelineInventory)), and uploads the renderer's own water material.
-    /// Fails if the surface's parts disagree or the renderer holds [`MAX_BODIES`](crate::water::MAX_BODIES).
+    /// Fails if the surface's parts disagree or a shown body would exceed [`MAX_BODIES`](crate::water::MAX_BODIES).
     pub fn upload_water(
         &mut self,
         surface: WaterSurface<'_>,
@@ -7663,7 +7663,8 @@ impl Renderer {
 
     /// Sets how an uploaded water body draws, from the next frame. A body that thaws on a renderer that built no
     /// water pipeline builds them here, and one that freezes the ice's pipelines (M6 V6), each as first uses
-    /// unless a load declared them.
+    /// unless a load declared them. Show at most [`MAX_BODIES`](crate::water::MAX_BODIES) per frame.
+    /// If more are shown, only the first in slot order draw.
     pub fn set_water_look(&mut self, handle: WaterHandle, look: WaterLook) {
         if self.water.set_look(handle, look) {
             self.follow_frozen(look);
@@ -7773,7 +7774,7 @@ impl Renderer {
     /// texture `coast` (M6 H2, the sea's cooked `.swater`; none for open sea to its shores); the handle is a water
     /// body's like any other. The first sea builds the grid's two pipelines, unless a load declared one
     /// ([`PipelineInventory::ocean`](crate::PipelineInventory)). Fails if the height isn't finite, the coast's
-    /// texels don't add up, or the renderer holds [`MAX_BODIES`](crate::water::MAX_BODIES).
+    /// texels don't add up, or a shown body would exceed [`MAX_BODIES`](crate::water::MAX_BODIES).
     pub fn upload_sea(
         &mut self,
         height: f32,

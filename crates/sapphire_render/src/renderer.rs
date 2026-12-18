@@ -2772,12 +2772,12 @@ impl Renderer {
         let pad = view_cull::PAD_PIXELS + jitter[0].abs().max(jitter[1].abs());
         let hull = self.outlines.widest();
         let mut views = [None; view_cull::CULL_VIEWS];
-        views[0] = Some(CullView::new(camera, size, output.1, pad, hull));
+        views[0] = Some(CullView::new(camera, size, output, pad, hull));
         let mut drawn = [false; view_cull::CULL_VIEWS];
         drawn[0] = true;
         for (index, inset) in self.insets.cull_views().into_iter().enumerate() {
             if let Some(inset) = inset {
-                views[index + 1] = Some(CullView::new(&inset.camera, inset.scene, inset.scene.1, pad, hull));
+                views[index + 1] = Some(CullView::new(&inset.camera, inset.scene, inset.scene, pad, hull));
                 drawn[index + 1] = inset.draws;
             }
         }

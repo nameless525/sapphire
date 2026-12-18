@@ -343,6 +343,10 @@ fn a_list_grows_and_shrinks_in_its_own_layout() {
 fn a_list_left_out_keeps_its_defaults_entries() {
     let marks = path("marks");
     let mut document = sample("(count: 1)");
+    assert_eq!(document.reorder("swap", &marks, 0, 1), Ok(Outcome::Changed));
+    assert_eq!(document.text(), "(count: 1, marks: [2, 1])");
+    assert!(document.undo());
+    assert_eq!(document.text(), "(count: 1)");
     assert_eq!(document.insert("add", &marks, 2, &7_u32), Ok(Outcome::Changed));
     assert_eq!(document.text(), "(count: 1, marks: [1, 2, 7])");
     assert!(document.undo());
@@ -1560,4 +1564,32 @@ fn a_literal_with_a_comment_survives_replay_and_a_later_write() {
         assert!(result.refused.is_empty(), "{result:?}");
         assert_eq!(document.text(), expected);
     }
+}
+
+#[test]
+fn two_fields_land_together_in_an_empty_struct() {
+    for interior in ["", " ", "/* retained */"] {
+        let original = format!("(nested: ({interior}))");
+        let mut document = sample(&original);
+        let value = Inner { depth: 3, label: Some("changed".to_owned()) };
+        assert_eq!(document.set("both", &path("nested"), &value), Ok(Outcome::Changed));
+        assert!(document.text().contains("depth: 3, label: "), "{}", document.text());
+        assert_eq!(document.text().matches("retained").count(), usize::from(interior.contains("retained")));
+        assert!(document.undo());
+        assert_eq!(document.text(), original);
+    }
+}
+
+#[test]
+fn a_reorder_moves_comments_before_and_after_a_comma() {
+    let original = "(marks: [\n    1 /* first */, // one\n    2 /* second */, // two\n    3 // three\n])";
+    let after = "(marks: [\n    2 /* second */, // two\n    3, // three\n    1 /* first */ // one\n])";
+    let mut document = sample(original);
+    assert_eq!(document.reorder("move", &path("marks"), 0, 2), Ok(Outcome::Changed));
+    assert_eq!(document.text(), after);
+    assert_eq!(document.last_step().expect("move").records[0].comments_lost, 0);
+    assert!(document.undo());
+    assert_eq!(document.text(), original);
+    assert!(document.redo());
+    assert_eq!(document.text(), after);
 }

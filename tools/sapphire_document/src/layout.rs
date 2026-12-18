@@ -214,7 +214,8 @@ fn line_slots(source: &str, items: &[Node]) -> Option<Vec<Slot>> {
             Some(Slot {
                 range: start..line_end,
                 lead: source[start..item.span.start].to_owned(),
-                value: source[item.span.clone()].to_owned(),
+                // Trivia before a comma moves with the entry, even into a slot with no comma.
+                value: source[item.span.start..comma.map_or(item.span.end, |end| end - 1)].to_owned(),
                 beside: source[after..line_end].to_owned(),
                 has_comma: comma.is_some(),
             })

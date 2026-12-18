@@ -928,21 +928,27 @@ where
         }
         let moved = items.remove(from);
         items.insert(to, moved);
-        let (node, taken) =
-            walk::place(parsed.value.as_partial_reflect(), body(&parsed.tree), &self.text, list)?;
-        if taken != list.steps().len() {
-            return Err(wrong_type(list, "the file doesn't write it"));
-        }
+        let old_root = parsed.value.as_partial_reflect();
+        let (node, taken) = walk::place(old_root, body(&parsed.tree), &self.text, list)?;
         let mut patch = RonPatch::new(&self.text, &self.registry);
-        patch.reorder_item(node, from, to);
+        if taken == list.steps().len() {
+            patch.reorder_item(node, from, to);
+        } else {
+            let written = list.prefix(taken);
+            patch.diff(
+                node,
+                walk::get(old_root, &written)?,
+                walk::get(expected.as_partial_reflect(), &written)?,
+            )?;
+        }
         let splices = patch.into_splices();
-        let (parsed, next, _) = self.check_splices(&splices, &expected, list)?;
+        let (parsed, next, comments_lost) = self.check_splices(&splices, &expected, list)?;
         let record = ChangeRecord {
             path: list.clone(),
             op: Op::Reorder { from, to },
             old: None,
             new: None,
-            comments_lost: 0,
+            comments_lost,
             rewrote_whole: false,
             guard,
             guard_absorbed: false,
@@ -995,22 +1001,21 @@ where
         if spans::timed(Part::Compare, || parsed.value != *expected) {
             return Err(Refused::Disagrees { path: path.to_string() });
         }
-        let lost = splices
-            .iter()
-            .map(|splice| {
-                let mut kept = text::comments(&splice.text);
-                text::comments(&self.text[splice.range.clone()])
-                    .into_iter()
-                    .filter(|comment| match kept.iter().position(|candidate| candidate == comment) {
-                        Some(at) => {
-                            kept.remove(at);
-                            false
-                        }
-                        None => true,
-                    })
-                    .count()
-            })
-            .sum();
+        // A reorder may move a comment from one splice to another. Count exact matches
+        // across the edit, accounting for repeated comments individually.
+        let mut kept = std::collections::BTreeMap::<_, usize>::new();
+        for comment in splices.iter().flat_map(|splice| text::comments(&splice.text)) {
+            *kept.entry(comment).or_default() += 1;
+        }
+        let mut lost = 0;
+        for splice in splices {
+            for comment in text::comments(&self.text[splice.range.clone()]) {
+                match kept.get_mut(comment) {
+                    Some(count) if *count > 0 => *count -= 1,
+                    _ => lost += 1,
+                }
+            }
+        }
         Ok((parsed, next, lost))
     }
 

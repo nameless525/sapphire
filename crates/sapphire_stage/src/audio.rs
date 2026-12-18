@@ -139,9 +139,9 @@ const PAUSED: [Name; 1] = [PAUSE_SNAPSHOT];
 /// The parameters the game sets for its cues, by name (M6 U12a): a cue's curve, blend or switch reading a name none
 /// of these is hears its default, which the editor's audio pane flags as nothing setting it, since a misspelled name
 /// is silent otherwise. A footstep's [`SURFACE`](sapphire_audio::SURFACE), from the ground its clip's foot lands on
-/// (M6 A6), is the one so far; a zone's ambience (U7) adds what it sets from the weather here as it sets it. A
-/// score's intensity is the score's own name for a frame parameter, so it isn't one of these.
-pub const GAME_PARAMETERS: &[&str] = &["surface"];
+/// (M6 A6), and the frame parameters set by the zone's ambience (U7). A score names its own intensity.
+pub const GAME_PARAMETERS: &[&str] =
+    &["surface", "hour", "wetness", "precipitation", "wind", "wind_speed", "gust", "thunder", "indoors"];
 
 /// What a fight or whatever else fires sounds asks of the audio system this frame.
 #[derive(Clone, Copy, Debug)]
@@ -2410,7 +2410,17 @@ mod tests {
     fn the_parameters_the_game_sets_are_named_as_it_sets_them() {
         assert_eq!(
             GAME_PARAMETERS.iter().map(|name| Name::new(name)).collect::<Vec<_>>(),
-            [sapphire_audio::SURFACE]
+            [
+                sapphire_audio::SURFACE,
+                sapphire_audio::HOUR,
+                sapphire_audio::WETNESS,
+                sapphire_audio::PRECIPITATION,
+                sapphire_audio::WIND,
+                sapphire_audio::WIND_SPEED,
+                sapphire_audio::GUST,
+                sapphire_audio::THUNDER,
+                sapphire_audio::INDOORS,
+            ]
         );
     }
 

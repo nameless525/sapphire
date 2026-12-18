@@ -139,7 +139,7 @@ impl Occlusion {
         profiling::scope!("Occlusion::measure");
         self.follow(emitters);
         let listener_space = at.rooms.space_at(at.listener);
-        let mut needing = 0;
+        let mut needing = 0_u32;
         for measured in &mut self.measured {
             measured.needs_ray = false;
             // Every frame counts, quiet ones too, so one heard again after a long quiet goes early.
@@ -162,9 +162,9 @@ impl Occlusion {
         }
 
         let mut tally = RayTally::default();
-        let mut cast = 0;
+        let mut resolved = 0;
         if let Some(world) = at.world {
-            while cast < at.budget {
+            while tally.rays < at.budget {
                 // Fresh first, then the longest since its last ray, ties by ID: the list's order.
                 let Some(next) = self
                     .measured
@@ -187,14 +187,14 @@ impl Occlusion {
                 next.needs_ray = false;
                 next.fresh = false;
                 next.waited = 0;
-                cast += 1;
+                resolved += 1;
             }
         }
 
         self.stats.budget = at.budget;
         self.stats.rays_last_frame = tally.rays;
         self.stats.rays += u64::from(tally.rays);
-        self.stats.rays_skipped += u64::from(needing - cast);
+        self.stats.rays_skipped += u64::from(needing - resolved);
         self.stats.narrow_tests += u64::from(tally.narrow_tests);
         for emitter in emitters {
             emitter.occlusion = self.occlusion_of(emitter.id);
@@ -596,6 +596,19 @@ mod tests {
         emitters[2].position = BEHIND + Vec3::new(0.0, 0.0, 6.0);
         occlusion.measure(&at, &mut emitters, |_| true);
         assert_eq!(emitters[2].occlusion, 0.0, "out of the shelter, it took the frame's one ray");
+    }
+
+    #[test]
+    fn a_short_segment_leaves_the_frames_ray_for_the_wall() {
+        let wall = world(true);
+        let mut occlusion = Occlusion::new();
+        let near = LISTENER - Vec3::Y * sounds_from(CHARACTER) + Vec3::X * 0.1;
+        let mut emitters = [Emitter::new(CHARACTER, near, false), Emitter::new(ENEMY, BEHIND, false)];
+        let at = Measure { world: Some(&wall), listener: LISTENER, rooms: Rooms::NONE, budget: 1, own: None };
+        occlusion.measure(&at, &mut emitters, |_| true);
+        assert_eq!([emitters[0].occlusion, emitters[1].occlusion], [0.0, 1.0]);
+        assert_eq!(occlusion.stats().rays_last_frame, 1);
+        assert_eq!(occlusion.stats().rays_skipped, 0);
     }
 
     /// The played character's emitter is never closed by a room alone: at a doorway, the camera outside and the

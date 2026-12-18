@@ -1260,6 +1260,10 @@ mod tests {
                 ("wnd".to_owned(), true, [0.0, 10.0], false),
             ]
         );
+        for name in GAME_PARAMETERS {
+            let cue = Cue { curves: vec![curve(name, [0.0, 1.0])], ..Cue::default() };
+            assert!(parameters_of(&cue)[0].set_by_game, "{name}");
+        }
         // What a slider shows while nothing sets it: what the voice reads, the curve's default, not its range's low.
         let swell =
             Cue { curves: vec![CueCurve { default: 1.0, ..curve("swell", [0.0, 1.0]) }], ..Cue::default() };

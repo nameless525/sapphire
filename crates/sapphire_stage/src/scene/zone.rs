@@ -1257,7 +1257,7 @@ pub struct ZoneShow<'a> {
     pub stem: &'a str,
     /// The spawner the character starts at, by its name.
     pub at: &'a str,
-    /// A camera rail to walk along, by its name, and at how many metres a second.
+    /// A camera rail by name and a finite, nonnegative speed in metres per second. Zero holds its start.
     pub walk: Option<(&'a str, f32)>,
     pub settings: StreamSettings,
     pub pose: RenderPose,
@@ -1327,12 +1327,22 @@ impl ZoneWalk {
         Self { points, leg: 0, along: 0.0, metres_per_step, footfalls, next_footfall: 0 }
     }
 
-    /// A walk along `presentation`'s spline `name` at `metres_per_second`, its prints not yet read; `None` for a
-    /// zone with no such spline.
-    fn of(presentation: &ArchivedZonePresentation, name: &str, metres_per_second: f32) -> Option<Self> {
-        let spline = presentation.splines.iter().find(|spline| spline.name.as_str() == name)?;
+    /// A walk along `presentation`'s spline `name` at `metres_per_second`, its prints not yet read.
+    fn of(
+        presentation: &ArchivedZonePresentation,
+        name: &str,
+        metres_per_second: f32,
+    ) -> Result<Self, String> {
+        if !metres_per_second.is_finite() || metres_per_second < 0.0 {
+            return Err(format!("walk speed must be finite and nonnegative, got {metres_per_second}"));
+        }
+        let spline = presentation
+            .splines
+            .iter()
+            .find(|spline| spline.name.as_str() == name)
+            .ok_or_else(|| format!("no spline {name:?}"))?;
         let points: Vec<Vec3> = (0..spline.points.len()).map(|at| Vec3::from(spline.point(at))).collect();
-        Some(Self::new(points, metres_per_second / sapphire_time::TICK_HZ as f32, Vec::new()))
+        Ok(Self::new(points, metres_per_second / sapphire_time::TICK_HZ as f32, Vec::new()))
     }
 
     /// Takes `fresh`, its footfalls read again (M6 W14c: a live terrain push), for those still to come: the ones
@@ -1363,18 +1373,23 @@ impl ZoneWalk {
     /// Moves on a step, and says where that's reached and which way it's facing. It stops at the rail's end.
     fn advance(&mut self) -> Option<(Vec3, Vec3)> {
         let mut left = self.metres_per_step;
-        while let [from, to] = *self.points.get(self.leg..self.leg + 2)? {
+        let mut endpoint = None;
+        while let Some(&[from, to]) = self.points.get(self.leg..self.leg + 2) {
             let length = from.distance(to);
             if self.along + left < length {
                 self.along += left;
                 let direction = (to - from) / length;
                 return Some((from + direction * self.along, direction));
             }
-            left -= length - self.along;
+            if length > 0.0 {
+                endpoint = Some((to, (to - from) / length));
+            }
+            left = (left - (length - self.along)).max(0.0);
             self.along = 0.0;
             self.leg += 1;
         }
-        None
+        // Offer the last point and its prints once, even through repeated points at the end.
+        endpoint
     }
 }
 
@@ -1468,7 +1483,7 @@ impl Scene {
         let walk = walk
             .map(|(name, metres_per_second)| {
                 ZoneWalk::of(&zone.presentation, name, metres_per_second)
-                    .ok_or_else(|| AppInitError::msg(format!("zone {stem} has no spline {name:?}")))
+                    .map_err(|why| AppInitError::msg(format!("zone {stem}: {why}")))
             })
             .transpose()?;
         self.figure = figure;
@@ -1549,13 +1564,13 @@ impl Scene {
     /// `--trip-from`): what a zone walk does from its stand, for a zone a trip arrived in ([`Self::arrive_in_zone`]),
     /// where nothing stood. Its steps' prints (M6 V7) are read here, once, from the layers the trip built
     /// ([`Self::ground_layers`]), and the prints of what was walked before go. An error, changing nothing, with no
-    /// zone on stage or no such spline in it.
+    /// zone on stage, no such spline in it, or a negative or nonfinite speed. Zero holds the start.
     pub fn walk_zone(&mut self, name: &str, metres_per_second: f32, content: &Content) -> Result<(), String> {
         let zone = self.zone.as_ref().ok_or("no zone is on stage")?;
         let read = content.read(zone.streamer.zone()).ok_or("the zone on stage isn't resident")?;
         let presentation = &read.presentation;
         let mut walk = ZoneWalk::of(presentation, name, metres_per_second)
-            .ok_or_else(|| format!("the zone on stage has no spline {name:?}"))?;
+            .map_err(|why| format!("the zone on stage: {why}"))?;
         if self.footprints.on() && takes_prints(presentation) {
             let built = self.ground_layers.is_none().then(|| content.zone_ground_layers()).flatten();
             let layers = self.ground_layers.as_deref().or(built.as_ref());
@@ -2585,8 +2600,40 @@ mod tests {
         assert!((walk.walked() - 1.5).abs() < 1e-5, "{}", walk.walked());
         let passed: Vec<f32> = walk.footfalls_passed().iter().map(|(along, _)| *along).collect();
         assert_eq!(passed, [1.0], "the corner's");
-        assert!(walk.advance().is_none(), "it's walked the rail's 2 m");
+        assert_eq!(walk.advance(), Some((Vec3::new(1.0, 0.0, 1.0), Vec3::X)));
+        assert_eq!(walk.walked(), 2.0);
+        assert_eq!(walk.footfalls_passed().len(), 1, "the final print");
         assert!(walk.advance().is_none());
+        assert!(walk.footfalls_passed().is_empty());
+    }
+
+    #[test]
+    fn a_walk_holds_its_last_position_and_aim_even_in_one_step() {
+        let end = Vec3::new(1.0, 0.0, 1.0);
+        let points = vec![Vec3::ZERO, Vec3::Z, end, end];
+        let mut still = ZoneWalk::new(points.clone(), 0.0, Vec::new());
+        for _ in 0..2 {
+            assert_eq!(still.advance(), Some((Vec3::ZERO, Vec3::Z)));
+        }
+        for step in [2.0, 4.0] {
+            let mut scene = Scene::new([[-0.5, 0.0, -0.5], [0.5, 2.0, 0.5]], false);
+            scene.zone_walk = Some(ZoneWalk::new(points.clone(), step, Vec::new()));
+            for _ in 0..2 {
+                assert_eq!(scene.zone_walked(), Some(0.0));
+                for _ in 0..2 {
+                    scene.step_zone_walk();
+                    assert_eq!(scene.zone_walked(), Some(2.0));
+                    let transform = scene.world().get::<RenderTransform>(scene.character()).unwrap().0;
+                    assert_eq!(transform.w_axis.truncate(), end);
+                    assert!(transform.z_axis.truncate().abs_diff_eq(Vec3::X, 1e-5));
+                    let view = scene.camera().listener();
+                    assert!(
+                        (view.position + view.forward).abs_diff_eq(end + Vec3::Y * ZONE_CAMERA_HEIGHT, 1e-5)
+                    );
+                }
+                scene.restart_zone_walk();
+            }
+        }
     }
 
     /// M6 W14c (line 42's review): a live push under a zone walk's rail moves the prints still to come onto the

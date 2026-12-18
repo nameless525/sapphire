@@ -3187,6 +3187,9 @@ impl Options {
                             number(speed, "--zone-walk").map(|speed: f32| (spline, Some(speed)))
                         })?;
                     let speed = speed.unwrap_or_else(|| sapphire_gameplay::arena::profile().run_speed);
+                    if !speed.is_finite() || speed < 0.0 {
+                        return Err(format!("--zone-walk speed must be finite and nonnegative, got {speed}"));
+                    }
                     options.zone_walk = Some((spline.to_owned(), speed));
                 }
                 "--fog" => {
@@ -6785,6 +6788,18 @@ mod tests {
         assert!(parse(&["--field-vertex", "boxes"]).is_err());
         assert!(parse(&["--field-vertex", "some"]).is_err());
         assert!(parse(&["--field-vertex", "runs,"]).is_err());
+    }
+
+    #[test]
+    fn a_zone_walk_can_hold_its_start_but_never_go_backwards() {
+        let walk = |rail: &str| parse(&["--bench", "1", "--zone", "nature", "--zone-walk", rail]);
+        for rail in ["falls:-6", "falls:NaN", "falls:inf", "falls:-inf"] {
+            assert!(walk(rail).unwrap_err().contains("--zone-walk speed"));
+        }
+        let speed = |rail| walk(rail).unwrap().0.zone_walk.unwrap().1;
+        assert_eq!(speed("falls:0"), 0.0);
+        assert_eq!(speed("cave:0.4"), 0.4);
+        assert_eq!(speed("falls"), sapphire_gameplay::arena::profile().run_speed);
     }
 
     #[test]

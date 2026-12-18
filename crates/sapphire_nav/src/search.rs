@@ -28,6 +28,8 @@ pub struct Route {
     /// How many polygons it wrote to the corridor. Starts at the first polygon, and stops at the
     /// corridor's length if a route is longer: a character walks that far and searches again.
     pub polygons: u32,
+    /// More of the route, even to an unreachable goal's fallback, lay beyond the buffer.
+    pub truncated: bool,
     /// How many polygons it expanded, which is what it cost.
     pub expanded: u32,
 }
@@ -183,11 +185,12 @@ impl PathSearch {
                 })
                 .expect("the start was touched")
         };
-        Route { end, polygons: self.write_corridor(last, corridor), expanded }
+        let (polygons, truncated) = self.write_corridor(last, corridor);
+        Route { end, polygons, truncated, expanded }
     }
 
     /// Walks the parents back from `last` and writes the route's first polygons, in walking order.
-    fn write_corridor(&self, last: u32, corridor: &mut [u32]) -> u32 {
+    fn write_corridor(&self, last: u32, corridor: &mut [u32]) -> (u32, bool) {
         let mut length = 0usize;
         let mut at = last;
         loop {
@@ -212,7 +215,7 @@ impl PathSearch {
             }
             at = parent;
         }
-        kept as u32
+        (kept as u32, kept < length)
     }
 
     fn begin(&mut self) {

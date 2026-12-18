@@ -98,6 +98,7 @@ enum Searched {
 pub struct Path {
     corridor: [u32; CORRIDOR_POLYGONS],
     corridor_len: u32,
+    truncated: bool,
     /// Which of `corridor` the character's on.
     at: u32,
     corners: [Vec3; PATH_CORNERS],
@@ -118,6 +119,7 @@ impl Default for Path {
         Self {
             corridor: [0; CORRIDOR_POLYGONS],
             corridor_len: 0,
+            truncated: false,
             at: 0,
             corners: [Vec3::ZERO; PATH_CORNERS],
             corner_count: 0,
@@ -142,6 +144,7 @@ impl Path {
     pub fn clear(&mut self) {
         self.searched = Searched::Never;
         self.corridor_len = 0;
+        self.truncated = false;
         self.at = 0;
         self.corner_count = 0;
         self.next_corner = 0;
@@ -185,12 +188,14 @@ impl Path {
         };
         let moved = to_polygon.is_some() && self.searched_for.distance(to) > REPATH_DISTANCE;
         let last = self.corridor_len.saturating_sub(1);
+        if self.truncated && self.at == last {
+            return true;
+        }
         if moved && to_polygon != Some(self.corridor[last as usize]) {
             return true;
         }
         match end {
-            RouteEnd::Reached => self.corridor_len as usize == CORRIDOR_POLYGONS && self.at == last,
-            RouteEnd::Unreachable => false,
+            RouteEnd::Reached | RouteEnd::Unreachable => false,
             RouteEnd::OutOfNodes => self.at > 0 || self.corridor_len <= 1,
         }
     }
@@ -220,7 +225,7 @@ impl Path {
             Searched::Ended(RouteEnd::Unreachable) => 2,
             Searched::Ended(RouteEnd::OutOfNodes) => 3,
         };
-        write(&[searched, u8::from(self.whole)]);
+        write(&[searched, u8::from(self.whole) | (u8::from(self.truncated) << 1)]);
     }
 
     /// Straightens what's left of the corridor from where the character is.
@@ -426,13 +431,14 @@ impl Navigation {
             self.stats.out_of_nodes += 1;
         }
         path.corridor_len = route.polygons;
+        path.truncated = route.truncated;
         path.corridor[..route.polygons as usize].copy_from_slice(&self.scratch[..route.polygons as usize]);
         path.at = 0;
         path.searched = Searched::Ended(route.end);
         path.searched_for = target;
         // A route that stops short walks as far as it goes: to the middle of its last polygon, on the ground
         // for a ground polygon.
-        let arrives = route.end == RouteEnd::Reached && route.polygons as usize != CORRIDOR_POLYGONS;
+        let arrives = route.end == RouteEnd::Reached && !route.truncated;
         path.goal = if arrives {
             goal.position
         } else {
@@ -781,6 +787,29 @@ mod tests {
         assert!(nav.take_stats().searches >= 3);
     }
 
+    #[test]
+    fn a_truncated_unreachable_route_continues_to_the_last_reachable_square() {
+        for length in [255, 256, 257, 300] {
+            let mut nav = navigation(&crate::graph::tests::squares(length + 2, 1, &[(length, 0)]));
+            let mut path = Path::new();
+            let goal = at(length as f32 + 1.5);
+            for square in 0..length {
+                nav.begin_tick();
+                let steer = nav.follow(&mut path, at(square as f32 + 0.5), goal);
+                if square == length - 1 {
+                    assert_eq!(steer, Steer::Arrived);
+                } else {
+                    assert_eq!(steer, Steer::Walk(Vec3::X));
+                }
+            }
+            assert_eq!(path.route_end(), Some(RouteEnd::Unreachable));
+            assert_eq!(nav.take_stats().searches, if length > 256 { 2 } else { 1 });
+            nav.begin_tick();
+            assert_eq!(nav.follow(&mut path, at(length as f32 - 0.5), goal), Steer::Arrived);
+            assert_eq!(nav.take_stats().searches, 0);
+        }
+    }
+
     /// Every field a path decides by is one a checksum reads.
     #[test]
     fn its_state_says_what_it_decides_by() {
@@ -796,9 +825,10 @@ mod tests {
         };
         let held = state(&path);
         assert_eq!(held, state(&path.clone()));
-        let changes: [fn(&mut Path); 10] = [
+        let changes: [fn(&mut Path); 11] = [
             |path| path.corridor[0] ^= 1,
             |path| path.corridor_len -= 1,
+            |path| path.truncated = !path.truncated,
             |path| path.at += 1,
             |path| path.corners[0].x += 1.0,
             |path| path.corner_count -= 1,

@@ -298,12 +298,14 @@ impl Editor {
     /// else, it places nothing.
     pub(super) fn settle_carried(&mut self, ui: &Ui) {
         let Some(carried) = &self.browser.carried else { return };
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.browser.carried = None;
+            return;
+        }
         let (pointer, down) = ui.input(|input| {
             (input.pointer.interact_pos().or(input.pointer.hover_pos()), input.pointer.primary_down())
         });
-        // Only a viewport this pass drew: one behind a tab, or closed, keeps the rect and camera it last had.
-        let shown = self.viewport.rect().filter(|_| self.viewport.drawn_this_pass());
-        let over = pointer.zip(shown).filter(|(at, rect)| rect.contains(*at));
+        let over = pointer.and_then(|at| Some((at, self.viewport.drop_target(ui.ctx(), at)?)));
         let zone = self.current_zone().is_some();
         if down {
             if let Some(at) = pointer {

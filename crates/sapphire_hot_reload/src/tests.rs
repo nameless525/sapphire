@@ -38,7 +38,7 @@ const TICK: Duration = Duration::from_millis(20);
 fn changes(reload: &mut HotReload, changed: &[(WatchId, &str)]) -> Changes {
     let changed: Vec<Changed> =
         changed.iter().map(|(watch, name)| Changed { watch: *watch, name: (*name).into() }).collect();
-    reload.watched.changes(WatchEvents { changed: &changed, errors: &[] })
+    reload.watched.changes(WatchEvents { reattached: &[], changed: &changed, errors: &[] })
 }
 
 /// Writes `bytes` to `path` as the pipeline writes packs: to a temporary file, renamed into place.
@@ -197,7 +197,7 @@ fn removed_and_renamed_files_are_changes() {
 
     // The watcher's own errors come through, saying whose they are.
     let errors = ["the watched directory is gone".to_owned()];
-    let changes_made = reload.watched.changes(WatchEvents { changed: &[], errors: &errors });
+    let changes_made = reload.watched.changes(WatchEvents { reattached: &[], changed: &[], errors: &errors });
     assert_eq!(changes_made.errors, ["file watching: the watched directory is gone"]);
 }
 

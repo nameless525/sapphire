@@ -26,6 +26,8 @@ pub struct Changed {
 pub struct WatchEvents<'a> {
     /// Each changed file once, in the order first seen.
     pub changed: &'a [Changed],
+    /// Directories watched again after disappearance or replacement, even when now empty.
+    pub reattached: &'a [WatchId],
     /// The backend's errors: lost events, a watched directory gone.
     pub errors: &'a [String],
 }
@@ -80,6 +82,7 @@ pub struct FileWatcher {
     /// What was last found of each of `dirs`.
     states: Vec<DirState>,
     changed: Vec<Changed>,
+    reattached: Vec<WatchId>,
     errors: Vec<String>,
     /// When to look at the directories next, on the backend's clock.
     next_check: Duration,
@@ -88,20 +91,37 @@ pub struct FileWatcher {
 /// What [`FileWatcher::poll`] last found of a watched directory.
 #[derive(Debug, Default)]
 struct DirState {
-    /// When it was made, where the platform says: another directory under the same name differs.
-    created: Option<SystemTime>,
+    identity: DirIdentity,
+    /// A removal or rename can invalidate a watch even if the filesystem reuses its timestamps and inode.
+    replaced: bool,
     /// An event named it since the last look.
     named: bool,
     /// Why it isn't being watched, as last reported, so it is reported once.
     problem: Option<String>,
 }
 
-impl DirState {
-    fn of(dir: &Path) -> Self {
-        let created = std::fs::metadata(dir).and_then(|metadata| metadata.created()).ok();
-        Self { created, ..Self::default() }
-    }
+/// What the periodic check can compare even if the platform dropped an event.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct DirIdentity {
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    node: (u64, u64),
+}
 
+impl DirIdentity {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            created: metadata.created().ok(),
+            #[cfg(unix)]
+            node: {
+                use std::os::unix::fs::MetadataExt;
+                (metadata.dev(), metadata.ino())
+            },
+        }
+    }
+}
+
+impl DirState {
     /// Reports `problem`, unless it is the one reported last.
     fn report(&mut self, problem: String, errors: &mut Vec<String>) {
         if self.problem.as_ref() != Some(&problem) {
@@ -138,6 +158,7 @@ impl FileWatcher {
             dirs: Vec::new(),
             states: Vec::new(),
             changed: Vec::new(),
+            reattached: Vec::new(),
             errors: Vec::new(),
             next_check: CHECK_DIRS_EVERY,
         }
@@ -153,9 +174,11 @@ impl FileWatcher {
         if let Some(index) = self.dirs.iter().position(|watched| *watched == dir) {
             return Ok(WatchId(index));
         }
+        let metadata =
+            std::fs::metadata(&dir).map_err(|source| WatchError::Io { path: dir.clone(), source })?;
         self.backend.watch(&dir).map_err(|message| WatchError::Backend { path: dir.clone(), message })?;
         tracing::debug!(target: LOG_TARGET, dir = %dir.display(), "watching");
-        self.states.push(DirState::of(&dir));
+        self.states.push(DirState { identity: DirIdentity::of(&metadata), ..DirState::default() });
         self.dirs.push(dir);
         Ok(WatchId(self.dirs.len() - 1))
     }
@@ -168,14 +191,16 @@ impl FileWatcher {
     /// What changed since the last poll.
     pub fn poll(&mut self) -> WatchEvents<'_> {
         self.changed.clear();
+        self.reattached.clear();
         self.errors.clear();
         let (dirs, states) = (&self.dirs, &mut self.states);
         let (changed, errors) = (&mut self.changed, &mut self.errors);
         let mut named = false;
         self.backend.drain(
-            |path| {
+            |(path, replaced)| {
                 if let Some(index) = dirs.iter().position(|dir| *dir == path) {
                     states[index].named = true;
+                    states[index].replaced |= replaced;
                     named = true;
                 } else if let Some(path) = locate(dirs, &path)
                     && !changed.contains(&path)
@@ -190,7 +215,7 @@ impl FileWatcher {
             self.next_check = now + CHECK_DIRS_EVERY;
             self.check_dirs();
         }
-        WatchEvents { changed: &self.changed, errors: &self.errors }
+        WatchEvents { changed: &self.changed, reattached: &self.reattached, errors: &self.errors }
     }
 
     /// Looks at each watched directory: reports those gone, and watches again those back or made
@@ -203,13 +228,9 @@ impl FileWatcher {
                 state.report(problem, &mut self.errors);
                 continue;
             };
-            let created = metadata.created().ok();
-            let same = match (created, state.created) {
-                (Some(now), Some(then)) => now == then,
-                // Nothing says which directory this is, so take an event naming it to mean another.
-                _ => !named,
-            };
-            if same && state.problem.is_none() {
+            let identity = DirIdentity::of(&metadata);
+            let uncertain = named && identity.created.is_none() && !cfg!(unix);
+            if !state.replaced && !uncertain && identity == state.identity && state.problem.is_none() {
                 continue;
             }
             self.backend.unwatch(dir);
@@ -219,8 +240,9 @@ impl FileWatcher {
                 continue;
             }
             tracing::info!(target: LOG_TARGET, dir = %dir.display(), "watching again");
-            *state = DirState { created, ..DirState::default() };
+            *state = DirState { identity, ..DirState::default() };
             let watch = WatchId(index);
+            self.reattached.push(watch);
             match std::fs::read_dir(dir) {
                 Ok(entries) => {
                     for entry in entries.flatten() {
@@ -259,12 +281,12 @@ mod backend {
 
     /// What the debounce thread sends: paths that came due together, or errors.
     pub(super) enum Report {
-        Changed(Vec<PathBuf>),
+        Changed(Vec<(PathBuf, bool)>),
         Errors(Vec<String>),
     }
 
     impl Report {
-        fn deliver(self, changed: &mut impl FnMut(PathBuf), error: &mut impl FnMut(String)) {
+        fn deliver(self, changed: &mut impl FnMut((PathBuf, bool)), error: &mut impl FnMut(String)) {
             match self {
                 Self::Changed(paths) => paths.into_iter().for_each(changed),
                 Self::Errors(errors) => errors.into_iter().for_each(error),
@@ -336,7 +358,11 @@ mod backend {
 
         /// Hands each path and error reported since the last call to `changed` and `error`, in
         /// the order they came.
-        pub(super) fn drain(&mut self, mut changed: impl FnMut(PathBuf), mut error: impl FnMut(String)) {
+        pub(super) fn drain(
+            &mut self,
+            mut changed: impl FnMut((PathBuf, bool)),
+            mut error: impl FnMut(String),
+        ) {
             match self {
                 Self::Notify { reports, .. } => {
                     while let Ok(report) = reports.try_recv() {
@@ -463,6 +489,7 @@ mod backend {
     /// A changed path, and when it changed first and last since it was last reported.
     struct Pending {
         path: PathBuf,
+        replaced: bool,
         first: Duration,
         last: Duration,
     }
@@ -491,10 +518,21 @@ mod backend {
                 )]);
             }
             let write = !matches!(event.kind, EventKind::Access(kind) if kind != AccessKind::Close(AccessMode::Write));
+            // inotify drops a directory's watch on deletion. Keep that signal even if a metadata
+            // change to the replacement is the last event of the burst.
+            let replaced = matches!(
+                event.kind,
+                EventKind::Remove(_) | EventKind::Modify(notify::event::ModifyKind::Name(_))
+            ) || (matches!(event.kind, EventKind::Create(notify::event::CreateKind::Folder))
+                // FSEvents also announces directories created just before the watch began.
+                && RecommendedWatcher::kind() != notify::WatcherKind::Fsevent);
             for path in event.paths.into_iter().filter(|_| write) {
                 match self.pending.iter_mut().find(|pending| pending.path == path) {
-                    Some(pending) => pending.last = now,
-                    None => self.pending.push(Pending { path, first: now, last: now }),
+                    Some(pending) => {
+                        pending.last = now;
+                        pending.replaced |= replaced;
+                    }
+                    None => self.pending.push(Pending { path, replaced, first: now, last: now }),
                 }
             }
             None
@@ -506,12 +544,12 @@ mod backend {
         }
 
         /// The paths due at `now`, in the order first seen, if any are.
-        pub(super) fn take_due(&mut self, now: Duration) -> Option<Vec<PathBuf>> {
+        pub(super) fn take_due(&mut self, now: Duration) -> Option<Vec<(PathBuf, bool)>> {
             let (debounce, max_wait) = (self.debounce, self.max_wait);
-            let due: Vec<PathBuf> = self
+            let due: Vec<_> = self
                 .pending
                 .extract_if(.., |pending| Self::due_at(pending, debounce, max_wait) <= now)
-                .map(|pending| pending.path)
+                .map(|pending| (pending.path, pending.replaced))
                 .collect();
             (!due.is_empty()).then_some(due)
         }
@@ -558,8 +596,8 @@ mod backend {
             Ok(Event::new(EventKind::Access(AccessKind::Read)).add_path(path.into()))
         }
 
-        fn paths(names: &[&str]) -> Option<Vec<PathBuf>> {
-            Some(names.iter().map(PathBuf::from).collect())
+        fn paths(names: &[&str]) -> Option<Vec<(PathBuf, bool)>> {
+            Some(names.iter().map(|name| (PathBuf::from(name), false)).collect())
         }
 
         #[test]
@@ -601,7 +639,10 @@ mod backend {
             debounce.add(read("/w/a.spack"), ms(100));
             debounce.add(read("/w/b.spack"), ms(130));
             assert_eq!(debounce.take_due(ms(139)), None);
-            assert_eq!(debounce.take_due(ms(140)), paths(&["/w/a.spack.tmp", "/w/a.spack"]));
+            assert_eq!(
+                debounce.take_due(ms(140)),
+                Some(vec![("/w/a.spack.tmp".into(), true), ("/w/a.spack".into(), true)])
+            );
             assert_eq!(debounce.next_due(), None, "reads wait for nothing");
             // Closing a file written is a change.
             let closed = Event::new(EventKind::Access(AccessKind::Close(AccessMode::Write)))
@@ -663,7 +704,7 @@ mod backend {
             match *self {}
         }
 
-        pub(super) fn drain(&mut self, _changed: impl FnMut(PathBuf), _error: impl FnMut(String)) {
+        pub(super) fn drain(&mut self, _changed: impl FnMut((PathBuf, bool)), _error: impl FnMut(String)) {
             match *self {}
         }
 

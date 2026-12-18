@@ -302,6 +302,26 @@ fn a_watched_directory_made_again_at_once_is_watched_again() {
     assert_eq!(script.take_calls(), [(canonical.clone(), false), (canonical, true)]);
 }
 
+/// The old inode and creation time can both be reused. Leave the metadata identical and inject
+/// inotify's removal followed by a permission change, with no children to signal the recovery.
+#[test]
+fn a_removal_survives_debounce_and_equal_directory_metadata() {
+    let root = TempDir::new("same_metadata");
+    let (mut watcher, watch, script, _) = scripted(&root, MAX_WAIT);
+    let dir = watcher.dir(watch).to_owned();
+    script.send(event(EventKind::Remove(RemoveKind::Folder), &[&dir]));
+    script.send(event(EventKind::Modify(ModifyKind::Metadata(MetadataKind::Permissions)), &[&dir]));
+    script.set_time(TEST_DEBOUNCE);
+    let events = watcher.poll();
+    assert_eq!(events.reattached, [watch]);
+    assert!(events.changed.is_empty() && events.errors.is_empty());
+    assert_eq!(script.take_calls(), [(dir.clone(), false), (dir.clone(), true)]);
+    assert!(watcher.poll().reattached.is_empty());
+    script.send(write(&dir.join("later")));
+    script.set_time(TEST_DEBOUNCE * 2);
+    assert_eq!(watcher.poll().changed, [Changed { watch, name: "later".into() }]);
+}
+
 /// An event naming a watched directory that is still there is no error: its permissions changed,
 /// or FSEvents is reporting its creation, just before the watch began.
 #[test]

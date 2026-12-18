@@ -5772,6 +5772,35 @@ mod audition {
     }
 
     #[test]
+    fn the_desk_follows_the_recooked_snapshot_driver() {
+        use sapphire_assets::mix::SnapshotDriver;
+        let dir = TestDir::new("recooked_driver");
+        let content = Content::new(&dir.0);
+        let mut desk = mix(false);
+        let drone = score(-12.0, 120.0);
+        content.cook(&desk, &drone, false);
+        let mut editor = auditioning(&content);
+        run(
+            &mut editor,
+            &dir,
+            r#"OpenPane(Audio), SelectAudio(Cue("content/a/swell.cue.ron")), AuditionSnapshot(name: "slow_motion", on: true)"#,
+        );
+        let mut clock = 0.0;
+        for driver in [SnapshotDriver::WorldTimeScale { floor: 0.8 }, SnapshotDriver::Asked] {
+            desk.snapshots.iter_mut().find(|s| s.name == "slow_motion").unwrap().driver = driver;
+            content.cook(&desk, &drone, false);
+            run(&mut editor, &dir, "AuditionPlay");
+            settle(&mut editor, &mut clock);
+            let [depth, low_pass, pitch] = slow_motion_of(audition(&mut editor));
+            assert!(depth > 0.999 && (low_pass - 900.0).abs() < 1.0 && (pitch - 0.75).abs() < 1e-3);
+        }
+        desk.snapshots.retain(|s| s.name != "slow_motion");
+        content.cook(&desk, &drone, false);
+        run(&mut editor, &dir, "AuditionPlay");
+        assert_eq!(audition(&mut editor).snapshots().count(), 0);
+    }
+
+    #[test]
     fn slow_motion_toggled_on_the_desk_is_heard() {
         let dir = TestDir::new("desk_slow");
         let content = Content::new(&dir.0);

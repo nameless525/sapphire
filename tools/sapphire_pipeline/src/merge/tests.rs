@@ -113,6 +113,26 @@ fn refusals(error: MergeError) -> Vec<(String, Vec<Reason>)> {
     }
 }
 
+#[test]
+fn a_mapless_merge_names_the_group_on_every_active_cook() {
+    let mut tree = Tree::new("merge_mapless");
+    let id = tree.material("solid", &AnimeCharacterMaterial::default());
+    let mut settings = settings(&[("a", id), ("b", id)], &["a", "b"]);
+    for cooks in [Cooks::Every, Cooks::Desktop, Cooks::Mobile] {
+        settings.merge[0].cooks = cooks;
+        for cook in Cook::ALL {
+            let planned = plan(&settings, cook, &tree.lookup());
+            if cooks.includes(cook) {
+                assert!(
+                    matches!(planned, Err(MergeError::Group { group, why: GroupError::NoMaps }) if group == "body")
+                );
+            } else {
+                assert!(planned.unwrap().is_empty());
+            }
+        }
+    }
+}
+
 /// Three equal bodies of 1, 3 and 2 regions merge, the second standing; their maps are what the plan
 /// atlases.
 #[test]

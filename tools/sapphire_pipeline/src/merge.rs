@@ -308,6 +308,8 @@ pub enum GroupError {
     NameTaken,
     /// It lists fewer than two slots.
     TooFew,
+    /// No map gives the atlas its tile size.
+    NoMaps,
     /// It lists a slot twice, or a slot another group lists.
     Repeated { slot: String },
     /// The mesh has no slot of a name it lists.
@@ -324,6 +326,7 @@ impl fmt::Display for GroupError {
             Self::Name => write!(f, "a group's name is letters, digits, `_` and `-`"),
             Self::NameTaken => write!(f, "another group or a slot has this name"),
             Self::TooFew => write!(f, "a group merges two slots or more"),
+            Self::NoMaps => write!(f, "a merge needs at least one map to atlas"),
             Self::Repeated { slot } => write!(f, "slot {slot:?} is listed twice"),
             Self::UnknownSlot { slot, slots } => {
                 write!(f, "the mesh has no slot {slot:?}; its slots are {}", slots.join(", "))
@@ -518,6 +521,9 @@ fn plan_group(
     }
     if !missing.is_empty() {
         return Err(MergeError::Refused { group: group.name.clone(), refusals: missing });
+    }
+    if maps.is_empty() {
+        return Err(MergeError::Group { group: group.name.clone(), why: GroupError::NoMaps });
     }
     Ok(GroupPlan { name: group.name.clone(), members, standing, maps, read })
 }
@@ -783,7 +789,8 @@ impl GroupPlan {
         if !refusals.is_empty() {
             return Err(self.refused(refusals));
         }
-        let tile = tile.expect("a group atlases a map");
+        let group_error = |why| MergeError::Group { group: self.name.clone(), why };
+        let tile = tile.ok_or_else(|| group_error(GroupError::NoMaps))?;
         let mut alignment = 1;
         let mut dropped = Vec::new();
         for (map, settings) in sizes {
@@ -802,7 +809,6 @@ impl GroupPlan {
             alignment = lcm(alignment, width.max(height) << (EXACT_LEVELS + levels));
             dropped.push((map, levels));
         }
-        let group_error = |why| MergeError::Group { group: self.name.clone(), why };
         if tile % alignment != 0 {
             return Err(group_error(GroupError::Alignment { tile, alignment }));
         }

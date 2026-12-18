@@ -405,55 +405,46 @@ pub fn cook_sea(body: &WaterBody, ground: WaterGround<'_>, cook: Cook, room: u64
 /// the surface shallower than [`SEA_BAND_DEPTH`], or whose water meets land beside it; a point with no floor is
 /// neither. None with no ground or no such point.
 fn shallows(ground: WaterGround<'_>, height: f32, texel: f32) -> Option<([f64; 2], [f64; 2])> {
-    let colliders = ground.colliders.and_then(ColliderGround::bounds);
-    let terrain = (ground.terrain.and_then(CookedTerrainField::bounds))
-        .map(|(low, high)| (low.map(f64::from), high.map(f64::from)));
-    let (low, high) = match (colliders, terrain) {
-        (Some((a, b)), Some((c, d))) => ([a[0].min(c[0]), a[1].min(c[1])], [b[0].max(d[0]), b[1].max(d[1])]),
-        (Some(extent), None) | (None, Some(extent)) => extent,
-        (None, None) => return None,
-    };
+    // Visit only grid centres over occupied buckets and terrain cells. Probe a deep
+    // sample's neighbours on demand, including those beyond its bucket. Overlaps are
+    // harmless as we take the union of the extents and always query the combined ground.
+    let colliders = ground.colliders.into_iter().flat_map(ColliderGround::occupied);
+    let terrain = ground.terrain.into_iter().flat_map(|field| {
+        let size = f64::from(field.side.saturating_sub(1) as f32 * field.spacing);
+        field.cells.iter().map(move |cell| (cell.coord.map(|at| f64::from(at) * size), size))
+    });
     let step = f64::from(texel * SEA_SCAN);
-    let (x0, x1) = span(low[0], high[0], step);
-    let (z0, z1) = span(low[1], high[1], step);
-    let (width, depth_rows) = ((x1 - x0 + 1) as usize, (z1 - z0 + 1) as usize);
     let surface = f64::from(height);
-    // Each point's depth under the surface, `Some(None)` on land and `None` with no floor: off the ground or over
-    // a hole, where the sea is open water with no shore (the ground's own edges would be a coast all round).
-    let mut depth: Vec<Option<Option<f64>>> = Vec::with_capacity(width * depth_rows);
-    for j in 0..depth_rows {
-        for i in 0..width {
-            let [x, z] = [x0 + i as i64, z0 + j as i64].map(|at| ((at as f64 + 0.5) * step) as f32);
-            depth.push(match ground.under(x, z, height) {
-                (Some(bed), false) if bed < surface => Some(Some(surface - bed)),
-                (None, false) => None,
-                _ => Some(None),
-            });
-        }
-    }
+    let land = |x: f64, z: f64| match ground.under(x as f32, z as f32, height) {
+        (Some(bed), false) => bed >= surface,
+        (None, false) => false,
+        (_, true) => true,
+    };
     let mut found: Option<([f64; 2], [f64; 2])> = None;
-    for j in 0..depth_rows {
-        for i in 0..width {
-            let Some(Some(here)) = depth[j * width + i] else { continue };
-            let land = |di: i64, dj: i64| {
-                let (i, j) = (i as i64 + di, j as i64 + dj);
-                (0..width as i64).contains(&i)
-                    && (0..depth_rows as i64).contains(&j)
-                    && depth[j as usize * width + i as usize] == Some(None)
-            };
-            let shore = land(-1, 0) || land(1, 0) || land(0, -1) || land(0, 1);
-            if here >= f64::from(SEA_BAND_DEPTH) && !shore {
-                continue;
-            }
-            let centre = [x0 + i as i64, z0 + j as i64].map(|at| (at as f64 + 0.5) * step);
-            let reach = 0.5 * step + SEA_BAND_MARGIN;
-            let (from, to) = (centre.map(|at| at - reach), centre.map(|at| at + reach));
-            found = Some(match found {
-                None => (from, to),
-                Some((low, high)) => {
-                    ([low[0].min(from[0]), low[1].min(from[1])], [high[0].max(to[0]), high[1].max(to[1])])
+    for ([west, south], size) in colliders.chain(terrain) {
+        let indices =
+            |low: f64| ((low / step - 0.5).ceil() as i64)..=(((low + size) / step - 0.5).floor() as i64);
+        for j in indices(south) {
+            for i in indices(west) {
+                let [x, z] = [i, j].map(|at| (at as f64 + 0.5) * step);
+                let (Some(bed), false) = ground.under(x as f32, z as f32, height) else { continue };
+                if bed >= surface {
+                    continue;
                 }
-            });
+                if surface - bed >= f64::from(SEA_BAND_DEPTH)
+                    && !(land(x - step, z) || land(x + step, z) || land(x, z - step) || land(x, z + step))
+                {
+                    continue;
+                }
+                let reach = 0.5 * step + SEA_BAND_MARGIN;
+                let (from, to) = ([x - reach, z - reach], [x + reach, z + reach]);
+                found = Some(match found {
+                    None => (from, to),
+                    Some((low, high)) => {
+                        ([low[0].min(from[0]), low[1].min(from[1])], [high[0].max(to[0]), high[1].max(to[1])])
+                    }
+                });
+            }
         }
     }
     found
@@ -560,7 +551,12 @@ impl Rect {
         let size = f64::from(texel);
         let (x0, x1) = span(min[0], max[0], size);
         let (z0, z1) = span(min[1], max[1], size);
-        Rect { first: [x0 - 1, z0 - 1], size: [x1 - x0 + 3, z1 - z0 + 3], texel: size }
+        let side = |low: i64, high: i64| high.saturating_sub(low).saturating_add(3);
+        Rect {
+            first: [x0.saturating_sub(1), z0.saturating_sub(1)],
+            size: [side(x0, x1), side(z0, z1)],
+            texel: size,
+        }
     }
 
     fn sides(self) -> [u32; 2] {
@@ -573,7 +569,7 @@ impl Rect {
 
     /// Texel `(i, j)`'s centre: exact, a texel being a power of two.
     fn centre(self, i: i64, j: i64) -> [f32; 2] {
-        [(self.first[0] + i) as f64, (self.first[1] + j) as f64]
+        [self.first[0].saturating_add(i) as f64, self.first[1].saturating_add(j) as f64]
             .map(|corner| ((corner + 0.5) * self.texel) as f32)
     }
 }
@@ -2671,6 +2667,20 @@ mod tests {
             [[west, fall(west), -30.0], [east, fall(east), 30.0], [east, fall(east), -30.0]],
         ];
         ColliderGround::new(&faces).expect("small")
+    }
+
+    #[test]
+    fn distant_islands_contribute_the_same_band_as_separate_scans() {
+        let island = |at: f32| [[at, -1.0, at], [at, -1.0, at + 16.0], [at + 16.0, -1.0, at]];
+        let a = island(-100_000.0);
+        let b = island(100_000.0);
+        let both = ColliderGround::new(&[a, b]).unwrap();
+        let west = ColliderGround::new(&[a]).unwrap();
+        let east = ColliderGround::new(&[b]).unwrap();
+        for cook in [Cook::Desktop, Cook::Mobile] {
+            let scan = |ground| shallows(WaterGround::of(ground), 0.0, super::texel(cook)).unwrap();
+            assert_eq!(scan(&both), (scan(&west).0, scan(&east).1));
+        }
     }
 
     /// The sea's coast (M6 H2): no mesh, and a band over its shallows, the beach's shore distance negative on the

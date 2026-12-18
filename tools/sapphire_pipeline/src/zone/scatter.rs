@@ -218,6 +218,12 @@ impl ColliderGround {
         })
     }
 
+    /// Occupied bucket origins and widths in metres. A ground scan need not cross empty
+    /// space between disconnected collider patches.
+    pub(super) fn occupied(&self) -> impl Iterator<Item = ([f64; 2], f64)> + '_ {
+        self.buckets.keys().map(|&(x, z)| ([x as f64 * BUCKET, z as f64 * BUCKET], BUCKET))
+    }
+
     /// The ground its triangles cover, `(x, z)` from and to: none with none.
     pub fn bounds(&self) -> Option<([f64; 2], [f64; 2])> {
         let mut corners = self.triangles.iter().flatten();

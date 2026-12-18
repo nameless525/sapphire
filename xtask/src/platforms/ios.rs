@@ -41,7 +41,6 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     // As for the simulator: cargo and CMake pick the device SDK for the target.
     let executable = super::executable(app, Some(TARGET), &[], options)?;
     let (template_path, template) = super::info_plist_template("ios")?;
-    apple::verify_minimum_os(&executable, &template, "MinimumOSVersion")?;
     let info_plist = apple::render_info_plist(&template, app, version::development_number())
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
     let notices = notices::for_build(app, Some(TARGET), &options.features)?;
@@ -50,6 +49,7 @@ pub fn bundle(app: &App, options: &Options) -> anyhow::Result<Bundle> {
     let content = PhoneContent::of(options)?;
     apple::assemble(&layout, app, &info_plist, &executable, content.dir(), &notices)?;
     drop(content);
+    apple::verify_minimum_os(&executable, &layout.info_plist, "MinimumOSVersion")?;
     match sign_with {
         Some((identity, profile)) => sign(&layout.root, app, identity, profile)?,
         None => {

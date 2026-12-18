@@ -420,7 +420,6 @@ fn apple_app(
     }
     let (executable, split) = shipping_executable(app, rust_target, &env)?;
     let (template_path, template) = super::info_plist_template(template_dir)?;
-    apple::verify_minimum_os(&executable, &template, minimum_key)?;
     let info_plist = apple::render_info_plist(&template, app, build.number)
         .map_err(|e| e.context(format!("in {}", template_path.display())))?;
     let notices = notices::for_build(app, rust_target, &[])?;
@@ -429,9 +428,9 @@ fn apple_app(
     let root = stage.join(&name);
     let layout = if target == Target::MacOs { BundleLayout::macos(root) } else { BundleLayout::ios(root) };
     apple::assemble(&layout, app, &info_plist, &executable, content, &notices)?;
-    let minimum = apple::plist_string(&template, minimum_key).context("the template names its minimum")?;
+    let minimum = apple::verify_minimum_os(&executable, &layout.info_plist, minimum_key)?;
     let catalog = icons.join(if target == Target::MacOs { "macos" } else { "ios" }).join("Assets.xcassets");
-    compile_icon(&catalog, &layout, actool_platform, minimum, &icons.join("actool"))?;
+    compile_icon(&catalog, &layout, actool_platform, &minimum, &icons.join("actool"))?;
     match target {
         Target::MacOs => steam::sign_macos(&layout, &stage.join("checks"))?,
         _ => ios_store::finish_app(&layout, app, target == Target::Ios, &stage.join("checks"))?,

@@ -116,7 +116,7 @@ impl Category {
     /// Its Objective-C selectors: properties reached by message rather than through a linked symbol.
     fn selectors(self) -> &'static [&'static str] {
         match self {
-            Self::FileTimestamp => &["fileModificationDate"],
+            Self::FileTimestamp => &["fileCreationDate", "fileModificationDate"],
             Self::SystemBootTime => &["systemUptime"],
             Self::ActiveKeyboards => &["activeInputModes"],
             Self::DiskSpace | Self::UserDefaults => &[],
@@ -347,6 +347,8 @@ mod tests {
     #[test]
     fn refuses_what_the_manifest_does_not_declare() {
         let manifest = Manifest::parse(DECLARED).unwrap();
+        let creation = Linked::parse("", "0000000100c0ee10  fileCreationDate\n");
+        assert!(check(&manifest, &creation).unwrap().contains("fileCreationDate"));
         let cases = [
             ("_statvfs\n", "", "NSPrivacyAccessedAPICategoryDiskSpace (statvfs)"),
             (

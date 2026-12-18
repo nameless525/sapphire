@@ -352,6 +352,36 @@ where
     None
 }
 
+/// The corpus assigns types independently of the catalog. Check each registration against
+/// a real source, including the sidecar importer and the journal recovery path.
+fn check_registration<T: Reflect>(kind: Kind, schema: Schema<T>, text: &str) {
+    use sapphire_document::{DocumentSet, JournalEntry, identity};
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!("sapphire_kind_{kind:?}_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("directory");
+    let path = dir.join("source.ron");
+    fs::write(&path, text).expect("source");
+    kind.read(text).expect("read");
+    assert!(kind.value(text).expect("value").try_downcast_ref::<T>().is_some());
+    let mut opened = DocumentSet::new(vec![dir.clone()]);
+    let id = kind.open(&mut opened, &path).expect("open");
+    assert_eq!(kind.open(&mut opened, &path).expect("reopen"), id);
+    assert!(opened.get::<T>(id).is_some());
+    assert_eq!(
+        fs::read_to_string(identity::sidecar_path(&path)).expect("meta"),
+        identity::sidecar_text(id, schema.importer)
+    );
+    let mut restored = DocumentSet::new(vec![dir.clone()]);
+    let entry = JournalEntry::new(id, path, text.as_bytes(), text.to_owned(), None);
+    kind.recover(&mut restored, &entry).expect("recover");
+    assert!(restored.get::<T>(id).is_some());
+    assert!(std::ptr::eq(
+        opened.any(id).expect("open").registry(),
+        restored.any(id).expect("restored").registry()
+    ));
+    fs::remove_dir_all(dir).expect("cleanup");
+}
+
 /// The corpus's three cases on documents of one kind, each on the first document that has what it needs.
 fn corpus<T>(kind: Kind, schema: Schema<T>) -> Ran
 where
@@ -361,8 +391,11 @@ where
     let open = |text: &str| Document::open(text.to_owned(), schema, Arc::clone(&registry));
     let reads = |text: &str| (schema.parse)(text).unwrap_or_else(|error| panic!("{kind:?}: {error}\n{text}"));
     let mut ran = Ran::default();
-    for relative in documents_of(kind) {
+    for (index, relative) in documents_of(kind).into_iter().enumerate() {
         let base = support::read(&relative);
+        if index == 0 {
+            check_registration(kind, schema, &base);
+        }
         let name = Path::new(&relative);
         let document = open(&base);
         assert_eq!(document.failure(), None, "{relative}");

@@ -7,8 +7,8 @@
 //! timeline's red marks.
 //!
 //! A kind is known by its file's name, but for materials: every family is a `.material.ron`, and its envelope
-//! says which, so [`Kind::of`] reads that much of the file. The families with a kind here are the anime
-//! character's and the environment's; foliage, sky and fog card materials open as no kind yet.
+//! says which, so [`Kind::of`] reads that much of the file. Anime character, environment and water
+//! materials have document kinds. Foliage, sky, terrain and fog card materials have none yet.
 //!
 //! Some kinds' rules need more than the document, and so are a cook's, not a schema's: an assembly's
 //! pieces and shapes (the pipeline's geometry), a dialogue's flags (the game's registry), a ramp's images.
@@ -495,34 +495,137 @@ pub fn probe_grid() -> Schema<ProbeGridDocument> {
     }
 }
 
-/// The kinds of document there are, which a browser lists and a file's name says. A script names one by its
-/// variant (`New(kind: Zone, path: …)`, M6 T21).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
-pub enum Kind {
-    Moves,
-    Graph,
-    Cue,
-    Effects,
-    Timeline,
-    Ui,
-    Zone,
-    ZoneLayer,
-    Material,
-    EnvironmentMaterial,
-    WaterMaterial,
-    Ramp,
-    Assembly,
-    Encounter,
-    Dialogue,
-    Day,
-    LightRigs,
-    Colliders,
-    Foliage,
-    CueTable,
-    Terrain,
-    Weather,
-    Scenario,
-    ProbeGrid,
+// One exhaustive association for all text operations. Only constructing a blank
+// needs an extra hook (e.g. the cell size of a new zone). Each kind shares one
+// immutable reflection registry across opens, recoveries, creations and merges.
+macro_rules! document_kinds {
+    ($( $kind:ident: $ty:ty => $schema:ident, $start:expr; )+) => {
+        /// The kinds of document there are, which a browser lists and a file's name says. A script names one by its
+        /// variant (`New(kind: Zone, path: …)`, M6 T21).
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+        pub enum Kind { $( $kind, )+ }
+
+        impl Kind {
+            pub const ALL: [Self; [$(stringify!($kind)),+].len()] = [$(Self::$kind,)+];
+
+            pub(crate) fn registry(self) -> Arc<TypeRegistry> {
+                match self {
+                    $( Self::$kind => {
+                        static REGISTRY: std::sync::LazyLock<Arc<TypeRegistry>> =
+                            std::sync::LazyLock::new(|| Arc::new(registry_of::<$ty>()));
+                        Arc::clone(&REGISTRY)
+                    }, )+
+                }
+            }
+
+            /// Opens the document at `path` as this kind.
+            pub fn open(self, set: &mut DocumentSet, path: &Path) -> Result<AssetId, SetError> {
+                match self {
+                    $( Self::$kind => set.open(path, $schema(), self.registry()), )+
+                }
+            }
+
+            /// Reads `text` as this kind with no editor behind it (M6 T6): the issues its rules find, or why it doesn't
+            /// read. What `content-check` asks of every document of a tree.
+            pub fn read(self, text: &str) -> Result<Vec<String>, String> {
+                fn read<T>(schema: Schema<T>, text: &str) -> Result<Vec<String>, String> {
+                    Ok((schema.check)(&(schema.parse)(text)?))
+                }
+                match self {
+                    $( Self::$kind => read($schema(), text), )+
+                }
+            }
+
+            /// The value `text` reads as, as this kind, if it reads (M6 T6): what a problem's field is a path of.
+            #[must_use]
+            pub fn value(self, text: &str) -> Option<Box<dyn bevy_reflect::PartialReflect>> {
+                fn value<T: bevy_reflect::PartialReflect>(
+                    schema: Schema<T>,
+                    text: &str,
+                ) -> Option<Box<dyn bevy_reflect::PartialReflect>> {
+                    Some(Box::new((schema.parse)(text).ok()?))
+                }
+                match self {
+                    $( Self::$kind => value($schema(), text), )+
+                }
+            }
+
+            /// Merges `ours` and `theirs`, each a change of `base`, as documents of this kind (M6 T7): by property path, or
+            /// by lines where the model can't say ([`crate::merge`]).
+            #[must_use]
+            pub fn merge(self, base: &str, ours: &str, theirs: &str) -> Merged {
+                match self {
+                    $( Self::$kind => by_path(self, $schema(), base, ours, theirs), )+
+                }
+            }
+
+            /// Opens a journal's entry as a document of this kind ([`DocumentSet::recover`]).
+            pub fn recover(self, set: &mut DocumentSet, entry: &JournalEntry) -> Result<Vec<Noticed>, SetError> {
+                match self {
+                    $( Self::$kind => set.recover(entry, $schema(), self.registry()), )+
+                }
+            }
+
+            /// A new document of this kind, blank, as its file holds it (M6 T21): its type's envelope at the kind's newest
+            /// version, every field at its empty value ([`crate::blank`]: zeros, empties, first variants, nothing in an
+            /// `Option`), but where an empty value can't be (a zone's grid's cell, [`ZONE_CELL`]), and what a person
+            /// leaves out left out. `Err` says why there's none: a kind whose blank its own reading refuses.
+            pub fn blank(self) -> Result<String, String> {
+                match self {
+                    $( Self::$kind => blank_of::<$ty>($schema(), &self.registry(), $start), )+
+                }
+            }
+
+            /// Makes a new document of this kind at `path`, blank ([`Self::blank`]), and its sidecar with the ID `id` or a
+            /// fresh one, and opens it (M6 T21): [`DocumentSet::create_as`], refusing a path anything's at, an ID a sidecar
+            /// has and a name that isn't this kind's.
+            pub fn create(
+                self,
+                set: &mut DocumentSet,
+                path: &Path,
+                id: Option<AssetId>,
+            ) -> Result<AssetId, SetError> {
+                let text = self.blank().map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
+                if Self::of_text(path, || Some(text.clone())) != Some(self) {
+                    let why =
+                        format!("a new {} is named as one ({}), and this name isn't", self.title(), self.named_as());
+                    return Err(SetError::DoesNotRead { path: path.to_owned(), why });
+                }
+                match self {
+                    $( Self::$kind => set.create_as(path, &text, $schema(), self.registry(), id), )+
+                }
+            }
+        }
+    };
+}
+
+fn no_start<T>(_: &mut T) {}
+
+document_kinds! {
+    Moves: MoveSetDocument => moves, no_start;
+    Graph: AnimGraph => graph, no_start;
+    Cue: Cue => cue, no_start;
+    Effects: EffectLibrary => effects, no_start;
+    Timeline: TimelineDocument => timeline, no_start;
+    Ui: UiDocument => ui, no_start;
+    Zone: ZoneDocument => zone, |zone| zone.grid.cell_size = ZONE_CELL;
+    ZoneLayer: ZoneLayer => zone_layer, no_start;
+    Material: AnimeCharacterMaterial => material, no_start;
+    EnvironmentMaterial: EnvironmentMaterial => environment_material, no_start;
+    WaterMaterial: WaterMaterial => water_material, no_start;
+    Ramp: RampMap => ramp, no_start;
+    Assembly: Assembly => assembly, no_start;
+    Encounter: EncounterDocument => encounter, no_start;
+    Dialogue: DialogueDocument => dialogue, no_start;
+    Day: TodTimeline => day, no_start;
+    LightRigs: LightRigLibrary => light_rigs, no_start;
+    Colliders: ColliderDocument => colliders, no_start;
+    Foliage: FoliageDocument => foliage, no_start;
+    CueTable: CueTable => cue_table, no_start;
+    Terrain: TerrainDocument => terrain, no_start;
+    Weather: WeatherDocument => weather, no_start;
+    Scenario: ScenarioDocument => scenario, no_start;
+    ProbeGrid: ProbeGridDocument => probe_grid, start_grid;
 }
 
 /// A tile of foliage strokes (`.foliagetile`, M6 G7): a byte a kind for each 2 m square of a zone's cell, which
@@ -593,33 +696,6 @@ pub const fn binary() -> &'static [BinaryKind] {
 const MATERIAL_SUFFIX: &str = ".material.ron";
 
 impl Kind {
-    pub const ALL: [Self; 24] = [
-        Self::Moves,
-        Self::Graph,
-        Self::Cue,
-        Self::Effects,
-        Self::Timeline,
-        Self::Ui,
-        Self::Zone,
-        Self::ZoneLayer,
-        Self::Material,
-        Self::EnvironmentMaterial,
-        Self::WaterMaterial,
-        Self::Ramp,
-        Self::Assembly,
-        Self::Encounter,
-        Self::Dialogue,
-        Self::Day,
-        Self::LightRigs,
-        Self::Colliders,
-        Self::Foliage,
-        Self::CueTable,
-        Self::Terrain,
-        Self::Weather,
-        Self::Scenario,
-        Self::ProbeGrid,
-    ];
-
     /// What a file is, if it's a document this crate knows: by its name, and for a material by the family its
     /// envelope names, which this reads from the file ([`Self::of_material`]); a material that can't be read
     /// is no kind. An effects library is one by the effects crate's rule ([`sapphire_vfx::is_library_file`]: a
@@ -766,292 +842,6 @@ impl Kind {
         }
     }
 
-    /// Opens the document at `path` as this kind.
-    pub fn open(self, set: &mut DocumentSet, path: &Path) -> Result<AssetId, SetError> {
-        match self {
-            Self::Moves => set.open(path, moves(), Arc::new(registry_of::<MoveSetDocument>())),
-            Self::Graph => set.open(path, graph(), Arc::new(registry_of::<AnimGraph>())),
-            Self::Cue => set.open(path, cue(), Arc::new(registry_of::<Cue>())),
-            Self::Effects => set.open(path, effects(), Arc::new(registry_of::<EffectLibrary>())),
-            Self::Timeline => set.open(path, timeline(), Arc::new(registry_of::<TimelineDocument>())),
-            Self::Ui => set.open(path, ui(), Arc::new(registry_of::<UiDocument>())),
-            Self::Zone => set.open(path, zone(), Arc::new(registry_of::<ZoneDocument>())),
-            Self::ZoneLayer => set.open(path, zone_layer(), Arc::new(registry_of::<ZoneLayer>())),
-            Self::Material => set.open(path, material(), Arc::new(registry_of::<AnimeCharacterMaterial>())),
-            Self::EnvironmentMaterial => {
-                set.open(path, environment_material(), Arc::new(registry_of::<EnvironmentMaterial>()))
-            }
-            Self::WaterMaterial => set.open(path, water_material(), Arc::new(registry_of::<WaterMaterial>())),
-            Self::Ramp => set.open(path, ramp(), Arc::new(registry_of::<RampMap>())),
-            Self::Assembly => set.open(path, assembly(), Arc::new(registry_of::<Assembly>())),
-            Self::Encounter => set.open(path, encounter(), Arc::new(registry_of::<EncounterDocument>())),
-            Self::Dialogue => set.open(path, dialogue(), Arc::new(registry_of::<DialogueDocument>())),
-            Self::Day => set.open(path, day(), Arc::new(registry_of::<TodTimeline>())),
-            Self::LightRigs => set.open(path, light_rigs(), Arc::new(registry_of::<LightRigLibrary>())),
-            Self::Colliders => set.open(path, colliders(), Arc::new(registry_of::<ColliderDocument>())),
-            Self::Foliage => set.open(path, foliage(), Arc::new(registry_of::<FoliageDocument>())),
-            Self::CueTable => set.open(path, cue_table(), Arc::new(registry_of::<CueTable>())),
-            Self::Terrain => set.open(path, terrain(), Arc::new(registry_of::<TerrainDocument>())),
-            Self::Weather => set.open(path, weather(), Arc::new(registry_of::<WeatherDocument>())),
-            Self::Scenario => set.open(path, scenario(), Arc::new(registry_of::<ScenarioDocument>())),
-            Self::ProbeGrid => set.open(path, probe_grid(), Arc::new(registry_of::<ProbeGridDocument>())),
-        }
-    }
-
-    /// Reads `text` as this kind with no editor behind it (M6 T6): the issues its rules find, or why it doesn't
-    /// read. What `content-check` asks of every document of a tree.
-    pub fn read(self, text: &str) -> Result<Vec<String>, String> {
-        fn read<T>(schema: Schema<T>, text: &str) -> Result<Vec<String>, String> {
-            Ok((schema.check)(&(schema.parse)(text)?))
-        }
-        match self {
-            Self::Moves => read(moves(), text),
-            Self::Graph => read(graph(), text),
-            Self::Cue => read(cue(), text),
-            Self::Effects => read(effects(), text),
-            Self::Timeline => read(timeline(), text),
-            Self::Ui => read(ui(), text),
-            Self::Zone => read(zone(), text),
-            Self::ZoneLayer => read(zone_layer(), text),
-            Self::Material => read(material(), text),
-            Self::EnvironmentMaterial => read(environment_material(), text),
-            Self::WaterMaterial => read(water_material(), text),
-            Self::Ramp => read(ramp(), text),
-            Self::Assembly => read(assembly(), text),
-            Self::Encounter => read(encounter(), text),
-            Self::Dialogue => read(dialogue(), text),
-            Self::Day => read(day(), text),
-            Self::LightRigs => read(light_rigs(), text),
-            Self::Colliders => read(colliders(), text),
-            Self::Foliage => read(foliage(), text),
-            Self::CueTable => read(cue_table(), text),
-            Self::Terrain => read(terrain(), text),
-            Self::Weather => read(weather(), text),
-            Self::Scenario => read(scenario(), text),
-            Self::ProbeGrid => read(probe_grid(), text),
-        }
-    }
-
-    /// The value `text` reads as, as this kind, if it reads (M6 T6): what a problem's field is a path of.
-    #[must_use]
-    pub fn value(self, text: &str) -> Option<Box<dyn bevy_reflect::PartialReflect>> {
-        fn value<T: bevy_reflect::PartialReflect>(
-            schema: Schema<T>,
-            text: &str,
-        ) -> Option<Box<dyn bevy_reflect::PartialReflect>> {
-            Some(Box::new((schema.parse)(text).ok()?))
-        }
-        match self {
-            Self::Moves => value(moves(), text),
-            Self::Graph => value(graph(), text),
-            Self::Cue => value(cue(), text),
-            Self::Effects => value(effects(), text),
-            Self::Timeline => value(timeline(), text),
-            Self::Ui => value(ui(), text),
-            Self::Zone => value(zone(), text),
-            Self::ZoneLayer => value(zone_layer(), text),
-            Self::Material => value(material(), text),
-            Self::EnvironmentMaterial => value(environment_material(), text),
-            Self::WaterMaterial => value(water_material(), text),
-            Self::Ramp => value(ramp(), text),
-            Self::Assembly => value(assembly(), text),
-            Self::Encounter => value(encounter(), text),
-            Self::Dialogue => value(dialogue(), text),
-            Self::Day => value(day(), text),
-            Self::LightRigs => value(light_rigs(), text),
-            Self::Colliders => value(colliders(), text),
-            Self::Foliage => value(foliage(), text),
-            Self::CueTable => value(cue_table(), text),
-            Self::Terrain => value(terrain(), text),
-            Self::Weather => value(weather(), text),
-            Self::Scenario => value(scenario(), text),
-            Self::ProbeGrid => value(probe_grid(), text),
-        }
-    }
-
-    /// Merges `ours` and `theirs`, each a change of `base`, as documents of this kind (M6 T7): by property path, or
-    /// by lines where the model can't say ([`crate::merge`]).
-    #[must_use]
-    pub fn merge(self, base: &str, ours: &str, theirs: &str) -> Merged {
-        match self {
-            Self::Moves => by_path(self, moves(), base, ours, theirs),
-            Self::Graph => by_path(self, graph(), base, ours, theirs),
-            Self::Cue => by_path(self, cue(), base, ours, theirs),
-            Self::Effects => by_path(self, effects(), base, ours, theirs),
-            Self::Timeline => by_path(self, timeline(), base, ours, theirs),
-            Self::Ui => by_path(self, ui(), base, ours, theirs),
-            Self::Zone => by_path(self, zone(), base, ours, theirs),
-            Self::ZoneLayer => by_path(self, zone_layer(), base, ours, theirs),
-            Self::Material => by_path(self, material(), base, ours, theirs),
-            Self::EnvironmentMaterial => by_path(self, environment_material(), base, ours, theirs),
-            Self::WaterMaterial => by_path(self, water_material(), base, ours, theirs),
-            Self::Ramp => by_path(self, ramp(), base, ours, theirs),
-            Self::Assembly => by_path(self, assembly(), base, ours, theirs),
-            Self::Encounter => by_path(self, encounter(), base, ours, theirs),
-            Self::Dialogue => by_path(self, dialogue(), base, ours, theirs),
-            Self::Day => by_path(self, day(), base, ours, theirs),
-            Self::LightRigs => by_path(self, light_rigs(), base, ours, theirs),
-            Self::Colliders => by_path(self, colliders(), base, ours, theirs),
-            Self::Foliage => by_path(self, foliage(), base, ours, theirs),
-            Self::CueTable => by_path(self, cue_table(), base, ours, theirs),
-            Self::Terrain => by_path(self, terrain(), base, ours, theirs),
-            Self::Weather => by_path(self, weather(), base, ours, theirs),
-            Self::Scenario => by_path(self, scenario(), base, ours, theirs),
-            Self::ProbeGrid => by_path(self, probe_grid(), base, ours, theirs),
-        }
-    }
-
-    /// Opens a journal's entry as a document of this kind ([`DocumentSet::recover`]).
-    pub fn recover(self, set: &mut DocumentSet, entry: &JournalEntry) -> Result<Vec<Noticed>, SetError> {
-        match self {
-            Self::Moves => set.recover(entry, moves(), Arc::new(registry_of::<MoveSetDocument>())),
-            Self::Graph => set.recover(entry, graph(), Arc::new(registry_of::<AnimGraph>())),
-            Self::Cue => set.recover(entry, cue(), Arc::new(registry_of::<Cue>())),
-            Self::Effects => set.recover(entry, effects(), Arc::new(registry_of::<EffectLibrary>())),
-            Self::Timeline => set.recover(entry, timeline(), Arc::new(registry_of::<TimelineDocument>())),
-            Self::Ui => set.recover(entry, ui(), Arc::new(registry_of::<UiDocument>())),
-            Self::Zone => set.recover(entry, zone(), Arc::new(registry_of::<ZoneDocument>())),
-            Self::ZoneLayer => set.recover(entry, zone_layer(), Arc::new(registry_of::<ZoneLayer>())),
-            Self::Material => {
-                set.recover(entry, material(), Arc::new(registry_of::<AnimeCharacterMaterial>()))
-            }
-            Self::EnvironmentMaterial => {
-                set.recover(entry, environment_material(), Arc::new(registry_of::<EnvironmentMaterial>()))
-            }
-            Self::WaterMaterial => {
-                set.recover(entry, water_material(), Arc::new(registry_of::<WaterMaterial>()))
-            }
-            Self::Ramp => set.recover(entry, ramp(), Arc::new(registry_of::<RampMap>())),
-            Self::Assembly => set.recover(entry, assembly(), Arc::new(registry_of::<Assembly>())),
-            Self::Encounter => set.recover(entry, encounter(), Arc::new(registry_of::<EncounterDocument>())),
-            Self::Dialogue => set.recover(entry, dialogue(), Arc::new(registry_of::<DialogueDocument>())),
-            Self::Day => set.recover(entry, day(), Arc::new(registry_of::<TodTimeline>())),
-            Self::LightRigs => set.recover(entry, light_rigs(), Arc::new(registry_of::<LightRigLibrary>())),
-            Self::Colliders => set.recover(entry, colliders(), Arc::new(registry_of::<ColliderDocument>())),
-            Self::Foliage => set.recover(entry, foliage(), Arc::new(registry_of::<FoliageDocument>())),
-            Self::CueTable => set.recover(entry, cue_table(), Arc::new(registry_of::<CueTable>())),
-            Self::Terrain => set.recover(entry, terrain(), Arc::new(registry_of::<TerrainDocument>())),
-            Self::Weather => set.recover(entry, weather(), Arc::new(registry_of::<WeatherDocument>())),
-            Self::Scenario => set.recover(entry, scenario(), Arc::new(registry_of::<ScenarioDocument>())),
-            Self::ProbeGrid => set.recover(entry, probe_grid(), Arc::new(registry_of::<ProbeGridDocument>())),
-        }
-    }
-
-    /// A new document of this kind, blank, as its file holds it (M6 T21): its type's envelope at the kind's newest
-    /// version, every field at its empty value ([`crate::blank`]: zeros, empties, first variants, nothing in an
-    /// `Option`), but where an empty value can't be (a zone's grid's cell, [`ZONE_CELL`]), and what a person
-    /// leaves out left out. `Err` says why there's none: a kind whose blank its own reading refuses.
-    pub fn blank(self) -> Result<String, String> {
-        fn none<T>(_: &mut T) {}
-        match self {
-            Self::Moves => blank_of::<MoveSetDocument>(moves(), none),
-            Self::Graph => blank_of::<AnimGraph>(graph(), none),
-            Self::Cue => blank_of::<Cue>(cue(), none),
-            Self::Effects => blank_of::<EffectLibrary>(effects(), none),
-            Self::Timeline => blank_of::<TimelineDocument>(timeline(), none),
-            Self::Ui => blank_of::<UiDocument>(ui(), none),
-            Self::Zone => blank_of::<ZoneDocument>(zone(), |zone| zone.grid.cell_size = ZONE_CELL),
-            Self::ZoneLayer => blank_of::<ZoneLayer>(zone_layer(), none),
-            Self::Material => blank_of::<AnimeCharacterMaterial>(material(), none),
-            Self::EnvironmentMaterial => blank_of::<EnvironmentMaterial>(environment_material(), none),
-            Self::WaterMaterial => blank_of::<WaterMaterial>(water_material(), none),
-            Self::Ramp => blank_of::<RampMap>(ramp(), none),
-            Self::Assembly => blank_of::<Assembly>(assembly(), none),
-            Self::Encounter => blank_of::<EncounterDocument>(encounter(), none),
-            Self::Dialogue => blank_of::<DialogueDocument>(dialogue(), none),
-            Self::Day => blank_of::<TodTimeline>(day(), none),
-            Self::LightRigs => blank_of::<LightRigLibrary>(light_rigs(), none),
-            Self::Colliders => blank_of::<ColliderDocument>(colliders(), none),
-            Self::Foliage => blank_of::<FoliageDocument>(foliage(), none),
-            Self::CueTable => blank_of::<CueTable>(cue_table(), none),
-            Self::Terrain => blank_of::<TerrainDocument>(terrain(), none),
-            Self::Weather => blank_of::<WeatherDocument>(weather(), none),
-            Self::Scenario => blank_of::<ScenarioDocument>(scenario(), none),
-            Self::ProbeGrid => blank_of::<ProbeGridDocument>(probe_grid(), start_grid),
-        }
-    }
-
-    /// Makes a new document of this kind at `path`, blank ([`Self::blank`]), and its sidecar with the ID `id` or a
-    /// fresh one, and opens it (M6 T21): [`DocumentSet::create_as`], refusing a path anything's at, an ID a sidecar
-    /// has and a name that isn't this kind's.
-    pub fn create(
-        self,
-        set: &mut DocumentSet,
-        path: &Path,
-        id: Option<AssetId>,
-    ) -> Result<AssetId, SetError> {
-        let text = self.blank().map_err(|why| SetError::DoesNotRead { path: path.to_owned(), why })?;
-        if Self::of_text(path, || Some(text.clone())) != Some(self) {
-            let why =
-                format!("a new {} is named as one ({}), and this name isn't", self.title(), self.named_as());
-            return Err(SetError::DoesNotRead { path: path.to_owned(), why });
-        }
-        match self {
-            Self::Moves => {
-                set.create_as(path, &text, moves(), Arc::new(registry_of::<MoveSetDocument>()), id)
-            }
-            Self::Graph => set.create_as(path, &text, graph(), Arc::new(registry_of::<AnimGraph>()), id),
-            Self::Cue => set.create_as(path, &text, cue(), Arc::new(registry_of::<Cue>()), id),
-            Self::Effects => {
-                set.create_as(path, &text, effects(), Arc::new(registry_of::<EffectLibrary>()), id)
-            }
-            Self::Timeline => {
-                set.create_as(path, &text, timeline(), Arc::new(registry_of::<TimelineDocument>()), id)
-            }
-            Self::Ui => set.create_as(path, &text, ui(), Arc::new(registry_of::<UiDocument>()), id),
-            Self::Zone => set.create_as(path, &text, zone(), Arc::new(registry_of::<ZoneDocument>()), id),
-            Self::ZoneLayer => {
-                set.create_as(path, &text, zone_layer(), Arc::new(registry_of::<ZoneLayer>()), id)
-            }
-            Self::Material => {
-                set.create_as(path, &text, material(), Arc::new(registry_of::<AnimeCharacterMaterial>()), id)
-            }
-            Self::EnvironmentMaterial => set.create_as(
-                path,
-                &text,
-                environment_material(),
-                Arc::new(registry_of::<EnvironmentMaterial>()),
-                id,
-            ),
-            Self::WaterMaterial => {
-                set.create_as(path, &text, water_material(), Arc::new(registry_of::<WaterMaterial>()), id)
-            }
-            Self::Ramp => set.create_as(path, &text, ramp(), Arc::new(registry_of::<RampMap>()), id),
-            Self::Assembly => set.create_as(path, &text, assembly(), Arc::new(registry_of::<Assembly>()), id),
-            Self::Encounter => {
-                set.create_as(path, &text, encounter(), Arc::new(registry_of::<EncounterDocument>()), id)
-            }
-            Self::Dialogue => {
-                set.create_as(path, &text, dialogue(), Arc::new(registry_of::<DialogueDocument>()), id)
-            }
-            Self::Day => set.create_as(path, &text, day(), Arc::new(registry_of::<TodTimeline>()), id),
-            Self::LightRigs => {
-                set.create_as(path, &text, light_rigs(), Arc::new(registry_of::<LightRigLibrary>()), id)
-            }
-            Self::Colliders => {
-                set.create_as(path, &text, colliders(), Arc::new(registry_of::<ColliderDocument>()), id)
-            }
-            Self::Foliage => {
-                set.create_as(path, &text, foliage(), Arc::new(registry_of::<FoliageDocument>()), id)
-            }
-            Self::CueTable => {
-                set.create_as(path, &text, cue_table(), Arc::new(registry_of::<CueTable>()), id)
-            }
-            Self::Terrain => {
-                set.create_as(path, &text, terrain(), Arc::new(registry_of::<TerrainDocument>()), id)
-            }
-            Self::Weather => {
-                set.create_as(path, &text, weather(), Arc::new(registry_of::<WeatherDocument>()), id)
-            }
-            Self::Scenario => {
-                set.create_as(path, &text, scenario(), Arc::new(registry_of::<ScenarioDocument>()), id)
-            }
-            Self::ProbeGrid => {
-                set.create_as(path, &text, probe_grid(), Arc::new(registry_of::<ProbeGridDocument>()), id)
-            }
-        }
-    }
-
     /// How a file of this kind is named, for a refusal to say: its suffix, or what says what it is.
     fn named_as(self) -> String {
         match (self.suffix(), self) {
@@ -1082,12 +872,15 @@ pub const ZONE_CELL: f32 = 32.0;
 
 /// A blank `T` ([`crate::blank`]), as `start` leaves it, written as a document and read back by `schema`, which
 /// has to take it.
-fn blank_of<T>(schema: Schema<T>, start: impl FnOnce(&mut T)) -> Result<String, String>
+fn blank_of<T>(
+    schema: Schema<T>,
+    registry: &TypeRegistry,
+    start: impl FnOnce(&mut T),
+) -> Result<String, String>
 where
     T: Versioned + serde::Serialize + TypePath + Typed + Reflect + FromReflect + GetTypeRegistration,
 {
-    let registry = registry_of::<T>();
-    let value = crate::blank::blank(T::type_info(), &registry).map_err(|error| error.to_string())?;
+    let value = crate::blank::blank(T::type_info(), registry).map_err(|error| error.to_string())?;
     let mut value =
         T::from_reflect(&*value).ok_or_else(|| format!("a blank `{}` isn't one", T::type_path()))?;
     start(&mut value);

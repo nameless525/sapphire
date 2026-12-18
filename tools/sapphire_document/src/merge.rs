@@ -40,7 +40,7 @@ use bevy_reflect::{
 
 use crate::binary::BinaryKind;
 use crate::document::{self, Document, Refused};
-use crate::kinds::{Kind, Schema, registry_of};
+use crate::kinds::{Kind, Schema};
 use crate::layout;
 use crate::path::{PropertyPath, Step};
 use crate::text::{self, Node};
@@ -202,7 +202,7 @@ pub(crate) fn by_path<T>(kind: Kind, schema: Schema<T>, base: &str, ours: &str, 
 where
     T: Reflect + FromReflect + Typed + GetTypeRegistration + Clone + PartialEq,
 {
-    let registry = Arc::new(registry_of::<T>());
+    let registry = kind.registry();
     let open = |text: &str| Document::open(text.to_owned(), schema, Arc::clone(&registry));
     let lines = |why: String| by_lines(base, ours, theirs, why, Some(kind));
     // Versions first: an older version may not read as the newer's text says, and that's the reason to give.

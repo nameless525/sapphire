@@ -142,8 +142,9 @@ pub static CVARS: [&dyn AnyCvar; 1] = [&COLOR_VISION];
 
 /// What a frame showing the view draws its pass with: post's pipeline for the dichromacy and post's
 /// group 0, taken from post when the frame is prepared, so a shader edit's rebuild reaches it.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct ColorVisionDraw {
+    pub cache: crate::bind_cache::CachedBindGroup<1>,
     pub device: wgpu::Device,
     pub pipeline: wgpu::RenderPipeline,
     pub shared: wgpu::BindGroup,
@@ -174,7 +175,7 @@ impl ColorVisionDraw {
     /// Adds the pass that writes `input` into `target` as the dichromacy sees it: the frame's last.
     /// Its draw counts in `counter`.
     pub(crate) fn record<'f>(
-        &'f self,
+        &'f mut self,
         graph: &mut FrameGraph<'f>,
         input: TextureId,
         target: TextureId,
@@ -182,14 +183,12 @@ impl ColorVisionDraw {
         counter: &'f Counter,
     ) {
         graph.add_pass(COLOR_VISION_PASS).read(input).write(target).record(move |ctx| {
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: labels.then_some(COLOR_VISION_PASS),
-                layout: &self.layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(ctx.view(input)),
-                }],
-            });
+            let group = self.cache.get(
+                &self.device,
+                labels.then_some(COLOR_VISION_PASS),
+                &self.layout,
+                &[ctx.view(input)],
+            );
             let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: labels.then_some(COLOR_VISION_PASS),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -206,7 +205,7 @@ impl ColorVisionDraw {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.shared, &[]);
-            pass.set_bind_group(1, &group, &[]);
+            pass.set_bind_group(1, group, &[]);
             pass.draw(0..3, 0..1);
             counter.add(&PassCounts::fullscreen());
         });

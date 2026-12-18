@@ -239,6 +239,7 @@ impl FlareStep {
         let seconds = self.clock.step(time);
         self.stepping = Some(stepping);
         if !stepping {
+            self.scene_group = CachedBindGroup::default();
             return;
         }
         let share = match seconds {

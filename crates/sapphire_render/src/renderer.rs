@@ -5095,7 +5095,7 @@ impl Renderer {
             self.checked_build(|renderer| {
                 renderer.post.build_color_vision(dichromacy, BuildOn::sources(renderer.edited_shaders))
             });
-            self.post.color_vision_draw(dichromacy)
+            self.post.color_vision_draw(dichromacy, self.color_vision_draw.take())
         });
         // Debug draw (M2 T1): a comparison while a frame has no lines.
         let lines = &packet.debug.lines;
@@ -5732,7 +5732,7 @@ impl Renderer {
             ref water_heights,
             ref mut screen_reflections,
             ref planar_reflection,
-            ref color_vision_draw,
+            ref mut color_vision_draw,
             ref frame_ran,
             ref mut measure,
             ref mut unseen,

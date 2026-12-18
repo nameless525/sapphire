@@ -357,6 +357,10 @@ fn disabling_bloom_releases_only_its_dormant_bindings() {
         PostParams { bloom: BloomParams { intensity: 1.0, ..BloomParams::default() }, ..passthrough() };
     post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));
     assert_eq!(post.bind_groups.prefilter.get(gpu.device(), None, &layout, &[&post.no_bloom]), &prefilter);
+    post.shed_bloom_levels(settings.bloom_levels - 1);
+    post.prepare(gpu.queue(), &enabled, None, (None, None), None, false, (0.0, false));
+    assert!(!post.bind_groups.prefilter.is_empty());
+    assert!(post.bind_groups.down[0].is_empty() && post.bind_groups.up[0].is_empty());
     post.prepare(gpu.queue(), &passthrough(), None, (None, None), None, false, (0.0, false));
     assert!(post.bind_groups.prefilter.is_empty());
     assert!(post.bind_groups.down.iter().all(super::CachedBindGroup::is_empty));

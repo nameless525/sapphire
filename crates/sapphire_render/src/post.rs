@@ -1527,12 +1527,19 @@ impl PostProcess {
     }
 
     /// What the colour-vision view draws `dichromacy` with, once [`Self::build_color_vision`] built it.
-    pub(crate) fn color_vision_draw(&self, dichromacy: Dichromacy) -> Option<ColorVisionDraw> {
+    pub(crate) fn color_vision_draw(
+        &self,
+        dichromacy: Dichromacy,
+        previous: Option<ColorVisionDraw>,
+    ) -> Option<ColorVisionDraw> {
+        let layout = &self.builder.layouts.one;
+        let cache = previous.filter(|old| &old.layout == layout).map(|old| old.cache).unwrap_or_default();
         Some(ColorVisionDraw {
             device: self.builder.device.clone(),
             pipeline: self.pipelines.get(Slot::ColorVision(dichromacy))?.clone(),
             shared: self.shared.clone(),
-            layout: self.builder.layouts.one.clone(),
+            layout: layout.clone(),
+            cache,
         })
     }
 
@@ -1765,6 +1772,14 @@ impl PostProcess {
             self.bind_groups.prefilter = CachedBindGroup::default();
             self.bind_groups.down = Default::default();
             self.bind_groups.up = Default::default();
+        } else {
+            // Each additional bloom level uses one down and one up group.
+            let pairs = (self.bloom_levels - self.shed_levels - 1) as usize;
+            self.bind_groups.down[pairs..].fill_with(Default::default);
+            self.bind_groups.up[pairs..].fill_with(Default::default);
+            if self.shaft_frame.is_some() {
+                self.bind_groups.up[0] = CachedBindGroup::default();
+            }
         }
         self.stats = PostStats {
             bloom_chain: self.bloom,
@@ -2292,6 +2307,7 @@ impl PostProcess {
             // Bends (M5 L6): the variant's distorted form, which reads the offsets, and the character mask apart
             // from what its composite reads as the plain one does, so it composites exactly as that.
             Some(offsets) => {
+                *composite = CachedBindGroup::default();
                 let slot = composite_slot.distorted().expect("a composite has a distorted form");
                 add_fullscreen(
                     graph,
@@ -2357,7 +2373,10 @@ impl PostProcess {
                     );
                     soft
                 }
-                None => scene,
+                None => {
+                    *backdrop = CachedBindGroup::default();
+                    scene
+                }
             };
             let none = Input::View(no_bloom);
             add_fullscreen(

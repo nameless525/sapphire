@@ -686,18 +686,24 @@ impl GraphDriver {
         self.teleports = other.teleports;
         self.springs_on = other.springs_on;
         self.authored_head_look = other.authored_head_look;
+        let compatible = self.player.pose().compatible_with(other.player.pose());
+        self.turn =
+            other.turn.as_ref().map(|turn| if compatible { turn.clone() } else { GroundTurn::default() });
         if let Some(look) = &mut self.authored_head_look
-            && !self.player.pose().compatible_with(other.player.pose())
+            && !compatible
         {
             look.reset();
         }
         match (&mut self.springs, &other.springs) {
-            (Some(springs), Some(old)) if self.player.pose().compatible_with(other.player.pose()) => {
-                springs.continue_from(old)
-            }
+            (Some(springs), Some(old)) if compatible => springs.continue_from(old),
             (springs, _) if !other.springs_on => *springs = None,
             _ => {}
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn turns_on_ground(&self) -> bool {
+        self.turn.is_some()
     }
 
     /// The teleports its springs have started over for, for tests.

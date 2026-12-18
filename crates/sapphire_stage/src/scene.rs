@@ -759,6 +759,9 @@ pub struct Scene {
     /// The ground IK casts for, and the blocks drawn for it, with `--ik on`.
     ik_ground: Option<Arc<PhysicsWorld>>,
     ik_blocks: Vec<Entity>,
+    ik_height: f32,
+    /// Additional scenery from `stand_blocks` survives a change of demonstration ground.
+    scenery_blocks: Vec<Entity>,
     /// What the character looks at, and how high it stands, with `--ik-look`.
     ik_look: Option<(IkLook, f32)>,
     /// Whether `Extract` writes poses: with `--skinned`, a posed character or the face rig, whose
@@ -1093,6 +1096,8 @@ impl Scene {
             aspect: 16.0 / 9.0,
             ik_ground: None,
             ik_blocks: Vec::new(),
+            ik_height: 0.0,
+            scenery_blocks: Vec::new(),
             ik_look: None,
             poses: skinned,
             bounds,
@@ -2301,18 +2306,9 @@ impl Scene {
     ) -> Result<IkDriver, String> {
         let ground = Arc::new(options.ground.world());
         let height = IkGround::stand(&ground, 0.0, 0.0);
-        let world = self.ecs.world_mut();
-        self.ik_blocks = options
-            .ground
-            .blocks()
-            .into_iter()
-            .map(|place| world.spawn((RenderMesh(block), RenderTransform(place))).id())
-            .collect();
-        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
-            transform.0 = Mat4::from_translation(Vec3::new(0.0, height, 0.0)) * transform.0;
-        }
-        world.resource_mut::<OrbitCamera>().raise_target(height);
-        self.ik_on(ground, options.look.map(|look| (look, height)), content, pose)
+        let driver = self.ik_on(ground, options.look.map(|look| (look, height)), content, pose)?;
+        self.set_demo_ground(block, options.ground.blocks(), height);
+        Ok(driver)
     }
 
     /// IK for the character, with `pose` a pose of it, casting in `ground`, looking at `look` for a
@@ -2357,17 +2353,23 @@ impl Scene {
         // The cook's none (no bodies) is no profile, as no file is.
         let driver = RagdollDriver::cooked(cooked, pose, ground.clone())?.ok_or_else(none)?;
         let height = IkGround::stand(&ground, 0.0, 0.0);
-        let world = self.ecs.world_mut();
-        self.ik_blocks = bed
-            .blocks()
-            .into_iter()
-            .map(|place| world.spawn((RenderMesh(block), RenderTransform(place))).id())
-            .collect();
-        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
-            transform.0 = Mat4::from_translation(Vec3::new(0.0, height, 0.0)) * transform.0;
-        }
-        world.resource_mut::<OrbitCamera>().raise_target(height);
+        self.set_demo_ground(block, bed.blocks(), height);
         Ok(driver)
+    }
+
+    fn set_demo_ground(&mut self, block: MeshHandle, places: Vec<Mat4>, height: f32) {
+        let world = self.ecs.world_mut();
+        for old in self.ik_blocks.drain(..) {
+            world.despawn(old);
+        }
+        for place in places {
+            self.ik_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
+        }
+        let rise = height - std::mem::replace(&mut self.ik_height, height);
+        if let Some(mut transform) = world.get_mut::<RenderTransform>(self.character) {
+            transform.0 = Mat4::from_translation(Vec3::Y * rise) * transform.0;
+        }
+        world.resource_mut::<OrbitCamera>().raise_target(rise);
     }
 
     /// Draws a stone block with `block` at each of `places`, each the transform of a unit box standing on its
@@ -2376,7 +2378,7 @@ impl Scene {
     pub fn stand_blocks(&mut self, block: MeshHandle, places: impl IntoIterator<Item = Mat4>) {
         let world = self.ecs.world_mut();
         for place in places {
-            self.ik_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
+            self.scenery_blocks.push(world.spawn((RenderMesh(block), RenderTransform(place))).id());
         }
     }
 
@@ -2402,7 +2404,7 @@ impl Scene {
 
     /// Sets the mesh the IK ground's blocks draw again: after GPU device loss.
     pub fn set_ik_block_mesh(&mut self, mesh: MeshHandle) {
-        for &block in &self.ik_blocks {
+        for &block in self.ik_blocks.iter().chain(&self.scenery_blocks) {
             self.ecs.world_mut().entity_mut(block).insert(RenderMesh(mesh));
         }
     }
@@ -6645,6 +6647,36 @@ mod tests {
             let mut graph = scene.ecs.world_mut().get_mut::<GraphDriver>(character).expect("a graph");
             graph.set_owner(61.0, true);
             assert_eq!(breathing(&mut scene), 0, "fallen");
+        }
+
+        #[test]
+        fn a_replacement_driver_inherits_ground_turns() {
+            let bytes = clip().to_cooked().unwrap();
+            let clip = Clip::read(&bytes).unwrap();
+            let table = ClipTable::new(0, [(GRAPH_CLIP, Some(clip))].into_iter());
+            let mut next = driver(&table);
+            next.continue_from(&driver(&table).with_ground_turn());
+            assert!(next.turns_on_ground());
+            next.continue_from(&driver(&table));
+            assert!(!next.turns_on_ground());
+        }
+
+        #[test]
+        fn changing_demo_ground_replaces_blocks_and_height() {
+            let block = MeshHandle::from_raw(4);
+            let mut changed = stage();
+            changed.stand_blocks(block, [Mat4::IDENTITY]);
+            changed.set_demo_ground(block, IkGround::Step.blocks(), 0.5);
+            let previous = changed.ik_blocks[0];
+            changed.set_demo_ground(block, IkGround::Slope.blocks(), 0.25);
+            let mut fresh = stage();
+            fresh.set_demo_ground(block, IkGround::Slope.blocks(), 0.25);
+            let place = |scene: &Scene| scene.world().get::<RenderTransform>(scene.character).unwrap().0;
+            assert!(place(&changed).abs_diff_eq(place(&fresh), 1e-6));
+            assert!(changed.camera().eye().abs_diff_eq(fresh.camera().eye(), 1e-6));
+            assert!(changed.world().get_entity(previous).is_err());
+            assert!(changed.world().get_entity(changed.scenery_blocks[0]).is_ok());
+            assert_eq!(changed.ik_blocks.len(), fresh.ik_blocks.len());
         }
 
         #[test]

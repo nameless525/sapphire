@@ -171,10 +171,24 @@ struct Simulator {
     booted: bool,
 }
 
-fn choose_simulator_or_fail() -> anyhow::Result<Simulator> {
+fn available_devices() -> anyhow::Result<DeviceList> {
     let json =
         workspace::output(Command::new("xcrun").args(["simctl", "list", "devices", "available", "--json"]))?;
-    let list: DeviceList = serde_json::from_str(&json).context("unexpected `simctl list` output")?;
+    serde_json::from_str(&json).context("unexpected `simctl list` output")
+}
+
+/// A private simulator gets a new UDID on each boot. Its model and installed runtime survive.
+pub(super) fn session_profile(udid: &str) -> anyhow::Result<String> {
+    let (runtime, _) = available_devices()?
+        .devices
+        .into_iter()
+        .find(|(_, devices)| devices.iter().any(|device| device.udid == udid))
+        .context("the private simulator has no runtime in `simctl list`")?;
+    Ok(format!("{PRIVATE_MODEL} {runtime}"))
+}
+
+fn choose_simulator_or_fail() -> anyhow::Result<Simulator> {
+    let list = available_devices()?;
     choose_simulator(&list).with_context(|| {
         format!(
             "no iOS {}.{}+ simulator is available; install a runtime with `xcodebuild -downloadPlatform iOS`",

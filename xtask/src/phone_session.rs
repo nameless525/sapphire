@@ -32,6 +32,7 @@
 //! Run it inside the device slot (`slot --device`): one simulator or emulator up on the machine at once.
 
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -121,56 +122,103 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
     }
 
     // A device of the session's own, dropped (deleted or stopped) at the end, or the phone named.
-    let (booted, id, phone) = match device {
+    let (booted, id) = match device {
         None => {
             let booted = platforms::boot(platform, &app, &bundle)?;
             let id = booted.id().to_owned();
-            (Some(booted), id, false)
+            (Some(booted), id)
         }
-        Some(id) => {
-            platforms::install_fresh(platform, &id, &app, &bundle)?;
-            let phone = platform == Platform::Ios || !platforms::is_emulator(&id)?;
-            (None, id, phone)
-        }
+        Some(id) => (None, id),
     };
+    let (phone, description) = platforms::session_device(platform, &id)?;
+    let replays = committed_replays()?;
+    let device = Device {
+        platform,
+        id,
+        phone,
+        key: fingerprint(description),
+        build: build_key(&bundle.path, &app, &testkit, &replays)?,
+    };
+    // Refuse an incompatible folder before uninstalling anything on a connected phone.
+    workspace::run(&mut device.command(&testkit, "check", &out, quick))?;
+    if booted.is_none() {
+        platforms::install_fresh(platform, &device.id, &app, &bundle)?;
+    }
     drop(bundle); // The device has its own copy now.
-    let ran = session(platform, &id, phone, &app, &testkit, &out, quick);
+    let ran = session(&device, &app, &testkit, &out, quick, &replays);
     drop(booted);
     ran?;
     eprintln!("the phone session's report: {}", out.join("report.md").display());
     Ok(())
 }
 
+struct Device {
+    platform: Platform,
+    id: String,
+    phone: bool,
+    key: String,
+    build: String,
+}
+
+impl Device {
+    fn command(&self, testkit: &Path, action: &str, out: &Path, quick: bool) -> Command {
+        let platform = self.platform;
+        let root = workspace::root();
+        let mut session = Command::new(testkit);
+        session.args(["phone", action, "--session"]).arg(root.join(SESSION));
+        session.arg("--probes").arg(root.join(bench_scale::PROBES)).arg("--out").arg(out);
+        session.args(["--os", if platform == Platform::Android { "android" } else { "ios" }]);
+        session.args(["--target", platform.name()]);
+        session.args(["--device-key", &self.key, "--build-key", &self.build]);
+        if self.phone {
+            session.arg("--phone");
+        }
+        if quick {
+            session.arg("--quick");
+        }
+        session
+    }
+}
+
+fn fingerprint(input: impl Hash) -> String {
+    let mut hasher = DefaultHasher::new();
+    input.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// A dirty checkout can produce different builds under the same commit key. Hash the actual APK
+/// or iOS executable and pack manifest, the testkit and the named replays while the bundle is held.
+fn build_key(bundle: &Path, app: &App, testkit: &Path, replays: &[PathBuf]) -> anyhow::Result<String> {
+    let mut command = Command::new("git");
+    command.args(["hash-object", "--no-filters", "--"]);
+    if bundle.is_dir() {
+        command.arg(bundle.join(&app.package)).arg(bundle.join("content").join(crate::release::MANIFEST));
+    } else {
+        command.arg(bundle);
+    }
+    let hashes = workspace::output(command.arg(testkit).args(replays))?;
+    Ok(fingerprint((bench_scale::commit_key()?, hashes, replays)))
+}
+
 /// Copies the replays onto the device and has the testkit take the session's readings there.
 fn session(
-    platform: Platform,
-    id: &str,
-    phone: bool,
+    device: &Device,
     app: &App,
     testkit: &Path,
     out: &Path,
     quick: bool,
+    replays: &[PathBuf],
 ) -> anyhow::Result<()> {
-    let replays = committed_replays()?;
-    let on_device = platforms::put_files(platform, id, app, &replays, REPLAYS)?;
+    let (platform, id) = (device.platform, device.id.as_str());
+    let on_device = platforms::put_files(platform, id, app, replays, REPLAYS)?;
     let found = platforms::log_buffer(platform, id).unwrap_or_else(|error| {
         eprintln!("warning: {id}'s log buffer's size unread, so it isn't put back: {error:#}");
         None
     });
     widen_log(platform, id);
     eprintln!("put {} replays on {id} in {on_device}", replays.len());
-    let root = workspace::root();
-    let mut session = Command::new(testkit);
-    session.args(["phone", "run", "--session"]).arg(root.join(SESSION));
-    session.arg("--probes").arg(root.join(bench_scale::PROBES)).arg("--out").arg(out);
-    session.args(["--os", if platform == Platform::Android { "android" } else { "ios" }]);
-    session.args(["--target", platform.name(), "--replays", &on_device]);
-    if phone {
-        session.arg("--phone");
-    }
-    if quick {
-        session.arg("--quick");
-    }
+    let mut session = device.command(testkit, "run", out, quick);
+    session.args(["--replays", &on_device]);
     let tool = std::env::current_exe().context("finding xtask's own executable, the session's tool")?;
     session.arg("--tool").arg(tool).args([
         "phone-session",

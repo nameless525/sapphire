@@ -14,12 +14,13 @@
 //!   reading that needs a phone's sensor, power or GPU counters says "not read here: needs a device" in its place:
 //!   the arms, the sittings (a minute each with `--quick`), the windows and the report are proved there, the
 //!   figures are the simulator's and decide nothing.
-//! - **The report** ([`report`]) is `report.md` beside every step's log and status and every device reading's
+//! - **The report** ([`Session::report`]) is `report.md` beside every step's log and status and every device reading's
 //!   file: each reading in the session's order, with its status, its figures where it has them, what it decides
 //!   and what it feeds. A reading the session didn't reach is marked missing, never left out.
 
 use std::fmt::Write as _;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
@@ -402,9 +403,99 @@ impl Sample {
     }
 }
 
+/// One target and the exact manifests used to plan and interpret its measurements.
+pub struct Session {
+    readings: PhoneSession,
+    probes: ScaleBench,
+    target: Target,
+    quick: bool,
+    inputs: String,
+}
+
+impl Session {
+    pub fn parse(session: &str, probes: &str, target: Target, quick: bool) -> Result<Self, String> {
+        if target.name.is_empty() || !target.name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err("--target needs a platform name".into());
+        }
+        let mut hash = DefaultHasher::new();
+        (session, probes).hash(&mut hash);
+        let inputs = format!(
+            "v1 {:?} {:?} phone={} quick={quick} manifests={:016x}",
+            target.os,
+            target.name,
+            target.phone,
+            hash.finish()
+        );
+        let probes = ScaleBench::parse(probes)?;
+        let readings = PhoneSession::parse(session, &probes)?;
+        Ok(Self { readings, probes, target, quick, inputs })
+    }
+
+    /// Only the first run can label an empty directory. Never adopt older, unverified logs.
+    /// Offline reports check the same inputs and keep the original device and build.
+    pub fn check(&self, out: &Path, keys: Option<(&str, &str)>) -> Result<(), String> {
+        use std::io::Write as _;
+        let path = out.join("phone.session");
+        let refuse = || {
+            format!(
+                "{} holds an unverified or different phone session (device, build, mode or manifests). Use a new --out folder",
+                out.display()
+            )
+        };
+        let valid = |key: &str| key.len() == 16 && key.bytes().all(|b| b.is_ascii_hexdigit());
+        if let Some((device, build)) = keys {
+            if !valid(device) || !valid(build) {
+                return Err("expected hexadecimal device and build fingerprints from xtask".into());
+            }
+            let stamp = format!("{}\ndevice={device} build={build}\n", self.inputs);
+            fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+            let mut files = fs::read_dir(out).map_err(|error| format!("{}: {error}", out.display()))?;
+            if files.next().is_none() {
+                return fs::File::create_new(&path)
+                    .and_then(|mut file| file.write_all(stamp.as_bytes()))
+                    .map_err(|error| format!("{}: {error}", path.display()));
+            }
+        }
+        let saved = fs::read_to_string(&path).map_err(|_| refuse())?;
+        let Some((inputs, source)) = saved.split_once('\n') else { return Err(refuse()) };
+        let Some((device, build)) =
+            source.strip_prefix("device=").and_then(|s| s.trim_end().split_once(" build="))
+        else {
+            return Err(refuse());
+        };
+        if inputs != self.inputs
+            || !valid(device)
+            || !valid(build)
+            || keys.is_some_and(|pair| pair != (device, build))
+        {
+            return Err(refuse());
+        }
+        Ok(())
+    }
+
+    /// Run only against a matching session, using xtask's local fingerprints.
+    pub fn run(
+        &self,
+        out: &Path,
+        device: &str,
+        build: &str,
+        tool: &[String],
+        replays: &str,
+    ) -> Result<Vec<String>, String> {
+        self.check(out, Some((device, build)))?;
+        run(&self.readings, &self.probes, &self.target, tool, replays, out, self.quick)
+    }
+
+    /// Regenerate the original session's report without a connected device.
+    pub fn report(&self, out: &Path) -> Result<String, String> {
+        self.check(out, None)?;
+        Ok(report(&self.readings, &self.probes, &self.target, out, self.quick))
+    }
+}
+
 /// Runs the session on `target` through `tool` into `out`, reading by reading, skipping steps whose status says
 /// they're complete, and writes `out/report.md`. Returns a line for each step that failed.
-pub fn run(
+fn run(
     session: &PhoneSession,
     probes: &ScaleBench,
     target: &Target,
@@ -420,7 +511,7 @@ pub fn run(
     let launch = |args: &[String]| {
         let mut command = Command::new(program);
         command.args(leading).arg("launch").arg("--").args(args);
-        let line = format!("{} launch -- {}", tool.join(" "), args.join(" "));
+        let line = format!("{} launch -- {}", target.name, args.join(" "));
         (command, line)
     };
     let mut failures = Vec::new();
@@ -655,13 +746,7 @@ pub fn standing(
 
 /// The report: a table of every reading's standing, then each reading in the session's order with what it
 /// decides, what it feeds, its steps' figures and files, and what only a phone reads for it.
-pub fn report(
-    session: &PhoneSession,
-    probes: &ScaleBench,
-    target: &Target,
-    out: &Path,
-    quick: bool,
-) -> String {
+fn report(session: &PhoneSession, probes: &ScaleBench, target: &Target, out: &Path, quick: bool) -> String {
     let mut text = String::new();
     let _ = writeln!(text, "# The phone session on {}\n", target.name);
     let device = if target.phone {
@@ -1251,6 +1336,39 @@ mod tests {
             }
         }
         assert!(reads[0].take("", &[], &file.join("missing"), true).is_err());
+        fs::remove_dir_all(&out).unwrap();
+    }
+
+    #[test]
+    fn resumes_and_reports_only_the_device_build_mode_and_manifests_that_ran() {
+        let out = std::env::temp_dir().join(format!("sapphire_phone_identity_{}", std::process::id()));
+        let session = include_str!("../../../bench/phone-session.ron");
+        let probes = include_str!("../../../bench/probes.ron");
+        let android = |phone| Target { os: Os::Android, phone, name: "android".into() };
+        let original = Session::parse(session, probes, android(false), true).unwrap();
+        let keys = ("1234567890abcdef", "fedcba0987654321");
+        fs::create_dir(&out).unwrap();
+        let old = out.join("unverified.log");
+        fs::write(&old, "").unwrap();
+        assert!(original.check(&out, Some(keys)).is_err());
+        assert!(original.report(&out).is_err());
+        fs::remove_file(old).unwrap();
+        original.check(&out, Some(keys)).unwrap();
+        original.check(&out, Some(keys)).unwrap();
+        assert!(original.report(&out).unwrap().contains("Android emulator"));
+        assert!(original.check(&out, Some((keys.1, keys.1))).is_err());
+        assert!(original.check(&out, Some((keys.0, keys.0))).is_err());
+        for other in [
+            Session::parse(session, probes, android(true), true),
+            Session::parse(session, probes, android(false), false),
+            Session::parse(session, probes, simulator(), true),
+            Session::parse(&format!("{session}\n"), probes, android(false), true),
+            Session::parse(session, &format!("{probes}\n"), android(false), true),
+        ] {
+            let other = other.unwrap();
+            assert!(other.check(&out, Some(keys)).is_err());
+            assert!(other.report(&out).is_err());
+        }
         fs::remove_dir_all(&out).unwrap();
     }
 

@@ -589,9 +589,15 @@ pub fn set_log_buffer(platform: Platform, device: &str, size: &str) -> anyhow::R
     }
 }
 
-/// Whether the Android device `serial` is the emulator rather than a phone (M6 X3).
-pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
-    android::is_emulator(serial)
+/// Whether the session runs on a phone, and what identifies it across installations.
+/// The caller fingerprints this local description before recording it.
+pub fn session_device(platform: Platform, id: &str) -> anyhow::Result<(bool, String)> {
+    match platform {
+        Platform::Ios => Ok((true, id.to_owned())),
+        Platform::IosSim => Ok((false, ios_sim::session_profile(id)?)),
+        Platform::Android => android::session_device(id),
+        _ => bail!("{platform} has no phone session"),
+    }
 }
 
 /// Whether the build hot reloads its content (the sandbox's `dev` feature, spec §5.10), so a

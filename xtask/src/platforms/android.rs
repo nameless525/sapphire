@@ -468,7 +468,7 @@ fn ring_size(answer: &str) -> Option<String> {
 
 /// Whether the device `serial` is an emulator, not a phone: its serial, or `ro.kernel.qemu` or `ro.boot.qemu`
 /// (newer emulator images may set only the second), for one reached by a TCP serial.
-pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
+fn is_emulator(serial: &str) -> anyhow::Result<bool> {
     if serial.starts_with("emulator-") {
         return Ok(true);
     }
@@ -479,6 +479,30 @@ pub fn is_emulator(serial: &str) -> anyhow::Result<bool> {
         }
     }
     Ok(false)
+}
+
+/// A TCP address or emulator port can name another device on the next run.
+pub(super) fn session_device(serial: &str) -> anyhow::Result<(bool, String)> {
+    let adb = Adb { program: adb()?, serial: serial.to_owned() };
+    let property = |name: &str| -> anyhow::Result<String> {
+        let value = workspace::output(adb.command().args(["shell", "getprop", name]))?;
+        let value = value.trim();
+        ensure!(!value.is_empty() && value != "unknown", "missing Android session property {name}");
+        Ok(value.to_owned())
+    };
+    let runtime = property("ro.build.fingerprint")?;
+    if !is_emulator(serial)? {
+        return Ok((true, format!("{} {runtime}", property("ro.serialno")?)));
+    }
+    let profile = property("ro.boot.qemu.avd_name").or_else(|_| -> anyhow::Result<String> {
+        let response = workspace::output(adb.command().args(["emu", "avd", "name"]))?;
+        let name = response.lines().next().context("the emulator has no AVD name")?;
+        ensure!(!name.is_empty() && !name.starts_with("KO") && name != "OK", "missing AVD name");
+        Ok(name.to_owned())
+    })?;
+    let size = workspace::output(adb.command().args(["shell", "wm", "size"]))?;
+    let density = workspace::output(adb.command().args(["shell", "wm", "density"]))?;
+    Ok((false, format!("{profile} {runtime} {size} {density}")))
 }
 
 /// Starts `app`'s activity with `args` and follows its logcat to the end ([`follow_logcat`]), giving it up

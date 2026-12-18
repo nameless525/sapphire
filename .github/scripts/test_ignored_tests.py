@@ -28,7 +28,7 @@ import subprocess
 import tomllib
 import unittest
 
-from test_ci_steps import ROOT, commands, names, runs, rust_functions
+from test_ci_steps import ROOT, commands, job_body, names, runs, rust_functions
 from test_flash_lanes import workspace
 
 TABLE = ROOT / ".github/ignored-tests.txt"
@@ -148,14 +148,31 @@ def package_of(path: str, dirs: dict[str, str]) -> str | None:
     return next((directory for directory in dirs.values() if path.startswith(directory + "/")), None)
 
 
+def has_dev(arguments: list[str]) -> bool:
+    """Check the shared dev feature the suites request for all selected packages."""
+    for index, token in enumerate(arguments):
+        flag, _, value = token.partition("=")
+        if flag in ("-F", "--features") and "dev" in re.split(r"[,\s]+", value or arguments[index + 1]):
+            return True
+    return "--all-features" in arguments
+
+
+DEV_LIBS = {"sapphire_sandbox", "sapphire_stage", "game_combat", "game_ui"}
+DEV_SANDBOX_TESTS = {"audio_link", "capture_sequence", "live_tuning", "replays", "terrain_link"}
+
+
 def app_builds(text: str, dirs: dict[str, str]) -> dict[str, set[str]]:
     """The App tests producer's builds: each `--test` target and the packages' directories it's built from."""
     built: dict[str, set[str]] = {}
-    job = "".join(re.findall(r"^  app-tests-build:\n((?:(?:    .*)?\n)*)", text, re.M))
-    for line in job.splitlines():
-        packages = [dirs[package] for package in re.findall(r"--package (\w+)", line)]
+    for line in commands(job_body(text, "app-tests-build")):
+        if not line.startswith("tests "):
+            continue
+        packages = re.findall(r"--package (\w+)", line)
         for target in re.findall(r"--test (\w+)", line):
-            built.setdefault(target, set()).update(packages)
+            for package in packages:
+                if package == "sapphire_sandbox" and target in DEV_SANDBOX_TESTS and not has_dev(shlex.split(line)):
+                    continue
+                built.setdefault(target, set()).add(dirs[package])
     return built
 
 
@@ -163,14 +180,34 @@ def gpu_shard_scopes(text: str, dirs: dict[str, str]) -> list[tuple[str, bool]]:
     """What the GPU tests' shards run: each built package's directory and whether its integration tests come too
     (`--tests`) or its library's alone (`--lib`). Every ignored test there is listed and run."""
     scopes = []
-    jobs = re.findall(r"^  gpu-tests-build:\n((?:(?:    .*)?\n)*)", text, re.M)
-    for line in "".join(jobs).splitlines():
-        if "cargo test" not in line or "--no-run" not in line:
+    for line in commands(job_body(text, "gpu-tests-build")):
+        if not line.startswith("cargo test ") or "--no-run" not in line:
             continue
         everything = " --tests " in f" {line} "
         for package in re.findall(r"--package (\w+)", line):
+            if package in DEV_LIBS and not has_dev(shlex.split(line)):
+                continue
             scopes.append((dirs[package], everything))
     return scopes
+
+
+def cargo_commands(text: str):
+    """Expand the WARP smoke tests' two positional arguments and stop at a tee pipeline."""
+    steps = commands(text)
+    for command in steps:
+        if not command.startswith("cargo ") or "ignored" not in command:
+            continue
+        tokens = shlex.split(command)
+        if "|" in tokens:
+            tokens = tokens[:tokens.index("|")]
+        if "$1" in tokens and "$2" in tokens:
+            for step in steps:
+                if step.startswith("live_edit "):
+                    _, target, name = shlex.split(step)
+                    bindings = {"$1": target, "$2": name}
+                    yield [bindings.get(token, token) for token in tokens]
+        else:
+            yield tokens
 
 
 def step_runs(
@@ -180,15 +217,12 @@ def step_runs(
     directories (None for the workspace), its targets (None for every one), its
     filters, what it skips and whether they're exact."""
     found = []
-    for command in commands(text):
-        if not command.startswith("cargo ") or "--ignored" not in command:
-            continue
-        tokens = shlex.split(command)
+    for tokens in cargo_commands(text):
         if "test" not in tokens or "--" not in tokens:
             continue
         split = tokens.index("--")
         cargo, rest = tokens[tokens.index("test") + 1:split], tokens[split + 1:]
-        if "--no-run" in cargo or "--ignored" not in rest or "--list" in rest:
+        if "--no-run" in cargo or not {"--ignored", "--include-ignored"}.intersection(rest) or "--list" in rest:
             continue
         packages, targets, filters, every = set(), set(), [], False
         excluded = set()
@@ -214,6 +248,13 @@ def step_runs(
                 targets.add("doc:*")
             elif not token.startswith("-"):
                 filters.append(token)
+        if not has_dev(cargo):
+            if dirs.get("sapphire_sandbox") in packages and targets & DEV_SANDBOX_TESTS:
+                targets -= DEV_SANDBOX_TESTS
+                if not targets:
+                    continue
+            if LIB in targets and any(dirs.get(package) in packages for package in DEV_LIBS):
+                continue
         skips = [rest[i + 1] for i, argument in enumerate(rest[:-1]) if argument == "--skip"]
         skips.extend(arg.split("=", 1)[1] for arg in rest if arg.startswith("--skip="))
         filters += [name for name in names(rest) if name not in skips]
@@ -483,6 +524,24 @@ class IgnoredTestsTests(unittest.TestCase):
         inactive = text.replace("--ignored", "")
         self.assertFalse(run_by_ci("game/game_app/tests/zone_trip.rs", "a_trip", inactive, dirs))
 
+    def test_dev_only_tests_need_the_feature_in_each_build(self):
+        dirs = package_dirs()
+        ci = CI.read_text()
+        sandbox, combat = dirs["sapphire_sandbox"], dirs["game_combat"]
+        self.assertIn(sandbox, app_builds(ci, dirs)["live_tuning"])
+        self.assertNotIn("live_tuning", app_builds(ci.replace("--features dev", ""), dirs))
+        for job, path, test in [
+            ("golden-build-windows", f"{sandbox}/tests/audio_link.rs",
+             "a_pushed_cue_plays_at_the_next_start_and_a_playing_voice_plays_on"),
+            ("nightly-metal", f"{sandbox}/tests/audio_link.rs",
+             "a_disk_recook_reaches_the_same_mixer_as_a_push"),
+            ("nightly-metal", f"{combat}/src/fight/content_tests.rs",
+             "fight::content_tests::every_look_of_the_heroine_stands_the_same_fight"),
+        ]:
+            body = job_body(ci, job)
+            self.assertTrue(run_by_ci(path, test, body, dirs), job)
+            self.assertFalse(run_by_ci(path, test, body.replace("--features dev", ""), dirs), job)
+
     def test_gpu_shards_run_each_package_built_for_their_backend(self):
         dirs = package_dirs()
         reached = ci_workflows()
@@ -496,6 +555,8 @@ class IgnoredTestsTests(unittest.TestCase):
                     selected.update(set(shlex.split(command)) & set(dirs.values()))
             self.assertTrue(built, workflow.name)
             self.assertEqual(selected, built, workflow.name)
+            no_dev = gpu_shard_scopes(text.replace("--features dev", ""), dirs)
+            self.assertNotEqual(selected, {directory for directory, _ in no_dev}, workflow.name)
 
     def test_dispatch_is_manual_but_schedules_and_reachable_calls_are_automatic(self):
         job = "jobs:\n  tests:\n    steps:\n      - run: cargo test -p p --lib -- --ignored\n"

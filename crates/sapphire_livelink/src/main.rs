@@ -425,6 +425,25 @@ fn shader_batch(dir: &Path, accepted: &[String]) -> anyhow::Result<Item> {
     Ok(Item::Shaders(files))
 }
 
+/// A save may move the directory away while we enumerate it. Keep document and
+/// pack pushes moving and try the whole batch again after a delay.
+fn queue_shaders(dir: &Path, accepted: &[String], items: &mut VecDeque<Item>) -> Option<Stopwatch> {
+    items.retain(|item| !matches!(item, Item::Shaders(_)));
+    if accepted.is_empty() {
+        return None;
+    }
+    match shader_batch(dir, accepted) {
+        Ok(batch) => {
+            items.push_back(batch);
+            None
+        }
+        Err(error) => {
+            eprintln!("scanning {}: {error:#}. Retrying shaders.", dir.display());
+            Some(Stopwatch::start())
+        }
+    }
+}
+
 /// The current session chooses which changes become pushes. Keep the watcher itself alive
 /// across reconnects: it reuses directory IDs and keeps saves queued while we wait for a peer.
 struct Subscriptions {
@@ -471,7 +490,7 @@ impl Subscriptions {
 
     /// Discard pending saves for inputs the new app doesn't take. Pick up new inputs saved
     /// during the disconnect before their directories were watched.
-    fn reconcile(&self, previous: &Self, items: &mut VecDeque<Item>, since: u64) -> anyhow::Result<()> {
+    fn reconcile(&self, previous: &Self, items: &mut VecDeque<Item>, since: u64) -> anyhow::Result<bool> {
         let changed = |path: &Path| {
             path.metadata()
                 .and_then(|meta| meta.modified())
@@ -492,9 +511,6 @@ impl Subscriptions {
                 false
             }
         });
-        if shaders && !self.shader_files.is_empty() {
-            items.push_back(shader_batch(&sources::shader_dir(), &self.shader_files)?);
-        }
         for doc in &self.documents {
             if !previous.documents.contains(doc) && changed(&doc.2) {
                 items.push_back(Item::watched(&doc.2));
@@ -505,7 +521,7 @@ impl Subscriptions {
         {
             items.extend(packs_in(dir)?.into_iter().filter(|path| changed(path)).map(Item::Pack));
         }
-        Ok(())
+        Ok(shaders)
     }
 }
 
@@ -532,7 +548,10 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
     let mut items = VecDeque::new();
     let mut since = sapphire_time::calendar_seconds();
     let mut retry = None;
+    let mut shader_retry: Option<Stopwatch> = None;
     loop {
+        let mut shaders_changed =
+            shader_retry.as_ref().is_some_and(|timer| timer.elapsed() >= Duration::from_secs(1));
         // Notice a restart even when the next edit belongs only to the replacement app.
         if !client.is_closed() && heartbeat.elapsed() >= Duration::from_secs(1) {
             if client.status().is_ok() {
@@ -546,7 +565,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             print_status(&status);
             let next = Subscriptions::install(&mut watcher, content, &extra, &status)?;
             items.extend(moves.drain());
-            next.reconcile(&active, &mut items, since)?;
+            shaders_changed |= next.reconcile(&active, &mut items, since)?;
             if items.front() != retry.as_ref() {
                 retry = None;
             }
@@ -559,7 +578,6 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
         for error in events.errors {
             eprintln!("watching: {error}");
         }
-        let mut shaders_changed = false;
         for changed in events.changed {
             let name = Path::new(&changed.name);
             let extension = name.extension().and_then(|extension| extension.to_str());
@@ -589,13 +607,15 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             }
         }
         if shaders_changed {
-            items.retain(|item| !matches!(item, Item::Shaders(_)));
-            items.push_back(shader_batch(&shader_dir, &active.shader_files)?);
+            shader_retry = queue_shaders(&shader_dir, &active.shader_files, &mut items);
         }
         while let Some(item) = items.pop_front() {
             let retried = retry.take().as_ref() == Some(&item);
             if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
                 eprintln!("error: {error:#}");
+                if matches!(item, Item::Shaders(_)) && error.is::<std::io::Error>() {
+                    shader_retry = Some(Stopwatch::start());
+                }
                 if client.is_closed() {
                     // The next pass checks the whole queue against the new session before retrying.
                     if !retried {
@@ -886,6 +906,24 @@ mod tests {
             [Item::Document(extra), Item::Document(sources::repository_file(cues)), Item::Pack(mobile)]
         );
         drop(watcher);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_shader_scan_keeps_documents_and_retries_the_whole_batch() {
+        let dir = std::env::temp_dir().join(format!("sapphire_livelink_retry_{}", std::process::id()));
+        let accepted = vec![String::from("a.wgsl"), String::from("b.wgsl")];
+        let doc = Item::Document(dir.join("move.ron"));
+        let mut items = VecDeque::from([Item::Shaders(vec![dir.join("a.wgsl")]), doc.clone()]);
+        assert!(queue_shaders(&dir, &accepted, &mut items).is_some());
+        assert_eq!(items.front(), Some(&doc));
+        assert_eq!(items.len(), 1);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in &accepted {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        assert!(queue_shaders(&dir, &accepted, &mut items).is_none());
+        assert_eq!(items, [doc, Item::Shaders(vec![dir.join("a.wgsl"), dir.join("b.wgsl")])]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

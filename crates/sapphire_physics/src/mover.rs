@@ -8,7 +8,7 @@
 
 use glam::Vec3;
 
-use crate::narrow::GRAZE;
+use crate::narrow::{GRAZE, SweepMode};
 use crate::query::{Penetration, Selector, ShapeHit, shape_hit};
 use crate::shape::{Pose, Shape};
 use crate::stats::Counters;
@@ -115,22 +115,57 @@ impl PhysicsWorld {
         motion: Vec3,
         options: &MoveOptions,
     ) -> Result<MoveOutcome, WorldError> {
+        self.move_body(id, motion, options, false)
+    }
+
+    /// Playback of recordings made before sweeps included the skin. The original
+    /// sweep looked four skins past the motion and backed off along the hit normal.
+    pub fn move_and_collide_legacy(
+        &mut self,
+        id: BodyId,
+        motion: Vec3,
+        options: &MoveOptions,
+    ) -> Result<MoveOutcome, WorldError> {
+        self.move_body(id, motion, options, true)
+    }
+
+    fn move_body(
+        &mut self,
+        id: BodyId,
+        motion: Vec3,
+        options: &MoveOptions,
+        legacy: bool,
+    ) -> Result<MoveOutcome, WorldError> {
         profiling::scope!("PhysicsWorld::move_and_collide");
         let slot = self.body_slot(id).map_err(|_| WorldError::UnknownBody(id))?;
         let body = self.bodies[slot];
-        if matches!(body.shape, Shape::Box { .. }) {
-            return Err(WorldError::CannotMove(id));
-        }
         let total = motion.length();
         let skin = options.skin.max(0.0);
+        // Sweep the clearance itself. At a shallow approach the actual contact can be far
+        // beyond the end of the motion, or miss a rounded corner entirely.
+        let margin = if legacy { 0.0 } else { skin };
+        // Contact within the motion threshold of the endpoint still ends a descent.
+        let extension = if legacy { 4.0 * skin } else { MIN_MOTION };
+        let mut clearance = body.shape;
+        let body_radius = match &mut clearance {
+            Shape::Box { .. } => return Err(WorldError::CannotMove(id)),
+            Shape::Sphere { radius } | Shape::Capsule { radius, .. } => {
+                let original = *radius;
+                *radius += margin;
+                original
+            }
+        };
         if !motion.is_finite()
             || !total.is_finite()
             || !options.skin.is_finite()
-            || !(total + 4.0 * skin).is_finite()
+            || !(total + extension + 2.0 * margin).is_finite()
+            || !clearance.is_valid()
             || !(body.pose.position + motion).is_finite()
         {
             return Err(WorldError::InvalidBody(id));
         }
+        let clearance = clearance.to_convex();
+        let mode = if legacy { SweepMode::Blocking } else { SweepMode::Clearance { body_radius } };
         Counters::add(&self.counters.moves, 1);
 
         let selector = Selector::Mover { id, groups: body.groups };
@@ -188,24 +223,25 @@ impl PhysicsWorld {
             sweeps_made += 1;
             let direction = remaining / length;
             let at = with_position(&body.parry_pose, position);
-            // A little past the motion, so a surface just beyond it still holds the skin.
-            let reach = length + 4.0 * skin;
-            let Some((target, hit)) = self.first_sweep(&body.convex, &at, direction, reach, selector, true)
-            else {
+            let bounds = clearance.aabb(&at);
+            if !bounds.mins.is_finite() || !bounds.maxs.is_finite() {
+                return Err(WorldError::InvalidBody(id));
+            }
+            let contact = self.first_sweep(&clearance, &at, direction, length + extension, selector, mode);
+            let Some((target, hit, advance)) = contact.and_then(|(target, hit)| {
+                let advance = if legacy {
+                    let approach = (-direction.dot(hit.normal)).max(GRAZE);
+                    (hit.distance - skin / approach).max(0.0)
+                } else {
+                    hit.distance.min(length)
+                };
+                (!legacy || advance < length).then_some((target, hit, advance))
+            }) else {
                 position += remaining;
                 remaining = Vec3::ZERO;
                 break;
             };
 
-            // The skin is a gap along the normal, so at an angle it takes more of the path.
-            let approach = (-direction.dot(hit.normal)).max(GRAZE);
-            let advance = (hit.distance - skin / approach).clamp(0.0, length);
-            if advance >= length {
-                // The surface lies past the motion: only the skin's reach found it.
-                position += remaining;
-                remaining = Vec3::ZERO;
-                break;
-            }
             position += direction * advance;
             remaining -= direction * advance;
             travelled += advance;
@@ -215,13 +251,26 @@ impl PhysicsWorld {
                 normal: hit.normal,
                 point: hit.point,
                 fraction: if total > 0.0 { (travelled / total).min(1.0) } else { 0.0 },
+                // Starting within the skin alone is never a physical overlap.
                 started_overlapping: hit.overlapping,
             };
             outcome.hit_count += 1;
 
             if sweep_index + 1 < sweeps {
-                remaining = slide(remaining, hit.normal, last_normal);
-                last_normal = Some(hit.normal);
+                // An axis of unit magnitude leaves no other component in a unit
+                // normal. On a head-on impact GJK's residual bits can introduce
+                // metres of sideways movement at high speed. Project onto the
+                // resolved axis, keeping any actual tangent in the motion.
+                let normal = if !legacy
+                    && direction.dot(hit.normal) <= -1.0
+                    && hit.normal.abs().max_element() == 1.0
+                {
+                    hit.normal.trunc()
+                } else {
+                    hit.normal
+                };
+                remaining = slide(remaining, normal, last_normal);
+                last_normal = Some(normal);
             }
         }
 
@@ -264,7 +313,8 @@ impl PhysicsWorld {
         let selector = Selector::Mover { id, groups: body.groups };
         let start = with_position(&body.parry_pose, position);
         Counters::add(&self.counters.shape_casts, 1);
-        let hit = self.first_sweep(&body.convex, &start, direction, max_distance, selector, true);
+        let hit =
+            self.first_sweep(&body.convex, &start, direction, max_distance, selector, SweepMode::Blocking);
         Ok(hit.map(|(target, sweep)| shape_hit(target, sweep, max_distance)))
     }
 }

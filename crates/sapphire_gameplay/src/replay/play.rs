@@ -1043,9 +1043,17 @@ mod tests {
     fn legacy_replay_keeps_the_exact_unconfigured_path() {
         let (current, recorded) = record(30, sweep());
         assert!(current.exact_timing());
+        let mut now = Player::new(current.clone(), &SCENARIOS).unwrap();
+        now.run_to_end();
+        assert_eq!(now.finish().trail, recorded.trail);
+
+        let (mut sim, _) = melee().start(current.config()).unwrap();
+        sim.insert_resource(crate::simulation::LegacyTiming);
+        let mut historical = Tracked::new(sim, current.ticks());
         let mut recorder =
             Recorder::new(current.scenario(), current.config(), current.tables_hash()).unwrap();
         for actions in current.actions() {
+            historical.step(&actions);
             recorder.push(&actions).unwrap();
         }
         let replay = recorder.finish();
@@ -1056,7 +1064,8 @@ mod tests {
         .unwrap();
         assert!(player.simulation().world().contains_resource::<crate::simulation::LegacyTiming>());
         player.run_to_end();
-        assert_eq!(player.finish().trail, recorded.trail);
+        assert_eq!(player.finish().trail, historical.trail);
+        assert_ne!(historical.trail, recorded.trail, "clearance changes this run");
     }
 
     #[test]

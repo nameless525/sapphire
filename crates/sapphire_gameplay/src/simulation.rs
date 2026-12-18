@@ -107,7 +107,8 @@ pub struct SimRng(pub Pcg32);
 
 /// Replays recorded before the format 5 exact-timing flag used a whole-tick recovery
 /// estimate, rounded sweep angles, truncated cinematic compensation and the original
-/// navigation, climbing and swimming rules. Live simulations never install this resource.
+/// navigation, climbing, swimming and movement clearance rules. Live simulations
+/// never install this resource.
 #[derive(Resource)]
 pub(crate) struct LegacyTiming;
 

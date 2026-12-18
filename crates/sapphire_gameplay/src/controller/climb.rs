@@ -90,7 +90,7 @@
 
 use sapphire_math::{Vec2, Vec3, det};
 use sapphire_physics::{
-    BodyId, Group, GroupMask, HitTarget, MoveOptions, PhysicsWorld, Pose, QueryFilter, RayHit, WorldError,
+    BodyId, Group, GroupMask, HitTarget, PhysicsWorld, Pose, QueryFilter, RayHit, WorldError,
 };
 use sapphire_time::{SimDuration, TICK_SECONDS};
 
@@ -270,6 +270,7 @@ enum Carried {
 }
 
 struct Climb<'a> {
+    legacy: bool,
     world: &'a mut PhysicsWorld,
     body: BodyId,
     profile: &'a ResolvedProfile,
@@ -279,8 +280,7 @@ struct Climb<'a> {
 impl Climb<'_> {
     fn sweep(&mut self, motion: Vec3) -> Result<(Vec3, Option<(HitTarget, Vec3)>), WorldError> {
         *self.casts += 1;
-        let options = MoveOptions { skin: self.profile.authored().skin, max_sweeps: 1 };
-        let outcome = self.world.move_and_collide(self.body, motion, &options)?;
+        let outcome = super::step::sweep(self.world, self.body, motion, self.profile, self.legacy)?;
         Ok((outcome.position, outcome.hits().first().map(|hit| (hit.target, hit.normal))))
     }
 
@@ -559,6 +559,7 @@ pub(super) fn step(
     stick: Vec2,
     delta: SimDuration,
     casts: &mut u32,
+    legacy: bool,
 ) -> Result<Option<SimDuration>, WorldError> {
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
     if super::tires(state, profile, delta) {
@@ -567,7 +568,7 @@ pub(super) fn step(
     let start = pose.position;
     let dt = delta.as_secs_f32();
     let reading = read(stick, &hold);
-    let mut climb = Climb { world, body, profile, casts };
+    let mut climb = Climb { world, body, profile, casts, legacy };
     let center = match hold.turn {
         Some(mut turn) => {
             if reading.latched == Vec2::ZERO {

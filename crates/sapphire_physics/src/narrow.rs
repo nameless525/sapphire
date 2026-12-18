@@ -109,6 +109,15 @@ impl Core {
     }
 }
 
+/// Queries report even a separating contact. Bodies pass those contacts and
+/// may include a clearance radius beyond the one used to report overlaps.
+#[derive(Clone, Copy)]
+pub(crate) enum SweepMode {
+    Query,
+    Blocking,
+    Clearance { body_radius: f32 },
+}
+
 /// One sweep's result, in world space.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Sweep {
@@ -160,7 +169,7 @@ fn measure(target: &Core, relative: &ParryPose, mover: &Core, max_distance: f32,
 }
 
 /// Sweeps `mover`, starting at `mover_pose` along the unit vector `direction`, against `target`, for
-/// up to `max_distance`. `separating_passes` lets a body overlapping or touching something move away
+/// up to `max_distance`. A body overlapping or touching something may move away
 /// from it; a query still reports what it starts inside, whichever way it's headed.
 pub(crate) fn sweep(
     target: &Core,
@@ -169,11 +178,18 @@ pub(crate) fn sweep(
     mover_pose: &ParryPose,
     direction: Vec3,
     max_distance: f32,
-    separating_passes: bool,
+    mode: SweepMode,
 ) -> Option<Sweep> {
+    let separating_passes = !matches!(mode, SweepMode::Query);
     let local_direction = target_pose.rotation.inverse() * direction;
     let mut relative = target_pose.inv_mul(mover_pose);
     let radii = target.radius() + mover.radius();
+    // Compare the original radii directly. Subtracting the margin from
+    // a rounded sum could turn an exact touch into an overlap.
+    let physical_radii = match mode {
+        SweepMode::Clearance { body_radius } => target.radius() + body_radius,
+        _ => radii,
+    };
     let mut travelled = 0.0;
     let mut start = relative.translation.try_normalize().unwrap_or(Vec3::X);
     let mut last_hit = None;
@@ -204,7 +220,14 @@ pub(crate) fn sweep(
                 let on_surface = on_target + normal * target.radius();
                 last_hit = Some((on_surface, normal));
                 start = normal;
-                if gap < TOUCHING {
+                // A shallow start across a positive gap still needs a sweep.
+                // Rounding the travel to zero would make the order of nearby
+                // triangles decide the slide and misplace the contact point.
+                let shallow_start = step == 0
+                    && matches!(mode, SweepMode::Clearance { .. })
+                    && gap > 0.0
+                    && approach <= MIN_CORRECTED_APPROACH;
+                if gap < TOUCHING && !shallow_start {
                     let overlapping = step == 0 && gap < 0.0;
                     if !closing && (separating_passes || gap > 0.0) {
                         return None;
@@ -217,7 +240,13 @@ pub(crate) fn sweep(
                     if corrected > max_distance {
                         return None;
                     }
-                    return Some(world_sweep(target_pose, corrected, on_surface, normal, overlapping));
+                    return Some(world_sweep(
+                        target_pose,
+                        corrected,
+                        on_surface,
+                        normal,
+                        step == 0 && distance < physical_radii,
+                    ));
                 }
                 // The gap can't shrink past here if it has stopped closing: it's convex.
                 if !closing {
@@ -568,14 +597,15 @@ mod tests {
         let target = cube(Vec3::ONE);
         let at = ParryPose::IDENTITY;
         let start = pose_at(0.0, 1.65, 0.0);
-        let hit =
-            sweep(&target, &at, &capsule(), &start, Vec3::NEG_Y, 5.0, true).expect("moving in is blocked");
+        let hit = sweep(&target, &at, &capsule(), &start, Vec3::NEG_Y, 5.0, SweepMode::Blocking)
+            .expect("moving in is blocked");
         assert_eq!(hit.distance, 0.0);
         assert!(hit.overlapping);
         assert_near(hit.normal, Vec3::Y);
         // Moving out isn't, for a body; a query still reports what it started in.
-        assert!(sweep(&target, &at, &capsule(), &start, Vec3::Y, 5.0, true).is_none());
-        let hit = sweep(&target, &at, &capsule(), &start, Vec3::Y, 5.0, false).expect("a query reports it");
+        assert!(sweep(&target, &at, &capsule(), &start, Vec3::Y, 5.0, SweepMode::Blocking).is_none());
+        let hit = sweep(&target, &at, &capsule(), &start, Vec3::Y, 5.0, SweepMode::Query)
+            .expect("a query reports it");
         assert!(hit.overlapping);
     }
 
@@ -598,7 +628,7 @@ mod tests {
         let at = pose_at(3.0, 0.0, 0.0);
         let mover = Shape::Capsule { half_height: 1.0, radius: 0.5 }.to_convex().core();
         for x in [0.0, 2.0, 2.4, 2.47, 2.48, 2.485, 2.489, 2.4899] {
-            let hit = sweep(&wall, &at, &mover, &pose_at(x, 0.0, 0.0), Vec3::X, 3.0, true)
+            let hit = sweep(&wall, &at, &mover, &pose_at(x, 0.0, 0.0), Vec3::X, 3.0, SweepMode::Blocking)
                 .unwrap_or_else(|| panic!("a sweep from x = {x} must hit"));
             assert!((hit.distance - (2.49 - x)).abs() < 1e-4, "from {x}: {}", hit.distance);
             assert_near(hit.normal, Vec3::NEG_X);
@@ -640,11 +670,16 @@ mod tests {
             let exact = (height - half_thickness - radius) / approach;
 
             let at = ParryPose::from_parts(center, rotation);
-            let hit =
-                sweep(&wall, &at, &mover, &ParryPose::from_translation(start), direction, 1000.0, false)
-                    .unwrap_or_else(|| {
-                        panic!("case {case}: {height} m up, at a cosine of {approach}: no hit")
-                    });
+            let hit = sweep(
+                &wall,
+                &at,
+                &mover,
+                &ParryPose::from_translation(start),
+                direction,
+                1000.0,
+                SweepMode::Query,
+            )
+            .unwrap_or_else(|| panic!("case {case}: {height} m up, at a cosine of {approach}: no hit"));
             assert!(
                 hit.normal.dot(face) > 0.999 && (hit.distance - exact).abs() < 0.02,
                 "case {case}: {height} m up: stopped at {}, not {exact}, facing {}",
@@ -660,9 +695,12 @@ mod tests {
         let target = Core::point(0.5);
         let mover = Core::point(0.5);
         let at = ParryPose::IDENTITY;
-        assert!(sweep(&target, &at, &mover, &pose_at(-5.0, 1.001, 0.0), Vec3::X, 10.0, false).is_none());
-        let hit =
-            sweep(&target, &at, &mover, &pose_at(-5.0, 0.999, 0.0), Vec3::X, 10.0, false).expect("a hit");
+        assert!(
+            sweep(&target, &at, &mover, &pose_at(-5.0, 1.001, 0.0), Vec3::X, 10.0, SweepMode::Query)
+                .is_none()
+        );
+        let hit = sweep(&target, &at, &mover, &pose_at(-5.0, 0.999, 0.0), Vec3::X, 10.0, SweepMode::Query)
+            .expect("a hit");
         // √(1 − 0.999²) ≈ 0.0447 short of passing overhead. A stop this glancing counts as touching
         // up to `TOUCHING / 0.0447`, about 2 mm, early: never late.
         let exact = 5.0 - 0.0447;
@@ -676,8 +714,8 @@ mod tests {
         let start = pose_at(5.0, 0.0, 0.0);
         let mover = Core::point(0.5);
         // The face is 4 away, the sphere's surface reaching it after 3.5.
-        assert!(sweep(&target, &at, &mover, &start, Vec3::NEG_X, 3.0, false).is_none());
-        let hit = sweep(&target, &at, &mover, &start, Vec3::NEG_X, 4.0, false).expect("a hit");
+        assert!(sweep(&target, &at, &mover, &start, Vec3::NEG_X, 3.0, SweepMode::Query).is_none());
+        let hit = sweep(&target, &at, &mover, &start, Vec3::NEG_X, 4.0, SweepMode::Query).expect("a hit");
         assert!((hit.distance - 3.5).abs() < 1e-4, "{}", hit.distance);
     }
 }

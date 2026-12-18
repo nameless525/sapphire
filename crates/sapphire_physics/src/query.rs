@@ -10,7 +10,7 @@ use parry3d::query::{self, Ray, RayCast, RayIntersection};
 use parry3d::shape::{FeatureId, Shape as ParryShape, TriMesh, Triangle};
 use sapphire_colliders::{CollisionGroups, Group, GroupMask};
 
-use crate::narrow::{self, Contact, Core, Sweep};
+use crate::narrow::{self, Contact, Core, Sweep, SweepMode};
 use crate::shape::{Convex, Pose, Shape};
 use crate::stats::Counters;
 use crate::world::{BodyEntry, BodyId, ColliderId, HitTarget, PhysicsWorld, StaticEntry, StaticGeometry};
@@ -499,7 +499,7 @@ impl PhysicsWorld {
         Counters::add(&self.counters.shape_casts, 1);
         let direction = direction.try_normalize()?;
         let (convex, start) = query_shape(shape, pose)?;
-        self.first_sweep(&convex, &start, direction, max_distance, Selector::Query(*filter), false)
+        self.first_sweep(&convex, &start, direction, max_distance, Selector::Query(*filter), SweepMode::Query)
             .map(|(target, sweep)| shape_hit(target, sweep, max_distance))
     }
 
@@ -549,7 +549,9 @@ impl PhysicsWorld {
             }
             tests += 1;
             let target = HitTarget::Static(entry.id);
-            if let Some(sweep) = entry.sweep(&convex, &start, direction, max_distance, false, &mut tests) {
+            if let Some(sweep) =
+                entry.sweep(&convex, &start, direction, max_distance, SweepMode::Query, &mut tests)
+            {
                 keep(shape_hit(target, sweep, max_distance));
             }
         }
@@ -566,7 +568,7 @@ impl PhysicsWorld {
                 &start,
                 direction,
                 max_distance,
-                false,
+                SweepMode::Query,
             ) {
                 keep(shape_hit(HitTarget::Body(body.id), sweep, max_distance));
             }
@@ -648,7 +650,7 @@ impl PhysicsWorld {
         direction: Vec3,
         max_distance: f32,
         selector: Selector,
-        separating_passes: bool,
+        mode: SweepMode,
     ) -> Option<(HitTarget, Sweep)> {
         let tests = Cell::new(0u32);
         if !valid_range(max_distance) {
@@ -670,7 +672,7 @@ impl PhysicsWorld {
                         return None;
                     }
                     let mut count = tests.get() + 1;
-                    let sweep = entry.sweep(mover, start, direction, best, separating_passes, &mut count);
+                    let sweep = entry.sweep(mover, start, direction, best, mode, &mut count);
                     tests.set(count);
                     sweep.map(LeafSweep)
                 },
@@ -689,7 +691,7 @@ impl PhysicsWorld {
             let target = body.convex.core();
             let core = mover.core();
             if let Some(sweep) =
-                narrow::sweep(&target, &body.parry_pose, &core, start, direction, reach, separating_passes)
+                narrow::sweep(&target, &body.parry_pose, &core, start, direction, reach, mode)
                 && sweep.distance < reach
             {
                 reach = sweep.distance;
@@ -770,24 +772,18 @@ impl StaticEntry {
         start: &ParryPose,
         direction: Vec3,
         reach: f32,
-        separating_passes: bool,
+        mode: SweepMode,
         tests: &mut u32,
     ) -> Option<Sweep> {
         match &self.geometry {
-            StaticGeometry::Convex(convex) => narrow::sweep(
-                &convex.core(),
-                &self.pose,
-                &mover.core(),
-                start,
-                direction,
-                reach,
-                separating_passes,
-            ),
+            StaticGeometry::Convex(convex) => {
+                narrow::sweep(&convex.core(), &self.pose, &mover.core(), start, direction, reach, mode)
+            }
             StaticGeometry::Mesh(mesh) => {
-                sweep_mesh(mesh, &self.pose, mover, start, direction, reach, separating_passes, tests)
+                sweep_mesh(mesh, &self.pose, mover, start, direction, reach, mode, tests)
             }
             StaticGeometry::Field(field) => {
-                field.sweep(&self.pose, mover, start, direction, reach, separating_passes, tests)
+                field.sweep(&self.pose, mover, start, direction, reach, mode, tests)
             }
         }
     }
@@ -839,7 +835,7 @@ fn sweep_mesh(
     start: &ParryPose,
     direction: Vec3,
     reach: f32,
-    separating_passes: bool,
+    mode: SweepMode,
     tests: &mut u32,
 ) -> Option<Sweep> {
     let local_start = mesh_pose.inv_mul(start);
@@ -854,16 +850,8 @@ fn sweep_mesh(
         |triangle, best| {
             count.set(count.get() + 1);
             let triangle = Core::triangle(mesh.triangle(triangle));
-            narrow::sweep(
-                &triangle,
-                &ParryPose::IDENTITY,
-                &core,
-                &local_start,
-                local_direction,
-                best,
-                separating_passes,
-            )
-            .map(LeafSweep)
+            narrow::sweep(&triangle, &ParryPose::IDENTITY, &core, &local_start, local_direction, best, mode)
+                .map(LeafSweep)
         },
     );
     *tests = count.get();

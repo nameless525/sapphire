@@ -166,6 +166,7 @@ pub fn world() -> PhysicsWorld {
 
 /// One step's script: motion, and the buffers its queries fill.
 pub struct Script {
+    legacy: bool,
     rng: Rng,
     velocity: [Vec3; 2],
     hits: [ShapeHit; 4],
@@ -175,6 +176,7 @@ pub struct Script {
 impl Default for Script {
     fn default() -> Self {
         Self {
+            legacy: false,
             rng: Rng(0xCAFE_F00D),
             velocity: [Vec3::ZERO; 2],
             hits: [ShapeHit::NONE; 4],
@@ -227,6 +229,11 @@ fn write_shape_hit(hit: &ShapeHit, log: &mut dyn FnMut(&[u8])) {
 }
 
 impl Script {
+    /// Replay the original script with the historical four-skin lookahead.
+    pub fn legacy() -> Self {
+        Self { legacy: true, ..Self::default() }
+    }
+
     /// Runs step `tick`: two moves, the hurtboxes following them, then 8 rays, 6 shape casts and 6
     /// overlaps from one capsule, handing every result to `log` as canonical bytes. Every 97 steps
     /// a capsule teleports into a pillar's path, so overlaps get resolved as well.
@@ -246,7 +253,12 @@ impl Script {
                 self.velocity[index] = Vec3::new(x, 0.0, z).normalize_or_zero() * 6.0;
             }
             let motion = (self.velocity[index] + Vec3::new(0.0, -6.0, 0.0)) * DT;
-            let outcome = world.move_and_collide(character, motion, &options).expect("a capsule moves");
+            let outcome = if self.legacy {
+                world.move_and_collide_legacy(character, motion, &options)
+            } else {
+                world.move_and_collide(character, motion, &options)
+            }
+            .expect("a capsule moves");
             write_vec3(outcome.position, log);
             write_vec3(outcome.remaining, log);
             write_vec3(outcome.overlap_push, log);

@@ -746,8 +746,8 @@ impl Replay {
         self.identity.as_ref().is_some_and(|identity| identity.lock_on_level)
     }
 
-    /// Whether rises, rotational sweeps and path segment checks use the corrected rules.
-    /// Versions 1–4 retain the original step timing and path segment tests for playback
+    /// Whether rises, rotational sweeps, movement clearance and path segments use the corrected rules.
+    /// Versions 1–4 retain the original timing, sweeps and path segment tests for playback
     /// and continuation. Walking an existing route also retains the old search budget rules.
     #[must_use]
     pub fn exact_timing(&self) -> bool {

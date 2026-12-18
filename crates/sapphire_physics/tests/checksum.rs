@@ -3,7 +3,8 @@
 //!
 //! Spec §9's gate 2 asks for one checksum per architecture: x86-64 on Linux and Windows, arm64 on
 //! macOS. So each `cargo test` job computes the run's checksum, prints it and compares it against
-//! [`EXPECTED`]'s entry for its architecture.
+//! [`EXPECTED`]'s entry for its architecture for the historical sweep. The clearance
+//! sweep also repeats the full script and has its own pin on measured architectures.
 //!
 //! - A changed checksum means the crate's numbers changed. If that's intended (a `parry3d` upgrade,
 //!   a change to the sweeps), update the constant, and expect replays to re-record.
@@ -36,8 +37,11 @@ const EXPECTED: Option<u64> = if cfg!(target_arch = "aarch64") {
 
 /// Runs the script for `steps` over `world` and hashes every result of every query, then the
 /// world's own canonical state.
-fn run(mut world: PhysicsWorld, steps: u32) -> u64 {
-    let mut script = Script::default();
+fn run(world: PhysicsWorld, steps: u32) -> u64 {
+    run_with(world, steps, Script::default())
+}
+
+fn run_with(mut world: PhysicsWorld, steps: u32, mut script: Script) -> u64 {
     let mut hash = Xxh3::new();
     for tick in 0..steps {
         script.step(&mut world, tick, &mut |bytes| hash.update(bytes));
@@ -48,12 +52,17 @@ fn run(mut world: PhysicsWorld, steps: u32) -> u64 {
 
 #[test]
 fn the_scripted_run_matches_this_architectures_checksum() {
-    let computed = run(world(), 1000);
+    let computed = run_with(world(), 1000, Script::legacy());
+    let current = run(world(), 1000);
+    assert_eq!(current, run(world(), 1000));
     let arch = std::env::consts::ARCH;
     #[allow(clippy::print_stdout, reason = "CI's log is how the x86-64 value gets filled in")]
     {
-        println!("sapphire_physics checksum on {arch}: {computed:#018x}");
+        println!("sapphire_physics checksum on {arch}: {current:#018x}, legacy {computed:#018x}");
     }
+    // Pin x86-64 clearance when the Linux and Windows jobs agree on the value.
+    #[cfg(target_arch = "aarch64")]
+    assert_eq!(current, 0x3e7b_2f4a_eb46_8868, "clearance sweep");
     match EXPECTED {
         Some(expected) => assert_eq!(
             computed, expected,

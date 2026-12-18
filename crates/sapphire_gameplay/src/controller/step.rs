@@ -2,7 +2,7 @@
 
 use sapphire_math::{Quat, Vec2, Vec3, det};
 use sapphire_physics::{
-    BodyId, Group, HitTarget, MoveHit, MoveOptions, PhysicsWorld, Pose, QueryFilter, WorldError,
+    BodyId, Group, HitTarget, MoveHit, MoveOptions, MoveOutcome, PhysicsWorld, Pose, QueryFilter, WorldError,
 };
 use sapphire_time::SimDuration;
 use sapphire_zone::{WaterSample, WaterSurface};
@@ -122,6 +122,7 @@ pub(super) fn step_counting(
                 input.stick,
                 delta,
                 &mut context.casts,
+                context.legacy,
             )?
             else {
                 return Ok(());
@@ -144,7 +145,7 @@ pub(super) fn step_counting(
         input.water = super::water_at(context.water, world, &context.rays, feet);
     }
     if delta != SimDuration::ZERO
-        && let Some(water) = in_water(state, profile, world, body, &input, delta)?
+        && let Some(water) = in_water(state, profile, world, body, &input, delta, context.legacy)?
     {
         return swim_tick(world, body, transform, state, profile, &input, &water, delta, context.legacy);
     }
@@ -162,7 +163,8 @@ pub(super) fn step_counting(
     let stick = if drive.locomotion && input.stick.is_finite() { input.stick } else { Vec2::ZERO };
     let want = profile.target_velocity(stick.clamp_length_max(1.0));
     let start = pose.position;
-    let mut tick = Tick { world, body, profile, center: start, rotation: pose.rotation };
+    let mut tick =
+        Tick { world, body, profile, legacy: context.legacy, center: start, rotation: pose.rotation };
 
     let request = input.jump || waited;
     let jump = release_jump(state, request, just_landed, drive, want, delta);
@@ -257,6 +259,7 @@ fn in_water(
     body: BodyId,
     input: &ControllerInput,
     delta: SimDuration,
+    legacy: bool,
 ) -> Result<Option<WaterSample>, WorldError> {
     let water = input.water.filter(|_| input.drive.gravity);
     let pose = world.body_pose(body).ok_or(WorldError::UnknownBody(body))?;
@@ -274,7 +277,7 @@ fn in_water(
         && water.surface_y - feet <= line + SETTLE
         && water.depth.is_some_and(|depth| depth <= line + bank)
     {
-        let tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
+        let tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
         if let Footing::Ground { normal, .. } = tick.footing(0.0, 0.0)? {
             swim::leave(state);
             state.mode = GroundMode::Grounded;
@@ -332,7 +335,7 @@ fn swim_tick(
         state.velocity = Vec3::new(0.0, state.velocity.y, 0.0);
         motion = Vec3::new(table.x, motion.y, table.z);
     }
-    let mut tick = Tick { world, body, profile, center: pose.position, rotation: pose.rotation };
+    let mut tick = Tick { world, body, profile, legacy, center: pose.position, rotation: pose.rotation };
     tick.slide(state, motion, false)?;
     let facing = if legacy { None } else { drive.face };
     turn(transform, profile, facing, Vec3::new(stick.x, 0.0, stick.y), dt);
@@ -494,7 +497,25 @@ fn slide_velocity(
     state.velocity = velocity.clamp_length_max(p.max_slide_speed);
 }
 
+/// Every movement, including a climb or a corrective lift, uses the same sweep
+/// rule for the duration of the replay. The controller chooses its own slides.
+pub(super) fn sweep(
+    world: &mut PhysicsWorld,
+    body: BodyId,
+    motion: Vec3,
+    profile: &ResolvedProfile,
+    legacy: bool,
+) -> Result<MoveOutcome, WorldError> {
+    let options = MoveOptions { skin: profile.authored().skin, max_sweeps: 1 };
+    if legacy {
+        world.move_and_collide_legacy(body, motion, &options)
+    } else {
+        world.move_and_collide(body, motion, &options)
+    }
+}
+
 struct Tick<'a> {
+    legacy: bool,
     world: &'a mut PhysicsWorld,
     body: BodyId,
     profile: &'a ResolvedProfile,
@@ -523,7 +544,6 @@ impl Tick<'_> {
         if walking && motion.length_squared() < MIN_MOTION * MIN_MOTION {
             return Ok(());
         }
-        let options = MoveOptions { skin: self.profile.authored().skin, max_sweeps: 1 };
         let mut planes = Planes::default();
         if walking {
             planes.push(state.ground_normal);
@@ -533,7 +553,7 @@ impl Tick<'_> {
         let mut stepped = false;
 
         for _ in 0..MAX_SLIDES {
-            let outcome = self.world.move_and_collide(self.body, motion, &options)?;
+            let outcome = sweep(self.world, self.body, motion, self.profile, self.legacy)?;
             self.center = outcome.position;
             state.events.pushed_out |= outcome.started_overlapping();
             let Some(hit) = outcome.hits().first().copied() else { break };
@@ -765,8 +785,7 @@ impl Tick<'_> {
             self.place(self.center - Vec3::Y * drop)?;
             state.events.height_pop -= drop;
         } else if drop < -SETTLE {
-            let options = MoveOptions { skin: self.profile.authored().skin, max_sweeps: 1 };
-            let raised = self.world.move_and_collide(self.body, Vec3::Y * -drop, &options)?;
+            let raised = sweep(self.world, self.body, Vec3::Y * -drop, self.profile, self.legacy)?;
             self.center = raised.position;
             state.events.height_pop += raised.moved.y;
         }

@@ -7,7 +7,7 @@
 //! stored bytes' hash no pack of the earlier release holds, once per hash; and each file outside the packs whose
 //! blake3 is new. A download also moves the alignment padding between neighbouring blocks it fetches in one
 //! request, at most 15 bytes a block, which isn't counted. The earlier release's packs are read where
-//! publishing laid them out, `packs/` beside its manifest's `manifests/` folder; one that isn't there counts
+//! publishing laid them out, `packs/` beside the live manifest and its `manifests/` archive. A missing pack counts
 //! all its blocks as new, and is named.
 //!
 //! **Why:** one edit moves kilobytes (P4's tagline: 4,384 bytes), but a cook from another architecture
@@ -88,7 +88,14 @@ impl PatchSize {
         release: &Manifest,
         signed_len: u64,
     ) -> Result<Self, ReleaseError> {
-        let host = from_path.parent().and_then(Path::parent).unwrap_or(Path::new("."));
+        let parent = from_path.parent().unwrap_or(Path::new("."));
+        let host =
+            if !from_path.ends_with(sapphire_assets::manifest::FILE_NAME) && parent.ends_with("manifests") {
+                parent.parent().unwrap_or(Path::new("."))
+            } else {
+                parent
+            };
+        let architecture = host.join("manifests").join(format!("{}.{ARCH_EXTENSION}", from.version));
         let mut held_blocks = HashSet::new();
         let mut missing = Vec::new();
         // A base install has no optional groups. It cannot reuse any of their blocks,
@@ -131,7 +138,7 @@ impl PatchSize {
                 .filter(|file| held_files.insert(file.hash))
                 .map(|file| file.size)
                 .sum(),
-            from_architecture: read_architecture(&from_path.with_extension(ARCH_EXTENSION))?,
+            from_architecture: read_architecture(&architecture)?,
             architecture: this_architecture().to_owned(),
             missing,
         };

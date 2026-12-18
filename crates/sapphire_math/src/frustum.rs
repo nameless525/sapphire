@@ -24,14 +24,27 @@ impl Plane {
 
     /// Normalizes the raw coefficients `(a, b, c, d)` of `a·x + b·y + c·z + d = 0`.
     ///
-    /// Returns `None` when the plane is at infinity: its normal is too short relative to `d` for
+    /// Returns `None` for nonfinite coefficients or a plane at infinity: its normal is too short relative to `d` for
     /// `f32` to place it, which is how an infinite far plane shows up.
     #[must_use]
     pub fn from_coefficients(coefficients: Vec4) -> Option<Self> {
+        if !coefficients.is_finite() {
+            return None;
+        }
         let normal = Vec3A::from(coefficients.truncate());
         let length = normal.length();
+        if !length.is_finite() || length < f32::MIN_POSITIVE.sqrt() {
+            // The squared length can overflow or lose precision for a valid scaled equation.
+            let wide = coefficients.truncate().as_dvec3();
+            let length = wide.length();
+            let d = f64::from(coefficients.w);
+            if length <= f64::from(f32::EPSILON) * d.abs() {
+                return None;
+            }
+            return Some(Self { normal: (wide / length).as_vec3().into(), d: (d / length) as f32 });
+        }
         // Planes farther than 1/ε (about 8,400 km) from the origin are beyond any zone (spec §5.4).
-        if length <= f32::EPSILON * coefficients.w.abs() || length == 0.0 {
+        if length <= f32::EPSILON * coefficients.w.abs() {
             return None;
         }
         Some(Self { normal: normal / length, d: coefficients.w / length })
@@ -139,6 +152,20 @@ mod tests {
         assert!((plane.signed_distance(Vec3::ZERO) + 2.0).abs() < 1e-6);
         assert_eq!(Plane::from_coefficients(Vec4::new(0.0, 0.0, 0.0, 0.1)), None);
         assert_eq!(Plane::from_coefficients(Vec4::ZERO), None);
+    }
+
+    #[test]
+    fn plane_coefficients_can_be_rescaled_without_changing_distance() {
+        for scale in [1.0, 1.0e30, 1.0e-30] {
+            let plane = Plane::from_coefficients(Vec4::new(scale, 0.0, 0.0, -scale)).unwrap();
+            assert_eq!(plane.signed_distance(Vec3::ZERO), -1.0);
+            assert_eq!(plane.signed_distance(Vec3::X * 2.0), 1.0);
+        }
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert!(Plane::from_coefficients(Vec4::new(bad, 0.0, 0.0, 0.0)).is_none());
+            assert!(Plane::from_coefficients(Vec4::new(1.0, 0.0, 0.0, bad)).is_none());
+        }
+        assert!(Plane::from_coefficients(Vec4::new(1e25, 0.0, 0.0, 1e35)).is_none());
     }
 
     #[test]

@@ -118,6 +118,22 @@ fn a_cook_names_everything_it_ships_and_what_a_patch_may_change() {
 }
 
 #[test]
+fn rebuilding_checks_every_listed_document_before_replacing_the_manifest() {
+    let cooked = Cooked::new("missing_documents");
+    let packs = cooked.packs();
+    let original = fs::read(packs.join(manifest::FILE_NAME)).unwrap();
+    for (field, name) in [("targeting", "documents/tuning/targeting.ron"), ("hud", "documents/hud.ron")] {
+        let path = packs.join(name);
+        let bytes = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
+        assert!(error.contains(name) && error.contains(field), "{error}");
+        assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
 fn a_release_is_signed_and_laid_out_by_hash() {
     let cooked = Cooked::new("release_layout");
     let out = cooked.out();

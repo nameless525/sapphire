@@ -438,7 +438,8 @@ impl<T: Asset> Clone for CpuResident<T> {
 }
 
 impl<T: Asset> CpuResident<T> {
-    /// The same digest the pack verifies when it decodes this asset.
+    /// Digest of the current-schema bytes. If decoding upgraded an older
+    /// asset, its original pack digest is [`AssetServer::cooked_hash`].
     #[must_use]
     pub fn content_hash(&self) -> [u8; 32] {
         *blake3::hash(&self.data).as_bytes()
@@ -451,7 +452,7 @@ impl<T: Asset> CpuResident<T> {
         Ok(Self { data: Arc::new(bytes), kind: std::marker::PhantomData })
     }
 
-    /// The exact cooked bytes, for a package identity.
+    /// The exact cooked bytes after any schema upgrade.
     #[must_use]
     pub fn cooked_bytes(&self) -> &[u8] {
         &self.data
@@ -622,8 +623,9 @@ struct Slot {
     /// The mount is live while there's an entry, and means nothing otherwise.
     mount: MountKey,
     entry: Option<u32>,
-    /// The size and hash of the version `state` holds or is loading.
+    /// The retained size, initially the size in the pack until decoded.
     size: u64,
+    /// The original pack hash, unchanged by a schema upgrade.
     hash: [u8; 32],
     priority: LoadPriority,
     state: SlotState,
@@ -1810,11 +1812,14 @@ impl AssetServer {
         {
             mount.read_failed = true;
         }
+        let before = slot.resident_size();
         if slot.state == SlotState::Loading {
             match result {
                 Ok(Decoded { data, copy }) => {
+                    slot.size = data.len() as u64;
                     (slot.data, slot.copy) = (Some(data), copy);
                     slot.state = SlotState::Waiting;
+                    self.recount(key, before);
                     self.try_queue(key);
                 }
                 Err(error) => self.fail(key, error),
@@ -1822,8 +1827,10 @@ impl AssetServer {
         } else if let Some(next) = slot.next.as_mut().filter(|next| next.stage == NextStage::Loading) {
             match result {
                 Ok(Decoded { data, copy }) => {
+                    next.size = data.len() as u64;
                     (next.data, next.copy) = (Some(data), copy);
                     next.stage = NextStage::Waiting;
+                    self.recount(key, before);
                     self.try_queue_next(key);
                 }
                 Err(error) => self.fail_next(key, error),

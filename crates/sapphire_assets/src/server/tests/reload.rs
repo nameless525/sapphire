@@ -1066,3 +1066,29 @@ fn a_changed_cache_chain_is_released_before_either_reload_starts() {
         assert_eq!(server.stats().assets, 0);
     }
 }
+
+#[test]
+fn a_schema_upgrade_charges_retained_bytes_and_keeps_pack_identity() {
+    use crate::motion::Motion;
+    let old = include_bytes!("../../../tests/fixtures/motion_v1.smotion");
+    let motion = PackAsset::encode(id(1), AssetKind::Motion, Codec::Lz4, old, vec![], 3).unwrap();
+    let (mut server, source) = serve(vec![motion], unlimited());
+    let handle = server.load::<Motion>(id(1)).unwrap();
+    server.finish(&handle, |_| unreachable!()).unwrap();
+    let retained = server.cpu_resident(&handle).unwrap();
+    let bytes = retained.cooked_bytes();
+    assert_ne!(bytes.len(), old.len());
+    assert_eq!(server.in_use(AssetKind::Motion), bytes.len() as u64);
+    assert_eq!(retained.content_hash(), *blake3::hash(bytes).as_bytes());
+    assert_eq!(server.cooked_hash(id(1)), Some(*blake3::hash(old).as_bytes()));
+    assert_eq!(server.remount("shared").unwrap(), RemountReport::default());
+
+    // Recooking at the new schema changes the source identity even though
+    // the retained bytes of both versions are identical.
+    source.insert("shared", write_pack(vec![packed(id(1), AssetKind::Motion, bytes)]).unwrap());
+    assert_eq!(server.remount("shared").unwrap().reloading, 1);
+    settle(&mut server, |_| unreachable!());
+    assert_eq!(server.in_use(AssetKind::Motion), bytes.len() as u64);
+    assert_eq!(server.generation(&handle), 1);
+    assert_eq!(server.cooked_hash(id(1)), Some(retained.content_hash()));
+}

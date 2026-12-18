@@ -226,6 +226,17 @@ pub fn lock_file(path: &Path) -> anyhow::Result<File> {
         .with_context(|| format!("failed to open {}", path.display()))
 }
 
+/// Wrap a file after locking it. A concurrent child launch can briefly inherit a
+/// duplicate descriptor, so closing our copy alone can leave the next run locked out.
+#[must_use]
+pub struct HeldLock(pub File);
+
+impl Drop for HeldLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Takes a lock with `try_lock`, falling back to the blocking `lock` with a message when
 /// another xtask run holds it: "waiting for another xtask run `until`...".
 pub fn wait_for_lock(

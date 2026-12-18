@@ -496,7 +496,7 @@ fn reason(status: u16) -> &'static str {
 /// can hold unrelated files, including a previous successful report.
 struct Scratch {
     dir: PathBuf,
-    _lock: File,
+    _lock: workspace::HeldLock,
 }
 
 impl Scratch {
@@ -521,6 +521,7 @@ impl Scratch {
         );
         let lock = workspace::lock_file(&root.join(".patch-report.lock"))?;
         lock.try_lock().context("locking the patch report directory")?;
+        let lock = workspace::HeldLock(lock);
         let dir = root.join(format!("patch-{command}-work"));
         let marker = dir.join(".xtask");
         if dir.try_exists()? {
@@ -992,7 +993,9 @@ mod tests {
             assert_eq!(fs::read_to_string(dir.join(".xtask")).unwrap(), "someone else");
             fs::remove_dir_all(&dir).unwrap();
 
-            drop(Scratch::prepare(&out, command, &[]).unwrap());
+            let scratch = Scratch::prepare(&out, command, &[]).unwrap();
+            assert!(Scratch::prepare(&out, command, &[]).is_err());
+            drop(scratch);
             let edit = Edit { name: "edit".into(), source: dir.join("logs") };
             assert!(Scratch::prepare(&out, command, &[edit]).is_err());
             assert!(dir.join("logs").exists());

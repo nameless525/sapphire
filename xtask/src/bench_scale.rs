@@ -210,11 +210,11 @@ pub fn run(mut args: Args) -> anyhow::Result<()> {
 
 /// Keep a batch together from the first pack to the last child process. Both
 /// preparation and device packaging replace files here, and runs update statuses.
-pub(crate) fn batch_lock(folder: &Path) -> anyhow::Result<fs::File> {
+pub(crate) fn batch_lock(folder: &Path) -> anyhow::Result<workspace::HeldLock> {
     fs::create_dir_all(folder)?;
     let file = workspace::lock_file(&folder.join("batch.lock"))?;
     workspace::wait_for_lock(&file, fs::File::try_lock, fs::File::lock, "to finish using this batch")?;
-    Ok(file)
+    Ok(workspace::HeldLock(file))
 }
 
 /// Walks the manifest's runs for a device on it (M5 Z2): puts the mobile cook and the device's preset's district
@@ -513,8 +513,11 @@ test ! -e "$4/$2.sreplay" && echo {marker} > "$4/$2.sreplay"
         let batch = batch_lock(&folder).unwrap();
         let second = workspace::lock_file(&folder.join("batch.lock")).unwrap();
         assert!(matches!(second.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        // Simulate a concurrent launch that has inherited the descriptor.
+        let inherited = batch.0.try_clone().unwrap();
         drop(batch);
         second.try_lock().unwrap();
+        drop(inherited);
         drop(second);
         fs::remove_dir_all(folder).unwrap();
     }

@@ -546,7 +546,7 @@ impl Editor {
                 Some(target) => self.shell.split(target, *pane, *direction),
                 None => self.refuse(format!("no {} pane to split", of.title())),
             },
-            Command::Link(_) if self.game.is_some() => {
+            Command::Link(_) if self.game_target().is_some() => {
                 self.refuse("the link is the game's while it plays: StopGame first");
             }
             Command::Link(address) => match address.parse() {

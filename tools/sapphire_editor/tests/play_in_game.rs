@@ -213,6 +213,91 @@ impl Running for Wrote {
     }
 }
 
+/// A stand-in cook which publishes a generation on completion. A window has to poll twice.
+#[derive(Clone, Debug)]
+struct Publish {
+    landed: Arc<AtomicU32>,
+    ready: bool,
+    refuse: bool,
+}
+
+impl Runner for Publish {
+    fn reads(&self, _: &Path) -> bool {
+        true
+    }
+
+    fn start(&mut self, _: bool) -> Result<Option<Box<dyn Running>>, CookRefusal> {
+        Ok(Some(Box::new(self.clone())))
+    }
+}
+
+impl Running for Publish {
+    fn finish(&mut self, wait: bool) -> Option<Result<Cooked, CookRefusal>> {
+        if !wait && !std::mem::replace(&mut self.ready, true) {
+            return None;
+        }
+        if self.refuse {
+            return Some(Err(CookRefusal::general("missing mesh")));
+        }
+        self.landed.fetch_add(1, Ordering::Relaxed);
+        Some(Ok(Cooked::default()))
+    }
+}
+
+impl Launcher for Publish {
+    fn command(&self, _: &GameTarget, _: &Path, _: &Path) -> Result<Process, String> {
+        assert!(!self.refuse, "started despite a cook failure");
+        Err(format!("saw generation {}", self.landed.load(Ordering::Relaxed)))
+    }
+}
+
+#[test]
+fn scripted_play_waits_for_the_saves_cook_and_propagates_its_failure() {
+    for refuse in [false, true] {
+        let dir = TestDir::new("publish");
+        let mut editor = editor_with_an_edit(&dir.0);
+        let publish = Publish { landed: Arc::default(), ready: false, refuse };
+        editor.cook_with(Box::new(publish.clone()));
+        editor.play_with(Box::new(publish));
+        let script = Script::new(vec![Command::Save, Command::PlayInGame(zone()), Command::Close]);
+        let error = editor.run_script(&script).expect_err("the launcher or the cook refuses");
+        assert_eq!(error.index, 2);
+        let expected = if refuse { "missing mesh" } else { "saw generation 1" };
+        assert!(error.why.contains(expected), "{}", error.why);
+        assert!(editor.current().is_some());
+    }
+}
+
+#[test]
+fn play_in_a_window_waits_for_the_last_cook_and_can_be_cancelled() {
+    for cancel in [false, true] {
+        let dir = TestDir::new("queued");
+        let mut editor = editor_with_an_edit(&dir.0);
+        let publish = Publish { landed: Arc::default(), ready: false, refuse: false };
+        editor.cook_with(Box::new(publish));
+        editor.play_with(Box::new(StandIn(format!("runs {}", dir.0.display()))));
+        let address = editor.link().address();
+        editor.run(Command::Save).expect("first save");
+        editor.poll(1.0);
+        editor.run(Command::Undo).expect("undo");
+        editor.run(Command::Save).expect("second save");
+        editor.run(Command::PlayInGame(zone())).expect("queued");
+        assert!(editor.game().is_none());
+        if cancel {
+            editor.run(Command::StopGame).expect("cancelled");
+            assert_eq!(editor.link().address(), address);
+        }
+        for time in 2..=5 {
+            editor.poll(f64::from(time));
+            if editor.cooks_landed() < 2 {
+                assert!(editor.game().is_none());
+            }
+        }
+        assert_eq!(editor.cooks_landed(), 2);
+        assert_eq!(editor.game().is_some(), !cancel);
+    }
+}
+
 /// A game's live link with nothing behind it: it takes every document, pack and terrain edit, and keeps their names,
 /// each document's text and each terrain edit.
 struct FakeGame {

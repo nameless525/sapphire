@@ -49,6 +49,11 @@ impl Editor {
         self.game_died.as_ref()
     }
 
+    /// Includes a Play waiting for the cook. It already owns the link and takes saves.
+    pub(super) fn game_target(&self) -> Option<&GameTarget> {
+        self.waiting_game.as_ref().or_else(|| self.game.as_ref().map(Game::target))
+    }
+
     /// Starts a game on `target`, in place of any playing, on the editor's cook.
     pub(super) fn play_in_game(&mut self, target: &GameTarget) {
         if let Some(died) = self.game_died.take() {
@@ -61,7 +66,40 @@ impl Editor {
         self.live_healed.clear();
         // A frame's runs were for the game this replaces: never for the device the link goes back to.
         self.live_terrain = None;
-        let replaced = self.game.take().map(Game::stop).is_some();
+        if let Some(game) = self.game.take() {
+            game.stop();
+        }
+        self.waiting_game = None;
+        if self.cooker.as_ref().is_some_and(Cooker::is_busy) {
+            self.reserve_game_link();
+            self.waiting_game = Some(target.clone());
+            self.say(Notice { text: format!("waiting for the cook to play {target}"), trouble: false });
+        } else if let Err(why) = self.start_game(target) {
+            self.refuse(why);
+        }
+    }
+
+    /// A window polls for this. A script drains the queue first, including saves made during an earlier cook.
+    pub(super) fn start_waiting_game(&mut self) -> Result<(), String> {
+        if self.cooker.as_ref().is_some_and(Cooker::is_busy) {
+            return Ok(());
+        }
+        let Some(target) = self.waiting_game.take() else { return Ok(()) };
+        if let Some(refusal) = self.cook_refusal() {
+            let why = format!("can't play {target}: cook refused: {}", refusal.message);
+            self.link_back();
+            return Err(why);
+        }
+        self.start_game(&target)
+    }
+
+    /// Hold pushes until the game says where it listens. Keep the original address across a second Play.
+    fn reserve_game_link(&mut self) {
+        self.link_before_game.get_or_insert(self.link.address());
+        self.link.set_address(None);
+    }
+
+    fn start_game(&mut self, target: &GameTarget) -> Result<(), String> {
         let started = match &self.launcher {
             Some(launcher) => Game::start(launcher.as_ref(), target.clone()),
             None => match self.game_binary.clone().or_else(Sandbox::beside_editor) {
@@ -71,27 +109,28 @@ impl Editor {
         };
         match started {
             Ok(game) => {
-                // Until it says where it listens, the link talks to nobody.
-                if self.link_before_game.is_none() {
-                    self.link_before_game = Some(self.link.address());
-                }
-                self.link.set_address(None);
+                self.reserve_game_link();
                 self.game = Some(game);
                 self.game_died = None;
                 self.say(Notice { text: format!("playing {target} in the game"), trouble: false });
+                Ok(())
             }
             Err(why) => {
-                // The one it replaced is gone, and its port with it.
-                if replaced {
+                if self.link_before_game.is_some() {
                     self.link_back();
                 }
-                self.refuse(why);
+                Err(why)
             }
         }
     }
 
     /// Stops the game playing.
     pub(super) fn stop_game(&mut self) {
+        if self.waiting_game.take().is_some() {
+            self.link_back();
+            self.say(Notice { text: "cancelled Play".to_owned(), trouble: false });
+            return;
+        }
         let Some(game) = self.game.take() else {
             self.refuse("no game is playing");
             return;
@@ -152,7 +191,7 @@ impl Editor {
 
     /// Whether a game playing has document `id` from its save.
     pub(super) fn game_takes(&self, id: AssetId) -> bool {
-        self.game.is_some() && self.documents.path(id).and_then(Kind::of).is_some_and(takes_live)
+        self.game_target().is_some() && self.documents.path(id).and_then(Kind::of).is_some_and(takes_live)
     }
 
     /// Documents `saved` were written: each a game playing takes as text goes to it, by its file's name.
@@ -171,7 +210,7 @@ impl Editor {
 
     /// The latest request for a file supersedes any waiting for the game to listen.
     pub(super) fn push_document(&mut self, origin: String, text: String) {
-        if self.game.is_some() {
+        if self.game_target().is_some() {
             if self.link.address().is_none() {
                 self.game_held
                     .retain(|held| !matches!(held, Held::Document { origin: name, .. } if name == &origin));
@@ -352,10 +391,11 @@ impl Editor {
     /// the game has answered at all and has answered everything pushed. `Err` if the game stopped by itself, or
     /// didn't answer in time, with the end of its log.
     pub(super) fn settle_game(&mut self) -> Result<(), String> {
-        if self.game.is_none() {
+        if self.game_target().is_none() {
             return Ok(());
         }
         self.finish_cooks();
+        self.start_waiting_game()?;
         let started = Stopwatch::start();
         loop {
             self.link.poll();
@@ -414,9 +454,11 @@ impl Editor {
     pub(super) fn game_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Game").small().strong());
-            match &self.game {
-                Some(game) => {
-                    ui.label(format!("playing {}", game.target()));
+            match self.game_target() {
+                Some(target) => {
+                    let status =
+                        if self.waiting_game.is_some() { "waiting for the cook to play" } else { "playing" };
+                    ui.label(format!("{status} {target}"));
                     if ui.button("Stop").clicked() {
                         self.asked.push(Command::StopGame);
                     }

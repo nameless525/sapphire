@@ -295,6 +295,8 @@ pub struct Editor {
     launcher: Option<Box<dyn Launcher>>,
     /// The game playing, a child process on the link (M6 T19).
     game: Option<Game>,
+    /// Play waiting for the saved sources to cook before the child mounts its first packs.
+    waiting_game: Option<crate::game::GameTarget>,
     /// The last game that stopped by itself, and the end of its log, until another plays.
     game_died: Option<GameDied>,
     /// Where the link pointed before a game took it, to go back to when it's gone.
@@ -501,6 +503,7 @@ impl Editor {
             game_binary: options.game,
             launcher: None,
             game: None,
+            waiting_game: None,
             game_died: None,
             link_before_game: None,
             game_held: Vec::new(),
@@ -1646,7 +1649,7 @@ impl Editor {
                 self.say(Notice { text: format!("saved {name}"), trouble: false });
                 // A game playing has had it from the save if it takes it as text; any other kind reaches it as its
                 // cook's packs, and its text would only be refused.
-                if self.game.is_none() {
+                if self.game_target().is_none() {
                     self.link.push(name, text);
                 }
             }
@@ -2143,6 +2146,9 @@ impl Editor {
         self.poll_game();
         self.poll_cook(now);
         self.land_finished_roots(now);
+        if let Err(why) = self.start_waiting_game() {
+            self.refuse(why);
+        }
         if now - self.last_poll < POLL_SECONDS {
             return;
         }

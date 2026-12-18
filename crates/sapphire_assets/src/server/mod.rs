@@ -654,6 +654,9 @@ struct Slot {
     /// generation: a reload that [`AssetServer::reupload_all`] took over. It stays set through a
     /// failure, since what is tried again still isn't what the app holds.
     replaces: bool,
+    /// The retained material still binds a replaced texture until a new
+    /// version or its own rebind succeeds.
+    needs_rebind: bool,
     /// A new version on its way while the asset stays ready with the one it has (hot reload).
     /// Only a ready asset has one.
     next: Option<Next>,
@@ -1184,6 +1187,7 @@ impl AssetServer {
             generation: 0,
             loaded: false,
             replaces: false,
+            needs_rebind: false,
             next: None,
             retry_dependency: None,
         });

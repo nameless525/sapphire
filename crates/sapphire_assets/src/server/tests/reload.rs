@@ -888,3 +888,39 @@ fn a_pin_keeps_a_failed_material_eligible_for_recovery() {
     assert_eq!(server.state(&material), LoadState::Ready);
     server.unpin(&material);
 }
+
+#[test]
+fn dropping_a_material_edit_still_binds_its_changed_texture_once() {
+    for undo in [false, true] {
+        let (mut server, source) = serve(character(), AssetBudgets { upload_per_frame: 1, ..unlimited() });
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        let old = server.get(&material).unwrap().params().to_vec();
+        source.insert("shared", character_pack(9, &tinted_material()));
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        let mut uploads = Vec::new();
+        server.upload(recording(&mut uploads));
+        assert_eq!(uploads, [(AssetKind::Texture, id(TEXTURE), 1)]);
+        if undo {
+            source.insert("shared", character_pack(9, &same_material()));
+            server.remount("shared").unwrap();
+        } else {
+            let refused = server.upload(|_| Err("failed material".into()));
+            assert_eq!(refused.assets, 1);
+        }
+        uploads.clear();
+        settle(&mut server, recording(&mut uploads));
+        assert_eq!(uploads, [(AssetKind::Material, id(MATERIAL), 1)]);
+        assert_eq!(server.get(&material).unwrap().params(), old);
+        assert_eq!(server.generation(&material), 1);
+
+        // Refusing a rebind itself does not schedule an endless retry.
+        source.insert("shared", character_pack(8, &same_material()));
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        server.upload(|_| Ok(()));
+        let refused = server.upload(|_| Err("failed rebind".into()));
+        assert_eq!((refused.assets, refused.pending), (1, 0));
+    }
+}

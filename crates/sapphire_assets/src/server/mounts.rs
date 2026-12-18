@@ -420,6 +420,7 @@ impl AssetServer {
         let mut report = UnmountReport::default();
         for &slot_key in &held {
             self.cancel_next(slot_key);
+            self.try_queue_next(slot_key);
             let slot = &self.slots[slot_key];
             if matches!(slot.state, SlotState::Loading | SlotState::Waiting | SlotState::Queued) {
                 report.cancelled += 1;

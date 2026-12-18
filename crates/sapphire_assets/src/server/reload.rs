@@ -285,6 +285,7 @@ impl AssetServer {
                 // has (an edit undone).
                 self.cancel_next(key);
                 if !changed {
+                    self.try_queue_next(key);
                     return false;
                 }
                 let slot = &self.slots[key];
@@ -318,6 +319,7 @@ impl AssetServer {
             None => LoadError::Removed(id),
         };
         self.cancel_next(key);
+        self.try_queue_next(key);
         match self.slots[key].state {
             SlotState::Loading | SlotState::Waiting | SlotState::Queued => self.fail(key, error),
             SlotState::Ready => {
@@ -357,7 +359,23 @@ impl AssetServer {
     /// once the asset's current version is ready (a new renderer gets that first). Fails it if a
     /// dependency failed. A kind that doesn't go to the GPU is swapped in at once.
     pub(super) fn try_queue_next(&mut self, key: SlotKey) {
-        let Some(slot) = self.slots.get(key).filter(|slot| slot.state == SlotState::Ready) else { return };
+        let Some(slot) = self.slots.get_mut(key).filter(|slot| slot.state == SlotState::Ready) else {
+            return;
+        };
+        // A replacement normally binds the new texture. If it was undone
+        // or failed, send the material the app still has instead.
+        if slot.needs_rebind && slot.next.is_none() {
+            slot.next = Some(Next {
+                stage: NextStage::Waiting,
+                data: slot.data.clone(),
+                copy: None,
+                children: slot.children.clone(),
+                size: slot.size,
+                hash: slot.hash,
+                admitted: None,
+            });
+        }
+        let slot = &self.slots[key];
         let Some(next) = slot.next.as_ref().filter(|next| next.stage == NextStage::Waiting) else { return };
         let mut failed = None;
         for child in &next.children {
@@ -388,6 +406,7 @@ impl AssetServer {
     pub(super) fn swap(&mut self, key: SlotKey) {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
+        slot.needs_rebind = false;
         let next = slot.next.take().expect("only a slot with a next version swaps");
         slot.data = if slot.handle.kind().keeps_bytes() { next.data } else { None };
         (slot.size, slot.hash) = (next.size, next.hash);
@@ -408,7 +427,7 @@ impl AssetServer {
         self.reloads += 1;
         self.changes.push(AssetChange::Reloaded { id, kind, slot: AssetSlot(key), generation });
         for parent in self.parents(key) {
-            self.dependency_replaced(parent);
+            self.dependency_replaced(parent, key);
         }
     }
 
@@ -416,22 +435,14 @@ impl AssetServer {
     /// it may go on, and an asset that binds its dependencies is sent again as a version of its
     /// own, so the app binds the new dependency: a ready one from its kept bytes, one on its way
     /// to a new renderer ([`Self::reupload_all`]) as the next generation.
-    fn dependency_replaced(&mut self, parent: SlotKey) {
+    fn dependency_replaced(&mut self, parent: SlotKey, child: SlotKey) {
         let Some(slot) = self.slots.get_mut(parent) else { return };
-        if slot.next.is_none() && slot.loaded && slot.handle.kind().binds_dependencies() {
+        if slot.loaded
+            && slot.handle.kind().binds_dependencies()
+            && slot.children.iter().any(|handle| handle.key() == child)
+        {
             match slot.state {
-                SlotState::Ready => {
-                    let Some(data) = slot.data.clone() else { return };
-                    slot.next = Some(Next {
-                        stage: NextStage::Waiting,
-                        data: Some(data),
-                        copy: None,
-                        children: slot.children.clone(),
-                        size: slot.size,
-                        hash: slot.hash,
-                        admitted: None,
-                    });
-                }
+                SlotState::Ready => slot.needs_rebind = true,
                 SlotState::Loading | SlotState::Waiting | SlotState::Queued => slot.replaces = true,
                 SlotState::Failed(_) => {}
             }
@@ -442,8 +453,11 @@ impl AssetServer {
     /// Drops the next version of the asset in `key`, which failed: the asset keeps the version it
     /// has, and new versions of assets waiting on this one go on with it.
     pub(super) fn fail_next(&mut self, key: SlotKey, error: LoadError) {
-        if self.slots[key].next.is_none() {
-            return;
+        let slot = &mut self.slots[key];
+        let Some(next) = &slot.next else { return };
+        if next.hash == slot.hash {
+            // The rebind itself failed. Don't retry it indefinitely.
+            slot.needs_rebind = false;
         }
         self.cancel_next(key);
         self.reload_failed(key, error);
@@ -464,6 +478,7 @@ impl AssetServer {
         tracing::warn!(target: LOG_TARGET, %id, %kind, error = error_chain(&error), "reload failed; keeping the loaded version");
         self.reload_failures += 1;
         self.changes.push(AssetChange::ReloadFailed { id, kind, error });
+        self.try_queue_next(key);
     }
 
     /// Drops the next version of the asset in `key`, if any, releasing the dependencies only it
@@ -486,6 +501,7 @@ impl AssetServer {
     pub(super) fn promote(&mut self, key: SlotKey) {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
+        slot.needs_rebind = false;
         let next = slot.next.take().expect("only a slot with a next version is promoted");
         (slot.size, slot.hash) = (next.size, next.hash);
         slot.replaces = true;

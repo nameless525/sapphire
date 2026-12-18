@@ -132,11 +132,14 @@ struct Slot(Arc<Slots>);
 
 impl Slot {
     /// Waits for a place among `limit`, or `None` once the link is closing.
-    fn acquire(slots: Arc<Slots>, limit: usize, closing: &AtomicBool) -> Option<Self> {
+    fn acquire(slots: Arc<Slots>, limit: usize, closing: impl Fn() -> bool) -> Option<Self> {
         let mut count = slots.count.lock().unwrap_or_else(PoisonError::into_inner);
-        while *count >= limit {
-            if closing.load(Ordering::Relaxed) {
+        loop {
+            if closing() {
                 return None;
+            }
+            if *count < limit {
+                break;
             }
             count = slots
                 .available
@@ -602,15 +605,17 @@ fn serve(stream: TcpStream, context: &Context, handshake: Option<Duration>) -> R
 
     let (replies, outgoing) = mpsc::sync_channel(REPLY_QUEUE);
     let writer = stream.try_clone()?;
+    let failed = Arc::new(AtomicBool::new(false));
+    let writer_failed = failed.clone();
     thread::Builder::new()
         .name("sapphire-live-link-writer".into())
-        .spawn(move || write_replies(writer, &outgoing))?;
+        .spawn(move || write_replies(writer, &outgoing, &writer_failed))?;
     let _connected = Connected::new(&shared.connections);
     tracing::info!(target: LOG_TARGET, peer = ?stream.peer_addr().ok(), "live link connected");
-    let mut session = Session { context, replies, queued: Arc::default(), push: None };
+    let mut session = Session { context, replies, queued: Arc::default(), failed, push: None };
     let mut reader = BufReader::new(&stream);
     loop {
-        if shared.closing.load(Ordering::Relaxed) {
+        if session.closed() {
             return Ok(());
         }
         match read_frame::<Request>(&mut reader) {
@@ -624,7 +629,7 @@ fn serve(stream: TcpStream, context: &Context, handshake: Option<Duration>) -> R
 /// Writes replies as they come, until every responder of the connection is gone or it closes.
 /// A reply too large for a frame is answered with an error instead: it is refused before any of
 /// it is written, so the connection goes on in step.
-fn write_replies(stream: TcpStream, replies: &Receiver<PendingReply>) {
+fn write_replies(stream: TcpStream, replies: &Receiver<PendingReply>, failed: &AtomicBool) {
     let mut writer = BufWriter::new(&stream);
     while let Ok(pending) = replies.recv() {
         let reply = &pending.reply;
@@ -639,6 +644,10 @@ fn write_replies(stream: TcpStream, replies: &Receiver<PendingReply>) {
         }
         .and_then(|()| Ok(writer.flush()?));
         if let Err(error) = written {
+            // Wake the blocked reader. Also cancel any wait for app capacity and
+            // discard requests the reader already buffered.
+            failed.store(true, Ordering::Release);
+            let _ = stream.shutdown(Shutdown::Both);
             tracing::debug!(target: LOG_TARGET, error = error_chain(&error), "live link reply not sent");
             return;
         }
@@ -651,18 +660,23 @@ struct Session<'a> {
     replies: SyncSender<PendingReply>,
     /// This connection's replies not yet written ([`REPLY_QUEUE`]).
     queued: Arc<Slots>,
+    failed: Arc<AtomicBool>,
     /// The pack being pushed, or why its push failed.
     push: Option<Result<PackPlan, String>>,
 }
 
 impl Session<'_> {
+    fn closed(&self) -> bool {
+        self.failed.load(Ordering::Acquire) || self.context.shared.closing.load(Ordering::Relaxed)
+    }
+
     /// A responder for request `id`, once its reply has a place in this connection's queue and
     /// the app has room for its work, in that order: a reader waiting on its own tool holds
     /// nothing another connection needs. `None` once the link is closing.
     fn responder(&self, id: u32) -> Option<Responder> {
         let shared = &self.context.shared;
-        let queued = Slot::acquire(self.queued.clone(), REPLY_QUEUE, &shared.closing)?;
-        let work = Slot::acquire(shared.pending.clone(), IN_FLIGHT_REQUESTS, &shared.closing)?;
+        let queued = Slot::acquire(self.queued.clone(), REPLY_QUEUE, || self.closed())?;
+        let work = Slot::acquire(shared.pending.clone(), IN_FLIGHT_REQUESTS, || self.closed())?;
         Some(Responder {
             id,
             replies: self.replies.clone(),
@@ -675,7 +689,9 @@ impl Session<'_> {
     /// For the app's thread, waiting while it has [`PUSH_QUEUE`] pushes to apply.
     fn forward(&self, push: Push) {
         // The app dropped the link, and with it the receiver: it is closing.
-        let _ = self.context.pushes.send(push);
+        if !self.closed() {
+            let _ = self.context.pushes.send(push);
+        }
     }
 
     fn handle(&mut self, request: Request) {
@@ -881,6 +897,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_reply_closes_only_its_own_connection() {
+        use std::io::Read as _;
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let _peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (writer, _) = listener.accept().unwrap();
+        let mut reader = writer.try_clone().unwrap();
+        writer.shutdown(Shutdown::Write).unwrap();
+        let failed = AtomicBool::new(false);
+        let (replies, outgoing) = mpsc::sync_channel(1);
+        replies
+            .send(PendingReply {
+                reply: Reply { id: 1, body: ReplyBody::Error("closed".into()) },
+                _queued: None,
+            })
+            .unwrap();
+        drop(replies);
+        write_replies(writer, &outgoing, &failed);
+        assert!(failed.load(Ordering::Acquire));
+        reader.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        match reader.read(&mut [0]) {
+            Ok(read) => assert_eq!(read, 0),
+            Err(error) => {
+                assert!(!matches!(error.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock))
+            }
+        }
+        let slots = Arc::new(Slots::default());
+        assert!(Slot::acquire(slots.clone(), 1, || failed.load(Ordering::Acquire)).is_none());
+        assert!(Slot::acquire(slots, 1, || false).is_some());
+    }
+
+    #[test]
     fn a_requests_work_goes_when_its_reply_is_queued_and_its_place_when_written() {
         let (work, queue) = (Arc::<Slots>::default(), Arc::<Slots>::default());
         let closing = AtomicBool::new(false);
@@ -889,8 +936,8 @@ mod tests {
             id: 1,
             replies,
             shared: Arc::default(),
-            work: Slot::acquire(work.clone(), IN_FLIGHT_REQUESTS, &closing),
-            queued: Slot::acquire(queue.clone(), REPLY_QUEUE, &closing),
+            work: Slot::acquire(work.clone(), IN_FLIGHT_REQUESTS, || closing.load(Ordering::Relaxed)),
+            queued: Slot::acquire(queue.clone(), REPLY_QUEUE, || closing.load(Ordering::Relaxed)),
         };
         let (replies, outgoing) = mpsc::sync_channel(REPLY_QUEUE);
         let pending = responder(replies);
@@ -899,11 +946,12 @@ mod tests {
         assert_eq!((count(&work), count(&queue)), (0, 1), "the app's done; the socket isn't");
         drop(outgoing.recv().unwrap());
         assert_eq!(count(&queue), 0, "written");
-        let held: Vec<_> =
-            (0..REPLY_QUEUE).map(|_| Slot::acquire(queue.clone(), REPLY_QUEUE, &closing).unwrap()).collect();
+        let held: Vec<_> = (0..REPLY_QUEUE)
+            .map(|_| Slot::acquire(queue.clone(), REPLY_QUEUE, || closing.load(Ordering::Relaxed)).unwrap())
+            .collect();
         closing.store(true, Ordering::Relaxed);
         assert!(
-            Slot::acquire(queue.clone(), REPLY_QUEUE, &closing).is_none(),
+            Slot::acquire(queue.clone(), REPLY_QUEUE, || closing.load(Ordering::Relaxed)).is_none(),
             "a full queue waits, until closing"
         );
         drop(held);

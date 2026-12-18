@@ -79,7 +79,8 @@ pub const FILE_NAME: &str = "cook_audit.ron";
 /// (M6 K4). 2: a slot tiling past [`MAX_WRAPS`]
 /// isn't held to its control map, and the report lists it with its span ([`CookAudit::tiling`]); the whole
 /// report is kept as its text (M6 backfill).
-pub const AUDITOR: Stage = Stage { name: "audit", version: 5 };
+/// 6: shared meshes fold the owner's skeleton cut before rebuilding their levels.
+pub const AUDITOR: Stage = Stage { name: "audit", version: 6 };
 
 /// How many of its control map's repeats a slot's UVs may span on either axis for its triangles to be held
 /// to the map's regions. Character UVs lie within one; past this the slot tiles, and testing each texel
@@ -987,6 +988,9 @@ fn mesh_record(
         tree.files.bytes(path).map_err(|error| AuditError::Read { path: path.clone(), source: error })?;
     let mut mesh = cook::guarded(path, || {
         let mut mesh = cook::imported_mesh(path, &bytes, &source.meta.importer, tree.cook, tree.files)?;
+        if let Some(shared) = cook::source_skin(source, &|id| tree.source(id), tree.cook)? {
+            shared.apply(path, &mut mesh)?;
+        }
         cook::validate_mesh_inputs(path, &mesh)?;
         Ok(mesh_as_optimized(&mut mesh, settings, path).map(|()| mesh))
     })

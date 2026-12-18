@@ -3242,14 +3242,10 @@ impl<'a> Assets<'a> {
     /// whose sidecar caps no joints on this cook, or whose skeleton fits its cap.
     fn dropped_joints(&self, id: AssetId) -> Result<Vec<String>, CookError> {
         let Some(source) = self.sources.get(&id) else { return Ok(Vec::new()) };
-        let ImportSettings::Vrm(settings) = &source.meta.importer else { return Ok(Vec::new()) };
-        let Some(cap) = settings.joints.of(self.cook) else { return Ok(Vec::new()) };
-        let path = &source.path;
-        let bytes = read_source(path, self.files)?;
-        let vrm::RigImport { rig, joints, .. } =
-            vrm::import_rig_with_slots(&bytes, settings.version).map_err(vrm_error(path))?;
-        let cut = skeleton::plan(&joints, &rig, cap.get(), self.cook).map_err(skeleton_error(path))?;
-        Ok(cut.map(|cut| cut.dropped(&joints).into_iter().map(str::to_owned).collect()).unwrap_or_default())
+        let Some(owner) = self.sources.get(&source.meta.importer.shared_rig().unwrap_or(id)) else {
+            return Ok(Vec::new());
+        };
+        dropped_joints(owner, self.cook, self.files)
     }
 
     /// The rig a key-pose document cooks for: `id`, which the sidecar must name, must have a map. Its
@@ -4005,19 +4001,30 @@ fn cook_source(
         | ImportSettings::Assembly(_)
             if *part == Part::Own =>
         {
-            let shared = shared_skeleton(settings, assets).map_err(clip_error)?;
-            // The joints the owner's cut dropped on this cook (M6 C8), which this mesh's skin folds too.
-            let cut = match settings.shared_rig() {
-                Some(owner) => assets.dropped_joints(owner)?,
-                None => Vec::new(),
+            let shared = match settings.shared_rig() {
+                Some(owner) => Some(SharedSkin {
+                    skeleton: assets
+                        .shared_rig_source(owner)
+                        .and_then(|rig| rig.read_skeleton())
+                        .map_err(clip_error)?,
+                    dropped: assets.dropped_joints(owner)?,
+                }),
+                None => None,
             };
             let mesh_settings = settings.mesh().expect("mesh importers have mesh settings");
             let lookup = |id| assets.source(id);
             let merge = mesh_merge(path, id, mesh_settings, cook, &lookup)?;
             let _held = assets.memory.hold(mesh_memory(path, bytes, settings, assets.files));
-            let shared = shared.as_ref().map(|shared| (shared, cut.as_slice()));
-            let mesh =
-                import_mesh(path, bytes, settings, cook, shared, skeleton, merge.as_ref(), assets.files)?;
+            let mesh = import_mesh(
+                path,
+                bytes,
+                settings,
+                cook,
+                shared.as_ref(),
+                skeleton,
+                merge.as_ref(),
+                assets.files,
+            )?;
             Ok(cooked_bytes(path, &mesh)?.into_vec())
         }
         ImportSettings::Vrm(vrm_settings) => {
@@ -4660,12 +4667,57 @@ fn morph_targets_of(
         .collect())
 }
 
-/// The skeleton a mesh source's sidecar says it shares, cooked.
-fn shared_skeleton(
-    settings: &ImportSettings,
-    assets: &Assets<'_>,
-) -> Result<Option<Skeleton>, ClipCookError> {
-    settings.shared_rig().map(|id| assets.shared_rig_source(id)?.read_skeleton()).transpose()
+/// A mesh sharing a rig follows the owner's cut, even if its own skin uses fewer joints.
+pub(crate) struct SharedSkin {
+    skeleton: Skeleton,
+    dropped: Vec<String>,
+}
+
+fn dropped_joints(source: &SourceAsset, cook: Cook, files: &Sources) -> Result<Vec<String>, CookError> {
+    let ImportSettings::Vrm(settings) = &source.meta.importer else { return Ok(Vec::new()) };
+    let Some(cap) = settings.joints.of(cook) else { return Ok(Vec::new()) };
+    let path = &source.path;
+    let bytes = read_source(path, files)?;
+    let vrm::RigImport { rig, joints, .. } =
+        vrm::import_rig_with_slots(&bytes, settings.version).map_err(vrm_error(path))?;
+    let cut = skeleton::plan(&joints, &rig, cap.get(), cook).map_err(skeleton_error(path))?;
+    Ok(cut.map(|cut| cut.dropped(&joints).into_iter().map(str::to_owned).collect()).unwrap_or_default())
+}
+
+/// A check or audit has the tree of sources but no cook plan. Rebuild the owner's skeleton as
+/// `Part::Skeleton` does, independent of the skin of the mesh that names it.
+pub(crate) fn source_skin(
+    asset: &SourceAsset,
+    lookup: &merge::Lookup<'_>,
+    cook: Cook,
+) -> Result<Option<SharedSkin>, CookError> {
+    let Some(id) = asset.meta.importer.shared_rig() else { return Ok(None) };
+    let error = |source| CookError::Clip { path: asset.path.clone(), source: Box::new(source) };
+    let owner = lookup(id)
+        .filter(|owner| owner.meta.importer.shared_rig().is_none())
+        .ok_or_else(|| error(ClipCookError::UnknownRig { id }))?;
+    let path = &owner.path;
+    let settings = &owner.meta.importer;
+    let bytes = read_source(path, owner.files)?;
+    let joints = if settings.is_animation_only() {
+        ClipSource::import(path, &bytes, settings, owner.files).map_err(error)?.joints
+    } else {
+        let mesh = imported_mesh(path, &bytes, settings, cook, owner.files)?;
+        mesh.skin.ok_or_else(|| error(ClipCookError::NoSkeleton))?.joints
+    };
+    let skeleton = Skeleton::new(&joints);
+    let dropped = dropped_joints(owner.asset, cook, owner.files)?;
+    Ok(Some(SharedSkin { skeleton, dropped }))
+}
+
+impl SharedSkin {
+    /// Fold the cut before simplification, which measures the positions of the posed vertices.
+    pub(crate) fn apply(&self, path: &Path, mesh: &mut ImportedMesh) -> Result<Vec<u16>, CookError> {
+        let error = |source| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
+        let skin = mesh.skin.as_mut().ok_or_else(|| error(ClipCookError::NoSkeleton))?;
+        skeleton::cut_shared(skin, &self.dropped);
+        joint_remap(&skin.joints, &self.skeleton).map_err(|source| error(source.into()))
+    }
 }
 
 /// `clip` as cooked bytes, read back through the runtime's checks ([`Clip::read`]), so a cook never
@@ -5661,8 +5713,7 @@ fn variant_inputs(path: &Path, bytes: &[u8], assets: &Assets<'_>) -> Result<Vari
         dependencies.extend(assets.cooked(part.mesh).map(key));
         attachments.insert(part.mesh, attachment);
     }
-    let owner = planned.asset.meta.importer.shared_rig().unwrap_or(base);
-    let dropped = assets.dropped_joints(owner)?;
+    let dropped = assets.dropped_joints(base)?;
     let merge = planned.asset.meta.importer.mesh().map(|mesh| mesh.merge.clone()).unwrap_or_default();
     Ok(VariantInputs { document, name, slots, joints, dropped, merge, materials, attachments, dependencies })
 }
@@ -6432,22 +6483,14 @@ fn import_mesh(
     bytes: &[u8],
     importer: &ImportSettings,
     cook: Cook,
-    shared: Option<(&Skeleton, &[String])>,
+    shared: Option<&SharedSkin>,
     skeleton_id: Option<AssetId>,
     merge: Option<&MeshMerge>,
     files: &Sources,
 ) -> Result<Mesh, CookError> {
     let mut mesh = imported_mesh(path, bytes, importer, cook, files)?;
-    let clip_error =
-        |source: ClipCookError| CookError::Clip { path: path.to_owned(), source: Box::new(source) };
-    let remap = shared
-        .map(|(shared, cut)| {
-            let skin = mesh.skin.as_mut().ok_or_else(|| clip_error(ClipCookError::NoSkeleton))?;
-            skeleton::cut_shared(skin, cut);
-            joint_remap(&skin.joints, shared).map_err(|source| clip_error(source.into()))
-        })
-        .transpose()?;
-    let shared = shared.map(|(shared, _)| shared);
+    let remap = shared.map(|shared| shared.apply(path, &mut mesh)).transpose()?;
+    let shared = shared.map(|shared| &shared.skeleton);
     let settings = importer.mesh().expect("only mesh importers import a mesh");
     // Packing would quantize a NaN to a corner of the bounds. glTF's importer says which primitive;
     // this holds for the others.
@@ -6709,7 +6752,7 @@ pub(crate) fn cook_mesh_as(
 
 /// Cooks the mesh source at `source` as a cook of the content tree at `source_root` would, its merge
 /// groups (M5 L15) included, without cooking anything else: for measuring a character's slots and draws.
-/// It reads and writes no sidecar, uses no cache, and doesn't share a skeleton.
+/// It resolves shared skeletons from the tree, writes no sidecar and uses no cache.
 pub fn cook_mesh_in(source_root: &Path, source: &Path, cook: Cook) -> Result<Mesh, CookError> {
     let files = Sources::default();
     let resolved = resolve_tree(source_root, &files)?;
@@ -6734,7 +6777,18 @@ pub(crate) fn cook_mesh_of(
     let merge = mesh_merge(source, asset.meta.id, settings, cook, lookup)?;
     let bytes = read_source(source, files)?;
     guarded(source, || {
-        import_mesh(source, &bytes, &asset.meta.importer, cook, None, None, merge.as_ref(), files)
+        let shared = source_skin(asset, lookup, cook)?;
+        let skeleton = asset.meta.importer.shared_rig().map(|id| meta::sub_asset_id(id, SKELETON));
+        import_mesh(
+            source,
+            &bytes,
+            &asset.meta.importer,
+            cook,
+            shared.as_ref(),
+            skeleton,
+            merge.as_ref(),
+            files,
+        )
     })
 }
 
@@ -8203,6 +8257,42 @@ mod tests {
         assert_eq!(path.file_name(), limb.file_name());
         assert!(why.contains("slot `Skin`") && why.contains("every level"), "{why}");
         audited([Some(1.0); 3]).expect("every level's IDs agree with the map");
+    }
+
+    #[test]
+    fn shared_mesh_budget_and_audit_follow_the_owners_mobile_cut() {
+        let scratch = Scratch::new("shared_mesh_cut");
+        let root = scratch.source();
+        fs::create_dir_all(&root).unwrap();
+        let hero = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat/hero/hero.vrm");
+        let mut owner = meta::read(&sidecar_path(&hero)).unwrap();
+        let ImportSettings::Vrm(settings) = &mut owner.importer else { unreachable!() };
+        settings.mesh.merge.clear();
+        settings.mesh.materials.clear();
+        let mut shared = settings.mesh.clone();
+        shared.skeleton = Some(owner.id);
+        let mut mesh = AssetMeta::new(AssetId::from_bytes([7; 16]), ImportSettings::Gltf(shared));
+        mesh.budget = owner.budget.take();
+        let path = root.join("shared.glb");
+        fs::copy(&hero, &path).unwrap();
+        fs::write(sidecar_path(&path), sapphire_serialize::to_ron(&mesh).unwrap()).unwrap();
+        crate::check::check(&root).expect_err("the owner is outside this tree");
+
+        let rig = root.join("owner.vrm");
+        fs::copy(&hero, &rig).unwrap();
+        fs::write(sidecar_path(&rig), sapphire_serialize::to_ron(&owner).unwrap()).unwrap();
+        let report = crate::check::check(&root).unwrap();
+        assert_eq!(report.meshes[0].cooks.len(), 2);
+        for measured in &report.meshes[0].cooks {
+            let cook = measured.cook;
+            let built = scratch.cook_with(cook, true);
+            let output = read_mesh(&asset(&built, &path).output);
+            assert_eq!(measured.joints, output.skin.unwrap().joint_count);
+            assert_eq!(measured.joints, if cook == Cook::Mobile { 140 } else { 200 });
+            let triangles: u32 = output.lods[0].submeshes.iter().map(|sub| sub.index_count / 3).sum();
+            assert_eq!(measured.triangles, triangles);
+            audit::audit(&root, &scratch.out_for(cook), cook, None, &built).unwrap();
+        }
     }
 
     /// Every cook's audit (M6 K1) lands beside its cooked files, and a second cook, served from the cache or

@@ -689,7 +689,8 @@ mod tests {
 
     /// A fight's restart row is held to exit test 4's 1 ms through the restart's factor (here 7.5 / 7.88): at the
     /// worst of every valid round, B3's row or v0.2.0's one restart, two rounds needed; a fight with no restart
-    /// figure of its own takes the district fight's, marked; a run that never restarts has no such line.
+    /// figure of its own takes the district fight's, marked. A timed replay missing its restart fails.
+    /// A walk has no such line.
     #[test]
     fn a_fights_restart_is_judged_at_exit_test_4s_line() {
         let restart = |round: u32, lock: f64, b3: Option<f64>, old: f64| {
@@ -1401,13 +1402,19 @@ mod tests {
         );
         assert!(line("cpu frame", "p95").contains("| factor not measured |"));
         assert!(line("secondary motion", "p95").contains("not measured, the `cpu frame`'s"));
-        assert_eq!(failures.len(), 2, "{failures:#?}");
-        assert!(failures[0].contains("historical logs"));
+        // The cut-down logs omit the restart and their reference has no restart factor. Diagnostic
+        // output still shows the measured rows, but can't satisfy today's timed replay requirement.
+        assert!(line("restart", "worst").contains("| none | no factor:"));
+        assert_eq!(
+            failures,
+            [
+                "historical logs without a preparation identity are diagnostic only",
+                "district-fight secondary motion on desktop-low: worst 1.570 ms over its translated line 0.250 ms by 1.320",
+                "district-fight restart on desktop-low: not judged, no factor for exit test 4",
+            ]
+        );
         let tally = text.lines().find(|line| line.starts_with("**Tally:**")).expect("the tally");
         assert!(tally.contains("1 over)") && tally.contains("factor not measured"), "{tally}");
-        assert!(
-            failures[1].starts_with("district-fight secondary motion on desktop-low: worst 1.570 ms over")
-        );
         // Without a reference, no such section.
         let (without, _) = report(&Inputs { reference: None, ..inputs });
         assert!(!without.contains("## Judged on the Mac Studio"));

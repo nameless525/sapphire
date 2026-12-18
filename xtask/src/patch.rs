@@ -613,10 +613,7 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
     let again = r.capture("relaunched", &app1, Some(&patch_dir), Some(&host.url()))?;
     let checked = host.take_log();
     ensure!(again == shipped2, "the relaunch didn't stand on release 2");
-    ensure!(
-        checked.iter().all(|served| served.path == release::MANIFEST),
-        "the relaunch fetched more than the manifest: {checked:?}"
-    );
+    ensure!(only_manifest(&checked), "the relaunch must fetch exactly one manifest: {checked:?}");
     let bytes: u64 = checked.iter().map(|served| served.bytes).sum();
     let _ = writeln!(r.report, "relaunch: release 2 mounted, {bytes} bytes fetched (the manifest)");
     drop(host);
@@ -627,10 +624,7 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
     let refused = r.capture("refused", &app1, Some(&refused_dir), Some(&host.url()))?;
     let asked = host.take_log();
     ensure!(refused == shipped1, "a refused release changed what the game drew");
-    ensure!(
-        asked.iter().all(|served| served.path == release::MANIFEST),
-        "a refused release's packs were fetched: {asked:?}"
-    );
+    ensure!(only_manifest(&asked), "the untrusted host must serve exactly one manifest: {asked:?}");
     ensure!(
         !refused_dir.join("installed").join(release::MANIFEST).exists(),
         "a refused release was installed"
@@ -882,16 +876,18 @@ fn installed(cook: &Path, manifest: &Path, out: &Path) -> anyhow::Result<PathBuf
     Ok(out.to_owned())
 }
 
-/// Each pack's header and table requests in a download's log: the first two it asked of each pack.
+/// A controlled online check must actually reach the host.
+fn only_manifest(log: &[Served]) -> bool {
+    matches!(log, [served] if served.path == release::MANIFEST && served.status == 200
+        && served.range.is_none() && served.bytes > 0)
+}
+
+/// The patcher requests a header at zero, then a table at the end of the
+/// 256-byte header, including on retries (`sapphire_assets::pack::HEADER_LEN`).
 fn header_and_tables(log: &[Served]) -> BTreeSet<(String, Option<(u64, u64)>)> {
-    let mut seen = std::collections::BTreeMap::<&str, usize>::new();
     log.iter()
         .filter(|served| served.path.starts_with("packs/"))
-        .filter(|served| {
-            let count = seen.entry(&served.path).or_default();
-            *count += 1;
-            *count <= 2
-        })
+        .filter(|served| matches!(served.range, Some((0 | 256, _))))
         .map(|served| (served.path.clone(), served.range))
         .collect()
 }
@@ -1134,7 +1130,17 @@ mod tests {
     }
 
     #[test]
-    fn a_downloads_first_two_requests_of_a_pack_are_its_header_and_table() {
+    fn an_online_check_requires_one_nonempty_successful_manifest() {
+        let manifest = Served { path: release::MANIFEST.to_owned(), range: None, status: 200, bytes: 9 };
+        assert!(only_manifest(std::slice::from_ref(&manifest)));
+        assert!(!only_manifest(&[]));
+        assert!(!only_manifest(&[manifest.clone(), manifest.clone()]));
+        assert!(!only_manifest(&[Served { status: 404, ..manifest.clone() }]));
+        assert!(!only_manifest(&[Served { bytes: 0, ..manifest }]));
+    }
+
+    #[test]
+    fn table_ranges_are_recognized_even_after_retries() {
         let served = |path: &str, first| Served {
             path: path.to_owned(),
             range: Some((first, first + 1)),
@@ -1143,6 +1149,7 @@ mod tests {
         };
         let log = [
             Served { path: "release.smanifest".to_owned(), range: None, status: 200, bytes: 9 },
+            served("packs/a.spack", 0),
             served("packs/a.spack", 0),
             served("packs/a.spack", 256),
             served("packs/b.spack", 0),

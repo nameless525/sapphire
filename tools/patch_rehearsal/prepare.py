@@ -90,8 +90,14 @@ def main():
     district = parts(args.district, args.pack) if os.path.isdir(args.district) else {}
     if not district:
         sys.exit(f"{args.district} holds no {args.pack}.spack: cook it (see this script's head)")
+    root = os.path.realpath(out)
+    for source in (args.content, args.district, args.bin):
+        resolved = os.path.realpath(source)
+        if os.path.commonpath((root, resolved)) in (root, resolved):
+            sys.exit(f"{out} overlaps {source}: name another folder with --out")
     if os.path.exists(out):
-        if not os.path.exists(os.path.join(out, MARKER)):
+        marker = os.path.join(out, MARKER)
+        if os.path.islink(marker) or not os.path.isfile(marker):
             sys.exit(f"{out} isn't a rehearsal's folder, so it isn't replaced: name another with --out")
         shutil.rmtree(out)
     os.makedirs(os.path.join(out, "logs"))

@@ -27,6 +27,8 @@ fn the_rehearsals_phases_take_a_patch_to_one_part_of_two() {
         counts.settled
     );
 
+    assert!(counts.held_before_clear > counts.settled, "staging still overlapped the install");
+
     // The same host again: the patched app is current, which a rehearsal says rather than time nothing.
     let again = patch_phases::run(&shipped, &patch, &host.url()).expect_err("nothing newer");
     assert!(again.to_string().contains("nothing newer"), "{again}");

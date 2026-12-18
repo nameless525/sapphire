@@ -53,12 +53,13 @@ use crate::mesh::ImportedMesh;
 /// name does (a test keeps it in step with `Cargo.lock`). Bump the version whenever sampling changes
 /// output for the same file.
 ///
+/// 6: honour a single shape's authored full weight.
 /// 5: a channel with in-between shapes drives each of its targets by its shape's share (M6 C13). A file
 /// without in-betweens samples to the same clips as at 4.
 /// 4: curves and transforms evaluated in Rust from the raw keys, and rests with them (M6 A2).
 /// 3: clamp the last sample to LocalStop and retain unnamed morph channels.
 /// 2: root motion lifts in scalars, which can move a lifted track's last bit (M2 N1).
-pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 5 };
+pub const IMPORTER: Stage = Stage { name: "fbx clips (ufbx 0.11.5)", version: 6 };
 
 /// The transform properties whose curves move a node.
 const TRANSFORM_PROPS: [&str; 3] = ["Lcl Translation", "Lcl Rotation", "Lcl Scaling"];
@@ -122,7 +123,7 @@ pub(crate) struct FbxClips {
     /// Each joint's node, by ufbx's typed ID.
     joint_nodes: Vec<u32>,
     /// Each morph target's first blend channel, by ufbx's typed ID, by target, with the target's shape's
-    /// index among the channel's keys when the channel has in-betweens.
+    /// index among the channel's keys when present.
     channels: Vec<(u16, u32, Option<usize>)>,
     morph_defaults: Vec<f32>,
 }
@@ -156,12 +157,7 @@ impl FbxClips {
                 .blend_channels
                 .iter()
                 .rev()
-                .map(|c| {
-                    (
-                        name_of(&c.element),
-                        (c.element.typed_id, (c.keyframes.len() > 1).then(|| c.keyframes.len() - 1)),
-                    )
-                })
+                .map(|c| (name_of(&c.element), (c.element.typed_id, c.keyframes.len().checked_sub(1))))
                 .collect();
             // A channel's in-betweens' targets, each its shape's key; the first channel of a name wins.
             for channel in
@@ -320,7 +316,11 @@ impl FbxClips {
                 let weight = evaluation
                     .blend_weight(channel, time_of(tick))
                     .map_err(|error| connected(&name, &channel.element, error))?;
-                let weight = key.map_or(weight, |key| channel_split(&keys, weight)[key]) as f32;
+                // No split or allocation for the usual single shape at 100%.
+                let weight = match key {
+                    Some(key) if keys != [1.0] => channel_split(&keys, weight)[key],
+                    _ => weight,
+                } as f32;
                 if !weight.is_finite() {
                     return Err(ClipImportError::NonFiniteSample {
                         animation: name,

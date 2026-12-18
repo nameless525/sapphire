@@ -96,7 +96,7 @@
 //!
 //! Each blend shape channel is a morph target named after the channel (Blender writes its shape
 //! keys' names), merged with same-named targets of other meshes, as glTF's are; two targets of one
-//! mesh with one name are an error. A target's default weight is its channel's. A channel with
+//! mesh with one name are an error. A single shape reaches weight 1 at its authored full weight. A channel with
 //! in-between shapes (Maya's, at weights below its full shape's) makes a target of each beside its
 //! full shape's (M6 C13), named after the shape (`<channel>@<percent>` for an unnamed one, the
 //! percentage to two decimals), and each target's default is the weight FBX gives its shape at the
@@ -145,6 +145,7 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 6: honour a single shape's authored full weight.
 /// 5: the anime data's sets by name (material IDs, the data color, outline normals, texture
 /// coordinates past an outline set), material user properties as extras, and in-between shapes as
 /// targets (M6 C13). A file with none of them imports to the same mesh as at 4.
@@ -152,7 +153,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 5 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 6 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -705,7 +706,7 @@ pub fn channel_split(keys: &[f64], weight: f64) -> Vec<f64> {
 }
 
 /// A blend channel's morph targets: `(name, key)` for each, the key its shape's index among the
-/// channel's keyframes, or `None` for a channel without in-betweens, whose target is its
+/// channel's keyframes, or `None` for a channel without keys, whose target is its
 /// `target_shape` at its own weight. `unnamed` names an unnamed channel's full shape.
 pub(crate) fn channel_targets(
     channel: &ufbx::BlendChannel,
@@ -715,7 +716,7 @@ pub(crate) fn channel_targets(
         "" => unnamed(),
         name => name.to_owned(),
     };
-    if channel.keyframes.len() < 2 {
+    if channel.keyframes.is_empty() {
         return vec![(name, None)];
     }
     let last = channel.keyframes.len() - 1;

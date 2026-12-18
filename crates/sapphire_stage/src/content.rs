@@ -86,6 +86,8 @@ use std::io;
 #[cfg(feature = "dev")]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(feature = "dev")]
+use std::sync::mpsc;
 
 use sapphire_anim::{ArchivedClip, ArchivedSkeleton, Clip, GraphProgram, HeroineClearance, Skeleton};
 #[cfg(feature = "dev")]
@@ -1312,14 +1314,21 @@ struct HeldGraph {
     /// lands ([`newest_saved`]).
     #[cfg(feature = "dev")]
     live: Option<GraphProgram>,
-    /// The cooked graph's generation, as [`Content::take_graph_changed`] last saw it.
+    /// The last cooked generation reconciled with the owner's source files.
     #[cfg(feature = "dev")]
     cooked: u32,
+    /// Only the most recent generation can deliver a result.
+    #[cfg(feature = "dev")]
+    pending: Option<PendingGraph>,
 }
 
 impl HeldGraph {
     /// Takes handles on the clips it names now, [keeping](keeping_held) those of its own that are `in_use`.
     fn hold_clips(&mut self, server: &mut AssetServer, in_use: &[AssetId]) -> Result<(), LoadError> {
+        #[cfg(feature = "dev")]
+        if self.pending.is_some() {
+            return Ok(());
+        }
         let Some(ids) = self.clip_ids(server) else { return Ok(()) };
         let clips = ids.into_iter().map(|id| Ok((id, server.load_with(id, LoadPriority::Critical)?)));
         self.clips = keeping_held(clips.collect::<Result<_, LoadError>>()?, &self.clips, in_use);
@@ -1337,6 +1346,12 @@ impl HeldGraph {
 
     /// The program a character binds: the one live tuning took, or the cooked one.
     fn program(&self, server: &AssetServer) -> Result<GraphProgram, String> {
+        // A simultaneous skeleton change or another owner's edit may try to bind this owner
+        // before its save has been checked. Leave the current driver playing until then.
+        #[cfg(feature = "dev")]
+        if self.pending.is_some() {
+            return Err("its saved graph is still loading".into());
+        }
         #[cfg(feature = "dev")]
         if let Some(live) = &self.live {
             return Ok(live.clone());
@@ -1699,7 +1714,56 @@ struct KeptFit {
     versions: (u32, u32, u32),
 }
 
-/// What the newest of `owner`'s `files` says its graph is, if there's one and it reads and compiles as the
+#[cfg(feature = "dev")]
+struct PendingGraph {
+    generation: u32,
+    result: mpsc::Receiver<Option<GraphProgram>>,
+}
+
+#[cfg(feature = "dev")]
+impl HeldGraph {
+    /// Replacing a receiver invalidates an older worker even if it finishes last. A cook
+    /// without a local document needs no worker and binds on its usual frame.
+    fn refresh(&mut self, owner: GraphKey, files: &[(GraphKey, PathBuf)], server: &AssetServer) -> bool {
+        let generation = server.generation(&self.graph);
+        if generation == self.cooked {
+            return false;
+        }
+        if self.pending.as_ref().is_none_or(|job| job.generation != generation) {
+            let paths: Vec<_> =
+                files.iter().filter(|(key, _)| *key == owner).map(|(_, path)| path.clone()).collect();
+            self.pending = if paths.is_empty() {
+                None
+            } else {
+                let (send, result) = mpsc::sync_channel(1);
+                sapphire_jobs::spawn_async(move || {
+                    let _ = send.send(newest_saved(&paths));
+                });
+                Some(PendingGraph { generation, result })
+            };
+        }
+        let saved = match &self.pending {
+            None => None,
+            Some(job) => match job.result.try_recv() {
+                Ok(saved) => saved,
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    tracing::warn!(target: LOG_TARGET, ?owner, "graph source job failed, using the cook");
+                    None
+                }
+            },
+        };
+        self.pending = None;
+        self.cooked = generation;
+        self.live = saved.filter(|program| program.clips.iter().all(|clip| server.contains(clip.id)));
+        if self.live.is_some() {
+            tracing::info!(target: LOG_TARGET, ?owner, "a cook landed: the graph is what its file says");
+        }
+        true
+    }
+}
+
+/// What the newest of the owner's `files` says its graph is, if there's one and it reads and compiles as the
 /// cook compiles it ([`Target::COOKED`](sapphire_anim::Target::COOKED)): what binds, once a
 /// cook has landed. A cook reads a document when it starts, so one that started before the newest save
 /// brings what the file said then, and taking it for the newer because it arrived later would undo the save
@@ -1708,16 +1772,10 @@ struct KeptFit {
 /// clip no pack holds, which live tuning refuses too and can't bind, the cook is all there is. Moves do the
 /// same (`LiveTuning::newest_of`).
 #[cfg(feature = "dev")]
-fn newest_saved(
-    files: &[(GraphKey, PathBuf)],
-    owner: GraphKey,
-    server: &AssetServer,
-) -> Option<GraphProgram> {
-    let named = files.iter().filter(|(of, _)| *of == owner).map(|(_, path)| path);
-    let mut graph = sapphire_anim::AnimGraph::from_document(&newest_text(named)?).ok()?;
+fn newest_saved(files: &[PathBuf]) -> Option<GraphProgram> {
+    let mut graph = sapphire_anim::AnimGraph::from_document(&newest_text(files.iter())?).ok()?;
     graph.resolve(sapphire_assets::graph::clip_id);
-    let program = graph.compile_for(sapphire_anim::Target::COOKED).ok()?;
-    program.clips.iter().all(|clip| server.contains(clip.id)).then_some(program)
+    graph.compile_for(sapphire_anim::Target::COOKED).ok()
 }
 
 /// What [`Content::take_cook`] did with a new cook.
@@ -5041,6 +5099,8 @@ impl Content {
         let mut held = HeldGraph {
             #[cfg(feature = "dev")]
             cooked: self.server.generation(&graph),
+            #[cfg(feature = "dev")]
+            pending: None,
             graph,
             clips: Vec::new(),
             source_revision: RefCell::new(SourceRevision::new()),
@@ -5131,7 +5191,12 @@ impl Content {
     /// weighed against ([`newest_saved`]).
     #[cfg(feature = "dev")]
     pub fn read_graphs_from(&mut self, files: Vec<(GraphKey, PathBuf)>) {
-        self.graph_files = files;
+        if self.graph_files != files {
+            for (_, held) in &mut self.graphs {
+                held.pending = None;
+            }
+            self.graph_files = files;
+        }
     }
 
     /// Binds `owner` to `graph` from now on, until a cook lands, or to the cook's with none, and returns
@@ -5139,6 +5204,10 @@ impl Content {
     #[cfg(feature = "dev")]
     pub fn set_live_graph(&mut self, owner: GraphKey, graph: Option<GraphProgram>) -> Option<GraphProgram> {
         let (_, owned) = self.graphs.iter_mut().find(|(key, _)| *key == owner)?;
+        // An explicit edit supersedes a source read already in flight.
+        if let Some(job) = owned.pending.take() {
+            owned.cooked = job.generation;
+        }
         std::mem::replace(&mut owned.live, graph)
     }
 
@@ -5180,6 +5249,9 @@ impl Content {
         for index in 0..self.graphs.len() {
             let (owner, held) = &self.graphs[index];
             let owner = *owner;
+            if held.pending.is_some() {
+                continue;
+            }
             let Some(error) = held.live.as_ref().and_then(|graph| self.never_fits(owner, graph)) else {
                 continue;
             };
@@ -5265,26 +5337,22 @@ impl Content {
 
     /// Whether a graph or a clip one names has a new version since the last call or since
     /// [`Self::load_graph`], which a character's graph has to be bound again for. Always false without a
-    /// graph. A cook that has landed reads its graph's file, if it has one (`newest_saved`), and otherwise
-    /// it allocates nothing.
+    /// graph. In development a local save is compiled off-thread before announcing its
+    /// owner's new cook. Other owners keep progressing independently.
     pub fn take_graph_changed(&mut self) -> bool {
         let mut changed = false;
         for (owner, held) in &mut self.graphs {
             #[cfg(not(feature = "dev"))]
             let _ = owner;
-            let version = held.version(&self.server, &self.source_revision_clock);
-            changed |= std::mem::replace(&mut held.acknowledged, version) != version;
             #[cfg(feature = "dev")]
             {
-                let cooked = self.server.generation(&held.graph);
-                if std::mem::replace(&mut held.cooked, cooked) != cooked {
-                    changed = true;
-                    held.live = newest_saved(&self.graph_files, *owner, &self.server);
-                    if held.live.is_some() {
-                        tracing::info!(target: LOG_TARGET, ?owner, "a cook landed: the graph is what its file says");
-                    }
+                changed |= held.refresh(*owner, &self.graph_files, &self.server);
+                if held.pending.is_some() {
+                    continue;
                 }
             }
+            let version = held.version(&self.server, &self.source_revision_clock);
+            changed |= std::mem::replace(&mut held.acknowledged, version) != version;
         }
         changed
     }
@@ -8434,7 +8502,9 @@ mod tests {
             let versions = stage.content.graph_versions();
             stage.source.insert(PACK, pack_with_decay(0.0, 0, decay));
             stage.content.remount(PACK).expect("the new pack");
-            stage.frames_until(|stage| stage.content.graph_versions() != versions);
+            stage.frames_until(|stage| {
+                stage.content.graph_versions() != versions && stage.content.character_graph().is_ok()
+            });
         };
 
         // Saved as a cook of an earlier save ran: 4, where it read 7.
@@ -8487,7 +8557,9 @@ mod tests {
         let versions = stage.content.graph_versions();
         stage.source.insert(PACK, pack_with_decay(0.0, 0, 7));
         stage.content.remount(PACK).expect("the new pack");
-        stage.frames_until(|stage| stage.content.graph_versions() != versions);
+        stage.frames_until(|stage| {
+            stage.content.graph_versions() != versions && stage.content.character_graph().is_ok()
+        });
         std::fs::remove_dir_all(&folder).expect("cleaned up");
         assert_eq!(decay_of(stage.content.character_graph().expect("a graph")), 7, "the cook's");
         assert!(stage.scene.graph_player().expect("playing").has_replacement(), "and it's what comes next");
@@ -8913,6 +8985,7 @@ mod tests {
                         acknowledged: 0,
                         live: None,
                         cooked: 0,
+                        pending: None,
                     },
                 ));
                 content.graphs[0].1.acknowledged = content.graph_versions();
@@ -8950,6 +9023,39 @@ mod tests {
                 }
                 panic!("clip replacements never became resident");
             }
+        }
+
+        #[test]
+        fn graph_source_waits_never_block_the_frame_or_supersede_a_newer_read() {
+            let mut cpu = Cpu::new(false);
+            let file =
+                std::env::temp_dir().join(format!("sapphire_stage_async_graph_{}.ron", std::process::id()));
+            std::fs::write(&file, swing_document(8)).unwrap();
+            let content = &mut cpu.content;
+            let owner = GraphKey::playable(KIND);
+            content.read_graphs_from(vec![(owner, file.clone())]);
+            let held = &mut content.graphs[0].1;
+            let generation = content.server.generation(&held.graph);
+            // A read is in progress and no worker has sent its result.
+            let (late, result) = mpsc::sync_channel(1);
+            held.cooked = generation.wrapping_sub(2);
+            held.pending = Some(PendingGraph { generation, result });
+            assert!(!content.take_graph_changed());
+            assert!(content.character_graph().is_err());
+            assert!(!content.take_graph_changed());
+
+            // A newer cook supersedes that job. Only this generation reads the corrected document.
+            content.graphs[0].1.pending.as_mut().unwrap().generation = generation.wrapping_sub(1);
+            for _ in 0..1000 {
+                if content.take_graph_changed() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            std::fs::remove_file(file).unwrap();
+            assert!(late.send(Some(swing_graph(2))).is_err());
+            assert_eq!(decay_of(content.character_graph().unwrap()), 8);
+            assert!(!content.take_graph_changed());
         }
 
         #[test]

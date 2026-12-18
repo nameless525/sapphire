@@ -140,7 +140,8 @@ impl GpuVfxMesh {
             flags |= FLIPBOOK;
             let (columns, rows) = (book.columns as f32, book.rows as f32);
             let corner = |frame: u32| {
-                let frame = frame.min(book.columns * book.rows - 1);
+                // If the count exceeds u32, every representable frame is in range.
+                let frame = book.columns.checked_mul(book.rows).map_or(frame, |count| frame.min(count - 1));
                 [(frame % book.columns) as f32 / columns, (frame / book.columns) as f32 / rows]
             };
             let (now, next) = (corner(book.frame), corner(book.next));
@@ -1240,6 +1241,9 @@ mod tests {
             ..mesh()
         })
         .expect("finite");
+        let huge = VfxFlipbook { columns: 65536, rows: 65536, frame: u32::MAX, ..book };
+        let wide = GpuVfxMesh::new(&VfxMesh { flipbook: Some(huge), ..mesh() }).expect("finite");
+        assert_eq!(wide.cells[..2], [65535.0 / 65536.0; 2]);
         assert_eq!(packed.flags, ERODES | FLIPBOOK);
         assert_eq!(packed.cells, [0.25, 0.25, 0.5, 0.25]);
         assert_eq!((packed.cell_size, packed.blend), ([0.25, 0.25], 0.25));

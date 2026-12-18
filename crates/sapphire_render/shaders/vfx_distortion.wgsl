@@ -101,6 +101,7 @@ struct VfxDistortionVertex {
 struct VfxDistortionVaryings {
     @builtin(position) clip_position: vec4<f32>,
     // xy: where the pattern is read, this frame's cell of a flipbook; zw: the next frame's, or xy again.
+    // On a flipbook shimmer: xy within the cell, zw its size.
     @location(0) uv: vec4<f32>,
     // Where the erosion's mask is read.
     @location(1) mask_uv: vec2<f32>,
@@ -113,6 +114,8 @@ struct VfxDistortionVaryings {
     @location(4) @interpolate(flat) layers: vec3<u32>,
     // The fragment's view depth, in metres: clip space's w.
     @location(5) depth: f32,
+    // Current and next frame origins for a shimmer, which offsets each read within its own cell.
+    @location(6) @interpolate(flat) cells: vec4<f32>,
 }
 
 @vertex
@@ -126,7 +129,12 @@ fn vs_vfx_distortion(vertex: VfxDistortionVertex, @builtin(instance_index) insta
     out.uv = vec4<f32>(pattern_uv, pattern_uv);
     if (mesh.flags & VFX_DISTORTION_FLIPBOOK) != 0u {
         let inside = clamp(vertex.uv, vec2<f32>(0.0), vec2<f32>(1.0)) * mesh.cell_size;
-        out.uv = vec4<f32>(mesh.cells.xy + inside, mesh.cells.zw + inside);
+        if (mesh.flags & VFX_DISTORTION_SHIMMER) != 0u {
+            out.uv = vec4<f32>(inside, mesh.cell_size);
+            out.cells = mesh.cells;
+        } else {
+            out.uv = vec4<f32>(mesh.cells.xy + inside, mesh.cells.zw + inside);
+        }
     }
     out.mask_uv = vertex.uv * mesh.mask_tiling;
     out.amount = vec4<f32>(mesh.strength * mesh.alpha * vertex.fade, mesh.threshold, mesh.edge, mesh.blend);
@@ -153,7 +161,15 @@ fn vfx_distortion_scene_fade(in: VfxDistortionVaryings) -> f32 {
     return fade;
 }
 
-// The offset this fragment adds, in frame heights: every sample and derivative read before anything is decided.
+// Stay half a texel inside the frame at level zero. Smaller mips could mix in other frames.
+fn vfx_shimmer_frame(origin: vec2<f32>, first: vec2<f32>, second: vec2<f32>, layer: u32) -> vec2<f32> {
+    return vec2<f32>(
+        textureSampleLevel(vfx_distortion_patterns, vfx_distortion_sampler, origin + first, layer, 0.0).r,
+        textureSampleLevel(vfx_distortion_patterns, vfx_distortion_sampler, origin + second, layer, 0.0).r,
+    );
+}
+
+// The offset this fragment adds, in frame heights. Take implicit derivatives before branching.
 @fragment
 fn fs_vfx_distortion(in: VfxDistortionVaryings) -> @location(0) vec4<f32> {
     let now = textureSample(vfx_distortion_patterns, vfx_distortion_sampler, in.uv.xy, in.layers.x).r;
@@ -180,9 +196,20 @@ fn fs_vfx_distortion(in: VfxDistortionVaryings) -> @location(0) vec4<f32> {
     // itself, where there's no way out, nor for a middle behind the camera.
     let outward = select(vec2<f32>(0.0), -away / max(reach, 1e-6) * pattern * in.middle.z, reach > 1e-6);
     // A shimmer: two reads of the pattern about its mean, each way at once.
-    let shimmer = (vec2<f32>(now, apart) - 0.5) * 2.0;
-    let shimmers = (in.layers.z & VFX_DISTORTION_SHIMMER) != 0u;
-    return vec4<f32>(select(outward, shimmer, shimmers) * amount, 0.0, 0.0);
+    if (in.layers.z & VFX_DISTORTION_SHIMMER) == 0u {
+        return vec4<f32>(outward * amount, 0.0, 0.0);
+    }
+    var pair = vec2<f32>(now, apart);
+    if (in.layers.z & VFX_DISTORTION_FLIPBOOK) != 0u {
+        let size = in.uv.zw;
+        let border = min(vec2<f32>(0.5) / vec2<f32>(textureDimensions(vfx_distortion_patterns)), 0.5 * size);
+        let first = clamp(in.uv.xy, border, size - border);
+        let second = clamp(fract(in.uv.xy / size + VFX_DISTORTION_APART) * size, border, size - border);
+        let current = vfx_shimmer_frame(in.cells.xy, first, second, in.layers.x);
+        let following = vfx_shimmer_frame(in.cells.zw, first, second, in.layers.x);
+        pair = mix(current, following, in.amount.w);
+    }
+    return vec4<f32>((pair - 0.5) * 2.0 * amount, 0.0, 0.0);
 }
 
 struct VfxSpriteBendVaryings {

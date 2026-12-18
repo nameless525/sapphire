@@ -223,7 +223,8 @@ fn bounds(field: &CookedTerrainField, ranges: impl Iterator<Item = (u16, u16)>) 
 /// surface at its x and z. A ray straight down meets it at the height under its origin exactly.
 fn meet_terrain(field: &CookedTerrainField, ray: Ray, cached: Option<(Vec3, Vec3)>) -> Meeting {
     let above = |point: Vec3| field.height_at(point.x, point.z).map(|height| point.y - height);
-    if above(ray.origin).is_some_and(|over| over < 0.0) {
+    let start = above(ray.origin);
+    if start.is_some_and(|over| over < 0.0) {
         return Meeting::Inside;
     }
     let at = |point: Vec3| {
@@ -231,7 +232,11 @@ fn meet_terrain(field: &CookedTerrainField, ray: Ray, cached: Option<(Vec3, Vec3
         Meeting::At { point: Vec3::new(point.x, height, point.z), normal: normal_at(field, point.x, point.z) }
     };
     if ray.direction.x == 0.0 && ray.direction.z == 0.0 {
-        return if ray.direction.y < 0.0 { at(ray.origin) } else { Meeting::Nothing };
+        return if ray.direction.y < 0.0 && start.is_some_and(|distance| distance <= REACH) {
+            at(ray.origin)
+        } else {
+            Meeting::Nothing
+        };
     }
     let Some((low, high)) = cached.or_else(|| bounds(field, field.cells.iter().map(extrema))) else {
         return Meeting::Nothing;
@@ -250,10 +255,19 @@ fn meet_terrain(field: &CookedTerrainField, ray: Ray, cached: Option<(Vec3, Vec3
         enter = enter.max(a.min(b));
         leave = leave.min(a.max(b));
     }
-    let point = |along: f32| ray.origin + ray.direction * along;
+    // Preserve a hit on a flat field when clipping to its bottom face. Reconstructing that
+    // face from the rounded travel distance can put the last sample slightly above the field.
+    let bottom = (low.y - ray.origin.y) / ray.direction.y;
+    let point = |along: f32| {
+        let mut position = ray.origin + ray.direction * along;
+        if ray.direction.y < 0.0 && along == bottom {
+            position.y = low.y;
+        }
+        position
+    };
     let under = |along: f32| above(point(along)).is_some_and(|over| over <= 0.0);
     let (mut before, mut along) = (enter, enter);
-    while along <= leave + MARCH {
+    while along <= leave {
         if under(along) {
             // Over the surface (or a hole, or off the terrain) at `before`, under it at `along`.
             let (mut over, mut beneath) = (before, along);
@@ -273,8 +287,11 @@ fn meet_terrain(field: &CookedTerrainField, ray: Ray, cached: Option<(Vec3, Vec3
             }
             return at(point(beneath));
         }
+        if along == leave {
+            break;
+        }
         before = along;
-        along += MARCH;
+        along = (along + MARCH).min(leave);
     }
     Meeting::Nothing
 }
@@ -437,6 +454,28 @@ mod tests {
             position: [0.0, top - 0.5, 0.0],
             rotation: Rotation::None,
             groups: vec![Group::World],
+        }
+    }
+
+    #[test]
+    fn terrain_hits_stop_at_the_ray_reach() {
+        let field = CookedTerrainField {
+            spacing: 1.0,
+            side: 21,
+            height_min: 0.0,
+            height_max: 10.0,
+            cells: vec![CookedFieldCell { coord: [0, 0], heights: vec![0; 441], holes: vec![0; 13] }],
+        };
+        let ground = Ground::none().on_terrain(Some(Arc::new(field)));
+        for x in [0.0, 0.0001] {
+            let cast = |height| {
+                ground.meet(Ray {
+                    origin: Vec3::new(5.0, height, 5.0),
+                    direction: Vec3::new(x, -1.0, 0.0).normalize(),
+                })
+            };
+            assert!(matches!(cast(REACH - 1.0), Meeting::At { .. }));
+            assert_eq!(cast(REACH + 0.01), Meeting::Nothing);
         }
     }
 

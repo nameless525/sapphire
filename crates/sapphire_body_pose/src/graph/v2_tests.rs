@@ -831,6 +831,21 @@ fn footsteps(binding: &Arc<GraphBinding>, humanoid: &Humanoid, move_name: Option
         .count()
 }
 
+#[test]
+fn matching_layers_keep_independent_foot_histories_and_send_one_plant() {
+    let humanoid = feature_humanoid();
+    let text = features(r#"(name: "upper", plays: Machine((machine: "upper", weight: 0.5))),"#);
+    let start = text.find("Blend2D(").unwrap();
+    let end = start + text[start..].find("))),").unwrap() + 2;
+    let aim = text.find("Blend1D(").unwrap();
+    let last = aim + text[aim..].find("))),").unwrap() + 2;
+    let text = text.replace(&text[aim..last], &text[start..end]);
+    let binding = humanoid.bind(&feature_program(&text, Target::Presentation));
+    let expected = footsteps(&feature_binding(&humanoid, ""), &humanoid, None);
+    assert!(expected >= 2);
+    assert_eq!(footsteps(&binding, &humanoid, None), expected);
+}
+
 /// An override layer hides the feet it lays over from events, as it does from the pose: a whole-body
 /// layer at full weight sends none of the walk's footsteps, and a move masked to the legs none either,
 /// while the upper body's layer leaves them.

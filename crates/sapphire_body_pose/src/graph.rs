@@ -1060,13 +1060,13 @@ pub struct GraphPlayer {
     fired: [FiredEvent; MAX_FIRED_EVENTS],
     fired_count: usize,
     dropped_events: u32,
-    /// For each of the graph's events, how far ahead of the clip a placed foot's marker last lay (M6 A6): a
+    /// For each layer and event, how far ahead of the clip a placed foot's marker last lay (M6 A6): a
     /// blend's or a landing's, in cycles or clip lengths, `NaN` where none was. It fires as that goes from ahead
     /// to behind. Presentation's alone, as the events are.
-    placed: [f32; v2::MAX_EVENTS],
+    placed: [[f32; v2::MAX_EVENTS]; MAX_LAYERS],
     /// Where each of `placed` was judged (M6 A6's third review): a place from another layer op, state or start (a
     /// landing's in clip lengths, the gait's after it in cycles) says nothing about this one.
-    placed_in: [PlacedIn; v2::MAX_EVENTS],
+    placed_in: [[PlacedIn; v2::MAX_EVENTS]; MAX_LAYERS],
     /// The layers as the base's last change left them, its state, start, blend and a landing's shots as they
     /// were, until the next frame that sends events judges that state up to and including its exit (M6 A6's third
     /// review). Plain data, so a change copies it and allocates nothing.
@@ -1159,8 +1159,8 @@ impl GraphPlayer {
             fired: [FiredEvent::NONE; MAX_FIRED_EVENTS],
             fired_count: 0,
             dropped_events: 0,
-            placed: [f32::NAN; v2::MAX_EVENTS],
-            placed_in: [NOWHERE; v2::MAX_EVENTS],
+            placed: [[f32::NAN; v2::MAX_EVENTS]; MAX_LAYERS],
+            placed_in: [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS],
             left: None,
             judged_feet: false,
             sampled: pose.rest().to_vec(),
@@ -1494,8 +1494,8 @@ impl GraphPlayer {
     /// This frame stands alone: the layers take what `input` says at once, with nothing decaying.
     fn start_over(&mut self, input: &GraphInput, clips: &(impl ClipSource + ?Sized)) {
         // A cut or a teleport sends nothing for the jump, and a place from before it says nothing after.
-        self.placed = [f32::NAN; v2::MAX_EVENTS];
-        self.placed_in = [NOWHERE; v2::MAX_EVENTS];
+        self.placed = [[f32::NAN; v2::MAX_EVENTS]; MAX_LAYERS];
+        self.placed_in = [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS];
         self.left = None;
         self.judged_feet = false;
         self.adopt_replacement();
@@ -2009,7 +2009,7 @@ impl GraphPlayer {
         // A state left and a place judged are the old graph's indices, which say nothing in this one: a state
         // left on a frozen clock and not yet judged is never judged against the new graph's states.
         self.left = None;
-        self.placed_in = [NOWHERE; v2::MAX_EVENTS];
+        self.placed_in = [[NOWHERE; v2::MAX_EVENTS]; MAX_LAYERS];
         self.layers.state = self.graph.state_like(&old, self.layers.state).unwrap_or(self.graph.start);
         // A layer the new graph starts begins when the old graph's last frame was drawn.
         let starts = self.graph.layer_starts(self.drawn.unwrap_or(0.0));
@@ -2425,7 +2425,7 @@ impl GraphPlayer {
         }
         let mut sent = 0_u64;
         // The events a placed marker was judged for this frame: the others' places are forgotten.
-        let mut seen = 0_u64;
+        let mut seen = [0_u64; MAX_LAYERS];
         let mut judged = false;
         let placed = &mut self.placed;
         let placed_in = &mut self.placed_in;
@@ -2478,9 +2478,7 @@ impl GraphPlayer {
                     }
                     continue;
                 }
-                if sent & (1 << index) != 0 {
-                    continue;
-                }
+                // Deduplicate emission, never the next layer's or incoming state's history.
                 let passed = match &event.from {
                     EventFrom::Foot { foot, marker, .. } => {
                         let Some(feet) = feet.filter(|&feet| feet >= event.min_weight) else { continue };
@@ -2506,10 +2504,11 @@ impl GraphPlayer {
                                     .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
                                 let Some((ahead, tick)) = ahead else { continue };
                                 followed[index] = tick;
-                                seen |= 1 << index;
+                                let layer = visiting.get();
+                                seen[layer] |= 1 << index;
                                 let here = judging.get();
-                                let before = std::mem::replace(&mut placed[index], ahead);
-                                let was = std::mem::replace(&mut placed_in[index], here);
+                                let before = std::mem::replace(&mut placed[layer][index], ahead);
+                                let was = std::mem::replace(&mut placed_in[layer][index], here);
                                 let before = place_before(before, was, here, (handed.get(), beyond[index]));
                                 passed_place(before, ahead, reads.loops())
                             }
@@ -2596,9 +2595,11 @@ impl GraphPlayer {
                 }
             }
         }
-        for (index, place) in self.placed.iter_mut().enumerate() {
-            if seen & (1 << index) == 0 {
-                *place = f32::NAN;
+        for (places, seen) in self.placed.iter_mut().zip(seen).take(graph.ops.len()) {
+            for (index, place) in places.iter_mut().enumerate() {
+                if seen & (1 << index) == 0 {
+                    *place = f32::NAN;
+                }
             }
         }
         self.judged_feet = judged;

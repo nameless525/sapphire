@@ -210,9 +210,16 @@ pub(crate) fn check_first_uses(stage: &Stage) -> Result<(), AppInitError> {
 /// pipelines built twice are named after it.
 fn check_built_once(stage: &Stage) -> Result<(), AppInitError> {
     let built = stage.renderer.built_pipelines();
+    // Exit 7 compares the full keys, including load constants. The duplicate
+    // check below deliberately compares a different, normalized key.
+    for key in &built {
+        tracing::debug!(target: LOG_TARGET, "inventory-key {key}");
+    }
     let twice = sapphire_render::built_twice(&built);
     tracing::info!(
         target: LOG_TARGET,
+        tier = stage.quality.active().id.name(),
+        dev = cfg!(feature = "dev"),
         built = built.len(),
         built_twice = twice.len(),
         alive = crate::fight_bench::pipelines(stage),

@@ -8325,12 +8325,12 @@ mod tests {
         let path = root.join("shared.glb");
         fs::copy(&hero, &path).unwrap();
         fs::write(sidecar_path(&path), sapphire_serialize::to_ron(&mesh).unwrap()).unwrap();
-        crate::check::check(&root).expect_err("the owner is outside this tree");
+        check::check(&root).expect_err("the owner is outside this tree");
 
         let rig = root.join("owner.vrm");
         fs::copy(&hero, &rig).unwrap();
         fs::write(sidecar_path(&rig), sapphire_serialize::to_ron(&owner).unwrap()).unwrap();
-        let report = crate::check::check(&root).unwrap();
+        let report = check::check(&root).unwrap();
         assert_eq!(report.meshes[0].cooks.len(), 2);
         for measured in &report.meshes[0].cooks {
             let cook = measured.cook;

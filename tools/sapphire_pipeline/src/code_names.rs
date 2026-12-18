@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 use sapphire_assets::AssetId;
 
+use crate::text_tokens::{raw_string_end, string_end, trivia};
+
 /// An asset some code names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeName {
@@ -26,23 +28,23 @@ pub struct CodeName {
     pub line: usize,
 }
 
-/// What's under `root` that isn't runtime code: tools link no game and name nothing an app needs, an
-/// integration test runs where every pack is mounted, and a dot directory may hold whole other checkouts.
-const SKIPPED: [&str; 4] = ["target", "tools", "xtask", "tests"];
-
 /// Every asset named in the `.rs` files under `root`, in no particular order.
 pub fn scan(root: &Path) -> io::Result<Vec<CodeName>> {
     let mut names = Vec::new();
-    let mut directories = vec![root.to_owned()];
-    while let Some(directory) = directories.pop() {
+    let mut directories = vec![(root.to_owned(), root.ends_with("src"))];
+    while let Some((directory, in_source)) = directories.pop() {
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
             let path = entry.path();
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if entry.file_type()?.is_dir() {
-                if !name.starts_with('.') && !SKIPPED.contains(&&*name) {
-                    directories.push(path);
+                // Exclude workspace tools and build/test roots, not modules of those names
+                // under a runtime source tree. Dot directories may hold other checkouts.
+                let workspace_tool = !in_source && directory == root && matches!(&*name, "tools" | "xtask");
+                let auxiliary = !in_source && matches!(&*name, "target" | "tests");
+                if !name.starts_with('.') && !workspace_tool && !auxiliary {
+                    directories.push((path, in_source || name == "src"));
                 }
             } else if name.ends_with(".rs") {
                 let text = fs::read_to_string(&path)?;
@@ -53,13 +55,46 @@ pub fn scan(root: &Path) -> io::Result<Vec<CodeName>> {
     Ok(names)
 }
 
-/// The ID-shaped string literals in `text`, with their lines, from 1, leaving out whole-line comments: a
-/// doc's example names nothing an app needs.
-fn in_text(text: &str) -> impl Iterator<Item = (usize, AssetId)> + '_ {
-    let code = text.lines().enumerate().filter(|(_, line)| !line.trim_start().starts_with("//"));
-    code.flat_map(|(index, line)| {
-        line.split('"').filter_map(move |piece| piece.parse::<AssetId>().ok().map(|id| (index + 1, id)))
-    })
+/// ID-shaped literals and their opening lines. Skip full strings (including Rust raw strings)
+/// and nested comments so embedded quotes and comment markers cannot change the next match.
+fn in_text(text: &str) -> impl Iterator<Item = (usize, AssetId)> {
+    let bytes = text.as_bytes();
+    let mut names = Vec::new();
+    let (mut at, mut line) = (0, 1);
+    while at < bytes.len() {
+        let start = at;
+        match bytes[at] {
+            b'/' if matches!(bytes.get(at + 1), Some(b'/' | b'*')) => at = trivia(text, at),
+            // Only character literals containing a double quote could open a spurious string.
+            b'\'' if bytes[at..].starts_with(b"'\"'") => at += 3,
+            b'\'' if bytes[at..].starts_with(b"'\\\"'") => at += 4,
+            b'"' => {
+                let Some(end) = string_end(text, at) else { break };
+                if let Ok(id) = text[at + 1..end - 1].parse() {
+                    names.push((line, id));
+                }
+                at = end;
+            }
+            b'r' if matches!(bytes.get(at + 1), Some(b'"' | b'#')) => {
+                if let Some(end) = raw_string_end(text, at) {
+                    let hashes = bytes[at + 1..].iter().take_while(|&&b| b == b'#').count();
+                    if let Ok(id) = text[at + 2 + hashes..end - 1 - hashes].parse() {
+                        names.push((line, id));
+                    }
+                    at = end;
+                } else {
+                    at += 1; // A raw identifier such as `r#type`.
+                }
+            }
+            _ => {
+                line += usize::from(bytes[at] == b'\n');
+                at += 1;
+                continue;
+            }
+        }
+        line += bytes[start..at].iter().filter(|&&byte| byte == b'\n').count();
+    }
+    names.into_iter()
 }
 
 #[cfg(test)]
@@ -79,6 +114,20 @@ mod tests {
     }
 
     #[test]
+    fn only_complete_literals_outside_comments_count() {
+        let text = format!(
+            r####"let quote = '"'; // "{ONE}"
+/* "{TWO}" /* "{ONE}" */
+   "{TWO}" */ let r#type = "{ONE}";
+let example = r##" // "{TWO}" and /* "##;
+let escaped = "\" // "; let q = '\"'; let raw = r#"{TWO}"#;
+"####
+        );
+        let names: Vec<_> = in_text(&text).collect();
+        assert_eq!(names, [(3, ONE.parse().unwrap()), (5, TWO.parse().unwrap())]);
+    }
+
+    #[test]
     fn it_reads_runtime_code_and_leaves_out_tools_and_other_checkouts() {
         let root = std::env::temp_dir().join(format!("sapphire_code_names_{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -87,7 +136,7 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, format!("\n\"{id}\"\n")).unwrap();
         };
-        write("crates/stage/src/deep/lookdev.rs", ONE);
+        write("crates/stage/src/tools/lookdev.rs", ONE);
         write("tools/cooker/src/main.rs", TWO);
         write("xtask/src/main.rs", TWO);
         write("crates/stage/tests/walk.rs", TWO);
@@ -100,6 +149,6 @@ mod tests {
         assert_eq!(names.len(), 1, "{names:?}");
         assert_eq!(names[0].id, ONE.parse().unwrap());
         assert_eq!(names[0].line, 2);
-        assert!(names[0].path.ends_with("crates/stage/src/deep/lookdev.rs"));
+        assert!(names[0].path.ends_with("crates/stage/src/tools/lookdev.rs"));
     }
 }

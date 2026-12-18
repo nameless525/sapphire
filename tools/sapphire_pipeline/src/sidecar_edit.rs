@@ -28,6 +28,7 @@ use crate::cook::{self, Cook, CookError};
 use crate::meta::{self, AssetMeta, IdSource, ImportSettings, MetaError};
 use crate::optimize::LodSettings;
 use crate::preset;
+use crate::text_tokens::{raw_string_end, string_end, trivia};
 
 /// What [`set_foliage`] did to the sidecar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -314,33 +315,6 @@ fn identifier(text: &str, at: usize) -> usize {
     at + text[at..].bytes().take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'_').count()
 }
 
-/// Past the whitespace and comments (`//` to the line's end, `/* */` nested) from `at`.
-fn trivia(text: &str, mut at: usize) -> usize {
-    let bytes = text.as_bytes();
-    loop {
-        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
-            at += 1;
-        }
-        match (bytes.get(at), bytes.get(at + 1)) {
-            (Some(b'/'), Some(b'/')) => at = text[at..].find('\n').map_or(text.len(), |newline| at + newline),
-            (Some(b'/'), Some(b'*')) => {
-                let mut depth = 0;
-                while at < bytes.len() {
-                    match (bytes[at], bytes.get(at + 1)) {
-                        (b'/', Some(b'*')) => (depth, at) = (depth + 1, at + 2),
-                        (b'*', Some(b'/')) => (depth, at) = (depth - 1, at + 2),
-                        _ => at += 1,
-                    }
-                    if depth == 0 {
-                        break;
-                    }
-                }
-            }
-            _ => return at,
-        }
-    }
-}
-
 /// Where [`scan`] stops.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -386,29 +360,6 @@ fn scan(text: &str, mut at: usize, stop: Stop) -> Option<usize> {
 /// Whether the byte before `at` continues an identifier, so an `r` there isn't a raw string's.
 fn is_identifier_byte(bytes: &[u8], at: usize) -> bool {
     at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')
-}
-
-/// Past the string whose opening quote is at `at`, its escapes skipped.
-fn string_end(text: &str, at: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut at = at + 1;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' => at += 2,
-            b'"' => return Some(at + 1),
-            _ => at += 1,
-        }
-    }
-    None
-}
-
-/// Past the raw string (`r"…"`, `r#"…"#`) starting at `at`.
-fn raw_string_end(text: &str, at: usize) -> Option<usize> {
-    let hashes = text[at + 1..].bytes().take_while(|byte| *byte == b'#').count();
-    let open = at + 1 + hashes;
-    (text.as_bytes().get(open) == Some(&b'"')).then_some(())?;
-    let close = format!("\"{}", "#".repeat(hashes));
-    text[open + 1..].find(&close).map(|found| open + 1 + found + close.len())
 }
 
 #[cfg(test)]

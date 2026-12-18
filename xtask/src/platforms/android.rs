@@ -607,8 +607,40 @@ impl Drop for Emulator {
             "the emulator was still up a minute after `emu kill`; killing it (its log: {})",
             log.display()
         );
-        let _ = child.kill();
-        let _ = child.wait();
+        stop_child(child);
+    }
+}
+
+fn stop_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Only for the process started by this run. A reused emulator never passes through here.
+fn register_child(
+    child: &mut Child,
+    log: &Path,
+    attempts: u32,
+    mut discover: impl FnMut() -> anyhow::Result<Option<String>>,
+) -> anyhow::Result<String> {
+    let mut wait = || -> anyhow::Result<String> {
+        for _ in 0..attempts {
+            if let Some(status) = child.try_wait()? {
+                bail!("the emulator exited during startup ({status}); see {}", log.display());
+            }
+            if let Some(serial) = discover()? {
+                return Ok(serial);
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        bail!("the emulator did not reach adb in {attempts} s; see {}", log.display())
+    };
+    match wait() {
+        Ok(serial) => Ok(serial),
+        Err(error) => {
+            stop_child(child);
+            Err(error)
+        }
     }
 }
 
@@ -939,12 +971,17 @@ pub fn adb() -> anyhow::Result<PathBuf> {
 /// The Android SDK: `ANDROID_HOME`, else the deprecated `ANDROID_SDK_ROOT`, else Android
 /// Studio's default location.
 fn sdk_dir() -> anyhow::Result<PathBuf> {
-    let configured = env::var_os("ANDROID_HOME").or_else(|| env::var_os("ANDROID_SDK_ROOT"));
+    let configured = configured_path(env::var_os("ANDROID_HOME"))
+        .or_else(|| configured_path(env::var_os("ANDROID_SDK_ROOT")));
     match configured.map(PathBuf::from).or_else(default_sdk_dir) {
         Some(dir) if dir.is_dir() => Ok(dir),
         Some(dir) => bail!("no Android SDK at {}; set ANDROID_HOME", dir.display()),
         None => bail!("Android SDK not found; set ANDROID_HOME"),
     }
+}
+
+fn configured_path(value: Option<OsString>) -> Option<OsString> {
+    value.filter(|path| !path.as_encoded_bytes().trim_ascii().is_empty())
 }
 
 fn default_sdk_dir() -> Option<PathBuf> {
@@ -979,7 +1016,7 @@ struct Ndk {
 impl Ndk {
     /// `ANDROID_NDK_HOME`, else the newest NDK installed in the SDK.
     fn locate(sdk: &Path) -> anyhow::Result<Self> {
-        let root = match env::var_os("ANDROID_NDK_HOME") {
+        let root = match configured_path(env::var_os("ANDROID_NDK_HOME")) {
             Some(root) => PathBuf::from(root),
             None => {
                 let dir = sdk.join("ndk");
@@ -1043,10 +1080,28 @@ impl Ndk {
              include(\"{}\")\n",
             ndk_file.display().to_string().replace('\\', "/")
         );
-        let path = super::bundle_dir(Platform::Android).join("cmake/android.toolchain.cmake");
-        if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-            fs::create_dir_all(path.parent().expect("the path has a parent"))?;
-            fs::write(&path, text).with_context(|| format!("failed to write {}", path.display()))?;
+        Self::publish_toolchain(&super::bundle_dir(Platform::Android).join("cmake"), &text)
+    }
+
+    /// A package and a dev build have separate locks and can use different NDKs.
+    /// Publish under a content-specific directory so an active reader's include never changes.
+    fn publish_toolchain(root: &Path, text: &str) -> anyhow::Result<PathBuf> {
+        use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+        let mut key = DefaultHasher::new();
+        text.hash(&mut key);
+        let dir = root.join(format!("{:016x}", key.finish()));
+        fs::create_dir_all(&dir)?;
+        let lock = workspace::lock_file(&dir.join("publish.lock"))?;
+        lock.lock()?;
+        let path = dir.join("android.toolchain.cmake");
+        match fs::read_to_string(&path) {
+            Ok(prior) => ensure!(prior == text, "unexpected toolchain at {}", path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let partial = dir.join("toolchain.partial");
+                fs::write(&partial, text)?;
+                fs::rename(partial, &path)?;
+            }
+            Err(error) => return Err(error.into()),
         }
         Ok(path)
     }
@@ -1209,7 +1264,12 @@ impl Adb {
             }
         };
         let adb = Self { program, serial };
-        adb.wait_for_boot(emulator.as_mut())?;
+        if let Err(error) = adb.wait_for_boot(emulator.as_mut()) {
+            if let Some((mut child, _)) = emulator {
+                stop_child(&mut child);
+            }
+            return Err(error);
+        }
         Ok(adb)
     }
 
@@ -1395,16 +1455,8 @@ fn start_avd(sdk: &Path, adb: &Path, extra: &[&str]) -> anyhow::Result<(String, 
     eprintln!("no device connected; booting {AVD} headless (log: {})", super::display(&log_path));
     let mut child = command.spawn().context("failed to start the emulator")?;
 
-    for _ in 0..REGISTER_TIMEOUT_SECS {
-        if let Some(status) = child.try_wait()? {
-            bail!("the emulator exited during startup ({status}); see {}", log_path.display());
-        }
-        if let Some(serial) = find_avd(adb)? {
-            return Ok((serial, Some((child, log_path))));
-        }
-        thread::sleep(Duration::from_secs(1));
-    }
-    bail!("the emulator did not reach adb in {REGISTER_TIMEOUT_SECS} s; see {}", log_path.display())
+    let serial = register_child(&mut child, &log_path, REGISTER_TIMEOUT_SECS, || find_avd(adb))?;
+    Ok((serial, Some((child, log_path))))
 }
 
 /// Deletes the [`AVD_LOCKS`] in the AVD's folder `dir` that name a process that's gone, saying so; keeps any
@@ -1566,6 +1618,49 @@ mod tests {
         assert_eq!(fs::read_to_string(assets.join("content/NOTICES.txt")).unwrap(), "the fonts' licences");
         assert_eq!(fs::read_to_string(assets.join("content/shared.spack")).unwrap(), "pack");
         workspace::remove_dir_if_exists(&scratch).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn failed_registration_reaps_only_the_child_it_started() {
+        for (attempts, success) in [(0, false), (1, false), (1, true)] {
+            let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+            let result = register_child(&mut child, Path::new("test.log"), attempts, || {
+                if success { Ok(Some("serial".into())) } else { bail!("adb failed") }
+            });
+            assert_eq!(result.is_ok(), success);
+            let running = child.try_wait().unwrap().is_none();
+            if running {
+                stop_child(&mut child);
+            }
+            assert_eq!(running, success);
+        }
+    }
+
+    #[test]
+    fn simultaneous_toolchains_keep_their_own_contents() {
+        let root = env::temp_dir().join(format!("xtask-ndk-{}", std::process::id()));
+        let publish = |text| Ndk::publish_toolchain(&root, text).unwrap();
+        let paths = thread::scope(|scope| {
+            let other = scope.spawn(|| publish("include(a)"));
+            let b = publish("include(b)");
+            let a = publish("include(a)");
+            assert_eq!(other.join().unwrap(), a);
+            [a, b]
+        });
+        for (path, text) in paths.into_iter().zip(["include(a)", "include(b)"]) {
+            assert_eq!(path.file_name().unwrap(), "android.toolchain.cmake");
+            assert_eq!(fs::read_to_string(path).unwrap(), text);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blank_sdk_and_ndk_paths_do_not_disable_discovery() {
+        for path in ["", "  ", "\t"] {
+            assert!(configured_path(Some(path.into())).is_none());
+        }
+        assert_eq!(configured_path(Some("sdk folder".into())), Some("sdk folder".into()));
     }
 
     #[test]

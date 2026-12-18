@@ -1635,6 +1635,7 @@ impl Editor {
             return;
         };
         if !self.take_typed() {
+            self.refuse("can't grab a handle while a typed value is refused");
             return;
         }
         self.follow_zone();
@@ -1655,7 +1656,9 @@ impl Editor {
         let label = format!("{} {}", handle.verb(), gripped.kind.singular());
         // In the document it's in: the zone's, or a layer's.
         let document = gripped.document;
-        self.begin_gesture_on(document, &label);
+        if !self.begin_gesture_on(document, &label) {
+            return;
+        }
         // The zone stays the current document, whichever of its documents the drag is in.
         self.go_to(zone);
         let held = sapphire_document::zone::hold(&mut self.documents, document).map(Arc::new);
@@ -1698,7 +1701,9 @@ impl Editor {
         }
         // An undo or a save while it's held ends its gesture, and the rest of it is one of its own.
         if !in_gesture {
-            self.begin_gesture_on(held.document, &held.label);
+            if !self.begin_gesture_on(held.document, &held.label) {
+                return;
+            }
             self.go_to(held.zone);
         }
         let Some(from) = self.documents.any(held.document).map(|document| document.revision()) else {

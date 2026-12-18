@@ -321,7 +321,9 @@ impl Editor {
             Command::DropTyped => self.typed = None,
             Command::ShowTyped => self.show_typed(),
             Command::Begin(label) => match self.current {
-                Some(id) => self.begin_gesture_on(id, label),
+                Some(id) => {
+                    self.begin_gesture_on(id, label);
+                }
                 None => self.refuse("no document to begin a gesture on"),
             },
             Command::End => self.end_gestures(),

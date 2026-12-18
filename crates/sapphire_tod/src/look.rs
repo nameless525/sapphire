@@ -261,7 +261,7 @@ impl TodLook {
             weight(TodGroup::ShadowTint),
         );
         if from.shadow_tint.is_some() && to.shadow_tint.is_some() {
-            self.shadow_fade *= 1.0 - weight(TodGroup::ShadowTint);
+            self.shadow_fade = mix(&self.shadow_fade, &0.0, weight(TodGroup::ShadowTint));
         }
         group(
             &mut self.character_light,
@@ -309,8 +309,8 @@ impl TodLook {
             weight(TodGroup::Discs),
         );
         if let (Some(from), Some(to)) = (from.moon_phase, to.moon_phase) {
-            let phase = MoonPhase(from).lerp(MoonPhase(to), segment);
-            self.moon_phase = self.moon_phase.mix(&phase, weight(TodGroup::MoonPhase));
+            let phase = mix(&MoonPhase(from), &MoonPhase(to), segment);
+            self.moon_phase = mix(&self.moon_phase, &phase, weight(TodGroup::MoonPhase));
         }
         group(&mut self.stars, from.stars.as_ref(), to.stars.as_ref(), segment, weight(TodGroup::Stars));
         group(&mut self.nebula, from.nebula.as_ref(), to.nebula.as_ref(), segment, weight(TodGroup::Nebula));
@@ -1101,6 +1101,23 @@ mod tests {
         let over = half.over(zone);
         assert!((over.wetness - 0.85).abs() < 1e-6 && (over.puddles - 0.4).abs() < 1e-6, "{over:?}");
         assert_eq!((over.snow, over.sand, over.ice), (0.6, 0.2, 0.1));
+    }
+
+    #[test]
+    fn phase_and_shadow_fade_hold_the_same_endpoints_as_other_groups() {
+        let key =
+            |phase| TodKey { moon_phase: Some(phase), shadow_tint: Some([1.0; 3]), ..TodKey::default() };
+        let sample = |weight| {
+            let mut look = TodLook { moon_phase: MoonPhase(0.9), shadow_fade: 1.0, ..TodLook::default() };
+            look.blend_keys(&key(0.9), &key(0.1), 1.0, weight);
+            (look.moon_phase.0, look.shadow_fade)
+        };
+        for weight in [0.0, -1.0, f32::NAN] {
+            assert_eq!(sample(weight), (0.9, 1.0));
+        }
+        for weight in [1.0, 2.0] {
+            assert_eq!(sample(weight), (0.1, 0.0));
+        }
     }
 
     #[test]

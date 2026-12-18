@@ -295,7 +295,7 @@ fn keyed_at<const N: usize, K: HourKey<N>>(keys: &[K], hours: f32, none: [f32; N
     let (Some(first), Some(last)) = (keys.first(), keys.last()) else {
         return none;
     };
-    let hours = hours.rem_euclid(DAY_HOURS);
+    let hours = super::timeline::wrapped_time(hours, DAY_HOURS);
     let (from, to) = match keys.iter().position(|key| key.time() > hours) {
         Some(0) | None => (last, first),
         Some(next) => (&keys[next - 1], &keys[next]),

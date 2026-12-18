@@ -452,6 +452,11 @@ fn the_key_light_runs_between_its_keys_and_blends_by_weight() {
         WeatherDocument::new(vec![state("clear"), lid, late], Transitions::default()).expect("checks");
     let alone =
         |state: usize, hours: f32| document.key_light_over(Some(WeatherBlend::settled(state)), None, hours);
+    for hour in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for state in 0..3 {
+            assert_eq!(alone(state, hour), alone(state, 0.0));
+        }
+    }
     assert_eq!(alone(0, 12.0), 1.0, "a state keying none lets it all through");
     assert!(near(alone(1, 12.0), 0.4) && near(alone(1, 0.0), 0.2) && near(alone(1, 6.0), 0.3));
     assert!(near(alone(1, 18.0), 0.3) && near(alone(1, 23.9), 0.2 + 0.2 * 0.1 / 12.0), "wraps at midnight");
@@ -479,6 +484,9 @@ fn the_characters_share_is_keyed_and_blended_apart_from_the_key_lights() {
     let characters = |weight: f32, hours: f32| {
         document.character_light_over(Some(WeatherBlend { from: Some(0), to: 1, weight }), None, hours)
     };
+    for hour in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(characters(1.0, hour), characters(1.0, 0.0));
+    }
     assert!(
         near(characters(1.0, 12.0), 0.7)
             && near(characters(1.0, 6.0), 0.65)

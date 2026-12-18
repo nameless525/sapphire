@@ -87,7 +87,9 @@ impl MoonPhase {
     /// Its share of the cycle within 0..1; not finite is full.
     #[must_use]
     pub fn wrapped(self) -> f32 {
-        if self.0.is_finite() { self.0.rem_euclid(1.0) } else { 0.0 }
+        // A tiny negative remainder can round up to the period itself.
+        let phase = self.0.rem_euclid(1.0);
+        if phase < 1.0 { phase } else { 0.0 }
     }
 
     /// Whether it is the full moon, which draws through the sky's plain variants.
@@ -115,7 +117,7 @@ impl MoonPhase {
     pub fn lerp(self, to: Self, t: f32) -> Self {
         let (from, to) = (self.wrapped(), to.wrapped());
         let apart = (to - from + 0.5).rem_euclid(1.0) - 0.5;
-        Self((from + apart * t).rem_euclid(1.0))
+        Self(Self(from + apart * t).wrapped())
     }
 }
 
@@ -158,6 +160,9 @@ mod tests {
     fn the_phases_light_their_sides() {
         assert_eq!(MoonPhase::FULL.light(), Vec3::Z);
         assert!(MoonPhase::FULL.is_full() && MoonPhase(1.0).is_full() && MoonPhase(f32::NAN).is_full());
+        assert!(MoonPhase(-1e-8).is_full());
+        assert_eq!(MoonPhase(-0.25).wrapped(), 0.75);
+        assert_eq!(MoonPhase::FULL.lerp(MoonPhase(0.75), 1e-8), MoonPhase::FULL);
         assert!((MoonPhase(0.25).light() - Vec3::NEG_X).length() < 1e-6);
         assert!((MoonPhase(0.75).light() - Vec3::X).length() < 1e-6);
         assert!(MoonPhase(0.5).lit() < 1e-6 && (MoonPhase::FULL.lit() - 1.0).abs() < 1e-6);

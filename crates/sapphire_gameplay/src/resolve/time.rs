@@ -91,7 +91,14 @@ impl SlowMotion {
 /// What brings a clock back up to its own speed in a world slowed to `per_mille`: exactly 1× for what a
 /// document can author, and as near as a whole number of thousandths for anything else.
 pub(crate) fn counter_scale(per_mille: u32) -> u32 {
-    (NORMAL_SPEED * NORMAL_SPEED).checked_div(per_mille).unwrap_or(NORMAL_SPEED)
+    (NORMAL_SPEED * NORMAL_SPEED + per_mille / 2).checked_div(per_mille).unwrap_or(NORMAL_SPEED)
+}
+
+#[test]
+fn counter_speed_is_the_nearest_thousandth() {
+    assert_eq!(counter_scale(600), 1667);
+    assert_eq!(counter_scale(500), 2000);
+    assert_eq!(counter_scale(0), NORMAL_SPEED);
 }
 
 /// The system. Each applied hit freezes its attacker and, unless armour took it, its target; a defeat

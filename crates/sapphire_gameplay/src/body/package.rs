@@ -286,6 +286,9 @@ fn fingerprint(
 ) -> u64 {
     let mut hash = StateHasher::new();
     hash.bytes(match rig {
+        // Only morph-capable profiles could have recorded post-blink endpoint weights.
+        // Version those independently of the unchanged cooked GraphProgram.
+        RigBinding::Cooked(_) if !options.morphs.is_empty() => b"sapphire.fixed-body-profile.v2".as_slice(),
         RigBinding::Cooked(_) => b"sapphire.fixed-body-profile.v1".as_slice(),
         RigBinding::Named { .. } => b"sapphire.fixed-named-body-profile.v1".as_slice(),
     });

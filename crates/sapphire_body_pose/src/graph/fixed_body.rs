@@ -98,6 +98,7 @@ struct BodyFrame {
     locals: Vec<Transform>,
     model: Vec<Affine3A>,
     morphs: Vec<f32>,
+    authored_morphs: Vec<f32>,
 }
 
 impl BodyFrame {
@@ -111,6 +112,7 @@ impl BodyFrame {
             locals: vec![Transform::IDENTITY; joints],
             model: vec![Affine3A::IDENTITY; joints],
             morphs: vec![0.0; morphs],
+            authored_morphs: vec![0.0; morphs],
         }
     }
 
@@ -124,6 +126,7 @@ impl BodyFrame {
         self.locals.copy_from_slice(&other.locals);
         self.model.copy_from_slice(&other.model);
         self.morphs.copy_from_slice(&other.morphs);
+        self.authored_morphs.copy_from_slice(&other.authored_morphs);
     }
 
     fn write_canonical(&self, out: &mut Canonical<'_, impl FnMut(&[u8])>) {
@@ -133,8 +136,8 @@ impl BodyFrame {
         out.optional(self.contact, |out, contact| contact.write_canonical(out));
         out.flag(self.grounded);
         out.transforms(&self.locals);
-        out.len(self.morphs.len());
-        out.floats(&self.morphs);
+        out.len(self.authored_morphs.len());
+        out.floats(&self.authored_morphs);
         // The published model is derived from these solved locals and the immutable hierarchy.
     }
 }
@@ -532,6 +535,9 @@ impl<C: ClipSource> FixedBody<C> {
             };
             self.ik.set_prepared_release(self.prepared_takeoff && !locomotion.grounded);
             self.ik.set_moving_takeoff(locomotion.moving_jump_preparation);
+            // hand_over adds the cosmetic blink to the published pose. Keep the graph's
+            // authored weights for both endpoints, even if the blink saturated a channel.
+            self.current.authored_morphs.copy_from_slice(&player.output.weights);
             let pose = player.pose_mut();
             self.ik.solve_on_ground(pose, input, contact, head_weight, ground_under);
             self.current.copy_solved(pose.finish_body());

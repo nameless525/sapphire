@@ -163,6 +163,66 @@ fn the_eyes_bind_nothing_in_the_fixed_step_and_leave_the_fingerprint() {
     assert_ne!(plain.fingerprint(), held.fingerprint(), "a state that plays otherwise moves it");
 }
 
+#[test]
+fn fixed_body_blinks_change_the_published_eyelids_but_neither_endpoint_checksum() {
+    use sapphire_assets::graph::Blink;
+    use sapphire_assets::rig::{Expression, ExpressionOverride, ExpressionPreset, MorphTargetWeight};
+
+    let run = |close, base| {
+        let mut graph = test_graph();
+        graph.blink = Some(Blink { expression: "blink".into(), every: [30, 30], close, hold: 1, open: 2 });
+        let mut assets = test_assets();
+        assets.graph.graph =
+            CpuResident::from_cooked(graph.compile_for(Target::Simulation).unwrap().to_cooked().unwrap())
+                .unwrap();
+        let rig = CharacterRig {
+            joint_count: 1,
+            morph_target_count: 1,
+            expressions: vec![Expression {
+                name: "blink".into(),
+                preset: Some(ExpressionPreset::Blink),
+                binary: false,
+                override_blink: ExpressionOverride::None,
+                override_look_at: ExpressionOverride::None,
+                override_mouth: ExpressionOverride::None,
+                morph_targets: vec![MorphTargetWeight { target: 0, weight: 1.0 }],
+                material_colors: vec![],
+                texture_transforms: vec![],
+            }],
+            ..Default::default()
+        };
+        assets.rig = CpuResident::from_cooked(rig.to_cooked().unwrap()).unwrap();
+        let options = BodyProfileOptions { morphs: &[("eyelid".into(), base)], ..test_options(1.0) };
+        let profile = BodyProfile::bind(assets, options).unwrap();
+        let fingerprint = profile.fingerprint();
+        let mut sim = Simulation::new(SimConfig::default());
+        let actor = sim.spawn(ActorSpawn::default()).unwrap();
+        sim.attach_body(actor, None, profile).unwrap();
+        let entity = sim.world().resource::<ActorTable>().entity(actor).unwrap();
+        let mut sample = sim.body_sample_buffer(actor).unwrap();
+        let mut checksums = Vec::new();
+        let mut eyelids = Vec::new();
+        for tick in 0..75 {
+            if tick == 1 {
+                sim.ecs_mut().world_mut().get_mut::<EntityClock>(entity).unwrap().0.apply_hitstop(2);
+            }
+            if tick == 34 {
+                sim.cut_body(actor);
+            }
+            sim.step(&TickActions::NEUTRAL);
+            assert!(sim.read_body(actor, 0.5, &mut sample));
+            checksums.push(sim.checksum());
+            eyelids.push(sample.morphs().1[0]);
+        }
+        ((fingerprint, sim.tables_hash(), checksums), eyelids)
+    };
+    let (fast, first) = run(2, 0.1);
+    let (slow, second) = run(4, 0.1);
+    assert_ne!(first, second);
+    assert_eq!(fast, slow);
+    assert_ne!(fast.0, run(2, 0.2).0.0);
+}
+
 /// A graph's fit is presentation's alone (M6 A7): a body binds a graph with one, its lean too (M6 A7b), though
 /// its rig has no legs to fit or spine to lean, named or cooked, and it leaves the body's fingerprint.
 #[test]

@@ -93,6 +93,7 @@ impl ConditionSet {
 }
 
 /// A chunk bound in a host's VM: its hooks, and whose events they hear.
+#[derive(Clone)]
 struct Bound {
     scope: ScriptScope,
     /// Its hooks, by [`HOOKS`]' position; swapped whole when it's bound again, between steps.
@@ -110,6 +111,19 @@ impl Bound {
     fn source_name(&self) -> &str {
         self.name.strip_prefix('=').unwrap_or(&self.name)
     }
+}
+
+/// A scope's names must always go back to it, including on unwinding a host callback.
+fn with_names<T>(frame: &mut HookFrame, names: &mut Vec<Name>, run: impl FnOnce(&mut HookFrame) -> T) -> T {
+    struct Restore<'a>(&'a mut HookFrame, &'a mut Vec<Name>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.0.swap_names(self.1);
+        }
+    }
+    frame.swap_names(names);
+    let loan = Restore(frame, names);
+    run(loan.0)
 }
 
 /// One simulation's VM and what's bound to it, as a resource in its world: a system takes it by `ResMut`,
@@ -265,9 +279,7 @@ impl ScriptHost {
             return false;
         };
         frame.fault = false;
-        frame.swap_names(&mut conditions.names);
-        let (end, holds) = vm.ask(frame, function);
-        frame.swap_names(&mut conditions.names);
+        let (end, holds) = with_names(frame, &mut conditions.names, |frame| vm.ask(frame, function));
         let faulted = frame.fault;
         if let HookEnd::Failed(error) = &end {
             self.error = Some(error.clone());
@@ -346,11 +358,7 @@ impl ScriptHost {
                     scripts.record_end(index, HookEnding::Skipped);
                     continue;
                 }
-                let frame = scripts.frame_mut();
-                frame.swap_names(&mut self.bound[bound].names);
-                let args = args_of(event, frame);
-                let ending = self.fire(bound, hook, args, frame, remaining);
-                frame.swap_names(&mut self.bound[bound].names);
+                let ending = self.fire(bound, event, scripts.frame_mut(), remaining);
                 scripts.record_end(index, ending);
             }
         }
@@ -364,20 +372,17 @@ impl ScriptHost {
 
     /// Runs one of a bound chunk's hooks. One that doesn't end well leaves no commands and doesn't touch
     /// the board. Draws are spent as soon as the script observes them, even on failure.
-    fn fire(
-        &mut self,
-        bound: usize,
-        hook: usize,
-        args: HookArgs,
-        frame: &mut HookFrame,
-        remaining: u64,
-    ) -> HookEnding {
-        let Some(function) = self.bound[bound].hooks[hook].as_ref() else { return HookEnding::Returned };
+    fn fire(&mut self, bound: usize, event: HookEvent, frame: &mut HookFrame, remaining: u64) -> HookEnding {
+        let binding = &mut self.bound[bound];
+        let Some(function) = binding.hooks[hook_of(event)].as_ref() else { return HookEnding::Returned };
         let before = alloc::vm_counts();
         frame.fault = false;
         let queued_before = frame.queued().len();
         let board_before = frame.board;
-        let end = self.vm.fire_limited(frame, function, args, remaining);
+        let end = with_names(frame, &mut binding.names, |frame| {
+            let args = args_of(event, frame);
+            self.vm.fire_limited(frame, function, args, remaining)
+        });
         let ending = match (&end, frame.fault) {
             (HookEnd::Returned, false) => HookEnding::Returned,
             (HookEnd::Returned, true) => HookEnding::Faulted,
@@ -566,17 +571,22 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
         host.bound.iter().filter(|bound| bound.source_name() == resolved).map(|bound| bound.scope).collect();
     let cooked = sapphire_bytecode::compile::cook(source).map_err(VmError::Cook)?;
     let chunk = chunk_hash(cooked.as_ref());
-    if host.bound.iter().filter(|bound| scopes.contains(&bound.scope)).all(|bound| bound.chunk == chunk) {
+    if host.bound.iter().filter(|bound| bound.source_name() == resolved).all(|bound| bound.chunk == chunk) {
         return Ok(Reloaded::Unchanged);
     }
-    // Every one loads before any is bound, so a chunk that can't leaves all of them as they were.
+    // The loader freezes globals and captured tables, and the scan disallows upvalue writes.
+    // Share those immutable functions but keep the scope and its scratch name list independent.
     let name = format!("={resolved}");
-    let loaded =
-        scopes.iter().map(|&scope| host.load(scope, &cooked, &name)).collect::<Result<Vec<_>, _>>()?;
+    let staged = host.load(scopes[0], &cooked, &name);
     let mut host = host_of_mut(sim);
-    for bound in loaded {
-        host.install(bound);
+    if let Ok(template) = &staged {
+        for scope in scopes {
+            host.install(Bound { scope, ..template.clone() });
+        }
     }
+    // A paused run may take arbitrarily many edits between ticks, including rejected loads.
+    host.collect();
+    staged?;
     tell(sim);
     Ok(Reloaded::Replaced)
 }
@@ -650,6 +660,63 @@ mod tests {
         assert!(source_path("action.luau", ["action.luau", "action.luau"].into_iter()).is_err());
     }
 
+    #[cfg(panic = "unwind")]
+    #[test]
+    fn a_panicking_callback_returns_the_frame_names_and_access_mode() {
+        use sapphire_gameplay::SimConfig;
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        let mut sim = Simulation::new(SimConfig::default());
+        attach(&mut sim, ScriptHost::new(Limits::default()).unwrap());
+        let mut names = vec![Name::new("condition")];
+        sim.scripts_mut().unwrap().frame_mut().fault = true;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            sim.read_only_frame::<ScriptHost, _>(|_, frame| {
+                frame.fault = false;
+                with_names(frame, &mut names, |frame| {
+                    assert!(frame.is_read_only());
+                    panic!("host callback");
+                });
+            });
+        }));
+        assert!(result.is_err());
+        assert_eq!(names, [Name::new("condition")]);
+        let mut scripts = sim.scripts_mut().unwrap();
+        let frame = scripts.frame_mut();
+        assert!(frame.fault && !frame.is_read_only());
+        assert!(frame.name(1).is_none());
+        assert!(sim.world().contains_resource::<ScriptHost>());
+    }
+
+    #[test]
+    fn paused_edits_of_a_shared_script_collect_and_replace_every_scope_atomically() {
+        use sapphire_gameplay::TickActions;
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+        let scenario = find_scenario(&SCENARIOS, "ward-market").unwrap();
+        let (mut sim, _) = scenario.start(scenario.config).unwrap();
+        let mut host = ScriptHost::new(Limits::default()).unwrap();
+        let path = "actors/shared.luau";
+        for kind in ["warrior.moves.ron", "lancer.moves.ron"] {
+            host.bind_for(
+                ScriptScope::Kind(scenario.set_of(kind).unwrap()),
+                &cook("return {}").unwrap(),
+                path,
+            )
+            .unwrap();
+        }
+        host.beat_every(1);
+        attach(&mut sim, host);
+        for revision in 1..=128 {
+            let source = format!(
+                "return {{on_beat = function() sapphire.set_board(0, sapphire.board(0) + {revision}) end}}"
+            );
+            assert_eq!(reload(&mut sim, path, &source).unwrap(), Reloaded::Replaced);
+        }
+        assert_eq!(host_of(&sim).stats().collections, 128);
+        assert!(reload(&mut sim, path, "return {on_beat = 42}").is_err());
+        sim.step(&TickActions::NEUTRAL);
+        assert_eq!(sim.scripts().unwrap().board()[0], 256.0);
+    }
+
     #[test]
     fn finite_hooks_share_one_budget_and_receive_only_declared_arguments() {
         use sapphire_gameplay::TickActions;
@@ -716,7 +783,7 @@ mod tests {
             host.bind(&cook(&source).unwrap(), "=test").unwrap();
             let mut drawn = frame.rng;
             let _ = drawn.unit_f32();
-            let end = host.fire(0, ON_BEAT, HookArgs::One(0.0), &mut frame, 50);
+            let end = host.fire(0, HookEvent::Beat { tick: 0 }, &mut frame, 50);
             assert_eq!(end == HookEnding::Returned, after.is_empty());
             assert_eq!(frame.rng, drawn);
         }
@@ -733,11 +800,11 @@ mod tests {
         )
         .unwrap();
         let mut frame = HookFrame::new(0);
-        host.fire(0, ON_BEAT, HookArgs::One(0.0), &mut frame, 20);
+        host.fire(0, HookEvent::Beat { tick: 0 }, &mut frame, 20);
         assert_eq!(frame.board[0], 1.0);
         for source in ["return {on_phase = function() end, on_beat = 42}", "while true do end return {}"] {
             assert!(host.bind(&cook(source).unwrap(), "=bad").is_err());
-            host.fire(0, ON_BEAT, HookArgs::One(0.0), &mut frame, 20);
+            host.fire(0, HookEvent::Beat { tick: 0 }, &mut frame, 20);
         }
         assert_eq!(frame.board[0], 3.0);
         assert_eq!(host.stats.hooks_fired, 3);

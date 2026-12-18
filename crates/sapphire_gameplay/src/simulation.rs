@@ -409,13 +409,21 @@ impl Simulation {
         Some(world.resource_scope(|world, mut lent: Mut<'_, R>| {
             world.resource_scope(|world, mut scripts: Mut<'_, ScriptWorld>| {
                 let frame = scripts.frame_mut();
-                let fault = frame.fault;
-                frame.set_flags(world.resource::<Flags>());
-                frame.set_read_only(true);
-                let answer = ask(&mut lent, frame);
-                frame.set_read_only(false);
-                frame.fault = fault;
-                answer
+                struct Restore<'a> {
+                    frame: &'a mut HookFrame,
+                    fault: bool,
+                    read_only: bool,
+                }
+                impl Drop for Restore<'_> {
+                    fn drop(&mut self) {
+                        self.frame.set_read_only(self.read_only);
+                        self.frame.fault = self.fault;
+                    }
+                }
+                let loan = Restore { fault: frame.fault, read_only: frame.is_read_only(), frame };
+                loan.frame.set_flags(world.resource::<Flags>());
+                loan.frame.set_read_only(true);
+                ask(&mut lent, loan.frame)
             })
         }))
     }

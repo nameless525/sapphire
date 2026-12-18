@@ -2609,7 +2609,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
             &module.types[global.ty]
         }
 
-        fn record<'a, T>(ty: &'a Type, name: &str, fields: &[(&str, usize)]) -> &'a [naga::StructMember] {
+        fn record<'a, T>(ty: &'a Type, name: &str, fields: Vec<(&str, usize)>) -> &'a [naga::StructMember] {
             assert_eq!(ty.name.as_deref(), Some(name));
             let TypeInner::Struct { members, span } = &ty.inner else { panic!("{name} is a struct") };
             assert_eq!(*span as usize, size_of::<T>(), "{name} size");
@@ -2636,7 +2636,7 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         record::<GpuVfxSpriteBend>(
             element::<GpuVfxSpriteBend>(&bends, binding(&bends, "vfx_sprite_bends"), None),
             "VfxSpriteBend",
-            &offsets!(GpuVfxSpriteBend {
+            offsets!(GpuVfxSpriteBend {
                 position,
                 half_width,
                 scroll,
@@ -2653,28 +2653,29 @@ fn cs_particle(@builtin(global_invocation_id) id: vec3<u32>) {{
         record::<FieldInstance>(
             element::<FieldInstance>(&foliage, binding(&foliage, "field_plants"), None),
             "FieldPlant",
-            &offsets!(FieldInstance { position, packed }),
+            offsets!(FieldInstance { position, packed }),
         );
 
         let beams = validate(Program::Beams);
-        let list = record::<[GpuBeam; DRAWN_ROOM]>(binding(&beams, "beam_list"), "BeamList", &[("beams", 0)]);
+        let list =
+            record::<[GpuBeam; DRAWN_ROOM]>(binding(&beams, "beam_list"), "BeamList", vec![("beams", 0)]);
         record::<GpuBeam>(
             element::<GpuBeam>(&beams, &beams.types[list[0].ty], Some(DRAWN_ROOM)),
             "GpuBeam",
-            &offsets!(GpuBeam { apex, axis, cone, color }),
+            offsets!(GpuBeam { apex, axis, cone, color }),
         );
 
         let water = validate(Program::Water);
         let rings = record::<GpuRingEvents>(
             binding(&water, "water_ring_events"),
             "WaterRingEvents",
-            &offsets!(GpuRingEvents { count, reach, events }),
+            offsets!(GpuRingEvents { count, reach, events }),
         );
         // RingEvent::gpu packs two vec4s into eight consecutive floats.
         record::<[f32; 8]>(
             element::<[f32; 8]>(&water, &water.types[rings[2].ty], Some(MAX_RING_EVENTS)),
             "WaterRingEvent",
-            &[("place", 0), ("motion", size_of::<[f32; 4]>())],
+            vec![("place", 0), ("motion", size_of::<[f32; 4]>())],
         );
     }
 

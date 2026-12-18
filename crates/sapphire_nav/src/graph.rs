@@ -416,6 +416,10 @@ impl NavGraph {
     /// come out at no. So may one over 64 polygons long (`LINE_POLYGONS`), and either costs only a route.
     #[must_use]
     pub fn walks_straight(&self, from: Location, to: Location) -> bool {
+        self.line_between(from, to, false)
+    }
+
+    pub(crate) fn line_between(&self, from: Location, to: Location, legacy: bool) -> bool {
         let mut polygon = from.polygon;
         let mut entered = 0.0;
         for _ in 0..LINE_POLYGONS {
@@ -428,6 +432,22 @@ impl NavGraph {
             let mut ends_on_portal = false;
             for corner in self.corner_range(polygon) {
                 let (a, b) = self.edge(polygon, corner);
+                if legacy {
+                    // Earlier replays chose the first supporting line, even beyond
+                    // the edge. Both the division and the tie were in f32.
+                    let end = cross_xz(a, b, to.position) as f32;
+                    if end < 0.0 {
+                        let start = cross_xz(a, b, from.position) as f32;
+                        let along = f64::from(start / (start - end));
+                        let across = self.neighbour(corner);
+                        if leaving.is_none_or(|(least, way)| {
+                            along < least || (along == least && way.is_none() && across.is_some())
+                        }) {
+                            leaving = Some((along, across));
+                        }
+                    }
+                    continue;
+                }
                 let at_end = cross_xz_wide(a, b, to.position);
                 if at_end >= 0.0 {
                     if at_end == 0.0
@@ -466,7 +486,7 @@ impl NavGraph {
             }
             match leaving {
                 // A point over two floors can only finish the walk at their shared edge.
-                None if outside || !ends_on_portal => return false,
+                None if !legacy && (outside || !ends_on_portal) => return false,
                 None => {
                     let gap = (self.height_over(polygon, to.position) - to.position.y).abs();
                     return gap <= Reach::CHARACTER.vertical;
@@ -1015,6 +1035,11 @@ pub(crate) mod tests {
             assert!(graph.walks_straight(beside, portal));
             assert!(!graph.walks_straight(low, high));
             assert!(!graph.walks_straight(beside, high));
+            let mut nav = crate::Navigation::new(NavMesh::read(&bytes).expect("read"));
+            nav.use_legacy_lines();
+            assert_eq!(nav.line(low.position, high.position), Some(height <= Reach::CHARACTER.vertical));
+            nav.begin_tick();
+            assert_eq!(nav.line(low.position, high.position), Some(false));
         }
     }
 

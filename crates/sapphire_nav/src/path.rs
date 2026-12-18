@@ -296,6 +296,7 @@ pub struct Navigation {
     graph: NavGraph,
     search: PathSearch,
     queue: Queue,
+    legacy_lines: bool,
     budget: u32,
     left: u32,
     stats: NavStats,
@@ -313,7 +314,15 @@ impl Navigation {
     pub fn with_budget(mesh: &ArchivedNavMesh, budget: u32) -> Self {
         let graph = NavGraph::new(mesh);
         let search = PathSearch::new(&graph, budget);
-        Self { graph, search, queue: Queue::default(), budget, left: budget, stats: NavStats::default() }
+        Self {
+            graph,
+            search,
+            queue: Queue::default(),
+            legacy_lines: false,
+            budget,
+            left: budget,
+            stats: NavStats::default(),
+        }
     }
 
     /// Its ground polygons reading their heights from `heights` ([`NavGraph::with_ground_heights`]): what a stage
@@ -337,6 +346,7 @@ impl Navigation {
 
     /// Refills the budget. Once a tick, ahead of that tick's first [`Self::follow`].
     pub fn begin_tick(&mut self) {
+        self.legacy_lines = false;
         self.left = self.budget;
         let queue = &mut self.queue;
         if queue.turn != 0 {
@@ -350,6 +360,14 @@ impl Navigation {
     /// Discard queued work when all actors' paths are reset, e.g. on leaving the zone.
     pub fn reset_searches(&mut self) {
         self.queue = Queue::default();
+        self.legacy_lines = false;
+    }
+
+    /// Play the recorded straight-line decisions from before finite portal tests.
+    /// Only affects this tick's [`Self::line`] and [`Self::way`]. Every new tick
+    /// and every zone reset restores the current rules.
+    pub fn use_legacy_lines(&mut self) {
+        self.legacy_lines = true;
     }
 
     /// The queue and resumable search at a tick boundary. A tick without contention or
@@ -381,7 +399,7 @@ impl Navigation {
     pub fn line(&self, position: Vec3, target: Vec3) -> Option<bool> {
         let here = self.graph.locate(position, Reach::CHARACTER)?;
         let there = self.graph.locate(target, Reach::CHARACTER)?;
-        Some(self.graph.walks_straight(here, there))
+        Some(self.graph.line_between(here, there, self.legacy_lines))
     }
 
     /// Which way a character at `position` should go to get to `target`: straight there while the line's
@@ -397,7 +415,7 @@ impl Navigation {
             return Way::Straight;
         };
         let goal = self.graph.locate(target, Reach::CHARACTER);
-        if goal.is_some_and(|goal| self.graph.walks_straight(here, goal)) {
+        if goal.is_some_and(|goal| self.graph.line_between(here, goal, self.legacy_lines)) {
             path.clear();
             return Way::Straight;
         }

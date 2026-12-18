@@ -580,6 +580,14 @@ fn advance(world: &mut World, cache: &mut SystemState<AdvanceParams<'_, '_>>) {
     }
 }
 
+pub(crate) fn clear_result(world: &mut World, actor: Option<ActorId>) {
+    if let Some(mut shadow) = world.get_resource_mut::<Shadow>()
+        && actor.is_none_or(|id| id == shadow.attacker || id == shadow.target)
+    {
+        shadow.result = OverheadShadowResult::Inactive;
+    }
+}
+
 pub(crate) fn write_delivery_identity(world: &World, hash: &mut StateHasher) {
     if let Some(route) = world.get_resource::<Shadow>().and_then(|shadow| shadow.delivery) {
         hash.bytes(b"sapphire.applied-overhead.v1");

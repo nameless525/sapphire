@@ -1106,6 +1106,7 @@ pub(crate) fn place(world: &mut World, actor: ActorId, position: Vec3, yaw: f32,
     let position = on_edited_ground(world.resource::<CharacterWorld>(), position);
     let on_field = !world.resource::<Party>().is_off_field(actor);
     world.resource_mut::<HitQuery>().forget_actor(actor);
+    crate::body::cut(world, actor);
     let mut entry = world.entity_mut(entity);
     if let Some(mut controls) = entry.get_mut::<Controls>() {
         *controls = Controls::default();

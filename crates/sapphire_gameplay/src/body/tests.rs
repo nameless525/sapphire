@@ -470,6 +470,29 @@ fn fixed_body_is_ready_before_hits_and_reads_do_not_advance_it() {
 }
 
 #[test]
+fn teleports_and_zone_arrivals_cut_the_body_before_another_step() {
+    let scenario = find_scenario(&SCENARIOS, "zone-trip").unwrap();
+    let (mut sim, cast) = scenario.start(scenario.config).unwrap();
+    let actor = cast[0];
+    sim.attach_body(actor, None, BodyProfile::bind(test_assets(), test_options(1.0)).unwrap()).unwrap();
+    let mut sample = sim.body_sample_buffer(actor).unwrap();
+    sim.step(&TickActions::NEUTRAL);
+    assert!(sim.read_body(actor, 1.0, &mut sample));
+    sim.teleport(actor, crate::Place { position: Vec3::X * 8.0, yaw: 0.0 }).unwrap();
+    for arrival in [false, true] {
+        if arrival {
+            sim.enter_zone(crate::replay::HUB_FROM_GROUND, actor).unwrap();
+        }
+        assert!(!sim.read_body(actor, 1.0, &mut sample));
+        sim.step(&TickActions::NEUTRAL);
+        assert!(sim.read_body(actor, 0.5, &mut sample));
+        let span = sample.span().unwrap();
+        assert_eq!(span.before, span.after);
+        assert_eq!(sample.root().translation, sim.actor(actor).unwrap().position);
+    }
+}
+
+#[test]
 fn fixed_body_cut_and_restart_do_not_publish_old_world_endpoints() {
     let (mut sim, actor) = with_body(1.0);
     let mut sample = sim.body_sample_buffer(actor).unwrap();
@@ -699,6 +722,28 @@ fn bind_test_shadow(sim: &mut Simulation, actors: [ActorId; 2]) {
         anatomy: vec![ShadowCapsule { ends: [point(Vec3::ZERO), point(Vec3::Y)], radius: 0.1 }],
     };
     assert!(sim.attach_overhead_shadow(actors[1], actors[0], shape));
+}
+
+#[test]
+fn restarting_clears_the_previous_overhead_result_before_tick_one() {
+    let mut arena = crate::replay::PreparedFight::new(false)
+        .unwrap()
+        .start_resettable_with_setup(Default::default(), &LiveMoves::default(), |sim, cast| {
+            bind_test_shadow(sim, cast[..2].try_into().unwrap());
+            assert!(sim.force_move(cast[1], Name::new("overhead")));
+            Ok(())
+        })
+        .unwrap();
+    let idle = Some(OverheadShadowResult::Inactive);
+    for _ in 0..80 {
+        arena.step(&TickActions::NEUTRAL);
+        if arena.overhead_shadow() != idle {
+            break;
+        }
+    }
+    assert_ne!(arena.overhead_shadow(), idle);
+    arena.restart().unwrap();
+    assert_eq!(arena.overhead_shadow(), idle);
 }
 
 #[test]

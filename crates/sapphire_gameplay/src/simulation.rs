@@ -317,6 +317,7 @@ impl Simulation {
         *world.resource_mut::<Interpolation>() = Interpolation::default();
         if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
             body.restart();
+            hits::overhead::clear_result(world, None);
         }
         let (requests, table, clock, _, _, actors, characters) =
             self.resolve.get_mut(world).expect(ACTORS_EXIST);
@@ -605,10 +606,8 @@ impl Simulation {
     /// Marks an explicit discontinuity for a scripted reposition or other non-swept replacement.
     pub fn cut_body(&mut self, actor: ActorId) {
         let world = self.ecs.world_mut();
-        if let Some(mut body) = world.get_resource_mut::<BodyAuthority>() {
-            body.cut(actor);
-            world.resource_mut::<HitQuery>().cut_overhead_delivery(actor);
-        }
+        body::cut(world, actor);
+        world.resource_mut::<HitQuery>().cut_overhead_delivery(actor);
     }
 
     /// Creates a reusable read buffer for the configured body outside the fixed step.

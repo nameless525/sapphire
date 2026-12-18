@@ -620,6 +620,8 @@ mod tests {
             PoseMath::Legacy,
         );
         assert!(at.abs_diff_eq(Vec2::new(0.3, 0.2), 1e-5), "{at}");
-        assert_eq!(eye_angles(Vec3::NEG_Z, 2.0, PoseMath::Legacy), Vec2::ZERO, "dead behind: straight on");
+        // Host atan2 can return the float just below PI. The smooth falloff squares that last step.
+        let behind = eye_angles(std::hint::black_box(Vec3::NEG_Z), 2.0, PoseMath::Legacy);
+        assert!(behind.abs_diff_eq(Vec2::ZERO, 1e-10), "dead behind: {behind}");
     }
 }

@@ -46,8 +46,11 @@ function tostring(value)
 end
 
 -- Text goes through the C library's `strtod`, whose rounding and spellings are its own, so only whole
--- numbers in plain digits are read.
-function tonumber(value)
+-- numbers in plain decimal digits are read. A base request must never silently fall back to decimal.
+function tonumber(value, base)
+	if base ~= nil and base ~= 10 then
+		return nil
+	end
 	local kind = type(value)
 	if kind == "number" then
 		return value

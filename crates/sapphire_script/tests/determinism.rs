@@ -229,6 +229,17 @@ fn tonumber_reads_whole_numbers_and_nothing_a_c_library_would_round() {
         marked("sapphire.mark(tonumber('12')) sapphire.mark(tonumber('-3')) sapphire.mark(tonumber(4.5))"),
         [12.0, -3.0, 4.5]
     );
+    assert_eq!(
+        marked(
+            "local base = 16
+            sapphire.mark(tonumber('10', 10))
+            sapphire.mark(tonumber('10', 2) or -1)
+            sapphire.mark(tonumber('10', base) or -1)
+            sapphire.mark(tonumber('29', 2) or -1)
+            sapphire.mark(tonumber('1.5', 10) or -1)"
+        ),
+        [10.0, -1.0, -1.0, -1.0, -1.0]
+    );
     for text in ["0.1", "1e3", "0x10", " 1", "1 ", "inf", "nan", "", "-", "1234567890123456"] {
         assert_eq!(marked(&format!("sapphire.mark(tonumber('{text}') == nil and 1 or 0)")), [1.0], "{text}");
     }

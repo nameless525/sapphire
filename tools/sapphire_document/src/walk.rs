@@ -576,7 +576,7 @@ pub fn inside_some<'n>(node: &'n Node, source: &str) -> &'n Node {
     }
 }
 
-fn is_named(text: &str, name: &str) -> bool {
+pub(crate) fn is_named(text: &str, name: &str) -> bool {
     leading_name(text) == Some(name)
 }
 

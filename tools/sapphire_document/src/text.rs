@@ -47,6 +47,17 @@ impl Node {
         ron::from_str(self.field("version")?.text(source)).ok()
     }
 
+    /// The opening bracket, past any name and its comments.
+    pub(crate) fn open(&self, source: &str) -> Option<usize> {
+        if matches!(self.kind, Kind::Atom) {
+            return None;
+        }
+        let mut scanner = Scanner { source, at: self.span.start };
+        scanner.ident();
+        scanner.skip_trivia();
+        matches!(scanner.peek(), Some(b'(' | b'[' | b'{')).then_some(scanner.at)
+    }
+
     /// A struct's field, by name.
     #[must_use]
     pub fn field(&self, name: &str) -> Option<&Self> {
@@ -286,6 +297,7 @@ impl Scanner<'_> {
         }
         let mut depth = 0u32;
         loop {
+            self.skip_trivia();
             match self.peek() {
                 Some(b'[') => depth += 1,
                 Some(b']') => {

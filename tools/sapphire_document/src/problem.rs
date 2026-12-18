@@ -244,8 +244,8 @@ fn parts(message: &str) -> impl Iterator<Item = &str> {
 /// The byte of `text` at ron's `line` and `column`, each from 1, the column counting characters.
 fn byte_at(text: &str, line: usize, column: usize) -> Option<usize> {
     let start: usize = text.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
-    let rest = text.get(start..)?;
-    let offset = rest.char_indices().nth(column.checked_sub(1)?).map_or(rest.len(), |(offset, _)| offset);
+    let row = text.get(start..)?.split(['\r', '\n']).next()?;
+    let (offset, _) = row.char_indices().nth(column.checked_sub(1)?)?;
     Some(start + offset)
 }
 
@@ -272,7 +272,7 @@ fn descend(node: &Node, source: &str, at: usize, path: &mut String) {
         }
     }
     let items = node.items();
-    let is_some = items.len() == 1 && node.text(source).starts_with("Some");
+    let is_some = items.len() == 1 && crate::walk::is_named(node.text(source), "Some");
     for (index, item) in items.iter().enumerate() {
         if item.span.contains(&at) {
             if is_some {
@@ -393,6 +393,14 @@ mod tests {
     const ZONE: &str = "(\n    type: \"sapphire::zone::ZoneDocument\",\n    version: 3,\n    data: (\n        \
                         placements: [\n            (prefab: \"a\", at: (0.0, 1.0, 2.0)),\n            (prefab: \"b\", \
                         at: (0.0, 1.0, 2.0), shade: Some((tint: 2))),\n        ],\n    ),\n)\n";
+
+    #[test]
+    fn a_position_cannot_spill_into_another_line_or_mistake_a_variant_for_some() {
+        let text = "(a: 1,\r\n b: Something(2), c: Some(3))";
+        assert!(matches!(locate("1:10: old", Some(text)), At::Document(_)));
+        assert_eq!(locate("2:15: bad", Some(text)), At::Field("b[0]".into()));
+        assert_eq!(field_at(text, text.find('3').expect("three")).as_deref(), Some("c?"));
+    }
 
     #[test]
     fn a_position_finds_the_field_that_holds_it() {

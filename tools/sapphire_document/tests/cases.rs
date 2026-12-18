@@ -343,6 +343,9 @@ fn a_list_grows_and_shrinks_in_its_own_layout() {
 fn a_list_left_out_keeps_its_defaults_entries() {
     let marks = path("marks");
     let mut document = sample("(count: 1)");
+    assert!(document.entry_path(&path("list"), 0).is_err());
+    assert_eq!(document.entry_path(&marks, 1), Ok(path("marks[1]")));
+    assert!(document.entry_path(&marks, 2).is_err());
     assert_eq!(document.reorder("swap", &marks, 0, 1), Ok(Outcome::Changed));
     assert_eq!(document.text(), "(count: 1, marks: [2, 1])");
     assert!(document.undo());

@@ -438,6 +438,7 @@ where
         let parsed = self.ready()?;
         let value = walk::get(parsed.value.as_partial_reflect(), list)?;
         match value.reflect_ref() {
+            ReflectRef::List(items) if at >= items.len() => Err(wrong_type(list, "no such entry")),
             ReflectRef::List(items) => Ok(list.join(walk::step_to_entry(items, at))),
             _ => Err(wrong_type(list, "it isn't a list")),
         }

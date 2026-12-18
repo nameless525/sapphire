@@ -382,7 +382,7 @@ impl Game {
 
     /// Writes the save if the run has moved on in the flow's zone: not while it's somewhere else, nor after a
     /// fall, which doesn't change the save.
-    fn save(&mut self, sim: &Simulation) {
+    pub(crate) fn save(&mut self, sim: &Simulation) {
         if matches!(self.flow.state(), FlowState::Defeat { .. }) {
             return;
         }

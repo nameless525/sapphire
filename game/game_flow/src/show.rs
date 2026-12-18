@@ -614,7 +614,10 @@ impl GameShow {
             None => Err("the run loads no such dialogue".to_owned()),
         };
         match opened {
-            Ok(id) => self.beat_dialogue = Some(id),
+            Ok(id) => {
+                game.save(combat.simulation());
+                self.beat_dialogue = Some(id);
+            }
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %asset, %error, "a beat's dialogue didn't open");
                 game.command(FlowCommand::DialogueEnded);
@@ -987,6 +990,10 @@ impl GameShow {
                     let fight = &mut self.shown.fight;
                     if let Some(combat) = &mut fight.combat {
                         self.panel.hear(command, &mut fight.dialogue, combat);
+                        // A choice or the line it opened can set flags while the next step is on hold.
+                        if let Some(game) = &mut self.game {
+                            game.save(combat.simulation());
+                        }
                     }
                 }
                 // The rest is a game's flow's, where there's one.
@@ -1073,7 +1080,11 @@ impl GameShow {
     pub fn open_dialogue(&mut self, id: DialogueId) -> Result<(), DialogueRunError> {
         let fight = &mut self.shown.fight;
         let combat = fight.combat.as_mut().ok_or(DialogueRunError::Unknown(id))?;
-        fight.dialogue.open(id, combat)
+        fight.dialogue.open(id, combat)?;
+        if let Some(game) = &mut self.game {
+            game.save(combat.simulation());
+        }
+        Ok(())
     }
 
     /// The conversation that closed since this was last asked, once: what a game's flow goes on from.
@@ -1264,10 +1275,18 @@ impl SceneShow for GameShow {
         self.shown.hear(followed);
         self.shown.show_damage(scene);
         let fight = &mut self.shown.fight;
-        if let Some(combat) = &mut fight.combat
-            && let Err(error) = fight.dialogue.follow(combat)
-        {
-            tracing::warn!(target: LOG_TARGET, %error, "a trigger's conversation didn't open");
+        if let Some(combat) = &mut fight.combat {
+            match fight.dialogue.follow(combat) {
+                Ok(Some(_)) => {
+                    if let Some(game) = &mut self.game {
+                        game.save(combat.simulation());
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(target: LOG_TARGET, %error, "a trigger's conversation didn't open")
+                }
+            }
         }
     }
 
@@ -1915,6 +1934,48 @@ mod tests {
         frame(&mut show, &mut clock);
         assert!(is_open(&show, MenuScreen::HUD), "a new game plays");
         assert_eq!(hud(&mut show), (false, false), "no foe, and the flow gives no objective");
+    }
+
+    #[test]
+    fn suspending_during_the_guides_thanks_keeps_the_answer_without_another_step() {
+        use game_combat::dialogue::DialogueRunner;
+        use sapphire_dialogue::DialogueDocument;
+        use std::fs;
+        use std::sync::Arc;
+
+        let document = FlowDocument::from_ron(include_str!("../../../content/game.flow.ron")).unwrap();
+        let registry = FlagRegistry::from_ron(include_str!("../../../content/flags.ron")).unwrap();
+        let registered = registry.flags.iter().map(|flag| Name::new(flag)).collect();
+        let guide =
+            DialogueDocument::from_ron(include_str!("../../../content/dialogue/ward_guide.dialogue.ron"))
+                .unwrap();
+        let guide = guide
+            .cook(&registry, |source| sapphire_script::cook(source).map(drop).map_err(|e| e.to_string()))
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("game_flow-guide-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let store = crate::progress::progress_store(&dir, |path, bytes| fs::write(path, bytes));
+        let setup = GameSetup { store: Some(store.clone()), ..GameSetup::default() };
+        let mut game = Game::new(FlowContent { document, registered }, setup).unwrap();
+        let combat = Combat::new(&game.first_run()).unwrap();
+        let mut show = undrawn().with_game(game);
+        show.shown.fight.attach_combat(Some(combat));
+        show.shown.fight.dialogue = DialogueRunner::new(vec![Arc::new(guide)]);
+        show.choose(FlowCommand::NewGame);
+        show.open_dialogue(DialogueId::from_raw(0)).unwrap();
+        show.commands.push(MenuCommand::DialogueNext);
+        show.update_menus(Timestamp::from_nanos(1));
+        let before = show.game().unwrap().stats().saves.asked;
+        show.commands.push(MenuCommand::DialogueChose(0));
+        show.update_menus(Timestamp::from_nanos(2));
+        assert!(show.shown.fight.dialogue.is_open());
+        show.leave_foreground();
+        assert_eq!(show.game().unwrap().stats().saves.asked, before + 1);
+        let flags = store.load().unwrap().unwrap().value.flags.flags;
+        for flag in ["ward_lit", "met_guide"] {
+            assert!(flags.contains(&(Name::new(flag).as_u64(), 1)), "{flag}");
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

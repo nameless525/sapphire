@@ -2035,6 +2035,14 @@ fn check_localization(assets: &[CookedAsset]) -> Result<LocReport, CookError> {
         let table = StringTable::read(&bytes).map_err(|source| {
             Box::new(LocCheckError::Read { path: asset.output.clone(), source: Box::new(source) })
         })?;
+        let expected = loc::locale_of_document(&asset.source);
+        if table.locale != expected {
+            return Err(CookError::Localization(Box::new(LocCheckError::WrongLocale {
+                path: asset.output.clone(),
+                expected: expected.to_owned(),
+                found: table.locale,
+            })));
+        }
         tables.push(table);
     }
     loc::check(&tables).map_err(|error| CookError::Localization(Box::new(error)))
@@ -3792,6 +3800,10 @@ fn part_dependencies(
     // A zone's proxies' palettes share its sidecar and their materials, and differ by their map (M6 J7b).
     if let Part::ProxyMap(map) = part {
         dependencies.push(marker(format!("#proxy palette {}", map.name())));
+    }
+    // A locale's exact tag is part of its table even when there are no Fluent files.
+    if matches!(settings, ImportSettings::Locale(_)) {
+        dependencies.push(marker(format!("#locale {}", loc::locale_of_document(path))));
     }
     // A key-pose clip takes its name from its file, which a key doesn't otherwise hold.
     if matches!(settings, ImportSettings::KeyPose(_)) {

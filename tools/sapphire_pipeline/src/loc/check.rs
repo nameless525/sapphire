@@ -41,6 +41,10 @@ pub enum LocCheckError {
     NoLocaleDocument { locale: String, path: PathBuf },
     #[error("locale `{locale}` has two documents: {} and {}", first.display(), second.display())]
     DuplicateLocale { locale: String, first: PathBuf, second: PathBuf },
+    #[error("cooked table {} holds locale `{found}`, expected `{expected}`", path.display())]
+    WrongLocale { path: PathBuf, expected: String, found: String },
+    #[error("two cooked tables hold locale `{locale}`")]
+    DuplicateTable { locale: String },
     #[error("locale `{locale}` falls back to `{fallback}`, which no locale document states")]
     UnknownFallback { locale: String, fallback: String },
     #[error("locale `{locale}` names `{fallback}` twice in its chain, or itself")]
@@ -71,8 +75,12 @@ pub enum LocCheckError {
 
 /// Checks `tables` against each other, and says what's untranslated. See the [module docs](super).
 pub fn check(tables: &[StringTable]) -> Result<LocReport, LocCheckError> {
-    let by_locale: BTreeMap<&str, &StringTable> =
-        tables.iter().map(|table| (table.locale.as_str(), table)).collect();
+    let mut by_locale = BTreeMap::new();
+    for table in tables {
+        if by_locale.insert(table.locale.as_str(), table).is_some() {
+            return Err(LocCheckError::DuplicateTable { locale: table.locale.clone() });
+        }
+    }
     let mut report = LocReport::default();
     for (&locale, table) in &by_locale {
         let mut chain: Vec<&StringTable> = vec![table];
@@ -431,6 +439,12 @@ mod tests {
             ..LocaleDocument::default()
         };
         compile(locale, &document, &[(PathBuf::from("a.ftl"), text.to_owned())]).unwrap()
+    }
+
+    #[test]
+    fn duplicate_table_tags_are_rejected() {
+        let tables = [table("en", &[], "a = A"), table("en", &[], "b = B")];
+        assert!(matches!(check(&tables), Err(LocCheckError::DuplicateTable { .. })));
     }
 
     #[test]

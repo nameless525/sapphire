@@ -99,6 +99,34 @@ fn locales_cook_to_a_table_each_found_by_their_sidecars() {
 }
 
 #[test]
+fn the_tag_but_not_the_directory_keys_a_table() {
+    let tree = Tree { dir: TempDir::new("loc-rename") };
+    tree.write("en.locale.ron", EN);
+    tree.write("en/a.ftl", "title = Menu\n");
+    tree.cook().unwrap();
+    let rename = |from: &str, to: &str| {
+        for suffix in [".locale.ron", ".locale.ron.meta"] {
+            let path = |stem: &str| tree.source().join(format!("{stem}{suffix}"));
+            fs::rename(path(from), path(to)).unwrap();
+        }
+    };
+    rename("en", "fr");
+    let path = sidecar_path(&tree.source().join("en/a.ftl"));
+    let mut meta = crate::meta::read(&path).unwrap();
+    meta.importer = crate::meta::ImportSettings::Fluent(FluentSettings { locale: "fr".to_owned() });
+    fs::write(path, sapphire_serialize::to_ron(&meta).unwrap()).unwrap();
+    tree.write("it.locale.ron", EN);
+    tree.write("de.locale.ron", EN);
+    tree.cook().unwrap();
+    for tag in ["fr", "it", "de"] {
+        assert_eq!(tree.table(tag).locale, tag);
+    }
+    assert!(tree.table("fr").entry("title").is_some());
+    rename("fr", "en/fr");
+    assert_eq!(status_of(&tree.cook().unwrap(), "fr"), CookStatus::Cached);
+}
+
+#[test]
 fn a_ftl_whose_locale_has_no_document_is_named() {
     let tree = Tree::new("orphan", "title = Menu\n", "title = メニュー\n");
     tree.write("fr/a.ftl", "title = Menu\n");

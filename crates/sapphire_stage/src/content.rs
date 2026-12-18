@@ -1112,10 +1112,10 @@ impl GpuAssets {
             && let Some(held) = self.textures.remove(&id)
         {
             self.texture_bytes -= held.object.bytes();
+            self.levels.tail_unloaded(id);
         }
-        // A tail takes what's held of its levels with it, and a level the texture under it.
-        if matches!(kind, AssetKind::Texture | AssetKind::TextureLevel) {
-            self.levels.unloaded(id, slot);
+        if kind == AssetKind::TextureLevel {
+            self.levels.level_unloaded(slot);
         }
         if self.materials.get(&id).is_some_and(|held| held.slot == slot)
             && let Some(held) = self.materials.remove(&id)
@@ -9201,6 +9201,24 @@ mod tests {
         assert_eq!(stage.split_top(), (2, 2));
         stage.content.keep_textures_whole([mesh]);
         stage.frames_until(|stage| stage.split_top() == (0, 2));
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_obsolete_tail_unload_preserves_the_new_slots_plan() {
+        let mut stage = Stage::split_texture(&[10, 20, 30, 40], 2);
+        stage.content.set_texture_streaming(true);
+        stage.content.want_texture_top(SPLIT, Some(0));
+        stage.frames_until(|stage| stage.split_top() == (0, 2));
+        let before = stage.content.texture_levels().collect::<Vec<_>>();
+        assert!(!before.is_empty());
+        let gpu = &mut stage.content.gpu;
+        let stale = gpu.meshes[&MESH].slot;
+        let current = gpu.textures[&SPLIT].slot;
+        gpu.unload(Unloaded { id: SPLIT, kind: AssetKind::Texture, slot: stale });
+        assert_eq!(stage.content.texture_levels().collect::<Vec<_>>(), before);
+        stage.content.gpu.unload(Unloaded { id: SPLIT, kind: AssetKind::Texture, slot: current });
+        assert!(stage.content.texture_top(SPLIT).is_none());
     }
 
     /// M5 M4: a material is ready, and draws, once its texture's tail is, and the stage raises the texture to

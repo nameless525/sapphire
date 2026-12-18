@@ -383,13 +383,13 @@ pub struct Figure {
 impl Figure {
     /// The figure something held draws as, placed by `item` in this figure's space, in its own space:
     /// no body, so it adds no capsule to the holder's shadow or occlusion, and its head where the
-    /// holder's is, so the light rig lights the two alike. Its mesh is its own, so the holder's binds,
-    /// by slot of the holder's mesh, aren't its.
+    /// holder's is, so the light rig lights the two alike. Keep the feet too for wading depth. Its mesh
+    /// uses its own slots, so it receives none of the holder's material binds.
     pub fn of_item_at(&self, item: Mat4) -> Self {
-        let head = item.inverse().transform_point3(self.head);
+        let inverse = item.inverse();
         Self {
-            head,
-            feet: head,
+            head: inverse.transform_point3(self.head),
+            feet: inverse.transform_point3(self.feet),
             body_radius: 0.0,
             face: Quat::IDENTITY,
             expression: self.expression,
@@ -3164,7 +3164,7 @@ impl Scene {
             let Some(&Showcased { of, .. }) = world.get::<Showcased>(showcase) else { continue };
             let Ok(source) = world.get_entity(of) else { continue };
             let mesh = source.get::<RenderMesh>().copied();
-            let rig = source.get::<CharacterLightRig>().map(|rig| rig.head);
+            let rig = source.get::<CharacterLightRig>().copied();
             let figure = source.get::<Figure>().copied();
             let mut shown = world.entity_mut(showcase);
             if let Some(mesh) = mesh
@@ -3172,11 +3172,10 @@ impl Scene {
             {
                 shown_mesh.set_if_neq(mesh);
             }
-            if let Some(head) = rig
+            if let Some(rig) = rig
                 && let Some(mut shown_rig) = shown.get_mut::<CharacterLightRig>()
-                && shown_rig.head != head
             {
-                shown_rig.head = head;
+                shown_rig.set_if_neq(rig);
             }
             if let Some(figure) = figure
                 && let Some(mut shown_figure) = shown.get_mut::<Figure>()
@@ -8151,6 +8150,26 @@ mod tests {
         assert_eq!(breathing(&mut scene), 2);
         scene.set_cold_characters(false);
         assert_eq!(breathing(&mut scene), 0);
+    }
+
+    #[test]
+    fn equipment_and_showcase_follow_the_current_rig_and_equipment_keeps_the_waterline() {
+        let mut scene = Scene::with_character(MeshHandle::from_raw(0), BOUNDS, false);
+        let holder = scene.character;
+        let showcase = scene.spawn_showcase(holder, 0);
+        let grip = Mat4::from_translation(Vec3::new(0.3, 1.2, 0.0));
+        let item = scene.spawn_held(MeshHandle::from_raw(1), Grip::RightHand, grip, Mat4::IDENTITY);
+        scene.set_character_rig("portrait").unwrap();
+        scene.place_held(&item);
+        scene.follow_showcases();
+        let world = scene.world();
+        let rig = |entity| world.get::<CharacterLightRig>(entity).unwrap().rig;
+        assert_eq!(rig(item.entity), rig(holder));
+        assert_eq!(rig(showcase), rig(holder));
+        let figure = world.get::<Figure>(item.entity).unwrap();
+        assert_eq!(figure.body_radius, 0.0);
+        assert!(grip.transform_point3(figure.feet).distance(scene.figure.feet) < 1.0e-5);
+        assert!(grip.transform_point3(figure.head).distance(scene.figure.head) < 1.0e-5);
     }
 
     /// A character's [`NearFade`] fades it from a wider capsule than its body, and what fades with a

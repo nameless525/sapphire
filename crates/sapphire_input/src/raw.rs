@@ -203,7 +203,7 @@ fn slot<T: Copy + PartialEq>(slots: &mut [Option<T>], id: T, claim: bool) -> Opt
 
 /// Touch coordinates are normalized per axis; gestures are measured in points, or a wide screen
 /// would pinch on a rotation and drag faster one way than the other, and a dense one would read a
-/// thumb's tap as a drag.
+/// thumb's tap as a drag. Keep outside positions distinct from hits on the window's edge.
 fn touch_position(x: f32, y: f32, window_points: Vec2) -> Vec2 {
     Vec2::new(x, y) * window_points
 }
@@ -242,6 +242,33 @@ mod tests {
             Some((_, RawInput::Touch { finger, .. })) => Some(finger),
             _ => None,
         }
+    }
+
+    #[test]
+    fn cancel_outside_keeps_the_off_window_position_and_frees_the_slot() {
+        let mut adapter =
+            PlatformAdapter { window_size: Vec2::new(800.0, 400.0), ..PlatformAdapter::default() };
+        assert_eq!(slot_of(&mut adapter, 7, TouchPhase::Down), Some(0));
+        for phase in [TouchPhase::Moved, TouchPhase::Canceled] {
+            let touch = sapphire_platform::TouchEvent {
+                timestamp: Timestamp::from_nanos(2),
+                window: sapphire_platform::WindowId::from_raw(1),
+                finger: FingerId::new(sapphire_platform::TouchDeviceId::from_raw(1), 7),
+                phase,
+                x: -0.125,
+                y: 1.25,
+                pressure: 1.0,
+            };
+            assert_eq!(
+                adapter.translate(&Event::Touch(touch)),
+                Some((
+                    touch.timestamp,
+                    RawInput::Touch { finger: 0, phase, position: Vec2::new(-100.0, 500.0) }
+                ))
+            );
+        }
+        assert_eq!(slot_of(&mut adapter, 7, TouchPhase::Up), None, "no release after cancellation");
+        assert_eq!(slot_of(&mut adapter, 8, TouchPhase::Down), Some(0));
     }
 
     #[test]

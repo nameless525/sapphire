@@ -11,8 +11,12 @@
 //! `cargo test -p sapphire_sandbox --features dev --test audio_link -- --ignored`. Unix only, as `live_tuning`.
 #![cfg(all(feature = "dev", unix))]
 
+#[path = "support/link_files.rs"]
+mod link_files;
+use link_files::LinkFiles;
+
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -36,25 +40,20 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The dev sandbox, offscreen, mixing `--cue swing` offline, listening on a port of its own.
 struct App {
     child: Child,
-    /// Where it says it listens (`--live-link-address`), once it does.
-    said: PathBuf,
-    log: PathBuf,
+    files: LinkFiles,
 }
 
 impl App {
     /// The sandbox with `extra` after the fixed flags: a zone, say.
-    fn start(log: PathBuf, extra: &[&str]) -> Self {
+    fn start(extra: &[&str]) -> Self {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let file = fs::File::create(&log).expect("a log");
-        // A port the OS hands it, said in a file beside the log once it listens, so no other run's tool meets it
-        // (M6 line 51).
-        let said = log.with_extension("address");
-        let _ = fs::remove_file(&said);
+        let files = LinkFiles::new();
+        let file = fs::File::create(&files.log).expect("a log");
         // A swing every tenth of a second, each a few tenths long: voices of it overlap, so one plays across a push.
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
             .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload"])
             .args(["--live-link", "listen=127.0.0.1:0", "--live-link-address"])
-            .arg(&said)
+            .arg(&files.said)
             .args(["--offline-audio", "--cue", "swing", "--cue-repeat", "0.1"])
             .args(extra)
             .env("SAPPHIRE_LOG", "info")
@@ -64,17 +63,18 @@ impl App {
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
-        Self { child, said, log }
+        Self { child, files }
     }
 
     fn log(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default()
+        fs::read_to_string(&self.files.log).unwrap_or_default()
     }
 
     fn connect(&mut self) -> Client {
         let started = Stopwatch::start();
         loop {
-            if let Some(address) = fs::read_to_string(&self.said).ok().and_then(|text| text.parse().ok())
+            if let Some(address) =
+                fs::read_to_string(&self.files.said).ok().and_then(|text| text.parse().ok())
                 && let Ok(mut client) = Client::connect(address)
                 && client.status().is_ok()
             {
@@ -116,8 +116,6 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // The address goes with the app; its log stays for a failure to show.
-        let _ = fs::remove_file(&self.said);
     }
 }
 
@@ -175,8 +173,7 @@ fn a_pushed_cue_plays_at_the_next_start_and_a_playing_voice_plays_on() {
         Cue::read(&reader.read(SWING).expect("swing reads")).expect("a cue").priority
     };
     let after = if before < 200 { before + 40 } else { before - 40 };
-    let log = std::env::temp_dir().join(format!("sapphire_audio_link_{}.log", std::process::id()));
-    let mut app = App::start(log.clone(), &[]);
+    let mut app = App::start(&[]);
     let mut client = app.connect();
 
     // The run mixes: a swing plays, the mix's buses are metered and its counters are the mixer's.
@@ -226,8 +223,6 @@ fn a_pushed_cue_plays_at_the_next_start_and_a_playing_voice_plays_on() {
     let text = app.log();
     assert!(text.contains("a pushed pack's audio added again"), "{text}");
     assert!(!text.contains("audio stream started"), "no device opens:\n{text}");
-    drop(app);
-    let _ = fs::remove_file(log);
 }
 
 /// The cooked audio pack's priority for `swing`, and another to push.
@@ -243,8 +238,7 @@ fn on_a_zone_with_sounds_the_cue_plays_and_a_pushed_bed_still_streams() {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let cooked = fs::read(workspace.join("target/content/desktop/audio.spack")).expect("a desktop cook");
     let (before, after) = swing_priorities(&cooked);
-    let log = std::env::temp_dir().join(format!("sapphire_audio_link_zone_{}.log", std::process::id()));
-    let mut app = App::start(log.clone(), &["--zone", "proving_ground"]);
+    let mut app = App::start(&["--zone", "proving_ground"]);
     let mut client = app.connect();
 
     // `--offline-audio`'s cue plays on a zone with sounds (line 29's review: the ambience alone came first, and no
@@ -300,6 +294,4 @@ fn on_a_zone_with_sounds_the_cue_plays_and_a_pushed_bed_still_streams() {
     let text = app.log();
     assert!(text.contains("a zone's ambience joined the mixer"), "{text}");
     assert!(!text.contains("audio stream started"), "no device opens:\n{text}");
-    drop(app);
-    let _ = fs::remove_file(log);
 }

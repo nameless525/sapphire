@@ -13,6 +13,10 @@
 //! it on lavapipe. Unix only, as `live_tuning`.
 #![cfg(all(feature = "dev", unix))]
 
+#[path = "support/link_files.rs"]
+mod link_files;
+use link_files::LinkFiles;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -110,25 +114,20 @@ fn nature(content: &Path) -> Result<Nature, String> {
 /// The dev sandbox, offscreen on the nature zone, listening on a port of its own.
 struct App {
     child: Child,
-    /// Where it says it listens (`--live-link-address`), once it does.
-    said: PathBuf,
-    log: PathBuf,
+    files: LinkFiles,
 }
 
 impl App {
-    fn start(content: &Path, log: PathBuf) -> Self {
-        let file = fs::File::create(&log).expect("a log");
-        // A port the OS hands it, said in a file beside the log once it listens, so no other run's tool meets it
-        // (M6 line 51).
-        let said = log.with_extension("address");
-        let _ = fs::remove_file(&said);
+    fn start(content: &Path) -> Self {
+        let files = LinkFiles::new();
+        let file = fs::File::create(&files.log).expect("a log");
         // As still as the zone stands: the hour pinned, no wind, no temporal antialiasing, a sky with no clouds,
         // none of the world's own effects (the ambient life's motes fly about the eye, M6 V9), and the passes the
         // `terrain-nature-*` goldens pin off.
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
             .args(["--offscreen", "--size", &format!("{}x{}", SIZE.0, SIZE.1), "--frames", "72000"])
             .args(["--no-hot-reload", "--live-link", "listen=127.0.0.1:0", "--live-link-address"])
-            .arg(&said)
+            .arg(&files.said)
             .args(["--zone", "nature"])
             .args([
                 "--time-of-day",
@@ -152,11 +151,11 @@ impl App {
             .stderr(Stdio::from(file))
             .spawn()
             .expect("the sandbox starts");
-        Self { child, said, log }
+        Self { child, files }
     }
 
     fn log(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default()
+        fs::read_to_string(&self.files.log).unwrap_or_default()
     }
 
     fn assert_running(&mut self) {
@@ -168,7 +167,8 @@ impl App {
     fn connect(&mut self) -> Client {
         let started = Stopwatch::start();
         loop {
-            if let Some(address) = fs::read_to_string(&self.said).ok().and_then(|text| text.parse().ok())
+            if let Some(address) =
+                fs::read_to_string(&self.files.said).ok().and_then(|text| text.parse().ok())
                 && let Ok(mut client) = Client::connect(address)
                 && client.status().is_ok()
             {
@@ -235,8 +235,6 @@ impl Drop for App {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // The address goes with the app; its log stays for a failure to show.
-        let _ = fs::remove_file(&self.said);
     }
 }
 
@@ -307,8 +305,7 @@ fn a_terrain_push_draws_its_cell_and_refusals_change_nothing() {
     let nature = nature(&content).unwrap_or_else(|why| {
         panic!("{why}: cook it again with `cargo xtask bench-content --preset ci --with-content`")
     });
-    let log = std::env::temp_dir().join(format!("sapphire_terrain_link_{}.log", std::process::id()));
-    let mut app = App::start(&content, log.clone());
+    let mut app = App::start(&content);
     let mut client = app.connect();
     app.terrain_drawn(&mut client, &nature);
 
@@ -381,6 +378,4 @@ fn a_terrain_push_draws_its_cell_and_refusals_change_nothing() {
         "the cover push placed no grass again: {again:?}\n{}",
         app.log()
     );
-    drop(app);
-    let _ = fs::remove_file(log);
 }

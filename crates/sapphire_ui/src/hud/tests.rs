@@ -233,6 +233,35 @@ fn a_fighter_with_no_enemy_draws_fewer_bars() {
     assert!(alone < with);
 }
 
+#[test]
+fn empty_poise_tracks_keep_their_rims_outside_the_fill() {
+    use crate::atlas::SPREAD;
+
+    let bar = Atlas::paint().sprites.bar;
+    let layout = HudLayout::new(UiMetrics::new(Vec2::new(1280.0, 720.0), Insets::default()));
+    let empty = HudValues { enemy: Some(FighterValues::default()), ..HudValues::default() };
+    let list = draw(&layout, &empty);
+    for rect in [layout.player.poise, layout.enemy.poise] {
+        let track = list
+            .quads
+            .iter()
+            .find(|quad| {
+                let [start, _, _, end] = quad_corners(quad);
+                quad.color == LOOK.track && ((start + end) * 0.5 - rect.center()).length() < 1e-3
+            })
+            .expect("poise track");
+        let per_texel = track.axis_y[1] / (bar.size[1] + 2.0 * SPREAD);
+        let points = 2.0 * SPREAD * per_texel;
+        assert_eq!(track.outline_color, LOOK.rim);
+        assert!((track.outline * points - LOOK.rim_width).abs() < 1e-3);
+        // Recover the inner edge from the field. The track still meets the fill on all four sides.
+        let inset = Vec2::splat(track.edge * points);
+        let [start, _, _, end] = quad_corners(track);
+        assert!((start + inset - rect.min).length() < 1e-3);
+        assert!((end - inset - rect.max).length() < 1e-3);
+    }
+}
+
 /// A boss's bars draw in the boss's place, wider than a foe's, with an inked mark across its health for each
 /// phase it has room for, and none at either end of the bar (M3 B3).
 #[test]

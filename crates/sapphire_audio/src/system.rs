@@ -223,7 +223,8 @@ pub struct SpeechRequest {
 
 /// A voice line a frame's update started (M6 U14): which, and how long it plays, in real seconds, at the pitch
 /// it started at. What a caption lasts by: a line asked for and not heard (not in the voice language, refused
-/// by its cue's limit, or with no output playing) isn't one. The length is the sound's over the cue's pitch
+/// by its cue's limit, or with no output playing) isn't one. A known stream refused a ring still gets its
+/// take's timing (M6 U8b). The length is the sound's over the cue's pitch
 /// alone: it leaves out the voice bus's mix pitch and a hitstop's freeze, which is right while the mix bends
 /// only sfx and ambience and lines play flat, as the shipped mix does; a mix that bends voices, or a line
 /// frozen in hitstop, would end its caption before its line.
@@ -558,6 +559,8 @@ enum Mode {
     Real(VoiceSlot),
     /// Kept without being mixed, its playhead counted on.
     Virtual,
+    /// A known stream refused a ring. Its caption still gets the take's length (M6 U8b).
+    DroppedStream,
     /// Ended or refused this frame, and about to be forgotten.
     Gone,
 }
@@ -634,7 +637,7 @@ struct Voice {
 
 impl Voice {
     fn live(&self) -> bool {
-        self.mode != Mode::Gone
+        !matches!(self.mode, Mode::Gone | Mode::DroppedStream)
     }
 
     /// Whether it can wait unheard and come back: a loop, or a sound long enough to be worth it.
@@ -1625,11 +1628,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.stats.music_transitions = self.music.counts.transitions;
         if state.plays() {
             self.place_voices();
-            self.confirm_starts();
-            // Placement can still refuse the take (caps, no slot or no sound).
+            // Count a known stream refused a ring for captions only, before forgetting it.
             for (line, id) in lines.into_iter().flatten() {
                 self.hear_line(line, id);
             }
+            self.voices.retain(Voice::live);
+            self.confirm_starts();
         }
         self.follow_bus_gains(frame.dt);
         self.hear_speech(frame.dt, state);
@@ -1748,7 +1752,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// the voice's pitch. Past [`HEARD_LINES`] in a frame, the rest go unheard rather than allocate.
     fn hear_line(&mut self, line: LineKey, id: VoiceId) {
         let Some(voice) = self.voices.iter().find(|voice| voice.id == id) else { return };
-        if self.heard.len() < HEARD_LINES {
+        if (voice.playing() || voice.mode == Mode::DroppedStream) && self.heard.len() < HEARD_LINES {
             let pitch = self.playable_pitch(voice, voice.pitch * self.followed(voice).pitch);
             let seconds = (voice.length / f64::from(pitch.max(f32::MIN_POSITIVE))) as f32;
             self.heard.push(HeardLine { line, seconds });
@@ -1924,7 +1928,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                         voice.mode = Mode::Gone;
                     }
                 }
-                Mode::Asked | Mode::Gone => {}
+                Mode::Asked | Mode::Gone | Mode::DroppedStream => {}
             }
         }
         for sent in &mut self.sent {
@@ -2338,7 +2342,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         match voice.mode {
             Mode::Asked => self.stats.dropped_voice_limit += 1,
             Mode::Real(_) | Mode::Virtual => self.stats.voices_stolen += 1,
-            Mode::Gone => {}
+            Mode::Gone | Mode::DroppedStream => {}
         }
         self.end_voice(index, STOP_FADE);
         self.voices.remove(index);
@@ -2399,7 +2403,6 @@ impl<B: AudioBackend> AudioSystem<B> {
             self.place(index, wants[index], keeps[index]);
         }
         self.yield_rings();
-        self.voices.retain(Voice::live);
     }
 
     /// Every ring the stems of the score `music` would start take, if fewer are free (M6 U8b): the score waits for
@@ -2514,7 +2517,7 @@ impl<B: AudioBackend> AudioSystem<B> {
                 self.voices[index].mode = Mode::Gone;
                 self.stats.voices_stolen += 1;
             }
-            (Mode::Gone, ..) => {}
+            (Mode::Gone | Mode::DroppedStream, ..) => {}
         }
     }
 
@@ -2595,7 +2598,12 @@ impl<B: AudioBackend> AudioSystem<B> {
                 match error {
                     StartError::UnknownSound(_) => self.count_unknown(|| error.to_string()),
                     StartError::MixerFull if revived => self.stats.voices_stolen += 1,
-                    StartError::MixerFull => self.stats.dropped_voice_limit += 1,
+                    StartError::MixerFull => {
+                        if self.streamed.contains_key(&voice.sound) && self.stats.streams.rings > 0 {
+                            self.voices[index].mode = Mode::DroppedStream;
+                        }
+                        self.stats.dropped_voice_limit += 1;
+                    }
                 }
             }
         }

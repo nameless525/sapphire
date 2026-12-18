@@ -85,12 +85,16 @@ impl Paint {
         let value = |points: f32| points / points_per_texel / (2.0 * SPREAD);
         quad.color = self.color;
         quad.outline_color = self.outline_color;
-        quad.edge = (0.5 - value(self.grow)).clamp(MIN_EDGE, 1.0);
+        // The outer texel is sampled half a texel inside the cell, rounded to eight bits.
+        // Keep another half point for the shader's one-pixel ramp at 1x or higher.
+        let border = (0.5 / (2. * SPREAD) * 255.).round() / 255.;
+        let min_edge = (border + value(0.5)).min(0.5);
+        quad.edge = (0.5 - value(self.grow)).clamp(min_edge, 1.0);
         // Whatever draws must fade out before the cell's border, where the field reaches its
         // spread and stops: past that, a feather or outline would end in the quad's hard edge. A
         // small shape's spread is few points, so these give way to it.
-        quad.outline = value(self.outline).min(quad.edge - MIN_EDGE);
-        quad.softness = value(self.softness).min(quad.edge - quad.outline - MIN_EDGE);
+        quad.outline = value(self.outline).min(quad.edge - min_edge);
+        quad.softness = value(self.softness).min(quad.edge - quad.outline - min_edge);
         quad.sweep = self.sweep;
         if let Some(end) = self.color_end {
             // Along the quad's own width: 0 at its left edge, 1 at its right, its margin included.
@@ -99,9 +103,6 @@ impl Paint {
         }
     }
 }
-
-/// The lowest field value anything draws at, a little above where the field clamps.
-const MIN_EDGE: f32 = 0.02;
 
 /// How a row of digits sits on its position.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,6 +136,9 @@ impl<'a> Painter<'a> {
     /// its top leaning `slant` points to the right per point of height. A slanted quad's lean is
     /// around its center, so it stays centered and its field stays true along the slant.
     pub fn sprite(&mut self, sprite: Sprite, center: Vec2, size: Vec2, slant: f32, paint: Paint) {
+        if !size.is_finite() || size.min_element() <= 0. {
+            return;
+        }
         let per_texel = size / Vec2::from(sprite.size);
         let cell = size + per_texel * 2.0 * SPREAD;
         let axis_x = Vec2::new(cell.x, 0.0);
@@ -145,6 +149,9 @@ impl<'a> Painter<'a> {
     /// `sprite` at `size` points centered on `center`, its top pointing along `up`, a unit
     /// vector in UI space (+y down).
     pub fn turned(&mut self, sprite: Sprite, center: Vec2, size: Vec2, up: Vec2, paint: Paint) {
+        if !size.is_finite() || size.min_element() <= 0. {
+            return;
+        }
         let per_texel = size / Vec2::from(sprite.size);
         let cell = size + per_texel * 2.0 * SPREAD;
         // Its up is `up`, so its down is -`up` and its right, a quarter turn from its up.
@@ -208,6 +215,9 @@ impl<'a> Painter<'a> {
         slant: f32,
         paint: Paint,
     ) -> f32 {
+        if !height.is_finite() || height <= 0. {
+            return 0.;
+        }
         let mut digits = [0_u8; 10];
         let mut count = 0;
         let mut rest = value;
@@ -280,6 +290,40 @@ mod tests {
         let [first, _, _, last] = corners(&quads[0]);
         assert_eq!(first, center - Vec2::splat(13.0 + 3.0));
         assert_eq!(last, center + Vec2::splat(13.0 + 3.0));
+    }
+
+    #[test]
+    fn a_sprite_or_digit_row_with_no_area_emits_nothing() {
+        let quads = painted(|painter| {
+            let disc = painter.sprites().disc;
+            for height in [0., -1., f32::NAN, f32::INFINITY] {
+                let size = Vec2::new(32., height);
+                let paint = Paint::fill([255; 4]);
+                painter.sprite(disc, Vec2::ZERO, size, 0., paint);
+                painter.turned(disc, Vec2::ZERO, size, Vec2::Y, paint);
+                assert_eq!(painter.digits(10, Vec2::ZERO, height, Align::Left, 0., paint), 0.);
+            }
+        });
+        assert!(quads.is_empty());
+    }
+
+    #[test]
+    fn effects_leave_the_cell_border_transparent() {
+        for points in [0.25, 0.5, 1., 2., 4.] {
+            let quads = painted(|painter| {
+                for (sprite, paint) in [
+                    (painter.sprites().disc, Paint::fill([255; 4]).grown(100.)),
+                    (painter.sprites().bar, Paint::outlined([255; 4], [255; 4], 100.)),
+                    (painter.sprites().bar, Paint::fill([255; 4]).soft(100.)),
+                ] {
+                    painter.sprite(sprite, Vec2::ZERO, Vec2::from(sprite.size) * points, 0., paint);
+                }
+            });
+            for quad in &quads {
+                let half_width = quad.softness.max(0.5 / (points * 2. * SPREAD));
+                assert!(quad.edge - quad.outline - half_width >= 11. / 255. - 1e-6, "{quad:?}");
+            }
+        }
     }
 
     #[test]

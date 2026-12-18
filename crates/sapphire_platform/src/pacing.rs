@@ -9,7 +9,7 @@
 //!
 //! # Frames due on whole refreshes
 //!
-//! Where the display's refresh is known, the pacer counts in whole refreshes. Each frame owes the
+//! For vsyncs with a known refresh, the pacer counts in whole refreshes. Each frame owes the
 //! target interval in refreshes (2 for 60 fps at 120 Hz, 2.4 at 144 Hz, 1.5 at 90 Hz) and is due
 //! on the first refresh that pays it, and what a frame overpays carries to the next. So frames
 //! keep the target rate on any display and never run faster: 60 fps at 144 Hz takes 3, 2, 3, 2, 2
@@ -17,7 +17,8 @@
 //! taking no time back with a short interval. Each interval is rounded to whole refreshes, so
 //! timestamp noise can't move a decision and a reported refresh a little off the panel's can't
 //! drift. Without a known refresh, a frame is due once the target interval has passed, within a
-//! quarter of it.
+//! quarter of it. Desktop frame starts are clock samples, measured in time even on a display
+//! with known refresh.
 //!
 //! # Vsyncs faster than the refresh says
 //!
@@ -26,9 +27,12 @@
 //! change. A vsync taken for two refreshes when it is one would start frames early, so under
 //! choreographer pacing a tick less than three quarters of the refresh set after the tick before
 //! divides that refresh by the whole number nearest the ratio (2 to 8) until the next one is set.
-//! A refresh shorter than the panel's is safe, whole vsyncs being whole multiples of it. A tick
-//! more than eight times sooner is taken for one off the vsyncs (Android's loop iterates on the
-//! clock when vsyncs stop) and changes nothing.
+//! A tick more than eight times sooner is taken for one off the vsyncs (Android's loop iterates
+//! on the clock when vsyncs stop) and changes nothing.
+//!
+//! That immediate guard handles whole ratios. Switching from 60 to 90 Hz, though, produces ticks
+//! that fit neither a 60 nor a 120 Hz grid. Three consistent spacings off the grid establish a
+//! new period, until a fresh report or another switch. The frame clock keeps the reported rate.
 
 use std::cmp::Ordering;
 use std::num::NonZeroU32;
@@ -65,8 +69,9 @@ pub struct PacingStats {
     /// Frames measured against the target: all but the first, those in the background and the
     /// first back, the one that ends a change of target, and those without a target.
     pub measured: u64,
-    /// Measured frames that came on the refresh they were due (without a known refresh, within a
-    /// quarter of the target interval of it).
+    /// Measured frames that started when due. Desktop starts use the larger of half a refresh
+    /// and a quarter of the target interval as tolerance. Without a known refresh, a quarter
+    /// of the interval applies on every platform.
     pub on_time: u64,
     /// Target intervals that passed without a new frame, so the display showed the frame before
     /// again: for each frame later than its refresh, the intervals it was late by, at least one.
@@ -94,8 +99,10 @@ pub(crate) struct FramePacer {
     target: Option<NonZeroU32>,
     /// The display's shortest refresh period, if known.
     refresh: Option<Duration>,
-    /// The refresh as last set, which ticks faster than it may divide (choreographer pacing).
+    /// Last reported or inferred refresh, before the immediate faster-tick guard.
     refresh_set: Option<Duration>,
+    /// First spacing (ns) and count of consecutive ticks off the current refresh grid.
+    off_grid: Option<(u64, u8)>,
     /// The vsync time of the last tick, held or let through, in nanoseconds (choreographer pacing).
     last_tick: Option<u64>,
     /// The vsync time of the last frame let through, in nanoseconds.
@@ -131,6 +138,7 @@ impl FramePacer {
             target: None,
             refresh: None,
             refresh_set: None,
+            off_grid: None,
             last_tick: None,
             last: None,
             carry: 0.0,
@@ -157,8 +165,13 @@ impl FramePacer {
     /// Sets the display's refresh period (its shortest, on a variable-rate display), or `None`
     /// if unknown.
     pub fn set_refresh(&mut self, refresh: Option<Duration>) {
-        self.refresh = refresh.filter(|refresh| !refresh.is_zero());
-        self.refresh_set = self.refresh;
+        let refresh = refresh.filter(|refresh| !refresh.is_zero());
+        if self.follow_faster_ticks && self.refresh != refresh {
+            self.carry = 0.0;
+        }
+        self.refresh = refresh;
+        self.refresh_set = refresh;
+        self.off_grid = None;
     }
 
     pub fn stats(&self) -> PacingStats {
@@ -178,6 +191,8 @@ impl FramePacer {
     pub fn resume(&mut self) {
         self.paused = false;
         self.last = None;
+        self.last_tick = None;
+        self.off_grid = None;
     }
 
     /// A display tick for the vsync at `vsync_ns` (nanoseconds on any monotonic clock, the same
@@ -188,7 +203,9 @@ impl FramePacer {
         if self.follow_faster_ticks
             && let Some(previous) = self.last_tick.replace(vsync_ns)
         {
-            self.follow_faster_vsyncs(vsync_ns.saturating_sub(previous));
+            let spacing = vsync_ns.saturating_sub(previous);
+            self.follow_faster_vsyncs(spacing);
+            self.follow_changed_refresh(spacing);
         }
         let nominal = self.nominal_interval();
         // A tick from before the last frame means the clock changed under the pacer: start afresh
@@ -204,8 +221,11 @@ impl FramePacer {
         let elapsed = Duration::from_nanos(vsync_ns - last);
         if let Some(interval) = self.interval() {
             let landing = match self.refresh {
-                Some(refresh) => self.land_on_refreshes(elapsed, interval, refresh),
-                None => land_in_time(elapsed, interval),
+                Some(refresh) if self.gate => self.land_on_refreshes(elapsed, interval, refresh),
+                // Clock samples can fall between refreshes. Allow the usual scheduler
+                // jitter of half a refresh, or a quarter of the target on faster panels.
+                Some(refresh) => land_in_time(elapsed, interval, (refresh / 2).max(interval / 4)),
+                None => land_in_time(elapsed, interval, interval / 4),
             };
             if self.gate && matches!(landing, Landing::Early) {
                 self.stats.held += 1;
@@ -247,7 +267,31 @@ impl FramePacer {
             return;
         }
         let divided = Duration::from_nanos(set / divisor.max(2));
-        self.refresh = Some(self.refresh.map_or(divided, |refresh| refresh.min(divided)));
+        if self.refresh.is_some_and(|refresh| divided < refresh) {
+            self.refresh = Some(divided);
+            self.carry = 0.0;
+        }
+    }
+
+    /// A late callback can skip whole refreshes, and a timeout (100 ms) can put a single
+    /// tick anywhere. Neither is evidence of a new panel rate. Allow 2% timestamp jitter.
+    fn follow_changed_refresh(&mut self, spacing: u64) {
+        let Some(refresh) = self.refresh else { return };
+        let period = u64::try_from(refresh.as_nanos()).unwrap_or(u64::MAX);
+        let remainder = spacing % period;
+        if spacing >= 100_000_000 || spacing < period / 8 || remainder.min(period - remainder) <= period / 50
+        {
+            self.off_grid = None;
+            return;
+        }
+        let (first, count) = self.off_grid.unwrap_or((spacing, 0));
+        if first.abs_diff(spacing) > first / 50 {
+            self.off_grid = Some((spacing, 1));
+        } else if count == 2 {
+            self.set_refresh(Some(Duration::from_nanos(spacing)));
+        } else {
+            self.off_grid = Some((first, count + 1));
+        }
     }
 
     /// The target interval, never shorter than a refresh: a display that can't reach the target
@@ -288,10 +332,8 @@ impl FramePacer {
     }
 }
 
-/// The frame's interval against the target interval, without a known refresh: due once it has
-/// passed, within a quarter of it.
-fn land_in_time(elapsed: Duration, interval: Duration) -> Landing {
-    let tolerance = interval / 4;
+/// Frame-start timing on a continuous clock, or without a known refresh period.
+fn land_in_time(elapsed: Duration, interval: Duration, tolerance: Duration) -> Landing {
     if elapsed + tolerance < interval {
         Landing::Early
     } else if elapsed > interval + tolerance {
@@ -597,6 +639,22 @@ mod tests {
     }
 
     #[test]
+    fn desktop_frame_starts_are_measured_in_time() {
+        for display in [60, 90, 120, 144] {
+            let mut pacer = FramePacer::new(PacingSource::Presentation);
+            pacer.set_target(rate(60));
+            pacer.set_refresh(Some(refresh(display)));
+            run(&mut pacer, vsyncs(0, 60, 121));
+            assert!(all_on_time(&pacer), "{display} Hz: {:?}", pacer.stats());
+            if display >= 120 {
+                run(&mut pacer, [2_008_333_333, 2_041_666_666]);
+                let stats = pacer.stats();
+                assert_eq!((stats.doubled, stats.missed, stats.held), (1, 1, 0));
+            }
+        }
+    }
+
+    #[test]
     fn presentation_pacing_never_holds_and_counts_doubled_frames() {
         // A desktop on a 144 Hz monitor, unlimited: every frame comes before the 60 fps target.
         let mut pacer = FramePacer::new(PacingSource::Presentation);
@@ -781,6 +839,39 @@ mod tests {
             assert_eq!(stats.frames + stats.held, 10 * hz, "every vsync was a tick at {hz} Hz");
             assert!(stats.frames.abs_diff(10 * u64::from(target)) <= 1, "{target} fps at {hz} Hz: {stats:?}");
             assert!(all_on_time(&pacer), "{target} fps at {hz} Hz: {stats:?}");
+        }
+    }
+
+    #[test]
+    fn the_limiter_follows_mode_changes_even_if_the_refresh_report_never_arrives() {
+        let rates = [60, 90, 120, 144];
+        for from in rates {
+            for to in rates {
+                for target in [30, 60] {
+                    for report_at in [Some(0), Some(to / 2), None] {
+                        let mut pacer = limiter(target, from);
+                        run(&mut pacer, vsyncs(0, from, from + 1));
+                        let ticks = vsyncs(NANOS_PER_SECOND, to, 3 * to + 1).skip(1);
+                        let mut before = pacer.stats();
+                        for (index, tick) in ticks.enumerate() {
+                            if report_at == Some(index as u64) {
+                                pacer.set_refresh(Some(refresh(to)));
+                            }
+                            if index as u64 == to {
+                                before = pacer.stats();
+                            }
+                            pacer.tick(tick);
+                        }
+                        let after = pacer.stats();
+                        let frames = after.frames - before.frames;
+                        assert!(
+                            frames.abs_diff(u64::from(target) * 2) <= 1,
+                            "{from} to {to} Hz, report {report_at:?}, {target} fps: {frames} frames"
+                        );
+                        assert_eq!(after.on_time - before.on_time, frames);
+                    }
+                }
+            }
         }
     }
 

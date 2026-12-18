@@ -663,8 +663,11 @@ impl GraphDriver {
     /// The lighting/capsule shape of the same pose published with `render_pose`.
     pub(crate) fn render_figure(&self) -> Figure {
         let figure = self.joints.moving(self.player.pose());
-        // The material binds of what its face shows (M6 A21).
-        Figure { binds: self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds), ..figure }
+        Figure { binds: self.face_binds(), ..figure }
+    }
+
+    fn face_binds(&self) -> ExpressionBinds {
+        self.face.as_ref().map_or(ExpressionBinds::NONE, FaceLayer::binds)
     }
 
     /// What the character's pose looks like now, in the shape its [`RenderPose`] takes.
@@ -932,10 +935,12 @@ impl<'a> GraphEvaluation<'a> {
             }
         }
         let posed = self.evaluated || self.ragdoll_wrote;
+        let face_moved = driver.take_face_moved();
         if posed {
-            let figure = driver.joints.moving(driver.player.pose());
-            *self.figure = figure;
-            self.rig.head = figure.head;
+            *self.figure = driver.render_figure();
+            self.rig.head = self.figure.head;
+        } else if face_moved {
+            self.figure.binds = driver.face_binds();
         }
         let frame = SpringFrame {
             world_from_model: self.world_from_model,
@@ -949,7 +954,6 @@ impl<'a> GraphEvaluation<'a> {
             driver.run_springs(&frame, self.input.locomotion.grounded, &self.figure, floor);
         // `Extract` watches the pose: a frame with nothing to do must not touch it. A face that moved on
         // its own clock is something to do (M5 C5).
-        let face_moved = driver.take_face_moved();
         if posed || self.spring_work.wrote_pose || face_moved {
             let render = &mut *self.render;
             if posed || self.spring_work.wrote_pose {

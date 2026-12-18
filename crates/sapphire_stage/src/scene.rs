@@ -6209,6 +6209,7 @@ mod tests {
             head: Option<Vec3>,
             forward: Vec3,
             body: CharacterBody,
+            binds: ExpressionBinds,
             removed: bool,
         }
 
@@ -6241,6 +6242,7 @@ mod tests {
                 head: entry.and_then(|entry| entry.lighting.gi.head),
                 forward: entry.map_or(Vec3::ZERO, |entry| entry.face.head.forward),
                 body: entry.map_or(CharacterBody::default(), |entry| entry.body),
+                binds: entry.map_or(ExpressionBinds::NONE, |entry| entry.drive.binds),
                 removed: packet.instances.removed.contains(&id),
             }
         }
@@ -6749,11 +6751,19 @@ mod tests {
                 override_look_at: ExpressionOverride::None,
                 override_mouth: ExpressionOverride::None,
                 morph_targets: vec![sapphire_assets::rig::MorphTargetWeight { target: 1, weight: 1.0 }],
-                material_colors: Vec::new(),
+                material_colors: vec![sapphire_assets::rig::MaterialColorBind {
+                    slot: 0,
+                    color: sapphire_assets::rig::MaterialColor::Base,
+                    value: [1.0, 0.0, 0.0, 1.0],
+                }],
                 texture_transforms: Vec::new(),
             };
-            let rig =
-                CharacterRig { morph_target_count: 2, expressions: vec![happy], ..CharacterRig::default() };
+            let rig = CharacterRig {
+                morph_target_count: 2,
+                material_slot_count: 1,
+                expressions: vec![happy],
+                ..CharacterRig::default()
+            };
             let rig = rig.to_cooked().expect("cooked");
             let face = FaceLayer::new(CharacterRig::read(&rig).expect("a rig"), 2, None);
             let bytes = clip().to_cooked().expect("cooked");
@@ -6789,6 +6799,7 @@ mod tests {
             }
             let drawn = graph_frame(&mut scene, &table, 1.0, id);
             assert_eq!(scene.anim_stats().evaluated, 0, "the graph still has nothing to do");
+            assert_eq!(drawn.binds.slots().len(), 1, "the face changed the material on a held pose");
             assert_eq!(drawn.weights, Some(vec![pose[0], (pose[1] + 0.5).min(1.0)]), "but the face did");
             let driver = scene.ecs.world().get::<GraphDriver>(character).expect("it plays");
             assert_eq!(driver.player.pose().weights(), pose, "the pose's own are the pose's");
@@ -6797,6 +6808,15 @@ mod tests {
                 None,
                 "a settled face writes nothing"
             );
+            for _ in 0..20 {
+                scene.step();
+                let moving = graph_frame(&mut scene, &table, 1.0, id);
+                if scene.anim_stats().evaluated > 0 {
+                    assert_eq!(moving.binds, drawn.binds, "a body update retains the material");
+                    return;
+                }
+            }
+            panic!("the graph never left hit stop");
         }
 
         /// A face of two presets on the test mesh's two targets: `aa` on the first, and `happy` on the second,

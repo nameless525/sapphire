@@ -166,11 +166,19 @@ impl JournalEntry {
     /// as written whole, if none does), and what was passed over is for a person to see. A torn change, from a
     /// kill mid-append, and what follows it read as none, and say nothing.
     pub fn read(file: &str) -> Result<(Self, Vec<String>), String> {
-        let (whole, changes) = match file.find(CHANGE_MARK) {
-            Some(at) => file.split_at(at),
-            None => (file, ""),
-        };
-        let entry = Self::parse_whole(whole)?;
+        Self::read_bytes(file.as_bytes())
+    }
+
+    /// A kill can split a UTF-8 character, even when every earlier frame is intact. Only decode
+    /// the whole entry and the payloads whose complete bytes reached the file.
+    fn read_bytes(file: &[u8]) -> Result<(Self, Vec<String>), String> {
+        let mark = CHANGE_MARK.as_bytes();
+        let start = file.windows(mark.len()).position(|part| part == mark).unwrap_or_else(|| {
+            // A kill during the very first marker can leave only its prefix.
+            (2..mark.len()).find(|&n| file.ends_with(&mark[..n])).map_or(file.len(), |n| file.len() - n)
+        });
+        let (whole, changes) = file.split_at(start);
+        let entry = Self::parse_whole(str::from_utf8(whole).map_err(|error| error.to_string())?)?;
         if !changes.is_empty() && entry.version != JOURNAL_VERSION {
             return Err(format!(
                 "a version {} entry with changes after it, which only {JOURNAL_VERSION} has",
@@ -179,7 +187,7 @@ impl JournalEntry {
         }
         let mut passed_over = Vec::new();
         for (at, payload) in JournalChange::intact_in(changes).into_iter().enumerate().rev() {
-            match ron::from_str(payload)
+            match ron::de::from_bytes(payload)
                 .map_err(|error| error.to_string())
                 .and_then(|change| entry.laid(change))
             {
@@ -350,15 +358,17 @@ impl JournalChange {
     /// The payloads of the changes framed in `changes` that are whole and have their hash, oldest first: what they
     /// say is read by [`JournalEntry::read`]. One whose frame is cut short, or whose payload doesn't have its hash,
     /// is a torn append and ends them.
-    fn intact_in(mut changes: &str) -> Vec<&str> {
+    fn intact_in(mut changes: &[u8]) -> Vec<&[u8]> {
         let mut intact = Vec::new();
-        while let Some(rest) = changes.strip_prefix(CHANGE_MARK) {
-            let Some((header, rest)) = rest.split_once('\n') else { break };
+        while let Some(rest) = changes.strip_prefix(CHANGE_MARK.as_bytes()) {
+            let Some(end) = rest.iter().position(|byte| *byte == b'\n') else { break };
+            let Ok(header) = str::from_utf8(&rest[..end]) else { break };
+            let rest = &rest[end + 1..];
             let Some((length, hash)) = header.split_once(' ') else { break };
             let Some(payload) = length.parse().ok().and_then(|length: usize| rest.get(..length)) else {
                 break;
             };
-            if hash_of(payload.as_bytes()) != hash {
+            if hash_of(payload) != hash {
                 break;
             }
             intact.push(payload);
@@ -382,8 +392,8 @@ pub struct Offer {
 
 impl Offer {
     fn read(session: &Path, file: &Path) -> Result<(Self, Vec<String>), String> {
-        let text = fs::read_to_string(file).map_err(|error| error.to_string())?;
-        let (entry, passed_over) = JournalEntry::read(&text)?;
+        let bytes = fs::read(file).map_err(|error| error.to_string())?;
+        let (entry, passed_over) = JournalEntry::read_bytes(&bytes)?;
         // Session names can be reused. Bind the choice to the file name and its contents too,
         // so replaying an old discard can't delete a later edit. Never use a script key as a path.
         let name = session.file_name().unwrap_or_default();
@@ -392,7 +402,7 @@ impl Offer {
         hash.update(&[0]);
         hash.update(file.file_name().unwrap_or_default().as_encoded_bytes());
         hash.update(&[0]);
-        hash.update(text.as_bytes());
+        hash.update(&bytes);
         let key = format!("{}:{}", name.to_string_lossy(), hash.finalize().to_hex());
         let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
         Ok((Self { entry, key, modified, file: file.to_owned() }, passed_over))
@@ -938,4 +948,45 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a == b
         || absolute(a) == absolute(b)
         || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Change;
+
+    #[test]
+    fn every_byte_cut_in_a_change_keeps_the_previous_frame() {
+        let mut entry = JournalEntry::new(
+            AssetId::from_bytes([1; 16]),
+            "a.ron".into(),
+            b"base",
+            "base".into(),
+            Some(Vec::new()),
+        );
+        entry.version = JOURNAL_VERSION;
+        let mut file = entry.to_text().into_bytes();
+        let mut previous = "base";
+        for text in ["庭", "庭のサイズ"] {
+            let change = JournalChange {
+                from: 0,
+                steps: vec![HistoryStep {
+                    label: "編集".to_owned(),
+                    change: Change::between("base", text),
+                    records: Vec::new(),
+                }],
+            };
+            let start = file.len();
+            file.extend(change.framed().as_bytes());
+            for end in start..=file.len() {
+                let (read, warnings) = JournalEntry::read_bytes(&file[..end]).expect("recoverable");
+                assert!(warnings.is_empty());
+                assert_eq!(read.text, if end == file.len() { text } else { previous }, "end {end}");
+                assert_eq!(read.base().expect("undo"), "base");
+            }
+            previous = text;
+        }
+        file[0] = 0xff;
+        assert!(JournalEntry::read_bytes(&file).is_err(), "a corrupt whole entry is refused");
+    }
 }

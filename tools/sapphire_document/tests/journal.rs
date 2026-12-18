@@ -373,7 +373,7 @@ fn a_kill_mid_append_recovers_the_changes_before_it() {
     bump(&mut set, id, "startup");
     let mut journal = dir.journal();
     assert!(journal.write(&set).is_empty());
-    set.any_mut(id).expect("open").begin_gesture("drag");
+    set.any_mut(id).expect("open").begin_gesture("庭のサイズ");
     let mut texts = Vec::new();
     for _ in 0..4 {
         bump(&mut set, id, "active");
@@ -387,17 +387,27 @@ fn a_kill_mid_append_recovers_the_changes_before_it() {
     drop(journal);
     drop(set);
 
-    for cut in [1, 9, 20, (whole.len() - last) / 2, whole.len() - last - 1] {
-        fs::write(&file, &whole[..whole.len() - cut]).expect("cut short");
+    let character = whole[last..].find('庭').expect("multibyte label") + last;
+    for end in [
+        last + 1,
+        whole.len() - 1,
+        whole.len() - 9,
+        whole.len() - 20,
+        whole.len() - (whole.len() - last) / 2,
+        character,
+        character + 1,
+        character + 2,
+    ] {
+        fs::write(&file, &whole.as_bytes()[..end]).expect("cut short");
         let journal = dir.journal();
         assert!(journal.unreadable().is_empty(), "{:?}", journal.unreadable());
         let entry = journal.offer(&path).expect("offered").entry.clone();
-        assert_eq!(entry.text, texts[2], "cut {cut} B short: the change before the torn one");
+        assert_eq!(entry.text, texts[2], "cut at byte {end}: the change before the torn one");
         let mut again = dir.set();
         assert!(Kind::Moves.recover(&mut again, &entry).expect("taken").is_empty());
         assert_eq!(text(&again, id), texts[2]);
         let document = again.any_mut(id).expect("open");
-        assert_eq!(document.undo_label(), Some("drag"), "the gesture is a step");
+        assert_eq!(document.undo_label(), Some("庭のサイズ"), "the gesture is a step");
         while document.undo() {}
         assert_eq!(document.text(), read(PLAYER), "undo walks back to the file");
         drop(journal);

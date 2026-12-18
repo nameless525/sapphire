@@ -168,6 +168,43 @@ fn figure(side: u32, slots: usize, joints: usize) -> Vec<u8> {
 }
 
 #[test]
+fn malformed_materials_do_not_hide_independent_budget_findings() {
+    use crate::content_check::{Options, content_check};
+
+    let tree = Tree::new("bad_material");
+    tree.source(
+        "a.glb",
+        &figure(4, 1, 70),
+        ImportSettings::Gltf(MeshSettings::default()),
+        role(Role::Ambient),
+    );
+    let texture = tree.texture("map.png", 4, MaxSize::NONE, None);
+    let source = "panel.material.ron";
+    tree.material(source, texture);
+    let path = tree.root().join(source);
+    let good = fs::read(&path).unwrap();
+    fs::write(&path, "(").unwrap();
+    let report = tree.check();
+    assert_eq!(report.of(source, Rule::MaterialDocument).count(), 1);
+    assert_eq!(report.of("a.glb", Rule::Joints).count(), 2);
+    let out = TempDir::new("material_check_out");
+    let options =
+        Options { source: tree.root(), out: out.path(), cook: Cook::Desktop, cache: None, locked: true };
+    let checked = content_check(&options, &[]).unwrap();
+    assert!(checked.problems.iter().any(|problem| problem.document.ends_with(source)));
+    assert!(
+        checked
+            .problems
+            .iter()
+            .any(|problem| problem.document.ends_with("a.glb") && problem.message.contains("joints"))
+    );
+    fs::write(&path, good).unwrap();
+    let repaired = tree.check();
+    assert_eq!(repaired.of(source, Rule::MaterialDocument).count(), 0);
+    assert_eq!(repaired.of("a.glb", Rule::Joints).count(), 2);
+}
+
+#[test]
 fn a_figure_over_its_role_s_row_fails_each_row_by_name_on_each_cook() {
     let tree = Tree::new("rows");
     // 2 × 46² = 4,232 triangles, over the ambient row's 4,000 on desktop; 71 joints (the chain's 70 and

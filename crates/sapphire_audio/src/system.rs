@@ -1937,6 +1937,9 @@ impl<B: AudioBackend> AudioSystem<B> {
             }
         }
         if reverb == self.room.map(|(playing, _)| playing) {
+            if let (Some((_, fade)), Some(room)) = (&mut self.room, room) {
+                *fade = room.fade;
+            }
             return;
         }
         // The room entered's fade, or for none the room left's.
@@ -4513,6 +4516,23 @@ mod tests {
         system.update(&at(Vec3::ZERO, &rooms, &[], &[]), &mut rng);
         assert_eq!(rooms_asked(&system.backend_mut().take_calls()), [(None, fade)]);
         assert_eq!((system.stats().room_changes, system.stats().reverbs_unknown), (2, 0));
+    }
+
+    #[test]
+    fn the_latest_room_controls_the_exit_fade_even_with_the_same_reverb() {
+        let mut system = system_with(plain_cue());
+        system.set_mix(&shipped()).unwrap();
+        let mut rng = CueRng::new(1);
+        let [first] = shelter("shelter");
+        let second = crate::Room { position: Vec3::X * 5.0, fade: 0.1, ..first };
+        let rooms = [first, second];
+        for point in [first.position, second.position, Vec3::ZERO] {
+            system.update(&at(point, &rooms, &[], &[]), &mut rng);
+        }
+        assert_eq!(
+            rooms_asked(&system.backend_mut().take_calls()),
+            [(Some(0.72), Duration::from_secs_f32(first.fade)), (None, Duration::from_secs_f32(second.fade)),]
+        );
     }
 
     /// M6 U5: a room naming a reverb the mix hasn't plays none, counted once a visit.

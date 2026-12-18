@@ -39,8 +39,9 @@ pub(crate) struct BusNow {
     /// Paused by a snapshot itself: what the mixer is told.
     pub paused: bool,
     /// How long its pause or the pause's end takes: the attack of the snapshot that pauses it, or the release of
-    /// one that would.
+    /// the last snapshot that paused it.
     pub pause_fade: f32,
+    pause_release: f32,
     /// Waiting where it is, paused itself or under a bus that is: its voices' playheads wait too.
     pub held: bool,
 }
@@ -52,6 +53,7 @@ impl BusNow {
         pitch: 1.0,
         paused: false,
         pause_fade: 0.0,
+        pause_release: 0.0,
         held: false,
     };
 }
@@ -246,7 +248,7 @@ impl MixState {
             snapshot.depth = approach(snapshot.depth, target, snapshot.attack, snapshot.release, dt);
         }
         for now in &mut self.now {
-            *now = BusNow { pause_fade: now.pause_fade, ..BusNow::NEUTRAL };
+            *now = BusNow { pause_fade: now.pause_release, ..BusNow::NEUTRAL };
         }
         for snapshot in &self.snapshots {
             for change in &snapshot.changes {
@@ -254,8 +256,7 @@ impl MixState {
                 if change.pause && snapshot.engaged {
                     now.paused = true;
                     now.pause_fade = snapshot.attack;
-                } else if change.pause && !now.paused {
-                    now.pause_fade = snapshot.release;
+                    now.pause_release = snapshot.release;
                 }
                 if snapshot.depth == 0.0 {
                     continue;
@@ -376,7 +377,13 @@ mod tests {
 
     #[test]
     fn pause_holds_the_world_and_lets_it_go_with_its_own_fades() {
-        let mut state = MixState::new(&shipped());
+        let mut mix = shipped();
+        let mut unused = mix.snapshots[1].clone();
+        unused.name = "unused".to_owned();
+        unused.priority += 1;
+        unused.release = 1.0;
+        mix.snapshots.push(unused);
+        let mut state = MixState::new(&mix);
         let pause = [Name::new("pause")];
         state.step(&pause, 1.0, &[0.0], FRAME);
         for bus in [Bus::Sfx, Bus::Ambience, Bus::Voice] {

@@ -222,24 +222,63 @@ mod tests {
         std::fs::remove_dir_all(home).expect("clean up");
     }
 
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     #[test]
     fn user_and_cache_dirs_exist_and_differ() {
-        let metadata = AppMetadata {
-            name: "Dirs Test",
-            organization: "Sapphire Tests",
-            identifier: "dev.sapphire.dirs_test",
-            version: "0.0.0",
-        };
-        let user = user_dir(&metadata).expect("user dir");
-        let cache = cache_dir(&metadata).expect("cache dir");
-        assert!(user.is_dir() && cache.is_dir());
-        assert_ne!(user, cache);
-        // Both are per-app.
-        assert!(cache.ends_with("Sapphire Tests/Dirs Test"));
-        for dir in [user, cache] {
-            std::fs::remove_dir(&dir).expect("remove test dir");
-            std::fs::remove_dir(dir.parent().expect("per-app dirs have a parent"))
-                .expect("remove test org dir");
+        const FIXTURE: &str = "SAPPHIRE_TEST_DIRS_ORG";
+        if let Ok(org) = std::env::var(FIXTURE) {
+            // AppMetadata has process-lifetime names. Each child has its own app under the same org.
+            let metadata = AppMetadata {
+                name: format!("App {}", std::process::id()).leak(),
+                organization: org.leak(),
+                identifier: "dev.sapphire.dirs_test",
+                version: "0.0.0",
+            };
+            let cache = cache_dir(&metadata).expect("cache dir");
+            assert!(cache.ends_with(Path::new(metadata.organization).join(metadata.name)));
+            // Windows asks SHGetFolderPathW for the roaming profile, ignoring APPDATA.
+            // Give its preference path an organization unique to this child so it can
+            // remove it without racing its sibling.
+            #[cfg(windows)]
+            let metadata = AppMetadata {
+                organization: format!("{} {}", metadata.organization, std::process::id()).leak(),
+                ..metadata
+            };
+            let user = user_dir(&metadata).expect("user dir");
+            assert!(user.ends_with(Path::new(metadata.organization).join(metadata.name)));
+            assert_ne!(user, cache);
+            for dir in [&user, &cache] {
+                assert!(dir.is_dir());
+                std::fs::remove_dir(dir).expect("remove this app only");
+            }
+            #[cfg(windows)]
+            let _ = std::fs::remove_dir(user.parent().expect("per-app directory"));
+            return;
         }
+
+        let org = format!("Sapphire Test {}", std::process::id());
+        let home = std::env::temp_dir().join(&org);
+        std::fs::create_dir(&home).expect("private test home");
+        let caches = if cfg!(target_os = "macos") { home.join("Library/Caches") } else { home.join("cache") };
+        let sibling = caches.join(&org).join("Another app");
+        std::fs::create_dir_all(&sibling).expect("sibling");
+        let launch = || {
+            std::process::Command::new(std::env::current_exe().expect("test program"))
+                .args(["--exact", "dirs::tests::user_and_cache_dirs_exist_and_differ"])
+                .env("HOME", &home)
+                .env("CFFIXED_USER_HOME", &home)
+                .env("XDG_DATA_HOME", home.join("data"))
+                .env("XDG_CACHE_HOME", &caches)
+                .env("LOCALAPPDATA", &caches)
+                .env("APPDATA", home.join("data"))
+                .env(FIXTURE, &org)
+                .spawn()
+                .expect("launch")
+        };
+        for mut child in [launch(), launch()] {
+            assert!(child.wait().expect("wait").success());
+        }
+        assert!(sibling.is_dir());
+        std::fs::remove_dir_all(home).expect("remove private fixture");
     }
 }

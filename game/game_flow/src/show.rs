@@ -664,7 +664,7 @@ impl GameShow {
             },
             RunStanding::Ending(combat) => {
                 keep_ended_run(&mut self.ended_runs, fight.combat.as_ref());
-                fight.end_run();
+                fight.end_run(scene);
                 Ok(Some(RunStanding::Standing(combat)))
             }
             RunStanding::Standing(combat) => {

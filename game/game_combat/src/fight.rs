@@ -2913,6 +2913,10 @@ impl Fight {
             }
         }
         self.show.fixed_fighters = [None, None];
+        self.retire_run(scene);
+    }
+
+    fn retire_run(&mut self, scene: &mut Scene) {
         self.show.impact = None;
         if let Some((_, handle)) = self.show.slow_motion.take() {
             scene.world_clock_mut().0.pop_scale(handle);
@@ -3324,8 +3328,8 @@ impl Fight {
         scene: &mut Scene,
         content: &Content,
     ) -> Result<Followed, String> {
-        self.end_run();
         crate::arena::check_scenario(&combat, combat.simulation().party().is_formed())?;
+        self.end_run(scene);
         self.start_checked_run(combat, scene, content)
     }
 
@@ -3334,8 +3338,9 @@ impl Fight {
     /// file is encoded and written there, and the run let go, where they held the restart's wipe. A run ended
     /// before it is waited for first, so the files land in the order the runs ended, and [`Self::finish`]
     /// waits for it too, so a quit leaves every file whole.
-    pub fn end_run(&mut self) {
+    pub fn end_run(&mut self, scene: &mut Scene) {
         let Some(ended) = self.combat.take() else { return };
+        self.retire_run(scene);
         self.wait_for_ending();
         let (done, ending) = mpsc::channel();
         sapphire_jobs::spawn_async(move || {

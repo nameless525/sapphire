@@ -313,7 +313,13 @@ impl FightShow {
                 }
             };
             if let Some(fixed) = fixed_slots.get_mut(index).and_then(Option::take) {
-                let (content, _) = presentation.expect("fixed body presentation needs its source");
+                // A restart can render between detaching a simulation and attaching its replacement.
+                // Keep the last fixed pose rather than handing its graph body authority for a frame.
+                let Some((content, Some(simulation))) = presentation else {
+                    stats.characters += 1;
+                    stats.held += 1;
+                    continue;
+                };
                 let versions = match drawn {
                     FighterKind::Playable => {
                         content.character_kind().and_then(|kind| content.playable_versions(kind))
@@ -321,7 +327,6 @@ impl FightShow {
                     FighterKind::Enemy(_) => warrior_versions,
                 };
                 fixed.renderer.check_source(clips, versions);
-                let simulation = simulation.expect("simulation body presentation needs its producer");
                 let ready = if let Some(impact) = impact.as_mut()
                     && impact.is_held(simulation)
                 {

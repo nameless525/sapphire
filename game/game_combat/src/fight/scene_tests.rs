@@ -351,6 +351,62 @@ pub(super) fn fighting_on(
     (scene, sim, cast)
 }
 
+/// The scene's two graphs bound to simulation-owned poses like the stock arena's.
+fn fixed_duel(table: &ClipTable<'_>, cooked: &ArchivedClip) -> (Fight, Scene) {
+    use sapphire_anim::{
+        CharacterIk, FixedBody, FixedBodyPolicy, FixedGraphHistory, FootSettings, GraphBinding, IkRig,
+        LookSettings,
+    };
+    let (mut staged, _, _) = fighting(table);
+    let mut combat = Combat::new(&CombatOption::Fight { script: None, party: false }).unwrap();
+    combat.step(&mut no_bindings);
+    staged.follow_simulation(combat.simulation(), combat.cast());
+    let Staged { mut scene, mut show } = staged;
+    let bytes = skeleton().to_cooked().unwrap();
+    let skeleton = Skeleton::read(&bytes).unwrap();
+    for (index, &actor) in combat.cast().iter().enumerate() {
+        let entity = show.arena.as_ref().unwrap().entity(index);
+        let binding = GraphBinding::from_program(&graph(), skeleton, None, 2, table).unwrap();
+        let pose = CharacterPose::new(skeleton, &[], &[], vec![0.25, 0.0]);
+        let source = [(GRAPH_CLIP, cooked)];
+        let history = FixedGraphHistory::new(Arc::new(binding), pose, 1, &source[..]);
+        let rig = IkRig::new(history.pose(), &[], Vec3::ZERO, None, 0.);
+        let ik = CharacterIk::new(rig, FootSettings::default(), LookSettings::default());
+        let policy = FixedBodyPolicy { ground_turn: false, spine: None, head_look: None };
+        let body = FixedBody::new(history, ik, policy, &[]);
+        let mut driver = scene.world_mut().get_mut::<GraphDriver>(entity).unwrap();
+        let renderer = driver.simulation_body_renderer(table, None, body.sample_buffer()).unwrap();
+        show.fixed_fighters[index] = Some(FixedFighter { renderer, actor });
+    }
+    (Fight { combat: Some(combat), show, ..Fight::default() }, scene)
+}
+
+#[test]
+fn a_frame_between_fixed_runs_holds_the_last_pose_and_releases_slow_motion() {
+    let bytes = clip().to_cooked().unwrap();
+    let cooked = Clip::read(&bytes).unwrap();
+    let table = ClipTable::new(0, [(GRAPH_CLIP, Some(cooked))].into_iter());
+    let (mut fight, mut scene) = fixed_duel(&table, cooked);
+    let handle = scene.world_clock_mut().0.push_scale(ScaleSource::Cinematic, 500).unwrap();
+    fight.show.slow_motion = Some((500, handle));
+    let poses = |scene: &Scene, show: &FightShow| {
+        show.arena
+            .as_ref()
+            .unwrap()
+            .fighters()
+            .map(|(entity, _)| scene.world().get::<RenderPose>(entity).unwrap().palette.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = poses(&scene, &fight.show);
+    fight.end_run(&mut scene);
+    fight.show.animate_fighters(&mut scene, &table, std::slice::from_ref(&table), 1.0, None);
+    assert_eq!(poses(&scene, &fight.show), before);
+    assert!(fight.show.fixed_fighters.iter().all(Option::is_some));
+    assert!(fight.show.slow_motion.is_none());
+    assert_eq!(scene.world_clock_mut().0.scales().count(), 0);
+    fight.finish().unwrap();
+}
+
 /// Two kinds of enemy in one fight (M3 B3b): each fighter draws as its own kind, at its kind's size, with
 /// its kind's mesh, and one whose kind holds nothing of its own draws with no blade. The warrior the stage
 /// stood before the fight is of the other kind than who it would draw, so it goes, and comes back for the

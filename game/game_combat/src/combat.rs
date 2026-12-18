@@ -1829,7 +1829,12 @@ mod tests {
         }
         let mut fight = crate::fight::Fight::default();
         fight.combat = Some(combat);
-        fight.end_run();
+        let mut scene = sapphire_stage::scene::Scene::with_character(
+            sapphire_render::MeshHandle::from_raw(0),
+            [[-1.; 3], [1.; 3]],
+            false,
+        );
+        fight.end_run(&mut scene);
         assert!(fight.combat.is_none(), "the run's gone from the frame");
         fight.finish().expect("nothing's left standing to end");
         let written = Replay::decode(&fs::read(&scratch.0).expect("written")).expect("a whole file");

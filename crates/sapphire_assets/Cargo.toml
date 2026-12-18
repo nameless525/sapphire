@@ -40,6 +40,7 @@ sapphire_look.workspace = true
 sapphire_math.workspace = true
 # Move sets are cooked assets, checked as the simulation reads them.
 sapphire_moves.workspace = true
+sapphire_pose_formats.workspace = true
 sapphire_reflect.workspace = true
 sapphire_serialize.workspace = true
 # String tables are cooked assets, checked as the localizer reads them.

@@ -8,15 +8,15 @@
 
 use std::sync::Arc;
 
-use sapphire_assets::AssetId;
-use sapphire_assets::clip::{ArchivedClip, Clip, ContactTrack, FootMarker, Marker};
-use sapphire_assets::graph::v2::program::Target;
-use sapphire_assets::graph::v2::{self, Foot};
-use sapphire_assets::rig::HumanBone;
 use sapphire_body_pose as body;
 use sapphire_body_pose::{FiredEvent, GraphPlayer, HitTaken};
 use sapphire_core::Name;
 use sapphire_math::Vec2;
+use sapphire_pose_formats::clip::{ArchivedClip, Clip, ContactTrack, FootMarker, Marker};
+use sapphire_pose_formats::graph::v2::program::Target;
+use sapphire_pose_formats::graph::v2::{self, Foot};
+use sapphire_pose_formats::rig::HumanBone;
+use sapphire_serialize::AssetId;
 
 #[path = "support/humanoid.rs"]
 mod humanoid;

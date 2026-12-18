@@ -1,53 +1,31 @@
-//! Validate the indices that cross from animation data into a cooked mesh.
-//! Only the pairing needs the mesh format. Sampling uses the skeleton and skin bindings alone.
+//! Provide animation validators with mesh index ranges without exposing any vertex data.
 
 use super::ArchivedMesh;
-use crate::clip::{ArchivedClip, ClipError};
-use crate::rig::{ArchivedCharacterRig, RigError};
+use sapphire_pose_formats::PoseMesh;
 
-impl ArchivedClip {
-    /// Checks that `mesh` is the one this clip's weights were cooked for: the same number of
-    /// morph targets. A clip with no weights fits any mesh.
-    pub fn check_mesh(&self, mesh: &ArchivedMesh) -> Result<(), ClipError> {
-        let (expected, found) = (self.morph_target_count.to_native() as usize, mesh.morph_targets.len());
-        if self.weights.is_empty() || expected == found {
-            return Ok(());
-        }
-        Err(ClipError::Mismatch {
-            expected: format!("a mesh of {expected} morph targets"),
-            found: found.to_string(),
-        })
+impl PoseMesh for ArchivedMesh {
+    fn joint_count(&self) -> usize {
+        self.skin.as_ref().map_or(0, |skin| skin.joint_count.to_native() as usize)
     }
-}
 
-impl ArchivedCharacterRig {
-    /// Checks that `mesh` is the mesh this rig was cooked with, as far as the rig's indices go:
-    /// the same number of joints, morph targets and material slots.
-    pub fn check_mesh(&self, mesh: &ArchivedMesh) -> Result<(), RigError> {
-        let joints = mesh.skin.as_ref().map_or(0, |skin| skin.joint_count.to_native() as usize);
-        let found = [joints, mesh.morph_targets.len(), mesh.materials.len()];
-        let expected = [self.joint_count, self.morph_target_count, self.material_slot_count]
-            .map(|count| count.to_native() as usize);
-        if expected == found {
-            return Ok(());
-        }
-        let describe = |[joints, targets, slots]: [usize; 3]| {
-            format!("{joints} joints, {targets} morph targets and {slots} material slots")
-        };
-        Err(RigError::MeshMismatch { expected: describe(expected), found: describe(found) })
+    fn morph_target_count(&self) -> usize {
+        self.morph_targets.len()
+    }
+
+    fn material_slot_count(&self) -> usize {
+        self.materials.len()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::clip::{Clip, DEFAULT_RATE, WeightRange, WeightTrack};
+    use crate::clip::{Clip, ClipError, DEFAULT_RATE, WeightRange, WeightTrack};
     use crate::material::{AnimeCharacterMaterial, Material};
     use crate::mesh::{
         AlignedVec, Influences, MaterialSlot, Mesh, MorphTarget, PositionFormat, Skin, SkinBind, Submesh,
         Vertex, VertexInfluence,
     };
-    use crate::rig::CharacterRig;
+    use crate::rig::{CharacterRig, RigError};
     use crate::texture::Swizzle;
 
     /// A one-triangle mesh with `joints` joints, `targets` morph targets and `slots` slots.

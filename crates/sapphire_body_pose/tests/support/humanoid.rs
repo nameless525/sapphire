@@ -9,20 +9,20 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use sapphire_assets::AssetId;
-use sapphire_assets::clip::{
-    ArchivedClip, Clip, DEFAULT_RATE, PackedRotation, RotationTrack, WeightRange, WeightTrack,
-};
-use sapphire_assets::graph::v2::program::GraphProgram;
-use sapphire_assets::graph::{clip_id, v2};
-use sapphire_assets::rig::{
-    ArchivedCharacterRig, CharacterRig, Expression, ExpressionOverride, ExpressionPreset, HumanBone,
-    HumanoidJoint, LookAt, LookAtKind, LookAtRange, MorphTargetWeight,
-};
-use sapphire_assets::skeleton::{ArchivedSkeleton, Joint, JointTransform, Skeleton};
 use sapphire_core::Name;
 use sapphire_math::Vec3;
 use sapphire_math::det::quat_from_axis_angle;
+use sapphire_pose_formats::clip::{
+    ArchivedClip, Clip, DEFAULT_RATE, PackedRotation, RotationTrack, WeightRange, WeightTrack,
+};
+use sapphire_pose_formats::graph::v2::program::GraphProgram;
+use sapphire_pose_formats::graph::{clip_id, v2};
+use sapphire_pose_formats::rig::{
+    ArchivedCharacterRig, CharacterRig, Expression, ExpressionOverride, ExpressionPreset, HumanBone,
+    HumanoidJoint, LookAt, LookAtKind, LookAtRange, MorphTargetWeight,
+};
+use sapphire_pose_formats::skeleton::{ArchivedSkeleton, Joint, JointTransform, Skeleton};
+use sapphire_serialize::AssetId;
 use sapphire_serialize::cooked::AlignedVec;
 
 use super::body::{CharacterPose, CombatInput, GraphBinding, GraphInput, LocomotionInput, ReactionInput};

@@ -1053,7 +1053,7 @@ fn skeletons_and_clips_load_with_what_names_them() {
 }
 
 /// A clip cooked at version 1 and packed before version 2 still loads, read as version 2 with no
-/// contacts, events or report (M6 A1, cooker rule 2): the bytes v0.2.0 wrote (`clip::v1::fixture`), on
+/// contacts, events or report (M6 A1, cooker rule 2): the bytes v0.2.0 wrote, on
 /// the three joints of the skeleton they name.
 #[test]
 fn a_version_1_clip_in_a_pack_loads_as_version_2() {
@@ -1061,7 +1061,8 @@ fn a_version_1_clip_in_a_pack_loads_as_version_2() {
     use crate::skeleton::{Joint, JointTransform, Skeleton};
 
     let (skeleton_id, clip_id) = (AssetId::from_bytes([1; 16]), id(41));
-    let old = crate::clip::v1::fixture();
+    let mut old = AlignedVec::<16>::new();
+    old.extend_from_slice(include_bytes!("../../../sapphire_pose_formats/tests/fixtures/clip_v1.sclip"));
     assert!(Clip::read(&old).is_err(), "the reader in place takes only today's version");
     let joint = |name: &str, parent| Joint { name: name.into(), parent, rest: JointTransform::IDENTITY };
     let joints = [joint("root", None), joint("body", Some(0)), joint("head", Some(1))];

@@ -4314,6 +4314,7 @@ dependencies = [
  "sapphire_math",
  "sapphire_moves",
  "sapphire_navmesh",
+ "sapphire_pose_formats",
  "sapphire_reflect",
  "sapphire_serialize",
  "sapphire_strings",
@@ -4348,9 +4349,9 @@ version = "0.2.0"
 dependencies = [
  "bevy_reflect",
  "insta",
- "sapphire_assets",
  "sapphire_core",
  "sapphire_math",
+ "sapphire_pose_formats",
  "sapphire_reflect",
  "sapphire_serialize",
  "sapphire_time",
@@ -4581,6 +4582,7 @@ dependencies = [
  "sapphire_navmesh",
  "sapphire_physics",
  "sapphire_platform",
+ "sapphire_pose_formats",
  "sapphire_reflect",
  "sapphire_render",
  "sapphire_rhi",
@@ -4913,6 +4915,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "xxhash-rust",
+]
+
+[[package]]
+name = "sapphire_pose_formats"
+version = "0.2.0"
+dependencies = [
+ "bevy_reflect",
+ "bytemuck",
+ "rkyv",
+ "sapphire_moves",
+ "sapphire_reflect",
+ "sapphire_serialize",
+ "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

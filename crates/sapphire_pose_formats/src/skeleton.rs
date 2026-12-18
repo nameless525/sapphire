@@ -11,7 +11,7 @@
 //!   reads them on a hot path, so they don't sit between the other two.
 //!
 //! The pipeline cooks one as a sub-asset of every skinned source: a mesh's skin names it
-//! ([`Skin::skeleton`](crate::mesh::Skin::skeleton)), so it loads with the mesh, and its file sits
+//! (`sapphire_assets::mesh::Skin::skeleton`), so it loads with the mesh, and its file sits
 //! beside the mesh's (`alicia.smesh`, `alicia.sskel`, and a VRM's rig, `alicia.srig`). The
 //! renderer never reads one: its palette arrives as finished matrices (spec §5.12).
 

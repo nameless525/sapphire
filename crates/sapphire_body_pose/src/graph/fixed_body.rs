@@ -679,7 +679,7 @@ impl<C: ClipSource> FixedBody<C> {
 #[cfg(test)]
 mod impact_release_tests {
     use super::*;
-    use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
+    use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
     use sapphire_time::SimTime;
 
     #[test]

@@ -18,10 +18,10 @@
 
 use std::f32::consts::PI;
 
-use sapphire_assets::rig::{
+use sapphire_math::{Quat, Vec2, Vec3};
+use sapphire_pose_formats::rig::{
     ArchivedCharacterRig, ArchivedLookAtRange, ExpressionPreset, HumanBone, LookAtKind,
 };
-use sapphire_math::{Quat, Vec2, Vec3};
 
 use crate::ik::solve::{SolvePose, weighted};
 use crate::pose_math::PoseMath;

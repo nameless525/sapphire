@@ -19,6 +19,7 @@ members = [
     "crates/sapphire_ecs",
     "crates/sapphire_look",
     "crates/sapphire_moves",
+    "crates/sapphire_pose_formats",
     "crates/sapphire_reflect",
     "crates/sapphire_rhi",
     "crates/sapphire_serialize",
@@ -118,6 +119,7 @@ sapphire_assets = { path = "crates/sapphire_assets" }
 sapphire_ecs = { path = "crates/sapphire_ecs" }
 sapphire_look = { path = "crates/sapphire_look" }
 sapphire_moves = { path = "crates/sapphire_moves" }
+sapphire_pose_formats = { path = "crates/sapphire_pose_formats" }
 sapphire_reflect = { path = "crates/sapphire_reflect" }
 sapphire_rhi = { path = "crates/sapphire_rhi" }
 sapphire_serialize = { path = "crates/sapphire_serialize" }

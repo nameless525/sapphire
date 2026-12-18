@@ -2,8 +2,8 @@
 
 use super::encoding::{pack_u16, unpack_u16};
 use crate::AssetId;
-use crate::packed::packed;
 use crate::skeleton::SkinBind;
+use sapphire_serialize::packed;
 
 /// Joint influences each vertex keeps.
 pub const MAX_INFLUENCES: usize = 4;

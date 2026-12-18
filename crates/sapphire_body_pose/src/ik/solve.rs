@@ -7,8 +7,8 @@
 //! `model`: everything else hanging from them is stale until the next [`SolvePose::refresh`] or
 //! `finish`, which is what makes a solve cost a few joints rather than a skeleton.
 
-use sapphire_assets::skeleton::NO_PARENT;
 use sapphire_math::{Affine3A, Mat3A, Quat, Transform, Vec3};
+use sapphire_pose_formats::skeleton::NO_PARENT;
 
 use crate::model::model_of;
 use crate::pose_math::PoseMath;

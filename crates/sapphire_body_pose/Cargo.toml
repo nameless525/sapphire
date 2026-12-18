@@ -8,9 +8,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-sapphire_assets.workspace = true
 sapphire_core.workspace = true
 sapphire_math.workspace = true
+sapphire_pose_formats.workspace = true
 sapphire_time.workspace = true
 # The body document: the feet's and the look's settings.
 bevy_reflect.workspace = true

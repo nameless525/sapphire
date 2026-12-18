@@ -1,6 +1,8 @@
 //! Byte-aligned elements shared by clip keys and vertex streams.
 
 /// Declares a packed element: `$len` little-endian bytes with the derives every element shares.
+/// Callers need `bytemuck` and `rkyv` with their derive features.
+#[macro_export]
 macro_rules! packed {
     ($(#[$meta:meta])* $name:ident, $len:literal) => {
         $(#[$meta])*
@@ -37,5 +39,3 @@ macro_rules! packed {
         }
     };
 }
-
-pub(crate) use packed;

@@ -1,7 +1,7 @@
 //! Controller observations shared by the presentation adapter and the fixed body owner.
 
-use sapphire_assets::graph::v2::TraversalMode;
 use sapphire_math::Vec3;
+use sapphire_pose_formats::graph::v2::TraversalMode;
 
 use crate::{LocomotionInput, pose_math::PoseMath};
 

@@ -165,6 +165,7 @@ pub(crate) fn default_smoothing() -> f32 {
 /// A value the graph reads, and where the app fills it from.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
     /// How conditions and blend spaces name it: a lower-case letter, then lower-case letters, digits
@@ -187,6 +188,7 @@ pub struct Parameter {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum ParameterSource {
     /// The character's movement, from its controller (`LocomotionInput`).
     Locomotion(LocomotionValue),
@@ -211,6 +213,7 @@ pub enum ParameterSource {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum LocomotionValue {
     /// Meters a second over the ground, as the controller says, unsmoothed.
     Speed,
@@ -247,6 +250,7 @@ pub enum LocomotionValue {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum TraversalValue {
     /// One of [`TraversalMode`], compared by name: `mode == Climbing`.
     Mode,
@@ -283,6 +287,7 @@ impl ParameterSource {
 /// ([`clip`](crate::clip)'s docs).
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct SyncGroup {
     pub name: String,
@@ -305,6 +310,7 @@ pub struct SyncGroup {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum Foot {
     Left,
     Right,
@@ -325,6 +331,7 @@ pub enum Foot {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum Contact {
     /// It lands.
     Down,
@@ -335,6 +342,7 @@ pub enum Contact {
 /// A state machine: one state at a time, moved by transitions.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Machine {
     pub name: String,
@@ -349,6 +357,7 @@ pub struct Machine {
 /// A state of a [`Machine`].
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct State {
     pub name: String,
@@ -358,6 +367,7 @@ pub struct State {
 /// What a state plays.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum Motion {
     /// One clip from the state's start: holding its last pose, or looping.
     Clip {
@@ -383,6 +393,7 @@ pub enum Motion {
 /// Clips along one parameter, two neighbours weighing in at a time.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Blend1D {
     pub parameter: String,
@@ -394,6 +405,7 @@ pub struct Blend1D {
 /// One clip of a [`Blend1D`].
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Sample1D {
     pub clip: String,
@@ -404,6 +416,7 @@ pub struct Sample1D {
 /// Clips over two parameters: v1's blend space, its axes named.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Blend2D {
     pub x: String,
@@ -436,6 +449,7 @@ pub(crate) fn default_rate() -> [f32; 2] {
 /// cycle the ball stays down.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Footwork {
     /// Left support, then right.
@@ -448,6 +462,7 @@ pub struct Footwork {
 /// A gait a [`Footwork`] hands to.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct FootworkGait {
     pub clip: String,
@@ -458,6 +473,7 @@ pub struct FootworkGait {
 /// A takeoff: what an [`Entry`] is, and how it holds.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Takeoff {
     pub standing: String,
@@ -473,6 +489,7 @@ pub struct Takeoff {
 /// A standing clip and one to three faster one-shot clips, faded in by speed.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
     pub standing: String,
@@ -482,6 +499,7 @@ pub struct Entry {
 /// What moves a machine from one state to another.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Transition {
     /// A state of the machine, or `*` for any.
@@ -515,6 +533,7 @@ pub struct Transition {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct TransitionRules {
     /// Waits, while a landing's catch is under way, until the landing is ready, unless the
@@ -563,6 +582,7 @@ pub const ANY_STATE: &str = "*";
 /// A layer, over the ones before it.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     pub name: String,
@@ -572,6 +592,7 @@ pub struct Layer {
 /// What a [`Layer`] plays.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum LayerMotion {
     /// A machine, over what's below by a mask, or added to it.
     Machine(MachineLayer),
@@ -587,6 +608,7 @@ pub enum LayerMotion {
 /// A [`LayerMotion::Machine`].
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct MachineLayer {
     pub machine: String,
@@ -616,6 +638,7 @@ pub struct MachineLayer {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum LayerBlend {
     /// Its pose replaces what's below, by the mask's weights and the layer's.
     #[default]
@@ -640,6 +663,7 @@ fn is_full(weight: &f32) -> bool {
 /// and a hit volume agree.
 #[derive(Reflect, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields, default)]
 pub struct CombatLayer {
     /// Ticks a move's start takes to decay the pose before it, cancels included.
@@ -652,6 +676,7 @@ pub struct CombatLayer {
 /// What plays for a move.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct MoveRow {
     /// The move's name in its move set.
@@ -674,6 +699,7 @@ pub struct MoveRow {
 /// A [`MoveRow`]'s clip for a side.
 #[derive(Reflect, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Variant {
     pub from: Side,
@@ -695,6 +721,7 @@ pub struct Variant {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum Side {
     Front,
     Behind,
@@ -709,6 +736,7 @@ impl Side {
 /// A [`LayerMotion::Additive`].
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct AdditiveLayer {
     pub clip: String,
@@ -722,6 +750,7 @@ pub struct AdditiveLayer {
 /// its last ticks.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct Reaction {
     pub name: String,
@@ -746,6 +775,7 @@ pub(crate) fn default_restart() -> u32 {
 /// `min_weight`.
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct GraphEvent {
     /// Printable ASCII with no spaces, as a clip's events are.
@@ -770,6 +800,7 @@ fn is_half(weight: &f32) -> bool {
 /// What fires a [`GraphEvent`].
 #[derive(Reflect, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 pub enum EventSource {
     /// A foot's contact marker, in any clip that has it.
     Foot(FootContact),
@@ -780,6 +811,7 @@ pub enum EventSource {
 /// A foot and its marker.
 #[derive(Reflect, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph::v2"]
 #[serde(deny_unknown_fields)]
 pub struct FootContact {
     pub foot: Foot,

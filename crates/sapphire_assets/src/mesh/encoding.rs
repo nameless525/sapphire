@@ -8,7 +8,7 @@ use half::f16;
 
 use super::{Bounds, UvBounds};
 use crate::character_maps::{MATERIAL_IDS, MaterialId};
-use crate::packed::packed;
+use sapphire_serialize::packed;
 
 /// Largest unorm16 value.
 const UNORM16_MAX: f32 = 65535.0;

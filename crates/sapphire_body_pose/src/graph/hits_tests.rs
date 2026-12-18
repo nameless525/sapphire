@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use sapphire_assets::graph::v2::{self, GraphProgram, Side, Target};
-use sapphire_assets::rig::HumanBone;
 use sapphire_math::Vec2;
+use sapphire_pose_formats::graph::v2::{self, GraphProgram, Side, Target};
+use sapphire_pose_formats::rig::HumanBone;
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
 use super::*;
@@ -48,7 +48,7 @@ const VARIANTS: &str = r#", variants: [(from: Behind, clip: "stagger_behind")]"#
 
 fn program(text: &str, target: Target) -> GraphProgram {
     let mut graph = v2::AnimGraph::from_document(text).expect("a good document");
-    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.resolve(sapphire_pose_formats::graph::clip_id);
     graph.compile_for(target).unwrap_or_else(|error| panic!("{error}"))
 }
 

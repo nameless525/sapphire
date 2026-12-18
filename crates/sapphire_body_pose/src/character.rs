@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::rig::Constraint;
-use sapphire_assets::skeleton::{ArchivedSkeleton, NO_PARENT, SkinBind};
 use sapphire_math::{Affine3A, Quat, Transform};
+use sapphire_pose_formats::clip::ArchivedClip;
+use sapphire_pose_formats::rig::Constraint;
+use sapphire_pose_formats::skeleton::{ArchivedSkeleton, NO_PARENT, SkinBind};
 
 use crate::constraints::Constraints;
 use crate::ik::SolvePose;
@@ -411,8 +411,8 @@ fn rest_rotations(parents: &[u16], rest: &[Transform], math: PoseMath) -> Vec<Qu
 
 #[cfg(test)]
 mod tests {
-    use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
     use sapphire_math::{Vec3, det};
+    use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
 
     use super::*;
 

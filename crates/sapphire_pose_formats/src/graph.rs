@@ -9,8 +9,8 @@
 //! # Why it's a cooked kind
 //!
 //! A graph names clips, so the asset server can load them as its dependencies and hot reload remount a
-//! new version the way it does every other asset, on the desktop and over live link. The kinds are
-//! closed and checked here ([`AssetKind`](crate::AssetKind)), so the format lives here, as a cue's does.
+//! new version the way it does every other asset, on the desktop and over live link.
+//! `sapphire_assets::AssetKind` checks the program when loading the asset.
 //! A program keeps its states', machines', moves' and reactions' names, which a binding resolves for one
 //! character, and which is what lets a new version of a graph keep a running state of the same name.
 //!
@@ -71,6 +71,7 @@ pub const MAX_DECAY_TICKS: u32 = 120;
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct GraphClip {
     pub name: String,
@@ -132,6 +133,7 @@ pub fn imported_clip_id(source: AssetId, name: &str, target: Option<AssetId>) ->
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct GraphMask {
     pub name: String,
@@ -151,6 +153,7 @@ pub struct GraphMask {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct MaskBone {
     /// A humanoid bone, by its variant: `Spine`, `RightUpperArm`.
@@ -172,6 +175,7 @@ pub struct MaskBone {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct EntrySample {
     pub clip: String,
@@ -194,6 +198,7 @@ pub struct EntrySample {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct BlendSample {
     pub clip: String,
@@ -226,6 +231,7 @@ fn yes() -> bool {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct Blink {
     /// The rig's expression that closes the eyes: `blink` on a VRM.
@@ -256,6 +262,7 @@ pub const MAX_GAZE_DEGREES: f32 = 45.0;
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct Eyes {
     /// How far the gaze wanders from rest, `[yaw, pitch]`, in degrees of gaze either way, as the rig's
@@ -302,6 +309,7 @@ pub const MIN_IMPACT_DAMPING: f32 = 0.05;
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct Impact {
     /// The joints it swings, by humanoid bone, each by its share of the swing: up the spine, a share each,
@@ -328,6 +336,7 @@ pub struct Impact {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct ImpactJoint {
     /// A humanoid bone, by its variant: `Spine`, `Chest`, `Head`.
@@ -359,6 +368,7 @@ pub const MAX_FIT_LEAN_DEGREES: [f32; 3] = [5.0, 10.0, 25.0];
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
     /// The least and most the feet's travel along the motion is scaled by, about the hips' place on the
@@ -393,6 +403,7 @@ pub struct Fit {
     rkyv::Deserialize,
 )]
 #[reflect(Serialize, Deserialize)]
+#[type_path = "sapphire_assets::graph"]
 #[serde(deny_unknown_fields)]
 pub struct FitLean {
     /// Degrees for each m/s² of the ground blend's smoothed acceleration, toward it.

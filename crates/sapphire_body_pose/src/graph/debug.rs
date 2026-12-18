@@ -29,9 +29,9 @@
 //! every parameter read by the fixed step, so whoever routes an override to it refuses it; its presentation
 //! player plays nothing.
 
-use sapphire_assets::graph::MAX_BLEND_SAMPLES;
-use sapphire_assets::graph::v2::{LocomotionValue, MAX_LAYERS, MAX_PARAMETERS};
 use sapphire_core::Name;
+use sapphire_pose_formats::graph::MAX_BLEND_SAMPLES;
+use sapphire_pose_formats::graph::v2::{LocomotionValue, MAX_LAYERS, MAX_PARAMETERS};
 
 use super::{GraphBinding, GraphInput, GraphPlayer, LayerOp, Motion, Value};
 

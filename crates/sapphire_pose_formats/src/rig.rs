@@ -29,6 +29,8 @@
 //! source's, and its file sits beside the mesh's and the skeleton's (`alicia.smesh`,
 //! `alicia.sskel`, `alicia.srig`). A character definition (M2) names them by ID.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use bevy_reflect::{ReflectDeserialize, ReflectSerialize, TypePath};
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
@@ -93,6 +95,7 @@ macro_rules! human_bones {
         #[rkyv(as = HumanBone)]
         #[bytecheck(crate = rkyv::bytecheck)]
         #[reflect(Serialize, Deserialize)]
+        #[type_path = "sapphire_assets::rig"]
         #[repr(u8)]
         pub enum HumanBone {
             $($bone,)+
@@ -771,7 +774,7 @@ impl ArchivedCharacterRig {
             }
         };
 
-        let mut joints_seen = std::collections::HashSet::new();
+        let mut joints_seen = BTreeSet::new();
         for (index, entry) in self.humanoid.iter().enumerate() {
             let bone = entry.bone;
             joint(&|| format!("humanoid bone {}", bone.name()), entry.joint.to_native())?;
@@ -884,7 +887,7 @@ impl ArchivedCharacterRig {
             }
         }
 
-        let mut constrained = std::collections::HashMap::new();
+        let mut constrained = BTreeMap::new();
         for (index, constraint) in self.constraints.iter().enumerate() {
             let what = |detail: &str| format!("constraint {index} {detail}");
             joint(&|| what("joint"), constraint.joint.to_native())?;
@@ -907,7 +910,7 @@ impl ArchivedCharacterRig {
     }
 
     fn validate_expressions(&self) -> Result<(), RigError> {
-        let mut names = std::collections::HashSet::new();
+        let mut names = BTreeSet::new();
         // The slots every expression binds, together: the renderer's bind block holds this many a
         // character (M6 A21).
         let mut bound: Vec<u32> = Vec::new();
@@ -985,10 +988,7 @@ impl ArchivedCharacterRig {
 
     /// Checks the asset-local source graph. Skeleton-bound aim dependencies are checked by
     /// `sapphire_anim` when it pairs the rig with its hierarchy.
-    fn check_constraint_cycles(
-        &self,
-        constrained: &std::collections::HashMap<u16, usize>,
-    ) -> Result<(), RigError> {
+    fn check_constraint_cycles(&self, constrained: &BTreeMap<u16, usize>) -> Result<(), RigError> {
         const UNSEEN: usize = usize::MAX;
         const DONE: usize = usize::MAX - 1;
         let mut marks = vec![UNSEEN; self.constraints.len()];
@@ -1027,6 +1027,21 @@ impl ArchivedCharacterRig {
             return Err(invalid(format!("constraint {index}"), "is part of a cycle of constraints"));
         }
         Ok(())
+    }
+
+    /// Checks that `mesh` is the mesh this rig was cooked with, as far as the rig's indices go:
+    /// the same number of joints, morph targets and material slots.
+    pub fn check_mesh(&self, mesh: &impl crate::PoseMesh) -> Result<(), RigError> {
+        let found = [mesh.joint_count(), mesh.morph_target_count(), mesh.material_slot_count()];
+        let expected = [self.joint_count, self.morph_target_count, self.material_slot_count]
+            .map(|count| count.to_native() as usize);
+        if expected == found {
+            return Ok(());
+        }
+        let describe = |[joints, targets, slots]: [usize; 3]| {
+            format!("{joints} joints, {targets} morph targets and {slots} material slots")
+        };
+        Err(RigError::MeshMismatch { expected: describe(expected), found: describe(found) })
     }
 
     /// Checks that `skeleton` is the one this rig was cooked with, as far as the rig's indices go:

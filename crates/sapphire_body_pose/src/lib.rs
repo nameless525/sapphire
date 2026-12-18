@@ -3,8 +3,8 @@
 //! Samples, blends and solves a body from cooked rig and clip data. Callers supply clocks and ground.
 //! The fixed-step evaluator publishes constrained body samples for simulation and presentation.
 //!
-//! From `sapphire_assets` the evaluator and its tests use only IDs and the clip, graph, rig
-//! and skeleton formats. Mesh pairing and resident asset ownership stay with the callers.
+//! `sapphire_pose_formats` supplies the clips, graph programs, rigs and skeletons.
+//! Mesh pairing and resident asset ownership stay with the callers.
 
 mod blend;
 mod blend_space;
@@ -45,18 +45,18 @@ pub use model::model_of;
 pub use model::{Bind, local_to_model, palette};
 pub use policy::{AuthoredHeadLook, GroundTurn, graph_foot_contact};
 pub use sample::{overlay, overlay_weights, rest_pose, root_motion, sample};
-pub use sapphire_assets::clip::{
+pub use sapphire_math::Transform;
+pub use sapphire_pose_formats::clip::{
     ArchivedClip, ArchivedRootMotion, ArchivedRotationTrack, ArchivedVectorRange, ArchivedVectorTrack,
     ArchivedWeightRange, ArchivedWeightTrack, CLIP_EXTENSION, Clip, ClipError, DEFAULT_RATE, KeySpan,
     MAX_RATE, MAX_TICKS, PackedRotation, PackedVector, RootMotion, RotationTrack, VectorRange, VectorTrack,
     WeightRange, WeightTrack, key_span, lerp3, nlerp,
 };
-pub use sapphire_assets::graph::v2::program::{ArchivedGraphProgram, GraphProgram, Target};
-pub use sapphire_assets::graph::v2::{AnimGraph, CompileError};
-pub use sapphire_assets::graph::{GRAPH_EXTENSION, GraphError, GraphIssue};
-pub use sapphire_assets::skeleton::{
+pub use sapphire_pose_formats::graph::v2::program::{ArchivedGraphProgram, GraphProgram, Target};
+pub use sapphire_pose_formats::graph::v2::{AnimGraph, CompileError};
+pub use sapphire_pose_formats::graph::{GRAPH_EXTENSION, GraphError, GraphIssue};
+pub use sapphire_pose_formats::skeleton::{
     ArchivedJointTransform, ArchivedSkeleton, Joint, JointTransform, MAX_JOINTS, NO_PARENT,
     SKELETON_EXTENSION, Skeleton, SkeletonError,
 };
-pub use sapphire_math::Transform;
 pub use tuning::{BodyTuning, BodyTuningError};

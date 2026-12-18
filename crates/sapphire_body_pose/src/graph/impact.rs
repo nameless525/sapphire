@@ -13,10 +13,10 @@
 //! (`GraphProgram::for_fixed_step`), its player is pinned, and the hits come only through
 //! [`GraphPlayer::set_hits`](super::GraphPlayer::set_hits), never a [`GraphInput`](super::GraphInput).
 
-use sapphire_assets::graph::Impact;
-use sapphire_assets::graph::v2::Side;
-use sapphire_assets::rig::ArchivedCharacterRig;
 use sapphire_math::{Vec2, Vec3, det};
+use sapphire_pose_formats::graph::Impact;
+use sapphire_pose_formats::graph::v2::Side;
+use sapphire_pose_formats::rig::ArchivedCharacterRig;
 
 use super::GraphBindError;
 use crate::character::CharacterPose;

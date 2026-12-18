@@ -2,9 +2,9 @@
 
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use sapphire_assets::rig::{ConstraintKind, HumanBone};
-use sapphire_assets::skeleton::{Joint, JointTransform, Skeleton};
 use sapphire_math::{Affine3A, Quat, Transform, Vec3};
+use sapphire_pose_formats::rig::{ConstraintKind, HumanBone};
+use sapphire_pose_formats::skeleton::{Joint, JointTransform, Skeleton};
 
 use super::*;
 use crate::character::CharacterPose;
@@ -111,7 +111,7 @@ fn bones() -> Vec<(HumanBone, usize)> {
 fn pose() -> CharacterPose {
     let bytes = skeleton().to_cooked().expect("cooked");
     let skeleton = Skeleton::read(&bytes).expect("a valid skeleton");
-    let helper = sapphire_assets::rig::Constraint {
+    let helper = sapphire_pose_formats::rig::Constraint {
         joint: HELPER as u16,
         source: LEFT_LOWER_ARM as u16,
         weight: 1.0,

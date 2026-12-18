@@ -36,11 +36,11 @@
 //! ([`GraphPlayer::set_facing`](super::GraphPlayer::set_facing)), never a field of its own, and samples no
 //! clip once bound. Allocates nothing once bound.
 
-use sapphire_assets::clip::ArchivedClip;
-use sapphire_assets::graph::{Fit, FitLean};
-use sapphire_assets::rig::{ArchivedCharacterRig, HumanBone};
-use sapphire_assets::skeleton::ArchivedSkeleton;
 use sapphire_math::{Affine3A, Vec2, Vec3, det};
+use sapphire_pose_formats::clip::ArchivedClip;
+use sapphire_pose_formats::graph::{Fit, FitLean};
+use sapphire_pose_formats::rig::{ArchivedCharacterRig, HumanBone};
+use sapphire_pose_formats::skeleton::ArchivedSkeleton;
 
 use super::GraphBindError;
 use crate::character::CharacterPose;

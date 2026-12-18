@@ -93,7 +93,7 @@
 //!
 //! **Version 1 is still read** (cooker rule 2, for one release): [`Clip::upgrade`] turns a v1
 //! clip's bytes into v2's, with no contacts, no events and no report, and the asset server does
-//! so as it decodes one ([`AssetKind::upgrade`](crate::AssetKind::upgrade)). [`Clip::read`] itself
+//! so as it decodes one (`sapphire_assets::AssetKind::upgrade`). [`Clip::read`] itself
 //! reads only the current version in place.
 
 use bevy_reflect::TypePath;
@@ -102,9 +102,9 @@ use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
 use crate::AssetId;
-use crate::packed::packed;
 use crate::rig::HumanBone;
 use crate::skeleton::ArchivedSkeleton;
+use sapphire_serialize::packed;
 
 pub(crate) mod v1;
 
@@ -870,6 +870,19 @@ impl ArchivedClip {
         self.contacts.iter().map(|track| track.slide.to_native()).fold(0.0, f32::max)
     }
 
+    /// Checks that `mesh` is the one this clip's weights were cooked for: the same number of
+    /// morph targets. A clip with no weights fits any mesh.
+    pub fn check_mesh(&self, mesh: &impl crate::PoseMesh) -> Result<(), ClipError> {
+        let (expected, found) = (self.morph_target_count.to_native() as usize, mesh.morph_target_count());
+        if self.weights.is_empty() || expected == found {
+            return Ok(());
+        }
+        Err(ClipError::Mismatch {
+            expected: format!("a mesh of {expected} morph targets"),
+            found: found.to_string(),
+        })
+    }
+
     /// Checks that `skeleton` is the one this clip was cooked for, as far as its tracks go: the
     /// same number of joints.
     pub fn check_skeleton(&self, skeleton: &ArchivedSkeleton) -> Result<(), ClipError> {
@@ -968,6 +981,7 @@ mod tests {
     }
 
     /// The angle between two rotations, in radians.
+    #[allow(clippy::disallowed_methods, reason = "use std as an independent measure of quantization error")]
     fn angle(a: [f32; 4], b: [f32; 4]) -> f32 {
         let sign = if a.iter().zip(&b).map(|(a, b)| a * b).sum::<f32>() < 0.0 { -1.0 } else { 1.0 };
         let chord = a.iter().zip(&b).map(|(a, b)| (a - b * sign).powi(2)).sum::<f32>().sqrt();
@@ -1215,6 +1229,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "compare a sampled rotation with std trigonometry")]
     fn a_clip_reads_in_place_and_samples() {
         let clip = sample();
         let bytes = clip.to_cooked().unwrap();

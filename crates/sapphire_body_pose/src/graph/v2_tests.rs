@@ -20,8 +20,8 @@
 
 use std::sync::Arc;
 
-use sapphire_assets::AssetId;
 use sapphire_core::Name;
+use sapphire_serialize::AssetId;
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
 use super::*;
@@ -30,10 +30,10 @@ use crate as body;
 #[path = "../../tests/support/humanoid.rs"]
 pub(super) mod humanoid;
 use humanoid::{Humanoid, Step, frozen, read, session, shipped};
-use sapphire_assets::clip::{PackedRotation, RotationTrack};
-use sapphire_assets::graph::v2::GraphProgram;
-use sapphire_assets::rig::HumanBone;
 use sapphire_math::Vec3;
+use sapphire_pose_formats::clip::{PackedRotation, RotationTrack};
+use sapphire_pose_formats::graph::v2::GraphProgram;
+use sapphire_pose_formats::rig::HumanBone;
 
 fn transform_bits(pose: &[Transform]) -> Vec<u32> {
     pose.iter()
@@ -334,7 +334,7 @@ fn feature_humanoid() -> Humanoid {
 
 /// The feature graph's humanoid with the walk's and the run's left foot landing on `left_down`.
 fn feature_humanoid_landing(left_down: u16) -> Humanoid {
-    use sapphire_assets::clip::{ClipEvent, ContactTrack, FootMarker, Marker};
+    use sapphire_pose_formats::clip::{ClipEvent, ContactTrack, FootMarker, Marker};
     let ids: Vec<AssetId> =
         (0..FEATURE_CLIPS.len()).map(|index| AssetId::from_text(&source(index))).collect();
     let mut humanoid = Humanoid::new(ids.iter().copied());
@@ -402,7 +402,7 @@ fn feature_binding(humanoid: &Humanoid, upper: &str) -> Arc<GraphBinding> {
         text.replace_range(start..end, "");
     }
     let mut graph = v2::AnimGraph::from_document(&text).expect("a good document");
-    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.resolve(sapphire_pose_formats::graph::clip_id);
     humanoid.bind(&graph.compile().unwrap_or_else(|error| panic!("{error}")))
 }
 
@@ -574,7 +574,7 @@ fn feature_text(upper: &str, target: Target) -> String {
 
 fn feature_program(text: &str, target: Target) -> GraphProgram {
     let mut graph = v2::AnimGraph::from_document(text).expect("a good document");
-    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.resolve(sapphire_pose_formats::graph::clip_id);
     graph.compile_for(target).unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -641,7 +641,7 @@ fn reordering_states_and_events_preserves_the_next_crossing() {
     let mut graph = v2::AnimGraph::from_document(&features(OVER)).unwrap();
     graph.machines[0].states.swap(0, 1);
     graph.events.reverse();
-    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.resolve(sapphire_pose_formats::graph::clip_id);
     let binding = human.bind(&graph.compile().unwrap());
     let mut crossings = 0;
     for tick in 0..65 {
@@ -796,7 +796,7 @@ fn fixed_session(humanoid: &Humanoid, text: &str) -> u64 {
 /// joins the group by that foot's landing, and moves nothing once the blend joins no group. So a change
 /// to how the cook finds contacts changes, at run time, the simulation of a fixed body whose graph syncs
 /// by them; at cook time it reaches every retarget's legs through the foot lock, which this can't see
-/// (`sapphire_assets::clip`'s docs).
+/// (`sapphire_pose_formats::clip`'s docs).
 #[test]
 fn the_runtime_reads_cooked_markers_through_a_sync_group_alone() {
     let synced = feature_text(OVER, Target::Simulation);
@@ -813,14 +813,14 @@ fn the_runtime_reads_cooked_markers_through_a_sync_group_alone() {
 /// with `/` on every OS: none yet. A group is the one way the runtime reads a cooked clip's markers
 /// (`synced_position`; no event reaches the fixed step), so a graph here makes every change to how the
 /// cook finds contacts a change to the simulation of a fixed body that binds it, which no committed
-/// replay plays (`sapphire_assets::clip`'s docs). A graph goes here on purpose; an entry whose graph
+/// replay plays (`sapphire_pose_formats::clip`'s docs). A graph goes here on purpose; an entry whose graph
 /// joins no group, or that names no shipped graph, fails.
 const READS_CONTACTS: [&str; 0] = [];
 
 /// Whether `program` plays a clip state or a blend that joins a sync group: the two ops that hand
 /// `synced_position` a group.
 fn joins_a_sync_group(program: &GraphProgram) -> bool {
-    use sapphire_assets::graph::v2::program::PoseOp;
+    use sapphire_pose_formats::graph::v2::program::PoseOp;
     program.ops.iter().any(|op| matches!(op, PoseOp::Clip { sync: Some(_), .. }))
         || program.blends.iter().any(|blend| blend.sync.is_some())
 }
@@ -829,7 +829,7 @@ fn joins_a_sync_group(program: &GraphProgram) -> bool {
 /// that joins a sync group, but those [`READS_CONTACTS`] lists, so the runtime reads no cooked marker in
 /// a shipped graph's fixed step. A check of the compiled program, so it holds whatever a session would
 /// reach. Contacts still reach the simulation at cook time, through the foot lock on every retarget's
-/// legs, and the clips' bytes say so (`sapphire_assets::clip`'s docs).
+/// legs, and the clips' bytes say so (`sapphire_pose_formats::clip`'s docs).
 #[test]
 fn no_shipped_graphs_fixed_step_joins_a_sync_group_unless_listed() {
     let shipped = shipped();
@@ -921,7 +921,7 @@ fn base_replacement_refreshes_the_upper_layers_reordered_registers() {
     player.set_game_slot(Name::new("aim"), 0.75);
     player.evaluate(&walking(0.0, 0.0), source.as_slice(), 0);
     let mut graph = v2::AnimGraph::from_document(&features(OVER)).unwrap();
-    graph.resolve(sapphire_assets::graph::clip_id);
+    graph.resolve(sapphire_pose_formats::graph::clip_id);
     graph.parameters.swap(0, 3);
     let upper = graph.machines.last_mut().unwrap();
     upper.states.push(v2::State {

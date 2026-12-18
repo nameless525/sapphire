@@ -10,17 +10,17 @@
 use std::alloc::System;
 use std::sync::Arc;
 
-use sapphire_assets::graph::v2::TraversalMode;
-use sapphire_assets::graph::v2::program::Target;
-use sapphire_assets::graph::v2::{LayerMotion, Side, Variant};
-use sapphire_assets::graph::{Eyes, Fit, Impact, ImpactJoint};
-use sapphire_assets::rig::HumanBone;
 use sapphire_body_pose as body;
 use sapphire_body_pose::graph::{FixedGraphHistory, GraphStepStamp};
 use sapphire_body_pose::{GraphPlayer, GraphSnapshot, HitTaken};
 use sapphire_core::Name;
 use sapphire_core::alloc::{self, CountingAllocator, PER_THREAD_COUNTS};
 use sapphire_math::Vec2;
+use sapphire_pose_formats::graph::v2::TraversalMode;
+use sapphire_pose_formats::graph::v2::program::Target;
+use sapphire_pose_formats::graph::v2::{LayerMotion, Side, Variant};
+use sapphire_pose_formats::graph::{Eyes, Fit, Impact, ImpactJoint};
+use sapphire_pose_formats::rig::HumanBone;
 use sapphire_time::{SUBTICKS_PER_TICK, SimTime};
 
 #[path = "support/humanoid.rs"]
@@ -46,7 +46,7 @@ fn the_heroines_graph_plays_a_session_with_no_allocation() {
     graph.fit = Some(Fit {
         stride: [0.25, 4.0],
         orient: 45.0,
-        lean: Some(sapphire_assets::graph::FitLean { accel: 1.0, turn: 3.0, most: 10.0 }),
+        lean: Some(sapphire_pose_formats::graph::FitLean { accel: 1.0, turn: 3.0, most: 10.0 }),
     });
     // Every move's row plays the next row's clip from behind.
     for layer in &mut graph.layers {

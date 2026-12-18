@@ -1629,11 +1629,11 @@ impl ArchivedUiDocument {
     }
 }
 
-fn check_length(length: UiLength) -> Result<(), String> {
+fn check_length(length: UiLength, signed: bool) -> Result<(), String> {
     match length {
         UiLength::Auto => Ok(()),
-        UiLength::Points(points) if points.is_finite() && points.abs() <= MAX_POINTS => Ok(()),
-        UiLength::Percent(percent) if percent.is_finite() && percent.abs() <= 1000.0 => Ok(()),
+        UiLength::Points(points) if (signed || points >= 0.0) && points.abs() <= MAX_POINTS => Ok(()),
+        UiLength::Percent(percent) if (signed || percent >= 0.0) && percent.abs() <= 1000.0 => Ok(()),
         other => Err(format!("{other:?} isn't a length")),
     }
 }
@@ -1660,7 +1660,7 @@ fn check_layout(layout: &UiLayout, issue: &mut impl FnMut(&str, String)) {
         ("max_width", layout.max_width),
         ("max_height", layout.max_height),
     ] {
-        report(name, check_length(length));
+        report(name, check_length(length, false));
     }
     report("gap", check_points(layout.gap));
     for (name, edges) in [("padding", layout.padding), ("margin", layout.margin)] {
@@ -1680,7 +1680,7 @@ fn check_layout(layout: &UiLayout, issue: &mut impl FnMut(&str, String)) {
     }
     if let Some(anchors) = layout.anchored {
         for length in [anchors.left, anchors.top, anchors.right, anchors.bottom] {
-            report("anchored", check_length(length));
+            report("anchored", check_length(length, true));
         }
     }
     for (name, tracks) in [("columns", &layout.columns), ("rows", &layout.rows)] {
@@ -1696,10 +1696,15 @@ fn check_layout(layout: &UiLayout, issue: &mut impl FnMut(&str, String)) {
             }
         }
     }
-    if let Some(cell) = layout.cell
-        && (cell.column == 0 || cell.row == 0 || cell.column_span == 0 || cell.row_span == 0)
-    {
-        report("cell", Err("tracks count from 1, and a span is at least 1".to_owned()));
+    if let Some(cell) = layout.cell {
+        let valid = 1..=i16::MAX as u16;
+        if !valid.contains(&cell.column)
+            || !valid.contains(&cell.row)
+            || cell.column_span == 0
+            || cell.row_span == 0
+        {
+            report("cell", Err("tracks start at 1 through 32767, and a span is at least 1".to_owned()));
+        }
     }
 }
 
@@ -1835,6 +1840,14 @@ impl UiModel {
         let mut fields = Vec::new();
         walk(info, value, &mut String::new(), 0, &mut fields);
         fields.sort_by(|a: &UiModelField, b| a.path.cmp(&b.path));
+        // Enum variants can share a path. Bind it only when every occurrence has the same kind.
+        let conflicts: BTreeSet<_> = fields
+            .windows(2)
+            .filter(|pair| pair[0].path == pair[1].path && pair[0].kind != pair[1].kind)
+            .map(|pair| pair[0].path.clone())
+            .collect();
+        fields.retain(|field| !conflicts.contains(&field.path));
+        fields.dedup();
         Self { fields }
     }
 
@@ -2297,6 +2310,58 @@ mod tests {
         assert!(
             document.issues().iter().any(|issue| issue.field == "nodes" && issue.problem.contains("past"))
         );
+    }
+
+    #[test]
+    fn grid_starts_fit_positive_layout_lines_and_only_anchors_are_signed() {
+        let issues = |layout: UiLayout| {
+            let mut fields = Vec::new();
+            check_layout(&layout, &mut |name, _| fields.push(name.to_owned()));
+            fields
+        };
+        for (column, row) in [(32768, 2), (2, 32768), (65535, 2), (2, 65535), (2, 2)] {
+            let layout = UiLayout {
+                cell: Some(UiCell { column, row, column_span: 1, row_span: 1 }),
+                ..UiLayout::default()
+            };
+            if column == 2 && row == 2 {
+                assert!(issues(layout).is_empty());
+            } else {
+                assert_eq!(issues(layout), [".layout.cell"]);
+            }
+        }
+        let layout = UiLayout {
+            width: UiLength::Points(-1.0),
+            max_height: UiLength::Percent(-5.0),
+            anchored: Some(UiAnchors { left: UiLength::Points(-20.0), ..UiAnchors::default() }),
+            ..UiLayout::default()
+        };
+        assert_eq!(issues(layout), [".layout.width", ".layout.max_height"]);
+    }
+
+    #[test]
+    fn a_path_shared_between_variants_needs_one_kind() {
+        #[derive(Reflect)]
+        enum Either {
+            Text(String),
+            Flag(bool),
+        }
+        #[derive(Reflect)]
+        enum Reversed {
+            Flag(bool),
+            Text(String),
+        }
+        #[derive(Reflect)]
+        enum Same {
+            First(String),
+            Second(String),
+        }
+        for info in [Either::type_info(), Reversed::type_info()] {
+            assert!(UiModel::of_type(info).kind_of("0").is_none());
+        }
+        let same = UiModel::of_type(Same::type_info());
+        assert_eq!(same.kind_of("0"), Some(UiValueKind::Text));
+        assert_eq!(same.fields.len(), 1);
     }
 
     #[derive(Reflect)]

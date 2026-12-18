@@ -352,7 +352,12 @@ pub fn whole_runs(bytes: &[u8]) -> Vec<edit::Write> {
 /// The open zone document naming the terrain `terrain`, if one is open (M6 W14b: the zone a live push is of).
 #[must_use]
 pub fn zone_naming(documents: &DocumentSet, terrain: AssetId) -> Option<AssetId> {
-    documents.ids().find(|&id| {
+    zones_naming(documents, terrain).next()
+}
+
+/// More than one open zone can share this terrain.
+pub(crate) fn zones_naming(documents: &DocumentSet, terrain: AssetId) -> impl Iterator<Item = AssetId> + '_ {
+    documents.ids().filter(move |&id| {
         documents
             .get::<ZoneDocument>(id)
             .and_then(Document::last_good)

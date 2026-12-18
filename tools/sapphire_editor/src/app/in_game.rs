@@ -61,6 +61,8 @@ impl Editor {
         }
         self.game_held.clear();
         self.game_pushes.clear();
+        self.live_zone = None;
+        self.live_zone_problem = None;
         self.live_sent.clear();
         self.live_whole.clear();
         self.live_healed.clear();
@@ -135,6 +137,8 @@ impl Editor {
             self.refuse("no game is playing");
             return;
         };
+        self.live_zone = None;
+        self.live_zone_problem = None;
         self.live_sent.clear();
         self.live_whole.clear();
         self.live_healed.clear();
@@ -233,11 +237,23 @@ impl Editor {
         use sapphire_livelink::protocol::{TerrainEdit, TileWrite, TileWrites};
 
         let Some(GameTarget::Zone(playing)) = self.game.as_ref().map(Game::target) else { return };
-        let Some(zone) = crate::terrain::zone_naming(&self.documents, terrain) else { return };
-        let stem = self.documents.path(zone).and_then(|path| Kind::Zone.stem(path));
-        if stem != Some(playing.as_str()) || stroked.tiles.is_empty() {
+        if stroked.tiles.is_empty() {
             return;
         }
+        let (zone, another) = {
+            let mut matching = crate::terrain::zones_naming(&self.documents, terrain).filter(|&id| {
+                self.documents.path(id).and_then(|path| Kind::Zone.stem(path)) == Some(playing.as_str())
+            });
+            let Some(zone) = matching.next() else { return };
+            (zone, matching.next())
+        };
+        if another.is_some() || self.live_zone.is_some_and(|sent| sent != zone) {
+            self.live_zone_problem =
+                Some(format!("terrain changed locally but not sent: ambiguous zone {playing}"));
+            return;
+        }
+        self.live_zone_problem = None;
+        self.live_zone = Some(zone);
         let first: Vec<_> = (stroked.tiles.iter())
             .map(|(cell, _)| *cell)
             .filter(|&cell| self.live_whole.insert((terrain, cell)))
@@ -438,6 +454,7 @@ impl Editor {
     /// What the game made of what this command pushed it: `Err` naming each push it refused or that failed.
     fn refused_by_game(&mut self) -> Result<(), String> {
         let pushed = std::mem::take(&mut self.game_pushes);
+        let terrain_problem = self.live_zone_problem.take();
         let refused: Vec<String> = pushed
             .iter()
             .filter_map(|origin| match self.link.answer(origin) {
@@ -452,6 +469,7 @@ impl Editor {
                 }
                 Some(Pushed::Failed(why)) => Some(format!("{origin} didn't reach the game: {why}")),
             })
+            .chain(terrain_problem)
             .collect();
         if refused.is_empty() { Ok(()) } else { Err(refused.join("\n")) }
     }
@@ -497,6 +515,9 @@ impl Editor {
             );
         }
         if self.game.is_some() {
+            if let Some(problem) = &self.live_zone_problem {
+                ui.colored_label(Color32::from_rgb(255, 130, 115), problem);
+            }
             for (file, pushed) in self.link.answers() {
                 let (color, said) = match pushed {
                     Pushed::Took { owner, milliseconds } => (

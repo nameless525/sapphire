@@ -483,8 +483,12 @@ fn hills(dir: &Path, cell_size: f32) -> Editor {
 
 /// Plays `hills` in a stand-in game beating in `dir`, which says `device` is where it listens.
 fn play_hills(editor: &mut Editor, dir: &Path, device: &FakeGame) {
+    play_zone(editor, dir, device, "hills");
+}
+
+fn play_zone(editor: &mut Editor, dir: &Path, device: &FakeGame, name: &str) {
     editor.play_with(Box::new(StandIn(format!("runs {}", dir.display()))));
-    editor.run(Command::PlayInGame(GameTarget::Zone("hills".to_owned()))).expect("it plays");
+    editor.run(Command::PlayInGame(GameTarget::Zone(name.to_owned()))).expect("it plays");
     first_beat(dir);
     let folder = editor.game().expect("playing").log_path().parent().expect("its folder").to_owned();
     fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
@@ -500,6 +504,41 @@ fn lay(laid: &mut std::collections::BTreeMap<[i32; 2], Vec<u8>>, edits: &[Terrai
                 bytes[at..at + write.bytes.len()].copy_from_slice(&write.bytes);
             }
         }
+    }
+}
+
+#[test]
+fn shared_terrain_edits_and_undo_follow_the_playing_zone() {
+    let dir = TestDir::new("two_zones");
+    let mut editor = hills(&dir.0, 4.0);
+    let other = AssetId::from_bytes([6; 16]);
+    let path = dir.0.join("content/h/other.zone.ron");
+    fs::copy(dir.0.join("content/h/hills.zone.ron"), &path).expect("another zone");
+    let sidecar = sapphire_document::identity::sidecar_text(other, None);
+    fs::write(sapphire_document::identity::sidecar_path(&path), sidecar).expect("another sidecar");
+    editor.documents_mut().rescan().expect("both zones");
+    editor.run(Command::Open(path)).expect("open other");
+    editor.run(Command::Open(dir.0.join("content/h/hills.terrain.ron"))).expect("terrain");
+    let before = tiles_held(&editor);
+    for (name, zone) in [("hills", AssetId::from_text(HILLS_ZONE)), ("other", other)] {
+        let device = FakeGame::start();
+        play_zone(&mut editor, &dir.0, &device, name);
+        // Wait for the address before the first stroke.
+        poll_until(&mut editor, "the game", |editor| editor.link().device().is_some());
+        script(
+            &mut editor,
+            &dir.0,
+            "TerrainEdit(edit: Raise(1.0), centre: (4.0, 4.0), radius: 2.0, strength: 1.0, falloff: 0.5), Undo",
+        );
+        let pushes = device.terrain();
+        assert_eq!(pushes.len(), 2, "{name}");
+        assert!(pushes.iter().all(|push| push.zone == zone));
+        let mut laid = before.clone();
+        lay(&mut laid, &pushes[..1]);
+        assert!(laid != before);
+        lay(&mut laid, &pushes[1..]);
+        assert!(laid == before);
+        editor.run(Command::StopGame).expect("stop");
     }
 }
 

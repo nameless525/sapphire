@@ -305,6 +305,10 @@ pub struct Editor {
     game_held: Vec<in_game::Held>,
     /// The files pushed to a game since a script last waited for it, whose answers that wait reads.
     game_pushes: Vec<String>,
+    /// Zone owning the live tile state. Reopening a different zone under the same stem mustn't redirect it.
+    live_zone: Option<AssetId>,
+    /// A local edit that could not be addressed to one open zone.
+    live_zone_problem: Option<String>,
     /// The frame's brush runs for a game playing the zone their terrain is of (M6 W14b), by the terrain document,
     /// merged a tile at a time and pushed once the frame ends ([`Self::push_live_terrain`]).
     live_terrain: Option<(AssetId, sapphire_livelink::protocol::TerrainEdit)>,
@@ -508,6 +512,8 @@ impl Editor {
             link_before_game: None,
             game_held: Vec::new(),
             game_pushes: Vec::new(),
+            live_zone: None,
+            live_zone_problem: None,
             live_terrain: None,
             live_whole: BTreeSet::new(),
             live_sent: std::collections::BTreeMap::new(),

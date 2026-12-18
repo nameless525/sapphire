@@ -1853,7 +1853,7 @@ impl ArenaActors {
         self.party = party_values(simulation);
         // The press rather than the hold: a button that's held stays locked, and pressing again lets go.
         let pressed = self.seen[0].is_some_and(|player| player.controls.pressed().contains(Buttons::LOCK_ON));
-        if pressed {
+        if stepped && pressed {
             self.set_lock_on(!self.locked_on);
         }
         came_in
@@ -1962,15 +1962,15 @@ impl ArenaActors {
             if Some(place) == framed || !self.seen[place].is_some_and(|view| stands_against(&view, side)) {
                 continue;
             }
-            let mut at = self.fighters[place].root.position(alpha);
+            let at = self.fighters[place].root.position(alpha);
+            let mut subject = warrior_subject(self.fighters[place].sizes, at);
             let mut distance = (at - feet).with_y(0.0).length_squared();
             for (kept, far) in nearest.iter_mut().zip(&mut distances) {
                 if distance < *far {
-                    let subject = warrior_subject(self.fighters[place].sizes, at);
                     let was = kept.replace(subject);
                     std::mem::swap(far, &mut distance);
                     match was {
-                        Some(was) => at = was.position,
+                        Some(was) => subject = was,
                         None => break,
                     }
                 }
@@ -3128,6 +3128,30 @@ mod tests {
         assert_eq!(values.others.bars().len(), 5, "and the fallen has no bar");
     }
 
+    #[test]
+    fn sorting_nearby_foes_keeps_each_fighters_own_size() {
+        let (mut actors, mut world, mut sim, cast) = fight_of(SKIRMISH_SCENARIO);
+        sim.step(&sapphire_gameplay::TickActions::NEUTRAL);
+        follow_all(&mut actors, &mut world, &sim, &cast);
+        let feet = actors.fighters[0].root.position(1.0);
+        let count = actors.fighters.len();
+        for (place, fighter) in actors.fighters.iter_mut().enumerate().skip(1) {
+            let distance = (count - place) as f32;
+            fighter.root = Root::standing(feet + Vec3::Z * distance, 0.0);
+            fighter.sizes.crown = 1.0 + distance;
+            fighter.sizes.framed_radius = distance * 0.1;
+        }
+        for framed in [None, actors.framed()] {
+            let nearest = actors.bystanders(framed, 1.0);
+            assert!(nearest.iter().all(Option::is_some));
+            for subject in nearest.into_iter().flatten() {
+                let distance = subject.position.z - feet.z;
+                assert!((subject.height - (1.0 + distance)).abs() < 1e-5);
+                assert!((subject.radius - distance * 0.1).abs() < 1e-5);
+            }
+        }
+    }
+
     /// The nearest foes stand in the shot, those who aren't who it frames: never more than it has room
     /// for, and none in a one-on-one, so a duel's framing is what it was.
     #[test]
@@ -3270,6 +3294,8 @@ mod tests {
             let mut actions = TickActions::NEUTRAL;
             actions.set(cast[0], ActorActions { buttons, ..ActorActions::NEUTRAL }).expect("room");
             sim.step(&actions);
+            actors.follow(&sim, &cast);
+            // Content can follow the same tick again before the next step.
             actors.follow(&sim, &cast);
         };
         let wanted = |actors: &mut ArenaActors, world: &mut World| {

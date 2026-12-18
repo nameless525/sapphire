@@ -1857,7 +1857,7 @@ mod tests {
         let mut live = dispatcher(vec![with_sound("swing")]);
         for (delay, mixed) in [(0.0, false), (0.5, false), (0.5, true)] {
             let mut edited = preset.clone();
-            let mut layer = edited.layers[0].clone();
+            let mut layer = edited.layers[0];
             layer.envelope = Envelope::Sustain { attack: 0.1, release: 0.1 };
             layer.delay = delay;
             if !mixed {

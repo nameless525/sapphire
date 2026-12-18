@@ -12,7 +12,7 @@ use sapphire_colliders::{
     ColliderDocument, ColliderEntry, ColliderSet, ColliderShape, CookedShape, Group, Rotation,
 };
 use sapphire_nav::{
-    FunnelEnd, Location, NavGraph, Navigation, Path, PathSearch, Reach, RouteEnd, Steer, straighten,
+    FunnelEnd, Location, NavGraph, Navigation, Path, PathSearch, Reach, RouteEnd, Steer, Way, straighten,
 };
 use sapphire_navmesh::NavMesh;
 use sapphire_pipeline::nav::{
@@ -346,6 +346,26 @@ fn follow_the_whole_way(bytes: &[u8], route: &Golden) -> Vec<Vec3> {
     let promised = length(&corners);
     assert!(walked <= promised * 1.05 + 0.5, "{}: {walked} m walked for a route of {promised} m", route.name,);
     corners
+}
+
+#[test]
+fn a_line_crossing_the_proving_ground_seam_goes_around_the_pillar() {
+    let (_, baked, _) = proving_ground();
+    let bytes = baked.mesh.to_cooked().expect("write");
+    let mut nav = Navigation::new(NavMesh::read(&bytes).expect("read"));
+    let south = Vec3::new(4.75, 0.0, -0.25);
+    let north = Vec3::new(4.75, 0.0, 3.125);
+    let behind = Vec3::new(0.625, 0.0, 3.125);
+    assert_eq!(nav.line(south, north), Some(true));
+    assert_eq!(nav.line(north, south), Some(true));
+    assert_eq!(nav.line(south, behind), Some(false));
+    assert_eq!(nav.line(behind, south), Some(false));
+    for (from, to) in [(south, behind), (behind, south)] {
+        nav.begin_tick();
+        let mut path = Path::new();
+        assert!(matches!(nav.way(&mut path, from, to), Way::Along(_)));
+        assert_eq!(path.route_end(), Some(RouteEnd::Reached));
+    }
 }
 
 /// Pins each route and walks it. A failure prints each route as it now is, to paste back in, after reading

@@ -288,6 +288,29 @@ fn the_limits_a_format_runs_under_are_refused_at_cook() {
     assert!(tree.failure().contains("steps"));
 }
 
+#[test]
+fn a_plain_translation_cannot_hide_incompatible_selectors_in_an_explicit_chain() {
+    let number = "hud-level = { NUMBER($level) }\n";
+    let named = "hud-level = { rank }\nrank = { $level ->\n    [low] Low\n   *[other] High\n}\n";
+    let regional = JA.replace("[\"en\"]", "[\"ja\", \"en\"]");
+    for middle in ["hud-level = Lv. { $level }\n", "hud-level = { $level ->\n   *[other] 0\n}\n"] {
+        for (en, region, numeric, text) in [(number, named, "en", "ja-JP"), (named, number, "ja-JP", "en")] {
+            let tree = Tree::new("selector_chain", en, middle);
+            tree.write("ja-JP.locale.ron", &regional);
+            tree.write("ja-JP/a.ftl", region);
+            for _ in 0..2 {
+                let error = tree.failure();
+                let expected = format!(
+                    "`$level` is a number in `hud-level` of locale `{numeric}` and chosen by name in locale `{text}`"
+                );
+                assert!(error.contains(&expected), "{error}");
+            }
+            tree.write("ja-JP/a.ftl", en);
+            tree.cook().unwrap();
+        }
+    }
+}
+
 /// Japanese may drop a selector, and keep the variable, or may keep the select with only a default;
 /// a plural in one and a plain show in the other agree.
 #[test]

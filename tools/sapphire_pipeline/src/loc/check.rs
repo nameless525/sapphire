@@ -303,51 +303,72 @@ impl<'a> Chain<'a> {
         self.entry(found, stored, path, depth + 1).map(Some)
     }
 
-    /// Holds each key the head has to what the next link holding it uses: one set of variables, each
-    /// of one kind. Terms are left out: their arguments are their own business in each locale.
+    /// Each definition of a message in this chain must accept the same arguments. Remember
+    /// where each concrete requirement came from even across a plain interpolation.
     fn variables(&mut self) -> Result<(), LocCheckError> {
         let links = self.links;
-        let head = links[0];
-        for entry in &head.entries {
-            let key = head.str(entry.key);
-            if key.starts_with('-') {
-                continue;
+        let mut checked = std::collections::HashSet::new();
+        for (first, table) in links.iter().enumerate().take(links.len() - 1) {
+            for entry in &table.entries {
+                let key = table.str(entry.key);
+                if key.starts_with('-') || !checked.insert(key) {
+                    continue;
+                }
+                self.check_variable_uses(first, key)?;
             }
-            let Some((found, _)) = self.find(1, key) else { continue };
-            self.collect_uses(0, key);
+        }
+        Ok(())
+    }
+
+    fn check_variable_uses(&mut self, first: usize, key: &'a str) -> Result<(), LocCheckError> {
+        let links = self.links;
+        let mut next = self.find(first + 1, key);
+        if next.is_none() {
+            return Ok(());
+        }
+        self.collect_uses(first, key);
+        let mut required: BTreeMap<_, _> = self.variable_uses[&(first, key)]
+            .iter()
+            .map(|(&name, &used)| (name, (used, &links[first].locale)))
+            .collect();
+        while let Some((found, _)) = next {
             self.collect_uses(found, key);
-            let mine = &self.variable_uses[&(0, key)];
             let theirs = &self.variable_uses[&(found, key)];
             let other = &links[found].locale;
-            for (variable, use_of) in mine {
-                let Some(their_use) = theirs.get(variable) else {
+            for (&variable, (used, locale)) in &mut required {
+                let Some(&there) = theirs.get(variable) else {
                     return Err(LocCheckError::VariableMismatch {
                         key: key.to_owned(),
-                        variable: (*variable).to_owned(),
-                        has: head.locale.clone(),
+                        variable: variable.to_owned(),
+                        has: links[first].locale.clone(),
                         lacks: other.clone(),
                     });
                 };
-                let (number, text) = match (use_of, their_use) {
-                    (Use::Number, Use::Text) => (&head.locale, other),
-                    (Use::Text, Use::Number) => (other, &head.locale),
+                let (number, text) = match (*used, there) {
+                    (Use::Any, _) => {
+                        (*used, *locale) = (there, other);
+                        continue;
+                    }
+                    (Use::Number, Use::Text) => (*locale, other),
+                    (Use::Text, Use::Number) => (other, *locale),
                     _ => continue,
                 };
                 return Err(LocCheckError::SelectorMismatch {
                     key: key.to_owned(),
-                    variable: (*variable).to_owned(),
+                    variable: variable.to_owned(),
                     number: number.clone(),
                     text: text.clone(),
                 });
             }
-            if let Some(variable) = theirs.keys().find(|variable| !mine.contains_key(*variable)) {
+            if let Some(variable) = theirs.keys().find(|variable| !required.contains_key(*variable)) {
                 return Err(LocCheckError::VariableMismatch {
                     key: key.to_owned(),
                     variable: (*variable).to_owned(),
                     has: other.clone(),
-                    lacks: head.locale.clone(),
+                    lacks: links[first].locale.clone(),
                 });
             }
+            next = self.find(found + 1, key);
         }
         Ok(())
     }
@@ -376,14 +397,19 @@ impl<'a> Chain<'a> {
                 Part::Select(index) => {
                     let select = table.selects[index as usize];
                     let variants = table.variants_of(select.variants);
-                    let by = variants.iter().fold(Use::Any, |by, variant| match variant.key {
-                        VariantKey::Number(_) => Use::Number,
-                        VariantKey::Name(name) if table.str(name) == "other" => by,
-                        VariantKey::Name(name) if PLURAL_CATEGORIES.contains(&table.str(name)) => {
-                            if by == Use::Text { Use::Text } else { Use::Number }
+                    // A custom name requires text even alongside exact numbers or plural
+                    // categories. A lone default leaves the selector unconstrained.
+                    let mut by = Use::Any;
+                    for variant in variants {
+                        match variant.key {
+                            VariantKey::Name(name) if table.str(name) == "other" => {}
+                            VariantKey::Name(name) if !PLURAL_CATEGORIES.contains(&table.str(name)) => {
+                                by = Use::Text;
+                                break;
+                            }
+                            _ => by = Use::Number,
                         }
-                        VariantKey::Name(_) => Use::Text,
-                    });
+                    }
                     self.expression_uses(link, select.selector, by, uses);
                     for variant in variants {
                         self.pattern_uses(link, variant.pattern, uses);
@@ -439,6 +465,17 @@ mod tests {
             ..LocaleDocument::default()
         };
         compile(locale, &document, &[(PathBuf::from("a.ftl"), text.to_owned())]).unwrap()
+    }
+
+    #[test]
+    fn mixed_selector_requirements_do_not_depend_on_arm_order() {
+        let en = "line = { $n ->\n    [1] One\n   *[other] Other\n}\n";
+        for arms in ["[1] One\n    [custom] Custom", "[custom] Custom\n    [1] One"] {
+            let ja = format!("line = {{ $n ->\n    {arms}\n   *[other] Other\n}}\n");
+            let tables = [table("en", &[], en), table("ja", &["en"], &ja)];
+            assert!(matches!(check(&tables), Err(LocCheckError::SelectorMismatch { number, text, .. })
+                if number == "en" && text == "ja"));
+        }
     }
 
     #[test]

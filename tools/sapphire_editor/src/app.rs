@@ -1854,6 +1854,7 @@ impl Editor {
     /// Quits, with nothing unsaved or what's unsaved let go, so the journal has nothing to keep.
     fn quit_now(&mut self) {
         self.quit = Quit::Yes;
+        self.persist_layout();
         self.close_journal();
     }
 
@@ -1889,6 +1890,9 @@ impl Editor {
                 Quit::Asking
             }
         };
+        if self.may_quit() {
+            self.persist_layout();
+        }
     }
 
     /// Whether the window may close now.

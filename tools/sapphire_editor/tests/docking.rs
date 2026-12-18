@@ -336,6 +336,13 @@ fn the_editors_layout_lasts_past_the_editor() {
     harness.get_by_label("Device").click();
     harness.run_steps(3);
     assert!(harness.state().shell().is_open(Pane::Device));
+
+    // Change another pane and quit before a poll could have kept it.
+    harness.state_mut().shell_mut().close(Pane::Browser);
+    harness.state_mut().request_quit();
+    assert!(harness.state().may_quit());
+    drop(harness);
+    assert!(!editor_harness(&dir).state().shell().is_open(Pane::Browser));
 }
 
 /// A bad file is a notice and the usual layout, and it stays until the layout changes.

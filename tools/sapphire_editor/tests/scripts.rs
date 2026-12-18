@@ -4371,10 +4371,16 @@ mod docking {
         drop(editor);
 
         let mut editor = self::editor(&dir, None);
-        editor.keep_layout_at(file);
+        editor.keep_layout_at(file.clone());
         assert!(!editor.shell().is_open(Pane::Device));
-        run(&mut editor, &dir, "OpenPane(Device)");
+        draw(&mut editor);
+        run(&mut editor, &dir, "OpenPane(Device), ClosePane(Browser), Quit");
         assert!(editor.shell().is_open(Pane::Device));
+        assert!(editor.may_quit());
+        drop(editor);
+        let mut next = self::editor(&dir, None);
+        next.keep_layout_at(file);
+        assert!(!next.shell().is_open(Pane::Browser));
     }
 
     #[test]

@@ -1360,6 +1360,39 @@ fn a_map_input_outside_the_tree_is_warned_of() {
     );
 }
 
+#[test]
+fn fixing_unused_terrain_invalidates_the_cached_check() {
+    use crate::index;
+
+    let tree = Tree::new("unused_terrain");
+    let products = TempDir::new("terrain_products");
+    let cache = products.path().join("cache");
+    let out = products.path().join("loose");
+    let cells = sapphire_zone::terrain::CellRange { min: [0, 0], max: [1, 0] };
+    let files = terrain::generate("hills", sapphire_zone::grid::Grid { cell_size: 16.0 }, cells).unwrap();
+    terrain::write(tree.root(), &files).unwrap();
+    let doc = files.iter().find(|f| f.path.ends_with(".terrain.ron")).unwrap();
+    let tile = files.iter().find(|f| f.path.ends_with(".1.0.tile")).unwrap();
+    let damaged = std::str::from_utf8(&doc.bytes)
+        .unwrap()
+        .replace(&tile.sidecar.0.to_string(), "00000000-0000-4000-8000-0000000000aa");
+    let build = |cached: bool| {
+        let cook = Cook::Desktop;
+        let cache = cached.then_some(cache.as_path());
+        let options = CookOptions { cook, cache, locked: true, editor: false };
+        let report = cook_dir(tree.root(), &out, &options).unwrap();
+        let audit = audit::write(tree.root(), &out, cook, cache, &report).unwrap();
+        let idx = index::write(tree.root(), &out, cook, cache, &report, &audit.audit).unwrap();
+        let summary = index::AssetIndex::read(&idx.path).unwrap().check;
+        (summary.errors, summary.passes, idx.checked.is_some())
+    };
+    fs::write(tree.root().join(&doc.path), damaged).unwrap();
+    assert!(build(true).0 > 0);
+    fs::write(tree.root().join(&doc.path), &doc.bytes).unwrap();
+    assert_eq!(build(true), build(false));
+    assert_eq!(build(true), (0, true, false));
+}
+
 /// A terrain (M6 W12a) is held by its field as a cook holds it: a zone whose cells don't fit its tiles, a document
 /// naming a tile that isn't one of the tree's, and a tile whose header is malformed; the same terrain under a zone
 /// of the right cells passes.

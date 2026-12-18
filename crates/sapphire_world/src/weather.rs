@@ -873,13 +873,16 @@ impl WeatherSystem {
 
     /// Puts back the world's weather as [`Self::hold`] kept it: the tool, by its states' names
     /// ([`Self::restore_tool`]), and, under the plan it was held under, the world's weather: a transition in flight
-    /// runs on, the shares are where they were, and a resolve at the clock it kept is no jump. If a plan was laid
-    /// since, as a trip's arrival lays one, that plan's weather is left as its arrival made it: the hold's state
-    /// numbers and shares are another zone's, and a resolve at an hour other than the last one's arrives there,
-    /// a jump of the hour. The plan and the override are left as they are.
+    /// runs on, the shares are where they were, and a resolve at the clock it kept is no jump. A trip under
+    /// preview keeps the destination plan and override. Resolve its arrival again at the next gameplay
+    /// camera, even if photo mode never changed the hour.
     pub fn restore(&mut self, hold: &WeatherHold) {
         self.restore_tool(hold);
-        self.restore_world(hold);
+        if hold.plans == self.plans {
+            self.restore_world(hold);
+        } else {
+            self.start_over();
+        }
     }
 
     /// [`Self::restore`] without the tool: the world's weather as `hold` kept it, if no plan was laid since.

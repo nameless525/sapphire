@@ -812,6 +812,32 @@ fn a_restore_after_a_new_plan_keeps_the_arrival() {
     }
 }
 
+#[test]
+fn a_trip_under_a_preview_arrives_at_the_gameplay_camera_even_at_the_same_hour() {
+    let document = default_weather();
+    let (rain, snow) = (index(&document, "rain"), index(&document, "snow"));
+    let mut system = WeatherSystem::new(Arc::clone(&document), Some(WeatherPlan::always(rain)));
+    let at = clock(0.0, DAY_SECONDS);
+    system.resolve(at, Vec3::ZERO, None);
+    let hold = system.hold();
+    let region = WeatherRegion {
+        shape: VolumeShape::Sphere { center: Vec3::ZERO, radius: 5.0 },
+        priority: 0,
+        state: snow,
+    };
+    let plan = WeatherPlan::new(WeatherSchedule::always(rain), vec![region]);
+    system.set_plan(Arc::clone(&document), Some(plan.clone()));
+    system.resolve(at, Vec3::ZERO, None);
+    assert_eq!(system.stats().state, Some(snow));
+    system.restore(&hold);
+    let gameplay = Vec3::X * 10.0;
+    system.resolve(at, gameplay, None);
+    let mut fresh = WeatherSystem::new(document, Some(plan));
+    fresh.resolve(at, gameplay, None);
+    assert_eq!(system.blend(), fresh.blend());
+    assert_eq!(system.shares(), fresh.shares());
+}
+
 /// Every rate is in world seconds: a world clock running twice as fast reaches the same shares in half
 /// the frames, a paused one holds them, and time of day running faster shortens the six hours of
 /// weather a re-warm reaches back through.

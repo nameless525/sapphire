@@ -205,6 +205,31 @@ fn a_missing_comma_costs_nothing() {
 }
 
 #[test]
+fn repair_keeps_flat_nested_values_and_quoted_field_names() {
+    let dir = TestDir::new("settings_flat");
+    let file = file(&dir);
+    for version in [2, 9] {
+        let text = format!(
+            r#"(type: "sapphire::save_test::Options", version: {version}, data: (
+volume: 0.25 language: "ja
+volume: 0.75",
+keys: (
+jump: "J",
+dodge: "K",
+),
+window: bad,
+))"#
+        );
+        fs::write(file.path(), &text).unwrap();
+        let (value, dropped) = repaired(&dir, &file, text.as_bytes());
+        assert_eq!(value.language, "ja\nvolume: 0.75");
+        assert_eq!(value.volume, 0.25);
+        assert_eq!(value.keys, played().keys);
+        assert_eq!(dropped, ["window"]);
+    }
+}
+
+#[test]
 fn a_bracket_left_open_costs_only_its_field() {
     let dir = TestDir::new("settings_open");
     let file = file(&dir);

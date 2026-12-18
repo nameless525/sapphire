@@ -253,6 +253,9 @@ fn froxel_lobe_held(most: vec3<f32>, local: vec3<f32>) -> bool {
     return all(most <= room);
 }
 
+// Largest finite component in either rgba16float grid.
+const FROXEL_MAX: f32 = 65504.0;
+
 // What each froxel scatters toward the eye per metre that the analytic fog doesn't, at its centre's medium (the
 // inject step folded in, so no medium texture is kept):
 // - the key light's lobe (`fog_ray`'s, toward its centre) lost where the cascades shadow it, by the share darkness
@@ -297,7 +300,12 @@ fn cs_froxel_light(@builtin(global_invocation_id) id: vec3<u32>) {
         let share = medium.scatter * (froxels.scatter.y * (phase * visible - 1.0));
         scattered = local - lobe * ((1.0 - visible) * lit) + share;
     }
-    textureStore(froxel_lit_out, id, vec4<f32>(scattered, medium.extinction));
+    // Scale dense slices together so gathering divides by the same extinction that
+    // produced the signed light. Saturating the channels independently changes the ratio.
+    let lit = vec4<f32>(scattered, medium.extinction);
+    let peak = max(max(abs(lit.r), abs(lit.g)), max(abs(lit.b), lit.a));
+    let scale = FROXEL_MAX / max(peak, FROXEL_MAX);
+    textureStore(froxel_lit_out, id, lit * scale);
 }
 
 // Front to back down each column: each slice gathers its in-scatter over its length along the column's ray,
@@ -324,7 +332,8 @@ fn cs_froxel_integrate(@builtin(global_invocation_id) id: vec3<u32>) {
         let through = select(span, (1.0 - kept) / max(lit.a, 1e-12), depth > 1e-6);
         gathered += lit.rgb * (transmittance * through);
         transmittance *= kept;
-        textureStore(froxel_gathered_out, vec3<u32>(id.xy, k), vec4<f32>(gathered, transmittance));
+        let stored = clamp(gathered, vec3<f32>(-FROXEL_MAX), vec3<f32>(FROXEL_MAX));
+        textureStore(froxel_gathered_out, vec3<u32>(id.xy, k), vec4<f32>(stored, transmittance));
     }
 }
 

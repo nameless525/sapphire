@@ -495,6 +495,9 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
                 [at_ceiling, at_ceiling, at_ceiling, 1.0],
                 [infinite, 1.0, 0.0, 4.0],
                 [at_ceiling, 1.0, 0.0, 4.0],
+                // A signed fog correction cannot subtract light from a nearby bloom.
+                [8.0, -1.0, 0.5, 1.0],
+                [8.0, 0.0, 0.5, 1.0],
             ];
             let params = PostParams {
                 exposure,
@@ -514,7 +517,7 @@ fn bloom_taps_stay_finite_on_infinite_scene_color() {
             }
             for pair in results.chunks(2) {
                 let same = pair[0].iter().zip(pair[1]).all(|(a, b)| (a - b).abs() <= 1e-4 * b.abs());
-                assert!(same, "{tap} at {exposure} EV: infinity is the ceiling: {pair:?}");
+                assert!(same, "{tap} at {exposure} EV: taps respect both bounds: {pair:?}");
             }
         }
     }

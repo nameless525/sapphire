@@ -284,7 +284,8 @@ fn down_taps(uv: vec2<f32>) -> DownTaps {
 // a level can store the light at any exposure. `PostUniforms::new` keeps exposure positive and
 // finite, so an infinity stays one until the clamp, never NaN.
 fn exposed_tap(color: vec3<f32>) -> vec3<f32> {
-    return min(color * post.composite.x, vec3<f32>(BLOOM_MAX));
+    // Signed fog corrections belong to the scene. Only positive light can bloom.
+    return clamp(color * post.composite.x, vec3<f32>(0.0), vec3<f32>(BLOOM_MAX));
 }
 
 // Exposure and the threshold, then the tap's Karis weight, 1 / (1 + brightness).

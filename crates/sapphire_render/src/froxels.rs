@@ -276,6 +276,15 @@ impl GpuFroxels {
     }
 }
 
+const FROXEL_MAX: f32 = 65_504.0;
+
+/// Match the light pass's common scale into the half-float grid.
+fn lit_for_grid(scatter: [f32; 3], extinction: f32) -> ([f32; 3], f32) {
+    let peak = scatter.into_iter().map(f32::abs).fold(extinction, f32::max);
+    let scale = FROXEL_MAX / peak.max(FROXEL_MAX);
+    (scatter.map(|v| v * scale), extinction * scale)
+}
+
 /// What a column gathered to each slice's far edge, on the CPU (the integrate entry's twin): the light, and the
 /// transmittance. `lit` is each slice's in-scatter per metre and extinction per metre, front to back; `stretch` is
 /// the column ray's metres per metre of view depth.
@@ -285,6 +294,7 @@ pub fn gather(lit: &[([f32; 3], f32)], stretch: f32) -> Vec<([f32; 3], f32)> {
     let mut near = 0.0;
     let mut out = Vec::with_capacity(lit.len());
     for (k, &(scatter, extinction)) in lit.iter().enumerate() {
+        let (scatter, extinction) = lit_for_grid(scatter, extinction);
         let far = slice_edge(k as u32 + 1);
         let span = (far - near) * stretch;
         near = far;
@@ -295,7 +305,7 @@ pub fn gather(lit: &[([f32; 3], f32)], stretch: f32) -> Vec<([f32; 3], f32)> {
             *sum += light * transmittance * through;
         }
         transmittance *= kept;
-        out.push((gathered, transmittance));
+        out.push((gathered.map(|v| v.clamp(-FROXEL_MAX, FROXEL_MAX)), transmittance));
     }
     out
 }
@@ -862,6 +872,19 @@ mod tests {
         }
         assert_eq!(GRID_BYTES, 9_437_184);
         const { assert!(GRID_BYTES <= 14 << 20) };
+    }
+
+    #[test]
+    fn dense_slices_keep_the_ratio_of_signed_light_to_extinction() {
+        for extinction in [12.0_f32.exp(), 20.0_f32.exp()] {
+            let light = [-0.25 * extinction, 0.0, 2.0 * extinction];
+            let (stored, density) = lit_for_grid(light, extinction);
+            assert!(stored.into_iter().chain([density]).all(|v| v.abs() < 65_520.0));
+            let (gathered, transmittance) = gather(&[(light, extinction)], 1.0)[0];
+            assert_eq!(transmittance, 0.0);
+            assert!((gathered[0] + 0.25).abs() < 1e-5);
+            assert!((gathered[2] - 2.0).abs() < 1e-5);
+        }
     }
 
     /// Through a homogeneous medium the gathered transmittance is `Fog::ray`'s at each slice's far edge, and a

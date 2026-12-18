@@ -329,7 +329,11 @@ impl Player {
     /// allows commands at and which no step comes past.
     fn reach_boundary(&mut self) {
         if self.played == self.replay.ticks() {
+            let before = self.next_command;
             self.apply_commands();
+            if self.next_command != before {
+                self.tracked.trail.after_commands(self.tracked.sim.checksum());
+            }
         } else {
             let _ = self.due_zone_entry();
         }
@@ -599,21 +603,24 @@ impl Recording {
         &self.cast
     }
 
+    fn keep_command(&mut self, command: ReplayCommand) {
+        if self.keeps() {
+            self.recorder.command_from(command, Some(&self.tracked.sim));
+            self.tracked.trail.after_commands(self.tracked.sim.checksum());
+        }
+    }
+
     /// Starts a timeline before the next step, and records that.
     pub fn play_timeline(&mut self, id: TimelineId) -> Result<(), TimelinePlayError> {
         self.tracked.sim.play_timeline(id)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::PlayTimeline(id));
-        }
+        self.keep_command(ReplayCommand::PlayTimeline(id));
         Ok(())
     }
 
     /// Applies a dialogue's effect before the next step, and records that.
     pub fn apply_dialogue_effect(&mut self, effect: DialogueEffect) -> Result<(), DialogueEffectError> {
         self.tracked.sim.apply_dialogue_effect(effect)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::Dialogue(effect));
-        }
+        self.keep_command(ReplayCommand::Dialogue(effect));
         Ok(())
     }
 
@@ -623,8 +630,8 @@ impl Recording {
     /// ended, so it only changes the run. Says whether it changed anything.
     pub fn set_auto_target(&mut self, strength: AutoTarget) -> bool {
         let changed = self.tracked.sim.set_auto_target(strength);
-        if changed && self.keeps() {
-            self.recorder.command_from(ReplayCommand::AutoTarget(strength), Some(&self.tracked.sim));
+        if changed {
+            self.keep_command(ReplayCommand::AutoTarget(strength));
         }
         changed
     }
@@ -635,8 +642,8 @@ impl Recording {
     /// only changes the run. Says whether it changed anything.
     pub fn set_timing_assist(&mut self, step: TimingAssist) -> bool {
         let changed = self.tracked.sim.set_timing_assist(step);
-        if changed && self.keeps() {
-            self.recorder.command_from(ReplayCommand::TimingAssist(step), Some(&self.tracked.sim));
+        if changed {
+            self.keep_command(ReplayCommand::TimingAssist(step));
         }
         changed
     }
@@ -648,9 +655,7 @@ impl Recording {
         if self.tracked.sim.timeline().is_some_and(|run| run.owner.is_some()) {
             return Err(PlayError::Unskippable { tick: self.recorded_ticks() });
         }
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::SkipTimeline { at_ms });
-        }
+        self.keep_command(ReplayCommand::SkipTimeline { at_ms });
         let mut neutral = |_: u64, _: &[ActorId]| TickActions::NEUTRAL;
         for _ in 0..self.tracked.sim.timeline_steps_held() {
             self.step(&mut neutral)?;
@@ -662,9 +667,7 @@ impl Recording {
     pub fn enter_zone(&mut self, entry: ZoneEntry) -> Result<(), ZoneEntryError> {
         let traveller = *self.cast.first().expect("a scenario's cast names the player first");
         self.tracked.sim.enter_zone(entry, traveller)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::EnterZone(entry));
-        }
+        self.keep_command(ReplayCommand::EnterZone(entry));
         Ok(())
     }
 
@@ -672,9 +675,7 @@ impl Recording {
     /// [`crate::Simulation::return_to_checkpoint`].
     pub fn return_to_checkpoint(&mut self, checkpoint: CheckpointId) -> Result<ActorId, TeleportError> {
         let player = self.tracked.sim.return_to_checkpoint(checkpoint)?;
-        if self.keeps() {
-            self.recorder.command(ReplayCommand::ReturnTo(checkpoint));
-        }
+        self.keep_command(ReplayCommand::ReturnTo(checkpoint));
         Ok(player)
     }
 

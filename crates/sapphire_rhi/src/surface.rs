@@ -143,11 +143,22 @@ impl SurfaceFrame<'_> {
 
 impl Drop for SurfaceFrame<'_> {
     fn drop(&mut self) {
-        if self.texture.is_some() && !std::thread::panicking() {
-            tracing::warn!(
-                target: LOG_TARGET,
-                "SurfaceFrame dropped without being presented; on Vulkan its image stays acquired"
-            );
+        if let Some(texture) = self.texture.take() {
+            if !std::thread::panicking() {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "SurfaceFrame dropped without being presented; on Vulkan its image stays acquired"
+                );
+            }
+            drop(texture);
+        }
+        // wgpu-core 30 can return from either discard or present on an invalid device
+        // before detaching the HAL texture. Its acquire semaphore then outlives Vulkan
+        // swapchain teardown, which panics. After normal discard/present destroy is a
+        // no-op. Otherwise it detaches the texture even through retained views. Don't
+        // gate this on the loss callback: it can arrive after the surface is dropped.
+        if self.state.vulkan {
+            self.view.texture().destroy();
         }
     }
 }
@@ -186,6 +197,7 @@ struct Configured {
     /// Shared with the [`GpuContext`]; see [`SkipReason::DeviceLost`].
     device_lost: Arc<AtomicBool>,
     labels: bool,
+    vulkan: bool,
     frames_since_configure: u32,
 }
 
@@ -324,6 +336,7 @@ impl RenderSurface {
             lost: false,
             device_lost: gpu.lost_flag(),
             labels: gpu.label("").is_some(),
+            vulkan: gpu.caps().backend() == wgpu::Backend::Vulkan,
             frames_since_configure: 0,
         });
         if width > 0 && height > 0 {

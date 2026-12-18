@@ -74,5 +74,10 @@ tools = []
 name = "outside_caller"
 harness = false
 
+# Owns the process's main thread and a real SDL window. No content needed.
+[[test]]
+name = "surface_loss"
+harness = false
+
 [lints]
 workspace = true

@@ -2107,6 +2107,11 @@ mod panes {
         assert_eq!((screen.aspect, screen.language), (Aspect::Standard, "ja"));
         assert!(screen.values.contains(&("hp".to_owned(), StandIn::Number(6240.0))));
         refused(&mut editor, r#"StandIn(path: "no_such_path", value: Bool(true))"#);
+        let why = refused(&mut editor, r#"StandIn(path: "hp", value: Text("hello"))"#);
+        assert!(why.contains("expects a number"), "{why}");
+        let values = editor.viewport_frame().screen.expect("a screen").values;
+        assert!(values.contains(&("hp".to_owned(), StandIn::Number(6240.0))));
+        run(&mut editor, &dir, r#"StandIn(path: "hp", value: Number(33.0))"#);
         refused(&mut editor, r#"Language("xx")"#);
         assert_same(&text_of(&editor), CHARACTER_SCREEN, "previewing edits nothing");
     }

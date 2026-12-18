@@ -493,8 +493,8 @@ impl Editor {
                 }
             }
             Command::StandIn { path, value } => {
-                if !self.set_stand_in(path, value.clone()) {
-                    self.refuse(format!("the screen has no path `{path}`"));
+                if let Err(why) = self.try_stand_in(path, value.clone()) {
+                    self.refuse(why);
                 }
             }
             Command::LookShot(shot) => self.look.view.shot = *shot,

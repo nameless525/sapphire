@@ -160,6 +160,24 @@ fn down_onto(x: f32, z: f32) -> String {
     format!("from: ({x:?}, 20.0, {z:?}), toward: (0.0, -1.0, 0.0)")
 }
 
+#[test]
+fn shared_ground_snaps_each_placement_to_the_surface_below_it() {
+    let mut zone = Zone::new("snap_group");
+    zone.run(&format!(r#"PlaceAtAs(prefab: "{PREFAB}", {}, id: "up")"#, down_onto(5.0, 0.0)));
+    zone.run(
+        r#"SelectObjects([
+        (document: "z/place.zone.ron", path: "placements[0]"),
+        (document: "z/place.zone.ron", path: "placements[1]"),
+    ]), SetShared(path: "at[1]", value: "5.0"), SnapToGround"#,
+    );
+    let placements = zone.value().placements;
+    for (placement, height) in placements.iter().zip([0.25, 1.0]) {
+        assert!((placement.at[1] - height).abs() < 0.001);
+    }
+    zone.run("Undo");
+    assert!(zone.value().placements.iter().all(|placement| placement.at[1] == 5.0));
+}
+
 /// A placement lands on the first top a ray meets, its x and z on the grid and its y the top under that: one step,
 /// selected, which an undo takes back to the file's bytes.
 #[test]

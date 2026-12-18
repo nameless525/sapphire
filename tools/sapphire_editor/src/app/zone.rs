@@ -1955,6 +1955,17 @@ impl Editor {
         document.value().ok_or(unread)?;
         let cache = self.zone.cache.as_ref().filter(|cache| cache.document == zone).ok_or(unread)?;
         let value = cache.whole(&self.documents).ok_or(unread)?;
+        // The common case has no colliders to exclude. Hold one world for the selection and
+        // build a private filtered one only for an object that owns colliders.
+        let prepare = |own: &[String]| {
+            let ground = match ground {
+                Some(ground) => Ground::of(ground, own)
+                    .map_err(|error| format!("the zone's colliders don't cook: {error}"))?,
+                None => Ground::none(),
+            };
+            Ok::<_, String>(ground.on_terrain(heights.clone()))
+        };
+        let mut shared = None;
         let mut numbers: Vec<(AssetId, Number)> = Vec::new();
         for object in &self.selection {
             let Some(found) =
@@ -1971,12 +1982,14 @@ impl Editor {
                 ObjectKind::Instance => value.instances.get(found.index).map(|instance| &instance.colliders),
                 _ => None,
             };
-            let ground = match ground {
-                Some(ground) => Ground::of(ground, own.map_or(&[][..], Vec::as_slice))
-                    .map_err(|error| format!("the zone's colliders don't cook: {error}"))?,
-                None => Ground::none(),
+            let private;
+            let ground = if let Some(own) = own.filter(|own| !own.is_empty()) {
+                private = prepare(own)?;
+                &private
+            } else {
+                shared.get_or_insert_with(|| prepare(&[])).as_ref().map_err(Clone::clone)?
             };
-            let hit = (ground.on_terrain(heights.clone())).below(position.value).ok_or_else(|| {
+            let hit = ground.below(position.value).ok_or_else(|| {
                 format!("nothing of the zone's colliders or terrain is below `{}`", object.path)
             })?;
             numbers.push((object.document, Number { path: position.number(1), value: hit.y }));

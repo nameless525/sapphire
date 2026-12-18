@@ -478,6 +478,39 @@ fn grass_uses_the_initiating_zones_terrain_and_history() {
 }
 
 #[test]
+fn oblique_brush_rays_follow_the_bounds_of_only_the_changed_tiles() {
+    use sapphire_editor::{
+        gizmo::Ray,
+        ground::{Heights, Meeting},
+    };
+    use sapphire_math::Vec3;
+    let dir = TestDir::new("ridge");
+    let grove = Grove::on_terrain(&dir.0);
+    let mut editor = on_the_grove(&grove);
+    run(&mut editor, &dir, r#"Open("content/g/hills.terrain.ron")"#);
+    let mut heights = Heights::default();
+    let ray = Ray { origin: Vec3::new(-62.0, 1.0, -56.0), direction: Vec3::X };
+    let mut cast = |editor: &Editor| {
+        let (_, hit) = heights.cast(editor.documents(), foliage_cook::TERRAIN, ray).expect("field");
+        (hit, heights.cells_read())
+    };
+    let count = Grove::land().count() as u64;
+    for _ in 0..8 {
+        assert_eq!(cast(&editor), (Meeting::Nothing, count));
+    }
+    run(
+        &mut editor,
+        &dir,
+        "TerrainEdit(edit:Raise(2.0), centre:(-56.0,-56.0), radius:2.0, strength:1.0, falloff:0.5)",
+    );
+    let (hit, read) = cast(&editor);
+    assert!(matches!(hit, Meeting::At { .. }));
+    assert_eq!(read, count + 1);
+    run(&mut editor, &dir, "Undo");
+    assert_eq!(cast(&editor), (Meeting::Nothing, count + 2));
+}
+
+#[test]
 fn the_terrain_brush_refuses_a_wrong_document_and_a_failed_press_ends_its_gesture() {
     use sapphire_editor::brush::BrushSettings;
     let dir = TestDir::new("bad_press");

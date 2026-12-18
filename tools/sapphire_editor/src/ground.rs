@@ -129,7 +129,8 @@ impl Ground {
                 Some(hit) => Meeting::At { point: hit.point, normal: hit.normal },
             }
         });
-        let terrain = self.terrain.as_deref().map_or(Meeting::Nothing, |field| meet_terrain(field, ray));
+        let terrain =
+            self.terrain.as_deref().map_or(Meeting::Nothing, |field| meet_terrain(field, ray, None));
         match (colliders, terrain) {
             (Meeting::Inside, _) | (_, Meeting::Inside) => Meeting::Inside,
             (Meeting::Nothing, other) | (other, Meeting::Nothing) => other,
@@ -190,16 +191,19 @@ fn covers(field: &CookedTerrainField, x: f32, z: f32) -> bool {
     field.cells.binary_search_by_key(&key, |cell| cell.coord).is_ok()
 }
 
+/// Smallest and largest sample of a tile, in the field's encoded units.
+fn extrema(cell: &CookedFieldCell) -> (u16, u16) {
+    cell.heights.iter().fold((u16::MAX, 0), |(low, high), &y| (low.min(y), high.max(y)))
+}
+
 /// The box `field`'s ground lies within: its cells' corners in X and Z, and the heights its samples hold in Y. None
 /// for a field with no cells.
-fn bounds(field: &CookedTerrainField) -> Option<(Vec3, Vec3)> {
+fn bounds(field: &CookedTerrainField, ranges: impl Iterator<Item = (u16, u16)>) -> Option<(Vec3, Vec3)> {
     let size = (field.side - 1) as f32 * field.spacing;
     let (mut low, mut high) = (u16::MAX, 0);
     let (mut least, mut most) = ([i32::MAX; 2], [i32::MIN; 2]);
-    for cell in &field.cells {
-        for &height in &cell.heights {
-            (low, high) = (low.min(height), high.max(height));
-        }
+    for (cell, (min, max)) in field.cells.iter().zip(ranges) {
+        (low, high) = (low.min(min), high.max(max));
         for axis in 0..2 {
             (least[axis], most[axis]) = (least[axis].min(cell.coord[axis]), most[axis].max(cell.coord[axis]));
         }
@@ -217,7 +221,7 @@ fn bounds(field: &CookedTerrainField) -> Option<(Vec3, Vec3)> {
 /// Where `ray` first meets `field`'s surface from above (see the [module docs](self)), within [`REACH`]: stepped
 /// along by [`MARCH`] through the box the ground lies in, the crossing found by halves, and the point put on the
 /// surface at its x and z. A ray straight down meets it at the height under its origin exactly.
-fn meet_terrain(field: &CookedTerrainField, ray: Ray) -> Meeting {
+fn meet_terrain(field: &CookedTerrainField, ray: Ray, cached: Option<(Vec3, Vec3)>) -> Meeting {
     let above = |point: Vec3| field.height_at(point.x, point.z).map(|height| point.y - height);
     if above(ray.origin).is_some_and(|over| over < 0.0) {
         return Meeting::Inside;
@@ -229,7 +233,9 @@ fn meet_terrain(field: &CookedTerrainField, ray: Ray) -> Meeting {
     if ray.direction.x == 0.0 && ray.direction.z == 0.0 {
         return if ray.direction.y < 0.0 { at(ray.origin) } else { Meeting::Nothing };
     }
-    let Some((low, high)) = bounds(field) else { return Meeting::Nothing };
+    let Some((low, high)) = cached.or_else(|| bounds(field, field.cells.iter().map(extrema))) else {
+        return Meeting::Nothing;
+    };
     // The stretch of the ray inside the box, slab by slab.
     let (mut enter, mut leave) = (0.0_f32, REACH);
     for axis in 0..3 {
@@ -287,6 +293,13 @@ fn normal_at(field: &CookedTerrainField, x: f32, z: f32) -> Vec3 {
     Vec3::new(-along_x, 1.0, -along_z).normalize_or(Vec3::Y)
 }
 
+#[derive(Debug)]
+struct HeightTile {
+    id: AssetId,
+    revision: Option<u64>,
+    extrema: (u16, u16),
+}
+
 /// A terrain's heights as the editor has them (M6 T13b, see the [module docs](self)): the field a cook makes of
 /// its tiles, each tile as its open document holds it or, while it isn't open, as its file is, read again a cell at
 /// a time as its tile's document changes. The brush's disc and its dabs, placing and the snap read it.
@@ -296,7 +309,8 @@ pub struct Heights {
     terrain: Option<(AssetId, u64)>,
     /// Each cell's tile, in the field's order, and the revision of its open document it was read at (`None`: read
     /// from its file).
-    tiles: Vec<(AssetId, Option<u64>)>,
+    tiles: Vec<HeightTile>,
+    bounds: Option<(Vec3, Vec3)>,
     field: Option<Arc<CookedTerrainField>>,
     /// Cells read from their tiles since it was made, counted: a stroke's dab reads again only what it wrote.
     cells_read: u64,
@@ -316,6 +330,7 @@ impl Heights {
         if self.terrain != Some((terrain, revision)) {
             self.terrain = None;
             self.tiles.clear();
+            self.bounds = None;
             self.field = None;
             let read = document.value().ok_or("the terrain document doesn't read now")?;
             let named = read.tiles_by_cell();
@@ -329,8 +344,8 @@ impl Heights {
                         cell.x, cell.z
                     ));
                 }
+                tiles.push(HeightTile { id: tile, revision: at, extrema: extrema(&made) });
                 cells.push(made);
-                tiles.push((tile, at));
             }
             let side = side.ok_or("the terrain names no tiles yet")?;
             let field = CookedTerrainField {
@@ -345,21 +360,38 @@ impl Heights {
             self.terrain = Some((terrain, revision));
         }
         let field = self.field.as_mut().ok_or("the terrain's heights didn't read")?;
-        for (index, (tile, at)) in self.tiles.iter_mut().enumerate() {
-            let now = documents.binary(*tile).map(sapphire_document::binary::BinaryDocument::revision);
-            if now.is_none() || now == *at {
+        for (index, tile) in self.tiles.iter_mut().enumerate() {
+            let now = documents.binary(tile.id).map(sapphire_document::binary::BinaryDocument::revision);
+            if now == tile.revision {
                 continue;
             }
             let [x, z] = field.cells[index].coord;
-            let ((made, side), read_at) = read_tile(documents, CellCoord { x, z }, *tile)?;
+            let ((made, side), read_at) = read_tile(documents, CellCoord { x, z }, tile.id)?;
             if side != field.side {
                 return Err(format!("cell ({x}, {z})'s tile is another size than the others"));
             }
+            self.bounds = None;
+            tile.extrema = extrema(&made);
             Arc::make_mut(field).cells[index] = made;
-            *at = read_at;
+            tile.revision = read_at;
             self.cells_read += 1;
         }
+        if self.bounds.is_none() {
+            self.bounds = bounds(field, self.tiles.iter().map(|tile| tile.extrema));
+        }
         Ok(Arc::clone(field))
+    }
+
+    /// Cast a brush ray using the bounds of the same revision the disc will draw on.
+    pub fn cast(
+        &mut self,
+        documents: &DocumentSet,
+        terrain: AssetId,
+        ray: Ray,
+    ) -> Result<(Arc<CookedTerrainField>, Meeting), String> {
+        let field = self.follow(documents, terrain)?;
+        let meeting = meet_terrain(&field, ray, self.bounds);
+        Ok((field, meeting))
     }
 
     /// How many cells it has read from their tiles since it was made.

@@ -48,7 +48,7 @@ use crate::brush::{BrushSettings, Disc, MIN_BIT_STRENGTH, Paints, dab_due};
 use crate::commands::Command;
 use crate::foliage::{StrokedInto, stroked_into};
 use crate::gizmo::{Ray, ViewCamera};
-use crate::ground::{Ground, Heights, Meeting, REACH};
+use crate::ground::{Heights, Meeting, REACH};
 
 /// What a stroke's dabs did, counted since the editor started (M6 T13b): what its frames cost is in what they write.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,11 +153,12 @@ impl BrushPanel {
         let pointer = response.ctx.input(|input| input.pointer.clone());
         let pressure = self.pen.unwrap_or(1.0);
         let over = pointer.interact_pos().or_else(|| pointer.hover_pos()).filter(|at| rect.contains(*at));
-        let field = terrain.and_then(|terrain| self.heights.follow(documents, terrain).ok());
         let held = self.held.is_some();
         self.disc = over.and_then(|at| {
-            let ground = Ground::none().on_terrain(field.clone());
-            let point = level_or_ground(&ground, camera.ray(at, rect)).ok()?;
+            let ray = camera.ray(at, rect);
+            let hit = terrain.and_then(|terrain| self.heights.cast(documents, terrain, ray).ok());
+            let (field, meeting) = hit.unzip();
+            let point = level_or_ground(meeting.unwrap_or(Meeting::Nothing), ray).ok()?;
             Some(Disc::of(&settings, point, field.as_deref(), held))
         });
         // A press is the brush's only on the viewport itself, not on a window or a popup lying over it. It's read
@@ -316,21 +317,15 @@ impl Editor {
         self.brush.heights.follow(&self.documents, terrain)
     }
 
-    /// The zone's terrain's heights, if it has a terrain open whose tiles read.
-    pub(super) fn terrain_heights(
-        &mut self,
-        zone: AssetId,
-    ) -> Option<std::sync::Arc<sapphire_zone::terrain::CookedTerrainField>> {
-        let terrain = self.open_terrain_of(zone)?;
-        self.brush.heights.follow(&self.documents, terrain).ok()
-    }
-
     /// Where a ray from `from` toward `toward` meets the ground a brush paints: the zone's terrain, or its level
     /// (y = 0) off it; or why nowhere.
     fn brush_point(&mut self, zone: AssetId, from: [f32; 3], toward: [f32; 3]) -> Result<Vec3, String> {
         let ray = zone::ray_of(from, toward).ok_or("a stroke's ray must be numbers, and point somewhere")?;
-        let ground = Ground::none().on_terrain(self.terrain_heights(zone));
-        level_or_ground(&ground, ray)
+        let meeting = self
+            .open_terrain_of(zone)
+            .and_then(|terrain| self.brush.heights.cast(&self.documents, terrain, ray).ok())
+            .map_or(Meeting::Nothing, |(_, meeting)| meeting);
+        level_or_ground(meeting, ray)
     }
 
     /// Recheck the binding after edits, undo or a file reload. Never use another zone's references
@@ -703,9 +698,9 @@ impl CoverLayers {
     }
 }
 
-/// Where `ray` meets `ground`, or the zone's level (y = 0) where it meets nothing of it, within [`REACH`].
-fn level_or_ground(ground: &Ground, ray: Ray) -> Result<Vec3, String> {
-    match ground.meet(ray) {
+/// Where `ray` meets ground, or the zone's level (y = 0) on a miss within [`REACH`].
+fn level_or_ground(meeting: Meeting, ray: Ray) -> Result<Vec3, String> {
+    match meeting {
         Meeting::At { point, .. } => Ok(point),
         Meeting::Inside => Err("the ray starts under the terrain: move the view over it".to_owned()),
         Meeting::Nothing => {

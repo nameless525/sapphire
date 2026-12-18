@@ -89,7 +89,7 @@ cargo xtask run --platform desktop --release --app game_app    # play the Lanter
 cargo xtask run --platform desktop --release -- --look-dev hero  # the look-dev stage
 ```
 
-`--platform macos`, `ios-sim` and `android` run the same apps as a macOS bundle, on the iOS Simulator and on Android. Add `--features dev` for the debug overlay, hot reload and live link.
+`--platform macos`, `ios-sim` and `android` run the same apps as a macOS bundle, on the iOS Simulator and on Android. For the sandbox's debug overlay, hot reload and live link, use `cargo xtask run --platform desktop --features dev -- --debug-overlay=all`.
 
 ## Architecture
 

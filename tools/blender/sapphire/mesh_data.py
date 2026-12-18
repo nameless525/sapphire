@@ -80,10 +80,9 @@ def assign_material_id(mesh, material_id, faces=None):
 
 def material_ids(mesh):
     """Each polygon's material ID (0 without the attribute)."""
-    layer = mesh.attributes.get(MATERIAL_ID)
     values = np.zeros(len(mesh.polygons), dtype=np.int32)
-    if layer is not None:
-        layer.data.foreach_get("value", values)
+    if MATERIAL_ID in mesh.attributes:
+        _attribute(mesh, MATERIAL_ID, "INT", "FACE").data.foreach_get("value", values)
     return values
 
 
@@ -436,9 +435,19 @@ class SAPPHIRE_OT_material_id_select(bpy.types.Operator):
 
     def execute(self, context):
         mesh = context.active_object.data
-        with EditSelection(context):
-            chosen = material_ids(mesh) == self.material_id
-            mesh.polygons.foreach_set("select", chosen)
+        try:
+            with EditSelection(context):
+                chosen = material_ids(mesh) == self.material_id
+                # Otherwise re-entering edit mode rebuilds the faces from the old vertex/edge selection.
+                context.tool_settings.mesh_select_mode = (False, False, True)
+                for elements in (mesh.vertices, mesh.edges):
+                    elements.foreach_set("select", np.zeros(len(elements), dtype=bool))
+                hidden = np.zeros(len(mesh.polygons), dtype=bool)
+                mesh.polygons.foreach_get("hide", hidden)
+                mesh.polygons.foreach_set("select", chosen & ~hidden)
+        except MeshDataError as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
         return {"FINISHED"}
 
 

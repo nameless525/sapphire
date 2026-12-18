@@ -12,19 +12,24 @@ import os
 import bpy
 
 from . import pipeline
+from .settings import clear_check
 
 
 def run(context, root=None):
     """Checks `root` (default: the scene's content folder or export folder), records the report on the
     scene and returns it."""
     settings = context.scene.sapphire
-    if root is None:
-        root = settings.content_root or os.path.dirname(settings.export_path)
-    if not root:
-        raise pipeline.PipelineError("export first, or choose the content folder to check")
-    root = bpy.path.abspath(root)
-    report = pipeline.check(pipeline.binary(context), root)
-    settings.measured.clear()
+    clear_check(settings, context)
+    try:
+        if root is None:
+            root = settings.content_root or os.path.dirname(settings.export_path)
+        if not root:
+            raise pipeline.PipelineError("export first, or choose the content folder to check")
+        root = bpy.path.abspath(root)
+        report = pipeline.check(pipeline.binary(context), root)
+    except pipeline.PipelineError as error:
+        settings.check_summary = f"Check could not run: {error.reason}"
+        raise
     for mesh in report["meshes"]:
         for cook in mesh["cooks"]:
             row = settings.measured.add()
@@ -32,7 +37,6 @@ def run(context, root=None):
             for field in ("triangles", "joints", "slots", "map"):
                 setattr(row, field, cook[field])
                 setattr(row, f"{field}_limit", cook["limits"][field])
-    settings.findings.clear()
     for finding in report["findings"]:
         row = settings.findings.add()
         row.source, row.rule, row.severity = finding["source"], finding["rule"], finding["severity"]

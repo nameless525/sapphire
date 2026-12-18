@@ -9,15 +9,16 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+import bmesh
 import bpy
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import sapphire
 import test_character
-from sapphire import bake, export, mesh_data
+from sapphire import bake, check, export, foliage, mesh_data, pipeline
 
 
 class AddonTest(unittest.TestCase):
@@ -106,6 +107,73 @@ class ExportTest(AddonTest):
                 self.assertEqual(scene.frame_current_final, 0)
                 raise RuntimeError("failure")
         self.assertEqual(scene.frame_current_final, 5.25)
+
+
+class PanelTest(AddonTest):
+    def test_select_then_assign_repaints_only_the_matching_faces(self):
+        mesh = self.obj.data
+        mesh_data.assign_material_id(mesh, 3, [2])
+        bpy.ops.object.mode_set(mode="EDIT")
+        for mode in ("VERT", "EDGE", "FACE"):
+            for action in ("SELECT", "DESELECT"):
+                bpy.ops.mesh.select_mode(type=mode)
+                bpy.ops.mesh.select_all(action=action)
+                bpy.ops.sapphire.material_id_select(material_id=3)
+                edit = bmesh.from_edit_mesh(mesh)
+                self.assertEqual([face.index for face in edit.faces if face.select], [2], (mode, action))
+        bpy.ops.sapphire.material_id_assign(material_id=4)
+        bpy.ops.object.mode_set(mode="OBJECT")
+        self.assertEqual(mesh_data.material_ids(mesh).tolist(), [0, 0, 4, 0, 0, 0])
+
+    def test_wrong_domain_keeps_selection(self):
+        mesh = self.obj.data
+        mesh.attributes.new(mesh_data.MATERIAL_ID, "INT", "POINT")
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="SELECT")
+        with self.assertRaisesRegex(RuntimeError, "INT on FACE"):
+            bpy.ops.sapphire.material_id_select(material_id=3)
+        self.assertTrue(all(face.select for face in bmesh.from_edit_mesh(mesh).faces))
+
+    def test_check_failure_and_changing_folders_clear_old_results(self):
+        settings = bpy.context.scene.sapphire
+        report = {"meshes": [], "findings": []}
+        with patch.object(pipeline, "binary", return_value="pipeline"), patch.object(pipeline, "check", return_value=report):
+            settings.content_root = str(self.folder)
+            check.run(bpy.context)
+            self.assertIn("passes", settings.check_summary)
+            settings.content_root = str(self.folder / "other")
+            self.assertEqual(settings.check_summary, "")
+            for target in ("binary", "check"):
+                settings.findings.add()
+                settings.measured.add()
+                with patch.object(pipeline, target, side_effect=pipeline.PipelineError("missing file")):
+                    with self.assertRaises(pipeline.PipelineError):
+                        check.run(bpy.context)
+                self.assertEqual(settings.check_summary, "Check could not run: missing file")
+                self.assertFalse(settings.measured or settings.findings)
+                check.run(bpy.context)
+                self.assertIn("passes", settings.check_summary)
+
+    def test_repeated_slots_have_one_toggle_and_stale_picks_remain_visible(self):
+        material = bpy.data.materials.new("Leaf")
+        for _ in range(2):
+            self.obj.data.materials.append(material)
+        foliage.toggle_slot(self.obj.sapphire_foliage, "Missing")
+        panel = MagicMock()
+        sapphire.ui.SAPPHIRE_PT_foliage.draw(panel, bpy.context)
+        calls = panel.layout.column.return_value.grid_flow.return_value.operator.call_args_list
+        self.assertEqual([call.kwargs["text"] for call in calls], [material.name, "Missing"])
+
+    def test_levels_stop_at_minimum_share(self):
+        settings = self.obj.sapphire_foliage
+        self.assertTrue(foliage.add_level(settings))
+        settings.levels[0].cards = 0.01
+        self.assertFalse(bpy.ops.sapphire.foliage_level_add.poll())
+        self.assertFalse(foliage.add_level(settings))
+        settings.levels[0].cards = 0.02
+        self.assertTrue(bpy.ops.sapphire.foliage_level_add.poll())
+        self.assertTrue(foliage.add_level(settings))
+        self.assertEqual(foliage.levels(settings), ("0.02:0.5", "0.01:0.25"))
 
 
 class BakeTest(AddonTest):

@@ -75,10 +75,15 @@ def levels(settings):
     return tuple(f"{_share(level.cards)}:{_share(level.wood)}" for level in settings.levels)
 
 
+def can_add_level(settings):
+    """A new level must keep strictly fewer cards even after Blender clamps its share."""
+    return len(settings.levels) < MAX_LEVELS and (not settings.levels or settings.levels[-1].cards > 0.01)
+
+
 def add_level(settings):
     """Adds a level after the last, half its cards and wood (half LOD0's for the first); False past
-    MAX_LEVELS."""
-    if len(settings.levels) >= MAX_LEVELS:
+    MAX_LEVELS or at the minimum share."""
+    if not can_add_level(settings):
         return False
     last = settings.levels[-1] if len(settings.levels) else None
     level = settings.levels.add()
@@ -170,11 +175,13 @@ class SAPPHIRE_OT_foliage_level_add(bpy.types.Operator):
     @classmethod
     def poll(cls, context):
         obj = context.active_object
-        return obj is not None and len(obj.sapphire_foliage.levels) < MAX_LEVELS
+        if obj is None or not can_add_level(obj.sapphire_foliage):
+            cls.poll_message_set(f"At most {MAX_LEVELS} levels, each with fewer cards, down to 0.01")
+            return False
+        return True
 
     def execute(self, context):
-        add_level(context.active_object.sapphire_foliage)
-        return {"FINISHED"}
+        return {"FINISHED"} if add_level(context.active_object.sapphire_foliage) else {"CANCELLED"}
 
 
 class SAPPHIRE_OT_foliage_level_remove(bpy.types.Operator):

@@ -278,9 +278,8 @@ impl Editor {
         if !ui.is_rect_visible(rect) {
             return;
         }
-        if let Some(texture) = self.thumbnails.of(id, ui.ctx()) {
-            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter().image(texture, rect, uv, Color32::WHITE);
+        if let Some(shown) = self.thumbnails.shown(id, ui.ctx()) {
+            shown.paint(ui.painter(), rect);
         }
         // Why there's none, if there isn't: the row's own reason, or the browser's.
         if let Some(why) = self.thumbnails.why(id) {

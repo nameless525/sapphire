@@ -1064,6 +1064,7 @@ pub use ambient::{
 };
 pub use beams::{Beam, BeamSettings, BeamStats};
 pub use character_prepass::CharacterPrepassStats;
+pub use characters::{character_shade_light, one_character};
 pub use color_vision::ColorVision;
 pub use counts::{FrameCounts, MESH_LEVELS, PIPELINE_PASSES, PassCounts, StateChanges};
 pub use cover_surfaces::{CoverLattice, CoverSurfaceSettings, CoverSurfaceStats, Glints};

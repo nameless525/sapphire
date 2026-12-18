@@ -607,7 +607,7 @@ fn stats(ui: &mut Ui, view: &View<'_>) {
         row(
             ui,
             "Character rigs",
-            format!("{} characters lit, {} ignored", render.characters, render.ignored_characters),
+            format!("{} lit instances, {} ignored", render.characters, render.ignored_characters),
         );
         row(ui, "Shadows", shadow_text(&render.shadows));
         if render.shadows.enabled {

@@ -472,16 +472,22 @@ impl GpuCharacterDrive {
     }
 }
 
+/// The key radiance on a character's shaded side, matching `shade_light` in `anime_character.wgsl`.
+pub fn character_shade_light(shade: &CharacterShade, key: Vec3) -> Vec3 {
+    let (hue, share) = normalized_shade(shade);
+    key.lerp(hue * crate::lights::luminance(key), share)
+}
+
+fn normalized_shade(shade: &CharacterShade) -> (Vec3, f32) {
+    let luminance = crate::lights::luminance(shade.hue);
+    // A black hue is no hue: the key light's own, as a share of 0 is.
+    if luminance > 1e-6 { (shade.hue / luminance, shade.share.clamp(0.0, 1.0)) } else { (Vec3::ONE, 0.0) }
+}
+
 impl GpuCharacterStyle {
     /// The style of a character lit with `shade` and `camera_rim`.
     fn new(shade: &CharacterShade, camera_rim: &CameraRim) -> Self {
-        let luminance = crate::lights::luminance(shade.hue);
-        // A black hue is no hue: the key light's own, as a share of 0 is.
-        let (hue, share) = if luminance > 1e-6 {
-            (shade.hue / luminance, shade.share.clamp(0.0, 1.0))
-        } else {
-            (Vec3::ONE, 0.0)
-        };
+        let (hue, share) = normalized_shade(shade);
         // A light without a direction is none: the key light's rim, as a share of 0 is. Without a
         // share the entry holds no direction, so the camera rim's doesn't rewrite it.
         let rim_share = camera_rim.share.clamp(0.0, 1.0);
@@ -809,7 +815,7 @@ fn body_key(body: &CharacterBody) -> BodyKey {
 /// Whether `a` and `b` list one character's parts: its lighting, face, body, fade and drive, all
 /// equal, with a body that casts (M1 review RS-001). Parts of a character with no body of its
 /// own can't be told from characters that happen to be lit alike, so they never share.
-fn one_character(a: &CharacterInstance, b: &CharacterInstance) -> bool {
+pub fn one_character(a: &CharacterInstance, b: &CharacterInstance) -> bool {
     a.body.casts()
         && a.body == b.body
         && a.lighting == b.lighting

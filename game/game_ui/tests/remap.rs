@@ -141,7 +141,7 @@ fn a_press_another_binding_has_swaps_or_keeps() {
         walk.settle();
         assert!(walk.menus.is_open(MenuScreen::REMAP_TAKEN), "K is the heavy attack's");
         assert_eq!(drawn(&walk, MenuScreen::REMAP_TAKEN, "taken"), "K is already used for");
-        assert_eq!(drawn(&walk, MenuScreen::REMAP_TAKEN, "taken-by"), "Heavy attack");
+        assert_eq!(drawn(&walk, MenuScreen::REMAP_TAKEN, "taken-by"), "Heavy (demo only)");
         walk.commands.clear();
         walk.choose(MenuScreen::REMAP_TAKEN, if swap { "swap" } else { "keep" });
         assert!(!walk.menus.is_remapping() && walk.menus.tree(MenuScreen::REMAP_TAKEN).is_none());

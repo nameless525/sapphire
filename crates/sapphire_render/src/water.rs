@@ -2501,8 +2501,9 @@ impl Water {
             self.stats.look_draws += u32::from(surface && self.settings.look);
             let banks = surface && self.banks(&body.surface);
             self.stats.bank_draws += u32::from(banks);
-            let triangles = match (&body.surface, &self.grid) {
-                (Surface::Mesh { index_count, .. }, _) => u64::from(index_count / 3),
+            // The bank copies the mesh or rings. Only the sea itself draws the horizon skirt.
+            let (triangles, skirt) = match (&body.surface, &self.grid) {
+                (Surface::Mesh { index_count, .. }, _) => (u64::from(index_count / 3), 0),
                 (Surface::Sea { .. }, Some(grid)) => {
                     sea_drawn = true;
                     let cells = u32::from(self.ocean.cells);
@@ -2522,11 +2523,12 @@ impl Water {
                         .iter()
                         .map(|&place| ranges.range(place).len() as u64)
                         .sum();
-                    (rings + ranges.skirt.len() as u64) / 3
+                    let skirt = if self.rings.count > 0 { ranges.skirt.len() as u64 / 3 } else { 0 };
+                    (rings / 3, skirt)
                 }
-                (Surface::Sea { .. }, None) => 0,
+                (Surface::Sea { .. }, None) => (0, 0),
             };
-            self.stats.triangles += triangles * (sides + u64::from(banks));
+            self.stats.triangles += triangles * (sides + u64::from(banks)) + skirt * sides;
             self.stats.bound_pixels += pixels;
             self.stats.waves += params.waves.wave_count() as u32;
             let height = sea.map_or(0.0, |(height, _)| height);

@@ -2169,6 +2169,26 @@ fn the_gpu_breaks_the_sea_on_its_coast_as_the_twin_does() {
     }
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_seas_bank_copies_its_rings_but_leaves_one_skirt_per_side() {
+    let (origin, texel, (width, height), texels) = beach();
+    let coast = WaterInfo { origin, texel, width, height, texels: &texels, flow_scale: 0.0 };
+    let look = WaterLook { shown: true, shore_margin: 1.0, ..Default::default() };
+    let mut harness = Harness::new(settings(), AMBIENT);
+    let empty = harness.settle(2).stats.passes.main.triangles;
+    for map in [None, Some(coast)] {
+        let sea = harness.renderer.upload_sea(0.0, map, look).expect("sea");
+        for y in [2.0, 0.0, -2.0] {
+            harness.camera = CameraData::look_at(Vec3::Y * y, Vec3::NEG_Z, Vec3::Y, FOV, 1.0, 0.05);
+            let stats = harness.settle(2).stats;
+            assert!(stats.water.grid_draws > 0);
+            assert_eq!(stats.water.triangles, stats.passes.main.triangles - empty);
+        }
+        assert!(harness.renderer.free_water(sea));
+    }
+}
+
 /// The sea with its coast through the renderer (M6 H2): on every shipped tier a storm's sea over the beach draws
 /// from above without a validation error, its coast's texture in its vertex stage, and moves near the shore as it
 /// doesn't without; looking down past the band's landward side, where no ground covers it, the sea is drawn, its

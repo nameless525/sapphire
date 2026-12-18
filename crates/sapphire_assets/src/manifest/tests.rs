@@ -302,9 +302,14 @@ fn what_a_manifest_names_is_held_to_its_rules() {
         invalid(&|manifest| manifest.packs[0].name = name.to_owned());
     }
     let mut parts = release(1);
-    for part in ["zone_town.1", "zone_town.10", "zone_town.2"] {
-        parts.packs.push(released(part, &pack_bytes(9)));
+    for part in 1..=10 {
+        parts.packs.push(released(&crate::pack::part_name("zone_town", part), &pack_bytes(9)));
     }
+    parts.packs.sort_by(|a, b| a.name.cmp(&b.name));
+    for name in ["zone_town.2", "zone_town.4096"] {
+        invalid(&|manifest| manifest.packs.push(released(name, &pack_bytes(9))));
+    }
+    invalid(&|manifest| manifest.packs.last_mut().unwrap().name = "zone_town.1".into());
     let bytes = parts.encode(&[]).expect("parts' names are a pack's");
     assert_eq!(Manifest::read(&bytes).expect("reads").packs, parts.packs);
     invalid(&|manifest| manifest.packs.swap(0, 1));

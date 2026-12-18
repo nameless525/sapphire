@@ -449,14 +449,19 @@ impl Manifest {
             {
                 return Err(fail("a group's name is a pack's, without a part's number"));
             }
-            // In name order, a pack's parts follow it (`vo_ja`, `vo_ja.1`, `vo_ja.2`): each names its pack's group.
-            let whole = crate::pack::pack_of_part(&pack.name).0;
-            let earlier = self.packs[..index]
-                .iter()
-                .rev()
-                .find(|earlier| crate::pack::pack_of_part(&earlier.name).0 == whole);
-            if earlier.is_some_and(|earlier| earlier.group != pack.group) {
-                return Err(fail("the parts of one pack name different groups"));
+            // Lexical order puts part 10 before 2. Check the numerical
+            // predecessor anywhere in the release, down to the base.
+            let (whole, part) = crate::pack::pack_of_part(&pack.name);
+            if part >= crate::pack::MAX_PARTS {
+                return Err(fail("a part exceeds the pack format's limit"));
+            }
+            if part > 0 {
+                let previous = self
+                    .pack(&crate::pack::part_name(whole, part - 1))
+                    .ok_or_else(|| fail("a pack is missing an earlier part"))?;
+                if previous.group != pack.group {
+                    return Err(fail("the parts of one pack name different groups"));
+                }
             }
         }
         if self.files.len() > MAX_FILES {

@@ -1107,12 +1107,17 @@ impl AssetServer {
     /// the packs' tables, so it's for a tool's start or a person's question rather than a frame: a game
     /// keeps the [`AssetId`].
     pub fn named(&self, kind: AssetKind) -> impl Iterator<Item = NamedAsset<'_>> {
-        self.mounts.values().flat_map(|mount| mount.parts.tocs()).flat_map(move |toc| {
-            toc.named().filter(move |(entry, _)| entry.kind == kind).map(|(entry, name)| NamedAsset {
-                id: entry.id,
-                name,
-                dependencies: toc.dependencies(entry),
-            })
+        self.mounts.values().flat_map(move |mount| {
+            let mut assets = Vec::new();
+            for toc in mount.parts.tocs() {
+                for (entry, name) in toc.named().filter(|(entry, _)| entry.kind == kind) {
+                    assets.push(NamedAsset { id: entry.id, name, dependencies: toc.dependencies(entry) });
+                }
+            }
+            if mount.parts.tocs().len() > 1 {
+                assets.sort_unstable_by_key(|asset| asset.id);
+            }
+            assets
         })
     }
 

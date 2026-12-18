@@ -1589,3 +1589,27 @@ fn a_voice_table_stands_without_a_cue_that_wont_load() {
     );
     assert!(matches!(server.load::<Cue>(gone), Err(LoadError::NotFound(_))));
 }
+
+#[test]
+fn named_assets_keep_their_id_order_and_dependencies_across_parts() {
+    let named = |n| {
+        let mut asset = packed(id(n), AssetKind::Material, &material_bytes(Some(id(n + 10))));
+        asset.name = Some(format!("material-{n}"));
+        asset
+    };
+    for parts in
+        [vec![vec![named(9), named(5), named(7)]], vec![vec![named(9), named(5)], vec![], vec![named(7)]]]
+    {
+        let source = MemoryPackSource::new();
+        insert_parts(&source, "shared", parts);
+        let mut server = AssetServer::new(source, unlimited());
+        server.mount_now("shared").unwrap();
+        let assets: Vec<_> = server.named(AssetKind::Material).collect();
+        assert_eq!(assets.len(), 3);
+        for (asset, n) in assets.iter().zip([5, 7, 9]) {
+            assert_eq!(asset.id, id(n));
+            assert_eq!(asset.name, format!("material-{n}"));
+            assert_eq!(asset.dependencies, [id(n + 10)]);
+        }
+    }
+}

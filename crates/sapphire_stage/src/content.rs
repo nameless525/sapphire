@@ -5215,7 +5215,7 @@ impl Content {
         let clips = self.graph_clips_of(owner);
         let (skeleton, rig, morph_targets) = match owner.kind() {
             Some(kind) => {
-                let morph_targets = self.character_mesh()?.morph_targets.len();
+                let morph_targets = self.mesh_of(kind)?.morph_targets.len();
                 (self.held_playable(kind)?.skeleton.as_ref()?, Some(self.rig_of(kind)?), morph_targets)
             }
             None => (self.held_graph(owner)?.skeleton.as_ref()?, None, 0),
@@ -6681,6 +6681,65 @@ mod tests {
         content.load_graph_of(GraphKey::new("second"), None, GRAPH, renderer, gpu).unwrap();
         assert!(content.take_graph_changed());
         assert!(!content.take_graph_changed());
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn live_eye_binding_uses_the_owners_morph_targets() {
+        use sapphire_assets::rig::{
+            Expression, ExpressionOverride, ExpressionPreset, LookAt, LookAtKind, LookAtRange,
+            MorphTargetWeight,
+        };
+
+        let up = Expression {
+            name: ExpressionPreset::LookUp.name().to_owned(),
+            preset: Some(ExpressionPreset::LookUp),
+            binary: false,
+            override_blink: ExpressionOverride::None,
+            override_look_at: ExpressionOverride::None,
+            override_mouth: ExpressionOverride::None,
+            morph_targets: vec![MorphTargetWeight { target: 0, weight: 1.0 }],
+            material_colors: Vec::new(),
+            texture_transforms: Vec::new(),
+        };
+        let range = LookAtRange { input_max_degrees: 30.0, output_scale: 1.0 };
+        let rig = CharacterRig {
+            joint_count: HumanBone::REQUIRED.len() as u32,
+            morph_target_count: 1,
+            expressions: vec![up],
+            look_at: Some(LookAt {
+                kind: LookAtKind::Expression,
+                offset_from_head: [0.0; 3],
+                horizontal_inner: range,
+                horizontal_outer: range,
+                vertical_down: range,
+                vertical_up: range,
+            }),
+            ..CharacterRig::default()
+        };
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        let mut mesh = pack_assets_with_morphs(0.0, 0, swing_graph(5), SWING, 0, 1).remove(0);
+        mesh.id = SPRUNG_MESH;
+        assets.push(mesh);
+        assets.push(packed(SPRUNG_RIG, AssetKind::Rig, &rig.to_cooked().unwrap()));
+        let mut stage = Stage::over_pack(write_pack(assets).unwrap());
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let look = PlayableLook { mesh: SPRUNG_MESH, rig: SPRUNG_RIG, ..look_of(OTHER_KIND) };
+        content.load_playable(&look, renderer, gpu).unwrap();
+        let program = cooked(&format!(
+            r#"(type: "sapphire::assets::AnimGraph", version: 2, data: (
+            clips: [(name: "swing", source: "{SWING}")],
+            machines: [(name: "motion", start: "idle", states: [(name: "idle", plays: Clip(clip: "swing", looping: true))])],
+            layers: [(name: "motion", plays: Machine((machine: "motion")))],
+            eyes: Some((reach: (10.0, 7.0), hold: (60, 80), speed: 200.0, blink_chance: 0.0))
+        ))"#
+        ));
+        for kind in [KIND, OTHER_KIND] {
+            content.load_graph(kind, renderer, gpu).unwrap();
+            let direct = lookdev::graph_binding_of(content, kind, &program).is_ok();
+            assert_eq!(direct, kind == OTHER_KIND);
+            assert_eq!(content.never_fits(GraphKey::playable(kind), &program).is_none(), direct);
+        }
     }
 
     /// Two kinds held at once, as a party of two kinds holds them (M5 C8), each answer only to their own kind:

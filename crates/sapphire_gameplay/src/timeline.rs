@@ -95,6 +95,8 @@ pub enum CinematicError {
          `Steps` clock"
     )]
     Held(String),
+    #[error("move cinematic `{name}` freezes its owner at tick {tick}, speeds must be positive")]
+    Frozen { name: String, tick: u32 },
     #[error(
         "move `{mv}` of move set {set} plays the cinematic {name}, which this fight hasn't loaded: load it \
          with `add_cinematic` before the set"
@@ -480,6 +482,12 @@ mod tests {
     #[test]
     fn a_scale_of_nothing_cant_stall_a_timeline() {
         let mut sim = Simulation::new(SimConfig::default());
+        for tick in [0, 4] {
+            assert!(matches!(
+                sim.add_cinematic("move", timeline(5, vec![scale(tick, 0)])),
+                Err(CinematicError::Frozen { tick: at, .. }) if at == tick
+            ));
+        }
         let id = sim.add_timeline(timeline(5, vec![scale(0, 0)])).unwrap();
         sim.play_timeline(id).unwrap();
         for _ in 0..5 {

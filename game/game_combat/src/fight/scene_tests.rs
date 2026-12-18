@@ -957,6 +957,7 @@ fn a_skip_lets_go_on_the_next_frame_and_blends_home() {
         timeline_frame(&mut scene, FRAME);
     }
     let at_ms = scene.show.skip_timeline().expect("playing");
+    assert_eq!(scene.show.skip_timeline(), None, "the same run cannot skip twice");
     assert!((1450..=1550).contains(&at_ms), "{at_ms} ms in");
     assert!(!scene.show.holds_simulation(), "the fight goes on from here");
     let (eye, post) = timeline_frame(&mut scene, FRAME);

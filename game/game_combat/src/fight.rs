@@ -1443,7 +1443,9 @@ impl FightShow {
     ) -> Result<(), AppInitError> {
         let requests: Vec<_> = simulation.timeline_presentations().collect();
         self.timelines = content.resolve_timelines(&requests, zone, renderer, gpu)?;
-        self.timelines_followed = simulation.timelines_played();
+        // A replay can apply its first play command before the stage attaches.
+        let fresh = simulation.timeline().is_some_and(|progress| progress.tick == 0);
+        self.timelines_followed = simulation.timelines_played().saturating_sub(u64::from(fresh));
         Ok(())
     }
 

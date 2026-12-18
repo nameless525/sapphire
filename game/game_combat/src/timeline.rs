@@ -82,7 +82,7 @@ impl TimelineShow {
     }
 
     pub(crate) fn skippable(&self) -> bool {
-        self.skippable
+        self.skippable && self.player.state() == sapphire_sequencer::Playing::Yes
     }
 
     pub(crate) fn player(&self) -> &TimelinePlayer {

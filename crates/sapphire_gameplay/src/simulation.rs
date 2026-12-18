@@ -1421,6 +1421,13 @@ impl Simulation {
         if timeline.ticks == 0 {
             return Err(CinematicError::Held(name.to_owned()));
         }
+        if let Some(beat) = timeline
+            .beats
+            .iter()
+            .find(|beat| matches!(beat.what, sapphire_timeline::BeatKind::Scale { per_mille: 0 }))
+        {
+            return Err(CinematicError::Frozen { name: name.to_owned(), tick: beat.tick });
+        }
         let library = &mut self.ecs.world_mut().resource_mut::<TimelineLibrary>();
         Ok(library.add(timeline, Some(Name::intern(name)), asset)?)
     }

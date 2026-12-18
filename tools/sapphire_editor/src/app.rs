@@ -2169,8 +2169,8 @@ impl Editor {
     /// link has reported.
     pub fn poll(&mut self, now: f64) {
         self.link.poll();
-        self.heal_live_terrain();
         self.poll_game();
+        self.heal_live_terrain();
         self.poll_cook(now);
         self.land_finished_roots(now);
         if let Err(why) = self.start_waiting_game() {

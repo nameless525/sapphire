@@ -59,15 +59,7 @@ impl Editor {
         if let Some(died) = self.game_died.take() {
             died.forget();
         }
-        self.game_held.clear();
-        self.game_pushes.clear();
-        self.live_zone = None;
-        self.live_zone_problem = None;
-        self.live_sent.clear();
-        self.live_whole.clear();
-        self.live_healed.clear();
-        // A frame's runs were for the game this replaces: never for the device the link goes back to.
-        self.live_terrain = None;
+        self.discard_game_pushes();
         if let Some(game) = self.game.take() {
             game.stop();
         }
@@ -137,12 +129,6 @@ impl Editor {
             self.refuse("no game is playing");
             return;
         };
-        self.live_zone = None;
-        self.live_zone_problem = None;
-        self.live_sent.clear();
-        self.live_whole.clear();
-        self.live_healed.clear();
-        self.live_terrain = None;
         // A scenario's recording kept goes where it's asked to, once the game has quit and written it (M6 T21).
         let keep = match game.target() {
             GameTarget::Scenario { keep: Some(keep), .. } => Some(keep.clone()),
@@ -157,13 +143,24 @@ impl Editor {
         }
     }
 
+    /// Includes the last frame's terrain retries when a child exits on its own.
+    fn discard_game_pushes(&mut self) {
+        self.game_held.clear();
+        self.game_pushes.clear();
+        self.live_zone = None;
+        self.live_zone_problem = None;
+        self.live_sent.clear();
+        self.live_whole.clear();
+        self.live_healed.clear();
+        self.live_terrain = None;
+    }
+
     /// Puts the link back where it was before a game took it.
     fn link_back(&mut self) {
+        self.discard_game_pushes();
         let address = self.link_before_game.take().flatten();
         self.address_text = address.map(|address| address.to_string()).unwrap_or_default();
         self.link.set_address(address);
-        self.game_held.clear();
-        self.game_pushes.clear();
     }
 
     /// Looks at the game playing, every pass: whether it has said where it listens, and whether it has stopped.
@@ -293,7 +290,8 @@ impl Editor {
     /// cook, and the stroke's save cooks again.
     pub(super) fn push_live_terrain(&mut self) {
         let Some((terrain, edit)) = self.live_terrain.take() else { return };
-        if self.link.address().is_none() {
+        let address = self.game.as_mut().and_then(Game::address);
+        if address.is_none() || address != self.link.address() {
             // The game never had these: the rest of the stroke sends each whole once it listens.
             for tile in &edit.tiles {
                 let cell = sapphire_zone::grid::CellCoord { x: tile.cell[0], z: tile.cell[1] };
@@ -415,8 +413,8 @@ impl Editor {
         let started = Stopwatch::start();
         loop {
             self.link.poll();
-            self.heal_live_terrain();
             self.poll_game();
+            self.heal_live_terrain();
             let answered = self.link.device().is_some();
             if !self.link.is_waiting() && self.game_held.is_empty() {
                 self.refused_by_game()?;
@@ -575,4 +573,34 @@ fn digest(bytes: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut hasher);
     hasher.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_the_device_discards_a_childs_pending_tile_retry() {
+        let device = "127.0.0.1:9".parse().expect("device");
+        let mut editor = Editor::new(Options { link: Some(device), ..Options::default() });
+        editor.reserve_game_link();
+        editor.link.set_address(Some("127.0.0.1:10".parse().expect("child")));
+        let zone = AssetId::from_bytes([1; 16]);
+        let terrain = AssetId::from_bytes([2; 16]);
+        let cell = sapphire_zone::grid::CellCoord { x: 0, z: 0 };
+        editor.live_zone = Some(zone);
+        editor.live_whole.insert((terrain, cell));
+        editor.live_sent.insert((terrain, cell), 42);
+        editor.live_healed.insert((terrain, cell));
+        let tile = sapphire_livelink::protocol::TileWrites { cell: [0, 0], writes: Vec::new() };
+        let edit = sapphire_livelink::protocol::TerrainEdit { zone, side: 65, tiles: vec![tile] };
+        editor.live_terrain = Some((terrain, edit));
+
+        editor.link_back();
+        assert_eq!(editor.link.address(), Some(device));
+        assert!(editor.live_terrain.is_none() && editor.live_zone.is_none());
+        assert!(editor.live_whole.is_empty() && editor.live_sent.is_empty() && editor.live_healed.is_empty());
+        editor.push_live_terrain();
+        assert!(!editor.link.is_waiting());
+    }
 }

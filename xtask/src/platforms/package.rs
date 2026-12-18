@@ -252,7 +252,10 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         }
     }
     symbols::remap_dsym_relocations(&shipped, &remaps)?;
-    let manifest = manifest(target, &app, &policy, &build, &made, release);
+    let mut manifest = manifest(target, &app, &policy, &build, &made, release);
+    if steam::ships_on_steam(target) {
+        manifest["depot_content"] = super::steampipe::inventory(&app_path, target.name())?;
+    }
     let path = stage.join("package.json");
     fs::write(&path, serde_json::to_string_pretty(&manifest).expect("JSON values serialize") + "\n")
         .with_context(|| format!("failed to write {}", path.display()))?;

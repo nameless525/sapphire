@@ -146,7 +146,7 @@ fn a_ray_at_a_rotated_ramps_shared_edge_never_slips_through_to_the_floor() {
                 let world = world(vec![plane_mesh(1, 0.0), ramp]);
                 for dx in [-0.001, 0.0, 0.001] {
                     let from = foot + Vec3::X * dx + Vec3::Y * 0.5;
-                    let height = from.x * 10_f32.to_radians().tan();
+                    let height = from.x * 0.176_326_98; // tan(10°)
                     let hit = world.cast_ray(from, Vec3::NEG_Y, 1.5, &ALL).expect("ramp");
                     assert_eq!(hit.target, HitTarget::Static(ColliderId(2)), "{indices:?}, {dx}");
                     assert!((hit.point.y - height).abs() < 1e-5);

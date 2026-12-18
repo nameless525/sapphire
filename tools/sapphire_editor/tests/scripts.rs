@@ -3053,13 +3053,28 @@ mod panes {
     }
 
     #[test]
-    fn an_empty_move_is_refused_and_makes_no_layout() {
-        let dir = TestDir::new("graph_empty_move");
+    fn a_refused_move_makes_no_layout_or_history() {
+        let dir = TestDir::new("graph_refused_move");
         let mut editor = on_pair(&dir);
-        let why = refused(&mut editor, "GraphMove([])");
-        assert!(why.contains("at least one node"), "{why}");
-        assert!(editor.graph_layout_shown().is_none());
-        assert!(!dir.0.join("pair.animgraph.layout.ron").exists());
+        let path = dir.0.join("pair.animgraph.layout.ron");
+        let sidecar = sapphire_document::identity::sidecar_path(&path);
+        let node = r#"("machines[\"locomotion\"].states[\"air\"]", (300.0, 40.5))"#;
+        for (command, reason) in [
+            ("GraphMove([])".to_owned(), "at least one node"),
+            (r#"GraphMove([("air", (NaN, 40.5))])"#.to_owned(), "must be numbers"),
+            (format!(r#"GraphMove([{node}, ("ground", (42.0, inf))])"#), "must be numbers"),
+        ] {
+            let why = refused(&mut editor, &command);
+            assert!(why.contains(reason), "{why}");
+            assert!(editor.graph_layout_shown().is_none());
+            assert!(!path.exists() && !sidecar.exists());
+            assert_same(&text_of(&editor), PAIR, "unchanged graph");
+            assert_eq!(editor.current().expect("graph").document().history(), (0, 0));
+        }
+        run(&mut editor, &dir, &format!("GraphMove([{node}])"));
+        assert!(path.exists() && sidecar.exists());
+        assert!(editor.graph_layout_shown().is_some());
+        assert_eq!(editor.current().expect("layout").document().history().1, 1);
     }
 
     #[test]

@@ -822,12 +822,21 @@ pub fn reorder(
     Ok(to)
 }
 
-/// Puts each node of `moved` (a path and a corner) where it says in the layout `id`: its place's `at[0]` and
-/// `at[1]` where the layout has one, or a new place at the end of `nodes`, as one step.
-pub fn move_nodes(set: &mut DocumentSet, id: AssetId, moved: &[(String, [f32; 2])]) -> Result<(), String> {
+/// Check the entire command before the first move creates a layout and its sidecar.
+pub(crate) fn check_move(moved: &[(String, [f32; 2])]) -> Result<(), String> {
+    if moved.is_empty() {
+        return Err("a move names at least one node".into());
+    }
     if let Some((node, _)) = moved.iter().find(|(_, at)| !at.iter().all(|value| value.is_finite())) {
         return Err(format!("`{node}`'s place must be numbers"));
     }
+    Ok(())
+}
+
+/// Puts each node of `moved` (a path and a corner) where it says in the layout `id`: its place's `at[0]` and
+/// `at[1]` where the layout has one, or a new place at the end of `nodes`, as one step.
+pub fn move_nodes(set: &mut DocumentSet, id: AssetId, moved: &[(String, [f32; 2])]) -> Result<(), String> {
+    check_move(moved)?;
     let layout =
         set.get::<GraphLayout>(id).and_then(|document| document.value()).ok_or("the layout doesn't read")?;
     let mut places: Vec<String> = layout.nodes.iter().map(|place| place.node.clone()).collect();

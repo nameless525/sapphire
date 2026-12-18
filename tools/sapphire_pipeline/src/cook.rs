@@ -5236,8 +5236,6 @@ fn source_dependencies(
                 let path = format!("#impostors of {id}");
                 dependencies.push(Dependency::File { path, hash: blake3::hash(b"") });
             }
-            dependencies.sort_by_key(|dependency| format!("{dependency:?}"));
-            dependencies.dedup();
             Ok(dependencies)
         }
         ImportSettings::CharacterMap(settings, _) => {

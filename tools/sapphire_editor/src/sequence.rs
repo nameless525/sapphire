@@ -1135,9 +1135,9 @@ mod tests {
         let mut player = TimelinePlayer::new(Arc::new(document.cook().expect("it cooks")), Origin::default());
         player.advance(seconds_of(frame), None);
         let shot = player.shot().expect("a shot");
-        // The plane it focuses on, from both aims at its share, to a hundredth of a millimetre, a role's head where
-        // the test's characters stand, and the ranges and blur exactly.
-        let forward = shot.rotation * Vec3::NEG_Z;
+        // Project both aims along the shot's +Z as FocusFollow does. Compare the plane to a hundredth
+        // of a millimetre, with the role's head where the test characters stand, and the ranges and blur exactly.
+        let forward = shot.rotation * Vec3::Z;
         let head = |_| Some(Vec3::new(0.0, 1.5, 0.0));
         let focus = shot.focus.map(|focus| {
             let from = focus.from.distance(shot.eye, forward, &head).expect("a plane");

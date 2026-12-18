@@ -309,9 +309,6 @@ impl PlayableDocument {
 
     /// Checks everything that needs nothing outside the document, naming the field.
     pub fn check(&self) -> Result<(), PlayableError> {
-        if self.name.strip_prefix(NAME_PREFIX).is_none_or(str::is_empty) {
-            return Err(invalid("name", format!("a playable kind's name's key is `{NAME_PREFIX}<kind>`")));
-        }
         self.compile().check()
     }
 
@@ -406,8 +403,8 @@ impl Playable {
 
     /// What it says by itself, naming the document's field.
     fn check(&self) -> Result<(), PlayableError> {
-        if self.name.is_empty() {
-            return Err(invalid("name", "a playable kind needs its name's key"));
+        if self.name.strip_prefix(NAME_PREFIX).is_none_or(str::is_empty) {
+            return Err(invalid("name", format!("a playable kind's name's key is `{NAME_PREFIX}<kind>`")));
         }
         if self.rig != self.mesh.sub_asset(RIG_SUB_ASSET) {
             let rig = self.mesh.sub_asset(RIG_SUB_ASSET);
@@ -590,6 +587,17 @@ mod tests {
             spoil(&mut document);
             let error = document.check().expect_err(field).to_string();
             assert!(error.contains(field), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn source_and_cooked_names_must_identify_a_character() {
+        for (name, valid) in [(NAME_PREFIX, false), ("other-name", false), ("character-name-slice", true)] {
+            let mut source = document();
+            source.name = name.to_owned();
+            assert_eq!(source.check().is_ok(), valid);
+            let bytes = source.compile().to_cooked().unwrap();
+            assert_eq!(Playable::from_cooked(&bytes).is_ok(), valid);
         }
     }
 

@@ -794,7 +794,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn the_reach_fade_follows_travel_and_both_image_edges() {
-        let text = crate::shaders::ShaderFile::ScreenReflections.compiled_in();
+        let text = shaders::ShaderFile::ScreenReflections.compiled_in();
         let fade = &text[text.find("fn edge_fade(").unwrap()..text.find("fn step_jitter(").unwrap()];
         let reach = text.lines().find(|line| line.starts_with("const REFLECTION_REACH_FADE:")).unwrap();
         let source = format!("{reach}\n{}", fade.replace("reflections.march.w", &EDGE_FADE.to_string()));
@@ -811,7 +811,7 @@ mod tests {
         let expression = "vec4f(reflection_confidence(vec2f(0.5), vec2f(input.w), input.x, input.y, input.z),
                                 reflection_confidence(vec2f(input.w), vec2f(0.5), input.x, input.y, input.z),
                                 0.0, 0.0)";
-        let results = crate::shaders::evaluate_on_gpu(&source, None, expression, &inputs);
+        let results = shaders::evaluate_on_gpu(&source, None, expression, &inputs);
         for (rgba, expected) in results.iter().zip([0.5, 0.5, 0.5, 0.25, 0.0]) {
             for value in &rgba[..2] {
                 assert!((value - expected).abs() < 1e-5, "{rgba:?}, expected {expected}");
@@ -822,7 +822,7 @@ mod tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn the_sea_starts_on_the_visible_scene_ray_and_lakes_keep_their_rest_texel() {
-        let text = crate::shaders::ShaderFile::ScreenReflections.compiled_in();
+        let text = shaders::ShaderFile::ScreenReflections.compiled_in();
         let between = |a: &str, b: &str| &text[text.find(a).unwrap()..text.find(b).unwrap()];
         let start = between("fn water_start(", "fn reflection_start(")
             .replace("textureLoad(reflection_water_depth, id, 0)", "reflections.water.z")
@@ -852,7 +852,7 @@ fn probe(p: vec4f) -> vec4f {
             &start,
         ]
         .join("\n");
-        let values = crate::shaders::evaluate_on_gpu(
+        let values = shaders::evaluate_on_gpu(
             &source,
             None,
             "probe(input)",

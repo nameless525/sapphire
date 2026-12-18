@@ -967,15 +967,8 @@ impl Journal {
         // Moving a recovered object can create a new entry in a previously clean layer.
         // Keep every connected part, even across a sequence of moves.
         let mut keep = BTreeSet::new();
-        let mut pending: Vec<_> = self
-            .written
-            .keys()
-            .copied()
-            .filter(|id| {
-                documents.pending_recovery(*id)
-                    || (documents.bridges_moves(*id) && documents.check_layer_moves(*id).is_err())
-            })
-            .collect();
+        let mut pending: Vec<_> =
+            self.written.keys().copied().filter(|id| documents.pending_recovery(*id)).collect();
         while let Some(id) = pending.pop() {
             if keep.insert(id) {
                 for movement in &self.written[&id].moves {

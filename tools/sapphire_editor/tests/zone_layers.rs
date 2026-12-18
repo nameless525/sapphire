@@ -989,7 +989,14 @@ fn moving_through_a_clean_layer_keeps_both_undo_steps_across_recovery() {
         );
         assert!(!editor.documents().is_dirty(files.id_of(&files.dressing)));
         drop(editor);
-        run_recovery_script(&files, r#"Recover("z/dressing.zonelayer.ron")"#);
+        if action == "SaveAll" {
+            run_recovery_script(
+                &files,
+                r#"Recover("z/dressing.zonelayer.ron"), SetProperty(path:"instances[0].at[0]",value:"-7.0")"#,
+            );
+        } else {
+            run_recovery_script(&files, r#"Recover("z/dressing.zonelayer.ron")"#);
+        }
         let before = files.disk();
         let mut editor = files.editor();
         editor.keep_journal_at(&journal);
@@ -1004,6 +1011,9 @@ fn moving_through_a_clean_layer_keeps_both_undo_steps_across_recovery() {
         });
         assert!(files.zone().placements.is_empty());
         assert_eq!(counts, if action == "SaveAll" { [0, 1] } else { [1, 0] });
+        if action == "SaveAll" {
+            assert_eq!(files.layer(&files.dressing).instances[0].at[0], -7.0);
+        }
         assert_eq!(editor.journal().expect("journal").stats().entries, 0);
     }
 }

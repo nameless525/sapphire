@@ -350,7 +350,7 @@ impl DocumentSet {
         })
     }
 
-    pub(crate) fn check_layer_moves(&self, id: AssetId) -> Result<(), super::SetError> {
+    pub(super) fn check_layer_moves(&self, id: AssetId) -> Result<(), super::SetError> {
         if self.steps.iter().any(|step| !step.waiting.is_empty())
             && let Some(missing) = self.move_group(id).1
         {

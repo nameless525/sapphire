@@ -1558,7 +1558,13 @@ impl DocumentSet {
             // Unreadable just now: the next look, or a save, says what it holds.
             Err(_) => {}
         }
-        file.recovery = if file.document.is_dirty() { Recovery::Pending } else { Recovery::None };
+        // A clean intermediate is itself a recovery. Script cleanup must still keep it if a
+        // later command changes its bytes before the other participants arrive.
+        file.recovery = if file.document.is_dirty() || !file.pending_moves.is_empty() {
+            Recovery::Pending
+        } else {
+            Recovery::None
+        };
         noticed
     }
 

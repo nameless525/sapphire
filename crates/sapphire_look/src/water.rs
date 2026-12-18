@@ -230,8 +230,8 @@ fn check_shape(
     if !length.is_finite() || length <= 1e-6 {
         return refuse("direction", "must be finite and not zero", length);
     }
-    if !wavelength.is_finite() || wavelength <= 0.0 {
-        return refuse("wavelength", "must be finite and above 0", wavelength);
+    if !wavelength.is_finite() || wavelength <= 0.0 || !number(wavelength).is_finite() {
+        return refuse("wavelength", "must be positive and finite with a finite wave number", wavelength);
     }
     if !amplitude.is_finite() || amplitude < 0.0 {
         return refuse("amplitude", "must be finite and 0 or more", amplitude);
@@ -247,6 +247,9 @@ fn check_shape(
     {
         return refuse("speed", "must be finite and above 0", speed);
     }
+    if !travel(direction, wavelength, speed)[3].is_finite() {
+        return refuse("speed", "must give a finite number of cycles per period", speed.unwrap_or_default());
+    }
     Ok(())
 }
 
@@ -259,7 +262,15 @@ fn number(wavelength: f32) -> f32 {
 /// [`WAVE_PERIOD`] at `speed` (the deep-water speed without one), whole.
 fn travel(direction: [f32; 2], wavelength: f32, speed: Option<f32>) -> [f32; 4] {
     let heading = Vec2::from(direction).normalize();
-    let speed = speed.unwrap_or_else(|| (GRAVITY * wavelength / TAU).sqrt());
+    let speed = speed.unwrap_or_else(|| {
+        let squared = GRAVITY * wavelength / TAU;
+        if squared.is_finite() {
+            squared.sqrt()
+        } else {
+            // Widen only the overflowing product to preserve ordinary waves' cycle rounding.
+            (f64::from(GRAVITY) * f64::from(wavelength) / f64::from(TAU)).sqrt() as f32
+        }
+    });
     let cycles = (speed / wavelength * WAVE_PERIOD).round_ties_even();
     [heading.x, heading.y, 1.0 / wavelength, cycles]
 }
@@ -498,6 +509,22 @@ mod tests {
 
     fn resolved() -> ResolvedWaves {
         SeaState { storm: storm().resolve(), share: 1.0 }.waves(MAX_WAVES)
+    }
+
+    #[test]
+    fn resolved_waves_must_have_finite_travel_and_slope() {
+        let short = Wave { wavelength: 1e-38, ..Wave::default() };
+        let detail = DetailNormal { wavelength: 1e-38, ..DetailNormal::default() };
+        assert_eq!(WaveSet::new(&[short], &[]).unwrap_err().field, "waves[0].wavelength");
+        assert_eq!(WaveSet::new(&[], &[detail]).unwrap_err().field, "details[0].wavelength");
+        let fast = Wave { speed: Some(f32::MAX), ..Wave::default() };
+        assert_eq!(WaveSet::new(&[fast], &[]).unwrap_err().field, "waves[0].speed");
+        for wavelength in [2.0, f32::MAX] {
+            let wave = Wave { wavelength, ..Wave::default() };
+            let waves = WaveSet::new(&[wave], &[]).expect("finite").resolve();
+            assert!(waves.travel[0].into_iter().all(f32::is_finite));
+            assert!(waves.slope(Vec2::ONE, 1.0).is_finite());
+        }
     }
 
     #[test]

@@ -69,12 +69,12 @@
 //! long (off a ledge, off a ramp's end) falls at full speed. Only that restarts it: one still sliding or
 //! rolling in contact (down a slope, or down stairs, whose gaps in the air are shorter) ages all the
 //! while, is damped from [`SETTLE_AFTER`], and at [`SETTLE_LIMIT`] sleeps where it is, moving or not.
-//! Once no body has gone further than [`SLEEP_DRIFT`] or turned further than [`SLEEP_TURN`]
+//! After continuous support while no body has gone further than [`SLEEP_DRIFT`] or turned further than [`SLEEP_TURN`]
 //! from where it lay [`SLEEP_SECONDS`] before, the ragdoll sleeps: it steps nothing more until it starts
 //! again, and its pose holds. Sleep is judged by how far each body went, not how fast, so a twitch that
 //! goes nowhere doesn't keep it awake; once fully settled it sleeps as soon as every body is slower
 //! than [`SETTLED_SPEED`] and [`SETTLED_SPIN`], so a creep two constraints keep up can't either; and
-//! after [`SETTLE_LIMIT`] on the ground it sleeps whatever it does. Those two sleep only on a frame a
+//! after [`SETTLE_LIMIT`] on the ground it sleeps whatever it does. All three sleep only on a frame a
 //! contact pushed in.
 //!
 //! # Drives (M6 A12)
@@ -400,7 +400,9 @@ pub struct Ragdoll {
     /// Scratch: each joint's frame in the model's space, as a pose is read or written.
     model: Vec<Frame>,
     before: Vec<Frame>,
-    /// The world's frame of the model it started in.
+    /// Fixed for a fall. Bodies, targets and their histories use world axes about this point.
+    origin: Vec3,
+    /// The model's frame relative to `origin`.
     place: Frame,
     contacts: Vec<Contact>,
     /// The frame's body and shape pairs, sized at [`Ragdoll::new`] for every body against every shape a
@@ -427,7 +429,7 @@ pub struct Ragdoll {
     groups: Vec<BodyGroup>,
     /// While powered, the drives by group: see the module docs.
     powered: Option<[RagdollDrive; 3]>,
-    /// Each body's target in the world's space, as the last [`Self::drive_toward`] set it, and as the frame
+    /// Each body's target relative to the origin, as the last [`Self::drive_toward`] set it, and as the frame
     /// before consumed it: the root is set along the line between them, and the drives' damping reads the
     /// target's motion from them: each body's speed and spin over the frame.
     targets: Vec<(Vec3, Quat)>,
@@ -522,6 +524,7 @@ impl Ragdoll {
             locals: pose.rest().to_vec(),
             model: vec![Frame::IDENTITY; joints],
             before: vec![Frame::IDENTITY; joints],
+            origin: Vec3::ZERO,
             place: Frame::IDENTITY,
             contacts: Vec::with_capacity(MAX_CONTACTS),
             pairs: Vec::with_capacity(pair_limit),
@@ -559,8 +562,13 @@ impl Ragdoll {
         world_from_model: &Mat4,
         before_world_from_model: &Mat4,
     ) {
-        self.place = frame_of(world_from_model);
-        let placed_before = frame_of(before_world_from_model);
+        // A gravity step can be only a few micrometres. Compose both poses near zero
+        // before differencing them, keeping near-origin placements in their original frame.
+        // Eight-metre cells leave at most four metres on each axis at the start.
+        self.origin = (world_from_model.w_axis.truncate() / 8.0).round() * 8.0;
+        self.place_at(world_from_model);
+        let mut placed_before = frame_of(before_world_from_model);
+        placed_before.position -= self.origin;
         self.locals.copy_from_slice(now);
         walk(&self.parents, now, &mut self.model);
         walk(&self.parents, before, &mut self.before);
@@ -674,7 +682,7 @@ impl Ragdoll {
     /// of the character it was made for, placed at `world_from_model`. The joints no body drives take the
     /// target's turns as they are, so a hand or a toe plays what the target does. Allocates nothing.
     pub fn drive_toward(&mut self, target: &[Transform], world_from_model: &Mat4) {
-        self.place = frame_of(world_from_model);
+        self.place_at(world_from_model);
         self.locals.copy_from_slice(target);
         walk(&self.parents, target, &mut self.before);
         for (body, profile) in self.targets.iter_mut().zip(&self.profile) {
@@ -881,7 +889,7 @@ impl Ragdoll {
             (body.position - body.still_position).length_squared() < SLEEP_DRIFT * SLEEP_DRIFT
                 && (alike >= near || -alike >= near)
         });
-        if still {
+        if still && pushing {
             self.calm += seconds;
         } else {
             self.calm = 0.0;
@@ -935,7 +943,7 @@ impl Ragdoll {
         for (index, body) in self.bodies.iter().enumerate() {
             let (low, high) = swept_box(body, seconds);
             for shape in 0..ground.shapes().len() {
-                if ground.may_touch(shape, low, high) {
+                if ground.may_touch(shape, low + self.origin, high + self.origin) {
                     if self.pairs.len() < self.pair_limit {
                         self.pairs.push((index as u8, shape as u16));
                     } else {
@@ -953,7 +961,7 @@ impl Ragdoll {
         let from = self.contacts.len();
         for &(index, shape_index) in &self.pairs {
             let body = &self.bodies[usize::from(index)];
-            let shape = &ground.shapes()[usize::from(shape_index)];
+            let shape = ground.shapes()[usize::from(shape_index)].relative_to(self.origin);
             let mut probe = |point: Vec3, radius: f32| {
                 let at = body.point(point);
                 let came_from = body.point_before(point);
@@ -1096,7 +1104,7 @@ impl Ragdoll {
     /// Pushes contact `index`'s probe out of its shape, with static friction against sliding.
     fn solve_contact(&mut self, index: usize, ground: &RagdollGround) {
         let contact = self.contacts[index];
-        let shape = &ground.shapes()[usize::from(contact.shape)];
+        let shape = ground.shapes()[usize::from(contact.shape)].relative_to(self.origin);
         let body = &mut self.bodies[usize::from(contact.body)];
         let at = body.point(contact.point);
         let side = body.before_position;
@@ -1237,6 +1245,7 @@ impl Ragdoll {
     /// writes the bones against it, so the pose stays where the bodies lie however the character moves.
     pub fn place_at(&mut self, world_from_model: &Mat4) {
         self.place = frame_of(world_from_model);
+        self.place.position -= self.origin;
     }
 
     /// Whether it has stopped: it steps nothing until it starts again.
@@ -1259,13 +1268,14 @@ impl Ragdoll {
 
     /// Its bodies' middles and turns, in the world's space, in the profile's order.
     pub fn bodies(&self) -> impl ExactSizeIterator<Item = (Vec3, Quat)> + '_ {
-        self.bodies.iter().map(|body| (body.position, body.rotation))
+        self.bodies.iter().map(|body| (self.origin + body.position, body.rotation))
     }
 
     /// The box round its bodies, in the world's space: what a stage gathers ground under.
     #[must_use]
     pub fn bounds(&self) -> (Vec3, Vec3) {
-        self.bounds_by(Body::reach)
+        let (low, high) = self.bounds_by(Body::reach);
+        (low + self.origin, high + self.origin)
     }
 
     /// The box every shape its next frame of `seconds` might meet lies in: each body's box from where
@@ -1274,13 +1284,14 @@ impl Ragdoll {
     /// shapes. Ground gathered over this box is all the frame can reach.
     #[must_use]
     pub fn swept_bounds(&self, seconds: f32) -> (Vec3, Vec3) {
-        self.bodies.iter().fold(
+        let (low, high) = self.bodies.iter().fold(
             (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             |(low, high), body| {
                 let (a, b) = swept_box(body, seconds);
                 (low.min(a), high.max(b))
             },
-        )
+        );
+        (low + self.origin, high + self.origin)
     }
 
     /// How long it has gone without a contact pushing, in seconds of the owner's clock: in the air, or
@@ -1311,6 +1322,7 @@ impl Ragdoll {
     /// mesh as the solid it bounds). For tests and soaks.
     #[must_use]
     pub fn clearance(&self, shape: &RagdollShape) -> f32 {
+        let shape = shape.relative_to(self.origin);
         let mut least = f32::INFINITY;
         for body in &self.bodies {
             let mut probe = |point: Vec3, radius: f32| {

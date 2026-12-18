@@ -1168,8 +1168,8 @@ impl UiTree {
                     }
                     let color = crate::paint::faded(text.color, node.final_opacity);
                     glyphs.draw(shaped, origin.to_array(), scale, color, list);
-                } else {
-                    // On its way in: the frame it shows has nothing to do.
+                } else if paint::on_screen(node.screen, node.own_mask, size) {
+                    // Warm a fade-in, but a clipped row must not compete with visible text.
                     glyphs.warm(shaped, warm_left, list);
                 }
             }

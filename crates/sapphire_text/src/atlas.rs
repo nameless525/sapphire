@@ -211,15 +211,18 @@ impl GlyphAtlas {
                     continue;
                 }
                 let (_, share, key) = self.key(run, coords, glyph, glyph.x);
-                let known = self.glyphs.contains_key(&key);
-                if !known && *budget == 0 {
+                // Looking ahead must not renew the retention of glyphs no longer being drawn.
+                if self.glyphs.contains_key(&key) {
+                    continue;
+                }
+                if *budget == 0 {
                     done = false;
                     break 'runs;
                 }
                 let before = self.stats.rasterized;
                 self.entry(key, run, share, list);
                 *budget -= (self.stats.rasterized - before).min(*budget);
-                done &= !self.full;
+                done &= self.glyphs.contains_key(&key);
             }
         }
         self.publish(list);
@@ -334,8 +337,10 @@ impl GlyphAtlas {
             self.stats.dropped += 1;
             return None;
         }
+        let dropped = self.stats.dropped;
         let place = self.rasterize(key, run, share, list);
-        if !self.full {
+        // A blank glyph needs no ink. A dropped glyph must still count on subsequent draws.
+        if self.stats.dropped == dropped {
             self.glyphs.insert(key, Entry { place, last_used: frame });
         }
         place
@@ -378,7 +383,8 @@ impl GlyphAtlas {
         let (outer_w, outer_h) = (placement.width + 2 * PADDING, placement.height + 2 * PADDING);
         let Some((page, alloc, x, y)) = self.allocate(outer_w, outer_h) else {
             self.stats.dropped += 1;
-            self.full = true;
+            // An oversized glyph says nothing about how much space remains on these pages.
+            self.full = outer_w.max(outer_h) <= u32::from(self.config.page_size);
             return None;
         };
         if !self.sending {

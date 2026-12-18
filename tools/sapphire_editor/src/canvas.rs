@@ -552,8 +552,9 @@ impl Canvas {
 
     /// Selects `nodes` alone: what a pane does when a problem's row names a node.
     pub fn select(&mut self, nodes: impl IntoIterator<Item = NodeKey>) {
-        self.selection.clear();
-        self.selection.extend(nodes);
+        let selection = nodes.into_iter().collect();
+        self.changed |= !self.wires.is_empty() || self.selection != selection;
+        self.selection = selection;
         self.wires.clear();
     }
 
@@ -1265,6 +1266,28 @@ mod tests {
         fn can_connect(&self, _: PortRef, _: PortRef, _: Option<WireKey>) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn replacing_a_wire_with_a_node_notifies_once() {
+        let mut canvas = Canvas::new();
+        let ctx = egui::Context::default();
+        let draw = |canvas: &mut Canvas| {
+            let mut changed = false;
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                changed |= canvas.show(ui, &Parallel).selection_changed;
+            });
+            changed
+        };
+        draw(&mut canvas);
+        canvas.select_wires(&Parallel, [WireKey(0)]);
+        assert!(draw(&mut canvas));
+        canvas.select([NodeKey(1)]);
+        assert!(draw(&mut canvas));
+        assert!(!draw(&mut canvas));
+        canvas.select([NodeKey(1)]);
+        assert!(!draw(&mut canvas));
+        assert_eq!(canvas.selected_wires().count(), 0);
     }
 
     /// A drag from an input pulls the wire selected into it, the last selected of several, and with none into it

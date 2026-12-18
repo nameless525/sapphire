@@ -105,8 +105,8 @@ enum Held {
     /// The playhead.
     Playhead,
     /// A key of the timeline `on`, by how many frames past its start the press was, and whether its gesture has
-    /// begun.
-    Key { on: AssetId, key: KeyRef, grab: i64, begun: bool },
+    /// begun. A second click cycles coincident cues on release, so a drag still moves the picked cue.
+    Key { on: AssetId, key: KeyRef, grab: i64, begun: bool, cycle: Option<usize> },
     /// A lane's name, or nothing.
     Nothing,
 }
@@ -121,6 +121,32 @@ struct Row {
     name: String,
     lane: Option<Lane>,
     keys: Vec<(usize, When)>,
+}
+
+/// At a shared marker hold the picked cue for dragging. On a click take the next one there.
+fn cue_pick(
+    keys: &[(usize, When)],
+    first: usize,
+    at: When,
+    selected: Option<&KeyRef>,
+) -> (usize, Option<usize>) {
+    let Some(KeyRef { lane: Lane::Cues, index }) = selected else { return (first, None) };
+    let mut matches = keys.iter().filter_map(|(index, when)| (*when == at).then_some(*index));
+    if matches.any(|matched| matched == *index) {
+        (*index, Some(matches.next().unwrap_or(first)))
+    } else {
+        (first, None)
+    }
+}
+
+#[test]
+fn a_shared_cue_marker_cycles_on_click_and_drags_the_picked_cue() {
+    let keys = [(0, When::At(1.0)), (1, When::At(1.0)), (2, When::At(3.0))];
+    let pick = |index| KeyRef { lane: Lane::Cues, index };
+    assert_eq!(cue_pick(&keys, 0, keys[0].1, None), (0, None));
+    assert_eq!(cue_pick(&keys, 0, keys[0].1, Some(&pick(0))), (0, Some(1)));
+    assert_eq!(cue_pick(&keys, 0, keys[0].1, Some(&pick(1))), (1, Some(0)));
+    assert_eq!(cue_pick(&keys, 2, keys[2].1, Some(&pick(1))), (2, None));
 }
 
 /// The rows of `document`: its lanes, then its time scale and events, which are the simulation's.
@@ -673,21 +699,34 @@ impl Editor {
                     When::At(time) => (x_of(time) - at.x).abs() <= GRAB,
                     When::Span(from, to) => (x_of(from) - GRAB..=x_of(to) + GRAB).contains(&at.x),
                 };
-                let key =
-                    row.and_then(|row| row.keys.iter().find(|key| near(key)).copied()).zip(lane.clone());
+                let key = row
+                    .and_then(|row| {
+                        let mut hits = row.keys.iter().filter(|key| near(key));
+                        if row.lane == Some(Lane::Cues) {
+                            let distance = |when: When| (x_of(when.start()) - at.x).abs();
+                            let &(index, when) =
+                                hits.min_by(|a, b| distance(a.1).total_cmp(&distance(b.1)))?;
+                            let (index, cycle) =
+                                cue_pick(&row.keys, index, when, self.sequencer.selected.as_ref());
+                            Some((index, when, cycle))
+                        } else {
+                            hits.next().map(|&(index, when)| (index, when, None))
+                        }
+                    })
+                    .zip(lane.clone());
                 self.sequencer.held = Some(if at.x < ruler.min.x {
                     self.sequencer.lane = lane.or(self.sequencer.lane.take());
                     let at =
                         self.sequencer.picked_on.take().filter(|(on, _)| *on == id).and_then(|(_, at)| at);
                     self.sequencer.picked_on = Some((id, at));
                     Held::Nothing
-                } else if let Some(((index, when), lane)) = key {
+                } else if let Some(((index, when, cycle), lane)) = key {
                     let key = KeyRef { lane: lane.clone(), index };
                     self.sequencer.lane = Some(lane);
                     self.sequencer.selected = Some(key.clone());
                     self.sequencer.picked_on = Some((id, Some(when)));
                     let grab = frame_at(at.x) - i64::from(sequence::frame_of(when.start()));
-                    Held::Key { on: id, key, grab, begun: false }
+                    Held::Key { on: id, key, grab, begun: false, cycle }
                 } else {
                     Held::Playhead
                 });
@@ -695,8 +734,14 @@ impl Editor {
             Some(_) => {}
             // Let go: a drag's gesture ends.
             None => {
-                if let Some(Held::Key { begun: true, .. }) = self.sequencer.held.take() {
-                    asked.push(Command::End);
+                if let Some(Held::Key { key, begun, cycle, .. }) = self.sequencer.held.take() {
+                    if begun {
+                        asked.push(Command::End);
+                    } else if let Some(index) = cycle
+                        && self.sequencer.selected.as_ref() == Some(&key)
+                    {
+                        self.sequencer.selected = Some(KeyRef { index, ..key });
+                    }
                 }
             }
         }

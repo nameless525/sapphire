@@ -51,7 +51,6 @@ pub(super) const JOBS_FROM: usize = 12;
 /// One fighter's components for a frame, gathered from the world before any is posed.
 pub(super) struct Gathered<'f> {
     index: usize,
-    entity: Entity,
     /// Its ragdoll, while it falls or lies there (M6 A11).
     fall: Option<&'f mut RagdollDriver>,
     driver: Mut<'f, GraphDriver>,
@@ -171,13 +170,12 @@ impl FightShow {
 
         let mut gathered: Vec<Gathered<'_>> = reuse_list(std::mem::take(posing));
         for (entity, driver, render, figure, rig, _, levels) in graph_players.iter_mut(world) {
-            let Some(index) = (0..arena.fighter_count()).find(|&index| arena.entity(index) == entity) else {
+            let Some(index) = arena.place_of_entity(entity) else {
                 continue;
             };
             let fits = driver.fits(&render);
             gathered.push(Gathered {
                 index,
-                entity,
                 fall: None,
                 driver,
                 render,
@@ -191,8 +189,11 @@ impl FightShow {
         }
         gathered.sort_unstable_by_key(|fighter| fighter.index);
         for (entity, fall) in falls.held() {
-            if let Some(fighter) = gathered.iter_mut().find(|fighter| fighter.entity == entity) {
-                fighter.fall = Some(fall);
+            // A fighter without a graph leaves a gap in the sorted roster.
+            if let Some(index) = arena.place_of_entity(entity)
+                && let Ok(place) = gathered.binary_search_by_key(&index, |fighter| fighter.index)
+            {
+                gathered[place].fall = Some(fall);
             }
         }
 

@@ -88,6 +88,7 @@ use sapphire_camera::{CameraDirector, CameraFrame, CameraTuning, MAX_BYSTANDERS,
 use sapphire_colliders::{ArchivedColliderSet, ArchivedCookedShape, ColliderError, Group};
 use sapphire_core::debug_draw::{Color, Shape, Style};
 use sapphire_cues::Underfoot;
+use sapphire_ecs::bevy_ecs::entity::EntityHashMap;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
 use sapphire_gameplay::arena::{ArenaSpawns, SpawnPoint, cooked_colliders, profile, spawns};
@@ -1130,6 +1131,8 @@ impl WaterFollow {
 /// follow, in the order of their actors' IDs. Each frame walks them all, with no list to make.
 pub struct ArenaActors {
     fighters: Vec<StageFighter>,
+    /// Inverse of the roster for pose and fall queries. Evaluation order stays with `fighters`.
+    places: EntityHashMap<usize>,
     /// What the last step said of each of them, for what poses them to read. Nothing before a fight.
     /// Beside [`Self::fighters`] rather than in it, so a fight's cues can read it as it stands.
     seen: Vec<Option<ActorView>>,
@@ -1186,6 +1189,7 @@ impl ArenaActors {
         let warrior = StageFighter { root: Root::at(spawns.enemy), ..StageFighter::of(enemy) };
         Self {
             fighters: vec![character, warrior],
+            places: EntityHashMap::from([(player, 0), (warrior.entity, 1)]),
             seen: vec![None; 2],
             kinds: Vec::new(),
             shown: None,
@@ -1336,7 +1340,7 @@ impl ArenaActors {
 
     /// The place of the fighter `entity` draws, if one does.
     pub(crate) fn place_of_entity(&self, entity: Entity) -> Option<usize> {
-        self.fighters.iter().position(|fighter| fighter.entity == entity)
+        self.places.get(&entity).copied()
     }
 
     /// Says how far, in ticks, the fighters' graphs' clocks run ahead of their own under a timeline's hold,
@@ -1381,6 +1385,11 @@ impl ArenaActors {
     fn take_off(&mut self, place: usize) -> RosterChange {
         let fighter = self.fighters.remove(place);
         self.seen.remove(place);
+        // Rebuild after compaction, retaining capacity for later arrivals without tombstones.
+        self.places.clear();
+        for (place, fighter) in self.fighters.iter().enumerate() {
+            self.places.insert(fighter.entity, place);
+        }
         RosterChange::Left { warrior: fighter.entity }
     }
 
@@ -1392,6 +1401,7 @@ impl ArenaActors {
     /// Makes room for `more` to stand here, so their arrival allocates nothing here.
     pub(crate) fn reserve(&mut self, more: usize) {
         self.fighters.reserve(more);
+        self.places.reserve(more);
         self.seen.reserve(more);
     }
 
@@ -1424,6 +1434,7 @@ impl ArenaActors {
 
     /// Stands `warrior` on the stage for an actor [`Self::next_change`] named, where it stands now.
     pub(crate) fn stand(&mut self, warrior: ArenaEnemy, actor: ActorView) {
+        self.places.insert(warrior.warrior, self.fighters.len());
         self.fighters.push(StageFighter {
             root: Root::standing(actor.position, actor.yaw),
             signals: FighterSignals { cut: true, ..Default::default() },
@@ -3177,6 +3188,7 @@ mod tests {
         assert_eq!(actors.fighter_count(), 8);
         assert_eq!(actors.entity(1), first);
         for (place, &actor) in cast.iter().enumerate() {
+            assert_eq!(actors.place_of_entity(actors.entity(place)), Some(place));
             assert_eq!(actors.seen[place].map(|view| view.id), Some(actor), "at {place}");
             let spot = sim.actor(actor).expect("alive").position;
             assert!(actors.drawn(place, 1.0).w_axis.truncate().distance(spot) < 1e-5, "at {place}");
@@ -3188,6 +3200,10 @@ mod tests {
         follow_all(&mut actors, &mut world, &sim, &cast);
         assert_eq!(actors.fighter_count(), 7);
         assert_eq!(actors.entity(3), stays);
+        assert_eq!(actors.place_of_entity(leaving), None);
+        for place in 0..actors.fighter_count() {
+            assert_eq!(actors.place_of_entity(actors.entity(place)), Some(place));
+        }
         assert!(world.get_entity(leaving).is_err());
         assert_eq!(actors.blades().flatten().count(), 6);
         assert_eq!(actors.blades().next(), Some(None), "the player's isn't the stage's");

@@ -527,10 +527,27 @@ pub enum Reloaded {
     Unchanged,
 }
 
+/// Resolve a repository path or unique basename. Multiple consumers of one path share its edit.
+pub fn source_path<'a>(
+    origin: &str,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<Option<&'a str>, ReloadError> {
+    let mut found = None;
+    let file = sapphire_gameplay::replay::document_file_name(origin);
+    for path in paths {
+        if path == origin || (origin == file && sapphire_gameplay::replay::document_file_name(path) == file) {
+            if found.is_some_and(|other| other != path || path == file) {
+                return Err(ReloadError::Ambiguous { pushed: origin.to_owned() });
+            }
+            found = Some(path);
+        }
+    }
+    Ok(found)
+}
+
 /// A script's source, cooked as the cooker does it ([`cook`](crate::cook): the pinned compiler, then the scan)
 /// and bound on an attached host between steps, wherever a chunk of that file is bound, keeping each one's
-/// scope: what hot reload and live link bring (M3 L3). `source_name` is the file's name, which a host's
-/// chunk name must be (`=` and it), so an edit can't land on another script. The board and everything else
+/// scope: what hot reload and live link bring (M3 L3). Supply a repository path or unique filename. The board and everything else
 /// outside the VM stay, so the fight goes on from the same numbers with new decisions.
 ///
 /// # Errors
@@ -541,23 +558,19 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
     let Some(host) = sim.world().get_resource::<ScriptHost>() else {
         return Err(ReloadError::NoScript { pushed: source_name.to_owned() });
     };
-    let scopes: Vec<ScriptScope> = host
-        .bound
-        .iter()
-        .filter(|bound| bound.source_name() == source_name)
-        .map(|bound| bound.scope)
-        .collect();
-    if scopes.is_empty() {
+    let Some(resolved) = source_path(source_name, host.source_names())? else {
         let bound = host.source_names().collect::<Vec<_>>().join(", ");
         return Err(ReloadError::NotBound { pushed: source_name.to_owned(), bound });
-    }
+    };
+    let scopes: Vec<ScriptScope> =
+        host.bound.iter().filter(|bound| bound.source_name() == resolved).map(|bound| bound.scope).collect();
     let cooked = sapphire_bytecode::compile::cook(source).map_err(VmError::Cook)?;
     let chunk = chunk_hash(cooked.as_ref());
     if host.bound.iter().filter(|bound| scopes.contains(&bound.scope)).all(|bound| bound.chunk == chunk) {
         return Ok(Reloaded::Unchanged);
     }
     // Every one loads before any is bound, so a chunk that can't leaves all of them as they were.
-    let name = format!("={source_name}");
+    let name = format!("={resolved}");
     let loaded =
         scopes.iter().map(|&scope| host.load(scope, &cooked, &name)).collect::<Result<Vec<_>, _>>()?;
     let mut host = host_of_mut(sim);
@@ -573,6 +586,8 @@ pub fn reload(sim: &mut Simulation, source_name: &str, source: &str) -> Result<R
 pub enum ReloadError {
     #[error("{pushed}: this fight runs no script")]
     NoScript { pushed: String },
+    #[error("{pushed} names multiple scripts, specify a repository path")]
+    Ambiguous { pushed: String },
     /// `bound` is the file names of what's bound, joined by commas.
     #[error("{pushed} isn't a script this fight runs, which are {bound:?}")]
     NotBound { pushed: String, bound: String },
@@ -625,6 +640,15 @@ pub fn host_of_mut(sim: &mut Simulation) -> Mut<'_, ScriptHost> {
 mod tests {
     use super::*;
     use crate::cook;
+
+    #[test]
+    fn distinct_origins_require_a_path_and_shared_paths_stay_shared() {
+        let paths = ["a/action.luau", "b/action.luau", "a/action.luau"];
+        assert!(source_path("action.luau", paths.into_iter()).is_err());
+        assert_eq!(source_path(paths[0], paths.into_iter()).unwrap(), Some(paths[0]));
+        assert_eq!(source_path("action.luau", [paths[0], paths[0]].into_iter()).unwrap(), Some(paths[0]));
+        assert!(source_path("action.luau", ["action.luau", "action.luau"].into_iter()).is_err());
+    }
 
     #[test]
     fn finite_hooks_share_one_budget_and_receive_only_declared_arguments() {

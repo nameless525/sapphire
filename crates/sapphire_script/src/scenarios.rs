@@ -103,9 +103,9 @@ fn bind_its_scripts(document: &ScenarioDocument, sim: &mut Simulation) -> Result
     let first = scripts.first().map_or("", |script| script.file);
     let mut host = ScriptHost::new(Limits::default()).map_err(refused(first))?;
     for script in &scripts {
-        let cooked = newest(sim, script.file, script.source)?;
+        let cooked = newest(sim, script.path, script.source)?;
         let scope = ScriptScope::Kind(script.set);
-        host.bind_for(scope, &cooked, &format!("={}", script.file)).map_err(refused(script.file))?;
+        host.bind_for(scope, &cooked, &format!("={}", script.path)).map_err(refused(script.file))?;
     }
     attach(sim, host);
     Ok(())
@@ -131,7 +131,13 @@ fn bind_source(
 /// `file`'s source cooked: the newest edit of it if the fight is a live one's ([`ScriptEdits`]), or
 /// `source`, what this build holds.
 fn newest(sim: &Simulation, file: &str, source: &str) -> Result<CookedScript, ScenarioError> {
-    let edit = sim.world().get_resource::<ScriptEdits>().and_then(|edits| edits.source(file));
+    let edit = sim.world().get_resource::<ScriptEdits>().and_then(|edits| {
+        edits.source(file).or_else(|| {
+            let name = sapphire_gameplay::replay::document_file_name(file);
+            let unique = crate::host::source_path(name, SOURCES.iter().copied()).ok()??;
+            (unique == file).then(|| edits.source(name)).flatten()
+        })
+    });
     cook(edit.unwrap_or(source)).map_err(refused(file))
 }
 
@@ -218,7 +224,7 @@ fn skirmish() -> &'static Scenario {
 /// ([`ScriptEdits`]).
 fn arena_scripted(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let cast = skirmish().set_up(sim)?;
-    bind_source(sim, ARENA_SCRIPTED_FILE, ARENA_SCRIPTED, Some(ARENA_SCRIPTED_BEAT))?;
+    bind_source(sim, ARENA_SCRIPTED_PATH, ARENA_SCRIPTED, Some(ARENA_SCRIPTED_BEAT))?;
     Ok(cast)
 }
 
@@ -229,7 +235,7 @@ fn dialogue_flag(sim: &mut Simulation) -> Result<Vec<ActorId>, ScenarioError> {
     let asset = sapphire_gameplay::replay::document::id_of("content/dialogue/ward_guide.dialogue.ron")?;
     sim.add_dialogue_asset(ward_guide().simulation, Some(asset))
         .expect("the committed dialogue's effects are valid: a test holds it");
-    bind_source(sim, DIALOGUE_FLAG_FILE, DIALOGUE_FLAG, Some(DIALOGUE_FLAG_BEAT))?;
+    bind_source(sim, DIALOGUE_FLAG_PATH, DIALOGUE_FLAG, Some(DIALOGUE_FLAG_BEAT))?;
     Ok(cast)
 }
 

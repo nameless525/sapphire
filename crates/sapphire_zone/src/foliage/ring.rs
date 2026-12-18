@@ -2,7 +2,7 @@
 //! [`CHUNK_SIZE`] metres a side (a scatter set's chunks), placed at run time from its foliage document rather
 //! than cooked.
 //!
-//! A chunk's clumps are [`place_grass`]'s for each grass rule, in the rules' order, over the chunk's square
+//! A chunk's clumps are [`super::place_grass`]'s for each grass rule, in the rules' order, over the chunk's square
 //! ([`chunk_region`]): every candidate is keyed by its rule and its lattice square of the zone's space, never by
 //! the chunk, the cell, the ring or what was placed before, so a chunk is the same however and whenever it's
 //! reached, and on however many threads. Where the zone has terrain, a plant stands on its height field
@@ -13,13 +13,13 @@
 //! The ring itself (which chunks, how many a frame, when one goes) is `sapphire_world::field`'s; the stage runs
 //! each chunk on the jobs pool.
 
-use super::place::{Cover, Ground, GroundPoint, Placed, Region, place_grass};
+use super::place::{Cover, Ground, GroundPoint, Placed, Region, place_grass_limited};
 use super::{CHUNK_SIZE, FoliageDocument, Surroundings};
 use crate::terrain::{ArchivedCookedTerrainField, ArchivedTerrainTile, CookedTerrainField};
 
 /// The most clumps one chunk may hold: four grass rules' worth of a full chunk at the densest grass the
 /// document allows (256 m² at [`MAX_GRASS_PER_M2`](super::MAX_GRASS_PER_M2), 64 a m², is 16,384 a rule). A
-/// document with more rules that dense has its chunk's clumps past this left out.
+/// chunk stops here at full density, before thinning for the tier.
 pub const MAX_CHUNK_CLUMPS: usize = 1 << 16;
 
 /// The chunk `(x, z)`'s square: `x · 16` to `(x + 1) · 16` metres in X, likewise in Z, as
@@ -48,10 +48,28 @@ pub fn place_grass_chunk(
 ) {
     out.clear();
     let region = chunk_region(chunk);
+    // Skip ground tests for thinned candidates whenever even the full lattice fits. Include
+    // the partial squares at both edges and the previous square for rounded boundary points.
+    let side_bound = (CHUNK_SIZE * super::MAX_GRASS_PER_M2.sqrt()).ceil() as usize + 3;
+    let limited = foliage.grass.len() > MAX_CHUNK_CLUMPS / (side_bound * side_bound);
+    let mut left = MAX_CHUNK_CLUMPS;
     for rule in 0..foliage.grass.len() {
-        place_grass(foliage, rule, ground, cover, around, region, share, near, out);
+        place_grass_limited(
+            foliage,
+            rule,
+            ground,
+            cover,
+            around,
+            region,
+            share,
+            near,
+            out,
+            limited.then_some(&mut left),
+        );
+        if left == 0 {
+            break;
+        }
     }
-    out.truncate(MAX_CHUNK_CLUMPS);
 }
 
 /// A terrain's ground at `(x, z)` from `height_at`, its field of samples `spacing` apart: its height there, and a

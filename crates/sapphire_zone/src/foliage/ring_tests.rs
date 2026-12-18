@@ -208,3 +208,90 @@ fn a_ramp_keeps_its_slope_at_an_edge_or_hole() {
     }
     assert_eq!(terrain_point(1.0, ramp, 4.0, 0.0).unwrap().normal, [0.0, 2.0, -2.0]);
 }
+
+fn dense_grass() -> FoliageDocument {
+    let mut foliage = grove();
+    foliage.rules.clear();
+    let grass = &mut foliage.grass[0];
+    grass.cluster = None;
+    grass.avoid.clear();
+    grass.per_m2 = MAX_GRASS_PER_M2;
+    foliage.check().expect("dense grass");
+    foliage
+}
+
+fn dense_chunk(foliage: &FoliageDocument, x: i32, share: f32) -> Vec<Placed> {
+    let mut out = vec![];
+    place_grass_chunk(
+        foliage,
+        &flat_ground,
+        &full_cover,
+        &Surroundings::default(),
+        [x, 0],
+        share,
+        &[],
+        &mut out,
+    );
+    out
+}
+
+fn flat_ground(_: f32, _: f32) -> Option<GroundPoint> {
+    Some(GroundPoint { height: 0.0, normal: [0.0, 1.0, 0.0] })
+}
+
+fn full_cover(_: f32, _: f32) -> Option<[u8; 2]> {
+    Some([255, 1])
+}
+
+#[test]
+fn grass_rounded_onto_a_chunk_boundary_is_placed_once() {
+    let mut foliage = dense_grass();
+    for density in [64.0, 37.0, 0.01] {
+        foliage.grass[0].per_m2 = density;
+        for x in [192, -900, 900] {
+            let region = Region { min: chunk_region([x, 0]).min, max: chunk_region([x + 1, 0]).max };
+            let mut all = vec![];
+            place_grass(
+                &foliage,
+                0,
+                &flat_ground,
+                &full_cover,
+                &Surroundings::default(),
+                region,
+                1.0,
+                &[],
+                &mut all,
+            );
+            let mut split = dense_chunk(&foliage, x, 1.0);
+            split.extend(dense_chunk(&foliage, x + 1, 1.0));
+            assert_eq!(split.iter().map(|p| p.id).collect::<BTreeSet<_>>().len(), split.len());
+            split.sort_unstable_by_key(|p| p.id);
+            all.sort_unstable_by_key(|p| p.id);
+            assert_eq!(all.len(), split.len());
+            assert!(all.iter().map(bits).eq(split.iter().map(bits)));
+        }
+    }
+}
+
+#[test]
+fn grass_tiers_remain_nested_at_the_chunk_cap() {
+    let mut foliage = dense_grass();
+    let rule = foliage.grass.pop().expect("one rule");
+    for index in 1..=5 {
+        foliage.grass.push(GrassRule { name: format!("patch{index}"), ..rule.clone() });
+        if index < 4 {
+            continue;
+        }
+        foliage.check().expect("dense rules");
+        let mut previous = dense_chunk(&foliage, 0, 1.0).iter().map(bits).collect::<BTreeSet<_>>();
+        assert!(previous.len() <= MAX_CHUNK_CLUMPS);
+        if index == 5 {
+            assert_eq!(previous.len(), MAX_CHUNK_CLUMPS);
+        }
+        for share in [0.75, 0.5, 0.25] {
+            let current = dense_chunk(&foliage, 0, share).iter().map(bits).collect::<BTreeSet<_>>();
+            assert!(current.is_subset(&previous) && current.len() < previous.len());
+            previous = current;
+        }
+    }
+}

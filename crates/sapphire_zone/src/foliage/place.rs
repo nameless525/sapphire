@@ -161,7 +161,9 @@ pub fn place_rules(
             let [u, v] = draws.jitter;
             let at =
                 [(x as f32 + 0.5 + JITTER * (u - 0.5)) * side, (z as f32 + 0.5 + JITTER * (v - 0.5)) * side];
-            if let Some(plant) = judge.plant(x, z, at, &draws, (chance, 1.0), true, ground) {
+            if draws.keep < judge.chance(at, chance)
+                && let Some(plant) = judge.plant(x, z, at, &draws, true, ground)
+            {
                 kept.push(plant);
             }
         });
@@ -216,26 +218,67 @@ pub fn place_grass(
     near: &[Placed],
     out: &mut Vec<Placed>,
 ) {
+    place_grass_limited(foliage, rule, ground, cover, around, region, share, near, out, None);
+}
+
+/// With a limit, count full-density plants before thinning so all tiers stop at the same candidate.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_grass_limited(
+    foliage: &FoliageDocument,
+    rule: usize,
+    ground: &impl Ground,
+    cover: &impl Cover,
+    around: &Surroundings,
+    region: Region,
+    share: f32,
+    near: &[Placed],
+    out: &mut Vec<Placed>,
+    mut remaining: Option<&mut usize>,
+) {
     let grass = &foliage.grass[rule];
     let judge = Judge::new(foliage, &grass.view(), near, around);
     let side = 1.0 / grass.per_m2.sqrt();
-    for_each_square(region, side, |x, z| {
-        let draws = judge.draws(x, z);
-        let [u, v] = draws.jitter;
-        let at = [(x as f32 + u) * side, (z as f32 + v) * side];
-        if !region.holds(at[0], at[1]) {
-            return;
-        }
-        let plant = match cover.at(at[0], at[1]) {
-            None => judge.plant(x, z, at, &draws, (1.0, share), true, ground),
-            Some([density, layer]) if judge.layers_on.contains(&layer) => {
-                // 255 is exactly 1: full cover keeps every candidate, as the outlines do.
-                judge.plant(x, z, at, &draws, (f32::from(density) / 255.0, share), false, ground)
+    // A jittered point in the previous square can round up to the boundary. Only visit
+    // that extra square if its upper edge can reach us, especially for sparse grass.
+    let squares = |axis: usize| {
+        let low = (region.min[axis] / side).floor() as i32;
+        let high = (region.max[axis] / side).floor() as i32;
+        let first = if low as f32 * side >= region.min[axis] { low.saturating_sub(1) } else { low };
+        first..=high
+    };
+    for z in squares(1) {
+        for x in squares(0) {
+            let draws = judge.draws(x, z);
+            let [u, v] = draws.jitter;
+            let at = [(x as f32 + u) * side, (z as f32 + v) * side];
+            if !region.holds(at[0], at[1]) {
+                continue;
             }
-            Some(_) => None,
-        };
-        out.extend(plant);
-    });
+            let (chance, outlined) = match cover.at(at[0], at[1]) {
+                None => (1.0, true),
+                Some([density, layer]) if judge.layers_on.contains(&layer) => {
+                    (f32::from(density) / 255.0, false)
+                }
+                Some(_) => continue,
+            };
+            let chance = judge.chance(at, chance);
+            let keep = draws.keep < chance * share;
+            if draws.keep >= chance || (!keep && remaining.is_none()) {
+                continue;
+            }
+            if let Some(plant) = judge.plant(x, z, at, &draws, outlined, ground) {
+                if keep {
+                    out.push(plant);
+                }
+                if let Some(left) = remaining.as_deref_mut() {
+                    *left -= 1;
+                    if *left == 0 {
+                        return;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The cell `cell`'s scatter set: every plant `foliage`'s rules place whose root is in it on `grid` of a zone
@@ -375,27 +418,25 @@ impl<'a> Judge<'a> {
         Draws { jitter: [unit(first), unit(first >> 32)], keep: unit(second), look: (second >> 32) as u32 }
     }
 
-    /// The plant the candidate of square `(x, z)` at `at` makes, if its draws keep it against `chance` and, if
-    /// `outlined`, it stands inside one of its layers' outlines. `share` of what the chance keeps stays (M6 G11): it
-    /// multiplies the chance once its noise has raised it and it's held to 1, so half the share is half the plants
-    /// where the noise keeps every one too.
-    #[allow(clippy::too_many_arguments)]
+    /// Apply the tier's share after clamping, including where noise raises the chance past one.
+    fn chance(&self, at: [f32; 2], chance: f32) -> f32 {
+        let factor = self.cluster.map_or(1.0, |(stream, scale, contrast)| {
+            1.0 - contrast + contrast * 2.0 * noise(stream, scale, at[0], at[1])
+        });
+        (chance * factor).min(1.0)
+    }
+
+    /// The plant a retained candidate makes if the ground and surroundings allow it.
     fn plant(
         &self,
         x: i32,
         z: i32,
         at: [f32; 2],
         draws: &Draws,
-        (chance, share): (f32, f32),
         outlined: bool,
         ground: &impl Ground,
     ) -> Option<Placed> {
-        let factor = self.cluster.map_or(1.0, |(stream, scale, contrast)| {
-            1.0 - contrast + contrast * 2.0 * noise(stream, scale, at[0], at[1])
-        });
-        if draws.keep >= (chance * factor).min(1.0) * share
-            || (outlined && !self.layers.iter().any(|layer| inside(layer, at)))
-        {
+        if outlined && !self.layers.iter().any(|layer| inside(layer, at)) {
             return None;
         }
         let point = ground.at(at[0], at[1])?;

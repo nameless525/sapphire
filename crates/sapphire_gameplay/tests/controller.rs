@@ -1877,3 +1877,29 @@ fn a_body_over_the_nature_zones_cut_falls_into_its_pit_and_stays_there() {
     assert!(beside.feet().y > pit.rim() - 1.0, "{}", beside.feet());
     assert_eq!(beside.mode(), GroundMode::Grounded);
 }
+
+#[test]
+fn a_steep_corner_beside_a_level_floor_cannot_lift_the_feet() {
+    let x = 0.3 * (1.0_f32 - 0.05 * 0.05).sqrt();
+    let y = 0.31 - 0.3 * 0.05 - 0.00005;
+    assert!(Vec2::new(x, 0.31 - y).length() > 0.3);
+    let block = solid(1, Vec3::new(x, 0.0, -2.0), Vec3::new(2.0, y, 2.0));
+    let mut rig = Rig::new(vec![floor(0), block], Vec3::ZERO);
+    rig.state.mode = GroundMode::Grounded;
+    rig.stick(Vec2::ZERO);
+    assert_eq!(rig.mode(), GroundMode::Grounded);
+    assert!(!rig.state.events.pushed_out);
+    assert!(rig.feet().y.abs() < 0.001);
+}
+
+#[test]
+fn a_held_ledge_restores_the_original_ground_normal() {
+    let top = solid(0, Vec3::new(-2.0, -1.0, -2.0), Vec3::new(0.5, 0.0, 2.0));
+    let mut rig = Rig::new(vec![top, slope(1, 0.5, 0.0, 30.0, 0.8)], Vec3::ZERO).settled();
+    let normal = rig.state.ground_normal;
+    rig.drive(ControllerDrive::strike(Vec3::X * 3.0));
+    assert!(rig.state.events.ledge_held);
+    assert_eq!(rig.state.ground_normal, normal);
+    rig.drive(ControllerDrive::strike(Vec3::X * 0.1));
+    assert!((rig.feet().x - 0.1).abs() < 0.0001);
+}

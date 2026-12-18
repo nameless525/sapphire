@@ -171,8 +171,12 @@ pub(super) fn step_counting(
         GroundMode::Sliding | GroundMode::Airborne => travel + root,
     };
 
+    let starting_normal = state.ground_normal;
     tick.slide(state, motion, drive.mode == MovementMode::Free)?;
     tick.settle(state, &drive, start, fall_speed)?;
+    if state.events.ledge_held {
+        state.ground_normal = starting_normal;
+    }
     if gliding && state.mode != GroundMode::Airborne {
         // Down on the ground, or on a slope too steep to stand on: the glide is over.
         glide::drop(state);
@@ -611,6 +615,15 @@ impl Tick<'_> {
         Ok(match ray {
             Some(ray) if self.profile.walkable(ray.normal) => {
                 if ray.distance <= (p.radius + reach(ray.normal)) / ray.normal.y {
+                    // A steep side contact bounds downward travel, but cannot lift us by
+                    // projecting the skin along an almost horizontal normal. The supporting
+                    // plane sets the resting height. Walkable step lips keep their own skin.
+                    let drop = if self.profile.walkable(hit.normal) {
+                        drop
+                    } else {
+                        let supported = ray.distance - (p.radius + p.skin) / ray.normal.y;
+                        supported.min(drop.max(0.0))
+                    };
                     Footing::Ground { normal: ray.normal, drop }
                 } else {
                     Footing::Nothing

@@ -1,7 +1,7 @@
 //! [`TimeControls`]: pause, single-step and speed for the world clock (spec §5.20), through its
 //! time-scale stack.
 
-use sapphire_time::{NORMAL_SPEED, ScaleHandle, ScaleSource, ScaledClock};
+use sapphire_time::{NORMAL_SPEED, ScaleHandle, ScaleSource, ScaledClock, TimeScale};
 
 /// The speeds the time panel offers, in per-mille.
 pub const SPEEDS: [u32; 7] = [50, 100, 250, 500, 1000, 2000, 4000];
@@ -23,7 +23,7 @@ pub struct TimeControls {
     steps: u32,
     /// The scale this pushed, and its factor.
     applied: Option<(ScaleHandle, u32)>,
-    /// A push failed because the clock's stack was full (a bug elsewhere: a scale never popped).
+    /// The last attempt to apply the requested scale was blocked.
     stack_full: bool,
 }
 
@@ -71,6 +71,13 @@ impl TimeControls {
         self.stack_full
     }
 
+    /// Forget ownership when discarding a world. The next [`Self::before_fixed_step`] applies
+    /// the requested state to the new clock. Use [`Self::release`] instead if keeping the old world.
+    pub fn world_replaced(&mut self) {
+        self.applied = None;
+        self.stack_full = false;
+    }
+
     /// Brings the clock's debug scale in line with the controls for the step about to run.
     pub fn before_fixed_step(&mut self, clock: &mut ScaledClock) {
         let wanted = match (self.paused, self.steps) {
@@ -91,6 +98,11 @@ impl TimeControls {
     }
 
     fn apply(&mut self, clock: &mut ScaledClock, per_mille: u32) {
+        self.stack_full = false;
+        // A removed entry or a stale handle must neither suppress a retry nor pop a different scale.
+        self.applied = self.applied.filter(|&(handle, factor)| {
+            clock.has_scale(handle, TimeScale { source: ScaleSource::Debug, per_mille: factor })
+        });
         let current = self.applied.map_or(NORMAL_SPEED, |(_, factor)| factor);
         if per_mille == current {
             return;
@@ -109,7 +121,7 @@ impl TimeControls {
 
 #[cfg(test)]
 mod tests {
-    use sapphire_time::{SimDuration, SimTime, TimeScale};
+    use sapphire_time::{SimDuration, SimTime};
 
     use super::*;
 
@@ -165,6 +177,26 @@ mod tests {
     }
 
     #[test]
+    fn a_replacement_world_keeps_its_own_pause() {
+        let mut controls = TimeControls::default();
+        controls.set_speed(500);
+        controls.before_fixed_step(&mut ScaledClock::new());
+        let mut clock = ScaledClock::new();
+        clock.push_scale(ScaleSource::Gameplay, 0).unwrap();
+        controls.release(&mut clock);
+        assert!(clock.is_stopped());
+        controls.before_fixed_step(&mut clock);
+        assert_eq!(clock.scales().len(), 2);
+        clock.remove_source(ScaleSource::Debug);
+        controls.before_fixed_step(&mut clock);
+        assert_eq!(clock.scales().len(), 2);
+        controls.world_replaced();
+        let mut next = ScaledClock::new();
+        controls.before_fixed_step(&mut next);
+        assert_eq!(next.effective_scale(), 0.5);
+    }
+
+    #[test]
     fn a_full_stack_is_reported_not_fatal() {
         let (mut controls, mut clock) = (TimeControls::default(), ScaledClock::new());
         for _ in 0..ScaledClock::SCALE_CAPACITY {
@@ -173,5 +205,14 @@ mod tests {
         controls.set_paused(true);
         tick(&mut controls, &mut clock, 1);
         assert!(controls.stack_full() && !clock.is_stopped());
+        controls.set_paused(false);
+        controls.before_fixed_step(&mut clock);
+        assert!(!controls.stack_full());
+        controls.set_paused(true);
+        controls.before_fixed_step(&mut clock);
+        assert!(controls.stack_full());
+        clock.remove_source(ScaleSource::Gameplay);
+        controls.before_fixed_step(&mut clock);
+        assert!(!controls.stack_full() && clock.is_stopped());
     }
 }

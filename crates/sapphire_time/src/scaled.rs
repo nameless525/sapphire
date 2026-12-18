@@ -67,8 +67,15 @@ impl ScaledClock {
         self.scales.push(source, per_mille)
     }
 
+    /// Whether this world still has exactly the entry a caller remembers pushing.
+    /// Like [`ScaleHandle`] itself this check is scoped to one world.
+    #[must_use]
+    pub fn has_scale(&self, handle: ScaleHandle, scale: TimeScale) -> bool {
+        self.scales.contains(handle, scale)
+    }
+
     /// Removes the scale `handle` refers to, wherever it sits in the stack. Returns `None` if it
-    /// was already removed, or (failing a debug assertion) if another clock issued `handle`.
+    /// was already removed, or (failing a debug assertion) if another clock in this world issued `handle`.
     pub fn pop_scale(&mut self, handle: ScaleHandle) -> Option<TimeScale> {
         self.scales.pop(handle)
     }

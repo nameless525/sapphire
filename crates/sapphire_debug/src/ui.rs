@@ -1742,7 +1742,7 @@ fn time_controls(ui: &mut Ui, time: &mut TimeControls, clock: &ScaledClock) {
         format!("Scales: {}", scales.join(", "))
     });
     if time.stack_full() {
-        ui.colored_label(OVER, "The world clock's scale stack is full: a scale was pushed and never popped.");
+        ui.colored_label(OVER, "The clock had no free slot for the requested time scale.");
     }
 }
 

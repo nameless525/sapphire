@@ -65,7 +65,9 @@ impl ClockId {
 /// Identifies a pushed scale so exactly that entry can be popped later, whatever was pushed
 /// after it.
 ///
-/// A handle remembers the clock that issued it. Popping it on any other clock (including a
+/// Handles belong to one world. Discard them when replacing that world. Independent worlds
+/// start the same deterministic ID sequence, and a cloned clock inherits its handles.
+/// Within a world, popping a handle on another clock (including a
 /// clock created later for a respawned entity) returns `None` and fails a debug assertion,
 /// because it is always a caller bug. Popping a handle whose scale is already gone (popped, or
 /// removed with `remove_source`) quietly returns `None`.
@@ -120,6 +122,10 @@ impl<const N: usize> ScaleStack<N> {
         self.len += 1;
         self.factor = apply_per_mille(self.factor, per_mille);
         Ok(handle)
+    }
+
+    pub(crate) fn contains(&self, handle: ScaleHandle, scale: TimeScale) -> bool {
+        self.entries[..self.len].contains(&Some((handle, scale)))
     }
 
     pub(crate) fn pop(&mut self, handle: ScaleHandle) -> Option<TimeScale> {

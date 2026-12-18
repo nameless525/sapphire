@@ -204,6 +204,7 @@ photo-distance-middle = ふつう
 photo-distance-far = 遠い
 photo-focus = ピント
 photo-focus-off = なし
+photo-focus-unavailable = この画質では使用不可
 photo-focus-character = 人物
 photo-focus-background = 奥
 photo-look = 色調

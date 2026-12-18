@@ -176,9 +176,7 @@ impl fmt::Display for Build {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
             Kind::Release => write!(f, "build {} (main at {})", self.number, short(&self.commit)),
-            Kind::Dev(_) => {
-                write!(f, "DEV build {} ({}, not a commit of main's)", self.number, short(&self.commit))
-            }
+            Kind::Dev(ref why) => write!(f, "DEV build {} ({}) — {why}", self.number, short(&self.commit)),
         }
     }
 }
@@ -241,6 +239,7 @@ mod tests {
             assert!(matches!(&build.kind, Kind::Dev(reason) if reason.contains(why)));
             assert_eq!(build.id("0.4.0"), "0.4.0+4123.dev.1a2b3c4");
             assert!(build.to_string().starts_with("DEV build 4123"));
+            assert!(build.to_string().contains(why));
         }
     }
 

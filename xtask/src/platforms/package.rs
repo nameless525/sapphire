@@ -72,6 +72,14 @@ impl Target {
         }
     }
 
+    fn check_arch(self, arch: &str) -> anyhow::Result<()> {
+        ensure!(
+            self != Self::Linux || arch == "x86_64",
+            "the Linux Steam package needs an x86_64 host, found {arch}"
+        );
+        Ok(())
+    }
+
     fn cook(self) -> Cook {
         match self {
             Self::Ios | Self::IosSim | Self::Android => Cook::Mobile,
@@ -127,12 +135,13 @@ pub fn package(target: Target, out: &Path, dev: bool, release: Option<&Release>)
         "a {target} package builds on {} only, not {host}",
         target.hosts().join(" or ")
     );
+    target.check_arch(std::env::consts::ARCH)?;
     let app = App::load(GAME)?;
     let build = Build::for_package(dev)?;
     let out = prepare(out, build.number, release)?;
     eprintln!("packaging {} {} for {target}: {build}", app.package, app.version);
-    if let Kind::Dev(why) = &build.kind {
-        eprintln!("warning: a DEV package, for no store: {why}");
+    if matches!(build.kind, Kind::Dev(_)) {
+        eprintln!("warning: a DEV package, for no store");
     }
     if app.placeholder {
         eprintln!(
@@ -540,6 +549,9 @@ mod tests {
 
     #[test]
     fn package_preparation_resolves_output_and_checks_the_enclosing_build() {
+        Target::Linux.check_arch("x86_64").unwrap();
+        assert!(Target::Linux.check_arch("aarch64").is_err());
+        Target::Android.check_arch("aarch64").unwrap();
         let relative = Path::new("target/exports with spaces");
         let absolute = std::env::current_dir().unwrap().join(relative);
         for out in [relative, absolute.as_path()] {

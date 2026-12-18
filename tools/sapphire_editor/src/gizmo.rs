@@ -170,14 +170,22 @@ impl Gizmo {
     /// How long the arrows are at `origin` as `camera` sees it.
     #[must_use]
     pub fn length_at(origin: Vec3, camera: &ViewCamera) -> f32 {
-        origin.distance(camera.eye()).max(0.5) * Self::SHARE_OF_DISTANCE
+        Self::length_from(origin, camera.eye())
+    }
+
+    pub(crate) fn length_from(origin: Vec3, eye: Vec3) -> f32 {
+        origin.distance(eye).max(0.5) * Self::SHARE_OF_DISTANCE
     }
 
     /// Three arrows along the zone's axes at `origin` as `camera` sees it: the gizmo of anything with a position,
     /// in [`GizmoMode::Move`] with [`Axes::World`].
     #[must_use]
     pub fn at(origin: Vec3, camera: &ViewCamera) -> Self {
-        let length = Self::length_at(origin, camera);
+        Self::arrows_from(origin, camera.eye())
+    }
+
+    pub(crate) fn arrows_from(origin: Vec3, eye: Vec3) -> Self {
+        let length = Self::length_from(origin, eye);
         let handles = Axis::ALL
             .into_iter()
             .map(|axis| (Handle::Move(axis), Spot::Arrow(origin + axis.direction() * length)))

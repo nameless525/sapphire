@@ -522,15 +522,19 @@ impl ShotMarks {
     /// The marks of `key` as `camera` sees them, in a frame of `aspect`, its focus on a role aiming at `role_head`.
     #[must_use]
     pub fn of(key: CameraKey, camera: &ViewCamera, aspect: f32, role_head: Option<Vec3>) -> Self {
+        Self::from_eye(key, camera.eye(), aspect, role_head)
+    }
+
+    fn from_eye(key: CameraKey, pilot: Vec3, aspect: f32, role_head: Option<Vec3>) -> Self {
         let (eye, look_at) = (Vec3::from(key.eye), Vec3::from(key.look_at));
         let forward = (look_at - eye).normalize_or(Vec3::NEG_Z);
-        let mut arrows = vec![Gizmo::at(look_at, camera)];
+        let mut arrows = vec![Gizmo::arrows_from(look_at, pilot)];
         let (mut distance, mut head) = (None, None);
         match key.focus.as_ref().map(|focus| &focus.on) {
-            Some(FocusOn::Point(point)) => arrows.push(Gizmo::at(Vec3::from(*point), camera)),
+            Some(FocusOn::Point(point)) => arrows.push(Gizmo::arrows_from(Vec3::from(*point), pilot)),
             Some(FocusOn::Distance(far)) => {
                 let ball = eye + forward * *far;
-                distance = Some((ball, Gizmo::length_at(ball, camera) * 0.08));
+                distance = Some((ball, Gizmo::length_from(ball, pilot) * 0.08));
             }
             Some(FocusOn::Role(_)) => head = role_head,
             None => {}
@@ -1075,6 +1079,14 @@ impl GraphSource {
 }
 
 impl ViewportPane {
+    /// The pilot needs the frame's motion before sizing its key's marks.
+    fn take_motion(&mut self) -> Option<(Vec2, f32)> {
+        let dragged = std::mem::take(&mut self.dragged);
+        let scrolled = std::mem::take(&mut self.scrolled);
+        (dragged != egui::Vec2::ZERO || scrolled != 0.0)
+            .then_some((Vec2::new(dragged.x, dragged.y), scrolled))
+    }
+
     /// What the viewport's graph-posed character's graph did as of the last frame drawn, if one played a graph.
     #[must_use]
     pub fn graph_snapshot(&self) -> Option<&sapphire_anim::GraphSnapshot> {
@@ -2068,10 +2080,14 @@ impl StageView {
         };
         let aspect = size.0 as f32 / size.1 as f32;
         // From the key the pilot starts at, this timeline's: its eye, its look-at and its field of view.
-        let view = match self.pilot {
+        let mut view = match self.pilot {
             Some((piloted, view)) if piloted == id => view,
-            _ => self.pilot.insert((id, OutsideView::of_key(&held))).1,
+            _ => OutsideView::of_key(&held),
         };
+        if let Some((drag, scroll)) = pane.take_motion() {
+            view.moved(drag, scroll);
+        }
+        self.pilot = Some((id, view));
         // And its roll, about the pilot's own view as the arena's director turns a timeline's:
         // `sapphire_sequencer::shake_roll`, from the upright the stage's camera looks with.
         let roll = sapphire_sequencer::shake_roll(sapphire_sequencer::looking(
@@ -2080,12 +2096,12 @@ impl StageView {
             held.roll_degrees,
         ));
         let show = &mut stage.show;
-        let marks = key.zip(pane.camera).map(|((_, key), camera)| {
+        let marks = key.map(|(_, key)| {
             let role = key.focus.as_ref().and_then(|focus| match &focus.on {
                 FocusOn::Role(role) => show.fight.show.role_head(role),
                 _ => None,
             });
-            ShotMarks::of(key, &camera, aspect, role)
+            ShotMarks::from_eye(key, view.eye(), aspect, role)
         });
         if marks.is_some() {
             sapphire_core::debug_draw::set_enabled(true);
@@ -2145,29 +2161,24 @@ impl StageView {
     /// Takes what a person did to the view.
     fn look(&mut self, pane: &mut ViewportPane, (width, height): (u32, u32)) {
         let Some(stage) = &mut self.stage else { return };
-        let (dragged, scrolled) = (std::mem::take(&mut pane.dragged), std::mem::take(&mut pane.scrolled));
-        // Over a timeline, its camera is the view, unless it's the pilot's (M6 T16b).
-        let piloting = self.sequenced.is_some() && self.pilot.is_some();
-        if (self.sequenced.is_some() && !piloting) || self.screened {
+        let motion = pane.take_motion();
+        let back = std::mem::take(&mut pane.back_to_game);
+        // A timeline's pilot already consumed its motion before sizing the shot marks.
+        if self.sequenced.is_some() || self.screened {
             return;
         }
-        if std::mem::take(&mut pane.back_to_game) && !self.zoned && !piloting {
+        if back && !self.zoned {
             stage.show.outside = None;
             self.settling = SETTLING_FRAMES;
         }
-        if dragged == egui::Vec2::ZERO && scrolled == 0.0 {
-            return;
-        }
+        let Some((dragged, scrolled)) = motion else { return };
         let aspect = width as f32 / height as f32;
         let outside = match stage.show.outside {
             Some(view) => view,
             None => OutsideView::of(&stage.scene.camera().camera_data(aspect)),
         };
         let outside = stage.show.outside.insert(outside);
-        outside.moved(Vec2::new(dragged.x, dragged.y), scrolled);
-        if let Some((_, view)) = self.pilot.as_mut().filter(|_| piloting) {
-            *view = *outside;
-        }
+        outside.moved(dragged, scrolled);
         self.settling = SETTLING_FRAMES;
     }
 
@@ -2684,6 +2695,30 @@ mod tests {
                 assert!(ndc.distance(expected) < 3e-3, "roll {roll}: {corner} is at {ndc}, not {expected}");
             }
         }
+    }
+
+    #[test]
+    fn a_dolly_sizes_the_marks_from_the_pilots_new_eye() {
+        let key = CameraKey {
+            at: 0.0,
+            eye: [0.0, 0.0, 10.0],
+            look_at: [0.0; 3],
+            roll_degrees: 0.0,
+            fov_degrees: 35.0,
+            ease: sapphire_timeline::Ease::Cut,
+            focus: None,
+        };
+        let mut pane = ViewportPane { scrolled: 350.0, ..ViewportPane::default() };
+        let mut view = OutsideView::of_key(&key);
+        let before = ShotMarks::from_eye(key.clone(), view.eye(), 1.6, None);
+        let (drag, scroll) = pane.take_motion().expect("dolly");
+        view.moved(drag, scroll);
+        let after = ShotMarks::from_eye(key.clone(), view.eye(), 1.6, None);
+        assert!(pane.take_motion().is_none(), "movement taken once");
+        let camera = OrbitCamera::shot(view.focus, view.yaw, view.pitch, view.distance, view.fov_y);
+        let next = ShotMarks::of(key, &ViewCamera::of(&camera.camera_data(1.6)), 1.6, None);
+        assert!(after.arrows[0].length < before.arrows[0].length * 0.51);
+        assert_eq!(after, next);
     }
 
     /// A key from a pilot's view nobody moved (M6 T16b) is the key it started from, to the bit, for a vista's look-at

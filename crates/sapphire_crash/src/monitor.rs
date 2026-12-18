@@ -243,21 +243,38 @@ impl Drop for MonitorCapture {
     fn drop(&mut self) {
         // Detach first, so no crash request can reach a monitor that is shutting down.
         // The private socket directory, if any, outlives the server.
-        let _socket = lock_link().take().map(|link| link.socket);
+        let socket = lock_link().take().map(|link| link.socket);
         // Closing the lifeline tells the monitor to exit.
         self.lifeline = None;
         let monitor = self.monitor.get_mut().unwrap_or_else(|poison| poison.into_inner());
+        Self::shutdown(monitor, socket);
+    }
+}
+
+impl MonitorCapture {
+    fn shutdown(monitor: &mut Child, socket: Option<SocketId>) {
         let mut backoff = Backoff::new(EXIT_TIMEOUT);
         loop {
             match monitor.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(_)) => break,
                 Ok(None) if backoff.sleep() => {}
-                Ok(None) | Err(_) => break,
+                Ok(None) | Err(_) => {
+                    tracing::warn!(target: "sapphire::crash", "the crash monitor did not shut down cleanly; killing it");
+                    let _ = monitor.kill();
+                    if monitor.wait().is_err() {
+                        return;
+                    }
+                    break;
+                }
             }
         }
-        tracing::warn!(target: "sapphire::crash", "the crash monitor did not shut down cleanly; killing it");
-        let _ = monitor.kill();
-        let _ = monitor.wait();
+        // Only the parent knows the name belongs to this run. A killed server never
+        // runs its destructor, so remove its leftover socket once it has exited.
+        #[cfg(target_os = "macos")]
+        if let Some(socket) = &socket {
+            socket.unlink();
+        }
+        drop(socket);
     }
 }
 
@@ -561,6 +578,15 @@ impl SocketId {
         &self.address
     }
 
+    #[cfg(target_os = "macos")]
+    fn unlink(&self) {
+        use std::os::unix::fs::FileTypeExt;
+        let path = Path::new(&self.address);
+        if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
     fn name(&self) -> SocketName<'_> {
         #[cfg(target_os = "linux")]
         {
@@ -583,13 +609,9 @@ fn private_dir(run_id: &str) -> String {
 #[cfg(target_os = "macos")]
 impl Drop for SocketId {
     fn drop(&mut self) {
-        use std::os::unix::fs::FileTypeExt;
         if self.private {
-            let path = Path::new(&self.address);
-            if path.symlink_metadata().is_ok_and(|meta| meta.file_type().is_socket()) {
-                let _ = fs::remove_file(path);
-            }
-            if let Some(dir) = path.parent() {
+            self.unlink();
+            if let Some(dir) = Path::new(&self.address).parent() {
                 let _ = fs::remove_dir(dir);
             }
         }
@@ -891,6 +913,20 @@ mod tests {
         #[cfg(not(target_os = "linux"))]
         assert!(socket.as_str().len() <= MAX_SOCKET_PATH_LEN);
         assert!(socket.as_str().contains("sapphire-crash-"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_killed_monitor_leaves_no_socket() {
+        let run = report::new_run_id(124, std::process::id());
+        let socket = SocketId::in_dir(Path::new("/tmp"), &run).unwrap();
+        let path = PathBuf::from(socket.as_str());
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        drop(listener);
+        assert!(path.exists());
+        let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+        MonitorCapture::shutdown(&mut child, Some(socket));
+        assert!(!path.exists());
     }
 
     #[cfg(target_os = "macos")]

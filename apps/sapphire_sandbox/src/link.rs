@@ -667,7 +667,12 @@ impl FrameCapture {
 
     /// Propagate a failed submission to every waiting client and release the encoder slot.
     pub fn refuse(self, error: &impl std::fmt::Display) {
-        self.request.refuse(format!("capture failed: {error}"));
+        // A fatal render error drops the link immediately after this call.
+        Responder::refuse_before_shutdown(
+            self.request.replies,
+            &format!("capture failed: {error}"),
+            Duration::from_millis(250),
+        );
     }
 
     /// Once frame number `frame` (as the status counts them) has been submitted: reads it back,

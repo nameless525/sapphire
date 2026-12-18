@@ -106,8 +106,8 @@ pub enum Push {
     Terrain { edit: TerrainEdit, reply: Responder },
 }
 
-/// Answers one request, on the connection it came from. Replying never blocks: the
-/// connection's own thread writes it. A responder dropped without a reply answers nothing; the
+/// Answers one request, on the connection it came from. Only [`Responder::refuse_before_shutdown`]
+/// waits for the connection's writer. A responder dropped without a reply answers nothing; the
 /// tool waits until its timeout.
 pub struct Responder {
     id: u32,
@@ -163,6 +163,8 @@ impl Drop for Slot {
 struct PendingReply {
     reply: Reply,
     _queued: Option<Slot>,
+    /// At shutdown the last sender drops after its writer flushes or abandons the reply.
+    _shutdown: Option<Sender<()>>,
 }
 
 impl fmt::Debug for Responder {
@@ -176,6 +178,23 @@ impl Responder {
     /// large for a frame is answered with an error saying so, when the connection's thread
     /// writes it.
     pub fn reply(self, body: ReplyBody) {
+        self.queue(body, None);
+    }
+
+    /// Queue every refusal first, then give the writers one shared deadline before the
+    /// link closes its sockets. A stalled client cannot delay the others or prevent exit.
+    pub fn refuse_before_shutdown(requests: Vec<Self>, message: &str, wait: Duration) {
+        let (pending, drained) = mpsc::channel();
+        for request in requests {
+            request.queue(ReplyBody::Error(message.to_owned()), Some(pending.clone()));
+        }
+        // No values travel on this channel. Each queued reply holds one sender until
+        // write_replies finishes with it, including the flush of the buffered writer.
+        drop(pending);
+        let _ = drained.recv_timeout(wait);
+    }
+
+    fn queue(self, body: ReplyBody, shutdown: Option<Sender<()>>) {
         let body = match body {
             ReplyBody::Error(message) if message.len() > MAX_ERROR => {
                 let kept = &message[..message.floor_char_boundary(MAX_ERROR)];
@@ -201,7 +220,7 @@ impl Responder {
         // whether or not the tool ever reads the reply.
         let Self { id, replies, work, queued, .. } = self;
         if let Err(TrySendError::Full(reply)) =
-            replies.try_send(PendingReply { reply: Reply { id, body }, _queued: queued })
+            replies.try_send(PendingReply { reply: Reply { id, body }, _queued: queued, _shutdown: shutdown })
         {
             tracing::warn!(target: LOG_TARGET, id = reply.reply.id, "live link reply dropped: its queue is full");
         }
@@ -1061,6 +1080,46 @@ mod tests {
         reply.reply(ReplyBody::Cvars(Vec::new()));
         other.join().unwrap();
         drop(silent);
+    }
+
+    #[test]
+    fn fatal_capture_errors_reach_the_tool_before_the_link_is_dropped() {
+        let packs = Arc::new(LivePacks::new(sapphire_assets::MemoryPackSource::new()));
+        let link = LiveLink::start(LinkMode::Listen(SocketAddr::from(([127, 0, 0, 1], 0))), packs).unwrap();
+        let mut tool = TcpStream::connect(link.address()).unwrap();
+        tool.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        tool.write_all(&Preamble::CURRENT.to_bytes()).unwrap();
+        Preamble::read(&mut tool).unwrap().check().unwrap();
+        for id in 1..=2 {
+            write_frame(&mut tool, &Request { id, body: RequestBody::Capture }).unwrap();
+        }
+        let mut replies = Vec::new();
+        let timer = sapphire_time::Stopwatch::start();
+        while replies.len() < 2 {
+            if let Some(Push::Capture { reply }) = link.poll() {
+                replies.push(reply);
+            }
+            assert!(timer.elapsed() < Duration::from_secs(5), "no capture");
+            thread::sleep(Duration::from_millis(1));
+        }
+        Responder::refuse_before_shutdown(replies, "failed capture", Duration::from_secs(1));
+        drop(link);
+        for id in 1..=2 {
+            let reply: Reply = read_frame(&mut tool).unwrap();
+            assert_eq!(reply.id, id);
+            assert!(matches!(reply.body, ReplyBody::Error(message) if message == "failed capture"));
+        }
+    }
+
+    #[test]
+    fn shutdown_is_bounded_even_when_the_writer_cannot_drain() {
+        // A permanently stopped writer holds the pending reply as a non-reading client would.
+        let (replies, stalled) = mpsc::sync_channel(1);
+        let request = Responder { id: 1, replies, shared: Arc::default(), work: None, queued: None };
+        let timer = sapphire_time::Stopwatch::start();
+        Responder::refuse_before_shutdown(vec![request], "failed capture", Duration::from_millis(20));
+        assert!(timer.elapsed() < Duration::from_secs(2));
+        assert!(matches!(stalled.try_recv().unwrap().reply.body, ReplyBody::Error(_)));
     }
 
     #[test]

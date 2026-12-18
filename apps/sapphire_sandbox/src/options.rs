@@ -1641,6 +1641,61 @@ pub(crate) enum OffscreenMode {
     Serve,
 }
 
+/// A contact sheet owns these arguments. Keep presence until the mode is known, including
+/// an explicit default cell count or a clip supplied independently with `--clip`.
+#[derive(Default)]
+struct SheetArgs {
+    output: Option<(lookdev::ClipName, PathBuf)>,
+    cells: Option<u32>,
+    ticks: Vec<u32>,
+    views: Vec<i32>,
+}
+
+impl SheetArgs {
+    fn resolve(
+        self,
+        options: &mut Options,
+        other_mode: bool,
+        recording: bool,
+    ) -> Result<Option<OffscreenMode>, String> {
+        let Some((clip, path)) = self.output else {
+            if self.cells.is_some() || !self.ticks.is_empty() || !self.views.is_empty() {
+                return Err(format!(
+                    "--sheet-cells, --sheet-ticks and --sheet-views need {CONTACT_SHEET_FLAG}"
+                ));
+            }
+            return Ok(None);
+        };
+        if recording {
+            return Err(format!("{CONTACT_SHEET_FLAG} plays a clip and cannot --record a fight"));
+        }
+        if other_mode {
+            return Err(format!(
+                "{CONTACT_SHEET_FLAG} is a mode of its own: drop {CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG}"
+            ));
+        }
+        if options.look_dev.is_some() || options.view.is_some() {
+            return Err(format!("{CONTACT_SHEET_FLAG} has its own cameras: drop --look-dev and --view"));
+        }
+        if options.clip.as_ref().is_some_and(|other| other != &clip) {
+            return Err(format!("{CONTACT_SHEET_FLAG} and --clip name different clips"));
+        }
+        let range = crate::contact_sheet::ZOOM_RANGE;
+        if let Some(zoom) = options.zoom.filter(|zoom| !range.contains(zoom)) {
+            let (least, most) = range.into_inner();
+            return Err(format!("{CONTACT_SHEET_FLAG}: --zoom expects {least} to {most}, got {zoom}"));
+        }
+        options.clip = Some(clip);
+        crate::contact_sheet::pin_defaults(options);
+        Ok(Some(OffscreenMode::ContactSheet {
+            path,
+            cells: self.cells.unwrap_or(crate::contact_sheet::DEFAULT_CELLS),
+            ticks: self.ticks,
+            yaws: self.views,
+        }))
+    }
+}
+
 impl OffscreenMode {
     /// Whether live link listens at its default address when `--live-link` doesn't say (`LiveLinkChoice`, `dev`
     /// builds): only `--offscreen`, which serves a person's tools; a capture, a bench and a contact sheet draw or
@@ -2323,8 +2378,7 @@ impl Options {
         let mut ui_plain = false;
         let (mut arena_flag, mut arena_shot) = (false, None);
         let mut face_mouth_flag = false;
-        let (mut sheet, mut sheet_cells) = (None, None);
-        let (mut sheet_ticks, mut sheet_views): (Vec<u32>, Vec<i32>) = (Vec::new(), Vec::new());
+        let mut sheet = SheetArgs::default();
         let mut args = args.iter();
         while let Some(arg) = args.next() {
             if let Some(early) = &mut startup {
@@ -4645,18 +4699,18 @@ impl Options {
                 }
                 OFFSCREEN_FLAG => serve = true,
                 CONTACT_SHEET_FLAG => {
-                    options.clip = Some(lookdev::ClipName::parse(&value(CONTACT_SHEET_FLAG)?));
-                    sheet = Some(PathBuf::from(value(CONTACT_SHEET_FLAG)?));
+                    let clip = lookdev::ClipName::parse(&value(CONTACT_SHEET_FLAG)?);
+                    sheet.output = Some((clip, PathBuf::from(value(CONTACT_SHEET_FLAG)?)));
                 }
                 "--sheet-cells" => {
                     let cells: u32 = number(&value("--sheet-cells")?, "--sheet-cells")?;
                     if !(1..=64).contains(&cells) {
                         return Err(format!("--sheet-cells expects 1 to 64, got {cells}"));
                     }
-                    sheet_cells = Some(cells);
+                    sheet.cells = Some(cells);
                 }
-                "--sheet-ticks" => sheet_ticks = number_list(&value("--sheet-ticks")?, "--sheet-ticks")?,
-                "--sheet-views" => sheet_views = number_list(&value("--sheet-views")?, "--sheet-views")?,
+                "--sheet-ticks" => sheet.ticks = number_list(&value("--sheet-ticks")?, "--sheet-ticks")?,
+                "--sheet-views" => sheet.views = number_list(&value("--sheet-views")?, "--sheet-views")?,
                 "--capture-ticks" => {
                     capture_ticks = Some(number(&value("--capture-ticks")?, "--capture-ticks")?)
                 }
@@ -4836,25 +4890,8 @@ impl Options {
         if options.faces.is_some() && options.rim_rig.is_some() {
             return Err("--faces and --rim-rig are exclusive: each frames the camera on its rig".to_owned());
         }
-        if (sheet_cells.is_some() || !sheet_ticks.is_empty() || !sheet_views.is_empty()) && sheet.is_none() {
-            return Err(format!("--sheet-cells, --sheet-ticks and --sheet-views need {CONTACT_SHEET_FLAG}"));
-        }
-        if sheet.is_some() {
-            if capture.is_some() || bench.is_some() || serve {
-                return Err(format!(
-                    "{CONTACT_SHEET_FLAG} is a mode of its own: drop {CAPTURE_FLAG}, {BENCH_FLAG} and {OFFSCREEN_FLAG}"
-                ));
-            }
-            if options.look_dev.is_some() || options.view.is_some() {
-                return Err(format!("{CONTACT_SHEET_FLAG} has its own cameras: drop --look-dev and --view"));
-            }
-            let range = crate::contact_sheet::ZOOM_RANGE;
-            if let Some(zoom) = options.zoom.filter(|zoom| !range.contains(zoom)) {
-                let (least, most) = range.into_inner();
-                return Err(format!("{CONTACT_SHEET_FLAG}: --zoom expects {least} to {most}, got {zoom}"));
-            }
-            crate::contact_sheet::pin_defaults(&mut options);
-        }
+        let sheet =
+            sheet.resolve(&mut options, capture.is_some() || bench.is_some() || serve, record.is_some())?;
         if options.look_dev.is_some()
             && (options.stage.is_some()
                 || options.environment
@@ -5071,12 +5108,7 @@ impl Options {
         }
         let mode = match (capture, bench) {
             _ if serve => Some(OffscreenMode::Serve),
-            _ if sheet.is_some() => sheet.map(|path| OffscreenMode::ContactSheet {
-                path,
-                cells: sheet_cells.unwrap_or(crate::contact_sheet::DEFAULT_CELLS),
-                ticks: std::mem::take(&mut sheet_ticks),
-                yaws: std::mem::take(&mut sheet_views),
-            }),
+            _ if sheet.is_some() => sheet,
             (Some(path), _) => {
                 let ticks = capture_ticks.unwrap_or(90);
                 // A capture of a replay's end can't be checked until the replay is read.
@@ -6255,6 +6287,11 @@ mod tests {
         refused(&["--contact-sheet", "Hit_A", "a.png", "--look-dev", "hero"], "--look-dev");
         refused(&["--contact-sheet", "Hit_A", "a.png", "--sheet-cells", "0"], "--sheet-cells");
         refused(&["--sheet-cells", "4"], "--contact-sheet");
+        refused(&["--clip", "other", "--contact-sheet", "Hit_A", "a.png"], "--clip");
+        refused(&["--contact-sheet", "Hit_A", "a.png", "--clip", "other"], "--clip");
+        let sheet =
+            parse(&["--sheet-cells", "4", "--contact-sheet=idle", "a.png", "--sheet-cells=3"]).unwrap().0;
+        assert!(matches!(sheet.offscreen.unwrap().mode, OffscreenMode::ContactSheet { cells: 3, .. }));
 
         let (options, unknown) = parse(&["--contact-sheet", "Hit_A", "a.png", "--zoon", "2"]).unwrap();
         assert!(options.refuse_unknown(&unknown).is_err(), "a script's typo draws no other picture");

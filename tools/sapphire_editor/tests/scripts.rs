@@ -1599,6 +1599,91 @@ mod panes {
     }
 
     #[test]
+    fn undo_button_takes_back_a_new_blank_and_its_sidecar() {
+        let dir = TestDir::new("undo_blank");
+        let mut editor = editor(&dir, Some(&dir.write("yard.zone.ron", YARD)));
+        let path = dir.0.join("empty.colliders.ron");
+        let sidecar = sapphire_document::identity::sidecar_path(&path);
+        run(&mut editor, &dir, r#"New(kind: Colliders, path: "empty.colliders.ron")"#);
+        assert!(path.exists() && sidecar.exists());
+        run(&mut editor, &dir, "Undo");
+        assert!(!path.exists() && !sidecar.exists());
+    }
+
+    #[test]
+    fn the_browser_reopens_a_closed_pane_and_scrolls_to_the_last_user() {
+        let dir = TestDir::new("browse_zone_users");
+        for at in 0..46 {
+            dir.write(&format!("place{at:02}.zone.ron"), YARD);
+        }
+        let mut editor = editor(&dir, Some(&dir.write("empty.colliders.ron", YARD_COLLIDERS)));
+        run(&mut editor, &dir, r#"ClosePane(Zone), Open("place00.zone.ron")"#);
+        assert!(editor.shell().is_open(Pane::Zone));
+        run(&mut editor, &dir, r#"ClosePane(Zone), WhereUsed("1ff3290e-5fa9-4f61-b891-2ca6d76b285f")"#);
+        assert_eq!(editor.where_used().expect("users").users.len(), 46);
+        run(&mut editor, &dir, r#"Open("place45.zone.ron")"#);
+        assert_eq!(editor.current().expect("last zone").file_name(), "place45.zone.ron");
+        assert!(editor.shell().is_open(Pane::Zone));
+    }
+
+    // The Find field's local undo and redo have no document commands.
+    #[test]
+    fn undo_in_find_edits_the_filter_and_leaves_the_document_alone() {
+        let dir = TestDir::new("find_history");
+        let mut editor = editor(&dir, Some(&dir.write("yard.zone.ron", YARD)));
+        run(&mut editor, &dir, r#"SetProperty(path: "grid.cell_size", value: "32.0")"#);
+        let edited = text_of(&editor);
+        assert_ne!(edited, YARD);
+        draw(&mut editor);
+        assert_eq!(text_of(&editor), edited);
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(text_of(&editor), YARD);
+    }
+
+    #[test]
+    fn clicking_an_unindexed_document_clears_the_previous_where_used_target() {
+        let dir = TestDir::new("unindexed_pick");
+        let path = dir.write("yard.zone.ron", YARD);
+        dir.write("empty.colliders.ron", YARD_COLLIDERS);
+        let mut editor = editor(&dir, Some(&path));
+        run(&mut editor, &dir, r#"Open("yard.zone.ron"), Open("empty.colliders.ron")"#);
+        assert_eq!(editor.current().expect("colliders").file_name(), "empty.colliders.ron");
+        assert!(editor.where_used().is_none());
+    }
+
+    #[test]
+    fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
+        let dir = TestDir::new("shared_click");
+        let path = dir.write("y/yard.zone.ron", YARD);
+        let colliders = dir.write("y/yard.colliders.ron", YARD_COLLIDERS);
+        dir.write("y/yard.colliders.ron.meta", YARD_COLLIDERS_META);
+        let mut editor = editor(&dir, Some(&path));
+        run(
+            &mut editor,
+            &dir,
+            r#"SelectObjects([
+            (document: "y/yard.zone.ron", path: "placements[0]"),
+            (document: "y/yard.zone.ron", path: "placements[1]"),
+        ])"#,
+        );
+        refused(&mut editor, r#"SetShared(path: "at[1]", value: "bad")"#);
+        assert_eq!(editor.selected_placements(), [0, 1]);
+        run(
+            &mut editor,
+            &dir,
+            r#"SetShared(path: "at[1]", value: "9.0"),
+            SelectObjects([(document: "y/yard.zone.ron", path: "placements[2]")])"#,
+        );
+        assert_eq!(editor.selected_placements(), [2]);
+        let raised = text_of(&editor);
+        assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"));
+        assert!(raised.contains("(0.0, 0.0, 3.0)"));
+        run(&mut editor, &dir, "Undo, Save");
+        assert_eq!(file(&path), YARD);
+        assert_eq!(file(&colliders), YARD_COLLIDERS);
+    }
+
+    #[test]
     fn three_placements_selected_take_one_edit_and_one_undo() {
         let dir = TestDir::new("three_placements");
         let path = dir.write("y/yard.zone.ron", YARD);

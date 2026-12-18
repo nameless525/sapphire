@@ -1294,7 +1294,8 @@ fn clicking_another_placement_commits_shared_typing_before_selecting_it() {
     let raised = text_of(&h);
     assert!(raised.contains("(-6.0, 9.0, -6.0)") && raised.contains("(6.35, 9.0, -6.0)"));
     assert!(raised.contains("(0.0, 0.0, 3.0)"));
-    let mut replay = Editor::new(Options::default());
+    // Start with the same roots. The fixture's collider ID also exists in the repository content.
+    let mut replay = Editor::new(Options { file: Some(path.clone()), ..Options::default() });
     replay.run_script(h.state().recorded().expect("the clicks")).expect("a replay");
     assert_eq!(replay.current().expect("yard").text(), raised);
     assert_eq!(replay.selected_placements(), [2]);

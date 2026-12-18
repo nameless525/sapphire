@@ -270,3 +270,16 @@ fn a_worlds_stateless_count_falls_to_none_when_nothing_plays() {
     world.clear();
     assert_eq!(world.stats().stateless, 0);
 }
+
+#[test]
+fn thinning_precedes_the_particle_cap_and_only_eligible_births_can_drop() {
+    for (count, particles, drops) in [(510, 255, 0), (511, 256, 0), (512, 256, 0), (514, 256, 1)] {
+        let mut world = world_of(vec![burst(count)], VfxBudget::WORLD_MOBILE_LOW);
+        world.set_eye(Some(Vec3::X * 40.0));
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        assert_eq!(world.level(handle), Some(VfxLevel::Thinned));
+        world.advance(&ALL_RUN);
+        let stats = world.stats();
+        assert_eq!((stats.particles, stats.dropped_particles), (particles, drops));
+    }
+}

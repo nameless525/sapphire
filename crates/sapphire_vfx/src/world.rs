@@ -140,6 +140,8 @@ struct EmitterState {
     noise_offset: Vec3,
     /// The particles it has fired on its own: each one's key (M6 N3), counted, not drawn.
     born: u32,
+    /// Parity of all requests, including drops, independent of random keys.
+    odd: bool,
 }
 
 /// An effect's place in the world.
@@ -1302,7 +1304,15 @@ impl VfxWorld {
                 .enumerate()
                 .filter(|&(place, emitter)| !emitter.is_stateless() && !links.is_sub(place))
             {
-                let count = owed_particles(emitter, &mut slot.emitters[place], slot.age, slot.step, moved);
+                let state = &mut slot.emitters[place];
+                let along = matches!(emitter.spawn, Spawn::PerMeter { .. });
+                // Only the active suffix contributes distance. The jump test above still sees the whole move.
+                let active = if along && state.delay_left > 0.0 {
+                    (slot.step - state.delay_left).max(0.0) / slot.step
+                } else {
+                    1.0
+                };
+                let count = owed_particles(emitter, state, slot.age, slot.step, moved * active);
                 // A stopped effect's births are let go, never owed (M6 N10): it comes back firing what its rate owes
                 // from then on, not a heap of what it missed. So are those of an emitter its play was told not
                 // to fire (M6 N16).
@@ -1312,20 +1322,22 @@ impl VfxWorld {
                 // Only what fits is walked, so a step costs the budget at most, however much a long
                 // one's rate owes. A drop takes no random numbers, so what's kept doesn't move.
                 let room = (budget.max_particles as usize).saturating_sub(particles.len());
-                let born = room.min(count as usize);
-                let along = matches!(emitter.spawn, Spawn::PerMeter { .. });
+                let thin = slot.level == VfxLevel::Thinned;
+                let first = u32::from(thin && state.odd);
+                let stride = 1 + u32::from(thin);
+                let eligible = count.saturating_sub(first).div_ceil(stride);
+                state.odd ^= count % 2 == 1;
+                let born = room.min(eligible as usize);
+                let start = if active == 1.0 { from } else { to.lerp(from, active) };
                 for birth_index in 0..born {
-                    let origin =
-                        if along { from.lerp(to, (birth_index + 1) as f32 / born as f32) } else { to };
-                    let state = &mut slot.emitters[place];
+                    let origin = if along {
+                        let index = first + birth_index as u32 * stride;
+                        start.lerp(to, (index + 1) as f32 / count as f32)
+                    } else {
+                        to
+                    };
                     let key = root_key(place, state.born);
-                    // A thinned effect fires every second of its emitter's births (M6 N10), taking no random number
-                    // for those it lets go and counting none dropped.
-                    let let_go = slot.level == VfxLevel::Thinned && state.born % 2 == 1;
                     state.born = state.born.wrapping_add(1);
-                    if let_go {
-                        continue;
-                    }
                     let at = Born {
                         origin,
                         slot: index as u16,
@@ -1351,7 +1363,7 @@ impl VfxWorld {
                     particles.push(particle);
                     slot.particles += 1;
                 }
-                *dropped_particles = dropped_particles.saturating_add(u64::from(count) - born as u64);
+                *dropped_particles = dropped_particles.saturating_add(u64::from(eligible) - born as u64);
             }
             slot.emitted_from = to;
         }

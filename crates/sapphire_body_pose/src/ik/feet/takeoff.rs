@@ -232,7 +232,7 @@ mod tests {
                     let (shift, _) = support
                         .push(placement, &mut pose, &Affine3A::IDENTITY, plane, phase, normal)
                         .unwrap();
-                    assert!(pose.rotation(leg.chain.end).angle_between(ankle) > 0.1);
+                    assert!(pose.math().dot(pose.rotation(leg.chain.end), ankle).abs() < 0.99875);
                     let toe = pose.rotation(usize::from(leg.toes.unwrap()));
                     let forward = toe * leg.rest_toes.unwrap().inverse() * Vec3::Z;
                     assert!(forward.dot(normal).abs() < 1e-5, "{side} at {phase}: {forward}");

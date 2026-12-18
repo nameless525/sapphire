@@ -175,7 +175,7 @@ impl FaceHold {
         let math = pose.math();
         let model_from_world = world_from_model.inverse();
         let origin = Vec3::from(world_from_model.translation);
-        let scale = world_from_model.matrix3.z_axis.length();
+        let scale = math.length_3a(world_from_model.matrix3.z_axis);
         let wall = AUTHORED_WALL * scale;
         // A first sample can arrive on a cut. Once drawn, hold those pulls until time moves.
         let face = face.filter(|_| !self.sampled || dt > 0.0);

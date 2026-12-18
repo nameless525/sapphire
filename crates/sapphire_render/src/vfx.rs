@@ -995,7 +995,7 @@ impl VfxPipelines {
             + self.meshes.as_ref().map_or(0, MeshPipelines::count)
             + self.decals.as_ref().map_or(0, |_| DecalPipelines::COUNT)
             + self.stamps.as_ref().map_or(0, |_| StampPipeline::COUNT)
-            + u32::from(self.distortion.is_some())
+            + self.distortion.as_ref().map_or(0, |_| DistortionPipeline::COUNT)
             + self.stateless.as_ref().map_or(0, StatelessPipelines::count)
     }
 }
@@ -1722,7 +1722,7 @@ impl Vfx {
             self.stamps.build(&self.maker(), &self.queue, sources, on);
         }
         if parts.distortion {
-            self.distortions.build(&self.maker(), &self.queue, sources);
+            self.distortions.build(&self.maker(), &self.queue, sources, on);
         }
         if parts.stateless {
             self.stateless.build(&self.maker(), &self.queue, sources, parts.stateless_sheets, on);

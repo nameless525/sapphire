@@ -796,9 +796,12 @@ impl PipelineBuilds {
             }
             None => desc,
         };
-        self.count(family, state, name);
+        let pipeline = self.count(family, state, name);
         let _building = self.building();
-        device.create_render_pipeline(desc)
+        let stopwatch = sapphire_time::Stopwatch::start();
+        let built = device.create_render_pipeline(desc);
+        built_after(family, &pipeline, &stopwatch);
+        built
     }
 
     /// Builds a compute pipeline for `family`.
@@ -819,9 +822,12 @@ impl PipelineBuilds {
             }
             None => desc,
         };
-        self.count(family, state, name);
+        let pipeline = self.count(family, state, name);
         let _building = self.building();
-        device.create_compute_pipeline(desc)
+        let stopwatch = sapphire_time::Stopwatch::start();
+        let built = device.create_compute_pipeline(desc);
+        built_after(family, &pipeline, &stopwatch);
+        built
     }
 
     /// Counts a pipeline building on a warm-up thread ([`warm_up_builds`]) until what it returns drops.
@@ -833,20 +839,25 @@ impl PipelineBuilds {
         })
     }
 
-    /// Counts a build of the pipeline `name` names, which `state` sets apart from others so named.
-    fn count(&self, family: PipelineFamily, state: impl FnOnce() -> String, name: impl FnOnce() -> String) {
+    /// Counts a build of the pipeline `name` names, which `state` sets apart from others so named: its name.
+    fn count(
+        &self,
+        family: PipelineFamily,
+        state: impl FnOnce() -> String,
+        name: impl FnOnce() -> String,
+    ) -> String {
         let ledger = &self.ledger;
         // On the warm-up's threads, no frame waits.
         let off_frame = sapphire_jobs::on_warm_up_thread();
         let rebuilding = REBUILDING.get();
+        let pipeline = name();
         if rebuilding {
             ledger.rebuilt.fetch_add(1, Ordering::Relaxed);
             if off_frame {
                 ledger.warmed_off_frame.fetch_add(1, Ordering::Relaxed);
             }
-            return;
+            return pipeline;
         }
-        let pipeline = name();
         let built = BuiltPipeline { family, pipeline: pipeline.clone(), state: state() };
         tracing::debug!(target: LOG_TARGET, %family, pipeline = %built.pipeline, state = %built.state, off_frame, "a pipeline builds");
         ledger.built.lock().unwrap_or_else(PoisonError::into_inner).push(built);
@@ -872,8 +883,9 @@ impl PipelineBuilds {
                 %pipeline,
                 "a pipeline built on a frame's thread after the first frame: warm it up off the frame"
             );
-            self.report().on_frame.push(FirstUseBuild { family, pipeline });
+            self.report().on_frame.push(FirstUseBuild { family, pipeline: pipeline.clone() });
         }
+        pipeline
     }
 
     /// The renderer starts preparing a frame: from the second on, a build a frame waits on is a hitch.
@@ -948,6 +960,13 @@ fn name_of(
         name.push_str(&format!(" {format:?}"));
     }
     name
+}
+
+/// Says a build of `pipeline` ended, with how long it took since `stopwatch` started (M6 Z1d): beside `a pipeline
+/// builds` at its start, a log then measures every build, not just the mesh pipelines'.
+fn built_after(family: PipelineFamily, pipeline: &str, stopwatch: &sapphire_time::Stopwatch) {
+    let ms = (stopwatch.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+    tracing::debug!(target: LOG_TARGET, %family, pipeline, ms, "built a pipeline");
 }
 
 #[cfg(test)]

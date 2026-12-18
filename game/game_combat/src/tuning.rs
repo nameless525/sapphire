@@ -538,7 +538,7 @@ impl LiveTuning {
                     target: LOG_TARGET,
                     path = %path.display(),
                     "--watch-document takes `.moves.ron`, `.animgraph.ron`, `default_camera.ron`, \
-                     `default_cues.ron`, `default_effects.ron`, `combat_bindings.ron`, \
+                     `default_cues.ron`, `default_effects.ron`, `.effects.ron`, `.ui.ron`, `combat_bindings.ron`, \
                      `default_targeting.ron`, `default_body.ron`, `default_character_motion.ron`, `default_hud.ron` or a \
                      `.luau` script"
                 );
@@ -1049,7 +1049,7 @@ fn warm_effects(show: &FightShow, renderer: &mut Renderer) {
 }
 
 /// They need no GPU, but compile only in `dev` builds, which CI tests in its GPU job: run them with
-/// `cargo test -p sapphire_stage --features dev --lib -- --ignored tuning::`.
+/// `cargo test -p game_combat --features dev --lib tuning::`.
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

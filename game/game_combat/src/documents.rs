@@ -128,7 +128,7 @@ mod tests {
 
     use sapphire_gameplay::replay::{Recording, SCENARIOS, find_scenario};
     use sapphire_math::Vec2;
-    use sapphire_reflect::stable_name;
+    use sapphire_reflect::{Versioned, stable_name};
     use sapphire_ui::{HudLayout, Insets, UiMetrics};
 
     use super::*;
@@ -141,7 +141,12 @@ mod tests {
 
     /// Content with `manifest`'s fields, and `files` under the documents' directory.
     fn content(manifest: &str, files: &[(&str, String)]) -> HashMap<String, Vec<u8>> {
-        let text = format!("(type: \"sapphire::assets::GameDocuments\", version: 1, data: ({manifest}))");
+        versioned_content(GameDocuments::VERSION, manifest, files)
+    }
+
+    fn versioned_content(version: u32, manifest: &str, files: &[(&str, String)]) -> HashMap<String, Vec<u8>> {
+        let text =
+            format!("(type: \"sapphire::assets::GameDocuments\", version: {version}, data: ({manifest}))");
         let mut content = HashMap::from([(format!("{SHIPPED_DIR}/{MANIFEST_FILE}"), text.into_bytes())]);
         content.extend(files.iter().map(|(path, text)| (shipped_path(path), text.clone().into_bytes())));
         content
@@ -149,6 +154,20 @@ mod tests {
 
     fn read(content: &HashMap<String, Vec<u8>>) -> Result<FightDocuments, String> {
         FightDocuments::read_with(&|path| content.get(path).cloned().ok_or_else(|| format!("no {path}")))
+    }
+
+    #[test]
+    fn both_manifest_versions_resolve_the_named_targeting_document() {
+        for version in [1, GameDocuments::VERSION] {
+            let name = "targeting: Some(\"aim.ron\")";
+            let missing = read(&versioned_content(version, name, &[])).unwrap_err();
+            assert!(missing.contains("aim.ron"), "{missing}");
+            let files = [("aim.ron", TARGETING.replacen("range: 12.0", "range: 15.0", 1))];
+            assert_eq!(
+                read(&versioned_content(version, name, &files)).unwrap().targeting.soft_lock.range,
+                15.0
+            );
+        }
     }
 
     /// The cooker can't link these types, so it holds their names as text, and this holds them to the types.

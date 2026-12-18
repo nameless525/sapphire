@@ -93,7 +93,7 @@ impl FogLift {
         let offset = eye - self.position;
         // The ray's nearest approach, `t₀` along it, and its distance squared from the centre there.
         let nearest = -offset.dot(direction);
-        let across = (offset.dot(offset) - nearest * nearest).max(0.0);
+        let across = (offset + direction * nearest).length_squared();
         let room = r2 - across;
         if room.partial_cmp(&0.0) != Some(Ordering::Greater) {
             return 0.0;
@@ -250,16 +250,17 @@ const MIN_PATH: f32 = 1e-6;
 /// Where the ray `origin + t × step` enters and leaves the unit sphere, or an empty span.
 fn through_sphere(origin: Vec3, step: Vec3) -> (f32, f32) {
     let a = step.dot(step);
-    let b = origin.dot(step);
-    let c = origin.dot(origin) - 1.0;
-    let discriminant = b * b - a * c;
-    if discriminant.partial_cmp(&0.0) != Some(Ordering::Greater)
-        || a.partial_cmp(&0.0) != Some(Ordering::Greater)
-    {
+    if a.partial_cmp(&0.0) != Some(Ordering::Greater) {
         return (0.0, 0.0);
     }
-    let root = discriminant.sqrt();
-    ((-b - root) / a, (-b + root) / a)
+    // Project first: a distant origin's squared length can lose the entire unit radius.
+    let nearest = -origin.dot(step) / a;
+    let room = 1.0 - (origin + step * nearest).length_squared();
+    if room.partial_cmp(&0.0) != Some(Ordering::Greater) {
+        return (0.0, 0.0);
+    }
+    let half = (room / a).sqrt();
+    (nearest - half, nearest + half)
 }
 
 /// Where the ray `origin + t × step` enters and leaves the cube from −1 to 1, or an empty span.
@@ -413,6 +414,29 @@ mod tests {
         // A ray that misses it is as clear as the frame.
         let missed = fog.ray_through(eye, Vec3::Z, 50.0, 1.0, (HORIZON, key), (&[tinted], &[]));
         assert_eq!(missed.transmittance, 1.0);
+    }
+
+    #[test]
+    fn distant_volumes_and_lifts_keep_their_lateral_offset() {
+        let lift = FogLift { position: Vec3::ZERO, radius: 2.0 };
+        for distance in [10.0, 10_000.0] {
+            for (offset, chord, light) in
+                [(0.0, 2.0, 8.0 / 3.0), (0.5, 3.0_f32.sqrt(), 3.0_f32.sqrt()), (1.01, 0.0, 0.0)]
+            {
+                let eye = Vec3::new(offset, 0.0, -distance);
+                let (enter, leave) = through_sphere(eye, Vec3::Z);
+                assert!((leave - enter - chord).abs() < 0.001);
+                let raised =
+                    lift.along(Vec3::new(2.0 * offset, 0.0, -distance), Vec3::Z, (0.0, distance + 4.0));
+                assert!((raised - light).abs() < 1e-5);
+            }
+            let volume = FogVolume {
+                center: Vec3::ZERO,
+                density: 1.0,
+                ..mist(FogVolumeShape::Ellipsoid { radii: Vec3::new(2.0, 1.0, 0.5) }, 0.7)
+            };
+            assert!((volume.depth(Vec3::Y * distance, Vec3::NEG_Y, distance + 4.0) - 2.0).abs() < 0.001);
+        }
     }
 
     #[test]

@@ -121,7 +121,7 @@ fn walk(platform: &Platform, high: TierId, slow: u32) -> Result<(), AppInitError
     let character = stage.character;
 
     // Automatic from here, and the device as hot as it gets.
-    let mut tiers = TierFollower::new(&PlayerSettings::default(), class);
+    let mut tiers = TierFollower::new(&PlayerSettings::default(), class).recording_changes();
     tiers.follow_settings(&PlayerSettings::default(), &mut stage);
     let critical = ThermalReading { state: ThermalState::Critical, ..ThermalReading::default() };
     let mut caps = Vec::new();

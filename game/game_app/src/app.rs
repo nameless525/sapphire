@@ -276,6 +276,7 @@ impl App for GameApp {
         let stage = match game {
             Game::Booting(boot) => {
                 let dt = frame_time.min(MAX_PRESENTATION_DT).as_secs_f32();
+                let rate = boot.frame_rate();
                 let booted = boot_frame(surface, boot, dt).map(|(stage, presented)| {
                     #[cfg(feature = "dev")]
                     {
@@ -285,6 +286,10 @@ impl App for GameApp {
                     let _ = presented;
                     stage
                 });
+                // A renderer fallback may lower the tier while the boot screen is still up.
+                if rate != boot.frame_rate() {
+                    platform.set_frame_rate(boot.frame_rate());
+                }
                 match booted {
                     Ok(Some(mut stage)) => {
                         for event in platform.connected_gamepads() {

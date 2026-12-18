@@ -130,24 +130,45 @@ pub struct TierFollower {
     graphics: Graphics,
     /// What the platform was last told, so it's told again only on a change.
     paced: Option<Pacing>,
-    /// The tiers it changed to, in order: for a lane to read.
-    changes: Vec<TierId>,
+    count: u64,
+    last: Option<TierId>,
+    history: Option<Vec<TierId>>,
 }
 
 impl TierFollower {
     /// Follows `settings` on a device of `class`, starting with the next [`Self::frame`].
     #[must_use]
     pub fn new(settings: &PlayerSettings, class: FormFactor) -> Self {
-        Self { graphics: Graphics::of(settings, class), paced: None, changes: Vec::new() }
+        Self { graphics: Graphics::of(settings, class), paced: None, count: 0, last: None, history: None }
     }
 
     pub fn graphics(&self) -> Graphics {
         self.graphics
     }
 
-    /// The tiers it has changed to.
+    /// Keep a full record of subsequent changes for a test run.
+    #[must_use]
+    pub fn recording_changes(mut self) -> Self {
+        self.history.get_or_insert_with(Vec::new);
+        self
+    }
+
+    /// All changes since [`Self::recording_changes`], or just the most recent otherwise.
     pub fn changes(&self) -> &[TierId] {
-        &self.changes
+        self.history.as_deref().unwrap_or(self.last.as_slice())
+    }
+
+    /// Number of changes since startup, whether or not a history is kept.
+    pub fn change_count(&self) -> u64 {
+        self.count
+    }
+
+    fn changed(&mut self, tier: TierId) {
+        self.count += 1;
+        self.last = Some(tier);
+        if let Some(history) = &mut self.history {
+            history.push(tier);
+        }
     }
 
     /// A new stage stands (a boot, or a boot again after a lost device): its first frame tells the platform how
@@ -175,7 +196,7 @@ impl TierFollower {
             && let Some(tier) = stage.take_tier_change()
         {
             tracing::info!(target: LOG_TARGET, tier = tier.name(), "the game changed its quality tier");
-            self.changes.push(tier);
+            self.changed(tier);
         }
         // A trip's wipe stays down until a change on its way lands under it.
         let coming = stage.tier_change_coming();
@@ -192,6 +213,21 @@ impl TierFollower {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_recording_keeps_the_whole_ladder_history() {
+        let mut tiers = TierFollower::new(&PlayerSettings::default(), FormFactor::Mobile);
+        for _ in 0..10_000 {
+            tiers.changed(TierId::MobileLow);
+            tiers.changed(TierId::MobileHigh);
+        }
+        assert_eq!(tiers.change_count(), 20_000);
+        assert_eq!(tiers.changes(), [TierId::MobileHigh]);
+        let mut tiers = tiers.recording_changes();
+        tiers.changed(TierId::MobileLow);
+        tiers.changed(TierId::MobileHigh);
+        assert_eq!(tiers.changes(), [TierId::MobileLow, TierId::MobileHigh]);
+    }
 
     fn rate(hz: u32) -> Option<NonZeroU32> {
         NonZeroU32::new(hz)

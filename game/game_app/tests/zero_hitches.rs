@@ -597,10 +597,10 @@ impl Draw for Watch {
         if let Some(chosen) = stage.show.take_changed_settings() {
             self.tiers.follow_settings(&chosen, stage);
         }
-        let (changes, depth) = (self.tiers.changes().len(), stage.quality.ladder().state().depth);
+        let (changes, depth) = (self.tiers.change_count(), stage.quality.ladder().state().depth);
         // The pacing it returns is the platform's: a lane times frames as fast as they come.
         let _ = self.tiers.frame(stage, self.heat);
-        let changed = self.tiers.changes().len() > changes;
+        let changed = self.tiers.change_count() > changes;
         let load = Self::load_screen(stage);
         let draw = load || changed || self.frames.is_multiple_of(self.every);
         stage.lose_frames = !draw;
@@ -1041,7 +1041,7 @@ impl App for OutsideCaller {
             target: target.create_view(&wgpu::TextureViewDescriptor::default()),
             pages: pages.create_view(&wgpu::TextureViewDescriptor::default()),
             on_pages: false,
-            tiers: TierFollower::new(&settings, held.0),
+            tiers: TierFollower::new(&settings, held.0).recording_changes(),
             heat: ThermalReading { state: ThermalState::Nominal, ..ThermalReading::default() },
             every: draw_every(),
             frames: 0,

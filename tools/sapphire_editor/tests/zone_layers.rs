@@ -1009,12 +1009,101 @@ fn moving_through_a_clean_layer_keeps_both_undo_steps_across_recovery() {
 }
 
 #[test]
+fn branching_after_undoing_a_saved_move_cannot_discard_one_side() {
+    for movement in [
+        r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        r#"SelectPlacement(Some("gate")), MoveToLayer(None)"#,
+    ] {
+        let files = Files::new("branch_saved");
+        let mut editor = files.editor();
+        files.run(&mut editor, movement);
+        files.run(
+            &mut editor,
+            r#"SaveAll, Undo, SetProperty(path:"lights[0].intensity",value:"5.0"),
+            Open("z/dressing.zonelayer.ron"), Close"#,
+        );
+        editor.run(Command::CloseWithoutSaving).expect_err("the redo step was lost");
+        files.run(&mut editor, "SaveAndClose");
+        assert_eq!(
+            files.disk(),
+            [
+                ZONE.replace("intensity: 4.0", "intensity: 5.0"),
+                DRESSING.to_owned(),
+                NIGHT.to_owned(),
+                COLLIDERS.to_owned()
+            ]
+        );
+    }
+}
+
+#[test]
+fn branching_after_undoing_an_unsaved_move_keeps_the_next_edits_independent() {
+    let files = Files::new("branch_unsaved");
+    let mut editor = files.editor();
+    editor.keep_journal_at(&files.dir.0.join("journal"));
+    files.run(
+        &mut editor,
+        r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron")), Undo,
+        SetProperty(path:"lights[0].intensity",value:"5.0"), Open("z/dressing.zonelayer.ron"),
+        SetProperty(path:"instances[0].at[0]",value:"-7.0")"#,
+    );
+    drop(editor);
+    run_recovery_script(
+        &files,
+        r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), SaveAll"#,
+    );
+    assert_eq!(files.zone().lights[0].intensity, 5.0);
+    assert_eq!(files.layer(&files.dressing).instances[0].at[0], -7.0);
+}
+
+#[test]
+fn undoing_a_saved_chain_keeps_the_reverse_moves_together() {
+    for (commands, twice) in [("Save, Undo", false), ("SaveAll, Undo", false), ("SaveAll, Undo, Undo", true)]
+    {
+        let files = Files::new("saved_chain");
+        let journal = files.dir.0.join("journal");
+        let mut editor = files.editor();
+        editor.keep_journal_at(&journal);
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")), MoveToLayer(Some("dressing.zonelayer.ron")),
+            MoveToLayer(Some("lights/night.zonelayer.ron"))"#,
+        );
+        files.run(&mut editor, commands);
+        drop(editor);
+        let before = files.disk();
+        assert_eq!(files.layer(&files.night).placements[0].id, "post");
+        let mut editor = files.editor();
+        editor.keep_journal_at(&journal);
+        files.run(&mut editor, r#"Recover("z/lights/night.zonelayer.ron")"#);
+        editor.run(Command::SaveAll).expect_err("the insertion is still missing");
+        files.run(&mut editor, r#"Recover("z/dressing.zonelayer.ron")"#);
+        if twice {
+            editor.run(Command::SaveAll).expect_err("the zone is still missing");
+            drop(editor);
+            editor = files.editor();
+            editor.keep_journal_at(&journal);
+            files.run(&mut editor, r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), Recover("z/lights/night.zonelayer.ron")"#);
+        }
+        assert_eq!(files.disk(), before);
+        files.run(&mut editor, "SaveAll");
+        assert!(files.layer(&files.night).placements.is_empty());
+        assert_eq!(files.zone().placements.len(), usize::from(twice));
+        assert_eq!(files.layer(&files.dressing).placements.len(), if twice { 1 } else { 2 });
+        assert_eq!(editor.journal().expect("journal").stats().entries, 0);
+    }
+}
+
+#[test]
 fn a_crash_between_writes_keeps_the_saved_offer_until_its_peer_is_recovered() {
     for source in [true, false] {
         let files = Files::new("partially_saved");
         interrupt_layer_move(&files);
         let (saved, first) = if source {
-            (&files.zone, r#"Recover("z/square.zone.ron")"#)
+            (
+                &files.zone,
+                r#"Recover("z/square.zone.ron"),SetProperty(path:"lights[0].intensity",value:"5.0")"#,
+            )
         } else {
             (&files.dressing, r#"Recover("z/dressing.zonelayer.ron")"#)
         };

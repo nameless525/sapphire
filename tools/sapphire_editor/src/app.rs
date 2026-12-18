@@ -1899,7 +1899,9 @@ impl Editor {
     /// What Save writes, the current document first, then any dirty members of its group.
     fn saves_with(&self, id: AssetId) -> Vec<AssetId> {
         let mut group = save_group(&mut self.save_links(), id);
-        group.retain(|member| *member == id || self.documents.is_dirty(*member));
+        group.retain(|member| {
+            *member == id || self.documents.is_dirty(*member) || self.documents.bridges_moves(*member)
+        });
         group
     }
 

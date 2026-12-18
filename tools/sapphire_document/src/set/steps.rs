@@ -72,7 +72,7 @@ impl SetStep {
         files.get(&id).is_some_and(|file| {
             file.document.holds(part, false)
                 || file.document.holds(part, true)
-                || (self.movement.is_some() && !self.waiting.contains(&id) && file.pending_recovery())
+                || self.movement.is_some_and(|key| file.pending_moves.contains(&key))
         })
     }
 
@@ -217,17 +217,15 @@ impl DocumentSet {
         for step in &self.steps {
             let Some(key) = step.movement else { continue };
             let Some(&(_, part)) = step.parts.iter().find(|(member, _)| *member == id) else { continue };
-            if step.waiting.contains(&id) || file.crosses_save(part) == Some(false) {
+            if !self.files[&id].pending_moves.contains(&key) {
                 continue;
             }
             let members: Vec<_> = step
                 .parts
                 .iter()
-                .filter(|(member, part)| {
+                .filter(|(member, _)| {
                     step.waiting.contains(member)
-                        || self
-                            .any(*member)
-                            .is_some_and(|file| file.crosses_save(*part).unwrap_or_else(|| file.is_dirty()))
+                        || self.files.get(member).is_some_and(|file| file.pending_moves.contains(&key))
                 })
                 .map(|(member, _)| *member)
                 .collect();
@@ -345,10 +343,9 @@ impl DocumentSet {
     /// steps while a connected file is dirty or still waiting for recovery.
     #[must_use]
     pub fn bridges_moves(&self, id: AssetId) -> bool {
-        self.any(id).is_some_and(|file| {
-            (file.unsaved_mark().is_some_and(|mark| mark.steps() > 0)
-                || (self.moving_layers() && file.in_gesture()))
-                && !file.is_dirty()
+        self.files.get(&id).is_some_and(|file| {
+            (!file.pending_moves.is_empty() || (self.moving_layers() && file.document.in_gesture()))
+                && !file.document.is_dirty()
                 && self.move_group(id).0
         })
     }
@@ -383,6 +380,11 @@ impl DocumentSet {
         if parts.len() > 1 {
             parts.sort_unstable();
             self.prune_steps();
+            if let Some(key) = movement {
+                for (id, _) in &parts {
+                    self.files.get_mut(id).expect("joined").pending_moves.insert(key);
+                }
+            }
             self.steps.push(SetStep { label, parts, bound, movement, waiting: Vec::new() });
         }
     }
@@ -531,6 +533,13 @@ impl DocumentSet {
         }
         for (other, _) in &step.parts {
             self.own(*other, redo);
+            if let Some(key) = step.movement {
+                // Undo and Redo both cross the same boundary, reversing this part's save state.
+                let moves = &mut self.files.get_mut(other).expect("held").pending_moves;
+                if !moves.remove(&key) {
+                    moves.insert(key);
+                }
+            }
         }
         Ok(Took::Step)
     }

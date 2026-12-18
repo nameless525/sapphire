@@ -28,7 +28,7 @@
 //! An edit of several documents at once is a [`SetStep`] over each one's own step: [`steps`] says how.
 
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io};
@@ -672,6 +672,9 @@ struct OpenFile {
     /// holds the document's own bytes or a person settles it ([`settle`]). An empty file is one too.
     base_unknown: bool,
     recovery: Recovery,
+    /// Layer moves that differ from the file's last save. Keep their identities outside
+    /// undo history, since branching after Undo can drop the very step that crossed a save.
+    pending_moves: BTreeSet<AssetId>,
     /// Whether [`Noticed::Gone`] has been said, so it's said once.
     gone: bool,
     /// The same of [`Noticed::Duplicated`].
@@ -1069,6 +1072,7 @@ impl DocumentSet {
             conflict: None,
             base_unknown: false,
             recovery: Recovery::None,
+            pending_moves: BTreeSet::new(),
             gone: false,
             duplicated: false,
             stamp: None,
@@ -1318,7 +1322,12 @@ impl DocumentSet {
             file.document.mark_saved();
             file.base_unknown = false;
             file.gone = false;
+        } else if !file.pending_moves.is_empty() {
+            // A clean layer can hold both halves of a pass through it. Undo must cross
+            // the same save point here as at either end, even though no bytes changed.
+            file.document.mark_saved();
         }
+        file.pending_moves.clear();
         file.recovery = Recovery::None;
         Ok(())
     }
@@ -1340,7 +1349,8 @@ impl DocumentSet {
     /// Saves each document with unsaved bytes, in ID order, and says what failed. One failing stops no other.
     pub fn save_all(&mut self) -> Vec<(AssetId, SetError)> {
         let mut failed = Vec::new();
-        for id in self.dirty() {
+        let saves: Vec<_> = self.ids().filter(|id| self.is_dirty(*id) || self.bridges_moves(*id)).collect();
+        for id in saves {
             if let Err(error) = self.save(id) {
                 failed.push((id, error));
             }
@@ -1477,6 +1487,8 @@ impl DocumentSet {
             Document::recovered(entry.text.clone(), schema, registry, base.unwrap_or_default(), steps);
         self.restore_layer_moves(entry, &document.unsaved_ids()).map_err(refuse)?;
         self.insert_file(id, &path, schema.importer, Box::new(document));
+        let file = self.files.get_mut(&id).expect("just inserted");
+        file.pending_moves.extend(entry.moves.iter().map(|movement| movement.key));
         Ok(self.settle_recovered(id, noticed, known))
     }
 
@@ -1721,6 +1733,7 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
         file.conflict = None;
     } else if on_disk == file.document.bytes() {
         file.document.mark_saved();
+        file.pending_moves.clear();
         file.recovery = Recovery::None;
         file.conflict = None;
         file.base_unknown = false;

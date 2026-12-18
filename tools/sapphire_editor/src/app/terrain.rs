@@ -37,13 +37,16 @@ impl Editor {
     /// Document `id`, a `kind` under the editor's roots, opened beside what's open if it isn't (M6 T13b): what a zone
     /// names that its brush paints, as a zone's colliders open for a drag.
     pub(super) fn open_named(&mut self, id: AssetId, kind: Kind) -> Result<AssetId, String> {
-        if self.documents.any(id).is_some() {
-            return Ok(id);
+        let check = |path: &std::path::Path| {
+            (Kind::of(path) == Some(kind))
+                .then_some(id)
+                .ok_or_else(|| format!("{id} isn't a {kind:?} document"))
+        };
+        if let Some(path) = self.documents.path(id) {
+            return check(path);
         }
         let path = self.documents.find(id).ok_or_else(|| format!("{id} isn't under the editor's roots"))?;
-        if Kind::of(&path) != Some(kind) {
-            return Err(format!("{id} isn't a {kind:?} document"));
-        }
+        check(&path)?;
         let opened = kind.open(&mut self.documents, &path).map_err(|error| error.to_string())?;
         if opened != id {
             return Err(format!("the file for {id} now has ID {opened}"));

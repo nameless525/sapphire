@@ -478,6 +478,32 @@ fn grass_uses_the_initiating_zones_terrain_and_history() {
 }
 
 #[test]
+fn the_terrain_brush_refuses_a_wrong_document_and_a_failed_press_ends_its_gesture() {
+    use sapphire_editor::brush::BrushSettings;
+    let dir = TestDir::new("bad_press");
+    let grove = Grove::on_terrain(&dir.0);
+    let path = grove.foliage.with_file_name("hills.terrain.ron");
+    let terrain = fs::read_to_string(&path).expect("terrain");
+    fs::write(&path, format!("{}tiles: []))", terrain.split_once("tiles:").expect("tiles").0))
+        .expect("empty terrain");
+    let mut editor = on_the_grove(&grove);
+    run(&mut editor, &dir, r#"Open("content/g/grove.zone.ron")"#);
+    let arm = || Command::Brush(Some(BrushSettings::default()));
+    editor
+        .run(Command::SetProperty { path: "terrain".to_owned(), value: format!(r#"Some("{FOLIAGE_ID}")"#) })
+        .expect("name the open foliage as terrain");
+    assert!(editor.run(arm()).expect_err("wrong kind").contains("Terrain"));
+    assert!(editor.brush().is_none());
+    run(&mut editor, &dir, "Undo");
+    editor.run(arm()).expect("the terrain document");
+    let ray = "from:(8.0,10.0,8.0),toward:(0.0,-1.0,0.0),pressure:1.0";
+    assert!(refused(&mut editor, &format!("BrushDown({ray})")).contains("no tiles"));
+    assert!(!editor.documents().in_gesture());
+    assert!(refused(&mut editor, &format!("BrushTo({ray})")).contains("no stroke"));
+    assert_eq!(editor.brush_stats().dabs, 0);
+}
+
+#[test]
 fn a_detached_brush_requires_rearming_even_after_undo() {
     let dir = TestDir::new("detach");
     let grove = Grove::on_terrain(&dir.0);

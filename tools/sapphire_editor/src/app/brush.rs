@@ -278,20 +278,13 @@ impl Editor {
         }
         let Some(zone) = self.current_zone() else { return self.refuse("the brush paints a zone: open one") };
         let target = match &settings.paints {
-            Paints::Terrain(edit) => {
-                let terrain = self.stroked_terrain().map(Target::Terrain);
-                if let (Ok(Target::Terrain(terrain)), Edit::Flatten(_) | Edit::Raise(_) | Edit::Lower(_)) =
-                    (&terrain, edit)
-                {
-                    let read = self.documents.get::<sapphire_zone::TerrainDocument>(*terrain);
-                    if let Some(read) = read.and_then(Document::value)
-                        && let Err(error) = edit.check(read.heights)
-                    {
-                        return self.refuse(error.to_string());
-                    }
-                }
-                terrain
-            }
+            Paints::Terrain(edit) => self.stroked_terrain().and_then(|terrain| {
+                let read =
+                    self.documents.get::<sapphire_zone::TerrainDocument>(terrain).and_then(Document::value);
+                let read = read.ok_or("the terrain document doesn't read now")?;
+                edit.check(read.heights).map_err(|error| error.to_string())?;
+                Ok(Target::Terrain(terrain))
+            }),
             Paints::Foliage { kind, .. } => self.stroked_foliage().and_then(|foliage| {
                 let read = self.documents.get::<FoliageDocument>(foliage).and_then(Document::value);
                 let read = read.ok_or("the foliage document doesn't read now")?;
@@ -538,6 +531,11 @@ impl Editor {
             _ => Err("the brush paints another document than it was taken up on".to_owned()),
         };
         let landed = result.is_ok();
+        if !landed && last.is_none() {
+            // The press was refused. Release its gesture before reporting why, since cancellation
+            // can clear the notice. An accepted dab that changed no tiles still starts a stroke.
+            self.brush_cancel();
+        }
         self.after_property_edit(Some(target.document()), result);
         if let Some(stroke) = &mut self.brush.stroke {
             stroke.pending = None;
@@ -557,17 +555,53 @@ impl Editor {
         if terrain.is_none() && foliage.is_none() {
             return;
         }
+        let up = self.brush.settings.is_some();
+        let mut toggled = false;
+        if !up && terrain.is_none() && foliage.is_some_and(|id| self.documents.any(id).is_none()) {
+            // A foliage-only zone needs its kinds to choose the first brush. Load them on demand.
+            toggled = ui.selectable_label(false, "Brush").clicked();
+            if !toggled {
+                return;
+            }
+            if let Err(why) = self.stroked_foliage() {
+                return self.refuse(why);
+            }
+        }
         let read = foliage
             .and_then(|foliage| self.documents.get::<FoliageDocument>(foliage))
             .and_then(Document::value);
         let kinds: Vec<String> = read
-            .map(|foliage| foliage.kinds.iter().map(|kind| kind.name.clone()).collect())
-            .unwrap_or_default();
+            .into_iter()
+            .flat_map(|document| {
+                document.kinds.iter().filter(move |kind| {
+                    terrain.is_some() || !document.grass.iter().any(|rule| rule.kind == kind.name)
+                })
+            })
+            .map(|kind| kind.name.clone())
+            .collect();
         let layers = CoverLayers::of(read);
-        let up = self.brush.settings.is_some();
         let mut settings = self.brush.settings.clone().unwrap_or_else(|| self.brush.shown.clone());
+        if !up {
+            let available = match &settings.paints {
+                Paints::Terrain(_) => terrain.is_some(),
+                Paints::Foliage { kind, .. } => kinds.contains(kind),
+            };
+            if !available {
+                settings.paints = if terrain.is_some() {
+                    BrushSettings::default().paints
+                } else if let Some(kind) = kinds.first() {
+                    Paints::Foliage { kind: kind.clone(), density: 0 }
+                } else {
+                    ui.label("No foliage kind can paint without terrain.");
+                    return;
+                };
+            }
+        }
+        if toggled {
+            self.act(Command::Brush(Some(settings)));
+            return;
+        }
         let before = settings.clone();
-        let mut toggled = false;
         ui.horizontal_wrapped(|ui| {
             toggled = ui.selectable_label(up, "Brush").clicked();
             egui::ComboBox::from_id_salt("brush paints")

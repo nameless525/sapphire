@@ -3331,6 +3331,30 @@ fn on_the_grove(dir: &TestDir, cooked: bool) -> (Harness<'static, Editor>, folia
     (harness, grove)
 }
 
+#[test]
+fn the_brush_button_starts_with_something_the_zone_has() {
+    use sapphire_editor::brush::Paints;
+    for terrain in [true, false] {
+        let dir = TestDir::new("brush_toggle");
+        let grove = foliage_cook::Grove::on_terrain(&dir.0);
+        let zone = grove.foliage.with_file_name("grove.zone.ron");
+        let mut harness = harness(&zone);
+        let editor = harness.state_mut();
+        editor.documents_mut().set_roots(vec![grove.root.clone()]);
+        editor.documents_mut().rescan().expect("a look");
+        if !terrain {
+            editor
+                .run(Command::SetProperty { path: "terrain".to_owned(), value: "None".to_owned() })
+                .expect("foliage only");
+        }
+        editor.run(Command::OpenPane(Pane::Zone)).expect("zone pane");
+        harness.run_steps(3);
+        press(&mut harness, "Brush");
+        let brush = harness.state().brush().expect("the brush is up");
+        assert_eq!(matches!(brush.paints, Paints::Terrain(_)), terrain);
+    }
+}
+
 /// A rule's density typed on the foliage pane is one step of undo (M6 G7).
 #[test]
 fn a_foliage_rules_density_typed_is_one_step_of_undo() {

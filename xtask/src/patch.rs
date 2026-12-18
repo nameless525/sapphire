@@ -44,7 +44,7 @@ use anyhow::{Context as _, bail, ensure};
 use crate::cli;
 use crate::content::{self, Cook};
 use crate::release::{self, Release};
-use crate::workspace::{self, BuildProfile, CargoBuild};
+use crate::{platforms, workspace};
 
 /// The test key's seed, `[0x50; 32]`, in hex: what `SAPPHIRE_RELEASE_KEY` holds to sign as the test key.
 pub const TEST_SEED: &str = "5050505050505050505050505050505050505050505050505050505050505050";
@@ -533,7 +533,7 @@ impl Scratch {
 /// What the rehearsal made, by path under its directory.
 struct Rehearsal {
     out: PathBuf,
-    game: PathBuf,
+    game: platforms::HostExecutable,
     report: String,
 }
 
@@ -688,17 +688,14 @@ fn rehearse(out: &Path) -> anyhow::Result<()> {
 }
 
 /// The game as the lanes run it: a `dev` build, which trusts the test key and takes `--update-host`.
-fn dev_game() -> anyhow::Result<PathBuf> {
-    workspace::build_binary(
-        &CargoBuild {
-            package: "game_app",
-            target: None,
-            profile: BuildProfile::Tools,
-            features: &["dev".to_owned()],
-            env: &[],
-        },
-        "game_app",
-    )
+fn dev_game() -> anyhow::Result<platforms::HostExecutable> {
+    let app = platforms::App::load(platforms::GAME)?;
+    let options = platforms::Options {
+        incremental: true,
+        features: vec!["dev".to_owned()],
+        ..platforms::Options::default()
+    };
+    platforms::host_executable(&app, &options)
 }
 
 /// One edit `patch sizes` measures: its name, and the copy of `content/` that holds it.
@@ -798,6 +795,12 @@ fn dir_bytes(dir: &Path) -> anyhow::Result<u64> {
 
 /// `patch sizes` (see the [module docs](self)).
 fn sizes(out: &Path, cook: Cook, edits: &[Edit]) -> anyhow::Result<()> {
+    // Each edit gets its own host, cook, log and installation. Keep
+    // those names distinct on case-insensitive filesystems too.
+    let mut names = BTreeSet::new();
+    for edit in edits {
+        ensure!(names.insert(edit.name.to_ascii_lowercase()), "duplicate patch edit name {:?}", edit.name);
+    }
     let scratch = Scratch::prepare(out, "sizes", edits)?;
     let out = &scratch.dir;
     let mut sizes = Rehearsal { out: out.to_owned(), game: dev_game()?, report: String::new() };
@@ -903,7 +906,7 @@ impl Rehearsal {
     ) -> anyhow::Result<Child> {
         let png = self.out.join(format!("{name}.png"));
         let log = File::create(self.out.join("logs").join(format!("{name}.log")))?;
-        let mut command = Command::new(&self.game);
+        let mut command = Command::new(self.game.path());
         command
             .args(["--capture".as_ref(), png.as_os_str()])
             .args(["--size", "640x360", "--ticks", "60"])
@@ -919,7 +922,7 @@ impl Rehearsal {
             command.args(["--update-host", host]);
         }
         eprintln!("$ {}", workspace::shell_line(&command));
-        command.spawn().with_context(|| format!("failed to start {}", self.game.display()))
+        command.spawn().with_context(|| format!("failed to start {}", self.game.path().display()))
     }
 
     /// Runs the game as [`Self::spawn`] does to the end, and returns the frame it captured.
@@ -1011,6 +1014,17 @@ mod tests {
         assert_eq!(edit, Edit { name: "texture-D".to_owned(), source: PathBuf::from("/some/content") });
         for wrong in ["texture", "=dir", "a b=dir", "../x=dir", "name=", "--"] {
             assert!(Edit::parse(wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn duplicate_edit_names_are_refused_before_making_output() {
+        let out = std::env::temp_dir().join(format!("xtask-duplicate-edit-{}", std::process::id()));
+        for edit in ["same=second", "Same=second"] {
+            let edits = [Edit::parse("same=first").unwrap(), Edit::parse(edit).unwrap()];
+            let error = sizes(&out, Cook::Desktop, &edits).unwrap_err();
+            assert!(error.to_string().contains("duplicate patch edit name"));
+            assert!(!out.exists());
         }
     }
 

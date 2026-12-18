@@ -65,7 +65,7 @@ pub fn decay_factors(elapsed: f32, length: f32) -> (f32, f32) {
 }
 
 fn decay_factors_at_rate(elapsed: f32, length: f32, rate: f32, math: PoseMath) -> (f32, f32) {
-    if elapsed >= length {
+    if !elapsed.is_finite() || !length.is_finite() || length <= 0.0 || elapsed >= length {
         return (0.0, 0.0);
     }
     if elapsed <= 0.0 {
@@ -212,7 +212,9 @@ impl Inertia {
     /// Whether anything is left to add `now`.
     #[must_use]
     pub fn is_running(&self, now: f64) -> bool {
-        !(self.joints.is_empty() && self.weights.is_empty()) && now - self.started < f64::from(self.length)
+        now.is_finite()
+            && !(self.joints.is_empty() && self.weights.is_empty())
+            && now - self.started < f64::from(self.length)
     }
 
     /// When the last transition happened.
@@ -239,6 +241,11 @@ impl Inertia {
 
     fn begin_transition(&mut self, transition: &Transition<'_>, support_transfer: bool) {
         self.clear();
+        if !transition.at.is_finite() || !transition.decay.is_finite() {
+            self.started = 0.0;
+            self.length = 0.0;
+            return;
+        }
         self.support_transfer = support_transfer;
         self.started = transition.at;
         self.length = transition.decay.max(0.0);
@@ -246,8 +253,12 @@ impl Inertia {
             return;
         }
         let Transition { drawn, earlier, drawn_step, target, later, target_step, .. } = *transition;
-        let per_drawn = if drawn_step > 0.0 { drawn_step.recip() } else { 0.0 };
-        let step = target_step.max(f32::MIN_POSITIVE);
+        // An invalid interval means no velocity sample. Reuse the pose one tick away
+        // so translation, scale, rotation and morphs all assume stationary motion.
+        let valid = |step: f32| step.is_finite() && step >= f32::EPSILON;
+        let (earlier, per_drawn) =
+            if valid(drawn_step) { (earlier, drawn_step.recip()) } else { (drawn, 1.0) };
+        let (later, step) = if valid(target_step) { (later, target_step) } else { (target, 1.0) };
         for (joint, ((&now, &before), (&new, &after))) in
             drawn.joints.iter().zip(earlier.joints).zip(target.joints.iter().zip(later.joints)).enumerate()
         {
@@ -611,6 +622,41 @@ mod tests {
 
     /// No past (a character's first frame): the drawn pose's own velocity counts as nothing, and the
     /// velocity it starts with undoes only the new pose's.
+    #[test]
+    fn missing_velocity_samples_hold_the_pose_and_invalid_times_cut() {
+        let drawn = PoseRef { joints: &[old_motion(0.0)], weights: &[0.8] };
+        let target = PoseRef { joints: &[new_motion(0.0)], weights: &[0.2] };
+        let mut inertia = Inertia::new(1, 1);
+        let still = Transition {
+            at: 0.0,
+            decay: 8.0,
+            drawn,
+            earlier: drawn,
+            drawn_step: 1.0,
+            target,
+            later: target,
+            target_step: 1.0,
+        };
+        inertia.begin(&still);
+        let expected = output(&inertia, 0.5);
+        for step in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            inertia.begin(&Transition {
+                earlier: target,
+                later: drawn,
+                drawn_step: step,
+                target_step: step,
+                ..still
+            });
+            assert_eq!(output(&inertia, 0.5), expected);
+        }
+        assert_eq!(decay_factors(f32::NAN, 8.0), (0.0, 0.0));
+        for invalid in [Transition { at: f64::NAN, ..still }, Transition { decay: f32::INFINITY, ..still }] {
+            inertia.begin(&invalid);
+            assert!(!inertia.is_running(0.0));
+            assert_eq!(output(&inertia, 0.0), (new_motion(0.0), weight_new(0.0)));
+        }
+    }
+
     #[test]
     fn a_pose_with_no_past_starts_at_rest() {
         let (drawn, target, later) = ([old_motion(0.0)], [new_motion(0.0)], [new_motion(1.0)]);

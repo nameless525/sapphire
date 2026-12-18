@@ -1024,3 +1024,45 @@ fn giving_back_a_material_also_releases_its_pending_texture() {
         assert_eq!(server.upload(|_| unreachable!()).pending, 0);
     }
 }
+
+#[test]
+fn a_cached_replacement_is_not_an_external_user_of_its_shared_texture() {
+    for pinned in [false, true] {
+        let (mut server, source) = serve(character(), unlimited());
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        source.insert("shared", character_pack(7, &tinted_material()));
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        if pinned {
+            server.pin(&material);
+        }
+        drop(material);
+        let mut budgets = unlimited();
+        let size = server.in_use(AssetKind::Texture);
+        let total = size + server.in_use(AssetKind::Material);
+        budgets.resident[AssetKind::Texture.index()] = size - 1;
+        server.set_budgets(budgets);
+        server.update();
+        assert_eq!(server.is_resident(id(TEXTURE)), pinned);
+        assert_eq!(server.stats().evicted_bytes, if pinned { 0 } else { total });
+    }
+}
+
+#[test]
+fn a_changed_cache_chain_is_released_before_either_reload_starts() {
+    for texture_first in [false, true] {
+        let (mut server, source) = serve(character(), unlimited());
+        if texture_first {
+            let texture = server.load::<TextureAsset>(id(TEXTURE)).unwrap();
+            server.finish(&texture, |_| Ok(())).unwrap();
+        }
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        drop(material);
+        source.insert("shared", character_pack(9, &tinted_material()));
+        assert_eq!(server.remount("shared").unwrap().reloading, 0);
+        assert_eq!(server.stats().reads_in_flight, 0);
+        assert_eq!(server.stats().assets, 0);
+    }
+}

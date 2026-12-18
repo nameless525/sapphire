@@ -674,6 +674,10 @@ impl Slot {
         self.users() > 0 || self.pins > 0
     }
 
+    fn all_children(&self) -> impl Iterator<Item = &UntypedHandle> {
+        self.children.iter().chain(self.next.iter().flat_map(|next| &next.children))
+    }
+
     /// A replacement reserves its decoded bytes while the current version stays live.
     /// Rebinding identical bytes shares the existing allocation and counts it once.
     fn resident_size(&self) -> u64 {
@@ -1621,8 +1625,7 @@ impl AssetServer {
             return;
         }
         let slot = &self.slots[key];
-        let next_children = slot.next.iter().flat_map(|next| &next.children);
-        for child in slot.children.iter().chain(next_children) {
+        for child in slot.all_children() {
             self.dependencies_first(child.key(), seen, order);
         }
         order.push(key);
@@ -1657,8 +1660,7 @@ impl AssetServer {
         while let Some(key) = next.pop() {
             // A dependency two of them shared is met twice, and a dependency still used elsewhere stays.
             let Some(slot) = self.slots.get(key).filter(|slot| Self::evictable(slot)) else { continue };
-            let next_children = slot.next.iter().flat_map(|next| &next.children);
-            next.extend(slot.children.iter().chain(next_children).map(UntypedHandle::key));
+            next.extend(slot.all_children().map(UntypedHandle::key));
             self.given_back += slot.resident_size();
             self.remove(key);
         }
@@ -1961,7 +1963,6 @@ impl AssetServer {
             let mut excess = resident[kind.index()].saturating_sub(self.budgets.resident(kind));
             if excess > 0 && (removed || has_candidates) {
                 let (evicted, left) = self.evict(kind, excess);
-                self.evicted_bytes += excess - left;
                 removed |= evicted;
                 excess = left;
             }
@@ -1993,7 +1994,9 @@ impl AssetServer {
             if excess == 0 {
                 break;
             }
-            excess = excess.saturating_sub(self.slots[key].resident_size());
+            let bytes = self.slots[key].resident_size();
+            self.evicted_bytes += bytes;
+            excess = excess.saturating_sub(bytes);
             self.remove(key);
             removed = true;
         }
@@ -2013,19 +2016,23 @@ impl AssetServer {
     /// asset that shares only that isn't touched: it would free nothing. Reports whether it removed any,
     /// and the bytes of `excess` left.
     fn evict_holders(&mut self, kind: AssetKind, mut excess: u64) -> (bool, u64) {
-        // Down from what the app holds: a handle beyond the parents' is the app's.
+        // The reverse edges are unique, but a pending version can hold
+        // another handle to the same dependency as the current version.
+        let mut internal = HashMap::new();
+        for child in self.slots.values().flat_map(Slot::all_children) {
+            *internal.entry(child.key()).or_insert(0usize) += 1;
+        }
         let mut held = HashSet::new();
         let mut stack: Vec<SlotKey> = self
             .slots
             .iter()
-            .filter(|(_, slot)| slot.pins > 0 || slot.users() > slot.parents.len())
+            .filter(|(key, slot)| slot.pins > 0 || slot.users() > internal.get(key).copied().unwrap_or(0))
             .map(|(key, _)| key)
             .collect();
         while let Some(key) = stack.pop() {
             if held.insert(key) {
                 let slot = &self.slots[key];
-                let next_children = slot.next.iter().flat_map(|next| &next.children);
-                stack.extend(slot.children.iter().chain(next_children).map(UntypedHandle::key));
+                stack.extend(slot.all_children().map(UntypedHandle::key));
             }
         }
         // Up from what's left of this kind.
@@ -2068,12 +2075,11 @@ impl AssetServer {
         let mut stack = vec![key];
         while let Some(key) = stack.pop() {
             let slot = &self.slots[key];
+            self.evicted_bytes += slot.resident_size();
             if AssetBudgets::pool(slot.handle.kind()) == kind {
                 bytes += slot.resident_size();
             }
-            let next_children = slot.next.iter().flat_map(|next| &next.children);
-            let children: Vec<SlotKey> =
-                slot.children.iter().chain(next_children).map(UntypedHandle::key).collect();
+            let children: Vec<SlotKey> = slot.all_children().map(UntypedHandle::key).collect();
             self.remove(key);
             for child in children {
                 if !stack.contains(&child) && self.slots.get(child).is_some_and(Self::evictable) {
@@ -2097,8 +2103,7 @@ impl AssetServer {
         }
         self.release(slot.admitted);
         self.release(slot.next.as_ref().and_then(|next| next.admitted));
-        let next_children = slot.next.iter().flat_map(|next| &next.children);
-        for child in slot.children.iter().chain(next_children) {
+        for child in slot.all_children() {
             self.slots[child.key()].parents.retain(|&parent| parent != key);
         }
         let (id, kind) = (slot.handle.id(), slot.handle.kind());

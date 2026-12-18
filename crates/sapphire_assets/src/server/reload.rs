@@ -171,6 +171,24 @@ impl AssetServer {
             slot.entry = found.filter(|_| found_kind == Some(kind));
             moved.push((key, found_kind, was_present));
         }
+        // Drop changed, unused parents before deciding whether to reload
+        // their children. The dependency depth bounds the number of passes.
+        loop {
+            let mut removed = false;
+            for &(key, _, _) in &moved {
+                if let Some(slot) = self.slots.get(key)
+                    && slot.state == SlotState::Ready
+                    && !slot.wanted()
+                    && slot.entry.is_some_and(|index| parts.entry(index).hash != slot.hash)
+                {
+                    self.remove(key);
+                    removed = true;
+                }
+            }
+            if !removed {
+                break;
+            }
+        }
         // Found before any load starts: the loads below retry some of them, but not all they hold up.
         let failed_on_this_pack: Vec<SlotKey> = self
             .slots

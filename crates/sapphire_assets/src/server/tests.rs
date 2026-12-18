@@ -1613,3 +1613,17 @@ fn named_assets_keep_their_id_order_and_dependencies_across_parts() {
         }
     }
 }
+
+#[test]
+fn eviction_counts_the_whole_texture_for_one_byte_of_excess() {
+    let (mut server, _) = serve(textures(1), unlimited());
+    let texture = server.load::<TextureAsset>(id(1)).unwrap();
+    server.finish(&texture, |_| Ok(())).unwrap();
+    drop(texture);
+    let size = server.in_use(AssetKind::Texture);
+    let mut budgets = unlimited();
+    budgets.resident[AssetKind::Texture.index()] = size - 1;
+    server.set_budgets(budgets);
+    server.update();
+    assert_eq!(server.stats().evicted_bytes, size);
+}

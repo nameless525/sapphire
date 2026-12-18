@@ -1449,7 +1449,7 @@ impl FightShow {
 
     fn show_timeline(&mut self, show: TimelineShow) {
         self.timeline_generation = self.timeline_generation.wrapping_add(1);
-        self.draws_latest = show.holds_simulation();
+        self.draws_latest = show.holds_simulation() || self.trips.holds_simulation();
         self.timeline = Some(show);
         self.timeline_unready = None;
         // Its first shot lands on its own focus: the plane the last timeline held is no shot of this one's to

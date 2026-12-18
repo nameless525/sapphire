@@ -1035,6 +1035,26 @@ impl Combat {
         }
     }
 
+    /// A recorded run may only take a door on its shelf. Live fights load their door on arrival.
+    pub(crate) fn check_destination(&self, asset: AssetId, arrive: u64) -> Result<(), String> {
+        match &self.mode {
+            Mode::Replaying { .. } => Err("a replay goes where it recorded".to_owned()),
+            Mode::Recording { recording, .. } => Self::recorded_entry(recording, asset, arrive).map(|_| ()),
+            Mode::Fighting(_) => Ok(()),
+        }
+    }
+
+    fn recorded_entry(recording: &Recording, asset: AssetId, arrive: u64) -> Result<ZoneEntry, String> {
+        let sim = recording.simulation();
+        let zone = sim
+            .find_zone(asset)
+            .ok_or_else(|| format!("zone {asset} isn't on scenario `{}`'s shelf", recording.scenario()))?;
+        let row = sim.zone_ground(zone).ok_or("it was just found")?;
+        let spawner =
+            row.spawner(arrive).ok_or_else(|| format!("zone {asset} has no spawner {arrive:#x}"))?;
+        Ok(ZoneEntry { zone, spawner })
+    }
+
     /// Enters the zone `asset`, in pack `pack`, at its spawner `arrive`, between two steps, with the cast's
     /// first travelling: a replay the entry it has due, whatever it's given; a recording a zone its
     /// scenario's shelf has, which it records; a fight with no file any zone, which `read` gives the cooked
@@ -1047,35 +1067,47 @@ impl Combat {
         arrive: u64,
         read: impl FnMut(AssetId) -> Option<&'a [u8]>,
     ) -> Result<(), String> {
+        match self.enter_for_stage(asset, pack, arrive, read)? {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Only a refused entry returns `Err`. A replay can commit the entry but report stale content
+    /// afterwards. The stage must then follow the replay if it can still present that zone.
+    pub(crate) fn enter_for_stage<'a>(
+        &mut self,
+        asset: AssetId,
+        pack: &str,
+        arrive: u64,
+        read: impl FnMut(AssetId) -> Option<&'a [u8]>,
+    ) -> Result<Option<String>, String> {
         match &mut self.mode {
             Mode::Replaying { player, .. } => {
                 let entry = player.due_zone_entry().ok_or("the replay has no zone entry due")?;
                 let recorded = player.simulation().zone_ground(entry.zone).map(ZoneGround::digest);
                 player.enter_due_zone().map_err(|error| error.to_string())?;
-                let built = ZoneCopy::read(asset, pack, arrive, read).and_then(|copy| copy.build())?;
+                let built = match ZoneCopy::read(asset, pack, arrive, read).and_then(|copy| copy.build()) {
+                    Ok(built) => built,
+                    Err(error) => return Ok(Some(error)),
+                };
                 if recorded != Some(built.digest()) {
-                    return Err(format!(
+                    return Ok(Some(format!(
                         "zone {asset} isn't what the replay recorded: run `cargo xtask content`, or if its \
                          documents changed, take new copies (`zone_baked`'s docs)"
-                    ));
+                    )));
                 }
-                Ok(())
             }
             Mode::Recording { recording, .. } => {
-                let sim = recording.simulation();
-                let id = sim.find_zone(asset).ok_or_else(|| {
-                    format!("zone {asset} isn't on scenario `{}`'s shelf", recording.scenario())
-                })?;
-                let row = sim.zone_ground(id).ok_or("it was just found")?;
-                let spawner =
-                    row.spawner(arrive).ok_or_else(|| format!("zone {asset} has no spawner {arrive:#x}"))?;
-                recording.enter_zone(ZoneEntry { zone: id, spawner }).map_err(|error| error.to_string())
+                let entry = Self::recorded_entry(recording, asset, arrive)?;
+                recording.enter_zone(entry).map_err(|error| error.to_string())?;
             }
             Mode::Fighting(fight) => {
                 let copy = ZoneCopy::read(asset, pack, arrive, read)?;
-                enter_copy(&mut fight.sim, &copy)
+                enter_copy(&mut fight.sim, &copy)?;
             }
         }
+        Ok(None)
     }
 
     /// Starts a fight with no file over, between steps. Nothing else has anywhere to start over from.

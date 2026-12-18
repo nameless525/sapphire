@@ -3,7 +3,7 @@ places (M1 X1).
 
 Run it headless; it reads the FBX and writes only the GLB (and a preview, if asked):
 
-    blender -b --factory-startup --python tools/blender/pavilion_to_gltf.py -- \
+    blender -b --factory-startup --python-exit-code 1 --python tools/blender/pavilion_to_gltf.py -- \
         --fbx content/third_party/vvaytoyek_chinese_pavilion/chinese_four_corner_pavilion.fbx \
         --out content/lookdev/town/pieces/pavilion.glb
 

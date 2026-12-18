@@ -25,11 +25,11 @@ This recipe bakes the masks the first two read from a character in Blender. The 
 ## 2. Bake
 
 ```bash
-blender character.blend --background --python tools/blender/bake_character_masks.py -- \
+blender character.blend --background --python-exit-code 1 --python tools/blender/bake_character_masks.py -- \
     --face Face --out content/characters/heroine/face \
     --size 1024 --horizontal 0:180:10 --vertical 0:90:15
 
-blender character.blend --background --python tools/blender/bake_character_masks.py -- \
+blender character.blend --background --python-exit-code 1 --python tools/blender/bake_character_masks.py -- \
     --body Body --body Hair --material-ids Skin=0,Cloth=1,Metal=2,Hair=3 \
     --out content/characters/heroine --size 2048
 ```

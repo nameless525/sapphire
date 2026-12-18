@@ -2,7 +2,7 @@
 
 Run it headless; it starts from an empty scene, saves no .blend and writes only the fixtures:
 
-    blender -b --factory-startup --python tools/blender/fbx_fixtures.py -- \
+    blender -b --factory-startup --python-exit-code 1 --python tools/blender/fbx_fixtures.py -- \
         --out tools/sapphire_pipeline/fixtures/fbx
 
 The pipeline's tests import each scene from both files and require the same mesh, so both

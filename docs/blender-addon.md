@@ -146,25 +146,35 @@ budget: (role: Hero),
 
 The roles are `Hero`, `Enemy`, `Boss`, `Ambient`, `Tree` and `Cover`; spec §3.4 has their rows, and [`check.rs`](../tools/sapphire_pipeline/src/check.rs) every rule.
 
+## Headless tests
+
+For byte-for-byte comparison use Blender 5.2.5 LTS with Khronos glTF Blender I/O v5.2.42. Other exporter revisions can change the GLB’s `asset.generator` even when the geometry is identical.
+
+Run the add-on regressions in a fresh Blender process. They use temporary folders for exports and bakes.
+
+```bash
+blender --background --factory-startup --python-exit-code 1 --python tools/blender/test_addon.py
+```
+
 ## The test character
 
 [`tools/blender/test_character.py`](../tools/blender/test_character.py) builds the project's own test character with the add-on, headless, and exports it through **Export for Sapphire**: a 1.6 m figure on 17 bones of a rig turned and scaled as an FBX's, in four materials, with every piece of data above. The pipeline's tests read the committed file back (`tools/sapphire_pipeline/tests/blender_character.rs`) and check it at the hero role.
 
 ```bash
-blender -b --factory-startup --python tools/blender/test_character.py -- \
+blender -b --factory-startup --python-exit-code 1 --python tools/blender/test_character.py -- \
     --out tools/sapphire_pipeline/fixtures/character \
     --check --pipeline target/tools/sapphire_pipeline
 ```
 
-`--hull` also confirms the hull preview, `--refusals` what the export refuses and warns of (into a temporary file), and `--bake <folder>` bakes the face's masks there and draws their sheet. `--send <content tree>` exports with Send into a tree that holds `--out`, and two options give a re-export into a running loop something to show: `--taller <metres>` stretches the hair's cap up, and `--skin-shade r,g,b` changes the skin's shade color (which shows only until `new-character` binds the character's own material documents). It uses the add-on installed in Blender if there is one (`--installed` requires it), else the checkout's. Each run writes the same bytes on Blender 5.2.0 LTS.
+`--hull` also confirms the hull preview, `--refusals` what the export refuses and warns of (into a temporary file), and `--bake <folder>` bakes the face's masks there and draws their sheet. `--send <content tree>` exports with Send into a tree that holds `--out`, and two options give a re-export into a running loop something to show: `--taller <metres>` stretches the hair's cap up, and `--skin-shade r,g,b` changes the skin's shade color (which shows only until `new-character` binds the character's own material documents). It uses the add-on installed in Blender if there is one (`--installed` requires it), else the checkout's.
 
 ## The test tree
 
-[`tools/blender/test_tree.py`](../tools/blender/test_tree.py) grows the benchmark's young broadleaf with the pipeline (`gen-bench --preset ci`, 3,781 triangles), imports it with Blender's glTF importer, sets the Foliage panel to the species' own settings (Clumps, 6, `Leaves`, blend 0.8, the three levels of `tree::TREE_LEVELS` and a canopy proxy, M6 G2c) and exports it through **Export for Sapphire**. Before the export it writes the file's sidecar without foliage, with a fixed ID, so the command below regenerates both committed files byte for byte, into an empty folder or over them. The pipeline's tests read the committed file back (`tools/sapphire_pipeline/tests/blender_tree.rs`): its sidecar's foliage is the generator's byte for byte, levels and proxy included, and the cooked triangles are the generator's as a multiset, count for count, each triangle its three corners in its winding, turned so its least corner comes first (so a flipped triangle doesn't match), each corner its quantized position and the foliage bytes baked there. Blender moves no position or triangle. It stores the imported normals per corner at a lower precision (within 0.04°), but since the cut cards lean a degree off their plane (M6 G2c) no leaf corner comes back as a vertex of its own (3,154 cooked vertices on both sides), and 1,044 of the bark's UV corners move by at most 3e-8 (its V is flipped on the way in and out). Neither the normals nor the UVs are part of what the test holds.
+[`tools/blender/test_tree.py`](../tools/blender/test_tree.py) grows the benchmark's young broadleaf with the pipeline (`gen-bench --preset ci`, 3,781 triangles), imports it with Blender's glTF importer, sets the Foliage panel to the species' own settings (Clumps, 6, `Leaves`, blend 0.8, the three levels of `tree::TREE_LEVELS` and a canopy proxy, M6 G2c) and exports it through **Export for Sapphire**. Before the export it writes the file's sidecar without foliage, with a fixed ID, so the command below regenerates both committed files, into an empty folder or over them. The pipeline's tests read the committed file back (`tools/sapphire_pipeline/tests/blender_tree.rs`): its sidecar's foliage is the generator's byte for byte, levels and proxy included, and the cooked triangles are the generator's as a multiset, count for count, each triangle its three corners in its winding, turned so its least corner comes first (so a flipped triangle doesn't match), each corner its quantized position and the foliage bytes baked there. Blender moves no position or triangle. It stores the imported normals per corner at a lower precision (within 0.04°), but since the cut cards lean a degree off their plane (M6 G2c) no leaf corner comes back as a vertex of its own (3,154 cooked vertices on both sides), and 1,044 of the bark's UV corners move by at most 3e-8 (its V is flipped on the way in and out). Neither the normals nor the UVs are part of what the test holds.
 
 ```bash
-blender -b --factory-startup --python tools/blender/test_tree.py -- \
+blender -b --factory-startup --python-exit-code 1 --python tools/blender/test_tree.py -- \
     --out tools/sapphire_pipeline/fixtures/tree --pipeline target/tools/sapphire_pipeline
 ```
 
-It prints what Blender's import and export moved against the generator's file, and `--refusals` confirms, into a temporary folder, what the panel refuses and leaves alone: a slot the tree lacks and 65 clumps refused with the bake's reason, the panel off leaving the sidecar, a rock exported beside the tree keeping its own sidecar, and a tree and a rock with different bakes refused in one file by name. Each run writes the same bytes on Blender 5.2.0 LTS.
+It prints what Blender's import and export moved against the generator's file, and `--refusals` confirms, into a temporary folder, what the panel refuses and leaves alone: a slot the tree lacks and 65 clumps refused with the bake's reason, the panel off leaving the sidecar, a rock exported beside the tree keeping its own sidecar, and a tree and a rock with different bakes refused in one file by name.

@@ -5,9 +5,9 @@ panel to its species' settings and exports it through the add-on (M6 G9).
 
 Run it headless, with the pipeline binary (`cargo build -p sapphire_pipeline --profile tools`); it starts from
 an empty scene, saves no .blend, and writes only the export and its sidecar, so this regenerates both
-committed files byte for byte, into an empty folder or over them:
+committed files byte for byte with Blender 5.2.5 LTS and glTF Blender I/O v5.2.42:
 
-    blender -b --factory-startup --python tools/blender/test_tree.py -- \\
+    blender -b --factory-startup --python-exit-code 1 --python tools/blender/test_tree.py -- \\
         --out tools/sapphire_pipeline/fixtures/tree --pipeline target/tools/sapphire_pipeline
 
 The tree is the broadleaf at its young age (`bench/trees/species/broadleaf.tree.ron`, 3,781 triangles in a

@@ -4,7 +4,7 @@
 
 Run it headless; it starts from an empty scene, saves no .blend and writes only the export:
 
-    blender -b --factory-startup --python tools/blender/test_character.py -- \
+    blender -b --factory-startup --python-exit-code 1 --python tools/blender/test_character.py -- \
         --out tools/sapphire_pipeline/fixtures/character
 
 It enables the add-on installed in Blender if there is one (`--installed` requires it), else imports it

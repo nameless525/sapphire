@@ -2641,6 +2641,8 @@ pub(crate) struct MeshWarm {
 pub(crate) struct FieldWarm<'a> {
     /// The ambient constants a probe grid's arrival sets, if one is expected.
     pub ambient: Option<&'a [(&'static str, f64)]>,
+    /// The fog constants a load declaring local fog or water sets.
+    pub fog_volumes: Option<&'a [(&'static str, f64)]>,
     /// The receivers cast the storm deck's shadow (M6 V12).
     pub clouds: bool,
     /// What foliage's vertex stages read of grass's interaction buffer (M6 W15b), if it is to change.
@@ -4329,6 +4331,7 @@ impl Pipelines {
         }
         if let Some(constants) = fog_volumes {
             self.target.fog_volumes = constants;
+            self.field_generation += 1;
         }
         if clouded {
             self.cast_clouds_from_now();
@@ -4670,19 +4673,24 @@ impl Pipelines {
     }
 
     /// A copy to build the foliage field's pipelines from off the frame's thread (M6 G2b): with `warm`'s ambient
-    /// constants and read of grass's interaction buffer (M6 W15b), each if given, casting the storm deck's shadow
+    /// and fog constants and read of grass's interaction buffer (M6 W15b), each if given, casting the storm deck's shadow
     /// where it says (M6 V12), keeping the weathers it keeps, whose weathered pieces it builds too (M6 G4), and the
     /// field's generation [`Self::set_look_constants`], [`Self::set_trail`] and [`Self::set_grass_edge`] would give,
     /// building nothing else again. Whatever turns the field's generation here must turn it on the set in use
     /// before the field's step is adopted (`FoliageField::adopt`), which takes a step of its own generation alone.
     pub(crate) fn for_field(&self, warm: FieldWarm<'_>) -> Self {
-        let FieldWarm { ambient, clouds, kept, trail, grass_edge, .. } = warm;
+        let FieldWarm { ambient, fog_volumes, clouds, kept, trail, grass_edge, .. } = warm;
         let mut copy = self.clone();
         copy.other_weather.kept.wet |= kept.wet;
         copy.other_weather.kept.covered |= kept.covered;
         let mut changed = false;
         if let Some(constants) = ambient.filter(|&constants| constants != copy.target.ambient) {
             copy.target.ambient = constants.to_vec();
+            copy.field_generation += 1;
+            changed = true;
+        }
+        if let Some(constants) = fog_volumes.filter(|&constants| constants != copy.target.fog_volumes) {
+            copy.target.fog_volumes = constants.to_vec();
             copy.field_generation += 1;
             changed = true;
         }
@@ -4960,6 +4968,7 @@ impl Pipelines {
                 let variant = SurfaceVariant::foliage(coverage);
                 let mut constants = variant.constants();
                 constants.extend(target.shadows.iter().flatten());
+                constants.extend(target.fog_volumes.iter().copied());
                 let equal =
                     matches!(piece, FieldPiece::EqualSurface(_) | FieldPiece::EqualWeatheredSurface(_));
                 let (fragment, cull) = foliage_surface(target, coverage, piece.weathered(), &mut constants);
@@ -5051,6 +5060,7 @@ impl Pipelines {
         let equal = matches!(piece, ImpostorPiece::EqualSurface | ImpostorPiece::EqualWeatheredSurface);
         let mut constants = SurfaceVariant::foliage(Coverage::AlphaTest).constants();
         constants.extend(target.shadows.iter().flatten());
+        constants.extend(target.fog_volumes.iter().copied());
         let _ = foliage_surface(target, Coverage::AlphaTest, piece.weathered(), &mut constants);
         constants.push(field);
         target.build_with(

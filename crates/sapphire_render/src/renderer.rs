@@ -3719,10 +3719,14 @@ impl Renderer {
             covered: inventory.cover_surfaces && self.settings.cover_surfaces.cover,
         };
         // The field's, for the formats its foliage keys draw in (M6 G2b), with the constants the mesh step sets. A
-        // load that turns the receivers' cloud shadows on (M6 V12) moves the field's generation, so it builds the
-        // formats the field holds again too, though it may declare no field of its own.
+        // load that changes these constants moves the field's generation. Include the formats the field holds
+        // even when the load declares no new kinds. The field checks which pieces it actually needs to rebuild.
         let clouds = self.expected_clouds(inventory);
-        let flips = clouds && !self.pipelines.casts_clouds();
+        let fog_volumes = self.expected_fog_volumes(inventory);
+        let flips = ambient.is_some()
+            || fog_volumes.is_some()
+            || inventory.grass_trail
+            || (clouds && !self.pipelines.casts_clouds());
         // So does one that keeps a weather foliage takes that the live pipelines don't keep (M6 G4), for the field's
         // weathered twins: a scene's own prewarm, after its zone's, may declare a tool's snow.
         let live = self.pipelines.kept_weather();
@@ -3761,6 +3765,7 @@ impl Renderer {
                     &self.pipelines,
                     FieldWarm {
                         ambient: ambient.as_deref(),
+                        fog_volumes: fog_volumes.as_deref(),
                         clouds,
                         trail: self.expected_trail(inventory),
                         kept,
@@ -3781,8 +3786,8 @@ impl Renderer {
             scene_prepass: inventory.debug_draw,
             wet_surfaces: inventory.wet_surfaces,
             cover_surfaces: kept.covered,
-            fog_volumes: self.expected_fog_volumes(inventory),
-            clouds: self.expected_clouds(inventory),
+            fog_volumes,
+            clouds,
             trail: self.expected_trail(inventory),
             keys,
         };
@@ -4165,6 +4170,8 @@ impl Renderer {
                 (inventory.probe_grid || inventory.reflection_probes).then(|| renderer.ambient.constants());
             let fog_volumes = renderer.expected_fog_volumes(inventory);
             let clouds = renderer.expected_clouds(inventory);
+            let field_constants =
+                clouds || ambient.is_some() || fog_volumes.is_some() || inventory.grass_trail;
             let on = BuildOn::sources(renderer.edited_shaders);
             renderer.pipelines.set_look_constants(&renderer.device, ambient, fog_volumes.clone(), clouds, on);
             if let Some(constants) = fog_volumes {
@@ -4294,12 +4301,10 @@ impl Renderer {
             }
             if renderer.settings.foliage_field.enabled
                 && renderer.field.has_kinds()
-                && (kept != SurfaceWeather::default() || clouds)
+                && (kept != SurfaceWeather::default() || field_constants)
             {
-                // And a field whose kinds are set where the load keeps a weather or the cloud shadows (M6 G4, V12),
-                // as terrain's above, declared or not: a warm-up that failed, or whose job was made before the kinds
-                // came, leaves their weathered or clouded pieces to the first frame, and a declared field's step
-                // builds only the inventory's formats. Nothing where they're built so.
+                // A failed warm-up, or one started before the kinds came, may have missed their formats.
+                // Build the missing pieces with the new constants before the first frame.
                 renderer.field.build_pipelines(&renderer.device, &renderer.pipelines, &renderer.meshes);
             }
         });

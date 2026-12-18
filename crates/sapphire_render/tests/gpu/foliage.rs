@@ -252,6 +252,8 @@ struct Harness {
     shadow_tint: Vec3,
     sky: SkyGradient,
     fog: Fog,
+    volume: Option<sapphire_look::fog::FogVolume>,
+    underwater: Option<sapphire_render::Underwater>,
     wind: WindField,
     time_seconds: f64,
     added: Vec<MeshInstance>,
@@ -294,6 +296,8 @@ impl Harness {
             shadow_tint: Vec3::ZERO,
             sky: SkyGradient { zenith: Vec3::ZERO, horizon: Vec3::ZERO, ground: Vec3::ZERO },
             fog: Fog::default(),
+            volume: None,
+            underwater: None,
             wind: WindField::default(),
             time_seconds: 0.0,
             added: Vec::new(),
@@ -358,6 +362,8 @@ impl Harness {
         packet.sun = self.sun;
         packet.sky = self.sky;
         packet.fog = self.fog;
+        packet.fog_volumes.extend(self.volume);
+        packet.underwater = self.underwater;
         packet.storm = self.storm;
         packet.ambient = AmbientLight { sky: Vec3::ZERO, ground: Vec3::ZERO, intensity: 0.0 };
         packet.shadow_tint = self.shadow_tint;
@@ -2924,6 +2930,13 @@ fn far_tree(atlas: bool) -> (Frame, sapphire_render::FieldStats) {
 
 /// [`far_tree`] whose leaves hold a second palette of `tint` alone, its kind naming it (M6 G4b).
 fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::FieldStats) {
+    let mut harness = far_tree_scene(atlas, tint);
+    harness.render();
+    let frame = harness.render();
+    (frame, harness.renderer.stats().foliage_field)
+}
+
+fn far_tree_scene(atlas: bool, tint: Option<[f32; 3]>) -> Harness {
     let mut harness = Harness::exact();
     harness.camera =
         CameraData::look_at(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, -1.0), Vec3::Y, 0.02, 1.0, 0.05);
@@ -2941,9 +2954,41 @@ fn far_tree_in(atlas: bool, tint: Option<[f32; 3]>) -> (Frame, sapphire_render::
     let at = Vec3::from(plants[0].position);
     let chunk = FieldChunk { kind: 0, roots_min: at, roots_max: at, instances: &plants, far: false };
     harness.renderer.place_field_cell([0, 0], &[chunk]).expect("a cell");
-    harness.render();
-    let frame = harness.render();
-    (frame, harness.renderer.stats().foliage_field)
+    harness
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_and_its_impostor_take_local_and_underwater_fog_declared_after_the_tree() {
+    use sapphire_look::fog::{FogVolume, FogVolumeShape};
+    use sapphire_render::{PipelineInventory, Underwater};
+    for atlas in [false, true] {
+        let mut harness = far_tree_scene(atlas, None);
+        let clear = harness.render();
+        let before = harness.renderer.stats().pipelines;
+        harness.renderer.prewarm(&PipelineInventory { fog_volumes: true, water: true, ..Default::default() });
+        let tint = Vec3::new(0.1, 0.2, 0.9);
+        harness.volume = Some(FogVolume {
+            shape: FogVolumeShape::Box { half_extents: Vec3::splat(256.0) },
+            density: 2.0,
+            color: Some(tint),
+            ..Default::default()
+        });
+        let local = harness.render();
+        harness.volume = None;
+        harness.underwater = Some(Underwater { surface_y: 3.0, density: 0.1, frozen: true, tint });
+        let submerged = harness.render();
+        for frame in [local, submerged] {
+            let blue = (0..SIDE * SIDE).filter(|&i| {
+                let (x, y) = (i % SIDE, i / SIDE);
+                clear.drawn(x, y) && frame.linear(x, y).z > clear.linear(x, y).z + 0.1
+            });
+            assert!(blue.count() > 10, "the tree takes the fog's blue, atlas {atlas}");
+        }
+        let after = harness.renderer.stats();
+        assert_eq!(after.foliage_field.impostors, u32::from(atlas));
+        assert_eq!(after.pipelines.first_use_builds, before.first_use_builds);
+    }
 }
 
 #[test]

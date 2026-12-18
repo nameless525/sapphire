@@ -83,9 +83,27 @@ pub fn straighten(
 /// stand at the ground's heights (M6 W12c), so a path's corners over terrain stand on it; elsewhere, at the
 /// vertices'.
 fn portal(graph: &NavGraph, from: u32, into: u32) -> (Vec3, Vec3) {
-    for corner in graph.corner_range(from) {
+    let range = graph.corner_range(from);
+    for corner in range.clone() {
         if graph.neighbour(corner) == Some(into) {
-            let (left, right) = graph.edge(from, corner);
+            // Reciprocal edges between two convex polygons lie on one line. Stitching may
+            // have cut it into several segments, even across the polygon's first corner.
+            // Keep the contiguous opening containing this edge, stopping at any wall.
+            let (mut left, mut right) = graph.edge(from, corner);
+            for next in corner + 1..range.end {
+                if graph.neighbour(next) != Some(into) {
+                    break;
+                }
+                right = graph.edge(from, next).1;
+            }
+            if corner == range.start {
+                for prev in (corner + 1..range.end).rev() {
+                    if graph.neighbour(prev) != Some(into) {
+                        break;
+                    }
+                    left = graph.edge(from, prev).0;
+                }
+            }
             if graph.is_ground(into) {
                 return (graph.onto_ground(from, left), graph.onto_ground(from, right));
             }
@@ -104,8 +122,17 @@ struct Corners<'a> {
 impl Corners<'_> {
     /// Adds a corner unless it's the one before it. False if the list is full.
     fn add(&mut self, corner: Vec3) -> bool {
-        if self.written > 0 && self.list[self.written as usize - 1] == corner {
-            return true;
+        if self.written > 0 {
+            let previous = &mut self.list[self.written as usize - 1];
+            // A step at the goal can put the turn and the destination at the same XZ.
+            // Keep the arriving height, but never replace the caller's starting point.
+            if *previous == corner {
+                return true;
+            }
+            if self.written > 1 && previous.x == corner.x && previous.z == corner.z {
+                *previous = corner;
+                return true;
+            }
         }
         let Some(slot) = self.list.get_mut(self.written as usize) else { return false };
         *slot = corner;
@@ -141,6 +168,47 @@ mod tests {
         );
         assert_eq!(end, FunnelEnd::Whole);
         corners[..count as usize].to_vec()
+    }
+
+    #[test]
+    fn a_split_portal_is_one_opening_even_across_the_first_corner() {
+        let mut mesh = crate::graph::tests::square_mesh(2, 1, &[], 1.0);
+        for point in &mut mesh.vertices {
+            point[2] *= 2;
+        }
+        mesh.vertices.push([1, 0, 1]);
+        let wall = sapphire_navmesh::NO_NEIGHBOUR;
+        mesh.corners = vec![0, 3, 4, 6, 1, 1, 6, 4, 5, 2];
+        mesh.neighbours = vec![wall, wall, 1, 1, wall, 0, 0, wall, wall, wall];
+        mesh.polygon_starts = vec![0, 5, 10];
+        for _ in 0..5 {
+            let bytes = mesh.to_cooked().expect("write");
+            for z in [0.25, 1.75] {
+                assert_eq!(
+                    route(&bytes, (0.5, z), (1.5, z)),
+                    [Vec3::new(0.5, 0.0, z), Vec3::new(1.5, 0.0, z)]
+                );
+            }
+            mesh.corners[..5].rotate_left(1);
+            mesh.neighbours[..5].rotate_left(1);
+        }
+    }
+
+    #[test]
+    fn a_turn_at_the_destination_on_a_step_uses_the_arrival_height() {
+        let mut mesh = crate::graph::tests::square_mesh(2, 1, &[], 1.0);
+        mesh.cell_height = 0.2;
+        for id in &mut mesh.corners[4..] {
+            let mut vertex = mesh.vertices[*id as usize];
+            vertex[1] = 1;
+            *id = mesh.vertices.len() as u32;
+            mesh.vertices.push(vertex);
+        }
+        let graph = graph(&mesh.to_cooked().expect("write"));
+        let start = Vec3::new(1.5, 0.2, 0.5);
+        let mut out = [Vec3::ZERO; 2];
+        assert_eq!(straighten(&graph, &[1, 0], start, Vec3::X, &mut out), (2, FunnelEnd::Whole));
+        assert_eq!(out, [start, Vec3::X]);
     }
 
     #[test]

@@ -221,11 +221,21 @@ impl Editor {
     /// current one last. The file is written at the end of each frame that kept a command, and when the editor
     /// goes, so a session that ends any way keeps its own: a kill loses at most the frame it came in.
     pub fn record_to(&mut self, path: PathBuf) {
+        // Tiles open through their owner. A recovered orphan has no Open command, so fall back to
+        // the last text document the author opened.
+        let current = self.current.and_then(|id| {
+            if self.documents.binary(id).is_some() {
+                self.tile_owner(id).or_else(|| self.by_hand.last().copied())
+            } else {
+                Some(id)
+            }
+        });
         let mut opened: Vec<PathBuf> = self
             .documents
             .ids()
-            .filter(|id| Some(*id) != self.current)
-            .chain(self.current)
+            .filter(|id| Some(*id) != current)
+            .chain(current)
+            .filter(|id| self.documents.any(*id).is_some())
             .filter_map(|id| self.documents.path(id).map(Path::to_owned))
             // A graph's layout opens with its graph, and alone is no kind to open.
             .filter(|path| !sapphire_document::graph_layout::is_layout(path))
@@ -315,6 +325,8 @@ impl Editor {
             Command::SaveAndQuit | Command::QuitWithoutSaving | Command::CancelQuit => {
                 self.answer_quit(command)
             }
+            Command::TakeTile(id) => self.settle_tile(*id, true),
+            Command::KeepTile(id) => self.settle_tile(*id, false),
             Command::TakeFile | Command::MineOnTop | Command::KeepMine => self.settle_conflict(command),
             Command::Recover(path) => self.recover(path),
             Command::DropRecovered(path) => self.drop_recovered(path),
@@ -623,6 +635,31 @@ impl Editor {
         }
     }
 
+    fn settle_tile(&mut self, id: sapphire_assets::AssetId, take: bool) {
+        if !self.take_typed() {
+            return self.refuse("fix or drop the typed value before resolving a tile conflict");
+        }
+        let (Some(tile), Some(incoming)) = (self.documents.binary(id), self.documents.conflict(id)) else {
+            return self.refuse(format!("no open tile in conflict with ID {id}"));
+        };
+        let check = if take { tile.kind().layout.check(incoming) } else { tile.check() };
+        if let Err(why) = check {
+            return self.refuse(format!("{} {id}: {why}", tile.kind().name));
+        }
+        self.documents.end_gesture();
+        let settled = if take { self.documents.take_disk(id) } else { self.documents.keep_mine(id) };
+        if !settled {
+            return self.refuse(format!("could not settle the conflict for tile {id}"));
+        }
+        // Undo and Save must still reach a recovered tile with no owner open.
+        self.go_to(self.tile_owner(id).unwrap_or(id));
+        if take {
+            self.after_history();
+        }
+        let text = if take { "took the tile from disk" } else { "kept local tile bytes for the next save" };
+        self.say(Notice { text: text.to_owned(), trouble: false });
+    }
+
     fn settle_conflict(&mut self, command: &Command) {
         let not_text = match self.current().and_then(|file| file.conflict()) {
             Some(conflict) => conflict == Conflict::NotText,
@@ -732,6 +769,8 @@ fn lists_anew(command: &Command) -> bool {
             | Command::TakeFile
             | Command::MineOnTop
             | Command::KeepMine
+            | Command::TakeTile(_)
+            | Command::KeepTile(_)
             | Command::Recover(_)
             | Command::SelectField(_)
             | Command::SelectAudio(AudioPick::Cue(_))

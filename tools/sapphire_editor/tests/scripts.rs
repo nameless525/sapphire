@@ -5890,6 +5890,26 @@ mod foliage {
         editor.documents().binary(id).expect("open").bytes().to_vec()
     }
 
+    #[test]
+    fn keeping_a_foliage_tile_over_bad_bytes_waits_for_save() {
+        let dir = TestDir::new("foliage_conflict");
+        let (mut editor, _grove) = cooked(&dir);
+        run(&mut editor, &dir, OAKS);
+        let (_, id) = tiles_of(&text_of(&editor))[0];
+        let mine = tile_bytes(&editor);
+        let path = editor.documents().path(id).expect("tile").to_owned();
+        let undo = editor.history_labels();
+        fs::write(&path, b"bad tile").expect("external change");
+        refused(&mut editor, "Save");
+        editor.run(Command::TakeTile(id)).expect_err("invalid bytes");
+        assert!(editor.documents().conflict(id).is_some());
+        editor.run(Command::KeepTile(id)).expect("keep");
+        assert_eq!(editor.history_labels(), undo);
+        assert_eq!(fs::read(&path).expect("unchanged"), b"bad tile");
+        run(&mut editor, &dir, "Save");
+        assert_eq!(fs::read(&path).expect("written"), mine);
+    }
+
     /// A stroke undone leaves its new tile's file, which the same stroke again takes up rather than refusing: one
     /// step, the tile back to new and painted, named again (a fix after its review).
     #[test]
@@ -6550,6 +6570,33 @@ mod terrain {
             .filter(|(path, _)| path.extension().is_some_and(|e| e == "tile"))
             .map(|(path, bytes)| (cell_of(path), TileFile::read(bytes).expect("a tile")))
             .collect()
+    }
+
+    #[test]
+    fn a_recording_opens_the_terrain_and_a_conflict_is_settled_by_tile_id() {
+        let dir = TestDir::new("terrain_conflict");
+        let (mut first, terrain) = hills(&dir);
+        run(&mut first, &dir, &format!("{}, SaveAll", STEPS[0]));
+        first.record_to(dir.0.join("session.commands.ron"));
+        let mut second = editor(&dir, None);
+        second.run_script(first.recorded().expect("a script")).expect("replay without tile Opens");
+        assert_eq!(second.current().expect("terrain").path(), terrain);
+        let raise =
+            "TerrainEdit(edit: Raise(1.0), centre: (2.0, 2.0), radius: 1.0, strength: 1.0, falloff: 0.5)";
+        run(&mut first, &dir, raise);
+        let id = first.documents().dirty()[0];
+        let path = first.documents().path(id).expect("tile").to_owned();
+        let mine = first.documents().binary(id).expect("tile").bytes().to_vec();
+        run(&mut second, &dir, &format!("{}, Save", raise.replace("Raise(1.0)", "Raise(2.0)")));
+        let disk = fs::read(&path).expect("written");
+        assert_ne!(disk, mine);
+        refused(&mut first, "Save");
+        first.run(Command::TakeTile(id)).expect("take the other tile");
+        assert_eq!(first.documents().binary(id).expect("open").bytes(), disk);
+        assert!(!first.documents().is_dirty(id));
+        run(&mut first, &dir, "Undo");
+        assert_eq!(first.documents().binary(id).expect("open").bytes(), mine);
+        assert_eq!(fs::read(path).expect("disk"), disk);
     }
 
     #[test]

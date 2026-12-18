@@ -313,6 +313,8 @@ fn ends_a_step(command: &Command) -> bool {
             | Command::Quit
             | Command::SaveAndQuit
             | Command::QuitWithoutSaving
+            | Command::TakeTile(_)
+            | Command::KeepTile(_)
             | Command::TakeFile
             | Command::MineOnTop
             | Command::KeepMine

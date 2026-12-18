@@ -468,6 +468,16 @@ impl HudLook {
     fn track(&self, scale: f32) -> Paint {
         Paint::outlined(self.track, self.rim, self.rim_width * scale)
     }
+
+    /// A thin bar's field has too little margin for the rim and its antialiasing.
+    /// Give the rim room inside the shape, insetting the track back to the fill's bounds.
+    fn draw_thin_track(&self, painter: &mut Painter<'_>, rect: Rect, scale: f32) {
+        let track = self.track(scale);
+        let inset = track.outline.min(rect.height().min(rect.width()) * 0.5);
+        let pad = Vec2::splat(inset);
+        let outer = Rect::new(rect.min - pad, rect.max + pad);
+        painter.bar(outer, 0.0, (0.0, 1.0), track.grown(-inset));
+    }
 }
 
 /// A button: where it stands from the attack's corner place, how far it's drawn and how far it takes a touch.
@@ -1298,13 +1308,7 @@ impl CombatHud {
             let half = 0.5 * TRAIL_EDGE * scale / bars.hp.width().max(1.0);
             painter.bar(bars.hp, 0.0, (values.hp - half, values.hp + half), Paint::fill(INK));
         }
-        // A two-point bar's field has too little margin for the rim and its antialiasing.
-        // Give the rim room inside the shape, insetting the track back to the fill's bounds.
-        let track = look.track(scale);
-        let inset = track.outline.min(bars.poise.height().min(bars.poise.width()) * 0.5);
-        let pad = Vec2::splat(inset);
-        let outer = Rect::new(bars.poise.min - pad, bars.poise.max + pad);
-        painter.bar(outer, 0.0, (0.0, 1.0), track.grown(-inset));
+        look.draw_thin_track(painter, bars.poise, scale);
         painter.bar(bars.poise, 0.0, (0.0, values.poise), look.bar(look.poise));
         if let Some(points) = values.hp_points {
             let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);
@@ -1331,7 +1335,7 @@ impl CombatHud {
                 Vec2::new(left + gap * 0.5, row.min.y),
                 Vec2::new(left + pitch - gap * 0.5, row.max.y),
             );
-            painter.bar(bar, 0.0, (0.0, 1.0), look.track(scale));
+            look.draw_thin_track(painter, bar, scale);
             painter.bar(bar, 0.0, (0.0, *hp), look.bar(look.enemy));
         }
     }
@@ -1378,7 +1382,7 @@ impl CombatHud {
         look: &HudLook,
         scale: f32,
     ) {
-        painter.bar(rect, 0.0, (0.0, 1.0), look.track(scale));
+        look.draw_thin_track(painter, rect, scale);
         let fill = if ultimate.ready {
             Paint::outlined(look.lit, faded(look.meter, self.breath()), 1.2 * scale).soft(0.6 * scale)
         } else {
@@ -1686,7 +1690,7 @@ fn draw_party(
             let strike = Paint::outlined(look.enemy, OUTLINE, scale);
             painter.bar_along(chip, along, size.x * 1.2, 2.5 * scale, strike);
         }
-        painter.bar(row.hp, 0.0, (0.0, 1.0), look.track(scale));
+        look.draw_thin_track(painter, row.hp, scale);
         painter.bar(row.hp, 0.0, (0.0, member.hp), look.bar(look.player));
         if let (Some(seconds), false) = (member.seconds, member.on_field || member.down) {
             let digits = Paint::outlined(WHITE, OUTLINE, look.damage_outline * scale);

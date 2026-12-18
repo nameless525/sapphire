@@ -234,14 +234,26 @@ fn a_fighter_with_no_enemy_draws_fewer_bars() {
 }
 
 #[test]
-fn empty_poise_tracks_keep_their_rims_outside_the_fill() {
+fn empty_thin_tracks_keep_their_rims_outside_the_fill() {
     use crate::atlas::SPREAD;
 
     let bar = Atlas::paint().sprites.bar;
     let layout = HudLayout::new(UiMetrics::new(Vec2::new(1280.0, 720.0), Insets::default()));
-    let empty = HudValues { enemy: Some(FighterValues::default()), ..HudValues::default() };
+    let mut party = PartyValues::default();
+    party.push(PartyMember::default());
+    let mut empty = HudValues {
+        enemy: Some(FighterValues::default()),
+        ultimate: Some(UltimateValues::default()),
+        party: Some(party),
+        ..HudValues::default()
+    };
+    empty.others.push(0.0);
     let list = draw(&layout, &empty);
-    for rect in [layout.player.poise, layout.enemy.poise] {
+    let other = Rect::around(
+        layout.others.center(),
+        Vec2::new(OTHER_BAR_WIDTH - OTHER_BAR_GAP, layout.others.height()) * 0.5,
+    );
+    for rect in [layout.player.poise, layout.enemy.poise, layout.energy, other, layout.party.rows[0].hp] {
         let track = list
             .quads
             .iter()
@@ -249,11 +261,11 @@ fn empty_poise_tracks_keep_their_rims_outside_the_fill() {
                 let [start, _, _, end] = quad_corners(quad);
                 quad.color == LOOK.track && ((start + end) * 0.5 - rect.center()).length() < 1e-3
             })
-            .expect("poise track");
+            .expect("track");
         let per_texel = track.axis_y[1] / (bar.size[1] + 2.0 * SPREAD);
         let points = 2.0 * SPREAD * per_texel;
         assert_eq!(track.outline_color, LOOK.rim);
-        assert!((track.outline * points - LOOK.rim_width).abs() < 1e-3);
+        assert!((track.outline * points - LOOK.rim_width).abs() < 1e-3, "{rect:?}");
         // Recover the inner edge from the field. The track still meets the fill on all four sides.
         let inset = Vec2::splat(track.edge * points);
         let [start, _, _, end] = quad_corners(track);

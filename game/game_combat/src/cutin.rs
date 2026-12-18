@@ -18,9 +18,10 @@
 //!   list, put under what the HUD drew, so the bars and the subtitles stay readable over it. With flashes reduced
 //!   it fades in place and its backdrop's lines hold still.
 //!
-//! Nothing is stood, drawn or allocated while none plays; a table that can play one declares the inset path to
-//! the pipeline inventory, so the first draws with nothing to build, and readies its stand's springs on the
-//! warm-up pool from the fight's first frames, so the first stands without fitting them.
+//! Nothing is stood, drawn or allocated while none plays; a table that can play one declares the inset path and
+//! the interface (its panel's quad, with a HUD over the fight or none) to the pipeline inventory, so the first draws
+//! with nothing to build, and readies its stand's springs on the warm-up pool from the fight's first frames, so the
+//! first stands without fitting them.
 //!
 //! [`Scene::stand_cutin`]: sapphire_stage::Scene::stand_cutin
 
@@ -90,7 +91,7 @@ impl CutIns {
         })
     }
 
-    /// Whether its table can play a cut-in: what declares the inset path to the inventory.
+    /// Whether its table can play a cut-in: what declares the inset path and the interface to the inventory.
     #[must_use]
     pub fn can_play(&self) -> bool {
         self.on && !self.names.is_empty()

@@ -990,7 +990,7 @@ fn an_encounter_walked_into_is_warm_before_its_trigger_fires() {
 #[ignore = "needs a GPU and cooked content (`cargo xtask content`)"]
 fn a_bench_of_a_zone_walk_reads_its_memory_and_times_each_trip() {
     let bench = |replay: &str, tier: &str| {
-        let output = inventory_bench(replay, tier, None);
+        let output = inventory_bench(replay, tier, None, true);
         let log = log_of(&output);
         assert!(output.status.success(), "{replay} on {tier}: {log}");
         assert_eq!(
@@ -1024,8 +1024,9 @@ fn a_bench_of_a_zone_walk_reads_its_memory_and_times_each_trip() {
 /// because the count is of what those settings build. Every tick of the replay steps, and every frame prepares and
 /// records, but only one frame in [`DRAW_EVERY`] runs its graph: lavapipe takes over a second to draw a frame here,
 /// and under one to build the load's pipelines. So a build anywhere but a graph's passes counts on the frame it
-/// happens, and a build in its passes on the next frame drawn.
-fn inventory_bench(replay: &str, tier: &str, without: Option<&str>) -> Output {
+/// happens, and a build in its passes on the next frame drawn. With `hud` false the fight draws no HUD, so the
+/// interface's pipeline is declared only by what else draws through it.
+fn inventory_bench(replay: &str, tier: &str, without: Option<&str>, hud: bool) -> Output {
     let replay = workspace().join("tests").join("replays").join(format!("{replay}.sreplay"));
     let mut args = vec![
         "--bench",
@@ -1040,12 +1041,13 @@ fn inventory_bench(replay: &str, tier: &str, without: Option<&str>) -> Output {
         "--size",
         "64x36",
         "--cues",
-        "--hud",
-        "live",
         "--no-hot-reload",
         "--live-link",
         "off",
     ];
+    if hud {
+        args.extend(["--hud", "live"]);
+    }
     if let Some(entry) = without {
         args.extend(["--inventory-without", entry]);
     }
@@ -1066,11 +1068,11 @@ const TIERS: [&str; 4] = ["desktop-high", "desktop-low", "mobile-high", "mobile-
 /// The arena's stage draws through this and nothing else does, on every tier.
 const UNIQUE_KEY: &str = "mesh environment flags 0x0 Float32";
 
-/// A bench of `replay` on `tier` builds nothing after its load, and says so.
-fn assert_no_misses(replay: &str, tier: &str) {
-    let output = inventory_bench(replay, tier, None);
+/// A bench of `replay` on `tier`, with the live HUD or none, builds nothing after its load, and says so.
+fn assert_no_misses(replay: &str, tier: &str, hud: bool) {
+    let output = inventory_bench(replay, tier, None, hud);
     let log = log_of(&output);
-    assert!(output.status.success(), "{replay} on {tier}: {log}");
+    assert!(output.status.success(), "{replay} on {tier}, HUD {hud}: {log}");
     let rows: Vec<&str> = log.lines().filter(|line| line.contains("fight pipelines")).collect();
     assert!(!rows.is_empty(), "{replay} on {tier}: {log}");
     for row in rows {
@@ -1083,14 +1085,15 @@ fn assert_no_misses(replay: &str, tier: &str) {
 /// Exit test 7: after a load, no frame of the recorded walk builds a pipeline, nor of a recorded fight, whose hits
 /// draw what a walk doesn't, on every tier's settings; and take one entry of what the load declared out and the
 /// same bench fails, naming what it had to build. A key is missed at the load, so it costs no frames on any tier.
-/// What no table lists doesn't vary by tier, so it runs on one.
+/// What no table lists doesn't vary by tier, so it runs on one, as does the ultimate's fight with no HUD, whose
+/// cut-in draws through the interface with no HUD to declare it.
 #[test]
 #[ignore = "needs a GPU and cooked content (`cargo xtask content`)"]
 fn a_load_leaves_no_pipeline_to_build_and_a_missing_entry_fails_naming_it() {
     for tier in TIERS {
-        assert_no_misses("arena-walk", tier);
-        assert_no_misses("arena-fight-won", tier);
-        assert_no_misses("zone-trip", tier);
+        assert_no_misses("arena-walk", tier, true);
+        assert_no_misses("arena-fight-won", tier, true);
+        assert_no_misses("zone-trip", tier, true);
         assert_inventory_miss("arena-walk", tier, UNIQUE_KEY, UNIQUE_KEY);
     }
     for (entry, named) in [("skinning", "skinning: "), ("sky", "sky: "), ("ui", "ui: ")] {
@@ -1099,6 +1102,9 @@ fn a_load_leaves_no_pipeline_to_build_and_a_missing_entry_fails_naming_it() {
     for (entry, named) in [("effects", "effects: "), ("post", "post: ")] {
         assert_inventory_miss("arena-fight-won", "mobile-low", entry, named);
     }
+    // A fight with no HUD whose ultimate plays a cut-in: its panel is the interface's, declared by the cut-ins
+    // (M6 line 56, from Z2's `hud-look` probe, which built the interface at the first cut-in).
+    assert_no_misses("arena-ultimate", "mobile-high", false);
 }
 
 /// Exit test 7 where exit test 1 walks (M3 C1): a zone found by its stem declares its keys and its probe grid
@@ -1215,7 +1221,7 @@ fn a_capture_counts_its_load_as_prewarmed_and_names_what_a_frame_built() {
 
 /// A bench on `tier` with `entry` left out fails, saying `named`.
 fn assert_inventory_miss(replay: &str, tier: &str, entry: &str, named: &str) {
-    let output = inventory_bench(replay, tier, Some(entry));
+    let output = inventory_bench(replay, tier, Some(entry), true);
     let log = log_of(&output);
     assert!(!output.status.success(), "{tier} without {entry}: it passed: {log}");
     let failure = log.lines().position(|line| line.contains("pipeline inventory missed"));

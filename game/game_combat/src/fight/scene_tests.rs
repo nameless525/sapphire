@@ -1323,6 +1323,26 @@ fn attaching_combat_prepares_cues_without_following_a_tick() {
     assert_eq!(first.allocations, 0);
 }
 
+/// A fight whose cues can play a cut-in declares what drawing one builds (M5 L10): the inset path for its picture and
+/// the interface's pipeline for its panel, a quad of the interface's list, with no HUD to declare the interface for it
+/// (M6 line 56: Z2's `hud-look` probe, whose `bare` arm built the interface at its first cut-in). With its cut-ins off,
+/// or no cues, it declares neither.
+#[test]
+fn a_fight_that_can_play_a_cut_in_declares_its_picture_and_its_panel() {
+    let declared = |staged: &Staged| {
+        let mut inventory = PipelineInventory::default();
+        staged.show.declare_pipelines(&mut inventory);
+        (inventory.insets, inventory.ui)
+    };
+    let mut staged = scene();
+    assert_eq!(declared(&staged), (false, false), "no cues, no cut-in");
+    staged.play_cues(VfxBudget::DESKTOP_LOW).expect("the shipped table resolves");
+    assert!(staged.show.cutins().is_some_and(CutIns::can_play), "the shipped table's ultimate plays one");
+    assert_eq!(declared(&staged), (true, true), "its picture and its panel");
+    staged.show.set_cutins(false);
+    assert_eq!(declared(&staged), (false, false), "`--cutins off`");
+}
+
 /// A recorded fight fired as `--cues` does: the frame the first hit lands in draws its spark and its
 /// screen effect and fires its shake, which moves the view from the next, the frames before it draw
 /// none of them, and the simulation still reaches its recorded checksums.

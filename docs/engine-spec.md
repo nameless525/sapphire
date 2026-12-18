@@ -4308,7 +4308,7 @@ Nobody has listened: the proving ground's beds, trickle and birds are `sapphire_
     - **Flashes reduced:** the panel fades in place at its hold, and the lines hold one drawing.
   - **The clock:** the presentation's. Each frame's view time moves it from the frame that asked, so hit stop and slow motion don't hold it. A pause, which takes no steps, does. Steps taken with no frame drawn, such as a capture's, move it as frames would.
   - **Leaving:** a cut-in finishes on its own clock when its fighter leaves, since its stand is a copy. A fight starting over, a new cut-in, or `--cutins off` cuts it at once.
-  - **Inventory:** a fight whose cue table can play a cut-in declares `PipelineInventory::insets`. Nothing is stood, drawn or allocated while none plays.
+  - **Inventory:** a fight whose cue table can play a cut-in declares `PipelineInventory::insets` for its picture and `PipelineInventory::ui` for its panel, so a fight with no HUD builds neither at its first cut-in (M6 line 56). Nothing is stood, drawn or allocated while none plays.
   - **Tools:** `--cutins off` (the pin for scenes from before), `--cutins full` (every cut-in across the whole frame) and `--cutin-library <ron>` (framing without a build) on the sandbox.
   - **Proved:**
     - **Readback:** `render::cutins` (GPU) reads back a slanted band, a full-frame panel opening from its centre, and the band 60% through its enter. Inside the cut, every byte matches an uncut quad of the same picture; outside, every byte matches the frame with no cut-in; the border lies along the sides.

@@ -2570,8 +2570,12 @@ impl SceneShow for FightShow {
         }
         // Depth of field's passes, where a timeline it may play keys focus (M5 L8).
         inventory.focus |= self.timelines.iter().any(|timeline| timeline.has_focus());
-        // A cut-in draws through the inset path, so its first draws build nothing (M5 L10).
-        inventory.insets |= self.cutins.as_ref().is_some_and(|cutins| cutins.can_play());
+        // A cut-in's picture draws through the inset path and its panel is a quad of the interface's list, so its first
+        // draws build nothing (M5 L10), with a HUD over the fight or none (M6 line 56: Z2's `hud-look` probe found the
+        // interface built at a HUD-less fight's first cut-in).
+        let cutins = self.cutins.as_ref().is_some_and(|cutins| cutins.can_play());
+        inventory.insets |= cutins;
+        inventory.ui |= cutins;
     }
 
     fn draw_interface(&mut self, size: (u32, u32), list: &mut UiDrawList) {

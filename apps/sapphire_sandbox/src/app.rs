@@ -994,7 +994,7 @@ impl SandboxApp {
                 );
                 self.show.fight.show.show_cues(&mut self.scene, combat.simulation());
                 self.show.hear(followed);
-                self.show.show_damage(&self.scene);
+                self.show.queue_damage();
             }
         }
         steps

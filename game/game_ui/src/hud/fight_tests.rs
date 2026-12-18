@@ -178,10 +178,7 @@ fn the_shared_step_keeps_hits_even_before_the_first_draw() {
     let target = (800, 600);
     for extra_step in [false, true] {
         let (mut stage, _) = arena_stage(ArenaShot::Director);
-        let mut hud = FightHud::for_fight(HudOptions { mode: HudMode::Live, ..HudOptions::default() });
-        hud.prepare_layout(target);
-        assert_eq!(hud.layout().metrics.size, Vec2::new(800.0, 600.0));
-        stage.set_hud(hud);
+        stage.set_hud(FightHud::for_fight(HudOptions { mode: HudMode::Live, ..HudOptions::default() }));
         let option = CombatOption::Fight { script: Some("idle".to_owned()), party: false };
         stage.show.fight.attach_combat(Some(Combat::new(&option).expect("sets up")));
         let step = |stage: &mut Staged| {
@@ -201,10 +198,40 @@ fn the_shared_step_keeps_hits_even_before_the_first_draw() {
         }
         for _ in 0..2 {
             let _ = stage.frame_packet(1.0, Some(target));
+            assert_eq!(stage.hud().unwrap().layout().metrics.size, Vec2::new(800.0, 600.0));
             assert_eq!(stage.hud().unwrap().last_frame().0.damage_numbers, 1);
             stage.end_frame();
         }
     }
+}
+
+/// The follow shot only finds the player on presentation. A capture can take all its steps before then.
+#[test]
+fn a_hit_uses_the_first_draws_follow_camera_once() {
+    let (mut stage, _) = arena_stage(ArenaShot::Follow);
+    let mut hud = FightHud::for_fight(HudOptions { mode: HudMode::Live, ..HudOptions::default() });
+    let point = stage.show.fight.show.player_feet(1.0).unwrap() + Vec3::new(1.0, 1.0, 0.0);
+    // The hit is behind the old camera. Following the player brings it into view.
+    stage.camera_mut().set_view(Vec3::Z * 100.0, Vec3::Z, 1.0);
+    hud.queue_hit(8, point, Weight::Light);
+    stage.set_hud(hud);
+    let draw = |stage: &mut Staged| {
+        let packet = stage.frame_packet(1.0, Some((800, 600)));
+        let camera = &packet.main_view().expect("a view").camera;
+        let projected = on_screen(point, camera.proj * camera.view, Vec2::new(800.0, 600.0)).unwrap();
+        // A single digit is the last quad of the unpaused HUD.
+        let digit = packet.ui.quads.last().unwrap();
+        let drawn = Vec2::from(digit.origin) + (Vec2::from(digit.axis_x) + Vec2::from(digit.axis_y)) * 0.5;
+        assert_eq!(stage.hud().unwrap().last_frame().0.damage_numbers, 1);
+        stage.end_frame();
+        (projected, drawn)
+    };
+    let (projected, first) = draw(&mut stage);
+    assert!(first.distance(projected) < 1e-3, "{first} vs {projected}");
+    stage.camera_mut().look_from(0.0, 0.0);
+    let (moved, second) = draw(&mut stage);
+    assert!(moved.distance(projected) > 1.0, "the camera moved");
+    assert_eq!(first, second, "the number floats in screen space from its first frame");
 }
 
 /// What a fight set going ends with it. A spark in the air, a screen effect, a shake and a hit's number
@@ -224,7 +251,7 @@ fn a_new_fight_shows_nothing_the_last_one_set_going() {
         combat.step(&mut game_combat::combat::no_bindings);
         scene.follow_simulation(combat.simulation(), &cast);
         scene.show_cues(combat.simulation());
-        show_damage(scene.show.hud.as_mut().expect("a HUD"), &scene.scene, combat.simulation());
+        queue_damage(scene.show.hud.as_mut().expect("a HUD"), combat.simulation());
         scene.end_cue_frame(1.0 / TICK_HZ as f32, 1.0 / TICK_HZ as f32, 1.0, &mut ());
     };
     // How far the view's right has left level, whether the frame draws no effects, its screen
@@ -295,11 +322,11 @@ fn a_steps_hits_show_once_however_often_theyre_read() {
         assert!(combat.simulation().tick() < 2000, "someone lands a hit by now");
     }
 
-    show_damage(scene.show.hud.as_mut().expect("a HUD"), &scene.scene, combat.simulation());
+    queue_damage(scene.show.hud.as_mut().expect("a HUD"), combat.simulation());
     let once = numbers(&mut scene);
     assert!(once > 0, "the number's up");
     for _ in 0..5 {
-        show_damage(scene.show.hud.as_mut().expect("a HUD"), &scene.scene, combat.simulation());
+        queue_damage(scene.show.hud.as_mut().expect("a HUD"), combat.simulation());
     }
     assert_eq!(numbers(&mut scene), once, "the same tick's hits again");
 
@@ -313,7 +340,7 @@ fn a_steps_hits_show_once_however_often_theyre_read() {
         combat.step(&mut game_combat::combat::no_bindings);
         scene.follow_simulation(combat.simulation(), &cast);
     }
-    show_damage(scene.show.hud.as_mut().expect("a HUD"), &scene.scene, combat.simulation());
+    queue_damage(scene.show.hud.as_mut().expect("a HUD"), combat.simulation());
     assert_eq!(numbers(&mut scene), once, "the new fight's");
 }
 

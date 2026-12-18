@@ -1410,7 +1410,7 @@ impl SceneShow for GameShow {
         self.follow_game_step();
         let followed = self.shown.fight.follow_step(scene, laps);
         self.shown.hear(followed);
-        self.shown.show_damage(scene);
+        self.shown.queue_damage();
         let fight = &mut self.shown.fight;
         if let Some(combat) = &mut fight.combat {
             match fight.dialogue.follow(combat) {

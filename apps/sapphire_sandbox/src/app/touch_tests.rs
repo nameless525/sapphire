@@ -18,7 +18,7 @@ use super::{PointerState, focus_lost, game_event, read_touch};
 use crate::input::{PLAYER, SandboxInput};
 use game_combat::combat::Combat;
 use game_combat::combat::CombatOption;
-use game_ui::hud::{FightHud, HudMode, HudOptions, ShownFight, show_damage};
+use game_ui::hud::{FightHud, HudMode, HudOptions, ShownFight, queue_damage};
 use sapphire_stage::scene::Scene;
 
 const SIZE: Vec2 = Vec2::new(900.0, 400.0);
@@ -180,7 +180,7 @@ impl Rig {
         let mut source = self.input.source(heading);
         game_combat::combat::read_bindings(Some(&mut self.combat), &mut source, PLAYER);
         self.show.fight.show.follow_simulation(&mut self.scene, self.combat.simulation(), self.combat.cast());
-        show_damage(self.show.hud.as_mut().expect("a HUD"), &self.scene, self.combat.simulation());
+        queue_damage(self.show.hud.as_mut().expect("a HUD"), self.combat.simulation());
     }
 
     fn sim(&self) -> &Simulation {

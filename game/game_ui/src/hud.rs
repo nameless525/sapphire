@@ -7,7 +7,7 @@
 //!   ([`FightHud::update`]), and the frame's input takes that through combat's bindings
 //!   (`CombatControls::read_touch`), so a press and a drag reach a tick and the camera by the road a pad
 //!   takes. With a fight on (`--arena`, [`FightHud::for_fight`]), its bars are the fighters'
-//!   ([`FightHud::show_fight`]) and its numbers the hits that landed ([`FightHud::show_hit`]),
+//!   ([`FightHud::show_fight`]) and its numbers the hits that landed ([`queue_damage`]),
 //!   offscreen too, where the fight's own time is its clock. With none, no gameplay stands behind the
 //!   zones, so a stand-in shows that input arrives: the attack spends the enemy's bars and throws a
 //!   number, a held attack a heavier one, the dodge spends the player's and the skill starts a cooldown.
@@ -18,6 +18,7 @@
 //! metrics come from the target and `--hud-scale`, and `--hud-insets` makes up what a notch would
 //! cover, on any platform.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use sapphire_gameplay::{CueEvent, DEFEATED, HitCue, POISE_BROKEN, Simulation};
@@ -26,6 +27,7 @@ use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Weight;
 use sapphire_platform::{Event, FingerId, Timestamp, TouchDeviceId, TouchPhase, Window};
 use sapphire_time::Stopwatch;
+use sapphire_ui::hud::MAX_DAMAGE_NUMBERS;
 use sapphire_ui::{
     Atlas, Button, ButtonEventKind, CombatHud, DamageKind, FighterValues, HudDesign, HudLayout, HudStats,
     HudValues, Insets, SkillValues, TouchActions, UiDrawList, UiMetrics, UltimateValues,
@@ -122,6 +124,14 @@ impl Default for LiveValues {
     }
 }
 
+/// A step knows where and when a hit landed. Its first drawn frame supplies the camera.
+struct PendingHit {
+    born: Timestamp,
+    damage: u32,
+    point: Vec3,
+    kind: DamageKind,
+}
+
 /// The HUD, its touch zones and what they show.
 pub struct FightHud {
     options: HudOptions,
@@ -142,6 +152,9 @@ pub struct FightHud {
     fight: Option<HudValues>,
     /// The tick whose hits it last read, in this fight.
     hits_read: Option<u64>,
+    pending_hits: VecDeque<PendingHit>,
+    /// Set after the fight presents its camera, used once the HUD has the frame's layout.
+    hit_projection: Option<Mat4>,
     /// What an offscreen frame stands for ([`Self::stand_for`]).
     offscreen: OffscreenDisplay,
     /// A window's metrics this frame, read by [`Self::update`]; offscreen frames have none.
@@ -190,6 +203,8 @@ impl FightHud {
             logged_at: Timestamp::default(),
             fight: None,
             hits_read: None,
+            pending_hits: VecDeque::with_capacity(MAX_DAMAGE_NUMBERS),
+            hit_projection: None,
             offscreen: OffscreenDisplay::default(),
             window_metrics: None,
             metrics: None,
@@ -248,6 +263,8 @@ impl FightHud {
     /// fight's clock caught up with when they were born. A fixed frame's are its own.
     pub(crate) fn start_over(&mut self) {
         self.hits_read = None;
+        self.pending_hits.clear();
+        self.hit_projection = None;
         if self.options.mode == HudMode::Live {
             self.hud.clear_damage();
         }
@@ -377,30 +394,33 @@ impl FightHud {
         Some(self.controls.actions())
     }
 
-    /// A hit that landed: its number where `view_projection` puts `point`, if that's in front of the
-    /// camera. Only live mode shows them: a fixed frame's numbers are its own.
-    pub(crate) fn show_hit(&mut self, damage: u32, point: Vec3, weight: Weight, view_projection: Mat4) {
+    /// Keep the newest hits if many steps pass before the next frame, as the HUD does for numbers.
+    fn queue_hit(&mut self, damage: u32, point: Vec3, weight: Weight) {
         if self.options.mode != HudMode::Live {
             return;
         }
-        let Some(position) = on_screen(point, view_projection, self.layout.metrics.size) else { return };
+        if self.pending_hits.len() == MAX_DAMAGE_NUMBERS {
+            self.pending_hits.pop_front();
+        }
         let kind = if weight == Weight::Heavy { DamageKind::Heavy } else { DamageKind::Normal };
-        self.hud.spawn_damage_at(self.now, damage, position, kind);
-    }
-
-    /// Lay out a capture before its first step so even a hit before the first draw has a screen position.
-    pub fn prepare_layout(&mut self, target: (u32, u32)) {
-        let metrics = self.window_metrics.unwrap_or_else(|| {
-            let insets = self.options.insets.unwrap_or_default();
-            UiMetrics::of_pixels(target, self.offscreen.scale * self.options.scale, insets)
-        });
-        self.relayout(metrics);
+        self.pending_hits.push_back(PendingHit { born: self.now, damage, point, kind });
     }
 
     /// Whatever else the frame needs, then this frame's HUD into `list`.
     pub fn draw(&mut self, target: (u32, u32), list: &mut UiDrawList) {
         let stopwatch = Stopwatch::start();
-        self.prepare_layout(target);
+        let metrics = self.window_metrics.unwrap_or_else(|| {
+            let insets = self.options.insets.unwrap_or_default();
+            UiMetrics::of_pixels(target, self.offscreen.scale * self.options.scale, insets)
+        });
+        self.relayout(metrics);
+        if let Some(projection) = self.hit_projection.take() {
+            for hit in self.pending_hits.drain(..) {
+                if let Some(position) = on_screen(hit.point, projection, self.layout.metrics.size) {
+                    self.hud.spawn_damage_at(hit.born, hit.damage, position, hit.kind);
+                }
+            }
+        }
         match self.options.mode {
             HudMode::Fixed => {
                 // The same state, at the same moment: every frame costs what a frame costs, and
@@ -675,31 +695,22 @@ impl ShownFight {
 
     /// The hits the latest step landed, as the HUD's numbers, once: a run that's stopped takes no more
     /// steps, and its last one's cues stand.
-    pub fn show_damage(&mut self, scene: &Scene) {
+    pub fn queue_damage(&mut self) {
         let (Some(hud), Some(combat)) = (&mut self.hud, &self.fight.combat) else { return };
-        show_damage(hud, scene, combat.simulation());
+        queue_damage(hud, combat.simulation());
     }
 }
 
-/// Shows the hits `sim`'s latest step landed, once however often it's read.
-pub fn show_damage(hud: &mut FightHud, scene: &Scene, sim: &Simulation) {
+/// Queues the hits `sim`'s latest step landed, once however often it's read.
+pub fn queue_damage(hud: &mut FightHud, sim: &Simulation) {
     // Offscreen events arrive before the next draw updates the HUD's clock.
     hud.fight_time(sapphire_time::duration_of_ticks(sim.tick()));
     if !hud.reads_hits_of(sim.tick()) {
         return;
     }
-    // A capture can step a whole fight before the scene sees the first frame's aspect.
-    let aspect = match hud.metrics {
-        Some(metrics) if hud.window_metrics.is_none() && metrics.size.y > 0.0 => {
-            metrics.size.x / metrics.size.y
-        }
-        _ => scene.view_aspect(),
-    };
-    let camera = scene.camera().camera_data(aspect);
-    let view_projection = camera.proj * camera.view;
     for cue in sim.cues() {
         let Some(hit) = landed(&cue) else { continue };
-        hud.show_hit(hit.damage, hit.point, hit.weight, view_projection);
+        hud.queue_hit(hit.damage, hit.point, hit.weight);
         // So a run on a device can be read from its log, as the HUD's buttons are.
         tracing::info!(
             target: LOG_TARGET,
@@ -727,7 +738,7 @@ impl SceneShow for ShownFight {
         let followed = self.fight.step_alone(scene, laps);
         self.hear(followed);
         // Each step clears the last one's cues, even when the frame draws only after several steps.
-        self.show_damage(scene);
+        self.queue_damage();
     }
 
     fn tier_changed(
@@ -775,6 +786,13 @@ impl SceneShow for ShownFight {
 
     fn present(&mut self, scene: &mut Scene, alpha: f32, aspect: Option<f32>) {
         self.fight.present(scene, alpha, aspect);
+        // The follow shot can move the length of a capture between the first step and this frame.
+        if let (Some(hud), Some(aspect)) = (&mut self.hud, aspect)
+            && !hud.pending_hits.is_empty()
+        {
+            let camera = scene.camera().camera_data(aspect);
+            hud.hit_projection = Some(camera.proj * camera.view);
+        }
     }
 
     fn write_effects(&mut self, frame: &mut sapphire_render::VfxFrame, alpha: f32) {
@@ -932,9 +950,10 @@ mod tests {
         let mut hud = FightHud::for_fight(live);
         let metrics = UiMetrics::new(size, Insets::default());
         let _ = hud.update(ms(1), metrics);
-        hud.show_hit(30, Vec3::new(0.0, 1.0, 0.0), Weight::Light, view_projection);
-        hud.show_hit(80, Vec3::new(0.0, 2.0, 0.0), Weight::Heavy, view_projection);
-        hud.show_hit(80, Vec3::new(0.0, 1.0, 9.0), Weight::Heavy, view_projection);
+        hud.queue_hit(30, Vec3::new(0.0, 1.0, 0.0), Weight::Light);
+        hud.queue_hit(80, Vec3::new(0.0, 2.0, 0.0), Weight::Heavy);
+        hud.queue_hit(80, Vec3::new(0.0, 1.0, 9.0), Weight::Heavy);
+        hud.hit_projection = Some(view_projection);
         let mut list = UiDrawList::default();
         hud.draw((900, 400), &mut list);
         assert_eq!(hud.last_frame().0.damage_numbers, 2, "and none from behind");
@@ -943,9 +962,24 @@ mod tests {
         let mut fixed = FightHud::new(HudOptions::default());
         fixed.draw((640, 360), &mut list);
         let before = fixed.last_frame().0.damage_numbers;
-        fixed.show_hit(30, Vec3::new(0.0, 1.0, 0.0), Weight::Light, view_projection);
+        fixed.queue_hit(30, Vec3::new(0.0, 1.0, 0.0), Weight::Light);
+        fixed.hit_projection = Some(view_projection);
         fixed.draw((640, 360), &mut list);
         assert_eq!(fixed.last_frame().0.damage_numbers, before);
+    }
+
+    #[test]
+    fn only_the_newest_hits_wait_for_the_view_and_none_survive_a_restart() {
+        let mut hud = FightHud::for_fight(HudOptions { mode: HudMode::Live, ..HudOptions::default() });
+        let capacity = hud.pending_hits.capacity();
+        for value in 0..=MAX_DAMAGE_NUMBERS as u32 {
+            hud.queue_hit(value, Vec3::ZERO, Weight::Light);
+        }
+        assert_eq!(hud.pending_hits.capacity(), capacity);
+        assert_eq!(hud.pending_hits.len(), MAX_DAMAGE_NUMBERS);
+        assert_eq!(hud.pending_hits.front().unwrap().damage, 1);
+        hud.start_over();
+        assert!(hud.pending_hits.is_empty());
     }
 
     #[test]
@@ -960,17 +994,21 @@ mod tests {
             } else {
                 hud.show_fight(HudValues::default(), Duration::from_secs(10));
             }
-            hud.show_hit(30, Vec3::ZERO, Weight::Light, Mat4::IDENTITY);
+            hud.queue_hit(30, Vec3::ZERO, Weight::Light);
+            hud.hit_projection = Some(Mat4::IDENTITY);
             list.reset();
             hud.draw((640, 360), &mut list);
             assert_eq!(hud.last_frame().0.damage_numbers, 1, "a new hit survives its first draw");
+            // Another landed at the same time but its first draw is two seconds late.
+            hud.queue_hit(10, Vec3::ZERO, Weight::Light);
             if windowed {
                 hud.update(ms(12_000), UiMetrics::new(Vec2::new(640.0, 360.0), Insets::default()));
             } else {
                 hud.show_fight(HudValues::default(), Duration::from_secs(12));
             }
+            hud.hit_projection = Some(Mat4::IDENTITY);
             hud.draw((640, 360), &mut list);
-            assert_eq!(hud.last_frame().0.damage_numbers, 0, "it still expires on its clock");
+            assert_eq!(hud.last_frame().0.damage_numbers, 0, "both expired on the event clock");
         }
     }
 

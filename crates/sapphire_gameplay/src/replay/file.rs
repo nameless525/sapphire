@@ -748,7 +748,8 @@ impl Replay {
     }
 
     /// Whether rises, rotational sweeps and path segment checks use the corrected rules.
-    /// Versions 1–4 retain the original step timing and navigation for playback and continuation.
+    /// Versions 1–4 retain the original step timing and path segment tests for playback
+    /// and continuation. Walking an existing route also retains the old search budget rules.
     #[must_use]
     pub fn exact_timing(&self) -> bool {
         self.identity.as_ref().is_some_and(|identity| identity.exact_timing)

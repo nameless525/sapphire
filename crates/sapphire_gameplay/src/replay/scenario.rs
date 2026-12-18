@@ -34,6 +34,7 @@ use super::document::{KindOfEnemy, KindOfPlayable, ScenarioDocument, ScenarioRea
 use super::play::RunStart;
 use crate::actions::{Buttons, Controls};
 use crate::actors::{ActorId, ActorRequests, ActorSpawn, ActorTable, SpawnError};
+use crate::checkpoint::Place;
 use crate::controller::{ControllerProfile, PhysicsWorldError, ProfileError, ProfileId};
 use crate::dialogue::{DialogueEffect, DialogueId};
 use crate::encounter::{ZoneCast, ZoneStartError};
@@ -769,7 +770,7 @@ impl PreparedFight {
             warrior.clone(),
             &self.warrior_mind,
             &self.colliders,
-            self.spawns.clone(),
+            &self.spawns,
             self.party,
         )?;
         sim.check_cinematics()?;
@@ -925,8 +926,14 @@ impl PreparedFight {
         let initial_party = *simulation.party();
         let player = simulation.actor(cast[0]).expect("the player was spawned");
         let warrior = simulation.actor(cast[1]).expect("the warrior was spawned");
+        let mut members = [Place { position: player.position, yaw: player.yaw }; PARTY_SLOTS];
+        for (place, slot) in members.iter_mut().zip(initial_party.slots()) {
+            let member = simulation.actor(slot.actor).expect("a party member was spawned");
+            *place = Place { position: member.position, yaw: member.yaw };
+        }
         let actors = FightActors {
-            spawns: self.spawns.clone(),
+            members,
+            enemy: Place { position: warrior.position, yaw: warrior.yaw },
             player: player.moves.set.expect("the player has a set"),
             warrior: warrior.moves.set.expect("the warrior has a set"),
             controller: player.controller.profile().expect("the player has a controller"),
@@ -976,14 +983,15 @@ pub(super) fn fight_on(
     warrior: MoveSet,
     mind: &EnemyMind,
     cooked: &[u8],
-    spawns: crate::arena::ArenaSpawns,
+    spawns: &crate::arena::ArenaSpawns,
     party: bool,
 ) -> Result<Vec<ActorId>, ScenarioError> {
     let set = ColliderSet::read(cooked)?;
     sim.set_physics_world(PhysicsWorld::from_cooked(set, sim.body_capacity())?)?;
     super::cinematics::load(sim, cinematics)?;
     let actors = FightActors {
-        spawns,
+        members: [Place { position: spawns.player.position(), yaw: spawns.player.yaw() }; PARTY_SLOTS],
+        enemy: Place { position: spawns.enemy.position(), yaw: spawns.enemy.yaw() },
         controller: sim.add_controller_profile(&crate::arena::profile())?,
         player: sim.add_move_set(player),
         warrior: sim.add_move_set(warrior),
@@ -994,11 +1002,10 @@ pub(super) fn fight_on(
     Ok(actors.spawn(sim, party, None)?.to_vec())
 }
 
-/// What a built-in fight spawns from, kept to spawn it again on a reset. Not `Copy`, since the arena's
-/// spawns hold its patrols.
-#[derive(Clone)]
+/// What a built-in fight spawns from. Keep configured transforms in radians without a lossy round trip.
 struct FightActors {
-    spawns: crate::arena::ArenaSpawns,
+    members: [Place; PARTY_SLOTS],
+    enemy: Place,
     player: MoveSetId,
     warrior: MoveSetId,
     controller: ProfileId,
@@ -1011,19 +1018,19 @@ impl FightActors {
         party: bool,
         initial_party: Option<Party>,
     ) -> Result<[ActorId; 2], ScenarioError> {
-        let Self { spawns, player, warrior, controller } = self;
+        let Self { members, enemy, player, warrior, controller } = self;
         let (moves, warrior, controller) = (Some(*player), Some(*warrior), Some(*controller));
-        let member = ActorSpawn {
-            position: spawns.player.position(),
-            yaw: spawns.player.yaw(),
+        let member = |slot: usize| ActorSpawn {
+            position: members[slot].position,
+            yaw: members[slot].yaw,
             moves,
             controller,
             faction: PLAYERS,
         };
-        let first = sim.spawn(member)?;
+        let first = sim.spawn(member(0))?;
         let enemy = sim.spawn(ActorSpawn {
-            position: spawns.enemy.position(),
-            yaw: spawns.enemy.yaw(),
+            position: enemy.position,
+            yaw: enemy.yaw,
             moves: warrior,
             controller,
             faction: WARRIORS,
@@ -1032,7 +1039,7 @@ impl FightActors {
         // the meter was, and a full meter stays out of the checksum.
         sim.fill_energy(first);
         if party {
-            let members = [first, sim.spawn(member)?, sim.spawn(member)?];
+            let members = [first, sim.spawn(member(1))?, sim.spawn(member(2))?];
             for &member in &members[1..] {
                 sim.fill_energy(member);
             }
@@ -1117,6 +1124,29 @@ mod tests {
         let before = fight.checksum();
         assert!(fight.restart().is_err());
         assert_eq!(fight.checksum(), before);
+    }
+
+    #[test]
+    fn restart_restores_configured_transforms_without_rounding_the_yaw() {
+        let scenario = find_scenario(&SCENARIOS, "arena-fight").unwrap();
+        let start = Place { position: Vec3::new(3.0, 0.0, -2.0), yaw: 0.81 };
+        let mut world = PreparedFight::new(false)
+            .unwrap()
+            .start_resettable_with_setup(scenario.config, &super::super::LiveMoves::default(), |sim, cast| {
+                sim.teleport(cast[0], start).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        let places = |world: &FightWorld| {
+            world.cast.map(|id| {
+                let actor = world.actor(id).unwrap();
+                Place { position: actor.position, yaw: actor.yaw }
+            })
+        };
+        let initial = places(&world);
+        assert_eq!(initial[0], start);
+        world.restart().unwrap();
+        assert_eq!(places(&world), initial);
     }
 
     #[test]

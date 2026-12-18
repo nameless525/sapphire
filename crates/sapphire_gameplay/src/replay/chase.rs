@@ -34,15 +34,30 @@ const FLAT: f32 = 0.05;
 
 /// Where the chasers start: on the middles of polygons at ground level, spread through the mesh in its
 /// order, so some have the length of the square to come. In `+ / *` over a mesh whose bytes are committed.
-fn spots(graph: &NavGraph, count: usize) -> Vec<Vec3> {
+fn spots(graph: &NavGraph, count: usize) -> Result<Vec<Vec3>, ScenarioError> {
     let flat: Vec<Vec3> = (0..graph.polygon_count() as u32)
         .map(|polygon| graph.centre(polygon))
         .filter(|centre| centre.y.abs() <= FLAT)
         .collect();
-    (0..count)
-        .map(|index| flat[index * flat.len() / count])
-        .map(|spot| Vec3::new(spot.x, 0.0, spot.z))
-        .collect()
+    if count > flat.len() {
+        return Err(ScenarioError::Document {
+            field: "chasers".into(),
+            problem: format!("requested {count} starts but only {} centres are available", flat.len()),
+        });
+    }
+    let mut starts = Vec::with_capacity(count);
+    for index in 0..count {
+        let spot = flat[index * flat.len() / count];
+        let start = Vec3::new(spot.x, 0.0, spot.z);
+        if starts.contains(&start) {
+            return Err(ScenarioError::Document {
+                field: "chasers".into(),
+                problem: "two selected centres share a start".into(),
+            });
+        }
+        starts.push(start);
+    }
+    Ok(starts)
 }
 
 /// The chasers' documents, as a set and the kind of enemy on it (M3 B3).
@@ -74,6 +89,7 @@ pub fn chase_world_of(
     let set = ColliderSet::read(&colliders)?;
     sim.set_physics_world(PhysicsWorld::from_cooked(set, sim.body_capacity())?)?;
     sim.set_navigation(&crate::arena::cooked_navmesh())?;
+    let mut spots = spots(sim.navigation().expect("just given").navigation().graph(), count)?;
     let controller = Some(sim.add_controller_profile(&crate::arena::profile())?);
     let player_set = Some(sim.add_move_set(test_moves()?));
     let chaser_set = sim.add_move_set(moves);
@@ -88,7 +104,6 @@ pub fn chase_world_of(
         controller,
         faction: PLAYERS,
     })?;
-    let mut spots = spots(sim.navigation().expect("just given").navigation().graph(), count);
     if in_reverse {
         spots.reverse();
     }
@@ -181,6 +196,19 @@ mod tests {
         let mut sim = Simulation::new(scenario.config);
         let (player, chasers) = chase_world(&mut sim, chaser, in_reverse).expect("it sets up");
         (sim, player, chasers)
+    }
+
+    #[test]
+    fn refuses_to_reuse_chase_starts() {
+        let mut sim = Simulation::new(Default::default());
+        sim.set_navigation(&crate::arena::cooked_navmesh()).unwrap();
+        let graph = sim.navigation().unwrap().navigation().graph();
+        let available =
+            (0..graph.polygon_count() as u32).filter(|&index| graph.centre(index).y.abs() <= FLAT).count();
+        let starts = spots(graph, CHASERS).unwrap();
+        assert_eq!(starts.len(), CHASERS);
+        assert!(starts.iter().enumerate().all(|(i, spot)| !starts[..i].contains(spot)));
+        assert!(spots(graph, available + 1).is_err());
     }
 
     /// What a crowd came to, round whoever it was after.

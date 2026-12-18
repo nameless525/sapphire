@@ -1000,3 +1000,37 @@ fn a_failed_binary_transfer_retries_just_the_chosen_offer() {
         assert!(reopened.offers().iter().any(|offer| offer.bytes().expect("payload") == expected));
     }
 }
+
+#[test]
+fn a_fresh_history_never_appends_to_an_old_copy_at_the_same_path() {
+    for (comment, flush) in [("new", false), ("longer", false), ("new", true)] {
+        let dir = TestDir::new("fresh_history");
+        let base = read(PLAYER);
+        let path = dir.write("a.moves.ron", &format!("{base}\n// old"));
+        let mut set = dir.set();
+        let id = open_moves(&mut set, &path);
+        let mut journal = dir.journal();
+        set.any_mut(id).expect("open").begin_gesture("first");
+        bump(&mut set, id, "startup");
+        assert!(journal.write(&set).is_empty());
+        set.any_mut(id).expect("open").cancel_gesture();
+        assert!(set.close(id));
+        if flush {
+            assert!(journal.write(&set).is_empty());
+        }
+        let changed = format!("{base}\n// {comment}");
+        fs::write(&path, &changed).expect("external edit");
+        assert_eq!(open_moves(&mut set, &path), id);
+        set.any_mut(id).expect("open").begin_gesture("second");
+        for _ in 0..2 {
+            bump(&mut set, id, "startup");
+            assert!(journal.write(&set).is_empty());
+        }
+        assert_eq!((journal.stats().writes, journal.stats().changes), (2, 1));
+        drop(journal);
+        let journal = dir.journal();
+        let entry = &journal.offer(&path).expect("offered").entry;
+        assert_eq!(entry.text, text(&set, id));
+        assert_eq!(entry.base().expect("undo"), changed);
+    }
+}

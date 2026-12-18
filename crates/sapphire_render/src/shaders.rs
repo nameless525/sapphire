@@ -182,10 +182,12 @@ pub enum ShaderFile {
     /// every program `frame.wgsl` is in includes right after it (the receivers' `cloud_shadow`) and post's before
     /// the shafts' file (their mask's gaps).
     Clouds,
+    /// Shared mesh normal packing and the tangent frame used for outlines.
+    Normals,
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
@@ -244,6 +246,7 @@ impl ShaderFile {
         Self::ScreenReflections,
         Self::SnowPress,
         Self::Clouds,
+        Self::Normals,
     ];
 
     /// Its name in the renderer's shader directory, which errors name it by too.
@@ -307,6 +310,7 @@ impl ShaderFile {
             Self::ScreenReflections => "screen_reflections.wgsl",
             Self::SnowPress => "snow_press.wgsl",
             Self::Clouds => "clouds.wgsl",
+            Self::Normals => "normals.wgsl",
         }
     }
 
@@ -320,7 +324,8 @@ impl ShaderFile {
     /// grid through `froxel_lookup.wgsl` (M6 V14b).
     pub const fn includes(self) -> &'static [ShaderFile] {
         match self {
-            Self::Frame => &[Self::Clouds],
+            Self::Frame => &[Self::Clouds, Self::Normals],
+            Self::Skinning => &[Self::Normals],
             Self::Vfx | Self::Precipitation => &[Self::FroxelLookup],
             _ => &[],
         }
@@ -403,6 +408,7 @@ impl ShaderFile {
             Self::ScreenReflections => include_str!("../shaders/screen_reflections.wgsl"),
             Self::SnowPress => include_str!("../shaders/snow_press.wgsl"),
             Self::Clouds => include_str!("../shaders/clouds.wgsl"),
+            Self::Normals => include_str!("../shaders/normals.wgsl"),
         }
     }
 
@@ -1732,6 +1738,8 @@ mod tests {
             "\n",
             include_str!("../shaders/clouds.wgsl"),
             "\n",
+            include_str!("../shaders/normals.wgsl"),
+            "\n",
             include_str!("../shaders/materials.wgsl"),
             "\n",
             include_str!("../shaders/lights.wgsl"),
@@ -1811,8 +1819,8 @@ mod tests {
             }
         }
         let joined = ShaderFile::join_compiled_in(&[ShaderFile::Frame, ShaderFile::Materials]);
-        let expected =
-            [ShaderFile::Frame, ShaderFile::Clouds, ShaderFile::Materials].map(ShaderFile::compiled_in);
+        let expected = [ShaderFile::Frame, ShaderFile::Clouds, ShaderFile::Normals, ShaderFile::Materials]
+            .map(ShaderFile::compiled_in);
         assert_eq!(joined, expected.join("\n"));
     }
 
@@ -1923,6 +1931,17 @@ mod tests {
                 assert_eq!((file, found, column), (ShaderFile::AnimeCharacter, line, 18));
             }
             other => panic!("{other}"),
+        }
+        let (sources, line) =
+            at(ShaderFile::Normals, "fn oct_decode(e: vec2<f32>) -> vec3<f32> {", "    let bad = ;");
+        for program in [Program::Prepass, Program::Skinning] {
+            assert!(sources.differs(&compiled_in, program));
+            match validate_sources(program, &sources) {
+                ShaderError::Invalid { file, line: found, .. } => {
+                    assert_eq!((file, found), (ShaderFile::Normals, line))
+                }
+                other => panic!("{other}"),
+            }
         }
         let (sources, line) = at(ShaderFile::Frame, "struct FrameUniforms {", "    broken,");
         match validate_sources(Program::Sky, &sources) {

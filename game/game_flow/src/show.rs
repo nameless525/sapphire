@@ -1368,8 +1368,8 @@ impl SceneShow for GameShow {
         }
         // A cut-in (M5 L10) goes under the fight's interface and the game's screens, the HUD's among them.
         let under = list.quads.len() as u32;
-        self.shown.draw_fight_interface(size, list);
         if let Some(menus) = &mut self.menus {
+            self.shown.draw_under_wipe(size, list);
             self.panel.follow(menus, &self.shown.fight.dialogue);
             // What a cutscene says at the playhead this frame shows, so a line comes up with its frame and
             // its cue; with none, the captions of a fight's voice lines (M4 A2), the player's side's named as
@@ -1399,7 +1399,13 @@ impl SceneShow for GameShow {
                 model.follow_earlier_subtitle(earlier.map(|(key, _)| key), earlier_speaker);
                 model.fight_words = if show.plays_cutscene() { 0.0 } else { 1.0 };
             }
-            menus.draw(size, list);
+            if let Some(wipe) = &mut self.shown.wipe {
+                menus.draw_with_wipe(size, list, wipe);
+            } else {
+                menus.draw(size, list);
+            }
+        } else {
+            self.shown.draw_fight_interface(size, list);
         }
         self.shown.fight.show.draw_cutin(size, list, under);
     }

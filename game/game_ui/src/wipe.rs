@@ -183,13 +183,46 @@ impl ZoneWipe {
     /// Writes the wipe into `list`, over whatever's there, for a target of `size` pixels: nothing while it's
     /// clear and no trip asks for it.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
+        self.draw_over(size, list, None);
+    }
+
+    /// As [`Self::draw`], sharing the text of the stack already drawn underneath, if any.
+    pub(crate) fn draw_over(
+        &mut self,
+        size: (u32, u32),
+        list: &mut UiDrawList,
+        owner: Option<&mut ScreenStack>,
+    ) {
         if !self.showing {
             return;
         }
         let now = Timestamp::from_nanos((self.now * 1e9) as u64);
         self.layer.set_now(now);
         self.layer.set_scale((size.1 as f32 / POINTS_HIGH).max(f32::MIN_POSITIVE));
-        self.layer.draw(size, list);
+        let viewport = list.viewport;
+        let first = list.quads.len();
+        self.layer.draw_layer(0, size, list, owner);
+        // The slats travel in a 720-point design. The list has just one viewport, so only the
+        // wipe's vertices and scissors move into the coordinates already used by the fight.
+        if viewport != list.viewport && viewport.into_iter().chain(list.viewport).all(|n| n > 0.0) {
+            let x = viewport[0] / list.viewport[0];
+            let y = viewport[1] / list.viewport[1];
+            for quad in &mut list.quads[first..] {
+                for point in [&mut quad.origin, &mut quad.axis_x, &mut quad.axis_y] {
+                    point[0] *= x;
+                    point[1] *= y;
+                }
+            }
+            for mask in list.masks.iter_mut().rev().take_while(|m| m.first as usize >= first) {
+                if let Some(rect) = &mut mask.rect {
+                    rect[0] *= x;
+                    rect[1] *= y;
+                    rect[2] *= x;
+                    rect[3] *= y;
+                }
+            }
+            list.viewport = viewport;
+        }
         if let Some((event, at)) = self.told.take() {
             self.layer.tree_mut(0).fire(event, Timestamp::from_nanos((at * 1e9) as u64));
         }
@@ -265,6 +298,33 @@ mod tests {
         wipe.follow(None, 1.0 / 60.0);
         wipe.draw((320, 180), &mut list);
         assert!(list.quads.is_empty(), "nothing once it's clear again");
+    }
+
+    #[test]
+    fn slats_follow_the_existing_viewport_across_resizes() {
+        let mut wipe = wipe();
+        frames(&mut wipe, Some(TripPhase::Covering), ZoneWipe::covered);
+        let mut list = UiDrawList::default();
+        for size in [(1280, 720), (1920, 1080), (2520, 1080)] {
+            for scale in [1.0, 1.5, 2.0] {
+                for (_, player) in crate::menus::SIZES {
+                    list.reset();
+                    let viewport = [size.0 as f32, size.1 as f32].map(|n| n / (scale * player));
+                    list.viewport = viewport;
+                    wipe.draw(size, &mut list);
+                    assert_eq!(list.viewport, viewport);
+                    assert_eq!(list.quads.len(), 6);
+                    let mut bottom = 0.0;
+                    for slat in &list.quads {
+                        assert!(slat.origin[0].abs() < 0.001);
+                        assert!((slat.axis_x[0] - viewport[0]).abs() < 0.001);
+                        assert!((slat.origin[1] - bottom).abs() < 0.001);
+                        bottom = slat.origin[1] + slat.axis_y[1];
+                    }
+                    assert!((bottom - viewport[1]).abs() < 0.001);
+                }
+            }
+        }
     }
 
     #[test]

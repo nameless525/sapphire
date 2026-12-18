@@ -799,6 +799,74 @@ fn back_means_what_each_screen_says() {
 }
 
 #[test]
+fn a_slow_wipe_covers_the_hud_and_shares_its_language_and_pages() {
+    use game_ui::wipe::{WipeAsk, ZoneWipe};
+    use sapphire_look::UiPageState;
+
+    for (locale, loading) in [("en", "Loading"), ("ja", "読み込み中")] {
+        let mut layer = assets().assets;
+        layer.documents = vec![document_in("zone_wipe", &[content().join("ui")])];
+        let mut wipe = ZoneWipe::new(layer, Atlas::paint()).unwrap();
+        let mut walk = Walk::new(assets(), locale, false, (1920, 1080), Device::Keyboard);
+        walk.menus.open(MenuScreen::HUD);
+        let mut pages = UiPageState { store: 1, batch: 0 };
+        let mut resident = Vec::new();
+        let mut before = Vec::new();
+        for frame in 0..150 {
+            let ask = match frame {
+                0 => None,
+                1..=105 => Some(WipeAsk::Cover),
+                _ => Some(WipeAsk::Clear),
+            };
+            wipe.follow(ask, 1.0 / 60.0);
+            wipe.follow_warm_up(Default::default());
+            walk.frame += 1;
+            walk.menus.update(walk.now());
+            walk.menus.follow_pages(pages);
+            walk.list.reset();
+            walk.menus.draw_with_wipe(walk.size, &mut walk.list, &mut wipe);
+            let list = &walk.list;
+            pages = list.page_state;
+            assert_eq!(list.viewport, [1920.0, 1080.0]);
+            if frame == 0 {
+                resident.clone_from(&list.page_uploads);
+                before.clone_from(&list.quads);
+                assert!(!resident.is_empty());
+            } else {
+                for new in &list.page_uploads {
+                    assert!(
+                        resident.iter().all(|old| old.page != new.page
+                            || old.x + old.width <= new.x
+                            || new.x + new.width <= old.x
+                            || old.y + old.height <= new.y
+                            || new.y + new.height <= old.y),
+                        "a loading glyph overwrote the HUD"
+                    );
+                }
+            }
+            if frame == 50 {
+                assert!(wipe.covered());
+                let slats = &list.quads[before.len()..];
+                assert_eq!(slats.len(), 6);
+                for (row, slat) in slats.iter().enumerate() {
+                    assert_eq!(slat.origin, [0.0, row as f32 * 180.0]);
+                    assert_eq!(slat.axis_x, [1920.0, 0.0]);
+                    assert_eq!(slat.axis_y, [0.0, 180.0]);
+                    assert_eq!((slat.color[3], slat.color_end[3]), (255, 255));
+                }
+            }
+            if frame == 104 {
+                let tree = wipe.tree();
+                assert!(tree.is_visible(tree.find("loading-text").unwrap()));
+                assert!(tree.strings().any(|(node, text)| node == "loading-text" && text == loading));
+            }
+        }
+        assert!(wipe.clear());
+        assert_eq!(walk.list.quads, before);
+    }
+}
+
+#[test]
 fn leaving_settings_cancels_the_first_delete_press() {
     let mut walk = Walk::new(assets(), "en", false, (1280, 720), Device::Finger);
     walk.menus.set_voice_pack(VoicePack::Held { megabytes: 48 });

@@ -609,6 +609,14 @@ impl ShownFight {
     /// a wipe. A show that draws more over a fight draws this, then its own, then the fight's cut-in under them
     /// all ([`game_combat::fight::FightShow::draw_cutin`]).
     pub fn draw_fight_interface(&mut self, size: (u32, u32), list: &mut UiDrawList) {
+        self.draw_under_wipe(size, list);
+        if let Some(wipe) = &mut self.wipe {
+            wipe.draw_over(size, list, self.screen.as_mut());
+        }
+    }
+
+    /// The game's menus go above the fight but below its wipe.
+    pub fn draw_under_wipe(&mut self, size: (u32, u32), list: &mut UiDrawList) {
         if let Some(screen) = &mut self.screen {
             // The HUD's document over a fight says what the fight says, its foe's name and its party's slots, as
             // a game's show has it say them.
@@ -635,9 +643,6 @@ impl ShownFight {
         }
         if let Some(over) = &mut self.over {
             over.draw_interface(size, list);
-        }
-        if let Some(wipe) = &mut self.wipe {
-            wipe.draw(size, list);
         }
     }
 

@@ -350,10 +350,28 @@ impl ScreenStack {
     /// [`Self::draw`], drawing none of the screens under the one at `from` (M6 W18: a screen shown alone),
     /// though every one is laid out, so their state goes on as if they were drawn.
     pub fn draw_from(&mut self, from: usize, size: (u32, u32), list: &mut UiDrawList) {
+        self.draw_layer(from, size, list, None);
+    }
+
+    /// Append a layer on its own clock and metrics. Where another stack already started this frame,
+    /// borrow its language and glyph allocator so the renderer gets one coherent page batch.
+    pub(crate) fn draw_layer(
+        &mut self,
+        from: usize,
+        size: (u32, u32),
+        list: &mut UiDrawList,
+        owner: Option<&mut Self>,
+    ) {
         let metrics = self.metrics.unwrap_or_else(|| {
             UiMetrics::of_pixels(size, self.display_scale * self.scale, Insets::default())
         });
-        self.fonts.begin_frame(self.pages, &self.loc);
+        let (fonts, loc) = match owner {
+            Some(stack) => (&mut stack.fonts, &stack.loc),
+            None => {
+                self.fonts.begin_frame(self.pages, &self.loc);
+                (&mut self.fonts, &self.loc)
+            }
+        };
         let text_scale = if metrics.size.y < PHONE_HEIGHT {
             self.text_scale.min(PHONE_TEXT_SCALE)
         } else {
@@ -365,21 +383,21 @@ impl ScreenStack {
             if !screen.opened {
                 screen.opened = true;
                 let start = screen.opened_at;
-                let frame = UiFrame { metrics, now: start, loc: &self.loc, model: Some(model) };
-                screen.tree.update(&frame, &mut self.fonts);
+                let frame = UiFrame { metrics, now: start, loc, model: Some(model) };
+                screen.tree.update(&frame, fonts);
                 screen.tree.fire("open", start);
                 // Checked when it was asked for, and what a test's document has isn't this one's business.
                 let walked = screen.tree.walk(screen.walk.iter().map(String::as_str), start);
                 debug_assert!(walked.is_ok(), "{walked:?}");
             }
-            let frame = UiFrame { metrics, now: self.now, loc: &self.loc, model: Some(model) };
-            screen.tree.update(&frame, &mut self.fonts);
+            let frame = UiFrame { metrics, now: self.now, loc, model: Some(model) };
+            screen.tree.update(&frame, fonts);
         }
         // What a screen's opaque backdrop covers shows nowhere (M6 F7): the screens under the topmost one whose
         // root covers the frame aren't drawn. Laid out all the same, so their state goes on as if they were.
-        let first = self.covered().max(from).min(self.screens.len());
+        let first = covered(&self.screens).max(from).min(self.screens.len());
         for screen in &mut self.screens[first..] {
-            screen.tree.draw(&mut self.fonts, &self.atlas, list);
+            screen.tree.draw(fonts, &self.atlas, list);
         }
     }
 
@@ -387,7 +405,7 @@ impl ScreenStack {
     /// whose backdrop covers the frame ([`UiTree::covers_frame`]).
     #[must_use]
     pub fn covered(&self) -> usize {
-        self.screens.iter().rposition(|screen| screen.tree.covers_frame()).unwrap_or(0)
+        covered(&self.screens)
     }
 
     /// Turns the insets of every screen on it as a drag `across` that share of their width would (M3 U6,
@@ -417,6 +435,10 @@ impl ScreenStack {
             });
         }
     }
+}
+
+fn covered(screens: &[Screen]) -> usize {
+    screens.iter().rposition(|screen| screen.tree.covers_frame()).unwrap_or(0)
 }
 
 fn new_tree(document: &UiDocument) -> Result<UiTree, String> {

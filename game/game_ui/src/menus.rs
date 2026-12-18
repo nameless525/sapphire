@@ -1510,6 +1510,17 @@ impl GameMenus {
         self.stack.follow_pages(pages);
     }
 
+    /// Draws the wipe over the screens, in their language, sharing this frame's glyph pages.
+    pub fn draw_with_wipe(
+        &mut self,
+        size: (u32, u32),
+        list: &mut UiDrawList,
+        wipe: &mut crate::wipe::ZoneWipe,
+    ) {
+        self.draw(size, list);
+        wipe.draw_over(size, list, Some(&mut self.stack));
+    }
+
     /// Writes what's showing into `list`, for a target of `size` pixels.
     pub fn draw(&mut self, size: (u32, u32), list: &mut UiDrawList) {
         // A screen shown alone hides those under it, the HUD's words too (M6 W18).

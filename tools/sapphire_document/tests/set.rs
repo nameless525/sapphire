@@ -296,6 +296,30 @@ fn a_move_onto_something_moves_nothing() {
 }
 
 #[test]
+fn preflight_accepts_an_undone_repair_but_rejects_non_text_on_disk() {
+    let dir = TestDir::new("repair");
+    let path = dir.write("a.moves.ron", "(");
+    let mut set = dir.set();
+    let id = open_moves(&mut set, &path).expect("opens for repair");
+    let repaired = read(PLAYER);
+    fs::write(&path, &repaired).expect("repaired");
+    assert_eq!(set.refresh(), vec![Noticed::Taken { id }]);
+    set.undo(id).expect("undo the repair");
+    assert!(set.is_dirty(id));
+    set.can_save(id).expect("text, even with a syntax error");
+    assert_eq!(fs::read_to_string(&path).expect("reads"), repaired);
+    set.save(id).expect("deliberate save");
+    assert_eq!(fs::read_to_string(&path).expect("reads"), "(");
+    set.redo(id).expect("redo the repair");
+    assert_eq!(set.any(id).expect("open").text(), repaired);
+    set.save(id).expect("save the repair");
+
+    fs::write(&path, [0xff]).expect("invalid UTF-8");
+    assert!(matches!(set.can_save(id), Err(SetError::ChangedOnDisk { .. })));
+    assert_eq!(fs::read(&path).expect("reads"), [0xff]);
+}
+
+#[test]
 fn a_save_writes_back_what_went_missing_and_touches_nothing_else() {
     let dir = TestDir::new("missing");
     let path = dir.write("a.moves.ron", &read(PLAYER));

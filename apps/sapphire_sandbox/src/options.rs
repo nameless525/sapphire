@@ -100,6 +100,13 @@ Common options:
   --caster-cull fit|view    The fresh cascades' casters culled by their fits or to the
                             receivers in view, not the tier's
   --look-dev <scene>        Select a look-development scene
+  --model <mesh>[:<clip>[@<tick>]][+<preset>]  Preview asset IDs on --look-dev enemy
+  --shafts-look <strength>,<length>[,<r>,<g>,<b>]  Override light shafts, length in frame heights
+  --debug-cull-from <x>,<y>,<z>,<yaw>,<pitch>  Offscreen cull pose with --debug-view levels|textures|culling|runs
+  --game title|new-game|continue  Capture the game with --capture
+  --progress <file.ron>     Start --game with saved progress (required for continue)
+  --game-forward            Hold forward in --game until a timeline plays
+  --game-language en|ja     Set the language for --game
   --day <file>              The look-dev town's day (a partial one over it), from this document
   --light-rigs <file>       The look-dev town's light rigs, from this document
   --effect <name>@<seconds> One effect still at a time in front of the look-dev character (offscreen)
@@ -213,8 +220,8 @@ The texture streamer (dev builds; M6 J4, J4c):
 The renderer's draw list (dev builds; M6 J6b):
   --draw-list patch|rebuild      Patch the draw list for each change, or rebuild it whole (patch)
 
-The sapphire_sandbox crate's Arguments documentation lists all scene, capture,
-benchmark, animation, HUD and development options (cargo doc -p sapphire_sandbox).";
+See Arguments for scene, capture, benchmark, animation, HUD and development options
+(cargo doc -p sapphire_sandbox --open).";
 
 pub(crate) fn is_help_flag(arg: &str) -> bool {
     matches!(arg, "--help" | "-h")
@@ -5892,6 +5899,29 @@ mod tests {
         let args: Vec<String> =
             std::iter::once("sandbox").chain(args.iter().copied()).map(String::from).collect();
         Options::parse(&args)
+    }
+
+    #[test]
+    fn the_public_capture_recipes_are_in_help_and_arguments() {
+        let guide = include_str!("lib.rs");
+        for flag in [
+            "--look-dev",
+            "--model",
+            "--shafts-look",
+            "--debug-cull-from",
+            "--game",
+            "--progress",
+            "--game-forward",
+            "--game-language",
+        ] {
+            assert!(USAGE.lines().any(|line| line.split_whitespace().next() == Some(flag)), "{flag}");
+            assert!(guide.lines().any(|line| line.starts_with("//!") && line.contains(flag)), "{flag}");
+        }
+        let (run, unknown) =
+            parse(&["--look-dev", "hero", "--frames", "600", "--debug-overlay=all"]).unwrap();
+        assert!(unknown.is_empty());
+        assert_eq!(run.frame_limit, Some(600));
+        assert_eq!(run.debug_overlay.as_deref(), Some("all"));
     }
 
     /// What live tuning follows comes from the flags: a fight needs the arena as well as a simulation, and

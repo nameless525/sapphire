@@ -782,3 +782,57 @@ fn moving_an_open_file_keeps_its_set_gesture_intact() {
     assert_eq!(set.find(a), Some(destination));
     assert_eq!((text(&set, a), text(&set, b)), (read(CUE), read(CUE)));
 }
+
+#[test]
+fn a_shared_collider_follows_identified_entries_once_through_a_reorder_and_decimal_drag() {
+    use sapphire_document::{Document, zone};
+    let dir = TestDir::new("shared_drag");
+    let (mut set, id, colliders) = zone_and_colliders(&dir);
+    let zone = set.edit(id).expect("open");
+    zone.set_ron("share", &path("placements[1].colliders[0]"), "\"post_a\"").expect("claim");
+    zone.set_ron("raise", &path("placements[1].at[1]"), "10.0").expect("raise");
+    let held = zone::hold(&mut set, id).expect("held");
+    let geometry = open(&mut set, &colliders);
+    let original = text(&set, geometry);
+    edit_with_colliders(&mut set, id, "swap", |zone| {
+        zone.as_any_mut().downcast_mut::<Document<ZoneDocument>>().expect("zone").reorder(
+            "swap",
+            &path("placements"),
+            0,
+            1,
+        )
+    })
+    .expect("swap");
+    assert_eq!(text(&set, geometry), original);
+    let raised = |set: &mut DocumentSet, upper| {
+        zone::edit_with_colliders_from(set, id, "move", Some(&held), |zone| {
+            zone.set_spelled("move", &path("placements[0].at[1]"), upper)?;
+            zone.set_spelled("move", &path("placements[1].at[1]"), "0.1")
+        })
+    };
+    assert!(matches!(raised(&mut set, "10.2"), Err(ZoneEditError::MovedApart(_))));
+    assert_eq!(text(&set, geometry), original);
+    raised(&mut set, "10.1").expect("same decimal offset");
+    assert_eq!(collider_at(&set, &colliders, "post_a"), [-6.0, 2.1, -6.0]);
+    assert_eq!(set.undo(id), Ok(Took::Step));
+    assert_eq!(text(&set, geometry), original);
+}
+
+#[test]
+fn a_missing_collider_does_not_bind_unrelated_edits() {
+    let dir = TestDir::new("missing_collider");
+    let (mut set, zone, _) = zone_and_colliders(&dir);
+    let cue = open(&mut set, &dir.write("b.cue.ron", &read(CUE)));
+    set.edit(zone)
+        .expect("zone")
+        .set_ron("missing", &path("placements[0].colliders[0]"), "\"gone\"")
+        .expect("claim");
+    set.begin_gesture("outer");
+    set.edit(cue).expect("cue").set_ron("volume", &path("volume_db[0]"), "-0.5").expect("edit");
+    edit_with_colliders(&mut set, zone, "move", |zone| {
+        zone.set_spelled("move", &path("placements[0].at[1]"), "1.0")
+    })
+    .expect("move");
+    set.end_gesture();
+    assert!(!set.set_step(zone, false).expect("joined").bound);
+}

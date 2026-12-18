@@ -217,3 +217,13 @@ fn only_explicit_placement_ids_survive_a_reorder() {
         }
     }
 }
+
+#[test]
+fn even_the_next_positional_light_needs_migration() {
+    let mut old = zone(OLD);
+    let refused = add_entry(&mut old, "add", IdList::Lights, Some("light-1"));
+    assert!(matches!(refused, Err(zone::ZoneEditError::PlacesShift { .. })));
+    assert_eq!(old.text(), OLD);
+    let mut current = zone(NEW);
+    add_entry(&mut current, "add", IdList::Lights, Some("light-1")).expect("migrated");
+}

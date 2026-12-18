@@ -179,22 +179,27 @@ impl<'a> Dressing<'a> {
         placements.chain(self.instances().iter().flat_map(|instance| instance.colliders.iter()))
     }
 
-    /// Each placement and instance, by its list and its place in it.
-    fn placed(self) -> BTreeMap<(&'static str, usize), Placed> {
+    /// Each placement and instance by its ID. Only a v1 zone derives these IDs from list positions.
+    fn placed(self) -> Placements {
         count_placed(self.placements().len() + self.instances().len());
         placed(self.placements(), self.instances())
     }
 
     /// [`Self::placed`], of `reach`'s entries alone if it's known: those of them that are placements and instances.
-    fn placed_in(self, reach: Option<&[(&'static str, usize)]>) -> BTreeMap<(&'static str, usize), Placed> {
+    fn placed_in(self, reach: Option<&[(&'static str, usize)]>) -> Placements {
         let Some(reach) = reach else { return self.placed() };
         let placed_at = |list: &str, at: usize| match list {
-            "placements" => self.placements().get(at).map(Placed::of_placement),
-            "instances" => self.instances().get(at).map(Placed::of_instance),
+            "placements" => self.placements().get(at).map(|p| (p.id.clone(), Placed::of_placement(p))),
+            "instances" => self.instances().get(at).map(|p| (p.id.clone(), Placed::of_instance(p))),
             _ => None,
         };
-        let placed: BTreeMap<_, _> =
-            reach.iter().filter_map(|&(list, at)| Some(((list, at), placed_at(list, at)?))).collect();
+        let placed: Placements = reach
+            .iter()
+            .filter_map(|&(list, at)| {
+                let (id, entry) = placed_at(list, at)?;
+                Some(((list, id), entry))
+            })
+            .collect();
         count_placed(placed.len());
         placed
     }
@@ -291,16 +296,11 @@ impl Placed {
     }
 }
 
-/// Each of `placements` and `instances`, by its list and its place in it.
-fn placed(placements: &[Placement], instances: &[Instance]) -> BTreeMap<(&'static str, usize), Placed> {
-    let placements = placements
-        .iter()
-        .enumerate()
-        .map(|(index, placement)| (("placements", index), Placed::of_placement(placement)));
-    let instances = instances
-        .iter()
-        .enumerate()
-        .map(|(index, instance)| (("instances", index), Placed::of_instance(instance)));
+type Placements = BTreeMap<(&'static str, String), Placed>;
+
+fn placed(placements: &[Placement], instances: &[Instance]) -> Placements {
+    let placements = placements.iter().map(|p| (("placements", p.id.clone()), Placed::of_placement(p)));
+    let instances = instances.iter().map(|p| (("instances", p.id.clone()), Placed::of_instance(p)));
     placements.chain(instances).collect()
 }
 
@@ -383,8 +383,16 @@ impl Carry {
 
     /// Whether `other` takes a collider where this does.
     fn agrees(&self, other: &Self) -> bool {
-        self.position([0.0; 3]) == other.position([0.0; 3])
-            && self.turn.map(|turn| turn.by) == other.turn.map(|turn| turn.by)
+        // A shared local pivot avoids magnifying angular roundoff at a distant world origin.
+        // Allow 10 micrometres per axis for f32 endpoint rounding, and eight epsilons
+        // per component for relative rotations (q and -q describe the same rotation).
+        let pivot = std::array::from_fn(|axis| (self.from[axis] + other.from[axis]) * 0.5);
+        let a = self.turn.map_or(Quat::IDENTITY, |turn| turn.by).to_array();
+        let b = other.turn.map_or(Quat::IDENTITY, |turn| turn.by).to_array();
+        self.position(pivot).into_iter().zip(other.position(pivot)).all(|(a, b)| (a - b).abs() <= 1e-5)
+            && [1.0, -1.0]
+                .into_iter()
+                .any(|sign| a.into_iter().zip(b).all(|(a, b)| (a - sign * b).abs() <= 8.0 * f32::EPSILON))
     }
 }
 
@@ -401,7 +409,7 @@ type HeldEntries = BTreeMap<String, ([f32; 3], Rotation)>;
 /// frames it took or the way the pointer went. Made by [`hold`], given to [`edit_with_colliders_from`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Held {
-    placed: BTreeMap<(&'static str, usize), Placed>,
+    placed: Placements,
     entries: BTreeMap<AssetId, HeldEntries>,
 }
 
@@ -643,8 +651,12 @@ fn edit_reaching(
                     (None, Some(carry)) => carry,
                 };
                 for name in &now.colliders {
-                    if moves.insert(name.clone(), carry).is_some_and(|other| !other.agrees(&carry)) {
-                        return Err(ZoneEditError::MovedApart(name.clone()));
+                    if let Some(other) = moves.get(name) {
+                        if !other.agrees(&carry) {
+                            return Err(ZoneEditError::MovedApart(name.clone()));
+                        }
+                    } else {
+                        moves.insert(name.clone(), carry);
                     }
                 }
             }
@@ -656,6 +668,7 @@ fn edit_reaching(
         for id in colliders_named(set, zone)? {
             open_colliders(set, id)?;
             let document = set.edit(id).ok_or(ZoneEditError::NotAZone(id))?;
+            let before = document.revision();
             for (name, carry) in &moves {
                 let Some((position, rotation)) = entry_of(&*document, name) else { continue };
                 let started = held.and_then(|held| held.entries.get(&id)?.get(name).copied());
@@ -678,8 +691,10 @@ fn edit_reaching(
                     document.set_ron(label, &collider_field(name, "rotation"), &text)?;
                 }
             }
-            // A placement and its colliders are one step that never goes apart.
-            set.bind_gesture();
+            // Missing collider entries move nothing and must not bind unrelated edits.
+            if document.revision() != before {
+                set.bind_gesture();
+            }
         }
         Ok(outcome)
     })
@@ -1121,6 +1136,9 @@ pub fn add_entry_among(
     }
     let at = match (open.downcast_ref::<Document<ZoneDocument>>(), open.downcast_ref::<Document<ZoneLayer>>())
     {
+        (Some(zone), _) if zone.written_version() == Some(1) => {
+            return Err(ZoneEditError::PlacesShift { list: list.field(), what: "adds to" });
+        }
         (Some(zone), _) => zone.value().map(|zone| zone.ids().filter(|(of, _, _)| *of == list).count()),
         (None, Some(layer)) => {
             layer.value().map(|layer| layer.ids().filter(|(of, _, _)| *of == list).count())

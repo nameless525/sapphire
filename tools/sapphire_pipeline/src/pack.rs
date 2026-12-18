@@ -1256,7 +1256,7 @@ fn cut_for<'a>(
     units.sort_unstable_by_key(|&(len, id, _, _)| (len, id));
     let limit = manifest::MAX_PACKS.min(format::MAX_PARTS as usize);
     let buckets = |bits| {
-        let mut free = vec![room; 1 << bits];
+        let mut free = vec![room; 1usize << bits];
         units.iter().map(move |&(len, _, hash, _)| {
             let index = bucket(hash, bits);
             free[index] = free[index].checked_sub(len)?;

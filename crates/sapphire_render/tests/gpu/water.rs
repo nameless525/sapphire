@@ -911,9 +911,17 @@ fn only_the_first_valid_surface_builds_the_shared_water_passes() {
     let mut ocean = Harness::on(inland.gpu.clone(), config, AMBIENT);
     ocean.renderer.upload_sea(-1.0, None, look).expect("a sea");
     assert_eq!(shared(&ocean), [1, 1]);
-    ocean.renderer.prewarm(&PipelineInventory { water: true, ..Default::default() });
     ocean.lake(&lake, None);
     assert_eq!(shared(&ocean), [1, 1]);
+
+    // Declaring either surface in a prewarm turns on underwater fog. Hold those
+    // shader constants fixed while adding the other surface to the inventory.
+    let mut warm = Harness::on(inland.gpu.clone(), config, AMBIENT);
+    warm.renderer.prewarm(&PipelineInventory { ocean: true, ..Default::default() });
+    assert_eq!(shared(&warm), [1, 1]);
+    warm.renderer.prewarm(&PipelineInventory { water: true, ..Default::default() });
+    warm.lake(&lake, None);
+    assert_eq!(shared(&warm), [1, 1]);
 }
 
 /// Every shipped tier's renderer draws a body, each with its own constants (the desktops reading the scene

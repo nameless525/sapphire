@@ -206,6 +206,11 @@ impl RoomReverb {
         self.two = slots == 2;
         self.fade = fade.as_secs_f32();
         let Some(room) = room else {
+            // Both slots have taken the old room's input. Let its feedback die with the exit
+            // fade, including on the silent slot a new room might select on the way back.
+            for handle in &mut self.handles {
+                handle.set_feedback(0.0, Tween { duration: fade, ..Tween::default() });
+            }
             self.targets = [0.0; 2];
             if !self.two {
                 self.heard = 0;

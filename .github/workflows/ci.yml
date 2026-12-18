@@ -1490,7 +1490,7 @@ jobs:
           cargo --locked xtask --locked content --cook editor
           cargo --locked xtask --locked content --cook mobile
       - name: The editor's cook and viewport
-        run: cargo test --package sapphire_editor --locked --test cook --test viewport -- --ignored --test-threads=1
+        run: cargo test --package sapphire_editor --locked --lib --test cook --test viewport -- --ignored --test-threads=1
       # The GPU steps below read the cook, so they run only when it was made (a failed build or cook fails the job
       # once, not at every step); the long CPU runs after them run whatever happened above.
       # By name what `the-rest` runs on lavapipe, so nothing runs twice, but the graph edit's test, which runs in

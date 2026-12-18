@@ -912,7 +912,8 @@ fn the_last_save_before_close_reaches_a_starting_game() {
     editor.run(Command::Close).expect("closed");
     assert!(editor.current().is_none());
 
-    let folder = editor.game().expect("playing").log_path().parent().expect("its folder");
+    let log = editor.game().expect("playing").log_path();
+    let folder = log.parent().expect("its folder");
     fs::write(folder.join("link.address"), device.address.to_string()).expect("the address");
     poll_until(&mut editor, "the last save", |editor| {
         editor.link().answer("slice.moves.ron").is_some() && !editor.link().is_waiting()

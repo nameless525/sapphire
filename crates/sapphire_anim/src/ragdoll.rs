@@ -137,10 +137,12 @@ pub use sapphire_assets::ragdoll::{
     ArchivedCookedRagdoll, CookedRagdoll, RAGDOLL_DOCUMENT_EXTENSION, RAGDOLL_EXTENSION, RagdollOverride,
 };
 
+use std::f32::consts::FRAC_PI_2;
+
 use sapphire_body_pose::{CharacterPose, Transform};
 use sapphire_math::det::{
     exp, max, min, quat_angle_between, quat_conjugate, quat_from_mat3, quat_mul, quat_nlerp, quat_normalize,
-    quat_rotate,
+    quat_rotate, wrap_angle,
 };
 use sapphire_math::{Mat3, Mat4, Quat, Vec3};
 
@@ -1033,7 +1035,15 @@ impl Ragdoll {
         let axis_child = quat_rotate(child.rotation, joint.axis_in_child);
         match joint.limit {
             JointLimit::Hinge { min: least, max: most } => {
-                turn_together(parent, child, axis_parent.cross(axis_child));
+                let cross = axis_parent.cross(axis_child);
+                let turn = if axis_parent.dot(axis_child) < 0.0 {
+                    // A folded hinge still needs its axes aligned. Exactly opposite,
+                    // the parent's perpendicular reference fixes the turn direction.
+                    unit(cross).unwrap_or_else(|| quat_rotate(parent.rotation, joint.reference_in_parent))
+                } else {
+                    cross
+                };
+                turn_together(parent, child, turn);
                 let axis = quat_rotate(parent.rotation, joint.axis_in_parent);
                 let reference_parent = quat_rotate(parent.rotation, joint.reference_in_parent);
                 let reference_child = quat_rotate(child.rotation, joint.reference_in_child);
@@ -1041,11 +1051,12 @@ impl Ragdoll {
             }
             JointLimit::ConeTwist { swing, twist_min, twist_max } => {
                 let swung = angle_between(axis_parent, axis_child);
-                if swung > swing
-                    && let Some(n) = unit(axis_parent.cross(axis_child))
-                {
+                if swung > swing {
+                    let n = unit(axis_parent.cross(axis_child))
+                        .unwrap_or_else(|| quat_rotate(parent.rotation, joint.reference_in_parent));
                     let edge = rotate_about(axis_parent, n, swing);
-                    turn_together(parent, child, edge.cross(axis_child));
+                    let turn = if swung - swing > FRAC_PI_2 { n } else { edge.cross(axis_child) };
+                    turn_together(parent, child, turn);
                 }
                 let axis_parent = quat_rotate(parent.rotation, joint.axis_in_parent);
                 let axis_child = quat_rotate(child.rotation, joint.axis_in_child);
@@ -1392,8 +1403,17 @@ fn hold_angle(parent: &mut Body, child: &mut Body, axis: Vec3, from: Vec3, to: V
     if angle >= least && angle <= most {
         return;
     }
-    let edge = rotate_about(from, axis, angle.clamp(least, most));
-    turn_together(parent, child, edge.cross(to));
+    // Crossing ±π mustn't switch to the far end of an asymmetric limit. Keep
+    // the small-angle sine correction, capped at its peak past a quarter turn.
+    let low = wrap_angle(angle - least);
+    let high = wrap_angle(angle - most);
+    let (limit, error) = if low.abs() <= high.abs() { (least, low) } else { (most, high) };
+    let turn = if error.abs() > FRAC_PI_2 {
+        axis * error.signum()
+    } else {
+        rotate_about(from, axis, limit).cross(to)
+    };
+    turn_together(parent, child, turn);
 }
 
 /// `v`, no longer than `most`.

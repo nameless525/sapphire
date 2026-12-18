@@ -73,6 +73,57 @@ fn chain_profile() -> RagdollProfile {
     RagdollProfile { bodies, joints }
 }
 
+#[test]
+fn a_hinge_either_side_of_a_half_turn_returns_to_the_nearer_limit() {
+    let pose = chain_pose();
+    let mut profile = chain_profile();
+    let joint = &mut profile.joints[1];
+    joint.limit = JointLimit::Hinge { min: -5_f32.to_radians(), max: 150_f32.to_radians() };
+    joint.anchor_in_parent = Vec3::ZERO;
+    joint.anchor_in_child = Vec3::ZERO;
+    let joint = *joint;
+    let mut doll = Ragdoll::new(&profile, &pose).expect("chain");
+    for degrees in [90.0_f32, 179.0, 180.0, 181.0] {
+        doll.start(pose.rest(), pose.rest(), 0.0, &Mat4::IDENTITY);
+        doll.bodies[2].position = doll.bodies[1].position;
+        doll.bodies[2].rotation =
+            quat_mul(quat_from_axis_angle(Vec3::Z, degrees.to_radians()), doll.bodies[1].rotation);
+        for _ in 0..32 {
+            doll.solve_joint(1);
+        }
+        let (a, b) = (doll.bodies[1].rotation, doll.bodies[2].rotation);
+        let angle = angle_about(
+            quat_rotate(a, joint.reference_in_parent),
+            quat_rotate(b, joint.reference_in_child),
+            quat_rotate(a, joint.axis_in_parent),
+        )
+        .to_degrees();
+        assert!((angle - degrees.min(150.0)).abs() < 0.1, "{degrees}° went to {angle}°");
+    }
+}
+
+#[test]
+fn an_inverted_cone_has_a_direction_to_recover_in() {
+    let pose = chain_pose();
+    let mut profile = chain_profile();
+    let joint = &mut profile.joints[0];
+    joint.anchor_in_parent = Vec3::ZERO;
+    joint.anchor_in_child = Vec3::ZERO;
+    let joint = *joint;
+    let mut doll = Ragdoll::new(&profile, &pose).expect("chain");
+    doll.start(pose.rest(), pose.rest(), 0.0, &Mat4::IDENTITY);
+    doll.bodies[1].position = doll.bodies[0].position;
+    doll.bodies[1].rotation = quat_mul(Quat::from_xyzw(0.0, 0.0, 1.0, 0.0), doll.bodies[0].rotation);
+    for _ in 0..32 {
+        doll.solve_joint(0);
+    }
+    let swing = angle_between(
+        quat_rotate(doll.bodies[0].rotation, joint.axis_in_parent),
+        quat_rotate(doll.bodies[1].rotation, joint.axis_in_child),
+    );
+    assert!(swing <= PI / 3.0 + 0.001, "{swing}");
+}
+
 /// What the chain falls on.
 #[derive(Clone, Copy, Debug)]
 enum Bed {

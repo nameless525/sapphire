@@ -62,6 +62,7 @@ struct Shared {
     rebuild: AtomicBool,
     shutdown: AtomicBool,
     pending: AtomicBool,
+    restart: AtomicBool,
     state: AtomicU8,
     sample_rate: AtomicU32,
     channels: AtomicU16,
@@ -90,6 +91,7 @@ impl Shared {
             rebuild: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             pending: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
             state: AtomicU8::new(0),
             sample_rate: AtomicU32::new(sample_rate),
             channels: AtomicU16::new(0),
@@ -227,6 +229,7 @@ impl Output for CpalOutput {
     }
 
     fn resume(&mut self) {
+        self.shared.restart.store(true, Ordering::Release);
         self.shared.want_running.store(true, Ordering::Relaxed);
         self.wake();
     }
@@ -327,8 +330,10 @@ impl<S: StreamTrait> Worker<S> {
         if !self.shared.can_play() {
             return None;
         }
+        // iOS can stop the unit without a pause command ever reaching this worker.
+        let restart = self.shared.restart.swap(false, Ordering::Acquire);
         if let Some(stream) = &self.stream {
-            if self.paused {
+            if self.paused || restart {
                 match stream.play() {
                     Ok(()) => self.paused = false,
                     // The stream can't come back: open another.
@@ -954,6 +959,12 @@ mod tests {
         wait_for(DeviceState::Running);
         assert_eq!(plays.load(Ordering::Relaxed), 1);
 
+        output.resume(); // The OS stopped the unit between app polls.
+        let timer = Stopwatch::start();
+        while plays.load(Ordering::Relaxed) != 2 {
+            assert!(timer.elapsed() < TIMEOUT);
+            thread::yield_now();
+        }
         let invalidate = || heard(&shared, &thread, cpal::Error::new(ErrorKind::StreamInvalidated));
         invalidate();
         let replacement = build();
@@ -961,7 +972,7 @@ mod tests {
         invalidate();
         replacement.send(()).expect("finish a stale replacement");
         let last = build();
-        assert_eq!(plays.load(Ordering::Relaxed), 1);
+        assert_eq!(plays.load(Ordering::Relaxed), 2);
         // Drop joins the worker. Let the builder finish only after the shutdown request.
         let dropping = thread::spawn(move || drop(output));
         let timer = Stopwatch::start();
@@ -972,7 +983,7 @@ mod tests {
         last.send(()).expect("finish during shutdown");
         finished.recv_timeout(TIMEOUT).expect("quit without a second wake");
         dropping.join().expect("worker joined");
-        assert_eq!(plays.load(Ordering::Relaxed), 1);
+        assert_eq!(plays.load(Ordering::Relaxed), 2);
     }
 
     #[test]

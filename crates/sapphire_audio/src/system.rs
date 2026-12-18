@@ -1292,6 +1292,15 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.set_suspension(self.background, interrupted);
     }
 
+    /// Polls can miss an entire interruption. A successful OS reactivation still needs an explicit
+    /// stream restart unless leaving suspension will already send one.
+    pub fn set_audio_session(&mut self, interrupted: bool, reactivated: bool) {
+        if reactivated && !interrupted && !self.interrupted && !self.background {
+            self.backend.resume();
+        }
+        self.set_interrupted(interrupted);
+    }
+
     fn set_suspension(&mut self, background: bool, interrupted: bool) {
         let (was, now) = (self.background || self.interrupted, background || interrupted);
         (self.background, self.interrupted) = (background, interrupted);
@@ -3347,6 +3356,20 @@ mod tests {
             system.update(&frame(&[], &play(CueTarget::Flat)), &mut rng);
         }
         assert_eq!(system.stats().voices as usize, MAX_VOICES);
+    }
+
+    #[test]
+    fn a_session_restart_reaches_a_running_mixer_once() {
+        let mut system = system_with(plain_cue());
+        system.set_audio_session(false, true);
+        system.set_audio_session(false, false);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::Resume]);
+        system.set_audio_session(true, false);
+        system.set_audio_session(false, true);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::Suspend, MockCall::Resume]);
+        system.set_background(true);
+        system.set_audio_session(false, true);
+        assert_eq!(system.backend_mut().take_calls(), [MockCall::Suspend]);
     }
 
     #[test]

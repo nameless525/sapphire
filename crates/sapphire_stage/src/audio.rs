@@ -565,7 +565,8 @@ impl DeviceAudio {
     /// One frame, `dt` real seconds after the last: plays `--cue`'s cue when it's due and what a fight
     /// asks, and follows the OS's interruptions and the scene.
     pub fn update(&mut self, dt: f32, platform: &Platform, scene: SceneSound, fight: CueSounds<'_>) {
-        self.system.set_interrupted(platform.audio_interrupted());
+        let (interrupted, reactivated) = platform.poll_audio_session();
+        self.system.set_audio_session(interrupted, reactivated);
         if fight.started_over {
             self.system.stop_voices();
         }
@@ -695,7 +696,8 @@ impl DeviceAudio {
     pub fn set_background(&mut self, background: bool, platform: &mut Platform) {
         if !background {
             platform.activate_audio();
-            self.system.set_interrupted(platform.audio_interrupted());
+            let (interrupted, reactivated) = platform.poll_audio_session();
+            self.system.set_audio_session(interrupted, reactivated);
         }
         self.system.set_background(background);
     }

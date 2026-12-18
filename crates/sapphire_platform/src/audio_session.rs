@@ -41,29 +41,56 @@ pub(crate) fn activate() -> bool {
     imp::activate()
 }
 
-/// A try to make again in a while, counted in polls: no clock, and no polls while the app's away.
+/// A successful activation may follow an interruption entirely between two app frames.
+pub(crate) fn poll() -> (bool, bool) {
+    #[cfg(target_os = "ios")]
+    {
+        imp::poll(true)
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        (imp::interrupted(), false)
+    }
+}
+
+/// No polls while away. At 30 fps, try a refused session again in two seconds.
 #[cfg(any(target_os = "ios", test))]
-struct RetryIn(std::sync::atomic::AtomicU32);
+const RETRY_POLLS: u32 = 60;
+
+/// Session notifications can arrive during activation. Keep the lock off the OS call itself and
+/// discard its result if a newer interruption or activation superseded it.
+#[cfg(any(target_os = "ios", test))]
+#[derive(Default)]
+struct Session {
+    generation: u64,
+    interrupted: bool,
+    retry: u32,
+    restart: bool,
+}
 
 #[cfg(any(target_os = "ios", test))]
-impl RetryIn {
-    const fn new() -> Self {
-        Self(std::sync::atomic::AtomicU32::new(0))
+impl Session {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.interrupted = true;
+        self.retry = 0;
+        self.restart = false;
+        self.generation
     }
 
-    /// Makes the next try due on the `polls`th poll from now.
-    fn arm(&self, polls: u32) {
-        self.0.store(polls, std::sync::atomic::Ordering::Relaxed);
+    fn activated(&mut self, generation: u64, success: bool) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.interrupted = !success;
+        self.restart = success;
+        self.retry = if success { 0 } else { RETRY_POLLS };
+        success
     }
 
-    fn cancel(&self) {
-        self.arm(0);
-    }
-
-    /// One poll: whether this is the one a try is due on.
-    fn poll(&self) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        self.0.try_update(Relaxed, Relaxed, |left| left.checked_sub(1)) == Ok(1)
+    fn poll(&mut self) -> Option<u64> {
+        self.retry = self.retry.checked_sub(1)?;
+        (self.retry == 0).then(|| self.begin())
     }
 }
 
@@ -91,8 +118,7 @@ impl UntilDone {
 #[cfg(target_os = "ios")]
 mod imp {
     use std::ptr::NonNull;
-    use std::sync::Once;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{LazyLock, Mutex, MutexGuard, Once};
 
     use block2::RcBlock;
     use objc2_avf_audio::{
@@ -102,20 +128,19 @@ mod imp {
     };
     use objc2_foundation::{NSNotification, NSNotificationCenter, NSNumber};
 
-    use super::RetryIn;
+    use super::Session;
     use crate::LOG_TARGET;
 
     /// The hardware buffer to ask for, in seconds: a hit should be heard within a frame or two, and
     /// iOS's default is about 23 ms. It is only a request, and costs a little more battery.
     const PREFERRED_IO_BUFFER_SECONDS: f64 = 0.010;
 
-    /// How many polls of [`interrupted`] until a refused session is asked again: a couple of seconds at
-    /// Mobile-Low's 30 fps. Asking can hold a frame for a moment, and it comes to this only while the OS
-    /// is saying no.
-    const RETRY_POLLS: u32 = 60;
+    static SESSION: LazyLock<Mutex<Session>> = LazyLock::new(Mutex::default);
 
-    static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-    static RETRY: RetryIn = RetryIn::new();
+    fn session() -> MutexGuard<'static, Session> {
+        SESSION.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     static OBSERVE: Once = Once::new();
 
     pub(super) fn prepare() -> Result<(), String> {
@@ -126,7 +151,7 @@ mod imp {
 
     /// The session as this app plays on it. Only an activation, unless the category's gone (it's the
     /// first time, or media services were reset): setting one on a stream that's playing can reach cpal
-    /// as a route change, which opens another stream.
+    /// as a route change.
     fn set_up_session() -> Result<(), String> {
         // SAFETY: the shared session may be used from any thread; `Ambient` is a valid category,
         // which lets the player's music play on under the game and follows the silent switch.
@@ -147,30 +172,34 @@ mod imp {
     }
 
     pub(super) fn interrupted() -> bool {
-        if RETRY.poll() {
-            activate();
+        poll(false).0
+    }
+
+    pub(super) fn poll(consume: bool) -> (bool, bool) {
+        let retry = session().poll();
+        if let Some(generation) = retry {
+            try_activate(generation);
         }
-        INTERRUPTED.load(Ordering::Relaxed)
+        let mut current = session();
+        (current.interrupted, consume && std::mem::take(&mut current.restart))
     }
 
     pub(super) fn activate() -> bool {
-        match set_up_session() {
-            Ok(()) => {
-                INTERRUPTED.store(false, Ordering::Relaxed);
-                RETRY.cancel();
-                true
-            }
-            Err(error) => {
-                tracing::warn!(target: LOG_TARGET, %error, "the audio session stays inactive");
-                RETRY.arm(RETRY_POLLS);
-                false
-            }
+        let generation = session().begin();
+        try_activate(generation)
+    }
+
+    fn try_activate(generation: u64) -> bool {
+        let result = set_up_session();
+        if let Err(error) = &result {
+            tracing::warn!(target: LOG_TARGET, %error, "the audio session stays inactive");
         }
+        session().activated(generation, result.is_ok())
     }
 
     /// Follows the session's notifications, for the rest of the process.
     ///
-    /// **Interruptions** set [`INTERRUPTED`]. cpal has its own observer, which stops and restarts its
+    /// **Interruptions** block playback. cpal has its own observer, which stops and restarts its
     /// audio unit, but only when the OS suggests a restart. An interruption's end without that suggestion
     /// is an app's to answer, so the flag clears either way, once the session reactivates, however many
     /// tries that takes; the app asks the mixer to go on.
@@ -178,7 +207,7 @@ mod imp {
     /// **A media services reset** leaves the session as if nothing had set it up, and cpal's observer
     /// rebuilds the stream on it through `sapphire_audio`. This one puts the category back. Whichever runs
     /// first, the stream ends up on it: one opened before the category hears of the change as a route
-    /// change, and opens again.
+    /// change.
     fn observe_session() {
         let block = RcBlock::new(|notification: NonNull<NSNotification>| {
             // SAFETY: the center passes a valid notification for the block's duration.
@@ -195,8 +224,7 @@ mod imp {
             let began = AVAudioSessionInterruptionType(kind) == AVAudioSessionInterruptionType::Began;
             tracing::info!(target: LOG_TARGET, began, "audio session interruption");
             if began {
-                INTERRUPTED.store(true, Ordering::Relaxed);
-                RETRY.cancel();
+                session().begin();
             } else {
                 activate();
             }
@@ -486,22 +514,31 @@ mod imp {
 
 #[cfg(test)]
 mod tests {
-    use super::{RetryIn, UntilDone};
+    use super::{RETRY_POLLS, Session, UntilDone};
 
     #[test]
-    fn a_retry_comes_due_once_on_its_poll_and_a_cancel_or_a_new_arm_replaces_it() {
-        let retry = RetryIn::new();
-        assert!(!retry.poll(), "nothing's armed");
-        retry.arm(3);
-        assert_eq!([retry.poll(), retry.poll(), retry.poll(), retry.poll()], [false, false, true, false]);
-        retry.arm(2);
-        assert!(!retry.poll());
-        retry.cancel();
-        assert!(!retry.poll() && !retry.poll(), "canceled");
-        retry.arm(2);
-        assert!(!retry.poll());
-        retry.arm(2);
-        assert_eq!([retry.poll(), retry.poll()], [false, true], "armed again from now");
+    fn a_refused_session_remains_suspended_until_a_current_activation_succeeds() {
+        let mut session = Session::default();
+        let first = session.begin();
+        assert!(!session.activated(first, false));
+        for _ in 0..2 {
+            for _ in 1..RETRY_POLLS {
+                assert!(session.poll().is_none());
+                assert!(session.interrupted && !session.restart);
+            }
+            let retry = session.poll().expect("try again");
+            assert!(!session.activated(retry, false));
+        }
+        let attempt = session.begin();
+        session.begin(); // A new interruption arrives during the OS call.
+        assert!(!session.activated(attempt, true));
+        assert!(session.interrupted && !session.restart);
+        assert!((0..=RETRY_POLLS).all(|_| session.poll().is_none()));
+        let end = session.begin();
+        assert!(session.activated(end, true));
+        assert!(!session.interrupted && session.restart);
+        session.begin();
+        assert!(!session.restart, "a later interruption takes precedence");
     }
 
     /// Android's context: a failure must stay one, since cpal panics opening a stream without it, and

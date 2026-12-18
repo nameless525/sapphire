@@ -267,6 +267,12 @@ impl Platform {
         crate::audio_session::interrupted()
     }
 
+    /// Returns whether audio is interrupted and whether iOS reactivated it since the last poll. An interruption
+    /// between polls can leave the stream stopped. Consume this once per mixer update.
+    pub fn poll_audio_session(&self) -> (bool, bool) {
+        crate::audio_session::poll()
+    }
+
     /// Asks for audio again, coming back to the foreground: an interruption that ended while the
     /// app was away may never have said so. Returns whether the OS gave it.
     pub fn activate_audio(&mut self) -> bool {

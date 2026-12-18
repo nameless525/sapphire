@@ -37,6 +37,7 @@ class FlashLanesTests(unittest.TestCase):
     def test_a_pull_request_that_can_change_the_fights_takes_the_default_settings_lanes(self):
         for path in ("crates/sapphire_world/default_screen_effects.ron", "content/cues/hero.cue.ron",
                      "crates/sapphire_render/src/post/glare.rs", "game/game_combat/src/cues.rs",
+                     "crates/sapphire_livelink/src/device.rs",
                      # What the review found the old list missed: hit timing, the backend, wgpu's pin, Mesa's version.
                      "crates/sapphire_gameplay/src/hit.rs", "crates/sapphire_rhi/src/lib.rs", "Cargo.lock",
                      ".github/actions/lavapipe/action.yml", ".github/workflows/ci.yml",
@@ -51,6 +52,7 @@ class FlashLanesTests(unittest.TestCase):
 
     def test_a_pull_request_that_cant_change_them_takes_none(self):
         for paths in (["docs/m6-plan.md", "AGENTS.md"], ["tools/sapphire_editor/src/lib.rs"],
+                      ["tools/sapphire_livelink_cli/src/main.rs", "tools/sapphire_livelink_cli/tests/loopback.rs"],
                       ["tests/counts/district-ci.txt", "tests/golden/sky.metal.png"],
                       [".github/workflows/gpu-tests-warp.yml", ".github/scripts/test_flash_lanes.py"],
                       ["tools/sapphire_symbols/src/main.rs", "platform/ios/Info.plist"]):

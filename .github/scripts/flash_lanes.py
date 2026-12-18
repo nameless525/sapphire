@@ -44,6 +44,7 @@ NO_FRAME = (
     ".github/*",
     "tools/sapphire_editor/*",
     "tools/sapphire_editor_script/*",
+    "tools/sapphire_livelink_cli/*",
     "tools/sapphire_replay/*",
     "tools/sapphire_soundgen/*",
     "tools/sapphire_symbols/*",

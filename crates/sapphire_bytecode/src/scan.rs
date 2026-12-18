@@ -14,9 +14,13 @@ mod op {
     pub const GETTABLEKS: u8 = 15;
     pub const SETTABLEKS: u8 = 16;
     pub const NAMECALL: u8 = 20;
+    pub const ADD: u8 = 33;
+    pub const DIV: u8 = 36;
     pub const MOD: u8 = 37;
     pub const POW: u8 = 38;
     pub const POWK: u8 = 44;
+    pub const MINUS: u8 = 51;
+    pub const IDIV: u8 = 81;
     pub const NEWTABLE: u8 = 53;
     pub const SETLIST: u8 = 55;
     pub const FORGLOOP: u8 = 58;
@@ -89,6 +93,53 @@ const fn builtin_allowed(id: u8) -> bool {
     )
 }
 
+/// Names of removed builtins recognized by the pinned compiler, in LuauBuiltinFunction order.
+fn refused_builtin(id: u8) -> Option<&'static str> {
+    Some(match id {
+        3 => "math.acos",
+        4 => "math.asin",
+        5 => "math.atan2",
+        6 => "math.atan",
+        8 => "math.cosh",
+        9 => "math.cos",
+        11 => "math.exp",
+        13 => "math.fmod",
+        14 => "math.frexp",
+        15 => "math.ldexp",
+        16 => "math.log10",
+        17 => "math.log",
+        20 => "math.modf",
+        21 => "math.pow",
+        23 => "math.sinh",
+        24 => "math.sin",
+        26 => "math.tanh",
+        27 => "math.tan",
+        41 => "string.byte",
+        42 => "string.char",
+        53 => "table.unpack",
+        60 => "getmetatable",
+        61 => "setmetatable",
+        62 => "tonumber",
+        63 => "tostring",
+        65 => "buffer.readi8",
+        66 => "buffer.readu8",
+        67 => "buffer.writeu8",
+        68 => "buffer.readi16",
+        69 => "buffer.readu16",
+        70 => "buffer.writeu16",
+        71 => "buffer.readi32",
+        72 => "buffer.readu32",
+        73 => "buffer.writeu32",
+        74 => "buffer.readf32",
+        75 => "buffer.writef32",
+        76 => "buffer.readf64",
+        77 => "buffer.writef64",
+        131 => "buffer.readinteger",
+        132 => "buffer.writeinteger",
+        _ => return None,
+    })
+}
+
 /// The longest string a chunk may spell, which is the longest a VM can hold: see [`Findings::concats`].
 pub const MAX_STRING: usize = 1024;
 
@@ -99,7 +150,7 @@ pub struct Findings {
     pub pow: u32,
     /// `POWK` by a constant other than 2, 3 and 0.5, the three the VM works out exactly.
     pub pow_constants: Vec<f64>,
-    /// `POW` and `MOD` of two literals: what a compiler above level 0 works out on the host, in C.
+    /// `POW` and `MOD` of constant expressions: what a compiler above level 0 works out on the host, in C.
     /// Seen only in level 0's bytes, where nothing's been folded.
     pub folded: u32,
     /// `POW` by a literal, at level 0, where a literal exponent is a `POW` too: what it'd be above it.
@@ -141,7 +192,8 @@ impl Findings {
             return Some(format!("`^ {constant}` reaches the C library: only 2, 3 and 0.5 are exact"));
         }
         if let Some(id) = self.fastcalls.first() {
-            return Some(format!("builtin {id} isn't on the allowlist"));
+            let name = refused_builtin(*id).map_or_else(String::new, |name| format!(" ({name})"));
+            return Some(format!("builtin {id}{name} isn't on the allowlist"));
         }
         if self.generic_for > 0 {
             return Some("`for .. in` needs `ipairs` or `pairs`: a bare table walks its hash".to_owned());
@@ -169,7 +221,8 @@ impl Findings {
     pub fn violation_unfolded(&self) -> Option<String> {
         if self.folded > 0 {
             return Some(
-                "`^` or `%` of two literals is worked out by the host's C library at compile".to_owned(),
+                "the host folds `^` or `%` of two literals or constant expressions at compile time"
+                    .to_owned(),
             );
         }
         if let Some(constant) = self.pow_literals.iter().find(|k| !exact_power(**k)) {
@@ -187,16 +240,18 @@ fn exact_power(exponent: f64) -> bool {
     exponent == 2.0 || exponent == 3.0 || exponent == 0.5
 }
 
-/// What an instruction loads into `register`, if it loads a literal number there.
-fn literal(word: u32, register: u8, constants: &[Option<f64>]) -> Option<f64> {
-    if ((word >> 8) & 0xff) as u8 != register {
-        return None;
-    }
-    let d = word.cast_signed() >> 16;
-    match (word & 0xff) as u8 {
-        op::LOADN => Some(f64::from(d)),
-        op::LOADK => constants.get(d.cast_unsigned() as usize).copied().flatten(),
-        _ => None,
+/// A level-zero arithmetic expression, before the compiler folds it. Keep provenance
+/// without evaluating arithmetic on the host. Variables and upvalues remain opaque.
+#[derive(Clone, Copy)]
+enum Operand {
+    Unknown,
+    Literal(f64),
+    Arithmetic,
+}
+
+impl Operand {
+    fn constant(self) -> bool {
+        !matches!(self, Self::Unknown)
     }
 }
 
@@ -327,6 +382,8 @@ fn function(reader: &mut Reader<'_>, version: u8, findings: &mut Findings) -> Re
     };
     let constants = constants(reader, findings)?;
 
+    let mut operands = [Operand::Unknown; 256];
+    let mut targets = vec![false; code_len];
     let mut pc = 0;
     while pc < code_len {
         let word = word_at(pc);
@@ -339,20 +396,35 @@ fn function(reader: &mut Reader<'_>, version: u8, findings: &mut Findings) -> Re
             return Err(ScanError::Short);
         }
         let a = ((word >> 8) & 0xff) as u8;
+        let b = ((word >> 16) & 0xff) as usize;
         let c = (word >> 24) as usize;
+        let d = word.cast_signed() >> 16;
+        // A forward jump can join two different expressions. Discard all previous
+        // register facts at the join and at any non-arithmetic instruction.
+        let jump = match opcode {
+            3 => c as i32, // LOADB with a skip
+            23..=32 | 56..=59 | 61 | 76..=80 | 88 => d,
+            67 => word.cast_signed() >> 8, // JUMPX
+            _ => 0,
+        };
+        if jump > 0
+            && let Some(target) = targets.get_mut(pc + 1 + jump as usize)
+        {
+            *target = true;
+        }
+        if targets[pc] {
+            operands.fill(Operand::Unknown);
+        }
         findings.instructions += 1;
         match opcode {
             op::POW | op::MOD => {
-                let b = ((word >> 16) & 0xff) as u8;
-                let exponent = pc.checked_sub(1).and_then(|at| literal(word_at(at), c as u8, &constants));
-                let base = pc.checked_sub(2).and_then(|at| literal(word_at(at), b, &constants));
-                if exponent.is_some() && base.is_some() {
+                if operands[b].constant() && operands[c].constant() {
                     findings.folded += 1;
                 }
                 if opcode == op::POW {
-                    match exponent {
-                        Some(exponent) => findings.pow_literals.push(exponent),
-                        None => findings.pow += 1,
+                    match operands[c] {
+                        Operand::Literal(exponent) => findings.pow_literals.push(exponent),
+                        _ => findings.pow += 1,
                     }
                 }
             }
@@ -373,6 +445,22 @@ fn function(reader: &mut Reader<'_>, version: u8, findings: &mut Findings) -> Re
             op::CONCAT => findings.concats += 1,
             _ => {}
         }
+        operands[usize::from(a)] = match opcode {
+            op::LOADN => Operand::Literal(f64::from(d)),
+            op::LOADK | op::LOADKX => {
+                let index = if opcode == op::LOADKX { word_at(pc + 1) } else { d.cast_unsigned() };
+                constants.get(index as usize).copied().flatten().map_or(Operand::Unknown, Operand::Literal)
+            }
+            op::MINUS if operands[b].constant() => Operand::Arithmetic,
+            op::ADD..=op::DIV | op::IDIV if operands[b].constant() && operands[c].constant() => {
+                Operand::Arithmetic
+            }
+            op::MINUS | op::ADD..=op::DIV | op::IDIV => Operand::Unknown,
+            _ => {
+                operands.fill(Operand::Unknown);
+                Operand::Unknown
+            }
+        };
         pc += length;
     }
 

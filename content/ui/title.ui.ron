@@ -38,7 +38,7 @@
                 text: (
                     key: "title-tagline",
                     style: "tagline",
-                    color: (200, 212, 240, 255),
+                    color: (255, 255, 255, 255),
                 ),
             ),
             // The menu, and the build's version in the corner across from it (0.1.0). Where there's no room

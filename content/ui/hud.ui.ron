@@ -22,7 +22,8 @@
             (
                 name: "player",
                 parent: "root",
-                layout: (anchored: (left: Points(16), top: Points(52)), direction: Row, align: Center, gap: 8),
+                layout: (anchored: (left: Points(10), top: Points(52)), direction: Row, align: Center, gap: 8, padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Opacity, path: "fight_words")],
             ),
             (
@@ -177,6 +178,8 @@
             (
                 name: "enemy-name",
                 parent: "enemy",
+                layout: (padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 222))),
                 binds: [(to: Shown, path: "names_enemy")],
                 text: (
                     key: "enemy-warrior",
@@ -190,6 +193,8 @@
             (
                 name: "boss-name",
                 parent: "enemy",
+                layout: (padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 222))),
                 binds: [(to: Shown, path: "has_boss")],
                 text: (
                     key: "boss-captain",
@@ -202,7 +207,8 @@
             (
                 name: "objective",
                 parent: "root",
-                layout: (anchored: (right: Points(16), top: Points(64)), direction: Column, align: End, gap: 2, max_width: Percent(38)),
+                layout: (anchored: (right: Points(10), top: Points(64)), direction: Column, align: End, gap: 2, max_width: Percent(38), padding: (left: 6, right: 6)),
+                look: (shape: Slice(sprite: Bar, corner: 4), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Shown, path: "has_objective"), (to: Opacity, path: "fight_words")],
             ),
             (
@@ -283,20 +289,20 @@
                 name: "banner-strip-left",
                 parent: "banner-band",
                 layout: (anchored: (left: Points(0), top: Points(0), bottom: Points(0)), width: Points(96)),
-                look: (fill: Gradient(from: (9, 12, 20, 0), to: (9, 12, 20, 170), angle: 0)),
+                look: (fill: Gradient(from: (9, 12, 20, 0), to: (9, 12, 20, 200), angle: 0)),
             ),
             // Plain under the words, so every letter has the same plate.
             (
                 name: "banner-strip-middle",
                 parent: "banner-band",
                 layout: (anchored: (left: Points(96), right: Points(96), top: Points(0), bottom: Points(0))),
-                look: (fill: Color((9, 12, 20, 170))),
+                look: (fill: Color((9, 12, 20, 200))),
             ),
             (
                 name: "banner-strip-right",
                 parent: "banner-band",
                 layout: (anchored: (right: Points(0), top: Points(0), bottom: Points(0)), width: Points(96)),
-                look: (fill: Gradient(from: (9, 12, 20, 170), to: (9, 12, 20, 0), angle: 0)),
+                look: (fill: Gradient(from: (9, 12, 20, 200), to: (9, 12, 20, 0), angle: 0)),
             ),
             (
                 name: "banner-text",
@@ -335,7 +341,7 @@
                 name: "subtitle-box",
                 parent: "subtitle-band",
                 layout: (anchored: (left: Points(0), right: Points(0), top: Points(0), bottom: Points(0))),
-                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((9, 12, 20, 150))),
+                look: (shape: Slice(sprite: Bar, corner: 8), fill: Color((9, 12, 20, 238))),
                 binds: [(to: Opacity, path: "subtitle_band")],
             ),
             // A fight's line said before the newest and still up (M4 A8), above it on the same band: lines said

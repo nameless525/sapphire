@@ -95,7 +95,7 @@ impl Installed {
     }
 
     /// Whether it holds `pack`: a required one, or one of a group it holds.
-    fn holds_pack(&self, pack: &ReleasedPack) -> bool {
+    pub(crate) fn holds_pack(&self, pack: &ReleasedPack) -> bool {
         holds(&self.held, pack)
     }
 

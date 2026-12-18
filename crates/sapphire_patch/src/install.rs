@@ -44,6 +44,13 @@ pub trait Shipped {
 pub trait ShippedFile {
     /// `len` bytes from `offset`: fewer only where the file ends.
     fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Vec<u8>>;
+
+    /// Whether this file is exactly `size` bytes. Readers without length
+    /// metadata need only probe the last expected byte and the one after it.
+    fn has_size(&mut self, size: u64) -> io::Result<bool> {
+        let offset = size.saturating_sub(1);
+        Ok(self.read_at(offset, 2)?.len() as u64 == size - offset)
+    }
 }
 
 /// An app's own content, as the platform reads it: its bundle's directory, or its APK's assets.
@@ -64,6 +71,10 @@ impl Shipped for ContentFs {
 }
 
 impl ShippedFile for ContentReader {
+    fn has_size(&mut self, size: u64) -> io::Result<bool> {
+        Ok(self.len() == size)
+    }
+
     fn read_at(&mut self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         let len = len.min(usize::try_from(self.len().saturating_sub(offset)).unwrap_or(usize::MAX));
         let mut bytes = vec![0; len];
@@ -291,7 +302,13 @@ impl<S: Shipped> Installation<S> {
         let shipped_optional = shipped_release
             .packs
             .iter()
-            .filter(|pack| pack.is_optional() && shipped.open(&pack::file_name(&pack.name)).is_ok())
+            .filter(|pack| pack.is_optional())
+            .filter(|pack| {
+                shipped
+                    .open(&pack::file_name(&pack.name))
+                    .and_then(|mut file| file.has_size(pack.size))
+                    .unwrap_or(false)
+            })
             .map(|pack| pack.name.clone())
             .collect();
         let layout = Layout { shipped_release, shipped_optional, root: root.to_owned() };
@@ -630,13 +647,13 @@ impl<S: Shipped> Installation<S> {
             }
         }
         // A file another pack the install keeps names too stays: two packs of one header hash are one file.
-        let kept: HashSet<PathBuf> = self.kept_paths_but(Some(name)).into_iter().collect();
+        let kept = self.kept_paths_but(Some(name));
         let packs = self.root().join(PACKS);
         let mut removed = 0;
         for path in paths.iter().filter(|path| !kept.contains(*path)) {
             match steps.remove(path) {
                 Ok(()) => removed += 1,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(source) => return Err(InstallError::Io { path: path.clone(), source }),
             }
             if removed == 1 {
@@ -650,13 +667,13 @@ impl<S: Shipped> Installation<S> {
 
     /// The files under the root the install keeps: every required pack and file, and each pack of a group it
     /// holds, of the current release and of the one the app opened.
-    fn kept_paths(&self) -> Vec<PathBuf> {
+    fn kept_paths(&self) -> HashSet<PathBuf> {
         self.kept_paths_but(None)
     }
 
     /// [`Self::kept_paths`], but for the packs of the group `but` names: what a delete of it must leave.
-    fn kept_paths_but(&self, but: Option<&str>) -> Vec<PathBuf> {
-        let mut keep = Vec::new();
+    fn kept_paths_but(&self, but: Option<&str>) -> HashSet<PathBuf> {
+        let mut keep = HashSet::new();
         for release in [Some(self.current()), self.opened.as_ref()].into_iter().flatten() {
             let held = self.layout.held_groups(release);
             let packs = release
@@ -1023,9 +1040,8 @@ impl<S: Shipped> Assembler<'_, S> {
     /// one of a group the install holds.
     fn in_place(&self, target: &Path) -> bool {
         let installation = self.installation;
-        let held = installation.held_groups();
         installation.current().packs.iter().any(|kept| {
-            kept.group.as_ref().is_none_or(|group| held.contains(group))
+            self.installed.holds_pack(kept)
                 && installation.pack_location(kept) == Location::Patched(target.to_owned())
         })
     }
@@ -1229,9 +1245,8 @@ impl<S: Shipped> Assembler<'_, S> {
     /// current manifest's header hash.
     fn base(&mut self, pack: &ReleasedPack, toc: &Toc) -> Option<Base> {
         let installation = self.installation;
-        let held = installation.held_groups();
         let current = installation.current().pack(&pack.name)?;
-        if !current.group.as_ref().is_none_or(|group| held.contains(group)) {
+        if !self.installed.holds_pack(current) {
             return None;
         }
         let location = installation.pack_location(current);

@@ -1364,6 +1364,28 @@ fn stale_writers_cannot_replace_a_newer_release_or_change_its_groups() {
     assert_eq!(fs::read(pointer).unwrap(), b"broken");
 }
 
+#[test]
+fn a_short_bundled_part_neither_claims_a_group_nor_displaces_its_download() {
+    let dir = TestDir::new("short_bundled_group");
+    let first = voiced(0);
+    let app = App::without(&dir, &first, &[GROUP]);
+    let part = app.shipped.join("vo_ja.1.spack");
+    for bytes in [0, 17] {
+        fs::write(&part, vec![0; bytes]).unwrap();
+        let mut installation = app.open();
+        assert!(!installation.holds(GROUP));
+        installation.installed().expect("required packs still plan");
+        stage_group(&app.staging, &first, 1, GROUP);
+        installation.install_group(&app.staging, GROUP).unwrap();
+        let mut reopened = app.open();
+        assert!(reopened.holds(GROUP));
+        assert!(matches!(reopened.pack("vo_ja.1"), Some(Location::Patched(_))));
+        reopened.confirm_launch().unwrap();
+        assert!(app.open().installed().unwrap().holds(GROUP));
+        reopened.delete_group(GROUP).unwrap();
+    }
+}
+
 /// A patch updates the groups an install holds and skips one it doesn't, which the release's install never
 /// asks room for, fetches or fails for.
 #[test]
@@ -1579,6 +1601,12 @@ fn a_fault_at_every_step_of_a_delete_leaves_the_group_held_or_gone() {
             let _ = fs::remove_dir_all(&app.root);
         }
     }
+    // A missing second part doesn't flush the first removal again.
+    let Some(Location::Patched(part)) = template.open().pack("vo_ja.1") else { panic!("a patched part") };
+    fs::remove_file(part).unwrap();
+    let (_, result, steps) = run(0, Fault::Fail);
+    assert!(matches!(result, Ok(Ok(GroupOutcome::Deleted { removed: 1, .. }))));
+    assert_eq!(steps.count, total, "two removal attempts and two flushes");
     println!("deleting a group of two parts: {total} steps, each failed and died at");
 }
 

@@ -339,6 +339,9 @@ fn paths_copies_misplaced_roles_and_waivers_are_found_by_name() {
         ],
         "{report}"
     );
+    for copy in ["maps/b.png", "maps/c.png"] {
+        assert!(report.of(copy, Rule::DuplicateTexture).next().unwrap().message.contains("maps/a.png"));
+    }
     let failing: Vec<Rule> = report.failures().map(|finding| finding.rule).collect();
     assert_eq!(
         failing,
@@ -377,6 +380,24 @@ fn a_waived_row_passes_and_a_cook_lists_the_waiver() {
             why: "a test of seventy".to_owned()
         }]
     );
+}
+
+#[test]
+fn the_first_waiver_keeps_its_reason_and_a_later_one_can_cover_another_cook() {
+    let tree = Tree::new("waiver_overlap");
+    let desktop = Some(Cook::Desktop);
+    let reason = |cook, why: &str| Waiver { rule: Rule::Joints, cook, why: why.to_owned() };
+    let budget = Budget {
+        role: Some(Role::Ambient),
+        waive: vec![reason(desktop, "first"), reason(desktop, "duplicate"), reason(None, "remaining")],
+    };
+    tree.source("a.glb", &figure(4, 1, 70), ImportSettings::Gltf(MeshSettings::default()), Some(budget));
+    let report = tree.check();
+    let reasons: Vec<_> = report.of("a.glb", Rule::Joints).map(|f| (f.cook, f.waived.as_deref())).collect();
+    assert_eq!(reasons, [(desktop, Some("first")), (Some(Cook::Mobile), Some("remaining"))]);
+    let stale: Vec<_> = report.of("a.glb", Rule::StaleWaiver).collect();
+    assert_eq!(stale.len(), 1);
+    assert!(stale[0].message.contains("already covers"));
 }
 
 /// A waiver that names a cook waives that cook's findings alone: the phones' waiver of a figure's joints leaves
@@ -1650,6 +1671,7 @@ fn a_lone_level_is_no_warning_and_a_near_miss_is() {
         .map(|finding| (finding.source.as_str(), finding.message.as_str()))
         .collect();
     assert_eq!(found.keys().copied().collect::<Vec<_>>(), ["asked.glb", "lower.glb"], "{report}");
+    assert!(!found["lower.glb"].contains("more like it"), "{report}");
     assert!(found["lower.glb"].contains("node `Rock_lod1` is read as LOD0"), "{report}");
     assert!(found["asked.glb"].contains("node `Rock_Lod1` is read as LOD0"), "{report}");
 }

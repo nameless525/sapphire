@@ -118,6 +118,7 @@
 //! cook with one source changed measures that one again and takes the rest from the cache, as [`Work`]
 //! counts. A check of its own ([`check()`]) keeps nothing.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::num::NonZeroU32;
@@ -170,7 +171,8 @@ use crate::{audit, character_maps, merge, procedural};
 /// 7, too: `input-outside-tree`, of a map document's image that `..` takes out of the tree.
 /// 8: M6 C13, the `fbx-set-name`, `fbx-material-property` and `fbx-srgb-ids` rules.
 /// 9: M6 C14, the `lod-names` rule.
-pub const CHECKER: Stage = Stage { name: "content check", version: 9 };
+/// 12: flag redundant waivers and only count additional level names when present.
+pub const CHECKER: Stage = Stage { name: "content check", version: 12 };
 
 /// The cook a check runs beside, under whose keys it keeps what it measures of each source
 /// ([`check_resolved`]).
@@ -1513,11 +1515,13 @@ impl<'a> Checker<'a> {
             _ => return,
         };
         if let Some(name) = near_misses.first() {
-            let message = format!(
+            let mut message = format!(
                 "node `{name}` is read as LOD0, not a level: a level's name ends in `_LOD<n>`, in capitals, so \
-                 rename it (and {} more like it)",
-                near_misses.len() - 1
+                 rename it"
             );
+            if near_misses.len() > 1 {
+                message.push_str(&format!(" (and {} more like it)", near_misses.len() - 1));
+            }
             self.find(asset, Rule::LodNames, None, message);
         }
         if asked {
@@ -1627,9 +1631,9 @@ impl<'a> Checker<'a> {
         for asset in assets.iter().filter(|asset| matches!(asset.meta.importer, ImportSettings::Texture(_))) {
             let path = &asset.path;
             let bytes = read(asset, self.files)?;
-            match first.get(&blake3::hash(&bytes)) {
-                Some(original) => {
-                    let original = self.name(original);
+            match first.entry(blake3::hash(&bytes)) {
+                Entry::Occupied(original) => {
+                    let original = self.name(original.get());
                     self.find(
                         asset,
                         Rule::DuplicateTexture,
@@ -1640,8 +1644,8 @@ impl<'a> Checker<'a> {
                         ),
                     );
                 }
-                None => {
-                    first.insert(blake3::hash(&bytes), path.clone());
+                Entry::Vacant(slot) => {
+                    slot.insert(path.clone());
                 }
             }
         }
@@ -1947,14 +1951,19 @@ fn waive(assets: &[&SourceAsset], root: &Path, findings: &mut Vec<Finding>) {
         let source = audit::relative(&asset.path, root);
         for waiver in &budget.waive {
             let mut used = false;
+            let mut redundant = false;
             let mut on_no_cook = false;
             for finding in
                 findings.iter_mut().filter(|finding| finding.source == source && finding.rule == waiver.rule)
             {
                 // A finding the base's waiver covers (M6 C9) is no use of the variant's own.
                 if waiver.covers(finding.cook) && !finding.inherited {
-                    finding.waived = Some(waiver.why.clone());
-                    used = true;
+                    if finding.waived.is_some() {
+                        redundant = true;
+                    } else {
+                        finding.waived = Some(waiver.why.clone());
+                        used = true;
+                    }
                 }
                 on_no_cook |= finding.cook.is_none();
             }
@@ -1972,6 +1981,9 @@ fn waive(assets: &[&SourceAsset], root: &Path, findings: &mut Vec<Finding>) {
             if !used {
                 let rule = waiver.rule;
                 let message = match waiver.cook {
+                    _ if redundant => {
+                        format!("an earlier waiver already covers `{rule}`: remove the duplicate")
+                    }
                     None => format!("waives `{rule}`, which finds nothing here: remove the waiver"),
                     Some(cook) if on_no_cook => format!(
                         "waives `{rule}` on the {cook} cook, and `{rule}` finds this on no cook in particular: \

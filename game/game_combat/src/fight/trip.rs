@@ -446,6 +446,9 @@ impl Fight {
                 }
             });
         }
+        if let Some(old) = self.show.arena.as_ref().map(|arena| arena.ground()) {
+            self.show.replace_ik_ground(scene, &old, &ground);
+        }
         scene.stand_on(Arc::clone(&ground));
         // The layers its footsteps read, built on a job before the zone was ready to arrive in (M6 W13c): the swap
         // builds none. A trip to the zone on stage keeps its own.

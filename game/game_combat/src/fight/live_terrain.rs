@@ -26,8 +26,6 @@
 //!
 //! [`ArenaGround::edit_terrain`]: crate::arena::ArenaGround::edit_terrain
 
-use std::sync::Arc;
-
 use sapphire_assets::AssetId;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_gameplay::{Simulation, TerrainCellEdit};
@@ -182,14 +180,7 @@ impl FightShow {
         let (swapped, old) = arena.ground_mut().edit_terrain(cells)?;
         let Some(old) = old else { return Ok(swapped) };
         let ground = arena.ground();
-        scene.ground_replaced(&old, &ground);
-        for stock in &mut self.stocks {
-            if let Some(ik) = stock.driver.as_mut().and_then(|driver| driver.ik_mut())
-                && Arc::ptr_eq(ik.ground(), &old)
-            {
-                ik.set_ground(Arc::clone(&ground));
-            }
-        }
+        self.replace_ik_ground(scene, &old, &ground);
         self.falls.ground_replaced(&old, &ground);
         Ok(swapped)
     }

@@ -1108,6 +1108,18 @@ impl FightShow {
         self.fighters_posed = true;
     }
 
+    /// Rebinds active and spare fighters in the scene and the drivers that future waves will clone.
+    fn replace_ik_ground(&mut self, scene: &mut Scene, old: &Arc<PhysicsWorld>, ground: &Arc<PhysicsWorld>) {
+        scene.ground_replaced(old, ground);
+        for stock in &mut self.stocks {
+            if let Some(ik) = stock.driver.as_mut().and_then(|driver| driver.ik_mut())
+                && Arc::ptr_eq(ik.ground(), old)
+            {
+                ik.set_ground(Arc::clone(ground));
+            }
+        }
+    }
+
     /// Takes the arena's actors from `simulation`, after a step of it: nothing without `--arena`.
     /// `cast` is its scenario's, the player first. Whatever the stage, the scene's world clock takes up
     /// the fight's slow motion, as the simulation's does from its next step.

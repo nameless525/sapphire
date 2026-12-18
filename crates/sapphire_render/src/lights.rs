@@ -86,7 +86,9 @@ use glam::{Mat4, Vec3, Vec4};
 use sapphire_rhi::wgpu;
 use serde::{Deserialize, Serialize};
 
+use crate::bounds::Sphere;
 use crate::buffer::{self, GrowableBuffer};
+use crate::foliage::WindPush;
 use crate::mesh_pool::MeshRecord;
 use crate::pipeline_builds::PipelineBuilds;
 use crate::scene::InstanceSlots;
@@ -280,6 +282,8 @@ pub(crate) struct Lights {
     /// Cluster lists (fixed size) or per-object lists (one per instance slot, growing).
     lists: GrowableBuffer,
     objects: ObjectLists,
+    /// The wind used to choose the last per-object foliage lists.
+    wind: WindPush,
     /// The clustered path's compute pass, unless local lights are off.
     cluster_pass: Option<ClusterPass>,
     /// The cluster pass runs this frame.
@@ -518,6 +522,7 @@ impl Lights {
             light_buffer,
             lists,
             objects: ObjectLists::default(),
+            wind: WindPush::default(),
             cluster_pass,
             bin: false,
             uniforms: LightUniforms::default(),
@@ -558,9 +563,9 @@ impl Lights {
         }
     }
 
-    /// A mesh was replaced in place, with new bounds: every per-object list is chosen again on
+    /// A mesh or its foliage material was replaced with new bounds: every per-object list is chosen again on
     /// the next frame (a rare event, so its instances aren't looked for).
-    pub(crate) fn mesh_replaced(&mut self) {
+    pub(crate) fn bounds_changed(&mut self) {
         self.objects.invalidate();
     }
 
@@ -577,7 +582,7 @@ impl Lights {
         packet: &FramePacket,
         spot_tiles: &[(u32, u8)],
         slots: &InstanceSlots,
-        meshes: &[MeshRecord],
+        (meshes, wind, margin): (&[MeshRecord], WindPush, impl Fn(&MeshRecord, &Sphere) -> f32),
         field_lists: u32,
     ) -> bool {
         profiling::scope!("Lights::prepare");
@@ -648,9 +653,15 @@ impl Lights {
                 self.room.give(Tenant::Field, field_lists);
                 self.warn_full(lists_over_limit);
                 replaced = self.reserve_room((device, queue));
-                let bounds = |mesh: MeshHandle| meshes.get(mesh.index()).map(|record| record.bounds);
-                let changed_instances = &packet.instances.changed;
-                self.objects.update(&self.packed, changed, slots, changed_instances, limit, bounds);
+                let margin = &margin;
+                let bounds = |mesh: MeshHandle| {
+                    let record = meshes.get(mesh.index())?;
+                    let padding = move |region: Sphere| margin(record, &region);
+                    Some((record.bounds, record.foliage.is_some().then_some(padding)))
+                };
+                let changes = (changed, self.wind != wind);
+                self.wind = wind;
+                self.objects.update(&self.packed, changes, slots, &packet.instances.changed, limit, bounds);
                 if !over.is_empty() {
                     self.objects.rewrite(over);
                 }

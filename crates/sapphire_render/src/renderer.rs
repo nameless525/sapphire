@@ -2113,6 +2113,10 @@ impl Renderer {
         // A held inset picture showing it shows the old payload, and a spot tile its old cutout.
         self.insets.redraw();
         self.shadows.forget_maps();
+        if family == MaterialFamily::Foliage {
+            // A new sway, bend or flutter changes the reach even in the same wind.
+            self.lights.bounds_changed();
+        }
         // An eye that moves to another layer keeps its pipelines, but its draws move among the
         // variant's (M1 C6). A material that starts or stops reflecting changes whether the
         // ambient pass prefilters the reflection cube, which the draw list's rebuild decides
@@ -2968,7 +2972,7 @@ impl Renderer {
         }
         self.prepare_mesh(handle, &materials, moves);
         self.rederive_variants(handle);
-        self.lights.mesh_replaced();
+        self.lights.bounds_changed();
         self.shadows.forget_maps();
         self.scene.mesh_replaced(handle);
         self.insets.redraw();
@@ -3010,7 +3014,7 @@ impl Renderer {
             self.rederive_variants(existing);
         }
         if !replacements.is_empty() {
-            self.lights.mesh_replaced();
+            self.lights.bounds_changed();
             self.shadows.forget_maps();
             self.insets.redraw();
             self.update_pool_stats();
@@ -4721,12 +4725,15 @@ impl Renderer {
         let leave = self.froxels_drawn() && packet.froxels.is_some() && packet.underwater.is_none();
         let beams = self.beams.as_ref().filter(|_| leave);
         self.lights.leave_to_beams(beams.into_iter().flat_map(|draw| draw.drawn_lights(&packet.beams)));
+        let push = WindPush::new(&packet.wind, &self.settings);
         let lists_replaced = self.lights.prepare(
             (device, queue),
             packet,
             &spot_tiles[..spots],
             self.scene.slots(),
-            self.meshes.records(),
+            (self.meshes.records(), push, |record: &MeshRecord, region: &Sphere| {
+                wind_margin(&self.materials, record, &push, region)
+            }),
             field_lists,
         );
         // A set shown under a cover is read from the frame that makes it whole (M6 E4), and an inset's picture
@@ -4790,8 +4797,7 @@ impl Renderer {
         // maps by where it moves a plant (M6 S1g).
         let trail_remade = self.prepare_trail(device, queue, packet);
         let materials = &self.materials;
-        let push =
-            WindPush::new(&packet.wind, &self.settings).with_previous(self.wind.last_drawn(), &self.settings);
+        let push = push.with_previous(self.wind.last_drawn(), &self.settings);
         let margin = |record: &MeshRecord, region: &Sphere| wind_margin(materials, record, &push, region);
         let air = |record: &MeshRecord| wind_air(materials, record);
         let least_texels =

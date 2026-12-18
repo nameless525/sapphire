@@ -955,7 +955,10 @@ mod tests {
         assert_eq!(kept(4, 90, (1, 1), 3), named(&[87, 88, 89, 90]), "every frame");
         assert_eq!(kept(4, 90, (1, 2), 8), named(&[88, 90]), "none of the overlay's warm-up");
         let step = 1 << 29;
-        assert_eq!(kept(2, step, (step, step), OVERLAY_WARMUP_FRAMES), named(&[0, step]));
+        assert_eq!(
+            kept(2, step, (step, step), OVERLAY_WARMUP_FRAMES),
+            [Path::new("shots/walk.day-000000000.png"), Path::new("shots/walk.day-536870912.png")]
+        );
     }
 
     #[test]

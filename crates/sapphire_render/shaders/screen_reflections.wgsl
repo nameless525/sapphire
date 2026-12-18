@@ -275,7 +275,8 @@ fn trace(pixel: vec2<u32>, origin: ReflectionStart) -> vec4<f32> {
     let jitter = step_jitter(centre);
     // Perspective-correct: the view depth over w and 1 / w are linear across the screen.
     let depth_k = vec2<f32>(start.z * near_end.z, end.z * far_end.z);
-    var before = 0.0;
+    // Even a hit on the first step must refine outside the source pixels.
+    var before = share * first;
     var hit = -1.0;
     for (var i = 0u; i < REFLECTION_STEPS; i++) {
         let t = share * mix(first, 1.0, (f32(i) + jitter) / f32(REFLECTION_STEPS));

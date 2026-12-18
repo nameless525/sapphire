@@ -248,7 +248,9 @@ var<private> view: Camera = Camera(mat4x4f(x,y,-w,0.1*z),mat4x4f(x,y,10.*w,-z),m
 var<private> reflections: ScreenReflectionUniforms = ScreenReflectionUniforms(vec4f(256,256,512,512),vec4f(2,1,0,0),
                                                vec4f(60,0.15,0.02,0.08),vec4f(0));
 var<private> occluder: bool;
+var<private> close_wall: bool;
 fn read_fixture(pixel: vec2u, level: i32) -> f32 {
+    if close_wall { return 0.1 / 10.001; }
     // A 12 m wall and a thin horizontal bar 3 m in front of the lens.
     let bar = occluder && pixel.y >= 340u && pixel.y <= 344u;
     return 0.1 / select(12.,3.,bar);
@@ -258,13 +260,21 @@ fn read_fixture(pixel: vec2u, level: i32) -> f32 {
         r#"
     let refined = mix(depth_k.x, depth_k.y, high) / mix(near_end.z, far_end.z, high);
     let scene_depth = -view_depth(read_fixture(hit_pixel,0));
-    return vec4f(f32(hit_pixel.y), -refined, scene_depth, reflections.march.y + reflections.march.z * scene_depth);
+    return vec4f(length(at - near_end.xy), -refined, scene_depth, reflections.march.y + reflections.march.z * scene_depth);
 }
-@group(0) @binding(0) var<storage, read_write> result: array<vec4f,2>;
+@group(0) @binding(0) var<storage, read_write> result: array<vec4f,4>;
 @compute @workgroup_size(1)
 fn probe(@builtin(global_invocation_id) id: vec3u) {
     // Choose the jitter so both settings march past the bar and refine back across it.
     if REFLECTION_STEPS == 16u { reflections.frame.z = 7.0 / 64.0; }
+    // Reflect toward a wall only 1 mm beyond the origin, with a clipped and an unclipped ray.
+    if id.x >= 2u {
+        close_wall = true;
+        reflections.march.x = select(3.0, 60.0, id.x == 3u);
+        let normal = normalize(vec3f(-1., 0., -0.95));
+        result[id.x] = trace(vec2u(256), ReflectionStart(vec2f(0.5),0.01,normal,true));
+        return;
+    }
     occluder = id.x == 1;
     result[id.x] = trace(vec2u(257,385), ReflectionStart(vec2f(257,385)/512.,0.01,vec3f(0,1,0),true));
 }
@@ -292,7 +302,7 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
         let buf = |usage| {
             d.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: 32,
+                size: 64,
                 usage,
                 mapped_at_creation: false,
             })
@@ -310,17 +320,19 @@ fn probe(@builtin(global_invocation_id) id: vec3u) {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipe);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(2, 1, 1);
+            pass.dispatch_workgroups(4, 1, 1);
         }
-        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, 32);
+        encoder.copy_buffer_to_buffer(&output, 0, &read, 0, 64);
         gpu.queue().submit([encoder.finish()]);
         read.map_async(wgpu::MapMode::Read, .., |r| r.unwrap());
         d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let data = read.get_mapped_range(..).unwrap();
-        for (label, b) in ["wall only", "wall plus bar"].iter().zip(data.as_chunks::<16>().0) {
+        for (case, b) in data.as_chunks::<16>().0.iter().enumerate() {
             let f = |i: usize| f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
-            assert!((f(2) - 12.0).abs() < 0.001, "{steps} steps, {label}: depth {}", f(2));
-            assert!((0.0..f(3)).contains(&(f(1) - f(2))), "{steps} steps, {label}: outside thickness");
+            let wall = if case < 2 { 12.0 } else { 10.001 };
+            assert!((f(2) - wall).abs() < 0.001, "{steps} steps, case {case}: depth {}", f(2));
+            assert!(f(0) >= 1.5, "{steps} steps, case {case}: just {} pixels away", f(0));
+            assert!((0.0..f(3)).contains(&(f(1) - f(2))), "{steps} steps, case {case}: outside thickness");
         }
     }
 }

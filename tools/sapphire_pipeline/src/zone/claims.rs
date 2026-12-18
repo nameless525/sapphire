@@ -37,6 +37,25 @@ impl Volume {
     fn local(&self, point: Vec3) -> Vec3 {
         det::quat_rotate(det::quat_conjugate(self.rotation), point - self.center)
     }
+
+    fn contains_anchor(&self, position: Vec3, shape: CookedShape) -> bool {
+        let local = self.local(position);
+        // Subtracting the world origin of a shape and rotating into its frame can put a point
+        // authored on its face just inside. Allow a few rounding steps, capped at 4 mm and
+        // one percent of the radius so even tiny colliders still have an interior.
+        let world = self.center.abs().max(position.abs()).max_element();
+        let tolerance = (f32::EPSILON * (2.0 * world + 4.0 * local.abs().max_element())).min(0.004);
+        let inset = |radius: f32| radius - tolerance.min(radius * 0.01);
+        match shape {
+            CookedShape::Box { half_extents } => local.abs().cmplt(Vec3::from(half_extents.map(inset))).all(),
+            CookedShape::Capsule { half_height, radius } => {
+                let along = local.y.clamp(-half_height, half_height);
+                (local - Vec3::Y * along).length_squared() < inset(radius).powi(2)
+            }
+            CookedShape::Sphere { radius } => local.length_squared() < inset(radius).powi(2),
+            CookedShape::Mesh { .. } => false,
+        }
+    }
 }
 
 /// What names a collider: a placement or an instance, by its field and its transform.
@@ -80,20 +99,7 @@ pub fn anchors(plan: &ZonePlan, colliders: &[u8]) -> Result<(), ZoneCookError> {
                 rotation: Quat::from_array(collider.rotation),
                 half: Vec3::ZERO,
             };
-            let local = volume.local(position);
-            let inside = match collider.shape {
-                CookedShape::Box { half_extents } => {
-                    let half = Vec3::from(half_extents);
-                    local.x.abs() < half.x && local.y.abs() < half.y && local.z.abs() < half.z
-                }
-                CookedShape::Capsule { half_height, radius } => {
-                    let along = local.y.clamp(-half_height, half_height);
-                    (local - Vec3::Y * along).length_squared() < radius * radius
-                }
-                CookedShape::Sphere { radius } => local.length_squared() < radius * radius,
-                CookedShape::Mesh { .. } => false,
-            };
-            if inside {
+            if volume.contains_anchor(position, collider.shape) {
                 let problem = format!(
                     "anchor `{}` at ({:.2}, {:.2}, {:.2}) is inside collider `{}`, where no grapple's line reaches it: \
                      move it onto the collider's face or past it",
@@ -206,4 +212,36 @@ fn clip_plane(polygon: &[Vec3], distance: impl Fn(Vec3) -> f32) -> Vec<Vec3> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decimal_faces_allow_anchors_but_the_interior_does_not() {
+        for rotation in [Quat::IDENTITY, det::quat_from_rotation_z(0.7)] {
+            for half in [0.2, 0.25, 0.3] {
+                let center = Vec3::new(0.0, 2.0 + half, 0.0);
+                let volume = Volume { center, rotation, half: Vec3::ZERO };
+                for (shape, extent) in [
+                    (CookedShape::Box { half_extents: [1.0, half, 1.0] }, half),
+                    (CookedShape::Sphere { radius: half }, half),
+                    (CookedShape::Capsule { radius: half, half_height: 1.0 }, half + 1.0),
+                ] {
+                    for side in [-1.0, 1.0] {
+                        for offset in [-0.01, 0.0, 0.01] {
+                            let point =
+                                center + det::quat_rotate(rotation, Vec3::Y * (side * (extent + offset)));
+                            assert_eq!(
+                                volume.contains_anchor(point, shape),
+                                offset < 0.0,
+                                "{point:?} on {shape:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

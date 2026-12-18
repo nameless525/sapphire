@@ -152,6 +152,8 @@ impl Editor {
         let mut uses = std::collections::BTreeSet::new();
         let mut check = |path: &Path, kind: Option<Kind>, text: &str| -> Result<(), String> {
             let named = text.to_ascii_lowercase().contains(&spelled)
+                || crate::browse::escaped_id(text, &spelled)
+                    .map_err(|why| format!("{}: {why}", path.display()))?
                 || names_path(path, kind, text, target, layer)
                     .map_err(|why| format!("{}: {why}", path.display()))?;
             if named {

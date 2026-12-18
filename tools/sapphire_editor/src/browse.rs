@@ -360,6 +360,32 @@ pub struct User {
     pub cooked: bool,
 }
 
+/// A RON escape can hide a UUID from the ordinary text search. Decode only quoted strings that
+/// contain escapes. Destructive undo must be able to distinguish a failed scan from no matching ID.
+pub(crate) fn escaped_id(source: &str, spelled: &str) -> Result<bool, String> {
+    use sapphire_document::text::{self, Kind, Node};
+
+    fn matches(node: &Node, source: &str, spelled: &str) -> bool {
+        let names = |child| matches(child, source, spelled);
+        match &node.kind {
+            Kind::Atom => {
+                node.string(source).is_some_and(|s| s.contains('\\'))
+                    && ron::from_str::<String>(node.text(source))
+                        .is_ok_and(|s| s.eq_ignore_ascii_case(spelled))
+            }
+            Kind::Struct(fields) => fields.iter().any(|field| names(&field.value)),
+            Kind::Seq(items) => items.iter().any(names),
+            Kind::Map(entries) => entries.iter().any(|(key, value)| names(key) || names(value)),
+        }
+    }
+
+    if !source.contains('\\') {
+        return Ok(false);
+    }
+    let tree = text::scan(source).map_err(|error| format!("{} at byte {}", error.what, error.at))?;
+    Ok(matches(&tree, source, spelled))
+}
+
 /// Every document that uses the asset `id` (see the [module docs](self)), by path, but the asset's own source.
 /// The text of a document open is its text as edited.
 #[must_use]
@@ -386,7 +412,7 @@ pub fn where_used(id: AssetId, documents: &DocumentSet, index: Option<&CookIndex
             Some(document) => documents.any(*document).map(|document| document.text().to_owned()),
             None => std::fs::read_to_string(path).ok(),
         };
-        if text.is_some_and(|text| text.contains(&spelled)) {
+        if text.is_some_and(|text| text.contains(&spelled) || escaped_id(&text, &spelled).unwrap_or(false)) {
             user(&mut users, path).names = true;
         }
     }

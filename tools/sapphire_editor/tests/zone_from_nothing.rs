@@ -463,6 +463,41 @@ fn undo_creation_checks_both_versions_and_newly_created_dependencies() {
 }
 
 #[test]
+fn undo_creation_finds_escaped_ids_in_pending_and_saved_references() {
+    let scratch = Scratch::new("escaped");
+    let mut editor = editor();
+    let zone = scratch.0.join("content/walk.zone.ron");
+    let colliders = scratch.0.join("content/walk.colliders.ron");
+    let sidecar = sapphire_document::identity::sidecar_path(&colliders);
+    let id = "bd4875b9-430b-47f7-83b3-72e646d71883".parse().expect("an ID");
+    editor.run(Command::NewAs { kind: Kind::Colliders, path: colliders.clone(), id }).expect("made");
+    let blank =
+        r#"(type:"sapphire::zone::ZoneDocument",version:2,data:(grid:(cell_size:16.0),colliders:None))"#;
+    fs::write(&zone, blank).expect("zone");
+    editor.run(Command::Open(zone.clone())).expect("open");
+    let value = r#"Some("\u{62}d4875b9-430b-47f7-83b3-72e646d71883")"#;
+    editor.run(Command::SetProperty { path: "colliders".into(), value: value.into() }).expect("link");
+    assert!(editor.current().expect("zone").text().contains(value));
+    editor.run(Command::Open(colliders.clone())).expect("colliders");
+    editor.run(Command::WhereUsed(id)).expect("list");
+    assert!(editor.where_used().expect("uses").users.iter().any(|user| user.path == zone && user.names));
+    editor.run(Command::Undo).expect_err("the pending zone names them");
+    assert!(colliders.exists() && sidecar.exists());
+
+    editor.run(Command::Open(zone.clone())).expect("zone");
+    editor.run(Command::Undo).expect("unlink");
+    editor.run(Command::Open(colliders.clone())).expect("colliders");
+    let external = blank.replace("None", &value.replace(r"\u{62}", r"\x62"));
+    assert_eq!(ZoneDocument::from_ron(&external).expect("reads").colliders, Some(id));
+    fs::write(&zone, external).expect("saved reference");
+    editor.run(Command::Undo).expect_err("the disk still names them");
+    assert!(colliders.exists() && sidecar.exists());
+    fs::write(zone, blank).expect("remove reference");
+    editor.run(Command::Undo).expect("unreferenced");
+    assert!(!colliders.exists() && !sidecar.exists());
+}
+
+#[test]
 fn undo_creation_keeps_both_files_if_the_sidecar_changed() {
     let scratch = Scratch::new("metadata");
     let mut editor = editor();

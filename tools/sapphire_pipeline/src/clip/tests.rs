@@ -448,6 +448,38 @@ fn the_reconstruction_stays_within_the_stated_bound() {
     assert!(worst > 1e-5, "the test measured something: {worst}");
 }
 
+#[test]
+fn rest_rotations_compare_orientation_independently_of_length_and_sign() {
+    use super::source::{RigMismatch, joint_remap};
+    let mut joint = Joint { name: "root".into(), parent: None, rest: JointTransform::IDENTITY };
+    let shared = Skeleton::new(std::slice::from_ref(&joint));
+    for w in [1.001, -1.001] {
+        joint.rest.rotation[3] = w;
+        assert_eq!(joint_remap(std::slice::from_ref(&joint), &shared).unwrap(), [0]);
+    }
+    for invalid in [[0.0; 4], Quat::from_rotation_x(0.1).to_array()] {
+        joint.rest.rotation = invalid;
+        assert!(matches!(joint_remap(std::slice::from_ref(&joint), &shared), Err(RigMismatch::Rest { .. })));
+    }
+}
+
+#[test]
+fn a_half_turn_requires_its_full_angular_allowance_to_drop() {
+    let skeleton = chain(1);
+    let sampled = SampledClip {
+        name: "half-turn".into(),
+        rate: 60,
+        ticks: 2,
+        rotations: vec![(0, vec![Quat::from_xyzw(1.0, 0.0, 0.0, 0.0); 3])],
+        ..SampledClip::default()
+    };
+    for (distance, tracks) in [(0.30, 1), (0.31, 1), (0.32, 0)] {
+        let clip = cooked(&sampled, &skeleton, &ReductionError { distance, ..Default::default() });
+        assert_eq!(clip.rotations.len(), tracks, "{distance}");
+        read(&clip);
+    }
+}
+
 /// Sharing a rig goes by names alone, so a name two joints have says nothing: picking one would move
 /// the other's skin. It's an error wherever a joint being shared has one, and only there.
 #[test]

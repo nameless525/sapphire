@@ -138,7 +138,8 @@ use crate::keypose;
 /// 9: foot locking on splayed, folded and root legs.
 /// 10: check dropped joint names before discarding a shared clip's tracks.
 /// 11: mirror stretch along the reflected rest axes.
-pub const COOKER: Stage = Stage { name: "sclip", version: 11 };
+/// 12: compare normalized rest rotations and use full-range angular error for large turns.
+pub const COOKER: Stage = Stage { name: "sclip", version: 12 };
 
 /// The `.sskel` writer. Bump its version whenever it changes output for the same import.
 pub const SKELETON_COOKER: Stage = Stage { name: "sskel", version: 1 };
@@ -652,8 +653,8 @@ fn angle(a: [f32; 4], b: [f32; 4]) -> f32 {
     let dot: f32 = a.iter().zip(&b).map(|(a, b)| a * b).sum();
     let sign = if dot < 0.0 { -1.0 } else { 1.0 };
     let chord = a.iter().zip(&b).map(|(a, b)| (a - b * sign) * (a - b * sign)).sum::<f32>().sqrt();
-    // 4·asin(c/2), to the terms that count below a few degrees.
-    2.0 * chord * (1.0 + chord * chord / 24.0)
+    // The short expansion of 4·asin(c/2) is sufficient only below a few degrees.
+    if chord < 0.03 { 2.0 * chord * (1.0 + chord * chord / 24.0) } else { 4.0 * det::asin(0.5 * chord) }
 }
 
 fn distance3(a: [f32; 3], b: [f32; 3]) -> f32 {

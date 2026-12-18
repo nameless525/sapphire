@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use glam::Quat;
 use gltf::Document;
 use sapphire_assets::skeleton::{Joint, Skeleton};
+use sapphire_math::det;
 
 use super::retarget::HumanMap;
 use super::{ClipCookError, ClipSettings, SampledClip};
@@ -206,10 +208,20 @@ pub fn joint_remap(joints: &[Joint], shared: &Skeleton) -> Result<Vec<u16>, RigM
             }
             let (own, theirs) = (&joint.rest, &shared.rest[index]);
             let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= REST_TOLERANCE);
-            let flipped = theirs.rotation.map(|value| -value);
+            // Match ArchivedSkeleton::validate before normalizing. A zero quaternion would
+            // otherwise become the identity even though it isn't a valid rest.
+            for rotation in [own.rotation, theirs.rotation] {
+                let squared = rotation.iter().map(|x| x * x).sum::<f32>();
+                if !squared.is_finite() || squared < 1e-6 {
+                    return Err(RigMismatch::Rest { joint: name() });
+                }
+            }
+            let ours = det::quat_normalize(Quat::from_array(own.rotation)).to_array();
+            let other = super::rest_rotation(shared, index).to_array();
+            let flipped = other.map(|value| -value);
             let same = near(&own.translation, &theirs.translation)
                 && near(&own.scale, &theirs.scale)
-                && (near(&own.rotation, &theirs.rotation) || near(&own.rotation, &flipped));
+                && (near(&ours, &other) || near(&ours, &flipped));
             if !same {
                 return Err(RigMismatch::Rest { joint: name() });
             }

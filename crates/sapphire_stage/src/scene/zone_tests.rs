@@ -3349,6 +3349,70 @@ fn a_zone_whose_look_does_not_read_cannot_come() {
     assert_eq!(&walk.scene.ecs.world().resource::<LightRigs>().0, &rigs, "and the rigs");
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_prefetched_zone_rechecks_its_look_before_arrival_after_a_recook() {
+    let settings = small_settings();
+    for bad in [false, true] {
+        let looks = [
+            RoomLook { grid: Some(vec![6.0]), ..RoomLook::default() },
+            RoomLook { weather: Some(ZoneWeather { wetness: 0.25, puddles: 0.0 }), ..RoomLook::default() },
+        ];
+        let source = Arc::new(MemoryPackSource::new());
+        let mut walk = Walk::dressed_rooms_in(source.clone(), SMALL, &looks, no_limits());
+        walk.trip(0, settings);
+        let target = room(1);
+        let zone = target.zone;
+        walk.scene.select_zone(target.clone(), settings, &mut walk.content);
+        let wait = |walk: &mut Walk| {
+            for _ in 0..10_000 {
+                if walk.scene.zone_load(zone) != ZoneLoad::Waiting {
+                    return;
+                }
+                walk.frame();
+                std::thread::sleep(Duration::from_micros(100));
+            }
+            panic!("the zone never finished");
+        };
+        wait(&mut walk);
+        assert_eq!(walk.scene.zone_load(zone), ZoneLoad::Ready);
+        let handle = walk.content.streaming_parts().0.load::<Zone>(zone).expect("held");
+        let before = walk.content.version_of(&handle);
+        let edit = RoomLook {
+            weather: Some(ZoneWeather { wetness: 0.75, puddles: 0.0 }),
+            rigs: bad.then_some(TWICE_NAMED_RIGS),
+            sky: true,
+            day: true,
+            ..RoomLook::default()
+        };
+        source.insert(&target.pack, dressed_room(SMALL, 1, 2, &edit));
+        walk.content.remount(&target.pack).expect("recooked");
+        for _ in 0..10_000 {
+            walk.content.update(&mut walk.renderer, &walk.gpu);
+            if walk.content.version_of(&handle) != before {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert_ne!(walk.content.version_of(&handle), before);
+        assert!(walk.scene.arrive_in_zone(zone, &mut walk.content).is_none());
+        assert_eq!(walk.scene.zone_load(zone), ZoneLoad::Waiting);
+        wait(&mut walk);
+        if bad {
+            assert!(
+                matches!(walk.scene.zone_load(zone), ZoneLoad::Failed(error) if error.contains("light rigs"))
+            );
+            assert_eq!(walk.scene.zone_on_stage(), Some(room(0).zone));
+            assert_eq!(walk.content.probe_hours(), [6.0]);
+        } else {
+            walk.scene.arrive_in_zone(zone, &mut walk.content).expect("new look");
+            walk.frame_seeing(|packet| assert_eq!(packet.weather.wetness, 0.75));
+            assert_eq!(walk.scene.time_of_day().timeline(), &lookdev::day());
+            assert!(walk.content.zone_sky_material().is_some());
+        }
+    }
+}
+
 /// A save of a zone's own day or rigs reaches the stage as the zone recooks (Z3 review F5): the zone on stage, at a
 /// new version, brings its look again. Here the recook leaves its day out, which gives the stage's own back, and
 /// names rigs of its own.

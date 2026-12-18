@@ -205,6 +205,8 @@ pub(super) struct NextZone {
     target: ZoneTarget,
     settings: StreamSettings,
     coming: Coming,
+    /// The zone revision read by the parsing job and every step after it.
+    version: u32,
     /// Someone's waiting under a wipe.
     hurried: bool,
     /// Where it's arrived at, once it can be read.
@@ -352,6 +354,22 @@ impl ComingLook {
 }
 
 impl NextZone {
+    /// A new cook needs a fresh look, warm-up, and entrance, even after the near cells were ready.
+    fn follow_revision(&mut self, content: &mut Content) {
+        let zone = match &self.coming {
+            Coming::Reading(zone, _) => zone,
+            Coming::Near(streamer) => streamer.zone(),
+            _ => return,
+        };
+        if content.version_of(zone) != self.version {
+            self.coming = Coming::Zone(zone.clone());
+            self.look = ComingLook::default();
+            self.focus = None;
+            self.strikes = false;
+            content.drop_zone_prewarm(&self.target.pack);
+        }
+    }
+
     /// Streams it as `settings` say from now on: a streamer already built with others (a tier changed since it was
     /// asked for) is built again at its pace, its cells asked for again before it's ready.
     fn restream(&mut self, arrive: u64, settings: StreamSettings) {
@@ -425,6 +443,7 @@ impl NextZone {
                             };
                             let _ = sender.send(parse_look(texts));
                         });
+                        self.version = server.generation(zone);
                         self.coming = Coming::Reading(zone.clone(), receiver);
                     }
                     LoadState::Failed(error) => self.coming = Coming::Failed(error.to_string()),
@@ -499,7 +518,9 @@ impl NextZone {
                     }
                     Err(error) => Coming::Failed(error),
                 };
-                content.queue_zone_prewarm(pack, warmed);
+                if matches!(self.coming, Coming::Near(_)) {
+                    content.queue_zone_prewarm(pack, warmed);
+                }
             }
             Coming::Near(_) | Coming::Failed(_) => {}
         }
@@ -1710,6 +1731,7 @@ impl Scene {
             target,
             settings,
             coming: Coming::Mounting { asked: false },
+            version: 0,
             hurried: false,
             focus: None,
             look: ComingLook::default(),
@@ -1864,7 +1886,11 @@ impl Scene {
     /// until [`Self::zone_settled`], and the mesh pool gives back the last zone's room meanwhile: the wipe holds
     /// until [`Self::zone_arrived`], and [`Self::end_arrival`] lets it go. `None` for a zone that isn't ready.
     pub fn arrive_in_zone(&mut self, zone: AssetId, content: &mut Content) -> Option<ArrivedZone> {
-        let at = self.next_zones.iter().position(|next| next.target.zone == zone && next.is_ready())?;
+        let at = self.next_zones.iter().position(|next| next.target.zone == zone)?;
+        self.next_zones[at].follow_revision(content);
+        if !self.next_zones[at].is_ready() {
+            return None;
+        }
         // The stage takes the look first, read and checked as the zone came: should it not take, nothing
         // switches, the content's look included, and the zone can't come (Z3 review F4).
         let read = self.next_zones[at].look.read.take().expect("a ready zone's look was read");
@@ -1872,6 +1898,10 @@ impl Scene {
             tracing::error!(target: LOG_TARGET, %zone, error, "a zone's look didn't take");
             self.next_zones[at].coming = Coming::Failed(format!("its look: {error}"));
             return None;
+        }
+        #[cfg(feature = "dev")]
+        {
+            self.zone_air.look_version = Some((zone, self.next_zones[at].version));
         }
         let NextZone { target, coming, focus, mut look, .. } = self.next_zones.remove(at);
         let focus = focus.expect("a ready zone prefetched the cells near its arrival");
@@ -2295,7 +2325,14 @@ impl Scene {
     /// of its own under the boot screen, where it was the title's first frame (M4 H8); otherwise the next frame's
     /// [`Self::follow_content`] does. Nothing without a zone open.
     pub fn place_zone(&mut self, content: &mut Content) {
+        self.refresh_destinations(content);
         self.stream_zone(content);
+    }
+
+    pub(super) fn refresh_destinations(&mut self, content: &mut Content) {
+        for next in &mut self.next_zones {
+            next.follow_revision(content);
+        }
     }
 
     /// Runs this frame's streaming, after the content's update. Allocates nothing while nothing changes.

@@ -2187,6 +2187,8 @@ impl Scene {
         }
         let graph_changed = content.take_graph_changed();
         let changes = ContentChanges { character: character_changed, graphs: graph_changed };
+        // A show can swap before the streamer runs. Invalidate old destinations before it asks.
+        self.refresh_destinations(content);
         show.follow_content(self, content, changes);
         // The show may have made the character draw as another kind: a party's swap to a member of another
         // kind (M5 C8), whose pose it starts from where the last one was.

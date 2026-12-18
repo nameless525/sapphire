@@ -15,7 +15,7 @@ use std::time::SystemTime;
 use sapphire_assets::AssetId;
 use sapphire_assets::AssetKind;
 use sapphire_assets::mesh::{ArchivedMesh, Mesh, SkinBind, VertexInfluence};
-use sapphire_assets::pack::{Decoder, HEADER_LEN, PackHeader, PackMetadataBudget, Toc};
+use sapphire_assets::pack::{Decoder, HEADER_LEN, PackHeader, PackMetadataBudget, Toc, pack_of_part};
 use sapphire_assets::rig::{
     ArchivedCharacterRig, ArchivedConstraintKind, CharacterRig, Constraint, ConstraintKind, HumanBone,
 };
@@ -140,12 +140,11 @@ impl Cook {
         Ok(None)
     }
 
-    /// The name of the pack holding `id`, as a stage mounts it: its file's stem (`zone_town`). `None` if none
-    /// does.
+    /// The logical pack holding `id`, as a stage mounts it: `zone_town` even for an asset in `zone_town.1`.
     #[must_use]
     pub fn pack_of(&self, id: AssetId) -> Option<String> {
         let pack = self.packs.iter().find(|pack| pack.toc.find(id).is_some())?;
-        Some(pack.path.file_stem()?.to_str()?.to_owned())
+        Some(pack_of_part(pack.path.file_stem()?.to_str()?).0.to_owned())
     }
 
     /// The largest mesh in the cook that depends on `skeleton`: the character on it, not an accessory.
@@ -354,6 +353,32 @@ mod tests {
                 .expect("encoded asset"),
         ])
         .expect("pack")
+    }
+
+    #[test]
+    fn the_stage_can_mount_the_pack_for_a_zone_in_either_part() {
+        use sapphire_assets::pack::{file_name, part_name, write_part};
+        use sapphire_assets::{AssetBudgets, AssetServer, MemoryPackSource};
+
+        let dir = std::env::temp_dir().join(format!("sapphire_editor_pack_parts_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("directory");
+        let source = std::sync::Arc::new(MemoryPackSource::new());
+        for part in 0..2 {
+            let id = AssetId::from_bytes([part as u8 + 1; 16]);
+            let zone = PackAsset::encode(id, AssetKind::Zone, Codec::None, b"zone", vec![], 1).expect("zone");
+            let bytes = write_part(vec![zone], part, 2, [4; 8]).expect("part");
+            let name = part_name("zone_town", part);
+            fs::write(dir.join(file_name(&name)), &bytes).expect("pack");
+            source.insert(&name, bytes);
+        }
+        let cook = Cook::open(&dir).expect("cook");
+        let first = cook.pack_of(AssetId::from_bytes([1; 16])).expect("first zone");
+        let second = cook.pack_of(AssetId::from_bytes([2; 16])).expect("second zone");
+        assert_eq!(first, second);
+        let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
+        server.mount_now(&second).expect("the whole pack");
+        drop(cook);
+        fs::remove_dir_all(dir).expect("cleanup");
     }
 
     #[test]

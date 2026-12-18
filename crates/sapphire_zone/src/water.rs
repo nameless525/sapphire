@@ -58,6 +58,7 @@ use crate::grid::MAX_COORDINATE;
 use crate::reflections::{ParallaxBox, ReflectionProbe};
 
 pub mod drawn;
+pub mod ice;
 pub mod river;
 
 pub use drawn::{ArchivedWaterMesh, InfoTexture, WATER_MESH_EXTENSION, WaterMesh, WaterVertex, water_part};

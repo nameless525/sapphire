@@ -4,7 +4,8 @@
 //! `counts`, and `cargo xtask bench-scale` runs `scale`. `measure` reads lines and edges from two captures of one
 //! shot.
 
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -141,7 +142,7 @@ Usage:
       in the second ending there. Fails a sequence that doesn't pass.";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = std::env::args_os().skip(1).collect();
     match run(args) {
         Ok(failures) if failures.is_empty() => ExitCode::SUCCESS,
         Ok(failures) => {
@@ -155,13 +156,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(mut args: Vec<String>) -> Result<Vec<String>, String> {
-    match args.first().map(String::as_str) {
-        Some("golden" | "store-shots") => {}
-        Some("golden-needs") => return golden_needs(args.split_off(1)).map(|()| Vec::new()),
+fn run(args: Vec<OsString>) -> Result<Vec<String>, String> {
+    // A capture path need not be Unicode, including the directory containing a frame sequence.
+    match args.first().and_then(|arg| arg.to_str()) {
         Some("measure") => return measure(&args[1..]).map(|()| Vec::new()),
         Some("compare") => return compare(&args[1..]).map(|()| Vec::new()),
         Some("flashes") => return flashes(&args[1..]),
+        _ => {}
+    }
+    let mut args = args
+        .into_iter()
+        .map(|arg| arg.into_string().map_err(|arg| format!("expected a Unicode argument, got {arg:?}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    match args.first().map(String::as_str) {
+        Some("golden" | "store-shots") => {}
+        Some("golden-needs") => return golden_needs(args.split_off(1)).map(|()| Vec::new()),
         Some("counts-needs") => {
             let walks = counts::select(&args[1..])?;
             print_needs(walks.iter().any(|w| w.tour.dev), walks.iter().any(|w| w.is_phone()));
@@ -606,10 +615,11 @@ fn whole_seconds(flag: &str, text: &str) -> Result<Duration, String> {
 
 /// `measure`: prints one line of the two captures' lines and edges.
 #[allow(clippy::print_stdout, reason = "the line is the command's output, for scripts to read")]
-fn measure(args: &[String]) -> Result<(), String> {
+fn measure(args: &[OsString]) -> Result<(), String> {
     let (paths, region) = match args {
         [with, without] => ([with, without], None),
         [with, without, flag, region] if flag == "--region" => {
+            let region = region.to_str().ok_or("--region expects text")?;
             ([with, without], Some(region.parse::<Region>()?))
         }
         _ => return Err("measure expects two captures and an optional --region".into()),
@@ -632,7 +642,7 @@ fn measure(args: &[String]) -> Result<(), String> {
 
 /// `compare`: prints one line of FLIP's numbers for a capture against a reference.
 #[allow(clippy::print_stdout, reason = "the line is the command's output, for scripts to read")]
-fn compare(args: &[String]) -> Result<(), String> {
+fn compare(args: &[OsString]) -> Result<(), String> {
     let [reference, capture] = args else { return Err("compare expects a reference and a capture".into()) };
     let thresholds = Thresholds::default();
     let comparison = golden::compare(&read(reference)?, &read(capture)?, &thresholds)
@@ -651,19 +661,22 @@ fn compare(args: &[String]) -> Result<(), String> {
 /// `flashes`: prints one line of WCAG 2.3.1's flash tests over a directory of frames, in the
 /// order of their names, and fails a sequence that doesn't pass.
 #[allow(clippy::print_stdout, reason = "the line is the command's output, for scripts to read")]
-fn flashes(args: &[String]) -> Result<Vec<String>, String> {
+fn flashes(args: &[OsString]) -> Result<Vec<String>, String> {
     let (mut dir, mut rate, mut length, mut trace) = (None, 60, None, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let mut number = |flag: &str, what: &str| {
             let value = args.next().ok_or_else(|| format!("{flag} expects {what}"))?;
-            value.parse::<u32>().map_err(|_| format!("invalid {flag} {value:?}: expected {what}"))
+            value
+                .to_str()
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| format!("invalid {flag} {value:?}: expected {what}"))
         };
-        match arg.as_str() {
-            "--trace" => trace = true,
-            "--rate" => rate = number("--rate", "frames a second")?,
-            "--frames" => length = Some(number("--frames", "the sequence's length in frames")?),
-            _ if dir.is_none() && !arg.starts_with("--") => dir = Some(arg),
+        match arg.to_str() {
+            Some("--trace") => trace = true,
+            Some("--rate") => rate = number("--rate", "frames a second")?,
+            Some("--frames") => length = Some(number("--frames", "the sequence's length in frames")?),
+            _ if dir.is_none() && !arg.as_encoded_bytes().starts_with(b"--") => dir = Some(Path::new(arg)),
             _ => {
                 return Err(
                     "flashes expects a directory of frames, an optional --rate, --frames and --trace".into(),
@@ -672,7 +685,8 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
         }
     }
     let Some(dir) = dir else { return Err("flashes expects a directory of frames".into()) };
-    let entries = std::fs::read_dir(dir).map_err(|error| format!("{dir}: {error}"))?;
+    let entries = std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    let dir = dir.display();
     let mut frames = entries
         .map(|entry| entry.map(|entry| entry.path()).map_err(|error| format!("{dir}: {error}")))
         .collect::<Result<Vec<_>, _>>()?;
@@ -744,8 +758,8 @@ fn flashes(args: &[String]) -> Result<Vec<String>, String> {
     Ok(if report.passes() { Vec::new() } else { vec![format!("{dir} fails WCAG 2.3.1's flash tests")] })
 }
 
-fn read(path: &str) -> Result<Image, String> {
-    Image::read_png(path.as_ref()).map_err(|error| error.to_string())
+fn read(path: &OsStr) -> Result<Image, String> {
+    Image::read_png(Path::new(path)).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -757,10 +771,39 @@ fn options_belong_to_the_command_that_uses_them() {
         ("scale plan --counts", "--counts"),
         ("scale preset --smoke", "--smoke"),
     ] {
-        let error = run(line.split_whitespace().map(str::to_owned).collect()).unwrap_err();
+        let error = run(line.split_whitespace().map(OsString::from).collect()).unwrap_err();
         assert!(error.contains(unused), "{line}: {error}");
     }
     for form in ["scale calibrate", "--with <unit>", "--sittings <first>-<last>"] {
         assert!(USAGE.contains(form));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn frame_paths_are_native_but_numeric_flags_require_text() {
+    use std::os::unix::ffi::OsStringExt;
+    let raw = OsString::from_vec(vec![0xff]);
+    let error = run(vec!["flashes".into(), raw.clone(), "--rate".into(), raw]).unwrap_err();
+    assert!(error.contains("invalid --rate"), "{error}");
+}
+
+// Linux accepts arbitrary bytes in the directory and file names.
+#[cfg(target_os = "linux")]
+#[test]
+fn distinct_frame_names_with_the_same_lossy_text_open_different_images() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = std::env::temp_dir()
+        .join(format!("testkit-flashes-{}", std::process::id()))
+        .with_extension(OsStr::from_bytes(b"\xff"));
+    std::fs::create_dir(&dir).unwrap();
+    let raw = dir.join(OsStr::from_bytes(b"frame-\xff.png"));
+    let unicode = dir.join("frame-\u{fffd}.png");
+    assert_eq!(raw.to_string_lossy(), unicode.to_string_lossy());
+    Image { width: 1, height: 1, rgba: vec![0; 4] }.write_png(&raw).unwrap();
+    Image { width: 2, height: 1, rgba: vec![0; 8] }.write_png(&unicode).unwrap();
+    let result = run(vec!["flashes".into(), dir.clone().into_os_string(), "--rate".into(), "2".into()]);
+    std::fs::remove_dir_all(dir).unwrap();
+    let error = result.unwrap_err();
+    assert!(error.contains("a frame of (1, 1) in a sequence of (2, 1)"), "{error}");
 }

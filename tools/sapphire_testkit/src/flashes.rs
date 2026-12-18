@@ -62,9 +62,11 @@ static CODES: std::sync::LazyLock<[f32; 256]> =
 /// Order a sandbox sequence by frame or tick (older captures can change width at tick 100000).
 /// External frames that don't share a numbered stem keep filename order.
 pub fn sort_frames(paths: &mut [PathBuf]) {
-    fn numbered(path: &Path) -> Option<(&str, u32)> {
-        let (stem, suffix) = path.file_stem()?.to_str()?.rsplit_once('-')?;
-        Some((stem, suffix.parse().ok()?))
+    fn numbered(path: &Path) -> Option<(&[u8], u32)> {
+        // Only the number is text. Compare the native stems without a lossy conversion.
+        let mut parts = path.file_stem()?.as_encoded_bytes().rsplitn(2, |byte| *byte == b'-');
+        let suffix = std::str::from_utf8(parts.next()?).ok()?;
+        Some((parts.next()?, suffix.parse().ok()?))
     }
     if let Some((stem, _)) = paths.first().and_then(|path| numbered(path))
         && paths.iter().all(|path| numbered(path).is_some_and(|(name, _)| name == stem))
@@ -776,6 +778,14 @@ mod tests {
             shuffled.reverse();
             sort_frames(&mut shuffled);
             assert_eq!(shuffled, paths);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut native = [b"\xff-10.png".as_slice(), b"\xff-2.png"]
+                .map(|bytes| PathBuf::from(std::ffi::OsStr::from_bytes(bytes)));
+            sort_frames(&mut native);
+            assert_eq!(native[0].as_os_str().as_bytes(), b"\xff-2.png");
         }
         let mut mixed = ["walk-99999.png", "other-100000.png"].map(PathBuf::from);
         sort_frames(&mut mixed);

@@ -779,3 +779,33 @@ fn a_save_ends_recovery_even_if_the_script_keeps_editing() {
     assert_eq!(fs::read_to_string(wall).expect("saved"), ours);
     assert!(Journal::open(&root).expect("reopen").offers().is_empty());
 }
+
+#[test]
+fn undoing_take_file_restores_script_recovery_until_redone_or_saved() {
+    use sapphire_editor::cli::{RunArgs, run_script};
+    for (after, pending, failed) in [
+        ("Undo", true, false),
+        ("Undo, Open(\"missing.material.ron\")", true, true),
+        ("Undo, Redo", false, false),
+        (r#"SetProperty(path:"roughness", value:"0.2")"#, false, false),
+    ] {
+        let dir = TestDir::new("take_undo");
+        let (wall, ours) = leave_material(&dir.0, "wall.material.ron", "0.3");
+        let theirs = WALL.replacen("roughness: 0.9,", "roughness: 0.7,", 1);
+        fs::write(&wall, &theirs).expect("conflict");
+        let script = dir.0.join("take.commands.ron");
+        fs::write(
+            &script,
+            format!(r#"(version:1, commands:[Recover("wall.material.ron"), TakeFile, {after}])"#),
+        )
+        .expect("script");
+        let root = dir.0.join("journal");
+        let result =
+            run_script(Options::default(), &RunArgs { script, capture: None, journal: Some(root.clone()) });
+        assert_eq!(result.is_err(), failed, "{after}: {result:?}");
+        assert_eq!(fs::read_to_string(&wall).expect("disk"), theirs);
+        let journal = Journal::open(&root).expect("reopen");
+        assert_eq!(journal.offers().len(), usize::from(pending), "{after}");
+        assert_eq!(journal.offer(&wall).map(|offer| &offer.entry.text), pending.then_some(&ours), "{after}");
+    }
+}

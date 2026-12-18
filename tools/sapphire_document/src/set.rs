@@ -634,6 +634,14 @@ pub struct DocumentStats {
     pub set_steps: usize,
 }
 
+/// Whether headless cleanup may discard this file's unsaved bytes.
+enum Recovery {
+    None,
+    Pending,
+    /// Taking the disk copy settles the recovery, but Undo can reverse that choice.
+    Taken(StepId),
+}
+
 struct OpenFile {
     path: PathBuf,
     importer: Option<&'static str>,
@@ -645,8 +653,7 @@ struct OpenFile {
     /// or gone: the document's `disk` is no bytes the file held, so whatever the file holds is a conflict until it
     /// holds the document's own bytes or a person settles it ([`settle`]). An empty file is one too.
     base_unknown: bool,
-    /// Undo or cancellation can restore a recovery after passing through clean bytes.
-    recovered: bool,
+    recovery: Recovery,
     /// Whether [`Noticed::Gone`] has been said, so it's said once.
     gone: bool,
     /// The same of [`Noticed::Duplicated`].
@@ -654,6 +661,18 @@ struct OpenFile {
     /// The file's length and modified time when a look at the files last read it whole, taken before the read:
     /// [`DocumentSet::refresh_moved`] reads it again only once they move. `None` until a look reads it.
     stamp: Option<Stamp>,
+}
+
+impl OpenFile {
+    fn pending_recovery(&self) -> bool {
+        match self.recovery {
+            Recovery::None => false,
+            Recovery::Pending => true,
+            // A new edit after Undo discards the redo step. If history no longer
+            // proves the disk choice is in effect, keep the dirty document.
+            Recovery::Taken(step) => !self.document.holds(step, false),
+        }
+    }
 }
 
 /// What a file's metadata says of it, which moves when it's written: its length, and its modified time where the
@@ -1031,7 +1050,7 @@ impl DocumentSet {
             document,
             conflict: None,
             base_unknown: false,
-            recovered: false,
+            recovery: Recovery::None,
             gone: false,
             duplicated: false,
             stamp: None,
@@ -1280,7 +1299,7 @@ impl DocumentSet {
             file.base_unknown = false;
             file.gone = false;
         }
-        file.recovered = false;
+        file.recovery = Recovery::None;
         Ok(())
     }
 
@@ -1319,10 +1338,13 @@ impl DocumentSet {
         } else {
             "took the file's bytes from disk"
         };
+        let pending = file.pending_recovery();
         match file.document.take_disk(label, on_disk) {
             Ok(()) => {
                 file.base_unknown = false;
-                file.recovered = false;
+                if pending {
+                    file.recovery = file.document.undo_id().map_or(Recovery::None, Recovery::Taken);
+                }
                 true
             }
             Err(on_disk) => {
@@ -1475,12 +1497,12 @@ impl DocumentSet {
             // Unreadable just now: the next look, or a save, says what it holds.
             Err(_) => {}
         }
-        file.recovered = file.document.is_dirty();
+        file.recovery = if file.document.is_dirty() { Recovery::Pending } else { Recovery::None };
         noticed
     }
 
     pub(crate) fn pending_recovery(&self, id: AssetId) -> bool {
-        self.files.get(&id).is_some_and(|file| file.recovered)
+        self.files.get(&id).is_some_and(OpenFile::pending_recovery)
     }
 
     /// Where the file with this ID is now: where it was, if its sidecar there still says so, or where a look
@@ -1654,7 +1676,7 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
         file.conflict = None;
     } else if on_disk == file.document.bytes() {
         file.document.mark_saved();
-        file.recovered = false;
+        file.recovery = Recovery::None;
         file.conflict = None;
         file.base_unknown = false;
     } else if file.document.is_dirty() {

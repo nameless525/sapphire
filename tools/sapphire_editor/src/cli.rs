@@ -56,6 +56,8 @@ pub struct RunArgs {
 /// What was asked for.
 #[derive(Clone, Debug)]
 pub enum Launch {
+    /// Print usage and exit successfully, without starting a window.
+    Help,
     /// A window, keeping the commands its session runs in a script if `record` names one, and its journal in
     /// `journal` if it names one.
     Window {
@@ -76,7 +78,7 @@ pub fn parse_command_line(line: &[String]) -> Result<Launch, String> {
 pub fn parse(args: &[String]) -> Result<Launch, String> {
     let mut options = Options::default();
     let mut png = None;
-    let mut size = (1400, 900);
+    let mut size = None;
     let mut mv = None;
     let mut tick = None;
     let mut script = None;
@@ -105,18 +107,24 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
             "--size" => {
                 let text = value("--size")?;
                 let parsed = text.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
-                size = parsed.ok_or_else(|| format!("`{text}` isn't a size like 1400x900"))?;
+                size = Some(parsed.ok_or_else(|| format!("`{text}` isn't a size like 1400x900"))?);
             }
             "--run" => script = Some(script_path(value("--run")?, true)?),
             "--record" => record = Some(script_path(value("--record")?, false)?),
             "--journal" => journal = Some(PathBuf::from(value("--journal")?)),
-            "--help" | "-h" => return Err(USAGE.to_owned()),
+            "--help" | "-h" => return Ok(Launch::Help),
             flag if flag.starts_with('-') => return Err(format!("unknown argument `{flag}`\n\n{USAGE}")),
             path if options.file.is_none() => options.file = Some(PathBuf::from(path)),
             extra => return Err(format!("a second file `{extra}`\n\n{USAGE}")),
         }
     }
-    let tick_given = tick.is_some();
+    if png.is_none() && (size.is_some() || mv.is_some() || tick.is_some()) {
+        return Err(format!("--size, --move and --tick require --capture <png>\n\n{USAGE}"));
+    }
+    if script.is_some() && (mv.is_some() || tick.is_some()) {
+        return Err(format!("with --run, the script says which move and tick\n\n{USAGE}"));
+    }
+    let size = size.unwrap_or((1400, 900));
     let capture =
         png.map(|png| CaptureArgs { png, width: size.0, height: size.1, mv, tick: tick.unwrap_or(0) });
     match (script, record) {
@@ -125,12 +133,7 @@ pub fn parse(args: &[String]) -> Result<Launch, String> {
             Err(format!("--journal keeps a session's, and a capture has none\n\n{USAGE}"))
         }
         (Some(_), Some(_)) => Err(format!("--record keeps a window's session, not a script's\n\n{USAGE}")),
-        (Some(script), None) => {
-            if capture.as_ref().is_some_and(|capture| capture.mv.is_some()) || tick_given {
-                return Err(format!("with --run, the script says which move and tick\n\n{USAGE}"));
-            }
-            Ok(Launch::Run(options, RunArgs { script, capture, journal }))
-        }
+        (Some(script), None) => Ok(Launch::Run(options, RunArgs { script, capture, journal })),
         (None, record) => Ok(match capture {
             Some(capture) => Launch::Capture(options, capture),
             None => Launch::Window { options: window(options), record, journal },
@@ -253,7 +256,10 @@ pub fn run_capture(options: Options, args: &CaptureArgs) -> Result<(), String> {
     capture::validate_size(args.width, args.height)?;
     let mut editor = Editor::new(options);
     if let Some(notice) = editor.notice() {
-        return Err(notice.text.clone());
+        if notice.trouble {
+            return Err(notice.text.clone());
+        }
+        tracing::warn!("{}", notice.text);
     }
     if let Some(name) = &args.mv
         && !editor.select_move(name)
@@ -388,6 +394,16 @@ mod tests {
         };
         assert_eq!(options.file, Some(PathBuf::from("a.moves.ron")));
         assert!(parse_command_line(&[]).is_ok());
+    }
+
+    #[test]
+    fn capture_options_need_a_destination() {
+        for flag in ["--move punch", "--tick 0", "--size 1400x900"] {
+            for mode in ["", "--run a.commands.ron"] {
+                let why = parse(&args(&format!("{mode} {flag}"))).expect_err("no destination");
+                assert!(why.contains("--capture"), "{why}");
+            }
+        }
     }
 
     #[test]

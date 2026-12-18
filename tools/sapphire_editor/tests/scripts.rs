@@ -219,6 +219,44 @@ fn every_kittest_has_a_command_script_twin() {
     }
 }
 
+#[test]
+fn help_succeeds_and_an_unknown_option_fails() {
+    for flag in ["--help", "-h", "--unknown"] {
+        let output = Process::new(env!("CARGO_BIN_EXE_sapphire_editor")).arg(flag).output().expect("runs");
+        if flag == "--unknown" {
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("unknown argument"));
+        } else {
+            assert!(output.status.success());
+            assert!(String::from_utf8_lossy(&output.stdout).contains(sapphire_editor::cli::USAGE));
+        }
+    }
+}
+
+#[test]
+fn a_capture_can_use_the_graphs_default_layout() {
+    let dir = TestDir::new("layout_warning");
+    let graph = dir.write("pair.animgraph.ron", include_str!("graphs/pair.animgraph.ron"));
+    let layout = sapphire_document::graph_layout::layout_path(&graph).expect("layout");
+    fs::create_dir(&layout).expect("unreadable optional layout");
+    let capture = |target: &str| {
+        Process::new(env!("CARGO_BIN_EXE_sapphire_editor"))
+            .arg(&graph)
+            .env("SAPPHIRE_LOG", "warn")
+            .args(["--capture", target, "--size", "800x500", "--content", "no cook"])
+            .current_dir(&dir.0)
+            .output()
+            .expect("runs")
+    };
+    let output = capture("graph.png");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(fs::read(dir.0.join("graph.png")).expect("capture").starts_with(b"\x89PNG"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("the layout doesn't open"));
+    fs::write(&graph, [0xff]).expect("unreadable graph");
+    assert!(!capture("bad.png").status.success());
+    assert!(!dir.0.join("bad.png").exists());
+}
+
 /// A file of no kind is refused at `Open`, saying why, and nothing is opened as another kind or written beside it:
 /// a fog card's material (a family with no kind yet), a material whose envelope doesn't read, a name no kind has.
 #[test]
@@ -296,7 +334,7 @@ mod ui {
             Process::new(env!("CARGO_BIN_EXE_sapphire_editor"))
                 .arg(&path)
                 .args(args)
-                .args(["--size", "800x500", "--link", "127.0.0.1:9", "--content"])
+                .args(["--link", "127.0.0.1:9", "--content"])
                 .arg(dir.0.join("no cook here"))
                 .current_dir(&dir.0)
                 .output()
@@ -306,9 +344,11 @@ mod ui {
             &format!("swipe{SCRIPT_SUFFIX}"),
             r#"(version: 1, commands: [SelectMove("swipe"), Tick(12)])"#,
         );
-        let output = editor(&["--run", &format!("swipe{SCRIPT_SUFFIX}"), "--capture", "ran.png"]);
+        let output =
+            editor(&["--run", &format!("swipe{SCRIPT_SUFFIX}"), "--capture", "ran.png", "--size", "800x500"]);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        let output = editor(&["--capture", "captured.png", "--move", "swipe", "--tick", "12"]);
+        let output =
+            editor(&["--capture", "captured.png", "--move", "swipe", "--tick", "12", "--size", "800x500"]);
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let ran = fs::read(dir.0.join("ran.png")).expect("a PNG");
         assert!(ran.len() > 1000);

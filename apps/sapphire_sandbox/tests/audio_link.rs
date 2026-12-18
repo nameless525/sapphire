@@ -44,7 +44,11 @@ struct App {
 impl App {
     /// The sandbox with `extra` after the fixed flags: a zone, say.
     fn start(log: PathBuf, extra: &[&str]) -> Self {
-        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
+        Self::with_content(log, extra, &cook, false)
+    }
+
+    fn with_content(log: PathBuf, extra: &[&str], cook: &Path, watch: bool) -> Self {
         let file = fs::File::create(&log).expect("a log");
         // A port the OS hands it, said in a file beside the log once it listens, so no other run's tool meets it
         // (M6 line 51).
@@ -52,14 +56,15 @@ impl App {
         let _ = fs::remove_file(&said);
         // A swing every tenth of a second, each a few tenths long: voices of it overlap, so one plays across a push.
         let child = Command::new(env!("CARGO_BIN_EXE_sapphire_sandbox"))
-            .args(["--offscreen", "--size", "160x90", "--frames", "72000", "--no-hot-reload"])
+            .args(["--offscreen", "--size", "160x90", "--frames", "72000"])
+            .args((!watch).then_some("--no-hot-reload"))
             .args(["--live-link", "listen=127.0.0.1:0", "--live-link-address"])
             .arg(&said)
             .args(["--offline-audio", "--cue", "swing", "--cue-repeat", "0.1"])
             .args(extra)
             .env("SAPPHIRE_LOG", "info")
             .env_remove("RUST_LOG")
-            .env("SAPPHIRE_CONTENT_DIR", workspace.join("target/content/desktop"))
+            .env("SAPPHIRE_CONTENT_DIR", cook)
             .stdout(file.try_clone().expect("the log"))
             .stderr(Stdio::from(file))
             .spawn()
@@ -163,6 +168,43 @@ fn with_changed(pack: &[u8], priority: u8, curve_db: f32, sound: Option<AssetId>
         })
         .collect();
     write_pack(assets).expect("a pack")
+}
+
+#[test]
+#[ignore = "needs a dev build, a GPU and cooked content"]
+fn a_disk_recook_reaches_the_same_mixer_as_a_push() {
+    let cook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/content/desktop");
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("audio-recook-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    // Only the private audio copy changes. Share the remaining immutable packs with the cook.
+    for entry in fs::read_dir(&cook).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            let to = root.join(entry.file_name());
+            if entry.file_name() == "audio.spack" || fs::hard_link(entry.path(), &to).is_err() {
+                fs::copy(entry.path(), to).unwrap();
+            }
+        }
+    }
+    let path = root.join("audio.spack");
+    let cooked = fs::read(&path).unwrap();
+    let (before, after) = swing_priorities(&cooked);
+    let mut app = App::with_content(root.with_extension("log"), &[], &root, true);
+    let mut client = app.connect();
+    let heard = |report: &AudioReport, priority| {
+        let mut swings = report.voices.iter().filter(|voice| voice.cue == SWING).peekable();
+        swings.peek()?;
+        swings.all(|voice| voice.priority == priority).then_some(())
+    };
+    app.until(&mut client, "the original swing", |report| heard(report, before));
+    let next = root.join("audio.partial");
+    fs::write(&next, with_swing_priority(&cooked, after, -6.0)).unwrap();
+    fs::rename(next, path).unwrap();
+    app.until(&mut client, "the recooked swing", |report| heard(report, after));
+    client.push_pack("audio", &cooked).expect("push the original");
+    app.until(&mut client, "the restored swing", |report| heard(report, before));
+    drop(app);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

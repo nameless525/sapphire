@@ -35,9 +35,7 @@ use sapphire_zone::{WaterBody, WaterShape, ZoneDocument};
 
 use super::Editor;
 use crate::commands::{Command, Picked};
-use crate::water::{
-    RiverMarks, RiversRead, VIEWS, direction, heading, probe_literal, probe_name, view_named,
-};
+use crate::water::{RiverMarks, RiversRead, VIEWS, direction, heading, probe_at, probe_name, view_named};
 
 /// What the pane's edits are, in the history.
 const MOVE_BODY: &str = "move a water body";
@@ -140,22 +138,23 @@ impl Editor {
         if !self.take_typed() {
             return;
         }
-        let reflections: PropertyPath = "reflections".parse().expect("a path");
-        let named: PropertyPath = format!("water[{name:?}].probe").parse().expect("a path");
         let result = edit_with_colliders(&mut self.documents, id, PLACE_PROBE, |document| {
             let zone = document.as_any_mut().downcast_mut::<Document<ZoneDocument>>();
             let zone = zone.ok_or_else(|| Refused::ReadOnly("it isn't a zone".to_owned()))?;
             let value = zone.value().ok_or_else(|| Refused::Document("the zone doesn't read".to_owned()))?;
-            let body = value.water.iter().find(|body| body.name == name);
+            let mut next = value.clone();
+            let body = next.water.iter_mut().find(|body| body.name == name);
             let body =
                 body.ok_or_else(|| Refused::Document(format!("the zone has no water body `{name}`")))?;
-            let literal = probe_literal(body, at).map_err(Refused::Document)?;
-            if value.reflections.iter().any(|probe| probe.name == probe_name(name)) {
+            let probe = probe_at(body, at).map_err(Refused::Document)?;
+            if value.reflections.iter().any(|existing| existing.name == probe.name) {
                 return Err(Refused::Document(format!("the zone has a probe called `{}`", probe_name(name))));
             }
-            let place = value.reflections.len();
-            zone.insert_literal(PLACE_PROBE, &reflections, place, &literal)?;
-            zone.set_text(PLACE_PROBE, &named, &format!("Some({:?})", probe_name(name)))
+            // The automatic probe still occupies its slot until the body names the new one.
+            // Set their common ancestor so the count is checked once, including on rebase.
+            body.probe = Some(probe.name.clone());
+            next.reflections.push(probe);
+            zone.set(PLACE_PROBE, &PropertyPath::root(), &next)
         });
         let placed = result.is_ok();
         self.after_property_edit(Some(id), result.map(|_| ()).map_err(|error| error.to_string()));

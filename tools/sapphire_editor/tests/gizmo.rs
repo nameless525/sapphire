@@ -715,3 +715,33 @@ fn a_water_shape_moves_and_rebases_as_one_property() {
         }
     }
 }
+
+#[test]
+fn making_a_probe_explicit_does_not_require_an_extra_slot() {
+    let probes: String = (0..sapphire_zone::reflections::MAX_PROBES - 2)
+        .map(|i| {
+            format!(
+                r#"(name:"p{i}",position:(0.0,1.0,0.0),parallax:(min:(-3.0,0.0,-3.0),max:(3.0,2.0,3.0))),"#
+            )
+        })
+        .collect();
+    let full = ZONE.replace("water: [", &format!("reflections: [/* authored */ {probes}], water: ["));
+    for text in [ZONE, full.as_str()] {
+        let mut zone = Zone::of("make_probe", text);
+        let count = zone.value().reflection_probes().len();
+        zone.run(r#"PlaceWaterProbe(body:"pond", at:(12.0,3.0,15.0))"#);
+        let placed = zone.text();
+        assert_eq!(zone.value().reflection_probes().len(), count);
+        assert_eq!(zone.value().water[0].probe.as_deref(), Some("pond probe"));
+        assert_eq!(zone.value().reflections.last().expect("placed").position, [12.0, 3.0, 15.0]);
+        assert_eq!(placed.contains("/* authored */"), text.contains("/* authored */"));
+        zone.run("Undo");
+        assert_eq!(zone.text(), text);
+        zone.run("Redo");
+        assert_eq!(zone.text(), placed);
+        fs::write(&zone.zone, format!("// disk\n{text}")).expect("external comment");
+        zone.editor.poll(100.0);
+        zone.run("MineOnTop");
+        assert_eq!(zone.text(), format!("// disk\n{placed}"));
+    }
+}

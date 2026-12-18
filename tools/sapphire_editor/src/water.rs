@@ -203,8 +203,7 @@ pub fn direction(degrees: f32, like: [f32; 2]) -> [f32; 2] {
     }
 }
 
-/// The name of a body's own probe: `<body> probe`. Not the body's own name, which the probe the cook places for a
-/// body naming none takes, so the zone reads at each step of placing it (the probe added, then named).
+/// The name of a body's own probe: `<body> probe`. The automatic one takes the body's own name.
 #[must_use]
 pub fn probe_name(body: &str) -> String {
     format!("{body} probe")
@@ -214,6 +213,18 @@ pub fn probe_name(body: &str) -> String {
 /// zone's `reflections`, its parallax box moved with it, named for the body ([`probe_name`]): refused for a body that names a probe
 /// already, and for the sea, which reflects the sky.
 pub fn probe_literal(body: &WaterBody, at: [f32; 3]) -> Result<String, String> {
+    let probe = probe_at(body, at)?;
+    let triple = |[x, y, z]: [f32; 3]| format!("({x:?}, {y:?}, {z:?})");
+    Ok(format!(
+        "(name: {:?}, position: {}, parallax: (min: {}, max: {}))",
+        probe.name,
+        triple(probe.position),
+        triple(probe.parallax.min),
+        triple(probe.parallax.max)
+    ))
+}
+
+pub(crate) fn probe_at(body: &WaterBody, at: [f32; 3]) -> Result<sapphire_zone::ReflectionProbe, String> {
     if let Some(named) = &body.probe {
         return Err(format!("`{}` reflects the probe `{named}` already: move that one", body.name));
     }
@@ -223,15 +234,14 @@ pub fn probe_literal(body: &WaterBody, at: [f32; 3]) -> Result<String, String> {
         return Err("a probe's place is three numbers".to_owned());
     }
     let shift = Vec3::from(at) - Vec3::from(placed.position);
-    let (min, max) = (Vec3::from(placed.parallax.min) + shift, Vec3::from(placed.parallax.max) + shift);
-    let triple = |v: Vec3| format!("({:?}, {:?}, {:?})", v.x, v.y, v.z);
-    Ok(format!(
-        "(name: {:?}, position: {}, parallax: (min: {}, max: {}))",
-        probe_name(&body.name),
-        triple(Vec3::from(at)),
-        triple(min),
-        triple(max)
-    ))
+    Ok(sapphire_zone::ReflectionProbe {
+        name: probe_name(&body.name),
+        position: at,
+        parallax: sapphire_zone::ParallaxBox {
+            min: (Vec3::from(placed.parallax.min) + shift).to_array(),
+            max: (Vec3::from(placed.parallax.max) + shift).to_array(),
+        },
+    })
 }
 
 #[cfg(test)]

@@ -50,6 +50,16 @@ pub const MAX_BRICKS_PER_AXIS: u32 = 256;
 /// Most time-of-day keys a grid is baked for.
 pub const MAX_KEYS: u32 = 32;
 
+/// Both probe formats require strictly increasing keys within a day.
+pub(crate) fn valid_hours(mut hours: impl Iterator<Item = f32>) -> bool {
+    let mut previous = -1.0;
+    hours.all(|hour| {
+        let valid = (0.0..24.0).contains(&hour) && previous < hour;
+        previous = hour;
+        valid
+    })
+}
+
 /// A zone's ambient probe grid. See the [module docs](self).
 #[derive(Clone, Debug, Default, PartialEq, TypePath, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 #[rkyv(derive(Debug))]
@@ -224,9 +234,8 @@ impl ArchivedProbeGrid {
         if keys == 0 || keys > MAX_KEYS as usize {
             return invalid("keys", format!("{keys}, 1..={MAX_KEYS}"));
         }
-        let hours: Vec<f32> = self.key_hours().collect();
-        if !hours.iter().all(|h| (0.0..24.0).contains(h)) || !hours.is_sorted_by(|a, b| a < b) {
-            return invalid("key hours", format!("{hours:?}"));
+        if !valid_hours(self.key_hours()) {
+            return invalid("key hours", format!("{:?}", self.key_hours().collect::<Vec<_>>()));
         }
         let order = self.visibility_coefficients.to_native();
         if !matches!(order, 4 | 9) {
@@ -322,6 +331,7 @@ mod tests {
         );
         assert!(check(&|grid| grid.probe_data[2] |= 1 << 31).is_err(), "an unused bit");
         assert!(check(&|grid| grid.key_hours = vec![6.0, 6.0]).is_err(), "keys out of order");
+        assert!(check(&|grid| grid.key_hours = vec![0.0, 24.0]).is_err(), "next day");
         assert!(check(&|grid| grid.key_hours = vec![]).is_err(), "no keys");
         assert!(check(&|grid| grid.visibility_coefficients = 4).is_err(), "coefficient count");
         assert!(check(&|grid| grid.bounce.pop().map(drop).unwrap_or(())).is_err(), "bounce count");

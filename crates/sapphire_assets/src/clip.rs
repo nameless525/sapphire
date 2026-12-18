@@ -518,8 +518,13 @@ fn from_unorm16(key: u16, min: f32, step: f32) -> f32 {
 
 #[inline]
 fn interpolate(a: f32, b: f32, u: f32) -> f32 {
-    let delta = b - a;
-    if delta.is_finite() { a + delta * u } else { a * (1.0 - u) + b * u }
+    let value = a + (b - a) * u;
+    if value.is_finite() {
+        return value;
+    }
+    // Either the difference or the final addition after rounding can overflow.
+    let u = f64::from(u);
+    (f64::from(a) * (1.0 - u) + f64::from(b) * u) as f32
 }
 
 /// The blend of unit quaternions `a` and `b` along the short way around, by `u` and renormalized:
@@ -1029,6 +1034,12 @@ mod tests {
         assert_eq!(weights.encode(0.0), 0);
         assert_eq!(weights.encode(1.0), u16::MAX);
         assert!((weights.decode(weights.encode(0.5)) - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_rounded_difference_can_overflow_the_final_addition() {
+        let a = f32::from_bits(0x7e00_0006);
+        assert_eq!(lerp3([a; 3], [f32::MAX; 3], 1.0), [f32::MAX; 3]);
     }
 
     #[test]

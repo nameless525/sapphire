@@ -587,7 +587,13 @@ impl VfxPlayer {
     pub(crate) fn has_banded_meshes(&self) -> bool {
         match &self.library {
             Some(show) => show.banded_meshes,
-            None => self.world.library().has_banded_meshes(),
+            None => self
+                .mesh
+                .into_iter()
+                .chain(self.mesh_particles.into_iter().flatten())
+                .filter_map(|id| self.world.library().effect(id))
+                .flat_map(|effect| &effect.emitters)
+                .any(|emitter| emitter.render.is_mesh() && emitter.light == sapphire_vfx::Light::Banded),
         }
     }
 
@@ -678,8 +684,9 @@ impl VfxPlayer {
             self.keep_landings_playing();
         }
         if character_step > 0.0 {
-            self.sample_blades(character_step);
+            // Starts and hits use the old clock. Sockets span the step just completed.
             self.character_ticks += 1;
+            self.sample_blades(character_step);
         }
         if world_step > 0.0 {
             self.world_ticks += 1;
@@ -1109,6 +1116,33 @@ mod tests {
             assert_eq!(VfxShow::from_name(show.name()), Some(show));
         }
         assert_eq!(VfxShow::from_name("nothing"), None);
+    }
+
+    #[test]
+    fn mesh_shows_warm_only_the_lighting_they_draw() {
+        for (show, banded) in [(VfxShow::MeshOne, false), (VfxShow::MeshParticles, true)] {
+            let player = VfxPlayer::new(show, VfxBudget::DESKTOP_HIGH);
+            assert!(player.has_meshes());
+            assert_eq!(player.has_banded_meshes(), banded, "{show:?}");
+        }
+    }
+
+    #[test]
+    fn the_arc_and_the_preview_finish_each_tick_at_the_same_tip() {
+        let budget = VfxBudget::DESKTOP_HIGH;
+        let library = std::sync::Arc::new(EffectLibrary::default_effects());
+        for ticks in [1, HIT_AT, SWING_TICKS as u32] {
+            let (_, frame) = frame_after(VfxShow::Arc, budget, ticks);
+            let shown = EffectAt {
+                library: library.clone(),
+                effect: "sword_trail".into(),
+                place: EffectPlace::Hit,
+                ticks,
+            };
+            let preview = EffectPlayer::new(shown, budget).unwrap();
+            let tip = |frame: &VfxFrame| frame.ribbon_points.last().unwrap().tip;
+            assert_eq!(tip(&frame), tip(preview.frame()), "tick {ticks}");
+        }
     }
 
     #[test]

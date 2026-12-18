@@ -3523,6 +3523,8 @@ struct LastZone(RefCell<Option<(PathBuf, Vec<Dependency>)>>);
 
 #[cfg(test)]
 thread_local! {
+    static ENCOUNTER_READINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CUE_READINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How often this thread's [`LastZone`]s have read what they keep.
     static ZONE_READINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -5978,48 +5980,6 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
             matches!(planned.asset.meta.importer, ImportSettings::Colliders(_))
         })?;
     }
-    if let Some(id) = document.probes {
-        reference("probes".to_owned(), "a probe grid", id, Planned::is_probe_grid)?;
-    }
-    if let Some(id) = document.sky {
-        reference("sky".to_owned(), "a sky material", id, Planned::is_material)?;
-        let source = &assets.get(id).expect("just checked").asset.path;
-        let bytes = look_at(source, assets.files)?;
-        zone::check_sky_material(&bytes).map_err(zone_error(path))?;
-    }
-    for (index, body) in document.water.iter().enumerate() {
-        if let Some(id) = body.material {
-            reference(format!("water[{index}].material"), "a material", id, Planned::is_material)?;
-        }
-    }
-    for (index, &id) in document.encounters.iter().enumerate() {
-        let field = format!("encounters[{index}]");
-        reference(field.clone(), "an encounter document", id, |planned| {
-            matches!(planned.asset.meta.importer, ImportSettings::Encounter(_))
-        })?;
-        check_encounter_in(path, document, &field, id, assets)?;
-    }
-    // Its sounds' cues (M6 U7): a bed's and an emitter's loop, a scatterer's doesn't. Whether each loops is held,
-    // and nothing else of it, so a cue that stops or starts looping cooks the zone again and one tuned otherwise
-    // doesn't; one that won't read is its own cook's to refuse.
-    let mut cue_sources = Vec::new();
-    for (field, id, looped) in document.sounds.iter().flat_map(sapphire_zone::ZoneSounds::named_cues) {
-        let what = if looped { "a looped cue" } else { "a cue that doesn't loop" };
-        reference(field.clone(), what, id, Planned::is_cue)?;
-        let source = &assets.get(id).expect("just checked").asset.path;
-        let bytes = look_at(source, assets.files)?;
-        let loops = audio::read_cue(&bytes).ok().map(|cue| cue.looped);
-        if loops.is_some_and(|loops| loops != looped) {
-            return Err(CookError::ZoneReference { path: path.to_owned(), field, what, id });
-        }
-        let held = [match loops {
-            Some(true) => 1,
-            Some(false) => 0,
-            None => 2,
-        }];
-        cue_sources.push(Dependency::File { path: format!("#cue-loops {id}"), hash: blake3::hash(&held) });
-    }
-    let mut dependencies = cue_sources;
     let cooked_key = |id: AssetId, field: String, what| {
         let cooked = assets.cooked(id);
         let cooked = cooked.ok_or(CookError::ZoneReference { path: path.to_owned(), field, what, id })?;
@@ -6111,6 +6071,62 @@ fn zone_references(path: &Path, part: &Part, assets: &Assets<'_>) -> Result<Vec<
         return reflections::dependencies(plan, path, assets.files, |id| assets.probe_input(id)).map_err(
             |source| CookError::Reflections { path: path.to_owned(), source: Box::new(source.into()) },
         );
+    }
+    // Only the .szone holds these references. Check them once per cook, including on
+    // cache hits, after the parts with their own dependencies have returned.
+    debug_assert_eq!(part, &Part::Own);
+    if let Some(id) = document.probes {
+        reference("probes".to_owned(), "a probe grid", id, Planned::is_probe_grid)?;
+    }
+    if let Some(id) = document.sky {
+        reference("sky".to_owned(), "a sky material", id, Planned::is_material)?;
+        let source = &assets.get(id).expect("just checked").asset.path;
+        let bytes = look_at(source, assets.files)?;
+        zone::check_sky_material(&bytes).map_err(zone_error(path))?;
+    }
+    for (index, body) in document.water.iter().enumerate() {
+        if let Some(id) = body.material {
+            reference(format!("water[{index}].material"), "a material", id, Planned::is_material)?;
+        }
+    }
+    for (index, &id) in document.encounters.iter().enumerate() {
+        let field = format!("encounters[{index}]");
+        reference(field.clone(), "an encounter document", id, |planned| {
+            matches!(planned.asset.meta.importer, ImportSettings::Encounter(_))
+        })?;
+        #[cfg(test)]
+        ENCOUNTER_READINGS.set(ENCOUNTER_READINGS.get() + 1);
+        check_encounter_in(path, document, &field, id, assets)?;
+    }
+    // Its sounds' cues (M6 U7): a bed's and an emitter's loop, a scatterer's doesn't. Whether each loops is held,
+    // and nothing else of it, so a cue that stops or starts looping cooks the zone again and one tuned otherwise
+    // doesn't; one that won't read is its own cook's to refuse.
+    let mut dependencies = Vec::new();
+    let mut cue_loops = HashMap::new();
+    for (field, id, looped) in document.sounds.iter().flat_map(sapphire_zone::ZoneSounds::named_cues) {
+        let what = if looped { "a looped cue" } else { "a cue that doesn't loop" };
+        // Each distinct cue is parsed once, but every use is checked against its own field.
+        let loops = if let Some(&loops) = cue_loops.get(&id) {
+            loops
+        } else {
+            reference(field.clone(), what, id, Planned::is_cue)?;
+            let source = &assets.get(id).expect("just checked").asset.path;
+            let bytes = look_at(source, assets.files)?;
+            #[cfg(test)]
+            CUE_READINGS.set(CUE_READINGS.get() + 1);
+            let loops = audio::read_cue(&bytes).ok().map(|cue| cue.looped);
+            cue_loops.insert(id, loops);
+            loops
+        };
+        if loops.is_some_and(|loops| loops != looped) {
+            return Err(CookError::ZoneReference { path: path.to_owned(), field, what, id });
+        }
+        let held = [match loops {
+            Some(true) => 1,
+            Some(false) => 0,
+            None => 2,
+        }];
+        dependencies.push(Dependency::File { path: format!("#cue-loops {id}"), hash: blake3::hash(&held) });
     }
     if let Some(id) = plan.navigation_id() {
         dependencies.push(cooked_key(id, "navigation".to_owned(), "a navmesh")?);

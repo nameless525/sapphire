@@ -1465,9 +1465,20 @@ fn a_zones_sounds_name_cues_that_loop_as_they_must() {
         assert!(text.contains("town.zone.ron") && text.contains(field), "`{text}` must name {field}");
     }
 
-    // The chirp's cue starts looping: the zone cooks again for it, and refuses.
-    tree.write_at(&zone, zone_text(&sounds(HUM, HUM, CHIRP)).as_bytes());
+    // A water mesh and its reflection probes read neither encounters nor sounds.
+    // The zone itself must still check all of them once on a warm cook.
+    write_encounter(&tree, &encounter_data("in_the_yard", "gate"));
+    let water = r#"water: [(name: "pond", shape: Lake(outline: [(0.0, 0.0), (6.0, 0.0), (6.0, 4.0), (0.0, 4.0)], height: 0.0))],"#;
+    let data = format!("{} {} {water}", sounds(HUM, HUM, CHIRP), zone_with_a_yard());
+    tree.write_at(&zone, zone_text(&data).as_bytes());
     tree.cook();
+    ENCOUNTER_READINGS.set(0);
+    CUE_READINGS.set(0);
+    let report = tree.cook();
+    assert_eq!(report.count(CookStatus::UpToDate), report.assets.len());
+    assert_eq!((ENCOUNTER_READINGS.get(), CUE_READINGS.get()), (1, 2));
+
+    // The chirp's cue starts looping: the zone cooks again for it, and refuses.
     tree.write_at(&chirp, cue(true).as_bytes());
     let text = chain(&tree.try_cook(false).expect_err("a looped scatterer's cue"));
     assert!(text.contains("`sounds.scatterers[0].cue`"), "`{text}`");

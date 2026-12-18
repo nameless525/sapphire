@@ -7581,6 +7581,27 @@ mod water {
         assert_eq!(DEBUG_VIEW.get(), DebugView::Off);
     }
 
+    #[test]
+    fn a_water_probe_keeps_the_exact_body_name_in_both_paths() {
+        let dir = TestDir::new("water_name");
+        let shore = Shore::new(&dir.0);
+        let text = ZONE.replace("brook", r"po\nd");
+        fs::write(&shore.zone, &text).expect("written");
+        let mut editor = water_cook::editor(&shore);
+        let place = r#"PlaceWaterProbe(body: "po\nd", at: (14.0, 3.0, 14.0))"#;
+        run(&mut editor, &dir, place);
+        let edited = text_of(&editor);
+        let zone = ZoneDocument::from_ron(&edited).expect("a zone");
+        assert_eq!(zone.water[0].probe, None);
+        assert_eq!(zone.water[1].probe.as_deref(), Some("po\nd probe"));
+        assert_eq!(zone.reflections[1].name, "po\nd probe");
+        assert_eq!(editor.selection()[0].path.to_string(), "reflections[\"po\nd probe\"]");
+        assert!(refused(&mut editor, place).contains("already"));
+        assert_eq!(text_of(&editor), edited);
+        run(&mut editor, &dir, "Undo");
+        assert_eq!(text_of(&editor), text);
+    }
+
     /// A body that names a probe, and one the zone hasn't, are refused one of their own, saying why.
     #[test]
     fn a_probe_is_placed_only_for_a_body_the_cook_places_one_for() {

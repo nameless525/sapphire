@@ -34,6 +34,7 @@ use sapphire_zone::{WaterBody, WaterShape, ZoneDocument};
 
 use super::Editor;
 use crate::commands::{Command, Picked};
+use crate::markers::{ObjectKind, keyed};
 use crate::water::{
     RiverMarks, RiversRead, VIEWS, direction, heading, probe_literal, probe_name, view_named,
 };
@@ -132,7 +133,7 @@ impl Editor {
             return;
         }
         let reflections: PropertyPath = "reflections".parse().expect("a path");
-        let named: PropertyPath = format!("water[{name:?}].probe").parse().expect("a path");
+        let named = keyed(ObjectKind::WaterProbe, name);
         let result = edit_with_colliders(&mut self.documents, id, PLACE_PROBE, |document| {
             let zone = document.as_any_mut().downcast_mut::<Document<ZoneDocument>>();
             let zone = zone.ok_or_else(|| Refused::ReadOnly("it isn't a zone".to_owned()))?;
@@ -146,14 +147,14 @@ impl Editor {
             }
             let place = value.reflections.len();
             zone.insert_literal(PLACE_PROBE, &reflections, place, &literal)?;
-            zone.set_text(PLACE_PROBE, &named, &format!("Some({:?})", probe_name(name)))
+            zone.set(PLACE_PROBE, &named, &Some(probe_name(name)))
         });
         let placed = result.is_ok();
         self.after_property_edit(Some(id), result.map(|_| ()).map_err(|error| error.to_string()));
         if placed && let Some(path) = self.documents.path(id).map(Path::to_owned) {
             self.act(Command::SelectObjects(vec![Picked {
                 document: path,
-                path: format!("reflections[{:?}]", probe_name(name)),
+                path: keyed(ObjectKind::ReflectionProbe, &probe_name(name)).to_string(),
             }]));
         }
     }
@@ -213,12 +214,9 @@ impl Editor {
         }
         ui.label(RichText::new("Bodies").strong());
         for body in &bodies {
-            let key = format!("water[{:?}]", body.name);
-            let held = key.parse::<PropertyPath>().ok();
-            let selected = self
-                .selection
-                .iter()
-                .any(|object| object.document == zone && Some(&object.path) == held.as_ref());
+            let held = keyed(ObjectKind::WaterBody, &body.name);
+            let key = held.to_string();
+            let selected = self.selection.iter().any(|object| object.document == zone && object.path == held);
             let kind = match body.shape {
                 WaterShape::Lake { .. } => "lake",
                 WaterShape::River { .. } => "river",
@@ -321,7 +319,10 @@ impl Editor {
         match (&body.probe, body.placed_probe()) {
             (Some(name), _) => {
                 if ui.button(format!("Reflects the probe {name}: select it")).clicked() {
-                    let picked = Picked { document: path.to_owned(), path: format!("reflections[{name:?}]") };
+                    let picked = Picked {
+                        document: path.to_owned(),
+                        path: keyed(ObjectKind::ReflectionProbe, name).to_string(),
+                    };
                     asked.push(Command::SelectObjects(vec![picked]));
                 }
             }

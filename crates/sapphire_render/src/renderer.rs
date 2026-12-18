@@ -4891,7 +4891,9 @@ impl Renderer {
         self.pending_settle |= std::mem::take(&mut self.settle_asked);
         // The shelter's map when the stage hands a new one (M6 W6), which the world's group 0 binds and the
         // frame's constants place (M6 W7), and the rain on surfaces.
-        if self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref()) {
+        let shelter_changed =
+            self.shelter.prepare(&self.device, &self.queue, packet.precipitation.shelter.as_ref());
+        if shelter_changed {
             self.rebuild_frame_bind_groups();
         }
         let rain = self.settings.rain_surfaces.uniform(&packet.precipitation);
@@ -5116,7 +5118,13 @@ impl Renderer {
         // camera under water none falls, the rain over the surface seen from below dropped with the rest (M6 H6b);
         // and the water's map when the stage hands a new one, which ends drops at the surface.
         let water = packet.precipitation.water.as_ref().filter(|_| self.settings.precipitation.water);
-        self.water_heights.prepare(&self.device, &self.queue, water);
+        let water_changed = self.water_heights.prepare(&self.device, &self.queue, water);
+        if (shelter_changed || water_changed)
+            && let Some(draw) = &mut self.precipitation
+        {
+            // Release the old views even on a frame that prepares but never records the pass.
+            draw.skip();
+        }
         let eye = packet.main_view().map(|view| view.camera.position);
         let submerged = self.settings.precipitation.water
             && packet.underwater.as_ref().zip(eye).is_some_and(|(water, eye)| eye.y < water.surface_y);
@@ -5150,7 +5158,11 @@ impl Renderer {
         }
         if let Some((camera, air)) = lit {
             self.checked_build(|renderer| renderer.make_froxels());
-            let lights = (self.stats.lights.drawn, self.lights.left_to_beams());
+            let lights = if self.settings.light_path == LightPath::Clustered {
+                (self.stats.lights.drawn, self.lights.left_to_beams())
+            } else {
+                (0, 0)
+            };
             let draw = self.froxels.as_mut().expect("made above");
             draw.prepare(&self.queue, camera.proj.w_axis.z, air, lights);
         } else if let Some(draw) = &mut self.froxels {

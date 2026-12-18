@@ -214,6 +214,7 @@ fn a_lamp_in_the_grid_lights_the_air_and_one_past_it_does_not() {
                 packet.lights.push(light);
             });
             assert_eq!(on.renderer.stats().froxels.passes, 2, "{what}: lit");
+            assert_eq!(on.renderer.stats().froxels.lights, 1, "the cluster input includes {what}");
             shown = shown.max(differing(&a.pixels, &b.pixels));
             // Added light: the lit frame is nowhere darker.
             for (a, b) in a.pixels.iter().zip(&b.pixels) {
@@ -226,6 +227,23 @@ fn a_lamp_in_the_grid_lights_the_air_and_one_past_it_does_not() {
             assert_eq!(shown, 0, "{what}: nothing");
         }
     }
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn per_object_lamps_do_not_count_as_clustered_fog_lights() {
+    let mut harness = Harness::new(RenderSettings {
+        light_path: sapphire_render::LightPath::PerObject,
+        ..froxel_settings()
+    });
+    harness.render(|packet| {
+        foggy(true)(packet);
+        packet.lights.push(lamp(Vec3::new(0.0, 0.3, -3.0), 3.0));
+    });
+    let stats = harness.renderer.stats();
+    assert_eq!(stats.lights.drawn, 1);
+    assert_eq!(stats.froxels.passes, 2);
+    assert_eq!((stats.froxels.lights, stats.froxels.left_to_beams), (0, 0));
 }
 
 /// The key light behind the wall: every froxel in front of it is shadowed, so the grid takes back the analytic

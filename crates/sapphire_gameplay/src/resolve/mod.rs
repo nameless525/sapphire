@@ -191,6 +191,8 @@ pub(crate) struct AppliedHit {
     /// The phases of the target's health it crossed (M3 B3): from the one the target was in, to the one
     /// it's in now. The same for none.
     pub(crate) phases: (u8, u8),
+    /// Only the winning reaction has a direction, even when it requests no displacement.
+    push: Option<Vec3>,
 }
 
 /// This step's applied hits, in the order they applied, for the rest of the step to read. Never grows
@@ -305,16 +307,19 @@ pub(crate) fn apply_hits(
         let outcome = fighter.take_hit(&attack, output.windows.armour, clock.0.now());
         let phases = cross_phases(&library, runner.set(), was, &fighter, &mut brain);
 
-        let strength_of = |hit: &AppliedHit| reaction_strength(hit.outcome, hit.attack.weight);
-        let same_target = applied.0.iter().filter(|hit| hit.event.target == event.target);
-        let stronger_this_step = same_target.map(strength_of).max().unwrap_or(0);
-        if reaction_strength(outcome, attack.weight) > stronger_this_step {
+        let winner = applied.0.iter_mut().find(|hit| hit.event.target == event.target && hit.push.is_some());
+        let strongest = winner.as_ref().map_or(0, |hit| reaction_strength(hit.outcome, hit.attack.weight));
+        let mut push = None;
+        if reaction_strength(outcome, attack.weight) > strongest {
+            if let Some(previous) = winner {
+                previous.push = None;
+            }
             let set = runner.set().and_then(|set| library.current(set)).and_then(MoveSet::fighter);
             if let Some(name) = set.and_then(|def| reaction(&def.reactions, outcome, attack.weight)) {
                 runner.force(name);
                 stats.reactions_forced += 1;
             }
-            fighter.start_slide(attack.knockback, push_direction(attacker_root, *target_root));
+            push = Some(push_direction(attacker_root, *target_root));
         }
 
         stats.hits_applied += 1;
@@ -324,12 +329,22 @@ pub(crate) fn apply_hits(
         if outcome == HitOutcome::Defeated {
             characters.fell(event.target);
         }
-        applied.0.push(AppliedHit { event: *event, attack, outcome, move_started_at, phases });
+        applied.0.push(AppliedHit { event: *event, attack, outcome, move_started_at, phases, push });
         // The attacker's meter fills for it (M3 Q3c), as the target's did as it took it.
         if let Some(attacker) = table.entity(event.attacker)
             && let Ok((_, mut attacker, ..)) = targets.get_mut(attacker)
         {
             attacker.landed_a_hit();
+        }
+    }
+    // A stationary winner leaves an earlier step's slide alone. Defer each push until the
+    // winner is known so a weaker hit this step cannot replace that slide.
+    for hit in &applied.0 {
+        if let Some(direction) = hit.push
+            && let Some(entity) = table.entity(hit.event.target)
+            && let Ok((_, mut fighter, ..)) = targets.get_mut(entity)
+        {
+            fighter.start_slide(hit.attack.knockback, direction);
         }
     }
 }

@@ -796,6 +796,30 @@ fn a_stronger_outcome_later_in_a_step_takes_over() {
 }
 
 #[test]
+fn only_the_strongest_hit_of_the_step_sets_the_push_in_either_order() {
+    for push in [false, true] {
+        for slam_first in [false, true] {
+            let set = if push { moves() } else { moves_with("knockback: (distance: 2.0, ticks: 16),", "") };
+            let (mut sim, spawn) = world_of(set);
+            let side = ActorSpawn { position: Vec3::new(1.0, 0.0, 1.0), yaw: -FRAC_PI_2, ..spawn };
+            let (slam, poke) = if slam_first {
+                (sim.spawn(spawn).unwrap(), sim.spawn(side).unwrap())
+            } else {
+                let poke = sim.spawn(side).unwrap();
+                (sim.spawn(spawn).unwrap(), poke)
+            };
+            let target = sim.spawn(ActorSpawn { position: Vec3::Z, ..spawn }).unwrap();
+            sim.step(&press_all(&[(slam, Buttons::SWAP), (poke, Buttons::LIGHT)]));
+            idle(&mut sim, 3);
+            assert_eq!(fighter(&sim, target).health(), 50);
+            assert_eq!(playing(&sim, target), Some(name("down")));
+            idle(&mut sim, 40);
+            assert_near(position(&sim, target), if push { Vec3::Z * 3.0 } else { Vec3::Z });
+        }
+    }
+}
+
+#[test]
 fn reactions_go_by_a_hits_weight() {
     for (buttons, reaction) in
         [(Buttons::LIGHT, "flinch"), (Buttons::HEAVY, "stagger"), (Buttons::SWAP, "down")]

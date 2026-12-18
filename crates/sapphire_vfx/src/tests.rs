@@ -1439,9 +1439,9 @@ fn a_stateless_effect_lasts_until_its_last_particle_could() {
         }
         None
     };
-    // Its delay, 15 ticks, its half second of births, 30, and its longest life, 60.
+    // Its delay, 15 ticks, its fifteenth birth at tick 28, and its longest life, 60.
     assert!(
-        lasts("rate", None).is_some_and(|ticks| (104..=106).contains(&ticks)),
+        lasts("rate", None).is_some_and(|ticks| (103..=104).contains(&ticks)),
         "{:?}",
         lasts("rate", None)
     );
@@ -1917,5 +1917,26 @@ fn a_finite_rate_owes_its_whole_births_across_tick_rates_and_drops() {
                 assert_eq!(u64::from(stats.particles) + stats.dropped_particles, expected);
             }
         }
+    }
+}
+
+#[test]
+fn a_stateless_burst_releases_its_place_after_one_life() {
+    for delay in [0.0, 0.5] {
+        let mut effect = burst(1);
+        effect.emitters[0].sim = Sim::Stateless;
+        effect.emitters[0].delay = delay;
+        let mut world = world_of(vec![effect], VfxBudget { max_effects: 1, ..VfxBudget::DESKTOP_LOW });
+        let handle = world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+        world.advance(&ALL_RUN);
+        assert!(!world.has_room());
+        if delay > 0.0 {
+            world.stop(handle);
+            world.advance(&ALL_RUN);
+        } else {
+            world.advance(&OwnerSteps { world: 1.0, owners: &[] });
+        }
+        assert!(world.has_room());
+        assert!(frame_of(&mut world).stateless.is_empty());
     }
 }

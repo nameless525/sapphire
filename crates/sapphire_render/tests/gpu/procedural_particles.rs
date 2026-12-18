@@ -90,6 +90,14 @@ fn emitters() -> Vec<(&'static str, StatelessEmitter, [StatelessEmitter; 2])> {
     let all = [
         ("point burst", base),
         (
+            "last repeat",
+            StatelessParams {
+                spawn: StatelessSpawn::Repeat { count: 1, interval: 0.01, times: 31 },
+                lifetime: (0.015, 0.015),
+                ..base
+            },
+        ),
+        (
             "sphere with drag",
             StatelessParams { source: StatelessSource::Sphere { radius: 1.5 }, drag: 2.5, ..base },
         ),
@@ -186,7 +194,7 @@ fn instances() -> Vec<StatelessInstance> {
 }
 
 /// The ages: at the start, through the first lives, and well into an endless emitter's cycles.
-const AGES: [f32; 9] = [0.0, 0.05, 0.37, 0.9, 1.61, 2.48, 3.3, 7.77, 31.4];
+const AGES: [f32; 10] = [0.0, 0.05, 0.3125, 0.37, 0.9, 1.61, 2.48, 3.3, 7.77, 31.4];
 
 /// The late ages, where the include runs once an endless emitter's age has wrapped: the wrapped motes' (whose
 /// wrap is 640 s, as the cone's and the disc's are) just under twice its wrap, and an hour and a half wrapped.

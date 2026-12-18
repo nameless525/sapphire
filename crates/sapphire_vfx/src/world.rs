@@ -230,6 +230,11 @@ struct Slot {
 }
 
 impl Slot {
+    /// Delay is local even when a placement draws its endless particles on the world clock.
+    fn never_draws(&self, emitter: &StatelessEmitter) -> bool {
+        (self.stopped && self.stopped_at <= emitter.delay()) || (self.history_ended && emitter.is_endless())
+    }
+
     /// Read both times on the same clock and wrap them together before testing the last live particle.
     fn stateless_age(&self, emitter: &StatelessEmitter, clock: f64, back: f32) -> (f32, Option<f32>) {
         if self.world_aged && emitter.is_endless() {
@@ -1867,7 +1872,7 @@ impl VfxWorld {
             for (place, &entry) in places.iter().enumerate().filter(|&(_, &entry)| entry != NOT_STATELESS) {
                 let emitter = &stateless[usize::from(entry)];
                 // Delay is local even for a late placement drawing the world's history.
-                if slot.age - back < emitter.delay() || (slot.history_ended && emitter.is_endless()) {
+                if slot.age - back < emitter.delay() || slot.never_draws(emitter) {
                     continue;
                 }
                 let (age, stop) = slot.stateless_age(emitter, clock, back);
@@ -2378,7 +2383,7 @@ fn meshes_done(effect: &Effect, slot: &Slot) -> bool {
 /// endless one plays until it's stopped. Allocates nothing.
 fn stateless_done(effect: &Effect, slot: &Slot, clock: f64) -> bool {
     effect.emitters.iter().filter_map(EmitterDesc::stateless).all(|form| {
-        if slot.history_ended && form.is_endless() {
+        if slot.never_draws(&form) {
             return true;
         }
         let (age, stop) = slot.stateless_age(&form, clock, 0.0);

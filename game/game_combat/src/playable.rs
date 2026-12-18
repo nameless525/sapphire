@@ -152,14 +152,19 @@ pub(crate) mod tests {
         let moves =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/combat/player/player.moves.ron");
         let moves = std::fs::read_to_string(moves).expect("the player's moves");
-        let [x, y, z] = held.offset;
-        let offset = format!("offset: ({x}, {y}, {z})");
-        let [x, y, z, w] = held.rotation;
-        let rotation = format!("rotation: ({x}, {y}, {z}, {w})");
-        let paths = moves.matches("follows: Bone(\"RightHand\")").count();
+        let document = sapphire_moves::MoveSetDocument::parse(&moves).expect("reads");
+        let mut paths = 0;
+        for action in document.moves {
+            let Some(clip) = action.motion.clip else { continue };
+            for path in clip.paths {
+                if matches!(path.follows, sapphire_moves::Follows::Bone(name) if name == "RightHand") {
+                    assert_eq!(path.offset, held.offset, "{} offset", action.name);
+                    assert_eq!(path.rotation, held.rotation, "{} rotation", action.name);
+                    paths += 1;
+                }
+            }
+        }
         assert_eq!(paths, 7, "one for each attack, the assist and the ultimate");
-        assert_eq!(moves.matches(&offset).count(), paths, "{offset}");
-        assert_eq!(moves.matches(&rotation).count(), paths, "{rotation}");
     }
 
     /// The hand's joint carries the mesh's middle out along the blade.

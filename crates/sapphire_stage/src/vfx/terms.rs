@@ -48,7 +48,13 @@ pub fn lay_placeholder_terms(library: &mut EffectLibrary) -> usize {
 /// Lays banded light on the shipped `petal_burst`'s petals (M6 N7), the `mesh-particles` show's: mesh particles in
 /// the key light's painted bands by each face. `false`, changing nothing, if the library has no such emitter.
 pub fn lay_banded_petals(library: &mut EffectLibrary) -> bool {
-    library.find("petal_burst").is_some_and(|petals| library.set_look(petals, 0, Light::Banded, None))
+    let Some(id) = library.find("petal_burst") else { return false };
+    let Some(index) = library.effect(id).and_then(|effect| {
+        effect.emitters.iter().position(|emitter| emitter.name == "petals" && emitter.render.is_mesh())
+    }) else {
+        return false;
+    };
+    library.set_look(id, index, Light::Banded, None)
 }
 
 /// How much bigger the `banded-dust` show's puffs are than the shipped ones, and how much of them shows at their
@@ -58,9 +64,6 @@ const SHOWN_DUST: (f32, f32) = (3.0, 0.9);
 /// Lays banded light on the shipped dust's puffs, on ones as they ship, grown by [`SHOWN_DUST`] so the bands read:
 /// whether it found them and they took it.
 pub fn lay_banded_dust(library: &mut EffectLibrary) -> bool {
-    if !lay(library, DUST, None) {
-        return false;
-    }
     let mut effects = library.effects().to_vec();
     let puffs = effects
         .iter_mut()
@@ -75,13 +78,12 @@ pub fn lay_banded_dust(library: &mut EffectLibrary) -> bool {
             *alpha *= shown / most;
         }
     }
-    match EffectLibrary::new(effects) {
-        Ok(grown) => {
-            *library = grown;
-            true
-        }
-        Err(_) => false,
+    let Ok(mut grown) = EffectLibrary::new(effects) else { return false };
+    if !lay(&mut grown, DUST, None) {
+        return false;
     }
+    *library = grown;
+    true
 }
 
 /// How much of a banded strip is light over what's behind it (`EmitterDesc::additive`), at most: lit, a strip is a
@@ -217,6 +219,34 @@ mod tests {
             assert!(laid.set_look(id, place.expect("an emitter"), light, step));
         }
         assert_eq!(laid, shipped);
+    }
+
+    #[test]
+    fn banded_petals_select_the_named_mesh_and_leave_other_emitters_alone() {
+        let shipped = EffectLibrary::default_effects();
+        let mut effects = shipped.effects().to_vec();
+        let petals = effects.iter_mut().find(|effect| effect.name == "petal_burst").unwrap();
+        let mut flash = emitter(&shipped, "dust_puff", "puff").clone();
+        flash.name = "flash".into();
+        petals.emitters.insert(0, flash.clone());
+        let mut laid = EffectLibrary::new(effects.clone()).unwrap();
+        assert!(lay_banded_petals(&mut laid));
+        assert_eq!(emitter(&laid, "petal_burst", "flash"), &flash);
+        assert_eq!(emitter(&laid, "petal_burst", "petals").light, Light::Banded);
+        effects.iter_mut().find(|effect| effect.name == "petal_burst").unwrap().emitters.remove(1);
+        let mut absent = EffectLibrary::new(effects).unwrap();
+        assert!(!lay_banded_petals(&mut absent));
+        assert_eq!(emitter(&absent, "petal_burst", "flash"), &flash);
+    }
+
+    #[test]
+    fn an_oversize_dust_puff_keeps_its_original_light() {
+        let mut effects = EffectLibrary::default_effects().effects().to_vec();
+        let dust = effects.iter_mut().find(|effect| effect.name == DUST.0).unwrap();
+        dust.emitters.iter_mut().find(|emitter| emitter.name == DUST.1).unwrap().size_scale.1 = f32::MAX;
+        let mut library = EffectLibrary::new(effects.clone()).unwrap();
+        assert!(!lay_banded_dust(&mut library));
+        assert_eq!(library.effects(), effects);
     }
 
     #[test]

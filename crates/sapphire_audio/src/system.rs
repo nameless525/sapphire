@@ -578,6 +578,8 @@ struct Voice {
     cue: AssetId,
     sound: AssetId,
     place: Place,
+    /// Index in the current emitter list, refreshed after each change to that list.
+    emitter_slot: Option<u16>,
     /// The cue's priority: higher keeps a real voice first.
     priority: u8,
     /// Its voice group, by place in the mix's groups.
@@ -1563,9 +1565,12 @@ impl<B: AudioBackend> AudioSystem<B> {
         }
         self.advance_voices(frame.dt, state);
         self.sync_stingers();
-        self.track_emitters(frame.emitters);
-        self.follow_occlusion(frame.dt);
-        self.end_loops_left_behind();
+        // A suspended frame need not report emitters. Resume from the next live report.
+        if state != DeviceState::Suspended {
+            self.track_emitters(frame.emitters);
+            self.follow_occlusion(frame.dt);
+            self.end_loops_left_behind();
+        }
         self.advance_speech();
         self.step_mix(frame);
         self.follow_room(&frame.rooms, &frame.listener);
@@ -1802,6 +1807,20 @@ impl<B: AudioBackend> AudioSystem<B> {
                 self.emitters.push(Tracked::reported(emitter, occlusion_of(&emitter)));
             }
         }
+        for voice in &mut self.voices {
+            if let Place::On(id) = voice.place {
+                voice.emitter_slot = Self::emitter_slot(&self.emitters, id);
+            }
+        }
+    }
+
+    fn emitter_slot(emitters: &[Tracked], id: EmitterId) -> Option<u16> {
+        const { assert!(MAX_EMITTERS <= u16::MAX as usize) };
+        emitters.iter().position(|tracked| tracked.emitter.id == id).map(|index| index as u16)
+    }
+
+    fn tracked(&self, voice: &Voice) -> Option<&Tracked> {
+        voice.emitter_slot.map(|slot| &self.emitters[usize::from(slot)])
     }
 
     /// Moves each emitter's heard occlusion toward what was measured (M6 U6), `dt` real seconds on: by the mix's
@@ -1810,10 +1829,12 @@ impl<B: AudioBackend> AudioSystem<B> {
     fn follow_occlusion(&mut self, dt: f32) {
         let Some(curve) = self.occlusion else { return };
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
-        let voices = &self.voices;
-        for tracked in &mut self.emitters {
+        let mut sounding = [false; MAX_EMITTERS];
+        for slot in self.voices.iter().filter_map(|voice| voice.emitter_slot) {
+            sounding[usize::from(slot)] = true;
+        }
+        for (tracked, sounding) in self.emitters.iter_mut().zip(sounding) {
             let target = occlusion_of(&tracked.emitter);
-            let sounding = voices.iter().any(|voice| voice.place == Place::On(tracked.emitter.id));
             tracked.occlusion = if sounding { toward(&curve, tracked.occlusion, target, dt) } else { target };
         }
     }
@@ -1953,11 +1974,8 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// Ends each loop whose emitter this frame didn't report: it plays only while what makes it is there.
     fn end_loops_left_behind(&mut self) {
         for index in 0..self.voices.len() {
-            let (place, looped) = (self.voices[index].place, self.voices[index].looped);
-            let Place::On(id) = place else { continue };
-            let reported =
-                || self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.reported);
-            if looped && !reported() {
+            let voice = &self.voices[index];
+            if voice.looped && !self.tracked(voice).is_some_and(|tracked| tracked.reported) {
                 self.end_voice(index, STOP_FADE);
             }
         }
@@ -2063,11 +2081,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         match voice.place {
             Place::Flat => None,
             Place::At(position) => Some(position),
-            Place::On(id) => self
-                .emitters
-                .iter()
-                .find(|tracked| tracked.emitter.id == id)
-                .map(|tracked| tracked.emitter.position),
+            Place::On(_) => self.tracked(voice).map(|tracked| tracked.emitter.position),
         }
     }
 
@@ -2151,14 +2165,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         random: &mut impl CueRandom,
         speech: Option<bool>,
     ) -> Option<(VoiceId, AssetId)> {
-        let emitter = match request.target {
-            CueTarget::On(id) => self
-                .emitters
-                .iter()
-                .find(|tracked| tracked.emitter.id == id)
-                .map(|tracked| &tracked.emitter.parameters),
+        let emitter_slot = match request.target {
+            CueTarget::On(id) => Self::emitter_slot(&self.emitters, id),
             CueTarget::Flat | CueTarget::At(_) => None,
         };
+        let emitter = emitter_slot.map(|slot| &self.emitters[usize::from(slot)].emitter.parameters);
         let Some((cue, plan)) = self.cues.get_mut(&request.cue) else {
             self.count_unknown(|| format!("cue {} isn't loaded", request.cue));
             return None;
@@ -2193,6 +2204,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             cue: request.cue,
             sound: first.sound,
             place,
+            emitter_slot,
             priority: cue.priority,
             group: group.map(|group| group as u16),
             looped: cue.looped,
@@ -2220,7 +2232,7 @@ impl<B: AudioBackend> AudioSystem<B> {
         };
         let limit = cue.limit;
         if let Place::On(id) = place
-            && !self.emitters.iter().any(|tracked| tracked.emitter.id == id)
+            && emitter_slot.is_none()
         {
             self.count_unknown(|| format!("emitter {id:?} isn't in this frame"));
             return None;
@@ -2650,8 +2662,7 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     fn in_hitstop(&self, voice: &Voice) -> bool {
-        let Place::On(id) = voice.place else { return false };
-        self.emitters.iter().any(|tracked| tracked.emitter.id == id && tracked.emitter.hitstop)
+        self.tracked(voice).is_some_and(|tracked| tracked.emitter.hitstop)
     }
 
     fn playable_pitch(&self, voice: &Voice, pitch: f32) -> f32 {
@@ -2675,14 +2686,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             return voice.holds;
         }
         let Some((_, plan)) = self.cues.get(&voice.cue) else { return voice.holds };
-        let emitter = match voice.place {
-            Place::On(id) => self
-                .emitters
-                .iter()
-                .find(|tracked| tracked.emitter.id == id)
-                .map(|tracked| &tracked.emitter.parameters),
-            Place::Flat | Place::At(_) => None,
-        };
+        let emitter = self.tracked(voice).map(|tracked| &tracked.emitter.parameters);
         plan.follow(&voice.blends, &Inputs { emitter, frame: &self.parameters, start: &voice.asked })
     }
 
@@ -2709,9 +2713,7 @@ impl<B: AudioBackend> AudioSystem<B> {
             pan = side * inside;
         }
         // An emitter's share (M6 U7), a bed's fade at its edge.
-        if let Place::On(id) = voice.place
-            && let Some(tracked) = self.emitters.iter().find(|tracked| tracked.emitter.id == id)
-        {
+        if let Some(tracked) = self.tracked(voice) {
             gain_db = add_db(gain_db, tracked.emitter.share_db());
         }
         if let HitstopResponse::Duck(db) = voice.hitstop
@@ -2724,10 +2726,8 @@ impl<B: AudioBackend> AudioSystem<B> {
         // Only a voice on an emitter is occluded (M6 U6): one flat or at a point has nothing measured for it. The
         // lower of its cutoff and the curves' wins (M6 U4b).
         let mut low_pass_hz = followed.low_pass_hz;
-        if let (Some(curve), Place::On(id)) = (&self.occlusion, voice.place)
-            && let Some(occlusion) = self.heard_occlusion(id)
-        {
-            let (occluded_db, occluded_hz) = occluded(curve, occlusion);
+        if let (Some(curve), Some(tracked)) = (&self.occlusion, self.tracked(voice)) {
+            let (occluded_db, occluded_hz) = occluded(curve, tracked.occlusion);
             gain_db = add_db(gain_db, occluded_db);
             low_pass_hz = low_pass_hz.min(occluded_hz);
         }
@@ -4608,6 +4608,25 @@ mod tests {
         );
         assert!(system.speaking().is_some());
         assert_eq!((system.stats().voices, system.stats().dropped_voice_limit), (1, 1));
+    }
+
+    #[test]
+    fn a_suspended_loop_follows_its_emitter_when_the_list_compacts_on_resume() {
+        let mut system = system_with(Cue { looped: true, hitstop: HitstopResponse::Freeze, ..plain_cue() });
+        let mut rng = CueRng::new(1);
+        let here = [Emitter::new(EmitterId(999), Vec3::X, false), actor_at(Vec3::ZERO)];
+        system.update(&frame(&here, &play(CueTarget::On(ACTOR))), &mut rng);
+        system.set_interrupted(true);
+        system.update(&frame(&[], &[]), &mut rng);
+        assert!(system.has_voice(ACTOR));
+        system.set_interrupted(false);
+        let resumed = [Emitter { hitstop: true, ..here[1] }];
+        system.update(&frame(&resumed, &[]), &mut rng);
+        let calls = system.backend_mut().take_calls();
+        assert!(stopped(&calls).is_empty());
+        assert!(calls.contains(&MockCall::FreezeVoice { slot: VoiceSlot(0), frozen: true }));
+        system.update(&frame(&[], &[]), &mut rng);
+        assert_eq!(stopped(&system.backend_mut().take_calls()), [(VoiceSlot(0), STOP_FADE)]);
     }
 
     /// M6 U3: a loop plays on an emitter, round and round, and ends when the emitter goes.

@@ -221,10 +221,14 @@ impl Editor {
     /// current one last. The file is written at the end of each frame that kept a command, and when the editor
     /// goes, so a session that ends any way keeps its own: a kill loses at most the frame it came in.
     pub fn record_to(&mut self, path: PathBuf) {
+        // Reopen the followed zone just before its library, even when recording starts
+        // halfway through a session with several zones using that library.
+        let zone = self.followed_weather_zone().filter(|id| Some(*id) != self.current);
         let mut opened: Vec<PathBuf> = self
             .documents
             .ids()
-            .filter(|id| Some(*id) != self.current)
+            .filter(|id| Some(*id) != self.current && Some(*id) != zone)
+            .chain(zone)
             .chain(self.current)
             .filter_map(|id| self.documents.path(id).map(Path::to_owned))
             // A graph's layout opens with its graph, and alone is no kind to open.

@@ -3709,6 +3709,38 @@ mod panes {
         dir.write("w/weather_day.zone.ron", WEATHER_DAY)
     }
 
+    #[test]
+    fn weather_replay_follows_the_last_zone_even_without_pane_draws() {
+        for reverse in [false, true] {
+            let dir = TestDir::new("weather_pair");
+            let a = weather_day(&dir);
+            let b = dir.write(
+                "w/b.zone.ron",
+                &WEATHER_DAY.replace("\"rain\"", "\"storm\"").replace("peak", "ridge"),
+            );
+            let (first, second, stand, state) =
+                if reverse { (b, a, "peak", "rain") } else { (a, b, "ridge", "storm") };
+            let mut live = editor(&dir, Some(&first));
+            live.record_to(dir.0.join(format!("session{SCRIPT_SUFFIX}")));
+            live.weather_scrub().unwrap().unwrap();
+            live.run(Command::Open(second.clone())).unwrap();
+            live.weather_scrub().unwrap().unwrap();
+            run(&mut live, &dir, r#"Open("w/presets.weather.ron"), WeatherScrub(13.0)"#);
+            let drawn = live.weather_scrub().unwrap().unwrap();
+            assert_eq!(drawn.weather_state(), state);
+            let mut again = editor(&dir, None);
+            again.run_script(live.recorded().unwrap()).unwrap();
+            let replay = again.weather_scrub().unwrap().unwrap();
+            assert_eq!((replay.blend, replay.shares), (drawn.blend, drawn.shares));
+            assert_eq!(again.weather_capture(), live.weather_capture());
+            again.run(Command::WeatherStand(Some(stand.into()))).unwrap();
+            again.run(Command::WeatherStand(None)).unwrap();
+            again.run(Command::Open(second)).unwrap();
+            run(&mut again, &dir, r#"Close, Open("w/presets.weather.ron")"#);
+            assert_ne!(again.weather_scrub().unwrap().unwrap().weather_state(), state);
+        }
+    }
+
     /// The twin of a state picked on the weather pane: `WeatherState` scrubs it all day, and a name the library hasn't
     /// is refused.
     #[test]

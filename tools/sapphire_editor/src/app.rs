@@ -936,7 +936,10 @@ impl Editor {
         if self.current != Some(id) {
             // Playback belongs to the timeline we leave, even if no pass draws between commands.
             self.pause_timeline();
+            // Include a plan added while the previous zone was current.
+            self.follow_weather_zone();
             self.current = Some(id);
+            self.follow_weather_zone();
             // A press on the moves' panes is forgotten once another document is gone to, by the palette as by a click.
             if self.moves != Some(id) && self.pressed_pane.is_some_and(Pane::shows_the_moves) {
                 self.pressed_pane = None;
@@ -1157,6 +1160,7 @@ impl Editor {
             self.current = self.moves.or(by_hand).or_else(|| self.documents.ids().next());
             self.link.clear_push();
         }
+        self.follow_weather_zone();
     }
 
     /// Says what a look at the files found, of anything that isn't shown already.

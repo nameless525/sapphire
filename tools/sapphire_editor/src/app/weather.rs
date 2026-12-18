@@ -105,10 +105,30 @@ impl Editor {
         self.weather.keys.dragging.is_some()
     }
 
+    /// Selecting a zone is a command. Rendering the pane must never affect a recording.
+    pub(super) fn follow_weather_zone(&mut self) {
+        if let Some(id) = self.current
+            && self
+                .documents
+                .get::<ZoneDocument>(id)
+                .and_then(Document::last_good)
+                .is_some_and(|zone| zone.weather_plan.is_some())
+        {
+            self.weather.zone = Some(id);
+        }
+        if self.weather.zone.is_some_and(|id| self.documents.path(id).is_none()) {
+            self.weather.zone = None;
+        }
+    }
+
+    pub(super) fn followed_weather_zone(&self) -> Option<AssetId> {
+        self.weather.zone
+    }
+
     /// The library the pane works on and the zone whose plan names it: with a library current, it and the zone the
     /// pane followed if that still names it, else the first open zone that does; with a zone current whose plan names
     /// a library, that zone and its library, open or not.
-    fn weather_pair(&mut self) -> Option<Pair> {
+    fn weather_pair(&self) -> Option<Pair> {
         let current = self.current?;
         let library_of = |documents: &sapphire_document::DocumentSet, zone: AssetId| -> Option<PathBuf> {
             let plan = documents.get::<ZoneDocument>(zone)?.last_good()?.weather_plan.as_ref()?;
@@ -122,11 +142,9 @@ impl Editor {
                 .zone
                 .filter(|zone| names(*zone))
                 .or_else(|| self.documents.ids().find(|zone| names(*zone)));
-            self.weather.zone = zone;
             return Some(Pair { library: (path, Some(current)), zone });
         }
         let path = library_of(&self.documents, current)?;
-        self.weather.zone = Some(current);
         let open = self.documents.ids().find(|id| {
             self.documents.get::<WeatherDocument>(*id).is_some()
                 && self.documents.path(*id).is_some_and(|open| normal(open) == path)
@@ -163,6 +181,10 @@ impl Editor {
                 (Err(why), Some(_)) => Err(why.clone()),
                 (_, None) => Ok(None),
             };
+            // Two different zones or libraries can have identical revision numbers.
+            if self.weather.read.as_ref().is_some_and(|read| read.pair != pair) {
+                self.weather.shown = None;
+            }
             self.weather.read = Some(Read { pair, revisions, states, setup });
         }
         self.weather.read.as_ref().expect("just read")

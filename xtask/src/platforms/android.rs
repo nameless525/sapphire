@@ -157,7 +157,8 @@ pub fn package(
         library: library_file(app),
         key,
     };
-    let checked = aab::check(&aab, &expected, &tools, &work_dir.join("checks"))?;
+    let assets = work_dir.join("gen").join(GradleTask::BundleRelease.variant()).join("assets");
+    let checked = aab::check(&aab, &expected, &tools, &work_dir.join("checks"), &assets)?;
     Ok(Packaged { aab, library, lint: gradle.dir().join(LINT_REPORT), checked })
 }
 

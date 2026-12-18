@@ -66,6 +66,7 @@ impl Key {
 }
 
 /// What the bundle must say it is: the app xtask built.
+#[derive(Clone)]
 pub struct Expected<'a> {
     pub package: &'a str,
     pub version_code: u32,
@@ -131,7 +132,7 @@ impl Tools {
 pub struct Checked {
     /// The APKs Play would serve, as `build-apks --local-testing` made them.
     pub apks: PathBuf,
-    /// `aapt2 dump badging` of the base APK.
+    /// `aapt2 dump badging` of each variant’s base and ABI splits.
     pub badging: String,
     pub key: Key,
     pub certificate: Certificate,
@@ -157,7 +158,13 @@ impl Checked {
 }
 
 /// Checks `aab` against `expected` with `tools`, working in `work`.
-pub fn check(aab: &Path, expected: &Expected<'_>, tools: &Tools, work: &Path) -> anyhow::Result<Checked> {
+pub fn check(
+    aab: &Path,
+    expected: &Expected<'_>,
+    tools: &Tools,
+    work: &Path,
+    assets: &Path,
+) -> anyhow::Result<Checked> {
     workspace::remove_dir_if_exists(work)?;
     fs::create_dir_all(work).with_context(|| format!("failed to create {}", work.display()))?;
 
@@ -205,19 +212,18 @@ pub fn check(aab: &Path, expected: &Expected<'_>, tools: &Tools, work: &Path) ->
         quiet(tools.build_tool("zipalign").args(["-c", "-P", "16", "4"]).arg(splits.join(name)))
             .with_context(|| format!("{name} isn't aligned for 16 KB pages"))?;
     }
-    let abi_split = format!("base-{}.apk", expected.abi.replace('-', "_"));
-    ensure!(names.contains(&abi_split), "no {abi_split} among {}'s splits: {names:?}", apks.display());
-    let dump = |name: &str| {
-        workspace::output(tools.build_tool("aapt2").args(["dump", "badging"]).arg(splits.join(name)))
-    };
-    let badging = dump("base-master.apk")?;
-    Badging::parse(&badging)?.check(expected).context("in base-master.apk's badging")?;
-    let native = Badging::parse(&dump(&abi_split)?)?.native_code;
-    ensure!(
-        native == [expected.abi],
-        "{abi_split} holds native code for {native:?}, not just {}",
-        expected.abi
-    );
+    let variants = workspace::output(
+        Command::new(&tools.java)
+            .arg("-cp")
+            .arg(&tools.classpath)
+            .arg(workspace::root().join("platform/android/BundleInventory.java"))
+            .arg(assets)
+            .arg(aab)
+            .arg(&unpacked),
+    )?;
+    let badging = check_variants(&variants, expected, |name| {
+        workspace::output(tools.build_tool("aapt2").args(["dump", "badging"]).arg(unpacked.join(name)))
+    })?;
     eprintln!(
         "checked {}: {} APKs, all aligned for 16 KB pages, {}–{} bytes to download; badging as built",
         apks.display(),
@@ -236,6 +242,33 @@ pub fn check(aab: &Path, expected: &Expected<'_>, tools: &Tools, work: &Path) ->
         expected.key.name()
     );
     Ok(Checked { apks, badging, key: expected.key, certificate, download, symbols })
+}
+
+/// One row per variant from bundletool's table of contents. Targeting can partition the SDK
+/// range above the manifest minimum, but the lowest installable variant must still reach it.
+fn check_variants(
+    variants: &str,
+    expected: &Expected<'_>,
+    dump: impl Fn(&str) -> anyhow::Result<String>,
+) -> anyhow::Result<String> {
+    let mut floor = u32::MAX;
+    let mut evidence = String::new();
+    for row in variants.lines() {
+        let fields: Vec<_> = row.split_whitespace().collect();
+        let [sdk, master, native] = fields[..] else { bail!("invalid APK variant: {row}") };
+        let mut variant = expected.clone();
+        variant.min_sdk = expected.min_sdk.max(sdk.parse()?);
+        floor = floor.min(variant.min_sdk);
+        for path in [master, native] {
+            let text = dump(path)?;
+            let badging = Badging::parse(&text).with_context(|| format!("reading {path}"))?;
+            if path == master { badging.check(&variant) } else { badging.check_native(&variant) }
+                .with_context(|| format!("in {path}'s badging"))?;
+            evidence.push_str(&format!("--- {path} ---\n{text}\n"));
+        }
+    }
+    ensure!(floor == expected.min_sdk, "no APK variant targets minimum SDK {}", expected.min_sdk);
+    Ok(evidence)
 }
 
 /// Only this command needs English field names, even when the JDK defaults to another locale.
@@ -285,7 +318,13 @@ fn check_contents<'a>(
         "BUNDLE-METADATA/com.android.tools.build.debugsymbols/{}/{}.dbg",
         expected.abi, expected.library
     );
-    let (mut has_library, mut has_symbols, mut has_content) = (false, false, false);
+    let (mut has_library, mut has_symbols) = (false, false);
+    let mut required = std::collections::BTreeSet::from([
+        "assets/NOTICES.txt",
+        "assets/content/NOTICES.txt",
+        "assets/content/release.smanifest",
+        "assets/content/shared.spack",
+    ]);
     for entry in entries.filter(|entry| !entry.ends_with('/')) {
         let (top, rest) = entry.split_once('/').unwrap_or((entry, ""));
         match top {
@@ -297,7 +336,7 @@ fn check_contents<'a>(
                     );
                     has_library = true;
                 }
-                has_content |= rest.starts_with("assets/content/");
+                required.remove(rest);
             }
             "BUNDLE-METADATA" => has_symbols |= entry == symbols,
             "META-INF" | "BundleConfig.pb" => {}
@@ -305,7 +344,7 @@ fn check_contents<'a>(
         }
     }
     ensure!(has_library, "the bundle has no {library}");
-    ensure!(has_content, "the bundle's base has no cook under assets/content/");
+    ensure!(required.is_empty(), "the bundle is missing {required:?}");
     ensure!(has_symbols, "the bundle carries no {symbols}: is AGP's debugSymbolLevel set?");
     Ok(symbols)
 }
@@ -421,6 +460,26 @@ impl Badging {
         Ok(badging)
     }
 
+    fn check_native(&self, expected: &Expected<'_>) -> anyhow::Result<()> {
+        ensure!(
+            self.native_code == [expected.abi],
+            "expected only {}, found {:?}",
+            expected.abi,
+            self.native_code
+        );
+        ensure!(
+            self.package == expected.package && self.version_code == expected.version_code.to_string(),
+            "wrong package or versionCode"
+        );
+        ensure!(
+            self.version_name.is_empty() || self.version_name == expected.version_name,
+            "wrong versionName"
+        );
+        ensure!(self.min_sdk == expected.min_sdk.to_string(), "wrong minSdkVersion");
+        ensure!(!self.debuggable, "debuggable ABI split");
+        Ok(())
+    }
+
     fn check(&self, expected: &Expected<'_>) -> anyhow::Result<()> {
         let pairs: [(&str, &str, String); 5] = [
             ("package", &self.package, expected.package.to_owned()),
@@ -514,7 +573,10 @@ mod tests {
         BUNDLE-METADATA/com.android.tools.build.debugsymbols/arm64-v8a/libgame_app.so.dbg\n\
         base/manifest/AndroidManifest.xml\n\
         base/assets/content/\n\
-        base/assets/content/core.spack\n\
+        base/assets/content/shared.spack\n\
+        base/assets/content/release.smanifest\n\
+        base/assets/content/NOTICES.txt\n\
+        base/assets/NOTICES.txt\n\
         base/dex/classes.dex\n\
         base/lib/arm64-v8a/libgame_app.so\n\
         META-INF/MANIFEST.MF\n";
@@ -540,7 +602,9 @@ mod tests {
             ENTRIES.lines().filter(|line| !line.starts_with("BUNDLE")).collect::<Vec<_>>().join("\n"),
             "debugSymbolLevel",
         );
-        fails(ENTRIES.replace("base/assets/content/core.spack\n", ""), "no cook");
+        for asset in ENTRIES.lines().filter(|path| path.starts_with("base/assets/") && !path.ends_with('/')) {
+            fails(ENTRIES.replace(&format!("{asset}\n"), ""), asset.strip_prefix("base/").unwrap());
+        }
         fails(format!("{ENTRIES}base/lib/x86_64/libgame_app.so\n"), "only library");
         fails(format!("{ENTRIES}content/assets/content/a.spack\n"), "one module");
     }
@@ -637,6 +701,44 @@ mod tests {
         );
         assert_eq!(split.unwrap().native_code, ["arm64-v8a"]);
         assert!(Badging::parse("nothing here").is_err());
+    }
+
+    #[test]
+    fn checks_every_sdk_variant_and_keeps_its_evidence() {
+        let first = "21 splits/base-master.apk splits/base-arm64_v8a.apk";
+        let second = "32 splits/base-master_2.apk splits/base-arm64_v8a_2.apk";
+        let both = format!("{first}\n{second}\n");
+        let dump = |path: &str| {
+            let mut text = if path.contains("master") {
+                BADGING.to_owned()
+            } else {
+                format!("{}\nminSdkVersion:'29'\nnative-code: 'arm64-v8a'\n", BADGING.lines().next().unwrap())
+            };
+            if path.contains("_2") {
+                text = text.replace("'29'", "'32'");
+            }
+            Ok(text)
+        };
+        check_variants(first, &expected(), dump).unwrap();
+        assert!(check_variants(second, &expected(), dump).is_err());
+        let report = check_variants(&both, &expected(), dump).unwrap();
+        for path in ["base-master.apk", "base-master_2.apk", "base-arm64_v8a.apk", "base-arm64_v8a_2.apk"] {
+            assert!(report.contains(path));
+        }
+        for (path, before, after) in [
+            ("base-master_2.apk", "'32'", "'29'"),
+            ("base-master_2.apk", "GameActivity", "OtherActivity"),
+            ("base-master_2.apk", "4198400", "4194304"),
+            ("base-master_2.apk", "main", "application-debuggable"),
+            ("base-arm64_v8a_2.apk", "arm64-v8a", "x86"),
+        ] {
+            let err = check_variants(&both, &expected(), |name| {
+                let text = dump(name)?;
+                Ok(if name.ends_with(path) { text.replace(before, after) } else { text })
+            })
+            .unwrap_err();
+            assert!(err.to_string().contains(path), "{err}");
+        }
     }
 
     #[test]

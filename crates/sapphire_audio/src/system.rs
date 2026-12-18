@@ -1146,14 +1146,27 @@ impl<B: AudioBackend> AudioSystem<B> {
     /// new levels, its phase taken again from the new version at the next request. Where they can't, it ends over its
     /// fade, as a stop does, and the next request starts the new one at its phase once the old one's stems allow: a
     /// few frames for a readied segment's rings, up to its fade and 75 ms mid-transition. What it did, for a tool to
-    /// say.
+    /// say. Invalid documents leave the current version playing and return [`ScoreAdded::Rejected`].
     pub fn add_score(&mut self, id: AssetId, score: Score) -> ScoreAdded {
+        self.try_add_score(id, score).unwrap_or_else(|error| {
+            tracing::warn!(target: LOG_TARGET, score = %id, %error, "invalid score");
+            ScoreAdded::Rejected
+        })
+    }
+
+    /// Like [`Self::add_score`], returning the document error directly on invalid input.
+    pub fn try_add_score(
+        &mut self,
+        id: AssetId,
+        score: Score,
+    ) -> Result<ScoreAdded, sapphire_assets::score::DocumentProblem> {
+        score.check()?;
         self.sync_stingers();
         let added = self.music.add_score(id, score, &mut self.backend);
         if added == ScoreAdded::Restarted {
             self.end_waiting_stingers();
         }
-        added
+        Ok(added)
     }
 
     /// Makes one language's voice lines speakable, once their cues are added. Load-time work.

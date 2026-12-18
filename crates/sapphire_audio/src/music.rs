@@ -79,6 +79,8 @@ pub struct MusicRequest<'a> {
 /// editor's hot reload says which, since only a restart is heard as one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScoreAdded {
+    /// The document failed validation. Any score already registered stays in use.
+    Rejected,
     /// Nothing of its ID plays: the next request starts it.
     New,
     /// It plays on as the new version, swapped in place: the clock and the stems it plays kept, the levels and the
@@ -1480,6 +1482,20 @@ mod tests {
 
     /// M6 U9, after its review: a second score, the first's under another ID.
     const OTHER: AssetId = AssetId::from_text("5c0e0000-0000-4000-8000-000000000002");
+
+    #[test]
+    fn an_invalid_score_cannot_displace_the_registered_version() {
+        let mut system = playing();
+        let mut invalid = score();
+        invalid.segments.clear();
+        let error = system.try_add_score(SCORE, invalid.clone()).expect_err("a phase without any segment");
+        assert!(error.to_string().contains("segments"));
+        assert_eq!(system.add_score(SCORE, invalid), ScoreAdded::Rejected);
+        assert_eq!(system.music_playing(), Some(SCORE));
+        assert!(system.backend_mut().take_calls().is_empty());
+        system.backend_mut().set_music_beats(Some(1.0));
+        assert!(stinger_of(&update(&mut system, Some("furious"), &[])).is_some());
+    }
 
     #[test]
     fn an_unavailable_replacement_fades_the_original_and_recovers_on_registration() {

@@ -695,7 +695,10 @@ impl<O: Output> Audition<O> {
             self.update(0.0, &[], None);
             self.music = music;
         }
-        let added = self.open()?.add_score(id, score.clone());
+        let added = self
+            .open()?
+            .try_add_score(id, score.clone())
+            .map_err(|error| format!("the score {id}: {error}"))?;
         self.score = Some((id, score));
         self.stem_recooked = playing && recooked;
         self.score_added = if self.stem_recooked {
@@ -1061,7 +1064,7 @@ impl<O: Output> Audition<O> {
             Some(ScoreAdded::Restarted) => {
                 ui.label("Reloaded, restarted: its tempo or its playing segment's stems changed");
             }
-            Some(ScoreAdded::New) | None => {}
+            Some(ScoreAdded::New | ScoreAdded::Rejected) | None => {}
         }
     }
 }

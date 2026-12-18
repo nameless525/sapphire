@@ -6228,7 +6228,7 @@ impl Renderer {
             }
             scene_draws.count_left_out();
             // The anime character family's frame and scene groups, which the prepasses bind for
-            // every family's draws but foliage's (they read no material): the characters' but for
+            // every family's draws but foliage's: the characters' but for
             // the character prepass's targets, where this pass writes them.
             let frame = if shared_values.is_some() { FrameGroup::Prepass } else { FrameGroup::Characters };
             let characters = groups.frame.get(frame);

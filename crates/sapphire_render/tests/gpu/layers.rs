@@ -727,6 +727,36 @@ fn floor_part(y: f32) -> Part {
     Part { vertices, indices: vec![0, 3, 2, 0, 2, 1] }
 }
 
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dry_metals_reflection_mask_is_the_same_in_separate_prepasses() {
+    let marched = |separate, masked, metallic| {
+        let mut harness = Harness::with(RenderSettings {
+            temporal: true,
+            msaa: Msaa::Off,
+            measure_separate_prepasses: separate,
+            screen_reflections: ScreenReflections::Half,
+            measure_pixels: true,
+            ..RenderSettings::default()
+        });
+        let mut material = metal([0.9; 3], metallic, 0.0);
+        if masked {
+            material.alpha = AlphaMode::Mask { cutoff: 0.3 };
+        }
+        ball(&mut harness, &material);
+        for _ in 0..5 {
+            harness.complete();
+        }
+        harness.render().stats.screen_reflections.counted.marched
+    };
+    for masked in [false, true] {
+        let shared = marched(false, masked, 1.0);
+        assert!(shared > 0);
+        assert_eq!(marched(true, masked, 1.0), shared);
+        assert_eq!(marched(true, masked, 0.0), 0);
+    }
+}
+
 /// Screen-space reflections on a metal (M6 W10): on a renderer that traces, a metal ball's reflection add takes
 /// the trace over the black sky's where its rays meet the glowing floor it stands over, on a dry frame (its
 /// material asks: a region at metallic 1, roughness 0); the counted march marches about the ball's pixels; a ball

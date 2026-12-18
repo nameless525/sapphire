@@ -86,10 +86,10 @@ fn vs_scene_prepass(
     // their own positions again.
     @location(10) previous_position: vec4<f32>,
     draw: DrawRecord,
-) -> ScenePrepassVaryings {
+) -> CharacterScenePrepassVaryings {
     let instance = instances[draw.instance];
     let world_position = instance.world_from_object * vec4<f32>(object_position(position, draw), 1.0);
-    var out: ScenePrepassVaryings;
+    var out: CharacterScenePrepassVaryings;
     out.clip_position = view.clip_from_world * world_position;
     if SCENE_PREPASS_VELOCITY {
         let previous_world =
@@ -98,6 +98,12 @@ fn vs_scene_prepass(
         out.previous = view.previous_clip_from_world * previous_world;
     }
     out.world_normal = instance.normal_from_object * oct_decode(normal);
+    // With separate passes the scene list includes the listed characters too. Carry their
+    // material's ask, leaving the world's surfaces to the per-pixel wetness test.
+    out.id = instance.character;
+    if REFLECTION_ASK && instance.character != 0u {
+        out.ask = character_reflection_ask(draw.material);
+    }
     return out;
 }
 
@@ -110,7 +116,7 @@ fn facing_normal(normal: vec3<f32>, front: bool) -> vec3<f32> {
     return select(normal, -normal, PERMUTATION_TWO_SIDED && !front);
 }
 
-// Whether the plain scene prepass and the character section ask for traced reflections (M6 W10,
+// Whether the scene prepasses and the character section ask for traced reflections (M6 W10,
 // `screen_reflections::override_constant::ASK`): set on a renderer that traces them, which keeps the
 // ask in the outline mask's G (`reflection_ask` in frame.wgsl; the environment's cut prepass has its own).
 override REFLECTION_ASK: bool = false;
@@ -143,12 +149,11 @@ fn character_reflection_ask(material: u32) -> f32 {
 }
 
 @fragment
-fn fs_scene_prepass(in: ScenePrepassVaryings, @builtin(front_facing) front: bool) -> ScenePrepassTargets {
-    var facing = in;
-    facing.world_normal = facing_normal(in.world_normal, front);
-    var targets = scene_prepass_targets(facing);
+fn fs_scene_prepass(in: CharacterScenePrepassVaryings, @builtin(front_facing) front: bool) -> ScenePrepassTargets {
+    let normal = facing_normal(in.world_normal, front);
+    var targets = scene_prepass_targets(ScenePrepassVaryings(in.clip_position, normal, in.current, in.previous));
     if REFLECTION_ASK {
-        targets.outline.y = reflection_ask(safe_normalize(facing.world_normal));
+        targets.outline.y = select(reflection_ask(safe_normalize(normal)), in.ask, in.id != 0u);
     }
     return targets;
 }
@@ -327,7 +332,7 @@ fn vs_scene_prepass_masked(
 struct MaskedScenePrepassTargets {
     @location(0) normal: vec2<f32>,
     @location(1) velocity: vec2<f32>,
-    // The outline mask, and no reflection ask (frame.wgsl's `ScenePrepassTargets`).
+    // The outline mask and the character material's reflection ask.
     @location(2) outline: vec2<f32>,
 }
 
@@ -347,7 +352,11 @@ fn fs_scene_prepass_masked(
     if !masked_keeps(cut, in.clip_position.xy, fade) {
         discard;
     }
-    return MaskedScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, 0.0));
+    var ask = 0.0;
+    if REFLECTION_ASK && in.character != 0u {
+        ask = character_reflection_ask(in.material);
+    }
+    return MaskedScenePrepassTargets(targets.normal, targets.velocity, vec2<f32>(outline, ask));
 }
 
 // The character prepass inside the scene prepass (M6 F4; `*_character_scene_prepass*`): on a renderer

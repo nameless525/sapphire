@@ -559,7 +559,7 @@ mod tests {
             let kind = |angle| GpuVfxDecal::new(&decal(shape(angle))).unwrap().kind;
             assert_eq!(kind(350.0), SECTOR);
             assert_eq!(kind(360.0), tag);
-            for at in [glam::Vec2::ZERO, glam::Vec2::NEG_Y] {
+            for at in [Vec2::ZERO, Vec2::NEG_Y] {
                 assert_eq!(shape(360.0).distance(at), whole.distance(at));
             }
         }

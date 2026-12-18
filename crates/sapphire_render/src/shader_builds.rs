@@ -640,7 +640,7 @@ mod tests {
             request: first,
             built: Box::new(Built {
                 sources: 0,
-                settings: Default::default(),
+                tier_generation: 0,
                 terrain: None,
                 ice: None,
                 field: 0,

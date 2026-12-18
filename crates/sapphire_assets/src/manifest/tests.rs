@@ -162,6 +162,11 @@ fn a_format_1_manifest_reads_as_every_pack_required() {
 #[test]
 fn an_optional_group_names_its_packs_and_its_size() {
     let mut manifest = release(1);
+    for part in ["vo_de", "vo_de.1"] {
+        let mut pack = released(part, &pack_bytes(5));
+        pack.group = Some("vo_de".to_owned());
+        manifest.packs.push(pack);
+    }
     for part in ["vo_ja.1", "vo_ja.2"] {
         let mut pack = released(part, &pack_bytes(11));
         pack.group = Some("vo_ja".to_owned());
@@ -171,7 +176,12 @@ fn an_optional_group_names_its_packs_and_its_size() {
     let read = Manifest::read(&manifest.encode(&[]).unwrap()).unwrap();
     let size: u64 =
         read.packs.iter().filter(|pack| pack.name.starts_with("vo_ja")).map(|pack| pack.size).sum();
-    assert_eq!(read.groups(), [ReleasedGroup { name: "vo_ja".to_owned(), size, packs: 3 }]);
+    let groups = read.groups();
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[1], ReleasedGroup { name: "vo_ja".to_owned(), size, packs: 3 });
+    for group in groups {
+        assert_eq!(read.group(&group.name), Some(group));
+    }
     assert_eq!(read.group("vo_ja").map(|group| group.size), Some(size));
     assert!(read.group("vo_en").is_none(), "the base language is required");
     assert_eq!(

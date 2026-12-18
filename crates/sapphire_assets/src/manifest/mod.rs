@@ -339,7 +339,9 @@ impl Manifest {
 
     /// The optional group called `name`, if the release has it.
     pub fn group(&self, name: &str) -> Option<ReleasedGroup> {
-        self.groups().into_iter().find(|group| group.name == name)
+        let (size, packs) =
+            self.group_packs(name).fold((0, 0), |(size, packs), pack| (size + pack.size, packs + 1));
+        (packs > 0).then(|| ReleasedGroup { name: name.to_owned(), size, packs })
     }
 
     /// The packs of the optional group called `name`, in name order: none if the release has no such group.

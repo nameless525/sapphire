@@ -980,6 +980,7 @@ mod tests {
             .send(PendingReply {
                 reply: Reply { id: 1, body: ReplyBody::Error("closed".into()) },
                 _queued: None,
+                _shutdown: None,
             })
             .unwrap();
         drop(replies);

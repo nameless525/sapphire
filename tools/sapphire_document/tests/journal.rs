@@ -993,7 +993,7 @@ fn a_failed_binary_transfer_retries_just_the_chosen_offer() {
     fs::remove_dir(file).expect("unblock");
     assert!(next.write(&again).is_empty());
     assert_eq!(next.offers(), &offers[..1]);
-    next.close_script().expect("release recoveries");
+    next.close_script(&again).expect("release recoveries");
     let reopened = dir.journal();
     assert_eq!(reopened.offers().len(), 2);
     for expected in [first, bytes] {

@@ -779,10 +779,10 @@ impl Editor {
     /// Ends the journal's session, as a quit does with nothing unsaved or with what's unsaved let go: what it
     /// kept goes. An editor that stops any other way leaves it for the next to offer.
     pub fn close_journal(&mut self) {
-        self.finish_journal(Journal::close);
+        self.finish_journal(|journal, _| journal.close());
     }
 
-    pub(crate) fn finish_journal(&mut self, close: fn(Journal) -> std::io::Result<()>) {
+    pub(crate) fn finish_journal(&mut self, close: fn(Journal, &DocumentSet) -> std::io::Result<()>) {
         let Some(journal) = self.journal.take() else { return };
         let [(_, writes), (_, changes), (_, bytes)] = journal.stats().counters();
         tracing::info!(
@@ -791,7 +791,7 @@ impl Editor {
             editor.journal_bytes = bytes,
             "the journal's session closed"
         );
-        if let Err(error) = close(journal) {
+        if let Err(error) = close(journal, &self.documents) {
             tracing::warn!(%error, "the journal's session wasn't taken away");
         }
     }

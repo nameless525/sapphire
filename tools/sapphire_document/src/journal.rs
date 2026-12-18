@@ -35,7 +35,7 @@
 //! change that has its hash but doesn't lay, which only a writer's fault leaves, is passed over for the one before
 //! it, and named.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -517,8 +517,6 @@ pub struct Journal {
     written: BTreeMap<AssetId, Written>,
     /// Retire the original offer once this session has kept or settled its document.
     transfers: BTreeMap<AssetId, String>,
-    /// Entries this session took back, until saved or discarded.
-    recovered: BTreeSet<AssetId>,
     /// Payloads whose descriptors are already gone or replaced. An undo can reuse a payload's hash.
     unused_bytes: BTreeMap<PathBuf, AssetId>,
     writes: u64,
@@ -551,7 +549,6 @@ impl Journal {
             unreadable: Vec::new(),
             written: BTreeMap::new(),
             transfers: BTreeMap::new(),
-            recovered: BTreeSet::new(),
             unused_bytes: BTreeMap::new(),
             writes: 0,
             changes: 0,
@@ -705,6 +702,14 @@ impl Journal {
         for id in documents.ids() {
             let (Some(path), Some(document)) = (documents.path(id), documents.file(id)) else { continue };
             if !document.is_dirty() {
+                // Hold the last recovery while a gesture passes through the saved value,
+                // in case the gesture is cancelled and the next write fails.
+                if document.in_gesture()
+                    && documents.pending_recovery(id)
+                    && let Some(stamp) = written.remove(&id)
+                {
+                    kept.insert(id, stamp);
+                }
                 continue;
             }
             // By its revision, which every change of its bytes takes anew: no entry is made or hashed to pass over a
@@ -778,7 +783,6 @@ impl Journal {
                 }
             }
         }
-        self.recovered.retain(|id| kept.contains_key(id));
         for (id, mut stamp) in written {
             // As long as the descriptor could still be offered, keep its payload too. A new edit
             // can supersede this pending removal by replacing the entire entry on the next write.
@@ -793,9 +797,6 @@ impl Journal {
         }
         self.written = kept;
         for (id, key) in std::mem::take(&mut self.transfers) {
-            if self.written.contains_key(&id) {
-                self.recovered.insert(id);
-            }
             if failed.iter().any(|(failed_id, _)| *failed_id == id) {
                 self.transfers.insert(id, key);
             } else if let Err(error) = self.forget_offer(&key) {
@@ -862,12 +863,12 @@ impl Journal {
 
     /// A headless run leaves unsaved recoveries for the next editor, even on success. Only changes
     /// belonging entirely to the script are transient. Dropping the journal releases all locks.
-    pub fn close_script(self) -> io::Result<()> {
-        if self.recovered.is_empty() {
+    pub fn close_script(self, documents: &DocumentSet) -> io::Result<()> {
+        if !self.written.keys().any(|id| documents.pending_recovery(*id)) {
             return self.close();
         }
         for (id, stamp) in &self.written {
-            if !self.recovered.contains(id) {
+            if !documents.pending_recovery(*id) {
                 remove_if_present(&self.entry_file(*id))?;
                 if let Some(file) = &stamp.bytes {
                     remove_if_present(file)?;

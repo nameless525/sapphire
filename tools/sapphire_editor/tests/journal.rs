@@ -708,6 +708,20 @@ fn scripts_leave_just_the_unsettled_recoveries_on_either_outcome() {
             assert_eq!(journal.offer(&other).expect("other").entry.text, also_ours);
         }
     };
+    run("test.commands.ron", r#"(version:1, commands:[Recover("../other.material.ron"), Undo, Redo])"#)
+        .expect("redo the recovery");
+    check(true);
+    let error = run(
+        "test.edit.luau",
+        r#"editor.run('Recover("../other.material.ron")')
+        editor.step("temporary", function()
+            editor.run('SetProperty(path:"roughness", value:"0.9")')
+            error("cancel now")
+        end)"#,
+    )
+    .expect_err("cancelled step");
+    assert!(error.contains("cancel now"), "{error}");
+    check(true);
     run("test.commands.ron", r#"(version:1, commands:[Recover("../wall.material.ron"), Save])"#)
         .expect_err("conflict");
     check(true);
@@ -744,5 +758,24 @@ fn scripts_leave_just_the_unsettled_recoveries_on_either_outcome() {
     assert_eq!(fs::read_to_string(other).expect("saved"), also_ours);
     run("test.edit.luau", r#"editor.run('DropRecovered("../wall.material.ron")')"#)
         .expect("explicit discard");
+    assert!(Journal::open(&root).expect("reopen").offers().is_empty());
+}
+
+#[test]
+fn a_save_ends_recovery_even_if_the_script_keeps_editing() {
+    use sapphire_editor::cli::{RunArgs, run_script};
+    let dir = TestDir::new("settled");
+    let (wall, ours) = leave_material(&dir.0, "wall.material.ron", "0.3");
+    let script = dir.0.join("save.commands.ron");
+    fs::write(
+        &script,
+        r#"(version:1, commands:[Recover("wall.material.ron"), Save,
+        SetProperty(path:"roughness", value:"0.7")])"#,
+    )
+    .expect("script");
+    let root = dir.0.join("journal");
+    run_script(Options::default(), &RunArgs { script, capture: None, journal: Some(root.clone()) })
+        .expect("run");
+    assert_eq!(fs::read_to_string(wall).expect("saved"), ours);
     assert!(Journal::open(&root).expect("reopen").offers().is_empty());
 }

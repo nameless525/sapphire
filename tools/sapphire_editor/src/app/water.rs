@@ -28,13 +28,15 @@ use sapphire_assets::AssetId;
 use sapphire_assets::material::WaterMaterial;
 use sapphire_document::Document;
 use sapphire_document::zone::edit_with_colliders;
-use sapphire_document::{PropertyPath, Refused};
+use sapphire_document::{Kind, Outcome, PropertyPath, Refused, Step, walk};
 use sapphire_render::debug_view::DEBUG_VIEW;
 use sapphire_zone::water::{MAX_RIVER_SPEED, MAX_RIVER_WIDTH, MIN_RIVER_WIDTH};
-use sapphire_zone::{WaterBody, WaterShape, ZoneDocument};
+use sapphire_zone::{RiverPoint, WaterBody, WaterShape, ZoneDocument};
 
 use super::Editor;
+use super::properties::Asked;
 use crate::commands::{Command, Picked};
+use crate::markers::{ObjectKind, keyed};
 use crate::water::{RiverMarks, RiversRead, VIEWS, direction, heading, probe_at, probe_name, view_named};
 
 /// What the pane's edits are, in the history.
@@ -49,6 +51,65 @@ fn water_number(value: &mut f32) -> egui::DragValue<'_> {
     egui::DragValue::new(value)
         .clamp_existing_to_range(false)
         .custom_formatter(|number, _| (number as f32).to_string())
+}
+
+/// A zone has to read after every edit. An empty outline or a point of width zero
+/// would never reach the inspector for the author to fill in.
+pub(super) fn start_water(
+    zone: &mut Document<ZoneDocument>,
+    asked: &Asked,
+    label: &str,
+) -> Option<Result<Outcome, Refused>> {
+    let lake = || WaterShape::Lake {
+        outline: vec![[-4.0, -4.0], [4.0, -4.0], [4.0, 4.0], [-4.0, 4.0]],
+        height: 0.0,
+    };
+    let value = zone.value()?;
+    match asked {
+        Asked::Add(path) if matches!(path.steps(), [Step::Field(list)] if list == "water") => {
+            let name = (1..).map(|n| format!("water{n}")).find(|name| {
+                !value.water.iter().any(|body| &body.name == name)
+                    && !value.reflections.iter().any(|probe| &probe.name == name)
+            })?;
+            let body = WaterBody {
+                name,
+                shape: lake(),
+                surface: sapphire_zone::WaterSurface::Liquid,
+                material: None,
+                swim: true,
+                probe: None,
+                shore_margin: sapphire_zone::water::DEFAULT_SHORE_MARGIN,
+            };
+            Some(zone.insert(label, path, value.water.len(), &body))
+        }
+        Asked::Pick(path, variant) if matches!(path.steps(), [Step::Field(list), _, Step::Field(field)] if list == "water" && field == "shape") =>
+        {
+            if walk::variant(walk::get(value, path).ok()?) == Some(variant.as_str()) {
+                return Some(Ok(Outcome::Unchanged));
+            }
+            let shape = match variant.as_str() {
+                "Lake" => lake(),
+                "River" => WaterShape::River {
+                    points: [-8.0, 8.0]
+                        .into_iter()
+                        .map(|x| RiverPoint { at: [x, 0.0, 0.0], width: 4.0, speed: 1.0 })
+                        .collect(),
+                },
+                _ => return None,
+            };
+            Some(zone.set(label, path, &shape))
+        }
+        Asked::Add(path) => {
+            let points = walk::get(value, path).ok()?.try_downcast_ref::<Vec<RiverPoint>>()?;
+            let [.., before, last] = points.as_slice() else { return None };
+            let mut next = *last;
+            for (at, from) in next.at.iter_mut().zip(before.at) {
+                *at += *at - from;
+            }
+            Some(zone.insert(label, path, points.len(), &next))
+        }
+        _ => None,
+    }
 }
 
 /// The pane's state: the zone it follows and the rivers' read.
@@ -161,7 +222,7 @@ impl Editor {
         if placed && let Some(path) = self.documents.path(id).map(Path::to_owned) {
             self.act(Command::SelectObjects(vec![Picked {
                 document: path,
-                path: format!("reflections[{:?}]", probe_name(name)),
+                path: keyed(ObjectKind::ReflectionProbe, &probe_name(name)).to_string(),
             }]));
         }
     }
@@ -190,6 +251,7 @@ impl Editor {
             self.waves_ui(ui, material, &mut asked);
             ui.separator();
         }
+        let body_commands = asked.len();
         match self.water.zone.filter(|zone| self.documents.get::<ZoneDocument>(*zone).is_some()) {
             Some(zone) => self.bodies_ui(ui, zone, &mut asked),
             None => {
@@ -200,9 +262,9 @@ impl Editor {
             self.follow_rivers();
             rivers_ui(ui, self.river_marks());
         }
-        for command in asked {
+        for (index, command) in asked.into_iter().enumerate() {
             // Finish any pending material commands before switching to the displayed body.
-            if matches!(command, Command::PlaceWaterProbe { .. }) {
+            if index >= body_commands && !matches!(command, Command::Open(_) | Command::SelectObjects(_)) {
                 let Some(zone) = self.water.zone else { continue };
                 self.make_current(zone);
                 if self.current_zone() != Some(zone) {
@@ -223,18 +285,19 @@ impl Editor {
             ui.label("The zone doesn't read.");
             return;
         };
+        if ui.button("Add lake").clicked() {
+            asked.push(Command::AddEntry("water".to_owned()));
+        }
+        self.floater_ui(ui, zone, &path, asked);
         if bodies.is_empty() {
             ui.label("The zone has no water.");
             return;
         }
         ui.label(RichText::new("Bodies").strong());
         for body in &bodies {
-            let key = format!("water[{:?}]", body.name);
-            let held = key.parse::<PropertyPath>().ok();
-            let selected = self
-                .selection
-                .iter()
-                .any(|object| object.document == zone && Some(&object.path) == held.as_ref());
+            let held = keyed(ObjectKind::WaterBody, &body.name);
+            let selected = self.selection.iter().any(|object| object.document == zone && object.path == held);
+            let key = held.to_string();
             let kind = match body.shape {
                 WaterShape::Lake { .. } => "lake",
                 WaterShape::River { .. } => "river",
@@ -250,6 +313,59 @@ impl Editor {
         }
     }
 
+    /// An instance's anchor and floating dimensions live on its row in Properties.
+    fn floater_ui(&self, ui: &mut Ui, zone: AssetId, path: &Path, asked: &mut Vec<Command>) {
+        let Some(object) = self.selection.last().filter(|object| object.document == zone) else { return };
+        let Some(value) = self.documents.get::<ZoneDocument>(zone).and_then(Document::value) else { return };
+        let Some(instance) = walk::get(value, &object.path)
+            .ok()
+            .and_then(|entry| entry.try_downcast_ref::<sapphire_zone::Instance>())
+        else {
+            return;
+        };
+        let mut on = instance.floats.is_some();
+        let field = format!("{}.floats", object.path);
+        ui.horizontal_wrapped(|ui| {
+            if ui.checkbox(&mut on, "Float selected instance").changed() {
+                asked.push(Command::SetOption { path: field.clone(), on });
+            }
+            if ui.button("Anchor").clicked() {
+                asked.push(Command::SelectField(Picked {
+                    document: path.to_owned(),
+                    path: format!("{}.at", object.path),
+                }));
+            }
+            if on && ui.button("Footprint and tether").clicked() {
+                asked.push(Command::SelectField(Picked {
+                    document: path.to_owned(),
+                    path: format!("{field}?.size"),
+                }));
+            }
+        });
+    }
+
+    /// The author chooses the asset before we enable the option. A blank ID is never valid.
+    pub(super) fn water_material_picker(&self, ui: &mut Ui, path: &str) -> Option<Command> {
+        let mut chosen = None;
+        let sidecars = self.documents.sidecars();
+        egui::ComboBox::from_id_salt(("water material", path))
+            .selected_text("Choose water material")
+            .show_ui(ui, |ui| {
+                for (file, id) in sidecars.assets() {
+                    if sidecars.kind(&file) == Some(Kind::WaterMaterial)
+                        && sidecars.source_of(id).as_ref() == Some(&file)
+                        && ui.selectable_label(false, file.display().to_string()).clicked()
+                    {
+                        chosen = Some(Command::SetProperty {
+                            path: path.to_owned(),
+                            value: format!("Some(\"{id}\")"),
+                        });
+                    }
+                }
+            });
+        chosen
+    }
+
     /// A body's shape as numbers, its material and its probe.
     fn body_ui(
         &mut self,
@@ -260,6 +376,12 @@ impl Editor {
         key: &str,
         asked: &mut Vec<Command>,
     ) {
+        if let Some(command) = self.water_material_picker(ui, &format!("{key}.material")) {
+            asked.push(command);
+        }
+        if matches!(body.shape, WaterShape::Lake { .. }) && ui.button("Make river").clicked() {
+            asked.push(Command::PickVariant { path: format!("{key}.shape"), variant: "River".to_owned() });
+        }
         match &body.shape {
             WaterShape::Lake { height, .. } => {
                 ui.horizontal(|ui| {
@@ -274,6 +396,9 @@ impl Editor {
                 });
             }
             WaterShape::River { points } => {
+                if ui.button("Extend river").clicked() {
+                    asked.push(Command::AddEntry(format!("{key}.shape.points")));
+                }
                 egui::Grid::new((key, "points")).show(ui, |ui| {
                     ui.label("Point");
                     ui.label("x, y, z");
@@ -335,7 +460,10 @@ impl Editor {
         match (&body.probe, body.placed_probe()) {
             (Some(name), _) => {
                 if ui.button(format!("Reflects the probe {name}: select it")).clicked() {
-                    let picked = Picked { document: path.to_owned(), path: format!("reflections[{name:?}]") };
+                    let picked = Picked {
+                        document: path.to_owned(),
+                        path: keyed(ObjectKind::ReflectionProbe, name).to_string(),
+                    };
                     asked.push(Command::SelectObjects(vec![picked]));
                 }
             }

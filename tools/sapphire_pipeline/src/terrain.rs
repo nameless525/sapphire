@@ -481,12 +481,13 @@ mod tests {
 
     #[test]
     fn a_slots_textures_are_held_to_one_shape() {
+        use sapphire_assets::texture::{AstcBlock, Component, Swizzle, TextureFormat};
         let files =
             generate("hills", Grid { cell_size: 16.0 }, CellRange { min: [0, 0], max: [0, 0] }).unwrap();
         let table = &files.iter().find(|file| file.path.ends_with(".terrainlayers.ron")).unwrap().bytes;
         let document = read_layers(table).unwrap();
         let desc = |width| TextureDesc {
-            format: sapphire_assets::texture::TextureFormat::Bc7RgbaUnormSrgb,
+            format: TextureFormat::Bc7RgbaUnormSrgb,
             width,
             height: 64,
             mip_level_count: 1,
@@ -512,7 +513,6 @@ mod tests {
         .to_string();
         assert!(error.contains("`layers[2].albedo`") && error.contains("`layers[0].albedo`"), "{error}");
         // ASTC masks of two and four channels share a block format but need different shader reads.
-        use sapphire_assets::texture::{AstcBlock, Component, Swizzle, TextureFormat};
         let mask = Swizzle([Component::R, Component::A, Component::Zero, Component::One]);
         let mobile = |odd: Option<AssetId>| {
             cook_layers(

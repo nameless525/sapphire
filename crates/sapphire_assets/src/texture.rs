@@ -457,6 +457,8 @@ pub enum TextureFormatError {
     Supercompressed,
     #[error("no {VERSION_KEY} entry: not a texture the Sapphire pipeline cooked")]
     MissingVersion,
+    #[error("texture metadata keys must be unique and sorted")]
+    MetadataOrder,
     #[error("unsupported texture version {found:?} (expected {TEXTURE_VERSION})")]
     UnsupportedVersion { found: String },
     #[error("invalid {SWIZZLE_KEY} value {0:?}")]
@@ -574,7 +576,10 @@ impl<'a> Texture<'a> {
         let truncated = || TextureFormatError::Container(ktx2::ParseError::UnexpectedEnd);
         let header = bytes.first_chunk::<{ Header::LENGTH }>().ok_or_else(truncated)?;
         let header = Header::from_bytes(header).map_err(TextureFormatError::Container)?;
-        if header.supercompression_scheme.is_some() {
+        if header.supercompression_scheme.is_some()
+            || header.index.sgd_byte_length != 0
+            || header.index.sgd_byte_offset != 0
+        {
             return Err(TextureFormatError::Supercompressed);
         }
         if header.pixel_height == 0
@@ -607,7 +612,12 @@ impl<'a> Texture<'a> {
         let mut version = None;
         let mut swizzle = Swizzle::IDENTITY;
         let mut above = 0;
+        let mut previous = None;
         for (key, value) in ktx2::KeyValueDataIterator::new(kvd) {
+            if previous.is_some_and(|last| last >= key) {
+                return Err(TextureFormatError::MetadataOrder);
+            }
+            previous = Some(key);
             // String values end with a NUL.
             let value = value.strip_suffix(&[0]).unwrap_or(value);
             match key {
@@ -643,6 +653,16 @@ impl<'a> Texture<'a> {
                 let entry = LevelIndex::from_bytes(
                     entry.ok_or(TextureFormatError::Container(ktx2::ParseError::UnexpectedEnd))?,
                 );
+                if entry.uncompressed_byte_length != entry.byte_length {
+                    let level = level as u32;
+                    let expected = desc.level_byte_len(level);
+                    let found = if entry.byte_length == expected {
+                        entry.uncompressed_byte_length
+                    } else {
+                        entry.byte_length
+                    };
+                    return Err(TextureFormatError::LevelSize { level, expected, found });
+                }
                 let start = usize::try_from(entry.byte_offset).unwrap_or(usize::MAX);
                 let len = usize::try_from(entry.byte_length).unwrap_or(usize::MAX);
                 bytes
@@ -966,6 +986,24 @@ mod tests {
         assert_eq!(keys, [SWIZZLE_KEY, WRITER_KEY, VERSION_KEY], "sorted by key");
         assert!(reader.key_value_data().any(|(key, value)| key == SWIZZLE_KEY && value == b"ra01\0"));
 
+        // Swap the first two entries, then replace the writer by a second valid swizzle.
+        let start = reader.header().index.kvd_byte_offset as usize;
+        let len = reader.header().index.kvd_byte_length as usize;
+        let entry = |offset: usize| {
+            (4 + u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize)
+                .next_multiple_of(4)
+        };
+        let first = entry(start);
+        let second = entry(start + first);
+        let mut wrong = bytes.clone();
+        wrong[start..start + first + second].rotate_left(first);
+        assert!(matches!(Texture::from_ktx2(&wrong), Err(TextureFormatError::MetadataOrder)));
+        let mut duplicate = bytes.clone();
+        duplicate.copy_within(start..start + first, start + first);
+        duplicate.copy_within(start + first + second..start + len, start + 2 * first);
+        duplicate[60..64].copy_from_slice(&to_u32(len + first - second).to_le_bytes());
+        assert!(matches!(Texture::from_ktx2(&duplicate), Err(TextureFormatError::MetadataOrder)));
+
         // The identity isn't written.
         let plain = write(desc(TextureFormat::Bc5RgUnorm, 8, 8));
         assert!(ktx2::Reader::new(&plain[..]).unwrap().key_value_data().all(|(key, _)| key != SWIZZLE_KEY));
@@ -1062,6 +1100,13 @@ mod tests {
             patched(first_entry, 15),
             TextureFormatError::LevelSize { level: 0, expected: 16, found: 15 }
         ));
+
+        assert!(matches!(
+            patched(first_entry + 8, 15),
+            TextureFormatError::LevelSize { level: 0, expected: 16, found: 15 }
+        ));
+        assert!(matches!(patched(64, 32), TextureFormatError::Supercompressed));
+        assert!(matches!(patched(72, 4), TextureFormatError::Supercompressed));
 
         let mut versioned = bytes.clone();
         let at = versioned.windows(VERSION_KEY.len()).position(|w| w == VERSION_KEY.as_bytes()).unwrap();

@@ -111,7 +111,9 @@ fn a_document_stays_itself_through_a_rename_and_a_move() {
 
     // By the set: the edits stay, and still aren't saved.
     let renamed = dir.0.join("b.moves.ron");
+    set.rescan().expect("index the original name");
     set.move_to(id, &renamed).expect("moves");
+    assert_eq!(set.find(id).as_deref(), Some(renamed.as_path()));
     assert_eq!(set.path(id), Some(renamed.as_path()));
     assert!(!path.exists() && !sidecar_path(&path).exists());
     assert!(set.is_dirty(id));

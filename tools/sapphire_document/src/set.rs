@@ -882,7 +882,7 @@ impl DocumentSet {
     /// since. Open somewhere else, it's a copy.
     fn open_already(&mut self, id: AssetId, path: &Path) -> Result<bool, SetError> {
         let Some(open) = self.files.get_mut(&id) else { return Ok(false) };
-        if same_file(&open.path, path) || !open.path.exists() {
+        if identity::same_place(&open.path, path) || !open.path.exists() {
             open.path = path.to_owned();
             return Ok(true);
         }
@@ -1512,10 +1512,16 @@ impl DocumentSet {
     /// both names, with the IO error returned and existing files preserved.
     pub fn move_to(&mut self, id: AssetId, to: &Path) -> Result<(), SetError> {
         let file = self.files.get_mut(&id).ok_or(SetError::NotOpen(id))?;
-        file.document.end_gesture();
-        let from = file.path.clone();
-        move_pair(&from, to, disk::move_whole)?;
+        // Moving the names does not end this document's part of a set gesture.
+        identity::check_sidecar(&identity::sidecar_path(&file.path), id)?;
+        move_pair(&file.path, to, disk::move_whole)?;
         file.path = to.to_owned();
+        // The move is complete. Discard the obsolete index even if a root can't be
+        // scanned, and include the new name even when it is outside those roots.
+        if self.look().is_err() {
+            self.install(Sidecars::default());
+        }
+        self.note(identity::sidecar_path(to), id);
         Ok(())
     }
 
@@ -1656,14 +1662,6 @@ fn settle(id: AssetId, file: &mut OpenFile, on_disk: Vec<u8>, noticed: Option<&m
 /// The file's bytes, if they're still what a journal's entry's edits began on.
 fn began_on(path: &Path, entry: &JournalEntry) -> Option<Vec<u8>> {
     fs::read(path).ok().filter(|on_disk| journal::hash_of(on_disk) == entry.disk)
-}
-
-fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || match (fs::canonicalize(a), fs::canonicalize(b)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
 }
 
 #[cfg(test)]

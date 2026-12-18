@@ -54,9 +54,12 @@ pub fn layers_of(set: &DocumentSet, zone: AssetId) -> Vec<(String, PathBuf, Opti
         .iter()
         .map(|named| {
             let at = lexical(&directory.join(named));
-            let open = set.ids().find(|&id| {
-                set.get::<ZoneLayer>(id).is_some() && set.path(id).is_some_and(|path| lexical(path) == at)
-            });
+            // Keep the usual per-frame lookup off the filesystem. Only an alternate
+            // spelling or an unopened layer needs the identity check.
+            let layers = || set.ids().filter(|&id| set.get::<ZoneLayer>(id).is_some());
+            let open = layers()
+                .find(|&id| set.path(id) == Some(at.as_path()))
+                .or_else(|| layers().find(|&id| set.path(id).is_some_and(|path| same_layer(path, &at))));
             (named.clone(), at, open)
         })
         .collect()
@@ -221,4 +224,29 @@ fn lexical(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Use the document set's identity check while both names exist. An open source
+/// may be missing during a refresh, when its absolute spelling still identifies it.
+fn same_layer(path: &Path, at: &Path) -> bool {
+    if crate::identity::same_place(path, at) {
+        return true;
+    }
+    if path.exists() && at.exists() {
+        return false;
+    }
+    match (std::path::absolute(path), std::path::absolute(at)) {
+        (Ok(path), Ok(at)) => lexical(&path) == lexical(&at),
+        _ => lexical(path) == at,
+    }
+}
+
+#[test]
+fn a_layer_matches_its_relative_spelling_even_when_missing() {
+    let absolute = std::env::current_dir().expect("current directory");
+    for relative in ["Cargo.toml", "layers/../missing.zonelayer.ron"] {
+        let path = Path::new(relative);
+        assert!(same_layer(path, &absolute.join(relative)));
+        assert!(same_layer(&absolute.join(relative), path));
+    }
 }

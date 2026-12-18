@@ -763,3 +763,22 @@ fn a_shared_layer_checks_and_carries_every_parent() {
         assert!(set.dirty().is_empty());
     }
 }
+
+#[test]
+fn moving_an_open_file_keeps_its_set_gesture_intact() {
+    let dir = TestDir::new("moving");
+    let mut set = dir.set();
+    let a = open(&mut set, &dir.write("a.cue.ron", &read(CUE)));
+    let b = open(&mut set, &dir.write("b.cue.ron", &read(CUE)));
+    set.begin_gesture("drag");
+    let volume = path("volume_db[0]");
+    for id in [a, b] {
+        set.edit(id).expect("open").set_ron("drag", &volume, "-1.0").expect("edit");
+    }
+    let destination = dir.0.join("moved.cue.ron");
+    set.move_to(a, &destination).expect("move");
+    set.edit(a).expect("open").set_ron("drag", &volume, "-2.0").expect("edit again");
+    assert!(set.cancel_gesture());
+    assert_eq!(set.find(a), Some(destination));
+    assert_eq!((text(&set, a), text(&set, b)), (read(CUE), read(CUE)));
+}

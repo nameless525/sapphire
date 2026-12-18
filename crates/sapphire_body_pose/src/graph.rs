@@ -1553,7 +1553,18 @@ impl GraphPlayer {
             // can still tell us how this flight began.
             self.layers.state = if input.locomotion.grounded { self.graph.start } else { takeoff };
             self.layers.phase = 0.0;
-            if !input.locomotion.grounded {
+            // A climber or swimmer can be off the ground without being in flight.
+            // Resolve the mode transition before sampling, with no outgoing pose
+            // or events to carry across the discontinuity.
+            if input.locomotion.traversal != TraversalMode::None
+                && self.graph.parameters.iter().any(|value| matches!(value, Value::Mode))
+            {
+                self.layers.refresh_values(&self.graph, input, &self.slots, &self.overrides);
+                if let Some((_, change)) = self.next_change(self.layers.state, now, true, input, now, clips) {
+                    self.layers.state = self.graph.leaf(change.to);
+                }
+            }
+            if !input.locomotion.grounded && self.layers.state == takeoff {
                 self.layers.departure =
                     Some(input.locomotion.departure_speed.unwrap_or(input.locomotion.speed));
                 self.layers.pose_entry = self.layers.departure;

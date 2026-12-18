@@ -2011,6 +2011,47 @@ fn entry_blend_has_exact_endpoints_and_no_old_speed_cliffs() {
 }
 
 #[test]
+fn a_seek_resolves_the_traversal_pose_before_drawing_any_flight() {
+    let fixture = fixture();
+    let source = fixture.source();
+    let mut graph = AnimGraph::from_document(&entry_blend_graph()).unwrap();
+    graph.resolve(|clip| id(&clip.name));
+    graph.parameters.push(v2::Parameter {
+        name: "mode".into(),
+        from: v2::ParameterSource::Traversal(v2::TraversalValue::Mode),
+    });
+    let machine = &mut graph.machines[0];
+    for (mode, name, clip) in [("Climbing", "climb", "wave"), ("Swimming", "swim", "idle")] {
+        machine.states.push(v2::State {
+            name: name.into(),
+            plays: v2::Motion::Clip { clip: clip.into(), looping: true, sync: None },
+        });
+        machine.transitions.push(v2::Transition {
+            from: "air".into(),
+            to: name.into(),
+            when: format!("mode == {mode}"),
+            decay: 6,
+            rules: Default::default(),
+        });
+    }
+    let binding = fixture.bind(&graph.compile_for(Target::Simulation).unwrap());
+    let mut player = GraphPlayer::new(binding, fixture.pose(), 11);
+    for (mode, state) in [
+        (TraversalMode::Climbing, Name::new("climb")),
+        (TraversalMode::Swimming, Name::new("swim")),
+        (TraversalMode::None, Name::new("air")),
+    ] {
+        let mut input = moving(3.0, 2.0);
+        input.cut = true;
+        input.locomotion.traversal = mode;
+        input.locomotion.grounded = false;
+        player.evaluate(&input, source.as_slice(), 0);
+        assert_eq!(player.state(), state);
+        assert_eq!(player.layers.departure, (mode == TraversalMode::None).then_some(2.0));
+    }
+}
+
+#[test]
 fn entry_blend_combat_interrupt_and_seek_do_not_leak_previous_flight() {
     let fixture = fixture();
     let source = fixture.source();

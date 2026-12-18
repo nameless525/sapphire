@@ -81,7 +81,8 @@ pub const FILE_NAME: &str = "cook_audit.ron";
 /// report is kept as its text (M6 backfill).
 /// 6: shared meshes fold the owner's skeleton cut before rebuilding their levels.
 /// 7: hold variant material overrides to their destination slots too.
-pub const AUDITOR: Stage = Stage { name: "audit", version: 7 };
+/// 8: sample control regions at layer texel centres.
+pub const AUDITOR: Stage = Stage { name: "audit", version: 8 };
 
 /// How many of its control map's repeats a slot's UVs may span on either axis for its triangles to be held
 /// to the map's regions. Character UVs lie within one; past this the slot tiles, and testing each texel

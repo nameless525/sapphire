@@ -23,6 +23,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::hash::{BuildHasher as _, RandomState};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -516,6 +517,10 @@ fn start_and_follow(
     let component = activity(app).component();
     let mut start = adb.command();
     start_args(&mut start, app, args);
+    // A PID alone can match a previous launch still in logd. The activity echoes this tag
+    // and its PID before SDL starts, so no other process's buffered logs reach the report.
+    let token = format!("{:016x}", RandomState::new().hash_one(adb.serial.as_str()));
+    start.args(["--es", "sapphire.launch", &token]);
     eprintln!("launching {component} on {}", adb.serial);
     // `am` prints its report, errors included, on stdout, and some versions exit 0 on errors.
     let launch = start.stderr(Stdio::inherit()).output().context("failed to run adb")?;
@@ -525,12 +530,22 @@ fn start_and_follow(
 
     let pids = adb.pids(&app.bundle_id).map_err(|why| anyhow!("lost {} during launch: {why}", adb.serial))?;
     let pid = match pids.as_slice() {
-        [pid] => pid,
-        [] => bail!("{} exited during launch; see `adb logcat`", app.bundle_id),
+        [pid] => pid.clone(),
+        [] => {
+            // A short app can have returned before `am start -W` handed back control.
+            let lines =
+                workspace::output(adb.command().args(["logcat", "-d", "-v", "raw", "-s", "Sapphire:I"]))?;
+            launch_pid(&lines, &token).context("the app exited without a launch marker")?.to_owned()
+        }
         _ => bail!("{} runs as several processes ({})", app.bundle_id, pids.join(", ")),
     };
     eprintln!("streaming logcat for pid {pid}; Ctrl-C detaches and leaves the app running");
-    follow_logcat(adb, &app.bundle_id, pid, surface_bound)
+    follow_logcat(adb, &app.bundle_id, &pid, &token, surface_bound)
+}
+
+fn launch_pid<'a>(lines: &'a str, token: &str) -> Option<&'a str> {
+    let prefix = format!("sapphire launch={token} pid=");
+    lines.lines().find_map(|line| line.trim().strip_prefix(&prefix).filter(|pid| pid.parse::<u32>().is_ok()))
 }
 
 /// `am start`'s arguments for `app` with `args`. `-S` stops a running instance first: the activity is
@@ -621,11 +636,18 @@ const CRASH_MARKERS: [&str; 2] = ["Fatal signal", "FATAL EXCEPTION"];
 /// process itself lives on, cached), the process dies, logcat stops, the device drops
 /// (`logcat --pid` would outlive the first two) or, given a `surface_bound`, the main function
 /// hasn't started within it, then judges the run by [`AppLog::outcome`].
-fn follow_logcat(adb: &Adb, package: &str, pid: &str, surface_bound: Option<Duration>) -> anyhow::Result<()> {
+fn follow_logcat(
+    adb: &Adb,
+    package: &str,
+    pid: &str,
+    token: &str,
+    surface_bound: Option<Duration>,
+) -> anyhow::Result<()> {
     follow_logcat_with_timing(
         adb,
         package,
         pid,
+        token,
         LogcatTiming { process_poll: Duration::from_secs(1), drain: Duration::from_secs(1), surface_bound },
     )
 }
@@ -641,6 +663,8 @@ struct LogcatTiming {
 
 /// What the logcat forwarder tells [`follow_logcat`] of.
 enum Seen {
+    /// The activity marked this launch.
+    Launched,
     /// SDL started the app's main function: it had a surface.
     Started,
     /// The app's main function returned.
@@ -664,6 +688,7 @@ fn follow_logcat_with_timing(
     adb: &Adb,
     package: &str,
     pid: &str,
+    token: &str,
     timing: LogcatTiming,
 ) -> anyhow::Result<()> {
     let mut command = adb.command();
@@ -672,11 +697,20 @@ fn follow_logcat_with_timing(
     let mut logcat = command.spawn().context("failed to start adb logcat")?;
     let stdout = logcat.stdout.take().expect("stdout is piped");
     let (seen, seen_rx) = mpsc::channel();
+    let marker = format!("sapphire launch={token} pid={pid}");
     let forward = thread::spawn(move || -> std::io::Result<AppLog> {
         let mut log = AppLog::default();
+        let mut current = false;
         let mut out = std::io::stdout().lock();
         for line in BufReader::new(stdout).lines() {
             let line = line?;
+            if !current {
+                if line.trim_end().ends_with(&marker) {
+                    current = true;
+                    let _ = seen.send(Seen::Launched);
+                }
+                continue;
+            }
             writeln!(out, "{line}")?;
             let started = log.started;
             // The receiver is gone only if the caller already stopped following.
@@ -690,10 +724,15 @@ fn follow_logcat_with_timing(
     });
 
     let clock = Stopwatch::start();
+    let mut launched = false;
     let mut started = false;
     let stop = loop {
         let stop = match seen_rx.recv_timeout(timing.process_poll) {
             Ok(Seen::Returned) => break None,
+            Ok(Seen::Launched) => {
+                launched = true;
+                continue;
+            }
             Ok(Seen::Started) => {
                 started = true;
                 continue;
@@ -704,6 +743,7 @@ fn follow_logcat_with_timing(
                 Process::Unreachable(why) => Stop::DeviceLost(why),
             },
             Err(mpsc::RecvTimeoutError::Timeout) => match adb.process(package, pid) {
+                Process::Running if !launched && clock.elapsed() > SURFACE_BOUND => Stop::NoMarker,
                 Process::Running => match timing.surface_bound {
                     Some(bound) if !started && clock.elapsed() > bound => Stop::NoSurface(bound),
                     _ => continue,
@@ -726,6 +766,8 @@ fn follow_logcat_with_timing(
 /// Why [`follow_logcat`] stopped before the app's main function returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Stop {
+    /// The activity marker never reached the reader.
+    NoMarker,
     /// `pidof` no longer lists the process.
     ProcessGone,
     /// `adb logcat` exited while the process still ran.
@@ -796,6 +838,7 @@ impl AppLog {
             (Stop::DeviceLost(why), _) => {
                 bail!("lost the device while the app ran ({why}); its outcome is unknown")
             }
+            (Stop::NoMarker, _) => bail!("logcat never showed this launch's activity marker"),
             (Stop::NoSurface(bound), _) => Err(NoSurface(bound).into()),
         }
     }
@@ -1582,6 +1625,15 @@ mod tests {
     }
 
     #[test]
+    fn a_short_launch_can_be_found_by_its_own_marker() {
+        let lines = "sapphire launch=old pid=777\nsapphire launch=current pid=4242\n";
+        assert_eq!(launch_pid(lines, "current"), Some("4242"));
+        assert_eq!(launch_pid(lines, "other"), None);
+        assert!(ACTIVITY_SOURCE.contains("sapphire.launch"));
+        assert!(ACTIVITY_SOURCE.contains("sapphire launch="));
+    }
+
+    #[test]
     fn only_a_returned_main_function_passes() {
         const RUNNING: &str = "10-27 12:00:00.000  4242  4260 V SDL     : Running main function SDL_main";
         const FINISHED: &str = "10-27 12:00:09.000  4242  4260 V SDL     : Finished main function";
@@ -1673,7 +1725,27 @@ mod tests {
 scenario=$2
 shift 2
 line() { printf '10-27 12:00:00.000  4242  4260 %s\n' "$1"; }
-if [ "$1" = logcat ]; then echo "$$" > "$0.pid"; fi
+if [ "$scenario" = short ]; then
+    case "$1 $2" in
+        "shell am") for arg in "$@"; do token="$arg"; done; echo "$token" > "$0.token" ;;
+        "shell pidof") exit 1 ;;
+        "get-state "*) echo device ;;
+        "logcat -d") echo "sapphire launch=$(cat "$0.token") pid=4242" ;;
+        "logcat --pid=4242")
+            line "I Sapphire: sapphire launch=$(cat "$0.token") pid=4242"
+            line "I sapphire: main returned status=0" ;;
+        *) exit 2 ;;
+    esac
+    exit 0
+fi
+if [ "$1" = logcat ]; then
+    echo "$$" > "$0.pid"
+    line 'I Sapphire: sapphire launch=previous pid=4242'
+    line 'V SDL: Running main function SDL_main'
+    line 'I sapphire: main returned status=0'
+    line 'I sapphire: main returned status=1'
+    line 'I Sapphire: sapphire launch=current pid=4242'
+fi
 before_death() {
     # Force a process probe before the log line, to exercise startup/forwarding races.
     attempt=0
@@ -1688,6 +1760,7 @@ before_death() {
     exec sleep 30
 }
 case "$1 $scenario" in
+    "logcat failed") line "I sapphire: main returned status=12" ;;
     "logcat offline") echo 'error: device offline' >&2; exit 7 ;;
     "logcat finished") line 'V SDL     : Running main function SDL_main'; line 'V SDL     : Finished main function'; exec sleep 30 ;;
     "logcat killed") before_death 'I sapphire::sandbox: frame stats fps=30.0' ;;
@@ -1743,6 +1816,7 @@ esac
             &fake.adb,
             "dev.sapphire.sandbox",
             "4242",
+            "current",
             LogcatTiming { process_poll: Duration::from_millis(5), drain: Duration::ZERO, surface_bound },
         );
         let dir = fake.dir.clone();
@@ -1776,6 +1850,15 @@ esac
     #[test]
     fn a_run_succeeds_once_main_returns() {
         follow("finished").unwrap();
+        assert!(follow("failed").unwrap_err().to_string().contains("status 12"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn follows_a_short_launch_that_exited_before_pidof() {
+        let turn = FakeAdb::turn();
+        let fake = FakeAdb::new(&turn, "short");
+        start_and_follow(&fake.adb, &test_app(), &[], Some(SURFACE_BOUND)).unwrap();
     }
 
     #[cfg(unix)]

@@ -969,6 +969,52 @@ fn a_skip_lets_go_on_the_next_frame_and_blends_home() {
     assert!(eye.distance(eye_before) < 0.01, "and home: {eye} for {eye_before}");
 }
 
+#[test]
+fn restarting_mid_shot_returns_the_view_and_focus_immediately() {
+    use crate::combat::{Combat, CombatOption};
+
+    const FRAME: f32 = 1.0 / 60.0;
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let mut fight = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("fight");
+    scene.follow_simulation(fight.simulation(), fight.cast());
+    let (home, post) = timeline_frame(&mut scene, FRAME);
+    scene.show.show_timeline(TimelineShow::of_move(focused_look(2.0), Origin::default()));
+    for _ in 0..60 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.show.arena.as_ref().expect("arena").takeover_weight() > 0.9);
+    fight.restart();
+    scene.follow_simulation(fight.simulation(), fight.cast());
+    let (eye, after) = timeline_frame(&mut scene, FRAME);
+    assert_eq!(scene.show.arena.as_ref().expect("arena").takeover_weight(), 0.0);
+    assert_eq!(after.focus, post.focus);
+    assert!(eye.distance(home) < 0.01);
+    scene.drive_arena_camera(FRAME, Vec2::new(0.2, 0.0), 0.0);
+    for _ in 0..30 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.camera().eye().distance(home) > 0.01);
+}
+
+#[test]
+fn replacing_a_shot_with_post_only_blends_home() {
+    const FRAME: f32 = 1.0 / 60.0;
+    let (mut scene, _) = arena_stage(ArenaShot::Director);
+    let (home, _) = timeline_frame(&mut scene, FRAME);
+    scene.show.play_timeline(square_look(), Origin::default());
+    for _ in 0..90 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    let mut post = square_look();
+    Arc::make_mut(&mut post).presentation.camera = None;
+    scene.show.play_timeline(post, Origin::default());
+    assert!(timeline_frame(&mut scene, FRAME).0.distance(home) > 1.0);
+    for _ in 0..180 {
+        timeline_frame(&mut scene, FRAME);
+    }
+    assert!(scene.camera().eye().distance(home) < 0.01);
+}
+
 /// A shot of the square keyed to keep a plane `distance` metres out sharp all its length (M5 L8).
 fn focused_look(distance: f32) -> Arc<Timeline> {
     let focus = format!("focus: Some((on: Distance({distance}), near: 1.0, far: 3.0, blur: 0.01))");

@@ -1045,6 +1045,7 @@ impl ArenaCamera {
     /// last one.
     fn start_over(&mut self) {
         let pitch = self.director.tuning().explore.pitch;
+        self.director.set_takeover(None);
         self.director.look_from(self.spawn_yaw, pitch);
         self.director.cut();
         self.director.reset_shakes(CAMERA_SEED);

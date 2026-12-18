@@ -1420,6 +1420,12 @@ impl FightShow {
     }
 
     fn show_timeline(&mut self, show: TimelineShow) {
+        if show.player().camera_terms().is_none()
+            && let Some(previous) = &self.timeline
+            && let Some(director) = self.arena.as_mut().and_then(|arena| arena.director_mut())
+        {
+            previous.set_shot(director, None);
+        }
         self.timeline_generation = self.timeline_generation.wrapping_add(1);
         self.draws_latest = show.holds_simulation();
         self.timeline = Some(show);
@@ -1461,6 +1467,8 @@ impl FightShow {
             self.timelines_followed = 0;
             self.held_ticks = 0.0;
             self.timeline = None;
+            self.focus = FocusFollow::default();
+            self.frame_focus = Focus::default();
         }
         let played = simulation.timelines_played();
         if played <= self.timelines_followed {

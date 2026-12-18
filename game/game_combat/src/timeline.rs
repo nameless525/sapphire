@@ -11,7 +11,7 @@ use sapphire_anim::CombatInput;
 use sapphire_camera::{CameraDirector, CameraPose, ShotEye, TakeoverTerms};
 use sapphire_core::Name;
 use sapphire_gameplay::Simulation;
-use sapphire_sequencer::{CharacterCue, Origin, StepClock, TimelinePlayer};
+use sapphire_sequencer::{CharacterCue, Origin, Shot, StepClock, TimelinePlayer};
 use sapphire_timeline::{EyeRule, Timeline};
 
 use crate::arena::{ArenaActors, FighterKind};
@@ -120,30 +120,29 @@ impl TimelineShow {
         let dt = std::mem::take(&mut self.dt);
         let steps = self.steps_taken.map(|taken| StepClock { taken, alpha });
         self.player.advance(dt, steps);
-        let mut shown = Shown { dt, cut: false };
-        let (Some(director), Some(terms)) = (director, self.player.camera_terms()) else { return shown };
+        let cut = director.is_some_and(|director| self.set_shot(director, self.player.shot()));
+        Shown { dt, cut }
+    }
+
+    /// Gives the view back on this track's terms for `None`, even when a replacement has no camera.
+    /// Returns whether the view cut.
+    pub(crate) fn set_shot(&self, director: &mut CameraDirector, shot: Option<Shot>) -> bool {
+        let Some(terms) = self.player.camera_terms() else { return false };
         let eye = match terms.eye {
             EyeRule::Exact => ShotEye::Exact,
             EyeRule::Clear => ShotEye::Clear,
         };
-        match self.player.shot() {
-            Some(shot) => {
-                director.set_takeover_terms(TakeoverTerms { eye, blend_half_life: terms.blend_in });
-                director.set_takeover(Some(CameraPose {
-                    eye: shot.eye,
-                    rotation: shot.rotation,
-                    fov_y: shot.fov_y,
-                }));
-                if shot.cut {
-                    director.cut_takeover();
-                    shown.cut = true;
-                }
-            }
-            None => {
-                director.set_takeover_terms(TakeoverTerms { eye, blend_half_life: terms.blend_out });
-                director.set_takeover(None);
-            }
+        let blend_half_life = if shot.is_some() { terms.blend_in } else { terms.blend_out };
+        director.set_takeover_terms(TakeoverTerms { eye, blend_half_life });
+        let cut = shot.as_ref().is_some_and(|shot| shot.cut);
+        director.set_takeover(shot.map(|shot| CameraPose {
+            eye: shot.eye,
+            rotation: shot.rotation,
+            fov_y: shot.fov_y,
+        }));
+        if cut {
+            director.cut_takeover();
         }
-        shown
+        cut
     }
 }

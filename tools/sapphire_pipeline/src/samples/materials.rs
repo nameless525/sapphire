@@ -218,8 +218,7 @@ pub fn layers_png() -> io::Result<Vec<u8>> {
     let image = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
         let (u, v) = ((x as f32 + 0.5) * texel, (y as f32 + 0.5) * texel);
         // Metallic stripes around the shape, their edges a texel soft.
-        let phase = (u * STRIPES).fract();
-        let stripe = smoothstep(-edge * STRIPES, edge * STRIPES, STRIPE_SHARE - phase);
+        let stripe = stripe_coverage(u * STRIPES, edge * STRIPES);
         let metallic = PLAIN_METAL + (1.0 - PLAIN_METAL) * stripe;
         // Light lines across and along it.
         let line = |distance: f32| smoothstep(LINE_HALF_WIDTH + edge, LINE_HALF_WIDTH - edge, distance);
@@ -230,6 +229,13 @@ pub fn layers_png() -> io::Result<Vec<u8>> {
         image::Rgba([unorm8(1.0), unorm8(metallic), unorm8(emission), unorm8(stocking)])
     });
     png(image)
+}
+
+/// Signed distance to the closer edge, including the next stripe across the seam.
+fn stripe_coverage(phase: f32, edge: f32) -> f32 {
+    let phase = phase.rem_euclid(1.0);
+    let distance = phase.min(STRIPE_SHARE - phase).max(phase - 1.0);
+    smoothstep(-edge, edge, distance)
 }
 
 fn png(image: image::RgbaImage) -> io::Result<Vec<u8>> {
@@ -249,6 +255,17 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> image::RgbaImage {
         image::load_from_memory(bytes).expect("a PNG").to_rgba8()
+    }
+
+    #[test]
+    fn metallic_stripes_soften_both_edges_across_the_repeat() {
+        let edge = 0.6 * STRIPES / SIZE as f32;
+        for d in [-edge, -0.5 * edge, 0.0, 0.5 * edge, edge] {
+            let start = stripe_coverage(d, edge);
+            assert!((start - stripe_coverage(STRIPE_SHARE - d, edge)).abs() < 1e-5);
+            assert!((start - stripe_coverage(1.0 + d, edge)).abs() < 1e-5);
+        }
+        assert_eq!(stripe_coverage(0.0, edge), 0.5);
     }
 
     #[test]

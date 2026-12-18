@@ -1821,6 +1821,15 @@ impl Editor {
             }
         }
         for step in self.documents.set_steps() {
+            // History caps apply between set edits. Once no member retains its part,
+            // later changes to these documents are independent again.
+            if !step.parts.iter().any(|&(member, part)| {
+                self.documents
+                    .file(member)
+                    .is_some_and(|file| file.holds(part, false) || file.holds(part, true))
+            }) {
+                continue;
+            }
             let mut open =
                 step.parts.iter().map(|(id, _)| *id).filter(|id| self.documents.file(*id).is_some());
             if let Some(first) = open.next() {
@@ -2098,7 +2107,7 @@ impl Editor {
         }
     }
 
-    /// After a step of several documents went in this one alone, since the rest of it was gone: says what it left.
+    /// A step of several documents went in this one alone. Say which files stayed as they were.
     fn after_apart(&mut self, label: &str, left: &[PathBuf]) {
         self.after_history();
         let names: Vec<String> = left
@@ -2110,7 +2119,7 @@ impl Editor {
             .collect();
         self.say(Notice {
             text: format!(
-                "`{label}` went here alone: what it did to {} is gone from its history",
+                "`{label}` applied here alone because part of its history was unavailable. No changes to {}.",
                 names.join(", ")
             ),
             trouble: true,

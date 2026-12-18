@@ -57,6 +57,9 @@ impl Editor {
 
     /// Starts a game on `target`, in place of any playing, on the editor's cook.
     pub(super) fn play_in_game(&mut self, target: &GameTarget) {
+        if !self.in_frame && !self.finish_game_save() {
+            return;
+        }
         if let Some(died) = self.game_died.take() {
             died.forget();
         }
@@ -65,10 +68,14 @@ impl Editor {
             game.stop();
         }
         self.waiting_game = None;
-        if self.cooker.as_ref().is_some_and(Cooker::is_busy) {
+        // Serialize recordings so a slow previous run cannot overwrite a newer one.
+        let saving =
+            self.saving_game.is_some() && matches!(target, GameTarget::Scenario { keep: Some(_), .. });
+        if saving || self.cooker.as_ref().is_some_and(Cooker::is_busy) {
             self.reserve_game_link();
             self.waiting_game = Some(target.clone());
-            self.say(Notice { text: format!("waiting for the cook to play {target}"), trouble: false });
+            let pending = if saving { "recording" } else { "cook" };
+            self.say(Notice { text: format!("waiting for the {pending} to play {target}"), trouble: false });
         } else if let Err(why) = self.start_game(target) {
             self.refuse(why);
         }
@@ -76,7 +83,10 @@ impl Editor {
 
     /// A window polls for this. A script drains the queue first, including saves made during an earlier cook.
     pub(super) fn start_waiting_game(&mut self) -> Result<(), String> {
-        if self.cooker.as_ref().is_some_and(Cooker::is_busy) {
+        if self.cooker.as_ref().is_some_and(Cooker::is_busy)
+            || (self.saving_game.is_some()
+                && matches!(&self.waiting_game, Some(GameTarget::Scenario { keep: Some(_), .. })))
+        {
             return Ok(());
         }
         let Some(target) = self.waiting_game.take() else { return Ok(()) };
@@ -135,13 +145,42 @@ impl Editor {
             GameTarget::Scenario { keep: Some(keep), .. } => Some(keep.clone()),
             _ => None,
         };
-        let kept =
-            keep.map(|keep| game_kept(game, &keep)).unwrap_or_else(|| Ok("stopped the game".to_owned()));
         self.link_back();
+        let Some(keep) = keep else {
+            game.stop();
+            self.say(Notice { text: "stopped the game".to_owned(), trouble: false });
+            return;
+        };
+        if !self.in_frame {
+            self.report_game_save(game_kept(game, &keep));
+            return;
+        }
+        match std::thread::Builder::new()
+            .name("save game recording".to_owned())
+            .spawn(move || game_kept(game, &keep))
+        {
+            Ok(task) => {
+                self.saving_game = Some(task);
+                self.say(Notice { text: "saving the game recording".to_owned(), trouble: false });
+            }
+            Err(error) => self.refuse(format!("cannot save the game recording: {error}")),
+        }
+    }
+
+    fn report_game_save(&mut self, kept: Result<String, String>) {
         match kept {
             Ok(text) => self.say(Notice { text, trouble: false }),
             Err(why) => self.refuse(why),
         }
+    }
+
+    /// Join only on shutdown, in a headless session, or after the task has finished.
+    pub(super) fn finish_game_save(&mut self) -> bool {
+        let Some(task) = self.saving_game.take() else { return true };
+        let result = task.join().unwrap_or_else(|_| Err("saving the game recording failed".to_owned()));
+        let saved = result.is_ok();
+        self.report_game_save(result);
+        saved
     }
 
     /// Includes the last frame's terrain retries when a child exits on its own.
@@ -166,6 +205,9 @@ impl Editor {
 
     /// Looks at the game playing, every pass: whether it has said where it listens, and whether it has stopped.
     pub(super) fn poll_game(&mut self) {
+        if self.saving_game.as_ref().is_some_and(std::thread::JoinHandle::is_finished) {
+            self.finish_game_save();
+        }
         let Some(game) = &mut self.game else { return };
         if let Some(died) = game.poll() {
             self.game = None;
@@ -487,8 +529,7 @@ impl Editor {
             ui.label(RichText::new("Game").small().strong());
             match self.game_target() {
                 Some(target) => {
-                    let status =
-                        if self.waiting_game.is_some() { "waiting for the cook to play" } else { "playing" };
+                    let status = if self.waiting_game.is_some() { "waiting to play" } else { "playing" };
                     ui.label(format!("{status} {target}"));
                     if ui.button("Stop").clicked() {
                         self.asked.push(Command::StopGame);

@@ -7,6 +7,8 @@ use crate::cook::{CookPlan, CookRefusal, CookResult, CookStats, Pipeline, Runner
 
 impl Drop for Editor {
     fn drop(&mut self) {
+        // Finish the recording the user asked to keep before the process exits.
+        self.finish_game_save();
         if self.may_quit()
             && let Some(cooker) = &mut self.cooker
         {

@@ -299,6 +299,8 @@ pub struct Editor {
     game: Option<Game>,
     /// Play waiting for the saved sources to cook before the child mounts its first packs.
     waiting_game: Option<crate::game::GameTarget>,
+    /// A stopped scenario still writing its recording. Joined on completion or editor shutdown.
+    saving_game: Option<std::thread::JoinHandle<Result<String, String>>>,
     /// The last game that stopped by itself, and the end of its log, until another plays.
     game_died: Option<GameDied>,
     /// Where the link pointed before a game took it, to go back to when it's gone.
@@ -511,6 +513,7 @@ impl Editor {
             launcher: None,
             game: None,
             waiting_game: None,
+            saving_game: None,
             game_died: None,
             link_before_game: None,
             game_held: Vec::new(),

@@ -71,6 +71,18 @@ impl Drop for TestDir {
 fn stand_in_game() {
     let Ok(how) = env::var(STAND_IN) else { return };
     match how.split_once(' ') {
+        Some(("record", folder)) => {
+            let folder = Path::new(folder);
+            let mut buffer = [0u8; 1];
+            assert_eq!(std::io::stdin().read(&mut buffer).unwrap(), 0);
+            fs::write(folder.join("beat"), "saving").unwrap();
+            let started = Stopwatch::start();
+            while !folder.join("release").exists() {
+                assert!(started.elapsed() < Duration::from_secs(5), "UI stalled waiting for Stop");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            fs::write(env::var_os("SAPPHIRE_TEST_RECORDING").unwrap(), b"finished").unwrap();
+        }
         Some(("runs", folder)) => {
             let beat = Path::new(folder).join("beat");
             // As the sandbox's `--quit-on-stdin-eof` does.
@@ -99,8 +111,9 @@ fn stand_in_game() {
 struct StandIn(String);
 
 impl Launcher for StandIn {
-    fn command(&self, _: &GameTarget, _: &Path, _: &Path) -> Result<Process, String> {
+    fn command(&self, _: &GameTarget, _: &Path, folder: &Path) -> Result<Process, String> {
         let mut command = Process::new(env::current_exe().map_err(|error| error.to_string())?);
+        command.env("SAPPHIRE_TEST_RECORDING", folder.join("play.sreplay"));
         command.args(["stand_in_game", "--exact", "--nocapture", "--test-threads=1"]).env(STAND_IN, &self.0);
         Ok(command)
     }
@@ -1026,6 +1039,43 @@ fn a_game_goes_with_another_play_the_editor_or_its_input() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(died.status.contains('0'), "it quit: {}", died.status);
+}
+
+#[test]
+fn window_stop_keeps_drawing_while_the_recording_finishes() {
+    let dir = TestDir::new("save_recording");
+    let mut editor = editor_with_an_edit(&dir.0);
+    editor.play_with(Box::new(StandIn(format!("record {}", dir.0.display()))));
+    let keep = dir.0.join("kept.sreplay");
+    let play = Command::PlayInGame(GameTarget::Scenario {
+        name: "duel".to_owned(),
+        script: "attempts".to_owned(),
+        keep: Some(keep.clone()),
+    });
+    editor.run(play.clone()).unwrap();
+    let ctx = egui::Context::default();
+    let draw = |editor: &mut Editor| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| editor.ui(ui));
+        output.textures_delta.clear();
+    };
+    editor.ask(Command::StopGame);
+    draw(&mut editor);
+    assert_eq!(first_beat(&dir.0), "saving");
+    draw(&mut editor);
+    assert!(editor.game().is_none() && !keep.exists());
+    assert_eq!(editor.notice().unwrap().text, "saving the game recording");
+    fs::write(dir.0.join("release"), b"").unwrap();
+    let started = Stopwatch::start();
+    while !editor.notice().unwrap().text.contains("recording kept at") {
+        assert!(started.elapsed() < PATIENCE, "{:?}", editor.notice());
+        editor.poll(started.elapsed().as_secs_f64());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(fs::read(&keep).unwrap(), b"finished");
+    fs::remove_file(&keep).unwrap();
+    editor.run(play).unwrap();
+    editor.run(Command::StopGame).unwrap();
+    assert_eq!(fs::read(&keep).unwrap(), b"finished", "headless Stop remains synchronous");
 }
 
 #[test]

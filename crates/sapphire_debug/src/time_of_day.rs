@@ -351,7 +351,7 @@ fn character_gi(look: &TodLook, gi: &CharacterGi, normal: Vec3) -> Vec3 {
 }
 
 /// `color` with its HSV saturation held to `max_saturation` and its value to `max_value`, hue
-/// kept (`hsv_clamp` in `anime_character.wgsl`).
+/// kept (`hsv_clamp` in `character_surface.wgsl`).
 fn hsv_clamp(color: Vec3, max_saturation: f32, max_value: f32) -> Vec3 {
     let value = color.max_element().max(1e-12);
     let saturation = 1.0 - color.min_element() / value;

@@ -2,7 +2,7 @@
 // The pipeline culls front faces, so only the back of a hull pushed outward along the smoothed
 // outline normal survives, peeking out around the silhouette and over the parts a character's
 // other parts overlap. The outline program is frame.wgsl, materials.wgsl, lights.wgsl and
-// anime_character.wgsl, then this file: lines are lit through the anime character shader's own
+// character_surface.wgsl, then this file: lines are lit through the anime character shader's own
 // functions, and its group 3.
 //
 // Width, in pixels on a 1080-row target, scaled with the target's height:
@@ -68,7 +68,7 @@
 // see-through region's, by its share. The edge's glow and the flash stay on the surfaces.
 
 // The width's reference (`OUTLINE_REFERENCE_*`) and its curve (`outline_curve`) are
-// anime_character.wgsl's, which the depth-offset rim's width follows too (M1 C5).
+// character_surface.wgsl's, which the depth-offset rim's width follows too (M1 C5).
 // How many line widths a hull pixel's velocity follows the facing's gradient to the silhouette
 // (`fs_outline_prepass`): the facing grows like a square root of the distance from the
 // silhouette, so a linear estimate from inside the line overshoots it (by 1.6 times at a sphere

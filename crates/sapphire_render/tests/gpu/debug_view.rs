@@ -725,17 +725,19 @@ fn the_views_rebuild_with_their_shader() {
     assert_eq!(scene.render(&gpu, &texture, DebugView::Overdraw), before);
     assert_eq!(scene.stats().copies_made, made + copies, "none made again");
 
-    // The material views' copies compile the anime character program's debug entry points, so
-    // an edit there makes them again: every pixel shows region 4.
+    // The material views' copies use the shared debug values, so an edit there
+    // makes them again: every pixel shows region 4.
     let center = pixel_of(Vec3::ZERO);
     let pixels = scene.render(&gpu, &texture, DebugView::MaterialIds);
     assert!(close(at(&pixels, center), display(region_color(0)), 1), "{:?}", at(&pixels, center));
     let mut character = prepass.clone();
-    let text = character.get(ShaderFile::AnimeCharacter).to_owned();
+    let text = character.get(ShaderFile::CharacterSurface).to_owned();
     let values = "return vec4<f32>(drawn, f32(region), rows, extra);";
     assert!(text.contains(values));
-    character
-        .set(ShaderFile::AnimeCharacter, text.replace(values, "return vec4<f32>(drawn, 4.0, rows, extra);"));
+    character.set(
+        ShaderFile::CharacterSurface,
+        text.replace(values, "return vec4<f32>(drawn, 4.0, rows, extra);"),
+    );
     let made = scene.stats().copies_made;
     scene.renderer.set_shader_sources(&character).expect("a valid edit");
     let pixels = scene.render(&gpu, &texture, DebugView::MaterialIds);

@@ -306,9 +306,7 @@ fn a_shader_edit_rebuilds_the_pipelines_built_from_it() {
     let new_sky = corner(&pixels);
     assert!(new_sky[0] == 0 && new_sky[1] == 0 && new_sky[2] > 150, "{new_sky:?} (was {sky:?})");
 
-    // The anime character shader: its opaque pipeline for quantized meshes, the one built, and
-    // the outline program, which lights lines through its functions (M1 C4): the opaque outline
-    // and the outline prepass.
+    // The character fragment belongs only to its opaque surface pipeline here.
     let swapped = edited(
         &blue_sky,
         ShaderFile::AnimeCharacter,
@@ -316,7 +314,7 @@ fn a_shader_edit_rebuilds_the_pipelines_built_from_it() {
         "let color = vec4<f32>(shaded.color.bgr, alpha);",
     );
     let update = frames.renderer.set_shader_sources(&swapped).expect("a valid edit");
-    assert_eq!(update, ShaderUpdate { programs: 2, pipelines: 3 });
+    assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 1 });
     let pixels = frames.render(&gpu);
     assert_eq!(center(&pixels), [sphere_red[2], sphere_red[1], sphere_red[0], 255], "red and blue swapped");
     assert_eq!(corner(&pixels), new_sky);
@@ -494,15 +492,13 @@ fn a_pipeline_built_later_that_fails_goes_back_to_the_compiled_in_shaders() {
     let mesh = upload(&mut frames.renderer, &sphere(1.0, red));
     frames.show(mesh);
     frames.render(&gpu);
-    // Good for the pipelines built so far (opaque surfaces and their outlines, whose program
-    // includes this file), but a transparent surface sets the permutation constant this edit
-    // renames.
+    // Good for opaque surfaces, but a transparent surface sets the permutation constant this edit renames.
     let compiled_in = ShaderSources::compiled_in();
     let mut renamed = compiled_in.clone();
     let text =
         compiled_in.get(ShaderFile::AnimeCharacter).replace("PERMUTATION_TRANSPARENT", "PERMUTATION_BLENDED");
     renamed.set(ShaderFile::AnimeCharacter, text);
-    assert_eq!(frames.renderer.set_shader_sources(&renamed).unwrap().programs, 2);
+    assert_eq!(frames.renderer.set_shader_sources(&renamed).unwrap().programs, 1);
     let blended = AnimeCharacterMaterial { alpha: AlphaMode::Blend, ..flat([0.0, 0.8, 0.0], None) };
     let blended = upload(&mut frames.renderer, &sphere(1.0, SlotMaterial::Embedded(cooked(&blended))));
     // The renderer went back to the compiled-in shaders rather than keep an invalid pipeline,
@@ -572,14 +568,17 @@ fn every_variant_built_is_rebuilt_on_the_layouts_it_had() {
         edited.set(file, format!("{}\n// edited\n", sources.get(file)));
         edited
     };
-    // The anime character shader rebuilds the outline program too, which lights lines through
-    // its functions (M1 C4): four surfaces, two outlines and the outline prepass, plain and
-    // masked.
+    // Only the four surfaces depend on the character entry points.
     let character = comment(&ShaderSources::compiled_in(), ShaderFile::AnimeCharacter);
     let update = frames.renderer.set_shader_sources(&character).unwrap();
+    assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 4 });
+    assert_eq!(frames.render(&gpu), before);
+    // The outlines and their two prepasses also depend on the shared shading helpers.
+    let shared = comment(&character, ShaderFile::CharacterSurface);
+    let update = frames.renderer.set_shader_sources(&shared).unwrap();
     assert_eq!(update, ShaderUpdate { programs: 2, pipelines: 8 });
     assert_eq!(frames.render(&gpu), before);
-    let outline = comment(&character, ShaderFile::Outline);
+    let outline = comment(&shared, ShaderFile::Outline);
     let update = frames.renderer.set_shader_sources(&outline).unwrap();
     assert_eq!(update, ShaderUpdate { programs: 1, pipelines: 4 });
     assert_eq!(frames.render(&gpu), before);

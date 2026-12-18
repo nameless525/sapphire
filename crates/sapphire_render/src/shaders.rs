@@ -54,6 +54,8 @@ pub enum ShaderFile {
     /// Local lights and their lists.
     Lights,
     Sky,
+    /// Surface materials and lighting shared by the anime character and its outlines.
+    CharacterSurface,
     AnimeCharacter,
     /// The environment shader (M1 W4).
     Environment,
@@ -185,11 +187,12 @@ pub enum ShaderFile {
 }
 
 impl ShaderFile {
-    pub const ALL: [Self; 58] = [
+    pub const ALL: [Self; 59] = [
         Self::Frame,
         Self::Materials,
         Self::Lights,
         Self::Sky,
+        Self::CharacterSurface,
         Self::AnimeCharacter,
         Self::Environment,
         Self::FogCard,
@@ -253,6 +256,7 @@ impl ShaderFile {
             Self::Materials => "materials.wgsl",
             Self::Lights => "lights.wgsl",
             Self::Sky => "sky.wgsl",
+            Self::CharacterSurface => "character_surface.wgsl",
             Self::AnimeCharacter => "anime_character.wgsl",
             Self::Environment => "environment.wgsl",
             Self::FogCard => "fog_card.wgsl",
@@ -349,6 +353,7 @@ impl ShaderFile {
             Self::Materials => include_str!("../shaders/materials.wgsl"),
             Self::Lights => include_str!("../shaders/lights.wgsl"),
             Self::Sky => include_str!("../shaders/sky.wgsl"),
+            Self::CharacterSurface => include_str!("../shaders/character_surface.wgsl"),
             Self::AnimeCharacter => include_str!("../shaders/anime_character.wgsl"),
             Self::Environment => include_str!("../shaders/environment.wgsl"),
             Self::FogCard => include_str!("../shaders/fog_card.wgsl"),
@@ -515,6 +520,7 @@ impl Program {
                 F::Ambient,
                 F::ProbeFaces,
                 F::Reflections,
+                F::CharacterSurface,
                 F::AnimeCharacter,
             ],
             Self::Environment => &[
@@ -532,14 +538,13 @@ impl Program {
             ],
             Self::FogCard => &[F::Frame, F::Materials, F::FogCard],
             Self::Outline => &[
-                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
                 F::Ambient,
                 F::ProbeFaces,
                 F::Reflections,
-                F::AnimeCharacter,
+                F::CharacterSurface,
                 F::Outline,
             ],
             Self::Clusters => &[F::Frame, F::Materials, F::Lights, F::Clusters],
@@ -626,6 +631,7 @@ impl Program {
                 F::Ambient,
                 F::ProbeCubes,
                 F::Reflections,
+                F::CharacterSurface,
                 F::AnimeCharacter,
             ],
             (Self::Environment, ProbeRead::CubeArray) => &[
@@ -655,14 +661,13 @@ impl Program {
                 F::Water,
             ],
             (Self::Outline, ProbeRead::CubeArray) => &[
-                F::PrecisionFull,
                 F::Frame,
                 F::Materials,
                 F::Lights,
                 F::Ambient,
                 F::ProbeCubes,
                 F::Reflections,
-                F::AnimeCharacter,
+                F::CharacterSurface,
                 F::Outline,
             ],
             _ => self.listed(),
@@ -719,8 +724,7 @@ impl Program {
     }
 
     /// The programs built in half precision where a renderer takes it (M6 P7, [`Precision::Half`]): the anime
-    /// character's surfaces, whose colour assembly names `h16`, and post's, whose edge upscale does. The outlines'
-    /// program names it too, through the character's file, and is always built [`Precision::Full`].
+    /// character's surfaces, whose colour assembly names `h16`, and post's, whose edge upscale does.
     pub(crate) const HALF: [Self; 2] = [Self::AnimeCharacter, Self::Post];
 
     /// Its module's label built in half (M6 P7).
@@ -1495,14 +1499,6 @@ mod tests {
                 "fs_outline_prepass",
                 "vs_outline_prepass_masked",
                 "fs_outline_prepass_masked",
-                "vs_anime_character",
-                "vs_through_hair",
-                "fs_anime_character",
-                "fs_anime_character_covered",
-                "fs_through_hair",
-                "fs_through_hair_covered",
-                "fs_anime_character_debug",
-                "fs_through_hair_debug",
                 "vs_outline_debug",
                 "fs_outline_debug",
             ],
@@ -1865,6 +1861,8 @@ mod tests {
             "\n",
             include_str!("../shaders/reflections.wgsl"),
             "\n",
+            include_str!("../shaders/character_surface.wgsl"),
+            "\n",
             include_str!("../shaders/anime_character.wgsl")
         );
         assert_eq!(sources.program(Program::AnimeCharacter), character);
@@ -2040,6 +2038,8 @@ mod tests {
         );
         let (sources, line) = at(ShaderFile::AnimeCharacter, anchor, "    let broken = ;");
         assert!(sources.differs(&compiled_in, Program::AnimeCharacter));
+        assert!(!sources.differs(&compiled_in, Program::Outline));
+        validate_at(Program::Outline, &sources, Precision::Full).expect("outlines use only shared helpers");
         assert!(!sources.differs(&compiled_in, Program::Sky));
         match validate_sources(Program::AnimeCharacter, &sources) {
             ShaderError::Invalid { file, line: found, column, .. } => {

@@ -9,7 +9,7 @@
 //!   M6 P3 (that package's arm, [`CharacterCleanups::Off`]), which prices exactly what B6's one ramp row,
 //!   one hair style and constant face light stood in for, so those three switches are gone; and the
 //!   weather's branch (M6 W9's arm, [`CharacterSwitches::no_wet_characters`]), which prices it dry. Each is a
-//!   pipeline-overridable constant (`MEASURE_*` in `anime_character.wgsl`) whose default is the shipping
+//!   pipeline-overridable constant (`MEASURE_*` in `character_surface.wgsl`) whose default is the shipping
 //!   pipeline's, so a switch at its default
 //!   compiles the shipping program: a uniform branch around the same code moved six goldens by up to 13
 //!   code values (M5 L4), and an override that is off when a pipeline is built leaves nothing to take.
@@ -125,7 +125,7 @@ pub struct CharacterSwitches {
     pub no_wet_characters: bool,
 }
 
-/// The constants' names (`anime_character.wgsl`).
+/// The constants' names (`character_surface.wgsl`).
 pub(crate) mod override_constant {
     pub const NO_RIM: &str = "MEASURE_NO_RIM";
     pub const NO_LOCAL_LIGHTS: &str = "MEASURE_NO_LOCAL_LIGHTS";

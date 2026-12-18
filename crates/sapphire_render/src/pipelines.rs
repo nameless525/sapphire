@@ -1065,7 +1065,7 @@ pub(crate) mod override_constant {
     /// faces shade, and write the scene prepass's normals, with the flipped normal.
     pub const TWO_SIDED: &str = "PERMUTATION_TWO_SIDED";
     /// The main pass's samples a pixel, for the proximity fade's dither (M1 C7; declared by
-    /// `anime_character.wgsl` and `prepass.wgsl`): set under MSAA on the alpha-tested variants'
+    /// `character_surface.wgsl` and `prepass.wgsl`): set under MSAA on the alpha-tested variants'
     /// covered pipelines, which cover a share of them, and on the masked prepasses, which keep
     /// the pixels where that share isn't empty.
     pub const FADE_SAMPLES: &str = "FADE_SAMPLES";

@@ -43,25 +43,26 @@ impl App for OffscreenGame {
             remake: options.make_show(platform, PlayerSettings::default()),
         });
         let capture = options.capture();
-        #[cfg(not(feature = "playtest"))]
-        let captured = {
-            let mut picture = Picture::default();
-            let captured =
-                game_flow::capture::capture_with(&host, show, &first, &capture, update, |stage| {
-                    picture.follow(stage, &capture);
-                })?;
-            picture.saved(capture.photo)?;
-            captured
-        };
         #[cfg(feature = "playtest")]
-        let captured = crate::playtest::capture(
-            platform,
-            &host,
-            (show, &first),
-            &capture,
-            update,
-            options.save_dir.as_deref(),
-        )?;
+        let mut playtest = options.save_dir.as_deref().and_then(|dir| {
+            crate::playtest::Playtest::begin(platform, &GameApp::METADATA, dir, show.settings())
+        });
+        let mut picture = Picture::default();
+        let captured =
+            game_flow::capture::capture_timed(&host, show, &first, &capture, update, |stage, frame| {
+                if frame.is_some() {
+                    picture.follow(stage, &capture);
+                }
+                #[cfg(feature = "playtest")]
+                if let Some(playtest) = &mut playtest {
+                    playtest.captured(stage, frame);
+                }
+            })?;
+        #[cfg(feature = "playtest")]
+        if let Some(playtest) = playtest {
+            playtest.end(None);
+        }
+        picture.saved(capture.photo)?;
         if let Some(patches) = &mut patches {
             patches.reopen();
             patches.confirm_launch();
@@ -85,12 +86,10 @@ impl App for OffscreenGame {
 /// device's scale of the capture's size, and written at once where the player's pictures go, since the capture's
 /// process ends at its last frame, before a job writing it would.
 #[derive(Default)]
-#[cfg_attr(feature = "playtest", allow(dead_code, reason = "a playtest's capture takes no picture"))]
 struct Picture {
     taken: Option<Result<PathBuf, AppInitError>>,
 }
 
-#[cfg_attr(feature = "playtest", allow(dead_code, reason = "a playtest's capture takes no picture"))]
 impl Picture {
     fn follow(&mut self, stage: &mut Stage<GameShow>, capture: &GameCapture) {
         if !capture.photo || self.taken.is_some() || stage.show.photo_mode().is_none() {
@@ -135,7 +134,7 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<(), Ap
     Ok(())
 }
 
-#[cfg(all(test, not(feature = "playtest")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

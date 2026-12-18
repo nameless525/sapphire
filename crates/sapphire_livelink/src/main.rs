@@ -31,8 +31,8 @@ Commands:
       documents (.ron: the device applies them by the type their envelope names), Luau scripts
       (.luau: the fight running a script of that file's name binds it between steps) and WGSL
       sources (.wgsl). With no files, push every pack of the device's cook in --content. Exits
-      with an error if anything was refused, or an asset of a pack didn't reload. A document of
-      moves, a graph or the camera's tuning goes to a running fight: its next attempt plays it.
+      with an error if anything was refused, or an asset of a pack didn't reload. Check status
+      for the documents a fight takes. A stock arena keeps its active moves and graphs fixed.
   capture <png>
       Write the next frame the device draws, with everything pushed before it, to <png>.
   watch [<document>...]
@@ -463,6 +463,9 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
 fn print_status(status: &DeviceStatus) {
     eprintln!("{} on {}, reading the {} cook", status.app, status.platform, status.cook);
     eprintln!("frame {}, {:.2} ms", status.frame, f64::from(status.frame_time_us) / 1000.0);
+    if status.stock_inputs_locked {
+        eprintln!("stock arena locks the shared pack, active moves and fighter graphs");
+    }
     let assets = &status.assets;
     eprintln!(
         "assets: {} ({} ready, {} loading, {} failed), {} reloading; {} reloads, {} failed",

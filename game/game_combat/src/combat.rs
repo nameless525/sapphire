@@ -780,7 +780,7 @@ impl Combat {
     /// Starts a fight that hasn't stepped from `set`, if that isn't what it has: for what a cook made of
     /// this document, when it's newer than the simulation's own copy. Says whether it did. Nothing else
     /// has anywhere to start from: a replay plays what it recorded, and a recording's file says what it
-    /// ran on.
+    /// ran on. A stock fight keeps the moves bound to its overhead setup even with a newer cook.
     #[cfg(feature = "dev")]
     pub(crate) fn start_fight_from(&mut self, document: &str, set: sapphire_moves::MoveSet) -> bool {
         if self.simulation().overhead_presentation_pair().is_some() {

@@ -830,11 +830,29 @@ impl LiveTuning {
         Ok(reloaded)
     }
 
-    /// What live link's status lists.
+    /// Every registered source, including ones a configured fight currently holds fixed.
     pub fn documents(&self) -> Vec<LiveDocument> {
+        self.documents_for(None, false)
+    }
+
+    /// The documents to advertise for automatic pushes. An arena locks its bound graphs and
+    /// the moves in its overhead simulation, but a save for another fight can still land.
+    pub fn documents_for(&self, combat: Option<&Combat>, stock_inputs_locked: bool) -> Vec<LiveDocument> {
+        let fixed = combat.filter(|combat| combat.simulation().overhead_presentation_pair().is_some());
+        self.available_documents(fixed, stock_inputs_locked)
+    }
+
+    fn available_documents(&self, fixed: Option<&Combat>, locked_graphs: bool) -> Vec<LiveDocument> {
         let owner = |source: &Source| source.document.name().to_owned();
         self.sources
             .iter()
+            .filter(|source| match source.document {
+                Document::Graph => !locked_graphs,
+                Document::Moves => {
+                    !fixed.is_some_and(|fight| fight.plays(document_file_name(&source.path)).is_some())
+                }
+                _ => true,
+            })
             .map(|source| LiveDocument {
                 source: source.path.clone(),
                 owner: owner(source),
@@ -1581,6 +1599,24 @@ mod tests {
         reads_files: true,
         extra_documents: &[],
     };
+
+    #[test]
+    fn a_stock_arena_only_withholds_its_active_moves_and_graphs() {
+        let mut tuning = tuning();
+        tuning.sources =
+            LiveTuning::sources_of(&TunedRun { arena_fight: true, camera_director: true, ..QUIET });
+        let combat = Combat::new(&CombatOption::Fight { script: None, party: false }).expect("arena");
+        let served = tuning.documents_for(Some(&combat), false);
+        let stock = tuning.available_documents(Some(&combat), true);
+        let lists = |docs: &[LiveDocument], file: &str| docs.iter().any(|doc| doc.source.ends_with(file));
+        for path in ["player.moves.ron", "warrior.moves.ron", GRAPH_PATH, ENEMY_GRAPH_PATH] {
+            assert!(lists(&served, path), "{path}");
+            assert!(!lists(&stock, path), "{path}");
+        }
+        for path in [SLICE_FILE, CAMERA_PATH] {
+            assert!(lists(&served, path) && lists(&stock, path), "{path}");
+        }
+    }
 
     /// A real fight's fighters each play a graph, so a run of one watches both and lists them for
     /// `link watch`. A graph show has no enemy, and a graph that's neither's never lands on either.

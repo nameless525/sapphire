@@ -259,7 +259,7 @@ impl Link {
                             .into_iter()
                             .map(|(name, len)| PushedPackStatus { name, len })
                             .collect(),
-                        documents: tuning.documents(),
+                        documents: tuning.documents_for(fight.combat.as_ref(), content.stock_inputs_locked()),
                         stock_inputs_locked: content.stock_inputs_locked(),
                         shader_files: ShaderFile::ALL
                             .into_iter()

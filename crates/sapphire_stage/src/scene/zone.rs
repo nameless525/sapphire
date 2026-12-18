@@ -122,6 +122,8 @@ pub fn stream_settings(tier: TierId, render: &RenderSettings) -> StreamSettings 
 pub struct ZoneEntity(Placed);
 
 enum Placed {
+    /// A terrain stand-in suppressed by a drawn tile. No entity to remove or rebind.
+    Suppressed,
     /// A mesh or a light, an entity of the scene's world.
     Entity {
         entity: Entity,
@@ -139,7 +141,10 @@ impl ZoneEntity {
     pub(super) fn drawn(&self) -> Option<(Entity, AssetId)> {
         match self.0 {
             Placed::Entity { entity, mesh: Some(mesh) } => Some((entity, mesh)),
-            Placed::Entity { mesh: None, .. } | Placed::Effect(_) | Placed::Scatter(_) => None,
+            Placed::Suppressed
+            | Placed::Entity { mesh: None, .. }
+            | Placed::Effect(_)
+            | Placed::Scatter(_) => None,
         }
     }
 }
@@ -2461,10 +2466,10 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
     type Placed = ZoneEntity;
 
     fn place_mesh(&mut self, mesh: AssetId, transform: Mat4, cell: Option<InCell>) -> ZoneEntity {
-        let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
         if self.undrawn.binary_search(&mesh).is_ok() {
-            return ZoneEntity(Placed::Entity { entity: entity.id(), mesh: None });
+            return ZoneEntity(Placed::Suppressed);
         }
+        let mut entity = self.world.spawn(RenderTransform(self.to_world * transform));
         if let Some(cell) = cell {
             entity.insert(RenderCell(CellPart { cell: cell.index, proxy: cell.proxy }));
         }
@@ -2538,6 +2543,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
 
     fn remove(&mut self, placed: ZoneEntity) {
         match placed.0 {
+            Placed::Suppressed => {}
             Placed::Entity { entity, .. } => {
                 self.world.despawn(entity);
             }

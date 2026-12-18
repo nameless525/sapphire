@@ -55,7 +55,9 @@ pub enum ReadError {
     Io(#[from] io::Error),
 }
 
-/// Called with a read's bytes, on the IO thread.
+/// Called once on the IO thread for a completed read or error. Queued cancellations
+/// run synchronously on the thread calling [`IoThread::cancel`] or dropping the last
+/// [`IoThread`] owner. Both can reenter the caller before returning.
 pub type ReadCallback = Box<dyn FnOnce(Result<Vec<u8>, ReadError>) + Send>;
 
 /// A content file opened for positioned reads ([`ContentFs::open_reader`]).
@@ -233,9 +235,10 @@ impl Shared {
 /// those reads anyway. Packs stored uncompressed in the APK (Gradle's `noCompress`) seek in
 /// constant time.
 ///
-/// Dropping it cancels queued reads (their callbacks run with [`ReadError::Cancelled`]) and joins
-/// the thread after the read in progress. If its last owner is dropped in an IO callback,
-/// shutdown finishes after that callback returns; the worker never joins itself.
+/// Dropping it cancels queued reads (their callbacks run synchronously on the dropping
+/// thread with [`ReadError::Cancelled`]) and joins the thread after the read in progress.
+/// If its last owner is dropped in an IO callback, shutdown finishes after that callback
+/// returns. The worker never joins itself.
 pub struct IoThread {
     /// What [`Self::open`] opens from: swapped by [`Self::follow`].
     content: Mutex<Arc<ContentFs>>,
@@ -296,7 +299,9 @@ impl IoThread {
     }
 
     /// Queues a read of `len` bytes of `file` from `offset`; `done` gets the bytes, or the error,
-    /// on the IO thread.
+    /// on the IO thread unless cancelled while queued. [`Self::cancel`] and shutdown
+    /// invoke the [`ReadCallback`] on the calling thread before returning. Avoid holding
+    /// locks the callback needs during cancellation or shutdown.
     pub fn read(
         &self,
         file: IoFile,
@@ -485,6 +490,17 @@ mod tests {
         )
     }
 
+    /// A queued cancellation reports the thread that ran it. A wrong error closes
+    /// the channel even if the worker catches the assertion.
+    fn cancellation() -> (ReadCallback, mpsc::Receiver<std::thread::ThreadId>) {
+        let (send, recv) = mpsc::channel();
+        let done = Box::new(move |result| {
+            assert!(matches!(result, Err(ReadError::Cancelled)));
+            send.send(std::thread::current().id()).expect("test waits");
+        });
+        (done, recv)
+    }
+
     #[test]
     fn reads_complete_most_urgent_first_and_can_be_cancelled() {
         let content = Content::new("priority");
@@ -510,14 +526,15 @@ mod tests {
         let (sender, results) = mpsc::channel();
         read(&io, file, 1, 4, IoPriority::Prefetch, &sender);
         read(&io, file, 2, 4, IoPriority::Normal, &sender);
-        let cancelled = read(&io, file, 3, 4, IoPriority::Critical, &sender);
+        let (callback, thread) = cancellation();
+        let cancelled = io.read(file, 3, 4, IoPriority::Critical, callback);
         read(&io, file, 4, 4, IoPriority::Critical, &sender);
         read(&io, file, 5, 4, IoPriority::Normal, &sender);
         read(&io, file, 9_999, 4, IoPriority::High, &sender);
         assert_eq!(io.queued(), 6);
         assert!(io.cancel(cancelled));
         assert!(!io.cancel(cancelled), "already gone");
-        assert_eq!(results.recv().expect("cancelled at once"), (3, Err("the read was cancelled".into())));
+        assert_eq!(thread.try_recv().expect("cancelled at once"), std::thread::current().id());
         release.send(()).expect("the IO thread waits");
 
         let order: Vec<(u64, Result<Vec<u8>, String>)> =
@@ -590,27 +607,20 @@ mod tests {
                 IoPriority::Critical,
                 Box::new(move |result| {
                     assert_eq!(result.is_ok(), succeeds);
-                    started.send(()).expect("test waits");
+                    started.send(std::thread::current().id()).expect("test waits");
                     wait_release.recv_timeout(Duration::from_secs(10)).expect("release owner");
                     drop(owner);
                     // A caught self-join panic used to skip this remainder of the callback.
                     finished.send(()).expect("test waits for callback remainder");
                 }),
             );
-            wait_started.recv_timeout(Duration::from_secs(10)).expect("callback started");
-            let (cancelled, wait_cancelled) = mpsc::channel();
-            io.read(
-                file,
-                1,
-                1,
-                IoPriority::Normal,
-                Box::new(move |result| {
-                    cancelled.send(matches!(result, Err(ReadError::Cancelled))).expect("test waits");
-                }),
-            );
+            let worker = wait_started.recv_timeout(Duration::from_secs(10)).expect("callback started");
+            assert_ne!(worker, std::thread::current().id());
+            let (callback, cancelled) = cancellation();
+            io.read(file, 1, 1, IoPriority::Normal, callback);
             drop(io);
             release.send(()).expect("callback waits");
-            assert!(wait_cancelled.recv_timeout(Duration::from_secs(10)).expect("queued cancellation"));
+            assert_eq!(cancelled.recv_timeout(Duration::from_secs(10)).expect("queued cancellation"), worker);
             wait_finished.recv_timeout(Duration::from_secs(10)).expect("callback completed after drop");
         }
     }
@@ -672,9 +682,13 @@ mod tests {
             }),
         );
         wait_started.recv_timeout(Duration::from_secs(10)).expect("the first read started");
-        read(&io, file, 30, 4, IoPriority::Normal, &sender);
+        let (callback, cancelled) = cancellation();
+        io.read(file, 30, 4, IoPriority::Normal, callback);
         let stopper = std::thread::spawn(move || drop(io));
-        assert_eq!(results.recv().expect("cancelled").1, Err("the read was cancelled".into()));
+        assert_eq!(
+            cancelled.recv_timeout(Duration::from_secs(10)).expect("cancelled"),
+            stopper.thread().id()
+        );
         release.send(()).expect("the IO thread waits");
         stopper.join().expect("the IO thread stops");
     }

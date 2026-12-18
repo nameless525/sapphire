@@ -1792,3 +1792,29 @@ fn the_replay_suites_fight_plays_what_it_says() {
     assert!(sim.actor(opponent).expect("alive").fighter.is_defeated());
     assert!(!sim.actor(player).expect("alive").fighter.is_defeated());
 }
+
+/// The last tick of the blade's arc is the only one within reach. A step over
+/// the natural end still sweeps it, with or without a recovery tick.
+#[test]
+fn the_last_hitbox_tick_lands_even_when_the_move_finishes_at_double_speed() {
+    for (speed, recovery) in [(1000, 0), (2000, 0), (2000, 1)] {
+        let text = still_text()
+            .replacen("recovery: 14,", &format!("recovery: {recovery},"), 1)
+            .replacen(r#"cancels: [(from: 3, to: 20, allow: [(intent: "poke", move: "bash")])],"#, "", 1)
+            .replacen("(at: 0, offset: (0.0, 1.0, 0.6))",
+                      "(at: 0, offset: (0.0, 1.0, 0.1)), (at: 4, offset: (0.0, 1.0, 0.1)), (at: 5, offset: (0.0, 1.0, 0.8))", 1);
+        let set = MoveSetDocument::parse(&text).unwrap().compile().unwrap();
+        let (mut sim, attacker, target) = duel_of(set);
+        sim.clock_mut(attacker).unwrap().0.push_scale(ScaleSource::Debug, speed).unwrap();
+        sim.step(&press(attacker, Buttons::LIGHT));
+        let mut last = SimDuration::ZERO;
+        for _ in 0..20 {
+            for volume in sim.actor(attacker).unwrap().moves.volumes.iter() {
+                last = last.max(volume.to);
+            }
+            idle(&mut sim, 1);
+        }
+        assert_eq!(last, ticks(5));
+        assert_eq!(fighter(&sim, target).health(), 90);
+    }
+}

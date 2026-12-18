@@ -890,7 +890,7 @@ fn settle(
         && let Some((index, _)) = current.find(name)
     {
         let at = runner.cursor;
-        end_running(&mut stage, runner, at);
+        end_running(&mut stage, runner, at, Stretch::cut);
         start_move(&mut stage, runner, reference(index), at);
         if let Some(running) = runner.running.as_mut() {
             running.toward = toward;
@@ -949,7 +949,7 @@ fn settle(
                     take(&mut stage, runner, ring, fire, reference(fire.target));
                     stage.stats.cancels_fired += 1;
                 } else if ends_at <= now {
-                    end_running(&mut stage, runner, ends_at);
+                    end_running(&mut stage, runner, ends_at, Stretch::complete);
                     runner.running = None;
                     runner.cursor = ends_at;
                 } else {
@@ -1117,16 +1117,21 @@ fn take(stage: &mut Stage<'_>, runner: &mut MoveRunner, ring: &mut IntentRing, f
     }
     stage.stats.counters_fired += u64::from(fire.counter);
     let at = SimTime::from_subticks(fire.at);
-    end_running(stage, runner, at);
+    end_running(stage, runner, at, Stretch::cut);
     start_move(stage, runner, target, at);
 }
 
-/// Reads what's left of the running move up to `at`, where something cuts it off.
-fn end_running(stage: &mut Stage<'_>, runner: &mut MoveRunner, at: SimTime) {
+/// Reads what's left of the running move up to its interruption or completion.
+fn end_running(
+    stage: &mut Stage<'_>,
+    runner: &mut MoveRunner,
+    at: SimTime,
+    ending: impl FnOnce(Option<SimDuration>, SimDuration) -> Stretch,
+) {
     let Some(mut running) = runner.running else { return };
     let Some(mv) = stage.library.get(running.at) else { return };
     let previous = (!running.fresh).then(|| runner.cursor.since(running.started_at));
-    let stretch = Stretch::cut(previous, at.since(running.started_at));
+    let stretch = ending(previous, at.since(running.started_at));
     read_stretch(stage, mv, &mut running, stretch);
     runner.running = Some(running);
 }
@@ -1193,7 +1198,7 @@ pub(crate) fn advance_moves(
         let elapsed = now.since(running.started_at);
         if elapsed >= mv.duration() {
             // Only past `MAX_TRANSITIONS`: otherwise a move's end was settled with the cancels.
-            read_stretch(&mut stage, mv, &mut running, Stretch::cut(previous, mv.duration()));
+            read_stretch(&mut stage, mv, &mut running, Stretch::complete(previous, mv.duration()));
             runner.running = None;
         } else {
             let stretch = Stretch::read(previous, elapsed);

@@ -55,7 +55,7 @@ use sapphire_assets::manifest::PublicKey;
 pub use sapphire_patch::Group;
 use sapphire_patch::{
     Download, DownloadError, GroupOutcome, HttpTransport, InstallError, InstallOutcome, Installation,
-    Outcome, Phase, Request, Retries, Roots, Staging, Timeouts, Watch,
+    Outcome, Phase, Progress, Request, Retries, Roots, Staging, Timeouts, Watch,
 };
 use sapphire_platform::{ContentFs, Host, OsSteps};
 use sapphire_time::Stopwatch;
@@ -558,6 +558,11 @@ pub enum UpdateState {
     Done(Option<ContentFs>),
 }
 
+/// Only shown during fetching, once discovery has fixed the denominator.
+fn fraction(progress: Progress) -> f32 {
+    progress.done as f32 / progress.total.max(1) as f32
+}
+
 impl Update {
     /// Moves it on as far as it goes without waiting, and says where it is. `Done` once.
     pub fn poll(&mut self) -> UpdateState {
@@ -569,6 +574,7 @@ impl Update {
                     self.shown = UpdateState::Installing;
                 }
                 Ok(Said::NotStaged(outcome)) => {
+                    self.received = watch.progress().received;
                     self.state = State::Done;
                     return not_staged(outcome);
                 }
@@ -589,6 +595,7 @@ impl Update {
             return UpdateState::Installing;
         }
         let progress = watch.progress();
+        self.received = progress.received;
         match progress.phase {
             Phase::Checking if self.checking.elapsed() < self.deadline => self.shown = UpdateState::Checking,
             Phase::Checking => {
@@ -605,19 +612,15 @@ impl Update {
                 self.state = State::Done;
                 return UpdateState::Done(None);
             }
-            Phase::Reading | Phase::Fetching => {
-                self.received = progress.received;
-                let fraction =
-                    if progress.total == 0 { 0.0 } else { progress.done as f32 / progress.total as f32 };
-                self.shown = UpdateState::Downloading(fraction);
-            }
+            Phase::Reading => self.shown = UpdateState::Checking,
+            Phase::Fetching => self.shown = UpdateState::Downloading(fraction(progress)),
             // Stopped: the updater's next word says how, a moment from now.
             Phase::Stopped => {}
         }
         self.shown.clone()
     }
 
-    /// Bytes received from the host so far.
+    /// Bytes observed from the host through the most recent poll, before any cancellation.
     #[must_use]
     pub const fn received(&self) -> u64 {
         self.received
@@ -812,7 +815,7 @@ impl GroupFetch {
         &self.group
     }
 
-    /// Bytes received from the host so far.
+    /// Bytes observed from the host through the most recent poll, before any cancellation.
     #[must_use]
     pub const fn received(&self) -> u64 {
         self.received
@@ -841,17 +844,10 @@ impl GroupFetch {
             },
             Fetching::Downloading(download, before) => {
                 let progress = download.progress();
+                self.received = before + progress.received;
                 match progress.phase {
-                    Phase::Checking => return GroupState::Checking,
-                    Phase::Reading | Phase::Fetching => {
-                        self.received = before + progress.received;
-                        let fraction = if progress.total == 0 {
-                            0.0
-                        } else {
-                            progress.done as f32 / progress.total as f32
-                        };
-                        return GroupState::Downloading(fraction);
-                    }
+                    Phase::Checking | Phase::Reading => return GroupState::Checking,
+                    Phase::Fetching => return GroupState::Downloading(fraction(progress)),
                     Phase::Stopped => {}
                 }
                 let Fetching::Downloading(download, before) =
@@ -1329,6 +1325,43 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_check_first_polled_after_stopping_reports_the_bytes_even_on_refusal() {
+        let dir = TestDir::new("received");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut update = check(&dir, format!("http://{}/", listener.local_addr().unwrap()));
+        listener.set_nonblocking(true).unwrap();
+        let started = Stopwatch::start();
+        let mut socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(started.elapsed() < Duration::from_secs(10));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0];
+        while !head.ends_with(b"\r\n\r\n") {
+            socket.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\noops").unwrap();
+        drop(socket);
+        let State::Running { watch, .. } = &update.state else { panic!("the check started") };
+        while watch.progress().phase != Phase::Stopped {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // The updater may still have to send its final message after the download stops.
+        until_done(&mut update, started, Duration::from_secs(10));
+        assert_eq!(update.received(), 4);
     }
 
     /// What a group's fetch left staged is gone once the patcher opens (M6 U13b).

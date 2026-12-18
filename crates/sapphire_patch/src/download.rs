@@ -308,7 +308,8 @@ impl Watch {
         let shared = &self.shared;
         Progress {
             phase: Phase::from_u8(shared.phase.load(Ordering::Acquire)),
-            done: shared.done.load(Ordering::Relaxed),
+            // Each completion publishes the total that includes it.
+            done: shared.done.load(Ordering::Acquire),
             total: shared.total.load(Ordering::Relaxed),
             received: shared.received.load(Ordering::Relaxed),
         }
@@ -380,11 +381,11 @@ impl Shared {
     /// Counts `len` bytes both done and in the total: what's known only as it arrives.
     fn found(&self, len: u64) {
         self.total.fetch_add(len, Ordering::Relaxed);
-        self.done.fetch_add(len, Ordering::Relaxed);
+        self.done.fetch_add(len, Ordering::Release);
     }
 
     fn done(&self, len: u64) {
-        self.done.fetch_add(len, Ordering::Relaxed);
+        self.done.fetch_add(len, Ordering::Release);
     }
 }
 
@@ -466,7 +467,8 @@ impl<T: Transport> Patcher<T> {
         let mut missing = Vec::new();
         for block in blocks {
             let hash = block.hash;
-            if staging.read_checked(&staging.block_path(&hash), |bytes| hashes_to(bytes, &hash))?.is_some() {
+            let check = |bytes: &[u8]| matches_body(bytes, block.stored_len(), &hash);
+            if staging.read_checked(&staging.block_path(&hash), check)?.is_some() {
                 shared.done(block.stored_len());
             } else {
                 missing.push(block);
@@ -474,9 +476,7 @@ impl<T: Transport> Patcher<T> {
         }
         let mut missing_files = Vec::new();
         for file in plan.files() {
-            let check = |bytes: &[u8]| {
-                (bytes.len() as u64 == file.size).then_some(()).and(hashes_to(bytes, &file.hash))
-            };
+            let check = |bytes: &[u8]| matches_body(bytes, file.size, &file.hash);
             if staging.read_checked(&staging.file_path(&file.hash), check)?.is_some() {
                 shared.done(file.size);
             } else {
@@ -637,7 +637,11 @@ impl<T: Transport> Patcher<T> {
             }
             if let Some((attempts, why)) = last {
                 self.failed(&path, attempts, why, self.retries)?;
-                queue.extend(runs(failed));
+                // The wait applies to this attempt. Retrying at the tail
+                // would pay the same outage backoff for every queued run.
+                for retry in runs(failed).into_iter().rev() {
+                    queue.push_front(retry);
+                }
             }
         }
         Ok(())
@@ -661,7 +665,14 @@ impl<T: Transport> Patcher<T> {
     }
 }
 
-/// `Some(())` if `bytes` hash to `hash`.
+/// Refuse a wrong length before hashing the staged bytes.
+fn matches_body(bytes: &[u8], size: u64, hash: &[u8; 32]) -> Option<()> {
+    if bytes.len() as u64 != size {
+        return None;
+    }
+    hashes_to(bytes, hash)
+}
+
 fn hashes_to(bytes: &[u8], hash: &[u8; 32]) -> Option<()> {
     (blake3::hash(bytes).as_bytes() == hash).then_some(())
 }

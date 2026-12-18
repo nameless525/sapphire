@@ -951,6 +951,43 @@ mod tests {
     use crate::OfflineOutput;
 
     #[test]
+    fn only_an_accepted_mix_retires_the_music_and_returns_voice_slots() {
+        let sound = AssetId::from_bytes([7; 16]);
+        let mut backend = KiraBackend::<OfflineOutput>::new(48_000).unwrap();
+        backend
+            .add_sound(sound, &DecodedSound { sample_rate: 48_000, channels: 1, samples: vec![0.1; 8192] });
+        let slot = VoiceSlot(0);
+        let bus = BusId::category(Bus::Sfx);
+        let start = VoiceStart::once(VoiceParams::NEUTRAL, false);
+        backend.start_voice(slot, sound, bus, start).unwrap();
+        let stems = [StemStart { sound, gain_db: -6.0 }];
+        backend.load_music(120.0, &stems, Duration::ZERO).unwrap();
+        backend.play_music();
+        backend.ready_segment(&stems).unwrap();
+        backend.output_mut().render(256);
+        let mut occupied = Vec::new();
+        while let Ok(track) = backend.manager.add_send_track(SendTrackBuilder::new()) {
+            occupied.push(track);
+        }
+        assert!(backend.set_mix(&Mix::plain()).is_err());
+        backend.output_mut().render(256);
+        assert!(!backend.voice_finished(slot));
+        assert_eq!(backend.music.stems.len(), 1);
+        assert_eq!(backend.music.readied.len(), 1);
+        assert!(backend.music_beats().is_some());
+
+        drop(occupied);
+        backend.output_mut().render(256);
+        backend.set_mix(&Mix::plain()).unwrap();
+        backend.output_mut().render(256);
+        assert!(backend.voice_finished(slot));
+        assert!(backend.music.stems.is_empty() && backend.music.readied.is_empty());
+        assert!(backend.music_beats().is_none());
+        backend.start_voice(slot, sound, bus, start).unwrap();
+        assert!(!backend.voice_finished(slot));
+    }
+
+    #[test]
     fn a_refused_middle_stem_does_not_shift_later_fades() {
         let sound = AssetId::from_text("5c0e0000-0000-4000-8000-0000000000a0");
         let mut backend = KiraBackend::<OfflineOutput>::new(48_000).expect("a mixer");

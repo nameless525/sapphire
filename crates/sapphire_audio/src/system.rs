@@ -1116,10 +1116,10 @@ impl<B: AudioBackend> AudioSystem<B> {
     }
 
     /// The bus at `bus`'s place as the snapshots bend it now (M6 U12b): its low-pass cutoff (infinite when open)
-    /// and its voices' pitch, with every bus above it.
+    /// and its voices' pitch, with every bus above it. A missing bus returns an open filter and pitch 1.
     #[must_use]
     pub fn bus_bend(&self, bus: usize) -> (f32, f32) {
-        let now = self.mix.now(bus);
+        let now = self.mix.now_or_neutral(bus);
         (now.low_pass_hz, now.pitch)
     }
 
@@ -3273,6 +3273,21 @@ mod tests {
             });
             assert_eq!(last, Some(1.0), "{slot:?}: {calls:?}");
         }
+    }
+
+    #[test]
+    fn a_removed_bus_reads_as_neutral() {
+        let mut system = system_with(plain_cue());
+        let mut mix = Mix::plain();
+        let mut child = mix.buses[0].clone();
+        child.name = "sfx/hits".to_owned();
+        let index = mix.buses.len();
+        mix.buses.push(child);
+        system.set_mix(&mix).unwrap();
+        assert_eq!(system.bus_bend(index), system.bus_bend(0));
+        system.set_mix(&Mix::plain()).unwrap();
+        assert_eq!(system.bus_bend(index), (f32::INFINITY, 1.0));
+        assert_eq!(system.bus_bend(0), (f32::INFINITY, 1.0));
     }
 
     /// M6 U2: a mix that doesn't check changes nothing, and one that does ends what played on the last.

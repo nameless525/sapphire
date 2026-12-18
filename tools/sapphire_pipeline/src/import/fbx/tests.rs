@@ -662,3 +662,19 @@ fn ids_that_srgb_could_have_made_are_warned_of() {
             && message.contains("export the set linear")
     );
 }
+
+#[test]
+fn a_cluster_cannot_bind_the_implicit_root_as_a_joint() {
+    let scene = load(&fs::read(fixture("skinned_morph.fbx")).unwrap(), false, false).unwrap();
+    let visits: HashMap<_, _> = flatten(&scene)
+        .iter()
+        .enumerate()
+        .map(|(index, visit)| (visit.node.element.typed_id, index))
+        .collect();
+    let child = &scene.root_node.children[0];
+    assert!(mapped_bone(&visits, child, || "body".into()).is_ok());
+    let missing = mapped_bone(&visits, &scene.root_node, || "body".into());
+    assert!(
+        matches!(missing, Err(FbxImportError::MissingBone { mesh, bone }) if mesh == "body" && !bone.is_empty())
+    );
+}

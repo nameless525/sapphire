@@ -125,7 +125,7 @@ use glam::{DMat3, DMat4, DQuat, DVec3, DVec4};
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial};
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags};
-use sapphire_assets::skeleton::{Joint, JointTransform};
+use sapphire_assets::skeleton::{Joint, JointTransform, MAX_JOINTS};
 
 use crate::cache::Stage;
 use crate::color::unorm8;
@@ -145,6 +145,7 @@ pub(crate) mod tests;
 /// step with `Cargo.lock`: a ufbx upgrade can change what a file imports to. Bump the version
 /// whenever import output changes for the same file.
 ///
+/// 10: retain finite influences alongside nonfinite weights.
 /// 9: retain each authored level's vertex range.
 /// 8: refuse ambiguous joint names across authored levels.
 /// 7: measure authored levels on the surface at rest.
@@ -156,7 +157,7 @@ pub(crate) mod tests;
 /// palette, evaluated in Rust, as clips are, the same bits on every architecture (M6 A2).
 /// 3: reject nonfinite morph deltas before noise filtering.
 /// 2: generated materials take a material's double-sided feature (M1 C8).
-pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 9 };
+pub const IMPORTER: Stage = Stage { name: "fbx (ufbx 0.11.5)", version: 10 };
 
 /// The color set the data color is read from (the Blender add-on's name for its attribute).
 pub const DATA_COLOR_SET: &str = "sapphire_data";
@@ -166,9 +167,6 @@ pub const MATERIAL_ID_SET: &str = "_MATERIAL_ID";
 pub const OUTLINE_NORMAL_SET: &str = "_OUTLINE_NORMAL";
 /// How far from a seventh a [`MATERIAL_ID_SET`] value may be, in IDs: bytes are within 0.014 of one.
 pub const MATERIAL_ID_TOLERANCE: f64 = 0.05;
-
-/// Joints and palette entries are addressed by u16.
-const MAX_JOINTS: usize = 1 << 16;
 
 /// Errors from importing an FBX file.
 #[derive(Debug, thiserror::Error)]
@@ -205,7 +203,9 @@ pub enum FbxImportError {
     NonFiniteMorph { mesh: String, target: String, vertex: u32 },
     #[error("node {node}'s transform has no inverse")]
     DegenerateTransform { node: String },
-    #[error("the skeleton has more than {MAX_JOINTS} joints or palette entries")]
+    #[error("mesh {mesh} references bone {bone} outside the imported skeleton")]
+    MissingBone { mesh: String, bone: String },
+    #[error("the skeleton has more than {MAX_JOINTS} joints or 65536 palette entries")]
     TooManyJoints,
     #[error("the scene contains no triangles")]
     NoGeometry,
@@ -518,13 +518,13 @@ impl Skeleton {
         for scene_node in
             nodes.iter().zip(meshes).filter(|(_, read)| **read).map(|(scene_node, _)| scene_node)
         {
-            let Some(skin) = scene_node.node.mesh.as_deref().and_then(skin_of) else { continue };
+            let Some(mesh) = scene_node.node.mesh.as_deref() else { continue };
+            let Some(skin) = skin_of(mesh) else { continue };
             for cluster in &skin.clusters {
                 skinned = true;
                 let bone = cluster.bone_node.as_deref().expect("ufbx lists only clusters with a bone");
-                // A bone outside the root's tree (not possible without `allow_nodes_out_of_root`)
-                // would have no visit.
-                include_with_ancestors(&mut included, nodes, visit_of.get(&bone.element.typed_id).copied());
+                let visit = mapped_bone(&visit_of, bone, || name_of(&mesh.element))?;
+                include_with_ancestors(&mut included, nodes, Some(visit));
             }
         }
         for node in extra_joints {
@@ -549,7 +549,7 @@ impl Skeleton {
                 continue;
             }
             let node = scene_node.node;
-            let index = u16::try_from(skeleton.joints.len()).map_err(|_| FbxImportError::TooManyJoints)?;
+            let index = super::joint_index(skeleton.joints.len()).ok_or(FbxImportError::TooManyJoints)?;
             let parent =
                 scene_node.parent.map(|parent| skeleton.joint_of[&nodes[parent].node.element.typed_id]);
             // Under the root, the node's local transform is its world one: the root is the identity
@@ -598,6 +598,17 @@ impl Skeleton {
         }
         self.bind(joint, inverse)
     }
+}
+
+// The implicit root is not a visit. A cluster must have both a visit and a joint.
+fn mapped_bone<T: Copy>(
+    map: &HashMap<u32, T>,
+    bone: &ufbx::Node,
+    mesh: impl FnOnce() -> String,
+) -> Result<T, FbxImportError> {
+    map.get(&bone.element.typed_id)
+        .copied()
+        .ok_or_else(|| FbxImportError::MissingBone { mesh: mesh(), bone: name_of(&bone.element) })
 }
 
 /// Marks `visit` and its ancestors, stopping at the first already marked.
@@ -952,7 +963,7 @@ impl Builder {
                         .map(|cluster| {
                             let bone =
                                 cluster.bone_node.as_deref().expect("ufbx lists only clusters with a bone");
-                            let joint = skeleton.joint_of[&bone.element.typed_id];
+                            let joint = mapped_bone(&skeleton.joint_of, bone, || mesh_name.clone())?;
                             skeleton
                                 .bind(joint, dmat4(&geometry_to_bone(mesh, node, cluster)) * inverse_world)
                         })

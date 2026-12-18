@@ -108,7 +108,7 @@ pub struct ImportedDelta {
 
 impl SkinWeights {
     /// Keeps the four heaviest of `influences` (palette index, weight), merging repeats of one
-    /// index and ignoring weights that aren't positive, then renormalizes them to sum to 1.
+    /// index and ignoring nonfinite or nonpositive weights, then renormalizes them to sum to 1.
     /// Ties keep the lower index. Returns `None` when no weight is positive.
     pub fn strongest(influences: impl IntoIterator<Item = (u16, f32)>) -> Option<Self> {
         Self::strongest_with_scratch(influences, &mut Vec::with_capacity(MAX_INFLUENCES))
@@ -121,7 +121,7 @@ impl SkinWeights {
     ) -> Option<Self> {
         merged.clear();
         for (bind, weight) in influences {
-            if weight.is_nan() || weight <= 0.0 {
+            if !weight.is_finite() || weight <= 0.0 {
                 continue;
             }
             match merged.iter_mut().find(|(existing, _)| *existing == bind) {
@@ -403,6 +403,10 @@ mod tests {
         let ties = SkinWeights::strongest([(4, 0.5), (3, 0.5), (8, 0.0), (6, -1.0), (2, f32::NAN)]).unwrap();
         assert_eq!((ties.binds, ties.weights), ([3, 4, 0, 0], [0.5, 0.5, 0.0, 0.0]));
         assert_eq!(SkinWeights::strongest([(1, 0.0)]), None);
+        let valid = [(1, 0.75), (2, 0.25)];
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(SkinWeights::strongest([valid[0], valid[1], (1, bad)]), SkinWeights::strongest(valid));
+        }
         assert_eq!(SkinWeights::rigid(3).binds, [3, 0, 0, 0]);
     }
 }

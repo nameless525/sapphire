@@ -129,7 +129,7 @@ use glam::{Mat3, Mat4, Vec3};
 use sapphire_assets::character_maps::{MATERIAL_IDS, MaterialId};
 use sapphire_assets::material::{AlphaMode, AnimeCharacterMaterial, CharacterRegion};
 use sapphire_assets::mesh::{Lod, SkinBind, Submesh, VERTEX_COLOR_NEUTRAL, Vertex, VertexFlags};
-use sapphire_assets::skeleton::{Joint, JointTransform};
+use sapphire_assets::skeleton::{Joint, JointTransform, MAX_JOINTS};
 use sapphire_math::det;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -147,7 +147,8 @@ pub use self::accessors::AccessorFault;
 pub mod clips;
 
 /// This importer, as cache keys know it. Bump the version whenever import output changes
-/// for the same file. 15: retain each authored level's vertex range.
+/// for the same file. 16: retain finite influences alongside nonfinite weights.
+/// 15: retain each authored level's vertex range.
 /// 14: refuse ambiguous joint names across authored levels.
 /// 13: measure authored levels on the surface at rest.
 /// 12: a static part's rigid bind inverts its joint's rest transform through
@@ -161,7 +162,7 @@ pub mod clips;
 /// material extras (M1 C5). 6: generated materials carry outlines v2's settings,
 /// and VRM's MToon maps its outline widths onto the width's curve and its outline lighting mix
 /// (M1 C4).
-pub const IMPORTER: Stage = Stage { name: "gltf", version: 15 };
+pub const IMPORTER: Stage = Stage { name: "gltf", version: 16 };
 
 /// Morph deltas whose position moves less than this (meters, on every axis) and whose normal
 /// changes less than [`MORPH_NORMAL_EPSILON`] are dropped as noise: a micrometer is far below
@@ -169,9 +170,6 @@ pub const IMPORTER: Stage = Stage { name: "gltf", version: 15 };
 pub const MORPH_POSITION_EPSILON: f32 = 1e-6;
 /// See [`MORPH_POSITION_EPSILON`]: 1e-4 is under a hundredth of a degree.
 pub const MORPH_NORMAL_EPSILON: f32 = 1e-4;
-
-/// Joints and palette entries are addressed by u16.
-const MAX_JOINTS: usize = 1 << 16;
 
 /// The key of the glTF scene's extras that Sapphire's Blender add-on (`tools/blender/sapphire`, M6 C3) writes
 /// its version under, on every export since 0.3.1: the add-on's mark.
@@ -295,7 +293,7 @@ pub enum GltfImportError {
     InverseBindAccessor { skin: usize, fault: AccessorFault },
     #[error("skin {skin}: {found} inverse bind matrices for {expected} joints")]
     InverseBindMatrices { skin: usize, found: usize, expected: usize },
-    #[error("the skeleton has more than {MAX_JOINTS} joints or palette entries")]
+    #[error("the skeleton has more than {MAX_JOINTS} joints or 65536 palette entries")]
     TooManyJoints,
     #[error("{at}: vertex {vertex} names joint {joint}, but its skin has {joints}")]
     JointOutOfRange { at: PrimitiveRef, vertex: usize, joint: u16, joints: usize },
@@ -836,7 +834,7 @@ impl Skeleton {
             if !included[visit] {
                 continue;
             }
-            let index = u16::try_from(skeleton.joints.len()).map_err(|_| GltfImportError::TooManyJoints)?;
+            let index = super::joint_index(skeleton.joints.len()).ok_or(GltfImportError::TooManyJoints)?;
             let node = gltf_node(scene_node.node);
             let parent = scene_node.parent.map(|parent| skeleton.joint_of[&nodes[parent].node]);
             let (translation, rotation, scale) = node.transform().decomposed();
@@ -1505,7 +1503,7 @@ impl Builder<'_> {
         self.mesh.lods[0].vertex_count =
             u32::try_from(self.mesh.vertices.len()).map_err(|_| GltfImportError::TooLarge)?;
         if let Some(skeleton) = self.skeleton {
-            if skeleton.binds.len() > MAX_JOINTS {
+            if skeleton.binds.len() > usize::from(u16::MAX) + 1 {
                 return Err(GltfImportError::TooManyJoints);
             }
             self.mesh.skin = Some(ImportedSkin {

@@ -32,9 +32,9 @@ use sapphire_cues::RumbleSink;
 use sapphire_dialogue::DialogueView;
 use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_ecs::prelude::*;
+use sapphire_gameplay::Simulation;
 use sapphire_gameplay::body::{BodySample, HeadAuthority};
 use sapphire_gameplay::replay::{KindOfEnemy, LiveMoves};
-use sapphire_gameplay::{DialogueId, Simulation};
 use sapphire_math::{Mat4, Vec2, Vec3};
 use sapphire_moves::Enemy;
 use sapphire_physics::PhysicsWorld;
@@ -3254,6 +3254,7 @@ impl Fight {
                 let show = &mut self.show;
                 show.hold_timelines(combat.simulation(), stem, content, renderer, gpu)?;
                 self.dialogue = DialogueRunner::hold(combat.simulation(), stem, content, renderer, gpu)?;
+                self.show.dialogue_faces.prepare(self.dialogue.dialogues());
                 self.dialogue.bind(combat);
                 let show = &mut self.show;
                 show.set_zone_streaming(stream_settings(tier, renderer.settings()));
@@ -3347,6 +3348,7 @@ impl Fight {
         scene: &mut Scene,
         content: &Content,
     ) -> Result<Followed, String> {
+        self.dialogue.check_restart(combat.simulation())?;
         self.end_run();
         crate::arena::check_scenario(&combat, combat.simulation().party().is_formed())?;
         self.start_checked_run(combat, scene, content)
@@ -3386,16 +3388,8 @@ impl Fight {
     ) -> Result<Followed, String> {
         // A game's runs are its one scenario's, which loads the same dialogues each time: the runner starts
         // over on them, with nothing open and no trigger counted.
-        let held = self.dialogue.dialogues().to_vec();
-        let loads =
-            (0..).map_while(|raw| combat.simulation().dialogue_digest(DialogueId::from_raw(raw))).count();
-        if loads != held.len() {
-            return Err(format!(
-                "the run loads {loads} dialogues, where the one before it held {}",
-                held.len()
-            ));
-        }
-        self.dialogue = DialogueRunner::new(held);
+        self.dialogue = self.dialogue.restarted(combat.simulation())?;
+        self.show.dialogue_faces.prepare(self.dialogue.dialogues());
         self.dialogue.bind(&combat);
         let followed = self.show.follow_combat(scene, &combat);
         self.attach_prepared_combat(combat, scene, content).map_err(|error| error.to_string())?;
@@ -3491,6 +3485,7 @@ impl SceneShow for Fight {
     }
 
     fn animate(&mut self, scene: &mut Scene, content: &Content, alpha: f32) {
+        self.show.dialogue_faces.begin(self.dialogue.first_line());
         self.show.follow_dialogue(self.dialogue.view().as_ref(), self.dialogue.lines_shown());
         let simulation = self.combat.as_ref().map(Combat::simulation);
         self.show.animate_with_simulation(scene, content, alpha, simulation);

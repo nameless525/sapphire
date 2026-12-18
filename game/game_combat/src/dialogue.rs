@@ -24,6 +24,7 @@
 
 use std::sync::Arc;
 
+use sapphire_assets::AssetId;
 use sapphire_audio::{CueTarget, LineKey, SpeechRequest};
 use sapphire_dialogue::{ConditionId, Dialogue, DialogueView, DialogueWalk, DialogueWorld, EffectId};
 use sapphire_ecs::bevy_ecs::world::WorldId;
@@ -122,6 +123,7 @@ struct Open {
     id: DialogueId,
     dialogue: Arc<Dialogue>,
     walk: DialogueWalk,
+    first_line: u64,
 }
 
 /// How far each dialogue's trigger had fired when last looked at, and on what.
@@ -130,6 +132,7 @@ struct Watched {
     zone: Option<ZoneId>,
     run: Option<(WorldId, u64)>,
     last_fire: Option<u64>,
+    pending: bool,
 }
 
 /// See the [module docs](self).
@@ -137,6 +140,7 @@ struct Watched {
 pub struct DialogueRunner {
     /// By [`DialogueId`].
     dialogues: Vec<Arc<Dialogue>>,
+    assets: Vec<Option<AssetId>>,
     /// By [`DialogueId`], for those with an `opens_on`.
     watched: Vec<Watched>,
     /// By [`DialogueId`]: each one's conditions, bound in the run's VM by [`Self::bind`] before its first
@@ -175,7 +179,15 @@ impl DialogueRunner {
     pub fn new(dialogues: Vec<Arc<Dialogue>>) -> Self {
         let watched = vec![Watched::default(); dialogues.len()];
         let conditions = dialogues.iter().map(|_| ConditionSet::default()).collect();
-        Self { dialogues, watched, conditions, open: None, ended: None, lines: 0 }
+        Self {
+            assets: vec![None; dialogues.len()],
+            dialogues,
+            watched,
+            conditions,
+            open: None,
+            ended: None,
+            lines: 0,
+        }
     }
 
     /// Binds every dialogue's conditions in `host`'s VM, once a run's attached and before its first step, so
@@ -210,7 +222,41 @@ impl DialogueRunner {
         gpu: &GpuContext,
     ) -> Result<Self, AppInitError> {
         let requests: Vec<_> = simulation.dialogue_presentations().collect();
-        Ok(Self::new(content.resolve_dialogues(&requests, zone, renderer, gpu)?))
+        let mut runner = Self::new(content.resolve_dialogues(&requests, zone, renderer, gpu)?);
+        for (asset, (id, _)) in runner.assets.iter_mut().zip(requests) {
+            *asset = id;
+        }
+        Ok(runner)
+    }
+
+    /// Checks the complete registration order before the previous run ends.
+    ///
+    /// # Errors
+    ///
+    /// Different assets or simulation effects require a fresh stand.
+    pub fn check_restart(&self, simulation: &Simulation) -> Result<(), String> {
+        let held = self
+            .assets
+            .iter()
+            .zip(&self.dialogues)
+            .map(|(&asset, dialogue)| (asset, dialogue.simulation.digest()));
+        if !simulation.dialogue_presentations().eq(held) {
+            return Err("the run loads different dialogues or effects and needs a fresh stand".to_owned());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restarted(&self, simulation: &Simulation) -> Result<Self, String> {
+        self.check_restart(simulation)?;
+        let mut runner = Self::new(self.dialogues.clone());
+        runner.assets.clone_from(&self.assets);
+        // A voice or face key may still be held while the run changes.
+        runner.lines = self.lines;
+        Ok(runner)
+    }
+
+    pub(crate) fn first_line(&self) -> Option<u64> {
+        self.open.as_ref().map(|open| open.first_line)
     }
 
     /// The dialogues it holds, by [`DialogueId`].
@@ -272,23 +318,25 @@ impl DialogueRunner {
         let simulation = host.simulation();
         let zone = simulation.current_zone();
         let run = Some((simulation.world().id(), simulation.run_generation()));
-        let mut fired = None;
-        for (index, (dialogue, watched)) in self.dialogues.iter().zip(&mut self.watched).enumerate() {
+        let takes = host.takes_dialogue();
+        for (dialogue, watched) in self.dialogues.iter().zip(&mut self.watched) {
             let Some(event) = dialogue.presentation.opens_on else { continue };
             let last_fire =
                 simulation.zone().and_then(|held| held.last_fire(sapphire_core::Name::from_u64(event)));
-            let now = Watched { zone, run, last_fire };
-            if last_fire.is_some() && *watched != now && fired.is_none() {
-                fired = Some(DialogueId::from_raw(index as u16));
-            }
-            *watched = now;
+            let same_visit = watched.zone == zone && watched.run == run;
+            let pending = takes
+                && last_fire.is_some()
+                && (!same_visit || last_fire != watched.last_fire || watched.pending);
+            *watched = Watched { zone, run, last_fire, pending };
         }
-        match fired {
-            Some(id) if self.open.is_none() && host.takes_dialogue() => {
-                self.open(id, host).map(|()| Some(id))
-            }
-            _ => Ok(None),
+        if self.open.is_none()
+            && let Some(index) = self.watched.iter().position(|watch| watch.pending)
+        {
+            self.watched[index].pending = false;
+            let id = DialogueId::from_raw(index as u16);
+            return self.open(id, host).map(|()| Some(id));
         }
+        Ok(None)
     }
 
     /// Opens dialogue `id` between steps: runs its branches to the first line and applies what showing that
@@ -322,7 +370,7 @@ impl DialogueRunner {
         let failed = world.failed.take();
         let tick = world.host.simulation().tick();
         tracing::info!(target: LOG_TARGET, dialogue = id.raw(), tick, "a conversation opens");
-        self.open = Some(Open { id, dialogue, walk });
+        self.open = Some(Open { id, dialogue, walk, first_line: self.lines + 1 });
         self.after_move(tick, failed)
     }
 
@@ -460,7 +508,16 @@ mod tests {
         let dialogue = doc.cook(&FlagRegistry::default(), |_| Ok(())).unwrap();
         let mut run = Run(sim);
         run.0.add_dialogue(dialogue.simulation.clone()).unwrap();
-        let mut runner = DialogueRunner::new(vec![Arc::new(dialogue)]);
+        let dialogue = Arc::new(dialogue);
+        let second = run.0.add_dialogue(dialogue.simulation.clone()).unwrap();
+        let mut runner = DialogueRunner::new(vec![Arc::clone(&dialogue), dialogue]);
+        runner.check_restart(&run.0).unwrap();
+        runner.assets[1] = Some(AssetId::from_bytes([1; 16]));
+        assert!(runner.check_restart(&run.0).is_err());
+        runner.assets[1] = None;
+        let held = std::mem::replace(&mut runner.dialogues[1], Arc::new(ward_guide()));
+        assert!(runner.restarted(&run.0).is_err());
+        runner.dialogues[1] = held;
         run.0.step(&TickActions::NEUTRAL);
         assert_eq!(runner.follow(&mut run).unwrap(), None);
         run.0.enter_zone(GROUND_START, cast[0]).unwrap();
@@ -469,6 +526,9 @@ mod tests {
             .unwrap();
         run.0.step(&TickActions::NEUTRAL);
         assert_eq!(runner.follow(&mut run).unwrap(), Some(GUIDE));
+        assert_eq!(runner.follow(&mut run).unwrap(), None);
+        runner.close(run.0.tick());
+        assert_eq!(runner.follow(&mut run).unwrap(), Some(second));
         runner.close(run.0.tick());
         run.0.step(&TickActions::NEUTRAL);
         assert_eq!(runner.follow(&mut run).unwrap(), None);

@@ -151,6 +151,29 @@ fn the_hook_refuses_a_commit_while_the_content_has_a_problem() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn an_unusable_scratch_directory_is_a_failed_check() {
+    let root = scratch_repository("blocked");
+    let zone = root.join("content/zones/yard.zone.ron");
+    fs::write(&zone, ZONE).unwrap();
+    fs::write(root.join("blocked"), "a file").unwrap();
+    let run = |out: &str, cache: &str| {
+        Command::new(env!("CARGO_BIN_EXE_sapphire_pipeline"))
+            .current_dir(&root)
+            .args(["content-check", "--source", "content", "--out", out, "--cache", cache])
+            .output()
+            .unwrap()
+    };
+    assert!(run("scratch", "cache").status.success());
+    for failed in [run("blocked", "cache"), run("scratch", "blocked")] {
+        assert_eq!(failed.status.code(), Some(1), "{}", said(&failed));
+        assert!(said(&failed).contains("blocked"), "{}", said(&failed));
+    }
+    fs::write(zone, "broken").unwrap();
+    assert_eq!(run("scratch", "cache").status.code(), Some(3));
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// A file the check is given must be a file under its tree: a typo, or a path git quoted, isn't let through.
 #[test]
 fn a_named_file_must_be_a_file_under_the_tree() {

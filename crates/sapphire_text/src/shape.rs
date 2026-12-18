@@ -16,9 +16,9 @@ use parley::{
     Alignment, AlignmentOptions, FontContext, FontData, Layout, LayoutContext, PositionedLayoutItem,
 };
 
-/// Layouts unused for this many frames go when the cache is over [`MAX_LAYOUTS`].
+/// Layouts unused for this many frames go when the cache reaches [`MAX_LAYOUTS`].
 const LAYOUT_KEEP_FRAMES: u64 = 120;
-/// How many layouts the cache holds before it looks for old ones: several screens' worth.
+/// The maximum number of layouts kept across every screen.
 const MAX_LAYOUTS: usize = 4096;
 
 /// The sizes text comes in, in UI points. Each is a whole number of pixels at the scales a device
@@ -35,6 +35,7 @@ pub struct FaceOptions {
     pub baseline_shift: f32,
     /// A display face's cooked field, which its large glyphs draw from (see [`FieldFace`]). It must
     /// have been made from these bytes, since it knows glyphs by their ids in them.
+    /// For collections these options apply only to face zero.
     pub field: Option<Arc<FieldFace>>,
 }
 
@@ -130,7 +131,7 @@ pub struct TextSystem {
     layouts: LayoutContext<()>,
     scratch: Layout<()>,
     /// Each font's [`FaceOptions`], by its blob, where they aren't the default.
-    faces: HashMap<u64, FaceOptions>,
+    faces: HashMap<(u64, u32), FaceOptions>,
     cache: HashMap<u64, CachedLayout>,
     frame: u64,
     stats: ShapeStats,
@@ -171,10 +172,13 @@ impl TextSystem {
 
     /// As [`Self::register_font`], with what the font needs besides its bytes. A new font can change
     /// how any string shapes, so what's cached goes.
-    pub fn register_face(&mut self, data: Arc<Vec<u8>>, options: FaceOptions) -> Vec<FamilyId> {
+    pub fn register_face(&mut self, data: Arc<Vec<u8>>, mut options: FaceOptions) -> Vec<FamilyId> {
         let blob = Blob::new(data);
+        if !options.baseline_shift.is_finite() {
+            options.baseline_shift = 0.;
+        }
         if options.baseline_shift != 0.0 || options.field.is_some() {
-            self.faces.insert(blob.id(), options);
+            self.faces.insert((blob.id(), 0), options);
         }
         self.cache.clear();
         let families = self.fonts.collection.register_fonts(blob, None);
@@ -189,9 +193,21 @@ impl TextSystem {
     /// Moves to the next frame, dropping old layouts if the cache is full.
     pub fn begin_frame(&mut self) {
         self.frame += 1;
-        if self.cache.len() > MAX_LAYOUTS {
+        if self.cache.len() >= MAX_LAYOUTS && self.frame.is_multiple_of(LAYOUT_KEEP_FRAMES) {
             let frame = self.frame;
             self.cache.retain(|_, layout| layout.last_used + LAYOUT_KEEP_FRAMES >= frame);
+        }
+    }
+
+    /// Retire a batch on overflow so a busy log does not scan the cache on every miss.
+    fn make_room(&mut self) {
+        if self.cache.len() < MAX_LAYOUTS {
+            return;
+        }
+        let mut age: Vec<_> = self.cache.iter().map(|(&key, layout)| (layout.last_used, key)).collect();
+        let (oldest, _, _) = age.select_nth_unstable(MAX_LAYOUTS / 8);
+        for &(_, key) in oldest.iter() {
+            self.cache.remove(&key);
         }
     }
 
@@ -199,7 +215,8 @@ impl TextSystem {
     /// arguments again allocate nothing and return what they did last time.
     ///
     /// A width that isn't a number, or is infinite, wraps nowhere, as `None` does; a negative one
-    /// wraps as zero does, at every break the text allows.
+    /// wraps as zero does, at every break the text allows. Invalid scales use 1x. An
+    /// unusable pixel size, weight or line height uses 16 px, 400 or 1 respectively.
     pub fn shape(
         &mut self,
         text: &str,
@@ -244,6 +261,7 @@ impl TextSystem {
                 last_used: self.frame,
                 shaped,
             };
+            self.make_room();
             self.cache.insert(key, layout);
         }
         let layout = self.cache.get_mut(&key).expect("just found or inserted");
@@ -269,11 +287,16 @@ impl TextSystem {
         max_width: Option<f32>,
     ) -> ShapedText {
         // Laid out in pixels, at a whole pixel size, so every scale gets glyphs made for it.
+        let scale = if scale.is_finite() && scale > 0. { scale } else { 1. };
+        let pixels = style.size * scale;
+        let pixels = if pixels > 0. && pixels <= f32::from(u16::MAX) { pixels.round().max(1.) } else { 16. };
+        let weight = if (100.0..=900.0).contains(&style.weight) { style.weight } else { 400. };
+        let height = if style.line_height > 0. && style.line_height <= 4. { style.line_height } else { 1. };
         let mut builder = self.layouts.ranged_builder(&mut self.fonts, text, 1.0, true);
         builder.push_default(StyleProperty::FontFamily(font_families(style.families)));
-        builder.push_default(StyleProperty::FontSize((style.size * scale).round().max(1.0)));
-        builder.push_default(StyleProperty::FontWeight(FontWeight::new(style.weight)));
-        builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(style.line_height)));
+        builder.push_default(StyleProperty::FontSize(pixels));
+        builder.push_default(StyleProperty::FontWeight(FontWeight::new(weight)));
+        builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(height)));
         let locale = style.locale.and_then(|tag| parley::style::Language::parse(tag).ok());
         builder.push_default(StyleProperty::Locale(locale));
         let width = wrap_width(max_width, scale);
@@ -306,7 +329,7 @@ fn wrap_width(max_width: Option<f32>, scale: f32) -> Option<f32> {
     Some(if (width.round() - width).abs() < 0.001 { width.round() } else { width })
 }
 
-fn flatten(layout: &Layout<()>, faces: &HashMap<u64, FaceOptions>) -> ShapedText {
+fn flatten(layout: &Layout<()>, faces: &HashMap<(u64, u32), FaceOptions>) -> ShapedText {
     let mut shaped = ShapedText { width: layout.width(), height: layout.height(), ..ShapedText::default() };
     for line in layout.lines() {
         let range = line.text_range();
@@ -315,7 +338,7 @@ fn flatten(layout: &Layout<()>, faces: &HashMap<u64, FaceOptions>) -> ShapedText
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(run) = item else { continue };
             let source = run.run();
-            let face = faces.get(&source.font().data.id());
+            let face = faces.get(&(source.font().data.id(), source.font().index));
             // In whole pixels, as a baseline lands on one.
             let shift = *shift.get_or_insert_with(|| {
                 let em = face.map_or(0.0, |face| face.baseline_shift);
@@ -384,7 +407,7 @@ mod tests {
                 },
             );
         }
-        text.frame = LAYOUT_KEEP_FRAMES;
+        text.frame = LAYOUT_KEEP_FRAMES * 2 - 1;
         text.begin_frame();
         assert_eq!(text.take_stats(), ShapeStats::default());
     }

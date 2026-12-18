@@ -9,8 +9,10 @@
 //!
 //! - **The test** is the audit's: each channel's values within a region spread by at most [`SAME_VALUE`]. A
 //!   region is the shader's, the map's material ID clamped below the document's region count.
-//! - **The values** are what the map draws there: the region's value snapped to the 8-bit step the map
-//!   cooks to, `byte / 255`. A region the map draws nowhere keeps the document's own.
+//! - **The values** are each channel's minimum within the region, snapped to an 8-bit step, `byte / 255`.
+//!   A higher precision source can straddle a rounding boundary within the tolerance. In that case
+//!   the fold uses the lower byte for both sides. Set `control_fold: false` to keep that detail.
+//!   A region the map draws nowhere keeps the document's own.
 //! - **A merge group** (M5 L15) folds when every member's map folds, to the same values for each region two
 //!   members draw, since the merged material has one set of regions ([`together`]).
 //!

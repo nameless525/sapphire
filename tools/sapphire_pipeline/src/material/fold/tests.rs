@@ -40,6 +40,19 @@ fn material(regions: usize) -> AnimeCharacterMaterial {
 }
 
 #[test]
+fn the_half_step_tolerance_uses_the_lower_byte_across_a_rounding_boundary() {
+    // Adjacent 16-bit samples that would otherwise cook to different bytes.
+    let low = (100.0 * 257.0 + 128.0) / 65535.0;
+    let high = low + 1.0 / 65535.0;
+    assert_eq!([low, high].map(snapped), [byte(100), byte(101)]);
+    let map = image(2, |x| [if x == 0 { high } else { low }, 0.0, 0.0, encoded(0)]);
+    assert_eq!(fold(&map, 1), Ok(vec![Some([byte(100), 0.0, 0.0])]));
+    let mut exact = material(1);
+    exact.control_fold = false;
+    assert_eq!(verdict(&exact, &map), Err(Kept::Asked));
+}
+
+#[test]
 fn a_map_one_value_a_region_folds_to_what_it_draws() {
     let values = fold(&cells(), 3).expect("folds");
     assert_eq!(

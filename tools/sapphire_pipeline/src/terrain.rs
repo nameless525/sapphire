@@ -52,7 +52,7 @@ pub const TILE_IMPORTER: Stage = Stage { name: "terrain tile", version: 1 };
 pub const LAYERS_IMPORTER: Stage = Stage { name: "terrain layers document", version: 1 };
 
 /// The `.sterrainlayers` writer. Bump the version whenever it changes output for the same document.
-pub const LAYERS_COOKER: Stage = Stage { name: "sterrainlayers", version: 1 };
+pub const LAYERS_COOKER: Stage = Stage { name: "sterrainlayers", version: 2 };
 
 /// Import settings for terrain documents, tiles and layer tables: none yet. Structs, so settings can join
 /// without changing existing sidecars.
@@ -139,9 +139,12 @@ pub fn read_layers(bytes: &[u8]) -> Result<TerrainLayersDocument, LayersCookErro
     Ok(TerrainLayersDocument::from_ron(std::str::from_utf8(bytes)?)?)
 }
 
-/// What a cooked texture is, for a layer's slot: its format, its whole size and its levels.
+/// What a cooked texture is, for a layer's slot: its format, its whole size, levels and channel mapping.
 fn shape(desc: &TextureDesc) -> String {
-    format!("{}×{} {:?} with {} levels", desc.width, desc.height, desc.format, desc.mip_level_count)
+    format!(
+        "{}×{} {:?} with {} levels and swizzle {}",
+        desc.width, desc.height, desc.format, desc.mip_level_count, desc.swizzle
+    )
 }
 
 /// Cooks a layer table's bytes, holding each slot's textures, as `texture` gives each cooked one (its whole
@@ -177,18 +180,15 @@ pub fn cook_layers<'a>(
             layers.push(levels.to_vec());
             match &first {
                 None => first = Some((field, desc)),
-                Some((first, expected)) => {
-                    let same = (desc.format, desc.width, desc.height, desc.mip_level_count)
-                        == (expected.format, expected.width, expected.height, expected.mip_level_count);
-                    if !same {
-                        return Err(LayersCookError::Mismatch {
-                            field,
-                            found: shape(&desc),
-                            first: first.clone(),
-                            expected: shape(expected),
-                        });
-                    }
+                Some((first, expected)) if desc != *expected => {
+                    return Err(LayersCookError::Mismatch {
+                        field,
+                        found: shape(&desc),
+                        first: first.clone(),
+                        expected: shape(expected),
+                    });
                 }
+                Some(_) => {}
             }
         }
         let (_, desc) = first.expect("a table has a layer");
@@ -511,6 +511,29 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("`layers[2].albedo`") && error.contains("`layers[0].albedo`"), "{error}");
+        // ASTC masks of two and four channels share a block format but need different shader reads.
+        use sapphire_assets::texture::{AstcBlock, Component, Swizzle, TextureFormat};
+        let mask = Swizzle([Component::R, Component::A, Component::Zero, Component::One]);
+        let mobile = |odd: Option<AssetId>| {
+            cook_layers(
+                table,
+                |id| {
+                    let desc = TextureDesc {
+                        format: TextureFormat::Astc { block: AstcBlock::B4x4, srgb: false },
+                        swizzle: if Some(id) == odd { Swizzle::IDENTITY } else { mask },
+                        ..desc(64)
+                    };
+                    Some((desc, level.as_slice()))
+                },
+                grey,
+                |_| terrain,
+            )
+        };
+        mobile(None).expect("same mapping");
+        let error = mobile(Some(document.layers[1].normal)).unwrap_err().to_string();
+        for detail in ["layers[1].normal", "layers[0].normal", "ra01", "rgba"] {
+            assert!(error.contains(detail), "{error}");
+        }
         let missing = document.layers[1].normal;
         let error =
             cook_layers(table, |id| (id != missing).then(|| (desc(64), level.as_slice())), grey, |_| terrain)

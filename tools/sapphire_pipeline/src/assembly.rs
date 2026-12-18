@@ -126,7 +126,8 @@ pub use shapes::{
 /// turns shapes' parts through `det::quat_rotate` and wraps texture coordinates through `det::min`, the same
 /// bits on every architecture, which moved five of x86-64's lantern ward cells to AArch64's welds (M4 C6).
 /// Version 7 validates composed ground dimensions, occlusion and prop clearances and scales small crate floors.
-pub const IMPORTER: Stage = Stage { name: "assembly", version: (7 << 16) | gltf::IMPORTER.version };
+/// Version 8 fits roof ridges to their slopes and follows only the arc of a gate with trim.
+pub const IMPORTER: Stage = Stage { name: "assembly", version: (8 << 16) | gltf::IMPORTER.version };
 
 /// The end of an assembly document's file name, lowercase.
 pub const SOURCE_SUFFIX: &str = ".assembly.ron";

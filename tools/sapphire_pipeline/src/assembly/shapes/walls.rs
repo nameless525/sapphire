@@ -872,17 +872,19 @@ fn ring(
 ) {
     let radius = opening.radius();
     let center = outline.center;
-    let (inner, outer): (Vec<Vec2>, Vec<Vec2>) = match opening.kind {
+    let (inner, outer): (&[Vec2], Vec<Vec2>) = match opening.kind {
         OpeningKind::Moon => {
-            let inner = outline.points.clone();
+            let inner = outline.points.as_slice();
             let outer = inner.iter().map(|p| center + (*p - center) * ((radius + width) / radius)).collect();
             (inner, outer)
         }
         _ => {
             // The arc above the plinth (or the ground); the outer arc's own feet are on it too.
-            let inner: Vec<Vec2> =
-                outline.points.iter().copied().filter(|p| p.y >= plinth.max(1e-6) - 1e-6).collect();
             let base = plinth.max(center.y - radius + 1e-4);
+            // The outline adds one ground endpoint at either side of any raised arc, even
+            // a full circle lifted just clear of the ground without a plinth.
+            let extra = usize::from(base > 0.0);
+            let inner = &outline.points[extra..outline.points.len() - extra];
             let (from, to) = arc_span(radius + width, center.y, base);
             let count = inner.len() - 1;
             let outer = (0..=count)
@@ -1022,5 +1024,29 @@ fn lattice(mesh: &mut Mesh, face: &Face, opening: &Opening, outline: &Outline, m
             false,
             through,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gate_trim_excludes_only_the_added_ground_endpoints() {
+        let face = Face::of(Side::Front, Vec2::new(3.0, 0.2));
+        for (height, plinth, extra) in [(2.2, 0.0, 2), (2.1, 0.0, 0), (2.1, 0.3, 2)] {
+            let opening = Opening {
+                side: Side::Front,
+                kind: OpeningKind::Gate,
+                at: [0.0; 2],
+                size: [2.2, height],
+                lattice: [0; 2],
+            };
+            let outline = opening.outline(plinth);
+            let mut mesh = Mesh::default();
+            ring(&mut mesh, &face, &opening, &outline, plinth, 0.15, 0.08);
+            // Three quads per arc segment.
+            assert_eq!(mesh.triangles.len(), (outline.points.len() - extra - 1) * 6);
+        }
     }
 }

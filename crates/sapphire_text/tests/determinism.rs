@@ -26,7 +26,7 @@ fn report(name: &str, positions: Digest, texels: Digest, glyphs: usize, texel_by
         positions.0,
         texels.0,
     );
-    if let Some(dir) = std::env::var_os("SAPPHIRE_TEXT_DIGEST_DIR") {
+    if let Some(dir) = std::env::var_os("SAPPHIRE_TEST_DIGEST_DIR") {
         let dir = std::path::PathBuf::from(dir);
         std::fs::create_dir_all(&dir).expect("the text digest output folder");
         let digest = format!(

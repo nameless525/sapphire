@@ -188,13 +188,13 @@ jobs:
       # --no-fail-fast: one failing crate shouldn't hide the results of the rest.
       - name: Test
         env:
-          SAPPHIRE_TEXT_DIGEST_DIR: ${{ runner.temp }}/text-digests
+          SAPPHIRE_TEST_DIGEST_DIR: ${{ runner.temp }}/test-digests
         run: cargo test --workspace --locked --no-fail-fast
-      - name: Retain text digests
+      - name: Retain determinism checksums
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: text-digests-${{ matrix.os }}
-          path: ${{ runner.temp }}/text-digests
+          name: test-digests-${{ matrix.os }}
+          path: ${{ runner.temp }}/test-digests
           if-no-files-found: error
           retention-days: 7
       # The workspace tests build the pipeline and check the committed exports through the importer.
@@ -256,22 +256,29 @@ jobs:
       - name: The plant and forest recipe
         run: cargo test --workspace --locked --test forest_recipe -- --ignored
 
-  text-digests:
-    name: Compare shaped text and rasterized glyphs across platforms
+  test-digests:
+    name: Compare text and movement across platforms
     needs: test
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: text-digests-*
+          pattern: test-digests-*
       - name: Match both fixtures on all three platforms
         shell: bash
         run: |
           for fixture in embedded-latin japanese-variable; do
             for os in macos-26 windows-2025; do
-              diff -u "text-digests-ubuntu-24.04/$fixture" "text-digests-$os/$fixture"
+              diff -u "test-digests-ubuntu-24.04/$fixture" "test-digests-$os/$fixture"
             done
+          done
+
+      - name: Match the x86-64 clearance sweeps
+        shell: bash
+        run: |
+          for fixture in physics controller; do
+            diff -u "test-digests-ubuntu-24.04/$fixture" "test-digests-windows-2025/$fixture"
           done
 
   # Spec §9's gates 2 and 4: every recorded combat replay reaches its checksums for the runner's

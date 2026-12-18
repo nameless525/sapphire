@@ -60,6 +60,11 @@ fn the_scripted_run_matches_this_architectures_checksum() {
     {
         println!("sapphire_physics checksum on {arch}: {current:#018x}, legacy {computed:#018x}");
     }
+    if let Some(dir) = std::env::var_os("SAPPHIRE_TEST_DIGEST_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).expect("test digest directory");
+        std::fs::write(dir.join("physics"), format!("{current:#018x}\n")).expect("clearance checksum");
+    }
     // Pin x86-64 clearance when the Linux and Windows jobs agree on the value.
     #[cfg(target_arch = "aarch64")]
     assert_eq!(current, 0x3e7b_2f4a_eb46_8868, "clearance sweep");

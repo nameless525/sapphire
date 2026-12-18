@@ -720,23 +720,24 @@ impl Editor {
                 self.refuse("the file isn't text, so there's nothing to take: keep yours");
             }
             Command::TakeFile => {
+                self.end_gestures();
+                if !self.documents.take_disk(id) {
+                    return self.refuse(
+                        "cannot take one side of a layer move. Undo the move first or close without saving.",
+                    );
+                }
                 self.typed = None;
-                self.documents.take_disk(id);
                 self.after_take();
             }
             _ => {
                 // Ending the gesture may put an older step past the history limit.
                 self.end_gestures();
-                if let Some(preview) = self.documents.preview_recovery_rebase(id) {
+                if let Some(preview) = self.documents.preview_protected_rebase(id) {
                     if preview.beneath {
-                        return self
-                            .refuse("history can't replay all recovered edits, so the conflict remains");
+                        return self.refuse("history can't replay all edits, so the conflict remains");
                     }
                     if let Some(first) = preview.refused.first() {
-                        return self.refuse(format!(
-                            "couldn't replay recovered edit `{}`: {}",
-                            first.label, first.why
-                        ));
+                        return self.refuse(format!("couldn't replay edit `{}`: {}", first.label, first.why));
                     }
                 }
                 self.typed = None;

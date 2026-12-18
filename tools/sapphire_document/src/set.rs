@@ -1349,8 +1349,11 @@ impl DocumentSet {
     }
 
     /// Settles a conflict by taking the file's bytes, as an edit undo can take back. Bytes the document can't take
-    /// (not text, or for a binary document not one of its kind) wait: `false`.
+    /// (not text, or for a binary document not one of its kind) and one side of a layer move wait: `false`.
     pub fn take_disk(&mut self, id: AssetId) -> bool {
+        if !self.layer_moves(id).is_empty() {
+            return false;
+        }
         let Some(file) = self.files.get_mut(&id) else { return false };
         let Some(on_disk) = file.conflict.take() else { return false };
         let label = if file.document.as_text().is_some() {
@@ -1383,12 +1386,12 @@ impl DocumentSet {
         true
     }
 
-    /// Before a partial rebase could replace the only journal copy of recovered edits, try them on
-    /// the incoming text. Ordinary edits retain the partial replay of [`Self::rebase`].
+    /// Try a rebase before it could replace the only copy of recovered edits or split a layer move.
+    /// Ordinary edits retain the partial replay of [`Self::rebase`].
     #[must_use]
-    pub fn preview_recovery_rebase(&self, id: AssetId) -> Option<Rebased> {
+    pub fn preview_protected_rebase(&self, id: AssetId) -> Option<Rebased> {
         let file = self.files.get(&id)?;
-        if !file.pending_recovery() {
+        if !file.pending_recovery() && self.layer_moves(id).is_empty() {
             return None;
         }
         let disk = std::str::from_utf8(file.conflict.as_deref()?).ok()?;
@@ -1400,6 +1403,7 @@ impl DocumentSet {
     /// what they do only beside those it was painted against, so none is laid by range on a file that moved on, and
     /// its conflict is settled by taking the file or keeping its own bytes.
     pub fn rebase(&mut self, id: AssetId) -> Option<Rebased> {
+        let moves = self.layer_moves(id);
         let file = self.files.get_mut(&id)?;
         file.document.as_text()?;
         let on_disk = file.conflict.take()?;
@@ -1407,7 +1411,16 @@ impl DocumentSet {
         match String::from_utf8(on_disk) {
             Ok(on_disk) => {
                 file.base_unknown = false;
-                Some(document.rebase_on_disk(on_disk))
+                let before = document.unsaved_mark().map(|mark| mark.steps());
+                let rebased = document.rebase_on_disk(on_disk);
+                if !moves.is_empty() && rebased.refused.is_empty() {
+                    // Replaying assigns fresh step IDs. Rebind only a one-for-one replay.
+                    let ids = document.unsaved_ids();
+                    if before == Some(ids.len()) {
+                        self.rebind_layer_moves(id, &moves, &ids);
+                    }
+                }
+                Some(rebased)
             }
             Err(error) => {
                 file.conflict = Some(error.into_bytes());

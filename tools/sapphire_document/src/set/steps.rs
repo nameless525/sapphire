@@ -281,15 +281,21 @@ impl DocumentSet {
                     self.steps.last_mut().expect("just added")
                 }
             };
-            let (_, part) = step.parts.iter_mut().find(|(id, _)| *id == entry.id).expect("checked above");
-            if let Some(at) = movement.at
-                && let Some(held) = ids.get(at)
+            step.waiting.retain(|id| *id != entry.id);
+        }
+        self.rebind_layer_moves(entry.id, &entry.moves, ids);
+        Ok(())
+    }
+
+    pub(super) fn rebind_layer_moves(&mut self, id: AssetId, moves: &[LayerMove], ids: &[StepId]) {
+        for movement in moves {
+            if let Some(held) = movement.at.and_then(|at| ids.get(at))
+                && let Some(step) = self.steps.iter_mut().find(|step| step.movement == Some(movement.key))
+                && let Some((_, part)) = step.parts.iter_mut().find(|(member, _)| *member == id)
             {
                 *part = *held;
             }
-            step.waiting.retain(|id| *id != entry.id);
         }
-        Ok(())
     }
 
     pub(super) fn check_layer_moves(&self, id: AssetId) -> Result<(), super::SetError> {

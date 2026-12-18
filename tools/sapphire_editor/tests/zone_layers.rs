@@ -1033,6 +1033,21 @@ fn an_unmatched_move_can_be_discarded_without_taking_other_offers() {
 }
 
 #[test]
+fn taking_a_file_cannot_split_a_move_and_a_rebase_keeps_it_bound() {
+    let files = Files::new("recover_conflict");
+    interrupt_layer_move(&files);
+    fs::write(&files.dressing, format!("// external\n{DRESSING}")).expect("independent edit");
+    let before = files.disk();
+    let mut editor = files.editor();
+    editor.keep_journal_at(&files.dir.0.join("journal"));
+    files.run(&mut editor, r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron")"#);
+    let why = editor.run(Command::TakeFile).expect_err("both or neither");
+    assert!(why.contains("layer move"), "{why}");
+    files.run(&mut editor, r#"MineOnTop, Close, CloseWithoutSaving, Open("z/square.zone.ron"), Save"#);
+    assert_eq!(files.disk(), before);
+}
+
+#[test]
 fn a_hidden_layer_cannot_hide_a_zone_entry_with_the_same_id() {
     let files = Files::new("hidden_duplicate");
     fs::write(&files.dressing, DRESSING.replace("id: \"gate\"", "id: \"post\"")).expect("written");

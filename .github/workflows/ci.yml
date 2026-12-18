@@ -176,7 +176,16 @@ jobs:
           save-if: ${{ env.SAVE_RUST_CACHE }}
       # --no-fail-fast: one failing crate shouldn't hide the results of the rest.
       - name: Test
+        env:
+          SAPPHIRE_TEXT_DIGEST_DIR: ${{ runner.temp }}/text-digests
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Retain text digests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: text-digests-${{ matrix.os }}
+          path: ${{ runner.temp }}/text-digests
+          if-no-files-found: error
+          retention-days: 7
       # Runners have no sound hardware, or whatever passes for it: the mixer must run on, not fail.
       - name: Audio with whatever device there is
         run: cargo test --package sapphire_audio --locked --test device -- --ignored --test-threads=1
@@ -211,6 +220,24 @@ jobs:
       # so its failure skips no other check.
       - name: The plant and forest recipe
         run: cargo test --workspace --locked --test forest_recipe -- --ignored
+
+  text-digests:
+    name: Compare shaped text and rasterized glyphs across platforms
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: text-digests-*
+      - name: Match both fixtures on all three platforms
+        shell: bash
+        run: |
+          for fixture in embedded-latin japanese-variable; do
+            for os in macos-26 windows-2025; do
+              diff -u "text-digests-ubuntu-24.04/$fixture" "text-digests-$os/$fixture"
+            done
+          done
 
   # Spec §9's gates 2 and 4: every recorded combat replay reaches its checksums for the runner's
   # architecture, with no heap allocation in the fixed step. Linux and Windows compare against one

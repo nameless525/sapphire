@@ -1012,6 +1012,11 @@ impl<B: AudioBackend> AudioSystem<B> {
         self.mouths.insert(sound, mouth);
     }
 
+    /// A replacement sound no longer supplies a curve. Ducking follows voice presence from now on.
+    pub fn clear_mouth(&mut self, sound: AssetId) {
+        self.mouths.remove(&sound);
+    }
+
     /// The mouth curve given for `sound`, if any: what a face reads at [`Speaking::seconds`].
     #[must_use]
     pub fn mouth(&self, sound: AssetId) -> Option<&MouthCurve> {
@@ -3187,10 +3192,16 @@ mod tests {
         assert!((at(0.4) + 9.0).abs() < 0.2, "{gains:?}");
         assert!(at(0.9) > -0.5, "{gains:?}");
         assert!((at(1.3) + 9.0).abs() < 0.2, "{gains:?}");
-        // With no curve, the line's presence is enough.
+        // Removing the curve while a voice plays makes its presence enough, even in the silent gap.
         let mut system = speaker(1.0);
         system.set_mix(&shipped()).unwrap();
-        for _ in 0..30 {
+        system.add_mouth(SOUND_A, MouthCurve::analyze(&sound));
+        for _ in 0..40 {
+            say(&mut system, greet(1, false), &mut rng);
+        }
+        system.clear_mouth(SOUND_A);
+        assert!(system.mouth(SOUND_A).is_none());
+        for _ in 0..16 {
             say(&mut system, greet(1, false), &mut rng);
         }
         let last = system.backend().calls().iter().rev().find_map(|call| match *call {

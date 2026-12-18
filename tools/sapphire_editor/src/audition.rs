@@ -222,6 +222,8 @@ pub struct Audition<O: Output> {
     /// Why the mix playing isn't the cook's, if it isn't.
     mix_problem: Option<String>,
     cues: BTreeMap<AssetId, Cue>,
+    /// Removed from the cook, but voices already playing still need their sounds.
+    retiring: HashSet<AssetId>,
     sounds: HashMap<AssetId, HeldSound>,
     /// The sounds whose bytes changed in this reading of the cook.
     recooked: HashSet<AssetId>,
@@ -315,6 +317,7 @@ impl<O: Output> Audition<O> {
             mix: None,
             mix_problem: None,
             cues: BTreeMap::new(),
+            retiring: HashSet::new(),
             sounds: HashMap::new(),
             recooked: HashSet::new(),
             music: None,
@@ -504,6 +507,20 @@ impl<O: Output> Audition<O> {
     fn read_again(&mut self, cx: &AudioSlotContext<'_>) {
         self.recooked.clear();
         self.read_mix(cx);
+        // Only absence in a successfully mounted cook means a cue is gone. A decode error still
+        // reports a refusal and leaves the last good cue available for the next reload.
+        if let Some(cook) = &self.cook {
+            let current: HashSet<_> = cook.of_kind(AssetKind::Cue).into_iter().collect();
+            self.cues.retain(|id, _| {
+                if current.contains(id) {
+                    return true;
+                }
+                self.reloaded.remove(id);
+                self.retiring.insert(*id);
+                false
+            });
+            self.retire_finished();
+        }
         let ids: Vec<AssetId> = self.cues.keys().copied().collect();
         for id in ids {
             if let Err(problem) = self.read_cue(id) {
@@ -514,6 +531,24 @@ impl<O: Output> Audition<O> {
             && let Err(problem) = self.read_score(music.id)
         {
             self.problem = Some(problem);
+        }
+    }
+
+    fn retire_finished(&mut self) {
+        if self.retiring.is_empty() {
+            return;
+        }
+        let Some(Ok(mixer)) = &mut self.mixer else { return };
+        let before = self.retiring.len();
+        self.retiring.retain(|id| {
+            if mixer.cue_voices(*id).0 > 0 {
+                return true;
+            }
+            mixer.remove_cue(*id);
+            false
+        });
+        if before != self.retiring.len() {
+            self.sounds.retain(|id, _| mixer.streams_sound(*id).is_some());
         }
     }
 
@@ -610,6 +645,7 @@ impl<O: Output> Audition<O> {
         if let Some(reloaded) = reloaded {
             self.reloaded.insert(id, reloaded);
         }
+        self.retiring.remove(&id);
         self.cues.insert(id, cue);
         Ok(())
     }
@@ -656,6 +692,8 @@ impl<O: Output> Audition<O> {
         }
         if let Some(mouth) = mouth {
             mixer.add_mouth(id, mouth);
+        } else {
+            mixer.clear_mouth(id);
         }
         self.sounds.insert(id, held);
         Ok(())
@@ -732,6 +770,7 @@ impl<O: Output> Audition<O> {
             Some(random) => mixer.update(&frame, random),
             None => mixer.update(&frame, &mut self.random),
         }
+        self.retire_finished();
     }
 
     /// The cue picked, read, for a command: or why there's none.
@@ -782,6 +821,7 @@ impl<O: Output> Audition<O> {
                     // A storm's tier's caps go with what it started.
                     mixer.set_voice_caps(VoiceCaps::MAX);
                 }
+                self.retire_finished();
             }
             Command::AuditionFire => {
                 let id = self.picked_cue(cx)?;
@@ -1217,6 +1257,81 @@ mod tests {
 
     const A: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-0000000000a1");
     const B: AssetId = AssetId::from_text("0a0a0a0a-0000-4000-8000-0000000000a2");
+
+    #[test]
+    fn external_cooks_retire_missing_cues_and_clear_absent_mouth_curves() {
+        use sapphire_assets::pack::{Codec, PackAsset, write_pack};
+        use std::fs;
+
+        let dir = std::env::temp_dir().join(format!("editor_cue_reload_{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("cook");
+        let list = crate::audio::AudioList::default();
+        let documents = sapphire_document::DocumentSet::new(vec![]);
+        let mut asked = Vec::new();
+        let mut audition = Audition::offline();
+        audition.open().expect("mixer");
+        for generation in 0..3 {
+            let mut assets = Vec::new();
+            let mut sound =
+                Sound::from_vorbis(include_bytes!("../../../content/vo/en/guide_greet.ogg").to_vec())
+                    .expect("take");
+            if generation == 0 {
+                sound = sound.with_mouth().expect("curve");
+            }
+            for id in [A, B] {
+                if generation != 0 && id == A {
+                    continue;
+                }
+                let take = id.sub_asset("take");
+                let cue = Cue { play: CueNode::Sound(take), ..Cue::default() };
+                assets.push(
+                    PackAsset::encode(
+                        take,
+                        AssetKind::Sound,
+                        Codec::None,
+                        &sound.to_cooked().expect("sound"),
+                        Vec::new(),
+                        1,
+                    )
+                    .expect("asset"),
+                );
+                assets.push(
+                    PackAsset::encode(
+                        id,
+                        AssetKind::Cue,
+                        Codec::None,
+                        &cue.to_cooked().expect("cue"),
+                        cue.sounds(),
+                        1,
+                    )
+                    .expect("asset"),
+                );
+            }
+            let staged = dir.join("new");
+            fs::write(&staged, write_pack(assets).expect("pack")).expect("write");
+            fs::rename(staged, dir.join("audio.spack")).expect("publish");
+            let cx = AudioSlotContext::new(&list, None, &documents, Some(&dir), generation, &mut asked);
+            audition.follow(&cx, None);
+            if generation == 0 {
+                audition.read_cue(A).expect("removed later");
+                audition.read_cue(B).expect("stays");
+                audition.update(0.0, &[CueRequest::new(A, CueTarget::On(EMITTER))], None);
+            } else {
+                assert!(audition.problem.is_none(), "{:?}", audition.problem);
+                assert!(audition.cue(A).is_none() && audition.cue(B).is_some());
+                if generation == 1 {
+                    assert!(audition.sound(A.sub_asset("take")).is_some(), "still playing");
+                    audition.run(&Command::AuditionStop, &cx).expect("stop");
+                }
+                assert!(audition.sound(A.sub_asset("take")).is_none());
+            }
+            let take = B.sub_asset("take");
+            assert_eq!(audition.mixer().expect("mixer").mouth(take).is_some(), generation == 0);
+            assert_eq!(audition.sound(take).expect("take").mouth.is_some(), generation == 0);
+        }
+        drop(audition);
+        fs::remove_dir_all(dir).expect("cleanup");
+    }
 
     /// A cue's parameters: its switch's, its blend's and its curves', once each, the curves' and blends' ranges
     /// together, and each flagged by whether the game sets it.

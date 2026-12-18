@@ -192,23 +192,20 @@ struct GpuTimes {
 }
 
 impl GpuTimes {
+    // On a complete frame an absent pass didn't run. A pass that ran untimed, or a missing
+    // pass on a frame with a dropped pair, leaves the total unknown.
+    fn sum(timings: &GpuTimings, mut names: impl Iterator<Item = &'static str> + Clone) -> Option<Duration> {
+        if !timings.every_timed_pass {
+            return names.try_fold(Duration::ZERO, |total, name| Some(total + timings.get(name)?.exclusive));
+        }
+        if names.clone().any(|name| timings.untimed.contains(&name)) {
+            return None;
+        }
+        names.filter_map(|name| timings.get(name)).map(|pass| pass.exclusive).reduce(|a, b| a + b)
+    }
+
     fn of(timings: &GpuTimings, bloom_levels: u32, bloom_chain: bool) -> Self {
-        let every = |names: &[&str]| -> Option<Duration> {
-            names.iter().try_fold(Duration::ZERO, |total, name| Some(total + timings.get(name)?.exclusive))
-        };
-        // On a frame whose every timed pass decoded, a pass that's absent and took no timestamps
-        // didn't run: a shadow cascade not redrawn this frame costs nothing. One that ran untimed
-        // leaves the total unknown, and so does a frame that dropped a pair.
-        let sum = |names: &[&str]| -> Option<Duration> {
-            if !timings.every_timed_pass {
-                return every(names);
-            }
-            if names.iter().any(|name| timings.untimed.contains(name)) {
-                return None;
-            }
-            let ran = names.iter().filter_map(|name| timings.get(name));
-            ran.map(|pass| pass.exclusive).reduce(|total, exclusive| total + exclusive)
-        };
+        let sum = |names: &[&'static str]| Self::sum(timings, names.iter().copied());
         // A family over the resolved frame (M6 Y5c): the one pass of `after_resolve::passes_drawing` it drew in, its
         // own or the one it shared, whose whole time it takes. On a frame whose every timed pass didn't decode, the
         // pass of them that did, if any (a frame runs one of them).
@@ -227,7 +224,7 @@ impl GpuTimes {
             prepasses: sum(&PREPASSES),
             character_prepass: sum(&[CHARACTER_PREPASS]),
             shadows: sum(&shadows::PASSES),
-            depth_only: sum(&PREPASSES.iter().chain(&shadows::PASSES).copied().collect::<Vec<_>>()),
+            depth_only: Self::sum(timings, PREPASSES.iter().chain(&shadows::PASSES).copied()),
             skinning: sum(&["skinning"]),
             sky_cube: sum(&["sky cube"]),
             // Either can sit a frame out: the clusters when the lights weren't binned again.
@@ -2389,7 +2386,10 @@ mod tests {
             passes: vec![pass(shadows::PASSES[0], 0), pass(MAIN_PASS, 10)],
             start: Some(Duration::from_secs(5)),
         };
-        let read = GpuTimes::of(&timings, 0, false);
+        let (read, cost) = sapphire_core::alloc::count_in_scope(|| GpuTimes::of(&timings, 0, false));
+        if sapphire_core::alloc::PER_THREAD_COUNTS {
+            assert_eq!(cost.allocations, 0);
+        }
         assert_eq!(read.span, Some(Duration::from_micros(20)), "Metal's frames have a span");
         assert_eq!(
             (read.start, read.end),

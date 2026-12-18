@@ -218,9 +218,14 @@ fn cs_skinning(
         let quantized = vec3<f32>(unpack2x16unorm(sources[word]), unpack2x16unorm(sources[word + 1u]).x);
         position = job.position_offset + job.position_scale * quantized;
     }
-    var normal_word = sources[job.shading + 2u * vertex];
-    var outline_word = sources[job.shading + 2u * vertex + 1u];
-    let deforms = (job.flags & (FLAG_MORPHS | FLAG_SKIN)) != 0u;
+    let shade = (job.flags & FLAG_POSITIONS_ONLY) == 0u;
+    var normal_word: u32;
+    var outline_word: u32;
+    if shade {
+        normal_word = sources[job.shading + 2u * vertex];
+        outline_word = sources[job.shading + 2u * vertex + 1u];
+    }
+    let deforms = shade && (job.flags & (FLAG_MORPHS | FLAG_SKIN)) != 0u;
     // The outline normal in object space, while the vertex deforms.
     var outline = vec3<f32>(0.0, 0.0, 1.0);
     if deforms {
@@ -231,7 +236,10 @@ fn cs_skinning(
     }
 
     if (job.flags & FLAG_MORPHS) != 0u {
-        let bind_normal = oct_decode(unpack2x16snorm(normal_word));
+        var bind_normal: vec3<f32>;
+        if shade {
+            bind_normal = oct_decode(unpack2x16snorm(normal_word));
+        }
         var normal = bind_normal;
         let first = sources[job.morph_offsets + vertex];
         let end = sources[job.morph_offsets + vertex + 1u];
@@ -241,14 +249,18 @@ fn cs_skinning(
             if weight != 0.0 {
                 let a = unpack_halves(sources[word + 1u]);
                 let b = unpack_halves(sources[word + 2u]);
-                let c = unpack_halves(sources[word + 3u]);
                 position += weight * vec3<f32>(a, b.x);
-                normal += weight * vec3<f32>(b.y, c);
+                if shade {
+                    let c = unpack_halves(sources[word + 3u]);
+                    normal += weight * vec3<f32>(b.y, c);
+                }
             }
         }
-        let morphed = safe_normalize(normal);
-        normal_word = pack2x16snorm(oct_encode(morphed));
-        outline = rotate_between(outline, bind_normal, morphed);
+        if shade {
+            let morphed = safe_normalize(normal);
+            normal_word = pack2x16snorm(oct_encode(morphed));
+            outline = rotate_between(outline, bind_normal, morphed);
+        }
     }
 
     if (job.flags & FLAG_SKIN) != 0u {
@@ -280,10 +292,12 @@ fn cs_skinning(
         }
         let p = vec4<f32>(position, 1.0);
         position = vec3<f32>(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p));
-        let linear_part = transpose(mat3x3<f32>(rows[0].xyz, rows[1].xyz, rows[2].xyz));
-        let normal = linear_part * oct_decode(unpack2x16snorm(normal_word));
-        normal_word = pack2x16snorm(oct_encode(safe_normalize(normal)));
-        outline = linear_part * outline;
+        if shade {
+            let linear_part = transpose(mat3x3<f32>(rows[0].xyz, rows[1].xyz, rows[2].xyz));
+            let normal = linear_part * oct_decode(unpack2x16snorm(normal_word));
+            normal_word = pack2x16snorm(oct_encode(safe_normalize(normal)));
+            outline = linear_part * outline;
+        }
     }
     if deforms {
         // In the frame of the normal as the passes after decode it.
@@ -295,7 +309,7 @@ fn cs_skinning(
     outputs[out] = bitcast<u32>(position.x);
     outputs[out + 1u] = bitcast<u32>(position.y);
     outputs[out + 2u] = bitcast<u32>(position.z);
-    if (job.flags & FLAG_POSITIONS_ONLY) != 0u {
+    if !shade {
         return;
     }
     outputs[job.out_shading + 2u * vertex] = normal_word;

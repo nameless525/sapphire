@@ -1669,7 +1669,11 @@ impl Quality {
         let ceiling = self.settings.ceiling;
         let id = self.ladder.tier_request().map(|id| id.under(ceiling)).filter(|&id| id != self.active.id)?;
         let previous = self.active;
-        let lowered_from = (id < previous.id).then_some(previous.id);
+        // An override may have gone away while the lower renderer was warming. Recover only to
+        // the tier that automatic selection still allows, even when the previous one was higher.
+        let automatic = self.device.under(ceiling);
+        let lowered_from =
+            (id < previous.id && id.class() == automatic.class() && id < automatic).then_some(automatic);
         let ladder = Ladder::entered(self.table.get(id), &self.ladder, lowered_from, now);
         self.previous_ladder = Some(std::mem::replace(&mut self.ladder, ladder));
         self.active = ActiveTier { id, source: TierSource::Ladder };
@@ -3174,6 +3178,7 @@ mod tests {
         );
         // Here rather than a test of its own: both read `r.tier`, which this one sets.
         tier_changes_wait_for_the_game();
+        cooling_respects_the_automatic_tier_after_an_override();
         a_tier_that_cant_be_built_falls_back_for_good();
         a_pinned_scale_holds_over_the_tiers_cap_and_dynamic_resolution();
         a_frame_that_draws_no_world_moves_neither_the_scale_nor_the_ladder_but_for_heat();
@@ -3285,6 +3290,45 @@ mod tests {
         let quality = Quality::new(TierTable::shipped(), &GpuTable::shipped(), &phone, told);
         assert_eq!(quality.active(), ActiveTier { id: TierId::MobileLow, source: TierSource::Setting });
         assert_eq!(quality.wanted_tier(), None);
+    }
+
+    fn cooling_respects_the_automatic_tier_after_an_override() {
+        use sapphire_core::thermal::ThermalState;
+        let critical = ThermalReading { state: ThermalState::Critical, ..ThermalReading::default() };
+        let high = Some(TierId::MobileHigh);
+        let low = Some(TierId::MobileLow);
+        for (ram, recovery) in [(4, None), (8, high)] {
+            let phone = device(FormFactor::Mobile, GpuKind::Integrated, GpuBackend::Metal, ram);
+            for cvar in [false, true] {
+                let mut quality = Quality::new(
+                    TierTable::shipped(),
+                    &GpuTable::shipped(),
+                    &phone,
+                    QualitySettings::default(),
+                );
+                if cvar {
+                    TIER.set(TierChoice::Tier(TierId::MobileHigh)).unwrap();
+                } else {
+                    quality.set_settings(QualitySettings { tier: high, ..quality.settings() });
+                }
+                quality.change_tier(Duration::ZERO);
+                assert_eq!(quality.active().id, TierId::MobileHigh);
+                quality.follow_heat(Duration::from_secs(1), &critical);
+                assert_eq!(quality.wanted_tier(), None, "the override still holds");
+                TIER.reset();
+                quality.set_settings(QualitySettings { tier: low, ..quality.settings() });
+                assert_eq!(quality.wanted_tier(), low);
+                // Auto while the Low renderer is still warming.
+                quality.set_settings(QualitySettings { tier: None, ..quality.settings() });
+                quality.change_tier(Duration::from_secs(2)).expect("heat still asks for Low");
+                assert_eq!(quality.active().id, TierId::MobileLow);
+                assert!(quality.ladder().state().depth > 0);
+                for second in 3..=300 {
+                    quality.follow_heat(Duration::from_secs(second), &ThermalReading::default());
+                }
+                assert_eq!(quality.wanted_tier(), recovery, "{ram} GiB, cvar {cvar}");
+            }
+        }
     }
 
     /// M4 T3: a tier the ladder, the player or `r.tier` asks for is only wanted until the game changes it, at a

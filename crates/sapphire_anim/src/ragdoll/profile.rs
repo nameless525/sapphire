@@ -125,6 +125,10 @@ pub enum RagdollError {
     MissingBone(HumanBone),
     #[error("the humanoid's {} bone is joint {joint}, which the skeleton doesn't have", .bone.name())]
     BoneOutOfRange { bone: HumanBone, joint: usize },
+    #[error("the humanoid maps {} more than once", .0.name())]
+    RepeatedBone(HumanBone),
+    #[error("the humanoid maps {} and {} to joint {joint}", .first.name(), .second.name())]
+    SharedJoint { first: HumanBone, second: HumanBone, joint: usize },
     /// An override document's change it can't take, by the document's field: `bodies.Chest.radius`.
     #[error("`{field}`: {problem}")]
     Override { field: String, problem: String },
@@ -210,7 +214,8 @@ impl RagdollProfile {
     /// shoulders, hips and ankles, hinges at the elbows and knees. Sizes follow the legs' length,
     /// masses add to about 63 kg, and limits rest at the rest pose, a T-pose facing +Z. Hands and
     /// fingers, eyes, toes and shoulders ride the bodies above them. Every bone of [`HumanBone::REQUIRED`] must be
-    /// mapped, as every humanoid map's are.
+    /// mapped. Each bone and joint can occur only once, even for optional markers like the toes.
+    /// A vertical toe gives the foot box the same direction and length as a missing toe.
     ///
     /// The cook's generator (M6 A13): scalar maths alone, its rest rotations normalized as
     /// [`quat_normalize_as_neon`] says, so every architecture's cook writes the same profile. The chest's box rides
@@ -218,6 +223,22 @@ impl RagdollProfile {
     /// `sapphire_pipeline::ragdoll::COOKER` with it, or caches keep the old ones.
     pub fn humanoid(skeleton: &ArchivedSkeleton, bones: &[(HumanBone, usize)]) -> Result<Self, RagdollError> {
         let joints = skeleton.len();
+        // Validate the map itself. Markers like toes have no body, so the check for two
+        // bodies driving one joint cannot catch a toe mapped to its own ankle.
+        let mut mapped = [None; HumanBone::ALL.len()];
+        for (index, &(bone, joint)) in bones.iter().enumerate() {
+            if joint >= joints {
+                return Err(RagdollError::BoneOutOfRange { bone, joint });
+            }
+            if mapped[bone as usize].replace(joint).is_some() {
+                return Err(RagdollError::RepeatedBone(bone));
+            }
+            if let Some(&(first, _)) = bones[..index].iter().find(|(_, other)| *other == joint) {
+                return Err(RagdollError::SharedJoint { first, second: bone, joint });
+            }
+        }
+        let bone = |name: HumanBone| mapped[name as usize];
+        let required = |name: HumanBone| bone(name).ok_or(RagdollError::MissingBone(name));
         let parents: Vec<Option<usize>> = skeleton
             .parents
             .iter()
@@ -236,14 +257,6 @@ impl RagdollProfile {
                 }
             })
             .collect();
-        let bone = |bone: HumanBone| -> Result<Option<usize>, RagdollError> {
-            match bones.iter().find(|(named, _)| *named == bone) {
-                Some(&(_, joint)) if joint >= joints => Err(RagdollError::BoneOutOfRange { bone, joint }),
-                Some(&(_, joint)) => Ok(Some(joint)),
-                None => Ok(None),
-            }
-        };
-        let required = |name: HumanBone| bone(name)?.ok_or(RagdollError::MissingBone(name));
         // The rest pose's joints in the model's space.
         let mut rest = vec![Frame::IDENTITY; joints];
         for joint in 0..joints {
@@ -255,18 +268,15 @@ impl RagdollProfile {
         let hips = required(HumanBone::Hips)?;
         let spine = required(HumanBone::Spine)?;
         let head = required(HumanBone::Head)?;
-        let chest = match bone(HumanBone::UpperChest)? {
-            Some(upper) => Some(upper),
-            None => bone(HumanBone::Chest)?,
-        };
-        let neck = bone(HumanBone::Neck)?;
+        let chest = bone(HumanBone::UpperChest).or(bone(HumanBone::Chest));
+        let neck = bone(HumanBone::Neck);
         let top = at(neck.unwrap_or(head));
         let side =
             |left: HumanBone, right: HumanBone| Ok::<_, RagdollError>([required(left)?, required(right)?]);
         let upper_legs = side(HumanBone::LeftUpperLeg, HumanBone::RightUpperLeg)?;
         let lower_legs = side(HumanBone::LeftLowerLeg, HumanBone::RightLowerLeg)?;
         let feet = side(HumanBone::LeftFoot, HumanBone::RightFoot)?;
-        let toes = [bone(HumanBone::LeftToes)?, bone(HumanBone::RightToes)?];
+        let toes = [bone(HumanBone::LeftToes), bone(HumanBone::RightToes)];
         let upper_arms = side(HumanBone::LeftUpperArm, HumanBone::RightUpperArm)?;
         let lower_arms = side(HumanBone::LeftLowerArm, HumanBone::RightLowerArm)?;
         let hands = side(HumanBone::LeftHand, HumanBone::RightHand)?;

@@ -24,8 +24,8 @@ enum Scope<'a> {
 #[derive(Clone, Copy)]
 enum Bound<'a> {
     Text(&'a str),
-    Integer(i64),
-    Float(f64),
+    Integer(i64, NumberFormat),
+    Float(f64, NumberFormat),
 }
 
 /// What a select chooses by.
@@ -100,11 +100,9 @@ impl<'a, 'o> Walk<'a, 'o> {
     ) {
         let table = loaded.active();
         match expression {
-            Expression::Variable(name) => {
-                self.variable(loaded, table.str(name), NumberFormat::default(), scope)
-            }
+            Expression::Variable(name) => self.variable(loaded, table.str(name), None, scope),
             Expression::NumberVariable { name, format } => {
-                self.variable(loaded, table.str(name), format, scope);
+                self.variable(loaded, table.str(name), Some(format), scope);
             }
             Expression::Number { value, format } => self.float(loaded, value, format),
             Expression::Message(key) => self.reference(link, table, key, None, scope, depth),
@@ -114,11 +112,13 @@ impl<'a, 'o> Walk<'a, 'o> {
         }
     }
 
-    fn variable(&mut self, loaded: &Loaded, name: &str, format: NumberFormat, scope: Scope<'a>) {
-        match bound(name, scope) {
+    fn variable(&mut self, loaded: &Loaded, name: &str, format: Option<NumberFormat>, scope: Scope<'a>) {
+        match bound(name, scope, format) {
             Some(Bound::Text(text)) => self.out.push_str(text),
-            Some(Bound::Integer(value)) => self.decimal(loaded, &integer_decimal(value, format), format),
-            Some(Bound::Float(value)) => self.float(loaded, value, format),
+            Some(Bound::Integer(value, format)) => {
+                self.decimal(loaded, &integer_decimal(value, format), format)
+            }
+            Some(Bound::Float(value, format)) => self.float(loaded, value, format),
             None => {
                 count(&self.localizer.counters().missing_args);
                 self.out.push_str("{$");
@@ -186,11 +186,9 @@ impl<'a, 'o> Walk<'a, 'o> {
         scope: Scope<'a>,
     ) -> Selection<'a> {
         match selector {
-            Expression::Variable(name) => {
-                self.selection_of_variable(table.str(name), NumberFormat::default(), scope)
-            }
+            Expression::Variable(name) => self.selection_of_variable(table.str(name), None, scope),
             Expression::NumberVariable { name, format } => {
-                self.selection_of_variable(table.str(name), format, scope)
+                self.selection_of_variable(table.str(name), Some(format), scope)
             }
             Expression::Number { value, format } => number_selection(value, format),
             // A term's attribute, whose plain text is what's chosen by.
@@ -206,13 +204,18 @@ impl<'a, 'o> Walk<'a, 'o> {
         }
     }
 
-    fn selection_of_variable(&mut self, name: &str, format: NumberFormat, scope: Scope<'a>) -> Selection<'a> {
-        match bound(name, scope) {
+    fn selection_of_variable(
+        &mut self,
+        name: &str,
+        format: Option<NumberFormat>,
+        scope: Scope<'a>,
+    ) -> Selection<'a> {
+        match bound(name, scope, format) {
             Some(Bound::Text(text)) => Selection::Text(text),
-            Some(Bound::Integer(value)) => {
+            Some(Bound::Integer(value, format)) => {
                 Selection::Number { decimal: integer_decimal(value, format), value: value as f64 }
             }
-            Some(Bound::Float(value)) => number_selection(value, format),
+            Some(Bound::Float(value, format)) => number_selection(value, format),
             // It still chooses, by the default, but it's counted as one shown would be.
             None => {
                 count(&self.localizer.counters().missing_args);
@@ -238,21 +241,21 @@ impl<'a, 'o> Walk<'a, 'o> {
     }
 }
 
-fn bound<'a>(name: &str, scope: Scope<'a>) -> Option<Bound<'a>> {
+fn bound<'a>(name: &str, scope: Scope<'a>, explicit: Option<NumberFormat>) -> Option<Bound<'a>> {
     match scope {
         Scope::Caller(args) => {
             let &(_, value) = args.iter().find(|(arg, _)| *arg == name)?;
             Some(match value {
                 Value::Text(text) => Bound::Text(text),
-                Value::Integer(value) => Bound::Integer(value),
-                Value::Float(value) => Bound::Float(value),
+                Value::Integer(value) => Bound::Integer(value, explicit.unwrap_or_default()),
+                Value::Float(value) => Bound::Float(value, explicit.unwrap_or_default()),
             })
         }
         Scope::Term(table, args) => {
             let arg = args.iter().find(|arg| table.str(arg.name) == name)?;
             Some(match arg.value {
                 ArgValue::Text(span) => Bound::Text(table.str(span)),
-                ArgValue::Number { value, .. } => Bound::Float(value),
+                ArgValue::Number { value, format } => Bound::Float(value, explicit.unwrap_or(format)),
             })
         }
     }
@@ -268,19 +271,30 @@ fn integer_decimal(value: i64, format: NumberFormat) -> Decimal {
     decimal
 }
 
-/// The most a float may hold to be written digit by digit: past it, `i128` can't be trusted to scale it.
-const LARGEST_FLOAT: f64 = 1e30;
-
-/// `value` rounded to its format's fraction digits, without ICU's float parsing (`ryu`), a dependency
-/// for what scaling does here. `None` if it's not finite or too large.
+/// Format the shortest round-tripping decimal before rounding. Scaling a binary float by a
+/// large power of ten would invent digits, even for exact values like 42.125.
 fn float_decimal(value: f64, format: NumberFormat) -> Option<Decimal> {
-    let scale = 10f64.powi(i32::from(format.max_fraction));
-    let scaled = (value * scale).round();
-    if !scaled.is_finite() || scaled.abs() >= LARGEST_FLOAT {
+    use std::io::Write as _;
+
+    if !value.is_finite() || value.abs() >= 1e30 {
         return None;
     }
-    let mut decimal = Decimal::from(scaled as i128);
-    decimal.multiply_pow10(-i16::from(format.max_fraction));
+    // At most 17 significant digits, a point, exponent and signs. No temporary String.
+    let mut buffer = [0; 32];
+    let mut dest = &mut buffer[..];
+    write!(dest, "{value:e}").ok()?;
+    let rest = dest.len();
+    let mut decimal = Decimal::try_from_utf8(&buffer[..buffer.len() - rest]).ok()?;
+    let last = -i16::from(format.max_fraction);
+    // As with f64::round, ties go away from zero.
+    if decimal.absolute.digit_at(last - 1) >= 5 {
+        decimal.expand(last);
+    } else {
+        decimal.trunc(last);
+    }
+    if decimal.absolute.is_zero() {
+        return Some(integer_decimal(0, format));
+    }
     decimal.absolute.trim_end();
     decimal.absolute.pad_end(-i16::from(format.min_fraction));
     Some(decimal)
@@ -294,5 +308,27 @@ fn plural_name(category: PluralCategory) -> &'static str {
         PluralCategory::Few => "few",
         PluralCategory::Many => "many",
         PluralCategory::Other => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_precision_does_not_change_a_decimal_and_ties_round_outwards() {
+        let show = |value, max_fraction| {
+            float_decimal(value, NumberFormat { max_fraction, ..NumberFormat::default() })
+                .unwrap()
+                .to_string()
+        };
+        for digits in 3..=20 {
+            assert_eq!(show(42.125, digits), "42.125");
+            assert_eq!(show(-42.125, digits), "-42.125");
+        }
+        assert_eq!(show(1.005, 2), "1.01");
+        assert_eq!(show(-2.005, 2), "-2.01");
+        assert_eq!(show(-0.0001, 2), "0");
+        assert_eq!(show(1e-20, 20), "0.00000000000000000001");
     }
 }

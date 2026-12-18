@@ -400,3 +400,47 @@ fn the_committed_tables_are_what_their_sources_cook_to() {
         );
     }
 }
+
+#[test]
+fn term_numbers_keep_literal_digits_and_plural_operands_through_fallback() {
+    use sapphire_loc::{LocaleSettings, Localizer};
+    let text = r#"
+-label = { $value }
+-count = { $value ->
+    [one] singular
+   *[other] plural
+}
+-rounded = { NUMBER($value, maximumFractionDigits: 2) }
+example = { -label(value: 1.00) } { -count(value: 1.00) } { -count(value: 1) } { -label(value: 0.01234) } { -label(value: -0.01234) } { -rounded(value: 1.005) } { $score }
+"#;
+    let tree = Tree::new("number-digits", text, "other = 例\n");
+    tree.cook().unwrap();
+    let mut loc = Localizer::new(LocaleSettings::default());
+    for tag in ["en", "ja"] {
+        loc.install(tree.table(tag)).unwrap();
+        loc.set_text_locale(tag).unwrap();
+        let mut line = String::new();
+        loc.format("example", &[("score", 0.01234.into())], &mut line);
+        assert_eq!(line, "1.00 plural singular 0.01234 -0.01234 1.01 0.012");
+    }
+}
+
+#[test]
+fn selectors_require_literal_term_attributes() {
+    let text = r#"
+-item = apple
+    .kind = { kind }
+kind = fruit
+label = { -item.kind ->
+    [fruit] food
+   *[other] object
+}
+"#;
+    let tree = Tree::new("term-selector", text, "other = 例\n");
+    let error = tree.failure();
+    for word in ["label", "en", "-item.kind", "plain text"] {
+        assert!(error.contains(word), "{error}");
+    }
+    tree.write("en/a.ftl", &text.replace("{ kind }", "fruit"));
+    tree.cook().unwrap();
+}

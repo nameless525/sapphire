@@ -2321,7 +2321,7 @@ impl Vfx {
         post_input: (u32, u32),
         grid: Option<&wgpu::TextureView>,
     ) -> Option<(VfxUpload<'_>, VfxDraw<'_>)> {
-        // The sprites and ribbons draw at the output's size after the resolve, else at the scene's in the main pass,
+        // Sprites, meshes and ribbons draw at output size after the resolve, else at scene size,
         // which is what post reads there.
         let (width, height) = if self.after_resolve { output } else { post_input };
         let to_pixels = |share: f64| (share * f64::from(width) * f64::from(height)).round() as u64;
@@ -2437,7 +2437,8 @@ impl Vfx {
         // Counted only where they draw: a frame whose colour pipeline isn't built yet shades none.
         self.stats.pixels = if sprites.is_some() { pixels } else { 0 };
         self.stats.world_pixels = if sprites.is_some() { world_pixels } else { 0 };
-        let meshes = self.meshes.split_for_record(output, self.emissive, self.after_resolve, self.mask_read);
+        let meshes =
+            self.meshes.split_for_record((width, height), self.emissive, self.after_resolve, self.mask_read);
         let decals = self.decals.split_for_record(self.emissive);
         let stamps = self.stamps.split_for_record();
         let distortion = self.distortions.split_for_record(post_input);

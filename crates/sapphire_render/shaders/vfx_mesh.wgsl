@@ -43,7 +43,7 @@ struct VfxMesh {
 
 // Mirrors `vfx::mesh::GpuVfxMeshUniforms`.
 struct VfxMeshUniforms {
-    // xy: the output's size in pixels; zw: reciprocals.
+    // xy: the current draw target's size in pixels; zw: reciprocals.
     target_size: vec4<f32>,
     // What a color is multiplied by: the reciprocal of the frame's exposure.
     emissive: f32,

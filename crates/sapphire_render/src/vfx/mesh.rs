@@ -140,7 +140,8 @@ impl GpuVfxMesh {
             flags |= FLIPBOOK;
             let (columns, rows) = (book.columns as f32, book.rows as f32);
             let corner = |frame: u32| {
-                let frame = frame.min(book.columns * book.rows - 1);
+                let last = u64::from(book.columns) * u64::from(book.rows) - 1;
+                let frame = u64::from(frame).min(last) as u32;
                 [(frame % book.columns) as f32 / columns, (frame / book.columns) as f32 / rows]
             };
             let (now, next) = (corner(book.frame), corner(book.next));
@@ -967,7 +968,7 @@ impl VfxMeshes {
     /// This frame's upload and draws, `None` with no meshes to draw. `emissive` is 1 / exposure.
     pub(super) fn split_for_record(
         &mut self,
-        output: (u32, u32),
+        target: (u32, u32),
         emissive: f32,
         after_resolve: bool,
         mask: bool,
@@ -979,10 +980,10 @@ impl VfxMeshes {
         let color = gpu.pipelines.color.as_ref()?;
         let uniforms = GpuVfxMeshUniforms {
             target_size: [
-                output.0 as f32,
-                output.1 as f32,
-                1.0 / output.0.max(1) as f32,
-                1.0 / output.1.max(1) as f32,
+                target.0 as f32,
+                target.1 as f32,
+                1.0 / target.0.max(1) as f32,
+                1.0 / target.1.max(1) as f32,
             ],
             emissive,
             padding: [0.0; 3],
@@ -1243,6 +1244,13 @@ mod tests {
             erosion: None,
             flipbook: None,
         }
+    }
+
+    #[test]
+    fn a_large_sheet_holds_both_cells_even_when_the_frame_count_exceeds_u32() {
+        let book = VfxFlipbook { columns: 65536, rows: 65536, frame: 32768, next: 1 << 31, blend: 0.5 };
+        let packed = GpuVfxMesh::new(&VfxMesh { flipbook: Some(book), ..mesh() }).unwrap();
+        assert_eq!(packed.cells, [0.5, 0.0, 0.0, 0.5]);
     }
 
     #[test]

@@ -36,7 +36,11 @@ WORKFLOWS = ROOT / ".github/workflows"
 CI = WORKFLOWS / "ci.yml"
 IGNORE = re.compile(r'(?:#\[\s*|\bcfg_attr\(.*,\s*)ignore\b(?:\s*=\s*"((?:[^"\\]|\\.)*)")?\s*[\])]')
 # Cargo's options that take a value, so what follows isn't a filter.
-CARGO_VALUED = {"-p", "--package", "--test", "--features", "-F", "--target", "--profile", "--manifest-path", "-j"}
+CARGO_VALUED = {
+    "-p", "--package", "--test", "--bin", "--example", "--bench", "--features", "-F",
+    "--target", "--target-dir", "--profile", "--manifest-path", "-j", "--jobs",
+    "--config", "--color", "--message-format", "--exclude", "-Z",
+}
 PRINTS = re.compile(r"print|measure", re.I)
 BY_HAND = re.compile(r"writes", re.I)
 
@@ -93,14 +97,36 @@ def package_dirs() -> dict[str, str]:
 
 
 LIB = ""
-"""The key `targets_of` gives a library's or a binary's sources, and a `--lib` or `--bins` run."""
+# Keep integration-test names plain. Cargo can also build a binary with the
+# very same name. Its test harness belongs to a distinct target.
+TARGETS = {"--bin": "bin:", "--example": "example:", "--bench": "bench:", "--test": ""}
+GROUPS = {"--bins": "bin:*", "--examples": "example:*", "--benches": "bench:*", "--lib": LIB}
 
 
+@cache
 def targets_of(path: str) -> set[str]:
-    """The test targets a file is built into: its integration test's (`tests/<t>.rs`, `tests/<t>/main.rs` and that
-    folder's files), each target whose file declares a shared module folder (`mod foliage_cook;` for
-    `tests/foliage_cook/`), or [`LIB`] for a library's or a binary's sources."""
+    """The targets compiling this file, including a test shared by several harnesses."""
     parts = path.split("/")
+    if "src" in parts:
+        at = parts.index("src")
+        rest = parts[at + 1:]
+        if rest[0] == "bin":
+            return {"bin:" + rest[1].removesuffix(".rs")}
+        package = ROOT.joinpath(*parts[:at])
+        manifest = package / "Cargo.toml"
+        if manifest.is_file():
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            for target in data.get("bin", []):
+                if target.get("path") == "/".join(parts[at:]):
+                    return {"bin:" + target["name"]}
+            if rest == ["main.rs"]:
+                return {"bin:" + data["package"]["name"]}
+        if rest == ["main.rs"]:
+            return {"bin:" + parts[at - 1]}
+        return {LIB}
+    for folder, prefix in [("examples", "example:"), ("benches", "bench:")]:
+        if folder in parts:
+            return {prefix + parts[parts.index(folder) + 1].removesuffix(".rs")}
     if "tests" not in parts:
         return {LIB}
     at = parts.index("tests")
@@ -151,37 +177,48 @@ def step_runs(
     text: str, dirs: dict[str, str]
 ) -> list[tuple[set[str] | None, set[str] | None, list[str], list[str], bool]]:
     """Each step's own `cargo test ... -- --ignored`, folded or continued as the shell reads it: its packages'
-    directories (None for the workspace), its targets (None for every one; [`LIB`] for `--lib` or `--bins`), its
+    directories (None for the workspace), its targets (None for every one), its
     filters, what it skips and whether they're exact."""
     found = []
     for command in commands(text):
         if not command.startswith("cargo ") or "--ignored" not in command:
             continue
         tokens = shlex.split(command)
-        if "test" not in tokens:
+        if "test" not in tokens or "--" not in tokens:
             continue
-        packages, targets, filters, after, every = set(), set(), [], None, False
-        for token in tokens[tokens.index("test") + 1:]:
-            if after:
-                if after in ("-p", "--package"):
-                    packages.add(dirs[token])
-                elif after == "--test":
-                    targets.add(token)
-                after = None
-            elif token in CARGO_VALUED:
-                after = token
-            elif token in ("--lib", "--bins"):
-                targets.add(LIB)
-            elif token == "--tests":
+        split = tokens.index("--")
+        cargo, rest = tokens[tokens.index("test") + 1:split], tokens[split + 1:]
+        if "--no-run" in cargo or "--ignored" not in rest or "--list" in rest:
+            continue
+        packages, targets, filters, every = set(), set(), [], False
+        excluded = set()
+        options = iter(cargo)
+        for token in options:
+            flag, equals, value = token.partition("=")
+            if flag in CARGO_VALUED:
+                if not equals:
+                    value = next(options)
+                if flag in ("-p", "--package"):
+                    packages.add(dirs[value])
+                elif flag == "--exclude":
+                    excluded.add(dirs[value])
+                elif flag in TARGETS:
+                    targets.add(TARGETS[flag] + value)
+            elif flag in GROUPS:
+                targets.add(GROUPS[flag])
+            elif flag == "--tests":
+                targets.update((LIB, "bin:*", "integration:*"))
+            elif flag == "--all-targets":
                 every = True
-            elif token == "--":
-                break
+            elif flag == "--doc":
+                targets.add("doc:*")
             elif not token.startswith("-"):
                 filters.append(token)
-        rest = tokens[tokens.index("--") + 1:] if "--" in tokens else []
         skips = [rest[i + 1] for i, argument in enumerate(rest[:-1]) if argument == "--skip"]
+        skips.extend(arg.split("=", 1)[1] for arg in rest if arg.startswith("--skip="))
         filters += [name for name in names(rest) if name not in skips]
-        found.append((packages or None, None if every or not targets else targets, filters, skips, "--exact" in rest))
+        selected = (packages or set(dirs.values())) - excluded if excluded else packages or None
+        found.append((selected, None if every or not targets else targets, filters, skips, "--exact" in rest))
     return found
 
 
@@ -220,8 +257,11 @@ def run_by_ci(path: str, test: str, text: str, dirs: dict[str, str]) -> bool:
     for packages, chosen, filters, skips, exact in cargo:
         if packages is not None and package not in packages:
             continue
-        if chosen is not None and not chosen & targets:
-            continue
+        if chosen is not None and not targets & chosen:
+            groups = {target.partition(":")[0] + ":*" if ":" in target else "integration:*"
+                      for target in targets if target != LIB}
+            if not groups & chosen:
+                continue
         if matches(test, filters, skips, exact):
             return True
     return False
@@ -339,6 +379,23 @@ class IgnoredTestsTests(unittest.TestCase):
         self.assertEqual(step_runs(text, dirs), [({"crates/sapphire_crash"}, {LIB}, ["modules_survive"], [], False)])
         self.assertTrue(run_by_ci("crates/sapphire_crash/src/backtrace.rs", "modules_survive_x", text, dirs))
         self.assertFalse(run_by_ci("crates/sapphire_crash/tests/t.rs", "modules_survive_x", text, dirs))
+
+    def test_binary_selection_consumes_its_name_and_selects_only_that_target(self):
+        def selected(flags, path, test):
+            text = f"    run: cargo test --package=p {flags} -- --ignored"
+            return run_by_ci("p/" + path, test, text, {"p": "p"})
+
+        for flags in ("--bin alpha", "--bin=alpha"):
+            for name in ("one", "another"):
+                self.assertTrue(selected(flags, "src/bin/alpha.rs", name))
+            self.assertFalse(selected(flags, "src/bin/beta/main.rs", "alpha"))
+            self.assertFalse(selected(flags, "tests/alpha.rs", "alpha"))
+        self.assertTrue(selected("--bins", "src/bin/beta/main.rs", "one"))
+        self.assertFalse(selected("--bins", "src/lib.rs", "one"))
+        self.assertFalse(selected("--lib", "src/main.rs", "one"))
+        self.assertFalse(selected("--test alpha", "src/bin/alpha.rs", "one"))
+        self.assertFalse(selected("--example alpha", "src/bin/alpha.rs", "one"))
+        self.assertFalse(selected("--no-run", "src/bin/alpha.rs", "one"))
 
     def test_an_app_tests_target_is_its_packages(self):
         text = (

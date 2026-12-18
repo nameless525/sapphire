@@ -90,3 +90,39 @@ fn a_step_that_allocates_fails_the_suite() {
     assert!(outcome.failures[0].contains("rule R6"));
     assert_eq!(fs::read(path).unwrap(), before);
 }
+
+#[test]
+fn migration_rejects_the_first_command_the_new_world_cannot_apply() {
+    let root = Dir(std::env::temp_dir().join(format!("sapphire_replay_command_{}", std::process::id())));
+    let (dir, out) = (root.0.join("replays"), root.0.join("out"));
+    record(&Record {
+        dir: &dir,
+        out: &out,
+        name: "shot",
+        scenario: "timelines",
+        script: "cinematic-watched",
+        ticks: Some(150),
+        seed: None,
+        scenarios: &SCENARIOS,
+        architecture: ARCHITECTURE,
+    })
+    .unwrap();
+    let scenario = *SCENARIOS.iter().find(|scenario| scenario.name == "timelines").unwrap();
+    let scenarios = [Scenario { setup: ScenarioSetup::Code(sapphire_gameplay::replay::duel), ..scenario }];
+    let path = dir.join("shot.sreplay");
+    let checksums = dir.join(format!("checksums.{ARCHITECTURE}.txt"));
+    let before = (fs::read(&path).unwrap(), fs::read(&checksums).unwrap());
+    let outcome = check(&Suite {
+        dir: &dir,
+        out: &out,
+        update: true,
+        only: None,
+        scenarios: &scenarios,
+        architecture: ARCHITECTURE,
+    })
+    .unwrap();
+    assert_eq!(outcome.failures.len(), 1);
+    let failure = &outcome.failures[0];
+    assert!(failure.contains("PlayTimeline") && failure.contains("tick 120"), "{failure}");
+    assert_eq!((fs::read(path).unwrap(), fs::read(checksums).unwrap()), before);
+}

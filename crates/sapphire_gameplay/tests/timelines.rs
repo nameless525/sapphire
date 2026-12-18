@@ -305,7 +305,7 @@ fn crafted_commands_are_refused_by_name() {
 
 /// A file playing a timeline this build hasn't got can't reach a checksum, and doesn't crash.
 #[test]
-fn a_crafted_play_of_nothing_is_ignored() {
+fn a_crafted_play_of_nothing_fails_checked_playback() {
     let good = command_file(200);
     let mut bytes = good.clone();
     let argument = commands_at() + 4 + 4 + 1;
@@ -314,6 +314,8 @@ fn a_crafted_play_of_nothing_is_ignored() {
     let mut player = Player::new(decoded, &SCENARIOS).expect("starts");
     player.run_to_end();
     assert!(player.simulation().timeline().is_none());
+    let error = player.check_commands().unwrap_err();
+    assert!(error.contains("command 0") && error.contains("tick 0") && error.contains("77"), "{error}");
 }
 
 #[test]

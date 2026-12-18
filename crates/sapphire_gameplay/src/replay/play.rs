@@ -199,6 +199,7 @@ pub struct Player {
     cursor: Cursor,
     /// The next of the replay's commands.
     next_command: usize,
+    command_failure: Option<String>,
     /// Ticks it has played.
     played: u32,
     cast: Vec<ActorId>,
@@ -294,6 +295,7 @@ impl Player {
             replay,
             cursor: Cursor::START,
             next_command: 0,
+            command_failure: None,
             played: 0,
             cast,
         };
@@ -333,10 +335,25 @@ impl Player {
         }
     }
 
+    /// The first command the simulation refused. Checked playback must reject this
+    /// run even when the replay has no checksum baseline or is being migrated.
+    pub fn check_commands(&self) -> Result<(), &str> {
+        match &self.command_failure {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    fn rejected(&mut self, command: ReplayCommand, reason: &dyn std::fmt::Display) {
+        self.command_failure.get_or_insert_with(|| {
+            format!("command {} ({command:?}) at tick {} failed: {reason}", self.next_command, self.played)
+        });
+    }
+
     /// Carries out every command at the boundary the run stands on, zone entries included.
     fn apply_commands(&mut self) {
         while self.due_zone_entry().is_some() {
-            // As for a timeline's: a recording only holds what happened.
+            // The entry consumes the command and retains any error for checked playback.
             let _ = self.enter_due_zone();
         }
     }
@@ -350,18 +367,22 @@ impl Player {
         {
             match command {
                 ReplayCommand::EnterZone(entry) => return Some(entry),
-                // A recording only holds what happened or was applied, so a refusal here is a crafted file, and it
-                // refuses the same every run.
                 ReplayCommand::PlayTimeline(id) => {
-                    let _ = self.tracked.sim.play_timeline(id);
+                    if let Err(error) = self.tracked.sim.play_timeline(id) {
+                        self.rejected(command, &error);
+                    }
                 }
                 // Presentation's: see the `timeline` module.
                 ReplayCommand::SkipTimeline { .. } => {}
                 ReplayCommand::ReturnTo(checkpoint) => {
-                    let _ = self.tracked.sim.return_to_checkpoint(checkpoint);
+                    if let Err(error) = self.tracked.sim.return_to_checkpoint(checkpoint) {
+                        self.rejected(command, &error);
+                    }
                 }
                 ReplayCommand::Dialogue(effect) => {
-                    let _ = self.tracked.sim.apply_dialogue_effect(effect);
+                    if let Err(error) = self.tracked.sim.apply_dialogue_effect(effect) {
+                        self.rejected(command, &error);
+                    }
                 }
                 ReplayCommand::AutoTarget(strength) => {
                     self.tracked.sim.set_auto_target(strength);
@@ -378,9 +399,13 @@ impl Player {
     /// Enters the zone [`Self::due_zone_entry`] said, if there is one, with the cast's first travelling.
     pub fn enter_due_zone(&mut self) -> Result<(), ZoneEntryError> {
         let Some(entry) = self.due_zone_entry() else { return Ok(()) };
-        self.next_command += 1;
         let traveller = *self.cast.first().expect("a scenario's cast names the player first");
-        self.tracked.sim.enter_zone(entry, traveller)
+        let result = self.tracked.sim.enter_zone(entry, traveller);
+        if let Err(error) = &result {
+            self.rejected(ReplayCommand::EnterZone(entry), error);
+        }
+        self.next_command += 1;
+        result
     }
 
     /// Plays every tick left.

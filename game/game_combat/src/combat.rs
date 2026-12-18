@@ -546,10 +546,11 @@ impl Combat {
         let fail = |error: &dyn std::fmt::Display| format!("--replay {}: {error}", path.display());
         let bytes = fs::read(path).map_err(|error| fail(&error))?;
         let replay = Replay::decode(&bytes).map_err(|error| fail(&error))?;
+        let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
+        let recorded = recorded_trail(path, &name, replay.ticks()).map_err(|error| fail(&error))?;
         let player =
             Player::tuned_with_setup(replay, &SCENARIOS, live, setup).map_err(|error| fail(&error))?;
-        let name = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_owned();
-        let recorded = recorded_trail(path, &name).map_err(|error| fail(&error))?;
+        player.check_commands().map_err(|error| fail(&error))?;
         let mode = Mode::Replaying { player, name, recorded };
         Ok(Self { path: path.to_owned(), mode, steps_past_end: 0, last_step_allocations: 0 })
     }
@@ -1138,7 +1139,9 @@ impl Combat {
     /// An error if the run has left its recorded checksums, as far as it's got. Checked before a
     /// capture writes its picture, which then can't show another fight.
     pub(crate) fn check(&self) -> Result<(), String> {
-        let Mode::Replaying { player, name, recorded: Some(recorded) } = &self.mode else { return Ok(()) };
+        let Mode::Replaying { player, name, recorded } = &self.mode else { return Ok(()) };
+        player.check_commands()?;
+        let Some(recorded) = recorded else { return Ok(()) };
         match recorded.first_difference(player.trail()) {
             Some(difference) => Err(diverged(name, &self.path, difference)),
             None => Ok(()),
@@ -1720,7 +1723,7 @@ fn diverged(name: &str, path: &Path, difference: Divergence) -> String {
 
 /// What's recorded for a replay in the checksum file beside it, for this architecture. A file that's
 /// there and doesn't read is an error; none at all is a replay outside the suite.
-fn recorded_trail(path: &Path, name: &str) -> Result<Option<RecordedTrail>, String> {
+fn recorded_trail(path: &Path, name: &str, ticks: u32) -> Result<Option<RecordedTrail>, String> {
     let file = path.with_file_name(checksums_file_name(ARCHITECTURE));
     let text = match fs::read_to_string(&file) {
         Ok(text) => text,
@@ -1728,7 +1731,22 @@ fn recorded_trail(path: &Path, name: &str) -> Result<Option<RecordedTrail>, Stri
         Err(error) => return Err(format!("{}: {error}", file.display())),
     };
     let checksums = ChecksumFile::parse(&text).map_err(|error| format!("{}: {error}", file.display()))?;
-    Ok(checksums.get(name).cloned())
+    let Some(recorded) = checksums.get(name) else { return Ok(None) };
+    if checksums.architecture() != ARCHITECTURE {
+        return Err(format!(
+            "{} is for {}, expected {ARCHITECTURE}",
+            file.display(),
+            checksums.architecture()
+        ));
+    }
+    if recorded.ticks() != ticks {
+        return Err(format!(
+            "{} has {} ticks for `{name}`, the replay has {ticks}",
+            file.display(),
+            recorded.ticks()
+        ));
+    }
+    Ok(Some(recorded.clone()))
 }
 
 /// The kinds of enemy in the scenario named `scenario`, and the sets their fighters play: what
@@ -1963,6 +1981,32 @@ mod tests {
         };
         let refused = Combat::new(&option).err().expect("no zone to start in");
         assert!(refused.starts_with("a run: "), "{refused}");
+    }
+
+    #[test]
+    fn a_baseline_has_to_cover_the_file_even_for_an_early_capture() {
+        let dir = ScratchDir::new("baseline");
+        fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("duel.sreplay");
+        let file = dir.0.join(checksums_file_name(ARCHITECTURE));
+        let mut recording = Recording::new(&SCENARIOS[0], SCENARIOS[0].config).unwrap();
+        for _ in 0..60 {
+            recording.step(&mut no_bindings).unwrap();
+        }
+        assert!(recorded_trail(&path, "duel", 60).unwrap().is_none());
+        for architecture in ["wrong", ARCHITECTURE] {
+            let mut baselines = ChecksumFile::new(architecture);
+            baselines.set("duel", RecordedTrail::from_trail(recording.trail()));
+            fs::write(&file, baselines.to_text()).unwrap();
+            assert_eq!(recorded_trail(&path, "duel", 60).is_ok(), architecture == ARCHITECTURE);
+        }
+        for ticks in [59, 61] {
+            assert!(recorded_trail(&path, "duel", ticks).is_err());
+        }
+        fs::write(&path, recording.so_far().encode()).unwrap();
+        let mut play = Combat::replaying(&path, &LiveMoves::default(), |_, _, _| Ok(())).unwrap();
+        play.step(&mut no_bindings);
+        play.finish().unwrap();
     }
 
     fn recording(path: &Path, script: Option<&str>) -> Combat {

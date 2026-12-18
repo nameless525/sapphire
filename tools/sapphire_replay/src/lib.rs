@@ -162,6 +162,7 @@ fn play_one(
     };
     let mut player = started.map_err(|error| error.to_string())?;
     player.run_to_end();
+    player.check_commands()?;
     let played = player.finish();
     played.allocation_gate().map_err(|error| error.to_string())?;
     if let Some(bytes) = migration {
@@ -418,6 +419,7 @@ pub fn record(request: &Record<'_>) -> anyhow::Result<()> {
     let bytes = replay.encode();
     let mut player = Player::new(Replay::decode(&bytes)?, scenarios)?;
     player.run_to_end();
+    player.check_commands().map_err(anyhow::Error::msg)?;
     let replayed = player.finish();
     ensure!(replayed.trail == played.trail, "the recording doesn't play back to the same checksums");
 

@@ -360,9 +360,8 @@ pub struct RenderSettings {
     pub screen_reflections: ScreenReflections,
     /// The characters mirrored in water (M6 W11, the [`planar_reflection`](crate::planar_reflection) module): on
     /// Mobile-High, which traces no reflections, the frame's characters drawn again through the water's plane at
-    /// half the scene's size, which the water reads over its probe. A renderer that traces screen-space reflections
-    /// never mirrors, whatever this says; off, the default, nothing is allocated and the water's pipelines are as
-    /// they were.
+    /// half the scene's size, which the water reads over its probe. Mirrors require per-object lights
+    /// and no screen-space tracing. Off by default.
     pub planar_reflection: bool,
     /// Ambient occlusion (M1 W5, the [`ambient`](crate::ambient) module): capsule AO from the
     /// characters' bodies, and GTAO. Off draws none: no passes, and shaders compiled as they were
@@ -1589,7 +1588,8 @@ impl Renderer {
             settings.temporal && upscaler.0 == TemporalUpscaler::Taau,
         );
         // The characters mirrored in water (M6 W11), where nothing traces: the trace holds binding 25.
-        let mirrors = crate::planar_reflection::mirrors(settings.planar_reflection, traces);
+        let mirrors =
+            crate::planar_reflection::mirrors(settings.planar_reflection, traces, settings.light_path);
         if let Some(shadows) = &settings.shadows {
             shadows.check_limit(gpu.device().limits().max_texture_dimension_2d)?;
         }

@@ -3041,6 +3041,11 @@ fn the_mirror_draws_nothing_and_holds_nothing_where_it_has_nothing_to_mirror() {
     let off = planar_scene(&gpu, RenderSettings { planar_reflection: false, ..desktop }, true, Some(RED));
     assert!(!on.stats.planar_reflection.enabled && on.stats.planar_reflection.bytes == 0);
     assert!(on.pixels == off.pixels, "Desktop-High draws the same with the setting on and off");
+    // With tracing off, clustered lighting still cannot use the mirror's oblique depth.
+    let clustered = RenderSettings { light_path: sapphire_render::LightPath::Clustered, ..mobile_high(true) };
+    let fallback = planar_scene(&gpu, clustered, true, Some(RED));
+    assert!(!fallback.stats.planar_reflection.enabled);
+    assert_eq!(fallback.stats.planar_reflection.bytes, 0);
     for (lake, character) in [(false, true), (true, false)] {
         let (on, off) = (
             planar_scene(&gpu, mobile_high(true), lake, character.then_some(RED)),

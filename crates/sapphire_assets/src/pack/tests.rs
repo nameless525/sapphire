@@ -446,6 +446,35 @@ fn two_keys() -> [PipelineKey; 2] {
 }
 
 #[test]
+fn table_queries_accept_local_copies_and_reject_matching_ranges_from_other_tables() {
+    let [outlined, plain] = two_keys();
+    let table = |byte, dependency, key| {
+        let mut asset = mesh_with_keys(byte, vec![key]);
+        asset.dependencies = vec![id(dependency)];
+        let bytes = write_pack(vec![asset]).unwrap();
+        PackReader::new(&bytes).unwrap().toc
+    };
+    let toc = table(1, 2, outlined);
+    let entry = toc.entries()[0];
+    assert_eq!(toc.entry_index(&entry), Some(0));
+    assert_eq!(toc.pipeline_keys_of(&entry), [outlined]);
+    assert_eq!(toc.dependencies(&entry), [id(2)]);
+    assert_eq!(toc.blocks(&entry).len(), 1);
+    for other in [table(3, 4, plain), table(1, 4, plain)] {
+        let foreign = &other.entries()[0];
+        assert_eq!(toc.entry_index(foreign), None);
+        assert!(std::panic::catch_unwind(|| toc.blocks(foreign)).is_err());
+        assert!(std::panic::catch_unwind(|| toc.dependencies(foreign)).is_err());
+        assert!(std::panic::catch_unwind(|| toc.pipeline_keys_of(foreign)).is_err());
+        assert!(std::panic::catch_unwind(|| toc.stored_range(foreign)).is_err());
+        assert!(matches!(
+            toc.decode_asset(foreign, &[], &mut Decoder::default()),
+            Err(PackError::Invalid { .. })
+        ));
+    }
+}
+
+#[test]
 fn a_meshs_pipeline_keys_are_its_own_in_slot_order() {
     let [outlined, plain] = two_keys();
     let rig = PackAsset::encode(id(5), AssetKind::Rig, Codec::Lz4, &[5; 64], Vec::new(), ZSTD_LEVEL).unwrap();

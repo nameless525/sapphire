@@ -1689,8 +1689,9 @@ impl AssetServer {
         let (request, priority) = (slot.request, slot.priority);
         let mount = &self.mounts[slot.mount];
         let (part, entry) = mount.parts.locate(slot.entry.expect("only assets their pack holds are read"));
-        let (file, toc, entry) = (mount.files[part].file(), mount.parts.tocs()[part].clone(), *entry);
-        let range = toc.stored_range(&entry);
+        let (file, toc) = (mount.files[part].file(), mount.parts.tocs()[part].clone());
+        let (id, index) = (entry.id, toc.entry_index(entry).expect("the mounted entry"));
+        let range = toc.stored_range(entry);
         let copy = entry.kind == AssetKind::Mesh && self.mesh_copies.contains(&entry.id);
         let sender = self.sender.clone();
         self.reads_in_flight += 1;
@@ -1700,14 +1701,15 @@ impl AssetServer {
             frame_loads::count(LoadWork::Read);
             match result {
                 Ok(stored) => sapphire_jobs::spawn_async(move || {
-                    let result =
-                        std::panic::catch_unwind(AssertUnwindSafe(|| decode(&toc, &entry, &stored, copy)))
-                            .unwrap_or(Err(LoadError::Panicked { id: entry.id }));
+                    let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                        decode(&toc, &toc.entries()[index], &stored, copy)
+                    }))
+                    .unwrap_or(Err(LoadError::Panicked { id }));
                     // A closed channel means the server is gone, and the result with it.
                     let _ = sender.send(Completion::Asset { key, request, result });
                 }),
                 Err(error) => {
-                    let result = Err(LoadError::Io { id: entry.id, message: error.to_string() });
+                    let result = Err(LoadError::Io { id, message: error.to_string() });
                     let _ = sender.send(Completion::Asset { key, request, result });
                 }
             }

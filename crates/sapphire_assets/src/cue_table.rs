@@ -322,6 +322,10 @@ pub enum CueTableError {
     EndlessEffect { row: String, name: String },
     #[error("cue `{row}`: no screen effect preset `{name}`")]
     UnknownPreset { row: String, name: String },
+    #[error(
+        "cue `{row}`: screen preset `{name}` sustains layers[{layer}], which a one-shot cue cannot release"
+    )]
+    SustainedPreset { row: String, name: String, layer: usize },
     #[error("cue `{row}`: no camera shake preset `{name}`")]
     UnknownShake { row: String, name: String },
     #[error("cue `{row}`: sound {sound} wasn't loaded when the app started, so it takes a restart")]

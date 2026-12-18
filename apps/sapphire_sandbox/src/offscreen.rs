@@ -794,6 +794,11 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
             let hud = game_ui::hud::HudOptions { mode, ..hud };
             let mut hud = game_ui::hud::FightHud::new(hud);
             hud.stand_for(options.display);
+            if mode == game_ui::hud::HudMode::Live
+                && let Some(target) = &options.offscreen
+            {
+                hud.prepare_layout((target.width, target.height));
+            }
             *shown_hud = Some(hud);
         }
         if let Some(shown) = &options.ui_screen {

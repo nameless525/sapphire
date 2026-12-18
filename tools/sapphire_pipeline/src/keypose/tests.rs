@@ -438,6 +438,26 @@ fn a_documents_turn_and_weights_come_through_scalars_alone() {
 }
 
 #[test]
+fn hip_offsets_require_an_invertible_parent_in_key_poses_and_mirrors() {
+    use crate::clip::mirror::{MirrorError, mirror};
+    use crate::clip::retarget::Rig;
+    let (mut skeleton, _) = figure();
+    let map = HumanMap::from_joints([(HumanBone::Hips, 1)].into());
+    let pose = document("keys: [(tick: 0, hips: (0.2, 0.0, 0.0))]");
+    let authored = super::sample(&pose, "hips", &skeleton, &map, &[]).unwrap();
+    mirror(&authored, Rig { skeleton: &skeleton, map: &map }).unwrap();
+    skeleton.rest[0].scale[0] = 0.0;
+    assert!(matches!(
+        super::sample(&pose, "hips", &skeleton, &map, &[]),
+        Err(KeyPoseError::SingularParent { hips: 1, parent: 0 })
+    ));
+    assert!(matches!(
+        mirror(&authored, Rig { skeleton: &skeleton, map: &map }),
+        Err(MirrorError::SingularParent { joint: 1, parent: 0, tick: 0 })
+    ));
+}
+
+#[test]
 fn two_bones_on_one_joint_must_agree_on_its_pose() {
     let (skeleton, mut rig) = figure();
     let turns = document("keys: [(tick: 0, pose: { LeftUpperArm: (x: 10), RightUpperArm: (x: 20) })]");

@@ -52,6 +52,8 @@ pub enum MirrorError {
         "joint {partner}'s scale at tick {tick} can't mirror onto joint {joint}: singular rest frame or shear"
     )]
     Scale { joint: u16, partner: u16, tick: usize },
+    #[error("joint {joint}'s parent {parent} is singular at tick {tick}, so its position can't be mirrored")]
+    SingularParent { joint: usize, parent: usize, tick: usize },
 }
 
 /// What a joint's mirror reads.
@@ -121,10 +123,7 @@ fn mirrored_stretch(from: Affine3, to: Affine3, stretch: Vec3) -> Option<Vec3> {
     if stretch.x == stretch.y && stretch.y == stretch.z {
         return Some(stretch);
     }
-    if from.matrix3.determinant() == 0.0 {
-        return None;
-    }
-    let inverse = from.inverse();
+    let inverse = super::checked_inverse(from)?;
     let along = |axis| {
         let v = to.transform_vector3(axis);
         let axis = inverse.transform_vector3(Vec3::new(-v.x, v.y, v.z)).try_normalize()?;
@@ -218,7 +217,12 @@ pub fn mirror(sampled: &SampledClip, rig: Rig<'_>) -> Result<SampledClip, Mirror
                     let translation = if moved[joint] {
                         let offset = model[partner].translation - rest[partner].translation;
                         let at = rest[joint].translation + Vec3::new(-offset.x, offset.y, offset.z);
-                        parent.map_or(at, |parent| mirrored[parent].inverse().transform_point3(at))
+                        match parent {
+                            Some(parent) => super::checked_inverse(mirrored[parent])
+                                .ok_or(MirrorError::SingularParent { joint, parent, tick })?
+                                .transform_point3(at),
+                            None => at,
+                        }
                     } else {
                         Vec3::from(skeleton.rest[joint].translation)
                     };

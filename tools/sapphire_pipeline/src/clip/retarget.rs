@@ -477,7 +477,11 @@ pub fn retarget(
     let target_soles = soles(target, &target_rest, with_toes);
 
     // Only joints on the way to a driven one or a sole need walking: a VRM's hair and skirts don't.
+    let target_hips = target.map.joint(HumanBone::Hips).map(usize::from);
     let mut needed = vec![false; target_joints];
+    if let Some(hips) = target_hips {
+        needed[hips] = true;
+    }
     for foot in &target_soles {
         needed[foot.joint] = true;
     }
@@ -504,19 +508,18 @@ pub fn retarget(
     let translation_of = by_joint(&sampled.translations);
     let scale_of_joint = by_joint(&sampled.scales);
 
-    let target_hips = target.map.joint(HumanBone::Hips).map(usize::from);
     let hips_pair = target_hips.zip(source.map.joint(HumanBone::Hips).map(usize::from));
     // A followed joint above the hips may turn. Place the full model point in its current
     // frame, preserving the rest offset calculation for stationary parents.
-    let hips_local = |hips: usize, offset: Vec3, model: &[Affine3]| {
+    let hips_local = |hips: usize, offset: Vec3, model: &[Affine3], tick| -> Result<Vec3, RetargetError> {
         let rest = Vec3::from(target.skeleton.rest[hips].translation);
-        let Some(parent) = parent_of(target.skeleton, hips) else { return rest + offset };
-        let inverse = model[parent].inverse();
-        if model[parent] == target_rest[parent] {
+        let Some(parent) = parent_of(target.skeleton, hips) else { return Ok(rest + offset) };
+        let inverse = super::checked_inverse(model[parent]).ok_or(RetargetError::NonFinite { tick })?;
+        Ok(if model[parent] == target_rest[parent] {
             rest + inverse.transform_vector3(offset)
         } else {
             inverse.transform_point3(target_rest[hips].translation + offset)
-        }
+        })
     };
 
     let count = usize::from(sampled.ticks) + 1;
@@ -582,7 +585,7 @@ pub fn retarget(
                 local
             };
             let translation = if Some(joint) == target_hips {
-                hips_local(joint, offset, &target_model)
+                hips_local(joint, offset, &target_model, tick)?
             } else {
                 Vec3::from(target.skeleton.rest[joint].translation)
             };
@@ -602,7 +605,7 @@ pub fn retarget(
             offset.y += wanted - lowest(&target_soles, &target_model);
         }
         if let Some(hips) = target_hips {
-            let at = hips_local(hips, offset, &target_model);
+            let at = hips_local(hips, offset, &target_model, tick)?;
             if !at.is_finite() {
                 return Err(RetargetError::NonFinite { tick });
             }

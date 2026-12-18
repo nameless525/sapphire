@@ -350,6 +350,8 @@ pub enum KeyPoseError {
     Skeleton(#[from] sapphire_assets::skeleton::SkeletonError),
     #[error("the rig has no humanoid map")]
     NotHumanoid,
+    #[error("the hips joint {hips} has a singular parent {parent} at rest, so its offset can't be applied")]
+    SingularParent { hips: u16, parent: usize },
     #[error("conflicting poses for {first:?} and {second:?}: both drive joint {joint}")]
     ConflictingPoses { first: HumanBone, second: HumanBone, joint: u16 },
     #[error("the document has no keys")]
@@ -539,8 +541,12 @@ pub fn sample(
     if keys.iter().any(|key| key.hips.is_some()) {
         let offsets = held(keys, [0.0; 3], |key| key.hips);
         let rest = Vec3::from(skeleton.rest[usize::from(hips)].translation);
-        let to_parent =
-            parent_of(usize::from(hips)).map_or(Affine3::IDENTITY, |parent| model[parent].inverse());
+        let to_parent = match parent_of(usize::from(hips)) {
+            Some(parent) => {
+                clip::checked_inverse(model[parent]).ok_or(KeyPoseError::SingularParent { hips, parent })?
+            }
+            None => Affine3::IDENTITY,
+        };
         let samples = moments
             .iter()
             .map(|moment| rest + to_parent.transform_vector3(blended(&offsets, moment)))

@@ -139,7 +139,8 @@ use crate::keypose;
 /// 10: check dropped joint names before discarding a shared clip's tracks.
 /// 11: mirror stretch along the reflected rest axes.
 /// 12: compare normalized rest rotations and use full-range angular error for large turns.
-pub const COOKER: Stage = Stage { name: "sclip", version: 12 };
+/// 13: refuse singular parent transforms before converting authored translations.
+pub const COOKER: Stage = Stage { name: "sclip", version: 13 };
 
 /// The `.sskel` writer. Bump its version whenever it changes output for the same import.
 pub const SKELETON_COOKER: Stage = Stage { name: "sskel", version: 1 };
@@ -488,6 +489,16 @@ pub(crate) fn rest_model(skeleton: &Skeleton) -> Vec<Affine3> {
     model
 }
 
+/// A singular parent has no local space to place a model point in.
+pub(crate) fn checked_inverse(transform: Affine3) -> Option<Affine3> {
+    let determinant = transform.matrix3.determinant();
+    if !determinant.is_finite() || determinant == 0.0 {
+        return None;
+    }
+    let inverse = transform.inverse();
+    inverse.is_finite().then_some(inverse)
+}
+
 /// Why a root bone's motion can't be lifted.
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error(
@@ -556,7 +567,8 @@ pub fn lift_root(
             RootTranslation::All => moved,
         };
         let root = Affine3::from_rotation_translation(turn, lifted);
-        let mut residual = parents[tick].inverse() * root.inverse() * models[tick];
+        let mut residual =
+            checked_inverse(parents[tick]).ok_or(RootLiftError)? * root.inverse() * models[tick];
         // Decomposition puts a reflection on X. The clip keeps the original signed scales,
         // so remove their signs first or the compensating half turn would play on top.
         let scale = scales.map_or_else(|| Vec3::from(skeleton.rest[index].scale), |(_, track)| track[tick]);

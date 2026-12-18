@@ -163,6 +163,7 @@ impl CharacterLighting {
         key.direction.is_finite()
             && key.direction != Vec3::ZERO
             && camera_rim.direction.is_finite()
+            && (camera_rim.share == 0.0 || camera_rim.direction != Vec3::ZERO)
             && colors.iter().all(|color| color.is_finite() && color.min_element() >= 0.0)
             && scalars.iter().all(|value| value.is_finite() && *value >= 0.0)
             && gi.head.is_none_or(Vec3::is_finite)
@@ -216,7 +217,7 @@ impl Default for CharacterShade {
 /// (`sapphire_world::light_rig`); the renderer only uploads it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraRim {
-    /// The direction its light travels, world space (any length but zero).
+    /// The direction its light travels, world space (any length but zero when active).
     pub direction: Vec3,
     /// 0 to 1: how much of the rim's gating comes from this light rather than the key light. 0
     /// (the default) keeps the key light's rim exactly. Values above 1 count as 1.
@@ -271,5 +272,21 @@ impl Default for CharacterGi {
             max_value: f32::INFINITY,
             skin_tint: Vec3::ONE,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_inactive_camera_rim_can_have_no_direction() {
+        let mut lighting = CharacterLighting::unstyled(DirectionalLight::default());
+        lighting.camera_rim.direction = Vec3::ZERO;
+        assert!(lighting.is_valid());
+        lighting.camera_rim.share = 0.1;
+        assert!(!lighting.is_valid());
+        lighting.camera_rim.direction = Vec3::Y;
+        assert!(lighting.is_valid());
     }
 }

@@ -174,6 +174,8 @@ pub(super) struct BoundText {
     pub(super) style: u16,
     pub(super) color: UiColor,
     pub(super) wrap: bool,
+    /// Final content width in local points, before translating the rectangle.
+    pub(super) wrap_width: f32,
     pub(super) args: Vec<BoundArg>,
     /// What it last resolved to.
     pub(super) resolved: String,
@@ -225,6 +227,7 @@ impl BoundText {
             style,
             color: text.color,
             wrap: text.wrap,
+            wrap_width: 0.,
             args,
             resolved: String::new(),
             shaped: [0.; 2],

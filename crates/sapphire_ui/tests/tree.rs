@@ -549,3 +549,30 @@ fn it_says_which_text_leaves_what_holds_it() {
     assert_eq!(run(100, "mask: true, scroll: Vertical,"), [label], "a scroller lets it run on");
     assert_eq!(run(400, "mask: true, scroll: Vertical,"), [row, label], "but not across");
 }
+
+#[test]
+fn translating_an_exact_fit_line_does_not_change_its_wrap() {
+    let (mut fonts, atlas, loc) = (fonts(), Atlas::paint(), localizer("ja"));
+    let mut previous = None;
+    for left in [0., 100.25, 800.5, 32768.75] {
+        let data = format!(
+            r#"styles:[(name:"label",role:"body",size:32)],
+            nodes:[(name:"root"),(name:"line",parent:"root",
+            layout:(width:Points(133.33333),anchored:(left:Points({left}),right:Auto,top:Points(0),bottom:Auto)),
+            text:(key:"only-attributes.label",style:"label",color:(255,255,255,255),wrap:true))],"#
+        );
+        let mut tree = UiTree::new(&document(&data)).unwrap();
+        // Four full-width glyphs at 50 pixels each in a 200-pixel column.
+        tree.set_text_scale(50. / 48.);
+        let mut list = UiDrawList::default();
+        let metrics = UiMetrics { scale: 1.5, ..metrics([34000., 300.]) };
+        frame(&mut tree, &mut fonts, &loc, &Model::default(), metrics, &atlas, &mut list);
+        let ys: Vec<_> = glyphs(&list).map(|q| q.origin[1]).collect();
+        assert_eq!(ys.len(), 4);
+        let line = (tree.rect(tree.find("line").unwrap()).height(), ys);
+        assert!(line.0 < 70.);
+        if let Some(before) = previous.replace(line.clone()) {
+            assert_eq!(before, line);
+        }
+    }
+}

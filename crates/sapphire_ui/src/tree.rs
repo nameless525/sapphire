@@ -1057,6 +1057,7 @@ impl UiTree {
             );
             node.visible = parent_visible && node.shown;
             if let Some(text) = &mut node.text {
+                text.wrap_width = (layout.size.width - layout.padding.left - layout.padding.right).max(0.);
                 text.shaped = [0.; 2];
             }
         }
@@ -1176,7 +1177,7 @@ impl UiTree {
                 let times = self.text_scale * node.bound_text_scale;
                 let style =
                     text_style(&self.styles[usize::from(text.style)], times, families, family, locale);
-                let width = text.wrap.then_some(node.content.width());
+                let width = text.wrap.then_some(text.wrap_width);
                 let shaped = system.shape(&text.resolved, &style, scale, width);
                 text.shaped = [shaped.width / scale, shaped.height / scale];
                 if shows {

@@ -42,7 +42,7 @@ use sapphire_stage::audio::live::LiveAudio;
 use sapphire_stage::content::Content;
 use sapphire_stage::scene::Scene;
 
-use crate::fight_bench::counts::{COUNT_ROWS, Counted};
+use crate::fight_bench::counts::{Counted, live_rows};
 
 pub(crate) struct DevTools {
     overlay: DebugOverlay,
@@ -92,6 +92,7 @@ pub(crate) struct FrameState<'a> {
     pub input: Option<&'a SandboxInput>,
     pub scene: &'a Scene,
     pub assets: AssetStats,
+    pub zone_field: sapphire_world::field::FieldCellStats,
     /// The bytes of the textures the content uploaded (`Content::texture_bytes`), for the memory ledger.
     pub texture_bytes: u64,
     /// The texture streamer's counters, for the counts panel (M5 X1).
@@ -392,13 +393,14 @@ impl DevTools {
         self.count_rows.clear();
         if shows_counts {
             let before = self.counted_assets.unwrap_or(frame.assets);
-            let counted =
-                Counted::of(&frame.render, &frame.assets, &before, &frame.streaming).with_scene(frame.scene);
+            let counted = Counted::of(&frame.render, &frame.assets, &before, &frame.streaming)
+                .with_scene(frame.scene)
+                .with_field(frame.zone_field);
             let budgets = crate::fight_bench::counts::RunBudgets {
                 column: crate::fight_bench::tier_column(frame.quality.stats().tier.id),
                 assets: frame.assets.budgets,
             };
-            self.count_rows.extend(COUNT_ROWS.iter().map(|row| CountRowView {
+            self.count_rows.extend(live_rows().map(|row| CountRowView {
                 group: row.group,
                 name: row.name,
                 value: (row.read)(&counted),

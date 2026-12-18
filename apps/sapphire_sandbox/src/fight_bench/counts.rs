@@ -605,17 +605,18 @@ impl Counted {
         let graph = if stage.lose_frames { GraphStats::default() } else { stage.graph.stats() };
         Self {
             pipelines_by_pass: stage.renderer.pipelines_by_pass(),
-            // The grass ring's stopwatches are the CPU table's (`Timed`), never count rows (M6 W15a).
-            zone_field: sapphire_world::field::FieldCellStats {
-                grass_place_micros: 0,
-                grass_wait_micros: 0,
-                ..stage.content.zone_field_stats()
-            },
             graph_passes: graph.passes,
             graph_culled: graph.culled,
             graph_transients: graph.transients,
-            ..self.with_scene(&stage.scene)
+            ..self.with_scene(&stage.scene).with_field(stage.content.zone_field_stats())
         }
+    }
+
+    /// The grass ring's stopwatches are the CPU table's (`Timed`), never count rows (M6 W15a).
+    pub(crate) fn with_field(mut self, field: sapphire_world::field::FieldCellStats) -> Self {
+        self.zone_field =
+            sapphire_world::field::FieldCellStats { grass_place_micros: 0, grass_wait_micros: 0, ..field };
+        self
     }
 
     /// These counts with `scene`'s own in its last frame (as [`Self::with_stage`]), for the overlay's
@@ -1026,6 +1027,15 @@ impl Timed {
     }
 }
 
+const FRAME_LOADS: &str = "frame thread loads";
+
+/// The load ledger runs only over measured play, outside development work. Its zero budget
+/// belongs to the benchmark and cannot be judged from an overlay frame.
+#[cfg(any(feature = "dev", test))]
+pub(crate) fn live_rows() -> impl Iterator<Item = &'static CountRow> {
+    COUNT_ROWS.iter().filter(|row| row.name != FRAME_LOADS)
+}
+
 /// A count the bench tracks per frame, its group, and spec §3.4's budget for it on each tier, if any: the one
 /// source of the bench's count rows and the overlay's counts panel (M5 X1).
 pub(crate) struct CountRow {
@@ -1308,7 +1318,7 @@ pub(crate) static COUNT_ROWS: [CountRow; 440] = [
     // Exit test 2: nothing loads on the frame's thread, on any tier.
     CountRow {
         group: ASSETS,
-        name: "frame thread loads",
+        name: FRAME_LOADS,
         read: |c| c.frame_thread_loads,
         budget: Budget::Tiers([Some(0); 4]),
     },
@@ -2240,6 +2250,25 @@ fn counted_into(walked: Option<f32>, core: Option<CoreKind>, c: &Counted, timed:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_rows_keep_field_counts_and_omit_unmeasured_loads() {
+        let counted = Counted::default().with_field(sapphire_world::field::FieldCellStats {
+            cells: 3,
+            grass_chunks: 12,
+            grass_queued: 4,
+            grass_place_micros: 5,
+            ..Default::default()
+        });
+        let value = |name: &str| live_rows().find(|row| row.name == name).map(|row| (row.read)(&counted));
+        assert_eq!(value("zone scatter cells held"), Some(3));
+        assert_eq!(value("zone grass chunks held"), Some(12));
+        assert_eq!(value("zone grass chunks queued"), Some(4));
+        assert_eq!(counted.zone_field.grass_place_micros, 0);
+        assert_eq!(value("frame thread loads"), None);
+        let row = COUNT_ROWS.iter().find(|row| row.name == FRAME_LOADS).unwrap();
+        assert_eq!((row.read)(&Counted { frame_thread_loads: 1, ..counted }), 1);
+    }
 
     /// A frame stood still where its walk went no further than the frame before: past the rail's end (M6 Z3).
     #[test]

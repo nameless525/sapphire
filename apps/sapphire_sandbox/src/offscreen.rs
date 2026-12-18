@@ -886,6 +886,7 @@ impl FrameHooks<ShownFight> for StageTools {
             input: None,
             scene,
             assets: content.stats(),
+            zone_field: content.zone_field_stats(),
             texture_bytes: content.texture_bytes(),
             streaming: content.texture_streaming_stats(),
             audio: None,

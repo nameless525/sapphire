@@ -115,6 +115,26 @@ fn mirrored_prefixes_bind_the_same_joints_as_the_exact_names() {
 }
 
 #[test]
+fn overlapping_bone_selectors_have_no_extra_influence_on_either_arm() {
+    let mut figure = small();
+    let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+    arm.bones = vec!["*".into()];
+    let baseline = build(&figure).unwrap().to_glb();
+    let Shape::Loft(arm) = &mut figure.shapes[1] else { unreachable!() };
+    arm.bones.push("upperarm.l".into());
+    let built = build(&figure).unwrap();
+    assert!(built.to_glb() == baseline);
+    let set = &built.primitives[0].geometry.influences[0];
+    for (joints, weights) in set.joints.iter().zip(&set.weights) {
+        for (i, &weight) in weights.iter().enumerate() {
+            if weight > 0.0 {
+                assert!(!joints[..i].contains(&joints[i]));
+            }
+        }
+    }
+}
+
+#[test]
 fn its_uvs_lie_in_their_regions_cells() {
     let figure = small();
     let built = build(&figure).unwrap();

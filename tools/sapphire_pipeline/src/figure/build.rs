@@ -699,6 +699,9 @@ pub(crate) fn build(figure: &Figure) -> Result<Built, FigureError> {
                 }
                 joints.extend(found);
             }
+            // Overlapping selectors must not give one joint two of the four influence slots.
+            joints.sort_unstable();
+            joints.dedup();
             Ok(joints)
         };
         let joints = find(&mut bones.iter().cloned())?;

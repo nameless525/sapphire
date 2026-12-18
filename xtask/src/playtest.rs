@@ -64,26 +64,25 @@ pub struct Pull {
 
 impl Command {
     pub fn parse(mut args: Args) -> anyhow::Result<Self> {
-        if args.flag("report") {
+        if args.next_is("report") {
+            args.command();
             let session = args.command().context("playtest report needs a session's directory")?;
             args.finish(false)?;
             return Ok(Self::Report { session: PathBuf::from(session) });
         }
-        let pull = args.flag("pull");
+        let pull = args.next_is("pull");
+        if pull {
+            args.command();
+        }
         let platform = args.required::<Platform>("--platform")?;
         if pull {
             let from = args.value::<PathBuf>("--from")?;
             let device = args.value::<String>("--device")?;
             let replay = !args.flag("--no-replay");
+            let local = matches!(platform, Platform::Desktop | Platform::MacOs);
             args.finish(false)?;
-            ensure!(
-                from.is_none() || platform == Platform::Desktop,
-                "--from applies only to --platform desktop"
-            );
-            ensure!(
-                device.is_none() || platform != Platform::Desktop,
-                "a desktop's sessions are on this machine"
-            );
+            ensure!(from.is_none() || local, "--from applies only to --platform desktop or macos");
+            ensure!(device.is_none() || !local, "a desktop's sessions are on this machine");
             return Ok(Self::Pull(Pull { platform, from, device, replay }));
         }
         let features = args.value::<String>("--features")?.unwrap_or_default();
@@ -383,6 +382,17 @@ mod tests {
 
     #[test]
     fn it_pulls() {
+        assert_eq!(pull("pull --platform macos --from report").unwrap().from, Some("report".into()));
+        assert!(pull("pull --platform macos --device handset").is_err());
+        assert_eq!(pull("pull --platform ios --device report").unwrap().device.as_deref(), Some("report"));
+        for name in ["pull", "report"] {
+            let Command::Install { options, .. } =
+                parse(&format!("--platform android --device {name}")).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(options.device.as_deref(), Some(name));
+        }
         assert_eq!(
             pull("pull --platform ios-sim --device ABCD --no-replay").unwrap(),
             Pull { platform: Platform::IosSim, from: None, device: Some("ABCD".to_owned()), replay: false }

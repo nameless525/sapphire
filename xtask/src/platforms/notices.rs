@@ -264,6 +264,19 @@ struct Config {
     vendored: Vec<Vendored>,
     #[serde(default)]
     unfiled: Vec<Unfiled>,
+    #[serde(default)]
+    source_header: Vec<SourceHeader>,
+}
+
+/// A notice in compiled sources, checked against the package before printing one copy.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceHeader {
+    #[serde(rename = "crate")]
+    krate: String,
+    version: String,
+    files: Vec<String>,
+    text: String,
 }
 
 /// A crate's licence files below its root, for code vendored in it: each is shipped or set aside.
@@ -291,6 +304,7 @@ struct Unfiled {
     #[serde(rename = "crate")]
     krate: String,
     license: String,
+    version: Option<String>,
     #[serde(default)]
     copyright: Vec<String>,
     holders: Option<String>,
@@ -320,6 +334,10 @@ impl Config {
                 entry.license
             );
             ensure!(seen.insert(("unfiled", name)), "{CONFIG} lists `{name}` twice in [[unfiled]]");
+            ensure!(
+                entry.copyright.is_empty() || entry.version.is_some(),
+                "{CONFIG}'s [[unfiled]] `{name}` must pin the version for its copyright holders"
+            );
             ensure!(
                 entry.copyright.is_empty() == entry.holders.is_none(),
                 "{CONFIG}'s [[unfiled]] `{name}` must say where its `copyright` holders come from in \
@@ -545,6 +563,12 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
     let unfiled = config.unfiled.iter().find(|entry| entry.krate == package.name);
     let (taken, texts) = match unfiled {
         Some(unfiled) => {
+            if let Some(version) = &unfiled.version {
+                ensure!(
+                    version == &package.version,
+                    "review copyright holders pinned to {version} in {CONFIG}"
+                );
+            }
             ensure!(
                 !files.holds_a_licence(),
                 "it ships licence files now ({}): remove its [[unfiled]] entry",
@@ -602,6 +626,21 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
     }
     let mut texts = texts;
     texts.extend(vendored);
+    for header in config.source_header.iter().filter(|header| header.krate == package.name) {
+        ensure!(
+            header.version == package.version,
+            "review source headers pinned to {} in {CONFIG}",
+            header.version
+        );
+        let text = normalized(&header.text);
+        ensure!(!text.is_empty() && !header.files.is_empty(), "empty source header in {CONFIG}");
+        for path in &header.files {
+            ensure!(read_text(&dir.join(path))?.contains(&text), "review changed source header in {path}");
+        }
+        if !texts.contains(&text) {
+            texts.push(text);
+        }
+    }
     Ok(Entry { line, taken: taken_line, texts })
 }
 
@@ -1284,6 +1323,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_source_notice_is_checked_and_shipped_once_beside_the_package_licence() {
+        let mut fixture = Fixture::new("headers");
+        fixture.package(
+            "native",
+            "1.0.0",
+            Some("MIT"),
+            &[
+                ("LICENSE", "MIT package licence"),
+                ("src/a.c", "/* preserve this notice */\nvoid a();"),
+                ("src/b.c", "/* preserve this notice */\nvoid b();"),
+            ],
+            true,
+        );
+        fixture.config.push_str(
+            r#"
+            [[source-header]]
+            crate = "native"
+            version = "1.0.0"
+            files = ["src/a.c", "src/b.c"]
+            text = "/* preserve this notice */"
+        "#,
+        );
+        let text = fixture.notices().unwrap().text;
+        assert_eq!(text.matches("MIT package licence").count(), 1);
+        assert_eq!(text.matches("preserve this notice").count(), 1);
+        fs::write(fixture.dir.join("native-1.0.0/src/b.c"), "changed").unwrap();
+        assert!(fixture.notices().unwrap_err().to_string().contains("review changed source header"));
+        fixture.config = fixture.config.replace("1.0.0", "0.9.0");
+        assert!(fixture.notices().unwrap_err().to_string().contains("review source headers pinned"));
+    }
+
     /// A crate that ships no licence file takes the standard text [[unfiled]] names, with its copyright; the
     /// entry must stay true.
     #[test]
@@ -1300,6 +1371,7 @@ mod tests {
             r#"
             [[unfiled]]
             crate = "bare"
+            version = "0.1.0"
             license = "MIT"
             copyright = ["2024 Bare's Authors", "2020 Its Origin"]
             holders = "the authors its manifest names, and its origin's"
@@ -1412,6 +1484,7 @@ mod tests {
                 r#"
                 [[unfiled]]
                 crate = "pointer"
+                version = "0.1.0"
                 license = "MIT"
                 copyright = ["Pointer's Authors"]
                 holders = "the authors its manifest names"

@@ -55,7 +55,7 @@ pub(crate) const GAIN_CONSTANT: &str = "GLARE_GAIN";
 
 /// A tier's glare ([`RenderSettings::glare`](crate::RenderSettings::glare)): how many arms its star has and how far
 /// they reach. Off, the default, has none: no pipeline and nothing drawn.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, Reflect)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Reflect)]
 #[type_path = "sapphire::render"]
 #[serde(deny_unknown_fields)]
 pub struct GlareSettings {
@@ -71,7 +71,11 @@ impl GlareSettings {
 
     /// Whether it draws anything: arms of some length.
     pub fn on(self) -> bool {
-        self.arms > 0 && self.length > 0.0
+        self.arms > 0 && self.length > 0.0 && self.validate().is_ok()
+    }
+
+    pub(super) fn draws(self, levels: u32) -> bool {
+        self.on() && levels > 2
     }
 
     /// The tier table's check: arms 0, 4, 6 or 8, and a length within its range.
@@ -99,9 +103,12 @@ impl GlareSettings {
     /// chosen level's texels (`glare::level`), rounded up as the chain's levels are, times the arms' taps, two reads a
     /// tap (the light and its surround).
     pub fn reads(self, (width, height): (u32, u32), levels: u32) -> u64 {
+        if !self.draws(levels) {
+            return 0;
+        }
         let divisor = 2 << level(height, levels);
         let texels = u64::from(width.div_ceil(divisor)) * u64::from(height.div_ceil(divisor));
-        texels * u64::from(self.arms * TAPS * 2)
+        texels.saturating_mul(u64::from(self.arms * TAPS * 2))
     }
 }
 
@@ -118,8 +125,15 @@ pub(crate) fn level(height: u32, levels: u32) -> usize {
     level
 }
 
-/// Settings compare whole (`RenderSettings` is `Eq`): the length is finite where it's used
-/// ([`GlareSettings::validate`]), where `==` is an equivalence.
+// Settings can be constructed before validation. Keep equality reflexive even
+// for a nonfinite input, while preserving equality of signed zeros.
+impl PartialEq for GlareSettings {
+    fn eq(&self, other: &Self) -> bool {
+        self.arms == other.arms
+            && (self.length == other.length || (self.length.is_nan() && other.length.is_nan()))
+    }
+}
+
 impl Eq for GlareSettings {}
 
 #[cfg(test)]
@@ -135,11 +149,10 @@ mod tests {
             assert_eq!(GlareSettings { arms, length: 0.1 }.validate().unwrap_err().0, "glare.arms", "{arms}");
         }
         for length in [-0.01, 0.51, f32::NAN, f32::INFINITY] {
-            assert_eq!(
-                GlareSettings { arms: 4, length }.validate().unwrap_err().0,
-                "glare.length",
-                "{length}"
-            );
+            let invalid = GlareSettings { arms: 4, length };
+            assert_eq!(invalid, invalid);
+            assert!(!invalid.on());
+            assert_eq!(invalid.validate().unwrap_err().0, "glare.length", "{length}");
         }
         assert!(!GlareSettings::OFF.on() && GlareSettings::default() == GlareSettings::OFF);
         assert!(!GlareSettings { arms: 4, length: 0.0 }.on() && !GlareSettings { arms: 0, length: 0.1 }.on());
@@ -167,6 +180,10 @@ mod tests {
         assert_eq!(GlareSettings { arms: 6, length: 0.12 }.reads((640, 360), 5), 160 * 90 * 72);
         assert_eq!(GlareSettings { arms: 4, length: 0.1 }.reads((1921, 1081), 5), 241 * 136 * 48);
         assert_eq!(GlareSettings::OFF.reads((1920, 1080), 5), 0);
+        assert_eq!(GlareSettings { arms: 4, length: 0.0 }.reads((1920, 1080), 5), 0);
+        for levels in 0..3 {
+            assert_eq!(GlareSettings { arms: 4, length: 0.1 }.reads((1920, 1080), levels), 0);
+        }
     }
 
     #[test]

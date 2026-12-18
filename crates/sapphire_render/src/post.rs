@@ -600,7 +600,8 @@ pub struct PostStats {
     pub settled: bool,
     /// The vignette tinted the corners.
     pub vignette_tint: bool,
-    /// Sharpening ran.
+    /// Sharpening ran on the visible scene read. A reduced-flash reference read alone
+    /// does not count.
     pub sharpening: bool,
     /// The screen effects that drew (M1 P3).
     pub effects: DrawnEffects,
@@ -643,7 +644,7 @@ pub struct PostStats {
     pub cloud_shaft_pipelines: u32,
     /// Post's pipelines built so far, of 16 variants and the inset's, color vision's, depth of
     /// field's (M5 L8), the distorted composites (M5 L6) and the upscaler's (M5 L14) beside them:
-    /// the variants built ahead of the frames
+    /// including exposure adaptation where enabled. Counts variants built ahead of the frames
     /// ([`RenderSettings::post_variants`](crate::RenderSettings::post_variants),
     /// [`Renderer::prewarm_post`](crate::Renderer::prewarm_post)) and those frames built.
     pub pipelines: u32,
@@ -1228,7 +1229,7 @@ impl PostProcess {
         // Light shafts' with them (M5 L13): the frame a key's strength first rises from zero builds nothing.
         let shafting = ShaftPass::ALL.map(Slot::Shafts).into_iter().filter(|_| shafts);
         // The glare's (M6 V15) likewise, where the chain reaches the quarter that makes its arms.
-        let glaring = (glare.on() && bloom_levels > 2).then_some(Slot::Glare);
+        let glaring = glare.draws(bloom_levels).then_some(Slot::Glare);
         let slots = Slot::within(variants, bloom_levels).chain(upscaling).chain(shafting).chain(glaring);
         // Eye adaptation (M6 V4) writes the adapted exposure into these, and the flares' step (M6 V10b) their eased
         // visibility, as storage.
@@ -1773,7 +1774,7 @@ impl PostProcess {
             lens_flare: flare_sun.is_some(),
             moon_flare: flare_moon.is_some(),
             vignette_tint: layers.vignette_color[..3] != [0.0; 3],
-            sharpening: self.variant.sharpen && !self.variant.lens_effects,
+            sharpening: self.variant.sharpen && !self.variant.lens_effects && !drawn.glitch,
             effects: drawn,
             focus: self.focus,
             adaptation: self.adaptation.is_some(),
@@ -1963,7 +1964,7 @@ impl PostProcess {
         let metal_fx = self.metal_fx.as_deref();
         let mask = self.pipelines.get(Slot::Shafts(ShaftPass::Mask)).is_some();
         PostStats {
-            pipelines: self.pipelines.count(),
+            pipelines: self.pipelines.count() + u32::from(self.adaptation.is_some()),
             cloud_shaft_pipelines: u32::from(mask && self.builder.clouds),
             first_use_builds: self.first_use_builds,
             upscaler: self.upscaler,

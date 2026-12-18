@@ -1126,6 +1126,12 @@ fn sharpening_steepens_edges_within_their_neighbors_and_off_draws_the_plain_fram
         // The sharpening variant's own path, with next to no sharpening, draws the plain frame.
         let barely = harness.render(PostParams { sharpening: 1e-6, ..passthrough() });
         assert!(max_step(&barely, &soft) <= 1, "scale {scale}");
+        let mut effects = PostEffects::NONE;
+        effects.glitch.amount = 1.0;
+        effects.glitch.split = 0.01;
+        harness.render(PostParams { sharpening: 1.0, effects, ..passthrough() });
+        let stats = harness.renderer.stats().post;
+        assert!(stats.effects.glitch && !stats.sharpening);
     }
 }
 

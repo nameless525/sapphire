@@ -411,20 +411,17 @@ fn read_back(gpu: &GpuContext, texture: &wgpu::Texture) -> Vec<[u8; 4]> {
     readback.texels::<4>(gpu)
 }
 
-fn f16_to_f32(bits: u16) -> f32 {
-    let sign = if bits & 0x8000 != 0 { -1.0 } else { 1.0 };
-    let exponent = i32::from((bits >> 10) & 0x1f);
-    let mantissa = f32::from(bits & 0x3ff);
-    sign * match exponent {
-        0 => mantissa * 2f32.powi(-24),
-        31 => f32::INFINITY,
-        _ => (1.0 + mantissa / 1024.0) * 2f32.powi(exponent - 15),
-    }
-}
-
 /// An `Rg16Float` texel's two values.
 fn rg16f(texel: &[u8]) -> [f32; 2] {
-    [u16::from_le_bytes([texel[0], texel[1]]), u16::from_le_bytes([texel[2], texel[3]])].map(f16_to_f32)
+    [u16::from_le_bytes([texel[0], texel[1]]), u16::from_le_bytes([texel[2], texel[3]])]
+        .map(|bits| half::f16::from_bits(bits).to_f32())
+}
+
+#[test]
+fn velocity_readback_preserves_nan_and_infinity() {
+    let [x, y] = rg16f(&[1, 0x7c, 0, 0xfc]);
+    assert!(x.is_nan());
+    assert_eq!(y, f32::NEG_INFINITY);
 }
 
 fn depth(texel: &[u8]) -> f32 {
@@ -651,6 +648,7 @@ fn velocity_ignores_the_jitter() {
         }
         let texels = velocity.texels::<4>(&gpu);
         let center = ((size.1 / 2) * size.0 + size.0 / 2 + 22 + 3 * frame) as usize;
+        assert!(texels.iter().flat_map(|texel| rg16f(texel)).all(f32::is_finite));
         let [vx, vy] = rg16f(&texels[center]);
         assert!((vx * size.0 as f32 - 3.0).abs() < 5e-3 && vy.abs() < 1e-6, "frame {frame}: {vx} {vy}");
     }

@@ -4272,6 +4272,7 @@ dependencies = [
  "ktx2",
  "lewton",
  "lz4_flex",
+ "ogg",
  "postcard",
  "profiling",
  "rend",

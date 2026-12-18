@@ -20,8 +20,11 @@ use std::collections::HashSet;
 use std::io::Cursor;
 
 use bevy_reflect::TypePath;
-use lewton::inside_ogg::OggStreamReader;
+use lewton::audio::{PreviousWindowRight, read_audio_packet_generic};
+use lewton::header::{IdentHeader, SetupHeader};
+use lewton::inside_ogg::read_headers;
 use lewton::samples::InterleavedSamples;
+use ogg::PacketReader;
 use sapphire_reflect::Versioned;
 use sapphire_serialize::cooked::{AlignedVec, CookedError};
 
@@ -240,12 +243,59 @@ pub struct VorbisPackets<B: AsRef<[u8]>> {
     bytes: B,
     /// Where the next logical stream begins, in `bytes`.
     next: usize,
-    reader: Option<OggStreamReader<Cursor<Part<B>>>>,
+    reader: Option<Reader<B>>,
     serials: HashSet<u32>,
     /// The sample rate and channels of the first logical stream, which every other must keep.
     format: Option<(u32, u32)>,
     /// Frames decoded so far.
     frames: u64,
+}
+
+/// Lewton's high-level reader trims the last packet only after seeing an earlier audio
+/// page. Read the same packets and headers directly so the first page can also be the last.
+struct Reader<B: AsRef<[u8]>> {
+    packets: PacketReader<Cursor<Part<B>>>,
+    ident: IdentHeader,
+    setup: SetupHeader,
+    window: PreviousWindowRight,
+    /// Per-channel frame position within this logical stream, independent of earlier links.
+    position: u64,
+    end: u64,
+}
+
+impl<B: AsRef<[u8]>> Reader<B> {
+    fn next_packet(&mut self) -> Result<Option<Vec<f32>>, SoundError> {
+        let packet = self.packets.read_packet().map_err(|error| SoundError::Decode(error.to_string()))?;
+        let Some(packet) = packet else { return Ok(None) };
+        let decoded = read_audio_packet_generic::<InterleavedSamples<f32>>(
+            &self.ident,
+            &self.setup,
+            &packet.data,
+            &mut self.window,
+        )
+        .map_err(|error| SoundError::Decode(error.to_string()))?;
+        let channels = decoded.channel_count;
+        if channels != usize::from(self.ident.audio_channels) {
+            return Err(SoundError::ChannelsChange {
+                expected: u32::from(self.ident.audio_channels),
+                found: channels as u32,
+            });
+        }
+        let mut samples = decoded.samples;
+        // The end position counts frames, not interleaved samples. The all-ones unknown
+        // position places no limit. Keep reading through EOS for packet and CRC checks.
+        let frames = (samples.len() / channels) as u64;
+        let keep = frames.min(self.end.saturating_sub(self.position));
+        samples.truncate(keep as usize * channels);
+        // A stream can start at a nonzero offset. Anchor at each known page boundary
+        // instead of interpreting the final absolute position as the stream's length.
+        self.position = if packet.last_in_page() && packet.absgp_page() != u64::MAX {
+            packet.absgp_page()
+        } else {
+            self.position.saturating_add(keep)
+        };
+        Ok(Some(samples))
+    }
 }
 
 /// One logical stream of a file's bytes, as its reader reads them.
@@ -270,24 +320,14 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
     /// The next packet's samples, interleaved in the file's channels; `None` past the last. An error is the
     /// file's: it can't be decoded, changes format, holds nothing or is too long.
     pub fn next_packet(&mut self) -> Result<Option<Vec<f32>>, SoundError> {
-        let decode_error = |error: lewton::VorbisError| SoundError::Decode(error.to_string());
         loop {
             if let Some(reader) = &mut self.reader {
-                if let Some(packet) =
-                    reader.read_dec_packet_generic::<InterleavedSamples<f32>>().map_err(decode_error)?
-                {
-                    let (_, channels) = self.format.expect("a reader has its stream's format");
-                    if packet.channel_count as u32 != channels {
-                        return Err(SoundError::ChannelsChange {
-                            expected: channels,
-                            found: packet.channel_count as u32,
-                        });
-                    }
-                    self.frames += packet.samples.len() as u64 / u64::from(channels);
+                if let Some(samples) = reader.next_packet()? {
+                    self.frames += (samples.len() / usize::from(reader.ident.audio_channels)) as u64;
                     if self.frames > u64::from(MAX_SOUND_FRAMES) {
                         return Err(SoundError::TooLong { frames: self.frames });
                     }
-                    return Ok(Some(packet.samples));
+                    return Ok(Some(samples));
                 }
                 self.reader = None;
             }
@@ -307,19 +347,16 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
     /// Opens the logical stream at [`Self::next`], checking its format against the first's.
     fn open_next(&mut self) -> Result<(), SoundError> {
         let decode_error = |error: lewton::VorbisError| SoundError::Decode(error.to_string());
-        let (length, serial) = {
-            let remaining = &self.bytes.as_ref()[self.next..];
-            let (stream, _, serial) = logical_stream(remaining)?;
-            (stream.len(), serial)
-        };
+        let (length, serial, end) = logical_stream(&self.bytes.as_ref()[self.next..])?;
         if !self.serials.insert(serial) {
             return Err(SoundError::Decode("chained Ogg streams reuse a serial number".into()));
         }
         let part = Part { bytes: self.bytes.clone(), range: self.next..self.next + length };
         self.next += length;
-        let reader = OggStreamReader::new(Cursor::new(part)).map_err(decode_error)?;
-        let channels = u32::from(reader.ident_hdr.audio_channels);
-        let sample_rate = reader.ident_hdr.audio_sample_rate;
+        let mut packets = PacketReader::new(Cursor::new(part));
+        let ((ident, _, setup), _) = read_headers(&mut packets).map_err(decode_error)?;
+        let channels = u32::from(ident.audio_channels);
+        let sample_rate = ident.audio_sample_rate;
         if let Some((expected_rate, expected_channels)) = self.format {
             if channels != expected_channels {
                 return Err(SoundError::ChannelsChange { expected: expected_channels, found: channels });
@@ -331,7 +368,8 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
             check_format(sample_rate, channels)?;
             self.format = Some((sample_rate, channels));
         }
-        self.reader = Some(reader);
+        self.reader =
+            Some(Reader { packets, ident, setup, window: PreviousWindowRight::new(), position: 0, end });
         Ok(())
     }
 }
@@ -340,7 +378,8 @@ impl<B: AsRef<[u8]> + Clone> VorbisPackets<B> {
 /// validates every page's checksum, Vorbis header and audio packet. Exact page boundaries keep
 /// capture-pattern bytes in packet payloads from being mistaken for a new stream. The cooked
 /// format holds pure Vorbis audio; interleaved logical streams are outside that contract.
-fn logical_stream(bytes: &[u8]) -> Result<(&[u8], &[u8], u32), SoundError> {
+/// Returns byte length, serial number and final granule position.
+fn logical_stream(bytes: &[u8]) -> Result<(usize, u32, u64), SoundError> {
     let invalid = |message: &str| SoundError::Decode(message.into());
     let mut offset = 0;
     let mut serial = None;
@@ -379,7 +418,8 @@ fn logical_stream(bytes: &[u8]) -> Result<(&[u8], &[u8], u32), SoundError> {
             return Err(invalid("truncated Ogg page body"));
         }
         if header[5] & 4 != 0 {
-            return Ok((&bytes[..end], &bytes[end..], page_serial));
+            let granule = u64::from_le_bytes(header[6..14].try_into().expect("eight header bytes"));
+            return Ok((end, page_serial, granule));
         }
         offset = end;
     }
@@ -401,6 +441,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use lewton::inside_ogg::OggStreamReader;
 
     /// One of the Kenney sounds the repository holds.
     fn sample() -> Vec<u8> {
@@ -459,6 +500,9 @@ mod tests {
             .join("../../content/third_party/kenney_impact_sounds/Audio");
         let bell = fs::read(content.join("impactBell_heavy_001.ogg")).unwrap();
         let footstep = fs::read(content.join("footstep_carpet_000.ogg")).unwrap();
+        assert_eq!(logical_stream(&footstep).unwrap().2, 6385);
+        assert_eq!(Sound::from_vorbis(footstep.clone()).unwrap().frames, 6385);
+        assert_eq!(decode_vorbis(&footstep).unwrap().frames(), 6385);
         for parts in [[&bell, &footstep], [&footstep, &bell]] {
             let chain = [parts[0].as_slice(), parts[1].as_slice()].concat();
             let expected: Vec<_> = parts
@@ -467,6 +511,12 @@ mod tests {
                 .map(f32::to_bits)
                 .collect();
             let decoded = decode_vorbis(&chain).unwrap();
+            let mut stream = VorbisPackets::new(chain.as_slice());
+            let mut samples = Vec::new();
+            while let Some(packet) = stream.next_packet().unwrap() {
+                samples.extend(packet);
+            }
+            assert_eq!(samples, decoded.samples);
             assert_eq!(
                 decoded.samples.iter().copied().map(f32::to_bits).collect::<Vec<_>>(),
                 expected,
@@ -501,15 +551,58 @@ mod tests {
         }
     }
 
+    fn page_end(bytes: &[u8], start: usize) -> usize {
+        let table_end = start + 27 + usize::from(bytes[start + 26]);
+        table_end + bytes[start + 27..table_end].iter().map(|&length| usize::from(length)).sum::<usize>()
+    }
+
+    fn edit_pages(bytes: &mut [u8], mut edit: impl FnMut(&mut [u8])) {
+        let mut start = 0;
+        while start < bytes.len() {
+            let end = page_end(bytes, start);
+            edit(&mut bytes[start..end]);
+            bytes[start + 22..start + 26].fill(0);
+            // Ogg's non-reflected CRC-32 polynomial, over the full page with checksum zeroed.
+            let mut crc = 0_u32;
+            for &byte in &bytes[start..end] {
+                crc ^= u32::from(byte) << 24;
+                for _ in 0..8 {
+                    crc = (crc << 1) ^ if crc & 0x8000_0000 != 0 { 0x04c1_1db7 } else { 0 };
+                }
+            }
+            bytes[start + 22..start + 26].copy_from_slice(&crc.to_le_bytes());
+            start = end;
+        }
+    }
+
+    #[test]
+    fn page_positions_can_have_an_offset_or_no_known_end() {
+        let mut file = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/audio/generated/music/lantern_pad.ogg"),
+        )
+        .unwrap();
+        let original = decode_vorbis(&file).unwrap();
+        edit_pages(&mut file, |page| {
+            let pos = u64::from_le_bytes(page[6..14].try_into().unwrap());
+            if pos > 0 {
+                page[6..14].copy_from_slice(&(pos + 8192).to_le_bytes());
+            }
+        });
+        assert_eq!(decode_vorbis(&file).unwrap(), original);
+        edit_pages(&mut file, |page| {
+            if page[5] & 4 != 0 {
+                page[6..14].copy_from_slice(&u64::MAX.to_le_bytes());
+            }
+        });
+        let untrimmed = decode_vorbis(&file).unwrap();
+        assert!(untrimmed.samples.starts_with(&original.samples));
+    }
+
     #[test]
     fn an_empty_logical_component_does_not_make_a_nonempty_sound_silent() {
         let whole = sample();
         // Keep this fixture's original two header pages and its first (priming) audio packet.
         // That packet produces zero PCM frames; EOS granule zero makes a complete empty stream.
-        let page_end = |bytes: &[u8], start: usize| {
-            let table_end = start + 27 + usize::from(bytes[start + 26]);
-            table_end + bytes[start + 27..table_end].iter().map(|&length| usize::from(length)).sum::<usize>()
-        };
         let audio_start = page_end(&whole, page_end(&whole, 0));
         let table_end = audio_start + 27 + usize::from(whole[audio_start + 26]);
         let table = &whole[audio_start + 27..table_end];
@@ -521,22 +614,9 @@ mod tests {
         empty[audio_start + 26] = segments as u8;
         empty.extend_from_slice(&table[..segments]);
         empty.extend_from_slice(&whole[table_end..table_end + packet_len]);
-        let mut start = 0;
-        while start < empty.len() {
-            let end = page_end(&empty, start);
-            empty[start + 14..start + 18].copy_from_slice(&0x5350_4645_u32.to_le_bytes());
-            empty[start + 22..start + 26].fill(0);
-            // Ogg's non-reflected CRC-32 polynomial, over the full page with checksum zeroed.
-            let mut crc = 0_u32;
-            for &byte in &empty[start..end] {
-                crc ^= u32::from(byte) << 24;
-                for _ in 0..8 {
-                    crc = (crc << 1) ^ if crc & 0x8000_0000 != 0 { 0x04c1_1db7 } else { 0 };
-                }
-            }
-            empty[start + 22..start + 26].copy_from_slice(&crc.to_le_bytes());
-            start = end;
-        }
+        edit_pages(&mut empty, |page| {
+            page[14..18].copy_from_slice(&0x5350_4645_u32.to_le_bytes());
+        });
         // Establish that the complete component reaches the decoder and really emits no PCM;
         // an invalid header, page or checksum must not be confused with the aggregate policy.
         let mut reader = OggStreamReader::new(Cursor::new(&empty)).unwrap();
@@ -558,9 +638,8 @@ mod tests {
     #[test]
     fn logical_stream_boundaries_do_not_hide_invalid_bytes() {
         let whole = sample();
-        let (stream, rest, _) = logical_stream(&whole).unwrap();
-        assert_eq!(stream.len(), whole.len());
-        assert!(rest.is_empty());
+        let (length, _, _) = logical_stream(&whole).unwrap();
+        assert_eq!(length, whole.len());
         let mut trailing = whole.clone();
         trailing.extend_from_slice(b"garbage");
         assert!(decode_vorbis(&trailing).is_err());
@@ -592,7 +671,7 @@ mod tests {
             bytes
         };
         let complete = [page(2, 1, 0), page(4, 1, 1)].concat();
-        assert_eq!(logical_stream(&complete).unwrap().0, complete);
+        assert_eq!(logical_stream(&complete).unwrap().0, complete.len());
         assert!(decode_vorbis(&complete).is_err());
         for invalid in [
             page(2, 1, 0),                           // missing EOS

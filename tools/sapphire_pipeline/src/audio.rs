@@ -46,7 +46,8 @@ pub const SOUND_IMPORTER: Stage = Stage { name: "ogg (lewton 0.10.2)", version: 
 // frame counts from the decoder's chained-stream granule handling. The archive layout is unchanged.
 // Version 3 writes a voice's mouth curve (M5 C6): a change to its analysis bumps it again. A change to how
 // a phoneme sidecar says the visemes bumps `VISEME_MAPPER` instead.
-pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 3 };
+// Version 4 trims padding even when a stream ends on its first audio page.
+pub const SOUND_COOKER: Stage = Stage { name: "ssound", version: 4 };
 /// How a sound's phoneme sidecar becomes its curve's visemes (M6 U14), keyed into every sound with a sidecar
 /// and no other ([`phonemes_dependencies`]). Bump it whenever `sapphire_assets::phonemes`' maths changes
 /// output for the same sidecar and table: `frame_of`'s rounding, `shared`, the stress digit read past,

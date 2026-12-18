@@ -324,6 +324,8 @@ cpal = { version = "0.18.2", features = ["realtime"] }
 # Pure Rust Ogg Vorbis decoding, no unsafe code, MIT or Apache-2.0: the cooker's check and the
 # runtime's decode are the same code (`sapphire_assets::sound`).
 lewton = { version = "0.10.2", default-features = false, features = ["ogg"] }
+# The same reader lewton uses, to apply the final page position even in a one-page sound.
+ogg = "0.8.0"
 # Ogg Vorbis encoding, for the placeholder music and voice `sapphire_soundgen` makes (M3 A1): libvorbis
 # (aoTuV), BSD-3-Clause, built from source by its -sys crates. A tool's only. `stream-serial-rng` is off,
 # since a random stream serial would change the bytes each run.

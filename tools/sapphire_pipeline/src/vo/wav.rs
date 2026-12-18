@@ -13,7 +13,7 @@ pub const RATES: RangeInclusive<u32> = 8_000..=192_000;
 const PCM: u16 = 1;
 /// `WAVE_FORMAT_IEEE_FLOAT`.
 const FLOAT: u16 = 3;
-/// `WAVE_FORMAT_EXTENSIBLE`: the format is the first two bytes of the sub-format's GUID.
+/// `WAVE_FORMAT_EXTENSIBLE`: the sub-format is a GUID.
 const EXTENSIBLE: u16 = 0xfffe;
 
 /// How a master's samples are stored.
@@ -58,6 +58,8 @@ pub enum WavError {
     Rate(u32),
     #[error("stores format {format:#06x} at {bits} bits: masters are 16 or 24-bit integers or 32-bit floats")]
     Format { format: u16, bits: u16 },
+    #[error("the data chunk ends partway through a {bits}-bit sample")]
+    PartialSample { bits: u16 },
     #[error("has no samples")]
     Empty,
     /// A float master's sample that is NaN or infinite, which the encoder would turn into noise or silence
@@ -98,7 +100,15 @@ pub fn read(bytes: &[u8]) -> Result<Master, WavError> {
     let sample_rate = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
     let bits = word(14);
     if format == EXTENSIBLE {
-        format = if fmt.len() >= 26 { word(24) } else { return Err(WavError::CutShort("fmt ".to_owned())) };
+        if fmt.len() < 40 || word(16) < 22 || 18 + usize::from(word(16)) > fmt.len() {
+            return Err(WavError::CutShort("fmt ".to_owned()));
+        }
+        // Only the standard wave tag GUIDs xxxxxxxx-0000-0010-8000-00aa00389b71
+        // with a 16-bit tag can stand for the formats we read.
+        if fmt[26..40] != [0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71] {
+            return Err(WavError::Format { format, bits });
+        }
+        format = word(24);
     }
     if channels != 1 {
         return Err(WavError::Channels(channels));
@@ -112,6 +122,9 @@ pub fn read(bytes: &[u8]) -> Result<Master, WavError> {
         (FLOAT, 32) => (SampleFormat::Float32, 4),
         _ => return Err(WavError::Format { format, bits }),
     };
+    if !data.len().is_multiple_of(width) {
+        return Err(WavError::PartialSample { bits });
+    }
     let samples: Vec<f32> = data
         .chunks_exact(width)
         .map(|sample| match sample_format {
@@ -158,6 +171,35 @@ mod tests {
         bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
         bytes.extend_from_slice(data);
         bytes
+    }
+
+    #[test]
+    fn odd_length_data_may_be_padded_only_outside_the_chunk() {
+        let mut padded = wav(PCM, 24, 1, 48_000, &[0, 0, 64]);
+        padded.push(0);
+        assert_eq!(read(&padded).unwrap().samples, [0.5]);
+        for (format, bits) in [(PCM, 16), (PCM, 24), (FLOAT, 32)] {
+            let bytes = vec![0; usize::from(bits / 8) + 1];
+            assert_eq!(read(&wav(format, bits, 1, 48_000, &bytes)), Err(WavError::PartialSample { bits }));
+        }
+    }
+
+    #[test]
+    fn extensible_needs_the_complete_declared_extension_and_standard_guid() {
+        let extension = [22, 0, 16, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113];
+        let decode = |ext: &[u8]| {
+            let mut bytes = wav(EXTENSIBLE, 16, 1, 48_000, &[0, 64]);
+            bytes.splice(36..36, ext.iter().copied());
+            bytes[16..20].copy_from_slice(&(16 + ext.len() as u32).to_le_bytes());
+            read(&bytes)
+        };
+        assert_eq!(decode(&extension).unwrap().samples, [0.5]);
+        assert!(decode(&extension[..10]).is_err());
+        for (offset, value) in [(0, 20), (0, 24), (23, 0)] {
+            let mut bad = extension;
+            bad[offset] = value;
+            assert!(decode(&bad).is_err());
+        }
     }
 
     #[test]

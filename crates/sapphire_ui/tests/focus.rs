@@ -528,3 +528,27 @@ fn a_node_no_direction_reaches_is_found() {
     let show = Show::new(data);
     assert_eq!(show.tree.unreachable(), ["b"]);
 }
+
+#[test]
+fn a_clipped_confirm_reveals_before_it_activates() {
+    let mut show = Show::new(LIST);
+    let scroll = UiInput { scroll: Vec2::new(0.0, 160.0), ..UiInput::default() };
+    show.tree.input(&scroll, at(1.0));
+    show.frame(2.0);
+    assert!(!show.tree.focus_in_view());
+    let confirm = UiInput { confirm: true, ..UiInput::default() };
+    show.tree.input(&confirm, at(2.0));
+    assert!(!show.tree.drain_events().any(|event| matches!(event, UiEvent::Activated(_))));
+    show.frame(3.0);
+    assert!(show.tree.focus_in_view());
+    show.tree.input(&confirm, at(3.0));
+    assert!(show.tree.drain_events().any(|event| matches!(event, UiEvent::Activated(_))));
+
+    let mut last = Show::new(
+        &LIST
+            .replace("row5\", parent: \"list\", focus: ()", "row5\", parent: \"list\", focus: (first: true)"),
+    );
+    last.frame(1.0);
+    assert_eq!(last.focused(), "row5");
+    assert!(last.tree.focus_in_view());
+}

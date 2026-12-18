@@ -709,6 +709,7 @@ impl UiTree {
         self.read_model(frame);
         self.resolve_strings(frame.loc);
         let metrics = UiMetrics { scale: frame.metrics.pixels_per_point(), ..frame.metrics };
+        let initial = self.metrics.is_none();
         if self.metrics != Some(metrics) {
             self.metrics = Some(metrics);
             self.follow_metrics(metrics);
@@ -720,7 +721,13 @@ impl UiTree {
             self.lay_out(fonts);
         }
         self.resolve(frame.now);
+        let previous = self.focus;
         self.settle_focus();
+        if (initial || self.focus != previous)
+            && let Some(focus) = self.focus
+        {
+            self.reveal(focus, frame.now);
+        }
         self.stats.playing = self.player.playing() as u32;
         self.stats.problems = self.problems.len() as u32;
         self.update_cost = stopwatch.elapsed();

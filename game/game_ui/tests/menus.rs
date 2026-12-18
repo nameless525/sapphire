@@ -1128,3 +1128,40 @@ fn two_lines_said_at_once_both_show_on_the_band() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+fn movement_under_the_hud_leaves_the_pause_button_free() {
+    use sapphire_input::RawInput;
+    use sapphire_platform::TouchPhase;
+    let mut walk = Walk::new(assets(), "en", false, (844, 390), Device::Finger);
+    walk.menus.open(MenuScreen::HUD);
+    walk.settle();
+    let hud = walk.tree(MenuScreen::HUD);
+    let pause = hud.screen_rect(hud.find("pause").unwrap()).center();
+    let at = walk.now();
+    walk.menus
+        .controls_mut()
+        .push(at, RawInput::Touch { finger: 0, phase: TouchPhase::Down, position: Vec2::new(85.0, 300.0) });
+    walk.frame();
+    walk.tap(pause);
+    assert_eq!(walk.commands, [MenuCommand::Pause]);
+}
+
+#[test]
+fn page_keys_read_a_short_privacy_list_without_activating_a_row() {
+    for locale in ["en", "ja"] {
+        let mut walk = Walk::new(assets(), locale, false, (480, 270), Device::Keyboard);
+        walk.menus.open(PRIVACY);
+        walk.settle();
+        let list = walk.tree(PRIVACY).find("list").unwrap();
+        let offset = |walk: &Walk| walk.tree(PRIVACY).scroll_offset(list).unwrap();
+        assert_eq!(offset(&walk), 0.0);
+        walk.key(Scancode::PAGE_DOWN);
+        walk.settle();
+        assert!(offset(&walk) > 0.0);
+        walk.key(Scancode::PAGE_UP);
+        walk.settle();
+        assert_eq!(offset(&walk), 0.0);
+        assert!(walk.commands.is_empty());
+    }
+}

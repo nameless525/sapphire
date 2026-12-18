@@ -171,7 +171,12 @@ impl UiTree {
             && let Some(focus) = self.focus
         {
             self.focus_shown = true;
-            self.activate(focus, now);
+            if self.focus_in_view() {
+                self.activate(focus, now);
+            } else {
+                // A wheel or a finger can leave focus behind. The first confirm brings it back.
+                self.reveal(focus, now);
+            }
         }
         if input.scroll != Vec2::ZERO {
             self.scroll_by(input.scroll, now);
@@ -192,6 +197,23 @@ impl UiTree {
     #[must_use]
     pub fn focus(&self) -> Option<UiNodeId> {
         self.focus.map(UiNodeId)
+    }
+
+    /// Whether any of the focused row is in view, after scrolling, clipping and placement.
+    #[must_use]
+    pub fn focus_in_view(&self) -> bool {
+        self.focus.is_some_and(|at| {
+            let node = &self.nodes[at as usize];
+            node.visible
+                && super::paint::on_screen(node.screen, node.own_mask, self.size)
+                && super::paint::on_screen(node.screen, None, self.size)
+        })
+    }
+
+    /// A different screen owns the pointers now. Their releases won't reach this tree.
+    pub fn cancel_pointer(&mut self) {
+        self.hold = None;
+        self.hover = None;
     }
 
     /// The name of the node with focus.
@@ -283,6 +305,10 @@ impl UiTree {
         let inset =
             self.inset_at(position).and_then(|inset| Some((inset, self.inset_yaw(inset)?, position.x)));
         let scroller = if inset.is_some() { None } else { self.scroller_at(position) };
+        if node.is_none() && inset.is_none() && scroller.is_none() {
+            // A finger working the fight under a HUD must leave the HUD's buttons free.
+            return;
+        }
         let start_offset = scroller.map_or(0.0, |scroller| {
             self.nodes[scroller as usize].scroll.as_ref().map_or(0.0, |scroll| scroll.offset(at))
         });
@@ -435,7 +461,7 @@ impl UiTree {
     }
 
     /// Brings `node` into view in every scroller it's in.
-    fn reveal(&mut self, node: u32, now: Timestamp) {
+    pub(super) fn reveal(&mut self, node: u32, now: Timestamp) {
         let rect = self.nodes[node as usize].rect;
         let (mut near, mut far) = (rect.min, rect.max);
         let mut walk = self.nodes[node as usize].parent;

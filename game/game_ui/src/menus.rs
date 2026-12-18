@@ -1188,6 +1188,9 @@ impl GameMenus {
                 self.shown.remove(index);
             }
         }
+        if self.voice_delete_armed && self.stack.top().is_none_or(|tree| !tree.focus_in_view()) {
+            self.disarm_delete();
+        }
         let modal = self.is_modal();
         let alone = self.alone().is_some();
         let input = self.controls.update(now);

@@ -51,6 +51,7 @@ pub struct MenuControls {
     confirm: ActionId,
     back: ActionId,
     scroll: ActionId,
+    page: Option<ActionId>,
     /// The direction held, and when it next comes round.
     held: Option<(UiStep, Timestamp)>,
     pointers: Vec<UiPointer>,
@@ -69,6 +70,7 @@ impl MenuControls {
         let (moves, confirm, back, scroll) =
             (action("ui_move")?, action("ui_confirm")?, action("ui_back")?, action("ui_scroll")?);
         let context = map.context(MENU_CONTEXT).ok_or(MenuError::Missing(MENU_CONTEXT))?;
+        let page = map.action("ui_page");
         let mut input = InputSystem::new(map);
         input.enable_context(context, 0);
         Ok(Self {
@@ -77,6 +79,7 @@ impl MenuControls {
             confirm,
             back,
             scroll,
+            page,
             held: None,
             pointers: Vec::with_capacity(32),
             player_scale: 1.0,
@@ -134,11 +137,19 @@ impl MenuControls {
                 at: pointer.timestamp,
             });
         }
+        let mut scroll = self.input.state(self.scroll).value();
+        if let Some(page) = self.page {
+            for event in self.input.events() {
+                if event.action == page && event.kind == ActionEventKind::Triggered {
+                    scroll.y += event.value.x;
+                }
+            }
+        }
         UiInput {
             step,
             confirm: self.input.state(self.confirm).fire_count() > 0,
             back: self.input.state(self.back).fire_count() > 0,
-            scroll: self.input.state(self.scroll).value(),
+            scroll,
             pointers: &self.pointers,
         }
     }

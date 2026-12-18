@@ -170,6 +170,9 @@ impl ScreenStack {
         walk: Vec<String>,
     ) -> Result<(), String> {
         let tree = new_tree(document)?;
+        if let Some(previous) = self.took_input.as_mut().filter(|old| **old >= index) {
+            *previous += 1;
+        }
         self.screens.insert(index, Screen { tree, model, opened_at, opened: false, walk });
         Ok(())
     }
@@ -237,7 +240,11 @@ impl ScreenStack {
 
     /// A frame's input: the screen [`Self::taking_input`] names, if any.
     pub fn input(&mut self, input: &UiInput<'_>) {
-        self.took_input = self.taking_input();
+        let next = self.taking_input();
+        if let Some(previous) = self.took_input.filter(|_| self.took_input != next) {
+            self.screens[previous].tree.cancel_pointer();
+        }
+        self.took_input = next;
         if let Some(index) = self.took_input {
             self.screens[index].tree.input(input, self.now);
         }

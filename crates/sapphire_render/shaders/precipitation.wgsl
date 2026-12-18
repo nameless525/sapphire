@@ -103,7 +103,8 @@ const PRECIPITATION_SQRT_2: f32 = 1.41421356237310;
 struct PrecipitationLayer {
     // x: the kind; y: its drops; z: 0 (splashes are `PRECIPITATION_SPLASHES`, M6 Z3); w: its kind's seed.
     counts: vec4<u32>,
-    // x: fall speed, m/s; y: meters a second of drift a unit of wind; z: a drop's half width, m;
+    // x: fall speed along the path, m/s (snow keeps its starting speed here);
+    // y: meters a second of drift a unit of wind; z: a drop's half width, m;
     // w: a streak's length in seconds of its fall.
     motion: vec4<f32>,
     // x: the box's half width; y: its half height; z: how far above the eye its centre is; w: opacity.

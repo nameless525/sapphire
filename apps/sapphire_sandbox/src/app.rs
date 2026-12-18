@@ -416,6 +416,16 @@ impl App for SandboxApp {
             {
                 scene.open_town_zone(&mut content, settings, &mut renderer.renderer, &device.gpu)?;
             }
+            // Windowed arenas are in town. Hold the combat's own shots before playing an optional preview.
+            if let Some(combat) = &combat {
+                show.fight.show.hold_timelines(
+                    combat.simulation(),
+                    None,
+                    &mut content,
+                    &mut renderer.renderer,
+                    &device.gpu,
+                )?;
+            }
             if let Some(timeline) = options.timeline {
                 let timeline = content.load_timeline(timeline, &mut renderer.renderer, &device.gpu)?;
                 show.fight.show.play_timeline(timeline, sapphire_sequencer::Origin::default());

@@ -2478,6 +2478,23 @@ impl CoverConstants {
     }
 }
 
+/// Each queued build checks cancellation when it starts. Keep only a complete batch, in plan order.
+fn mesh_batch<T, F>(on: BuildOn, builds: impl Iterator<Item = F>, cancel: &Cancel) -> Option<Vec<T>>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send,
+{
+    if cancel.is_set() {
+        return None;
+    }
+    let jobs = builds.map(|build| move || (!cancel.is_set()).then(build)).collect();
+    let built = on.run_behind(jobs);
+    if cancel.is_set() {
+        return None;
+    }
+    built.into_iter().collect()
+}
+
 /// The weather an environment surface is built for (M5 L4, M6 V5): wet (`environment::WET_CONSTANT`), covered
 /// (`cover_surfaces::COVER_CONSTANT`), both or neither, which is the shader as it was before weather.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3680,6 +3697,9 @@ impl Pipelines {
         }
         let (mut pipelines, device) = (self.clone(), device.clone());
         Some(Box::new(move |_, cancel| {
+            if cancel.is_set() {
+                return pipelines;
+            }
             pipelines.warm_at_once(&device, warm, on, cancel);
             pipelines
         }))
@@ -3772,24 +3792,17 @@ impl Pipelines {
         builds.sort_by_key(|build| build.weight());
         let targets = SurfaceWeather::ALL.map(|weather| PipelineTarget { weather, ..self.target.clone() });
         let (target, targets, modules) = (&self.target, &targets, &self.modules);
-        let jobs = builds
-            .iter()
-            .map(|&build| {
-                move || {
-                    (!cancel.is_set()).then(|| match build {
-                        WarmBuild::Piece(format, piece) => piece.build(device, target, modules, format),
-                        WarmBuild::Twin((weather, format, variant, depth)) => {
-                            let target = &targets[weather.index()];
-                            BuiltPiece::One(build_surface(device, target, modules, format, variant, depth))
-                        }
-                    })
+        let jobs = builds.iter().map(|&build| {
+            move || match build {
+                WarmBuild::Piece(format, piece) => piece.build(device, target, modules, format),
+                WarmBuild::Twin((weather, format, variant, depth)) => {
+                    let target = &targets[weather.index()];
+                    BuiltPiece::One(build_surface(device, target, modules, format, variant, depth))
                 }
-            })
-            .collect();
+            }
+        });
         // Behind the warm-up's other steps (M6 Z1d): their batches, some one after another, never wait for it.
-        let Some(built) = on.run_behind(jobs).into_iter().collect::<Option<Vec<BuiltPiece>>>() else {
-            return;
-        };
+        let Some(built) = mesh_batch(on, jobs, cancel) else { return };
         // A new format begins with its character prepass's two.
         let mut starts: [[Option<wgpu::RenderPipeline>; 2]; 2] = Default::default();
         let mut rest = Vec::with_capacity(built.len());
@@ -5930,6 +5943,27 @@ mod tests {
     use sapphire_rhi::wgpu::naga;
 
     use super::*;
+
+    #[test]
+    fn canceled_mesh_batches_never_return_partial_pipeline_sets() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let cancel = Cancel::default();
+        let calls = AtomicU32::new(0);
+        let builds = || {
+            (0..4).map(|_| {
+                || {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    cancel.set();
+                }
+            })
+        };
+        assert!(mesh_batch(BuildOn::ThisThread, builds(), &cancel).is_none());
+        assert!(mesh_batch(BuildOn::Jobs, builds(), &cancel).is_none());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        let builds = (0..4).map(|i| move || i);
+        let built = mesh_batch(BuildOn::Jobs, builds, &Cancel::default());
+        assert_eq!(built, Some(vec![0, 1, 2, 3]));
+    }
 
     /// The sampled textures and storage buffers `stage` binds across a pipeline layout's `groups`,
     /// as wgpu counts them against the device's limits: by each entry's visibility.

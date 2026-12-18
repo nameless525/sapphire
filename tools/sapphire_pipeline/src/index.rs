@@ -383,7 +383,7 @@ fn index_text(
     // The check reads every sidecar, and its `budget` is in no cook key.
     // Even without a zone to cook them into, the check reads terrain documents and their tiles.
     let mut sidecars = Vec::with_capacity(report.resolved.len());
-    for asset in &report.resolved {
+    for asset in report.resolved.iter() {
         let meta = crate::cache::sidecar_key(&asset.meta);
         let content = if cache.is_some()
             && asset.meta.cook

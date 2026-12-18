@@ -36,6 +36,7 @@ mod caustics;
 
 use std::sync::Arc;
 
+use crate::{look_tiers::passthrough, srgb_to_linear};
 use glam::{Mat4, Vec2, Vec3};
 use sapphire_assets::material::{
     AlphaMode, AnimeCharacterMaterial, CharacterRegion, DepthBands, DetailNormal, EnvironmentMaterial, Foam,
@@ -53,13 +54,13 @@ use sapphire_render::precipitation::encode_height;
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::water::storm_share;
 use sapphire_render::{
-    AmbientLight, BloomParams, CameraData, CharacterBody, CharacterFace, CharacterInstance,
-    CharacterLighting, ColorGrade, DirectionalLight, Fog, FramePacket, FramePacketRing, FroxelAir, HeightFog,
-    InstanceId, LightKind, LocalLight, MainDepth, MaterialDrive, MaterialHandle, MeshInstance, Msaa,
-    PipelineInventory, PostEffects, PostParams, PrecipitationFrame, PrecipitationSettings, RenderSettings,
-    RenderStats, Renderer, RingEvent, ScreenReflections, ShaderFile, ShaderSources, ShelterMap, SkyGradient,
-    ToneCurve, Underwater, VfxBend, VfxDistortion, ViewData, Vignette, WaterFall, WaterFalls, WaterHandle,
-    WaterInfo, WaterLook, WaterSettings, WaterSurface, Weather,
+    AmbientLight, CameraData, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting,
+    DirectionalLight, Fog, FramePacket, FramePacketRing, FroxelAir, HeightFog, InstanceId, LightKind,
+    LocalLight, MainDepth, MaterialDrive, MaterialHandle, MeshInstance, Msaa, PipelineInventory, PostEffects,
+    PostParams, PrecipitationFrame, PrecipitationSettings, RenderSettings, RenderStats, Renderer, RingEvent,
+    ScreenReflections, ShaderFile, ShaderSources, ShelterMap, SkyGradient, Underwater, VfxBend,
+    VfxDistortion, ViewData, WaterFall, WaterFalls, WaterHandle, WaterInfo, WaterLook, WaterSettings,
+    WaterSurface, Weather,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 use sapphire_zone::water::drawn::{INLAND, InfoTexel, OPEN_SEA, read, texel};
@@ -69,30 +70,6 @@ pub(super) const SIDE: u32 = 128;
 pub(super) const FOV: f32 = 0.9;
 /// The lake's half side, metres: a square of four strips one metre wide, each its own depth and shore.
 pub(super) const HALF: f32 = 2.0;
-
-fn passthrough() -> PostParams {
-    PostParams {
-        exposure: 0.0,
-        bloom: BloomParams { intensity: 0.0, ..BloomParams::default() },
-        tone_curve: ToneCurve {
-            linear_start: 0.001,
-            linear_length: 0.99,
-            black_tightness: 1.0,
-            ..ToneCurve::default()
-        },
-        grade_a: ColorGrade::NEUTRAL,
-        grade_b: ColorGrade::NEUTRAL,
-        grade_blend: 0.0,
-        filter_strength: 1.0,
-        vignette: Vignette { intensity: 0.0, ..Vignette::default() },
-        ..PostParams::default()
-    }
-}
-
-fn srgb_to_linear(value: u8) -> f32 {
-    let c = f32::from(value) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
 
 /// No MSAA or temporal AA: a single frame shows all of it.
 pub(super) fn settings() -> RenderSettings {

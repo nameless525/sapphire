@@ -5,6 +5,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use crate::{look_tiers::passthrough, srgb_to_linear};
 use glam::{Mat4, Quat, Vec3};
 use sapphire_assets::material::{
     AnimeCharacterMaterial, CharacterRegion, LightSplit, Material, Outline, Rim,
@@ -18,11 +19,11 @@ use sapphire_render::graph::{FrameGraph, GraphExecutor, GraphReport, TextureId};
 use sapphire_render::quality::{TierId, TierTable};
 use sapphire_render::temporal::{jitter, jitter_phases};
 use sapphire_render::{
-    BloomParams, CameraData, Celestial, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting,
-    ColorGrade, DirectionalLight, Focus, FramePacketRing, HistoryReset, InstanceId, MaterialDrive,
-    MeshHandle, MeshInstance, Msaa, PostParams, PrepassTargets, RenderSettings, Renderer, ResolveOutputs,
-    ShaderError, ShaderFile, ShaderSources, ShaderUpdate, SkyDisc, SkyGradient, SkyLayers, TemporalUpscaler,
-    ToneCurve, UpscalerFallback, VfxLight, VfxShape, VfxSprite, ViewData, Vignette, scaled_size,
+    CameraData, Celestial, CharacterBody, CharacterFace, CharacterInstance, CharacterLighting,
+    DirectionalLight, Focus, FramePacketRing, HistoryReset, InstanceId, MaterialDrive, MeshHandle,
+    MeshInstance, Msaa, PrepassTargets, RenderSettings, Renderer, ResolveOutputs, ShaderError, ShaderFile,
+    ShaderSources, ShaderUpdate, SkyDisc, SkyGradient, SkyLayers, TemporalUpscaler, UpscalerFallback,
+    VfxLight, VfxShape, VfxSprite, ViewData, scaled_size,
 };
 use sapphire_rhi::{GpuContext, GpuContextDesc, GpuInstance, GpuInstanceDesc, wgpu};
 
@@ -161,23 +162,6 @@ fn upload(renderer: &mut Renderer, mesh: &Mesh) -> MeshHandle {
     let mesh = Mesh::read(&bytes).expect("a valid mesh");
     let materials = renderer.upload_embedded_materials(mesh).expect("materials");
     renderer.upload_mesh(mesh, &materials).expect("upload")
-}
-
-/// Post that shows linear values below about 0.98 as they are.
-fn passthrough() -> PostParams {
-    PostParams {
-        bloom: BloomParams { intensity: 0.0, ..BloomParams::default() },
-        tone_curve: ToneCurve {
-            linear_start: 0.001,
-            linear_length: 0.99,
-            black_tightness: 1.0,
-            ..ToneCurve::default()
-        },
-        grade_a: ColorGrade::NEUTRAL,
-        grade_b: ColorGrade::NEUTRAL,
-        vignette: Vignette { intensity: 0.0, ..Vignette::default() },
-        ..PostParams::default()
-    }
 }
 
 /// A camera at `eye` looking down -Z, `height` world units filling the image's height in the
@@ -542,14 +526,8 @@ fn outside(a: &[[u8; 4]], b: &[[u8; 4]], zone: &[bool], threshold: u8) -> (u8, u
     differences.fold((0, 0), |(max, over), d| (max.max(d), over + usize::from(d > threshold)))
 }
 
-fn srgb_to_linear(value: u8) -> f32 {
-    let c = f32::from(value) / 255.0;
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-}
-
 fn linear_to_srgb(value: f32) -> u8 {
-    let c = if value <= 0.0031308 { value * 12.92 } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
-    (c.clamp(0.0, 1.0) * 255.0).round() as u8
+    (sapphire_math::color::linear_to_srgb(value) * 255.0).round() as u8
 }
 
 /// `pixels` of a target `factor` times `size` in each direction, averaged down to `size` in

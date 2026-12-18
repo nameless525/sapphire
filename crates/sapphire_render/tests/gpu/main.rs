@@ -103,3 +103,8 @@ fn upscaled(settings: sapphire_render::RenderSettings) -> sapphire_render::Rende
 fn metal_fx(renderer: &sapphire_render::Renderer) -> bool {
     renderer.stats().temporal.upscaler == sapphire_render::TemporalUpscaler::MetalFx
 }
+
+/// One channel read back from an eight-bit sRGB target.
+fn srgb_to_linear(value: u8) -> f32 {
+    sapphire_math::color::srgb_to_linear(f32::from(value) / 255.0)
+}

@@ -378,8 +378,9 @@ each round, and the rounds are sittings apart. `run` is resumable: it skips ever
 it finished, and prints the sittings left; `--sitting <n>` runs one again. A timed reading records the load at
 its start and end, and the report marks one above the manifest's bound (8) rather than dropping it.
 
-`--smoke` runs every unit at 200 frames and 320x180 into `smoke/` with the preset `prepare --preset ci`
-made: it proves the batch runs and its logs parse, in an ordinary slot, and measures nothing.
+`--smoke` requests up to 200 frames at 320x180 per phase. A replay finishes a whole lap even
+when that takes longer. Use `prepare --preset ci` and an ordinary slot. The report in `smoke/`
+checks launch results and the log format. It skips performance thresholds and reference judging.
 
 **M6's probes (M6 B9)** are [`bench/probes.ron`](../bench/probes.ron): the same fields, plus `settles` on
 each run (the packages of [m6-plan.md](m6-plan.md) its reading decides), on the batch's tiers and preset.

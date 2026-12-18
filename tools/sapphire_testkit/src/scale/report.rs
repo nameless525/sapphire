@@ -35,6 +35,7 @@
 
 mod bursts;
 mod recurrence;
+pub(super) mod smoke;
 pub mod studio;
 mod translated;
 mod verdict;
@@ -534,6 +535,17 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
             "unverified".into()
         }
     };
+    if inputs.smoke {
+        smoke::report(
+            &mut out,
+            &mut failures,
+            manifest,
+            inputs.logs,
+            &manifest.every_unit(Some(super::manifest::SMOKE)),
+            &preset,
+        );
+        return (out, failures);
+    }
     let units: Vec<Unit> = manifest.every_unit(None);
     let mut statuses: BTreeMap<&str, Option<Status>> =
         units.iter().map(|unit| (unit.name.as_str(), Status::read(inputs.logs, &unit.name))).collect();
@@ -551,7 +563,7 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
 
     let _ = writeln!(
         out,
-        "The `{}` district{}, {} round(s) of each run. A time is one round's own, named: the round a verdict \
+        "The `{}` district, {} round(s) of each run. A time is one round's own, named: the round a verdict \
          reads, the least p95 of every round on the CPU and of the valid rounds on the GPU, where a round the \
          display's lock voids is left out; a round a busy machine voids is left out of both; where each statistic's least over every round, void ones too, \
          differs from it, that is shown beside as a diagnostic, judged on nothing, since no round need have read \
@@ -575,11 +587,6 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
          m5-plan §3 decided: `main draws`; `draw calls` is every call the frame submitted, every pass's, \
          beside it with no budget.\n",
         preset,
-        if inputs.smoke {
-            " (a smoke run: up to 200 requested frames at 320×180, rounded up to whole fights, diagnostic only)"
-        } else {
-            ""
-        },
         manifest.rounds,
         units.len(),
         manifest.load_bound
@@ -640,7 +647,6 @@ pub fn report(inputs: &Inputs<'_>) -> (String, Vec<String>) {
         let entry = not_run.entry(run.name.as_str()).or_default();
         let status = &statuses[unit.name.as_str()];
         if status.is_none()
-            && !inputs.smoke
             && unit.device.is_none()
             && !run.timed
             && run.read.contains(&Read::Pipelines)

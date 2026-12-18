@@ -77,7 +77,8 @@ Usage:
       sitting, the next with a unit left unless --sitting names one, skipping complete units, or
       with --counts every run of counts alone; it takes no gate slot. --desktop and --mobile are
       each cook's packs with the district's beside them. Each unit writes <out>/<unit>.log and
-      .status (and .csv where its run traces). --smoke runs every run at 200 frames at 320x180.
+      .status (and .csv where its run traces). --smoke requests up to 200 frames at 320x180.
+      Replays finish whole laps. Smoke reports check the logs without judging budgets or references.
       With --device, `run` runs the units that walk on that device (on the tiers --tier names, or
       all), each through --launch and its arguments, which take everything after it: given `--`
       and the unit's sandbox arguments, it starts the sandbox on the booted device and prints its

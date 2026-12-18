@@ -335,17 +335,24 @@ impl Log {
 
     /// Counts missing from an older log are unknown. Require the current contract
     /// before judging the load on any of its phases.
-    pub(crate) fn pipeline_failures(&self, expected: &[&str]) -> Vec<String> {
+    pub(crate) fn pipeline_schema(&self, expected: &[&str]) -> Vec<String> {
         let mut failures = self.pipeline_errors.clone();
         for &phase in expected {
             if !self.pipelines.contains_key(phase) {
                 failures.push(format!("{phase}: missing complete pipelines line"));
             }
         }
-        for (phase, built) in &self.pipelines {
+        for phase in self.pipelines.keys() {
             if !expected.contains(&phase.as_str()) {
                 failures.push(format!("{phase}: unexpected pipeline phase"));
             }
+        }
+        failures
+    }
+
+    pub(crate) fn pipeline_failures(&self, expected: &[&str]) -> Vec<String> {
+        let mut failures = self.pipeline_schema(expected);
+        for (phase, built) in &self.pipelines {
             if [built.first_use, built.frame_thread, built.frame_waits, built.rebuilt].iter().any(|&n| n != 0)
             {
                 failures.push(format!("{phase}: {built}"));

@@ -378,6 +378,19 @@ pub fn run_on_device(
             failures.push(failure);
         }
     }
+    if smoke.is_some() {
+        let mut text = String::new();
+        report::smoke::report(
+            &mut text,
+            &mut failures,
+            manifest,
+            out,
+            &units,
+            &manifest.devices[index].preset,
+        );
+        eprint!("{text}");
+        return Ok(failures);
+    }
     let (lines, failed) = report::device_verdicts(manifest, out, index);
     for line in lines {
         eprintln!("{line}");

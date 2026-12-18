@@ -206,7 +206,7 @@ fn keys_of<'a>(text: &'a UiText, chain: &[&'a StringTable]) -> Vec<&'a str> {
 
 /// Only a game selecting a HUD imposes its subtitle bindings on the tree's timelines.
 /// Read the selected screen ID without depending on the game crate or interpreting menu actions.
-pub(crate) fn game_hud(root: &Path) -> Result<Option<AssetId>, Box<ScreenError>> {
+pub(crate) fn game_hud(root: &Path, files: &Sources) -> Result<Option<AssetId>, Box<ScreenError>> {
     use sapphire_assets::documents::{GameDocuments, MANIFEST_FILE};
     #[derive(Deserialize)]
     struct Menus {
@@ -224,8 +224,12 @@ pub(crate) fn game_hud(root: &Path) -> Result<Option<AssetId>, Box<ScreenError>>
 
     let refused =
         |path: &Path, problem: String| Box::new(ScreenError::Subtitle { path: path.to_owned(), problem });
+    let read = |path: &Path| {
+        let (bytes, _) = files.read(path)?;
+        String::from_utf8(bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    };
     let path = root.join(MANIFEST_FILE);
-    let text = match std::fs::read_to_string(&path) {
+    let text = match read(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(refused(&path, error.to_string())),
@@ -236,7 +240,7 @@ pub(crate) fn game_hud(root: &Path) -> Result<Option<AssetId>, Box<ScreenError>>
         return Err(refused(&path, format!("{menus}: {reason}")));
     }
     let path = root.join(menus);
-    let text = std::fs::read_to_string(&path).map_err(|error| refused(&path, error.to_string()))?;
+    let text = read(&path).map_err(|error| refused(&path, error.to_string()))?;
     let menus: Menus =
         sapphire_serialize::ron::from_str(&text).map_err(|error| refused(&path, error.to_string()))?;
     Ok(menus.data.screens.into_iter().find(|screen| screen.name == "hud").map(|screen| screen.document))
@@ -507,13 +511,13 @@ impl ScreenCharacters {
 }
 
 #[cfg(test)]
-mod subtitle_tests {
+mod tests {
     use super::*;
 
     #[test]
     fn the_selected_hud_accepts_plain_subtitles_under_its_bindings() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content");
-        let id = game_hud(&root).unwrap().unwrap();
+        let id = game_hud(&root, &Sources::default()).unwrap().unwrap();
         assert_eq!(id, AssetId::from_text("a86b3aa5-faf3-4fb2-ab2c-27e9b0dae713"));
         let hud = UiDocument::from_document(include_str!("../../../content/ui/hud.ui.ron")).unwrap();
         let screen = Path::new("custom.ui.ron");

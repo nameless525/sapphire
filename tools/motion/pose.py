@@ -659,7 +659,7 @@ class Move:
         return rows
 
     # ---- the document
-    def ron(self):
+    def ron(self, *, samples=None, correctives=None):
         out = [line.rstrip() for line in self.comment.strip('\n').split('\n')]
         out = ['// ' + line if line else '//' for line in out]
         out += ['(', '    type: "sapphire::pipeline::KeyPoseClip",', '    version: 1,', '    data: (',
@@ -671,6 +671,11 @@ class Move:
                 out.append('')
             for line in key['say'].strip().splitlines():
                 out.append('            // ' + line.strip())
+            # Additional full poses strictly between two linear keys leave the authored
+            # sparse fields unchanged. The arriving key still names all changing channels.
+            for sample in (samples or {}).get(key['tick'], ()):
+                out.extend(sample)
+                out.append('')
             head = [f"tick: {key['tick']}"]
             if n and key['ease'] != 'Smooth':
                 head.append('ease: ' + ease_text(key['ease']))
@@ -707,9 +712,11 @@ class Move:
                 for bone, values in fingers.items():
                     parts = [f"{axis}: {fmt(v)}" for axis, v in zip('xyz', values) if v != 0.0]
                     lines.append(f"                {bone}: ({', '.join(parts)}),")
-            morphs = key.get('morphs', {})
+            morphs = {name: fmt(value, 6) for name, value in key.get('morphs', {}).items()}
+            for name, value in (correctives or {}).get(key['tick'], {}).items():
+                morphs[name] = f"{value:.9f}"
             if morphs:
-                weights = ', '.join(f"{json.dumps(name)}: {fmt(value, 6)}" for name, value in morphs.items())
+                weights = ', '.join(f"{json.dumps(name)}: {value}" for name, value in morphs.items())
                 lines.append(f"            }}, morphs: {{{weights}}}),")
             else:
                 lines.append('            }),')

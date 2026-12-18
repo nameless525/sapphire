@@ -14,7 +14,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import frames
-from light3_sleeve import add_sleeve_keys
+from light3_sleeve import sleeve_document
 from pose import *
 from rig import REPO
 
@@ -867,6 +867,9 @@ then the left leg takes the landing and the sword rolls back into guard.
     return m
 
 
+CHOP_SHIFT = 46
+
+
 def ultimate():
     """The finisher's chop, slowed into a ceremony: what the cinematic plays beneath its cameras."""
     m = Move('ultimate', 144, """The ultimate (M3 Q3b): the finisher's two-handed chop, made a ceremony for the cinematic that plays
@@ -904,7 +907,7 @@ the finisher reaches this too.
     again(54, 8, "The hands hold the sword over the shoulder while the cameras circle.")
     # The bound and the chop, every tick as the finisher keys them.
     for at in (11, 13, 16, 17, 19, 21, 23):
-        again(46 + at, at)
+        again(CHOP_SHIFT + at, at)
     again(104, 23, "The landing holds, the blade down and outside, while the cut's light fades.")
     # The finisher's recovery.
     for at in (26, 30, 35, 43):
@@ -1015,9 +1018,12 @@ def main(args=None, folder=FOLDER, stamp=STAMP):
     if writing:
         documents = []
         for name, move in built.items():
-            document = move.ron()
             if name == 'light_3':
-                document = add_sleeve_keys(move, document)
+                document = sleeve_document(move)
+            elif name == 'ultimate':
+                document = sleeve_document(move, CHOP_SHIFT)
+            else:
+                document = move.ron()
             path = os.path.join(folder, name + '.keypose.ron')
             documents.append((path, document, sidecar(path + '.meta', frames.IDS[name])))
         for path, document, meta in documents:

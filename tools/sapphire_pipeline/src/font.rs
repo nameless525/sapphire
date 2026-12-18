@@ -74,10 +74,10 @@ use crate::ui::ScreenCharacters;
 
 /// The font importer as cache keys know it. Its name carries the subsetter's version, which a test
 /// keeps in step with `Cargo.lock`: a new `skera` can cut differently.
-pub const IMPORTER: Stage = Stage { name: "font (skera 0.9.0)", version: 1 };
+pub const IMPORTER: Stage = Stage { name: "font (skera 0.9.0)", version: 2 };
 /// The font cooker. Bump it whenever it changes output for the same file. Its name carries the field
 /// generator's version, which a test keeps in step with `Cargo.lock`.
-pub const COOKER: Stage = Stage { name: "sfont (fdsm 0.8.0)", version: 2 };
+pub const COOKER: Stage = Stage { name: "sfont (fdsm 0.8.0)", version: 3 };
 /// The font chains importer as cache keys know it.
 pub const CHAINS_IMPORTER: Stage = Stage { name: "font chains document", version: 1 };
 /// The font chains cooker. Bump it whenever it changes output for the same document.
@@ -255,11 +255,15 @@ pub fn family_name(font: &[u8]) -> Result<String, FontCookError> {
 
 /// The name `id` as Windows' US English records it, or the Mac's English, which is language 0.
 fn english_name(name: &Name<'_>, id: NameId) -> Option<String> {
-    let found = name.name_record().iter().find(|record| {
-        record.name_id() == id && matches!((record.platform_id(), record.language_id()), (3, 0x0409) | (1, 0))
-    })?;
-    let text = found.string(name.string_data()).ok()?.to_string();
-    (!text.is_empty()).then_some(text)
+    name.name_record()
+        .iter()
+        .filter(|record| {
+            record.name_id() == id
+                && matches!((record.platform_id(), record.language_id()), (3, 0x0409) | (1, 0))
+        })
+        .filter_map(|record| record.string(name.string_data()).ok())
+        .map(|text| text.to_string())
+        .find(|text| !text.is_empty())
 }
 
 pub(crate) fn open(font: &[u8]) -> Result<FontRef<'_>, FontSubsetError> {
@@ -289,6 +293,14 @@ pub fn check_settings(settings: &FontSettings) -> Result<(), FontCookError> {
         }
         if [pack::SHARED, pack::AUDIO, pack::LOC, pack::UI].contains(&subset.pack.as_str()) {
             return problem("fonts stay out of it, so a font's change never moves its bytes");
+        }
+        if subset
+            .display
+            .as_ref()
+            .and_then(|display| display.weight)
+            .is_some_and(|weight| !weight.is_finite())
+        {
+            return problem("display weight must be finite");
         }
         if settings.subsets[..index].iter().any(|earlier| earlier.pack == subset.pack) {
             return problem("two subsets go in it");
@@ -759,6 +771,43 @@ mod tests {
         let missing: String =
             document.characters.chars().filter(|c| !c.is_control() && !covers(&font, *c)).collect();
         assert_eq!(missing, "", "chosen characters M PLUS 1 doesn't have");
+    }
+
+    #[test]
+    fn display_weights_are_optional_and_finite() {
+        let settings = |weight| FontSettings {
+            license: "OFL.txt".into(),
+            baseline_shift: 0.0,
+            subsets: vec![FontSubset {
+                pack: FONTS_PACK.into(),
+                characters: "set.ron".into(),
+                display: Some(FontDisplay { characters: "show.ron".into(), weight }),
+            }],
+        };
+        check_settings(&settings(None)).unwrap();
+        check_settings(&settings(Some(700.0))).unwrap();
+        for weight in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(check_settings(&settings(Some(weight))).unwrap_err().to_string().contains("weight"));
+        }
+    }
+
+    #[test]
+    fn subsetting_keeps_mac_english_and_skips_empty_family_records() {
+        // Replace Oxanium's name table in memory with two family records in platform order.
+        let mut font = fs::read(third_party(OXANIUM)).unwrap();
+        let record = font[12..].chunks_exact(16).find(|entry| &entry[..4] == b"name").unwrap();
+        let start = u32::from_be_bytes(record[8..12].try_into().unwrap()) as usize;
+        let data = &mut font[start..];
+        let words: [u16; 15] = [0, 2, 30, 1, 0, 0, 1, 3, 0, 3, 1, 0x409, 1, 6, 3];
+        data[..30].copy_from_slice(&words.map(u16::to_be_bytes).concat());
+        data[30..39].copy_from_slice(b"Mac\0W\0i\0n");
+        for (mac, win, expected) in [(3, 0, "Mac"), (3, 6, "Mac"), (0, 6, "Win")] {
+            font[start + 15] = mac;
+            font[start + 27] = win;
+            assert_eq!(family_name(&font).unwrap(), expected);
+            let subset = font_subset::subset(&font, "A").unwrap();
+            assert_eq!(family_name(&subset).unwrap(), expected);
+        }
     }
 
     #[test]

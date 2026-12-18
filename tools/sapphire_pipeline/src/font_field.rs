@@ -44,6 +44,8 @@ const COLORING_SEED: u64 = 0;
 /// A field that couldn't be made.
 #[derive(Debug, thiserror::Error)]
 pub enum FontFieldError {
+    #[error("display weight must be finite")]
+    Weight,
     #[error("not a font: {0}")]
     NotAFont(String),
     #[error("the cut font has no glyph for {character:?} (U+{code:04X}), a display character", code = u32::from(*character))]
@@ -72,6 +74,7 @@ struct Cell {
 pub fn field(font: &[u8], characters: &str, weight: Option<f32>) -> Result<FontField, FontFieldError> {
     let font = FontRef::new(font).map_err(|error| FontFieldError::NotAFont(error.to_string()))?;
     let location = match weight {
+        Some(weight) if !weight.is_finite() => return Err(FontFieldError::Weight),
         Some(weight) => font.axes().location([("wght", weight)]),
         None => Location::new(font.axes().len()),
     };
@@ -101,7 +104,7 @@ pub fn field(font: &[u8], characters: &str, weight: Option<f32>) -> Result<FontF
                 .draw(DrawSettings::unhinted(Size::unscaled(), &location), &mut pen)
                 .map_err(|error| FontFieldError::Outline { id, problem: error.to_string() })?;
             pen.close();
-            Ok(cell(id, pen.contours, f64::from(EM) / units_per_em))
+            cell(id, pen.contours, f64::from(EM) / units_per_em)
         })
         .collect::<Result<Vec<_>, FontFieldError>>()?;
     let (width, height, places) = pack(&cells).ok_or(FontFieldError::TooBig { glyphs: cells.len() })?;
@@ -148,6 +151,11 @@ struct Pen {
 
 impl Pen {
     fn push(&mut self, mut curve: Curve) {
+        // A fully collapsed segment has no direction for edge coloring. A loop with
+        // distinct control points still has one even if its endpoints coincide.
+        if curve.iter().all(|&point| point == self.at) {
+            return;
+        }
         let to = *curve.last().expect("a curve ends somewhere");
         curve.insert(0, self.at);
         self.current.push(curve);
@@ -177,10 +185,7 @@ impl OutlinePen for Pen {
     }
 
     fn line_to(&mut self, x: f32, y: f32) {
-        // A segment of no length has no direction, which edge coloring can't read.
-        if point(x, y) != self.at {
-            self.push(vec![point(x, y)]);
-        }
+        self.push(vec![point(x, y)]);
     }
 
     fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
@@ -197,18 +202,21 @@ impl OutlinePen for Pen {
 }
 
 /// `contours` as a cell of field, `scale` texels to a font unit.
-fn cell(id: u32, contours: Vec<Vec<Curve>>, scale: f64) -> Cell {
+fn cell(id: u32, contours: Vec<Vec<Curve>>, scale: f64) -> Result<Cell, FontFieldError> {
     let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for p in contours.iter().flatten().flatten() {
         min = [min[0].min(p[0]), min[1].min(p[1])];
         max = [max[0].max(p[0]), max[1].max(p[1])];
     }
     if !(min[0] < max[0] && min[1] < max[1]) {
-        return Cell { id, width: 0, height: 0, texels: Vec::new(), left: 0.0, top: 0.0 };
+        return Ok(Cell { id, width: 0, height: 0, texels: Vec::new(), left: 0.0, top: 0.0 });
     }
     let spread = f64::from(SPREAD);
     let width = ((max[0] - min[0]) * scale + 2.0 * spread).ceil() as u32;
     let height = ((max[1] - min[1]) * scale + 2.0 * spread).ceil() as u32;
+    if width > MAX_SIDE || height > MAX_SIDE {
+        return Err(FontFieldError::Outline { id, problem: "glyph exceeds the atlas size".to_owned() });
+    }
     // Font units to the cell's texels, still y up: the rows flip when they're copied out.
     let to_cell =
         |p: &[f64; 2]| Point::new((p[0] - min[0]) * scale + spread, (p[1] - min[1]) * scale + spread);
@@ -235,11 +243,14 @@ fn cell(id: u32, contours: Vec<Vec<Curve>>, scale: f64) -> Cell {
     for row in (0..height).rev() {
         for column in 0..width {
             let Rgba(channels) = *image.get_pixel(column, row);
+            if !channels.into_iter().all(f32::is_finite) {
+                return Err(FontFieldError::Outline { id, problem: "nonfinite distance".to_owned() });
+            }
             texels.extend(channels.map(|value| (value.clamp(0.0, 1.0) * 255.0).round() as u8));
         }
     }
     let em = f64::from(EM);
-    Cell {
+    Ok(Cell {
         id,
         width,
         height,
@@ -247,7 +258,7 @@ fn cell(id: u32, contours: Vec<Vec<Curve>>, scale: f64) -> Cell {
         left: ((min[0] * scale - spread) / em) as f32,
         // The cell's top edge is `height - spread` texels above the outline's lowest point.
         top: (-(min[1] * scale - spread + f64::from(height)) / em) as f32,
-    }
+    })
 }
 
 /// An atlas's width and height, and each cell's corner in it, in the cells' order.
@@ -299,6 +310,30 @@ mod tests {
     fn third_party(relative: &str) -> Vec<u8> {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/third_party").join(relative);
         std::fs::read(path).expect("the font is in the tree")
+    }
+
+    #[test]
+    fn collapsed_segments_do_not_reach_coloring_but_curves_that_loop_do() {
+        let draw = |extra| {
+            let mut pen = Pen::default();
+            pen.move_to(0.0, 0.0);
+            pen.line_to(4.0, 0.0);
+            if extra {
+                pen.line_to(4.0, 0.0);
+                pen.quad_to(4.0, 0.0, 4.0, 0.0);
+                pen.curve_to(4.0, 0.0, 4.0, 0.0, 4.0, 0.0);
+            }
+            pen.line_to(0.0, 4.0);
+            pen.close();
+            assert_eq!(pen.contours[0].len(), 3);
+            cell(0, pen.contours, 1.0).unwrap().texels
+        };
+        assert_eq!(draw(true), draw(false));
+        let mut pen = Pen::default();
+        pen.move_to(0.0, 0.0);
+        pen.curve_to(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        pen.close();
+        assert_eq!(pen.contours[0].len(), 1);
     }
 
     /// The field's value at a texel of `glyph`'s cell: the median of three, and the true distance.

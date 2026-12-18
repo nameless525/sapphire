@@ -59,7 +59,8 @@ pub fn subset(font: &[u8], text: &str) -> Result<Vec<u8>, FontSubsetError> {
     name_ids.insert_range(NameId::from(0)..=NameId::from(6));
     name_ids.extend([13, 14, 16, 17].map(NameId::from));
     let mut name_languages = IntSet::<u16>::empty();
-    name_languages.insert(0x0409);
+    // Keep both sources of English names read by font::family_name.
+    name_languages.extend([0, 0x0409]);
     let mut layout_scripts = IntSet::<Tag>::empty();
     layout_scripts.invert();
     let mut layout_features = IntSet::<Tag>::empty();
@@ -69,7 +70,7 @@ pub fn subset(font: &[u8], text: &str) -> Result<Vec<u8>, FontSubsetError> {
         &IntSet::<GlyphId>::empty(),
         &unicodes,
         &font,
-        SubsetFlags::SUBSET_FLAGS_NO_HINTING,
+        SubsetFlags::SUBSET_FLAGS_NO_HINTING | SubsetFlags::SUBSET_FLAGS_NAME_LEGACY,
         &drop_tables,
         &layout_scripts,
         &layout_features,

@@ -204,7 +204,8 @@ pub fn press_at(texels: &[u16], uniforms: &PressUniforms, bounds: [f32; 4], grou
     let (side, size) = (uniforms.counts[0], uniforms.grid[0]);
     let outside =
         ground.x < bounds[0] || ground.y < bounds[1] || ground.x > bounds[2] || ground.y > bounds[3];
-    if side == 0 || outside {
+    let square = (side as usize).checked_mul(side as usize);
+    if side == 0 || outside || square.is_none_or(|area| area > texels.len()) {
         return (0.0, Vec2::ZERO);
     }
     let at = ground / size;
@@ -226,7 +227,7 @@ pub fn press_at(texels: &[u16], uniforms: &PressUniforms, bounds: [f32; 4], grou
         for column in 0..3 {
             let x = (cell.x as i32 - 1 + column as i32) & wrap;
             let z = (cell.y as i32 - 1 + row as i32) & wrap;
-            let held = f32::from(texels[(z * side as i32 + x) as usize]) / f32::from(PRESS_UNITS);
+            let held = f32::from(texels[z as usize * side as usize + x as usize]) / f32::from(PRESS_UNITS);
             press += held * across[column] * along[row];
             slope += held * Vec2::new(across_slope[column] * along[row], across[column] * along_slope[row]);
         }
@@ -465,6 +466,9 @@ mod tests {
         let (_, uniforms, _) = walked(0.0);
         let rest = vec![0; 128 * 128];
         let everywhere = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+        let full = vec![PRESS_UNITS; rest.len()];
+        assert_eq!(press_at(&full, &uniforms, everywhere, Vec2::ZERO).0, 1.0);
+        assert_eq!(press_at(&full[..12], &uniforms, everywhere, Vec2::ZERO), (0.0, Vec2::ZERO));
         for at in [Vec2::ZERO, Vec2::new(3.3, -7.1), Vec2::new(15.9, 15.9), Vec2::splat(400.0)] {
             assert_eq!(press_at(&rest, &uniforms, everywhere, at), (0.0, Vec2::ZERO), "{at}");
         }

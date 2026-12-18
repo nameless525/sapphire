@@ -454,7 +454,7 @@ impl PrecipitationSettings {
 }
 
 /// A layer's density, 0 to 1, and none where it isn't finite.
-fn density(layer: &Layer) -> f32 {
+pub(crate) fn density(layer: &Layer) -> f32 {
     if layer.density.is_finite() { layer.density.clamp(0.0, 1.0) } else { 0.0 }
 }
 
@@ -496,6 +496,9 @@ impl ShelterMap {
     /// nothing stands or off the map.
     #[must_use]
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        if !self.is_valid() {
+            return None;
+        }
         let at = |value: f32, origin: f32| ((value - origin) * self.texels_per_meter).floor();
         let (column, row) = (at(x, self.origin[0]), at(z, self.origin[1]));
         let size = self.size as f32;
@@ -1889,7 +1892,10 @@ mod tests {
         assert_eq!(map.height_at(-2.0, 12.0), None, "past its far edge");
         assert_eq!(map.bytes(), 32);
         assert!(!ShelterMap { size: 3, ..map.clone() }.is_valid(), "a texel short");
-        assert!(!ShelterMap { texels_per_meter: 0.0, ..map }.is_valid());
+        assert!(!ShelterMap { texels_per_meter: 0.0, ..map.clone() }.is_valid());
+        map.heights.pop();
+        assert_eq!(map.height_at(-3.25, 11.25), None);
+        assert_eq!(map.height_at(-2.25, 11.75), None, "missing last corner");
     }
 
     /// The sheets' phases (M6 Y5): steady weather is the closed form at any frame rate, to rounding, and a change

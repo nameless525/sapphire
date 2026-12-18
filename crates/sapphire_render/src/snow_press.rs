@@ -223,7 +223,7 @@ pub struct SnowPressStats {
 /// How much snow falls this frame, 0 to 1: the precipitation's snow layers' density, summed.
 pub fn snowfall(precipitation: &PrecipitationFrame) -> f32 {
     let snow = precipitation.layers.iter().flatten().filter(|layer| layer.kind == PrecipitationKind::Snow);
-    let density: f32 = snow.map(|layer| if layer.density > 0.0 { layer.density } else { 0.0 }).sum();
+    let density: f32 = snow.map(crate::precipitation::density).sum();
     density.min(1.0)
 }
 
@@ -410,6 +410,9 @@ fn press_body(body: &TrailBody, p: [f32; 2], sweep: f32) -> f32 {
 /// within a unit of the GPU's rounding.
 pub fn press_texel(previous: u16, texel: [u32; 2], uniforms: &PressUniforms) -> u16 {
     let n = uniforms.counts[0];
+    if n == 0 {
+        return 0;
+    }
     let now = cell_of(texel, [uniforms.origin[0], uniforms.origin[1]], n);
     let then = cell_of(texel, [uniforms.origin[2], uniforms.origin[3]], n);
     let kept = if uniforms.counts[2] != 0 || now != then { 0 } else { i64::from(previous) };
@@ -1142,6 +1145,16 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_press_reads_rest() {
+        let mut uniforms = PressUniforms::default();
+        assert_eq!(press_texel(100, [3, 0], &uniforms), 0);
+        uniforms.counts[0] = 4;
+        uniforms.origin = [-2; 4];
+        uniforms.grid[0] = 1.0;
+        assert_eq!(press_texel(100, [3, 0], &uniforms), 100);
+    }
+
+    #[test]
     fn snowfall_is_the_snow_layers_density() {
         use sapphire_look::Precipitation;
         let mut frame = PrecipitationFrame::default();
@@ -1149,6 +1162,10 @@ mod tests {
         let layer = |kind, density| Some(Precipitation { kind, density, size: 1.0, speed: 1.0 });
         frame.layers[0] = layer(PrecipitationKind::Rain, 0.8);
         assert_eq!(snowfall(&frame), 0.0, "rain fills nothing");
+        for density in [f32::INFINITY, f32::NAN, -1.0] {
+            frame.layers[1] = layer(PrecipitationKind::Snow, density);
+            assert_eq!(snowfall(&frame), 0.0);
+        }
         frame.layers[1] = layer(PrecipitationKind::Snow, 0.4);
         assert_eq!(snowfall(&frame), 0.4);
         frame.layers[0] = layer(PrecipitationKind::Snow, 0.9);

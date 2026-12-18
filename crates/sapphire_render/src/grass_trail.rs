@@ -461,6 +461,7 @@ pub fn origin(eye: Vec3, settings: &GrassTrailSettings) -> [i32; 2] {
 
 /// The cell texel `texel` of a square of `texels` a side holds with its first cell at `origin`: the one cell
 /// congruent to it, modulo the side, within the square (`grass_trail.wgsl`'s `trail_cell`).
+/// The square must be enabled (`texels > 0`).
 pub fn cell_of(texel: [u32; 2], origin: [i32; 2], texels: u32) -> [i32; 2] {
     let n = texels as i32;
     std::array::from_fn(|axis| origin[axis] + (texel[axis] as i32 - origin[axis]).rem_euclid(n))

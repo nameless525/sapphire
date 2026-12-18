@@ -1097,6 +1097,9 @@ impl GpuAssets {
         {
             self.stale_meshes.push(held.object.handle);
             self.mesh_materials.remove(&held.object.handle);
+            if let Some((_, copy)) = self.kept_meshes.iter_mut().find(|(kept, _)| *kept == id) {
+                *copy = None;
+            }
         }
         if self.variants.get(&id).is_some_and(|held| held.slot == slot)
             && let Some(held) = self.variants.remove(&id)
@@ -4188,11 +4191,15 @@ impl Content {
         self.gpu.meshes.get(&id).map(|held| held.object.handle)
     }
 
-    /// Keeps a copy of the mesh `id` from its next upload on, for what's derived from it, as
-    /// [`Self::keep_character_mesh`] does for the character's. Call before loading it.
+    /// Keeps a copy of the mesh `id` while uploaded, for what's derived from it. Ask before loading
+    /// to make the copy on the decode job. A mesh already uploaded is copied here instead.
     pub fn keep_mesh_copy(&mut self, id: AssetId) {
         if !self.gpu.kept_meshes.iter().any(|(kept, _)| *kept == id) {
-            self.gpu.kept_meshes.push((id, None));
+            let resident = self
+                .mesh_on_renderer(id)
+                .and_then(|_| self.server.cooked_bytes(id))
+                .and_then(|bytes| Mesh::from_cooked(bytes).ok());
+            self.gpu.kept_meshes.push((id, resident));
         }
         // Its decodes make it, off the frame's thread, from the next read on.
         self.server.keep_mesh_copy(id);
@@ -7256,6 +7263,28 @@ mod tests {
         assets.push(packed_with(PARTS, AssetKind::Variant, &wearing(joint), vec![MESH, PART]));
         assets.push(packed_with(ASTRAY, AssetKind::Variant, &wearing(999), vec![MESH, PART]));
         write_pack(assets).expect("a pack")
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn an_already_uploaded_mesh_can_be_kept_until_it_unloads() {
+        let mut assets = pack_assets(0.0, 0, swing_graph(5), SWING, 0);
+        assets.push(packed(PART, AssetKind::Mesh, &triangle(0.0).to_cooked().unwrap()));
+        let mut stage = Stage::over_pack(write_pack(assets).unwrap());
+        let Stage { content, renderer, gpu, .. } = &mut stage;
+        let handle = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
+        assert!(content.mesh_copy(PART).is_none());
+        content.keep_mesh_copy(PART);
+        assert!(content.mesh_copy(PART).is_some());
+        drop(handle);
+        content.server.update();
+        assert!(content.server.unload(PART));
+        for unloaded in content.server.take_unloaded() {
+            content.gpu.unload(unloaded);
+        }
+        assert!(content.mesh_copy(PART).is_none());
+        let _again = content.hold::<Mesh>(PART, renderer, gpu).unwrap();
+        assert!(content.mesh_copy(PART).is_some());
     }
 
     /// A kind's other look, worn after the load, is the only one resident beside its own mesh, and builds no

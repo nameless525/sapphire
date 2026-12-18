@@ -369,14 +369,16 @@ impl Loading {
         let mut all = true;
         for ((id, mesh), skeleton) in self.meshes.iter().zip(&mut self.skeletons) {
             let landed = ready(content, mesh)? && content.mesh_on_renderer(*id).is_some();
-            let copy = content.mesh_copy(*id);
-            if !landed || copy.is_none() {
+            if !landed {
                 all = false;
                 continue;
             }
             if skeleton.is_none() {
-                let skin = copy
-                    .and_then(|mesh| mesh.skin.as_ref())
+                let skin = content
+                    .mesh_copy(*id)
+                    .ok_or_else(|| format!("cast mesh {id} has no CPU copy"))?
+                    .skin
+                    .as_ref()
                     .ok_or_else(|| format!("cast mesh {id} isn't skinned"))?;
                 let named = skin.skeleton.ok_or_else(|| format!("cast mesh {id} names no skeleton"))?;
                 *skeleton = Some(ask(content, named, wait)?);

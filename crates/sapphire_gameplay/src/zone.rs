@@ -203,20 +203,28 @@ pub fn outline_triangles(outline: &[[f32; 2]]) -> Vec<[u32; 3]> {
 /// of the round edge by at most half a percent of the radius (2 cm at 4 m).
 const ARC_HALVINGS: u32 = 3;
 
+/// The common edge of two stretches, from the bend to the crossing of the inner banks.
+/// On a taper the bisector reaches one bank first, leaving a strip exclusive to the other.
+#[derive(Clone, Copy)]
+struct IceCut {
+    inner: f32,
+    crossing: [f32; 2],
+    split: Option<[f32; 2]>,
+}
+
 /// A river's ice (M6 V6b): the shape its water's column is ([`sapphire_zone`]'s `river_column`, a union of
 /// round-ended stretches, each point's surface and width blended straight along them, a point held by more than one
 /// taking the nearest's surface), as triangles each facing up:
 ///
 /// - **Along each stretch** a flat polygon at the surface the stretch blends to, so its height is the column's: its
 ///   ends square to the stretch at its points' half widths, but on a bend's inner side, where the two stretches'
-///   banks overlap, cut from the bend point to where their inner banks (each tapering as its stretch's width
-///   does) cross, which is where the nearer stretch changes.
+///   banks overlap, cut along the angle bisector to the first bank and along it to the banks' crossing.
 /// - **At each bend** a flat fan at the bend point's height over the wedge outside it, where the nearest point of
 ///   both stretches is the bend point.
 /// - **At each end** a flat half-disc fan beyond the point, the column's round end.
 ///
 /// The banks cross about `half · tan(turn / 2)` back along each stretch. A stretch's two cuts share its length, the
-/// earlier bend's first, so each polygon stays convex; a bend too sharp for what its stretches have left (on a river
+/// earlier bend's first. A bend too sharp for what its stretches have left (on a river
 /// with stretches as long as it is wide, past about 90°), or turned straight back, keeps square inner ends,
 /// overlapping. There a body stands on the higher stretch's ice: exact on a level river, and on a falling one above
 /// the column's height by at most what the river falls from the point before the bend to the point after it.
@@ -235,7 +243,7 @@ fn river_ice(points: &[RiverPoint]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
     // Each bend's inner side (1 where it turns toward the stretches' `across`, −1 the other way) and where the inner
     // banks cross there, if its stretches have room for it: in point order, the stretch before keeping what the
     // cut at its start took (`taken`, a share of it), so its two cuts never pass each other.
-    let mut bends: Vec<Option<(f32, [f32; 2])>> = vec![None; points.len()];
+    let mut bends: Vec<Option<IceCut>> = vec![None; points.len()];
     let mut taken = 0.0;
     for index in 1..points.len().saturating_sub(1) {
         let (a, b) = (along[index - 1], along[index]);
@@ -257,9 +265,40 @@ fn river_ice(points: &[RiverPoint]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         // where they never do. A turn straight back, or within a degree of it, has no cut.
         let denominator = cross(to_a, to_b);
         let (back, on) = (cross(between, to_b) / denominator, cross(between, to_a) / denominator);
-        let fits = dot(a, b) > -1.0 + 1e-4 && back >= 0.0 && on >= 0.0 && back <= 1.0 - taken && on <= 1.0;
-        bends[index] = fits.then_some((inner, [near_a[0] + to_a[0] * back, near_a[1] + to_a[1] * back]));
-        taken = if fits { on } else { 0.0 };
+        let available = 1.0 - taken;
+        let fits = dot(a, b) > -1.0 + 1e-4 && back >= 0.0 && on >= 0.0 && back <= available && on <= 1.0;
+        taken = 0.0;
+        if !fits {
+            continue;
+        }
+        let crossing = [near_a[0] + to_a[0] * back, near_a[1] + to_a[1] * back];
+        let mut split = None;
+        if (before.width != bend.width || after.width != bend.width)
+            && (before.at[1] != bend.at[1] || after.at[1] != bend.at[1])
+        {
+            // Inside the overlap the nearer centreline is the one with the longer projection
+            // away from the bend. Their difference is linear, so interpolate its zero along
+            // the nearer stretch's bank, from the bend's square end to the crossing.
+            let offset = |[x, z]: [f32; 2]| [x - bend.at[0], z - bend.at[2]];
+            let difference = |point| dot(offset(point), [a[0] + b[0], a[1] + b[1]]);
+            let far = difference(crossing);
+            let bank = if far > 0.0 { near_b } else { near_a };
+            let near = difference(bank);
+            if near * far < 0.0 {
+                let t = far / (far - near);
+                let point =
+                    [crossing[0] + t * (bank[0] - crossing[0]), crossing[1] + t * (bank[1] - crossing[1])];
+                // A narrowing bank can take this cut farther along the opposite stretch.
+                let from_bend = offset(point);
+                if -dot(from_bend, a) > lengths[index - 1] * available || dot(from_bend, b) > lengths[index] {
+                    continue;
+                }
+                taken = dot(from_bend, b) / lengths[index];
+                split = Some(point);
+            }
+        }
+        bends[index] = Some(IceCut { inner, crossing, split });
+        taken = taken.max(on);
     }
     let mut mesh = IceMesh::default();
     let mut outline: Vec<[f32; 2]> = Vec::new();
@@ -267,13 +306,21 @@ fn river_ice(points: &[RiverPoint]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
         let (from, to) = (&points[stretch], &points[stretch + 1]);
         let side = across(direction);
         // An end's corners, from the stretch's `across` side to the other: square, or cut on a bend's inner side.
-        let end = |point: &RiverPoint, bend: Option<(f32, [f32; 2])>, outline: &mut Vec<[f32; 2]>| {
+        let end = |point: &RiverPoint, bend: Option<IceCut>, outline: &mut Vec<[f32; 2]>| {
             let half = point.width * 0.5;
             let [x, _, z] = point.at;
             let square = |sign: f32| [x + side[0] * half * sign, z + side[1] * half * sign];
             match bend {
-                Some((inner, crossing)) if inner > 0.0 => outline.extend([crossing, [x, z], square(-1.0)]),
-                Some((_, crossing)) => outline.extend([square(1.0), [x, z], crossing]),
+                Some(IceCut { inner, crossing, split }) if inner > 0.0 => {
+                    outline.push(crossing);
+                    outline.extend(split);
+                    outline.extend([[x, z], square(-1.0)]);
+                }
+                Some(IceCut { crossing, split, .. }) => {
+                    outline.extend([square(1.0), [x, z]]);
+                    outline.extend(split);
+                    outline.push(crossing);
+                }
                 None => outline.extend([square(1.0), square(-1.0)]),
             }
         };
@@ -287,6 +334,17 @@ fn river_ice(points: &[RiverPoint]) -> (Vec<Vec3>, Vec<[u32; 3]>) {
             let t = dot([x - from.at[0], z - from.at[2]], direction) / lengths[stretch];
             Vec3::new(x, from.at[1] + (to.at[1] - from.at[1]) * t, z)
         };
+        // The strip past the nearer bank can make a tapered end concave.
+        if [bends[stretch], bends[stretch + 1]].iter().flatten().any(|cut| cut.split.is_some()) {
+            for [a, b, c] in outline_triangles(&outline) {
+                mesh.triangle(
+                    height(outline[a as usize]),
+                    height(outline[b as usize]),
+                    height(outline[c as usize]),
+                );
+            }
+            continue;
+        }
         let first = height(outline[0]);
         for pair in outline[1..].windows(2) {
             mesh.triangle(first, height(pair[0]), height(pair[1]));

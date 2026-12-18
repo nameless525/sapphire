@@ -288,6 +288,29 @@ fn a_tapered_bends_ice_follows_its_banks() {
     assert!(worst < 1e-3, "off by {worst}");
 }
 
+/// The bend bisector runs from (0, 0) to (-2, 2) even though the banks cross at (-2, 2.6).
+/// Both sides, and the strip beyond the narrower bank, belong on their own stretch's slope.
+#[test]
+fn a_falling_tapered_bend_changes_height_on_the_centreline_bisector() {
+    for sign in [-1.0, 1.0] {
+        for (first, last) in [(10.0, 4.0), (4.0, 10.0)] {
+            let points = [(-10.0, 2.0, 0.0, first), (0.0, 0.0, 0.0, 4.0), (0.0, -2.0, sign * 10.0, last)];
+            let (worst, columns) = survey(&points);
+            assert!(columns > 5000);
+            assert!(worst < 1e-3, "{points:?}: off by {worst}");
+            let (cooked, world) = river_ice(&points);
+            let zone = Zone::read(&cooked).expect("reads");
+            let filter = sapphire_physics::QueryFilter::new(Group::World.mask());
+            for (x, z) in [(-1.8, 2.2), (-1.5, 1.8), (-1.8, 1.5), (-2.2, 2.4), (-2.4, 2.2)] {
+                let z = sign * z;
+                let column = zone.simulation.water[0].column(x, z).expect("over the river");
+                let hit = world.cast_ray(Vec3::new(x, 50.0, z), Vec3::NEG_Y, 100.0, &filter).expect("ice");
+                assert!((hit.point.y - column.surface_y).abs() < 1e-3, "{points:?} at ({x}, {z})");
+            }
+        }
+    }
+}
+
 /// Past the cuts' room, a bend keeps square inner ends, overlapping: the frozen fall turning 120°, whose banks would
 /// cross 6.9 m back along its 4 m stretches. The ice covers the water, as everywhere, and on this falling river
 /// stands over its surface by at most what it falls from the point before the bend to the point after it (6 m), the

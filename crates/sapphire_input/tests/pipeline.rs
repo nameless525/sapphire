@@ -2341,3 +2341,13 @@ fn synthetic_capture_requires_a_supported_key_or_connected_pad() {
     assert!(rig.input.is_capturing());
     assert_eq!(rig.input.take_captured(), None);
 }
+
+#[test]
+fn a_chord_opened_after_opposite_deltas_starts_at_its_first_motion() {
+    let mut rig = Rig::new(drag_map(), &["main"]);
+    rig.mouse(1, 10.);
+    rig.mouse(2, -10.);
+    rig.left(3, true);
+    rig.mouse(4, 1.);
+    assert_eq!(rig.update_for(16, "look"), [ev("look", Started, 4), ev("look", Triggered, 4)]);
+}

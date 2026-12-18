@@ -252,6 +252,12 @@ impl Devices {
         self.virtuals.get_mut(index).is_some_and(|slot| std::mem::replace(slot, value) != value)
     }
 
+    /// Opposite deltas can sum to zero after consuming the first sample.
+    pub fn received_motion(&self, channel: Channel, frame: u64) -> bool {
+        let motion = &self.motion[channel.index()];
+        motion.live && motion.frame == frame
+    }
+
     /// Adds motion for `frame`; returns whether it is the first this frame.
     pub fn add_motion(&mut self, channel: Channel, delta: Vec2, frame: u64) -> bool {
         let motion = &mut self.motion[channel.index()];

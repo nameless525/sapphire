@@ -259,8 +259,8 @@ impl Accepted {
     /// Whether the gate opened after motion had arrived this update and has let none through
     /// since, given what `settle` returned. The binding's first motion is then not its
     /// channel's first of the update, which is judged anyway, so it needs judging of its own.
-    fn waiting(&self, accepted: Vec2) -> bool {
-        self.open && self.opened_at != Vec2::ZERO && accepted == Vec2::ZERO
+    fn waiting(&self, accepted: Vec2, received: bool) -> bool {
+        self.open && received && accepted == Vec2::ZERO
     }
 }
 
@@ -989,7 +989,8 @@ impl InputSystem {
                     Some(channel) => {
                         let reading = self.devices.value(binding.source, self.frame);
                         let accepted = state.accepted.settle(reading, self.frame, !gated);
-                        if state.accepted.waiting(accepted) {
+                        if state.accepted.waiting(accepted, self.devices.received_motion(channel, self.frame))
+                        {
                             self.waiting[channel.index()] = true;
                         }
                         if pass == MotionPass::Deadlines
@@ -1271,13 +1272,16 @@ mod tests {
         let v = |x: f32| Vec2::new(x, 0.0);
         let mut accepted = Accepted::default();
         let taken = accepted.settle(v(0.0), 1, true);
-        assert!(!accepted.waiting(taken), "open before any motion: the update's first is judged anyway");
+        assert!(
+            !accepted.waiting(taken, false),
+            "open before any motion: the update's first is judged anyway"
+        );
 
         let mut accepted = Accepted::default();
         accepted.settle(v(0.0), 1, false);
         let taken = accepted.settle(v(2.0), 1, true);
-        assert!(accepted.waiting(taken), "opened after motion: the next is the binding's first");
+        assert!(accepted.waiting(taken, true), "opened after motion: the next is the binding's first");
         let taken = accepted.settle(v(5.0), 1, true);
-        assert!(!accepted.waiting(taken));
+        assert!(!accepted.waiting(taken, true));
     }
 }

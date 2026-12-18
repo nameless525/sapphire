@@ -551,6 +551,94 @@ struct Seen {
     velocity: Vec3,
 }
 
+/// One node in a balanced k-d tree over the last frame's positions. Keep the
+/// original indices for ties, and partition the scratch array in place.
+#[derive(Clone, Copy, Debug)]
+struct Prior {
+    index: usize,
+    axis: usize,
+}
+
+/// Small groups fit in a single linear scan. Split crowds along the widest axis
+/// (often all the feet are at the same height).
+const LEAF: usize = 16;
+
+fn index_prior(nodes: &mut [Prior], seen: &[Seen]) {
+    if nodes.len() <= LEAF {
+        return;
+    }
+    let mut low = Vec3::splat(f32::INFINITY);
+    let mut high = Vec3::splat(f32::NEG_INFINITY);
+    for node in nodes.iter() {
+        let base = seen[node.index].base;
+        low = low.min(base);
+        high = high.max(base);
+    }
+    let span = high - low;
+    let axis = if span.x >= span.y && span.x >= span.z {
+        0
+    } else if span.y >= span.z {
+        1
+    } else {
+        2
+    };
+    let (left, middle, right) = nodes.select_nth_unstable_by(nodes.len() / 2, |a, b| {
+        seen[a.index].base[axis].total_cmp(&seen[b.index].base[axis])
+    });
+    middle.axis = axis;
+    index_prior(left, seen);
+    index_prior(right, seen);
+}
+
+/// The nearest previous position within SAME_BODY, ties in last frame's order.
+struct Nearest {
+    base: Vec3,
+    best: (f32, usize),
+    #[cfg(test)]
+    visits: usize,
+}
+
+impl Nearest {
+    fn new(base: Vec3) -> Self {
+        Self {
+            base,
+            best: (f32::INFINITY, usize::MAX),
+            #[cfg(test)]
+            visits: 0,
+        }
+    }
+
+    fn consider(&mut self, node: Prior, seen: &[Seen]) {
+        #[cfg(test)]
+        {
+            self.visits += 1;
+        }
+        let squared = self.base.distance_squared(seen[node.index].base);
+        if (squared, node.index) < self.best && squared.sqrt() <= SAME_BODY {
+            self.best = (squared, node.index);
+        }
+    }
+
+    fn search(&mut self, nodes: &[Prior], seen: &[Seen]) {
+        if nodes.len() <= LEAF {
+            for &node in nodes {
+                self.consider(node, seen);
+            }
+            return;
+        }
+        let (left, rest) = nodes.split_at(nodes.len() / 2);
+        let (middle, right) = rest.split_first().expect("non-leaf");
+        self.consider(*middle, seen);
+        let delta = self.base[middle.axis] - seen[middle.index].base[middle.axis];
+        let (near, far) = if delta < 0.0 { (left, right) } else { (right, left) };
+        self.search(near, seen);
+        // Include equality: the other side can have an earlier body just as close.
+        if delta.abs() <= SAME_BODY && delta * delta <= self.best.0 {
+            self.search(far, seen);
+        }
+    }
+}
+
 /// What a frame leaves the next: its time, its square's first cell, its bodies, the ground its buffer holds bent (M6
 /// W28e), and the ground where it moves a plant at all (M6 S1g).
 #[derive(Clone, Debug, Default)]
@@ -607,6 +695,7 @@ pub struct TrailFrames {
     /// Scratch: the frame's bodies, each once, nearest the eye first.
     distinct: Vec<CharacterBody>,
     keys: HashSet<BodyKey>,
+    prior: Vec<Prior>,
 }
 
 /// What one frame writes ([`TrailFrames::frame`]).
@@ -696,17 +785,24 @@ impl TrailFrames {
             })
         });
         let (ran, made) = (&self.ran, &mut self.made);
+        self.prior.clear();
+        if moving {
+            // Matching depends only on the base. Consecutive bodies at one point
+            // always choose the first, even when their radii or roles differ.
+            for (index, last) in ran.seen.iter().enumerate() {
+                if index == 0 || last.base != ran.seen[index - 1].base {
+                    self.prior.push(Prior { index, axis: 0 });
+                }
+            }
+            index_prior(&mut self.prior, &ran.seen);
+        }
         made.seen.clear();
         let mut written = 0;
         for body in distinct.iter() {
-            let last =
-                ran.seen.iter().filter(|last| last.base.distance(body.base) <= SAME_BODY).min_by(|a, b| {
-                    a.base.distance_squared(body.base).total_cmp(&b.base.distance_squared(body.base))
-                });
-            let velocity = match last {
-                Some(last) if moving => (body.base - last.base) / step as f32,
-                _ => Vec3::ZERO,
-            };
+            let mut nearest = Nearest::new(body.base);
+            nearest.search(&self.prior, &ran.seen);
+            let last = ran.seen.get(nearest.best.1);
+            let velocity = last.map_or(Vec3::ZERO, |last| (body.base - last.base) / step as f32);
             let falling = last.is_some_and(|last| last.velocity.y < -LANDING_SPEED);
             made.seen.push(Seen { base: body.base, velocity });
             if written == cap || velocity.y.abs() > AIRBORNE_SPEED {
@@ -1475,6 +1571,51 @@ mod tests {
     fn body(x: f32, y: f32, z: f32) -> CharacterBody {
         let base = Vec3::new(x, y, z);
         CharacterBody::capsule(base, base + Vec3::Y * 1.4, 0.3)
+    }
+
+    #[test]
+    fn previous_positions_match_the_linear_scan_without_scanning_the_crowd() {
+        let visits = |count: usize| {
+            let seen: Vec<_> = (0..count)
+                .map(|i| Seen {
+                    base: Vec3::new((i % 32) as f32, (i % 3) as f32, (i / 32) as f32),
+                    velocity: Vec3::X * i as f32,
+                })
+                .collect();
+            let mut prior: Vec<_> = (0..count).map(|index| Prior { index, axis: 0 }).collect();
+            index_prior(&mut prior, &seen);
+            let mut visits = 0;
+            // Include exact ties across partitions and points outside the search radius.
+            for (index, last) in seen.iter().enumerate() {
+                let dy = if index % 17 == 0 { 5.0 } else { 0.0 };
+                let base = last.base + Vec3::new(0.5, dy, 0.5);
+                let expected = seen
+                    .iter()
+                    .filter(|last| last.base.distance(base) <= SAME_BODY)
+                    .min_by(|a, b| a.base.distance_squared(base).total_cmp(&b.base.distance_squared(base)));
+                let mut nearest = Nearest::new(base);
+                nearest.search(&prior, &seen);
+                assert_eq!(seen.get(nearest.best.1), expected);
+                visits += nearest.visits;
+            }
+            visits
+        };
+        let small = visits(512);
+        let large = visits(1024);
+        assert!(large < small * 3 && large < 1024 * 128, "{small} to {large}");
+    }
+
+    #[test]
+    fn duplicate_parts_and_tied_previous_positions_preserve_the_first_motion() {
+        let mut trail = TrailFrames::default();
+        let mut previous = vec![body(-0.5, 0.0, 0.0), body(0.5, 0.0, 0.0)];
+        previous.extend((0..100).map(|i| body(i as f32 + 5.0, 0.0, 0.0)));
+        trail.frame(&DESKTOP, 1.0, Vec3::ZERO, &previous, &WindField::CALM);
+        let bodies = [body(-0.0, 0.0, 0.0), body(0.0, 0.0, 0.0)];
+        let frame = trail.frame(&DESKTOP, 1.125, Vec3::ZERO, &bodies, &WindField::CALM);
+        assert_eq!(frame.uniforms.counts[1], 1);
+        assert_eq!(frame.uniforms.bodies[0].base[0].to_bits(), (-0.0f32).to_bits());
+        assert_eq!(frame.uniforms.bodies[0].motion[0], 4.0);
     }
 
     #[test]

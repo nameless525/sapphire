@@ -1065,8 +1065,12 @@ impl Editor {
     /// So the title and Save agree: a stroke into tiles the document already names is a step of the tiles alone.
     #[must_use]
     pub fn unsaved(&self) -> bool {
-        let saves = self.current.map(|id| self.saves_with(id)).unwrap_or_default();
-        self.typed.is_some() || saves.iter().any(|document| self.documents.is_dirty(*document))
+        self.typed.is_some()
+            || self.current.is_some_and(|id| {
+                self.documents.is_dirty(id)
+                    || (self.documents.ids().any(|other| self.documents.is_dirty(other))
+                        && self.saves_with(id).len() > 1)
+            })
     }
 
     /// What the close the top bar asks about says besides that there are edits unsaved: each document that stays
@@ -1116,7 +1120,21 @@ impl Editor {
     /// A bound edit crossing the close boundary must go back whole. Only offer an automatic rollback
     /// when it is the next step in every participant and lies between each one and its save point.
     fn close_rollback(&self, id: AssetId) -> Result<Option<(AssetId, bool, &str)>, String> {
-        let closes = self.closes_with(id);
+        let mut closes = self.closes_with(id);
+        // A script can join a zone move and a stroke. Include exactly the tiles close_one would close,
+        // so that a tile without a provable save point also keeps the whole edit open for Save or Undo.
+        let elsewhere: BTreeSet<_> = self
+            .documents
+            .ids()
+            .filter(|owner| !closes.contains(owner))
+            .flat_map(|owner| self.owned_tiles(owner))
+            .collect();
+        let tiles: Vec<_> = closes
+            .iter()
+            .flat_map(|owner| self.owned_tiles(*owner))
+            .filter(|tile| !elsewhere.contains(tile))
+            .collect();
+        closes.extend(tiles);
         let mut rollback = None;
         for step in self.documents.set_steps().iter().rev().filter(|step| step.bound) {
             if !step.parts.iter().any(|(member, _)| closes.contains(member)) {
@@ -1772,8 +1790,8 @@ impl Editor {
     }
 
     /// Writes each of `saves` in order, then pushes and cooks what was written: a save's own work, and a brush
-    /// stroke's end's (M6 T13b). One changed on disk or not reading refuses them all before any write; a write that
-    /// fails midway keeps what was written before it.
+    /// stroke's end's (M6 T13b). A disk change, identity problem or invalid binary refuses the group before
+    /// any write. Text with syntax errors can still be saved. A mid-write failure keeps earlier writes.
     pub(super) fn save_these(&mut self, saves: Vec<AssetId>) -> Result<(), String> {
         self.save_groups(vec![saves], false)
     }

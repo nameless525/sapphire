@@ -185,7 +185,11 @@ fn rig(figure: &Figure) -> Result<Rig, FigureError> {
         let frame = match target {
             Some(target) => {
                 let direction = target - at[index];
-                if direction.length() < 1e-4 {
+                let length = direction.length();
+                if !length.is_finite() {
+                    return Err(joint_error(&joint.name, "has a nonfinite aim direction".to_owned()));
+                }
+                if length < 1e-4 {
                     return Err(joint_error(&joint.name, "aims at where it stands".to_owned()));
                 }
                 aimed(direction)
@@ -797,7 +801,7 @@ impl Built {
             .filter(|(primitive, _)| !with_morphs(primitive))
             .map(|(primitive, &material)| (&primitive.geometry, Some(material)))
             .collect();
-        let mesh = writer.add_mesh(&self.name, &body);
+        let body_mesh = (!body.is_empty()).then(|| writer.add_mesh(&self.name, &body));
         let face_mesh =
             self.primitives.iter().zip(&materials).find(|(primitive, _)| with_morphs(primitive)).map(
                 |(primitive, &material)| {
@@ -845,12 +849,13 @@ impl Built {
             })
             .collect();
         let skin = writer.add_skin(&joints, Some(&binds));
-        let body = writer.add_node(json!({ "name": self.name, "mesh": mesh, "skin": skin }));
+        let body =
+            body_mesh.map(|mesh| writer.add_node(json!({ "name": self.name, "mesh": mesh, "skin": skin })));
         let face =
             face_mesh.map(|mesh| writer.add_node(json!({ "name": "face", "mesh": mesh, "skin": skin })));
         let mut roots: Vec<usize> =
             (0..rig.names.len()).filter(|&index| rig.parents[index].is_none()).collect();
-        roots.push(body);
+        roots.extend(body);
         roots.extend(face);
         let root = writer.add_node(json!({ "name": "rig", "children": roots }));
         writer.add_root(root);

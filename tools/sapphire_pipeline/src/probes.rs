@@ -129,7 +129,8 @@ pub const IMPORTER: Stage = Stage { name: "probe grid document", version: 1 };
 /// 5: placed meshes turn through `sapphire_math::det` (M4 C3).
 /// 6: the box grows a cell or two on each face that lookups of geometry inside it come within a
 /// cell of, and each probe's and surfel's rays turn by its place, not its index in a list (M6 E3a).
-pub const COOKER: Stage = Stage { name: "sprobe bake", version: 6 };
+/// 7: include procedural surface colours in the light bake.
+pub const COOKER: Stage = Stage { name: "sprobe bake", version: 7 };
 
 /// What a probe grid source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".probes.ron";
@@ -300,6 +301,12 @@ pub enum ProbeCookError {
         path: PathBuf,
         #[source]
         source: Box<DocumentError>,
+    },
+    #[error("procedural map {} doesn't read", path.display())]
+    Procedural {
+        path: PathBuf,
+        #[source]
+        source: Box<crate::procedural::ProceduralError>,
     },
     #[error("color map {} doesn't decode", path.display())]
     Image {
@@ -568,7 +575,8 @@ fn material_ids(mesh: &Mesh) -> MaterialIds {
     if !mesh.streams.foliage.is_empty() && mesh.skin.is_none() && mesh.morph_targets.is_empty() {
         for submesh in &mesh.lods[0].submeshes {
             if submesh.index_count > 0
-                && let SlotMaterial::Asset(id) = mesh.materials[submesh.material as usize].material
+                && let Some(slot) = mesh.materials.get(submesh.material as usize)
+                && let SlotMaterial::Asset(id) = slot.material
             {
                 field.push(id);
             }
@@ -587,6 +595,7 @@ pub fn scene<'a>(
     let mut scene = BakeScene::default();
     // Material assets met so far, each with its index in the scene's materials (none: left out).
     let mut known: Vec<(AssetId, Option<u32>)> = Vec::new();
+    let mut means = BTreeMap::new();
     for &PlacedMesh { mesh, rotation, translation, scale } in placed {
         let (path, _) = cooked_mesh(mesh, input)?;
         let mesh = read_mesh(path)?;
@@ -614,7 +623,7 @@ pub fn scene<'a>(
                         slots.push(index);
                         continue;
                     }
-                    None => bake_material(*id, input)?,
+                    None => bake_material(*id, input, &mut means)?,
                 },
                 // The importer's own materials: a mid grey, but for a fog card.
                 SlotMaterial::Embedded(material) => {
@@ -665,6 +674,7 @@ pub fn scene<'a>(
 fn bake_material<'a>(
     id: AssetId,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+    means: &mut BTreeMap<AssetId, Vec3>,
 ) -> Result<Option<(BakeMaterial, Option<Cutout>)>, ProbeCookError> {
     let Some(source) = input(id) else {
         return Ok(Some((BakeMaterial::default(), None)));
@@ -681,8 +691,8 @@ fn bake_material<'a>(
             let base = Vec3::from_slice(&material.base_color[..3]);
             let emission = Vec3::from(material.emission);
             let material = BakeMaterial {
-                albedo: base * mean_color(material.base_color_map, input)?,
-                emission: emission * mean_color(material.emission_map, input)?,
+                albedo: base * mean_color(material.base_color_map, input, means)?,
+                emission: emission * mean_color(material.emission_map, input, means)?,
                 emission_steady: material.emission_steady,
                 wrap: material.wrap,
                 shadow_tint: Vec3::from(material.shadow_tint),
@@ -692,7 +702,7 @@ fn bake_material<'a>(
         }
         AnyMaterialDocument::AnimeCharacter(material) => {
             let base = Vec3::from_slice(&material.base_color[..3]);
-            let albedo = base * mean_color(material.base_color_map, input)?;
+            let albedo = base * mean_color(material.base_color_map, input, means)?;
             Some((BakeMaterial { albedo, ..BakeMaterial::default() }, None))
         }
         AnyMaterialDocument::Foliage(material) => foliage_material(&material, input)?,
@@ -722,7 +732,7 @@ fn foliage_material<'a>(
         ..BakeMaterial::default()
     };
     let alpha = material.base_color[3];
-    let Some(map) = color_map(material.base_color_map, input)? else {
+    let Some(map) = color_map(material.base_color_map, input, None)? else {
         // Without a map the base color's alpha covers every point or none.
         return Ok((!tested || alpha >= material.alpha_cutoff).then(|| (lit(Vec3::ONE), None)));
     };
@@ -744,15 +754,17 @@ fn foliage_material<'a>(
 /// Slots of other families, or that nothing reads, draw nothing in an impostor.
 pub(crate) fn impostor_scene<'a>(
     mesh: AssetId,
+    cook: Cook,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
 ) -> Result<(ImpostorScene, Frame), ProbeCookError> {
     let (path, _) = cooked_mesh(mesh, input)?;
     let mesh = read_mesh(path)?;
     let mut scene = ImpostorScene::default();
+    let mut maps = BTreeMap::new();
     let mut slots = Vec::with_capacity(mesh.materials.len());
     for slot in &mesh.materials {
         let material = match slot.material {
-            SlotMaterial::Asset(id) => impostor_material(id, input)?,
+            SlotMaterial::Asset(id) => impostor_material(id, input, cook, &mut maps)?,
             SlotMaterial::Embedded(_) => None,
         };
         slots.push(material.map(|material| {
@@ -792,20 +804,32 @@ pub(crate) fn impostor_scene<'a>(
 }
 
 /// A foliage material as an impostor's atlas reads it (M6 W16), with its base color map's texels where it has
-/// one that is an image source; `None` for a material of another family, or one the input doesn't have.
+/// one that is an image or procedural surface; `None` for a material of another family, or one the input doesn't have.
 ///
 /// It bakes untinted: a plant's palette tint (M6 G4b) multiplies the atlas's albedo in `fs_foliage_impostor` as it
 /// does its last level's, so the bake never reads the palettes.
 fn impostor_material<'a>(
     id: AssetId,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+    cook: Cook,
+    maps: &mut BTreeMap<AssetId, Option<ImpostorMap>>,
 ) -> Result<Option<ImpostorMaterial>, ProbeCookError> {
     let Some(material) = foliage_document(id, input)? else { return Ok(None) };
-    let map = color_map(material.base_color_map, input)?.map(|map| ImpostorMap {
-        width: map.width,
-        height: map.height,
-        texels: map.color.iter().zip(&map.alpha).map(|(&[r, g, b], &a)| [r, g, b, a]).collect(),
-    });
+    let map = if let Some(id) = material.base_color_map {
+        let map = match maps.entry(id) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(entry) => {
+                entry.insert(color_map(Some(id), input, Some(cook))?.map(|map| ImpostorMap {
+                    width: map.width,
+                    height: map.height,
+                    texels: map.color.into_iter().zip(map.alpha).map(|([r, g, b], a)| [r, g, b, a]).collect(),
+                }))
+            }
+        };
+        map.clone()
+    } else {
+        None
+    };
     let [r, g, b] = material.gradient.root;
     Ok(Some(ImpostorMaterial {
         base_color: Vec4::from(material.base_color),
@@ -881,33 +905,66 @@ impl ColorMap {
     }
 }
 
-/// The mean linear color of a color map, or white without one (or for a map that isn't an
-/// image source, such as a generated one).
+/// Shared maps contribute one linear mean to the whole scene.
 fn mean_color<'a>(
     map: Option<AssetId>,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+    means: &mut BTreeMap<AssetId, Vec3>,
 ) -> Result<Vec3, ProbeCookError> {
-    Ok(color_map(map, input)?.map_or(Vec3::ONE, |map| map.mean(|_| true)))
+    let Some(id) = map else { return Ok(Vec3::ONE) };
+    match means.entry(id) {
+        Entry::Occupied(known) => Ok(*known.get()),
+        Entry::Vacant(entry) => {
+            let mean = color_map(map, input, None)?.map_or(Vec3::ONE, |map| map.mean(|_| true));
+            Ok(*entry.insert(mean))
+        }
+    }
 }
 
-/// A color map's texels, from its image source; `None` without a map or for a map that isn't
-/// an image source.
+/// A map's linear texels. A lighting bake only needs a representative mean of a procedural
+/// surface (as for terrain). An impostor samples at UVs and needs the cook's actual top level.
 fn color_map<'a>(
     map: Option<AssetId>,
     input: &impl Fn(AssetId) -> Option<ProbeInput<'a>>,
+    impostor: Option<Cook>,
 ) -> Result<Option<ColorMap>, ProbeCookError> {
     let Some(texture) = map.and_then(input) else {
         return Ok(None);
     };
-    let ImportSettings::Texture(settings) = texture.settings else {
-        return Ok(None);
-    };
     let path = texture.source;
-    let bytes = (texture.files.bytes(path))
-        .map_err(|source| ProbeCookError::Read { path: path.to_owned(), source })?;
-    let image = texture::import(path, &bytes, settings)
-        .map_err(|source| ProbeCookError::Image { path: path.to_owned(), source: Box::new(source) })?;
-    let peak = settings.class.peak();
+    let bytes =
+        || texture.files.bytes(path).map_err(|source| ProbeCookError::Read { path: path.to_owned(), source });
+    let error = |source| ProbeCookError::Image { path: path.to_owned(), source: Box::new(source) };
+    let (image, peak) = match texture.settings {
+        ImportSettings::Texture(settings) => {
+            (texture::import(path, &bytes()?, settings).map_err(error)?, settings.class.peak())
+        }
+        ImportSettings::ProceduralTexture(settings)
+            if settings.map == crate::procedural::SurfaceMap::Color =>
+        {
+            let mut surface = crate::procedural::ProceduralTexture::read(&bytes()?).map_err(|source| {
+                ProbeCookError::Procedural { path: path.to_owned(), source: Box::new(source) }
+            })?;
+            if impostor.is_none() {
+                surface.size = surface.size.min(128);
+            }
+            let mut image = surface.rasterize(settings.map);
+            if let Some(cook) = impostor {
+                use crate::texture::mips::{Level, MipFilter, downsample};
+                let (width, height) =
+                    texture::cooked_size(&settings.texture(), cook, image.width, image.height)
+                        .map_err(error)?;
+                if width != image.width {
+                    let level = Level { width: image.width, height: image.height, pixels: image.pixels };
+                    image.pixels = downsample(&level, width, height, MipFilter::Color).pixels;
+                    image.width = width;
+                    image.height = height;
+                }
+            }
+            (image, 1.0)
+        }
+        _ => return Ok(None),
+    };
     let mut color = Vec::with_capacity(image.pixels.len());
     let mut alpha = Vec::with_capacity(image.pixels.len());
     for [r, g, b, a] in image.pixels {

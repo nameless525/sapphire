@@ -4287,7 +4287,7 @@ impl LastImpostor {
         // Before the cast, so two kinds' maps are never held at once.
         *self.0.borrow_mut() = None;
         let (scene, frame) =
-            probes::impostor_scene(mesh, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
+            probes::impostor_scene(mesh, cook, &|id| assets.probe_input(id)).map_err(probe_error(path))?;
         let mut atlas = bake::foliage::impostor::bake(&scene, frame, foliage::atlas_size(cook));
         drop(scene);
         let mut cook_map = |map: foliage::AtlasMap| {

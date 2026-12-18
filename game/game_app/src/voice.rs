@@ -26,8 +26,8 @@ pub(crate) struct VoiceFollow {
     wanted: bool,
     /// Its pack on its way from the build's host, a frame at a time.
     fetch: Option<GroupFetch>,
-    /// Its pack's files on their way out.
-    deleting: Option<GroupDelete>,
+    /// The language at the start of a delete, which can outlast a change of selection.
+    deleting: Option<(String, GroupDelete)>,
     /// Its lines on their way to the mixer: loading, then decoding.
     load: Option<VoiceLoad>,
     /// Whether the player pressed its row to fetch it, since it was chosen.
@@ -337,7 +337,7 @@ impl VoiceFollow {
         let unmount = || audio.remove_voice_language(&language, content).map(|_| ());
         let start = || patches.start_delete(&voice_group(&language));
         match delete_language(&mut self.load, &language, unmount, start) {
-            Ok(started) => self.deleting_or_back(started),
+            Ok(started) => self.deleting_or_back(language, started),
             Err(error) => {
                 tracing::warn!(target: LOG_TARGET, %error, %language, "the voice language's pack stays")
             }
@@ -346,17 +346,29 @@ impl VoiceFollow {
 
     /// After the unmount: the delete runs on its thread, or, if its thread couldn't start (logged), the pack stays
     /// held, so its lines and its mount come back at the next frame and the row reads Held still.
-    fn deleting_or_back(&mut self, deleting: Option<GroupDelete>) {
+    fn deleting_or_back(&mut self, language: String, deleting: Option<GroupDelete>) {
         self.wanted = deleting.is_none() && matches!(self.pack, VoicePack::Held { .. });
-        self.deleting = deleting;
+        self.deleting = deleting.map(|task| (language, task));
+    }
+
+    /// Report the result for the requested language and refresh the row for the current selection.
+    fn poll_delete(&mut self, patches: &mut Patches) -> Option<(String, Result<usize, String>)> {
+        let (_, task) = self.deleting.as_mut()?;
+        let result = patches.finish_delete(task)?;
+        let (language, _) = self.deleting.take()?;
+        self.pack = pack_of(Some(patches), &self.language);
+        if self.language == language {
+            // A pack that stays is still held. Put its lines back on the next frame.
+            self.wanted = matches!(self.pack, VoicePack::Held { .. });
+            self.confirmed = false;
+        }
+        Some((language, result))
     }
 
     /// A delete polled: once its files are gone, or it failed, the content follows and the row reads the install.
     fn follow_delete(&mut self, patches: Option<&mut Patches>, stage: &mut Stage<GameShow>) {
-        let (Some(patches), Some(deleting)) = (patches, &mut self.deleting) else { return };
-        let Some(deleted) = patches.finish_delete(deleting) else { return };
-        self.deleting = None;
-        let language = &self.language;
+        let Some(patches) = patches else { return };
+        let Some((language, deleted)) = self.poll_delete(patches) else { return };
         match deleted {
             Ok(removed) => {
                 tracing::info!(target: LOG_TARGET, %language, removed, "the voice language's pack deleted")
@@ -366,11 +378,6 @@ impl VoiceFollow {
             }
         }
         stage.content.follow_content(patches.host().content());
-        self.pack = pack_of(Some(patches), language);
-        // A pack that stays is still held: its lines join the mixer again at the next frame, so the row and the
-        // voice agree.
-        self.wanted = matches!(self.pack, VoicePack::Held { .. });
-        self.confirmed = false;
     }
 }
 
@@ -639,9 +646,49 @@ mod tests {
         voice.stood("ja", Some(&patches));
         voice.wanted = true;
         assert!(voice.moves_on(), "nothing on its way");
-        voice.deleting = patches.start_delete(&voice_group("ja"));
+        voice.deleting_or_back("ja".to_owned(), patches.start_delete(&voice_group("ja")));
         assert!(voice.deleting.is_some(), "the delete's thread started");
         assert!(!voice.moves_on(), "a delete running holds the reads back");
+    }
+
+    #[test]
+    fn a_completed_delete_names_the_requested_language_and_shows_the_selected_one() {
+        for fail in [false, true] {
+            let (dir, mut patches) = without_japanese("delete-choice", None, Vec::new());
+            let pack = &release(0, Vec::new()).packs[0];
+            let path = dir.0.join("patch/installed").join(sapphire_patch::pack_path(&pack.header_hash));
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("packs");
+            std::fs::File::create(&path).expect("pack").set_len(pack.size).expect("size");
+            let mut voice = VoiceFollow::default();
+            voice.stood("ja", Some(&patches));
+            assert!(matches!(voice.pack, VoicePack::Held { .. }));
+            if fail {
+                std::fs::remove_file(&path).expect("replace");
+                std::fs::create_dir(&path).expect("a directory can't be unlinked as a pack");
+            }
+            let target = voice.language.clone();
+            let task = patches.start_delete(&voice_group(&target));
+            assert!(task.is_some());
+            voice.deleting_or_back(target, task);
+            voice.choose("en", Some(&patches), None);
+            let waited = Stopwatch::start();
+            let (language, result) = loop {
+                if let Some(done) = voice.poll_delete(&mut patches) {
+                    break done;
+                }
+                assert!(waited.elapsed() < Duration::from_secs(30), "still deleting");
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            assert_eq!(language, "ja");
+            if fail {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result, Ok(1));
+                assert!(!path.exists());
+            }
+            assert_eq!((voice.mounted(), voice.pack, voice.wanted), ("en", VoicePack::BuiltIn, false));
+            assert!(voice.moves_on());
+        }
     }
 
     /// A delete whose thread can't start puts the lines and the mount back: the row reads Held, and the next frame
@@ -650,7 +697,7 @@ mod tests {
     fn a_delete_that_cant_start_puts_the_language_back() {
         let held = VoicePack::Held { megabytes: 48 };
         let mut voice = VoiceFollow { language: "ja".to_owned(), pack: held, ..VoiceFollow::default() };
-        voice.deleting_or_back(None);
+        voice.deleting_or_back("ja".to_owned(), None);
         assert_eq!((voice.pack, voice.wanted, voice.deleting.is_none()), (held, true, true));
         assert_eq!(voice.mounted(), "ja");
     }

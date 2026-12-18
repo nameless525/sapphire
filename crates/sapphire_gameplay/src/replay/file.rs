@@ -54,6 +54,7 @@ const ZONE_FORMAT_VERSION: u32 = 4;
 pub(super) struct Identity {
     pub configured: bool,
     pub lock_on_level: bool,
+    pub exact_timing: bool,
     pub cast: u64,
     pub tuning: Vec<u64>,
 }
@@ -497,7 +498,7 @@ impl Cursor {
 /// | 4 | the tick count, at most [`MAX_TICKS`] |
 /// | 1 | the scenario name's length |
 /// | n | the scenario's name: `a-z`, `0-9`, `-`, `_` |
-/// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (bit 0 configured, bit 1 lock-on level) |
+/// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (bit 0 configured, bit 1 lock-on level, bit 2 exact timing) |
 /// | 8 | version 5 only: cast digest |
 /// | 4 | how many commands (layouts 2 to 4, never 0 in 2) |
 /// | 9 each | a command: its tick, 1 byte for its kind, 4 for its argument (likewise) |
@@ -608,7 +609,7 @@ impl Replay {
         let (version, mut identity) = if version == FORMAT_VERSION {
             let layout = reader.u32("the replay section layout")?;
             let [setup] = reader.array("the replay setup")?;
-            if !(PLAIN_FORMAT_VERSION..=ZONE_FORMAT_VERSION).contains(&layout) || setup > 3 {
+            if !(PLAIN_FORMAT_VERSION..=ZONE_FORMAT_VERSION).contains(&layout) || setup > 7 {
                 return Err(ReplayError::BadSetup);
             }
             let cast = reader.u64("the cast digest")?;
@@ -617,6 +618,7 @@ impl Replay {
                 Some(Identity {
                     configured: setup & 1 != 0,
                     lock_on_level: setup & 2 != 0,
+                    exact_timing: setup & 4 != 0,
                     cast,
                     tuning: Vec::new(),
                 }),
@@ -680,7 +682,11 @@ impl Replay {
         out.extend_from_slice(self.scenario.as_bytes());
         if let Some(identity) = &self.identity {
             out.extend_from_slice(&version.to_le_bytes());
-            out.push(u8::from(identity.configured) | (u8::from(identity.lock_on_level) << 1));
+            out.push(
+                u8::from(identity.configured)
+                    | (u8::from(identity.lock_on_level) << 1)
+                    | (u8::from(identity.exact_timing) << 2),
+            );
             out.extend_from_slice(&identity.cast.to_le_bytes());
         }
         if version != PLAIN_FORMAT_VERSION {
@@ -739,6 +745,12 @@ impl Replay {
     #[must_use]
     pub fn lock_on_level(&self) -> bool {
         self.identity.as_ref().is_some_and(|identity| identity.lock_on_level)
+    }
+
+    /// Whether mid-step rises and small rotational sweeps use the corrected timing.
+    #[must_use]
+    pub fn exact_timing(&self) -> bool {
+        self.identity.as_ref().is_some_and(|identity| identity.exact_timing)
     }
 
     /// The hash of the move data it was recorded against.
@@ -944,6 +956,12 @@ impl Recorder {
         Ok(())
     }
 
+    pub(super) fn record_exact_timing(&mut self) {
+        if let Some(identity) = &mut self.replay.identity {
+            identity.exact_timing = true;
+        }
+    }
+
     pub(super) fn record_lock_on_level(&mut self) {
         if let Some(identity) = &mut self.replay.identity {
             identity.lock_on_level = true;
@@ -956,6 +974,7 @@ impl Recorder {
         self.replay.identity = Some(Identity {
             configured,
             lock_on_level: false,
+            exact_timing: false,
             cast,
             tuning: Vec::with_capacity(COMMANDS_RESERVED),
         });
@@ -1092,6 +1111,28 @@ mod tests {
             assert!(!is_valid_name(name), "{name:?}");
         }
         assert!(!is_valid_name(&"a".repeat(MAX_NAME_LEN + 1)));
+    }
+
+    #[test]
+    fn exact_timing_is_independent_of_the_camera_and_setup_bits() {
+        for exact in [false, true] {
+            for level in [false, true] {
+                let mut recorder = Recorder::new("s", SimConfig::default(), 0).unwrap();
+                recorder.set_identity(1, 2, true);
+                if exact {
+                    recorder.record_exact_timing();
+                }
+                if level {
+                    recorder.record_lock_on_level();
+                }
+                recorder.push(&TickActions::NEUTRAL).unwrap();
+                let replay = recorder.finish();
+                let read = Replay::decode(&replay.encode()).unwrap();
+                assert_eq!(read, replay);
+                assert_eq!(read.exact_timing(), exact);
+                assert_eq!(read.lock_on_level(), level);
+            }
+        }
     }
 
     /// A return to a checkpoint (M3 B4) is a command of its own kind beside a timeline's, in the same

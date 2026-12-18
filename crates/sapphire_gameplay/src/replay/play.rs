@@ -533,6 +533,7 @@ impl Recording {
         sim.start_with_flags(&start.flags)?;
         let tables = sim.tables_hash();
         recorder.set_identity(tables, cast_digest(scenario, &cast), plain != tables);
+        recorder.record_exact_timing();
         recorder.start_with_flags(sim.flags());
         Ok(Self {
             tracked: Tracked::new(sim, MAX_TICKS),

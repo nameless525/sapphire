@@ -528,6 +528,71 @@ fn a_patch_whose_install_cant_fit_is_refused_before_it_is_fetched() {
     assert_starts_on(&app.open(), &app.shipped, &second, 2);
 }
 
+#[test]
+fn duplicate_files_cross_once_and_repair_requires_room_for_one_copy() {
+    let dir = TestDir::new("file_repair");
+    let first = first_release();
+    let app = App::new(&dir, &first);
+    let mut next = first.clone();
+    let paths = ["documents/ui/menus.ron", "documents/ui/alias.ron"];
+    for path in paths {
+        next.files.insert(path.to_owned(), (b"new".to_vec(), true));
+    }
+    let host = Host::start(next.host(&next.signed(2, EXPIRES, TRUSTED)));
+    for _ in 0..2 {
+        app.download(&host, None, Some(DISK_RESERVE + 6)).unwrap();
+    }
+    assert_eq!(fetches(&host.log()).len(), 1);
+    let target = app.root.join(sapphire_patch::file_path(blake3::hash(b"new").as_bytes()));
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    for len in 0..=3 {
+        fs::write(&target, vec![0; len]).unwrap();
+        let error =
+            app.open().install_with(&app.staging, NOW, APP_BUILD, &mut Cramped(DISK_RESERVE)).unwrap_err();
+        assert!(matches!(error, InstallError::NoRoom { needed: 3, .. }));
+        assert_eq!(fs::metadata(&target).unwrap().len(), len as u64);
+    }
+    app.open().install_with(&app.staging, NOW, APP_BUILD, &mut Cramped(DISK_RESERVE + 3)).unwrap();
+    for path in paths {
+        assert_eq!(app.open().file(path), Some(Location::Patched(target.clone())));
+    }
+    assert_eq!(fs::read(target).unwrap(), b"new");
+}
+
+#[test]
+fn failed_assembly_and_a_killed_writers_part_do_not_block_retry() {
+    struct FailedSync;
+    impl ReplaceSteps for FailedSync {
+        fn sync_temp(&mut self, _: &File) -> io::Result<()> {
+            Err(io::Error::other("failed sync"))
+        }
+    }
+    impl InstallSteps for FailedSync {
+        fn sync_part(&mut self, part: &File) -> io::Result<()> {
+            self.sync_temp(part)
+        }
+    }
+
+    struct Retry(u64);
+    impl ReplaceSteps for Retry {}
+    impl InstallSteps for Retry {
+        fn free_space(&mut self, dir: &Path) -> io::Result<u64> {
+            Ok(self.0 - u64::from(dir.join("abandoned.spack.part").exists()))
+        }
+    }
+
+    let dir = TestDir::new("retry_space");
+    let (first, next) = (first_release(), second_release());
+    let app = App::new(&dir, &first);
+    stage(&app.staging, &first, &next, 2);
+    assert!(app.open().install_with(&app.staging, NOW, APP_BUILD, &mut FailedSync).is_err());
+    assert!(!listing(&app.root).iter().any(|name| name.ends_with(".part")));
+    fs::write(app.root.join("packs/abandoned.spack.part"), [0]).unwrap();
+    let needed = app.open().bytes_to_install(&next.manifest(2, EXPIRES));
+    app.open().install_with(&app.staging, NOW, APP_BUILD, &mut Retry(needed + DISK_RESERVE)).unwrap();
+    assert_starts_on(&app.open(), &app.shipped, &next, 2);
+}
+
 /// How a fault meets a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Fault {
@@ -1507,6 +1572,10 @@ fn the_room_check_refuses_a_group_that_wont_fit() {
     assert!(staged_hashes(&app.staging).0.is_empty(), "no block staged");
 
     assert!(matches!(app.download(&host, Some(GROUP), None), Ok(Outcome::Staged(_))));
+    let Some(Location::Patched(part)) = app.open().pack("vo_ja.1") else { panic!("a patched part") };
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, [0]).unwrap();
+    assert_eq!(app.open().group_bytes_to_install(GROUP), Some(size));
     let error = app
         .open()
         .install_group_with(&app.staging, GROUP, &mut Cramped(DISK_RESERVE + size - 1))

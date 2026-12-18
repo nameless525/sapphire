@@ -489,13 +489,9 @@ impl<S: Shipped> Installation<S> {
             return Err(InstallError::NotPatchable { version: next.version, path: path.to_owned() });
         }
         let installed = self.installed()?;
-        // The packs dir exists: the lock made it.
         let needed = self.bytes_to_install(&next);
-        let packs = self.root().join(PACKS);
-        let free = steps.free_space(&packs).map_err(|source| InstallError::Io { path: packs, source })?;
-        if needed.saturating_add(DISK_RESERVE) > free {
-            return Err(InstallError::NoRoom { version: next.version, needed, free });
-        }
+        let budget = Budget { version: next.version, group: None, needed, written: 0 };
+        budget.check(self.root(), steps)?;
         tracing::info!(target: "sapphire::patch", from, to = next.version, needed, "installing a release");
 
         // An optional group goes along only if the install holds it (M6 U13b): one it doesn't is fetched whole when
@@ -517,6 +513,7 @@ impl<S: Shipped> Installation<S> {
             installation: self,
             installed: &installed,
             staging: &staging,
+            budget,
             readers: PackReaders::default(),
             clones: true,
             committed,
@@ -603,17 +600,15 @@ impl<S: Shipped> Installation<S> {
         }
         let needed = self.layout.group_bytes_to_install(current, group);
         let packs = self.root().join(PACKS);
-        let free =
-            steps.free_space(&packs).map_err(|source| InstallError::Io { path: packs.clone(), source })?;
-        if needed.saturating_add(DISK_RESERVE) > free {
-            return Err(InstallError::NoRoomForGroup { group: group.to_owned(), needed, free });
-        }
+        let budget = Budget { version: current.version, group: Some(group), needed, written: 0 };
+        budget.check(self.root(), steps)?;
         tracing::info!(target: "sapphire::patch", group, version = current.version, needed, "installing a group");
         let installed = self.installed()?;
         let mut assembler = Assembler {
             installation: self,
             installed: &installed,
             staging: &staging,
+            budget,
             readers: PackReaders::default(),
             clones: true,
             committed: false,
@@ -624,7 +619,7 @@ impl<S: Shipped> Installation<S> {
         steps.sync_dir(&packs).map_err(|source| InstallError::Io { path: packs, source })?;
         tracing::info!(target: "sapphire::patch", group, "group installed");
         clear(&staging, steps);
-        Ok(GroupOutcome::Installed { group: group.to_owned(), written: needed })
+        Ok(GroupOutcome::Installed { group: group.to_owned(), written: assembler.budget.written })
     }
 
     /// Deletes the current release's optional group `name` (M6 U13b): each of its packs installed under the root
@@ -957,12 +952,69 @@ impl Layout {
 
 /// The bytes of those of `placed` not in place under the root.
 fn not_in_place(placed: impl Iterator<Item = (Location, u64)>) -> u64 {
+    let mut seen = HashSet::new();
     placed
-        .filter_map(|(location, size)| match location {
-            Location::Patched(path) if !path.exists() => Some(size),
-            _ => None,
+        .filter_map(|(location, size)| {
+            let Location::Patched(path) = location else { return None };
+            (!at_size(&path, size) && seen.insert(path)).then_some(size)
         })
         .sum()
+}
+
+fn at_size(path: &Path, size: u64) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.len() == size)
+}
+
+/// The estimate credits complete destinations. If verification later finds
+/// corruption at the expected length, reserve the replacement before writing.
+struct Budget<'a> {
+    version: u64,
+    group: Option<&'a str>,
+    needed: u64,
+    written: u64,
+}
+
+impl Budget<'_> {
+    fn check(&self, root: &Path, steps: &mut impl InstallSteps) -> Result<(), InstallError> {
+        let packs = root.join(PACKS);
+        let needed = self.needed.saturating_sub(self.written);
+        let free_space = |steps: &mut dyn InstallSteps| {
+            steps.free_space(&packs).map_err(|source| InstallError::Io { path: packs.clone(), source })
+        };
+        let mut free = free_space(steps)?;
+        if needed.saturating_add(DISK_RESERVE) > free {
+            // A killed writer couldn't run its cleanup. Only the installer
+            // holding this root's lock may reclaim those partial files.
+            for dir in [PACKS, FILES] {
+                let dir = root.join(dir);
+                let entries =
+                    fs::read_dir(&dir).map_err(|source| InstallError::Io { path: dir.clone(), source })?;
+                for entry in entries {
+                    let path = entry.map_err(|source| InstallError::Io { path: dir.clone(), source })?.path();
+                    if path.extension().is_some_and(|ext| ext == PART) {
+                        steps.remove(&path).map_err(|source| InstallError::Io { path, source })?;
+                    }
+                }
+            }
+            free = free_space(steps)?;
+        }
+        if needed.saturating_add(DISK_RESERVE) > free {
+            return Err(match self.group {
+                Some(group) => InstallError::NoRoomForGroup { group: group.to_owned(), needed, free },
+                None => InstallError::NoRoom { version: self.version, needed, free },
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Declared before opening the file so it is closed before cleanup on error.
+struct PartialFile(PathBuf);
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// Clears what was staged once it's installed, or was already. A failure here leaves the install as it is:
@@ -1040,6 +1092,7 @@ struct Assembler<'a, S: Shipped> {
     installation: &'a Installation<S>,
     installed: &'a Installed,
     staging: &'a Staging,
+    budget: Budget<'a>,
     readers: PackReaders<S>,
     /// Whether a part may still be cloned: off for the rest of the install once a clone failed for a reason other
     /// than the disk's (M6 K2b), so it warns once and assembles from then on.
@@ -1116,15 +1169,19 @@ impl<S: Shipped> Assembler<'_, S> {
             if verify_pack(&target, pack, None).map_err(io_error(&target))? {
                 return Ok(());
             }
-            steps.remove(&target).map_err(io_error(&target))?;
+            if at_size(&target, pack.size) {
+                self.budget.needed += pack.size;
+                self.budget.check(installation.root(), steps)?;
+            }
         }
 
         let (tables, toc) = self.tables(pack)?;
-        let part = target.with_added_extension(PART);
+        let partial = PartialFile(target.with_added_extension(PART));
+        let part = &partial.0;
         // A killed install's: assembly truncates it, and a clone can't be made over it.
-        remove_part(&part)?;
+        remove_part(part)?;
         let cloned = match self.base(pack, &toc).filter(|_| self.clones) {
-            Some(base) => match steps.clone_file(&base.path, &part) {
+            Some(base) => match steps.clone_file(&base.path, part) {
                 Ok(()) => Some(base),
                 // A clone only spares writes: whatever stops it, the part is assembled whole instead.
                 Err(error) => {
@@ -1133,17 +1190,17 @@ impl<S: Shipped> Assembler<'_, S> {
                             "a part couldn't be cloned; this install assembles its parts whole");
                         self.clones = false;
                     }
-                    remove_part(&part)?;
+                    remove_part(part)?;
                     None
                 }
             },
             None => None,
         };
         let (written, file) = match &cloned {
-            Some(base) => self.write_over(&part, pack, &tables, &toc, base, steps)?,
-            None => self.assemble(&part, pack, &tables, &toc, steps)?,
+            Some(base) => self.write_over(part, pack, &tables, &toc, base, steps)?,
+            None => self.assemble(part, pack, &tables, &toc, steps)?,
         };
-        self.sync(&file, &target, steps).map_err(io_error(&part))?;
+        self.sync(&file, &target, steps).map_err(io_error(part))?;
         drop(file);
         tracing::debug!(
             target: "sapphire::patch",
@@ -1154,10 +1211,12 @@ impl<S: Shipped> Assembler<'_, S> {
             "a pack's part is written"
         );
         let kept = cloned.map(|base| base.blocks);
-        if !verify_pack(&part, pack, kept.as_ref()).map_err(io_error(&part))? {
+        if !verify_pack(part, pack, kept.as_ref()).map_err(io_error(part))? {
             return Err(InstallError::NotWhole { pack: pack.name.clone() });
         }
-        steps.rename(&part, &target).map_err(io_error(&target))
+        steps.rename(part, &target).map_err(io_error(&target))?;
+        self.budget.written += pack.size;
+        Ok(())
     }
 
     /// Assembles `pack` whole into a new file at `part`: its tables, then each block, kept ones read from the
@@ -1320,30 +1379,38 @@ impl<S: Shipped> Assembler<'_, S> {
             |bytes: &[u8]| bytes.len() as u64 == file.size && *blake3::hash(bytes).as_bytes() == file.hash;
         match fs::read(&target) {
             Ok(bytes) if whole(&bytes) => return Ok(()),
-            Ok(_) => steps.remove(&target).map_err(io_error(&target))?,
+            Ok(bytes) if bytes.len() as u64 == file.size => {
+                self.budget.needed += file.size;
+                self.budget.check(installation.root(), steps)?;
+            }
+            Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(source) => return Err(InstallError::Io { path: target, source }),
         }
         let bytes = self.file_bytes(file).filter(|bytes| whole(bytes)).ok_or_else(|| {
             InstallError::Unavailable { what: format!("{} ({} bytes)", file.path, file.size) }
         })?;
-        let part = target.with_added_extension(PART);
-        let mut written = File::create(&part).map_err(io_error(&part))?;
-        steps.write_temp(&mut written, &bytes).map_err(io_error(&part))?;
-        self.sync(&written, &target, steps).map_err(io_error(&part))?;
+        let partial = PartialFile(target.with_added_extension(PART));
+        let part = &partial.0;
+        let mut written = File::create(part).map_err(io_error(part))?;
+        steps.write_temp(&mut written, &bytes).map_err(io_error(part))?;
+        self.sync(&written, &target, steps).map_err(io_error(part))?;
         drop(written);
-        if !fs::read(&part).is_ok_and(|bytes| whole(&bytes)) {
+        if !fs::read(part).is_ok_and(|bytes| whole(&bytes)) {
             return Err(InstallError::Unavailable { what: file.path.clone() });
         }
-        steps.rename(&part, &target).map_err(io_error(&target))
+        steps.rename(part, &target).map_err(io_error(&target))?;
+        self.budget.written += file.size;
+        Ok(())
     }
 
     /// A pack's tables, the bytes before its data: from a current pack of the same header hash, or staged.
     fn tables(&mut self, pack: &ReleasedPack) -> Result<(Vec<u8>, Toc), InstallError> {
         let installation = self.installation;
         let current = installation.current();
-        let same =
-            current.packs.iter().find(|held| held.header_hash == pack.header_hash && held.size == pack.size);
+        let same = current.packs.iter().find(|held| {
+            self.installed.holds_pack(held) && held.header_hash == pack.header_hash && held.size == pack.size
+        });
         if let Some(held) = same
             && let Some(read) = self.read_tables(held, &installation.pack_location(held))
         {

@@ -140,14 +140,14 @@ impl Plan {
             .filter(|pack| installed.holds_pack(pack))
             .map(|pack| pack.header_hash)
             .collect();
-        let held_files: HashSet<[u8; 32]> = current.files.iter().map(|file| file.hash).collect();
+        let mut seen_files: HashSet<[u8; 32]> = current.files.iter().map(|file| file.hash).collect();
         let packs = next
             .packs
             .iter()
             .filter(|pack| installed.holds_pack(pack) && !held_packs.contains(&pack.header_hash))
             .cloned()
             .collect();
-        let files = next.files.iter().filter(|file| !held_files.contains(&file.hash)).cloned().collect();
+        let files = next.files.iter().filter(|file| seen_files.insert(file.hash)).cloned().collect();
         Ok(Self { next, packs, files })
     }
 
@@ -184,7 +184,7 @@ impl Plan {
     }
 
     /// The files outside the packs a download fetches: those the install holds no file of the same blake3
-    /// for, in path order.
+    /// for, once per hash in path order.
     pub fn files(&self) -> &[ReleasedFile] {
         &self.files
     }

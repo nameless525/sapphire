@@ -1289,6 +1289,10 @@ impl GraphPlayer {
             self.layers.follow(&input.locomotion, self.graph.smoothing, dt);
         }
         self.layers.prepare_descent(&input, drawn, &self.graph);
+        // The combat cursor follows the move, which can hold or advance faster than its owner.
+        let previous_move = self.layers.combat.map(|playing| {
+            (self.graph.moves[usize::from(playing.entry)].name, playing.serial, playing.position)
+        });
         let (decay, landing_handoff, takeoff_handoff) = self.settle(&input, drawn, clips);
         self.choose_move_clip();
         let turn_support = turn_support.filter(|&side| {
@@ -1424,7 +1428,18 @@ impl GraphPlayer {
         self.steer_takeoff_arm(now);
         self.hand_over(now);
         if dt > 0.0 {
-            self.fire_events(Moment::at(drawn, phase_then, combat - f64::from(dt)), now_moment, clips);
+            let from = match (previous_move, self.layers.combat) {
+                (Some((name, serial, position)), Some(current))
+                    if current.serial == serial
+                        && self.graph.moves[usize::from(current.entry)].name == name =>
+                {
+                    position
+                }
+                _ => combat - f64::from(dt),
+            };
+            // Only the event visitor needs to know whether this frame spanned entire cycles.
+            let until = Moment::at(now, phase_then + rate * phase_dt, combat);
+            self.fire_events(Moment::at(drawn, phase_then, from), until, clips);
         }
         self.key = Some(Key { revision: self.revision, ..key });
         true
@@ -2352,7 +2367,8 @@ impl GraphPlayer {
     ///
     /// **Once a contact, at any speed and through any hold.** An evaluation sends what the clips it shows
     /// passed from the last pose drawn to this one: each clip's ticks in `[then, now)` on the owner's clock,
-    /// half open, and only when that clock moved (`dt > 0`). So the windows of successive frames tile the clock
+    /// half open (combat uses the move's own interval), and only when that clock moved (`dt > 0`).
+    /// So the windows of successive frames tile the clock
     /// with no gap and no overlap: at 0.5× a contact falls in exactly one of twice as many frames; a frozen
     /// clock (hitstop's `EntityClock` held) evaluates nothing new and sends nothing, and the first frame after
     /// the thaw takes the window from where the hold began, so a contact the hold stood on fires once, then. A
@@ -2517,8 +2533,9 @@ impl GraphPlayer {
                     EventFrom::Clip(name) => {
                         events.is_some_and(|weight| weight >= event.min_weight)
                             && clip.events.iter().any(|found| {
+                                let tick = f32::from(found.tick.to_native());
                                 found.name.as_str() == name
-                                    && crossed(f32::from(found.tick.to_native()), from, to, reads.loops())
+                                    && (reads == Reads::FullLoop || crossed(tick, from, to, reads.loops()))
                             })
                     }
                 };
@@ -2582,7 +2599,8 @@ impl GraphPlayer {
                     let at = |moment: Moment| looped_position(clip, moment.ticks);
                     let mask = layer.mask.map(|mask| &graph.masks[usize::from(mask)]);
                     let weight = Some(layer.weight);
-                    visit(clip, (weight, weight), mask, at(then), at(now), Reads::Loop, None);
+                    let reads = Reads::cycle(clip, false, then, now);
+                    visit(clip, (weight, weight), mask, at(then), at(now), reads, None);
                 }
                 LayerOp::Reactions => {
                     let Some(playing) = layers.reaction else { continue };
@@ -3430,7 +3448,11 @@ impl Layers {
                     }
                 };
                 let weight = Some(layer);
-                let reads = Reads::of(*looping || sync.is_some());
+                let reads = if *looping || sync.is_some() {
+                    Reads::cycle(clip, sync.is_some(), then, now)
+                } else {
+                    Reads::Once
+                };
                 visit(clip, (weight, weight), mask, at(then), at(now), reads, None);
             }
             Motion::Takeoff(shots) | Motion::Touchdown(shots) => {
@@ -3509,7 +3531,7 @@ impl Layers {
                             graph.synced_position(
                                 clip,
                                 space.group,
-                                (moment.phase + sample.phase).rem_euclid(1.0),
+                                (moment.phase.rem_euclid(1.0) + sample.phase).rem_euclid(1.0),
                             )
                         } else {
                             looped_position(clip, moment.ticks)
@@ -3521,7 +3543,8 @@ impl Layers {
                         ahead(foot, marker, own(tick))
                     };
                     let synced = (feet.is_some() && sample.sync).then_some(&feet_at as &dyn Fn(_, _, _) -> _);
-                    visit(clip, (Some(layer * weight), feet), mask, at(then), at(now), Reads::Loop, synced);
+                    let reads = Reads::cycle(clip, sample.sync, then, now);
+                    visit(clip, (Some(layer * weight), feet), mask, at(then), at(now), reads, synced);
                 }
             }
             Motion::Machine(_) => {}
@@ -3691,6 +3714,7 @@ pub fn foot_markers(
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Reads {
     Loop,
+    FullLoop,
     Once,
     Landing,
 }
@@ -3700,8 +3724,14 @@ impl Reads {
         if looping { Self::Loop } else { Self::Once }
     }
 
+    fn cycle(clip: &ArchivedClip, synced: bool, then: Moment, now: Moment) -> Self {
+        let length = clip_ticks(clip);
+        let complete = if synced { now.phase - then.phase >= 1.0 } else { now.ticks - then.ticks >= length };
+        if length > 0.0 && complete { Self::FullLoop } else { Self::Loop }
+    }
+
     fn loops(self) -> bool {
-        self == Self::Loop
+        matches!(self, Self::Loop | Self::FullLoop)
     }
 }
 
@@ -3720,7 +3750,7 @@ fn read_markers(
         if is_marker(marker, Marker::Down) { Marker::Down } else { Marker::Up }
     };
     let start = match reads {
-        Reads::Loop => {
+        Reads::Loop | Reads::FullLoop => {
             track.planted && track.markers.last().is_some_and(|last| kind(&last.marker) == Marker::Up)
         }
         Reads::Landing => track.planted,

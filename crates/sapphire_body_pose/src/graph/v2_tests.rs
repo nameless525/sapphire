@@ -832,6 +832,43 @@ fn footsteps(binding: &Arc<GraphBinding>, humanoid: &Humanoid, move_name: Option
 }
 
 #[test]
+fn move_events_follow_the_moves_actual_interval() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    let layers =
+        format!(r#"{OVER} (name: "combat", plays: Combat((moves: [(move: "kick", clip: "run")]))),"#);
+    let mut player = GraphPlayer::new(feature_binding(&humanoid, &layers), humanoid.pose(), 1);
+    for (frame, position) in [8.0, 10.0, 13.0, 13.0, 11.0, 11.0].into_iter().enumerate() {
+        let input = GraphInput {
+            combat: Some(CombatInput { name: Name::new("kick"), serial: 1, position }),
+            ..walking(frame as f64, 0.0)
+        };
+        player.evaluate(&input, source.as_slice(), 0);
+        assert_eq!(player.sent(Name::new("swish")), frame == 2, "frame {frame}");
+    }
+}
+
+#[test]
+fn a_whole_lap_sends_each_named_event_once() {
+    let humanoid = feature_humanoid();
+    let source = humanoid.source();
+    for synced in [false, true] {
+        let text = features(OVER).replace(
+            r#"(clip: "run", at: (0.0, 5.0))"#,
+            &format!(r#"(clip: "run", at: (0.0, 5.0), sync: {synced})"#),
+        );
+        let graph = humanoid.bind(&feature_program(&text, Target::Presentation));
+        let mut player = GraphPlayer::new(graph, humanoid.pose(), 1);
+        for ticks in [0.0, 30.0, 91.0, 91.0] {
+            let held = player.drawn == Some(ticks);
+            player.evaluate(&walking(ticks, 5.0), source.as_slice(), 0);
+            let count = player.events().iter().filter(|event| event.name == Name::new("swish")).count();
+            assert_eq!(count, usize::from(ticks > 0.0 && !held), "tick {ticks}, synced {synced}");
+        }
+    }
+}
+
+#[test]
 fn matching_layers_keep_independent_foot_histories_and_send_one_plant() {
     let humanoid = feature_humanoid();
     let text = features(r#"(name: "upper", plays: Machine((machine: "upper", weight: 0.5))),"#);

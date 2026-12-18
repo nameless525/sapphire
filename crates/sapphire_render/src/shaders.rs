@@ -1467,11 +1467,22 @@ mod tests {
                 "vs_through_hair",
                 "fs_through_hair",
                 "fs_through_hair_covered",
+                "fs_anime_character_debug",
+                "fs_through_hair_debug",
             ],
         ),
         (
             Program::Environment,
-            &["vs_environment", "fs_environment", "vs_environment_prepass", "fs_environment_prepass"],
+            &[
+                "vs_environment",
+                "fs_environment",
+                "vs_environment_prepass",
+                "fs_environment_prepass",
+                "vs_ice",
+                "vs_ice_equal",
+                "vs_ice_prepass",
+                "fs_ice_prepass",
+            ],
         ),
         (Program::FogCard, &["vs_fog_card", "fs_fog_card"]),
         (
@@ -1484,6 +1495,16 @@ mod tests {
                 "fs_outline_prepass",
                 "vs_outline_prepass_masked",
                 "fs_outline_prepass_masked",
+                "vs_anime_character",
+                "vs_through_hair",
+                "fs_anime_character",
+                "fs_anime_character_covered",
+                "fs_through_hair",
+                "fs_through_hair_covered",
+                "fs_anime_character_debug",
+                "fs_through_hair_debug",
+                "vs_outline_debug",
+                "fs_outline_debug",
             ],
         ),
         (Program::Clusters, &["cs_cluster_lights", "cs_clusters"]),
@@ -1523,6 +1544,18 @@ mod tests {
                 "fs_composite_distorted",
                 "cs_eye_adaptation",
                 "cs_lens_flare",
+                "fs_bloom_up_glare",
+                "fs_inset",
+                "fs_focus_prepare",
+                "fs_focus_gather",
+                "fs_focus_composite",
+                "fs_soft_backdrop",
+                "fs_upscale_edge",
+                "fs_upscale_sharpen",
+                "fs_upscale_sharpen_display",
+                "fs_shaft_mask",
+                "fs_shaft_march",
+                "fs_bloom_up_shafts",
             ],
         ),
         (
@@ -1533,6 +1566,7 @@ mod tests {
                 "cs_temporal_resolve",
                 "cs_temporal_resolve_display",
                 "cs_temporal_resolve_masked",
+                "fs_upscaler_inputs",
             ],
         ),
         (
@@ -1557,6 +1591,13 @@ mod tests {
                 "fs_foliage_caster",
                 "vs_grass_trail",
                 "fs_grass_trail",
+                "vs_foliage_field",
+                "vs_foliage_field_prepass",
+                "vs_foliage_field_caster",
+                "vs_foliage_impostor",
+                "fs_foliage_impostor",
+                "vs_foliage_impostor_prepass",
+                "fs_foliage_impostor_prepass",
             ],
         ),
         (
@@ -1571,6 +1612,7 @@ mod tests {
                 "cs_gtao_depths",
                 "cs_gtao",
                 "cs_gtao_denoise",
+                "cs_compose",
             ],
         ),
         (
@@ -1583,16 +1625,55 @@ mod tests {
                 "fs_debug_object_lights",
                 "fs_debug_wireframe",
                 "cs_debug_lines",
+                "fs_debug_material_ids",
+                "fs_debug_ramp_rows",
+                "fs_debug_outline_widths",
+                "fs_debug_water_depth",
+                "fs_debug_water_shore",
+                "fs_debug_water_flow",
+                "fs_debug_levels",
+                "fs_debug_textures",
+                "fs_debug_culling",
+                "fs_debug_runs",
             ],
         ),
         (Program::DebugDraw, &["vs_debug_line", "fs_debug_line"]),
-        (Program::Vfx, &["vs_vfx", "fs_vfx", "fs_vfx_mask"]),
-        (Program::VfxMesh, &["vs_vfx_mesh", "fs_vfx_mesh", "fs_vfx_mesh_mask"]),
+        (
+            Program::Vfx,
+            &[
+                "vs_vfx",
+                "fs_vfx",
+                "fs_vfx_mask",
+                "vs_vfx_froxels",
+                "fs_vfx_sheet",
+                "fs_vfx_banded",
+                "fs_vfx_sheet_banded",
+                "fs_vfx_sheet_mask",
+            ],
+        ),
+        (
+            Program::VfxMesh,
+            &["vs_vfx_mesh", "fs_vfx_mesh", "fs_vfx_mesh_mask", "vs_vfx_mesh_banded", "fs_vfx_mesh_banded"],
+        ),
         (Program::VfxDecal, &["vs_vfx_decal", "fs_vfx_decal", "vs_vfx_stamp", "fs_vfx_stamp"]),
-        (Program::VfxDistortion, &["vs_vfx_distortion", "fs_vfx_distortion"]),
-        (Program::Ui, &["vs_ui", "fs_ui"]),
+        (
+            Program::VfxDistortion,
+            &["vs_vfx_distortion", "fs_vfx_distortion", "vs_vfx_sprite_bend", "fs_vfx_sprite_bend"],
+        ),
+        (Program::Ui, &["vs_ui", "fs_ui", "vs_held", "fs_held"]),
         (Program::Measure, &["cs_measure_pixels", "cs_measure_upscale"]),
-        (Program::Precipitation, &["vs_precipitation", "fs_precipitation", "fs_precipitation_resolved"]),
+        (
+            Program::Precipitation,
+            &[
+                "vs_precipitation",
+                "fs_precipitation",
+                "fs_precipitation_resolved",
+                "fs_precipitation_froxels",
+                "vs_precipitation_sheets",
+                "fs_precipitation_sheets",
+                "fs_precipitation_sheets_froxels",
+            ],
+        ),
         (Program::Beams, &["vs_beam", "fs_beam", "fs_beam_resolved"]),
         (
             Program::Froxels,
@@ -1608,6 +1689,11 @@ mod tests {
                 "vs_water_dive",
                 "fs_water_dive",
                 "fs_water_dive_flat",
+                "vs_water_rest",
+                "vs_ocean",
+                "vs_refraction_copy",
+                "fs_refraction_copy",
+                "fs_water_debug",
             ],
         ),
         (
@@ -1622,10 +1708,24 @@ mod tests {
                 "fs_terrain_prepass_holes",
                 "vs_terrain_caster_holes",
                 "fs_terrain_caster_holes",
+                "fs_terrain_debug",
             ],
         ),
-        (Program::VfxStateless, &["vs_vfx_stateless", "fs_vfx", "fs_vfx_sheet"]),
-        (Program::ScreenReflections, &["cs_screen_reflections"]),
+        (
+            Program::VfxStateless,
+            &[
+                "vs_vfx_stateless",
+                "fs_vfx",
+                "fs_vfx_sheet",
+                "vs_vfx",
+                "vs_vfx_froxels",
+                "fs_vfx_banded",
+                "fs_vfx_sheet_banded",
+                "fs_vfx_sheet_mask",
+                "fs_vfx_mask",
+            ],
+        ),
+        (Program::ScreenReflections, &["cs_screen_reflections", "cs_screen_reflections_counted"]),
         (Program::SnowPress, &["cs_snow_press"]),
     ];
 
@@ -2010,18 +2110,65 @@ mod tests {
         }
     }
 
+    /// Check the complete interface, including entries inherited from shared files. A new entry needs a
+    /// place in the inventory too, so the check cannot silently lose coverage as pipelines are added.
+    fn check_entries(program: Program, module: &naga::Module, required: &[&str]) -> Result<(), String> {
+        for &name in required {
+            let stage = match &name[..2] {
+                "vs" => naga::ShaderStage::Vertex,
+                "fs" => naga::ShaderStage::Fragment,
+                "cs" => naga::ShaderStage::Compute,
+                _ => panic!("unknown stage of {name}"),
+            };
+            if !module.entry_points.iter().any(|ep| ep.stage == stage && ep.name == name) {
+                return Err(format!("{} has no {stage:?} entry {name}", program.name()));
+            }
+        }
+        for ep in &module.entry_points {
+            if !required.contains(&ep.name.as_str()) {
+                return Err(format!("{} has an unlisted {:?} entry {}", program.name(), ep.stage, ep.name));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn every_pass_parses_and_validates() {
         assert_eq!(PASSES.map(|(program, _)| program), Program::ALL);
-        for (program, entry_points) in PASSES {
-            let name = program.name();
-            let module = validate(program);
-            for &entry_point in entry_points {
-                assert!(
-                    module.entry_points.iter().any(|ep| ep.name == entry_point),
-                    "the {name} program has no entry point {entry_point}"
-                );
+        for read in [ProbeRead::Faces, ProbeRead::CubeArray] {
+            let sources = ShaderSources::compiled_in().reading(read);
+            for (program, entries) in PASSES {
+                for precision in [Precision::Full, Precision::Half] {
+                    if precision == Precision::Half && !Program::HALF.contains(&program) {
+                        continue;
+                    }
+                    let module = validate_at(program, &sources, precision).unwrap();
+                    check_entries(program, &module, entries).unwrap();
+                }
             }
+        }
+    }
+
+    #[test]
+    fn a_valid_rename_still_breaks_the_pipeline_interface() {
+        for (program, file, name, stage) in [
+            (
+                Program::ScreenReflections,
+                ShaderFile::ScreenReflections,
+                "cs_screen_reflections_counted",
+                "Compute",
+            ),
+            (Program::Ui, ShaderFile::Ui, "vs_held", "Vertex"),
+            (Program::Post, ShaderFile::Focus, "fs_focus_gather", "Fragment"),
+        ] {
+            let mut sources = ShaderSources::compiled_in();
+            sources.set(file, file.compiled_in().replace(name, "renamed_entry"));
+            let module = super::validate(program, &sources).unwrap();
+            let (_, entries) = PASSES.into_iter().find(|(p, _)| *p == program).unwrap();
+            assert_eq!(
+                check_entries(program, &module, entries),
+                Err(format!("{} has no {stage} entry {name}", program.name()))
+            );
         }
     }
 

@@ -1345,6 +1345,27 @@ fn every_look_of_the_heroine_stands_the_same_fight() {
     assert_ne!(slots[1], base);
 }
 
+#[test]
+fn a_stage_without_the_stock_package_refuses_only_the_configured_fight() {
+    let mut content = mounted();
+    let mut fight = Fight::default();
+    let solo = CombatOption::Fight { script: Some("fight-back".to_owned()), party: false };
+    let error = fight.prepare_on_stage(&solo, &mut content).err().expect("no stock assets");
+    assert!(error.to_string().contains("prepare_stock_combat"));
+    assert!(fight.stock_arena.is_none() && fight.combat.is_none());
+
+    let party = CombatOption::Fight { script: None, party: true };
+    let replay = CombatOption::Replay {
+        path: std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/replays/arena-fight-won.sreplay"),
+        to_end: false,
+    };
+    for option in [party, replay] {
+        let combat = fight.prepare_on_stage(&option, &mut content).unwrap();
+        assert!(combat.simulation().overhead_presentation_pair().is_none());
+    }
+}
+
 /// M6 J2: once a `Fight`'s first stock fight has loaded the arena's bodies, a run starting over is prepared on the
 /// warm-up pool with the bodies it kept, reading no content, and stands the fight a setup on the frame stands, to
 /// its tables, its checksum and its cast. Reads the desktop cook (`cargo xtask content`), and stops without one.
@@ -1368,8 +1389,8 @@ fn the_stock_arena_starts_over_off_the_frame_on_the_bodies_it_kept() {
         assert!(polls < 10_000, "still preparing after ten seconds");
         std::thread::sleep(Duration::from_millis(1));
     };
-    let again =
-        fight.prepare_stock_combat(&option, &mut content).expect("the stock arena stands on the frame");
+    let again = fight.prepare_on_stage(&option, &mut content).expect("the stock arena stands on the frame");
+    assert!(again.simulation().overhead_presentation_pair().is_some());
     assert_eq!(combat.simulation().tables_hash(), again.simulation().tables_hash());
     assert_eq!(combat.simulation().checksum(), again.simulation().checksum());
     assert_eq!(combat.cast(), again.cast());

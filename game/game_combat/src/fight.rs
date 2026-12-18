@@ -3132,11 +3132,27 @@ impl Fight {
         followed
     }
 
+    /// The stage already uploaded the mesh. Only a retained stock package can install the body here.
+    /// A replay asks for it only if its recorded tables require the configured simulation.
+    fn prepare_on_stage(
+        &mut self,
+        option: &CombatOption,
+        content: &mut Content,
+    ) -> Result<Combat, AppInitError> {
+        let ready = self.stock_arena.is_some();
+        self.prepare_stock_combat_with(option, || {
+            ready.then_some(content).ok_or_else(|| AppInitError::msg(
+                "prepare the stock fight with Fight::prepare_stock_combat before uploading the character, then use Fight::stand_prepared",
+            ))
+        })
+    }
+
     /// Stands `option`'s fight on a stage made from [`fight_stage`]: the arena in the director's view, both
     /// fighters on their graphs, the blade in the player's hand, the day and the cues, each for a device of
     /// `tier`. What's stood, its fighters where the simulation starts them, draws from the first frame; a bad
     /// scenario says why before anything's loaded. The caller prewarms, once it holds all it plays
-    /// ([`Scene::prewarm`]).
+    /// ([`Scene::prewarm`]). For a first stock fight, call [`Self::prepare_stock_combat`] before the
+    /// stage uploads the character, then [`Self::stand_prepared`].
     pub fn stand(
         &mut self,
         option: &CombatOption,
@@ -3146,7 +3162,7 @@ impl Fight {
         gpu: &GpuContext,
         tier: TierId,
     ) -> Result<Followed, AppInitError> {
-        let combat = Combat::from_live(option, &self.documents.live()).map_err(AppInitError::msg)?;
+        let combat = self.prepare_on_stage(option, content)?;
         let party = matches!(option, CombatOption::Fight { party: true, .. });
         crate::arena::check_scenario(&combat, party).map_err(AppInitError::msg)?;
         self.stand_prepared(combat, scene, content, renderer, gpu, tier)

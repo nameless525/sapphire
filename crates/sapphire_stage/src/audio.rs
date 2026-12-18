@@ -921,7 +921,7 @@ fn music<'a>(score: Option<AssetId>, fight: &CueSounds<'a>) -> Option<MusicReque
 /// a few milliseconds, and decoded on the warm-up pool, the 50 ms that was once the window's first title frame.
 pub struct SoundsLoad {
     score: Option<AssetId>,
-    decoding: mpsc::Receiver<Result<Loaded, String>>,
+    decoding: Option<mpsc::Receiver<Result<Loaded, String>>>,
 }
 
 impl SoundsLoad {
@@ -937,16 +937,12 @@ impl SoundsLoad {
         sapphire_jobs::spawn_warm_up(move || {
             let _ = sender.send(read.decode());
         });
-        Ok(Self { score: sounds.score, decoding })
+        Ok(Self { score: sounds.score, decoding: Some(decoding) })
     }
 
     /// The sounds once they're decoded, without waiting: `None` while they aren't, and then once.
     pub fn take(&mut self) -> Option<Result<ReadySounds, AppInitError>> {
-        let loaded = match self.decoding.try_recv() {
-            Ok(loaded) => loaded.map_err(AppInitError::msg),
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err(AppInitError::msg("decoding the sounds panicked")),
-        };
+        let loaded = take_worker(&mut self.decoding, "decoding the sounds panicked")?;
         Some(loaded.map(|loaded| ReadySounds { loaded, score: self.score }))
     }
 }
@@ -959,7 +955,7 @@ pub struct AudioPrepared(());
 /// them, then decoded and the device opened for them on the warm-up pool. Finding the default output and making
 /// the mixer take tens of milliseconds on some OSes, which were a title frame's.
 pub struct DeviceOpening {
-    opening: mpsc::Receiver<Result<DeviceAudio, String>>,
+    opening: Option<mpsc::Receiver<Result<DeviceAudio, String>>>,
 }
 
 impl DeviceOpening {
@@ -985,19 +981,27 @@ impl DeviceOpening {
             });
             let _ = sender.send(opened);
         });
-        Ok(Self { opening })
+        Ok(Self { opening: Some(opening) })
     }
 
     /// The device once it's open, without waiting: `None` while it isn't, and then once.
     pub fn take(&mut self) -> Option<Result<DeviceAudio, AppInitError>> {
-        match self.opening.try_recv() {
-            Ok(opened) => Some(opened.map_err(AppInitError::msg)),
-            Err(mpsc::TryRecvError::Empty) => None,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                Some(Err(AppInitError::msg("opening the audio device panicked")))
-            }
-        }
+        take_worker(&mut self.opening, "opening the audio device panicked")
     }
+}
+
+/// A worker sends at most one result. Once taken even a disconnected channel is finished.
+fn take_worker<T>(
+    worker: &mut Option<mpsc::Receiver<Result<T, String>>>,
+    disconnected: &'static str,
+) -> Option<Result<T, AppInitError>> {
+    let result = match worker.as_ref()?.try_recv() {
+        Ok(result) => result.map_err(AppInitError::msg),
+        Err(mpsc::TryRecvError::Empty) => return None,
+        Err(mpsc::TryRecvError::Disconnected) => Err(AppInitError::msg(disconnected)),
+    };
+    *worker = None;
+    Some(result)
 }
 
 /// A show's sounds, decoded or to stream, for [`DeviceAudio::open`].
@@ -1585,6 +1589,7 @@ fn finish_voice_language<B: AudioBackend>(
 ) -> Option<Result<bool, AppInitError>> {
     if let Some(residing) = &mut load.residing {
         if let Err(error) = content.poll_voice_language(residing)? {
+            load.residing = None;
             return Some(Err(error));
         }
         // The residency keeps them resident through the read, which takes the chosen pack's tables alone.
@@ -1603,15 +1608,7 @@ fn finish_voice_language<B: AudioBackend>(
         load.decoding = Some(decoding);
         return None;
     }
-    let decoding = load.decoding.as_ref()?;
-    let loaded = match decoding.try_recv() {
-        Ok(loaded) => loaded.map_err(AppInitError::msg),
-        Err(mpsc::TryRecvError::Empty) => return None,
-        Err(mpsc::TryRecvError::Disconnected) => {
-            Err(AppInitError::msg("decoding a voice language's lines panicked"))
-        }
-    };
-    load.decoding = None;
+    let loaded = take_worker(&mut load.decoding, "decoding a voice language's lines panicked")?;
     Some(loaded.and_then(|loaded| join_voice_language(system, &load.locale, loaded)))
 }
 
@@ -2249,6 +2246,30 @@ mod ambience_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_results_arrive_once_even_after_disconnection() {
+        let (send, recv) = mpsc::channel();
+        let mut load = SoundsLoad { score: None, decoding: Some(recv) };
+        assert!(load.take().is_none());
+        send.send(Ok(Loaded::default())).unwrap();
+        drop(send);
+        assert!(matches!(load.take(), Some(Ok(_))));
+        assert!(load.take().is_none());
+
+        let (send, recv) = mpsc::channel();
+        let mut opening = DeviceOpening { opening: Some(recv) };
+        send.send(Err("device failed".to_owned())).unwrap();
+        drop(send);
+        assert!(matches!(opening.take(), Some(Err(error)) if error.to_string().contains("device failed")));
+        assert!(opening.take().is_none());
+
+        let (send, recv) = mpsc::channel::<Result<(), String>>();
+        let mut recv = Some(recv);
+        drop(send);
+        assert!(matches!(take_worker(&mut recv, "disconnect"), Some(Err(_))));
+        assert!(take_worker(&mut recv, "disconnect").is_none());
+    }
 
     /// A cue the show's table or a score's stingers name is an effect's even when a zone's ambience names it too; a
     /// cue only the ambience names is a zone's, any other a line's (round 8's review of M6 U12b). This pins the rule

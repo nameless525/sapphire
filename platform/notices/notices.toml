@@ -23,9 +23,8 @@ luau0-src = "Luau, and the Lua it derives from, compiled into mlua-sys: the game
 sdl3-src = "SDL, compiled into sdl3-sys: the platform layer"
 
 # Licence files below a crate's root, for code vendored in it. Each one there is shipped or skipped, so a new
-# one fails the bundle until someone reads it; `ship` may name any file below the root. `covers` names the
-# crate's own licences whose text is among what it ships, for a crate whose expression ANDs in a licence whose
-# text sits below its root.
+# one fails the bundle until someone reads it; `ship` may name any file below the root. `covers` maps each
+# of the crate's own licences with text below the root to its specific path in `ship`.
 [[vendored]]
 crate = "libmimalloc-sys"
 ship = ["c_src/mimalloc/v2/LICENSE"]
@@ -48,7 +47,7 @@ the three LICENSE.txt offers (not GPL-3.0, nor the original), and yuv2rgb's BSD-
 [[vendored]]
 crate = "tracy-client-sys"
 ship = ["tracy/LICENSE", "tracy/libbacktrace/LICENSE"]
-covers = ["BSD-3-Clause"]
+covers = { "BSD-3-Clause" = "tracy/LICENSE" }
 why = """Tracy's C++ client, the BSD-3-Clause of the crate's `(MIT OR Apache-2.0) AND BSD-3-Clause`, and the \
 libbacktrace it builds on Linux and Android, BSD-style too. Only the `tracy` feature links it."""
 
@@ -66,6 +65,7 @@ why = "zstd's C, taken under BSD-3-Clause of its BSD or GPL-2.0"
 [[vendored]]
 crate = "epaint_default_fonts"
 ship = ["fonts/Hack-Regular.txt", "fonts/OFL.txt", "fonts/UFL.txt", "fonts/egui-icons.txt", "fonts/emoji-icon-font-mit-license.txt"]
+covers = { "OFL-1.1" = "fonts/OFL.txt", "Ubuntu-font-1.0" = "fonts/UFL.txt" }
 why = "egui's embedded fonts' licences: only the `dev` feature's debug overlay links them, and no store build has it"
 
 # Crates whose package ships no licence file at all. Each takes the licence named here, which its expression

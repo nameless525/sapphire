@@ -278,7 +278,7 @@ struct Vendored {
     skip: Vec<String>,
     /// The crate's own licences whose text is among what `ship` ships, though it sits below the root.
     #[serde(default)]
-    covers: Vec<String>,
+    covers: BTreeMap<String, String>,
     #[expect(dead_code, reason = "for the person reading the file")]
     why: String,
 }
@@ -305,10 +305,12 @@ impl Config {
         for entry in &config.vendored {
             let name = &entry.krate;
             ensure!(seen.insert(("vendored", name)), "{CONFIG} lists `{name}` twice in [[vendored]]");
-            ensure!(
-                entry.covers.is_empty() || !entry.ship.is_empty(),
-                "{CONFIG}'s [[vendored]] `{name}` covers licences with nothing shipped"
-            );
+            for (licence, path) in &entry.covers {
+                ensure!(
+                    entry.ship.contains(path),
+                    "{CONFIG}'s [[vendored]] `{name}` must ship {path} for {licence}"
+                );
+            }
         }
         for entry in &config.unfiled {
             let name = &entry.krate;
@@ -507,7 +509,7 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
         .vendored
         .iter()
         .filter(|entry| entry.krate == package.name)
-        .flat_map(|entry| entry.covers.iter().map(String::as_str))
+        .flat_map(|entry| entry.covers.keys().map(String::as_str))
         .collect();
 
     let mut allowed: Vec<(Vec<usize>, &Vec<String>)> = options
@@ -554,7 +556,7 @@ fn entry(inputs: &Inputs<'_>, package: &Package) -> anyhow::Result<Entry> {
                     )
                 })?;
             // A NOTICE or COPYRIGHT it ships goes with the standard text.
-            let mut texts = standard(inputs, &option, unfiled, !vendored.is_empty())?;
+            let mut texts = standard(inputs, &option, unfiled, &covered)?;
             texts.extend(files.root.values().cloned());
             (option, texts)
         }
@@ -605,18 +607,18 @@ fn same_licences(one: &[String], other: &[String]) -> bool {
 
 /// The standard texts of `option`'s licences that ask for one, for a crate that ships none at its root, with
 /// its copyright filled in. A licence with no standard text must be among what its `vendored` entry ships
-/// (`vendors_texts`), as a font's own licence is.
+/// (`covered`), as a font's own licence is.
 fn standard(
     inputs: &Inputs<'_>,
     option: &[String],
     unfiled: &Unfiled,
-    vendors_texts: bool,
+    covered: &BTreeSet<&str>,
 ) -> anyhow::Result<Vec<String>> {
     let mut texts = Vec::new();
     for licence in option.iter().filter(|licence| !OWES_NOTHING.contains(&licence.as_str())) {
         let Some(template) = inputs.standard.get(licence) else {
             ensure!(
-                vendors_texts,
+                covered.contains(licence.as_str()),
                 "{STANDARD_TEXTS}/ has no standard text for {licence}, and its [[vendored]] entry ships none"
             );
             continue;
@@ -1372,12 +1374,14 @@ mod tests {
         let error = fixture.error();
         assert!(error.contains("tracy-sys 0.1.0: it's under `(MIT OR Apache-2.0) AND BSD-3-Clause` and ships no licence text for Apache-2.0 or BSD-3-Clause or MIT (it has LICENSE-APACHE, LICENSE-MIT)"), "{error}");
 
-        fixture.config =
-            fixture.config.replace("why = \"Tracy's C++\"", "covers = [\"BSD-3-Clause\"]\nwhy = \"\"");
+        fixture.config = fixture.config.replace(
+            "why = \"Tracy's C++\"",
+            "covers = { \"BSD-3-Clause\" = \"tracy/LICENSE\" }\nwhy = \"\"",
+        );
         let text = fixture.notices().unwrap().text;
         assert!(text.contains("MIT AND BSD-3-Clause\n  tracy-sys 0.1.0, under (MIT OR Apache-2.0) AND BSD-3-Clause\n\nMIT License\n\nCopyright (c) Ada\n\nPermission is hereby granted.\n\nVendored in tracy-sys, its tracy/LICENSE:\n\nTracy's BSD.\n"), "{text}");
 
-        fixture.config = fixture.config.replace("[\"BSD-3-Clause\"]", "[\"BSD-3-Clause\", \"ISC\"]");
+        fixture.config = fixture.config.replace("covers = {", "covers = { ISC = \"tracy/LICENSE\",");
         assert!(fixture.error().contains("tracy-sys 0.1.0: its [[vendored]] entry covers what `(MIT OR Apache-2.0) AND BSD-3-Clause` doesn't offer: ISC"));
     }
 
@@ -1502,6 +1506,19 @@ mod tests {
         assert!(shipped.contains("UNICODE LICENSE V3") && !shipped.contains('#'));
     }
 
+    #[test]
+    fn other_vendored_texts_cannot_substitute_for_a_missing_font_licence() {
+        let config = fs::read_to_string(workspace::root().join(CONFIG)).unwrap();
+        for (file, licence) in [("fonts/OFL.txt", "OFL-1.1"), ("fonts/UFL.txt", "Ubuntu-font-1.0")] {
+            let missing = config.replacen(&format!("\"{file}\", "), "", 1);
+            let error = Config::parse(&missing).unwrap_err().to_string();
+            assert!(
+                error.contains("epaint_default_fonts") && error.contains(file) && error.contains(licence),
+                "{error}"
+            );
+        }
+    }
+
     /// The real configuration reads, every licence it takes a standard text for has one, and its `prefer` list
     /// holds every licence `deny.toml` allows, the ones that ask nothing of a binary first.
     #[test]
@@ -1510,14 +1527,17 @@ mod tests {
         let config = Config::parse(&fs::read_to_string(root.join(CONFIG)).unwrap()).unwrap();
         let standard = standard_texts(&root.join(STANDARD_TEXTS)).unwrap();
         for unfiled in &config.unfiled {
-            let vendors =
-                config.vendored.iter().any(|entry| entry.krate == unfiled.krate && !entry.ship.is_empty());
+            let vendored = config.vendored.iter().find(|entry| entry.krate == unfiled.krate);
             let mut names_holder = false;
             for option in parse_expression(&unfiled.license).unwrap() {
                 for licence in option.iter().filter(|licence| !OWES_NOTHING.contains(&licence.as_str())) {
                     match standard.get(licence) {
                         Some(text) => names_holder |= text.contains("{copyright}"),
-                        None => assert!(vendors, "{}: no standard text for {licence}", unfiled.krate),
+                        None => assert!(
+                            vendored.is_some_and(|entry| entry.covers.contains_key(licence)),
+                            "{}: no standard text for {licence}",
+                            unfiled.krate
+                        ),
                     }
                 }
             }

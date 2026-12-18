@@ -53,9 +53,26 @@ struct Hook {
 
 /// A name that's a Luau identifier and a Rust one alike, by the rule the table is held to.
 fn is_identifier(name: &str) -> bool {
+    // Reserved words in Rust 2024 and Luau, the two generated languages.
+    const RESERVED: &str = "as break const continue crate else enum extern false fn for if impl in let loop match mod move mut pub ref return self static struct super trait true type unsafe use where while async await dyn abstract become box do final gen macro override priv try typeof unsized virtual yield and end function local nil not or repeat then until elseif";
+    if RESERVED.split_whitespace().any(|word| word == name) {
+        return false;
+    }
     let mut letters = name.chars();
     letters.next().is_some_and(|first| first.is_ascii_lowercase())
         && letters.all(|letter| letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_')
+}
+
+fn check_args(names: &[String], owner: &str) -> anyhow::Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        ensure!(
+            is_identifier(name) && !matches!(name.as_str(), "state" | "frame" | "number" | "result"),
+            "`{name}`, in `{owner}`, isn't an available name"
+        );
+        ensure!(seen.insert(name), "`{name}` is declared twice in `{owner}`");
+    }
+    Ok(())
 }
 
 fn parse(text: &str) -> anyhow::Result<Table> {
@@ -64,10 +81,9 @@ fn parse(text: &str) -> anyhow::Result<Table> {
     for function in &table.function {
         ensure!(is_identifier(&function.name), "`{}` isn't a function's name", function.name);
         ensure!(seen.insert(&function.name), "`{}` is declared twice", function.name);
-        ensure!(!function.doc.contains('\n'), "`{}`'s doc is more than a line", function.name);
-        for name in function.args.iter().chain(&function.returns) {
-            ensure!(is_identifier(name), "`{name}`, in `{}`, isn't a name", function.name);
-        }
+        ensure!(!function.doc.contains(['\n', '\r']), "`{}`'s doc is more than a line", function.name);
+        check_args(&function.args, &function.name)?;
+        check_args(&function.returns, &function.name)?;
         ensure!(
             function.kind == Kind::Query || function.returns.is_empty(),
             "`{}` is a command, which returns nothing: what it did isn't known until the hook's over",
@@ -84,9 +100,8 @@ fn parse(text: &str) -> anyhow::Result<Table> {
         );
         ensure!(hooks.insert(&hook.name), "`{}` is declared twice", hook.name);
         ensure!(hook.args.len() <= 3, "`{}` takes more than a hook is handed", hook.name);
-        for arg in &hook.args {
-            ensure!(is_identifier(arg), "`{arg}`, in `{}`, isn't a name", hook.name);
-        }
+        ensure!(!hook.doc.contains(['\n', '\r']), "`{}`'s doc is more than a line", hook.name);
+        check_args(&hook.args, &hook.name)?;
     }
     Ok(table)
 }
@@ -284,6 +299,15 @@ mod tests {
 
     #[test]
     fn a_bad_table_is_refused() {
+        for name in ["frame", "state", "number", "result", "enum", "end", "gen", "self"] {
+            assert!(parse(&ONE.replace("actor", name)).is_err());
+        }
+        for duplicate in [r#"["actor", "actor"]"#, r#"["actor", "end"]"#] {
+            assert!(parse(&ONE.replace(r#"["actor"]"#, duplicate)).is_err());
+        }
+        for text in ["first\\nsecond", "first\\rsecond"] {
+            assert!(parse(&ONE.replace("It.", text)).is_err());
+        }
         let twice = format!("{ONE}\n[[hook]]\nname = \"on_it\"\nargs = []\ndoc = \"Again.\"\n");
         assert!(parse(&twice).unwrap_err().to_string().contains("twice"));
         let returns = ONE.replace("kind = \"query\"", "kind = \"command\"");

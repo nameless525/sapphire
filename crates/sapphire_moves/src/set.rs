@@ -348,6 +348,13 @@ pub enum CancelMode {
     Held,
 }
 
+impl CancelMode {
+    /// A brain supplies a single press, never a held button.
+    pub(crate) const fn takes_press(self) -> bool {
+        matches!(self, Self::Buffered | Self::Instant)
+    }
+}
+
 /// One thing a window lets an intent do: start a move.
 #[derive(Clone, Debug, PartialEq, rkyv::Archive, rkyv::Serialize, rkyv::Deserialize)]
 pub struct Allow {
@@ -1363,7 +1370,7 @@ impl MoveSet {
             if !seen.insert(attack.intent()) {
                 return damaged(format!("a brain's attack `{name}` appears twice"));
             }
-            if !self.neutral.iter().any(|allow| allow.intent() == intent.name()) {
+            if !self.neutral.iter().any(|allow| allow.intent() == intent.name() && allow.mode.takes_press()) {
                 return damaged(format!("a brain's attack `{name}` starts nothing from neutral"));
             }
             check_brain_attack(name, attack)?;
@@ -1378,10 +1385,16 @@ impl MoveSet {
             let opens = during.cancels.iter().any(|window| {
                 window.span.from <= rise.from
                     && rise.to <= window.span.to
-                    && window.allow.iter().any(|allow| allow.intent() == intent.name())
+                    && window
+                        .allow
+                        .iter()
+                        .any(|allow| allow.intent() == intent.name() && allow.mode.takes_press())
             });
             if !opens || rise.from >= rise.to {
-                return damaged("a brain's rise isn't inside a cancel window that takes its intent");
+                return damaged(format!(
+                    "a brain's rise isn't inside a cancel window that takes a press of `{}`",
+                    intent.label()
+                ));
             }
         }
         Ok(())
@@ -2108,6 +2121,18 @@ mod tests {
                 let light = s.intents[unstarted].name();
                 s.neutral.retain(|allow| allow.intent() != light);
             }, "neutral"),
+            ("an attack only a hold starts", |s, _| {
+                for allow in &mut s.neutral {
+                    allow.mode = CancelMode::Held;
+                }
+            }, "light"),
+            ("a rise only a hold starts", |s, _| {
+                for window in &mut light(s).cancels {
+                    for allow in &mut window.allow {
+                        allow.mode = CancelMode::Held;
+                    }
+                }
+            }, "light"),
             ("an attack weighing nothing it can say", |_, b| b.attacks[0].weight = f32::NAN, "weight"),
             ("a reach out of order", |_, b| b.attacks[0].reach = Reach { near: 2.0, best: 1.0, far: 0.0 }, "reach"),
             ("a multiplier below zero", |_, b| b.attacks[0].against.free = -1.0, "multiplier"),

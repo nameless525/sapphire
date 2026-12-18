@@ -8,7 +8,10 @@
 // - `name`: its logs' stem, lowercase letters, digits and hyphens; `about`: what it measures, in the report.
 // - `args`: the sandbox's, after the runner's own `--bench <frames> --tier <tier> --size <size>` (and
 //   `--bench-trace` when `trace`); `{replays}` is the prepared replays' folder. `tier_args` adds a tier's own.
-// - `frames`: `Lap` (a lap of the 756 m tour at the tier's steps a frame) or `Count(n)`; `phases`: 3 for a walk
+// - `frames`: `Lap` (7,600 timed steps), `Steps(n)` (a route, including sparse walks) or `Count(n)` frames.
+//   The budget tour ends at 756 m, leaving 40 steps in the plaza. The nature walk's measured segment is
+//   760 m of its 786 m rail. Its first half is 380 m. The device tour uses the 372 m CI rail.
+//   `phases`: 3 for a walk
 //   or a fight (cold, CPU, GPU), 1 for a plain bench, which is how long the planner thinks it takes.
 // - `tier_frames`: a tier's own frames, where its walk would reach its rail's end before `frames` of them: a timed
 //   frame on Mobile-Low takes two steps (`steps`, on the tier), so a count that fits the other tiers' rail runs out
@@ -448,7 +451,7 @@
                     "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                     "--no-probe-grid", "--no-reflection-probes",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,
@@ -473,7 +476,7 @@
                     "mobile-high": ["--texture-pool", "333", "--bench-pace", "60"],
                     "mobile-low": ["--texture-pool", "333", "--bench-pace", "30"],
                 },
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Streaming, Pipelines],
                 timed: false,
@@ -491,7 +494,7 @@
                     "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                     "--no-probe-grid", "--no-reflection-probes",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 variants: [(name: "dry", args: ["--weather", "dry"]), (name: "wet", args: ["--weather", "0.8,0.4"])],
@@ -559,7 +562,7 @@
                     "mobile-low": ["--texture-pool", "27", "--bench-pace", "30"],
                 },
                 tiers: ["mobile-high", "mobile-low"],
-                frames: Lap,
+                frames: Steps(3720),
                 phases: 1,
                 rounds: Some(1),
                 read: [Counts, Streaming, Pipelines],
@@ -649,7 +652,7 @@
                     "--draw-every", "7", "--zone", "district", "--zone-walk", "tour", "--time-of-day", "13",
                     "--mount", "zone_proving_hub", "--ambient", "on", "--no-hot-reload", "--live-link", "off",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,
@@ -777,7 +780,7 @@
                     "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75", "--no-hot-reload", "--live-link",
                     "off",
                 ],
-                frames: Count(3800),
+                frames: Steps(3800),
                 read: [Cpu, Gpu, Counts],
                 variants: [
                     (name: "storm", args: ["--weather-state", "storm"]),
@@ -892,7 +895,7 @@
                     "--draw-every", "7", "--zone", "nature", "--zone-walk", "walk", "--time-of-day", "19.75",
                     "--no-hot-reload", "--live-link", "off",
                 ],
-                frames: Lap,
+                frames: Steps(7600),
                 phases: 1,
                 read: [Counts, Pipelines],
                 timed: false,

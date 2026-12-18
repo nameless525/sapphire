@@ -135,7 +135,9 @@ impl Cook {
 pub enum Frames {
     /// A lap of the tour at the tier's steps a frame ([`Tier::lap`]).
     Lap,
-    /// This many.
+    /// A zone walk measured in fixed simulation steps, independent of frame rate.
+    Steps(u32),
+    /// This many frames, independent of route.
     Count(u32),
 }
 
@@ -517,9 +519,9 @@ impl ScaleBench {
             if !tiers.insert(tier.name.as_str()) {
                 return Err(format!("tier {:?} is listed twice", tier.name));
             }
-            if tier.lap == 0 || tier.frames_a_second == 0 || size(&tier.size).is_none() {
+            if tier.lap == 0 || tier.steps == 0 || tier.frames_a_second == 0 || size(&tier.size).is_none() {
                 return Err(format!(
-                    "tier {:?}: a lap, a rate and a size <width>x<height> are needed",
+                    "tier {:?}: a lap, steps per frame, a rate and a size <width>x<height> are needed",
                     tier.name
                 ));
             }
@@ -541,8 +543,25 @@ impl ScaleBench {
             if run.read.is_empty() {
                 return Err(format!("{what} is read for nothing"));
             }
-            if run.phases == 0 || run.rounds == Some(0) || run.frames == Frames::Count(0) {
+            if run.phases == 0
+                || run.rounds == Some(0)
+                || matches!(run.frames, Frames::Count(0) | Frames::Steps(0))
+            {
                 return Err(format!("{what}: phases, rounds and frames must be above 0"));
+            }
+            if matches!(run.frames, Frames::Steps(_))
+                && (!run.args.iter().any(|arg| arg == "--zone-walk")
+                    || !run.tier_frames.is_empty()
+                    || run
+                        .tier_args
+                        .values()
+                        .chain(run.variants.iter().map(|arm| &arm.args))
+                        .flatten()
+                        .any(|arg| arg == "--draw-every"))
+            {
+                return Err(format!(
+                    "{what}: Steps needs a zone walk with one draw policy and no frame override"
+                ));
             }
             if let Some(tier) =
                 self.tiers.iter().find(|tier| run.on(&tier.name) && run.pace(&tier.name) == Some(0))
@@ -895,6 +914,15 @@ impl ScaleBench {
         let frames = match (run.tier_frames.get(&tier.name), run.frames) {
             (Some(own), _) => *own,
             (None, Frames::Lap) => tier.lap,
+            // The sparse zone loop steps exactly once, even when paced. Timed
+            // walks advance at the tier rate. Fights have their own loop.
+            (None, Frames::Steps(steps)) => {
+                if run.args.iter().any(|arg| arg == "--draw-every") {
+                    steps
+                } else {
+                    steps.div_ceil(tier.steps)
+                }
+            }
             (None, Frames::Count(count)) => count,
         };
         smoke.map_or(frames, |smoke| frames.min(smoke.frames))
@@ -1421,6 +1449,34 @@ mod tests {
         assert!(probes.outlasted(&rails).is_empty());
     }
 
+    #[test]
+    fn the_planned_walks_cover_their_routes_at_both_step_rates() {
+        for name in ["scale.ron", "probes.ron"] {
+            let manifest = committed(name);
+            for unit in manifest.every_unit(None) {
+                let run = &manifest.runs[unit.run];
+                let args = manifest.args(&unit, None, "", None);
+                let Some(walk) = args.windows(2).find(|pair| pair[0] == "--zone-walk") else {
+                    continue;
+                };
+                let expected = match walk[1].as_str() {
+                    "tour" if unit.device.is_some() => crate::counts::FRAMES,
+                    "tour" if matches!(run.frames, Frames::Lap | Frames::Steps(_)) => 7_600,
+                    "walk" if run.about.contains("first half") => 3_800,
+                    "walk" if run.frames == Frames::Lap || run.name == "counted-nature" => 7_600,
+                    _ => continue,
+                };
+                let steps = if args.iter().any(|arg| arg == "--draw-every") {
+                    1
+                } else {
+                    manifest.tiers[unit.tier].steps
+                };
+                let frames = args[1].parse::<u32>().unwrap();
+                assert_eq!(frames * steps, expected, "{}", unit.name);
+            }
+        }
+    }
+
     /// What `seen`, `unseen` and `share` refuse.
     #[test]
     fn a_seen_a_run_cant_hold_is_refused() {
@@ -1714,7 +1770,7 @@ mod tests {
         let unit =
             manifest.units(None).into_iter().find(|unit| unit.name == "counted-streaming.mobile-low.r1");
         let tier = &manifest.tiers[3];
-        assert_eq!(unit.unwrap().seconds, tier.startup_seconds + tier.lap.div_ceil(30));
+        assert_eq!(unit.unwrap().seconds, tier.startup_seconds + 7_600_u32.div_ceil(30));
         assert!(manifest.run("counted").unwrap().pace("desktop-high").is_none());
         let unpaced = include_str!("../../../../bench/scale.ron")
             .replace("\"--bench-pace\", \"30\"", "\"--bench-pace\"");

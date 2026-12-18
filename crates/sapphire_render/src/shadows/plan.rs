@@ -452,6 +452,9 @@ pub(crate) struct ShadowPlan {
     /// Bit `m % 64` of word `m / 64`: a texture material `m` binds was raised, lowered or rewritten
     /// since the last frame planned, so what casts through it reading a texture may cast other depth.
     textures_changed: Vec<u64>,
+    /// Per material, included in the signature of tiles with a caster that reads its texture.
+    /// A tile out of view on the frame of a rewrite may still be in the atlas when it returns.
+    texture_revisions: Vec<u32>,
     /// Some bit of `textures_changed` is set.
     any_texture_changed: bool,
     /// Bit `i`: cached cascade `i` is drawn this frame under the fit it already had.
@@ -652,7 +655,10 @@ impl ShadowPlan {
         let (word, bit) = (material as usize / 64, material % 64);
         if self.textures_changed.len() <= word {
             self.textures_changed.resize(word + 1, 0);
+            self.texture_revisions.resize((word + 1) * 64, 0);
         }
+        let revision = &mut self.texture_revisions[material as usize];
+        *revision = revision.wrapping_add(1);
         self.textures_changed[word] |= 1 << bit;
         self.any_texture_changed = true;
     }
@@ -1526,8 +1532,25 @@ impl ShadowPlan {
                 caster.spots |= 1 << tile;
                 caster.spot_levels[tile] = level;
                 signatures[index].caster(slot, mesh.index() as u32, level, &transform);
-                // A texture it reads as it casts changed: its tile casts other depth.
-                moving[index] |= moves || self.read_changed[slot as usize];
+                moving[index] |= moves;
+            }
+        }
+        // Cutouts alone depend on texture revisions. Unlike a one-frame dirty flag, these also
+        // catch edits made while a lamp was absent or one of its casters was off stage.
+        if !self.spots.is_empty() {
+            for &(material, slot) in &self.cutout {
+                let Some(&revision) = self.texture_revisions.get(material as usize) else { continue };
+                if revision == 0 {
+                    continue;
+                }
+                let Some(caster) = self.casters.get(slot as usize) else { continue };
+                for (index, spot) in self.spots.iter().enumerate() {
+                    if caster.spots & (1 << spot.tile) != 0 {
+                        signatures[index].word(material);
+                        signatures[index].word(slot);
+                        signatures[index].word(revision);
+                    }
+                }
             }
         }
         // The foliage field's plants in each tile (M6 G2d), which it lists after the plan.

@@ -1553,6 +1553,53 @@ mod tests {
     }
 
     #[test]
+    fn a_pad_already_connected_at_handoff_plays_the_title_and_fight() {
+        use sapphire_input::{DeviceKind, GamepadFamily};
+        use sapphire_platform::{GamepadButton, GamepadId, GamepadType};
+
+        let gamepad = GamepadId::from_raw(41);
+        let mut show = undrawn();
+        let mut clock = 0;
+        let added = Event::Gamepad {
+            timestamp: Timestamp::default(),
+            gamepad,
+            event: GamepadEvent::Added { kind: GamepadType::PlayStation5 },
+        };
+        show.handle_event(&added);
+        show.handle_event(&added);
+        frame(&mut show, &mut clock);
+        assert!(show.on_title());
+        assert_eq!(show.controls.input().gamepads(), 1);
+        let south = |at, down| Event::Gamepad {
+            timestamp: Timestamp::from_nanos(at),
+            gamepad,
+            event: GamepadEvent::Button { button: GamepadButton::South, down },
+        };
+        for down in [true, false] {
+            show.handle_event(&south(clock + 1, down));
+            frame(&mut show, &mut clock);
+        }
+        assert!(!show.on_title());
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::NONE);
+        show.handle_event(&south(clock + 1, true));
+        frame(&mut show, &mut clock);
+        assert_eq!(show.controls.next_actions(0.0).buttons, Buttons::DODGE);
+        assert_eq!(show.controls.input().active_gamepad(), Some(gamepad));
+        assert_eq!(
+            show.controls.input().last_device(),
+            Some(DeviceKind::Gamepad(GamepadFamily::PlayStation))
+        );
+        show.handle_event(&Event::Gamepad {
+            timestamp: Timestamp::from_nanos(clock + 1),
+            gamepad,
+            event: GamepadEvent::Removed,
+        });
+        frame(&mut show, &mut clock);
+        assert_eq!(show.controls.input().gamepads(), 0);
+        assert_eq!(show.controls.input().active_gamepad(), None);
+    }
+
+    #[test]
     fn starting_from_the_title_opens_the_fight_and_the_press_doesnt_also_swing() {
         let (mut show, mut clock) = show();
         assert!(show.on_title() && is_open(&show, MenuScreen::TITLE));

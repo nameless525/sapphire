@@ -322,6 +322,21 @@ impl Platform {
             && self.last_background_transition.replace(transition) == Some(transition)
     }
 
+    /// The connections a new input system missed, e.g. while loading or replacing the GPU.
+    /// Seed it before forwarding live events. No held buttons or motion are replayed.
+    pub fn connected_gamepads(&self) -> impl Iterator<Item = Event> + '_ {
+        self.gamepads.iter().map(|&(gamepad, handle)| {
+            // SAFETY: the shared borrow keeps every gamepad open until the iterator is dropped.
+            let kind = GamepadType::from_sdl(unsafe { SDL_GetGamepadType(handle.as_ptr()) });
+            Event::Gamepad {
+                // Live events already waiting in SDL must sort after this initial state.
+                timestamp: Timestamp::default(),
+                gamepad,
+                event: GamepadEvent::Added { kind },
+            }
+        })
+    }
+
     /// Runs `gamepad`'s two motors, each at a strength from 0 to 1, for `duration` or until the next call,
     /// which replaces this one: zeros stop them. `low` is the heavy motor and `high` the sharp one. Returns
     /// whether it could: a pad with no motors, or one that's gone, says no, and neither is an error.

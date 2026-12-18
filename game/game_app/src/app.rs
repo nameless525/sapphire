@@ -282,7 +282,10 @@ impl App for GameApp {
                     stage
                 });
                 match booted {
-                    Ok(Some(stage)) => {
+                    Ok(Some(mut stage)) => {
+                        for event in platform.connected_gamepads() {
+                            stage.show.handle_event(&event);
+                        }
                         // A boot that installed a release stood on it: so does every boot after.
                         if boot.report().updated
                             && let Some(patches) = &mut self.patches

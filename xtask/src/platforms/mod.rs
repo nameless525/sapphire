@@ -214,6 +214,18 @@ impl App {
             "bundle-id `{bundle_id}`: use two or more dot-separated segments of ASCII letters and digits, each \
              starting with a letter, which is all that Apple and Android both take"
         );
+        // The generated launcher uses this ID verbatim in a Java package declaration.
+        const RESERVED: &str = "abstract assert boolean break byte case catch char class const continue \
+            default do double else enum extends final finally float for goto if implements import \
+            instanceof int interface long native new package private protected public return short \
+            static strictfp super switch synchronized this throw throws transient try void volatile \
+            while true false null";
+        for segment in bundle_id.split('.') {
+            ensure!(
+                !RESERVED.split_whitespace().any(|word| word == segment),
+                "bundle-id segment `{segment}` is reserved in the launcher's Java package"
+            );
+        }
         ensure!(
             placeholder == is_placeholder_id(&bundle_id),
             "{}",
@@ -963,6 +975,18 @@ mod tests {
         record.features.clear();
         assert!(record.check(GAME, "host", &dev, "abc", "def").is_err());
         assert!(record.check(GAME, "host", &[], "abc", "def").is_ok());
+    }
+
+    #[test]
+    fn launcher_package_segments_are_java_identifiers() {
+        for reserved in ["package.studio.game", "io.super.game", "io.studio.class", "io.true.game", "io.null"]
+        {
+            let error = App::new(GAME, "1.2.3".into(), identity(reserved, "Game")).unwrap_err();
+            assert!(error.to_string().contains("Java package"), "{error}");
+        }
+        for valid in ["io.Super.game", "io.superb.game", "io.studio.game"] {
+            App::new(GAME, "1.2.3".into(), identity(valid, "Game")).unwrap();
+        }
     }
 
     #[test]

@@ -264,6 +264,11 @@ pub fn import(content: &Path, mode: Mode) -> Result<Imported, VoError> {
                 ));
             }
         }
+        for path in files(&dir, ".cue.ron")? {
+            if !found.contains_key(&stem(&path, ".cue.ron")) {
+                return Err(problem(&path, "has no master beside it: a voice cue belongs to a take"));
+            }
+        }
         // A studio's phoneme timings (M6 U14): each for a take here, in this folder's language. The cook says
         // whether its phonemes and times fit the take.
         for path in files(&dir, PHONEMES_SUFFIX)? {
@@ -520,25 +525,32 @@ fn read_report(path: &Path) -> Result<BTreeMap<String, ReportRow>, VoError> {
 /// whose folder) names it: each message's value as its source has it, a placeable as `{ $name }`.
 fn strings(content: &Path, languages: &[String]) -> Result<Vec<BTreeMap<String, String>>, VoError> {
     let mut strings = vec![BTreeMap::new(); languages.len()];
-    for path in walk(content, ".ftl")? {
-        let sidecar = meta::sidecar_path(&path);
+    let mut definitions = BTreeMap::new();
+    for path in &walk(content, ".ftl")? {
+        let sidecar = meta::sidecar_path(path);
         let locale = if sidecar.exists() {
             match meta::read(&sidecar)?.importer {
                 ImportSettings::Fluent(settings) => settings.locale,
                 _ => continue,
             }
         } else {
-            FluentSettings::for_source(&path).locale
+            FluentSettings::for_source(path).locale
         };
         let Some(index) = languages.iter().position(|language| *language == locale) else { continue };
-        let text = read_text(&path)?;
+        let text = read_text(path)?;
         let resource =
-            parse(text.as_str()).map_err(|_| problem(&path, "doesn't parse: cook it to see why"))?;
+            parse(text.as_str()).map_err(|_| problem(path, "doesn't parse: cook it to see why"))?;
         for entry in &resource.body {
-            if let ast::Entry::Message(message) = entry
-                && let Some(value) = &message.value
-            {
-                strings[index].insert(message.id.name.to_owned(), pattern_text(value));
+            let ast::Entry::Message(message) = entry else { continue };
+            let key = message.id.name;
+            if let Some(first) = definitions.insert((index, key.to_owned()), path) {
+                return Err(problem(
+                    path,
+                    format!("duplicate `{key}` in {locale}, first defined in {}", first.display()),
+                ));
+            }
+            if let Some(value) = &message.value {
+                strings[index].insert(key.to_owned(), pattern_text(value));
             }
         }
     }

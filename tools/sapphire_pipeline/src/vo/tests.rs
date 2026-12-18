@@ -308,6 +308,31 @@ fn an_import_writes_what_a_cook_packs_by_language_and_a_second_changes_nothing()
 }
 
 #[test]
+fn only_one_message_per_key_and_language_can_supply_a_script() {
+    let tree = Tree::new("vo_duplicate", &[]);
+    let languages = ["en".to_owned(), "ja".to_owned()];
+    let both = strings(&tree.content(), &languages).unwrap();
+    assert_ne!(both[0]["line-hello"], both[1]["line-hello"]);
+    fs::write(tree.content().join("loc/en/other.ftl"), "line-hello = Changed.\n").unwrap();
+    let error = import(&tree.content(), Mode::Write).unwrap_err().to_string();
+    for part in ["line-hello", "lines.ftl", "other.ftl"] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn voice_cues_without_masters_are_reported_and_kept() {
+    let tree = Tree::new("vo_orphan_cue", &[]);
+    let path = tree.vo("en/hello.cue.ron");
+    fs::write(&path, "edited mix").unwrap();
+    for mode in [Mode::Check, Mode::Write] {
+        let error = import(&tree.content(), mode).unwrap_err().to_string();
+        assert!(error.contains("hello.cue.ron") && error.contains("no master"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "edited mix");
+    }
+}
+
+#[test]
 fn a_master_the_script_doesnt_list_fails_naming_it() {
     let tree = Tree::new("vo_extra", &[("en", "hello"), ("ja", "goodbye")]);
     let error = import(&tree.content(), Mode::Write).unwrap_err().to_string();

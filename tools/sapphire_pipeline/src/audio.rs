@@ -149,6 +149,8 @@ pub enum AudioCookError {
     Cooked(#[from] CookedError),
     #[error("the document isn't UTF-8")]
     Utf8(#[from] std::str::Utf8Error),
+    #[error("`{file}` isn't UTF-8: {source}")]
+    MouthUtf8 { file: String, source: std::str::Utf8Error },
     /// A phoneme sidecar that can't be read, or can't be said by the sound beside it (M6 U14).
     #[error("its phonemes, `{file}`: {source}")]
     Phonemes { file: String, source: PhonemeError },
@@ -357,7 +359,8 @@ pub fn viseme_table_path(sound: &Path, file: &str, text: &[u8]) -> Result<PathBu
 
 /// A phoneme sidecar, `text`, read and checked. `file` names it in errors.
 fn read_timings(file: &str, text: &[u8]) -> Result<PhonemeTimings, AudioCookError> {
-    let text = std::str::from_utf8(text)?;
+    let text = std::str::from_utf8(text)
+        .map_err(|source| AudioCookError::MouthUtf8 { file: file.to_owned(), source })?;
     PhonemeTimings::from_document(text)
         .map_err(|source| AudioCookError::Phonemes { file: file.to_owned(), source })
 }
@@ -365,7 +368,9 @@ fn read_timings(file: &str, text: &[u8]) -> Result<PhonemeTimings, AudioCookErro
 /// A sound's sidecar and table, read and checked.
 fn read_phonemes(phonemes: &Phonemes) -> Result<(PhonemeTimings, VisemeTable), AudioCookError> {
     let timings = read_timings(&phonemes.file, &phonemes.text)?;
-    let table = VisemeTable::from_document(std::str::from_utf8(&phonemes.table)?)
+    let text = std::str::from_utf8(&phonemes.table)
+        .map_err(|source| AudioCookError::MouthUtf8 { file: phonemes.table_file.clone(), source })?;
+    let table = VisemeTable::from_document(text)
         .map_err(|source| AudioCookError::VisemeTable { file: phonemes.table_file.clone(), source })?;
     if phonemes.table_file.strip_suffix(VISEMES_SUFFIX) != Some(table.language.as_str()) {
         return Err(AudioCookError::VisemeLanguage {
@@ -908,6 +913,17 @@ mod tests {
         set_mouth(&tree, "ja/stem.ogg", false);
         let error = crate::refusal::chain(&tree.cook().unwrap_err());
         assert!(error.contains("stem.phonemes.ron") && error.contains("has no mouth curve"), "{error}");
+    }
+
+    #[test]
+    fn bad_mouth_text_names_only_the_unreadable_file() {
+        let mut phonemes = committed_phonemes("en/perfect-dodge");
+        phonemes.table = vec![0xff];
+        let error = phonemes_dependencies(&phonemes).unwrap_err().to_string();
+        assert!(error.contains(&phonemes.table_file) && !error.contains(&phonemes.file), "{error}");
+        phonemes.text = vec![0xff];
+        let error = phonemes_dependencies(&phonemes).unwrap_err().to_string();
+        assert!(error.contains(&phonemes.file) && !error.contains(&phonemes.table_file), "{error}");
     }
 
     /// The sidecar, the table and the mapper's version are in a sound's key, the files by their bytes; a sound

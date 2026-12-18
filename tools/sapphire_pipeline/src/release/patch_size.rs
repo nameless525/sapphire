@@ -286,7 +286,7 @@ fn check_format(from: u64, path: &Path) -> Result<(), ReleaseError> {
     Err(ReleaseError::PatchOtherFormat { from, path: path.to_owned(), found })
 }
 
-fn read_toc(path: &Path) -> Result<Toc, ReleaseError> {
+pub(super) fn read_toc(path: &Path) -> Result<Toc, ReleaseError> {
     let io_error = |source| ReleaseError::Io { path: path.to_owned(), source };
     let pack_error = |source| ReleaseError::Pack { path: path.to_owned(), source };
     let mut file = fs::File::open(path).map_err(io_error)?;

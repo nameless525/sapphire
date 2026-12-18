@@ -436,3 +436,63 @@ fn dates_are_utc_midnights() {
         assert!(matches!(date(bad), Err(ReleaseError::BadDate(_))), "{bad}");
     }
 }
+
+#[test]
+fn only_clips_the_stock_program_plays_are_protected() {
+    use sapphire_assets::clip::{Clip, DEFAULT_RATE, PackedRotation, RotationTrack};
+
+    let cooked = Cooked::new("fixed_program");
+    let graph = crate::anim_graph::compile(include_bytes!(
+        "../../../../content/lookdev/character/character.animgraph.ron"
+    ))
+    .unwrap();
+    let played = graph.for_fixed_step().clip_ids().next().unwrap();
+    let clip = |id, changed| {
+        let rotation = if changed { [0., 0.6, 0., 0.8] } else { [0., 0., 0., 1.] };
+        let clip = Clip {
+            name: "idle".to_owned(),
+            skeleton: Some(AssetId::from_bytes([3; 16])),
+            joint_count: 1,
+            rate: DEFAULT_RATE,
+            ticks: 30,
+            rotations: vec![RotationTrack { joint: 0, count: 2, first: 0 }],
+            rotation_ticks: vec![0, 30],
+            rotation_keys: vec![PackedRotation::encode([0., 0., 0., 1.]), PackedRotation::encode(rotation)],
+            ..Clip::default()
+        };
+        PackAsset::encode(id, AssetKind::Clip, Codec::Zstd, &clip.to_cooked().unwrap(), vec![], 3).unwrap()
+    };
+    let cook = |body, npc| {
+        let assets = vec![
+            PackAsset::encode(
+                fixed::HERO_GRAPH,
+                AssetKind::AnimGraph,
+                Codec::Zstd,
+                &graph.to_cooked().unwrap(),
+                graph.clip_ids().collect(),
+                3,
+            )
+            .unwrap(),
+            clip(played, body),
+            clip(AssetId::from_bytes([4; 16]), npc),
+        ];
+        fs::write(cooked.packs().join("shared.spack"), write_pack(assets).unwrap()).unwrap();
+        write_manifest(&cooked.packs(), Cook::Desktop).unwrap();
+    };
+    cook(false, false);
+    let out = cooked.out();
+    let release = publish(&cooked.packs(), &out, &options(1), &[key(7)]).unwrap();
+    assert!(!release.manifest.file(fixed::FILE).unwrap().patchable);
+    cook(false, true);
+    let patch = |version| ReleaseOptions {
+        patch_from: Some(out.join(format!("manifests/{}.smanifest", version - 1))),
+        ..options(version)
+    };
+    publish(&cooked.packs(), &out, &patch(2), &[key(7)]).unwrap();
+    cook(true, true);
+    assert!(matches!(
+        publish(&cooked.packs(), &out, &patch(3), &[key(7)]),
+        Err(ReleaseError::NotPatchable { path, .. }) if path == fixed::FILE
+    ));
+    assert!(!out.join("manifests/3.smanifest").exists());
+}

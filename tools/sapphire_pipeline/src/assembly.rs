@@ -125,7 +125,8 @@ pub use shapes::{
 /// takes its trigonometry from `det`, which moved a Linux cook's `#ground` and nothing elsewhere; version 6
 /// turns shapes' parts through `det::quat_rotate` and wraps texture coordinates through `det::min`, the same
 /// bits on every architecture, which moved five of x86-64's lantern ward cells to AArch64's welds (M4 C6).
-pub const IMPORTER: Stage = Stage { name: "assembly", version: (6 << 16) | gltf::IMPORTER.version };
+/// Version 7 validates composed ground dimensions, occlusion and prop clearances and scales small crate floors.
+pub const IMPORTER: Stage = Stage { name: "assembly", version: (7 << 16) | gltf::IMPORTER.version };
 
 /// The end of an assembly document's file name, lowercase.
 pub const SOURCE_SUFFIX: &str = ".assembly.ron";
@@ -330,9 +331,13 @@ impl CheckAssembly for Assembly {
             }
         }
         let Occlusion { ground, ground_height, gradient } = self.occlusion;
-        if !((0.0..=1.0).contains(&ground) && (0.0..=1.0).contains(&gradient) && ground_height > 0.0) {
+        if !((0.0..=1.0).contains(&ground)
+            && (0.0..=1.0).contains(&gradient)
+            && ground_height.is_finite()
+            && ground_height > 0.0)
+        {
             return invalid(format!(
-                "occlusion {:?} must have strengths in 0..=1 and a positive height",
+                "occlusion {:?} must have strengths in 0..=1 and a finite positive ground_height",
                 self.occlusion
             ));
         }
@@ -365,9 +370,10 @@ impl CheckAssembly for Assembly {
                 }
                 let scale = placement.scale.vector();
                 let finite = placement.at.iter().all(|v| v.is_finite()) && placement.turn.is_finite();
-                if !finite || !scale.is_finite() || scale.x * scale.y * scale.z == 0.0 {
+                let volume = scale.x * scale.y * scale.z;
+                if !finite || !scale.is_finite() || !volume.is_finite() || volume == 0.0 {
                     return invalid(format!(
-                        "{} needs a finite position and turn and a nonzero scale",
+                        "{} needs a finite position and turn and a finite nonzero scale and volume",
                         what()
                     ));
                 }
@@ -624,7 +630,15 @@ fn builtin(name: &str, transform: Mat4) -> Result<Piece, AssemblyError> {
             }
             Ok(Piece { triangles })
         }
-        GROUND => Ok(ground(meters(Vec3::X).min(meters(Vec3::Z)))),
+        GROUND => {
+            let (x, z) = (meters(Vec3::X), meters(Vec3::Z));
+            if !(x.is_finite() && z.is_finite() && x > 0.0 && z > 0.0) {
+                return Err(AssemblyError::Invalid(format!(
+                    "{GROUND} needs finite positive placed diameters"
+                )));
+            }
+            Ok(ground(x.min(z)))
+        }
         _ => Ok(unit_box()),
     }
 }
@@ -703,15 +717,19 @@ struct PreparedTransform {
 }
 
 impl PreparedTransform {
-    fn new(matrix: Mat4) -> Self {
+    fn new(matrix: Mat4) -> Option<Self> {
         let linear = Mat3::from_mat4(matrix);
         let determinant = linear.determinant();
-        Self {
+        if !matrix.is_finite() || !determinant.is_finite() || determinant == 0.0 {
+            return None;
+        }
+        let normals = linear.inverse().transpose();
+        normals.is_finite().then(|| Self {
             matrix,
-            normals: linear.inverse().transpose(),
+            normals,
             mirrored: determinant < 0.0,
             meters_scale: det::cbrt(determinant.abs()),
-        }
+        })
     }
 }
 
@@ -843,7 +861,12 @@ impl<'a> Builder<'a> {
         }
         let placed = self.placements.len();
         self.placements.push(Placed { placement, path: path.clone() });
-        let prepared = PreparedTransform::new(transform);
+        let prepared = PreparedTransform::new(transform).ok_or_else(|| {
+            AssemblyError::Invalid(format!(
+                "{} has a non-finite or singular placed transform",
+                self.placements[placed].path_text()
+            ))
+        })?;
         if let Some(shape) = &placement.shape {
             let triangles = shape.triangles(self.detail).map_err(|message| AssemblyError::Shape {
                 shape: shape.name().to_owned(),

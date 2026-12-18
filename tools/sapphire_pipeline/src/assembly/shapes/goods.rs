@@ -245,7 +245,7 @@ fn crate_box(mesh: &mut Mesh, base: Vec3, size: f32, fill: Fill, detail: Detail)
         mesh.quad(Part::Boards, corners, Vec3::Y, [1.0; 4]);
     }
     let part = heap(fill);
-    let floor = if part.is_some() { 0.8 * height } else { 0.03 };
+    let floor = if part.is_some() { 0.8 * height } else { (0.5 * height).min(0.03) };
     let corner = |x: f32, y: f32, z: f32| base + Vec3::new(x * inner.x, y, z * inner.y);
     for (out, a, b) in [
         (-Vec3::Z, (1.0, 1.0), (-1.0, 1.0)),
@@ -315,5 +315,24 @@ fn bolts(mesh: &mut Mesh, base: Vec3, size: f32, detail: Detail) {
         let mut roll = Mesh::default();
         roll.lathe(part, Vec3::ZERO, &[(r, -0.5 * size), (r, 0.5 * size)], sides, [true, true], false);
         mesh.append(roll, lay, base + Vec3::new(0.0, y, z));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_crates_floor_lies_below_its_rim() {
+        for size in [0.06, 0.5] {
+            let mut mesh = Mesh::default();
+            crate_box(&mut mesh, Vec3::ZERO, size, Fill::Empty, Detail::Full);
+            let floor = mesh.triangles.last().unwrap().positions[0].y;
+            let rim = 0.42 * size;
+            assert!(floor > 0.0 && floor < rim);
+            if size == 0.5 {
+                assert_eq!(floor, 0.03);
+            }
+        }
     }
 }

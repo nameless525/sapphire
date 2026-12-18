@@ -265,6 +265,9 @@ fn columns_and_lanterns_build_in_their_parts() {
     let (lo, hi) = bounds(&triangles);
     assert!((hi.y - 5.15).abs() < 1e-4 && lo.y.abs() < 1e-5 && (hi.x - 0.36).abs() < 1e-3, "{lo} {hi}");
     assert_eq!(self_fights(&triangles), 0);
+    let bare = read("Column((height: 5.0, base: (0.0, 0.0), cap: (0.0, 0.0)))");
+    let (lo, hi) = bounds(&build(&bare).0);
+    assert_eq!((lo.y, hi.y), (0.0, 5.0));
     for (text, top, bottom) in [
         ("Lantern((size: (0.42, 0.5), mount: Hang(0.3)))", 0.0, -1.2),
         ("Lantern((kind: Drum, size: (0.4, 0.6), mount: Bare))", 0.75, 0.0),
@@ -310,6 +313,10 @@ fn bad_parameters_fail_naming_why() {
             "Hall((posts: Some(()), openings: [(kind: Window, at: (2.2, 1.0), size: (1.0, 1.0))]))",
             "crosses a post",
         ),
+        ("Column((base: (0.4, -0.2)))", "heights cannot be negative"),
+        ("Column((cap: (0.5, -0.2)))", "heights cannot be negative"),
+        ("Stall((sign: Some((size: (0.06, 0.3)))))", "inside its frame"),
+        ("Stall((sign: Some((size: (0.9, 0.005)))))", "inside its frame"),
         ("Column((radius: 0.3, base: (0.2, 0.3)))", "drum must be wider"),
         ("Lantern((size: (0.0, 0.5)))", "must be positive"),
         ("Stall((size: (0.4, 1.6)))", "leave no room"),

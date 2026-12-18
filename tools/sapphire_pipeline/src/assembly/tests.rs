@@ -271,6 +271,18 @@ fn texture_coordinates_hold_no_negative_zero_so_welds_are_the_same_everywhere() 
 }
 
 #[test]
+fn ground_occlusion_needs_a_finite_falloff() {
+    let mut document = assembly(&format!("{RULES} place: [],")).unwrap();
+    for height in [0.0, f32::INFINITY] {
+        document.occlusion.ground_height = height;
+        let error = document.validate().unwrap_err().to_string();
+        assert!(error.contains("ground_height"), "{error}");
+    }
+    document.occlusion.ground_height = 1.0;
+    document.validate().unwrap();
+}
+
+#[test]
 fn ground_builtins_come_in_small_cells_near_their_center_without_t_junctions() {
     let builtins = |place: &str| {
         let assembly = assembly(&format!("{RULES} place: [{place}],"))?;
@@ -324,6 +336,13 @@ fn ground_builtins_come_in_small_cells_near_their_center_without_t_junctions() {
         assert_eq!(*count, if on_rim(edge) { 1 } else { 2 }, "{edge:?}");
     }
 
+    assert!(PreparedTransform::new(Mat4::from_scale(Vec3::splat(1e20))).is_none());
+    let huge = builtins(r##"(piece: "#ground", scale: (1e20, 1.0, 1e20), slot: Some("Stone"))"##);
+    assert!(matches!(&huge, Err(AssemblyError::Invalid(message)) if message.contains("#ground")));
+    for x in [1e20, 1e-30] {
+        let transform = Mat4::from_scale(Vec3::new(x, 1.0, 1.0));
+        assert!(matches!(builtin(GROUND, transform), Err(AssemblyError::Invalid(_))));
+    }
     let open_land = builtins(r##"(piece: "#quad", scale: (600.0, 1.0, 10.0), slot: Some("Stone"))"##);
     assert!(
         matches!(&open_land, Err(AssemblyError::Invalid(message)) if message.contains("#ground")),
@@ -620,7 +639,7 @@ fn assembly_rejects_a_textured_overlap_that_only_agrees_at_integer_uv_corners() 
         uv: ShapeUv::Tiles([Vec2::ZERO, Vec2::X, Vec2::ZERO]),
         ..outer
     };
-    let transform = PreparedTransform::new(Mat4::IDENTITY);
+    let transform = PreparedTransform::new(Mat4::IDENTITY).unwrap();
     builder.emit(&outer, &transform, 0, Emit { gradient: false, wrap: true, placed: 0 });
     builder.emit(&inner, &transform, 0, Emit { gradient: false, wrap: true, placed: 1 });
     assert!(matches!(builder.finish(), Err(AssemblyError::Coplanar(_))));

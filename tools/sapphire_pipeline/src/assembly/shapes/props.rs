@@ -22,13 +22,16 @@ impl ColumnGeometry for Column {
         check(self.height > 0.0 && self.radius > 0.0 && (3..=64).contains(&self.sides), || {
             "a column needs a height, a radius and 3 to 64 sides".to_owned()
         })?;
+        check(base_height >= 0.0 && cap_height >= 0.0, || {
+            "a column's drum and block heights cannot be negative".to_owned()
+        })?;
         check(base_height == 0.0 || base_radius > self.radius, || {
             "a column's drum must be wider than it".to_owned()
         })?;
         check(cap_height == 0.0 || cap_width > 2.0 * self.radius, || {
             "a column's block must be wider than it".to_owned()
         })?;
-        check(base_height.max(0.0) + cap_height.max(0.0) < self.height, || {
+        check(base_height + cap_height < self.height, || {
             "a column's drum and block must fit its height".to_owned()
         })
     }

@@ -180,6 +180,9 @@ impl StallGeometry for Stall {
             check(sign_width > 0.0 && sign_height > 0.0 && sign.drop >= 0.0, || {
                 "a sign needs a size, and a drop of 0 or more".to_owned()
             })?;
+            check(sign_width.min(sign_height) > 2.0 * SIGN_FRAME[0], || {
+                "a sign must leave room inside its frame".to_owned()
+            })?;
             check(sign.at.abs() + 0.5 * sign_width <= plan.inner.x, || {
                 "a sign must fit along the front beam between the posts".to_owned()
             })?;

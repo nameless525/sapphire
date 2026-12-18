@@ -261,7 +261,7 @@ pub fn symbolicate(packages: &[PathBuf], store: &Path, reports: &[PathBuf]) -> a
         map.push(&remap.local);
         command.arg("--map").arg(map);
     }
-    command.args(reports);
+    command.arg("--").args(reports);
     workspace::run(&mut command)
 }
 

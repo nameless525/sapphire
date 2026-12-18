@@ -357,7 +357,9 @@ Android environment:
   ANDROID_SERIAL    The device to use when several are connected.";
 
 fn main() -> ExitCode {
-    match run(cli::Args::new(std::env::args().skip(1))) {
+    let mut args = cli::Args::new(std::env::args().skip(1));
+    workspace::set_locked(args.flag("--locked"));
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
@@ -367,7 +369,6 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: cli::Args) -> anyhow::Result<()> {
-    workspace::set_locked(args.flag("--locked"));
     let Some(command) = args.command() else {
         bail!("no command given\n\n{USAGE}");
     };
@@ -392,11 +393,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
         }
         "content-check" => {
             let cook = args.value::<Cook>("--cook")?.unwrap_or(Cook::Desktop);
-            let files = args.rest();
-            if let Some(option) = files.iter().find(|file| file.starts_with("--")) {
-                bail!("content-check takes --cook and files, not `{option}`");
-            }
-            let files: Vec<PathBuf> = files.into_iter().map(Into::into).collect();
+            let files = args.files()?;
             content::check(cook, &files)
         }
         "bench-content" => {
@@ -500,10 +497,7 @@ fn run(mut args: cli::Args) -> anyhow::Result<()> {
                 packages = made_packages()?;
             }
             let store = args.value::<PathBuf>("--store")?.unwrap_or_else(platforms::default_symbol_store);
-            let reports: Vec<PathBuf> = args.rest().into_iter().map(PathBuf::from).collect();
-            if let Some(flag) = reports.iter().find(|report| report.to_string_lossy().starts_with("--")) {
-                bail!("unexpected argument `{}`", flag.display());
-            }
+            let reports = args.files()?;
             if reports.is_empty() {
                 bail!("symbolicate needs a report to read\n\n{USAGE}");
             }
@@ -642,6 +636,15 @@ mod tests {
         assert_eq!(app_package(&mut args).unwrap(), SANDBOX);
         args.required::<String>("--platform").unwrap();
         assert_eq!(args.finish(true).unwrap(), ["--app", "other"]);
+    }
+
+    #[test]
+    fn file_arguments_end_option_parsing_at_the_first_separator() {
+        assert!(args("path --oops").files().is_err());
+        assert_eq!(
+            args("first -- --locked -- --last").files().unwrap(),
+            ["first", "--locked", "--", "--last"].map(PathBuf::from)
+        );
     }
 
     /// Goldens are the sandbox's scenes on the sandbox's flags.

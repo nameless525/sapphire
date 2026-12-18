@@ -44,6 +44,10 @@ impl Args {
         let (mut options, mut rest) = (Vec::new(), Vec::new());
         let mut args = args.iter();
         while let Some(arg) = args.next() {
+            if arg == "--" {
+                rest.extend(args.cloned());
+                break;
+            }
             if names.contains(&arg.as_str()) {
                 let value = args.next().with_context(|| format!("{arg} needs a value\n\n{USAGE}"))?;
                 options.push((arg.clone(), value.clone()));

@@ -31,7 +31,7 @@ fn a_bad_report_does_not_hide_a_later_frame_or_a_windows_panic() {
     )
     .unwrap();
     fs::write(
-        dir.join("signal.txt"),
+        dir.join("--signal.txt"),
         "Sapphire native crash record v2\r\nsignal: 11\r\npc: 0x1010\r\nmodule: 0x1000 - /My Game/game.so\r\n\
          maps:\r\n1000-2000 r-xp 00001000 00:00 1 /My Game/game.so\r\n",
     )
@@ -42,7 +42,7 @@ fn a_bad_report_does_not_hide_a_later_frame_or_a_windows_panic() {
         if bad {
             command.args(["bad.txt", "missing.txt"]);
         }
-        let output = command.args(["signal.txt", "native.txt", "windows.txt"]).output().unwrap();
+        let output = command.args(["--", "--signal.txt", "native.txt", "windows.txt"]).output().unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
         let errors = String::from_utf8(output.stderr).unwrap();
         assert_eq!(output.status.success(), !bad, "{errors}");

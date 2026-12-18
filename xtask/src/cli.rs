@@ -65,6 +65,15 @@ impl Args {
         self.value(name)?.with_context(|| format!("missing required option {name}"))
     }
 
+    /// A file list accepts literal names after the first separator.
+    pub fn files(mut self) -> anyhow::Result<Vec<std::path::PathBuf>> {
+        if let Some(flag) = self.args.iter().find(|name| name.starts_with("--")) {
+            bail!("unexpected argument `{flag}`");
+        }
+        self.args.extend(self.passthrough.into_iter().flatten());
+        Ok(self.args.into_iter().map(Into::into).collect())
+    }
+
     /// Every argument left, with what followed `--` after a `--` of its own: for commands that
     /// pass their arguments on as they are.
     pub fn rest(self) -> Vec<String> {

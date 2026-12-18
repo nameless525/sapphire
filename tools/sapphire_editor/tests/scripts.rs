@@ -6581,6 +6581,26 @@ mod terrain {
     }
 
     #[test]
+    fn play_reports_a_changed_tile_until_saved() {
+        use sapphire_editor::play::{Snapshot, fight_documents};
+
+        let dir = TestDir::new("play_tiles");
+        let (mut editor, _) = hills(&dir);
+        run(&mut editor, &dir, &format!("{}, SaveAll", STEPS[0]));
+        run(
+            &mut editor,
+            &dir,
+            "TerrainEdit(edit: Raise(1.0), centre: (2.0, 2.0), radius: 1.0, strength: 1.0, falloff: 0.5)",
+        );
+        let snapshot = |editor: &Editor| {
+            Snapshot::take(editor.documents(), None, fight_documents(None).expect("fight")).expect("play")
+        };
+        assert_eq!(snapshot(&editor).not_played(), ["hills.0.0.tile"]);
+        run(&mut editor, &dir, "Save");
+        assert!(snapshot(&editor).not_played().is_empty());
+    }
+
+    #[test]
     fn a_recording_opens_the_terrain_and_a_conflict_is_settled_by_tile_id() {
         let dir = TestDir::new("terrain_conflict");
         let (mut first, terrain) = hills(&dir);

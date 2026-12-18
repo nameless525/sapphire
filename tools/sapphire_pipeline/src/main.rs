@@ -723,7 +723,8 @@ fn run(command: Command) -> anyhow::Result<()> {
                     index.display()
                 )
             })?;
-            println!("{}", read.show(&read.graph(id, reverse), reverse));
+            write_graph(std::io::stdout().lock(), read.show(&read.graph(id, reverse), reverse))
+                .context("writing the asset graph")?;
         }
         Command::Manifest { packs, cook } => match release::write_manifest(&packs, cook)? {
             Some(path) => println!("wrote {}", path.display()),
@@ -795,6 +796,14 @@ fn run(command: Command) -> anyhow::Result<()> {
         Command::Version => println!("sapphire_pipeline {}", env!("CARGO_PKG_VERSION")),
     }
     Ok(())
+}
+
+/// A reader such as `head` can finish before a long graph does.
+fn write_graph(mut out: impl std::io::Write, graph: impl std::fmt::Display) -> std::io::Result<()> {
+    match writeln!(out, "{graph}").and_then(|()| out.flush()) {
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
 }
 
 /// `word` as a POSIX shell reads it back as one argument: as it is when it holds nothing a shell treats
@@ -1425,6 +1434,29 @@ mod tests {
 
     fn parse(args: &[&str]) -> anyhow::Result<Command> {
         super::parse(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn a_closed_reader_finishes_a_graph_but_other_write_errors_fail_it() {
+        use std::io::{self, ErrorKind};
+
+        struct Refuse(ErrorKind);
+        impl io::Write for Refuse {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut full = Vec::new();
+        write_graph(&mut full, "root\n child").unwrap();
+        assert_eq!(full, b"root\n child\n");
+        write_graph(Refuse(ErrorKind::BrokenPipe), "root").unwrap();
+        let error = write_graph(Refuse(ErrorKind::PermissionDenied), "root").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     }
 
     #[test]

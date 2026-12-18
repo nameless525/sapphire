@@ -237,6 +237,35 @@ fn step_holds_until_the_next_key() {
 }
 
 #[test]
+fn shifted_steps_switch_on_the_same_ticks_through_the_last_sample() {
+    for start in [0.0_f32, 1.0] {
+        let mut writer = figure();
+        animate(
+            &mut writer,
+            None,
+            &[Track {
+                node: HIPS,
+                path: "translation",
+                interpolation: "STEP",
+                times: &[start, start + 0.1, start + 0.2],
+                values: &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 0.0, 0.0],
+            }],
+        );
+        let bytes = writer.to_glb();
+        let (document, buffers, scene) = import_scene(&bytes, None).unwrap();
+        let sampled = sample(&document, &buffers, scene.clip_scene(), 0, &exact()).unwrap();
+        assert_eq!(sampled.ticks, 12);
+        let cooked = Cooked::new(&bytes, 0, &exact());
+        for tick in 0..=12 {
+            let expected = (tick / 6) as f32;
+            assert_eq!(sampled.translations[0].1[tick].x, expected);
+            let pose = sample_pose(cooked.clip(), cooked.skeleton(), tick as f32);
+            assert!((pose.translation[1].x - expected).abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
 fn cubic_segments_follow_their_tangents() {
     // A segment from 0 to 1 m over 1 s, leaving at 2 m/s and arriving at 0: glTF's Hermite spline.
     let spline = |u: f32| (u * u * u - 2.0 * u * u + u) * 2.0 + (-2.0 * u * u * u + 3.0 * u * u);

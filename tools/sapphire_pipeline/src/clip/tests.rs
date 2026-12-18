@@ -932,6 +932,29 @@ fn root_motion_holds_its_bound_on_a_rig_modeled_off_the_origin() {
             );
         }
     }
+    // The same offset can be animated instead of part of the skeleton's rest.
+    for x in [1.0_f32, -2.0] {
+        let skeleton = figure(0.0);
+        let offset = |tick: u16| x + 0.1 * f32::from(tick) / f32::from(ticks);
+        let mut moving = sampled.clone();
+        moving.translations.push((0, (0..=ticks).map(|tick| Vec3::X * offset(tick)).collect()));
+        let clip = cooked(&moving, &skeleton, &error);
+        let bytes = read(&clip);
+        let clip = Clip::read(&bytes).unwrap();
+        let rig = skeleton.to_cooked().unwrap();
+        let rig = Skeleton::read(&rig).unwrap();
+        let far = x.abs() + 0.6 + SKIN_REACH;
+        let allowed = rotation_bound(far, &error) * far;
+        for tick in 0..=ticks {
+            let hand = Vec3::X * (offset(tick) + 0.5);
+            let authored = Quat::from_rotation_y(yaw(tick)) * hand;
+            let turn = root_of(clip, f32::from(tick));
+            assert!(turn.transform_point3(hand).distance(authored) <= allowed * 1.001);
+            let pose = sample_pose(clip, rig, f32::from(tick));
+            let posed = Vec3::from(model_of(&pose, rig)[1].translation);
+            assert!(turn.transform_point3(posed).distance(authored) <= allowed + error.distance);
+        }
+    }
 }
 
 /// A bone that doesn't move lifts nothing, and the clip's root is a held identity.

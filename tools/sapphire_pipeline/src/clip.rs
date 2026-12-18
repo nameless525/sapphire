@@ -134,7 +134,8 @@ use crate::keypose;
 /// 6: root motion's turn holds its bound on a rig off the origin, and a joint named by a name two joints
 /// share is an error, where it took the first.
 /// 7: contacts, events and the report, in a version 2 clip (M6 A1).
-pub const COOKER: Stage = Stage { name: "sclip", version: 7 };
+/// 8: root yaw accounts for animated offsets from the rotation axis.
+pub const COOKER: Stage = Stage { name: "sclip", version: 8 };
 
 /// The `.sskel` writer. Bump its version whenever it changes output for the same import.
 pub const SKELETON_COOKER: Stage = Stage { name: "sskel", version: 1 };
@@ -901,10 +902,12 @@ pub fn cook(sampled: &SampledClip, target: &ClipTarget<'_>, options: &ClipOption
             keys.weight(*morph, samples, default, error.weight)
         })
         .collect();
+    let positions = skeleton.map(|skeleton| Positions::of(sampled, skeleton));
     let root = sampled.root.as_ref().map(|root| {
         // The whole body turns with root motion, about +Y at the model's origin: the longest reach there
-        // is, or how far anything rests from that axis, on a rig modeled away from it.
-        let off_axis = skeleton.map_or(0.0, off_axis_reach);
+        // is, or how far anything rests or travels from that axis.
+        let animated = positions.as_ref().map_or(0.0, Positions::off_axis) + SKIN_REACH;
+        let off_axis = skeleton.map_or(0.0, off_axis_reach).max(animated);
         let reach = carries.rotation.iter().copied().fold(off_axis, f32::max).max(SKIN_REACH);
         let translation = keys.vector(root.joint, &root.translation, None, error.distance);
         let rotation = keys.rotation(root.joint, &root.rotation, None, error.distance / reach);
@@ -914,7 +917,6 @@ pub fn cook(sampled: &SampledClip, target: &ClipTarget<'_>, options: &ClipOption
             rotation: rotation.expect("a track with no rest is always kept"),
         }
     });
-    let positions = skeleton.map(|skeleton| Positions::of(sampled, skeleton));
     let contacts = match (skeleton, target.map, positions.as_ref()) {
         (Some(skeleton), Some(map), Some(positions)) => {
             contacts::contacts(sampled, skeleton, map, positions, &options.contacts)

@@ -1030,6 +1030,8 @@ impl CueShow {
         self.controlled = None;
         self.world_time_scale = 1.0;
         self.tick = None;
+        self.music_phase = None;
+        self.boss_phase = None;
         self.started_over = true;
         self.captions.clear();
         screen.start_over();
@@ -2405,11 +2407,21 @@ mod tests {
             }
             let sounds = show.sounds();
             assert_eq!(sounds.music_phase, Some(RUNNING), "a duel always runs");
+            if sounds.started_over && asked.is_some() {
+                assert_eq!(sounds.boss_phase, Some(enraged), "the first new step selects its score");
+            }
             if sounds.boss_phase.is_some() {
                 assert_eq!(sounds.boss_phase, Some(enraged));
                 asked.get_or_insert(sim.tick());
             }
             let _ = show.end_frame(1.0 / 60.0, 1.0 / 60.0, 1.0, &mut ());
+            if asked == Some(sim.tick()) {
+                // An arrival can reset the show a frame before the first step at the destination.
+                show.start_over(&mut screen);
+                let reset = show.sounds();
+                assert!(reset.started_over);
+                assert_eq!((reset.music_phase, reset.boss_phase), (None, None));
+            }
         }
         assert!(crossed.is_some(), "the recording takes it past half health");
         assert_eq!(asked, crossed, "asked for from the step it crossed");

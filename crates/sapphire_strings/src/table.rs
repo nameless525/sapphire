@@ -436,7 +436,7 @@ mod tests {
         let mut table = table();
         let before = table.heap_bytes();
         table.fallback.reserve(64);
-        assert!(table.heap_bytes() >= before + 64 * std::mem::size_of::<String>());
+        assert!(table.heap_bytes() >= before + 64 * size_of::<String>());
         let before = table.heap_bytes();
         table.fonts[0].families.push("a".repeat(4096));
         assert!(table.heap_bytes() >= before + 4096);

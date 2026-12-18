@@ -257,9 +257,11 @@ fn left_to_retake<'s>(scenes: &'s [Scene], updated: &Selected<'_>) -> Vec<&'s st
 fn check_mobile_cook(dir: &Path) -> Result<(), String> {
     let path = dir.join("release.smanifest");
     let bytes = fs::read(&path).map_err(|e| io_error("failed to read", &path, e))?;
-    let cook = match (bytes.get(28), bytes.get(29)) {
-        (Some(&keys), Some(&len)) => {
-            bytes.get(36 + 32 * usize::from(keys)..).and_then(|b| b.get(..len.into()))
+    // Only formats 1 and 2 have this header. They differ after the cook name.
+    let cook = match bytes.as_slice() {
+        [b'S', b'M', b'A', b'N', 1 | 2, 0, 0, 0, ..] if bytes.len() >= 36 && bytes[28] <= 4 => {
+            let start = 36 + 32 * usize::from(bytes[28]);
+            bytes.get(start..start + usize::from(bytes[29]))
         }
         _ => None,
     };
@@ -1170,19 +1172,25 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("sapphire_testkit_mobile_cook_{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         assert!(check_mobile_cook(&dir).is_err(), "it has no manifest");
-        let manifest = |keys: u8, cook: &str| {
+        let manifest = |magic: &[u8; 4], version: u32, keys: u8, cook: &str| {
             let mut bytes = vec![0; 36 + 32 * usize::from(keys)];
+            bytes[..4].copy_from_slice(magic);
+            bytes[4..8].copy_from_slice(&version.to_le_bytes());
             bytes[28] = keys;
             bytes[29] = cook.len() as u8;
             bytes.extend(cook.bytes());
             bytes.extend(b"\x05audio");
             fs::write(dir.join("release.smanifest"), bytes).unwrap();
         };
-        for keys in [0, 2] {
-            manifest(keys, "mobile");
+        for (version, keys) in [(1, 0), (2, 2)] {
+            manifest(b"SMAN", version, keys, "mobile");
             assert_eq!(check_mobile_cook(&dir), Ok(()));
-            manifest(keys, "desktop");
+            manifest(b"SMAN", version, keys, "desktop");
             assert!(check_mobile_cook(&dir).unwrap_err().contains("isn't the mobile cook"));
+        }
+        for (magic, version, keys) in [(b"NOPE", 2, 0), (b"SMAN", 3, 0), (b"SMAN", 2, 5)] {
+            manifest(magic, version, keys, "mobile");
+            assert!(check_mobile_cook(&dir).is_err());
         }
         fs::write(dir.join("release.smanifest"), b"SMAN").unwrap();
         assert!(check_mobile_cook(&dir).is_err(), "it's cut short");

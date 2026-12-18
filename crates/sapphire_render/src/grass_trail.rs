@@ -455,21 +455,28 @@ pub struct GrassTrailStats {
 /// square, so the square stands about it, snapped to whole texels.
 pub fn origin(eye: Vec3, settings: &GrassTrailSettings) -> [i32; 2] {
     let size = settings.texel_metres();
-    let half = (settings.texels / 2) as i32;
-    [(eye.x / size).floor() as i32 - half, (eye.z / size).floor() as i32 - half]
+    // Keep both the far edge and trail_cell's texel - origin representable in shader i32.
+    let n = settings.texels as i32;
+    [eye.x, eye.z].map(|at| {
+        let cell = (at / size).floor() as i32;
+        cell.saturating_sub(n / 2).clamp(i32::MIN + n, i32::MAX - n)
+    })
 }
 
 /// The cell texel `texel` of a square of `texels` a side holds with its first cell at `origin`: the one cell
 /// congruent to it, modulo the side, within the square (`grass_trail.wgsl`'s `trail_cell`).
 pub fn cell_of(texel: [u32; 2], origin: [i32; 2], texels: u32) -> [i32; 2] {
-    let n = texels as i32;
-    std::array::from_fn(|axis| origin[axis] + (texel[axis] as i32 - origin[axis]).rem_euclid(n))
+    let n = i64::from(texels);
+    std::array::from_fn(|axis| {
+        let first = i64::from(origin[axis]);
+        (first + (i64::from(texel[axis]) - first).rem_euclid(n)) as i32
+    })
 }
 
 /// The texel holding `cell`, if the square with its first cell at `origin` holds it (`trail_texel`).
 pub fn texel_of(cell: [i32; 2], origin: [i32; 2], texels: u32) -> Option<[u32; 2]> {
     let n = texels as i32;
-    let inside = (0..2).all(|axis| (origin[axis]..origin[axis] + n).contains(&cell[axis]));
+    let inside = (0..2).all(|axis| cell[axis] >= origin[axis] && cell[axis].abs_diff(origin[axis]) < texels);
     inside.then(|| std::array::from_fn(|axis| cell[axis].rem_euclid(n) as u32))
 }
 
@@ -483,7 +490,7 @@ pub fn brought_in(texel: [u32; 2], then: [i32; 2], now: [i32; 2], texels: u32) -
 /// not then, every texel for a move of a side or more.
 pub fn texels_brought_in(then: [i32; 2], now: [i32; 2], texels: u32) -> u32 {
     let n = i64::from(texels);
-    let kept: [i64; 2] = std::array::from_fn(|axis| (n - i64::from(now[axis] - then[axis]).abs()).max(0));
+    let kept: [i64; 2] = std::array::from_fn(|axis| (n - i64::from(now[axis].abs_diff(then[axis]))).max(0));
     (n * n - kept[0] * kept[1]) as u32
 }
 
@@ -634,10 +641,12 @@ impl TrailFrames {
         uniforms.grid = [settings.texel_metres(), if moving { step as f32 } else { 0.0 }, 0.0, 0.0];
         if let Some(then) = last_time.filter(|_| !first) {
             let bend = f64::from(REST_BEND - 1);
+            // The shader subtracts signed units. A full recovery never needs more than
+            // the maximum displacement of each channel, even after a long suspension.
             uniforms.relax = [
-                relax_units(then, time, bend, BEND_SECONDS),
-                relax_units(then, time, 255.0, FLATTEN_SECONDS),
-                relax_units(then, time, 255.0, CUT_SECONDS),
+                relax_units(then, time, bend, BEND_SECONDS).min(u32::from(REST_BEND)),
+                relax_units(then, time, 255.0, FLATTEN_SECONDS).min(255),
+                relax_units(then, time, 255.0, CUT_SECONDS).min(255),
                 0,
             ];
         }
@@ -1353,6 +1362,25 @@ mod tests {
         assert_eq!(texels_brought_in(start, start, n), 0, "no move brings in nothing");
         assert_eq!(texels_brought_in(start, [start[0] + 1, start[1]], n), 16, "a column");
         assert_eq!(texels_brought_in(start, [start[0] + 99, start[1]], n), 256, "everything");
+    }
+
+    #[test]
+    fn extreme_eye_moves_refill_and_long_clock_jumps_relax_every_channel() {
+        let n = DESKTOP.texels;
+        let a = origin(Vec3::splat(-f32::MAX), &DESKTOP);
+        let b = origin(Vec3::splat(f32::MAX), &DESKTOP);
+        assert_eq!(texels_brought_in(a, b, n), n * n);
+        assert_eq!(texels_brought_in(b, a, n), n * n);
+        assert_eq!(texels_brought_in(a, [a[0] + 1, a[1]], n), n);
+        for first in [a, b] {
+            for texel in [[0, 0], [n - 1, n - 1]] {
+                assert_eq!(texel_of(cell_of(texel, first, n), first, n), Some(texel));
+            }
+        }
+        let mut frames = TrailFrames::default();
+        frames.frame(&DESKTOP, 0.0, Vec3::ZERO, &[], &WindField::CALM);
+        let jump = frames.frame(&DESKTOP, 40_000_000.0, Vec3::ZERO, &[], &WindField::CALM);
+        assert_eq!(jump.uniforms.relax, [128, 255, 255, 0]);
     }
 
     #[test]

@@ -163,6 +163,7 @@ impl App {
             match push {
                 Push::Status { reply } => reply.reply(ReplyBody::Status(DeviceStatus {
                     app: "loopback".into(),
+                    cook: "desktop".into(),
                     frame: self.frame,
                     assets: self.server.stats().into(),
                     generations: self.tracker.generations().to_vec(),
@@ -487,6 +488,58 @@ fn a_pack_streams_in_chunks_and_serves_later_mounts() {
     let handle =
         app.server.load_with::<sapphire_assets::TextureAsset>(ZONE_TEXTURE, LoadPriority::Critical).unwrap();
     app.server.finish(&handle, |_| Ok(())).unwrap();
+}
+
+#[test]
+fn one_default_push_moves_a_held_texture_in_either_direction_and_rejects_a_real_duplicate() {
+    let root = std::env::temp_dir().join(format!("sapphire_link_move_{}", std::process::id()));
+    let dir = root.join("desktop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let pack = |anchor, moving: Option<u32>| {
+        let mut entries = vec![packed(anchor, AssetKind::Texture, &texture(8, 1), vec![])];
+        if let Some(seed) = moving {
+            entries.push(packed(ZONE_TEXTURE, AssetKind::Texture, &texture(8, seed), vec![]));
+        }
+        write_pack(entries).unwrap()
+    };
+    let zone_anchor = AssetId::from_bytes([3; 16]);
+    let base = MemoryPackSource::new();
+    base.insert("shared", pack(TEXTURE, None));
+    base.insert("zone", pack(zone_anchor, Some(2)));
+    let mut app = App::new(base);
+    app.server.mount_now("zone").unwrap();
+    let handle =
+        app.server.load_with::<sapphire_assets::TextureAsset>(ZONE_TEXTURE, LoadPriority::Critical).unwrap();
+    app.server.finish(&handle, |_| Ok(())).unwrap();
+    let push = |app: &mut App, shared, zone| {
+        std::fs::write(dir.join("shared.spack"), pack(TEXTURE, shared)).unwrap();
+        std::fs::write(dir.join("zone.spack"), pack(zone_anchor, zone)).unwrap();
+        let address = app.address();
+        let root = root.clone();
+        app.serve(std::thread::spawn(move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_sapphire_livelink"))
+                .arg("--addr")
+                .arg(address.to_string())
+                .arg("--content")
+                .arg(root)
+                .arg("push")
+                .output()
+                .unwrap()
+        }))
+    };
+    for (generation, shared, zone) in [(1, Some(3), None), (2, None, Some(4))] {
+        let output = push(&mut app, shared, zone);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let bytes = texture(8, generation + 2);
+        assert_eq!(app.server.generation(&handle), generation);
+        assert_eq!(app.server.cooked_hash(ZONE_TEXTURE), Some(*blake3::hash(&bytes).as_bytes()));
+        assert_eq!(app.uploads[&(ZONE_TEXTURE, generation)].1, bytes);
+    }
+    let refused = push(&mut app, Some(5), Some(4));
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("is in both pack"));
+    assert_eq!(app.server.generation(&handle), 2);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 #[test]

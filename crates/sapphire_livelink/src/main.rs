@@ -9,8 +9,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use sapphire_livelink::packs::PackMoves;
 use sapphire_livelink::protocol::{DeviceStatus, MoveAttempt, PackOutcome, SourceFile, TickWindow};
-use sapphire_livelink::{Client, DEFAULT_PORT};
+use sapphire_livelink::{Client, DEFAULT_PORT, LinkError};
 use sapphire_time::Stopwatch;
 use sapphire_watch::{DEBOUNCE, FileWatcher, WatchId, sources};
 
@@ -207,16 +208,37 @@ impl Item {
     }
 
     /// Pushes it, and says what the device did.
-    fn push(&self, client: &mut Client) -> anyhow::Result<()> {
+    fn push(
+        &self,
+        client: &mut Client,
+        moves: &mut PackMoves<Item>,
+        queue: &mut VecDeque<Item>,
+    ) -> anyhow::Result<()> {
         match self {
             Self::Pack(path) => {
+                moves.forget(self);
                 let name = path
                     .file_stem()
                     .and_then(|stem| stem.to_str())
                     .context("a pack's name is its file's stem")?;
                 let bytes = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
                 let stopwatch = Stopwatch::start();
-                let outcome = client.push_pack(name, &bytes)?;
+                let outcome = match client.push_pack(name, &bytes) {
+                    Err(error) => {
+                        if let LinkError::PackConflict { first, .. } = &error
+                            && moves.defer(first.clone(), self.clone())
+                        {
+                            eprintln!("{error}. Waiting for pack {first:?} to change.");
+                            return Ok(());
+                        }
+                        return Err(error.into());
+                    }
+                    Ok(outcome) => outcome,
+                };
+                if outcome.mounted {
+                    let (owner, _) = sapphire_assets::pack::pack_of_part(name);
+                    queue.extend(moves.remounted(owner));
+                }
                 print_pack(name, &outcome, &stopwatch);
                 // The push went through, but scripts read the exit code (review DV-7). `watch`
                 // logs this and goes on, on a connection still open.
@@ -318,17 +340,20 @@ fn push(target: &mut Target, content: Option<&Path>, files: &[String]) -> anyhow
         files.iter().map(PathBuf::from).collect()
     };
     let mut failed = 0;
-    for item in Item::from_files(files)? {
+    let mut moves = PackMoves::default();
+    let mut items = VecDeque::from(Item::from_files(files)?);
+    while let Some(item) = items.pop_front() {
         // A push that failed on the connection closed it: the next one connects again.
         if client.is_closed() {
             eprintln!("connecting again");
             client = target.connect()?;
         }
-        if let Err(error) = item.push(&mut client) {
+        if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
             eprintln!("error: {error:#}");
             failed += 1;
         }
     }
+    failed += moves.drain().count();
     if failed > 0 {
         bail!("{failed} of the pushes failed; the device kept what it had for what failed");
     }
@@ -485,6 +510,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
     eprintln!("watching {}", shader_dir.display());
     let mut active = Subscriptions::install(&mut watcher, content, &extra, &status)?;
     let mut heartbeat = Stopwatch::start();
+    let mut moves = PackMoves::default();
     let mut items = VecDeque::new();
     let mut since = sapphire_time::calendar_seconds();
     let mut retry = None;
@@ -501,6 +527,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
             client = connected;
             print_status(&status);
             let next = Subscriptions::install(&mut watcher, content, &extra, &status)?;
+            items.extend(moves.drain());
             next.reconcile(&active, &mut items, since)?;
             if items.front() != retry.as_ref() {
                 retry = None;
@@ -549,7 +576,7 @@ fn watch(target: &mut Target, content: Option<&Path>, extra: Vec<PathBuf>) -> an
         }
         while let Some(item) = items.pop_front() {
             let retried = retry.take().as_ref() == Some(&item);
-            if let Err(error) = item.push(&mut client) {
+            if let Err(error) = item.push(&mut client, &mut moves, &mut items) {
                 eprintln!("error: {error:#}");
                 if client.is_closed() {
                     // The next pass checks the whole queue against the new session before retrying.
@@ -724,7 +751,7 @@ mod tests {
         let address = link.address();
         let tool = std::thread::spawn(move || {
             let mut client = Client::connect(address).unwrap();
-            Item::Document(path).push(&mut client)
+            Item::Document(path).push(&mut client, &mut PackMoves::default(), &mut VecDeque::new())
         });
         while !tool.is_finished() {
             match link.poll() {
@@ -866,7 +893,7 @@ mod tests {
         let path = file.clone();
         let (result, closed) = with_device(failed_reload(), move |address| {
             let mut client = Client::connect(address).unwrap();
-            let result = Item::Pack(path).push(&mut client);
+            let result = Item::Pack(path).push(&mut client, &mut PackMoves::default(), &mut VecDeque::new());
             (result, client.is_closed())
         });
         let _ = std::fs::remove_file(&file);

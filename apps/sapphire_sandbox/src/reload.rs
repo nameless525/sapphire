@@ -39,9 +39,10 @@
 
 use std::path::{Path, PathBuf};
 
-use sapphire_assets::AssetChange;
+use sapphire_assets::{AssetChange, MountError};
 use sapphire_debug::HotReloadStatus;
 use sapphire_hot_reload::{Changes, DEBOUNCE, DocumentId, HotReload, sources};
+use sapphire_livelink::packs::PackMoves;
 use sapphire_render::{Renderer, ShaderFile, ShaderSources};
 use sapphire_time::Stopwatch;
 
@@ -116,6 +117,7 @@ fn watched_path(path: &Path) -> PathBuf {
 /// Hot reload's state in the app.
 pub(crate) struct Reload {
     hot: Option<HotReload>,
+    moves: PackMoves<String>,
     /// What is watched, or why nothing is.
     watching: String,
     /// The watched documents, with their files' names.
@@ -144,6 +146,7 @@ impl Reload {
     ) -> Self {
         let mut reload = Self {
             hot: None,
+            moves: PackMoves::default(),
             watching: String::new(),
             documents: Vec::new(),
             shaders_read: ShaderSources::compiled_in(),
@@ -235,19 +238,34 @@ impl Reload {
         profiling::scope!("hot reload");
         let live = content.live_packs();
         let packs = disk_packs(packs, pack_stems, |stem| cook_not_in_use(&live, stem), &mut errors);
-        for pack in &packs {
+        let mut queue = std::collections::VecDeque::from(packs);
+        let mut conflicts = Vec::new();
+        while let Some(pack) = queue.pop_front() {
+            self.moves.forget(&pack);
+            conflicts.retain(|(name, _)| name != &pack);
             // A pack the app never mounted is no concern of its.
-            if !content.is_mounted(pack) {
+            if !content.is_mounted(&pack) {
                 continue;
             }
             let stopwatch = Stopwatch::start();
-            match content.remount(pack) {
+            match content.remount(&pack) {
                 Ok(report) => {
+                    queue.extend(self.moves.remounted(&pack));
                     tracing::info!(target: LOG_TARGET, pack, ?report, elapsed = ?stopwatch.elapsed(), "pack changed");
                 }
-                Err(error) => errors.push(format!("pack {pack:?}: {}", error_chain(&error))),
+                Err(error) => {
+                    let message = format!("pack {pack:?}: {}", error_chain(&error));
+                    if let MountError::Duplicate { first, .. } = error
+                        && self.moves.defer(first, pack.clone())
+                    {
+                        conflicts.push((pack, message));
+                    } else {
+                        errors.push(message);
+                    }
+                }
             }
         }
+        errors.extend(conflicts.into_iter().map(|(_, error)| error));
         // Built off the frame thread: `shaders` answers once they show, or with their errors.
         if let Some(sources) = new_shaders {
             self.request_shaders(sources, renderer, shaders);

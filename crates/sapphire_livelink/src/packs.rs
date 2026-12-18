@@ -39,6 +39,47 @@ use sapphire_assets::{AssetServer, LoadPriority, MountError, PackFile, PackSourc
 
 use crate::protocol::{ByteRange, PackOutcome};
 
+/// A cook may move assets between packs. Remember only the refused destinations, across
+/// polls, until the pack still holding their asset changes. In a cycle nobody makes progress,
+/// so there are no blind retries. Items name files to read again, never retained pack bytes.
+pub struct PackMoves<T> {
+    blocked: Vec<(String, T)>,
+}
+
+impl<T> Default for PackMoves<T> {
+    fn default() -> Self {
+        Self { blocked: Vec::new() }
+    }
+}
+
+impl<T: Eq> PackMoves<T> {
+    /// A new write supersedes any previous refusal for this file.
+    pub fn forget(&mut self, item: &T) {
+        self.blocked.retain(|(_, pending)| pending != item);
+    }
+
+    /// Keep this file for a retry, or report its refusal as final if the list is full.
+    #[must_use]
+    pub fn defer(&mut self, owner: String, item: T) -> bool {
+        self.forget(&item);
+        if self.blocked.len() >= 64 {
+            return false;
+        }
+        self.blocked.push((owner, item));
+        true
+    }
+
+    /// A successful remount may have relinquished assets to these destinations.
+    pub fn remounted(&mut self, pack: &str) -> impl Iterator<Item = T> {
+        self.blocked.extract_if(.., move |(owner, _)| owner == pack).map(|(_, item)| item)
+    }
+
+    /// End of a push or session. These files were never accepted.
+    pub fn drain(&mut self) -> impl Iterator<Item = T> {
+        self.blocked.drain(..).map(|(_, item)| item)
+    }
+}
+
 /// The most bytes one push may ask for: a pack's changed assets, or a whole pack the device lacks.
 pub const MAX_PUSH: u64 = 1 << 30;
 
@@ -861,6 +902,24 @@ mod tests {
     use sapphire_assets::{AssetId, AssetKind, MemoryPackSource};
 
     use super::*;
+
+    #[test]
+    fn pack_moves_wait_for_the_owner_once_across_polls_and_bound_real_duplicates() {
+        let mut moves = PackMoves::default();
+        assert!(moves.defer("zone".into(), "shared"));
+        assert_eq!(moves.remounted("other").count(), 0);
+        assert_eq!(moves.remounted("zone").collect::<Vec<_>>(), ["shared"]);
+        assert_eq!(moves.remounted("zone").count(), 0);
+        assert!(moves.defer("a".into(), "b"));
+        assert!(moves.defer("b".into(), "a"));
+        assert!(moves.defer("b".into(), "a"));
+        assert_eq!(moves.drain().count(), 2);
+        let mut moves = PackMoves::default();
+        for n in 0..64 {
+            assert!(moves.defer("zone".into(), n));
+        }
+        assert!(!moves.defer("zone".into(), 65));
+    }
 
     fn id(n: u8) -> AssetId {
         AssetId::from_bytes([n; 16])

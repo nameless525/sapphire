@@ -87,6 +87,13 @@ pub(crate) fn light_rigs_source(options: &crate::options::Options) -> PathBuf {
     }
 }
 
+/// Match the directory watcher and preserve the leaf name, including through atomic saves.
+fn watched_path(path: &Path) -> PathBuf {
+    let Some(name) = path.file_name() else { return path.to_owned() };
+    let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    dir.canonicalize().map_or_else(|_| path.to_owned(), |dir| dir.join(name))
+}
+
 /// Hot reload's state in the app.
 pub(crate) struct Reload {
     hot: Option<HotReload>,
@@ -159,12 +166,18 @@ impl Reload {
             (Document::ScreenEffects, sources::default_screen_effects(), "the screen effects"),
         ];
         let tuned = tuned.into_iter().map(|(document, path)| (document, path, document.name()));
+        let mut registered = Vec::new();
         for (document, path, what) in engine.into_iter().chain(tuned) {
+            let key = (document, watched_path(&path));
+            if registered.contains(&key) {
+                continue;
+            }
             match hot.watch_document(&path) {
                 Ok(id) => {
                     // Its file's name, which says which day a timeline or the presets are for.
                     let origin =
                         path.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                    registered.push(key);
                     reload.documents.push((id, document, origin));
                     watched.push(what);
                 }
@@ -324,6 +337,27 @@ mod tests {
 
     fn reload() -> Reload {
         Reload::start(false, Path::new("."), Path::new("day.ron"), Path::new("rigs.ron"), Vec::new())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn a_builtin_and_an_explicit_watch_share_one_registration() {
+        let camera = sources::default_camera();
+        let also = camera
+            .parent()
+            .expect("camera folder")
+            .join("..")
+            .join("sapphire_camera")
+            .join("default_camera.ron");
+        let copy = sources::default_day().with_file_name("default_camera.ron");
+        let reload = Reload::start(
+            true,
+            Path::new("."),
+            &sources::default_day(),
+            &sources::default_light_rigs(),
+            vec![(Document::Camera, camera), (Document::Camera, also), (Document::Camera, copy)],
+        );
+        assert_eq!(reload.documents.iter().filter(|(_, doc, _)| *doc == Document::Camera).count(), 2);
     }
 
     #[test]

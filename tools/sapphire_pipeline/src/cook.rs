@@ -8178,7 +8178,7 @@ mod tests {
         let source = scratch.source();
         fs::create_dir_all(&source).unwrap();
         let limb = source.join("limb.glb");
-        fs::write(&limb, crate::authored_levels::fixture::gltf_with_region_ids([None; 3])).unwrap();
+        fs::write(&limb, authored_levels::fixture::gltf_with_region_ids([None; 3])).unwrap();
         let cache = scratch.dir.path().join("cache");
         for cook in Cook::ALL {
             let run = |root: &str, cache: Option<&Path>| {
@@ -8366,7 +8366,7 @@ mod tests {
         scratch.add_material("skin.material.ron", HAIR, &skin);
         let settings = MeshSettings {
             materials: ["Skin", "Hair"].map(|slot| (slot.to_owned(), id(HAIR))).into(),
-            merge: vec![merge::MergeGroup {
+            merge: vec![MergeGroup {
                 name: "body".to_owned(),
                 slots: vec!["Skin".to_owned(), "Hair".to_owned()],
                 cooks: merge::Cooks::Mobile,

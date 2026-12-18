@@ -156,6 +156,13 @@ fn an_unusable_scratch_directory_is_a_failed_check() {
     let root = scratch_repository("blocked");
     let zone = root.join("content/zones/yard.zone.ron");
     fs::write(&zone, ZONE).unwrap();
+    fs::write(
+        zone.with_extension("ron.meta"),
+        r#"(type: "sapphire::assets::AssetMeta", version: 1, data: (
+            id: "f15b7d04-631d-59b5-8c42-338147fc4e86", importer: Zone(()),
+        ))"#,
+    )
+    .unwrap();
     fs::write(root.join("blocked"), "a file").unwrap();
     let run = |out: &str, cache: &str| {
         Command::new(env!("CARGO_BIN_EXE_sapphire_pipeline"))

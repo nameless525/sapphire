@@ -260,7 +260,12 @@ pub(crate) fn absorb(records: &mut Vec<ChangeRecord>, mut record: ChangeRecord) 
                     || overlaps(&earlier.path, &record.path)
                     || (earlier.guard.was.is_some() && overlaps(&earlier.guard.owner, &record.path))
             })
-            .filter(|at| records[*at].op == Op::Set && records[*at].path == record.path);
+            .filter(|at| {
+                let previous = &records[*at];
+                // A trailing comment in a literal remains outside the next value's span.
+                // Folding that next edit into this one would discard it during replay.
+                previous.op == Op::Set && previous.path == record.path && previous.new == record.old
+            });
         if let Some(at) = earlier {
             let was = records[at].clone();
             let merged = &mut records[at];

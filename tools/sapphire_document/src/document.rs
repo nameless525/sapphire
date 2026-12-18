@@ -1423,11 +1423,16 @@ where
         match record.op {
             Op::Set => {
                 let new = record.new.as_deref().ok_or_else(|| stale("a set with no value".to_owned()))?;
-                if self.set_text(label, path, new)? == Outcome::Changed {
+                // A value edit always records canonical RON. Another spelling, including a
+                // comment, came from set_literal and would be lost through a value edit.
+                let value = self.read_as(walk::get(root, path)?, path, new)?;
+                if write::canonical(value.as_ref(), &self.registry)? == new
+                    && self.set(label, path, value.as_ref())? == Outcome::Changed
+                {
                     return Ok(Outcome::Changed);
                 }
-                // Same value. A spelling-only edit may be reapplied if nobody else
-                // changed the original spelling. Older records kept no such distinction.
+                // Replay an explicit spelling only where the source spelling still agrees.
+                // Older records kept no distinction between two spellings of one value.
                 let parsed = self.ready()?;
                 let root = parsed.value.as_partial_reflect();
                 let (node, taken) = walk::place(root, body(&parsed.tree), &self.text, path)?;

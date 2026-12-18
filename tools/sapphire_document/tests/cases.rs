@@ -1544,3 +1544,20 @@ fn a_spelling_only_edit_survives_a_comment_elsewhere() {
     assert_eq!((result.kept, result.refused.len()), (1, 0));
     assert_eq!(document.text(), expected);
 }
+
+#[test]
+fn a_literal_with_a_comment_survives_replay_and_a_later_write() {
+    for again in [false, true] {
+        let mut document = sample(LAID_OUT);
+        document.begin_gesture("adjust");
+        document.set_literal("comment", &path("share"), "0.350 /* keep */").unwrap();
+        if again {
+            document.set_literal("move", &path("share"), "0.450").unwrap();
+        }
+        document.end_gesture();
+        let expected = format!("// note\n{}", document.text());
+        let result = document.rebase_on_disk(format!("// note\n{LAID_OUT}"));
+        assert!(result.refused.is_empty(), "{result:?}");
+        assert_eq!(document.text(), expected);
+    }
+}

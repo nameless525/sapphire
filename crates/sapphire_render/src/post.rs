@@ -1876,7 +1876,7 @@ impl PostProcess {
     }
 
     /// Eye adaptation's constants and their destination on a frame that draws post.
-    pub(crate) fn adaptation_uniforms(&self) -> Option<(adaptation::AdaptationUniforms, wgpu::Buffer)> {
+    pub(crate) fn adaptation_uniforms(&self) -> Option<(AdaptationUniforms, wgpu::Buffer)> {
         self.adaptation.as_deref().map(EyeAdaptation::uniforms)
     }
 

@@ -617,3 +617,27 @@ fn wave_controller_choice_is_in_the_tables_before_the_trigger_fires() {
     assert_ne!(none, first);
     assert_ne!(none, second);
 }
+
+#[test]
+fn only_a_funded_attack_can_take_the_sole_token() {
+    let mut sim = costly_wave(Some(0));
+    for _ in 0..3 {
+        sim.step(&TickActions::NEUTRAL);
+    }
+    let ids: Vec<_> = sim.actors().skip(1).map(|actor| actor.id).collect();
+    assert_eq!(ids.len(), 2);
+    assert!(sim.fill_energy(ids[1]));
+    for _ in 0..20 {
+        sim.step(&TickActions::NEUTRAL);
+        assert!(!sim.actor(ids[0]).unwrap().brain.is_attacking());
+        assert!(sim.intents(ids[0]).unwrap().is_empty());
+        if encounter(&sim).tokens_held() == 1 {
+            let ally = sim.actor(ids[1]).unwrap();
+            assert!(ally.brain.is_attacking());
+            assert!(ally.moves.current.is_some());
+            assert_eq!(ally.fighter.energy(), 0);
+            return;
+        }
+    }
+    panic!("the funded attacker never took the token");
+}

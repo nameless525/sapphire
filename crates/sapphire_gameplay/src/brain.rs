@@ -90,7 +90,7 @@ use sapphire_time::{SimDuration, SimTime};
 
 use crate::actions::{Controls, Stick};
 use crate::actors::{ActorId, ActorTable};
-use crate::controller::{CharacterController, ControllerDrive};
+use crate::controller::{CharacterController, ControllerDrive, in_water};
 use crate::crowd::Crowd;
 use crate::encounter::SimZone;
 use crate::faction::Faction;
@@ -317,11 +317,15 @@ fn choose_attack(
     distance: f32,
     doing: TargetDoing,
     rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
 ) -> Option<usize> {
     let mut scores = [0.0_f32; MAX_BRAIN_ATTACKS];
     let mut total = 0.0;
     let mut underflowed = false;
     for (index, (attack, score)) in def.attacks.iter().zip(&mut scores).enumerate() {
+        if !eligible(attack.intent()) {
+            continue;
+        }
         let since = brain.last_used[index].map(|used| now.since(used));
         *score = attack.score(distance, doing, since);
         total += *score;
@@ -334,6 +338,9 @@ fn choose_attack(
         let mut wide = [0.0_f64; MAX_BRAIN_ATTACKS];
         let mut total_wide = 0.0;
         for (index, attack) in def.attacks.iter().enumerate() {
+            if !eligible(attack.intent()) {
+                continue;
+            }
             let since = brain.last_used[index].map(|used| now.since(used));
             wide[index] = attack.score_wide(distance, doing, since);
             total_wide += wide[index];
@@ -397,6 +404,16 @@ fn pacing_stick(def: &BrainDef, circle: i8, to_target: Vec3, distance: f32) -> S
 /// Runs one brain for one tick of its owner's clock: see the [module docs](self). **Frozen is
 /// [`Seen::delta`] zero,** which reaches none of this: the caller doesn't call it.
 pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
+    decide(brain, def, seen, rng, &|_| true)
+}
+
+fn decide(
+    brain: &mut Brain,
+    def: &BrainDef,
+    seen: &Seen,
+    rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
+) -> BrainOutput {
     if seen.defeated {
         brain.state = BrainState::Defeated;
     }
@@ -453,12 +470,12 @@ pub fn step_brain(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg3
         BrainState::Resting { until } => {
             if seen.now >= until {
                 start_pacing(brain, def, rng);
-                return pace(brain, def, seen, rng);
+                return pace(brain, def, seen, rng, eligible);
             }
             output.face = facing(def, seen);
         }
-        BrainState::Pacing => return pace(brain, def, seen, rng),
-        BrainState::Watching => return watch(brain, def, seen, rng),
+        BrainState::Pacing => return pace(brain, def, seen, rng, eligible),
+        BrainState::Watching => return watch(brain, def, seen, rng, eligible),
     }
     brain.stick = output.stick;
     output
@@ -508,11 +525,17 @@ fn facing_along(def: &BrainDef, seen: &Seen, direction: Vec3) -> f32 {
 
 /// One tick of [`BrainState::Watching`]: on to its foe if it has noticed one, and otherwise along its
 /// patrol.
-fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
+fn watch(
+    brain: &mut Brain,
+    def: &BrainDef,
+    seen: &Seen,
+    rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
+) -> BrainOutput {
     if seen.target.is_some() {
         brain.patience_until = seen.now + draw_ticks(def.patience, rng);
         start_pacing(brain, def, rng);
-        return pace(brain, def, seen, rng);
+        return pace(brain, def, seen, rng, eligible);
     }
     brain.stick = Stick::CENTER;
     let (Some(BrainWatch { walk, .. }), Some(point)) = (def.watch, seen.point) else {
@@ -538,10 +561,16 @@ fn watch(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Bra
 
 /// One tick of [`BrainState::Pacing`]: the attack, if patience has run out and one scores, and otherwise
 /// the distance, once it has somewhere it can walk to the target from.
-fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> BrainOutput {
+fn pace(
+    brain: &mut Brain,
+    def: &BrainDef,
+    seen: &Seen,
+    rng: &mut Pcg32,
+    eligible: &dyn Fn(u32) -> bool,
+) -> BrainOutput {
     if seen.target.is_none() && brain.patrol.is_some() {
         brain.state = BrainState::Watching;
-        return watch(brain, def, seen, rng);
+        return watch(brain, def, seen, rng, eligible);
     }
     match seen.way {
         Way::Straight => {}
@@ -566,7 +595,7 @@ fn pace(brain: &mut Brain, def: &BrainDef, seen: &Seen, rng: &mut Pcg32) -> Brai
     if ready
         && seen.may_attack
         && let (Some((_, distance)), Some(target)) = (way, seen.target)
-        && let Some(index) = choose_attack(brain, def, seen.now, distance, target.doing, rng)
+        && let Some(index) = choose_attack(brain, def, seen.now, distance, target.doing, rng, eligible)
     {
         brain.last_used[index] = Some(seen.now);
         brain.state = BrainState::Attacking { serial: seen.started.wrapping_add(1) };
@@ -804,7 +833,13 @@ pub(crate) fn think(
                 path.0.clear();
             }
         }
-        let mut output = step_brain(&mut brain, def, &seen, &mut rng.0);
+        let eligible = |at: u32| {
+            !in_water(controller.state.traversal)
+                && set.intents().get(at as usize).is_some_and(|intent| {
+                    crate::moves::would_start(runner, &library, &ring, clock, fighter.energy(), intent)
+                })
+        };
+        let mut output = decide(&mut brain, def, &seen, &mut rng.0, &eligible);
         if let (Some(index), Some(zone)) = (directed, zone.as_deref_mut()) {
             let attacking = matches!(brain.state, BrainState::Attacking { .. });
             zone.settle(index, id, attacking, output.waiting, tick);
@@ -884,7 +919,8 @@ mod numeric_tests {
                 let mut one_draw = a;
                 one_draw.unit_f32();
                 let choose = |def, rng: &mut Pcg32| {
-                    choose_attack(&Brain::default(), def, SimTime::ZERO, 2.0, TargetDoing::Free, rng)
+                    let brain = Brain::default();
+                    choose_attack(&brain, def, SimTime::ZERO, 2.0, TargetDoing::Free, rng, &|_| true)
                 };
                 let expected = choose(ordinary.brain(0).expect("brain"), &mut a);
                 if seed == 1 {

@@ -874,6 +874,49 @@ pub(crate) fn settle_cancels(
     }
 }
 
+/// A brain only commits to a press that will win the same neutral window as settlement,
+/// including the energy cost and any competing buffered presses, holds or counter.
+pub(crate) fn would_start(
+    runner: &MoveRunner,
+    library: &MoveLibrary,
+    ring: &IntentRing,
+    clock: &EntityClock,
+    energy: u32,
+    intent: &sapphire_moves::IntentDef,
+) -> bool {
+    let Some(set) = runner.set else { return false };
+    let (Some(current), Some(revision)) = (library.current(set), library.current_revision(set)) else {
+        return false;
+    };
+    let mut candidate = *ring;
+    candidate.press(intent, &clock.0);
+    neutral_fire(runner, library, current, revision, &candidate, energy, clock.0.now())
+        .is_some_and(|fire| fire.slot == Some(candidate.len() - 1))
+}
+
+fn neutral_fire(
+    runner: &MoveRunner,
+    library: &MoveLibrary,
+    current: &MoveSet,
+    current_revision: u32,
+    ring: &IntentRing,
+    energy: u32,
+    now: SimTime,
+) -> Option<Fire> {
+    let window = OpenWindow {
+        // Open since the last move ended, which is as far back as `reached` can go.
+        opens: runner.cursor.as_subticks(),
+        closes: u64::MAX,
+        reached: runner.cursor.as_subticks(),
+        unread: runner.cursor.as_subticks().saturating_add(1),
+        limit: now.as_subticks(),
+    };
+    let mut best = None;
+    scan_counter(runner, library, current, current_revision, &window, ring, energy, &mut best);
+    window.scan(current.neutral(), true, current, ring, energy, &mut best);
+    best
+}
+
 /// See [`settle_cancels`] and the [module docs](self). A press or hold for a move that costs more energy
 /// than `fighter` holds fires nothing, and stays in the ring until it expires or the meter fills (M3 Q3c);
 /// a move that starts spends its cost. A forced start, a reaction's or a test's, neither asks nor spends.
@@ -911,19 +954,11 @@ fn settle(
     for _ in 0..MAX_TRANSITIONS {
         match runner.running {
             None => {
-                let window = OpenWindow {
-                    // Open since the last move ended, which is as far back as `reached` can go.
-                    opens: runner.cursor.as_subticks(),
-                    closes: u64::MAX,
-                    reached: runner.cursor.as_subticks(),
-                    unread: runner.cursor.as_subticks().saturating_add(1),
-                    limit: now.as_subticks(),
+                let Some(fire) =
+                    neutral_fire(runner, library, current, current_revision, ring, fighter.energy(), now)
+                else {
+                    return;
                 };
-                let mut best = None;
-                let energy = fighter.energy();
-                scan_counter(runner, library, current, current_revision, &window, ring, energy, &mut best);
-                window.scan(current.neutral(), true, current, ring, energy, &mut best);
-                let Some(fire) = best else { return };
                 spend(fighter, current, fire.target);
                 take(&mut stage, runner, ring, fire, reference(fire.target));
             }

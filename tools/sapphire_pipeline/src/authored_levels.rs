@@ -203,7 +203,7 @@ pub fn check(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<()
     check_data_sets(lod0, level, index)?;
     for target in &level.morph_targets {
         let rest = lod0.morph_targets.iter().find(|ours| ours.name == target.name).expect("the same names");
-        if rest.default_weight.to_bits() != target.default_weight.to_bits() {
+        if rest.default_weight != target.default_weight {
             return Err(LevelError::MorphRest {
                 level: index,
                 target: target.name.clone(),
@@ -289,9 +289,9 @@ fn check_skin(lod0: &ImportedMesh, level: &ImportedMesh, index: u32) -> Result<(
     bind_remap(lod0, level, index).map(|_| ())
 }
 
-/// The bits of an inverse bind matrix, which two binds must share to be one.
+/// Exact finite inverse bind components, with both signs of zero naming the same pose.
 fn matrix_bits(matrix: &[[f32; 4]; 4]) -> [u32; 16] {
-    bytemuck::cast(matrix.map(|column| column.map(f32::to_bits)))
+    bytemuck::cast(matrix.map(|column| column.map(|value| if value == 0.0 { 0 } else { value.to_bits() })))
 }
 
 /// LOD0's palette entry for each of `level`'s: the same joint, by name, with the same inverse bind matrix.
@@ -522,6 +522,21 @@ impl<'a> TriangleGrid<'a> {
 /// The point of triangle `abc` nearest `p` (Ericson, "Real-Time Collision Detection", §5.1.5).
 fn closest_point(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let (ab, ac, ap) = (b - a, c - a, p - a);
+    if ab.cross(ac) == Vec3::ZERO {
+        // A collapsed face covers its longest edge, or just one point. Evaluate this
+        // projection in f64 so even a very short segment has a nonzero squared length.
+        let [a, b, c, p] = [a, b, c, p].map(|point| point.as_dvec3());
+        let (start, edge) = [(a, b - a), (a, c - a), (b, c - b)]
+            .into_iter()
+            .max_by(|(_, u), (_, v)| u.length_squared().total_cmp(&v.length_squared()))
+            .unwrap();
+        let length = edge.length_squared();
+        if length == 0.0 {
+            return start.as_vec3();
+        }
+        let t = ((p - start).dot(edge) / length).clamp(0.0, 1.0);
+        return (start + edge * t).as_vec3();
+    }
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
         return a;

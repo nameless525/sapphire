@@ -337,7 +337,8 @@ pub struct Recipe {
 /// 8: a hanging vertex of foliage carries its depth below its hang point (M6 G11).
 /// 9: distinguish a merged mesh by the generated material IDs it binds.
 /// 10: check dropped joint names before cutting a shared skin.
-pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 10 };
+/// 12: measure collapsed authored triangles as segments and match both signs of zero in rig poses.
+pub const MESH_COOKER: Stage = Stage { name: "smesh", version: 12 };
 
 /// What a source's skeleton's ID is derived from.
 pub const SKELETON: &str = sapphire_assets::skeleton::SKELETON_SUB_ASSET;

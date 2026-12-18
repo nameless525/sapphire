@@ -561,6 +561,12 @@ fn file_entry(path: &Path, relative: &str, patchable: bool) -> Result<ReleasedFi
     if bytes.len() as u64 > manifest::MAX_FILE_SIZE {
         return Err(ReleaseError::TooLarge { path: path.to_owned() });
     }
+    if relative != NOTICES {
+        std::str::from_utf8(&bytes).map_err(|error| ReleaseError::Io {
+            path: path.to_owned(),
+            source: io::Error::new(io::ErrorKind::InvalidData, error),
+        })?;
+    }
     Ok(ReleasedFile {
         path: relative.to_owned(),
         size: bytes.len() as u64,

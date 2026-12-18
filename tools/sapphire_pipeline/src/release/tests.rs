@@ -129,6 +129,10 @@ fn rebuilding_checks_every_listed_document_before_replacing_the_manifest() {
         let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
         assert!(error.contains(name) && error.contains(field), "{error}");
         assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
+        fs::write(&path, [bytes.as_slice(), b"\n// \xff"].concat()).unwrap();
+        let error = write_manifest(&packs, Cook::Desktop).unwrap_err().to_string();
+        assert!(error.contains(name), "{error}");
+        assert_eq!(fs::read(packs.join(manifest::FILE_NAME)).unwrap(), original);
         fs::write(path, bytes).unwrap();
     }
 }

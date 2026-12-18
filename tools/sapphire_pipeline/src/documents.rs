@@ -39,6 +39,12 @@ pub enum DocumentsError {
     },
     #[error("{MANIFEST_FILE}: `{field}` names {path:?}, which is a {found}, not a {expected}")]
     WrongKind { field: &'static str, path: String, found: String, expected: &'static str },
+    #[error("{path}: invalid UTF-8: {source}")]
+    Encoding {
+        path: PathBuf,
+        #[source]
+        source: std::str::Utf8Error,
+    },
     #[error("{path}: {source}")]
     Io {
         path: PathBuf,
@@ -67,11 +73,12 @@ pub fn ship_documents(source: &Path, packs: &Path) -> Result<ShippedDocuments, D
         }
         Err(source) => return Err(DocumentsError::Io { path: manifest_path, source }),
     };
-    let text = String::from_utf8_lossy(&manifest_bytes);
-    let manifest = GameDocuments::from_ron(&text).map_err(manifest_error)?;
+    let text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|source| DocumentsError::Encoding { path: manifest_path, source })?;
+    let manifest = GameDocuments::from_ron(text).map_err(manifest_error)?;
 
     let dir = packs.join(SHIPPED_DIR);
-    let mut shipping = vec![(dir.join(MANIFEST_FILE), manifest_bytes.clone())];
+    let mut shipping = vec![(dir.join(MANIFEST_FILE), manifest_bytes)];
     for named in manifest.named() {
         let (field, path) = (named.field, named.path.to_owned());
         if let Some(reason) = path_problem(&path) {
@@ -82,8 +89,12 @@ pub fn ship_documents(source: &Path, packs: &Path) -> Result<ShippedDocuments, D
             path: path.clone(),
             source,
         })?;
-        let found = document::type_name(&String::from_utf8_lossy(&bytes)).map_err(|source| {
-            DocumentsError::NotADocument { field, path: path.clone(), source: Box::new(source) }
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|error| DocumentsError::Encoding { path: source.join(&path), source: error })?;
+        let found = document::type_name(text).map_err(|source| DocumentsError::NotADocument {
+            field,
+            path: path.clone(),
+            source: Box::new(source),
         })?;
         if found != named.type_name {
             return Err(DocumentsError::WrongKind { field, path, found, expected: named.type_name });
@@ -132,10 +143,7 @@ fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let staged = meta::staging_path(path);
-    fs::write(&staged, bytes).and_then(|()| fs::rename(&staged, path)).inspect_err(|_| {
-        let _ = fs::remove_file(&staged);
-    })
+    meta::replace_file(path, bytes)
 }
 
 /// Removes every file under `dir` that isn't in `kept`, and any directory that leaves empty.

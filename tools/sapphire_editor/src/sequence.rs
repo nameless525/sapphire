@@ -33,6 +33,7 @@
 
 use bevy_reflect::PartialReflect;
 use sapphire_assets::rig::ExpressionPreset;
+use sapphire_sequencer::sample_look;
 use sapphire_timeline::document::MAX_COORDINATE;
 use sapphire_timeline::{
     CameraKey, CueKey, DEFAULT_FACE_BLEND, Ease, FaceClipSpan, FaceCurve, FaceKey, FocusKey, FocusOn,
@@ -627,7 +628,7 @@ pub fn added(
         Lane::Looks(role) => {
             let track = &mut value.characters[role_at(document, role)];
             let key =
-                LookKey { at, look_at: held_look(&track.looks, at), ease: arriving(&track.looks, place) };
+                LookKey { at, look_at: sample_look(&track.looks, at), ease: arriving(&track.looks, place) };
             track.looks.insert(place, key);
             Box::new(key)
         }
@@ -1075,17 +1076,6 @@ impl Target {
     }
 }
 
-/// Where a look track looks at `at`: nothing before its first key, or from a key that hands the look back; between
-/// two that look somewhere, by the second's ease; up to one that hands back, where the one before looks.
-fn held_look(keys: &[LookKey], at: f32) -> Option<[f32; 3]> {
-    let index = keys.partition_point(|key| key.at <= at).checked_sub(1)?;
-    let from = keys[index].look_at?;
-    let Some(next) = keys.get(index + 1) else { return Some(from) };
-    let Some(to) = next.look_at else { return Some(from) };
-    let share = ((at - keys[index].at) / (next.at - keys[index].at)).clamp(0.0, 1.0);
-    Some(lerp3(from, to, next.ease.eased(share)))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1203,6 +1193,33 @@ mod tests {
             LookKey { at: 0.2, look_at: None, ease: Ease::Linear }
         );
         assert_eq!(shown(&planned.after, 12), shown(&document, 12));
+    }
+
+    #[test]
+    fn an_inserted_look_stays_local_until_playback() {
+        let document = cutscene();
+        let keys = &document.characters[0].looks;
+        assert_eq!(sample_look(keys, 0.25), None);
+        assert_eq!(sample_look(keys, 0.5), Some([0.0, 1.5, 2.0]));
+        // A quarter of the way from 0 to 2, smoothstep gives a share of 5/32.
+        let local = [0.3125, 1.5, 2.0];
+        assert_eq!(sample_look(keys, 0.75), Some(local));
+        assert_eq!(sample_look(keys, 4.5_f32.next_down()), Some([2.0, 1.5, 2.0]));
+        assert_eq!(sample_look(keys, 4.5), None);
+        assert_eq!(sample_look(keys, 5.0), None);
+
+        let planned = added(&document, &Lane::Looks("hero".to_owned()), 45, None).expect("a look");
+        assert_eq!(
+            planned.after.characters[0].looks[1],
+            LookKey { at: 0.75, look_at: Some(local), ease: Ease::Smooth }
+        );
+        let origin = Origin { position: Vec3::new(10.0, 2.0, 5.0), yaw: std::f32::consts::FRAC_PI_2 };
+        for shot in [&document, &planned.after] {
+            let mut player = TimelinePlayer::new(Arc::new(shot.cook().expect("it cooks")), origin);
+            player.advance(0.75, None);
+            let target = player.character(Name::new("hero")).expect("hero").look.expect("target");
+            assert!(target.abs_diff_eq(Vec3::new(12.0, 3.5, 4.6875), 1e-5), "{target:?}");
+        }
     }
 
     /// The test cutscene with its first two camera keys focused by `first` and `second`.

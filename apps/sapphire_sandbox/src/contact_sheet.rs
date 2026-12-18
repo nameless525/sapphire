@@ -146,10 +146,11 @@ pub(crate) struct Layout<'a> {
     pub yaws: &'a [i32],
 }
 
-/// A place in a clip to draw: the fixed step on the character's clock, and the clip's tick there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A clip tick and its presentation time, `alpha` of the way into fixed step `step`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Sample {
     step: u32,
+    alpha: f32,
     tick: u32,
 }
 
@@ -157,31 +158,35 @@ struct Sample {
 /// tick to its last whole step, short of the end: a player's position wraps there. A pose or a clip
 /// shorter than the cells gets what it has.
 fn samples(ticks: u32, rate: u32, cells: u32) -> Vec<Sample> {
-    let steps = u64::from(ticks) * u64::from(TICK_HZ) / u64::from(rate.max(1));
+    let steps = (u64::from(ticks) * u64::from(TICK_HZ)).div_ceil(u64::from(rate.max(1)));
     let last = steps.saturating_sub(1);
     let count = u64::from(cells).min(last + 1).max(1);
     (0..count)
         .map(|cell| {
             let step = if count == 1 { 0 } else { (cell * last + (count - 1) / 2) / (count - 1) };
             let tick = (step * u64::from(rate) / u64::from(TICK_HZ)) as u32;
-            Sample { step: step as u32, tick }
+            Sample { step: step as u32, alpha: 1.0, tick }
         })
         .collect()
 }
 
-/// The clip's ticks `named`, in order, each once. A tick past the last whole step draws that step: a
-/// player's position wraps there.
+/// Keep each named clip tick, clamping at the last before the wrap. Multiple ticks can land in
+/// the same fixed step, so deduplicate before converting to the player's clock.
 fn samples_at(ticks: u32, rate: u32, named: &[u32]) -> Vec<Sample> {
     let rate = u64::from(rate.max(1));
-    let steps = u64::from(ticks) * u64::from(TICK_HZ) / rate;
-    let last = steps.saturating_sub(1);
-    let mut chosen: Vec<u64> =
-        named.iter().map(|&tick| (u64::from(tick) * u64::from(TICK_HZ) / rate).min(last)).collect();
+    let last = ticks.saturating_sub(1);
+    let mut chosen: Vec<_> = named.iter().map(|&tick| tick.min(last)).collect();
     chosen.sort_unstable();
     chosen.dedup();
     chosen
         .into_iter()
-        .map(|step| Sample { step: step as u32, tick: (step * rate / u64::from(TICK_HZ)) as u32 })
+        .map(|tick| {
+            let time = u64::from(tick) * u64::from(TICK_HZ);
+            let step = time.div_ceil(rate);
+            let part = time % rate;
+            let alpha = if part == 0 { 1.0 } else { part as f32 / rate as f32 };
+            Sample { step: step as u32, alpha, tick }
+        })
         .collect()
 }
 
@@ -308,14 +313,17 @@ pub(crate) fn run(
     let mut step = 0;
     for (column, sample) in samples.iter().enumerate() {
         while step < sample.step {
+            // Finish each whole step for the springs before advancing. Presenting it before a
+            // fractional sample in the same step would run their clock backwards.
+            if step > 0 {
+                stage.scene.animate(&stage.content, 1.0, &mut *stage.show);
+            }
             stage.step();
-            // Spring bones follow every pose on the way, as a player's frames would show them.
-            stage.scene.animate(&stage.content, 1.0, &mut *stage.show);
             step += 1;
         }
         for (row, &yaw) in yaws.iter().enumerate() {
             *stage.scene.camera_mut() = framing.camera(yaw);
-            stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
+            stage.render(&view, sample.alpha, |graph, target| readback.record(graph, target))?;
             let frame = readback.read(&stage.gpu).map_err(AppInitError::msg)?;
             stage.scene.end_frame();
             sheet.place(column, row, &frame, sample.tick);
@@ -361,10 +369,11 @@ mod tests {
         assert_eq!(steps, [0, 20, 39, 59], "the last whole step, not the end, where a player wraps");
         // A clip at half the rate: two steps a tick.
         let at_30 = samples(30, 30, 3);
-        assert_eq!(at_30.last(), Some(&Sample { step: 59, tick: 29 }));
+        assert_eq!(at_30.last(), Some(&Sample { step: 59, alpha: 1.0, tick: 29 }));
         // A pose has one place to draw; a clip shorter than the cells has what it has.
-        assert_eq!(samples(0, 60, 8), [Sample { step: 0, tick: 0 }]);
+        assert_eq!(samples(0, 60, 8), [Sample { step: 0, alpha: 1.0, tick: 0 }]);
         assert_eq!(samples(3, 60, 8).len(), 3);
+        assert_eq!(samples(5, 24, 8).last().unwrap().step, 12, "the clip wraps at 12.5");
     }
 
     #[test]
@@ -373,7 +382,20 @@ mod tests {
             |named: &[u32]| samples_at(60, 60, named).iter().map(|sample| sample.step).collect::<Vec<_>>();
         assert_eq!(steps(&[9, 3, 3, 0]), [0, 3, 9]);
         assert_eq!(steps(&[59, 60, 200]), [59], "the last whole step");
-        assert_eq!(samples_at(30, 30, &[29]), [Sample { step: 58, tick: 29 }]);
+        assert_eq!(samples_at(30, 30, &[29]), [Sample { step: 58, alpha: 1.0, tick: 29 }]);
+    }
+
+    #[test]
+    fn a_named_tick_is_both_the_pose_time_and_the_label() {
+        for rate in [24, 30, 60, 120] {
+            let samples = samples_at(rate, rate, &[0, 1, 2]);
+            assert_eq!(samples.len(), 3);
+            for (tick, sample) in samples.iter().enumerate() {
+                let position = (sample.step as f32 - 1.0 + sample.alpha) * rate as f32 / TICK_HZ as f32;
+                assert_eq!(position, tick as f32);
+                assert_eq!(sample.tick, tick as u32);
+            }
+        }
     }
 
     #[test]

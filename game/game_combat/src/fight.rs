@@ -1153,7 +1153,6 @@ impl FightShow {
             impact.follow(simulation, started_over || followed.came_in.into_iter().any(|came_in| came_in));
         }
         if started_over {
-            self.volumes.start_over();
             scene.cut_view();
             if let Some(cutins) = &mut self.cutins {
                 cutins.cut(scene);
@@ -1209,7 +1208,7 @@ impl FightShow {
             }
         }
         // Before a fight's first step, what's near stands at once; after it, a frame at a time.
-        if self.volumes.unseen() {
+        if self.volumes.unseen(simulation) {
             self.warm_volumes(scene, simulation, cast, volumes::Pace::AtOnce);
         }
         self.room_to_pose(stood_before);
@@ -2913,6 +2912,7 @@ impl Fight {
 
     #[cfg(feature = "dev")]
     fn clear_recording_presentation(&mut self, scene: &mut Scene) {
+        self.show.volumes.detach(scene);
         if let Some(arena) = &self.show.arena {
             for fighter in 0..arena.fighter_count() {
                 if let Some(mut driver) = scene.world_mut().get_mut::<GraphDriver>(arena.entity(fighter)) {

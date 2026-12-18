@@ -1564,6 +1564,13 @@ impl SessionRecorder {
             self.note = Some("A fight is running: end it before starting another.".to_owned());
             return;
         }
+        // The window's arena already stands on the square, just as at command-line startup.
+        if crate::arena::zone_fight_of(scenario).is_some() {
+            self.note = Some(format!(
+                "`{scenario}` stands in a zone, which the window's arena can't yet: play it with --capture or --bench"
+            ));
+            return;
+        }
         match self.new_recording(scenario, live, setup) {
             Ok(recording) => {
                 *combat = Some(recording);
@@ -2205,6 +2212,18 @@ mod tests {
         let pressed = ActorActions { buttons: Buttons::LIGHT, ..ActorActions::NEUTRAL };
         actions.set(cast[0], pressed).expect("room");
         actions
+    }
+
+    #[test]
+    fn the_overlay_refuses_a_zone_recording_before_attaching_it() {
+        let scratch = ScratchDir::new("window-zone");
+        let mut recorder = SessionRecorder::new(scratch.0.clone());
+        let mut combat = None;
+        for name in ["ground-walk", "lantern-walk"] {
+            recorder.start(&mut combat, name);
+            assert!(combat.is_none());
+            assert!(recorder.note().is_some_and(|note| note.contains(name) && note.contains("zone")));
+        }
     }
 
     /// What the overlay's Record button does: a fresh scenario, at its first tick, whatever came

@@ -31,6 +31,7 @@
 
 use std::time::Duration;
 
+use sapphire_ecs::bevy_ecs::world::WorldId;
 use sapphire_gameplay::{ActorId, EncounterPhase, SimEncounter, Simulation, StartVolume, ZoneId};
 use sapphire_math::Vec3;
 use sapphire_stage::scene::Scene;
@@ -87,11 +88,8 @@ pub struct VolumeStats {
 /// A fight's encounters as the stage follows them.
 #[derive(Default)]
 pub(super) struct Volumes {
-    /// Whether the fight's zone has been looked at, and room made for everyone it'll bring.
-    seen: bool,
-    /// The shelf's row it looked at, once a trip has entered one: one entered after brings its own
-    /// encounters (M3 G1), looked at as it arrives.
-    zone: Option<ZoneId>,
+    /// A single-zone run has no shelf row. Its world and generation still distinguish it from the last.
+    binding: Option<(WorldId, u64, Option<ZoneId>)>,
     /// Each encounter's, in the zone's order.
     warmth: Vec<Warmth>,
     /// Each encounter's phase as of the last frame, for what's changed.
@@ -100,16 +98,22 @@ pub(super) struct Volumes {
 }
 
 impl Volumes {
-    /// A new fight on the same stage: everything's cold again, and the spares stay. Its encounters wait, as
-    /// a run's do before its first step; one its start cleared hasn't begun (`began`).
-    pub(super) fn start_over(&mut self) {
-        self.warmth.fill(Warmth::Cold);
-        self.phases.fill(EncounterPhase::Waiting);
+    /// Either content or the first step may see a new run first.
+    pub(super) fn unseen(&self, simulation: &Simulation) -> bool {
+        self.binding
+            != Some((simulation.world().id(), simulation.run_generation(), simulation.current_zone()))
+            || self.warmth.len() != simulation.zone().map_or(0, |zone| zone.encounters().len())
     }
 
-    /// Whether the fight's zone is still to be looked at: before its first step.
-    pub(super) fn unseen(&self) -> bool {
-        !self.seen
+    pub(super) fn detach(&mut self, scene: &mut Scene) {
+        if self.stats.holding {
+            scene.hold_zone_streaming(false);
+            self.stats.holding = false;
+        }
+        self.binding = None;
+        self.warmth.clear();
+        self.phases.clear();
+        self.stats.encounters = 0;
     }
 
     /// A warrior had to stand in a step.
@@ -158,20 +162,23 @@ impl FightShow {
         cast: &[ActorId],
         pace: Pace,
     ) {
-        let (Some(arena), Some(zone)) = (&mut self.arena, simulation.zone()) else { return };
-        let stopwatch = Stopwatch::start();
+        let Some(arena) = &mut self.arena else { return };
         let volumes = &mut self.volumes;
+        let unseen = volumes.unseen(simulation);
+        if unseen {
+            volumes.detach(scene);
+            volumes.binding =
+                Some((simulation.world().id(), simulation.run_generation(), simulation.current_zone()));
+        }
+        let Some(zone) = simulation.zone() else { return };
+        let stopwatch = Stopwatch::start();
         let encounters = zone.encounters();
-        if !volumes.seen || volumes.zone != simulation.current_zone() {
-            volumes.seen = true;
-            volumes.zone = simulation.current_zone();
-            volumes.warmth.clear();
+        if unseen {
             volumes.warmth.resize(encounters.len(), Warmth::Cold);
             // Each as it's first seen: one already cleared there, by a save, its scenario or an earlier visit,
             // isn't starting now.
-            volumes.phases.clear();
             volumes.phases.extend(encounters.iter().map(SimEncounter::phase));
-            volumes.stats.encounters += encounters.len() as u32;
+            volumes.stats.encounters = encounters.len() as u32;
             // Room for everyone, so an arrival grows nothing: a few words a fighter.
             let planned = zone.planned();
             arena.reserve(planned);
@@ -344,6 +351,37 @@ fn distance_to(start: StartVolume, at: Vec3) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_display_can_follow_different_single_zone_runs_in_either_order() {
+        use crate::arena::ArenaShot;
+        use crate::fight::scene_tests::arena_stage;
+        use sapphire_gameplay::replay::{SCENARIOS, find_scenario};
+        use sapphire_gameplay::{Place, TickActions};
+
+        let (mut scene, _) = arena_stage(ArenaShot::Director);
+        for content_first in [true, false] {
+            for name in ["ground-walk", "lantern-walk", "ground-walk", "square-street", "arena-fight"] {
+                let scenario = find_scenario(&SCENARIOS, name).expect("listed");
+                let (mut sim, cast) = scenario.start(scenario.config).expect("starts");
+                if content_first {
+                    scene.follow_volumes(&sim, &cast);
+                }
+                if name == "ground-walk" {
+                    sim.teleport(cast[0], Place { position: Vec3::new(9.0, 0.0, 10.0), yaw: 0.0 })
+                        .expect("enter the yard");
+                }
+                sim.step(&TickActions::NEUTRAL);
+                scene.follow_simulation(&sim, &cast);
+                scene.follow_volumes(&sim, &cast);
+                let volumes = &scene.show.volumes;
+                let encounters = sim.zone().map_or(&[][..], |zone| zone.encounters());
+                assert_eq!(volumes.warmth.len(), encounters.len(), "{name}");
+                assert!(volumes.phases.iter().copied().eq(encounters.iter().map(SimEncounter::phase)));
+                assert_eq!(volumes.stats.holding, name == "ground-walk", "{name}");
+            }
+        }
+    }
 
     #[test]
     fn a_volume_is_as_far_as_its_nearest_surface() {

@@ -1765,6 +1765,29 @@ mod tests {
 
     #[test]
     #[ignore = "needs a GPU"]
+    fn temporal_history_has_finite_highlights_and_rejects_the_opposite_sky() {
+        let mut uniforms =
+            TemporalUniforms { history: [0.085377514, 0.0, 0.0, 0.0], ..TemporalUniforms::default() };
+        let shader = GpuEvaluator::new(
+            ShaderFile::Temporal.compiled_in(),
+            Some(size_of::<TemporalUniforms>()),
+            "vec4<f32>(camera_motion(vec2<f32>(0.5), 0.0), expand(compress(input.xyz)).g, input.w)",
+            2,
+        );
+        for w in [1.0, -1.0, 0.0, 1e-8] {
+            uniforms.previous_clip_from_clip[3][3] = w;
+            let values = shader.evaluate(
+                Some(bytemuck::bytes_of(&uniforms)),
+                &[[0.0, 65504.0, 0.0, 0.0], [0.0, 10.0, 0.0, 0.0]],
+            );
+            assert!((65000.0..=65504.0).contains(&values[0][2]));
+            assert!((values[1][2] - 10.0).abs() < 0.001);
+            assert_eq!(&values[0][..2], if w == 1.0 { &[0.0; 2] } else { &[2.0; 2] });
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a GPU"]
     fn a_reused_evaluator_reads_new_uniforms_and_inputs() {
         let source = "struct Uniforms { scale: vec4<f32>, }\n\
             @group(0) @binding(0) var<uniform> uniforms: Uniforms;";

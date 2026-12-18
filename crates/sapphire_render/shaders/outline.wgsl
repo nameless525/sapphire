@@ -517,7 +517,7 @@ fn outline_prepass_targets(in: OutlinePrepassVaryings) -> OutlinePrepassTargets 
 // uniform control flow.
 fn line_velocity(in: OutlinePrepassVaryings) -> vec2<f32> {
     let current = in.current.xy / in.current.w;
-    let previous = in.previous.xy / in.previous.w;
+    let previous = in.previous.xy / max(in.previous.w, 1e-6);
     // NDC is y up, texture coordinates y down, and both span 2 NDC units per texture.
     let velocity = (current - previous) * vec2<f32>(0.5, -0.5);
     // Derivatives first, in uniform control flow.
@@ -531,7 +531,9 @@ fn line_velocity(in: OutlinePrepassVaryings) -> vec2<f32> {
     let sliding = along * (in.facing * followed / steepness);
     // Below a thousandth of a pixel the derivatives' rounding is all there is: a hull that holds
     // still keeps exactly no velocity.
-    return velocity - select(vec2<f32>(0.0), sliding, dot(sliding, sliding) > 1e-12);
+    // Decide only after the derivatives: all four lanes must reach them even across the previous eye.
+    let motion = velocity - select(vec2<f32>(0.0), sliding, dot(sliding, sliding) > 1e-12);
+    return select(vec2<f32>(2.0), clamp(motion, vec2<f32>(-2.0), vec2<f32>(2.0)), in.previous.w > 1e-6);
 }
 
 // An alpha-tested or fading character's hull in the scene prepass (M1 C7): `OutlinePrepassVaryings`,

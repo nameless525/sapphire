@@ -72,6 +72,18 @@ fn read_error(mesh: &Mesh) -> MeshError {
 }
 
 #[test]
+fn a_proxy_uses_whole_triangles_an_existing_material_and_the_coarsest_prefix() {
+    let mut mesh = quad(PositionFormat::Unorm16);
+    // The first triangle fits LOD1's three vertices. The second belongs only to LOD0.
+    mesh.proxy = Some(Submesh { first_index: 0, index_count: 3, material: 0 });
+    Mesh::read(&mesh.to_cooked().unwrap()).unwrap();
+    for (first_index, index_count, material) in [(0, 2, 0), (0, 3, 1), (3, 3, 0)] {
+        mesh.proxy = Some(Submesh { first_index, index_count, material });
+        assert!(matches!(read_error(&mesh), MeshError::Proxy));
+    }
+}
+
+#[test]
 fn element_sizes_are_stable() {
     assert_eq!(size_of::<QuantizedPosition>(), 8);
     assert_eq!(size_of::<FloatPosition>(), 12);

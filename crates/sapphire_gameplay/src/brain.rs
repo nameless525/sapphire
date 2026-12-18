@@ -739,6 +739,12 @@ pub(crate) fn think(
         if !brain.on {
             continue;
         }
+        if party.is_off_field(id) {
+            if let (Some(index), Some(zone)) = (brain.encounter, zone.as_deref_mut()) {
+                zone.settle(index, id, false, false, world_clock.0.ticks());
+            }
+            continue;
+        }
         let Ok((transform, runner, _, fighter)) = bodies.get(entity) else { continue };
         let Some(set) = runner.set().and_then(|set| library.current(set)) else { continue };
         let Some(def) = runner.set().and_then(|id| library.brain(id, brain.mind)) else { continue };
@@ -868,6 +874,37 @@ pub(crate) fn think(
 mod numeric_tests {
     use super::*;
     use sapphire_moves::{BrainDocument, EnemyDocument, EnemyMind, MoveSetDocument, Reach};
+
+    #[test]
+    fn a_benched_brain_makes_no_decisions_or_random_draws() {
+        use crate::{ActorSpawn, PartyTuning, Simulation, TickActions, replay};
+        let mut sim = Simulation::new(Default::default());
+        let doc = replay::party_document(0).unwrap();
+        let mind = EnemyDocument::parse(include_str!("../../sapphire_moves/test_content/slice.enemy.ron"))
+            .unwrap()
+            .compile(&doc)
+            .unwrap()
+            .mind;
+        let set = sim.add_move_set(doc.compile().unwrap());
+        sim.add_enemy(set, mind).unwrap();
+        let spawn =
+            ActorSpawn { moves: Some(set), faction: Faction::new(1).unwrap(), ..ActorSpawn::default() };
+        let active = sim.spawn(spawn).unwrap();
+        let bench = sim.spawn(spawn).unwrap();
+        sim.spawn(ActorSpawn { position: Vec3::Z * 1.5, faction: Faction::new(2).unwrap(), ..spawn })
+            .unwrap();
+        assert!(sim.give_brain(bench));
+        sim.form_party(&[active, bench], PartyTuning { swap_cooldown: 10, rest: 10 }).unwrap();
+        let initial = sim.actor(bench).unwrap().brain;
+        let seed = sim.world().resource::<SimRng>().0.state();
+        for _ in 0..60 {
+            sim.step(&TickActions::NEUTRAL);
+        }
+        assert!(sim.party().is_off_field(bench));
+        assert_eq!(sim.actor(bench).unwrap().brain, initial);
+        assert_eq!(sim.world().resource::<SimRng>().0.state(), seed);
+        assert_eq!(sim.stats().intents_pressed, 0);
+    }
 
     /// The warrior as a kind of enemy (M3 B3), its first brain changed by `edit`.
     fn warrior_with(edit: impl FnOnce(&mut BrainDocument)) -> EnemyMind {

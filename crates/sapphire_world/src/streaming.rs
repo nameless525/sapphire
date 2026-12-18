@@ -220,6 +220,17 @@ pub trait CellHost {
     /// place: its plants by kind and chunk, the kinds being its zone's foliage's.
     fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> Self::Placed;
 
+    /// Replaces one resident set in the same update. A field can overwrite the cell directly.
+    fn replace_scatter(
+        &mut self,
+        old: Self::Placed,
+        coord: [i32; 2],
+        set: &ArchivedScatterSet,
+    ) -> Self::Placed {
+        self.remove(old);
+        self.place_scatter(coord, set)
+    }
+
     /// Removes what [`Self::place_mesh`], [`Self::place_light`], [`Self::place_effect`] or [`Self::place_scatter`]
     /// gave.
     fn remove(&mut self, placed: Self::Placed);
@@ -341,6 +352,8 @@ struct StreamPlace<P> {
     shelter_handle: Option<Handle<ShelterTile>>,
     /// A scatter place's set and its cell (M6 G2b), which is all it places: it has no contents.
     scatter: Option<(AssetId, [i32; 2])>,
+    /// Generation copied to the host. None for a placed set means replacement is pending.
+    scatter_version: Option<u32>,
     /// From the nearest of the focus and the points asked ahead: what streams it.
     distance: f32,
     /// From the focus alone: what the view needs now.
@@ -412,6 +425,7 @@ impl<P> StreamPlace<P> {
             shelter: None,
             shelter_handle: None,
             scatter: None,
+            scatter_version: None,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -436,6 +450,7 @@ impl<P> StreamPlace<P> {
             shelter: None,
             shelter_handle: None,
             scatter: Some((scatter, coord)),
+            scatter_version: None,
             distance: f32::INFINITY,
             shown: f32::INFINITY,
             want: Want::Nothing,
@@ -453,8 +468,15 @@ impl<P> StreamPlace<P> {
         }
     }
 
+    fn replacing_scatter(&self) -> bool {
+        self.scatter.is_some() && !self.placed.is_empty() && self.scatter_version.is_none()
+    }
+
     /// Whether what the focus asks of it is done, or can't be until something changes.
     fn settled(&self) -> bool {
+        if self.replacing_scatter() {
+            return false;
+        }
         let complete = self.placed.len() == self.items as usize;
         match (self.want, &self.meshes) {
             (Want::Nothing, Meshes::None | Meshes::Failed) => self.placed.is_empty(),
@@ -475,6 +497,8 @@ pub struct Streamer<P> {
     settings: StreamSettings,
     /// The version of the zone `places` was made from.
     built: Option<u32>,
+    /// Last publication checked for changed scatter in resident cells.
+    reloads: u64,
     places: Vec<StreamPlace<P>>,
     /// Places with work to do, nearest the focus first, as of the last rescan.
     pending: Vec<u32>,
@@ -503,6 +527,7 @@ impl<P> Streamer<P> {
             zone,
             settings,
             built: None,
+            reloads: 0,
             places: Vec::new(),
             pending: Vec::new(),
             scanned: None,
@@ -738,7 +763,22 @@ impl<P> Streamer<P> {
                     (None, None) => false,
                     _ => true,
                 });
-            if moved {
+            // A scatter-only cook keeps the zone generation and the number of placed items.
+            // While held, defer this check along with all placement until the first free update.
+            if self.reloads != server.reload_count() {
+                self.reloads = server.reload_count();
+                for place in self.places.iter_mut().rev().take_while(|place| place.scatter.is_some()) {
+                    if !place.placed.is_empty()
+                        && let Meshes::Loaded(loads) = &place.meshes
+                        && let Some(handle) = &loads.scatter
+                        && place.scatter_version != Some(server.generation(handle))
+                    {
+                        place.scatter_version = None;
+                        self.scanned = None;
+                    }
+                }
+            }
+            if moved || self.scanned.is_none() {
                 self.rescan(focus, asked);
             }
             self.work(&stopwatch, server, host);
@@ -759,7 +799,7 @@ impl<P> Streamer<P> {
             .map(|&index| &places[index as usize])
             .filter(|place| {
                 place.shown <= activate
-                    && place.placed.len() < place.items as usize
+                    && (place.placed.len() < place.items as usize || place.replacing_scatter())
                     && !matches!(place.meshes, Meshes::Failed)
             })
             .count();
@@ -966,20 +1006,29 @@ impl<P> Streamer<P> {
         }
 
         let zone = &server.get(&self.zone).expect("the zone is ready").presentation;
-        let (mut count, mut scatter_placed) = (0, 0);
+        let (mut count, mut scatter_placed, mut replaced) = (0, 0, 0);
         'placing: for &index in &self.pending {
             let place = &mut self.places[index as usize];
-            if place.want != Want::Active || !matches!(place.meshes, Meshes::Loaded(_)) {
+            let replace = place.want != Want::Nothing && place.replacing_scatter();
+            if (place.want != Want::Active && !replace) || !matches!(place.meshes, Meshes::Loaded(_)) {
                 continue;
             }
             if let (Some((_, coord)), Meshes::Loaded(loads)) = (place.scatter, &place.meshes) {
-                if place.placed.is_empty() {
+                if place.placed.is_empty() || replace {
                     if count > 0 && spent(count) {
                         break 'placing;
                     }
-                    let set = loads.scatter.as_ref().and_then(|handle| server.get(handle));
-                    let set = set.expect("a loaded scatter place's set is ready");
-                    place.placed.push(host.place_scatter(coord, set));
+                    let handle = loads.scatter.as_ref().expect("a scatter place has a set");
+                    let set = server.get(handle).expect("a loaded scatter place's set is ready");
+                    let placed = match place.placed.pop() {
+                        Some(old) => {
+                            replaced += 1;
+                            host.replace_scatter(old, coord, set)
+                        }
+                        None => host.place_scatter(coord, set),
+                    };
+                    place.placed.push(placed);
+                    place.scatter_version = Some(server.generation(handle));
                     count += 1;
                     scatter_placed += 1;
                 }
@@ -1029,9 +1078,9 @@ impl<P> Streamer<P> {
             place.meshes = Meshes::None;
             place.shelter_handle = None;
         }
-        self.stats.removed = removed;
-        self.stats.scatter_removed = scatter_removed;
-        self.stats.total_removed += u64::from(removed);
+        self.stats.removed = removed + replaced;
+        self.stats.scatter_removed = scatter_removed + replaced;
+        self.stats.total_removed += u64::from(removed + replaced);
 
         let places = &self.places;
         self.pending.retain(|&index| !places[index as usize].settled());

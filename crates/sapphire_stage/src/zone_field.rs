@@ -346,6 +346,11 @@ impl ZoneField {
         self.grass.terrain_pushed(pushed, cells);
     }
 
+    /// Remake grass that kept its distance from the previous set.
+    pub(crate) fn scatter_reloaded(&mut self, cell: [i32; 2]) {
+        self.grass.scatter_reloaded(cell);
+    }
+
     /// A later version of the zone's terrain landed (M6 W14d): its grass is made again on it
     /// ([`ZoneGrass::terrain_reloaded`]).
     pub(crate) fn terrain_reloaded(&mut self) {

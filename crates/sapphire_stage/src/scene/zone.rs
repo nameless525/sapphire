@@ -61,7 +61,6 @@ use sapphire_render::{
 use sapphire_rhi::GpuContext;
 use sapphire_world::ambience::ZoneAmbience;
 use sapphire_world::effects::{PlacedEffect, WorldEffects};
-use sapphire_world::field::FieldCells;
 use sapphire_world::fog_volumes::PlacedFogVolume;
 use sapphire_world::light_rig::{CharacterLightRig, LightRigLibrary, LightRigs};
 use sapphire_world::streaming::{CellHost, InCell, StreamBudget, StreamSettings, StreamStats, Streamer};
@@ -1427,14 +1426,8 @@ impl Scene {
         if let Some(previous) = self.zone.take() {
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
-            let mut host = Host {
-                world,
-                effects,
-                field: &mut field.cells,
-                find: &|_| None,
-                to_world: Mat4::IDENTITY,
-                undrawn: &[],
-            };
+            let mut host =
+                Host { world, effects, field, find: &|_| None, to_world: Mat4::IDENTITY, undrawn: &[] };
             previous.streamer.close(&mut host);
             server.update();
         }
@@ -2251,14 +2244,8 @@ impl Scene {
         let (server, _, _, field) = content.zone_streaming_parts();
         let effects = &mut self.world_effects;
         let world = self.ecs.world_mut();
-        let mut host = Host {
-            world,
-            effects,
-            field: &mut field.cells,
-            find: &|_| None,
-            to_world: Mat4::IDENTITY,
-            undrawn: &[],
-        };
+        let mut host =
+            Host { world, effects, field, find: &|_| None, to_world: Mat4::IDENTITY, undrawn: &[] };
         streamer.close(&mut host);
         server.update();
         (!kept.contains(&pack)).then(|| server.unmount(&pack))
@@ -2351,7 +2338,7 @@ impl Scene {
             field.grass_chunks = zone.streamer.settings().budget.grass_chunks;
             let effects = &mut self.world_effects;
             let world = self.ecs.world_mut();
-            let mut host = Host { world, effects, field: &mut field.cells, find: &meshes, to_world, undrawn };
+            let mut host = Host { world, effects, field, find: &meshes, to_world, undrawn };
             if restand {
                 // Its terrain was refused, or taken again after: every cell is placed again, its stand-ins drawn
                 // or not as they now are (M6 W13a).
@@ -2498,7 +2485,7 @@ pub(super) fn spawn_light(
 struct Host<'a, F> {
     world: &'a mut World,
     effects: &'a mut WorldEffects,
-    field: &'a mut FieldCells,
+    field: &'a mut crate::zone_field::ZoneField,
     /// A mesh's handle on the renderer. A mesh the server calls ready has one.
     find: &'a F,
     to_world: Mat4,
@@ -2581,8 +2568,13 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
 
     fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> ZoneEntity {
         // A zone's space moves into the world's by its stand alone.
-        self.field.place(coord, set, self.to_world.w_axis.truncate().to_array());
+        self.field.cells.place(coord, set, self.to_world.w_axis.truncate().to_array());
         ZoneEntity(Placed::Scatter(coord))
+    }
+
+    fn replace_scatter(&mut self, _old: ZoneEntity, coord: [i32; 2], set: &ArchivedScatterSet) -> ZoneEntity {
+        self.field.scatter_reloaded(coord);
+        self.place_scatter(coord, set)
     }
 
     fn remove(&mut self, placed: ZoneEntity) {
@@ -2591,7 +2583,7 @@ impl<F: Fn(AssetId) -> Option<MeshHandle>> CellHost for Host<'_, F> {
                 self.world.despawn(entity);
             }
             Placed::Effect(effect) => self.effects.release(effect),
-            Placed::Scatter(coord) => self.field.remove(coord),
+            Placed::Scatter(coord) => self.field.cells.remove(coord),
         }
     }
 }

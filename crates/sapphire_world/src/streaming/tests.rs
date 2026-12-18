@@ -27,6 +27,7 @@ struct Ledger {
     effects: Vec<u32>,
     /// Each scatter set placed (M6 G2b): its cell and how many plants it held.
     scatter: Vec<(u32, [i32; 2], usize)>,
+    first_tree: Option<[f32; 3]>,
     removed: u64,
 }
 
@@ -55,6 +56,9 @@ impl CellHost for Ledger {
     fn place_scatter(&mut self, coord: [i32; 2], set: &ArchivedScatterSet) -> u32 {
         self.next += 1;
         self.scatter.push((self.next, coord, set.len()));
+        if coord == [0, 0] {
+            self.first_tree = set.plants().next().map(|plant| plant.instance.position);
+        }
         self.next
     }
 
@@ -311,6 +315,63 @@ fn a_cells_scatter_set_is_placed_and_taken_out_with_its_activation() {
     let again: BTreeSet<[i32; 2]> = host.scatter.iter().map(|&(_, coord, _)| coord).collect();
     assert_eq!(again, placed);
     assert_eq!(streamer.stats().total_placed - streamer.stats().total_removed, u64::from(host.live() as u32));
+}
+
+#[test]
+fn a_stationary_cell_replaces_its_recooked_scatter_after_a_hold() {
+    use sapphire_assets::pack::{Codec, PackAsset};
+    use sapphire_zone::foliage::{Placed, ScatterInstance};
+
+    let room = SyntheticZone { side: 2, ..SMALL };
+    let cook = |trees: u64, x: f32| {
+        let (mut assets, foliage) = room.room_foliage(0);
+        let id = foliage.cells.iter().find(|cell| cell.coord == [0, 0]).unwrap().scatter;
+        let plants = (0..trees)
+            .map(|id| Placed {
+                id,
+                kind: 0,
+                instance: ScatterInstance::new([x + id as f32, 0.0, 6.0], 0, 128, 0, 0),
+            })
+            .collect();
+        let bytes = ScatterSet::from_placed([0, 0], plants).to_cooked().unwrap();
+        *assets.iter_mut().find(|asset| asset.id == id).unwrap() =
+            PackAsset::encode(id, AssetKind::Scatter, Codec::Lz4, &bytes, vec![], 3).unwrap();
+        room.dressed_room_pack(0, vec![], assets, |p| p.foliage = Some(foliage)).unwrap()
+    };
+    let source = Arc::new(MemoryPackSource::new());
+    source.insert(PACK, cook(1, 8.0));
+    let mut server = AssetServer::new(source.clone(), unlimited());
+    server.mount_now(PACK).unwrap();
+    let zone = server.load::<Zone>(SyntheticZone::room_id(0)).unwrap();
+    server.finish(&zone, accept).unwrap();
+    let mut streamer = Streamer::new(zone, settings());
+    let mut host = Ledger::default();
+    let focus = [16.0, 0.0, 16.0];
+    settle(&mut streamer, focus, &mut server, &mut host);
+    let other = *host.scatter.iter().find(|(_, cell, _)| *cell == [0, 1]).unwrap();
+    for (trees, x) in [(3, 8.0), (3, 14.0), (0, 14.0)] {
+        streamer.hold(true);
+        let previous = host.next;
+        let before = server.reload_count();
+        source.insert(PACK, cook(trees, x));
+        server.remount(PACK).unwrap();
+        for _ in 0..10_000 {
+            frame(&mut streamer, focus, &mut server, &mut host);
+            if server.reload_count() != before {
+                break;
+            }
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        assert_eq!(server.generation(streamer.zone()), 0);
+        assert_eq!(host.next, previous, "held");
+        streamer.hold(false);
+        settle(&mut streamer, focus, &mut server, &mut host);
+        assert_eq!(host.next, previous + 1);
+        assert!(host.scatter.contains(&other));
+        assert!(host.scatter.contains(&(host.next, [0, 0], trees as usize)));
+        assert_eq!(host.first_tree, (trees > 0).then_some([x, 0.0, 6.0]));
+        assert_eq!(streamer.stats().unready, 0);
+    }
 }
 
 #[test]

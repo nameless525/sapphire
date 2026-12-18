@@ -225,6 +225,16 @@ struct Slot {
 }
 
 impl Slot {
+    fn retire(&mut self, index: u16, rings: &mut [TrailRing], free_slots: &mut Vec<u16>, effects: &mut u32) {
+        if let Some(trail) = self.trail {
+            rings[usize::from(trail)].live = false;
+        }
+        self.live = false;
+        self.generation = self.generation.wrapping_add(1);
+        free_slots.push(index);
+        *effects -= 1;
+    }
+
     fn new() -> Self {
         Self {
             live: false,
@@ -1016,15 +1026,17 @@ impl VfxWorld {
     /// effect too far to step never would. What lets go of a play it has no more use for, as a falling leaf left far
     /// behind. Allocates nothing.
     pub fn end(&mut self, handle: EffectHandle) {
-        let Some(slot) = self.slot_mut(handle) else { return };
-        if !slot.stopped {
-            slot.stopped = true;
-            slot.stopped_at = slot.age;
-        }
+        let Some(slot) = self.slot(handle) else { return };
         if slot.particles > 0 {
-            slot.particles = 0;
             self.particles.retain(|particle| particle.slot != handle.slot);
         }
+        self.slots[usize::from(handle.slot)].retire(
+            handle.slot,
+            &mut self.rings,
+            &mut self.free_slots,
+            &mut self.effects,
+        );
+        self.by_age.retain(|&index| index != handle.slot);
     }
 
     /// Whether `handle`'s effect still plays.
@@ -1387,13 +1399,7 @@ impl VfxWorld {
             if !done {
                 continue;
             }
-            if let Some(trail) = slot.trail {
-                rings[usize::from(trail)].live = false;
-            }
-            slot.live = false;
-            slot.generation = slot.generation.wrapping_add(1);
-            free_slots.push(index as u16);
-            *effects -= 1;
+            slot.retire(index as u16, rings, free_slots, effects);
             retired = true;
         }
         if retired {

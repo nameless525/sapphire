@@ -1843,3 +1843,30 @@ fn a_world_writes_its_stateless_instances_into_the_frame() {
     assert_eq!(seeds.len(), 5, "a seed each");
     assert_eq!(frame.sprites.len(), 3, "the CPU's sparks as before");
 }
+
+#[test]
+fn ending_a_play_frees_all_its_layers_and_invalidates_the_handle() {
+    let mut mixed = endless_motes();
+    mixed.trail = trail(48).trail;
+    mixed.emitters.push(dots("dots", Spawn::Burst { count: 2 }));
+    let budget = VfxBudget { max_effects: 1, max_trails: 1, ..VfxBudget::DESKTOP_HIGH };
+    let mut world = world_of(vec![mixed], budget);
+    let play = |world: &mut VfxWorld| world.spawn(EffectId(0), OwnerId::WORLD, Placement::default()).unwrap();
+    let handle = play(&mut world);
+    for _ in 0..5 {
+        world.advance(&ALL_RUN);
+        world.sample_trail(handle, Vec3::ZERO, Vec3::Y, 0.0);
+    }
+    world.stop(handle);
+    assert!(!frame_of(&mut world).stateless.is_empty());
+    world.end(handle);
+    assert!(!world.is_playing(handle));
+    assert_eq!(world.stats().particles, 0);
+    assert!(frame_of(&mut world).stateless.is_empty());
+    let next = play(&mut world);
+    world.end(handle);
+    world.advance(&ALL_RUN);
+    assert!(world.is_playing(next));
+    assert_eq!(world.stats().dropped_trails, 0);
+    assert_eq!(world.stats().particles, 2);
+}

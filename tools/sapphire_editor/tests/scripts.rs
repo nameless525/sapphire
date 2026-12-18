@@ -2140,6 +2140,26 @@ mod panes {
     }
 
     #[test]
+    fn a_hud_path_that_changed_type_takes_no_old_sample_on_open_or_refresh() {
+        let dir = TestDir::new("screen_sample");
+        let path = dir.write("u/hud.ui.ron", include_str!("../../../content/ui/hud.ui.ron"));
+        let revised = HUD_MODEL.replace(r#""fight_words", kind: Number"#, r#""fight_words", kind: Text"#);
+        let model = dir.write("u/hud.model.ron", &revised);
+        let mut editor = editor(&dir, Some(&path));
+        let check = |editor: &mut Editor| {
+            let values = editor.viewport_frame().screen.expect("HUD").values;
+            assert!(values.contains(&("fight_words".to_owned(), StandIn::Text(String::new()))));
+            assert!(
+                values.contains(&("banner".to_owned(), StandIn::Text("hud-banner-checkpoint".to_owned())))
+            );
+        };
+        check(&mut editor);
+        fs::write(&model, format!("{revised}\n// refresh\n")).expect("outside edit");
+        editor.poll(100.0);
+        check(&mut editor);
+    }
+
+    #[test]
     fn the_screen_pane_follows_the_model_its_document_names() {
         let dir = TestDir::new("screen_model");
         let path = dir.write("u/character.ui.ron", CHARACTER_SCREEN);

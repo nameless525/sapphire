@@ -154,7 +154,8 @@ impl RoomReverbBuilder {
             levels: [0.0, 0.0],
             targets: [0.0, 0.0],
             distances: [0.0, 0.0],
-            quiet: [QUIET_FRAMES; 2],
+            quiet: [0; 2],
+            drain_frames: QUIET_FRAMES,
             idle: true,
         };
         let handle = RoomHandle { change, slots: 2, room: None };
@@ -181,8 +182,9 @@ pub(crate) struct RoomReverb {
     targets: [f32; 2],
     /// ... and the total distance to travel over this fade.
     distances: [f32; 2],
-    /// How many frames each reverb's output has stayed under [`RUNG_OUT`], up to [`QUIET_FRAMES`].
+    /// How many frames each reverb's output has stayed under [`RUNG_OUT`], up to the drain time.
     quiet: [usize; 2],
+    drain_frames: usize,
     /// Whether the last buffer ran no reverb, no room playing.
     idle: bool,
 }
@@ -194,6 +196,12 @@ const RUNG_OUT: f32 = 1e-6;
 const QUIET_FRAMES: usize = 4096;
 
 impl RoomReverb {
+    /// Freeverb rebuilds its delay lines at each rate. Keep the quiet window as long in seconds.
+    fn reset_drain(&mut self, sample_rate: u32) {
+        self.drain_frames = (QUIET_FRAMES as u64 * u64::from(sample_rate)).div_ceil(48_000) as usize;
+        self.quiet = [self.drain_frames; 2];
+    }
+
     fn apply(&mut self, Change { slots, room, fade }: Change) {
         self.two = slots == 2;
         self.fade = fade.as_secs_f32();
@@ -225,6 +233,7 @@ impl RoomReverb {
 
 impl Effect for RoomReverb {
     fn init(&mut self, sample_rate: u32, internal_buffer_size: usize) {
+        self.reset_drain(sample_rate);
         for (reverb, wet) in self.reverbs.iter_mut().zip(self.wet.iter_mut()) {
             reverb.init(sample_rate, internal_buffer_size);
             *wet = vec![Frame::ZERO; internal_buffer_size];
@@ -232,6 +241,7 @@ impl Effect for RoomReverb {
     }
 
     fn on_change_sample_rate(&mut self, sample_rate: u32) {
+        self.reset_drain(sample_rate);
         for reverb in &mut self.reverbs {
             reverb.on_change_sample_rate(sample_rate);
         }
@@ -267,7 +277,7 @@ impl Effect for RoomReverb {
         // which would bend a crossover. So no room plays once the heard one's level is none.
         let heard = usize::from(share_to > 0.0);
         let silent = at_rest && self.levels[heard] == 0.0;
-        let rung_out = self.quiet.map(|quiet| quiet >= QUIET_FRAMES);
+        let rung_out = self.quiet.map(|quiet| quiet >= self.drain_frames);
         // Nothing runs once both have rung out, so the next room never fades in an earlier one's tail.
         self.idle = silent && rung_out == [true, true];
         if silent {
@@ -299,8 +309,11 @@ impl Effect for RoomReverb {
             reverb.process(wet, dt, info);
             let loudest =
                 wet.iter().fold(0.0_f32, |most, frame| most.max(frame.left.abs()).max(frame.right.abs()));
-            *quiet =
-                if (plays && fed) || loudest > RUNG_OUT { 0 } else { (*quiet + frames).min(QUIET_FRAMES) };
+            *quiet = if (plays && fed) || loudest > RUNG_OUT {
+                0
+            } else {
+                (*quiet + frames).min(self.drain_frames)
+            };
         }
         if silent {
             // What rings out is heard by no room.
@@ -361,12 +374,16 @@ mod tests {
 
         /// One buffer with a tone sent in: whether it ran no reverb, and its loudest sample.
         fn buffer(&mut self) -> (bool, f32) {
+            self.buffer_at(RATE)
+        }
+
+        fn buffer_at(&mut self, rate: u32) -> (bool, f32) {
             let tone: Vec<Frame> =
                 (0..BUFFER).map(|n| Frame::from_mono((n as f32 * 0.3).sin() * 0.25)).collect();
             self.tap.add(&tone, 1.0, 1.0);
             let mut out = vec![Frame::ZERO; BUFFER];
             self.effect.on_start_processing();
-            self.effect.process(&mut out, 1.0 / f64::from(RATE), &MockInfoBuilder::new().build());
+            self.effect.process(&mut out, 1.0 / f64::from(rate), &MockInfoBuilder::new().build());
             (
                 self.effect.idle,
                 out.iter().map(|frame| frame.left.abs().max(frame.right.abs())).fold(0.0, f32::max),
@@ -409,6 +426,18 @@ mod tests {
             rig.handle.set_room(None, Duration::ZERO);
             assert!(!rig.buffer().0, "the delay lines still hold the first block");
             assert!(rig.rings_out(Duration::ZERO) > 0.0);
+        }
+    }
+
+    #[test]
+    fn a_fast_output_drains_for_as_long_as_a_slow_one() {
+        let mut rig = Rig::new(2);
+        rig.effect.on_change_sample_rate(4 * RATE);
+        rig.handle.set_room(Some(&reverb("a", 0.7)), Duration::ZERO);
+        rig.buffer_at(4 * RATE);
+        rig.handle.set_room(None, Duration::ZERO);
+        for _ in 0..=QUIET_FRAMES / BUFFER {
+            assert!(!rig.buffer_at(4 * RATE).0);
         }
     }
 

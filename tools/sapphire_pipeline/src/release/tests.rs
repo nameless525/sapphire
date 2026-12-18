@@ -303,6 +303,34 @@ fn a_patch_carries_only_what_a_patch_may_and_names_what_it_may_not() {
 /// `--patch-from` counts what an install of the earlier release fetches, as `sapphire_patch` plans it, by
 /// the kind of each new block, and says where each release was cooked (M4 S7).
 #[test]
+fn a_base_patch_neither_fetches_nor_reuses_optional_packs() {
+    let cooked = Cooked::new("release_optional");
+    let packs = cooked.packs();
+    let out = cooked.out();
+    publish(&packs, &out, &options(1), &[key(7)]).unwrap();
+    let patch = |version| {
+        write_manifest(&packs, Cook::Desktop).unwrap();
+        let options = ReleaseOptions {
+            patch_from: Some(out.join(format!("manifests/{}.smanifest", version - 1))),
+            ..options(version)
+        };
+        publish(&packs, &out, &options, &[key(7)]).unwrap().patch.unwrap()
+    };
+    let optional = packs.join("vo_ja.spack");
+    for version in [2, 3] {
+        fs::write(&optional, pack(version)).unwrap();
+        let size = patch(u64::from(version));
+        assert_eq!(size.total(), size.manifest);
+        assert_eq!(size.changed_packs, 0);
+    }
+    // The base install has none of these blocks, even though the publisher has them.
+    fs::rename(optional, packs.join("audio.spack")).unwrap();
+    let size = patch(4);
+    assert_eq!(size.changed_packs, 1);
+    assert!(size.kinds["texture"].new > 0);
+}
+
+#[test]
 fn a_patch_counts_what_it_moves_by_kind() {
     let cooked = Cooked::new("release_patch_size");
     let out = cooked.out();

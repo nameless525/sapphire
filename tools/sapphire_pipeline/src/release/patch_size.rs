@@ -1,5 +1,5 @@
 //! What a patch moves (M4 S7): a release published with `--patch-from` counts, before anything is written,
-//! the bytes an install of the release it patches would fetch, by the kind of asset each new block is of, and
+//! the bytes a base install (no optional groups) would fetch, by the kind of asset each new block is of, and
 //! says which machine cooked each release.
 //!
 //! The count is `sapphire_patch`'s plan, read from the host directory: the new manifest; the header and table
@@ -51,7 +51,7 @@ pub struct PatchSize {
     pub from: u64,
     /// The patch's own version.
     pub version: u64,
-    /// Every byte of the cook the patch releases: its packs and its files outside them.
+    /// Every byte of the base install: required packs and files outside them.
     pub cook_bytes: u64,
     /// The signed manifest, which every check fetches.
     pub manifest: u64,
@@ -91,7 +91,10 @@ impl PatchSize {
         let host = from_path.parent().and_then(Path::parent).unwrap_or(Path::new("."));
         let mut held_blocks = HashSet::new();
         let mut missing = Vec::new();
-        for pack in &from.packs {
+        // A base install has no optional groups. It cannot reuse any of their blocks,
+        // and will only download those groups on demand.
+        let required = from.packs.iter().filter(|pack| !pack.is_optional());
+        for pack in required.clone() {
             let path = host.join("packs").join(format!(
                 "{}.{}",
                 hex(&pack.header_hash),
@@ -106,15 +109,15 @@ impl PatchSize {
             held_blocks
                 .extend(toc.entries().iter().flat_map(|entry| toc.blocks(entry)).map(|block| block.hash));
         }
-        let held_packs: HashSet<[u8; 32]> = from.packs.iter().map(|pack| pack.header_hash).collect();
-        let held_files: HashSet<[u8; 32]> = from.files.iter().map(|file| file.hash).collect();
+        let held_packs: HashSet<[u8; 32]> = required.map(|pack| pack.header_hash).collect();
+        let mut held_files: HashSet<[u8; 32]> = from.files.iter().map(|file| file.hash).collect();
 
+        let next = release.packs.iter().filter(|pack| !pack.is_optional());
         let mut size = Self {
             from: from.version,
             version: release.version,
-            cook_bytes: release
-                .packs
-                .iter()
+            cook_bytes: next
+                .clone()
                 .map(|pack| pack.size)
                 .chain(release.files.iter().map(|file| file.size))
                 .sum(),
@@ -125,7 +128,7 @@ impl PatchSize {
             files: release
                 .files
                 .iter()
-                .filter(|file| !held_files.contains(&file.hash))
+                .filter(|file| held_files.insert(file.hash))
                 .map(|file| file.size)
                 .sum(),
             from_architecture: read_architecture(&from_path.with_extension(ARCH_EXTENSION))?,
@@ -133,7 +136,7 @@ impl PatchSize {
             missing,
         };
         let mut seen = HashSet::new();
-        for pack in &release.packs {
+        for pack in next {
             let toc = read_toc(&packs.join(sapphire_assets::pack::file_name(&pack.name)))?;
             let changed = !held_packs.contains(&pack.header_hash);
             if changed {
@@ -211,7 +214,7 @@ impl fmt::Display for PatchSize {
         let percent = |bytes: u64| self.share(bytes) * 100.0;
         writeln!(
             f,
-            "release {} patches release {}: {} bytes to fetch, {:.2}% of the cook's {}",
+            "release {} patches release {} (base install, no optional groups): {} bytes to fetch, {:.2}% of the cook's {}",
             self.version,
             self.from,
             grouped(self.total()),

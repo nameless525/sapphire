@@ -169,7 +169,7 @@ impl BoundEyes {
                 add(up, lift);
                 add(down, -lift);
                 add(left, left_yaw);
-                add(right, -left_yaw);
+                add(right, -right_yaw);
             }
         }
     }

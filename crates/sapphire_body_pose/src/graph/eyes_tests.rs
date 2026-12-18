@@ -97,7 +97,7 @@ impl Character {
         let range = sapphire_assets::rig::LookAtRange { input_max_degrees: 30.0, output_scale: 1.0 };
         rig.look_at = rig.look_at.map(|look| sapphire_assets::rig::LookAt {
             kind: LookAtKind::Expression,
-            horizontal_inner: range,
+            horizontal_inner: sapphire_assets::rig::LookAtRange { output_scale: 0.5, ..range },
             horizontal_outer: range,
             vertical_down: range,
             vertical_up: range,
@@ -261,6 +261,8 @@ fn the_eyes_turn_through_the_rigs_look_at() {
             assert!((weights[LOOK_LEFT] - 20.0 / 30.0).abs() < 1e-6, "{weights:?}");
             assert!((weights[LOOK_DOWN] - 10.0 / 30.0).abs() < 1e-6, "{weights:?}");
             assert_eq!([weights[LOOK_RIGHT], weights[LOOK_UP]], [0.0, 0.0]);
+            eyes.apply([-gaze[0], 0.0], 1.0, &mut player.pose, PoseMath::Legacy);
+            assert!((player.pose.weights()[LOOK_RIGHT] - 20.0 / 30.0).abs() < 1e-6);
         }
     }
 }

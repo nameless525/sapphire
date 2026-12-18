@@ -101,6 +101,7 @@ pub struct LimbProbe {
 /// Where the limbs are on a face. See the `face` module's docs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct FaceHold {
+    sampled: bool,
     /// How much of each limb's pull shows, 0 to 1.
     weights: [f32; LIMBS],
     /// Each limb's last pull, in the model's space: where the face last had it, from where the clip put it.
@@ -174,7 +175,12 @@ impl FaceHold {
         let math = pose.math();
         let model_from_world = world_from_model.inverse();
         let origin = Vec3::from(world_from_model.translation);
-        let step = dt / FADE;
+        let scale = world_from_model.matrix3.z_axis.length();
+        let wall = AUTHORED_WALL * scale;
+        // A first sample can arrive on a cut. Once drawn, hold those pulls until time moves.
+        let face = face.filter(|_| !self.sampled || dt > 0.0);
+        self.sampled = true;
+        let step = dt.max(0.0) / FADE;
         for index in 0..LIMBS {
             let Some(limb) = limb(arms, legs, index) else { continue };
             let tip = pose.position(limb.tip);
@@ -182,19 +188,22 @@ impl FaceHold {
                 let normal = held.normal;
                 let at = world_from_model.transform_point3(tip);
                 let past = if held.turn.is_some() { TURN_PAST } else { PAST };
-                let probe =
-                    LimbProbe { from: at + normal * BEHIND, direction: -normal, reach: BEHIND + past };
+                let probe = LimbProbe {
+                    from: at + normal * (BEHIND * scale),
+                    direction: -normal,
+                    reach: (BEHIND + past) * scale,
+                };
                 let hit = cast(probe).filter(|hit| held.holds(hit.normal));
                 if let Some(hit) = hit {
                     let pull = if held.turn.is_none() {
                         // Along the held face's normal, by how far the plane the ray met is from the keyed one.
                         let depth = (origin - hit.point).dot(normal);
-                        normal * (AUTHORED_WALL - depth)
+                        normal * (wall - depth)
                     } else {
                         // Mid-turn, onto the plane it met along that plane's own normal, at the gap the clip
                         // keyed the limb off the held face: on a face square to the held one this is the line
                         // above, written for a face at any angle.
-                        let gap = (at - origin).dot(normal) + AUTHORED_WALL;
+                        let gap = (at - origin).dot(normal) + wall;
                         hit.normal * (gap - (at - hit.point).dot(hit.normal))
                     };
                     self.pulls[index] = model_from_world.transform_vector3(pull);
@@ -255,9 +264,10 @@ impl HandsOn {
         }
         let math = pose.math();
         let model_from_world = world_from_model.inverse();
+        let dt = dt.max(0.0);
         for index in 0..2 {
             let Some(limb) = limb(arms, None, index) else { continue };
-            self.weights[index] = match points {
+            self.weights[index] = match points.filter(|_| dt > 0.0) {
                 Some(points) => {
                     self.points[index] = points[index];
                     (self.weights[index] + dt / ONTO).min(1.0)

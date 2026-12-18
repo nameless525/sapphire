@@ -1773,6 +1773,25 @@ fn a_flat_face_where_the_clip_was_keyed_moves_nothing_and_a_nearer_one_only_the_
     }
 }
 
+#[test]
+fn scaled_faces_hold_the_authored_offset_and_freeze_the_last_pull() {
+    for scale in [0.5, 1.0, 2.0] {
+        for turn in [None, Some([FACE_NORMAL, Vec3::X])] {
+            let world = Affine3A::from_scale(Vec3::splat(scale));
+            let (mut pose, mut ik) = character();
+            let held = Some(HeldFace { normal: FACE_NORMAL, turn });
+            ik.solve_on_face(&mut pose, &world, held, 0.0, flat_face(0.32 * scale));
+            assert_eq!(ik.face.weights(), [1.0; 4]);
+            assert!(ik.face.pulls().iter().all(|p| p.length() < 1e-6));
+            let frozen = ik.face;
+            ik.solve_on_face(&mut pose, &world, held, 0.0, |_| panic!("no cast on a frozen clock"));
+            assert_eq!(ik.face, frozen);
+            ik.solve_on_face(&mut pose, &world, held, TICK, flat_face(0.28 * scale));
+            assert!(ik.face.pulls().iter().all(|p| p.abs_diff_eq(-0.04 * Vec3::Z, 1e-6)));
+        }
+    }
+}
+
 /// Mid-corner (M6 A18, A16c's owed half): the held normal is the carry's, a third of the way from the face she
 /// left to the one she turns onto, a quarter turn round. A hit on the face she turns onto, over 45° off the held
 /// normal, holds each limb only while the hold names the turn, and moves it along that face's own normal.
@@ -1826,6 +1845,9 @@ fn hands_on_a_moves_hold_ease_onto_their_points_and_off() {
         ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, Some(points), TICK);
     }
     assert_eq!(ik.hands_on.weights(), [1.0; 2]);
+    let held = ik.hands_on;
+    ik.solve_hands_on(&mut pose, &Affine3A::IDENTITY, Some(wrists), 0.0);
+    assert_eq!(ik.hands_on, held);
     pose.finish();
     for (hand, point) in [LEFT_HAND, RIGHT_HAND].into_iter().zip(points) {
         let at = Vec3::from(pose.model()[hand].translation);

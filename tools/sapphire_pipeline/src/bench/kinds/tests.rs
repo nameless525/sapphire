@@ -147,6 +147,30 @@ fn a_kind_made_again_keeps_its_files_names_and_ids() {
     assert!(!replaced.contains(&"combat/ember_lancer/ember_lancer_matcap.png.meta"), "{replaced:?}");
 }
 
+#[test]
+fn a_smaller_shipped_cap_is_cleared_only_in_the_regenerated_tree() {
+    let dir = TempDir::new("kinds_uncap");
+    let content = dir.path().join("content");
+    let out = dir.path().join("out");
+    let mut figure = figure::read(&specs().join("ember_lancer.figure.ron")).unwrap();
+    ship(&content, &figure);
+    figure.maps.as_mut().unwrap().size = 512;
+    let sidecar = "combat/ember_lancer/ember_lancer.ilm.ron.meta";
+    let mut asset = meta::read(&content.join(sidecar)).unwrap();
+    map_limit(&mut asset.importer).unwrap().mobile = std::num::NonZeroU32::new(256);
+    let original = sapphire_serialize::to_ron(&asset).unwrap();
+    fs::write(content.join(sidecar), &original).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    link_tree(&content, &out).unwrap();
+    let mut changed = Vec::new();
+    replace(&out, &figure, &mut changed).unwrap();
+    let mut updated = meta::read(&out.join(sidecar)).unwrap();
+    assert_eq!(*map_limit(&mut updated.importer).unwrap(), MaxSize::NONE);
+    let sidecars = changed.iter().map(String::as_str).filter(|path| path.ends_with(".meta"));
+    assert_eq!(sidecars.collect::<Vec<_>>(), [sidecar]);
+    assert_eq!(fs::read_to_string(content.join(sidecar)).unwrap(), original);
+}
+
 /// A tree that isn't one it wrote is never emptied, and a kind of more than one copy is refused.
 #[test]
 fn a_kinds_tree_is_its_own() {

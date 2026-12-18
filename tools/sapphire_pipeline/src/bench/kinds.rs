@@ -141,19 +141,20 @@ fn replace(out: &Path, figure: &Figure, replaced: &mut Vec<String>) -> Result<()
         }
     }
     let cap = map_cap(figure);
-    if cap.is_none() {
-        return Ok(());
-    }
     for source in capped {
         let sidecar = meta::sidecar_path(&out.join(&source));
         let mut asset = meta::read(&sidecar)
             .map_err(|error| BenchError::Invalid { path: sidecar.clone(), why: error.to_string() })?;
-        if !set_cap(&mut asset.importer, cap) {
+        let Some(existing) = map_limit(&mut asset.importer) else {
             return Err(BenchError::Invalid {
                 path: sidecar,
                 why: "a map's sidecar that takes no cap: a texture, an ILM or a face SDF".to_owned(),
             });
+        };
+        if *existing == cap {
+            continue;
         }
+        *existing = cap;
         let text = sapphire_serialize::to_ron(&asset).expect("a sidecar serializes");
         write_unlinked(&sidecar, text.as_bytes())?;
         replaced.push(meta::sidecar_path(Path::new(&source)).to_string_lossy().replace('\\', "/"));
@@ -161,16 +162,15 @@ fn replace(out: &Path, figure: &Figure, replaced: &mut Vec<String>) -> Result<()
     Ok(())
 }
 
-/// Gives a map's importer `cap`, if it takes one.
-fn set_cap(importer: &mut ImportSettings, cap: MaxSize) -> bool {
+/// The size limit of a regenerated map, including a shipped cap that must be removed.
+fn map_limit(importer: &mut ImportSettings) -> Option<&mut MaxSize> {
     match importer {
-        ImportSettings::Texture(settings) => settings.max_size = cap,
+        ImportSettings::Texture(settings) => Some(&mut settings.max_size),
         ImportSettings::CharacterMap(MapSettings::Ilm(_) | MapSettings::FaceSdf(_), max_size) => {
-            *max_size = cap
+            Some(max_size)
         }
-        _ => return false,
+        _ => None,
     }
-    true
 }
 
 /// Writes `bytes` as `path` anew, never through a link to the file it was.

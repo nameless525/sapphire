@@ -236,6 +236,7 @@ pub fn capture_timed(
         let into = if whole { &view } else { &small };
         crate::photo::follow_photo(&mut stage, 1.0, None);
         stage.render(into, 1.0, |_, _| {})?;
+        stage.show.check_restart()?;
         stage.show.say_first_uses(&stage.renderer);
         after(&mut stage, Some(timer.elapsed()));
     }
@@ -267,6 +268,7 @@ pub fn capture_timed(
     stage.render(&view, 1.0, |graph, target| readback.record(graph, target))?;
     let drawn_in = timer.elapsed();
     stage.check_gpu()?;
+    stage.show.check_restart()?;
     stage.show.say_first_uses(&stage.renderer);
     let pixels = readback.read(&stage.gpu).map_err(AppInitError::msg)?;
     if let Some(boot) = &boot {

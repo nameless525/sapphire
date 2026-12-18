@@ -157,6 +157,54 @@ fn a_new_game_goes_out_and_back_saves_at_a_checkpoint_and_continues_there() {
     assert!(near(player(&combat), PLATFORM), "the next launch's continue starts there too");
 }
 
+#[test]
+fn a_failed_stand_requires_a_fresh_run_before_continuing() {
+    let dir = Scratch::new("retry-kept-run");
+    let record = dir.0.join("record");
+    std::fs::create_dir(&record).unwrap();
+    let content = FlowContent { document: FlowDocument::from_ron(FLOW).unwrap(), registered: Vec::new() };
+    let mut game =
+        Game::new(content, GameSetup { record: Some(record.clone()), ..GameSetup::default() }).unwrap();
+    let mut combat = Combat::new(&game.first_run()).unwrap();
+    game.command(FlowCommand::NewGame);
+    combat.return_to_checkpoint("platform").unwrap();
+    steps(&mut game, &mut combat, 5);
+    game.command(FlowCommand::Pause);
+    game.command(FlowCommand::ToTitle);
+
+    // The original run still stands. A choice made under the wipe must not activate it.
+    std::fs::remove_dir(&record).unwrap();
+    let requested = game.wipe(true, false).unwrap();
+    game.command(FlowCommand::Continue);
+    assert!(Combat::new(&requested).is_err());
+    game.stand_failed();
+    game.wipe(false, true);
+    assert_eq!(game.flow().state(), FlowState::Retry);
+    game.command(FlowCommand::Continue);
+    assert!(!game.flow().runs_steps());
+
+    // Even a failure after ending the old run must put the title back.
+    std::fs::create_dir(&record).unwrap();
+    let prepared = Combat::new(&game.wipe(true, false).unwrap()).unwrap();
+    combat.finish().unwrap();
+    drop(prepared);
+    game.stand_failed();
+    game.wipe(false, true);
+    assert_eq!(game.flow().state(), FlowState::Retry);
+    game.command(FlowCommand::Continue);
+    assert!(!game.flow().runs_steps());
+
+    let requested = game.wipe(true, false).unwrap();
+    let mut combat = Combat::new(&requested).unwrap();
+    game.wipe(false, true);
+    assert_eq!(combat.simulation().tick(), 0);
+    assert!(near(player(&combat), PLATFORM));
+    steps(&mut game, &mut combat, 1);
+    combat.finish().unwrap();
+    assert!(record.join("ground-trip-1.sreplay").is_file());
+    assert!(record.join("ground-trip-4.sreplay").is_file());
+}
+
 /// A save written on the step the run was won, its last fight cleared, continues into the cleared ground
 /// rather than into the win again, which would go back to the title over the same save for ever: what a save
 /// brought cleared began and ended before this run.

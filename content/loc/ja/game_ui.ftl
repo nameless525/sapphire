@@ -12,6 +12,7 @@ title-tagline-incompatible = 以前のデータは使用できません。はじ
 title-tagline-damaged = データが破損しています。はじめから遊ぶと再び保存できます。
 title-tagline-newer = このデータを使用するにはゲームを更新してください。
 title-tagline-unreadable = データを読み込めません。アクセス権を確認して再起動してください。
+title-tagline-restart = 開始できませんでした。もう一度選択してください。
 title-tagline-failed = 進行状況を保存できませんでした。空き容量を確認してください。
 title-new-temporary = 保存せずに遊ぶ
 title-continue = つづきから

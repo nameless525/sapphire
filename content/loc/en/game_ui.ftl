@@ -27,6 +27,7 @@ title-tagline-incompatible = No compatible save. A new game will replace old pro
 title-tagline-damaged = Save damaged. Start a new game to save again.
 title-tagline-newer = Update the game to use this save.
 title-tagline-unreadable = Cannot read the save. Restart after restoring access.
+title-tagline-restart = Could not start the run. Choose again to retry.
 title-tagline-failed = Recent progress was not saved. Check storage.
 title-new-temporary = Play without saving
 title-continue = Continue

@@ -383,6 +383,14 @@ impl GameShow {
         Ok(())
     }
 
+    /// An unattended launch has no player at the title to retry a failed restart.
+    pub fn check_restart(&self) -> Result<(), AppInitError> {
+        if self.game().is_some_and(|game| game.flow().state() == FlowState::Retry) {
+            return Err(AppInitError::msg("could not start the requested run"));
+        }
+        Ok(())
+    }
+
     /// Ends what's playing: the run, writing its file if it keeps one, and the game's save, waiting for its
     /// writes. What a quit calls.
     pub fn finish(&mut self) -> Result<(), String> {
@@ -620,7 +628,9 @@ impl GameShow {
     fn follow_flow(&mut self) {
         let Some(game) = &self.game else { return };
         let title = match game.flow().state() {
-            FlowState::Title { .. } | FlowState::Restarting { then: After::Title, covered: true, .. } => true,
+            FlowState::Title { .. }
+            | FlowState::Retry
+            | FlowState::Restarting { then: After::Title, covered: true, .. } => true,
             FlowState::Restarting { covered: false, .. } => return,
             _ => false,
         };
@@ -634,7 +644,7 @@ impl GameShow {
             if let Some(model) = menus.model_mut::<HudModel>(MenuScreen::HUD) {
                 show_hud(game.flow(), model);
             }
-            show_save(game.save_status(), menus);
+            show_save(game.save_status(), game.flow().state() == FlowState::Retry, menus);
         }
     }
 
@@ -647,7 +657,10 @@ impl GameShow {
         // A fall and a win pause too, so the pause's rows (the title, a quit) mean what they say there.
         let command = match state {
             FlowState::Paused { .. } if !paused => FlowCommand::Resume,
-            FlowState::Paused { .. } | FlowState::Title { .. } | FlowState::Restarting { .. } => return,
+            FlowState::Paused { .. }
+            | FlowState::Title { .. }
+            | FlowState::Retry
+            | FlowState::Restarting { .. } => return,
             _ if paused => FlowCommand::Pause,
             _ => return,
         };
@@ -744,7 +757,12 @@ impl GameShow {
         };
         match next {
             Ok(next) => self.run_standing = next,
-            Err(error) => tracing::error!(target: LOG_TARGET, %error, "the run didn't stand"),
+            Err(error) => {
+                tracing::error!(target: LOG_TARGET, %error, "the run didn't stand");
+                if let Some(game) = &mut self.game {
+                    game.stand_failed();
+                }
+            }
         }
     }
 

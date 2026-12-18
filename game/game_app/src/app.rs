@@ -384,6 +384,12 @@ impl App for GameApp {
                 return AppControl::Fail;
             }
         };
+        if (self.options.choose.is_some() || self.options.script.is_some())
+            && let Err(error) = stage.show.check_restart()
+        {
+            tracing::error!(target: LOG_TARGET, %error, "unattended run failed");
+            return AppControl::Fail;
+        }
         // A lost device's frame presents nothing it drew, and proves nothing.
         if presented && !stage.gpu.is_lost() {
             // Rendering works with this pipeline cache, so the next boot may trust it.
@@ -485,7 +491,7 @@ impl GameApp {
         if let Some(reload) = self.reload.take() {
             show.reload_from(&reload);
             tracing::info!(target: LOG_TARGET, "the game stands on a new GPU device");
-        } else if let Some(command) = self.options.choose.take() {
+        } else if let Some(command) = self.options.choose {
             // Only the first show starts past its title: a reload goes back where the game was.
             show.choose_unattended(command)?;
         } else {

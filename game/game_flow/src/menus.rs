@@ -53,9 +53,10 @@ pub fn show_title(flow: &Flow, menus: &mut GameMenus) {
 }
 
 /// Use the usual title labels unless the player needs a recovery choice.
-pub(crate) fn show_save(status: SaveStatus, menus: &mut GameMenus) {
+pub(crate) fn show_save(status: SaveStatus, retry: bool, menus: &mut GameMenus) {
     if let Some(title) = menus.model_mut::<MenuModel>(MenuScreen::TITLE) {
         let notice = match status {
+            SaveStatus::Ready | SaveStatus::Recovered if retry => "title-tagline-restart",
             SaveStatus::Ready => "",
             SaveStatus::Recovered => "title-tagline-recovered",
             SaveStatus::Incompatible => "title-tagline-incompatible",

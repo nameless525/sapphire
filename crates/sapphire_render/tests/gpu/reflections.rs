@@ -1043,4 +1043,8 @@ fn a_parallel_ray_on_either_probe_wall_reflects_the_ceiling() {
     for reflected in [positive, negative, inside] {
         assert!(reflected.x > 0.5 && reflected.z < 0.1, "expected the red ceiling, got {reflected:?}");
     }
+    // One millimetre outside either wall, the parallel ray misses the box.
+    for reflected in [bounce(-0.001, 1.0), bounce(0.001, -1.0)] {
+        assert!(reflected.z > 0.5 && reflected.x < 0.1, "expected the blue floor, got {reflected:?}");
+    }
 }

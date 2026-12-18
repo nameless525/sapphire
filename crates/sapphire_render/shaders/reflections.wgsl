@@ -75,7 +75,10 @@ fn probe_exit(probe: ReflectionProbe, position: vec3<f32>, ray: vec3<f32>) -> f3
     let lo = probe.box_min.xyz - position;
     let hi = probe.box_max.xyz - position;
     let outside = select(vec3<f32>(0.0), max(lo, -hi), parallel);
-    let misses = any(outside > vec3<f32>(0.0)) || all(parallel);
+    // Interpolating the surface position can round a point on the wall just
+    // outside it. Allow one f32 epsilon at the coordinate's scale.
+    let rounding = max(abs(position), vec3<f32>(1.0)) * 1.1920929e-7;
+    let misses = any(outside > rounding) || all(parallel);
     let safe = select(ray, vec3<f32>(1.0), parallel);
     let a = lo / safe;
     let b = hi / safe;

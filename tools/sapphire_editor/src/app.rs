@@ -1014,7 +1014,7 @@ impl Editor {
             .iter()
             .chain(&tiles)
             .chain(&self.strokes_beside(id))
-            .any(|document| self.documents.is_dirty(*document))
+            .any(|document| self.documents.is_dirty(*document) || self.documents.bridges_moves(*document))
             || !matches!(self.close_rollback(id), Ok(None))
         {
             self.closing = Some(id);
@@ -1382,7 +1382,8 @@ impl Editor {
     /// Whether there's anything here the files don't have: edits in any document, or a value still being typed.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.typed.is_some() || self.documents.ids().any(|id| self.documents.is_dirty(id))
+        self.typed.is_some()
+            || self.documents.ids().any(|id| self.documents.is_dirty(id) || self.documents.bridges_moves(id))
     }
 
     /// A tier the look-dev stage couldn't build, `asked`, and the one that draws on, `active`: every picker still on
@@ -1909,7 +1910,11 @@ impl Editor {
         }
         self.documents.end_gesture();
         let mut links = self.save_links();
-        let mut dirty: BTreeSet<_> = self.documents.dirty().into_iter().collect();
+        let mut dirty: BTreeSet<_> = self
+            .documents
+            .ids()
+            .filter(|id| self.documents.is_dirty(*id) || self.documents.bridges_moves(*id))
+            .collect();
         let mut groups = Vec::new();
         while let Some(&first) = dirty.first() {
             let mut group = save_group(&mut links, first);

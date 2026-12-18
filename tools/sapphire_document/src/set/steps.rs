@@ -227,7 +227,7 @@ impl DocumentSet {
                     step.waiting.contains(member)
                         || self
                             .any(*member)
-                            .is_some_and(|file| file.is_dirty() && file.crosses_save(*part) != Some(false))
+                            .is_some_and(|file| file.crosses_save(*part).unwrap_or_else(|| file.is_dirty()))
                 })
                 .map(|(member, _)| *member)
                 .collect();
@@ -244,10 +244,7 @@ impl DocumentSet {
                 .map(|(member, _)| *member)
                 .filter(|member| {
                     self.any(*member).is_some_and(|doc| {
-                        doc.in_gesture()
-                            && doc.undo_id().is_none()
-                            && doc.undo_label().is_some()
-                            && doc.is_dirty()
+                        doc.in_gesture() && doc.undo_id().is_none() && doc.undo_label().is_some()
                     })
                 })
                 .collect();
@@ -321,14 +318,46 @@ impl DocumentSet {
         }
     }
 
-    pub(super) fn check_layer_moves(&self, id: AssetId) -> Result<(), super::SetError> {
-        for step in &self.steps {
-            if let Some(missing) = step.waiting.first()
-                && !step.waiting.contains(&id)
-                && step.parts.iter().any(|(member, _)| *member == id)
-            {
-                return Err(super::SetError::IncompleteMove { path: self.path_of(*missing) });
+    /// Follow pending moves through a clean intermediate. It still holds both undo steps.
+    /// A saved step ends the chain, as does a move that was undone before it was saved.
+    fn move_group(&self, id: AssetId) -> (bool, Option<AssetId>) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending = vec![id];
+        let mut dirty = false;
+        while let Some(member) = pending.pop() {
+            if !seen.insert(member) {
+                continue;
             }
+            dirty |= self.is_dirty(member);
+            for movement in self.layer_moves(member) {
+                if let Some(step) = self.steps.iter().find(|step| step.movement == Some(movement.key))
+                    && let Some(missing) = step.waiting.first()
+                {
+                    return (true, Some(*missing));
+                }
+                pending.extend(movement.members);
+            }
+        }
+        (dirty, None)
+    }
+
+    /// An object can pass through a layer and leave its text unchanged. Keep that layer's
+    /// steps while a connected file is dirty or still waiting for recovery.
+    #[must_use]
+    pub fn bridges_moves(&self, id: AssetId) -> bool {
+        self.any(id).is_some_and(|file| {
+            (file.unsaved_mark().is_some_and(|mark| mark.steps() > 0)
+                || (self.moving_layers() && file.in_gesture()))
+                && !file.is_dirty()
+                && self.move_group(id).0
+        })
+    }
+
+    pub(crate) fn check_layer_moves(&self, id: AssetId) -> Result<(), super::SetError> {
+        if self.steps.iter().any(|step| !step.waiting.is_empty())
+            && let Some(missing) = self.move_group(id).1
+        {
+            return Err(super::SetError::IncompleteMove { path: self.path_of(missing) });
         }
         Ok(())
     }

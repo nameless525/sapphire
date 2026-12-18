@@ -1563,13 +1563,13 @@ impl DocumentSet {
         was.to_owned()
     }
 
-    /// The journal's entry for a document with unsaved bytes, as it stands: `None` if it hasn't any. A binary
+    /// The journal's entry for a document with unsaved bytes or steps linking pending layer moves. A binary
     /// document's names its bytes by their hash, and the journal writes them beside it.
     #[must_use]
     pub fn journal_entry(&self, id: AssetId) -> Option<JournalEntry> {
         let file = self.files.get(&id)?;
         let document = &file.document;
-        if !document.is_dirty() {
+        if !document.is_dirty() && !self.bridges_moves(id) {
             return None;
         }
         let path = file.path.clone();

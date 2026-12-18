@@ -770,7 +770,7 @@ impl Journal {
         let mut written = std::mem::take(&mut self.written);
         for id in documents.ids() {
             let (Some(path), Some(document)) = (documents.path(id), documents.file(id)) else { continue };
-            if !document.is_dirty() {
+            if !document.is_dirty() && !documents.bridges_moves(id) {
                 // Hold the last recovery while a gesture passes through the saved value,
                 // in case the gesture is cancelled and the next write fails.
                 if document.in_gesture()
@@ -887,10 +887,15 @@ impl Journal {
                 .map(|movement| movement.key)
                 .collect();
             for (id, key) in std::mem::take(&mut self.transfers) {
-                let still_needed = !self.written.contains_key(&id)
-                    && self.by_key(&key).is_some_and(|taken| {
-                        taken.entry.moves.iter().any(|movement| outstanding.contains(&movement.key))
-                    });
+                let still_needed = self.by_key(&key).is_some_and(|taken| {
+                    taken.entry.moves.iter().any(|movement| {
+                        outstanding.contains(&movement.key)
+                            && !self
+                                .written
+                                .get(&id)
+                                .is_some_and(|stamp| stamp.moves.iter().any(|part| part.key == movement.key))
+                    })
+                });
                 if still_needed || failed.iter().any(|(failed_id, _)| *failed_id == id) {
                     self.transfers.insert(id, key);
                 } else if let Err(error) = self.forget_offer(&key) {
@@ -962,8 +967,15 @@ impl Journal {
         // Moving a recovered object can create a new entry in a previously clean layer.
         // Keep every connected part, even across a sequence of moves.
         let mut keep = BTreeSet::new();
-        let mut pending: Vec<_> =
-            self.written.keys().copied().filter(|id| documents.pending_recovery(*id)).collect();
+        let mut pending: Vec<_> = self
+            .written
+            .keys()
+            .copied()
+            .filter(|id| {
+                documents.pending_recovery(*id)
+                    || (documents.bridges_moves(*id) && documents.check_layer_moves(*id).is_err())
+            })
+            .collect();
         while let Some(id) = pending.pop() {
             if keep.insert(id) {
                 for movement in &self.written[&id].moves {

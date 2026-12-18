@@ -976,6 +976,39 @@ fn run_recovery_script(files: &Files, commands: &str) {
 }
 
 #[test]
+fn moving_through_a_clean_layer_keeps_both_undo_steps_across_recovery() {
+    for action in ["SaveAll", "Undo, SaveAll", "Close, CloseWithoutSaving, SaveAll"] {
+        let files = Files::new("chain_recovery");
+        let journal = files.dir.0.join("journal");
+        let mut editor = files.editor();
+        editor.keep_journal_at(&journal);
+        files.run(
+            &mut editor,
+            r#"SelectPlacement(Some("post")),MoveToLayer(Some("dressing.zonelayer.ron")),
+            MoveToLayer(Some("lights/night.zonelayer.ron"))"#,
+        );
+        assert!(!editor.documents().is_dirty(files.id_of(&files.dressing)));
+        drop(editor);
+        run_recovery_script(&files, r#"Recover("z/dressing.zonelayer.ron")"#);
+        let before = files.disk();
+        let mut editor = files.editor();
+        editor.keep_journal_at(&journal);
+        assert_eq!(editor.journal().expect("journal").offers().len(), 3);
+        files.run(&mut editor, r#"Recover("z/square.zone.ron"),Recover("z/dressing.zonelayer.ron")"#);
+        editor.run(Command::SaveAll).expect_err("the final destination is still missing");
+        assert_eq!(files.disk(), before);
+        files.run(&mut editor, r#"Recover("z/lights/night.zonelayer.ron")"#);
+        files.run(&mut editor, action);
+        let counts = [&files.dressing, &files.night].map(|path| {
+            files.layer(path).placements.iter().filter(|placement| placement.id == "post").count()
+        });
+        assert!(files.zone().placements.is_empty());
+        assert_eq!(counts, if action == "SaveAll" { [0, 1] } else { [1, 0] });
+        assert_eq!(editor.journal().expect("journal").stats().entries, 0);
+    }
+}
+
+#[test]
 fn a_crash_between_writes_keeps_the_saved_offer_until_its_peer_is_recovered() {
     for source in [true, false] {
         let files = Files::new("partially_saved");
@@ -1010,15 +1043,15 @@ fn script_cleanup_retains_the_destination_of_a_new_move_in_a_recovery() {
     run_recovery_script(
         &files,
         r#"Recover("z/square.zone.ron"), SelectPlacement(Some("post")),
-        MoveToLayer(Some("dressing.zonelayer.ron"))"#,
+        MoveToLayer(Some("dressing.zonelayer.ron")),MoveToLayer(Some("lights/night.zonelayer.ron"))"#,
     );
     run_recovery_script(
         &files,
-        r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), SaveAll"#,
+        r#"Recover("z/square.zone.ron"), Recover("z/dressing.zonelayer.ron"), Recover("z/lights/night.zonelayer.ron"), SaveAll"#,
     );
     assert!(files.zone().placements.is_empty());
     assert_eq!(files.zone().lights[0].intensity, 7.0);
-    assert_eq!(files.layer(&files.dressing).placements[1].id, "post");
+    assert_eq!(files.layer(&files.night).placements[0].id, "post");
 }
 
 #[test]

@@ -228,6 +228,12 @@ impl UiTree {
         })
     }
 
+    /// Whether a pointer press or drag is still in progress on this screen.
+    #[must_use]
+    pub fn holds_pointer(&self) -> bool {
+        self.hold.is_some()
+    }
+
     /// A different screen owns the pointers now. Their releases won't reach this tree.
     pub fn cancel_pointer(&mut self) {
         self.hold = None;

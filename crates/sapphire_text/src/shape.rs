@@ -297,7 +297,13 @@ impl TextSystem {
 /// does, rather than not at all. The cache keys the caller's bits, so each of these is a hit again.
 fn wrap_width(max_width: Option<f32>, scale: f32) -> Option<f32> {
     let width = max_width? * scale;
-    (!width.is_nan() && width != f32::INFINITY).then(|| width.max(0.0))
+    if width.is_nan() || width == f32::INFINITY {
+        return None;
+    }
+    // Subtracting placed edges can lose a fraction of a pixel. Recover whole-pixel
+    // measurements before line breaking so exact-fit labels do not rewrap on draw.
+    let width = width.max(0.);
+    Some(if (width.round() - width).abs() < 0.001 { width.round() } else { width })
 }
 
 fn flatten(layout: &Layout<()>, faces: &HashMap<u64, FaceOptions>) -> ShapedText {
@@ -387,6 +393,7 @@ mod tests {
     fn a_width_that_is_no_number_wraps_nowhere_and_a_negative_one_wraps_everywhere() {
         assert_eq!(wrap_width(None, 2.0), None);
         assert_eq!(wrap_width(Some(50.0), 2.0), Some(100.0));
+        assert_eq!(wrap_width(Some(59.99999), 3.6), Some(216.0));
         assert_eq!(wrap_width(Some(f32::NAN), 2.0), None);
         assert_eq!(wrap_width(Some(f32::INFINITY), 2.0), None);
         assert_eq!(wrap_width(Some(50.0), f32::NAN), None, "a scale that isn't a number");

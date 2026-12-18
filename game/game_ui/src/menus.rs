@@ -851,6 +851,7 @@ pub struct GameMenus {
     /// What the last update's scroll asked of a screen shown alone (M6 W18): see [`Self::turned`].
     turned: Vec2,
     orbit: Orbit,
+    touch_hint: bool,
     /// The name of a focus timeline, kept to be written into.
     timeline: String,
     now: Timestamp,
@@ -904,6 +905,7 @@ impl GameMenus {
             events: Vec::with_capacity(8),
             turned: Vec2::ZERO,
             orbit: Orbit::default(),
+            touch_hint: FormFactor::CURRENT == FormFactor::Mobile,
             timeline: String::with_capacity(32),
             now: Timestamp::default(),
         })
@@ -1213,6 +1215,12 @@ impl GameMenus {
             self.stack.input(&input);
         } else {
             self.stack.input(&UiInput { pointers: input.pointers, ..UiInput::default() });
+        }
+        // A different hint can reflow the panel. Keep the button under a finger until it lifts.
+        if self.stack.top().is_none_or(|tree| !tree.holds_pointer())
+            && let Some(device) = self.controls.input().last_device()
+        {
+            self.touch_hint = device == DeviceKind::Touch;
         }
         self.follow_family();
         self.follow_capture();
@@ -1543,12 +1551,7 @@ impl GameMenus {
             && let Some(model) = self.stack.model_mut::<PhotoModel>(index)
             && matches!(model.saved.as_str(), "photo-saved-none" | "photo-saved-touch")
         {
-            let touch = self
-                .controls
-                .input()
-                .last_device()
-                .map_or(FormFactor::CURRENT == FormFactor::Mobile, |device| device == DeviceKind::Touch);
-            PhotoModel::show(&mut model.saved, "saved", if touch { "touch" } else { "none" });
+            PhotoModel::show(&mut model.saved, "saved", if self.touch_hint { "touch" } else { "none" });
         }
         self.stack.draw_from(alone.unwrap_or(0), size, list);
     }

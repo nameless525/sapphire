@@ -566,6 +566,7 @@ impl CueShow {
         let members = player.into_iter().chain(sim.party().slots().map(|slot| slot.actor));
         let kept = party.iter_mut().zip(members).map(|(owner, actor)| *owner = owner_of(actor)).count();
         step.vfx.set_party(&party[..kept]);
+        self.marks.read_step(sim, player, &mut self.dispatcher, &mut step);
         // Every line the step said is captioned, in order (M4 A8): on the one character every line is the
         // player's.
         for said in self.dispatcher.said().skip(said_before) {
@@ -575,7 +576,6 @@ impl CueShow {
                 });
             self.captions.say(said.key, by_player);
         }
-        self.marks.read_step(sim, player, &mut self.dispatcher, &mut step);
         let blades = fighters.iter().enumerate();
         let blades = blades.map(|(place, view)| view.as_ref().filter(|_| place > 0 || player_blade));
         let tint = |actor| elements.tint(sim, actor);
@@ -624,8 +624,14 @@ impl CueShow {
             view_projection: Mat4::IDENTITY,
             stand_of: &|_| None,
         };
+        let said_before = self.dispatcher.said().len();
         for cue in fired {
             self.dispatcher.fire_at(cue.cue, cue.place, &mut step);
+        }
+        // A placed cue has no actor to identify as the player. Its line goes to the next audio
+        // update even on a frame without a simulation step.
+        for said in self.dispatcher.said().skip(said_before) {
+            self.captions.say(said.key, false);
         }
     }
 
@@ -2075,6 +2081,23 @@ mod tests {
     /// The newest line captioned, if any.
     fn newest(show: &CueShow) -> Option<Captioned<'_>> {
         show.captions().last()
+    }
+
+    #[test]
+    fn a_placed_voice_is_captioned_even_without_a_simulation_step() {
+        let presets = ScreenLibrary::default_effects();
+        let mut show = CueShow::new(VfxBudget::DESKTOP_LOW, &presets).expect("resolves");
+        let mut screen = EffectStack::new(sapphire_time::ScaledClock::new().new_local_clock());
+        let cue = FiredCue { cue: Name::new("swap_in"), place: Vec3::ZERO };
+        show.fire_placed(std::iter::once(cue), &mut screen, &presets, None);
+        assert_eq!(show.sounds().lines.len(), 1);
+        assert_eq!(newest(&show), Some(Captioned { key: "subtitle-swap-in", by_player: false }));
+        show.hear_lines(&[HeardLine { line: LineKey::of("swap-in"), seconds: 9.0 }]);
+        show.end_frame(1.0, UNHEARD_CAPTION_SECONDS, 1.0, &mut ());
+        assert_eq!(show.captions().count(), 1);
+        show.start_over(&mut screen);
+        assert!(show.sounds().lines.is_empty());
+        assert_eq!(show.captions().count(), 0);
     }
 
     /// M4 A8: two lines said in one step are both captioned, the earlier above, each for its own time; the same

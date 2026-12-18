@@ -1782,7 +1782,12 @@ impl FightShow {
         scene.rule_lightning(rule, |seconds| cues.admit_flash(seconds));
         if let Some(cutins) = &mut self.cutins {
             // Asked for by this frame's steps, before the frame's end clears them, then moved on by the view's time.
-            let player = self.fixed_fighters[0].as_ref().map(|fixed| fixed.actor);
+            // A party or a zone needn't have a fixed pair. Only the actor still on the field
+            // when this frame draws can request its player's panel.
+            let player = match &self.arena {
+                Some(arena) => arena.player_seen().map(|player| player.id),
+                None => self.fixed_fighters[0].as_ref().map(|fixed| fixed.actor),
+            };
             let mut shown: Option<f32> = None;
             for request in cues.cutin_requests() {
                 if let Some(seconds) = cutins.ask(request.name, request.actor, player) {

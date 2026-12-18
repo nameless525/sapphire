@@ -22,7 +22,7 @@ pub struct SlowMotion {
     pub(crate) requested: Option<(u32, u16)>,
     /// Steps it has left to run.
     pub(crate) left: u16,
-    /// Requests the world's scale stack had no room for: non-zero means something else fills it.
+    /// Requests for zero speed or beyond the world's scale stack capacity.
     pub(crate) refused: u64,
 }
 
@@ -30,7 +30,13 @@ impl SlowMotion {
     /// Slows the world to this many thousandths of its speed for the next `steps` fixed steps, from any
     /// system before [`crate::CombatSet::TimeScale`], or between steps. The latest request replaces
     /// whatever's running, and a request for no steps ends it.
+    /// A request for zero speed with a positive duration increments [`Self::refused()`] and changes
+    /// nothing else. A stopped world cannot count down its own pause.
     pub fn request(&mut self, per_mille: u32, steps: u16) {
+        if per_mille == 0 && steps > 0 {
+            self.refused += 1;
+            return;
+        }
         self.requested = Some((per_mille, steps));
     }
 
@@ -40,7 +46,7 @@ impl SlowMotion {
         self.left > 0
     }
 
-    /// Requests the world's scale stack had no room for.
+    /// Requests refused for zero speed or a full scale stack.
     #[must_use]
     pub const fn refused(&self) -> u64 {
         self.refused

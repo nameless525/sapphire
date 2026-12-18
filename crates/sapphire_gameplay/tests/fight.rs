@@ -1421,6 +1421,23 @@ fn slow_motion_slows_the_world_for_exactly_its_steps() {
 }
 
 #[test]
+fn zero_speed_cannot_stop_the_countdown_or_discard_another_request() {
+    let (mut sim, ..) = duel();
+    sim.request_slow_motion(0, 3);
+    assert_eq!(slow(&sim).refused(), 1);
+    idle(&mut sim, 12);
+    assert_eq!(world_rate(&sim), 1000);
+    sim.request_slow_motion(500, 4);
+    sim.request_slow_motion(0, 1);
+    idle(&mut sim, 2);
+    assert_eq!(world_rate(&sim), 500);
+    sim.request_slow_motion(0, 0);
+    idle(&mut sim, 2);
+    assert_eq!(world_rate(&sim), 1000);
+    assert_eq!(slow(&sim).refused(), 2);
+}
+
+#[test]
 fn a_new_request_replaces_slow_motion_and_one_for_no_steps_ends_it() {
     let (mut sim, ..) = duel();
     sim.request_slow_motion(200, 10);

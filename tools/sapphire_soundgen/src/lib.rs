@@ -99,12 +99,17 @@ pub struct Generated {
 }
 
 /// A spec's file, its samples made and normalized.
-pub fn generate(sound: &Sound) -> Generated {
+pub fn generate(sound: &Sound) -> Result<Generated, SpecError> {
+    sound.check().map_err(|(field, problem)| SpecError::Field {
+        path: sound.path.clone().into(),
+        field,
+        problem,
+    })?;
     let (samples, looped) = match &sound.sound {
         Synth::Stem(stem) => (synth::stem(stem), true),
         Synth::Line(line) => (synth::line(line), false),
     };
-    Generated { path: sound.path.clone(), samples: normalized(samples), looped }
+    Ok(Generated { path: sound.path.clone(), samples: normalized(samples), looped })
 }
 
 /// Every spec in `dir`, read and checked, with its file, by file name. Two specs writing one path is an
@@ -131,7 +136,7 @@ impl Generated {
     /// made ([`wav::write_float`]), which `sapphire_pipeline vo` encodes (M6 U11).
     pub fn bytes(&self) -> anyhow::Result<Vec<u8>> {
         if !self.looped {
-            return Ok(wav::write_float(SAMPLE_RATE, &self.samples));
+            return wav::write_float(SAMPLE_RATE, &self.samples);
         }
         let bytes = encode(&self.samples, SAMPLE_RATE, serial_of(&self.path))?;
         let frames = sapphire_assets::sound::decode_vorbis(&bytes)?.frames();

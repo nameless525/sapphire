@@ -25,7 +25,7 @@ fn main() -> anyhow::Result<()> {
         bail!("no `*{}` specs in {}", sapphire_soundgen::SPEC_EXTENSION, specs.display());
     }
     for (_, sound) in &sounds {
-        let file = sapphire_soundgen::generate(sound);
+        let file = sapphire_soundgen::generate(sound)?;
         let bytes = file.bytes()?;
         let path = out.join(&file.path);
         let summary = format!("{} ({} frames, {} bytes)", file.path, file.samples.len(), bytes.len());

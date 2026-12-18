@@ -244,16 +244,16 @@ fn problem(field: impl Into<String>, why: impl Into<String>) -> Result<(), Probl
 impl Sound {
     /// Checks every value can be made, naming the first that can't.
     pub(crate) fn check(&self) -> Result<(), Problem> {
-        let parts: Vec<&str> = self.path.split('/').collect();
         // A stem is encoded here; a line is a master, which the voice-over tool encodes (M6 U11).
         let extension = match self.sound {
             Synth::Stem(_) => ".ogg",
             Synth::Line(_) => ".wav",
         };
         if !self.path.ends_with(extension)
-            || parts
-                .iter()
-                .any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains(['\\', ':']))
+            || self
+                .path
+                .split('/')
+                .any(|part| part.is_empty() || part.starts_with('.') || part.contains(['\\', ':']))
         {
             return problem(
                 "path",
@@ -299,6 +299,11 @@ impl Stem {
         }
         if !(1..=MAX_BARS).contains(&self.bars) {
             return problem("sound.bars", format!("{} isn't from 1 to {MAX_BARS}", self.bars));
+        }
+        let frames = self.frames_per_beat() as u64 * u64::from(self.beats_per_bar) * u64::from(self.bars);
+        let limit = sapphire_assets::sound::MAX_SOUND_FRAMES;
+        if frames > u64::from(limit) {
+            return problem("sound.bars", format!("{frames} frames exceeds the decoder limit of {limit}"));
         }
         let bars = self.bars as usize;
         let per_bar = |field: &str, count: usize| {
@@ -348,6 +353,13 @@ impl Stem {
                         "sound.part.hats_per_beat",
                         format!("{} is more than {MAX_PER_BEAT}", drums.hats_per_beat),
                     );
+                }
+                if drums.kick.is_empty()
+                    && drums.fill.is_empty()
+                    && drums.snare.is_empty()
+                    && drums.hats_per_beat == 0
+                {
+                    return problem("sound.part", "a drum pattern with no hits");
                 }
                 if drums.seed == 0 {
                     return problem("sound.part.seed", "0 makes no noise");

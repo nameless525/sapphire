@@ -241,6 +241,32 @@ impl std::fmt::Debug for BinaryDocument {
     }
 }
 
+/// Last writer wins. Keep only the parts of each earlier write that no later
+/// one covers, as disjoint slices without copying the tile or its touched bytes.
+fn final_writes<'a>(writes: impl DoubleEndedIterator<Item = (usize, &'a [u8])>) -> BTreeMap<usize, &'a [u8]> {
+    let mut kept = BTreeMap::<usize, &[u8]>::new();
+    for (start, bytes) in writes.rev() {
+        let end = start + bytes.len();
+        let mut at = start;
+        if let Some((&prior, covered)) = kept.range(..=at).next_back() {
+            at = at.max(prior + covered.len());
+        }
+        while at < end {
+            if let Some((&next, covered)) = kept.range(at..end).next() {
+                let past = next + covered.len();
+                if next > at {
+                    kept.insert(at, &bytes[at - start..next - start]);
+                }
+                at = past;
+            } else {
+                kept.insert(at, &bytes[at - start..]);
+                break;
+            }
+        }
+    }
+    kept
+}
+
 impl BinaryDocument {
     /// Opens `bytes` as a document of `kind`, if its layout says they're one.
     pub fn open(kind: &'static BinaryKind, bytes: Vec<u8>) -> Result<Self, String> {
@@ -346,24 +372,31 @@ impl BinaryDocument {
         for (at, new) in writes {
             self.check_write(*at, new.as_ref())?;
         }
-        if writes.iter().all(|(at, new)| self.bytes[*at..*at + new.as_ref().len()] == *new.as_ref()) {
-            return Ok(Outcome::Unchanged);
-        }
+        let ranges = writes.iter().map(|(at, new)| (*at, new.as_ref()));
+        Ok(if writes.windows(2).all(|pair| pair[0].0 + pair[0].1.as_ref().len() <= pair[1].0) {
+            self.write_ranges(label, ranges)
+        } else {
+            self.write_ranges(label, final_writes(ranges).into_iter())
+        })
+    }
+
+    fn write_ranges<'a>(&mut self, label: &str, writes: impl Iterator<Item = (usize, &'a [u8])>) -> Outcome {
         let own = self.stroke.is_none();
-        if own {
-            self.begin_gesture(label);
-        }
+        let mut outcome = Outcome::Unchanged;
         for (at, new) in writes {
-            self.touch(*at, new.as_ref());
-        }
-        if own {
-            let before = self.undo_id();
-            self.end_gesture();
-            if self.undo_id() == before {
-                return Ok(Outcome::Unchanged);
+            if self.bytes[at..at + new.len()] == *new {
+                continue;
             }
+            if own && outcome == Outcome::Unchanged {
+                self.begin_gesture(label);
+            }
+            self.touch(at, new);
+            outcome = Outcome::Changed;
         }
-        Ok(Outcome::Changed)
+        if own && outcome == Outcome::Changed {
+            self.end_gesture();
+        }
+        outcome
     }
 
     fn check_write(&self, at: usize, new: &[u8]) -> Result<(), WriteRefused> {
@@ -386,9 +419,6 @@ impl BinaryDocument {
     /// Writes `new` at `at` inside the stroke under way, which keeps what it finds there at its first touch.
     fn touch(&mut self, at: usize, new: &[u8]) {
         let end = at + new.len();
-        if self.bytes[at..end] == *new {
-            return;
-        }
         let Some(stroke) = &mut self.stroke else { return };
         // The runs this one meets or touches: those starting at or before its end and ending at or after its start.
         // Runs never touch each other, so the first that ends before it is the last to look at.
@@ -514,15 +544,12 @@ impl BinaryDocument {
             return;
         }
         let Some(mut stroke) = self.stroke.take() else { return };
-        // Back to what the stroke found, then what it had written by the mark, which is all inside those runs.
-        for (at, old) in &stroke.found {
-            if self.bytes[*at..*at + old.len()] != **old {
-                self.put(*at, old);
-            }
-        }
-        for (at, then) in &now {
-            if self.bytes[*at..*at + then.len()] != **then {
-                self.put(*at, then);
+        // Restore only the final bytes, leaving the revision alone for an unchanged mark.
+        let original = stroke.found.iter().map(|(&at, old)| (at, old.as_slice()));
+        let marked_bytes = now.iter().map(|(at, bytes)| (*at, bytes.as_slice()));
+        for (at, then) in final_writes(original.chain(marked_bytes)) {
+            if self.bytes[at..at + then.len()] != *then {
+                self.put(at, then);
             }
         }
         stroke.found = marked;
@@ -916,6 +943,24 @@ mod tests {
             document.last_step().expect("a step").runs,
             vec![Run { at: HEADER, old: vec![0; 4], new: vec![1; 4] }]
         );
+    }
+
+    #[test]
+    fn overlapping_writes_and_unchanged_marks_leave_the_revision_alone() {
+        let mut document = open(16);
+        for held in [false, true] {
+            if held {
+                document.begin_gesture("stroke");
+                document.write("first", HEADER, &[3]).expect("write");
+            }
+            let revision = document.revision();
+            let mark = document.mark();
+            let cancelled = [(HEADER + 2, &[1, 2][..]), (HEADER + 3, &[0]), (HEADER + 2, &[0])];
+            assert_eq!(document.write_all("batch", &cancelled), Ok(Outcome::Unchanged));
+            assert_eq!(document.revision(), revision);
+            document.roll_back(mark);
+            assert_eq!(document.revision(), revision);
+        }
     }
 
     #[test]

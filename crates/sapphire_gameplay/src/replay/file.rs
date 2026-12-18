@@ -499,7 +499,7 @@ impl Cursor {
 /// | 1 | the scenario name's length |
 /// | n | the scenario's name: `a-z`, `0-9`, `-`, `_` |
 /// | 4 + 1 | version 5 only: section layout (1 to 4) and setup (bit 0 configured, bit 1 lock-on level, bit 2 exact timing) |
-/// | 8 | version 5 only: cast digest |
+/// | 8 | version 5 only: digest of the starting cast and cleared encounters |
 /// | 4 | how many commands (layouts 2 to 4, never 0 in 2) |
 /// | 9 each | a command: its tick, 1 byte for its kind, 4 for its argument (likewise) |
 /// | 8 each | version 5 only: a row digest per targeting or assist command, in order |

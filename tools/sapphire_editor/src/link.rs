@@ -546,6 +546,7 @@ impl Link {
         self.address = address;
         self.target += 1;
         self.device = None;
+        self.trouble = None;
         self.attempts.clear();
         self.cvars = None;
         self.cvar_refusal = None;
@@ -731,7 +732,10 @@ impl Link {
     pub fn poll(&mut self) {
         loop {
             match self.reports.pop() {
-                Some(Report::Connected { target }) if target == self.target => self.attempts.clear(),
+                Some(Report::Connected { target }) if target == self.target => {
+                    self.device = None;
+                    self.attempts.clear();
+                }
                 Some(Report::Connection { target, status }) if target == self.target => match status {
                     Ok(status) => {
                         self.remember_attempts(&status);
@@ -961,7 +965,6 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
         } else {
             STATUS_EVERY
         });
-        let quiet = matches!(&next, Next::Quiet);
         match next {
             Next::Move { target: next_target, address: next } => {
                 target = next_target;
@@ -1016,11 +1019,8 @@ fn work(mut address: Option<SocketAddr>, mailbox: &Mailbox, reports: &Reports) {
             let report = device_audio(address, target, &mut client, reports);
             reports.send(Report::Audio { target, report });
         }
-        if client.is_none() {
-            if !quiet || since_try.elapsed() < RECONNECT_EVERY {
-                continue;
-            }
-        } else if since_try.elapsed() < STATUS_EVERY {
+        let interval = if client.is_none() { RECONNECT_EVERY } else { STATUS_EVERY };
+        if since_try.elapsed() < interval {
             continue;
         }
         since_try = Stopwatch::start();
@@ -1047,6 +1047,14 @@ fn connected<'c>(
     client.as_mut().ok_or_else(|| "no connection".to_owned())
 }
 
+/// A transport failure invalidates the status even when more commands keep arriving.
+fn disconnected(client: &mut Option<Client>, target: u64, reports: &Reports, error: &LinkError) -> String {
+    *client = None;
+    let why = error_chain(error);
+    reports.send(Report::Connection { target, status: Err(why.clone()) });
+    why
+}
+
 fn set_cvar(
     address: Option<SocketAddr>,
     target: u64,
@@ -1060,10 +1068,7 @@ fn set_cvar(
     match connection.set_cvar(name, value) {
         Ok((_, value)) => Ok(value),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1078,10 +1083,7 @@ fn list_cvars(
     match connection.cvars() {
         Ok(list) => Ok(list),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1096,10 +1098,7 @@ fn device_audio(
     match connection.audio() {
         Ok(report) => Ok(Box::new(report)),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1115,10 +1114,7 @@ fn graph_trace(
     match connection.graph_trace(graph) {
         Ok(trace) => Ok(Box::new(trace)),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1135,10 +1131,7 @@ fn override_graph(
     match connection.override_graph(&change.graph, set) {
         Ok(characters) => Ok(characters),
         Err(LinkError::Refused(why)) => Err(why),
-        Err(error) => {
-            *client = None;
-            Err(error_chain(&error))
-        }
+        Err(error) => Err(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1190,10 +1183,7 @@ fn push(
     match took {
         Ok(owner) => Pushed::Took { owner, milliseconds: stopwatch.elapsed().as_millis() as u32 },
         Err(LinkError::Refused(why)) => Pushed::Refused(refusals_of(&why)),
-        Err(error) => {
-            *client = None;
-            Pushed::Failed(error_chain(&error))
-        }
+        Err(error) => Pushed::Failed(disconnected(client, target, reports, &error)),
     }
 }
 
@@ -1390,6 +1380,53 @@ mod tests {
         });
         link.poll();
         assert_eq!(link.attempts()[0].actor, 7, "an ordinary idle interval keeps its last attempt");
+    }
+
+    #[test]
+    fn losing_a_push_connection_invalidates_status_and_recovers_under_traffic() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = listener.local_addr().expect("its address");
+        let (resume, wait) = mpsc::channel();
+        thread::spawn(move || {
+            for drop_push in [true, false] {
+                if !drop_push {
+                    wait.recv().expect("ready to reconnect");
+                }
+                let (mut stream, _) = listener.accept().expect("a connection");
+                stream.write_all(&Preamble::CURRENT.to_bytes()).expect("a preamble");
+                Preamble::read(&mut stream).expect("its preamble").check().expect("the same version");
+                while let Ok(request) = read_frame::<Request>(&mut stream) {
+                    let body = match request.body {
+                        RequestBody::Document { .. } if drop_push => break,
+                        RequestBody::Document { .. } => ReplyBody::Error("refused".to_owned()),
+                        _ => ReplyBody::Status(DeviceStatus::default()),
+                    };
+                    if write_frame(&mut stream, &Reply { id: request.id, body }).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let mut link = Link::new(Some(address));
+        let start = Stopwatch::start();
+        while link.device().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+            link.poll();
+        }
+        link.push("a".into(), "drop".into());
+        settle(&mut link);
+        assert!(matches!(link.answer("a"), Some(Pushed::Failed(_))));
+        assert!(link.device().is_none() && link.trouble().is_some());
+        resume.send(()).expect("resume");
+        let start = Stopwatch::start();
+        while link.device().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            link.push("a".into(), "retry".into());
+            settle(&mut link);
+        }
+        assert!(matches!(link.answer("a"), Some(Pushed::Refused(_))));
+        assert!(link.trouble().is_none(), "an application refusal keeps the device");
     }
 
     #[test]

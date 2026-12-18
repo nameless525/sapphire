@@ -1007,7 +1007,10 @@ fn void_twice_by_its_end(
     let manifest = inputs.manifest;
     let Some(limits) = LoadLimits::read(inputs.logs) else { return Vec::new() };
     let mut said = Vec::new();
-    for unit in units.iter().filter(|unit| unit.device.is_none() && manifest.runs[unit.run].timed) {
+    for unit in units.iter().filter(|unit| {
+        let run = &manifest.runs[unit.run];
+        unit.device.is_none() && (run.timed || run.pace(&manifest.tiers[unit.tier].name).is_some())
+    }) {
         if statuses.get(unit.name.as_str()).is_none_or(Option::is_none) {
             continue;
         }
@@ -1038,7 +1041,7 @@ fn load_note(out: &mut String, manifest: &ScaleBench, rounds: &Rounds, what: &st
         let _ = writeln!(
             out,
             "{what}**void, the machine busy:** {}, above the load of {} as a sitting's first round started, or its \
-             kind's limit (`{}`) as a later one started or any ended; its times count for nothing.\n",
+             kind's limit (`{}`) as a later one started or any ended; its times and paced waits count for nothing.\n",
             busy.join(", "),
             manifest.load_bound,
             limits::FILE
@@ -2152,7 +2155,7 @@ fn pace_note(run: &Run, tier: &Tier) -> String {
     match run.pace(&tier.name) {
         Some(rate) => format!(
             "**Paced** at {rate} frames a second (`--bench-pace`), a game's frames: exit test 2's 30 frames judge its \
-             waits."
+             waits on rounds within the load limits."
         ),
         None => {
             "**Not paced:** its frames run as fast as this Mac draws them, so 30 of them aren't 30 at the \
@@ -2564,11 +2567,13 @@ fn gather(
         let text =
             std::fs::read_to_string(inputs.logs.join(format!("{}.log", unit.name))).unwrap_or_default();
         let trace = std::fs::read_to_string(inputs.logs.join(format!("{}.csv", unit.name))).ok();
-        // A round of counts alone reads no time, so no load voids it. A sitting's first unit's start is held to the
+        // Paced counting walks time streaming waits, but other counts and device runs are
+        // independent of this machine's load. A sitting's first unit's start is held to the
         // manifest's bound; a later one's, and every end, to its kind's limit, which the window's calibrating
         // sittings set: a bench's threads lift the load it leaves behind (`limits`).
         let manifest = inputs.manifest;
-        let timed = manifest.runs[run].timed;
+        let timed = device.is_none()
+            && (manifest.runs[run].timed || manifest.runs[run].pace(&manifest.tiers[tier].name).is_some());
         let kind = manifest.runs[run].kind();
         let (start, end) =
             limits::bounds(manifest, limits.as_ref(), &manifest.tiers[tier].name, kind, status.opened);
@@ -2686,6 +2691,39 @@ mod tests {
 
     fn manifest() -> ScaleBench {
         ScaleBench::parse(&std::fs::read_to_string(fixtures().join("scale.ron")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_opening_load_voids_a_paced_walk_but_not_a_walk_of_counts_alone() {
+        let mut batch = manifest();
+        let dir = std::env::temp_dir().join(format!("sapphire_scale_paced_{}", std::process::id()));
+        let run = batch.runs.iter().position(|run| run.name == "counted").unwrap();
+        for paced in [false, true] {
+            if paced {
+                batch.runs[run].args.push("--bench-pace=60".into());
+            }
+            let units = batch.every_unit(None);
+            let status = Status {
+                exit: Some(0),
+                timed_out: false,
+                seconds: 1.0,
+                load: Some(12.0),
+                load_end: None,
+                opened: true,
+                command: String::new(),
+            };
+            let statuses = units.iter().map(|unit| (unit.name.as_str(), Some(status.clone()))).collect();
+            let inputs = Inputs {
+                manifest: &batch,
+                logs: &dir,
+                baseline: None,
+                reference: None,
+                commit: "test",
+                smoke: false,
+            };
+            let rounds = gather(&inputs, &units, &statuses, run, 0, None, None);
+            assert_eq!(rounds.rounds[0].busy, paced.then_some(12.0));
+        }
     }
 
     #[test]

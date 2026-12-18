@@ -849,7 +849,7 @@ impl ScaleBench {
         for round in 1..=most {
             for (tier_index, tier) in self.tiers.iter().enumerate() {
                 for (run_index, run) in self.runs.iter().enumerate() {
-                    if (run.timed || run.paced()) != timed
+                    if (run.timed || run.pace(&tier.name).is_some()) != timed
                         || round > self.rounds_of(run)
                         || !run.on(&tier.name)
                         || !run.devices.is_empty()
@@ -1890,6 +1890,10 @@ mod tests {
         let tier = &manifest.tiers[3];
         assert_eq!(unit.unwrap().seconds, tier.startup_seconds + 7_600_u32.div_ceil(30));
         assert!(manifest.run("counted").unwrap().pace("desktop-high").is_none());
+        let mut mixed = ScaleBench::parse(&small()).unwrap();
+        mixed.runs[2].tier_args.insert("mobile-low".into(), vec!["--bench-pace=30".into()]);
+        assert!(mixed.units(None).iter().filter(|unit| unit.run == 2).all(|unit| unit.tier == 1));
+        assert!(mixed.counting(None).iter().any(|unit| unit.run == 2 && unit.tier == 0));
         let unpaced = include_str!("../../../../bench/scale.ron")
             .replace("\"--bench-pace\", \"30\"", "\"--bench-pace\"");
         assert!(ScaleBench::parse(&unpaced).unwrap_err().contains("--bench-pace on mobile-low"));

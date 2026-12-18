@@ -696,6 +696,9 @@ fn counts(findings: &mut Findings, name: &str, rounds: &Rounds, phases: &[&str],
 /// streaming run with no line fails, as the sandbox logs both while streaming. The reasons' other fields, and
 /// `texture streaming cpu`, are shown only.
 fn waits(findings: &mut Findings, name: &str, rounds: &Rounds, pace: Option<u32>) {
+    if pace.is_some() && rounds.rounds.iter().all(|round| round.busy.is_some()) {
+        findings.unjudged.push(format!("{name}: every round void for paced waits"));
+    }
     for round in &rounds.rounds {
         if round.log.waits.is_empty() {
             findings.fail(format!("{name} r{}: no texture waits line", round.round));
@@ -711,6 +714,10 @@ fn waits(findings: &mut Findings, name: &str, rounds: &Rounds, pace: Option<u32>
                      its frames aren't the rule's; p99 {} frames, worst {}, longest open {}, the pool's longest open {}",
                     round.round, waits.p99, waits.worst, waits.longest_open, waits.pool_longest_open
                 ));
+            } else if let Some(load) = round.busy {
+                findings
+                    .notes
+                    .push(format!("{name} r{} {phase} waits void at a load of {load:.1}", round.round));
             } else {
                 let mut over = Vec::new();
                 let p99 = judged_p99(waits);
@@ -994,6 +1001,20 @@ mod tests {
              longest_open_frames={longest_open} pool_open=0 pool_longest_open_frames=0\n{}",
             reasons(0, 41)
         )
+    }
+
+    #[test]
+    fn paced_waits_need_a_quiet_round_but_the_reasons_are_always_checked() {
+        let mut readings = rounds(&[&waits("45", 60)]);
+        readings.rounds[0].busy = Some(12.0);
+        let check = |readings: &Rounds| {
+            let mut findings = Findings::default();
+            super::waits(&mut findings, "walk", readings, Some(60));
+            Verdict::of(&findings)
+        };
+        assert_eq!(check(&readings), Verdict::NotJudged);
+        readings.rounds[0].log.wait_reasons.clear();
+        assert_eq!(check(&readings), Verdict::Fail);
     }
 
     fn reasons(tails_over_pool: u32, arrived_at_update: u32) -> String {

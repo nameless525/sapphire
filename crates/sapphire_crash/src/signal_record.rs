@@ -206,12 +206,23 @@ pub(crate) mod file {
 
     /// Flushes `fd` to storage and closes it. `false` if the data may not have reached the disk.
     pub(crate) fn sync_and_close(fd: libc::c_int) -> bool {
-        // SAFETY: `fd` is open and owned by the caller, which doesn't use it again; fsync(2) and
-        // close(2) are async-signal-safe.
-        unsafe {
-            let synced = libc::fsync(fd) == 0;
-            libc::close(fd);
-            synced
+        let synced = sync_retrying_interrupts(|| {
+            // SAFETY: `fd` is open. fsync(2) is async-signal-safe.
+            if unsafe { libc::fsync(fd) } == 0 { Ok(()) } else { Err(errno()) }
+        });
+        // SAFETY: the caller owns `fd` and never uses it again. close(2) is
+        // async-signal-safe. Never retry close, as the descriptor could be recycled.
+        unsafe { libc::close(fd) };
+        synced
+    }
+
+    pub(super) fn sync_retrying_interrupts(mut sync: impl FnMut() -> Result<(), libc::c_int>) -> bool {
+        loop {
+            match sync() {
+                Ok(()) => return true,
+                Err(libc::EINTR) => {}
+                Err(_) => return false,
+            }
         }
     }
 
@@ -478,6 +489,15 @@ mod tests {
             assert!(!copy_file(&c_path(&dir.path().join("missing")), write_end));
             close(read_end);
             close(write_end);
+        }
+
+        #[test]
+        fn only_a_signal_interruption_retries_sync() {
+            let mut interrupted = [Err(libc::EINTR), Ok(())].into_iter();
+            assert!(file::sync_retrying_interrupts(|| interrupted.next().unwrap()));
+            let mut failed = [Err(libc::EINTR), Err(libc::EIO), Ok(())].into_iter();
+            assert!(!file::sync_retrying_interrupts(|| failed.next().unwrap()));
+            assert_eq!(failed.next(), Some(Ok(())));
         }
 
         #[test]

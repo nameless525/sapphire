@@ -72,6 +72,8 @@ struct Pad {
     /// Axes away from rest when everything let go that haven't reported since. An axis reports only as
     /// it moves, so nothing else says one is still held.
     held_through_loss: [bool; 6],
+    /// Capture tracks physical travel across focus loss, independently of the restored game level.
+    capture_down: [bool; 6],
 }
 
 /// Motion summed between updates. `frame` is the update it belongs to: the sum restarts with
@@ -126,10 +128,11 @@ impl Devices {
         matches!(self.last, Some(DeviceKind::Gamepad(_))).then_some(self.last_pad).flatten()
     }
 
-    fn used_pad(&mut self, pad: usize) {
-        let family = self.pads[pad].family.unwrap_or(GamepadFamily::Generic);
+    pub fn used_pad(&mut self, pad: usize) -> bool {
+        let Some(family) = self.pads.get(pad).and_then(|slot| slot.family) else { return false };
         self.last = Some(DeviceKind::Gamepad(family));
         self.last_pad = Some(pad);
+        true
     }
 
     pub fn gamepads(&self) -> usize {
@@ -151,7 +154,8 @@ impl Devices {
 
     pub fn connect_pad(&mut self, pad: usize, kind: GamepadType) {
         if let Some(slot) = self.pads.get_mut(pad) {
-            *slot = Pad { connected: true, family: Some(GamepadFamily::of(kind)), ..Pad::default() };
+            slot.connected = true;
+            slot.family = Some(GamepadFamily::of(kind));
         }
     }
 
@@ -173,6 +177,15 @@ impl Devices {
             self.used_pad(pad);
         }
         changed
+    }
+
+    /// Track both thresholds even before a capture is armed, so an already held axis isn't a choice.
+    pub fn capture_edge(&mut self, pad: usize, axis: PadAxis, value: f32, on: f32, off: f32) -> bool {
+        let Some(slot) = self.pads.get_mut(pad).filter(|slot| slot.connected) else { return false };
+        let down = &mut slot.capture_down[axis.index()];
+        let was = *down;
+        *down = value.abs() >= if was { off } else { on };
+        *down && !was
     }
 
     pub fn set_pad_axis(&mut self, pad: usize, axis: PadAxis, value: f32) -> bool {

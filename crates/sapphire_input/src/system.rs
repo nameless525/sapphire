@@ -457,7 +457,9 @@ impl InputSystem {
     /// except that losing focus or the foreground releases everything held, firing nothing a
     /// release would. Key and mouse button releases queued right before the loss count as part
     /// of it, since the platform reports held keys that way, so a real release in that same
-    /// frame, with no other input after it, fires nothing either.
+    /// frame, with no other input after it, fires nothing either. SDL also raises a pad's held
+    /// buttons and recenters its axes on disconnect. A real release immediately before removal
+    /// is indistinguishable and is canceled with them.
     ///
     /// Touches over on-screen controls belong to the UI: give them to the control (which
     /// [`inject`](Self::inject)s), not here, or they would also drag the camera.
@@ -485,6 +487,17 @@ impl InputSystem {
                 | RawInput::MouseAt { .. },
             )) = self.queue.last()
             {
+                self.queue.pop();
+            }
+        }
+        if let RawInput::GamepadRemoved { pad } = input {
+            // Removal itself releases the same pad with Abort::Release. Leave earlier presses
+            // and other devices' input in order.
+            while matches!(
+                self.queue.last(),
+                Some((_, RawInput::PadButton { pad: other, down: false, .. }
+                    | RawInput::PadAxis { pad: other, value: 0.0, .. })) if *other == pad
+            ) {
                 self.queue.pop();
             }
         }
@@ -640,7 +653,20 @@ impl InputSystem {
     pub fn rebind(&mut self, name: &str, source: Source) -> Result<Source, RebindError> {
         let (document, previous) =
             self.map.rebound(name, source).ok_or_else(|| RebindError::UnknownBinding(name.to_owned()))?;
-        self.replace_map(self.map.recompiled(document)?);
+        let map = self.map.recompiled(document)?;
+        // Rebinding changes one source in place. The action keeps its latch only if an active
+        // toggle still reads the same physical source. Its phase completes on the next update.
+        for (index, state) in self.actions.iter_mut().enumerate() {
+            if state.toggled {
+                state.toggled = self.active.iter().any(|&at| {
+                    let old = &self.map.bindings()[at];
+                    old.action.index() == index
+                        && old.trigger == TriggerSpec::Toggle
+                        && old.source == map.bindings()[at].source
+                });
+            }
+        }
+        self.replace_map(map);
         Ok(previous)
     }
 
@@ -696,22 +722,22 @@ impl InputSystem {
     fn apply(&mut self, now: Timestamp, input: RawInput) {
         match input {
             RawInput::Key { scancode, down } => {
-                if down && self.capture(CaptureFrom::Keyboard, || Source::Key(Key::from_scancode(scancode))) {
-                    return;
-                }
                 if down {
                     self.devices.used(DeviceKind::KeyboardMouse);
+                    if self.capture(CaptureFrom::Keyboard, || Source::Key(Key::from_scancode(scancode))) {
+                        return;
+                    }
                 }
                 if self.devices.set_key(scancode, down) {
                     self.evaluate(now, MotionPass::Keep, Abort::No);
                 }
             }
             RawInput::MouseButton { button, down } => {
-                if down && self.capture(CaptureFrom::Mouse, || Source::Mouse(button)) {
-                    return;
-                }
                 if down {
                     self.devices.used(DeviceKind::KeyboardMouse);
+                    if self.capture(CaptureFrom::Mouse, || Source::Mouse(button)) {
+                        return;
+                    }
                 }
                 if button == MouseButton::Left && self.mouse_down != down {
                     self.mouse_down = down;
@@ -745,7 +771,11 @@ impl InputSystem {
                 }
             }
             RawInput::PadButton { pad, button, down } => {
-                if down && self.capture(CaptureFrom::Gamepad, || Source::Pad(button)) {
+                if down
+                    && self.is_capturing()
+                    && self.devices.used_pad(pad)
+                    && self.capture(CaptureFrom::Gamepad, || Source::Pad(button))
+                {
                     return;
                 }
                 if self.devices.set_pad_button(pad, button, down) {
@@ -754,9 +784,9 @@ impl InputSystem {
             }
             RawInput::PadAxis { pad, axis, value } => {
                 let held = self.devices.take_held_through_loss(pad, axis);
-                let captured = !held
-                    && value.abs() >= CAPTURE_AXIS
-                    && self.capture(CaptureFrom::Gamepad, || Source::PadAxis(axis));
+                let edge =
+                    self.devices.capture_edge(pad, axis, value, CAPTURE_AXIS, CAPTURE_AXIS * LET_GO_SHARE);
+                let captured = !held && edge && self.capture(CaptureFrom::Gamepad, || Source::PadAxis(axis));
                 let changed = self.devices.set_pad_axis(pad, axis, value);
                 if changed || captured {
                     if captured {
@@ -773,6 +803,11 @@ impl InputSystem {
             }
             RawInput::Touch { finger, phase, position } => {
                 if phase == TouchPhase::Down {
+                    // A lost up leaves a pointer and possibly a hold timer. Cancel that contact
+                    // before assigning the slot again, exactly as an OS cancellation would.
+                    if self.fingers_down & (1 << finger) != 0 {
+                        self.apply(now, RawInput::Touch { finger, phase: TouchPhase::Canceled, position });
+                    }
                     self.devices.used(DeviceKind::Touch);
                 }
                 let (phase_now, bit) = (pointer_phase(phase), 1 << finger);

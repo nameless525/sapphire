@@ -1146,6 +1146,9 @@ fn an_axis_held_through_a_loss_is_not_captured() {
     rig.update(30);
     rig.input.capture_next(CaptureFrom::Anything);
     rig.push(40, axis(0.89));
+    rig.push(41, axis(0.87));
+    rig.push(42, axis(0.48));
+    rig.push(43, axis(0.52));
     rig.update(50);
     assert_eq!(rig.input.take_captured(), None);
     rig.push(60, axis(0.0));
@@ -2098,4 +2101,110 @@ fn os_touch_cancellation_does_not_require_a_finite_unused_position() {
     rig.touch(3, 0, TouchPhase::Canceled, f32::NAN, f32::INFINITY);
     assert_eq!(rig.update(4), [ev("flick", Canceled, 3)]);
     assert_eq!(rig.update(5), []);
+}
+
+#[test]
+fn disconnect_cancels_the_platforms_synthetic_releases() {
+    use sapphire_platform::{GamepadAxis, GamepadButton, GamepadEvent, GamepadId};
+    for disconnect in [false, true] {
+        let mut rig = Rig::new(
+            map(
+                r#"(name: "tap", kind: Button), (name: "release", kind: Button)"#,
+                r#"(name: "main", bindings: [
+                (action: "tap", source: Pad(South), trigger: Tap(seconds: 0.2)),
+                (action: "release", source: PadAxis(RightTrigger), trigger: Released),
+            ])"#,
+            ),
+            &["main"],
+        );
+        let gamepad = GamepadId::from_raw(7);
+        let mut send =
+            |at, event| rig.input.handle_event(&Event::Gamepad { gamepad, timestamp: ms(at), event });
+        send(1, GamepadEvent::Added { kind: GamepadType::XboxOne });
+        send(2, GamepadEvent::Button { button: GamepadButton::South, down: true });
+        send(3, GamepadEvent::Axis { axis: GamepadAxis::RightTrigger, value: 1.0 });
+        send(4, GamepadEvent::Button { button: GamepadButton::South, down: false });
+        send(5, GamepadEvent::Axis { axis: GamepadAxis::RightTrigger, value: 0.0 });
+        if disconnect {
+            send(6, GamepadEvent::Removed);
+        }
+        let events = rig.update(10);
+        assert_eq!(events.contains(&ev("tap", Triggered, 4)), !disconnect);
+        assert_eq!(events.contains(&ev("release", Triggered, 5)), !disconnect);
+    }
+}
+
+#[test]
+fn a_captured_pad_changes_prompts_without_pressing_its_button() {
+    use sapphire_platform::{GamepadButton, GamepadEvent, GamepadId};
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "confirm", kind: Button)"#,
+            r#"(name: "main", bindings: [(action: "confirm", source: Pad(South))])"#,
+        ),
+        &["main"],
+    );
+    let gamepad = GamepadId::from_raw(17);
+    rig.input.capture_next(CaptureFrom::Gamepad);
+    for event in [
+        GamepadEvent::Added { kind: GamepadType::PlayStation5 },
+        GamepadEvent::Button { button: GamepadButton::South, down: true },
+    ] {
+        rig.input.handle_event(&Event::Gamepad { gamepad, timestamp: ms(1), event });
+    }
+    assert_eq!(rig.update(10), []);
+    assert_eq!(rig.input.take_captured(), Some(Source::Pad(PadButton::South)));
+    assert_eq!(rig.input.active_gamepad(), Some(gamepad));
+    assert_eq!(rig.input.last_device(), Some(DeviceKind::Gamepad(GamepadFamily::PlayStation)));
+}
+
+#[test]
+fn rebinding_the_last_toggle_releases_only_its_action() {
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "one", kind: Button), (name: "two", kind: Button)"#,
+            r#"(name: "main", bindings: [
+            (action: "one", source: Key(J), trigger: Toggle, name: "only"),
+            (action: "two", source: Key(K), trigger: Toggle, name: "first"),
+            (action: "two", source: Key(L), trigger: Toggle),
+        ])"#,
+        ),
+        &["main"],
+    );
+    for scan in [Scancode::J, Scancode::K] {
+        rig.key(1, scan, true);
+        rig.key(2, scan, false);
+    }
+    rig.update(5);
+    rig.input.rebind("only", Source::Key(Key::F)).unwrap();
+    assert_eq!(rig.update(6), [ev("one", Completed, 5)]);
+    rig.input.rebind("first", Source::Key(Key::G)).unwrap();
+    assert_eq!(rig.update(7), []);
+    assert!(rig.input.state(rig.action("two")).is_triggered());
+    rig.key(8, Scancode::F, true);
+    assert!(rig.update(9).contains(&ev("one", Triggered, 8)));
+}
+
+#[test]
+fn a_reused_contact_cancels_the_old_hold_before_starting_its_tap() {
+    use sapphire_input::PointerPhase::{Canceled as Cancel, Down, Up};
+    let mut rig = Rig::new(
+        map(
+            r#"(name: "hold", kind: Button), (name: "tap", kind: Button)"#,
+            r#"(name: "main", bindings: [
+            (action: "hold", source: Touch(Press), trigger: Hold(seconds: 0.4)),
+            (action: "tap", source: Touch(Press), trigger: Tap(seconds: 0.2)),
+        ])"#,
+        ),
+        &["main"],
+    );
+    rig.touch(1, 0, TouchPhase::Down, 10.0, 10.0);
+    rig.touch(390, 0, TouchPhase::Down, 200.0, 200.0);
+    rig.touch(440, 0, TouchPhase::Up, 200.0, 200.0);
+    let events = rig.update(450);
+    assert_eq!(
+        events.iter().filter(|(_, kind, _)| *kind == Triggered).collect::<Vec<_>>(),
+        [&ev("tap", Triggered, 440)]
+    );
+    assert_eq!(rig.input.pointers().iter().map(|p| p.phase).collect::<Vec<_>>(), [Down, Cancel, Down, Up]);
 }

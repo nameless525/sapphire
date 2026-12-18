@@ -1277,3 +1277,18 @@ fn dismissing_modals_during_entry_or_capture_always_returns_to_the_hud() {
     assert!(!walk.menus.is_remapping());
     assert!(walk.menus.settings().remapped.is_empty());
 }
+
+#[test]
+fn a_nonmodal_screen_yields_its_controls_as_soon_as_it_leaves() {
+    let mut screens = assets();
+    screens.menus.screens.iter_mut().find(|entry| entry.name == "pause").unwrap().modal = false;
+    let mut walk = Walk::new(screens, "en", false, (1280, 720), Device::Finger);
+    walk.menus.open(MenuScreen::PAUSE);
+    walk.settle();
+    let tree = walk.tree(MenuScreen::PAUSE);
+    let share = tree.screen_rect(tree.find("settings").unwrap()).center() / tree.size();
+    assert!(walk.menus.hud_takes(share));
+    walk.menus.close(MenuScreen::PAUSE);
+    walk.frame();
+    assert!(!walk.menus.hud_takes(share));
+}

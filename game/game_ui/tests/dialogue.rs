@@ -287,3 +287,18 @@ fn a_replay_opens_no_conversation() {
     assert!(player.simulation().tick() > u64::from(opened));
     assert_eq!(player.simulation().flags().get(Name::new("ward_lit")), 1, "the file's effect, applied");
 }
+
+#[test]
+fn the_same_line_repopulates_a_closed_or_replaced_dialogue_panel() {
+    let mut visit = Visit::new("en", Device::Keyboard, &[]);
+    visit.walk_in();
+    let shown = visit.shown();
+    visit.walk.menus.close_all();
+    visit.walk.settle();
+    assert!(!visit.walk.menus.is_open(MenuScreen::DIALOGUE));
+    visit.show();
+    assert_eq!(visit.shown(), shown);
+    visit.model().line = "previous-runner".into();
+    visit.show();
+    assert_eq!(visit.shown(), shown);
+}

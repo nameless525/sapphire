@@ -532,7 +532,11 @@ mod tests {
         stack.push(&screen(190), Box::new(NoModel), at, Vec::new()).expect("pushed");
         assert_eq!(stack.covered(), 0, "the opaque screen has not laid out yet");
         assert_eq!((quads(&mut stack), stack.covered()), (2 * one, 2), "the two under the opaque one");
+        stack.input(&UiInput { back: true, ..Default::default() });
         stack.push_plain_under(at).expect("pushed");
+        let mut events = Vec::new();
+        assert_eq!(stack.drain_events(&mut events), Some(4));
+        assert_eq!(events, [UiEvent::Back]);
         assert_eq!(stack.covered(), 3, "the plain backdrop is under them too");
     }
 }

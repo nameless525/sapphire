@@ -18,8 +18,7 @@ use crate::menus::{DialogueChoice, DialogueModel, GameMenus, MenuCommand, MenuSc
 /// See the [module docs](self).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DialoguePanel {
-    /// The runner's line count the model shows, while the panel's up.
-    shown: Option<u64>,
+    shown: bool,
 }
 
 impl DialoguePanel {
@@ -45,19 +44,17 @@ impl DialoguePanel {
     pub fn follow(&mut self, menus: &mut GameMenus, runner: &DialogueRunner) {
         match runner.view() {
             Some(view) => {
-                let lines = runner.lines_shown();
-                if self.shown == Some(lines) {
-                    return;
-                }
+                // Other screens may close this one, and two runners may have seen the
+                // same number of lines. The model compares the actual keys in place.
                 if !menus.is_open(MenuScreen::DIALOGUE) {
                     menus.open(MenuScreen::DIALOGUE);
                 }
                 if let Some(model) = menus.model_mut::<DialogueModel>(MenuScreen::DIALOGUE) {
                     model.show(&view);
+                    self.shown = true;
                 }
-                self.shown = Some(lines);
             }
-            None if self.shown.take().is_some() => menus.close(MenuScreen::DIALOGUE),
+            None if std::mem::take(&mut self.shown) => menus.close(MenuScreen::DIALOGUE),
             None => {}
         }
     }
@@ -65,7 +62,7 @@ impl DialoguePanel {
     /// Whether the panel's up on a conversation.
     #[must_use]
     pub const fn is_up(&self) -> bool {
-        self.shown.is_some()
+        self.shown
     }
 }
 

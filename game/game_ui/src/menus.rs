@@ -1164,7 +1164,7 @@ impl GameMenus {
     /// words) that takes it: a touch the fight's zones must then leave alone.
     #[must_use]
     pub fn hud_takes(&self, share: Vec2) -> bool {
-        (0..self.shown.len()).filter(|&index| !self.entry_at(index).modal).any(|index| {
+        (0..self.shown.len()).filter(|&index| !self.entry_at(index).modal && self.stays(index)).any(|index| {
             let tree = self.stack.tree(index);
             matches!(tree.hit(share * tree.size()), UiHit::Focusable(_))
         })

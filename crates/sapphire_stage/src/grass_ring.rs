@@ -221,6 +221,21 @@ impl Batch {
         Self { chunks, slots, finished: Condvar::new() }
     }
 
+    /// A panicking job must still release a waiting take. Discard any partial placement.
+    fn place(&self, slot: usize, place: impl FnOnce(&mut Vec<Placed>)) {
+        let stopwatch = Stopwatch::start();
+        let mut out = Vec::new();
+        let failed = std::panic::catch_unwind(AssertUnwindSafe(|| place(&mut out))).is_err();
+        if failed {
+            out.clear();
+        }
+        let micros = u32::try_from(stopwatch.elapsed().as_micros()).unwrap_or(u32::MAX);
+        self.finish(slot, (out, micros));
+        if failed {
+            tracing::warn!(target: LOG_TARGET, chunk = ?self.chunks[slot], "grass placement job panicked, leaving the chunk empty");
+        }
+    }
+
     /// Hands chunk `slot` its `done`, from the pool.
     fn finish(&self, slot: usize, done: Done) {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -497,17 +512,7 @@ impl ZoneGrass {
             let near = if bed.reach > 0.0 { near(&bed, cells, chunk, offset) } else { Vec::new() };
             let (bed, batch, pushed) = (Arc::clone(&bed), Arc::clone(&batch), Arc::clone(&self.pushed));
             sapphire_jobs::spawn_async(move || {
-                let stopwatch = Stopwatch::start();
-                let mut out = Vec::new();
-                // A panic places nothing rather than leave the next frame waiting.
-                let placed = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                    bed.place(chunk, density as f32 / 100.0, &pushed, &near, &mut out);
-                }));
-                if placed.is_err() {
-                    out.clear();
-                }
-                let micros = u32::try_from(stopwatch.elapsed().as_micros()).unwrap_or(u32::MAX);
-                batch.finish(slot, (out, micros));
+                batch.place(slot, |out| bed.place(chunk, density as f32 / 100.0, &pushed, &near, out));
             });
         }
         self.batches.push(batch);
@@ -549,6 +554,9 @@ impl ZoneGrass {
             }
         };
         self.making = None;
+        if made.is_none() {
+            tracing::warn!(target: LOG_TARGET, zone = %zone.id(), "grass bed job ended without a result, leaving the zone without grass");
+        }
         self.bed = Some(made.flatten().map(Arc::new));
         true
     }
@@ -607,6 +615,43 @@ mod tests {
         let mut took = Vec::new();
         let running = in_flight.take(wait, |chunk, (_, micros)| took.push(chunk[0] * 100 + micros as i32));
         (took, running)
+    }
+
+    #[test]
+    fn failed_grass_jobs_release_waiters_with_empty_results() {
+        use sapphire_assets::{AssetBudgets, MemoryPackSource};
+        use sapphire_synthetic_zone::SyntheticZone;
+
+        let work = batch(1..2);
+        let mut pending = InFlight::default();
+        pending.push(Arc::clone(&work));
+        sapphire_jobs::spawn_async(move || work.place(0, |_| panic!("placement failed")));
+        let mut empty = false;
+        assert_eq!(
+            pending.take(true, |chunk, (plants, _)| {
+                assert_eq!(chunk, [1, 0]);
+                empty = plants.is_empty();
+            }),
+            0
+        );
+        assert!(empty && pending.is_empty());
+
+        let source = MemoryPackSource::new();
+        source.insert("plain", SyntheticZone::SMALL.pack(vec![]).unwrap());
+        let mut server = AssetServer::new(source, AssetBudgets::UNLIMITED);
+        server.mount_now("plain").unwrap();
+        let zone = server.load::<Zone>(SyntheticZone::id()).unwrap();
+        for failed in [false, true] {
+            let (sender, receiver) = mpsc::sync_channel(1);
+            let mut grass = ZoneGrass { making: Some(receiver), waits: true, ..ZoneGrass::default() };
+            sapphire_jobs::spawn_async(move || {
+                if !failed {
+                    let _ = sender.send(None);
+                }
+            });
+            assert!(grass.make_bed(&server, (&zone, None, &[])));
+            assert!(grass.settled());
+        }
     }
 
     #[test]

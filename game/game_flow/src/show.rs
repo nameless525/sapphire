@@ -92,6 +92,10 @@ pub struct Reload {
     run: bool,
     /// Someone was playing it.
     played: bool,
+    /// The interactive title was still waiting for acknowledgement.
+    notice: bool,
+    /// A choice that had to wait for warm-up on the previous device.
+    pending: Option<FlowCommand>,
 }
 
 /// See this module.
@@ -477,8 +481,23 @@ impl GameShow {
     /// file and the save are written, as a quit writes them, and what's returned says where the next show
     /// takes the game back to ([`Self::reload_from`]).
     pub fn end_for_reload(&mut self) -> Reload {
-        let reload =
-            Reload { settings: self.settings().clone(), run: self.fight_open, played: self.is_played() };
+        let settings = self.settings().clone();
+        // A second loss during warm-up still belongs to the first run. A newer title choice
+        // replaces the held reload just as it would in play_ready.
+        let reload = match self.held.take() {
+            Some(HeldPlay::Reload(held)) => Reload { settings, ..*held },
+            held => Reload {
+                settings,
+                run: self.fight_open,
+                played: self.is_played(),
+                notice: self.menus().is_some_and(|menus| menus.is_open(MenuScreen::NOTICE)),
+                pending: match held {
+                    Some(HeldPlay::Command(command)) => Some(command),
+                    Some(HeldPlay::OpenFight) => Some(FlowCommand::Continue),
+                    _ => None,
+                },
+            },
+        };
         if let Err(error) = self.finish() {
             tracing::warn!(target: LOG_TARGET, %error, "the run didn't end well");
         }
@@ -489,7 +508,14 @@ impl GameShow {
     /// run was open, past the title as its continue goes, to the save, or to the fight's start where the
     /// content names no flow. Playback starts again from its file. A player returns to the pause.
     pub fn reload_from(&mut self, reload: &Reload) {
+        if let Some(command) = reload.pending {
+            self.choose(command);
+            return;
+        }
         if !reload.run {
+            if reload.notice {
+                self.offer_flash_notice();
+            }
             return;
         }
         if self.play_waits {
@@ -1629,6 +1655,43 @@ mod tests {
         assert!(press(&mut show, &mut clock, Scancode::ESCAPE));
     }
 
+    #[test]
+    fn a_lost_device_restores_only_a_notice_that_was_still_open() {
+        for opened in [false, true] {
+            let mut show = undrawn();
+            if opened {
+                assert!(show.offer_flash_notice());
+            }
+            let reload = show.end_for_reload();
+            let mut next = undrawn();
+            next.reload_from(&reload);
+            assert_eq!(is_open(&next, MenuScreen::NOTICE), opened);
+            assert!(!next.settings().flash_notice_read);
+        }
+    }
+
+    #[test]
+    fn a_second_loss_during_warm_up_keeps_the_pending_resume_or_newer_choice() {
+        let reload = Reload {
+            settings: PlayerSettings::default(),
+            run: true,
+            played: true,
+            notice: false,
+            pending: None,
+        };
+        let mut show = undrawn();
+        show.play_waits = true;
+        show.reload_from(&reload);
+        assert_eq!(show.end_for_reload(), reload);
+        let mut show = undrawn();
+        show.play_waits = true;
+        show.reload_from(&reload);
+        show.open_fight();
+        let newer = show.end_for_reload();
+        assert_eq!(newer.pending, Some(FlowCommand::Continue));
+        assert!(!newer.played);
+    }
+
     /// A launch with a player at it shows the photosensitivity notice over the title until it's read (M4 A3).
     /// Focus starts on going on, which marks it read and hands the app the settings to keep, once; the notice
     /// offers the flashes setting, and back goes on too.
@@ -2051,7 +2114,13 @@ mod tests {
         let game = Game::new(FlowContent { document, registered }, setup).unwrap();
         let mut show = undrawn().with_game(game);
         show.play_waits = true;
-        show.reload_from(&Reload { settings: PlayerSettings::default(), run: true, played: false });
+        show.reload_from(&Reload {
+            settings: PlayerSettings::default(),
+            run: true,
+            played: false,
+            notice: false,
+            pending: None,
+        });
         show.play_ready();
         assert_eq!(show.game().unwrap().flow().state(), FlowState::Playing);
         assert_eq!(show.game().unwrap().stats().saves.asked, 0);
@@ -2097,7 +2166,13 @@ mod tests {
         let mut show = undrawn().with_game(game());
         show.play_waits = true;
         frame(&mut show, &mut clock);
-        let reload = Reload { settings: PlayerSettings::default(), run: true, played: false };
+        let reload = Reload {
+            settings: PlayerSettings::default(),
+            run: true,
+            played: false,
+            notice: false,
+            pending: None,
+        };
         show.reload_from(&reload);
         assert_eq!(show.held, Some(HeldPlay::Reload(Box::new(reload))));
         show.play_ready();

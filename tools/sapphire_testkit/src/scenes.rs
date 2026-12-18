@@ -587,6 +587,8 @@ fn run_scene(
     let capture = paths.out.join(format!("{}.png", scene.name));
     let log = paths.out.join(format!("{}.log", scene.name));
     let mut command = sandbox(scene);
+    // The capture's final pipeline count is part of the gate, even under a quiet parent filter.
+    command.env("SAPPHIRE_LOG", "info").env_remove("SAPPHIRE_CAPTURE_SEQUENCE");
     command.arg("--capture").arg(&capture);
     command.args(scene.args.iter().map(|arg| scene_arg(arg, paths)));
     let exit = run_with_deadline(&mut command, &log, timeout)
@@ -619,7 +621,11 @@ fn run_scene(
         Ok(family) => family,
         Err(message) => return Ok(error(Status::Error, None, message)),
     };
-    if let Some(builds) = fs::read_to_string(&log).ok().and_then(|text| frame_builds(&text, scene)) {
+    let text = match fs::read_to_string(&log) {
+        Ok(text) => text,
+        Err(e) => return Ok(error(Status::Error, Some(family), io_error("failed to read", &log, e))),
+    };
+    if let Some(builds) = frame_builds(&text, scene) {
         return Ok(error(Status::Error, Some(family), builds));
     }
     let outcome =
@@ -736,19 +742,26 @@ fn wait_with_deadline(child: &mut Child, timeout: Duration) -> io::Result<Option
     }
 }
 
-/// The last [`LOG_TAIL_LINES`] lines of a scene's log, indented, for its failure.
-/// What a scene's frames built that its load didn't declare (M3 K1), from its log's "captured frame" line:
+/// What a scene's frames built that its load didn't declare (M3 K1), from its final capture line:
 /// `None` if nothing, or if the scene shows a debug view. A capture counts what its load builds as prewarmed, so
 /// a first use there is a frame's, which a game's frame would stall on: the load's inventory, or what the scene
 /// declares, should list it. A debug view alone builds in its frame: it copies what that frame draws into its own
 /// target, and no load declares a view a tool turns on. The colour-vision view is declared when it's on (M4 H3),
 /// so a scene with it builds nothing in its frames either.
 fn frame_builds(log: &str, scene: &Scene) -> Option<String> {
-    if scene.has("--debug-view") {
+    if scene.value("--debug-view").is_some_and(|view| view != "off") {
         return None;
     }
-    let line = log.lines().rfind(|line| line.contains("captured frame"))?;
-    let count: u32 = line.split_once(" first_use=")?.1.split(' ').next()?.parse().ok()?;
+    let message = if scene.has("--game") { "the game captured" } else { "captured frame" };
+    let count = log
+        .lines()
+        .rfind(|line| line.contains(message))
+        .and_then(|line| line.rsplit_once(" first_use="))
+        .and_then(|(_, rest)| rest.split_ascii_whitespace().next())
+        .and_then(|value| value.parse::<u32>().ok());
+    let Some(count) = count else {
+        return Some(format!("missing or invalid first_use in the final `{message}` log line"));
+    };
     (count > 0).then(|| {
         format!(
             "its frames built {count} pipelines its load didn't declare; its log's \"built on first use\" lines \
@@ -757,6 +770,7 @@ fn frame_builds(log: &str, scene: &Scene) -> Option<String> {
     })
 }
 
+/// The last [`LOG_TAIL_LINES`] lines of a scene's log, indented, for its failure.
 pub(crate) fn log_tail(path: &Path) -> String {
     const MAX_BYTES: u64 = 16 * 1024;
     let read = || -> io::Result<String> {
@@ -983,7 +997,17 @@ mod tests {
         assert_eq!(frame_builds(&line(3), &viewed), None, "a debug view builds in its frame");
         let seen = scene("seen", &["--color-vision", "deuteranopia"]);
         assert!(frame_builds(&line(1), &seen).is_some(), "the colour-vision view is declared");
-        assert_eq!(frame_builds("INFO sapphire::sandbox: contact sheet written\n", &plain), None);
+        for bad in ["", "captured frame", "captured frame first_use=", "captured frame first_use=?"] {
+            assert!(frame_builds(bad, &plain).is_some());
+            assert!(frame_builds(bad, &seen).is_some());
+            assert_eq!(frame_builds(bad, &viewed), None);
+        }
+        let game = scene("game", &["--game", "title"]);
+        let log =
+            "prewarmed=173 first_use=0\na frame built what the load didn't first_uses=3\nthe game captured";
+        assert!(frame_builds(log, &game).is_some());
+        assert!(frame_builds(&format!("{log} first_use=3"), &game).unwrap().contains("built 3"));
+        assert_eq!(frame_builds("the game captured first_use=0", &game), None);
     }
 
     #[test]
@@ -1785,7 +1809,11 @@ mod tests {
                 monitor.wait().expect("the fake monitor's exit");
                 std::process::exit(42);
             }
-            "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" => {
+            "chatty" | "wrong-size-golden" | "corrupt-golden" | "truncated" | "missing-count" => {
+                assert_eq!(std::env::var("SAPPHIRE_LOG").unwrap(), "info");
+                if behaviour != "missing-count" {
+                    eprintln!("captured frame first_use=0");
+                }
                 if behaviour == "chatty" {
                     chatter(2000);
                 }
@@ -1862,6 +1890,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn missing_counts_block_comparison_and_update() {
+        for (mode, status) in [(Mode::Compare, "ok"), (Mode::Update, "updated")] {
+            check_fake_run(
+                &format!("counts-{status}"),
+                mode,
+                &[("fake-missing-count", "error"), ("fake-chatty", status)],
+            );
+        }
+    }
+
     fn check_fake_run(group: &str, mode: Mode, expected: &[(&'static str, &'static str)]) {
         let dir = std::env::temp_dir().join(format!("sapphire_testkit_{group}_{}", std::process::id()));
         let paths = Paths {
@@ -1890,7 +1929,11 @@ mod tests {
                 }
             }
         }
-        let sandbox = |scene: &Scene| fake(scene.name.strip_prefix("fake-").expect("a fake"));
+        let sandbox = |scene: &Scene| {
+            let mut command = fake(scene.name.strip_prefix("fake-").expect("a fake"));
+            command.env("SAPPHIRE_LOG", "warn");
+            command
+        };
         let failures = run_scenes(&selected, &paths, mode, timeout, &sandbox).unwrap();
         let expected_failures: Vec<_> =
             expected.iter().filter(|(_, status)| !matches!(*status, "updated" | "ok")).collect();
@@ -1904,6 +1947,9 @@ mod tests {
             };
             if status == "timed-out" {
                 assert!(failure.starts_with(&format!("{name}: timed out after 3 s")), "{failure}");
+            } else if name == "fake-missing-count" {
+                assert!(failure.contains("missing or invalid first_use"), "{failure}");
+                assert!(mode == Mode::Compare || !golden_of(name).exists());
             } else if let Some(why) = unreadable {
                 assert!(mode == Mode::Compare || !golden_of(name).exists(), "{name} became a golden");
                 assert!(failure.starts_with(&format!("{name}: ")) && failure.contains(why), "{failure}");

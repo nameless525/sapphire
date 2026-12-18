@@ -97,6 +97,8 @@ pub struct Captured {
     pub pixels: Vec<u8>,
     /// The GPU that drew it, for a golden to compare against its own backend's.
     pub adapter: wgpu::AdapterInfo,
+    /// Cumulative pipeline builds on first use through the captured frame.
+    pub first_use: u32,
     /// What its boot took, if it booted.
     pub boot: Option<BootReport>,
 }
@@ -269,7 +271,8 @@ pub fn capture_with(
     stage.show.finish().map_err(AppInitError::msg)?;
     after(&mut stage);
     tracing::info!(target: LOG_TARGET, ticks = capture.ticks, run_tick = ?drawn, "a game drawn with no window");
-    Ok(Captured { pixels, adapter: stage.gpu.caps().adapter.clone(), boot })
+    let first_use = stage.renderer.stats().pipelines.first_use_builds;
+    Ok(Captured { pixels, adapter: stage.gpu.caps().adapter.clone(), first_use, boot })
 }
 
 /// The standing run's tick, if one stands.

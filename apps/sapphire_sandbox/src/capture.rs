@@ -291,7 +291,7 @@ pub(crate) fn game(
     let captured = game_flow::capture::capture(platform.host(), show, &first, &capture, None)?;
     write_png(path, size.0, size.1, &captured.pixels)?;
     write_adapter_info(path, &captured.adapter)?;
-    tracing::info!(target: LOG_TARGET, path = %path.display(), ?start, "the game captured");
+    tracing::info!(target: LOG_TARGET, path = %path.display(), ?start, first_use = captured.first_use, "the game captured");
     Ok(())
 }
 

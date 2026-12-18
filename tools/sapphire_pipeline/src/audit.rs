@@ -1139,18 +1139,17 @@ fn slot_records(
                 mesh.indices[range].as_chunks::<3>().0.to_vec()
             })
             .collect();
-        let agreement = agreement(mesh, &triangles, regions.as_ref());
-        let unfolding = match (&document, &regions) {
-            (Some(document), Some(regions)) if folds && agreement.held => {
+        let last = match &document {
+            Some(document) if folds => {
                 // The regions of the material the slot draws with: its group's, the standing member's, where
                 // it merges. A member's map names only its own regions (`merge::Reason::ControlId`), so only
                 // its vertices can reach past them, and the group's shader takes those as its own.
                 let drawn = group.map_or(document.regions.len(), MergedGroup::regions);
-                let last = u8::try_from(drawn.max(1) - 1).unwrap_or(u8::MAX);
-                Some(unfolding(mesh, &triangles, regions, last))
+                Some(u8::try_from(drawn.max(1) - 1).unwrap_or(u8::MAX))
             }
             _ => None,
         };
+        let agreement = agreement(mesh, &triangles, regions.as_ref(), last);
         records.push(SlotRecord {
             slot: slot.name.clone(),
             material,
@@ -1161,7 +1160,7 @@ fn slot_records(
             straddling: agreement.held.then_some(agreement.straddling),
             tiling: agreement.tiling,
             folds,
-            unfolding,
+            unfolding: agreement.unfolding,
         });
     }
     records.sort_by(|a, b| a.slot.cmp(&b.slot));
@@ -1262,6 +1261,8 @@ fn merged_records(groups: &[MergedGroup]) -> Vec<MergedAudit> {
 /// How a slot's triangles agree with their region IDs.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Agreement {
+    /// On a fold held to a control map, how many triangles disagree after clamping to its regions.
+    unfolding: Option<u32>,
     /// Triangles whose vertices hold different IDs.
     split: u32,
     /// Triangles split, or whose ID differs from the control map's at a texel they cover.
@@ -1280,12 +1281,19 @@ struct Agreement {
 /// they span at most [`MAX_WRAPS`] of its repeats: a triangle covers each texel whose centre lies in it in UV
 /// space (edges included, UVs wrapping as a repeating sampler's do), or, covering none, the texel under its
 /// centroid.
-fn agreement(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: Option<&RegionIds>) -> Agreement {
+fn agreement(
+    mesh: &ImportedMesh,
+    triangles: &[[u32; 3]],
+    regions: Option<&RegionIds>,
+    last: Option<u8>,
+) -> Agreement {
     let span = uv_span(mesh, triangles);
     let within = span.iter().all(|&repeats| repeats <= MAX_WRAPS);
     let tiling = (regions.is_some() && !within).then_some(span);
     let regions = regions.filter(|_| within);
-    let mut agreement = Agreement { held: regions.is_some(), tiling, ..Agreement::default() };
+    let last = last.filter(|_| regions.is_some());
+    let mut agreement =
+        Agreement { held: regions.is_some(), tiling, unfolding: last.map(|_| 0), ..Agreement::default() };
     for triangle in triangles {
         let vertices = triangle.map(|index| &mesh.vertices[index as usize]);
         let ids = vertices.map(|vertex| vertex.flags.bits() & VertexFlags::MATERIAL_ID_MASK);
@@ -1295,27 +1303,20 @@ fn agreement(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: Option<&Regio
         let disagrees = split || covered & !(1 << ids[0]) != 0;
         agreement.disagreeing += u32::from(disagrees);
         agreement.straddling += u32::from(covered.count_ones() > 1);
+        if let (Some(last), Some(count)) = (last, &mut agreement.unfolding) {
+            *count += u32::from(unfolding(ids, covered, last));
+        }
     }
     agreement
 }
 
-/// How many of `triangles` of `mesh` a folded material draws in another region than its bound control map
-/// `regions` would (M6 K4): split, or covering a texel of another region, once each ID is the region the
-/// shader picks for it, one past `last` (the material's last region) clamped to it, the vertices' and the
-/// map's alike, as the fold groups the map's texels (`fold::fold`). So IDs past the material's regions on
-/// both sides agree, and only a pixel that would draw another region's values counts. Covered as
-/// [`agreement`] covers.
-fn unfolding(mesh: &ImportedMesh, triangles: &[[u32; 3]], regions: &RegionIds, last: u8) -> u32 {
+/// Whether the shader picks a different region after folding (M6 K4). Clamp both
+/// the vertices and the already rasterized control map IDs to the final region.
+fn unfolding(ids: [u8; 3], covered: u8, last: u8) -> bool {
     let last = last.min(VertexFlags::MATERIAL_ID_MASK);
-    // The IDs `covered_ids` found, each past `last` taken as `last`.
-    let picked = |covered: u8| (covered & !(u8::MAX << last)) | (u8::from(covered >> last != 0) << last);
-    let unfolds = |triangle: &[u32; 3]| {
-        let vertices = triangle.map(|index| &mesh.vertices[index as usize]);
-        let ids = vertices.map(|vertex| (vertex.flags.bits() & VertexFlags::MATERIAL_ID_MASK).min(last));
-        let covered = picked(covered_ids(regions, vertices.map(|vertex| vertex.uv)));
-        ids[0] != ids[1] || ids[1] != ids[2] || covered & !(1 << ids[0]) != 0
-    };
-    triangles.iter().filter(|triangle| unfolds(triangle)).count() as u32
+    let ids = ids.map(|id| id.min(last));
+    let picked = (covered & !(u8::MAX << last)) | (u8::from(covered >> last != 0) << last);
+    ids[0] != ids[1] || ids[1] != ids[2] || picked & !(1 << ids[0]) != 0
 }
 
 /// How many repeats of a map `triangles`' UVs span, across then down: at most [`MAX_WRAPS`] on each axis

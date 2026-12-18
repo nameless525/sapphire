@@ -39,16 +39,16 @@ impl Editor {
 
     /// Looks at the cook under way, every pass: a request's quiet is a third of a second, finer than a poll.
     pub(super) fn poll_cook(&mut self, now: f64) {
-        let ended = self.cooker.as_mut().and_then(|cooker| cooker.poll(now));
-        if let Some(ended) = ended {
+        let Some(cooker) = &mut self.cooker else { return };
+        for ended in cooker.poll_all(now) {
             self.cook_ended(&ended);
         }
     }
 
     /// Runs the cooks asked for at once and waits for them: a script's end, before it draws, or a test.
     pub fn finish_cooks(&mut self) {
-        let ended = self.cooker.as_mut().and_then(Cooker::settle);
-        if let Some(ended) = ended {
+        let Some(cooker) = &mut self.cooker else { return };
+        for ended in cooker.settle_all() {
             self.cook_ended(&ended);
         }
     }

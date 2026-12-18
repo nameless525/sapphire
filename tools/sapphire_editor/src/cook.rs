@@ -297,32 +297,39 @@ impl Cooker {
         self.runner.reads(path)
     }
 
-    /// Looks at the cook running and starts one that's due. Returns what a cook that ended since came to.
+    /// Looks at the cook running and starts one that's due. Returns the last verdict of this poll.
     pub fn poll(&mut self, now: f64) -> Option<CookResult> {
+        self.poll_all(now).pop()
+    }
+
+    /// The editor must handle both a successful publication and a refusal to start the next cook.
+    pub(crate) fn poll_all(&mut self, now: f64) -> Vec<CookResult> {
         let ended = self.take_ended(false);
         let unstarted = if self.running.is_none() && self.due.is_some_and(|due| now >= due) {
             self.start(false)
         } else {
             None
         };
-        ended.or(unstarted)
+        ended.into_iter().chain(unstarted).collect()
     }
 
     /// Runs what's asked for now, without its wait, and waits for every cook to end: what a script does at its
     /// end, so the cooks its saves asked for land before anything is drawn. Returns what the last came to.
     pub fn settle(&mut self) -> Option<CookResult> {
-        let mut last = None;
-        loop {
+        self.settle_all().pop()
+    }
+
+    /// As for a poll, keep every publication in order even if the last cook fails.
+    pub(crate) fn settle_all(&mut self) -> Vec<CookResult> {
+        let mut ended = Vec::new();
+        while self.is_busy() {
             if self.running.is_some() {
-                last = self.take_ended(true);
-            } else if self.due.is_some() {
-                if let Some(unstarted) = self.start(true) {
-                    last = Some(unstarted);
-                }
+                ended.extend(self.take_ended(true));
             } else {
-                return last;
+                ended.extend(self.start(true));
             }
         }
+        ended
     }
 
     /// Whether a cook runs, or one is waiting.
@@ -579,6 +586,7 @@ mod tests {
         started: u32,
         /// Whether the lock is held elsewhere.
         locked: bool,
+        refuse_start: Option<CookRefusal>,
         /// What the running cook comes to, once the test says it has ended.
         end: Option<CookResult>,
         /// What the cook after it comes to.
@@ -600,6 +608,9 @@ mod tests {
             let mut script = self.0.borrow_mut();
             if script.locked && !wait {
                 return Ok(None);
+            }
+            if let Some(why) = script.refuse_start.take() {
+                return Err(why);
             }
             script.started += 1;
             Ok(Some(Box::new(FakeCook(Rc::clone(&self.0)))))
@@ -709,6 +720,24 @@ mod tests {
             (2, 1, 1),
             "a cook that lands fails nothing"
         );
+    }
+
+    #[test]
+    fn a_landing_and_a_refused_start_are_both_delivered_in_order() {
+        for wait in [false, true] {
+            let (mut cooker, script) = cooker();
+            cooker.ask(0.0);
+            cooker.poll(0.4);
+            cooker.ask(0.5);
+            let cooked = Cooked { files: vec!["zone.pack".into()], ..Cooked::default() };
+            let refusal = CookRefusal::general("could not start");
+            script.borrow_mut().end = Some(Ok(cooked.clone()));
+            script.borrow_mut().refuse_start = Some(refusal.clone());
+            let results = if wait { cooker.settle_all() } else { cooker.poll_all(1.0) };
+            assert_eq!(results, [Ok(cooked), Err(refusal)]);
+            assert_eq!(cooker.last(), results.last());
+            assert_eq!(cooker.poll(2.0), None);
+        }
     }
 
     /// A script's end settles a cook running and the one asked for after it: the first landing counts though the

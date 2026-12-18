@@ -487,6 +487,9 @@ impl AssetServer {
     pub(super) fn cancel_next(&mut self, key: SlotKey) {
         let before = self.resident(key);
         if let Some(next) = self.slots[key].next.take() {
+            if next.stage == NextStage::Queued {
+                self.upload_queue.retain(|&(queued, _)| queued != key);
+            }
             self.recount(key, before);
             // Only a ready asset has a next version, so a read held back was the next version's.
             self.unhold(key);

@@ -1652,7 +1652,8 @@ impl AssetServer {
         while let Some(key) = next.pop() {
             // A dependency two of them shared is met twice, and a dependency still used elsewhere stays.
             let Some(slot) = self.slots.get(key).filter(|slot| Self::evictable(slot)) else { continue };
-            next.extend(slot.children.iter().map(|child| child.key()));
+            let next_children = slot.next.iter().flat_map(|next| &next.children);
+            next.extend(slot.children.iter().chain(next_children).map(UntypedHandle::key));
             self.given_back += slot.resident_size();
             self.remove(key);
         }
@@ -1732,6 +1733,9 @@ impl AssetServer {
     fn request_read(&mut self, key: SlotKey) {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
+        if slot.state == SlotState::Queued {
+            self.upload_queue.retain(|&(queued, _)| queued != key);
+        }
         slot.state = SlotState::Loading;
         (slot.data, slot.copy) = (None, None);
         self.recount(key, before);
@@ -1867,6 +1871,9 @@ impl AssetServer {
         let before = self.resident(key);
         let slot = &mut self.slots[key];
         tracing::warn!(target: LOG_TARGET, id = %slot.handle.id(), kind = %slot.handle.kind(), %error, "asset failed to load");
+        if slot.state == SlotState::Queued {
+            self.upload_queue.retain(|&(queued, _)| queued != key);
+        }
         slot.state = SlotState::Failed(error);
         (slot.data, slot.copy) = (None, None);
         self.recount(key, before);
@@ -2080,6 +2087,9 @@ impl AssetServer {
         let pool = AssetBudgets::pool(self.slots[key].handle.kind()).index();
         self.in_use[pool] = self.in_use[pool].saturating_sub(before);
         let slot = self.slots.remove(key).expect("removing a live slot");
+        if slot.next.as_ref().is_some_and(|next| next.stage == NextStage::Queued) {
+            self.upload_queue.retain(|&(queued, _)| queued != key);
+        }
         self.release(slot.admitted);
         self.release(slot.next.as_ref().and_then(|next| next.admitted));
         let next_children = slot.next.iter().flat_map(|next| &next.children);

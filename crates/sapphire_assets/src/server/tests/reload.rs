@@ -984,3 +984,43 @@ fn a_terrain_table_waits_for_its_material_again_on_a_new_renderer() {
     assert_eq!(uploads, [(AssetKind::Material, id(2), 0)]);
     assert_eq!(server.state(&ground), LoadState::Ready);
 }
+
+#[test]
+fn a_superseded_upload_does_not_lend_its_place_to_its_successor() {
+    let (mut server, source) = serve(textures(2), AssetBudgets { upload_per_frame: 1, ..unlimited() });
+    let _first = server.load::<TextureAsset>(id(1)).unwrap();
+    decode_all(&mut server);
+    let _second = server.load::<TextureAsset>(id(2)).unwrap();
+    decode_all(&mut server);
+    let mut assets = textures(2);
+    assets[0] = packed(id(1), AssetKind::Texture, &texture_bytes(8, 8, 9));
+    source.insert("shared", write_pack(assets).unwrap());
+    server.remount("shared").unwrap();
+    decode_all(&mut server);
+    let mut uploads = Vec::new();
+    assert_eq!(server.upload(recording(&mut uploads)).pending, 1);
+    assert_eq!(server.upload(recording(&mut uploads)).pending, 0);
+    assert_eq!(uploads, [(AssetKind::Texture, id(2), 0), (AssetKind::Texture, id(1), 0)]);
+}
+
+#[test]
+fn giving_back_a_material_also_releases_its_pending_texture() {
+    for hold in [false, true] {
+        let (mut server, source) = serve(character(), AssetBudgets { upload_per_frame: 1, ..unlimited() });
+        let material = server.load::<Material>(id(MATERIAL)).unwrap();
+        server.finish(&material, |_| Ok(())).unwrap();
+        let mut assets = character();
+        assets[1] = packed(id(MATERIAL), AssetKind::Material, &material_bytes(Some(id(4))));
+        assets.push(packed(id(4), AssetKind::Texture, &texture_bytes(4, 4, 9)));
+        source.insert("shared", write_pack(assets).unwrap());
+        server.remount("shared").unwrap();
+        decode_all(&mut server);
+        assert_eq!(server.upload(|_| Ok(())).pending, 1);
+        let _extra = hold.then(|| server.load::<TextureAsset>(id(4)).unwrap());
+        drop(material);
+        assert!(server.unload_with_dependencies(id(MATERIAL)));
+        assert!(!server.is_resident(id(TEXTURE)));
+        assert_eq!(server.is_resident(id(4)), hold);
+        assert_eq!(server.upload(|_| unreachable!()).pending, 0);
+    }
+}

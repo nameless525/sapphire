@@ -143,6 +143,20 @@ class TraversalClips(unittest.TestCase):
         for name in ('swim_tread', 'swim_drift', 'swim_dive', 'glide'):
             self.assertNotIn('events', traversal.sidecar(name), name)
 
+    def test_the_low_mantles_hands_plant_on_the_ledge_through_the_push(self):
+        move = traversal.mantle_low()
+        roots = traversal.move_root(move.name)
+        for tick in (4, 9, 14):
+            key = next(k for k in move.keys if k['tick'] == tick)
+            pose, _, _ = move.sample(tick)  # includes the document's rounding
+            root = traversal.table_root(roots, tick)
+            for side, x in (('Left', 0.22), ('Right', -0.22)):
+                with self.subTest(tick=tick, side=side):
+                    self.assertLess(key['reach_errors'][side + ' arm'], 0.001)
+                    self.assertLess(key['reach_errors'][side + ' leg'], 0.001)
+                    wrist = add(root, pose.pos[side + 'Hand'])
+                    self.assertLess(length(sub(wrist, (x, 1.03, 0.46))), 0.001)
+
     def test_a_moves_clip_lasts_as_long_as_its_move(self):
         for build in (traversal.mantle_low, traversal.mantle_high, traversal.vault, traversal.grapple):
             move = build()

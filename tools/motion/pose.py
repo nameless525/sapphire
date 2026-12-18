@@ -477,13 +477,13 @@ class Move:
         R = R if R is not None else (previous['R'] if previous else None)
         knee_L = knee_L if knee_L is not None else (previous['knee_L'] if previous else None)
         knee_R = knee_R if knee_R is not None else (previous['knee_R'] if previous else None)
-        problems = []
+        # Distance to each requested target, in metres before rounding the pose.
+        reach_errors = {}
         for side, foot, knee in (('Left', L, knee_L), ('Right', R, knee_R)):
             if foot is None:
                 continue
             short = solve_leg(pose, side, foot, root, root_turn, knee)
-            if short > 0.001:
-                problems.append(f"{side} leg short by {short*100:.1f} cm")
+            reach_errors[side + ' leg'] = short
         # Head: looks at (az, el) in model space, whatever the chest does.
         if look is not None:
             want = qmul(qaxis((0, 1, 0), look[0]), qaxis((1, 0, 0), -look[1]))
@@ -506,8 +506,7 @@ class Move:
             direction = qrot(arm_frame, polar(*blade)) if blade is not None else None
             short = solve_right_arm(pose, wrist, pole, direction,
                                     qrot(arm_frame, edge) if edge is not None else None)
-            if short > 0.001:
-                problems.append(f"right arm short by {short*100:.1f} cm")
+            reach_errors['Right arm'] = short
         pose.fk()
         shoulder = pose.pos['LeftUpperArm']
         if two_hands:
@@ -519,14 +518,12 @@ class Move:
             for _ in range(3):
                 short = solve_left_arm(pose, wrist, pole, grip=True)
                 wrist = sub(at, qrot(pose.rot['LeftHand'], GRIP_L))
-            if short > 0.001:
-                problems.append(f"left arm short by {short*100:.1f} cm")
+            reach_errors['Left arm'] = short
         elif lh is not None:
             wrist = add(shoulder, qrot(arm_frame, polar(*lh)))
             pole = qrot(arm_frame, elbow_l if elbow_l is not None else (0.5, -0.8, -0.3))
             short = solve_left_arm(pose, wrist, pole, hand=lhand)
-            if short > 0.001:
-                problems.append(f"left arm short by {short*100:.1f} cm")
+            reach_errors['Left arm'] = short
         for side, (rotation, weight) in (hands or {}).items():
             pose.fk()
             held = qnorm(qmul(qinv(pose.rot[side + 'LowerArm']), rotation))
@@ -540,9 +537,10 @@ class Move:
                     if isinstance(ease, tuple) and ease[0] in ('Anticipate', 'Overshoot') else None)
         self.keys.append(dict(tick=tick, say=say, ease=ease, root=root, root_turn=root_turn, pose=pose, L=L, R=R,
                               knee_L=knee_L, knee_R=knee_R, euler=euler, fingers=fingers or {},
-                              rounded=rounded, strength=strength))
-        for p in problems:
-            print(f"  ! {self.name} tick {tick}: {p}")
+                              rounded=rounded, strength=strength, reach_errors=reach_errors))
+        for limb, miss in reach_errors.items():
+            if miss > 0.001:
+                print(f"  ! {self.name} tick {tick}: {limb} short by {miss*100:.1f} cm")
         return pose
 
     # ---- sampling, as keypose::sample does

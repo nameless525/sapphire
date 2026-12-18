@@ -125,6 +125,14 @@ pub fn reach(scene: &BakeScene, min: Vec3, max: Vec3, spacing: f32) -> Option<(V
         .iter()
         .filter_map(|triangle| {
             let (low, high) = clipped_bounds(triangle.positions, min, max)?;
+            // A normalized interpolation can point farther toward a face than
+            // any corner when other components cancel. Reserve the full bias
+            // for smooth triangles and keep the tighter bound on flat surfaces.
+            let [first, second, third] = triangle.normals;
+            if first != second || first != third {
+                let margin = Vec3::splat(spacing * (1.0 + NORMAL_BIAS + VIEW_BIAS));
+                return Some((low - margin, high + margin));
+            }
             let [a, b, c] = triangle.positions;
             let face = (b - a).cross(c - a).normalize_or_zero();
             let sides: &[f32] =
@@ -329,6 +337,37 @@ mod tests {
         }
         // From 1.41 cells, it has the room.
         assert!(Growth::of(&levels(&[(0.8, 5.0, true), (1.41, 1.0, false)]), &bounds).is_none());
+    }
+
+    #[test]
+    fn interpolated_normals_have_room_even_when_their_sideways_components_cancel() {
+        use crate::probes::bake::BakeMaterial;
+
+        let bounds = settings(Vec3::ZERO, Vec3::splat(4.0), 1.0);
+        let left = Vec3::new(-2.0, 0.5, -1.0).normalize();
+        let right = Vec3::new(2.0, 0.5, -1.0).normalize();
+        let view = Vec3::new(0.0, 0.25, -1.0).normalize();
+        let at = |[a, b, c]: [Vec3; 3]| a * 0.48 + b * 0.02 + c * 0.5;
+        for (x, two_sided) in [(1.5, false), (-0.25, true)] {
+            for axis in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z] {
+                let reflect = |v: Vec3| v - 2.0 * axis * v.dot(axis);
+                let positions = [Vec3::new(x, 2.0, 1.24), Vec3::splat(2.0), Vec3::new(2.5, 2.0, 1.24)]
+                    .map(|p| 4.0 * axis + reflect(p));
+                let mut scene = scene(&[positions]);
+                scene.materials.push(BakeMaterial { two_sided, ..Default::default() });
+                let normals = [left, left, right].map(reflect);
+                scene.triangles[0].normals = normals;
+                let grown = Growth::of(&scene, &bounds).apply(&bounds);
+                assert_eq!(grown.min.fract(), Vec3::ZERO);
+                // Evaluate the shader's lookup against the actual brick faces.
+                let lookup = at(positions) + 0.3 * at(normals).normalize() + 0.1 * reflect(view);
+                for i in 0..3 {
+                    let end = bricks_end(grown.min[i], grown.max[i], 1.0);
+                    assert!(lookup[i] - grown.min[i] >= 1.0 - SLACK);
+                    assert!(end - lookup[i] >= 1.0 - SLACK);
+                }
+            }
+        }
     }
 
     #[test]

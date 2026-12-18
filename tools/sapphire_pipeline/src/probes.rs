@@ -129,7 +129,9 @@ pub const IMPORTER: Stage = Stage { name: "probe grid document", version: 1 };
 /// 5: placed meshes turn through `sapphire_math::det` (M4 C3).
 /// 6: the box grows a cell or two on each face that lookups of geometry inside it come within a
 /// cell of, and each probe's and surfel's rays turn by its place, not its index in a list (M6 E3a).
-pub const COOKER: Stage = Stage { name: "sprobe bake", version: 6 };
+/// 7: include procedural surface colours in the light bake.
+/// 8: allow for interpolated normals and keep parallel rays on box faces.
+pub const COOKER: Stage = Stage { name: "sprobe bake", version: 8 };
 
 /// What a probe grid source's file name ends with.
 pub const SOURCE_SUFFIX: &str = ".probes.ron";

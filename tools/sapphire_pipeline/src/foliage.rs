@@ -100,7 +100,9 @@ pub fn cook(
 /// Bakes a tree kind's impostor atlas (M6 W16, [`crate::bake::foliage::impostor`]) beside its document. Bump the version whenever
 /// that changes output for the same mesh and materials: 2 since M6 W16b, whose desktop cook splits a map into a
 /// tail and the level above it; 3 since M6 W16d, whose levels filter each view's cell alone and keep its coverage.
-pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 3 };
+/// 4: sample procedural colour maps at each hit.
+/// 5: keep parallel rays on box faces.
+pub const ATLAS_IMPORTER: Stage = Stage { name: "foliage impostor", version: 5 };
 
 /// One map of a tree kind's impostor atlas: a texture of its own, a sub-asset of the kind's foliage document
 /// ([`sapphire_zone::foliage::ImpostorAtlas`]).

@@ -1743,7 +1743,24 @@ fn asking_for_proxies_cooks_one_a_cell_and_the_zone_names_it() {
         presentation.cells.iter().position(|cooked| cooked.coord() == CellCoord { x: 0, z: 0 }).unwrap();
     assert_eq!(presentation.proxies[index].as_ref().copied(), Some(proxy_id(0, 0)));
     assert_eq!(presentation.proxies.len(), presentation.cells.len());
-    assert_eq!(tree.cook().count(CookStatus::Cooked), 0, "the same settings again cook nothing");
+    let check_graph = |report: &CookReport| {
+        let cache = tree.dir.path().join("cache");
+        let audit = crate::audit::audit(&tree.content(), &tree.out(), Cook::Desktop, None, report).unwrap();
+        let (index, _) =
+            crate::index::index(&tree.content(), &tree.out(), Cook::Desktop, Some(&cache), report, &audit)
+                .unwrap();
+        let proxy = proxy_id(0, 0);
+        let used = index.graph(ZONE, false);
+        assert!(used.iter().any(|step| step.id == proxy && step.depth == 1));
+        assert!(index.graph(proxy, true).iter().any(|step| step.id == ZONE && step.depth == 1));
+        for id in [material, ZONE.sub_asset("proxy/color"), ZONE.sub_asset("proxy/mask")] {
+            assert!(used.iter().any(|step| step.id == id), "{id}");
+        }
+    };
+    check_graph(&after);
+    let warm = tree.cook();
+    assert_eq!(warm.count(CookStatus::Cooked), 0, "the same settings again cook nothing");
+    check_graph(&warm);
     // The same bytes on one thread and on eight, each cooking everything with no cache.
     let cook_on = |workers: usize| {
         let out = tree.dir.path().join(format!("out-{workers}"));

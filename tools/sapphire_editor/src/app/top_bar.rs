@@ -111,28 +111,38 @@ impl Editor {
                 }
             });
         }
-        let offered: Vec<PathBuf> = self
-            .journal
-            .as_ref()
-            .map(|journal| journal.offers().iter().map(|offer| offer.entry.path.clone()).collect())
-            .unwrap_or_default();
-        for path in offered {
-            ui.horizontal_wrapped(|ui| {
-                let name = path
-                    .file_name()
-                    .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned());
-                ui.colored_label(
-                    Color32::from_rgb(255, 170, 90),
-                    format!("{name} has edits an editor that stopped didn't save."),
-                )
-                .on_hover_text(path.display().to_string());
-                if ui.button("Take them back").clicked() {
-                    self.act(Command::Recover(path.clone()));
-                }
-                if ui.button("Let them go").clicked() {
-                    self.act(Command::DropRecovered(path.clone()));
-                }
-            });
+        let mut picked = None;
+        if let Some(journal) = &self.journal {
+            for offer in journal.offers() {
+                ui.push_id(&offer.key, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let path = &offer.entry.path;
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        ui.colored_label(
+                            Color32::from_rgb(255, 170, 90),
+                            format!(
+                                "{name} · unsaved · {} · {}",
+                                offer_preview(offer),
+                                offer.key.split_once(':').map_or(offer.key.as_str(), |(session, _)| session)
+                            ),
+                        )
+                        .on_hover_text(format!(
+                            "{}\nOffer {}",
+                            path.display(),
+                            offer.key
+                        ));
+                        if ui.button("Take them back").clicked() {
+                            picked = Some(Command::RecoverOffer(offer.key.clone()));
+                        }
+                        if ui.button("Let them go").clicked() {
+                            picked = Some(Command::DropRecoveredOffer(offer.key.clone()));
+                        }
+                    })
+                });
+            }
+        }
+        if let Some(command) = picked {
+            self.act(command);
         }
         let conflict = self.current().and_then(|file| file.conflict()).map(|conflict| match conflict {
             Conflict::Text(_) => ("The file changed on disk, and you have edits here.", true),
@@ -255,4 +265,40 @@ pub(super) fn generated_by(text: &str) -> Option<String> {
     // A path's dots have no space after them.
     let end = said.find(". ").map_or(said.len(), |end| end + 1);
     Some(said[..end].trim().to_owned())
+}
+
+/// Show enough of a copy to choose before taking or discarding it, without reading the tile or the source.
+fn offer_preview(offer: &sapphire_document::Offer) -> String {
+    use sapphire_document::journal::Unsaved;
+    let mut preview = String::new();
+    if let Some(time) = offer.modified.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()) {
+        let seconds = time.as_secs();
+        let days = (sapphire_time::calendar_seconds() / 86400).saturating_sub(seconds / 86400);
+        if days > 0 {
+            preview.push_str(&format!("{days}d ago "));
+        }
+        preview.push_str(&format!(
+            "{:02}:{:02}:{:02} UTC · ",
+            seconds / 3600 % 24,
+            seconds / 60 % 60,
+            seconds % 60
+        ));
+    }
+    let short = |text: &str| text.chars().take(48).collect::<String>();
+    match &offer.entry.unsaved {
+        Unsaved::Bytes(hash) => preview.push_str(&format!("tile {hash:.12}")),
+        Unsaved::Steps(steps) => {
+            if let Some(change) = steps.last().and_then(|step| step.records.last()) {
+                preview.push_str(&format!(
+                    "{} → {}",
+                    change.path,
+                    short(change.new.as_deref().unwrap_or("removed"))
+                ));
+            } else if let Some(step) = steps.last() {
+                preview.push_str(&short(&step.label));
+            }
+        }
+        Unsaved::Over(_) => preview.push_str(&short(&offer.entry.text)),
+    }
+    preview
 }

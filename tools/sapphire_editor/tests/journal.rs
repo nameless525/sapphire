@@ -638,3 +638,111 @@ fn a_text_kept_over_bytes_whose_file_moved_on_comes_back_in_conflict() {
         editor.close_journal();
     }
 }
+
+fn leave_material(dir: &Path, name: &str, value: &str) -> (PathBuf, String) {
+    let path = dir.join(name);
+    fs::write(&path, WALL).expect("a material");
+    let mut first = editor(dir, Some(path.clone()));
+    first.run(Command::SetProperty { path: "roughness".into(), value: value.into() }).expect("set");
+    (path, first.current().expect("open").text().to_owned())
+}
+
+#[test]
+fn a_recovery_button_acts_only_on_its_own_copy() {
+    let dir = TestDir::new("choose_offer");
+    for value in ["0.3", "0.4", "0.5"] {
+        leave_material(&dir.0, "wall.material.ron", value);
+    }
+    let mut next = editor(&dir.0, None);
+    let offered = next.journal().expect("kept").offers().to_vec();
+    assert_eq!(offered.len(), 3);
+    let path = &offered[0].entry.path;
+    for command in [Command::Recover(path.clone()), Command::DropRecovered(path.clone())] {
+        let why = next.run(command).expect_err("ambiguous");
+        assert!(offered.iter().all(|offer| why.contains(&offer.key)), "{why}");
+    }
+    let mut ui = harness(next);
+    ui.run_steps(3);
+    for (label, row) in [("Let them go", 2), ("Take them back", 1)] {
+        let mut rows = ui.get_all_by_label(label).collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        rows[row].click();
+        drop(rows);
+        ui.run_steps(3);
+    }
+    assert_eq!(ui.state().current().expect("taken").text(), offered[1].entry.text);
+    ui.state_mut().run(Command::Recover(path.clone())).expect_err("unsaved edits");
+    ui.state_mut().run(Command::DropRecoveredOffer(offered[2].key.clone())).expect_err("stale");
+    assert_eq!(ui.state().journal().expect("kept").offers(), &offered[..1]);
+    drop(ui);
+    let journal = Journal::open(&dir.0.join("journal")).expect("reopen");
+    assert_eq!(journal.offers().len(), 2);
+    for offer in &offered[..2] {
+        assert!(journal.offers().iter().any(|left| left.entry.text == offer.entry.text));
+    }
+}
+
+#[test]
+fn scripts_leave_just_the_unsettled_recoveries_on_either_outcome() {
+    use sapphire_editor::cli::{RunArgs, run_script};
+    let dir = TestDir::new("script_recovery");
+    let (wall, ours) = leave_material(&dir.0, "wall.material.ron", "0.3");
+    let (other, also_ours) = leave_material(&dir.0, "other.material.ron", "0.4");
+    let theirs = WALL.replacen("roughness: 0.9,", "roughness: 0.7,", 1);
+    fs::write(&wall, &theirs).expect("conflict");
+    fs::write(dir.0.join("scratch.material.ron"), WALL).expect("scratch");
+    let folder = dir.0.join("target");
+    fs::create_dir(&folder).expect("nested scripts");
+    let root = dir.0.join("journal");
+    let run = |file: &str, text: &str| {
+        let script = folder.join(file);
+        fs::write(&script, text).expect("script");
+        run_script(Options::default(), &RunArgs { script, capture: None, journal: Some(root.clone()) })
+    };
+    let check = |both: bool| {
+        let journal = Journal::open(&root).expect("reopen");
+        assert_eq!(journal.offers().len(), if both { 2 } else { 1 });
+        assert_eq!(journal.offer(&wall).expect("wall").entry.text, ours);
+        assert_eq!(fs::read_to_string(&wall).expect("source"), theirs);
+        if both {
+            assert_eq!(journal.offer(&other).expect("other").entry.text, also_ours);
+        }
+    };
+    run("test.commands.ron", r#"(version:1, commands:[Recover("../wall.material.ron"), Save])"#)
+        .expect_err("conflict");
+    check(true);
+    run(
+        "test.edit.luau",
+        r#"editor.run('Recover("../wall.material.ron")')
+        editor.run('Save')"#,
+    )
+    .expect_err("conflict");
+    check(true);
+    run(
+        "test.edit.luau",
+        r#"editor.run('Open("../scratch.material.ron")')
+        editor.step("discard", function()
+            editor.run('DropRecovered("../wall.material.ron")')
+        end)"#,
+    )
+    .expect_err("a discard cannot be undone");
+    check(true);
+    run(
+        "test.commands.ron",
+        r#"(version:1, commands:[Recover("../wall.material.ron"),
+        Open("../scratch.material.ron"), SetProperty(path:"roughness", value:"0.2")])"#,
+    )
+    .expect("read and edit");
+    check(true);
+    run(
+        "test.commands.ron",
+        r#"(version:1, commands:[Recover("../wall.material.ron"),
+        Recover("../other.material.ron"), SaveAll])"#,
+    )
+    .expect_err("one conflict");
+    check(false);
+    assert_eq!(fs::read_to_string(other).expect("saved"), also_ours);
+    run("test.edit.luau", r#"editor.run('DropRecovered("../wall.material.ron")')"#)
+        .expect("explicit discard");
+    assert!(Journal::open(&root).expect("reopen").offers().is_empty());
+}

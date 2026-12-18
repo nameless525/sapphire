@@ -109,6 +109,10 @@ pub enum Command {
     Recover(PathBuf),
     /// Lets go of what the journal kept of the document that was at this path.
     DropRecovered(PathBuf),
+    /// Takes back the exact journal offer selected, even among several for one path.
+    RecoverOffer(String),
+    /// Lets go of just the selected journal offer.
+    DropRecoveredOffer(String),
     /// Drops a value typed that the document refused.
     DropTyped,
     /// Shows where a refused typed value belongs.
@@ -563,6 +567,8 @@ impl Command {
             Self::KeepMine => "KeepMine",
             Self::Recover(_) => "Recover",
             Self::DropRecovered(_) => "DropRecovered",
+            Self::RecoverOffer(_) => "RecoverOffer",
+            Self::DropRecoveredOffer(_) => "DropRecoveredOffer",
             Self::DropTyped => "DropTyped",
             Self::ShowTyped => "ShowTyped",
             Self::Begin(_) => "Begin",
@@ -758,6 +764,8 @@ const COMMANDS: &[Registered] = registry! {
     "Recover", r#"Recover("content/")"#, None, "Takes back what an editor that stopped hadn't saved of a document";
     "DropRecovered", r#"DropRecovered("content/")"#, None,
         "Lets go of what an editor that stopped hadn't saved of a document";
+    "RecoverOffer", r#"RecoverOffer("key")"#, None, "Takes back one journal offer by its key";
+    "DropRecoveredOffer", r#"DropRecoveredOffer("key")"#, None, "Lets go of one journal offer by its key";
     "DropTyped", "DropTyped", None, "Drops a typed value the document refused";
     "ShowTyped", "ShowTyped", None, "Shows where a refused typed value belongs";
     "Begin", r#"Begin("a gesture")"#, None, "Starts a gesture: one step of undo until End";

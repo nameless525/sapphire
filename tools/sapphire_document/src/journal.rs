@@ -35,7 +35,7 @@
 //! change that has its hash but doesn't lay, which only a writer's fault leaves, is passed over for the one before
 //! it, and named.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -372,11 +372,32 @@ impl JournalChange {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
     pub entry: JournalEntry,
+    /// Identifies this copy across a restart or a recording, even if another session edited the same file.
+    pub key: String,
+    /// When the last write reached this entry, if the filesystem can say.
+    pub modified: Option<SystemTime>,
     /// The entry's file.
     file: PathBuf,
 }
 
 impl Offer {
+    fn read(session: &Path, file: &Path) -> Result<(Self, Vec<String>), String> {
+        let text = fs::read_to_string(file).map_err(|error| error.to_string())?;
+        let (entry, passed_over) = JournalEntry::read(&text)?;
+        // Session names can be reused. Bind the choice to the file name and its contents too,
+        // so replaying an old discard can't delete a later edit. Never use a script key as a path.
+        let name = session.file_name().unwrap_or_default();
+        let mut hash = blake3::Hasher::new();
+        hash.update(name.as_encoded_bytes());
+        hash.update(&[0]);
+        hash.update(file.file_name().unwrap_or_default().as_encoded_bytes());
+        hash.update(&[0]);
+        hash.update(text.as_bytes());
+        let key = format!("{}:{}", name.to_string_lossy(), hash.finalize().to_hex());
+        let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
+        Ok((Self { entry, key, modified, file: file.to_owned() }, passed_over))
+    }
+
     /// A binary document's bytes, from the file beside its entry, if they have the hash the entry holds.
     pub fn bytes(&self) -> Result<Vec<u8>, String> {
         let Unsaved::Bytes(hash) = &self.entry.unsaved else {
@@ -484,6 +505,10 @@ pub struct Journal {
     /// What it last wrote of each document: its path, its bytes' revision ([`crate::Document::revision`]), and for
     /// a binary document the file its bytes are in.
     written: BTreeMap<AssetId, Written>,
+    /// Retire the original offer once this session has kept or settled its document.
+    transfers: BTreeMap<AssetId, String>,
+    /// Entries this session took back, until saved or discarded.
+    recovered: BTreeSet<AssetId>,
     writes: u64,
     changes: u64,
     failed: u64,
@@ -513,6 +538,8 @@ impl Journal {
             offers: Vec::new(),
             unreadable: Vec::new(),
             written: BTreeMap::new(),
+            transfers: BTreeMap::new(),
+            recovered: BTreeSet::new(),
             writes: 0,
             changes: 0,
             failed: 0,
@@ -551,14 +578,11 @@ impl Journal {
             return;
         }
         for file in entries_in(session) {
-            match fs::read_to_string(&file)
-                .map_err(|error| error.to_string())
-                .and_then(|text| JournalEntry::read(&text))
-            {
-                Ok((entry, passed_over)) => {
+            match Offer::read(session, &file) {
+                Ok((offer, passed_over)) => {
                     let named = passed_over.into_iter().map(|why| format!("{}: {why}", file.display()));
                     self.unreadable.extend(named);
-                    self.offers.push(Offer { entry, file });
+                    self.offers.push(offer);
                 }
                 Err(why) => self.unreadable.push(format!("{}: {why}", file.display())),
             }
@@ -579,10 +603,35 @@ impl Journal {
         &self.offers
     }
 
-    /// The offer of the document that was at `path`.
+    /// The only offer at `path`, or none if there isn't one or the path is ambiguous.
     #[must_use]
     pub fn offer(&self, path: &Path) -> Option<&Offer> {
-        self.offers.iter().find(|offer| same_path(&offer.entry.path, path))
+        self.unique_offer(path).ok().flatten()
+    }
+
+    /// Like [`Self::offer`], naming the choices on ambiguity.
+    pub fn unique_offer(&self, path: &Path) -> io::Result<Option<&Offer>> {
+        let matches: Vec<_> = self.offers.iter().filter(|offer| same_path(&offer.entry.path, path)).collect();
+        match matches.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some(*only)),
+            _ => {
+                let keys = matches.iter().map(|offer| offer.key.as_str()).collect::<Vec<_>>().join(", ");
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "{}: ambiguous recovery path, choose a journal offer by key: {keys}",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// The exact stopped session and entry selected, with no fallback to another copy.
+    #[must_use]
+    pub fn by_key(&self, key: &str) -> Option<&Offer> {
+        self.offers.iter().find(|offer| offer.key == key)
     }
 
     /// Entries it couldn't read, and changes of those it offers that it passed over, each with why.
@@ -594,16 +643,18 @@ impl Journal {
     /// Lets go of the offer of the document that was at `path`: its entry's file goes. `false` if there's no
     /// such offer.
     pub fn forget(&mut self, path: &Path) -> io::Result<bool> {
-        let Some(at) = self.offers.iter().position(|offer| same_path(&offer.entry.path, path)) else {
+        let Some(offer) = self.unique_offer(path)? else { return Ok(false) };
+        self.forget_offer(&offer.key.clone())
+    }
+
+    /// Lets go of just the offer with this key. A stale key leaves every offer untouched.
+    pub fn forget_offer(&mut self, key: &str) -> io::Result<bool> {
+        let Some(at) = self.offers.iter().position(|offer| offer.key == key) else {
             return Ok(false);
         };
         let files = [Some(self.offers[at].file.clone()), self.offers[at].bytes_file()];
         for file in files.iter().flatten() {
-            match fs::remove_file(file) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
+            remove_if_present(file)?;
         }
         let offer = self.offers.remove(at);
         if let Some(session) = offer.file.parent() {
@@ -622,6 +673,12 @@ impl Journal {
         if self.adopted.remove(session).is_some() && entries_in(session).is_empty() {
             let _ = fs::remove_dir_all(session);
         }
+    }
+
+    /// Call after taking an offer into the document set. The original stays until [`Self::write`]
+    /// has kept the new copy or the document is already clean.
+    pub fn took(&mut self, offer: &Offer) {
+        self.transfers.insert(offer.entry.id, offer.key.clone());
     }
 
     /// Writes an entry for each document in `documents` whose path or bytes changed since it last did, and
@@ -719,6 +776,19 @@ impl Journal {
             }
         }
         self.written = kept;
+        self.recovered.retain(|id| self.written.contains_key(id));
+        for (id, key) in std::mem::take(&mut self.transfers) {
+            if self.written.contains_key(&id) {
+                self.recovered.insert(id);
+            }
+            if failed.iter().any(|(failed_id, _)| *failed_id == id) {
+                self.transfers.insert(id, key);
+            } else if let Err(error) = self.forget_offer(&key) {
+                self.failed += 1;
+                failed.push((id, error));
+                self.transfers.insert(id, key);
+            }
+        }
         failed
     }
 
@@ -764,6 +834,23 @@ impl Journal {
             entries: self.written.len(),
             offers: self.offers.len(),
         }
+    }
+
+    /// A headless run leaves unsaved recoveries for the next editor, even on success. Only changes
+    /// belonging entirely to the script are transient. Dropping the journal releases all locks.
+    pub fn close_script(self) -> io::Result<()> {
+        if self.recovered.is_empty() {
+            return self.close();
+        }
+        for (id, stamp) in &self.written {
+            if !self.recovered.contains(id) {
+                remove_if_present(&self.entry_file(*id))?;
+                if let Some(file) = &stamp.bytes {
+                    remove_if_present(file)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Ends the session as an editor that quits does, with nothing unsaved or having chosen to lose it: its
@@ -839,7 +926,16 @@ fn entries_in(session: &Path) -> Vec<PathBuf> {
     entries
 }
 
+fn remove_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 fn same_path(a: &Path, b: &Path) -> bool {
     let absolute = |path: &Path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
-    a == b || absolute(a) == absolute(b)
+    a == b
+        || absolute(a) == absolute(b)
+        || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }

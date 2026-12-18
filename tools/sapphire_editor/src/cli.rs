@@ -168,8 +168,7 @@ fn is_luau(path: &Path) -> bool {
 
 /// Runs a script on an editor started as `options`, with no window, then draws what it left if it's asked to: a
 /// script of commands, which a refused command stops, naming the command and why; or an editor script in Luau,
-/// which an error stops, naming the script's line. A journal, if it keeps one, closes when the script ends, either
-/// way: a script's end loses nothing a person typed.
+/// which an error stops, naming the script's line. Unsaved recoveries stay in the journal on either outcome.
 pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
     if let Some(capture) = &args.capture {
         capture::validate_size(capture.width, capture.height)?;
@@ -197,7 +196,7 @@ pub fn run_script(options: Options, args: &RunArgs) -> Result<(), String> {
     editor.finish_cooks();
     let journal = editor.journal().map(|journal| journal.stats().counters());
     let steps = editor.current().map(|current| current.document().history().1);
-    editor.close_journal();
+    editor.finish_journal(sapphire_document::Journal::close_script);
     // A script that drew passes (`Idle`) says what they took, a stats line a measure (M6 T12): a headless walk's
     // output, with its journal's writes (whole, and changes appended, M6 T12f) against the steps its document holds.
     if editor.timings().pass.taken() > 0 {

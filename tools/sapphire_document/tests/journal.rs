@@ -954,3 +954,39 @@ fn a_binary_entry_is_held_to_its_hashes_and_a_save_leaves_nothing() {
     assert!(journal.write(&set).is_empty());
     assert_eq!((entries(&journal), bytes_files(&journal)), (0, 0));
 }
+
+#[test]
+fn a_failed_binary_transfer_retries_just_the_chosen_offer() {
+    let dir = TestDir::new("choose_tile");
+    let (path, mut set, id) = open_tile(&dir, "cell.testtile", 1);
+    for y in [4, 7, 10] {
+        stamp(&mut set, id, y);
+        assert!(dir.journal().write(&set).is_empty());
+    }
+    let mut next = dir.journal();
+    let offers = next.offers().to_vec();
+    assert_eq!(offers.len(), 3);
+    assert!(next.offer(&path).is_none());
+    next.forget(&path).expect_err("ambiguous");
+    assert!(next.forget_offer(&offers[2].key).expect("drop the last"));
+    let mut again = dir.set();
+    let chosen = &offers[1];
+    let bytes = chosen.bytes().expect("the middle");
+    let first = offers[0].bytes().expect("the first");
+    again.recover_binary(&chosen.entry, bytes.clone(), &tile::TILE).expect("take the middle");
+    next.took(chosen);
+    let file = next.session().join(format!("{id}.journal.ron"));
+    fs::create_dir(&file).expect("block descriptor after writing the bytes");
+    assert_eq!(next.write(&again).len(), 1);
+    assert_eq!(next.offers(), &offers[..2]);
+    assert_eq!(chosen.bytes().expect("still there"), bytes);
+    fs::remove_dir(file).expect("unblock");
+    assert!(next.write(&again).is_empty());
+    assert_eq!(next.offers(), &offers[..1]);
+    next.close_script().expect("release recoveries");
+    let reopened = dir.journal();
+    assert_eq!(reopened.offers().len(), 2);
+    for expected in [first, bytes] {
+        assert!(reopened.offers().iter().any(|offer| offer.bytes().expect("payload") == expected));
+    }
+}

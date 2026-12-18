@@ -4542,6 +4542,10 @@ impl Content {
     /// Windows won't delete. A mount still on its way is cancelled, so it never ends on a file the delete took, and
     /// one that failed is forgotten, so the next asks again. Whether it was mounted. The base's can't be: every line
     /// falls back to it.
+    ///
+    /// Unmounting leaves the selection unchanged. After deleting the selected pack, call
+    /// [`Self::set_voice_language`] with the installed fallback before reading lines again. Keep the
+    /// player's preference separately so the pack can be selected again once installed.
     pub fn unmount_voice_language(&mut self, locale: &str) -> Result<bool, AppInitError> {
         if locale == BASE_VOICE_LANGUAGE {
             return Err(AppInitError::msg(format!("the base voice language {locale} stays mounted")));
@@ -5474,19 +5478,23 @@ impl Content {
         packs.sort();
         packs.dedup();
         let mut taken = CookTaken::default();
-        let mut again = Vec::new();
-        for pack in packs {
-            match self.remount(&pack) {
-                Ok(report) => taken.remounted.push((pack, report)),
-                Err(MountError::Duplicate { .. }) => again.push(pack),
-                Err(error) => taken.refused.push((pack, error)),
+        // A move can depend on another move. Retry conflicts while at least one old pack
+        // was replaced in the last pass. Cycles and genuine duplicates stop on a stalled pass.
+        while !packs.is_empty() {
+            let before = taken.remounted.len();
+            let mut conflicts = Vec::new();
+            for pack in packs {
+                match self.remount(&pack) {
+                    Ok(report) => taken.remounted.push((pack, report)),
+                    Err(error @ MountError::Duplicate { .. }) => conflicts.push((pack, error)),
+                    Err(error) => taken.refused.push((pack, error)),
+                }
             }
-        }
-        for pack in again {
-            match self.remount(&pack) {
-                Ok(report) => taken.remounted.push((pack, report)),
-                Err(error) => taken.refused.push((pack, error)),
+            if taken.remounted.len() == before {
+                taken.refused.extend(conflicts);
+                break;
             }
+            packs = conflicts.into_iter().map(|(pack, _)| pack).collect();
         }
         taken
     }
@@ -5774,6 +5782,10 @@ pub(crate) mod new_renderer_tests {
 
     /// As [`content_over`], with `more` beside the character in its pack.
     fn content_sharing(source: MemoryPackSource, more: Vec<PackAsset>) -> Content {
+        content_on(Arc::new(source), more)
+    }
+
+    fn content_on(source: Arc<MemoryPackSource>, more: Vec<PackAsset>) -> Content {
         let vertex = |position: [f32; 3]| Vertex {
             position,
             normal: [0.0, 0.0, 1.0],
@@ -5809,6 +5821,60 @@ pub(crate) mod new_renderer_tests {
             #[cfg(feature = "dev")]
             live_packs,
         )
+    }
+
+    #[cfg(feature = "tools")]
+    #[test]
+    fn taking_a_cook_follows_moves_until_only_true_conflicts_remain() {
+        use sapphire_assets::manifest::ReleasedPack;
+        let source = Arc::new(MemoryPackSource::new());
+        let mut content = content_on(source.clone(), Vec::new());
+        let write = |name: &str, ids: &[u8]| {
+            let assets = ids
+                .iter()
+                .map(|&n| {
+                    PackAsset::encode(
+                        AssetId::from_bytes([n; 16]),
+                        AssetKind::Mesh,
+                        Codec::Lz4,
+                        &[n; 32],
+                        Vec::new(),
+                        3,
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let bytes = write_pack(assets).unwrap();
+            let pack = ReleasedPack {
+                name: name.to_owned(),
+                size: bytes.len() as u64,
+                header_hash: pack::PackHeader::read(&bytes).unwrap().hash(),
+                group: None,
+            };
+            source.insert(name, bytes);
+            pack
+        };
+        for (name, ids) in [("a", &[1][..]), ("b", &[2, 5]), ("c", &[3, 6]), ("d", &[4])] {
+            write(name, ids);
+            content.mount_pack(name).unwrap();
+        }
+        let release = Manifest {
+            packs: vec![write("a", &[1, 5]), write("b", &[2, 6]), write("c", &[3]), write("d", &[4, 3])],
+            version: 2,
+            expires: 0,
+            min_app_build: 0,
+            cook: "desktop".to_owned(),
+            files: Vec::new(),
+            successor_keys: Vec::new(),
+        };
+        let taken = content.take_cook(&release);
+        assert_eq!(
+            taken.remounted.iter().map(|(pack, _)| pack.as_str()).collect::<Vec<_>>(),
+            ["c", "b", "a"]
+        );
+        assert_eq!(taken.refused.len(), 1);
+        assert_eq!(taken.refused[0].0, "d");
+        assert!(matches!(taken.refused[0].1, MountError::Duplicate { .. }));
     }
 
     /// The hair transmission `content` would upload `hair` with.

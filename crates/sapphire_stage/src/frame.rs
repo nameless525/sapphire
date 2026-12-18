@@ -408,10 +408,10 @@ impl Stage {
         let (character, bounds) = content.character(&mut renderer, &gpu)?;
         let mut scene = Box::new(Scene::with_character(character, bounds, skinned));
         scene.set_sky_material(content.sky_material(&mut renderer, &gpu)?);
-        // The tier's world, its effects' row and ambient motes, from the first step, not the first frame: a capture
-        // steps before it draws (M6 V9). Only those: the render settings the scene follows wait for the first frame,
+        // The tier’s motion, voice limits and world effects apply from the first step since a capture
+        // steps before it draws (M6 V9). The render settings the scene follows wait for the first frame,
         // as the older goldens were captured.
-        scene.set_world_tier(quality.tier().id);
+        scene.set_motion_tier(quality.tier().id);
         Ok(Self {
             hooks: Box::new(()),
             renderer,

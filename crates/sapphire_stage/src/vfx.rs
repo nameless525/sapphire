@@ -442,16 +442,13 @@ pub(crate) struct VfxPlayer {
     distortion: bool,
     /// Whether it lays the placeholder sheets over its library (the `sheets` show, which otherwise plays the duel).
     sheets: bool,
-    /// The decals `decal-one` and `decal-full` keep playing, and how many: one, or the tier's cap.
+    /// The decals `decal-one` and `decal-full` keep playing, one or the tier cap.
     shown: [Option<EffectHandle>; MAX_SHOWN_DECALS],
-    shown_count: usize,
     /// The blades' trails, while they're swinging.
     blades: [Option<EffectHandle>; 2],
     /// Ticks on the world's clock, and on the character's, which stops through a hitstop.
     world_ticks: u32,
     character_ticks: u32,
-    /// Sub-tick samples a tick: the budget's, and how many a blade's trail keeps.
-    samples_per_tick: u32,
     /// Spawns so far, which scatters where the duel's land.
     scatter: u32,
     /// The time spent in steps since the last frame was written.
@@ -531,13 +528,6 @@ impl VfxPlayer {
         let fireball = (show == VfxShow::Light).then(|| effect("fireball_glow"));
         let haze = (show == VfxShow::SpriteBend).then(|| effect("heat_haze"));
         let library_show = show.preset_set().map(|set| LibraryShow::new(set, &library));
-        let shown_count = match show {
-            VfxShow::DecalOne | VfxShow::DistortOne => 1,
-            VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
-            // Each landing bends twice at its start, its haze alone after.
-            VfxShow::DistortFull => (budget.max_distortions as usize).min(MAX_SHOWN_DECALS),
-            _ => 0,
-        };
         Self {
             show,
             world: VfxWorld::new(library, budget, SEED),
@@ -561,18 +551,34 @@ impl VfxPlayer {
             distortion: true,
             sheets,
             shown: [None; MAX_SHOWN_DECALS],
-            shown_count,
             blades: [None, None],
             world_ticks: 0,
             character_ticks: 0,
-            // Half the samples where the budget smooths the least, as a phone would take them.
-            samples_per_tick: if budget.trail_subdivisions <= 2 {
-                SAMPLES_PER_TICK / 2
-            } else {
-                SAMPLES_PER_TICK
-            },
             scatter: 0,
             stepping: Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn set_tier(&mut self, tier: TierId) {
+        let budget = self.show.budget(tier);
+        if budget != self.world.budget() {
+            self.world.set_budget(budget);
+            // A budget change ends all effects. The next spawn needs fresh handles.
+            self.blades.fill(None);
+            self.arcs.fill(None);
+            self.streaks.fill(None);
+            self.shown.fill(None);
+        }
+    }
+
+    fn shown_count(&self) -> usize {
+        let budget = self.world.budget();
+        match self.show {
+            VfxShow::DecalOne | VfxShow::DistortOne => 1,
+            VfxShow::DecalFull => (budget.max_decals as usize).min(MAX_SHOWN_DECALS),
+            // Each landing bends twice at its start, its haze alone after.
+            VfxShow::DistortFull => (budget.max_distortions as usize).min(MAX_SHOWN_DECALS),
+            _ => 0,
         }
     }
 
@@ -836,7 +842,8 @@ impl VfxPlayer {
     /// telegraph in front of the character, then telegraphs and scorches by turns on rings round it.
     fn keep_decals_playing(&mut self) {
         let Some((telegraph, scorch)) = self.decals else { return };
-        for (index, slot) in self.shown.iter_mut().take(self.shown_count).enumerate() {
+        let count = self.shown_count();
+        for (index, slot) in self.shown.iter_mut().take(count).enumerate() {
             if slot.is_some_and(|handle| self.world.is_playing(handle)) {
                 continue;
             }
@@ -947,7 +954,7 @@ impl VfxPlayer {
     /// each always bends: its shockwave until its haze rises, then its haze. One in front of the character, then
     /// on rings round it; a scorch still burning when its landing comes round again plays on beside the new one.
     fn keep_landings_playing(&mut self) {
-        for index in 0..self.shown_count {
+        for index in 0..self.shown_count() {
             let started = self.shown[index].is_some();
             let due = (self.world_ticks + index as u32 * 7).is_multiple_of(LANDING_PERIOD);
             if started && !due {
@@ -962,12 +969,16 @@ impl VfxPlayer {
 
     /// This tick's samples of the blades' sockets, oldest first, at sub-tick rate.
     fn sample_blades(&mut self, step: f32) {
+        // Half the samples where the budget smooths the least, as a phone would take them.
+        let samples_per_tick =
+            if self.world.budget().trail_subdivisions <= 2 { SAMPLES_PER_TICK / 2 } else { SAMPLES_PER_TICK };
+
         match self.show {
             VfxShow::Arc | VfxShow::Hit => {
                 let Some(handle) = self.blades[0] else { return };
                 let tick = self.character_ticks % SWING_PERIOD;
-                for sample in 1..=self.samples_per_tick {
-                    let share = sample as f32 / self.samples_per_tick as f32;
+                for sample in 1..=samples_per_tick {
+                    let share = sample as f32 / samples_per_tick as f32;
                     let swing = (tick as f32 - 1.0 + share) / SWING_TICKS;
                     let (base, tip) = Blade::ATTACKER.sockets(eased(swing));
                     self.world.sample_trail(handle, base, tip, step * (1.0 - share));
@@ -983,8 +994,8 @@ impl VfxPlayer {
                     // Back and forth, so neither trail ever rests or retires, and out of step.
                     let period = 2.0 * SWING_TICKS;
                     let clock = self.character_ticks as f32 + index as f32 * 3.5;
-                    for sample in 1..=self.samples_per_tick {
-                        let share = sample as f32 / self.samples_per_tick as f32;
+                    for sample in 1..=samples_per_tick {
+                        let share = sample as f32 / samples_per_tick as f32;
                         let phase = (clock - 1.0 + share).rem_euclid(period) / SWING_TICKS;
                         let swing = if phase <= 1.0 { phase } else { 2.0 - phase };
                         let (base, tip) = blade.sockets(eased(swing));
@@ -1456,6 +1467,21 @@ mod tests {
             player.tick();
             player.write(&mut frame, 1.0);
             assert!(frame.sprite_bends.is_empty() && !player.has_distortion(), "{budget:?}");
+        }
+    }
+
+    #[test]
+    fn a_live_show_takes_the_same_budget_as_a_new_one() {
+        for show in [VfxShow::LibraryWorld, VfxShow::Duel, VfxShow::DecalFull] {
+            let mut player = VfxPlayer::new(show, show.budget(TierId::DesktopHigh));
+            for tier in TierId::ALL {
+                player.set_tier(tier);
+                assert_eq!(player.world.budget(), show.budget(tier));
+                player.tick();
+                let live = player.world.stats();
+                player.set_tier(tier);
+                assert_eq!(player.world.stats().particles, live.particles);
+            }
         }
     }
 

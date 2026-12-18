@@ -530,7 +530,7 @@ impl LookDevSteps<ShownFight> for Flags<'_> {
         scene.set_anim_levels_on(options.anim_levels != Some(false));
         scene.set_anim_jobs(options.anim_jobs != Some(false));
         scene.set_ambient_on(options.ambient != Some(false));
-        scene.set_world_tier(quality.active().id);
+        set_motion_tier(scene, quality.active().id, options);
         scene.set_world_effects(options.world_effects != Some(false));
         scene.set_shedding(options.shedding != Some(false));
         scene.set_caustics(options.caustics != Some(false));
@@ -896,6 +896,26 @@ impl FrameHooks<ShownFight> for StageTools {
 
     fn record<'f>(&'f mut self, graph: &mut FrameGraph<'f>, target: TextureId) {
         self.dev.record(graph, target);
+    }
+}
+
+/// Commit a successful replacement to the active show. Its callback sets the scene's motion tier,
+/// so the sandbox's explicit spring overrides go on last. With streaming off no zone opens.
+pub(crate) fn tier_changed(
+    scene: &mut Scene,
+    show: &mut ShownFight,
+    tier: TierId,
+    render: &RenderSettings,
+    options: &Options,
+) {
+    use sapphire_stage::SceneShow;
+    let stream = options
+        .stream
+        .settings(tier, render)
+        .unwrap_or_else(|| sapphire_stage::scene::stream_settings(tier, render));
+    show.tier_changed(scene, tier, stream);
+    if let Some(quality) = motion_quality(tier, options) {
+        scene.set_spring_quality(quality);
     }
 }
 

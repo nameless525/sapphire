@@ -103,7 +103,7 @@ pub struct GameApp {
     real: RealClock,
     driver: FixedStepDriver,
     suspended: bool,
-    /// The previous iteration presented an regular frame.
+    /// The previous iteration presented a regular frame.
     steady: bool,
     /// Whether the fight has the pointer.
     pointer_held: bool,

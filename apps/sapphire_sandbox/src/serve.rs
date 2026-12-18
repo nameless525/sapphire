@@ -45,7 +45,7 @@ use sapphire_time::{Stopwatch, TICK_HZ};
 use crate::LOG_TARGET;
 use crate::app::create_renderer;
 use crate::fight_bench::{frame_length, steps_a_frame};
-use crate::offscreen::{FORMAT, Stage, set_motion_tier};
+use crate::offscreen::{FORMAT, Stage, tier_changed};
 use crate::options::Options;
 use sapphire_stage::audio::live::LiveAudio;
 use sapphire_stage::audio::{Heard, OfflineAudio, ShowSounds};
@@ -267,9 +267,16 @@ impl Serving {
             Err(error) => {
                 tracing::error!(target: LOG_TARGET, %error, tier = %stage.quality.active().id, "no renderer for the quality tier; keeping the last one");
                 stage.quality.restore(previous);
+                return;
             }
         }
-        set_motion_tier(&mut stage.scene, stage.quality.active().id, &self.options);
+        tier_changed(
+            &mut stage.scene,
+            &mut stage.show,
+            stage.quality.active().id,
+            stage.renderer.settings(),
+            &self.options,
+        );
         stage.take_tier_settings();
     }
 

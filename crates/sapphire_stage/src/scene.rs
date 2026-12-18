@@ -2878,6 +2878,9 @@ impl Scene {
         self.spring_quality = spring_quality(tier);
         self.anim_levels = anim_levels(tier);
         self.set_world_tier(tier);
+        if let Some(player) = &mut self.vfx {
+            player.set_tier(tier);
+        }
     }
 
     /// The tier whose motion the stage runs ([`Self::set_motion_tier`]): Desktop-High's until a stage sets one.

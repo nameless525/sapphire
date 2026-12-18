@@ -272,7 +272,7 @@ impl App for SandboxApp {
         scene.set_froxels(options.froxels);
         scene.set_froxel_sun_share(options.froxel_sun_share);
         scene.set_froxel_lookups(options.froxel_lookups.unwrap_or(true));
-        scene.set_world_tier(quality.active().id);
+        set_motion_tier(&mut scene, quality.active().id, &options);
         scene.set_sky_material(renderer.sky);
         if let Some(rig) = &options.character_rig {
             scene.set_character_rig(rig).map_err(AppInitError::msg)?;
@@ -476,7 +476,7 @@ impl App for SandboxApp {
             show.fight.show.set_effect_scale(scale);
         }
         if let Some(show) = options.vfx {
-            scene.play_vfx(show, sapphire_stage::vfx::budget(quality.active().id));
+            scene.play_vfx(show, show.budget(quality.active().id));
             scene.set_vfx_distortion(options.distortion != Some(false));
             // The `sheets` show's placeholders, from the shared pack (M6 N4b), as offscreen.rs loads them.
             if let Some(library) = scene.vfx_library_with_sheets() {
@@ -1390,9 +1390,16 @@ impl SandboxApp {
                     self.losses.lost(&settings, self.quality.active().id, &error).map_err(GaveUp::log)?;
                 }
                 self.quality.restore(previous);
+                return Ok(());
             }
         }
-        set_motion_tier(&mut self.scene, self.quality.active().id, &self.options);
+        crate::offscreen::tier_changed(
+            &mut self.scene,
+            &mut self.show,
+            self.quality.active().id,
+            self.renderer.settings(),
+            &self.options,
+        );
         self.content.set_tier(self.quality.tier());
         self.graph.set_max_encoders(self.max_encoders());
         platform.set_frame_rate(self.quality.frame_rate());

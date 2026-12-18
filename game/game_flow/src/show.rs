@@ -797,7 +797,7 @@ impl GameShow {
     /// The language the player reads, as their settings say: what the boot's screen shows (M4 H2).
     #[must_use]
     pub fn language(&self) -> &str {
-        &self.setup.settings.language
+        self.setup.settings.known_language()
     }
 
     /// Says so when a frame has built a pipeline the load didn't, naming it: exit test 7's count, which should
@@ -1587,6 +1587,18 @@ mod tests {
         list.reset();
         show.draw_interface(SIZE, &mut list);
         assert_eq!(first, list.quads, "opening twice keeps the live HUD");
+    }
+
+    #[test]
+    fn boot_and_menus_agree_on_unknown_saved_languages() {
+        let show = undrawn_as(|show| {
+            show.setup.settings.language = "ja-JP".into();
+            show.setup.settings.voice_language = "ja".into();
+        });
+        assert_eq!(show.language(), "en");
+        let settings = show.menus().unwrap().settings();
+        assert_eq!(settings.known_language(), show.language());
+        assert_eq!(settings.known_voice_language(), "ja");
     }
 
     #[test]

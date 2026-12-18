@@ -63,7 +63,8 @@ impl RemapDevice {
     #[must_use]
     pub fn accepts(self, source: &Source) -> bool {
         match (self, source) {
-            (Self::Gamepad, Source::Pad(_)) | (Self::Keyboard, Source::Key(_)) => true,
+            (Self::Gamepad, Source::Pad(_)) => true,
+            (Self::Keyboard, Source::Key(key)) => key.is_supported(),
             (Self::Gamepad, Source::PadAxis(axis)) => {
                 matches!(axis, PadAxis::LeftTrigger | PadAxis::RightTrigger)
             }
@@ -91,6 +92,14 @@ pub struct Remapped {
     pub source: Source,
 }
 
+/// A numeric HID usage can also have a name. Both spellings reach the same binding.
+fn same_source(a: &Source, b: &Source) -> bool {
+    match (a, b) {
+        (Source::Key(a), Source::Key(b)) => a.scancode() == b.scancode(),
+        _ => a == b,
+    }
+}
+
 /// The device of `name`, if a player may remap it in `base` (M4 Z3c): a binding of the combat context named
 /// for its device, which the document has reading a press that device's remaps take ([`RemapDevice::accepts`])
 /// and not the press that ends a remap ([`RemapDevice::cancel`]). So the pause's, the resume's and the way
@@ -109,7 +118,7 @@ pub fn remappable_bindings(bindings: &InputBindings) -> impl Iterator<Item = (&s
         let name = binding.name.as_deref()?;
         let device = RemapDevice::of_binding(name)?;
         let source = &binding.source;
-        (device.accepts(source) && *source != device.cancel()).then_some((name, device, source))
+        (device.accepts(source) && !same_source(source, &device.cancel())).then_some((name, device, source))
     })
 }
 
@@ -131,12 +140,15 @@ pub fn layered(base: &InputBindings, remapped: &[Remapped], toggled: &[&str]) ->
             .find(|binding| binding.name.as_deref() == Some(remap.binding.as_str()));
         let device = remappable(base, &remap.binding);
         let kept = |device: RemapDevice| {
-            remap.source == device.cancel()
+            same_source(&remap.source, &device.cancel())
                 || matches!(taken(base, &remap.binding, &remap.source), Some(Taken::Kept { .. }))
         };
         match (found, device) {
             (Some(binding), Some(device)) if device.accepts(&remap.source) && !kept(device) => {
-                binding.source = remap.source.clone()
+                binding.source = match &remap.source {
+                    Source::Key(key) => Source::Key(Key::from_scancode(key.scancode())),
+                    other => other.clone(),
+                }
             }
             (found, device) => {
                 let why = match (found, device) {
@@ -190,7 +202,7 @@ pub fn source_of<'a>(bindings: &'a InputBindings, name: &str) -> Option<&'a Sour
 /// document's own takes the remap out, so the file keeps only what differs.
 pub fn set(remapped: &mut Vec<Remapped>, base: &InputBindings, binding: &str, source: Source) {
     remapped.retain(|remap| remap.binding != binding);
-    if source_of(base, binding) != Some(&source) {
+    if source_of(base, binding).is_none_or(|old| !same_source(old, &source)) {
         remapped.push(Remapped { binding: binding.to_owned(), source });
     }
 }
@@ -220,7 +232,7 @@ pub fn taken<'a>(bindings: &'a InputBindings, binding: &str, source: &Source) ->
     let device = RemapDevice::of_binding(binding);
     let mut found = None;
     for other in &context.bindings {
-        if other.source != *source || other.name.as_deref() == Some(binding) {
+        if !same_source(&other.source, source) || other.name.as_deref() == Some(binding) {
             continue;
         }
         match other.name.as_deref() {
@@ -239,7 +251,7 @@ pub fn taken<'a>(bindings: &'a InputBindings, binding: &str, source: &Source) ->
 #[must_use]
 pub fn glyph(source: &Source, family: GamepadFamily) -> Cow<'static, str> {
     match source {
-        Source::Key(key) => key_glyph(*key),
+        Source::Key(key) => key_glyph(Key::from_scancode(key.scancode())),
         Source::Mouse(button) => Cow::Borrowed(match button {
             MouseButton::Left => "Mouse L",
             MouseButton::Middle => "Mouse M",

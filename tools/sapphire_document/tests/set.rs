@@ -272,6 +272,27 @@ fn a_blank_made_with_an_id_is_deleted_with_its_sidecar() {
 }
 
 #[test]
+fn a_missing_sidecar_blocks_the_whole_delete_until_the_pair_is_restored() {
+    let dir = TestDir::new("missing_meta");
+    let mut set = dir.set();
+    let path = dir.0.join("made.colliders.ron");
+    let id = Kind::Colliders.create(&mut set, &path, None).expect("made");
+    let source = fs::read(&path).expect("source");
+    let meta = sidecar_path(&path);
+    let sidecar = fs::read(&meta).expect("sidecar");
+    fs::remove_file(&meta).expect("external removal");
+    assert!(matches!(set.delete(id), Err(SetError::Io { path, .. }) if path == meta));
+    assert_eq!(fs::read(&path).expect("source intact"), source);
+    assert!(set.any(id).is_some());
+
+    fs::write(&meta, sidecar).expect("restore");
+    set.delete(id).expect("retry");
+    assert!(set.any(id).is_none());
+    assert!(matches!(set.save(id), Err(SetError::NotOpen(missing)) if missing == id));
+    assert!(!path.exists() && !meta.exists());
+}
+
+#[test]
 fn a_move_onto_something_moves_nothing() {
     let dir = TestDir::new("move_refused");
     let path = dir.write("a.moves.ron", &read(PLAYER));

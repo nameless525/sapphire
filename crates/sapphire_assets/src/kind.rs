@@ -553,12 +553,16 @@ impl AssetKind {
     /// assets and its skeleton, a material's textures, a texture level's texture, a clip's skeleton, a cue's sounds, a score's stems' sounds, voice
     /// lines' cues, a graph's clips, what the simulation reads of a zone, font chains' fonts, an enemy's move
     /// set, an effects library's sheets, a character variant's base, materials and attachments' meshes, a terrain
-    /// layer table's textures. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
+    /// layer table's material. The packer records these as the asset's dependencies, and decode jobs check that a decoded asset
     /// references exactly what its pack says it does. Bytes of a version a kind still reads but no
     /// longer writes go through [`Self::upgrade`] first.
     ///
     /// Everything but textures must start 16-byte aligned, as decoded assets do.
     pub fn references(self, bytes: &[u8]) -> Result<Vec<AssetId>, AssetError> {
+        self.collect_references(bytes, false)
+    }
+
+    fn collect_references(self, bytes: &[u8], presentation: bool) -> Result<Vec<AssetId>, AssetError> {
         sapphire_core::frame_loads::count(sapphire_core::frame_loads::LoadWork::Build);
         let mut references: Vec<AssetId> = match self {
             Self::Mesh => {
@@ -622,7 +626,14 @@ impl AssetKind {
                 Vec::new()
             }
             Self::AnimGraph => GraphProgram::read(bytes)?.clip_ids().collect(),
-            Self::Zone => Zone::read(bytes)?.references(),
+            Self::Zone => {
+                let zone = Zone::read(bytes)?;
+                let mut ids = zone.references();
+                if presentation {
+                    ids.extend(zone.presentation_references());
+                }
+                ids
+            }
             // An encounter names a zone's things and moves by name, so it needs nothing loaded first.
             Self::Encounter => {
                 Encounter::read(bytes)?;
@@ -664,7 +675,15 @@ impl AssetKind {
                 Vec::new()
             }
             // Its brains press its set's intents, so the set comes first. Its look is the stage's to load.
-            Self::Enemy => vec![Enemy::from_cooked(bytes)?.moves],
+            Self::Enemy => {
+                let enemy = Enemy::from_cooked(bytes)?;
+                let mut ids = vec![enemy.moves];
+                if presentation {
+                    let look = enemy.look;
+                    ids.extend([look.mesh, look.graph].into_iter().chain(look.held.map(|held| held.mesh)));
+                }
+                ids
+            }
             // A level is written into its texture, which comes first.
             Self::TextureLevel => vec![TextureLevel::read(bytes)?.texture()],
             // Probes are baked from a zone's meshes and materials, but read none of them.
@@ -674,8 +693,8 @@ impl AssetKind {
             }
             // Its set of moves is compiled in, and its look is the stage's to load.
             Self::Playable => {
-                Playable::from_cooked(bytes)?;
-                Vec::new()
+                let playable = Playable::from_cooked(bytes)?;
+                if presentation { playable.named().collect() } else { Vec::new() }
             }
             // Its cloth names a rig's chains by name, and the kind naming it says which rig.
             Self::Motion => {
@@ -684,8 +703,8 @@ impl AssetKind {
             }
             // Its cast's meshes and its graph are the stage's to load as the zone opens.
             Self::Ambient => {
-                Ambient::read(bytes)?;
-                Vec::new()
+                let ambient = Ambient::read(bytes)?;
+                if presentation { ambient.named() } else { Vec::new() }
             }
             // Its buses are paths of its own, and it names no sound.
             Self::Mix => {
@@ -703,8 +722,12 @@ impl AssetKind {
             // Its kinds' meshes are the renderer's to load with the zone's scatter, so they are reach, not
             // dependencies.
             Self::Foliage => {
-                Foliage::read(bytes)?;
-                Vec::new()
+                let foliage = Foliage::read(bytes)?;
+                if presentation {
+                    foliage.meshes().into_iter().chain(foliage.impostor_textures()).collect()
+                } else {
+                    Vec::new()
+                }
             }
             // It names its kinds by their index in the zone's foliage.
             Self::Scatter => {
@@ -717,13 +740,20 @@ impl AssetKind {
                 Vec::new()
             }
             // Wearing it draws its base with its materials and attachments, so they come first.
-            Self::Variant => Variant::read(bytes)?.to_variant().references(),
+            Self::Variant => {
+                let variant = Variant::read(bytes)?;
+                [variant.base]
+                    .into_iter()
+                    .chain(variant.materials.iter().map(|entry| entry.material))
+                    .chain(variant.attached.iter().map(|part| part.mesh))
+                    .collect()
+            }
             // Its layers are its zone's table's, which the zone names.
             Self::TerrainTile => {
                 TerrainTile::read(bytes)?;
                 Vec::new()
             }
-            // W13a copies each layer's textures into its arrays, so they come first.
+            // The layer table holds the textures and names its terrain material.
             Self::TerrainLayers => TerrainLayers::read(bytes)?.references(),
             // The stage loads it beside the skeleton it names by its ID.
             Self::Ragdoll => {
@@ -752,24 +782,7 @@ impl AssetKind {
     /// loading it doesn't load, so they aren't
     /// dependencies, but which must ship with it. This is what decides which pack an asset goes in.
     pub fn reach(self, bytes: &[u8]) -> Result<Vec<AssetId>, AssetError> {
-        let mut reach = self.references(bytes)?;
-        match self {
-            Self::Zone => reach.extend(Zone::read(bytes)?.presentation_references()),
-            Self::Enemy => {
-                let look = Enemy::from_cooked(bytes)?.look;
-                reach.extend([look.mesh, look.graph].into_iter().chain(look.held.map(|held| held.mesh)));
-            }
-            Self::Playable => reach.extend(Playable::from_cooked(bytes)?.named()),
-            Self::Ambient => reach.extend(Ambient::read(bytes)?.named()),
-            Self::Foliage => {
-                let foliage = Foliage::read(bytes)?;
-                reach.extend(foliage.meshes().into_iter().chain(foliage.impostor_textures()));
-            }
-            _ => {}
-        }
-        reach.sort_unstable();
-        reach.dedup();
-        Ok(reach)
+        self.collect_references(bytes, true)
     }
 }
 
